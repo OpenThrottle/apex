@@ -232,6 +232,11 @@ pub enum Intent {
     IssueSettings {
         input: IssueSettingsInput,
     },
+    /// Something on Settings > Import or its one-time card (see
+    /// [`crate::session_import::SessionImportInput`]).
+    SessionImport {
+        input: crate::session_import::SessionImportInput,
+    },
     /// Something in Settings > Threads (see [`crate::thread_settings::ThreadSettingsInput`]).
     ThreadSettings {
         input: crate::thread_settings::ThreadSettingsInput,
@@ -2473,6 +2478,9 @@ pub struct AppView {
     /// The screen on show failed its last refresh; `None` while all is well, loading included.
     /// Both apps draw it as one banner (see [`crate::ScreenProblem`]).
     pub problem: Option<ScreenProblem>,
+    /// The one-time "Found N sessions" card (plan 01a29eb2): `None` once it was dismissed, and
+    /// when no session waits to be imported.
+    pub import_card: Option<crate::session_import::SessionImportCardView>,
     /// The ⌘K palette, drawn over `screen` while it is open; `None` while it is closed.
     pub commander: Option<CommanderView>,
     /// The navigation sidebar is hidden (`Intent::ToggleSidebar`). Only a wide layout has one;
@@ -3711,6 +3719,7 @@ impl App {
                 // What waited goes first: the lists are read once it is done.
                 let mut effects = self.chat_list.send_queue();
                 effects.push(Effect::Subscribe { since: self.cursor });
+                effects.extend(self.settings.import_card_check());
                 effects.extend(self.open_waiting_links());
                 effects
             }
@@ -5240,6 +5249,9 @@ impl App {
             }
             Intent::IssueSettings { input } => self.settings.update(settings::Event::Issues(
                 crate::issue_settings::Event::Input(input),
+            )),
+            Intent::SessionImport { input } => self.settings.update(settings::Event::Import(
+                crate::session_import::Event::Input(input),
             )),
             Intent::ThreadSettings { input } => self.settings.update(settings::Event::Threads(
                 crate::thread_settings::Event::Input(input),
@@ -7873,6 +7885,36 @@ impl App {
             dev_servers: self.thread_dev_servers(),
             shown: self.composer.thread_details(),
         }));
+        // An imported chat says where it came from, and why it cannot be resumed when it cannot.
+        if let (Some(imported), Some(properties)) = (
+            chat.and_then(|c| c.imported.as_ref()),
+            drawer.properties.as_mut(),
+        ) {
+            let name = self
+                .composer
+                .capabilities()
+                .iter()
+                .find(|driver| driver.id == imported.driver)
+                .map_or(imported.driver.as_str(), |driver| driver.name.as_str());
+            let mut rows = vec![crate::properties::PropertyRowView::new(
+                "Imported from",
+                name,
+            )];
+            if let Some(reason) = imported.history_reason {
+                let mut row = crate::properties::PropertyRowView::new(
+                    "Resume",
+                    conversation::HistoryOnlyBarView::reason_label(reason),
+                );
+                row.muted = true;
+                rows.push(row);
+            }
+            let at = properties
+                .rows
+                .iter()
+                .position(|row| row.label == "Agent")
+                .map_or(properties.rows.len(), |index| index + 1);
+            properties.rows.splice(at..at, rows);
+        }
     }
 
     /// [`Self::open_chat`], and for a new thread (`chat_id` of `None`) ask the UI to focus its
@@ -8152,6 +8194,7 @@ impl App {
             connection,
             refreshing: self.refreshing,
             problem,
+            import_card: self.settings.import_card(),
             commander,
             sidebar_hidden: self.sidebar_hidden,
             sidebar_width: self.sidebar_width,
@@ -10551,7 +10594,11 @@ mod tests {
         assert_eq!(app.view().connection.status, ConnectionStatus::Connecting);
         assert_eq!(
             app.update(Event::Connection(ConnectionEvent::Connected)),
-            [Effect::Subscribe { since: None }]
+            [
+                Effect::Subscribe { since: None },
+                Effect::LoadSessionImportScan,
+                Effect::LoadAgents
+            ]
         );
         let effects = app.update(Event::StatusSubscribed);
         assert_eq!(
@@ -11225,7 +11272,11 @@ mod tests {
         );
         assert_eq!(
             second.update(Event::Connection(ConnectionEvent::Connected)),
-            [Effect::Subscribe { since: Some(4) }]
+            [
+                Effect::Subscribe { since: Some(4) },
+                Effect::LoadSessionImportScan,
+                Effect::LoadAgents
+            ]
         );
         let mut old = App::new(
             AppConfig::default(),
@@ -11234,7 +11285,11 @@ mod tests {
         );
         assert_eq!(
             old.update(Event::Connection(ConnectionEvent::Connected)),
-            [Effect::Subscribe { since: None }]
+            [
+                Effect::Subscribe { since: None },
+                Effect::LoadSessionImportScan,
+                Effect::LoadAgents
+            ]
         );
     }
 

@@ -1553,6 +1553,49 @@ pub(crate) async fn perform<C: AppClient>(
             };
             out.send(Event::Settings(settings::Event::Permissions(event)));
         }
+        Effect::LoadSessionImportScan => {
+            let event = match client.session_import_scan().await {
+                Ok(scan) => crate::session_import::Event::Scanned(Box::new(scan)),
+                Err(failure) => crate::session_import::Event::ScanFailed(failure),
+            };
+            out.send(Event::Settings(settings::Event::Import(event)));
+        }
+        Effect::StartSessionImport { folders } => {
+            let request = ot_client::SessionImportRequest {
+                folders,
+                all: false,
+                sources: Vec::new(),
+            };
+            let event = match client.session_import_start(request).await {
+                Ok(progress) => crate::session_import::Event::Progress(Box::new(progress)),
+                Err(failure) => {
+                    out.failed(&failure);
+                    crate::session_import::Event::StartFailed(failure)
+                }
+            };
+            out.send(Event::Settings(settings::Event::Import(event)));
+        }
+        Effect::PollSessionImport { delay } => {
+            if !delay.is_zero() {
+                tokio::time::sleep(delay).await;
+            }
+            let event = match client.session_import_progress().await {
+                Ok(progress) => crate::session_import::Event::Progress(Box::new(progress)),
+                Err(failure) => crate::session_import::Event::ProgressFailed(failure),
+            };
+            out.send(Event::Settings(settings::Event::Import(event)));
+        }
+        Effect::CancelSessionImport => {
+            let event = match client.session_import_cancel().await {
+                Ok(progress) => crate::session_import::Event::Progress(Box::new(progress)),
+                Err(failure) => crate::session_import::Event::ProgressFailed(failure),
+            };
+            out.send(Event::Settings(settings::Event::Import(event)));
+        }
+        Effect::DismissSessionImportCard => {
+            // Remembered here at once; a failure only means the card may come back next run.
+            let _ = client.session_import_dismiss_card().await;
+        }
         Effect::LoadThreadSettings => {
             let event = match client
                 .get_setting(SettingsScope::Global, crate::thread_settings::KEY)

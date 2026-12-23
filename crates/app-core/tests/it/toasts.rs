@@ -560,6 +560,7 @@ fn chat_item(id: ChatId, pr_url: Option<&str>) -> ChatListItem {
             forked_from_chat_id: None,
             parent_chat_id: None,
             native_subagent: false,
+            imported: None,
             plan_id: None,
             pull_requests: pr_url
                 .map(|url| ot_client::domain::ChatPullRequest {

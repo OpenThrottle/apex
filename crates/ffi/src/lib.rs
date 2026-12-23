@@ -240,6 +240,10 @@ use ot_app_core::{
     SkillsView, skill_name_problem as core_skill_name_problem,
 };
 use ot_app_core::{
+    HistoryOnlyBarView, SessionImportCardView, SessionImportInput, SessionImportProgressView,
+    SessionImportRowView, SessionImportSourceView, SessionImportView,
+};
+use ot_app_core::{
     IssueActivityKind, IssueActivityRowView, IssueActivityTab, IssueActivityView, IssueBranchView,
     IssueDockMode, IssueDockModeView, IssueDockView, IssuePlanView, IssuePullRequestView,
     IssueStatusMenuView, IssueStatusRowView, IssueThreadView, IssueWorkView, PropertyPickerView,
@@ -1461,6 +1465,9 @@ pub enum Intent {
     },
     PermissionSettings {
         input: PermissionSettingsInput,
+    },
+    SessionImport {
+        input: SessionImportInput,
     },
     ThreadSettings {
         input: ThreadSettingsInput,
@@ -3170,6 +3177,11 @@ pub struct ArchivedBarView {
 }
 
 #[uniffi::remote(Record)]
+pub struct HistoryOnlyBarView {
+    pub message: String,
+}
+
+#[uniffi::remote(Record)]
 pub struct NativeSubagentBarView {
     pub message: String,
     pub action_label: String,
@@ -3395,6 +3407,8 @@ pub struct ChatRowView {
     pub scheduled: bool,
     pub schedule_id: Option<String>,
     pub schedule_name: Option<String>,
+    pub imported_driver: Option<String>,
+    pub imported_label: Option<String>,
     pub plan_id: Option<String>,
     pub plan_title: Option<String>,
     pub snippet: Option<String>,
@@ -4555,6 +4569,7 @@ pub struct ChatView {
     pub edit_undo: Option<EditUndoView>,
     pub archived: Option<ArchivedBarView>,
     pub native_subagent: Option<NativeSubagentBarView>,
+    pub history_only: Option<HistoryOnlyBarView>,
     pub snoozed: Option<SnoozedBarView>,
     pub changes: ChangesView,
     pub browser: BrowserPaneView,
@@ -9184,6 +9199,7 @@ pub enum SettingsPage {
     Appearance,
     Terminal,
     Dictation,
+    Import,
     AgentClis,
     Models,
     Mcp,
@@ -9273,6 +9289,7 @@ pub struct SettingsView {
     pub issues: IssueSettingsView,
     pub thread_permissions: PermissionSettingsView,
     pub threads: ThreadSettingsView,
+    pub import: SessionImportView,
     pub terminal: TerminalSettingsView,
     pub scheduled_worktrees: ScheduledWorktreesView,
     pub mcp: McpSettingsView,
@@ -10385,6 +10402,76 @@ pub enum UsageLimitAction {
     ResumeAtReset,
     SnoozeUntilReset,
     CancelResume,
+}
+
+/// Settings › Import: see `ot_app_core::SessionImportView`.
+#[uniffi::remote(Record)]
+pub struct SessionImportView {
+    pub header: String,
+    pub import_label: String,
+    pub can_import: bool,
+    pub disabled_reason: Option<String>,
+    pub search: String,
+    pub search_placeholder: String,
+    pub all: bool,
+    pub rows: Vec<SessionImportRowView>,
+    pub note: Option<String>,
+    pub missing_heading: Option<String>,
+    pub missing_open: bool,
+    pub missing: Vec<SessionImportRowView>,
+    pub progress: Option<SessionImportProgressView>,
+    pub error: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct SessionImportRowView {
+    pub path: String,
+    pub title: String,
+    pub path_label: String,
+    pub ticked: bool,
+    pub sources: Vec<SessionImportSourceView>,
+    pub sessions_label: String,
+    pub last_active_ms: Option<i64>,
+    pub note: String,
+    pub history_note: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct SessionImportSourceView {
+    pub name: String,
+    pub sessions: u32,
+}
+
+#[uniffi::remote(Record)]
+pub struct SessionImportProgressView {
+    pub running: bool,
+    pub cancelling: bool,
+    pub label: String,
+    pub percent: u32,
+    pub indexing_label: Option<String>,
+    pub result: Option<String>,
+    pub warnings: Vec<String>,
+    pub can_cancel: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct SessionImportCardView {
+    pub message: String,
+    pub action_label: String,
+    pub dismiss_label: String,
+}
+
+/// What the user does on Settings › Import and its card: see `ot_app_core::SessionImportInput`.
+#[uniffi::remote(Enum)]
+pub enum SessionImportInput {
+    Open,
+    SearchChanged { text: String },
+    ModeChanged { all: bool },
+    ToggleRow { path: String },
+    ToggleMissing,
+    Start,
+    Cancel,
+    DismissCard,
 }
 
 /// Settings › Threads: see `ot_app_core::thread_settings::ThreadSettingsView`.
@@ -12097,6 +12184,7 @@ pub struct AppView {
     pub connection: ConnectionView,
     pub refreshing: bool,
     pub problem: Option<ScreenProblem>,
+    pub import_card: Option<SessionImportCardView>,
     pub commander: Option<CommanderView>,
     pub sidebar_hidden: bool,
     pub sidebar_width: Option<u32>,

@@ -66,6 +66,64 @@ impl fmt::Display for ChatSettledBy {
     }
 }
 
+/// Why an imported chat cannot be resumed in place (plan 01a29eb2). Stored and sent in snake_case.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ImportHistoryReason {
+    /// The session's folder is no longer on this Mac.
+    FolderGone,
+    /// The session ran in a subfolder of a checkout.
+    Subfolder,
+    /// The folder is not a Git repository.
+    NotGit,
+    /// The session names no folder.
+    NoFolder,
+}
+
+impl ImportHistoryReason {
+    /// The stored and wire form.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::FolderGone => "folder_gone",
+            Self::Subfolder => "subfolder",
+            Self::NotGit => "not_git",
+            Self::NoFolder => "no_folder",
+        }
+    }
+}
+
+impl FromStr for ImportHistoryReason {
+    type Err = ChatParseError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        [
+            Self::FolderGone,
+            Self::Subfolder,
+            Self::NotGit,
+            Self::NoFolder,
+        ]
+        .into_iter()
+        .find(|reason| reason.as_str() == s)
+        .ok_or_else(|| ChatParseError {
+            what: "import history reason",
+            value: s.to_owned(),
+        })
+    }
+}
+
+/// Where an imported chat came from: the agent whose session it was, and why it cannot be resumed
+/// when it cannot (a history-only chat).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatImport {
+    /// The source agent's driver id, such as `claude`.
+    pub driver: String,
+    /// `None` when the chat resumes in the session's own folder.
+    #[serde(default)]
+    pub history_reason: Option<ImportHistoryReason>,
+}
+
 /// Which chat list to read: the active one, the snoozed one, the settled one or the archived one.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -581,6 +639,9 @@ pub struct Chat {
     /// move `updated_at`.
     #[serde(default)]
     pub group_id: Option<ChatGroupId>,
+    /// Set on a chat imported from an agent's own session files (plan 01a29eb2).
+    #[serde(default)]
+    pub imported: Option<Box<ChatImport>>,
     pub created_at: UnixMillis,
     /// Moves only when a turn starts or ends.
     pub updated_at: UnixMillis,

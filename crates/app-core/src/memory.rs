@@ -3130,6 +3130,68 @@ impl AppClient for MemoryDaemon {
         Ok(demo_profiles(&state))
     }
 
+    async fn session_import_scan(&self) -> Fallible<ot_client::SessionImportScan> {
+        self.reach()?;
+        // The demo has no agent folders: a few made-up rows show the picker.
+        let row = |path: &str, name: Option<&str>, kind, sessions: u32, preselected| {
+            ot_client::SessionImportRow {
+                kind,
+                path: path.to_owned(),
+                repository_name: name.map(str::to_owned),
+                registered: name.is_some(),
+                sources: vec![ot_client::SessionImportSourceCount {
+                    source: "claude".to_owned(),
+                    sessions,
+                }],
+                sessions,
+                new_sessions: sessions,
+                resumable: sessions,
+                history_only: 0,
+                subfolder: 0,
+                recent: if preselected { sessions } else { 0 },
+                last_active: Some(ot_client::domain::UnixMillis(1_700_000_000_000)),
+                preselected,
+            }
+        };
+        Ok(ot_client::SessionImportScan {
+            rows: vec![row(
+                "/Users/demo/work/demo",
+                Some("demo"),
+                ot_client::SessionImportRowKind::Repository,
+                4,
+                true,
+            )],
+            unimported: 4,
+            has_unimported: true,
+            ..ot_client::SessionImportScan::default()
+        })
+    }
+
+    async fn session_import_start(
+        &self,
+        _request: ot_client::SessionImportRequest,
+    ) -> Fallible<ot_client::SessionImportProgress> {
+        self.reach()?;
+        Ok(ot_client::SessionImportProgress {
+            state: ot_client::SessionImportState::Done,
+            ..ot_client::SessionImportProgress::default()
+        })
+    }
+
+    async fn session_import_progress(&self) -> Fallible<ot_client::SessionImportProgress> {
+        self.reach()?;
+        Ok(ot_client::SessionImportProgress::default())
+    }
+
+    async fn session_import_cancel(&self) -> Fallible<ot_client::SessionImportProgress> {
+        self.reach()?;
+        Ok(ot_client::SessionImportProgress::default())
+    }
+
+    async fn session_import_dismiss_card(&self) -> Fallible<()> {
+        self.reach()
+    }
+
     async fn browser_import_sources(&self) -> Fallible<Vec<ot_client::BrowserImportSource>> {
         self.reach()?;
         // The demo has one browser to import from, with a few made-up sites: no real browser is read.

@@ -196,6 +196,7 @@ impl TryFrom<ChatRow> for Chat {
                 .map_err(StoreError::corrupt)?,
             pull_requests: Vec::new(),
             pending_repository_ids: Vec::new(),
+            imported: None,
             group_id: row
                 .group_id
                 .map(|id| id.parse())
@@ -359,6 +360,38 @@ pub(crate) async fn turn_event_in(
     .await
 }
 
+/// The import marks of the chats among `ids` that were imported from an agent's session files.
+/// A runtime query, so `.sqlx/` needs no entry.
+async fn imports_of(
+    conn: &mut SqliteConnection,
+    ids: &[String],
+) -> Result<Vec<(String, ot_api::domain::ChatImport)>, StoreError> {
+    use sqlx::Row as _;
+    let json = serde_json::to_string(ids).map_err(StoreError::corrupt)?;
+    let rows = sqlx::query(
+        "SELECT id, imported_driver, import_history_reason FROM chats \
+         WHERE imported_driver IS NOT NULL AND id IN (SELECT value FROM json_each(?1))",
+    )
+    .bind(json)
+    .fetch_all(&mut *conn)
+    .await?;
+    rows.into_iter()
+        .map(|row| {
+            let reason: Option<String> = row.try_get("import_history_reason")?;
+            Ok((
+                row.try_get("id")?,
+                ot_api::domain::ChatImport {
+                    driver: row.try_get("imported_driver")?,
+                    history_reason: reason
+                        .map(|reason| reason.parse())
+                        .transpose()
+                        .map_err(StoreError::corrupt)?,
+                },
+            ))
+        })
+        .collect()
+}
+
 pub(crate) async fn get_chat_in(
     conn: &mut SqliteConnection,
     id: &str,
@@ -386,6 +419,11 @@ pub(crate) async fn get_chat_in(
     chat.pull_requests = crate::chat_pull_requests::pull_requests_in(conn, id).await?;
     chat.pending_repository_ids =
         crate::chat_pending_repositories::pending_ids_in(conn, id).await?;
+    chat.imported = imports_of(conn, &[id.to_owned()])
+        .await?
+        .into_iter()
+        .next()
+        .map(|(_, import)| Box::new(import));
     Ok(Some(chat))
 }
 
@@ -1552,6 +1590,12 @@ impl Store {
         {
             if let Some(chat) = chats.iter_mut().find(|chat| chat.id.to_string() == chat_id) {
                 chat.pull_requests.push(pull_request);
+            }
+        }
+        let found: Vec<String> = chats.iter().map(|chat| chat.id.to_string()).collect();
+        for (chat_id, import) in imports_of(&mut conn, &found).await? {
+            if let Some(chat) = chats.iter_mut().find(|chat| chat.id.to_string() == chat_id) {
+                chat.imported = Some(Box::new(import));
             }
         }
         for (chat_id, repository_id) in

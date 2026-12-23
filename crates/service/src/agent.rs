@@ -190,6 +190,12 @@ pub(crate) fn allows(tier: AgentTier, method: &str) -> bool {
 /// list or the other).
 #[cfg(test)]
 pub(crate) const AGENT_DENIED: &[&str] = &[
+    // Importing past agent sessions reads the user's agent folders: the user's to start.
+    "sessionImport.cancel",
+    "sessionImport.dismissCard",
+    "sessionImport.progress",
+    "sessionImport.scan",
+    "sessionImport.start",
     // Which models the agents offer is the user's to set; agents read the merged list in
     // `chat.capabilities`.
     "agentModels.list",

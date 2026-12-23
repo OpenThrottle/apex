@@ -109,6 +109,10 @@
 //! `browserrecord:stop` presses Stop once the recording has started, and `browserrecord:saved`
 //! waits until the recording is saved (and its file is in the composer).
 //!
+//! `sessionsearch:<text>` types into Settings › Import's search field, `sessionmode:<preselected|all>`,
+//! `sessiontoggle:<n>`, `sessionmissing`, `sessionstart`, `sessioncancel`, `sessioncard` and
+//! `sessiondismiss` drive that page and its one-time card (plan 01a29eb2).
+//!
 //! Opening in a new tab (plan 01a2785b), as page events the UI's own listeners handle:
 //! `linkmenu:<n>` and `linkmenukey:<n>` open the text menu on the transcript's nth link
 //! (right-click; ⇧F10), `selectmenu:<n>` and `selectmenukey:<n>` on its nth sent message, selected
@@ -241,6 +245,8 @@ pub enum Field {
     AnnotationNote,
     /// The comment of the quote chip that has the keyboard (`citecomment:`).
     QuoteComment,
+    /// Settings › Import's search field (`importsearch:`).
+    ImportSearch,
 }
 
 impl Field {
@@ -255,6 +261,7 @@ impl Field {
             Self::BrowserFind => "#browser-find",
             Self::AnnotationNote => "#browser-annotation-note",
             Self::QuoteComment => ".quote-comment",
+            Self::ImportSearch => ".import-page .import-search",
         }
     }
 }
@@ -1007,6 +1014,23 @@ fn expand(raw: &str, shot_dir: &std::path::Path) -> Result<Vec<(String, Step)>, 
         "type" => typing(Field::Composer, Vec::new()),
         "filtertype" => typing(Field::PlansFilter, Vec::new()),
         "threadfiltertype" => typing(Field::ThreadsFilter, Vec::new()),
+        "sessionsearch" => typing(Field::ImportSearch, Vec::new()),
+        // Settings › Import (plan 01a29eb2): the Pre-selected / All switch, the nth row's box, the
+        // collapsed group, Import, Cancel, and the one-time card's Import… and Dismiss.
+        "sessionmode" => match arg {
+            "preselected" => one(Step::Gesture(".import-tools .seg".to_owned(), 1, Gesture::Click)),
+            "all" => one(Step::Gesture(".import-tools .seg".to_owned(), 2, Gesture::Click)),
+            _ => Err(format!("`{raw}`: use `sessionmode:preselected` or `sessionmode:all`")),
+        },
+        "sessiontoggle" => match arg.parse::<usize>() {
+            Ok(n) if n > 0 => one(Step::Gesture(".import-row input".to_owned(), n, Gesture::Click)),
+            _ => Err(format!("`{raw}`: pick a row by its position, from 1")),
+        },
+        "sessionmissing" => one(Step::Gesture(".import-missing-head".to_owned(), 1, Gesture::Click)),
+        "sessionstart" => one(Step::Gesture(".import-head .btn".to_owned(), 1, Gesture::Click)),
+        "sessioncancel" => one(Step::Gesture(".import-progress .btn".to_owned(), 1, Gesture::Click)),
+        "sessioncard" => one(Step::Gesture(".import-card .btn".to_owned(), 1, Gesture::Click)),
+        "sessiondismiss" => one(Step::Gesture(".import-card .btn".to_owned(), 2, Gesture::Click)),
         "schedtype" => typing(Field::ScheduleName, Vec::new()),
         "palettetype" => typing(
             Field::Commander,
@@ -2588,6 +2612,7 @@ impl Step {
                     Field::Composer => open_chat(view).is_some(),
                     Field::PlansFilter => matches!(view.screen, ScreenView::Plans { .. }),
                     Field::ThreadsFilter => matches!(view.screen, ScreenView::ChatList { .. }),
+                    Field::ImportSearch => matches!(view.screen, ScreenView::Settings { .. }),
                     Field::Commander => view.commander.is_some(),
                     Field::ScheduleName => {
                         matches!(view.screen, ScreenView::ScheduleEditor { .. })
@@ -2623,6 +2648,9 @@ impl Step {
                         } else {
                             Some(&view.title_filter)
                         }
+                    }
+                    (Field::ImportSearch, ScreenView::Settings { view }) => {
+                        Some(&view.import.search)
                     }
                     (Field::Commander, _) => view.commander.as_ref().map(|c| &c.query),
                     (Field::ScheduleName, ScreenView::ScheduleEditor { view, .. }) => {

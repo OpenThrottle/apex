@@ -55,7 +55,6 @@
 //! function in `write.rs`; the pure rules are in `rows.rs`.
 
 mod chat;
-pub mod claude_history;
 mod primaries;
 mod rows;
 mod schedule;

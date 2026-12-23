@@ -5323,6 +5323,7 @@ dependencies = [
  "ot-power",
  "ot-schedule",
  "ot-search",
+ "ot-session-import",
  "ot-store",
  "ot-terminal",
  "ot-textgen",
@@ -5345,6 +5346,20 @@ dependencies = [
  "tower",
  "tracing",
  "url",
+]
+
+[[package]]
+name = "ot-session-import"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "ot-git",
+ "ot-store",
+ "serde_json",
+ "sqlx",
+ "tempfile",
+ "tokio",
+ "tokio-util",
 ]
 
 [[package]]

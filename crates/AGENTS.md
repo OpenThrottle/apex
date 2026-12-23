@@ -29,6 +29,10 @@ top-level `tests/*.rs` file: each of those is its own test binary (`cargo xtask 
   id, v1 wins for imported rows, v2-created rows are never touched; copies v1's embeddings into the
   search index. A primary checkout that is not a git work tree with the repository's origin is skipped, and a
   second valid primary for one repository becomes a worktree (one primary per repository). Retired at cutover.
+- `session-import`: past sessions of the user's agents as chats (plan 01a29eb2): a `SessionSource` per agent (`id` is
+  the driver id; `find` lists sessions cheaply, `read` turns one into a neutral `Session`) and one shared writer that
+  names no agent. Claude Code's reader is `claude`, Codex's `codex` and Pi's `pi`; `ot import sessions` is a client of otd's `sessionImport.*`. Only ever opens the agents'
+  files for reading.
 - `agents`: typed agent CLI drivers (ADR-20), specified by `fixtures/replays/`: `claude`, `codex`,
   `antigravity` (`agy`), `cursor` (`cursor-agent`), `grok`, `opencode`, `copilot`, `pi`, `goose`, `cline` and `hermes`, registered in `Drivers::standard()`
   and picked by id; each CLI is found on `PATH` or by `OT_CLAUDE_BIN` / `OT_CODEX_BIN` / `OT_AGY_BIN` /

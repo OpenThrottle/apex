@@ -38,6 +38,7 @@ ot-power.workspace = true
 ot-permissions.workspace = true
 ot-schedule.workspace = true
 ot-search.workspace = true
+ot-session-import.workspace = true
 ot-store.workspace = true
 ot-terminal.workspace = true
 ot-textgen.workspace = true

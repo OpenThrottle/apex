@@ -120,6 +120,7 @@ fn SettingsPageBody(view: SettingsView, loops: LoopsView) -> Element {
             match view.page {
                 SettingsPage::General => rsx! { GeneralPage { view, loops } },
                 SettingsPage::Threads => rsx! { ThreadsSection { view: view.threads } },
+                SettingsPage::Import => rsx! { crate::session_import::SessionImportPage { view: view.import } },
                 SettingsPage::Appearance => rsx! { AppearancePage { announcements: view.announcements } },
                 SettingsPage::Terminal => rsx! {
                     ShellSection { view: view.terminal }

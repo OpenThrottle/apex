@@ -183,7 +183,7 @@ Two imports run only when you run them, skip what they already imported, and pri
 
 ```bash
 ot import vibe-kanban <export.zip>    # a Vibe Kanban export, as projects, plans and tasks
-ot import claude-history              # ~/.claude/projects (read-only), as searchable chats
+ot import sessions                    # Claude Code, Codex and Pi sessions (read-only), as searchable, resumable chats
 ```
 
 The rules are in [docs/openthrottle/first-time-onboarding.md](docs/openthrottle/first-time-onboarding.md).

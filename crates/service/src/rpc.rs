@@ -59,13 +59,14 @@ use ot_api::{
     RpcResult, RunSettled, RunTarget, SKILL_USAGE_MAX_DAYS, ScheduleGrantOffer,
     ScheduleListChanged, ScheduleListItem, SchedulePreview, ScheduleRunStarted, ScheduledWorktree,
     ScheduledWorktreeSize, ScreenshotData, SessionActivity, SessionContext, SessionCost,
-    SessionSettings, SessionTarget, SessionToolCall, SettingEntry, SkillCatalog,
-    SkillFileComparison, SkillFolder, SkillUsageDetail, SkillUsageSummary, SourceControlStatus,
-    TerminalForeground, TerminalId, TerminalScreenText, TerminalSearchResult, TerminalSummary,
-    TextGenConfig, TextGenState, TextGenTest, TextGenUpdate, TurnSettings, UsageSummary, Uuid,
-    WakeSetting, WakeSettingUpdate, WorktreeCleanupEntry, WorktreeCleanupEvent, WorktreeRemoval,
-    WorktreeSettingsState, chat_page_limit, chat_turns_limit, cleanup_log_limit, feed_page_limit,
-    id_resolve_limit, item_resolve_ids, plan_page_limit, schedule_runs_limit, skill_calls_limit,
+    SessionImportProgress, SessionImportRequest, SessionImportScan, SessionSettings, SessionTarget,
+    SessionToolCall, SettingEntry, SkillCatalog, SkillFileComparison, SkillFolder,
+    SkillUsageDetail, SkillUsageSummary, SourceControlStatus, TerminalForeground, TerminalId,
+    TerminalScreenText, TerminalSearchResult, TerminalSummary, TextGenConfig, TextGenState,
+    TextGenTest, TextGenUpdate, TurnSettings, UsageSummary, Uuid, WakeSetting, WakeSettingUpdate,
+    WorktreeCleanupEntry, WorktreeCleanupEvent, WorktreeRemoval, WorktreeSettingsState,
+    chat_page_limit, chat_turns_limit, cleanup_log_limit, feed_page_limit, id_resolve_limit,
+    item_resolve_ids, plan_page_limit, schedule_runs_limit, skill_calls_limit,
 };
 use ot_api::{
     ComposerDraft, ComposerDraftItem, ComposerDraftTarget, ComposerStash, ComposerStashContent,
@@ -775,12 +776,12 @@ impl Service {
         given: TurnSettings,
         fallback: Option<&Chat>,
     ) -> RpcResult<ChatSettings> {
-        // A model the chat used may be gone from a driver whose models are discovered (a local
-        // model that was removed). Unless the caller names one, the turn runs on the default
+        // A model the chat used may be gone from a driver's list: a local model that was removed,
+        // or the model an imported session ran on that this driver does not offer under that id.
+        // Unless the caller names one, the turn runs on the default
         // instead and says so, rather than being refused.
         let carried = fallback.and_then(|chat| chat.model.clone());
         let gone = given.model.is_none()
-            && caps.id == ot_agents::local::ID
             && !caps.models.is_empty()
             && carried
                 .as_ref()
@@ -1334,6 +1335,34 @@ impl OtApiServer for Service {
         // A phone must never open, close or re-point the door it came in by.
         self.local_only("change phone access")?;
         Ok(self.phone.update(self, update).await?)
+    }
+
+    async fn session_import_scan(&self) -> RpcResult<SessionImportScan> {
+        self.local_only("scan the agents' sessions")?;
+        Ok(Service::session_import_scan(self).await?)
+    }
+
+    async fn session_import_start(
+        &self,
+        request: SessionImportRequest,
+    ) -> RpcResult<SessionImportProgress> {
+        self.local_only("import the agents' sessions")?;
+        Ok(Service::session_import_start(self, request).await?)
+    }
+
+    async fn session_import_progress(&self) -> RpcResult<SessionImportProgress> {
+        self.local_only("read the session import")?;
+        Ok(Service::session_import_progress(self).await?)
+    }
+
+    async fn session_import_cancel(&self) -> RpcResult<SessionImportProgress> {
+        self.local_only("cancel the session import")?;
+        Ok(Service::session_import_cancel(self).await?)
+    }
+
+    async fn session_import_dismiss_card(&self) -> RpcResult<()> {
+        self.local_only("dismiss the import card")?;
+        Ok(Service::session_import_dismiss_card(self)?)
     }
 
     async fn wake_get(&self) -> RpcResult<WakeSetting> {

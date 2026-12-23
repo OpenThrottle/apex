@@ -573,6 +573,9 @@ fn Pane(
             pane_maximized,
         }
         ConnectionRow { problem: view.problem.clone(), connection: view.connection.clone() }
+        if let Some(card) = view.import_card.clone().filter(|_| !matches!(view.screen, ScreenView::Settings { .. })) {
+            crate::session_import::SessionImportCard { card }
+        }
         div { class: "{content_class}", "data-pan": "",
             match view.screen {
                 ScreenView::Plans { view } => rsx! { plans::PlansScreen { view, loops } },
