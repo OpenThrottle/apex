@@ -8,6 +8,7 @@ use std::net::SocketAddr;
 
 use serde::{Deserialize, Serialize};
 
+use crate::endpoints::{Endpoint, TailscaleStatus};
 use crate::pairing::is_valid_address;
 
 /// The address phone access binds when none was chosen: every interface, port 7420.
@@ -30,6 +31,13 @@ pub struct PhoneAccess {
     /// The addresses a new pairing code carries, while listening.
     #[serde(default)]
     pub addresses: Vec<String>,
+    /// The same addresses with the kind of route each is, best first (plan 01a2a1cb, R7).
+    #[serde(default)]
+    pub endpoints: Vec<Endpoint>,
+    /// Tailscale on the daemon's machine, as of this call: not installed, logged out, stopped or up
+    /// (R6). `None` while phone access is off, since nothing was looked up.
+    #[serde(default)]
+    pub tailscale: Option<TailscaleStatus>,
     /// The certificate fingerprint phones pin, while listening.
     #[serde(default)]
     pub fingerprint: Option<String>,
@@ -50,6 +58,8 @@ impl Default for PhoneAccess {
             advertise: Vec::new(),
             listening: None,
             addresses: Vec::new(),
+            endpoints: Vec::new(),
+            tailscale: None,
             fingerprint: None,
             fixed_by: None,
             error: None,

@@ -133,7 +133,7 @@ pub use clone::{
 };
 pub use cron::{CronError, CronFields};
 pub use data_dir::{DATA_DIR_RELATIVE, data_dir};
-pub use device::Device;
+pub use device::{Device, DevicePreset, DeviceScope, DeviceScopes};
 pub use feedback::{FEEDBACK_REPO, FeedbackKind, FiledFeedback, NewFeedback};
 pub use forge::{ForgeKind, ForgeKindParseError, forge_kind_for_host};
 pub use goal::{
@@ -263,9 +263,9 @@ pub use schedule::{
 pub use search::{SearchHit, SearchMode, SearchResults, SearchSource, SearchSourceParseError};
 pub use session::WorkSession;
 pub use settings::{
-    DEFAULT_SHELL_ARGS, FORGE_KINDS, ResolvedSetting, SettingError, SettingKey, SettingType,
-    allowed_sites, host_mappings, loop_slots, normalize_site, resolve_setting, shell_args,
-    site_allowed,
+    DEFAULT_HOST_WEIGHT, DEFAULT_SHELL_ARGS, FORGE_KINDS, HOST_WEIGHT_SELF, MAX_HOST_WEIGHT,
+    ResolvedSetting, SettingError, SettingKey, SettingType, allowed_sites, host_mappings,
+    loop_slots, normalize_site, resolve_setting, shell_args, site_allowed,
 };
 pub use skill::{
     HiddenSkill, SKILL_NAME_MAX, SkillName, SkillNameError, SkillRepositoryOverride, SkillScope,

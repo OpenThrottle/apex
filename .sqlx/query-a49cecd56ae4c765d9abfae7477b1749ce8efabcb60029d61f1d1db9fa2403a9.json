@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT OR REPLACE INTO machine_offers (device_id, machine_id, accepted, decided_at)\n             VALUES (?1, ?2, ?3, ?4)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "a49cecd56ae4c765d9abfae7477b1749ce8efabcb60029d61f1d1db9fa2403a9"
+}

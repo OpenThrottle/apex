@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT id, name, created_at, last_seen_at FROM devices ORDER BY created_at, id",
+  "query": "SELECT id, name, created_at, last_seen_at, scopes FROM devices WHERE id = ?1",
   "describe": {
     "columns": [
       {
@@ -46,17 +46,29 @@
             "name": "last_seen_at"
           }
         }
+      },
+      {
+        "name": "scopes",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "devices",
+            "name": "scopes"
+          }
+        }
       }
     ],
     "parameters": {
-      "Right": 0
+      "Right": 1
     },
     "nullable": [
       false,
       false,
       false,
-      true
+      true,
+      false
     ]
   },
-  "hash": "a28b9b7e223f14a036bc4f5820e923529cee94be3f3fbeb2064c890e90e0bee0"
+  "hash": "7ec558df753b77ad443f7f9c6d92e516be38904f3ef220d0ed1ba6c7e2063882"
 }

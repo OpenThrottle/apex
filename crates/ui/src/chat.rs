@@ -27,6 +27,7 @@ use crate::cite::CiteLayer;
 use crate::common::{Banner, Dot, Empty, Icon, Pill, send, tone as tone_class};
 use crate::composer::ICON_DOCUMENT;
 use crate::composer::{AttachmentThumb, Composer};
+use crate::continue_on::ContinueOnDialog;
 use crate::file_icon::FileIcon;
 use crate::front::InFront;
 use crate::goal::GoalStrip;
@@ -206,6 +207,9 @@ pub fn ChatScreen(view: ChatView, online: bool) -> Element {
             if let Some(attach) = &view.attach_visual {
                 AttachVisualDialog { view: attach.clone() }
             }
+            if let Some(picker) = &view.continue_on {
+                ContinueOnDialog { view: picker.clone() }
+            }
         }
     }
 }
@@ -260,6 +264,19 @@ pub(crate) fn ThreadFoot(
         // Keyed by chat, so switching chats starts the composer's typing state afresh.
         if let Some(bar) = &view.native_subagent {
             NativeSubagentBar { bar: bar.clone() }
+        } else if let Some(bar) = &view.continued {
+            // Moved to another machine: read-only here, with a way to the new thread.
+            div { class: "archived-bar continued-bar", role: "status",
+                span { class: "archived-bar-text", "{bar.message}" }
+                button {
+                    class: "btn primary",
+                    onclick: {
+                        let url = bar.url.clone();
+                        move |_| send(Intent::OpenLink { url: url.clone() })
+                    },
+                    "{bar.link_label}"
+                }
+            }
         } else if let Some(bar) = &view.history_only {
             div { class: "archived-bar history-only-bar", role: "status",
                 span { class: "archived-bar-text", "{bar.message}" }

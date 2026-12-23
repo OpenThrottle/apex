@@ -3,7 +3,7 @@
 //! This layer never sees a token, only the hash of its secret half; deciding whether a presented
 //! token matches is the service's job.
 
-use ot_api::domain::{Device, DeviceId, UnixMillis};
+use ot_api::domain::{Device, DeviceId, DeviceScopes, UnixMillis};
 
 use crate::{Store, StoreError};
 
@@ -16,6 +16,7 @@ struct DeviceRow {
     name: String,
     created_at: i64,
     last_seen_at: Option<i64>,
+    scopes: String,
 }
 
 impl TryFrom<DeviceRow> for Device {
@@ -27,6 +28,9 @@ impl TryFrom<DeviceRow> for Device {
             name: row.name,
             created_at: UnixMillis(row.created_at),
             last_seen_at: row.last_seen_at.map(UnixMillis),
+            scopes: DeviceScopes::from_csv(&row.scopes).ok_or_else(|| {
+                StoreError::corrupt(format!("unknown device scopes {:?}", row.scopes))
+            })?,
         })
     }
 }
@@ -39,15 +43,18 @@ impl Store {
         id: DeviceId,
         name: &str,
         token_hash: &str,
+        scopes: DeviceScopes,
     ) -> Result<Device, StoreError> {
         let id_text = id.to_string();
         let now = UnixMillis::now().0;
+        let scopes_text = scopes.to_csv();
         sqlx::query!(
-            "INSERT INTO devices (id, name, token_hash, created_at) VALUES (?1, ?2, ?3, ?4)",
+            "INSERT INTO devices (id, name, token_hash, created_at, scopes) VALUES (?1, ?2, ?3, ?4, ?5)",
             id_text,
             name,
             token_hash,
             now,
+            scopes_text,
         )
         .execute(&self.pool)
         .await?;
@@ -56,6 +63,7 @@ impl Store {
             name: name.to_owned(),
             created_at: UnixMillis(now),
             last_seen_at: None,
+            scopes,
         })
     }
 
@@ -63,7 +71,7 @@ impl Store {
     pub async fn list_devices(&self) -> Result<Vec<Device>, StoreError> {
         sqlx::query_as!(
             DeviceRow,
-            "SELECT id, name, created_at, last_seen_at FROM devices ORDER BY created_at, id"
+            "SELECT id, name, created_at, last_seen_at, scopes FROM devices ORDER BY created_at, id"
         )
         .fetch_all(&self.pool)
         .await?
@@ -77,7 +85,7 @@ impl Store {
         let id = id.to_string();
         sqlx::query_as!(
             DeviceRow,
-            "SELECT id, name, created_at, last_seen_at FROM devices WHERE id = ?1",
+            "SELECT id, name, created_at, last_seen_at, scopes FROM devices WHERE id = ?1",
             id
         )
         .fetch_optional(&self.pool)
@@ -121,9 +129,35 @@ impl Store {
         Ok(())
     }
 
+    /// Replace a device's scopes. Returns whether it is still paired.
+    pub async fn set_device_scopes(
+        &self,
+        id: DeviceId,
+        scopes: DeviceScopes,
+    ) -> Result<bool, StoreError> {
+        let id = id.to_string();
+        let scopes = scopes.to_csv();
+        let done = sqlx::query!("UPDATE devices SET scopes = ?2 WHERE id = ?1", id, scopes)
+            .execute(&self.pool)
+            .await?;
+        Ok(done.rows_affected() > 0)
+    }
+
+    /// Rename a device. Returns whether it is still paired.
+    pub async fn rename_device(&self, id: DeviceId, name: &str) -> Result<bool, StoreError> {
+        let id = id.to_string();
+        let done = sqlx::query!("UPDATE devices SET name = ?2 WHERE id = ?1", id, name)
+            .execute(&self.pool)
+            .await?;
+        Ok(done.rows_affected() > 0)
+    }
+
     /// Revoke a device by deleting it. Returns whether it was paired.
     pub async fn delete_device(&self, id: DeviceId) -> Result<bool, StoreError> {
         let id = id.to_string();
+        sqlx::query!("DELETE FROM machine_offers WHERE device_id = ?1", id)
+            .execute(&self.pool)
+            .await?;
         let done = sqlx::query!("DELETE FROM devices WHERE id = ?1", id)
             .execute(&self.pool)
             .await?;

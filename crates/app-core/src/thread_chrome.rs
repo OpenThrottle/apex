@@ -146,6 +146,8 @@ pub struct ToolbarInput<'a> {
     pub can_regenerate_title: bool,
     /// A new title is being written.
     pub regenerating_title: bool,
+    /// Offer "Continue on another machine…": an idle thread and a linked machine.
+    pub can_continue_on: bool,
     /// How much of a turn's work threads show: the view menu's choice.
     pub visibility: ActivityVisibility,
 }
@@ -268,6 +270,15 @@ pub fn toolbar(input: &ToolbarInput<'_>) -> RouteToolbarView {
         regenerate = regenerate.disabled("Needs a finished turn");
     }
     more.push(regenerate);
+    // Only while it can run: no entry for a running thread or with no linked machine.
+    if input.can_continue_on {
+        more.push(ToolbarActionView::new(
+            crate::continue_on::LABEL,
+            Intent::ContinueOn {
+                input: crate::continue_on::ContinueOnInput::Open,
+            },
+        ));
+    }
     more.push(ToolbarActionView::new(
         RowAction::AddToContext.label(),
         Intent::ChatRowAction {
@@ -686,7 +697,25 @@ mod tests {
             archived: false,
             can_regenerate_title: true,
             regenerating_title: false,
+            can_continue_on: false,
         }
+    }
+
+    #[test]
+    fn continue_on_another_machine_is_in_the_menu_only_when_offered() {
+        let changes = ChangesView::default();
+        let repos = ThreadRepositoriesView::default();
+        let mut i = input(&changes, &repos, &[]);
+        let has = |i: &ToolbarInput<'_>| {
+            toolbar(i)
+                .more
+                .iter()
+                .any(|a| a.label == crate::continue_on::LABEL)
+        };
+        // A running thread, or no linked machine, is `can_continue_on: false`.
+        assert!(!has(&i));
+        i.can_continue_on = true;
+        assert!(has(&i));
     }
 
     #[test]

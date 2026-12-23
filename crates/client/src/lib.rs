@@ -13,7 +13,7 @@
 use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use jsonrpsee::async_client::ClientBuilder;
 use jsonrpsee::client_transport::ws::{Url, WsHandshakeError, WsTransportClientBuilder};
@@ -26,39 +26,49 @@ use subtle::ConstantTimeEq;
 use tokio::net::{TcpStream, UnixStream};
 use tokio_rustls::TlsConnector;
 
+pub mod access;
+mod endpoints;
+pub mod identity;
 pub mod machines;
+pub mod relay;
+pub mod route;
+#[cfg(test)]
+mod tailnet_tests;
+mod trace;
 mod tunnel;
 mod wait;
 
+pub use endpoints::{fresh_addresses, store_addresses};
 pub use jsonrpsee::async_client::Client;
 pub use jsonrpsee::core::ClientError;
 pub use jsonrpsee::core::client::Subscription;
 pub use ot_api::{
-    AGENT_PATH, AGENT_TOKEN_ENV, AgentSessionChange, AgentWork, AllowedCommandGrant,
-    AttachmentData, BROWSER_GRANT_ENV, Base64Bytes, BrowserAgentOwner, BrowserAgentPresence,
-    BrowserAgentTab, BrowserAgentTabReport, BrowserAgentTabs, BrowserCaptured, BrowserColorScheme,
-    BrowserFound, BrowserImportSite, BrowserImportSites, BrowserImportSource, BrowserImported,
-    BrowserInput, BrowserInstall, BrowserKeyKind, BrowserLocation, BrowserMouseButton,
-    BrowserMouseKind, BrowserOpened, BrowserPickAction, BrowserPickHover, BrowserPicked,
-    BrowserPickedElement, BrowserProfile, BrowserRecording, BrowserRecordingStarted, BrowserStatus,
-    BrowserTab, BrowserTabLive, BrowserTabStream, BrowserTabs, BrowserViewport, CHAT_FILE_TEXT_MAX,
-    CHAT_PAGE_DEFAULT, CHAT_PAGE_MAX, CHAT_TURNS_DEFAULT, CHAT_TURNS_MAX, CHECKOUT_FILES_MAX,
-    CHILD_STARTED_EVENT, CLEANUP_LOG_DEFAULT, CLEANUP_LOG_MAX, CatalogSkill, ChainDetail,
-    ChainItem, ChainPlan, ChainSettingsPatch, ChainTreeRow, Change, ChangesBase, ChatAppCall,
-    ChatAppResolution, ChatAppResource, ChatChanges, ChatCommit, ChatCommits, ChatFileChunk,
-    ChatFileContent, ChatFileEntry, ChatFileList, ChatFileWritten, ChatSent, ChatSession,
-    ChatStreamEvent, ChatTurnEvents, ChatTurnsPage, CheckoutFiles, CheckoutProblem, ChildStarted,
-    CleanupAction, CleanupPolicy, CommitsScope, CommittedChange, ComposerDraft, ComposerDraftEntry,
+    AGENT_PATH, AGENT_TOKEN_ENV, AccessOutcome, AccessRequest, AccessTicket, AgentSessionChange,
+    AgentWork, AllowedCommandGrant, AttachmentData, BROWSER_GRANT_ENV, Base64Bytes,
+    BrowserAgentOwner, BrowserAgentPresence, BrowserAgentTab, BrowserAgentTabReport,
+    BrowserAgentTabs, BrowserCaptured, BrowserColorScheme, BrowserFound, BrowserImportSite,
+    BrowserImportSites, BrowserImportSource, BrowserImported, BrowserInput, BrowserInstall,
+    BrowserKeyKind, BrowserLocation, BrowserMouseButton, BrowserMouseKind, BrowserOpened,
+    BrowserPickAction, BrowserPickHover, BrowserPicked, BrowserPickedElement, BrowserProfile,
+    BrowserRecording, BrowserRecordingStarted, BrowserStatus, BrowserTab, BrowserTabLive,
+    BrowserTabStream, BrowserTabs, BrowserViewport, CHAT_FILE_TEXT_MAX, CHAT_PAGE_DEFAULT,
+    CHAT_PAGE_MAX, CHAT_TURNS_DEFAULT, CHAT_TURNS_MAX, CHECKOUT_FILES_MAX, CHILD_STARTED_EVENT,
+    CLEANUP_LOG_DEFAULT, CLEANUP_LOG_MAX, CatalogSkill, ChainDetail, ChainItem, ChainPlan,
+    ChainSettingsPatch, ChainTreeRow, Change, ChangesBase, ChatAppCall, ChatAppResolution,
+    ChatAppResource, ChatChanges, ChatCommit, ChatCommits, ChatFileChunk, ChatFileContent,
+    ChatFileEntry, ChatFileList, ChatFileWritten, ChatSent, ChatSession, ChatStreamEvent,
+    ChatTurnEvents, ChatTurnsPage, CheckoutFiles, CheckoutProblem, ChildStarted, CleanupAction,
+    CleanupPolicy, CommitsScope, CommittedChange, ComposerDraft, ComposerDraftEntry,
     ComposerDraftItem, ComposerDraftTarget, ComposerStash, ComposerStashContent, Conflict,
     ContextImage, ContextItemSummary, ContextSourceSummary, Cursor, DEFAULT_PHONE_BIND, DaemonInfo,
     DelegateTarget, DelegatedItem, DelegatedWork, DiffHunk, DiffLine, DiffLineKind, DirectoryEntry,
     DirectoryListing, DiscoveredSkill, DraftContext, DraftMarkup, DraftMarkupEntry, EditFromResult,
-    EntityChanged, FEED_PAGE_DEFAULT, FEED_PAGE_MAX, FeedEvent, FeedItem, FeedKind, FeedPage,
-    FieldError, FileChangeKind, FileDiff, FileKind, FileMatch, FileSearchParams, FileSearchResult,
-    ForgeAuth, ForgeCredentialStatus, ForgeCredentialUpdate, ForgeRow, GitActionError,
-    GitActionStep, ITEM_RESOLVE_MAX, IdMatch, InputKind, IssueCredentialStatus,
-    IssueCredentialUpdate, IssueList, IssuedAgentClient, IssuesStatus, KeptWorktree,
-    LocalEndpointConfig, LocalEndpointKey, LocalEndpointKind, LocalEndpointPreset,
+    Endpoint, EndpointKind, Endpoints, EntityChanged, FEED_PAGE_DEFAULT, FEED_PAGE_MAX, FeedEvent,
+    FeedItem, FeedKind, FeedPage, FieldError, FileChangeKind, FileDiff, FileKind, FileMatch,
+    FileSearchParams, FileSearchResult, ForgeAuth, ForgeCredentialStatus, ForgeCredentialUpdate,
+    ForgeRow, GitActionError, GitActionStep, ITEM_RESOLVE_MAX, IdMatch, InputKind,
+    IssueCredentialStatus, IssueCredentialUpdate, IssueList, IssuedAgentClient, IssuesStatus,
+    KeptWorktree, LocalEndpointConfig, LocalEndpointKey, LocalEndpointKind, LocalEndpointPreset,
     LocalEndpointState, LocalEndpointUpdate, LocalModelsTest, LoopChildren, LoopDelegated,
     LoopItem, LoopSettingsPatch, LoopStartOutcome, LoopStartResult, LoopStarted, LoopsOverview,
     MAX_COMPOSER_STASHES, MAX_RPC_MESSAGE_BYTES, MAX_RUNNING_SHELLS, Mark, MarkColor, MarkShape,
@@ -71,22 +81,23 @@ pub use ot_api::{
     PairingPayload, PathInfo, PathSource, PathUpdate, PayloadError, Permission, PermissionState,
     PermissionStatus, PhoneAccess, PhoneAccessUpdate, PlanActivity, PlanContext, PlanPage,
     ProjectAvatar, ProjectSummary, PrunedBranch, PushConfirmation, RECENT_LOOPS_DEFAULT,
-    RECENT_LOOPS_MAX, RECENT_PROMPTS, RemovedScheduledWorktree, RepoActionResult, RepoChanges,
-    RepoDiff, RepositoryActivity, RepositoryGrantOffer, RepositoryOverrides, RepositorySkills,
-    Resolved, ResolvedItem, ResolvedKind, RewindConfirm, RewindPreview, RewindRepo, RewindResult,
-    RewoundRepo, RunSettled, RunTarget, RunTargetSource, SCHEDULE_RECENT_RUNS, SKILL_CALLS_DEFAULT,
-    SKILL_CALLS_MAX, SKILL_DEPTH_MAX, SKILL_FILE_MAX_BYTES, SKILL_FILES_MAX,
-    SKILL_USAGE_DEFAULT_DAYS, SKILL_USAGE_MAX_DAYS, STATIC_PATH, ScheduleField, ScheduleGrantOffer,
-    ScheduleGrantScope, ScheduleListChanged, ScheduleListItem, SchedulePreview, ScheduleRunStarted,
-    ScheduledWorktree, ScheduledWorktreeSize, ScheduledWorktreeState, ScheduledWorktreeSummary,
-    ScreenshotData, SessionActivity, SessionContext, SessionCost, SessionSettings, SessionTarget,
-    SessionToolCall, SettingEntry, ShadowKind, ShellFailure, ShellShadow, ShipMessages,
-    SkillCatalog, SkillCopy, SkillCopyDifference, SkillDifferences, SkillEntry, SkillFileBody,
-    SkillFileComparison, SkillFileContent, SkillFileDifference, SkillFileEntry, SkillFolder,
-    SkillFrontmatterField, SkillLineDifference, SkillSource, SkillUsageDetail, SkillUsageSummary,
-    SourceControlStatus, TASK_BY_CATEGORY_DEFAULT, TASK_BY_CATEGORY_MAX,
-    TERMINAL_FOREGROUND_IGNORED, TERMINAL_READ_MAX_SCROLLBACK, TERMINAL_SEARCH_MAX_MATCHES,
-    TUNNEL_PATH, TaskChanges, TaskCommit, TaskReview, TaskStatusChanged, TerminalEvent,
+    RECENT_LOOPS_MAX, RECENT_PROMPTS, RelayAccess, RelayUpdate, RemovedScheduledWorktree,
+    RepoActionResult, RepoChanges, RepoDiff, RepositoryActivity, RepositoryGrantOffer,
+    RepositoryOverrides, RepositorySkills, Resolved, ResolvedItem, ResolvedKind, RewindConfirm,
+    RewindPreview, RewindRepo, RewindResult, RewoundRepo, RunSettled, RunTarget, RunTargetSource,
+    SCHEDULE_RECENT_RUNS, SKILL_CALLS_DEFAULT, SKILL_CALLS_MAX, SKILL_DEPTH_MAX,
+    SKILL_FILE_MAX_BYTES, SKILL_FILES_MAX, SKILL_USAGE_DEFAULT_DAYS, SKILL_USAGE_MAX_DAYS,
+    STATIC_PATH, ScheduleField, ScheduleGrantOffer, ScheduleGrantScope, ScheduleListChanged,
+    ScheduleListItem, SchedulePreview, ScheduleRunStarted, ScheduledWorktree,
+    ScheduledWorktreeSize, ScheduledWorktreeState, ScheduledWorktreeSummary, ScreenshotData,
+    SessionActivity, SessionContext, SessionCost, SessionSettings, SessionTarget, SessionToolCall,
+    SettingEntry, ShadowKind, ShellFailure, ShellShadow, ShipMessages, SkillCatalog, SkillCopy,
+    SkillCopyDifference, SkillDifferences, SkillEntry, SkillFileBody, SkillFileComparison,
+    SkillFileContent, SkillFileDifference, SkillFileEntry, SkillFolder, SkillFrontmatterField,
+    SkillLineDifference, SkillSource, SkillUsageDetail, SkillUsageSummary, SourceControlStatus,
+    TASK_BY_CATEGORY_DEFAULT, TASK_BY_CATEGORY_MAX, TERMINAL_FOREGROUND_IGNORED,
+    TERMINAL_READ_MAX_SCROLLBACK, TERMINAL_SEARCH_MAX_MATCHES, TUNNEL_PATH, TailscaleState,
+    TailscaleStatus, TaskChanges, TaskCommit, TaskReview, TaskStatusChanged, TerminalEvent,
     TerminalExit, TerminalForeground, TerminalId, TerminalKind, TerminalOutput, TerminalScreenText,
     TerminalSearchMatch, TerminalSearchResult, TerminalStatus, TerminalSummary, TextGenConfig,
     TextGenKey, TextGenMode, TextGenProvider, TextGenState, TextGenTest, TextGenUpdate,
@@ -98,10 +109,19 @@ pub use ot_api::{
     schedule_runs_limit, skill_calls_limit, summarize_scheduled_worktrees,
 };
 pub use ot_api::{
+    ChatContinuation, ContinuationDirection, ContinueResult, ContinueTarget, ReceivedChat,
+};
+pub use ot_api::{Environment, SshStep, SshTest, clean_name};
+pub use ot_api::{
+    LinkState, LinkedMachine, LocalToken, MachineCredentials, MachineGrant, MachineOffer,
+    OfferResult, PendingLink, clean_machine_name, machine_name_from,
+};
+pub use ot_api::{
     SessionImportProgress, SessionImportRequest, SessionImportRow, SessionImportRowKind,
     SessionImportScan, SessionImportSkip, SessionImportSourceCount, SessionImportState,
 };
-pub use tunnel::{PreviewTunnel, TunnelEndpoint, open_preview_tunnel};
+pub use trace::{Attempt, Cause, Stage, StageFailure, StageRecord, best, check_api};
+pub use tunnel::{PreviewTunnel, TunnelEndpoint, open_port_forward, open_preview_tunnel};
 pub use wait::{ChatWait, PendingInput, WaitError, pending_input, reply_text, wait_for_chat};
 
 /// How long reaching a daemon over TCP (connect, TLS, WebSocket upgrade) may take before giving
@@ -122,6 +142,9 @@ pub enum ConnectError {
     Handshake(#[from] WsHandshakeError),
     #[error("timed out reaching the daemon at {0}")]
     Timeout(String),
+    /// The daemon answered but will not carry this: the reason it gave.
+    #[error("{0}")]
+    Refused(String),
 }
 
 impl ConnectError {
@@ -193,6 +216,16 @@ pub async fn connect_pairing(address: &str, fingerprint: &str) -> Result<Client,
     pinned(address, fingerprint, PAIR_PATH, None).await
 }
 
+/// [`connect_pairing`], saying how each stage went.
+pub async fn connect_pairing_traced(
+    address: &str,
+    fingerprint: &str,
+) -> (Result<Client, ConnectError>, Attempt) {
+    let mut attempt = Attempt::new(address);
+    let result = pinned_traced(address, fingerprint, PAIR_PATH, None, &mut attempt).await;
+    (result, attempt)
+}
+
 /// Connect over TCP to a [`SocketAddr`]; see [`connect_tcp`].
 pub async fn connect_socket_addr(
     addr: SocketAddr,
@@ -208,24 +241,440 @@ async fn pinned(
     path: &str,
     headers: Option<http::HeaderMap>,
 ) -> Result<Client, ConnectError> {
-    let connector = pinned_connector(fingerprint)?;
-    let attempt = async {
-        let tcp = TcpStream::connect(address)
-            .await
-            .map_err(|err| ConnectError::Io(address.to_owned(), err))?;
-        let _ = tcp.set_nodelay(true);
-        // The name is never checked (the pin is), but the handshake needs one to send.
-        let name = ServerName::try_from("localhost")
-            .map_err(|err| ConnectError::Io(address.to_owned(), std::io::Error::other(err)))?;
-        let tls = connector
-            .connect(name, tcp)
-            .await
-            .map_err(|err| ConnectError::Tls(address.to_owned(), err))?;
-        over(tls, path, headers).await
+    pinned_traced(
+        address,
+        fingerprint,
+        path,
+        headers,
+        &mut Attempt::new(address),
+    )
+    .await
+}
+
+/// Connect over TCP+TLS to `address` as the device that holds `token`, and say how each stage
+/// went: resolve, connect, TLS and auth (plan 01a2a1cb, R8). The record holds no token.
+pub async fn connect_tcp_traced(
+    address: &str,
+    fingerprint: &str,
+    token: &str,
+) -> (Result<Client, ConnectError>, Attempt) {
+    let mut attempt = Attempt::new(address);
+    let result = match bearer(token, address) {
+        Ok(headers) => pinned_traced(address, fingerprint, "/", Some(headers), &mut attempt).await,
+        Err(err) => {
+            attempt.failed(Stage::Auth, Duration::ZERO, Cause::Other, err.to_string());
+            Err(err)
+        }
     };
-    tokio::time::timeout(CONNECT_TIMEOUT, attempt)
-        .await
-        .map_err(|_| ConnectError::Timeout(address.to_owned()))?
+    (result, attempt.redacted(token))
+}
+
+/// Connect through the relay at `address` (`wss://<relay>/c/<account>`): the relay carries the
+/// bytes of a TLS session with the daemon, pinned to `fingerprint` exactly as on any route, and
+/// the token is checked by the daemon (plan 01a2a1cb, R2). The relay sees only ciphertext.
+pub async fn connect_relay_traced(
+    address: &str,
+    fingerprint: &str,
+    token: &str,
+) -> (Result<Client, ConnectError>, Attempt) {
+    let mut attempt = Attempt::new(address);
+    let result = match bearer(token, address) {
+        Ok(headers) => relayed(address, fingerprint, "/", Some(headers), &mut attempt).await,
+        Err(err) => {
+            attempt.failed(Stage::Auth, Duration::ZERO, Cause::Other, err.to_string());
+            Err(err)
+        }
+    };
+    (result, attempt.redacted(token))
+}
+
+/// [`connect_relay_traced`] for the pairing exchange.
+pub async fn connect_relay_pairing_traced(
+    address: &str,
+    fingerprint: &str,
+) -> (Result<Client, ConnectError>, Attempt) {
+    let mut attempt = Attempt::new(address);
+    let result = relayed(address, fingerprint, PAIR_PATH, None, &mut attempt).await;
+    (result, attempt)
+}
+
+async fn relayed(
+    address: &str,
+    fingerprint: &str,
+    path: &str,
+    headers: Option<http::HeaderMap>,
+    attempt: &mut Attempt,
+) -> Result<Client, ConnectError> {
+    let (connector, _) = match pinned_connector_with(fingerprint, None) {
+        Ok(found) => found,
+        Err(err) => {
+            attempt.failed(Stage::Tls, Duration::ZERO, Cause::Other, err.to_string());
+            return Err(err);
+        }
+    };
+    let deadline = tokio::time::Instant::now() + CONNECT_TIMEOUT;
+    // The relay itself: its name, TCP, its own certificate and the WebSocket upgrade.
+    let started = Instant::now();
+    let socket = match relay::dial(address, CONNECT_TIMEOUT).await {
+        Ok(socket) => socket,
+        Err(err) => {
+            let cause = if err.rejected() {
+                Cause::Rejected
+            } else {
+                match &err {
+                    relay::DialError::Io(io) => trace::connect_cause(io),
+                    _ => Cause::Unreachable,
+                }
+            };
+            attempt.failed(Stage::Relay, started.elapsed(), cause, err.to_string());
+            return Err(ConnectError::Io(
+                address.to_owned(),
+                std::io::Error::other(err.to_string()),
+            ));
+        }
+    };
+    attempt.passed(Stage::Relay, started.elapsed());
+    let (io, heard) = relay::into_io_tracked(socket);
+    // The same pinned handshake as anywhere: the relay cannot take part in it.
+    let name = ServerName::try_from("localhost".to_owned())
+        .map_err(|err| ConnectError::Io(address.to_owned(), std::io::Error::other(err)))?;
+    let started = Instant::now();
+    let tls = match tokio::time::timeout_at(deadline, connector.connect(name, io)).await {
+        Err(_) => {
+            if heard.load(std::sync::atomic::Ordering::SeqCst) {
+                attempt.passed(Stage::RelayPeer, Duration::ZERO);
+                attempt.failed(
+                    Stage::Tls,
+                    started.elapsed(),
+                    Cause::TimedOut,
+                    "the secure handshake through the relay did not finish in time",
+                );
+            } else {
+                attempt.failed(
+                    Stage::RelayPeer,
+                    started.elapsed(),
+                    Cause::TimedOut,
+                    "the relay is up, but nothing answered through it",
+                );
+            }
+            return Err(ConnectError::Timeout(address.to_owned()));
+        }
+        Ok(Err(err)) => {
+            let message = err.to_string();
+            if !heard.load(std::sync::atomic::Ordering::SeqCst) {
+                // The relay closed the stream before a byte came back: it had no Mac to splice to.
+                attempt.failed(
+                    Stage::RelayPeer,
+                    started.elapsed(),
+                    Cause::Unreachable,
+                    "the relay is up, but this Mac is not connected to it",
+                );
+                return Err(ConnectError::Tls(address.to_owned(), err));
+            }
+            attempt.passed(Stage::RelayPeer, Duration::ZERO);
+            let cause = if message.contains(trace::FINGERPRINT_MISMATCH) {
+                Cause::CertificateChanged
+            } else {
+                Cause::TlsFailed
+            };
+            attempt.failed(Stage::Tls, started.elapsed(), cause, message);
+            return Err(ConnectError::Tls(address.to_owned(), err));
+        }
+        Ok(Ok(tls)) => tls,
+    };
+    attempt.passed(Stage::RelayPeer, Duration::ZERO);
+    attempt.passed(Stage::Tls, started.elapsed());
+    let started = Instant::now();
+    match tokio::time::timeout_at(deadline, over(tls, path, headers)).await {
+        Err(_) => {
+            attempt.failed(
+                Stage::Auth,
+                started.elapsed(),
+                Cause::TimedOut,
+                "the daemon did not answer the upgrade in time",
+            );
+            Err(ConnectError::Timeout(address.to_owned()))
+        }
+        Ok(Err(err)) => {
+            attempt.failed(
+                Stage::Auth,
+                started.elapsed(),
+                trace::auth_cause(&err),
+                err.to_string(),
+            );
+            Err(err)
+        }
+        Ok(Ok(client)) => {
+            attempt.passed(Stage::Auth, started.elapsed());
+            Ok(client)
+        }
+    }
+}
+
+/// Connect over the daemon's local Unix socket, recording the connect stage.
+pub async fn connect_unix_traced(path: &Path) -> (Result<Client, ConnectError>, Attempt) {
+    let mut attempt = Attempt::new(path.display().to_string());
+    let started = Instant::now();
+    let stream = match UnixStream::connect(path).await {
+        Ok(stream) => {
+            attempt.passed(Stage::Connect, started.elapsed());
+            stream
+        }
+        Err(err) => {
+            attempt.failed(
+                Stage::Connect,
+                started.elapsed(),
+                trace::connect_cause(&err),
+                err.to_string(),
+            );
+            return (
+                Err(ConnectError::Io(path.display().to_string(), err)),
+                attempt,
+            );
+        }
+    };
+    let started = Instant::now();
+    match over(stream, "/", None).await {
+        Ok(client) => {
+            attempt.passed(Stage::Auth, started.elapsed());
+            (Ok(client), attempt)
+        }
+        Err(err) => {
+            attempt.failed(
+                Stage::Auth,
+                started.elapsed(),
+                trace::auth_cause(&err),
+                err.to_string(),
+            );
+            (Err(err), attempt)
+        }
+    }
+}
+
+async fn pinned_traced(
+    address: &str,
+    fingerprint: &str,
+    path: &str,
+    headers: Option<http::HeaderMap>,
+    attempt: &mut Attempt,
+) -> Result<Client, ConnectError> {
+    pinned_dialed(
+        address,
+        fingerprint,
+        path,
+        headers,
+        attempt,
+        &Dial::default(),
+    )
+    .await
+}
+
+/// How a dial differs from the ordinary one. The default is production; a test sets both fields.
+#[derive(Default)]
+struct Dial {
+    /// What validates a `ts.net` certificate from a public authority; the platform's by default.
+    tailnet: Option<Arc<dyn ServerCertVerifier>>,
+    /// Connect here instead of resolving the address.
+    resolve_to: Option<SocketAddr>,
+}
+
+/// The host of a `host:port` address.
+fn host_of(address: &str) -> &str {
+    address.rsplit_once(':').map_or(address, |(host, _)| host)
+}
+
+/// A MagicDNS name: the one kind of name whose certificate may come from a public authority.
+fn is_tailnet_name(host: &str) -> bool {
+    host.to_ascii_lowercase().ends_with(".ts.net")
+}
+
+async fn pinned_dialed(
+    address: &str,
+    fingerprint: &str,
+    path: &str,
+    headers: Option<http::HeaderMap>,
+    attempt: &mut Attempt,
+    dial: &Dial,
+) -> Result<Client, ConnectError> {
+    let host = host_of(address);
+    let tailnet_name = is_tailnet_name(host);
+    let tailnet = if tailnet_name {
+        match dial.tailnet.clone() {
+            Some(verifier) => Some(verifier),
+            None => match platform_verifier() {
+                Ok(verifier) => Some(verifier),
+                Err(err) => {
+                    attempt.failed(Stage::Tls, Duration::ZERO, Cause::Other, err.to_string());
+                    return Err(err);
+                }
+            },
+        }
+    } else {
+        None
+    };
+    let (connector, pin) = match pinned_connector_with(fingerprint, tailnet) {
+        Ok(found) => found,
+        Err(err) => {
+            attempt.failed(Stage::Tls, Duration::ZERO, Cause::Other, err.to_string());
+            return Err(err);
+        }
+    };
+    let deadline = tokio::time::Instant::now() + CONNECT_TIMEOUT;
+    let io = |err: std::io::Error| ConnectError::Io(address.to_owned(), err);
+
+    // Resolve.
+    let started = Instant::now();
+    let resolved = match dial.resolve_to {
+        Some(fixed) => Ok(Ok(vec![fixed])),
+        None => tokio::time::timeout_at(deadline, tokio::net::lookup_host(address))
+            .await
+            .map(|found| found.map(Iterator::collect)),
+    };
+    let addrs: Vec<SocketAddr> = match resolved {
+        Err(_) => {
+            attempt.failed(
+                Stage::Resolve,
+                started.elapsed(),
+                Cause::TimedOut,
+                "the name did not resolve in time",
+            );
+            return Err(ConnectError::Timeout(address.to_owned()));
+        }
+        Ok(Err(err)) => {
+            attempt.failed(
+                Stage::Resolve,
+                started.elapsed(),
+                Cause::NameNotFound,
+                err.to_string(),
+            );
+            return Err(io(err));
+        }
+        Ok(Ok(found)) => found,
+    };
+    if addrs.is_empty() {
+        attempt.failed(
+            Stage::Resolve,
+            started.elapsed(),
+            Cause::NameNotFound,
+            "the name has no address",
+        );
+        return Err(io(std::io::Error::other("the name has no address")));
+    }
+    attempt.passed(Stage::Resolve, started.elapsed());
+
+    // Connect.
+    let started = Instant::now();
+    let tcp = match tokio::time::timeout_at(deadline, TcpStream::connect(&addrs[..])).await {
+        Err(_) => {
+            attempt.failed(
+                Stage::Connect,
+                started.elapsed(),
+                Cause::TimedOut,
+                "nothing answered in time",
+            );
+            return Err(ConnectError::Timeout(address.to_owned()));
+        }
+        Ok(Err(err)) => {
+            attempt.failed(
+                Stage::Connect,
+                started.elapsed(),
+                trace::connect_cause(&err),
+                err.to_string(),
+            );
+            return Err(io(err));
+        }
+        Ok(Ok(tcp)) => tcp,
+    };
+    attempt.passed(Stage::Connect, started.elapsed());
+    let _ = tcp.set_nodelay(true);
+
+    // TLS. A pinned route never checks the name (the pin is), but the handshake needs one to send.
+    // A MagicDNS name is sent as is: it selects the daemon's `ts.net` certificate.
+    let name = if tailnet_name {
+        ServerName::try_from(host.to_ascii_lowercase())
+    } else {
+        ServerName::try_from("localhost".to_owned())
+    }
+    .map_err(|err| io(std::io::Error::other(err)))?;
+    let started = Instant::now();
+    let mut tls = match tokio::time::timeout_at(deadline, connector.connect(name, tcp)).await {
+        Err(_) => {
+            attempt.failed(
+                Stage::Tls,
+                started.elapsed(),
+                Cause::TimedOut,
+                "the secure handshake did not finish in time",
+            );
+            return Err(ConnectError::Timeout(address.to_owned()));
+        }
+        Ok(Err(err)) => {
+            let message = err.to_string();
+            let cause = if message.contains(trace::FINGERPRINT_MISMATCH) {
+                Cause::CertificateChanged
+            } else {
+                Cause::TlsFailed
+            };
+            attempt.failed(Stage::Tls, started.elapsed(), cause, message);
+            return Err(ConnectError::Tls(address.to_owned(), err));
+        }
+        Ok(Ok(tls)) => tls,
+    };
+    // A certificate that is not the pinned one is a `ts.net` certificate (the verifier let nothing
+    // else through): the daemon must now prove it holds the pinned identity too.
+    let pinned_cert = tls
+        .get_ref()
+        .1
+        .peer_certificates()
+        .and_then(|chain| chain.first())
+        .is_some_and(|cert| bool::from(Sha256::digest(cert.as_ref())[..].ct_eq(&pin)));
+    if !pinned_cert {
+        let proved = tokio::time::timeout_at(deadline, identity::check(&mut tls, &pin)).await;
+        let why = match proved {
+            Ok(Ok(())) => None,
+            Ok(Err(why)) => Some(why),
+            Err(_) => Some("the daemon did not prove its identity in time".to_owned()),
+        };
+        if let Some(why) = why {
+            let cause = if why.contains(trace::FINGERPRINT_MISMATCH) {
+                Cause::CertificateChanged
+            } else {
+                Cause::TlsFailed
+            };
+            attempt.failed(Stage::Tls, started.elapsed(), cause, why.clone());
+            return Err(ConnectError::Tls(
+                address.to_owned(),
+                std::io::Error::other(why),
+            ));
+        }
+    }
+    attempt.passed(Stage::Tls, started.elapsed());
+
+    // Auth: the WebSocket upgrade is where the daemon checks the token.
+    let started = Instant::now();
+    match tokio::time::timeout_at(deadline, over(tls, path, headers)).await {
+        Err(_) => {
+            attempt.failed(
+                Stage::Auth,
+                started.elapsed(),
+                Cause::TimedOut,
+                "the daemon did not answer the upgrade in time",
+            );
+            Err(ConnectError::Timeout(address.to_owned()))
+        }
+        Ok(Err(err)) => {
+            attempt.failed(
+                Stage::Auth,
+                started.elapsed(),
+                trace::auth_cause(&err),
+                err.to_string(),
+            );
+            Err(err)
+        }
+        Ok(Ok(client)) => {
+            attempt.passed(Stage::Auth, started.elapsed());
+            Ok(client)
+        }
+    }
 }
 
 async fn over<S>(
@@ -256,6 +705,22 @@ fn provider() -> Arc<CryptoProvider> {
 }
 
 fn pinned_connector(fingerprint: &str) -> Result<TlsConnector, ConnectError> {
+    pinned_connector_with(fingerprint, None).map(|(connector, _)| connector)
+}
+
+fn platform_verifier() -> Result<Arc<dyn ServerCertVerifier>, ConnectError> {
+    rustls_platform_verifier::Verifier::new(provider())
+        .map(|verifier| Arc::new(verifier) as Arc<dyn ServerCertVerifier>)
+        .map_err(|err| ConnectError::Tls(String::new(), std::io::Error::other(err)))
+}
+
+/// A connector that accepts the pinned certificate, and, given `tailnet`, a certificate that
+/// verifier accepts for the name connected to. The caller then makes the second kind prove the
+/// pinned identity. Also returns the pin as bytes.
+fn pinned_connector_with(
+    fingerprint: &str,
+    tailnet: Option<Arc<dyn ServerCertVerifier>>,
+) -> Result<(TlsConnector, [u8; 32]), ConnectError> {
     let normalized = normalize_fingerprint(fingerprint)
         .ok_or_else(|| ConnectError::Fingerprint(fingerprint.to_owned()))?;
     let mut pin = [0u8; 32];
@@ -268,6 +733,7 @@ fn pinned_connector(fingerprint: &str) -> Result<TlsConnector, ConnectError> {
     let verifier = PinnedVerifier {
         pin,
         algorithms: provider.signature_verification_algorithms,
+        tailnet,
     };
     let config = ClientConfig::builder_with_provider(provider)
         .with_protocol_versions(&[&rustls::version::TLS13])
@@ -275,33 +741,45 @@ fn pinned_connector(fingerprint: &str) -> Result<TlsConnector, ConnectError> {
         .dangerous()
         .with_custom_certificate_verifier(Arc::new(verifier))
         .with_no_client_auth();
-    Ok(TlsConnector::from(Arc::new(config)))
+    Ok((TlsConnector::from(Arc::new(config)), pin))
 }
 
 /// Accepts exactly one certificate, named by the SHA-256 of its DER encoding, and still checks
-/// that the server proves it holds that certificate's key.
-#[derive(Debug)]
+/// that the server proves it holds that certificate's key. On a `ts.net` route it also accepts a
+/// certificate `tailnet` validates for the name connected to (R6, which amends ADR-15); the
+/// connection then has to pass the identity check before it is used.
 struct PinnedVerifier {
     pin: [u8; 32],
     algorithms: WebPkiSupportedAlgorithms,
+    tailnet: Option<Arc<dyn ServerCertVerifier>>,
+}
+
+impl std::fmt::Debug for PinnedVerifier {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PinnedVerifier").finish_non_exhaustive()
+    }
 }
 
 impl ServerCertVerifier for PinnedVerifier {
     fn verify_server_cert(
         &self,
         end_entity: &CertificateDer<'_>,
-        _intermediates: &[CertificateDer<'_>],
-        _server_name: &ServerName<'_>,
-        _ocsp_response: &[u8],
-        _now: UnixTime,
+        intermediates: &[CertificateDer<'_>],
+        server_name: &ServerName<'_>,
+        ocsp_response: &[u8],
+        now: UnixTime,
     ) -> Result<ServerCertVerified, rustls::Error> {
         let seen = Sha256::digest(end_entity.as_ref());
         if bool::from(seen[..].ct_eq(&self.pin)) {
             Ok(ServerCertVerified::assertion())
+        } else if let Some(tailnet) = &self.tailnet {
+            // Valid for exactly the name sent, or refused.
+            tailnet.verify_server_cert(end_entity, intermediates, server_name, ocsp_response, now)
         } else {
-            Err(rustls::Error::General(
-                "the daemon's certificate does not match the pinned fingerprint".to_owned(),
-            ))
+            Err(rustls::Error::General(format!(
+                "the daemon's certificate {}",
+                trace::FINGERPRINT_MISMATCH
+            )))
         }
     }
 
@@ -350,5 +828,31 @@ pub async fn read_chat_file_bytes<C: OtApiClient + Sync>(
         if done {
             return Ok(bytes);
         }
+    }
+}
+
+#[cfg(test)]
+mod trace_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_refused_port_fails_at_connect_after_resolving() {
+        // A port that was just free and has nobody listening.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let address = listener.local_addr().expect("addr").to_string();
+        drop(listener);
+        let fingerprint = "00".repeat(32);
+        let (result, attempt) = connect_tcp_traced(&address, &fingerprint, "t.secret").await;
+        assert!(result.is_err());
+        let (record, failure) = attempt.failure().expect("a failure");
+        assert_eq!(record.stage, Stage::Connect);
+        assert_eq!(failure.cause, Cause::Unreachable);
+        assert_eq!(
+            attempt.stages.first().map(|r| r.stage),
+            Some(Stage::Resolve)
+        );
+        assert!(!attempt.lines().join("\n").contains("t.secret"));
     }
 }

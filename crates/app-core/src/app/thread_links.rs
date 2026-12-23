@@ -20,22 +20,28 @@ impl App {
         chat_id: ChatId,
         machine: Option<String>,
     ) -> Vec<Effect> {
-        self.note_thread_elsewhere(chat_id, machine);
+        let mut effects: Vec<Effect> = self
+            .note_thread_elsewhere(chat_id, machine)
+            .into_iter()
+            .collect();
         let target = TabTarget::Thread {
             chat_id: Some(chat_id.to_string()),
         };
-        if let Some(effects) = self.go_to_shown(&target) {
+        if let Some(more) = self.go_to_shown(&target) {
+            effects.extend(more);
             return effects;
         }
         if let Some((window, _)) = self.window_showing(&target) {
-            return vec![Effect::ShowInWindow { window, target }];
+            effects.push(Effect::ShowInWindow { window, target });
+            return effects;
         }
-        self.intent(Intent::WindowTab {
+        effects.extend(self.intent(Intent::WindowTab {
             input: WindowTabInput::Open {
                 target,
                 background: false,
             },
-        })
+        }));
+        effects
     }
 
     /// A link clicked inside the app to a linked machine's thread: open it in this tab, as a
@@ -45,22 +51,41 @@ impl App {
         chat_id: ChatId,
         machine: String,
     ) -> Vec<Effect> {
-        self.note_thread_elsewhere(chat_id, Some(machine));
-        self.intent(Intent::OpenChat {
+        let mut effects: Vec<Effect> = self
+            .note_thread_elsewhere(chat_id, Some(machine))
+            .into_iter()
+            .collect();
+        effects.extend(self.intent(Intent::OpenChat {
             chat_id: Some(chat_id.to_string()),
-        })
+        }));
+        effects
     }
 
     /// Remember which linked machine a link said `chat_id` is on; a plain link to it forgets that.
-    fn note_thread_elsewhere(&mut self, chat_id: ChatId, machine: Option<String>) {
+    /// A machine this app is connected to (plan 01a2a1cb, R12) needs no such screen: the thread
+    /// opens in place, and the effect says which connection it goes over.
+    fn note_thread_elsewhere(
+        &mut self,
+        chat_id: ChatId,
+        machine: Option<String>,
+    ) -> Option<Effect> {
         match machine {
             Some(machine) => {
+                if let Some(environment_id) = self.environments.online_named(&machine) {
+                    let effect = Effect::RouteChat {
+                        chat_id,
+                        environment_id: environment_id.to_owned(),
+                    };
+                    self.threads_elsewhere.remove(&chat_id);
+                    return Some(effect);
+                }
                 self.threads_elsewhere.insert(chat_id, machine);
             }
             None => {
                 self.threads_elsewhere.remove(&chat_id);
             }
         }
+        None
     }
 
     /// The screen in place of the thread on screen, when this app cannot show it.
@@ -209,6 +234,36 @@ mod tests {
             missing.copy.map(|copy| copy.text),
             Some(format!("{}?machine=studio", thread_link()))
         );
+    }
+
+    #[test]
+    fn a_linked_machines_thread_opens_in_place_while_that_machine_is_connected() {
+        let mut app = App::new(
+            AppConfig {
+                linked_environments: vec![("remote:studio".to_owned(), "studio".to_owned())],
+                ..AppConfig::default()
+            },
+            None,
+            0,
+        );
+        app.update(Event::Connection(ConnectionEvent::Connected));
+        // Not connected yet: the screen that says where it is.
+        opened(&mut app, &format!("{}?machine=studio", thread_link()));
+        assert!(shown(&app).expect("a thread").missing.is_some());
+
+        app.update(Event::Environment(crate::environment_set::Event::State {
+            id: "remote:studio".to_owned(),
+            state: crate::environment_set::State::Online,
+        }));
+        let effects = opened(&mut app, &format!("{}?machine=studio", thread_link()));
+        assert!(
+            effects.iter().any(|effect| matches!(
+                effect,
+                Effect::RouteChat { environment_id, .. } if environment_id == "remote:studio"
+            )),
+            "{effects:?}"
+        );
+        assert_eq!(shown(&app).expect("a thread").missing, None);
     }
 
     #[test]

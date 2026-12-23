@@ -7,14 +7,14 @@ use std::time::Duration;
 
 use ot_client::domain::{
     ArtifactId, AttachmentId, AttachmentMime, ChatBulkAction, ChatGroupId, ChatId, ChatRuleId,
-    ChatTurnId, CheckoutId, ContextItemId, ContextOverrideMode, DeviceId, ForgeKind, IssueFilter,
-    IssueTrackerKind, JobId, LoopCommandsSetting, LoopListKind, McpField, McpInstanceId, McpScope,
-    McpTransport, NewContextItem, NewIssue, NewPlan, NewProjectRemote, NewTaskReviewComment,
-    PermissionChoice, PlanId, PlanSort, ProjectActionId, ProjectFolderId, ProjectId,
-    QuestionAnswers, QuestionAttachments, RepositoryId, RepositoryRuleId, RuleSpec, RunId,
-    RunStatus, ScheduleId, ScheduleRunId, ScheduleSpec, SettingKey, SettingsScope, SkillName,
-    SkillScope, TaskId, TaskReviewCommentId, UsageRange, WorkStatus, WorktreeCommandKind,
-    WorktreeSettingsPatch,
+    ChatTurnId, CheckoutId, ContextItemId, ContextOverrideMode, DeviceId, DevicePreset, ForgeKind,
+    IssueFilter, IssueTrackerKind, JobId, LoopCommandsSetting, LoopListKind, McpField,
+    McpInstanceId, McpScope, McpTransport, NewContextItem, NewIssue, NewPlan, NewProjectRemote,
+    NewTaskReviewComment, PermissionChoice, PlanId, PlanSort, ProjectActionId, ProjectFolderId,
+    ProjectId, QuestionAnswers, QuestionAttachments, RepositoryId, RepositoryRuleId, RuleSpec,
+    RunId, RunStatus, ScheduleId, ScheduleRunId, ScheduleSpec, SettingKey, SettingsScope,
+    SkillName, SkillScope, TaskId, TaskReviewCommentId, UsageRange, WorkStatus,
+    WorktreeCommandKind, WorktreeSettingsPatch,
 };
 use ot_client::{
     ChangesBase, Cursor, ForgeCredentialUpdate, IssueCredentialUpdate, McpImportPick,
@@ -365,16 +365,112 @@ pub enum Effect {
         delay: Duration,
         generation: u64,
     },
-    /// Ask the daemon for a one-time pairing code.
-    BeginPairing,
+    /// Ask the daemon for a one-time pairing code whose device gets `preset`.
+    BeginPairing {
+        preset: DevicePreset,
+    },
+    /// Change what a paired device may do.
+    SetDeviceAccess {
+        device_id: DeviceId,
+        preset: DevicePreset,
+    },
+    /// Rename a paired device (a device may rename itself).
+    RenameDevice {
+        device_id: DeviceId,
+        name: String,
+    },
+    /// Rename this environment for every device; `None` goes back to the host's name.
+    RenameEnvironment {
+        name: Option<String>,
+    },
     RevokeDevice {
         device_id: DeviceId,
+    },
+    /// Read the devices waiting to be let in, after `delay` (the watch's poll).
+    LoadAccessRequests {
+        delay: Duration,
+        generation: u64,
+    },
+    /// Read the linked machines on offer to this device (R3).
+    LoadOffers,
+    /// Take a token for each of `names`, and keep the ones that come back.
+    AcceptOffers {
+        names: Vec<String>,
+    },
+    DeclineOffers {
+        names: Vec<String>,
+    },
+    /// Approve the request showing `code`; its device gets `preset`.
+    ApproveAccess {
+        code: String,
+        preset: DevicePreset,
+    },
+    DenyAccess {
+        request_id: String,
+    },
+    /// Read the linked machines and the links in progress, after `delay` (the Machines page's watch).
+    LoadMachines {
+        delay: Duration,
+        generation: u64,
+    },
+    /// Link a machine by its pairing code.
+    LinkMachine {
+        target: String,
+        name: Option<String>,
+    },
+    /// Ask the machine at `address` to let this one in, by a short code.
+    RequestMachineLink {
+        address: String,
+        name: Option<String>,
+    },
+    RenameMachine {
+        name: String,
+        new_name: String,
+    },
+    UnlinkMachine {
+        name: String,
+    },
+    CancelMachineLink {
+        id: String,
+    },
+    /// Read the host aliases in `~/.ssh/config` (Settings › Machines, plan 01a2a1cb R9).
+    LoadSshAliases,
+    /// Check an SSH host without changing it.
+    SshTest {
+        target: String,
+    },
+    /// Open an SSH host's first sign-in in the terminal.
+    SshLogin {
+        target: String,
+    },
+    /// Add an SSH host as a linked machine.
+    SshAdd {
+        target: String,
+        name: Option<String>,
+    },
+    /// Try every address of the daemon once and report each stage (Settings › Devices).
+    TestConnection,
+    /// Forward `port` on the daemon's machine to this one (plan 01a2a1cb, R14); `chat_id` is the
+    /// thread whose dev server it is, if it is one.
+    ForwardPort {
+        port: u16,
+        chat_id: Option<ChatId>,
+    },
+    /// Close the forward listening on this machine's `local` port.
+    StopForward {
+        local: u16,
     },
     /// Read whether the daemon serves phones.
     LoadPhoneAccess,
     /// Change whether (and where) the daemon serves phones.
     SetPhoneAccess {
         update: PhoneAccessUpdate,
+    },
+    /// Read the relay setting and whether the daemon is connected to it.
+    LoadRelay,
+    /// Change the relay setting (on or off, or its address).
+    SetRelay {
+        update: ot_client::RelayUpdate,
     },
     /// Read the embedding model's state (`model.status`).
     LoadModelStatus,
@@ -593,6 +689,23 @@ pub enum Effect {
         token: u64,
         repository_id: RepositoryId,
         limit: usize,
+    },
+    /// Which linked environments hold `repository_id` (matched by remote URL) and the weights its
+    /// settings give them (plan 01a2a1cb, R12). The driver's own, as it reads every connection;
+    /// reports `Event::HostOptions`, `token` echoed back.
+    LoadHostOptions {
+        token: u64,
+        repository_id: RepositoryId,
+    },
+    /// The repository's host weights (`settings.get` of `project.hostWeights`); reports
+    /// `Event::HostWeights`.
+    LoadHostWeights {
+        repository_id: RepositoryId,
+    },
+    /// Save the repository's host weights (`settings.set`); reports `Event::HostWeights`.
+    SetHostWeights {
+        repository_id: RepositoryId,
+        weights: std::collections::BTreeMap<String, u8>,
     },
     /// One issue with its body and comments (`issues.get`).
     LoadIssue {
@@ -1324,6 +1437,9 @@ pub enum Effect {
         settings: TurnSettings,
         /// Uploaded images the turn sends (plan b8f7f54e), in the order they were attached.
         attachments: Vec<AttachmentId>,
+        /// A new thread started on this linked environment (plan 01a2a1cb, R12): the driver
+        /// sends it over that environment's connection and routes the thread there.
+        environment: Option<String>,
     },
     /// Upload a composer attachment: keep an image's bytes in the image cache under the chip's
     /// key first, for the preview, and under its id once stored. A file over 1 MiB goes in
@@ -1380,6 +1496,22 @@ pub enum Effect {
         call_id: String,
         plan_id: PlanId,
         plan_title: String,
+    },
+    /// Read where chat `chat_id` was moved to or came from, and the linked machines
+    /// (`chat.continuation`, `machines.list`). Reports `continue_on::Event::Known`.
+    LoadContinuation {
+        chat_id: ChatId,
+    },
+    /// Ask each linked machine whether it could take chat `chat_id` (`chat.continueTargets`).
+    /// Reports `continue_on::Event::TargetsLoaded`.
+    LoadContinueTargets {
+        chat_id: ChatId,
+    },
+    /// Move the idle chat to the linked machine `machine` (`chat.continueOn`). Reports
+    /// `continue_on::Event::Moved`.
+    ContinueOn {
+        chat_id: ChatId,
+        machine: String,
     },
     /// Write the composer's remembered choices (the driver's own: a file next to the cache).
     SaveChatPrefs {
@@ -1624,6 +1756,16 @@ pub enum Effect {
     },
     /// Notifications were turned on: let the platform ask for permission now.
     PrepareNotifications,
+    /// Send every call for the thread `chat_id` to the linked environment `environment_id` (plan
+    /// 01a2a1cb, R12): a link named its machine and that machine is connected.
+    RouteChat {
+        chat_id: ChatId,
+        environment_id: String,
+    },
+    /// Write this device's favorite environments (the driver's own, beside the link prefs).
+    SaveEnvironmentPrefs {
+        prefs: crate::environment_prefs::EnvironmentPrefs,
+    },
     /// Write where web links open (the driver's own: a file beside the chat prefs).
     SaveLinkPrefs {
         prefs: crate::link_prefs::LinkPrefs,
@@ -2103,4 +2245,91 @@ pub enum Effect {
     RecordDictation {
         record: DictationRecord,
     },
+}
+
+impl Effect {
+    /// The thread this effect is about, when it names one: the driver sends it to the environment
+    /// that thread lives on (plan 01a2a1cb, R12). Generated from the variants that carry a
+    /// `chat_id`; a new variant that does is added here, or it goes to this device's own daemon.
+    #[must_use]
+    pub(crate) fn chat_id(&self) -> Option<ChatId> {
+        match self {
+            Self::LoadChatIssueLinks { chat_id, .. } => Some(*chat_id),
+            Self::LinkChatIssue { chat_id, .. } => Some(*chat_id),
+            Self::UnlinkChatIssue { chat_id, .. } => Some(*chat_id),
+            Self::LinkIssueToChat { chat_id, .. } => Some(*chat_id),
+            Self::LoadPushHooks { chat_id, .. } => Some(*chat_id),
+            Self::RenameChat { chat_id, .. } => Some(*chat_id),
+            Self::RegenerateTitle { chat_id, .. } => Some(*chat_id),
+            Self::PinChat { chat_id, .. } => Some(*chat_id),
+            Self::RepinChat { chat_id, .. } => Some(*chat_id),
+            Self::SetChatGroup { chat_id, .. } => Some(*chat_id),
+            Self::DeleteChat { chat_id, .. } => Some(*chat_id),
+            Self::RestoreChat { chat_id, .. } => Some(*chat_id),
+            Self::ArchiveChat { chat_id, .. } => Some(*chat_id),
+            Self::UnarchiveChat { chat_id, .. } => Some(*chat_id),
+            Self::SettleChat { chat_id, .. } => Some(*chat_id),
+            Self::UnsettleChat { chat_id, .. } => Some(*chat_id),
+            Self::SnoozeChat { chat_id, .. } => Some(*chat_id),
+            Self::WakeChat { chat_id, .. } => Some(*chat_id),
+            Self::ResumeChatAtReset { chat_id, .. } => Some(*chat_id),
+            Self::CancelChatResume { chat_id, .. } => Some(*chat_id),
+            Self::SetAutoSettle { chat_id, .. } => Some(*chat_id),
+            Self::SetChatBrowser { chat_id, .. } => Some(*chat_id),
+            Self::SetChatBrowserProfile { chat_id, .. } => Some(*chat_id),
+            Self::MarkChatRead { chat_id, .. } => Some(*chat_id),
+            Self::MarkChatUnread { chat_id, .. } => Some(*chat_id),
+            Self::ForkChat { chat_id, .. } => Some(*chat_id),
+            Self::RunSessionCommand { chat_id, .. } => Some(*chat_id),
+            Self::LoadConversation { chat_id, .. } => Some(*chat_id),
+            Self::LoadConversationPage { chat_id, .. } => Some(*chat_id),
+            Self::FindInThread { chat_id, .. } => Some(*chat_id),
+            Self::SubscribeChat { chat_id, .. } => Some(*chat_id),
+            Self::LoadChatSession { chat_id, .. } => Some(*chat_id),
+            Self::LoadChildren { chat_id, .. } => Some(*chat_id),
+            Self::CancelChat { chat_id, .. } => Some(*chat_id),
+            Self::LoadNeedsYou { chat_id, .. } => Some(*chat_id),
+            Self::RespondPermission { chat_id, .. } => Some(*chat_id),
+            Self::LoadScheduleOffer { chat_id, .. } => Some(*chat_id),
+            Self::LoadRepositoryOffer { chat_id, .. } => Some(*chat_id),
+            Self::RevokeChatRule { chat_id, .. } => Some(*chat_id),
+            Self::AnswerQuestion { chat_id, .. } => Some(*chat_id),
+            Self::ResolveApps { chat_id, .. } => Some(*chat_id),
+            Self::CallAppTool { chat_id, .. } => Some(*chat_id),
+            Self::LoadAttachPlans { chat_id, .. } => Some(*chat_id),
+            Self::AttachVisual { chat_id, .. } => Some(*chat_id),
+            Self::LoadContinuation { chat_id } => Some(*chat_id),
+            Self::LoadContinueTargets { chat_id } => Some(*chat_id),
+            Self::ContinueOn { chat_id, .. } => Some(*chat_id),
+            Self::ForkFromComposer { chat_id, .. } => Some(*chat_id),
+            Self::ForkSideChat { chat_id, .. } => Some(*chat_id),
+            Self::LoadParentChat { chat_id, .. } => Some(*chat_id),
+            Self::ControlGoal { chat_id, .. } => Some(*chat_id),
+            Self::DownloadChatFile { chat_id, .. } => Some(*chat_id),
+            Self::LoadChatChanges { chat_id, .. } => Some(*chat_id),
+            Self::LoadChatFileList { chat_id, .. } => Some(*chat_id),
+            Self::ReadChatFile { chat_id, .. } => Some(*chat_id),
+            Self::WriteChatFile { chat_id, .. } => Some(*chat_id),
+            Self::PreviewChatFile { chat_id, .. } => Some(*chat_id),
+            Self::LoadFilePreview { chat_id, .. } => Some(*chat_id),
+            Self::LoadChatCommits { chat_id, .. } => Some(*chat_id),
+            Self::LoadChatCommit { chat_id, .. } => Some(*chat_id),
+            Self::MarkChatFile { chat_id, .. } => Some(*chat_id),
+            Self::UnmarkChatFile { chat_id, .. } => Some(*chat_id),
+            Self::CommitChat { chat_id, .. } => Some(*chat_id),
+            Self::PushChat { chat_id, .. } => Some(*chat_id),
+            Self::OpenChatPullRequest { chat_id, .. } => Some(*chat_id),
+            Self::ShipChat { chat_id, .. } => Some(*chat_id),
+            Self::AddChatRepositories { chat_id, .. } => Some(*chat_id),
+            Self::RemovePendingChatRepository { chat_id, .. } => Some(*chat_id),
+            Self::PreviewRewind { chat_id, .. } => Some(*chat_id),
+            Self::EditFrom { chat_id, .. } => Some(*chat_id),
+            Self::UndoEdit { chat_id, .. } => Some(*chat_id),
+            Self::RewindChat { chat_id, .. } => Some(*chat_id),
+            Self::AskAgentAboutIssue { chat_id, .. } => *chat_id,
+            Self::SendChat { chat_id, .. } => *chat_id,
+            Self::Notify { chat_id, .. } => *chat_id,
+            _ => None,
+        }
+    }
 }

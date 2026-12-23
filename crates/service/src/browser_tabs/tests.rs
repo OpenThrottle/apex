@@ -335,7 +335,8 @@ async fn a_paired_phone_may_use_the_tabs_but_not_open_the_sign_in_window() -> an
     let service = open(dir.path()).await?;
     let chat = chat(&service).await?;
     let phone = service.as_caller(Caller::Device(DeviceId::new_v7()));
-    let methods = service.methods_for(Caller::Device(DeviceId::new_v7()))?;
+    let methods =
+        service.methods_for_device(DeviceId::new_v7(), ot_api::domain::DeviceScopes::FULL);
     for method in [
         "browser.tabs.open",
         "browser.tabs.list",

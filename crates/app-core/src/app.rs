@@ -7,6 +7,7 @@
 use std::collections::HashSet;
 use std::time::Duration;
 
+use ot_client::domain::DevicePreset;
 use ot_client::domain::GoalAction;
 use ot_client::domain::{
     AgentStatus, ChatAccess, ChatAttention, ChatId, ChatTurnId, Checkout, CheckoutId, Destination,
@@ -328,6 +329,18 @@ pub enum Intent {
     Refresh,
     /// The connection banner's "Try again": try the daemon now, as a new start.
     RetryConnection,
+    /// Settings › Devices › Test connection: try every address once and show each stage.
+    TestConnection,
+    /// Forward a port of the host to this device (remote desktop, plan 01a2a1cb, R14). `port` is
+    /// what was typed; `chat_id` is the thread whose dev server it is.
+    ForwardPort {
+        port: String,
+        chat_id: Option<String>,
+    },
+    /// Stop the forward on this device's `local_port`.
+    StopForward {
+        local_port: u16,
+    },
     SetPlanFilter {
         filter: PlanFilter,
     },
@@ -583,13 +596,117 @@ pub enum Intent {
     StartPairing,
     /// On settings: hide the pairing code.
     DismissPairing,
+    /// On settings: what the device of the next pairing code may do (Full by default).
+    /// On settings: rename this environment for every device (empty goes back to the host's name).
+    RenameEnvironment {
+        name: String,
+    },
+    /// On settings: rename a paired device.
+    RenameDevice {
+        device_id: String,
+        name: String,
+    },
+    /// On settings: star or unstar this environment on this device.
+    ToggleFavoriteEnvironment,
+    /// The sidebar's switcher: list one environment's threads (`None`: every environment's).
+    SelectEnvironment {
+        id: Option<String>,
+    },
+    /// The sidebar's switcher: star or unstar the environment `id` on this device.
+    FavoriteEnvironment {
+        id: String,
+    },
+    /// The new thread page's host picker: run the thread on the environment `id` (`None`: Auto).
+    PickHost {
+        id: Option<String>,
+    },
+    /// A repository's Hosts card: how much of its new threads the environment `environment` gets,
+    /// 0 to 100 (`self` is this app's own daemon; any other is a linked machine's key).
+    SetHostWeight {
+        repository_id: String,
+        environment: String,
+        weight: u8,
+    },
+    SetPairingAccess {
+        preset: DevicePreset,
+    },
+    /// On settings: change what a paired device may do, without pairing it again.
+    SetDeviceAccess {
+        device_id: String,
+        preset: DevicePreset,
+    },
     /// On settings: revoke a paired device; its token stops working at once.
     RevokeDevice {
         device_id: String,
     },
+    /// On settings: let in the device that asked (R4), giving it `preset`.
+    ApproveAccessRequest {
+        request_id: String,
+        preset: DevicePreset,
+    },
+    /// On settings: turn a device that asked to be let in down.
+    DenyAccessRequest {
+        request_id: String,
+    },
+    /// On Devices: tick or untick a linked machine offered to this device (R3).
+    ToggleMachineOffer {
+        name: String,
+    },
+    /// On Devices: take a token for every ticked machine offered.
+    AcceptMachineOffers,
+    /// On Devices: turn the offered machines down.
+    DeclineMachineOffers,
+    /// On Machines: link a machine by its pairing code (`ot-pair://…`); `name` may be empty.
+    LinkMachine {
+        target: String,
+        name: String,
+    },
+    /// On Machines: ask the machine at `address` (`host:port`) to let this one in by a short code.
+    RequestMachineLink {
+        address: String,
+        name: String,
+    },
+    /// On Machines: call a linked machine something else.
+    RenameMachine {
+        name: String,
+        new_name: String,
+    },
+    /// On Machines: unlink a machine, revoking this one's token there.
+    UnlinkMachine {
+        name: String,
+    },
+    /// On Machines: test an SSH host (`alias` or `user@host[:port]`) step by step.
+    TestSshHost {
+        target: String,
+    },
+    /// On Machines: open the host's first sign-in in the terminal panel.
+    SignInSshHost {
+        target: String,
+    },
+    /// On Machines: add an SSH host; `name` may be empty.
+    AddSshHost {
+        target: String,
+        name: String,
+    },
+    /// On Machines: check an SSH machine's host again.
+    ReconnectSshHost {
+        name: String,
+    },
+    /// On Machines: stop waiting for a link made by code.
+    CancelMachineLink {
+        id: String,
+    },
     /// On settings: turn phone access (the daemon serving phones over TCP+TLS) on or off.
     SetPhoneAccess {
         enabled: bool,
+    },
+    /// On settings: turn "Reach this Mac from anywhere" (the relay route) on or off.
+    SetRelay {
+        enabled: bool,
+    },
+    /// On settings: save the relay's address (`wss://…`).
+    SetRelayUrl {
+        url: String,
     },
     /// On settings › Agents: add a folder to `extra_path` (the daemon checks it is an absolute directory).
     AddExtraPath {
@@ -1150,6 +1267,11 @@ pub enum Intent {
     /// The plan picker of a visual's Attach to plan (`ConversationView::attach_visual`).
     AttachVisual {
         input: crate::attach_visual::AttachVisualInput,
+    },
+    /// The picker of Continue on another machine… (`ConversationView::continue_on`), plan
+    /// 01a2a1cb, R13.
+    ContinueOn {
+        input: crate::continue_on::ContinueOnInput,
     },
     /// Allow or deny what a sandboxed surface asked to do (`TurnItemView::AppAsk`).
     AnswerAppAsk {
@@ -1965,6 +2087,8 @@ pub enum Event {
     LivePlans(sidebar::Event),
     /// The sidebar's live threads (see [`crate::sidebar`]).
     LiveThreads(sidebar::ThreadEvent),
+    /// A linked environment's connection reported (plan 01a2a1cb, R12).
+    Environment(crate::environment_set::Event),
     /// The Loops view (see [`crate::loops`]).
     Loops(loops::Event),
     Detail(detail::Event),
@@ -1981,6 +2105,19 @@ pub enum Event {
         token: u64,
         repository_id: RepositoryId,
         result: Result<Vec<ot_client::domain::IssueSummary>, ClientFailure>,
+    },
+    /// The linked environments that hold the repository the new thread starts in, with the
+    /// repository's host weights (plan 01a2a1cb, R12).
+    HostOptions {
+        token: u64,
+        repository_id: RepositoryId,
+        options: Vec<crate::host_choice::HostOption>,
+        weights: std::collections::BTreeMap<String, u8>,
+    },
+    /// A repository's host weights, as its settings hold them.
+    HostWeights {
+        repository_id: RepositoryId,
+        weights: std::collections::BTreeMap<String, u8>,
     },
     ChatList(chat_list::Event),
     Conversation(conversation::Event),
@@ -2140,6 +2277,11 @@ pub struct AppConfig {
     pub notify_prefs: NotifyPrefs,
     /// Where web links open, read by the driver at startup.
     pub link_prefs: LinkPrefs,
+    /// This device's favorite environments, read by the driver at startup.
+    pub environment_prefs: crate::environment_prefs::EnvironmentPrefs,
+    /// The linked environments this window also connects to, as `(id, name)` (plan 01a2a1cb,
+    /// R12): the driver sets it from the tokens held.
+    pub linked_environments: Vec<(String, String)>,
     /// Asks the system about its default browser (the driver sets it from
     /// `Options::default_browser`); `None` where it cannot be asked.
     pub default_browser: Option<fn() -> DefaultBrowserStatus>,
@@ -2192,6 +2334,8 @@ impl Default for AppConfig {
             home: std::env::var("HOME").ok().filter(|h| !h.is_empty()),
             notify_prefs: NotifyPrefs::default(),
             link_prefs: LinkPrefs::default(),
+            environment_prefs: crate::environment_prefs::EnvironmentPrefs::default(),
+            linked_environments: Vec::new(),
             default_browser: None,
             notifications_available: false,
             notifications_log_only: false,
@@ -2496,6 +2640,9 @@ pub struct AppView {
     pub live_plans: Vec<LivePlanView>,
     /// The threads that need you or are working, nested under Threads.
     pub live_threads: Vec<LiveThreadView>,
+    /// The environment switcher over the sidebar: `None` while this app has only its own daemon
+    /// (plan 01a2a1cb, R12).
+    pub environments: Option<crate::environment_set::EnvironmentSwitcherView>,
     /// The Loops view in the sidebar (OT plan 01a25266): slots, the loops and chains at work as
     /// a lineage tree, Recent, and every chain's editor. Kept fresh whatever screen is on show.
     pub loops: LoopsView,
@@ -2611,6 +2758,10 @@ pub struct App {
     live_plans: LivePlans,
     /// The threads under Threads in the sidebar: those that need you or are working.
     live_threads: LiveThreads,
+    /// This daemon and the linked environments shown with it (plan 01a2a1cb, R12).
+    environments: crate::environment_set::EnvironmentSet,
+    /// The host weights of the repository whose page is open (plan 01a2a1cb, R12).
+    repository_hosts: Option<(RepositoryId, std::collections::BTreeMap<String, u8>)>,
     /// The Loops view: every loop and chain (see [`crate::loops`]).
     loops: LoopsModel,
     detail: Option<PlanDetailScreen>,
@@ -2825,6 +2976,10 @@ impl App {
         settings.set_worktrees_clock(config.clock.clone());
         settings.set_catalog(&catalog);
         let live_threads_clock = config.clock.clone();
+        let environments = crate::environment_set::EnvironmentSet::new(
+            config.daemon_key.clone(),
+            config.linked_environments.clone(),
+        );
         let mut chat_list = ChatListScreen::new(config.clock.clone());
         chat_list.restore(cache.chats.clone());
         chat_list.restore_queue(std::mem::take(&mut config.offline_queue));
@@ -2850,6 +3005,7 @@ impl App {
             config.notifications_log_only,
         );
         settings.set_link_prefs(config.link_prefs);
+        settings.set_environment_prefs(config.daemon_key.clone(), config.environment_prefs.clone());
         settings.set_dictation(config.dictation_available, dictation_model.view());
         settings.set_dictation_usage(dictation_usage_text(
             config.dictation_available,
@@ -2941,6 +3097,8 @@ impl App {
             plans,
             live_plans: LivePlans::default(),
             live_threads: LiveThreads::new(live_threads_clock),
+            environments,
+            repository_hosts: None,
             loops: LoopsModel::default(),
             detail: None,
             detail_entered: false,
@@ -3116,6 +3274,7 @@ impl App {
         self.tab.history.moved = false;
         self.tab.history.restored_scroll = None;
         let mut effects = self.apply(event);
+        self.route_new_thread_sends(&mut effects);
         effects.extend(self.prompt_links_due());
         let (gone, left) = self.leave_gone_stacks();
         effects.extend(left);
@@ -3129,6 +3288,7 @@ impl App {
         effects.extend(self.loop_validation_sync());
         effects.extend(self.repository_browser_sync());
         effects.extend(self.new_thread_sync());
+        effects.extend(self.repository_hosts_sync());
         // Another tab was selected: its stack is no step in this one's history, and its page goes
         // back to where it was left.
         let switched = self.tab.id != tab_before;
@@ -3228,6 +3388,20 @@ impl App {
             Event::Plans(event) => self.plans.update(event),
             Event::LivePlans(event) => self.live_plans.update(event),
             Event::LiveThreads(event) => self.live_threads.update(event),
+            Event::Environment(event) => {
+                // An environment coming up may hold the repository: read the hosts again.
+                if matches!(
+                    &event,
+                    crate::environment_set::Event::State {
+                        state: crate::environment_set::State::Online,
+                        ..
+                    }
+                ) {
+                    self.new_thread.hosts.invalidate();
+                }
+                self.environments.update(event);
+                Vec::new()
+            }
             Event::Loops(event) => self.loops.update(event),
             Event::Detail(event) => {
                 let mut effects = self
@@ -3399,6 +3573,24 @@ impl App {
             }
             Event::Issues(issues::Event::PlanCreated { token, result }) => {
                 self.plan_created_from_issue(token, result)
+            }
+            Event::HostOptions {
+                token,
+                repository_id,
+                options,
+                weights,
+            } => {
+                self.new_thread
+                    .hosts
+                    .loaded(token, repository_id, options, weights);
+                Vec::new()
+            }
+            Event::HostWeights {
+                repository_id,
+                weights,
+            } => {
+                self.repository_hosts = Some((repository_id, weights));
+                Vec::new()
             }
             Event::NewThreadIssues {
                 token,
@@ -3761,7 +3953,19 @@ impl App {
                 effects
             }
             Event::Connection(ConnectionEvent::Lost { reason }) => self.lost(reason),
-            Event::StatusSubscribed => self.reload(),
+            Event::Connection(ConnectionEvent::Route(route)) => {
+                self.link.set_route(route);
+                self.settings.set_route(route);
+                Vec::new()
+            }
+            Event::Connection(ConnectionEvent::Attempts(attempts)) => {
+                self.link.set_attempts(attempts);
+                Vec::new()
+            }
+            Event::StatusSubscribed => {
+                self.link.subscribed();
+                self.reload()
+            }
             Event::StatusSubscribeFailed(failure) => match failure.kind {
                 FailureKind::CursorTooOld => {
                     // The daemon no longer holds what we missed: forget the cursor and every
@@ -3771,7 +3975,10 @@ impl App {
                     self.cache.runs.clear();
                     vec![Effect::Subscribe { since: None }]
                 }
-                _ => self.lost(format!("Could not follow task updates: {failure}")),
+                _ => {
+                    self.link.subscription_failed(failure.to_string());
+                    self.lost(format!("Could not follow task updates: {failure}"))
+                }
             },
             Event::StatusChanged(change) => self.status_changed(&change),
             Event::EntityChanged(change) => self.entity_changed(&change),
@@ -4116,6 +4323,14 @@ impl App {
             .conversation
             .as_mut()
             .map_or_else(Vec::new, |c| c.update(event));
+        // A thread that was just moved: open the new one.
+        if let Some(url) = self
+            .conversation
+            .as_mut()
+            .and_then(ConversationScreen::take_continue_open)
+        {
+            effects.extend(self.intent(Intent::OpenLink { url }));
+        }
         if changes_read {
             self.remember_thread_pane();
         }
@@ -4180,6 +4395,7 @@ impl App {
         result: Result<ChatSent, ClientFailure>,
     ) -> Vec<Effect> {
         let mine = self.composer.owns(token);
+        let remote = self.new_thread.take_remote(token);
         // Asked whatever the outcome, so a failed send is not steered later.
         let steer = self.composer.take_steer(token);
         let mut effects = Vec::new();
@@ -4193,8 +4409,11 @@ impl App {
                         turn_id: sent.turn.id,
                     });
                 }
-                self.chat_list.upsert_chat(sent.chat.clone(), running);
-                self.dock_chat_sent(&sent.chat);
+                // A thread of a linked environment is listed by that environment's own feed.
+                if !remote {
+                    self.chat_list.upsert_chat(sent.chat.clone(), running);
+                    self.dock_chat_sent(&sent.chat);
+                }
                 let applies = self.conversation.as_ref().is_some_and(|c| {
                     c.chat_id() == Some(sent.chat.id) || (c.chat_id().is_none() && mine)
                 });
@@ -4703,6 +4922,8 @@ impl App {
             | Change::LoopChanged(_)
             | Change::ChainChanged(_)
             | Change::TaskReviewChanged(_) => (None, None),
+            // The catalog load above re-reads the name.
+            Change::EnvironmentChanged => (None, None),
             Change::ScheduleChanged(id)
             | Change::ScheduleDeleted(id)
             | Change::ScheduleRunChanged(id) => {
@@ -5747,10 +5968,23 @@ impl App {
                 search::Event::IncludeArchivedChanged(include),
             )),
             Intent::StartPairing => self.settings.update(settings::Event::PairTapped),
+            Intent::TestConnection => self.settings.update(settings::Event::TestConnectionTapped),
+            Intent::ForwardPort { port, chat_id } => self
+                .settings
+                .update(settings::Event::ForwardTapped { port, chat_id }),
+            Intent::StopForward { local_port } => self
+                .settings
+                .update(settings::Event::ForwardStopTapped { local: local_port }),
             Intent::DismissPairing => self.settings.update(settings::Event::DismissPairing),
             Intent::SetPhoneAccess { enabled } => self
                 .settings
                 .update(settings::Event::PhoneAccessTapped { enabled }),
+            Intent::SetRelay { enabled } => self
+                .settings
+                .update(settings::Event::RelayTapped { enabled }),
+            Intent::SetRelayUrl { url } => {
+                self.settings.update(settings::Event::RelayUrlSaved { url })
+            }
             Intent::AddExtraPath { folder } => self
                 .settings
                 .update(settings::Event::ExtraPathAddTapped { folder }),
@@ -5808,6 +6042,86 @@ impl App {
             Intent::Mcp { input } => self
                 .settings
                 .update(settings::Event::Mcp(mcp_settings::Event::Input(input))),
+            Intent::RenameEnvironment { name } => self
+                .settings
+                .update(settings::Event::RenameEnvironmentTapped { name }),
+            Intent::RenameDevice { device_id, name } => match device_id.parse() {
+                Ok(device_id) => self
+                    .settings
+                    .update(settings::Event::RenameDeviceTapped { device_id, name }),
+                Err(_) => Vec::new(),
+            },
+            Intent::SelectEnvironment { id } => {
+                self.environments
+                    .update(crate::environment_set::Event::Filter(id));
+                Vec::new()
+            }
+            Intent::FavoriteEnvironment { id } => {
+                self.settings.update(settings::Event::FavoriteOf(id))
+            }
+            Intent::PickHost { id } => {
+                self.new_thread.hosts.pick(id);
+                Vec::new()
+            }
+            Intent::SetHostWeight {
+                repository_id,
+                environment,
+                weight,
+            } => self.set_host_weight(&repository_id, environment, weight),
+            Intent::ToggleFavoriteEnvironment => {
+                self.settings.update(settings::Event::FavoriteToggled)
+            }
+            Intent::SetPairingAccess { preset } => self
+                .settings
+                .update(settings::Event::PairingAccessChosen(preset)),
+            Intent::SetDeviceAccess { device_id, preset } => match device_id.parse() {
+                Ok(device_id) => self
+                    .settings
+                    .update(settings::Event::DeviceAccessChosen { device_id, preset }),
+                Err(_) => Vec::new(),
+            },
+            Intent::ApproveAccessRequest { request_id, preset } => self
+                .settings
+                .update(settings::Event::ApproveRequestTapped { request_id, preset }),
+            Intent::DenyAccessRequest { request_id } => self
+                .settings
+                .update(settings::Event::DenyRequestTapped { request_id }),
+            Intent::ToggleMachineOffer { name } => {
+                self.settings.update(settings::Event::OfferToggled { name })
+            }
+            Intent::AcceptMachineOffers => {
+                self.settings.update(settings::Event::AcceptOffersTapped)
+            }
+            Intent::DeclineMachineOffers => {
+                self.settings.update(settings::Event::DeclineOffersTapped)
+            }
+            Intent::LinkMachine { target, name } => self
+                .settings
+                .update(settings::Event::LinkMachineTapped { target, name }),
+            Intent::RequestMachineLink { address, name } => self
+                .settings
+                .update(settings::Event::RequestLinkTapped { address, name }),
+            Intent::RenameMachine { name, new_name } => self
+                .settings
+                .update(settings::Event::RenameMachineTapped { name, new_name }),
+            Intent::UnlinkMachine { name } => self
+                .settings
+                .update(settings::Event::UnlinkMachineTapped { name }),
+            Intent::TestSshHost { target } => self
+                .settings
+                .update(settings::Event::SshTestTapped { target }),
+            Intent::SignInSshHost { target } => self
+                .settings
+                .update(settings::Event::SshLoginTapped { target }),
+            Intent::AddSshHost { target, name } => self
+                .settings
+                .update(settings::Event::SshAddTapped { target, name }),
+            Intent::ReconnectSshHost { name } => self
+                .settings
+                .update(settings::Event::SshReconnectTapped { name }),
+            Intent::CancelMachineLink { id } => self
+                .settings
+                .update(settings::Event::CancelLinkTapped { id }),
             Intent::RevokeDevice { device_id } => match device_id.parse() {
                 Ok(device_id) => self
                     .settings
@@ -6607,6 +6921,13 @@ impl App {
                 self.conversation_intent(conversation::Event::AttachVisual {
                     chat_id: None,
                     event: crate::attach_visual::Event::Input(input),
+                })
+            }
+            Intent::ContinueOn { input } => {
+                self.sync_favorite_machines();
+                self.conversation_intent(conversation::Event::ContinueOn {
+                    chat_id: None,
+                    event: crate::continue_on::Event::Input(input),
                 })
             }
             Intent::UndoEdit => self.conversation_intent(conversation::Event::UndoEditTapped),
@@ -7475,6 +7796,23 @@ impl App {
         }
     }
 
+    /// Tell the open thread which linked machines this device starred (a linked machine and the
+    /// environment of the same name are one), for the order of Continue on another machine…'s
+    /// picker.
+    fn sync_favorite_machines(&mut self) {
+        let prefs = self.settings.environment_prefs();
+        let favorites: Vec<String> = self
+            .environments
+            .linked_names()
+            .into_iter()
+            .filter(|(id, _)| prefs.is_favorite(id))
+            .map(|(_, name)| name)
+            .collect();
+        if let Some(conversation) = self.conversation.as_mut() {
+            conversation.set_favorite_machines(favorites);
+        }
+    }
+
     fn conversation_intent(&mut self, event: conversation::Event) -> Vec<Effect> {
         self.conversation
             .as_mut()
@@ -7751,8 +8089,14 @@ impl App {
     }
 
     fn connection_view(&self) -> ConnectionView {
-        self.link
-            .view(self.config.same_host, &self.config.socket_label)
+        let mut view = self
+            .link
+            .view(self.config.same_host, &self.config.socket_label);
+        // Another machine's name tells it apart from this one; this Mac's own is not news.
+        if !self.config.same_host {
+            view.environment = self.catalog.environment().map(|e| e.name.clone());
+        }
+        view
     }
 
     /// The plan on show: its detail, one of its tasks or one of its runs, on top of the stack.
@@ -7904,12 +8248,14 @@ impl App {
             view.drawer_open = false;
         }
         if view.is_new && self.conversation_plan.is_none() {
-            view.new_thread = Some(self.new_thread.view(
+            let mut page = self.new_thread.view(
                 &view.composer,
                 self.online(),
                 self.chat_list.rows(),
                 self.config.clock.now_ms(),
-            ));
+            );
+            page.host = self.host_picker_view();
+            view.new_thread = Some(page);
         }
         view
     }
@@ -8002,6 +8348,7 @@ impl App {
             archived: view.archived.is_some(),
             can_regenerate_title,
             regenerating_title,
+            can_continue_on: view.can_continue_on,
             visibility: self.composer.activity_visibility(),
         });
         let (Some(drawer), true) = (view.drawer.as_mut(), started) else {
@@ -8095,9 +8442,149 @@ impl App {
         };
         if wanted.is_none() && !self.on_new_thread() {
             // Left the page: the next one starts clean (`switch_conversation` resets too).
-            return self.new_thread.sync(None, self.online());
+            let mut effects = self.new_thread.sync(None, self.online());
+            effects.extend(self.new_thread.hosts.sync(None, false));
+            return effects;
         }
-        self.new_thread.sync(wanted, self.online())
+        let mut effects = self.new_thread.sync(wanted, self.online());
+        let linked = !self.environments.is_single() && self.online();
+        effects.extend(self.new_thread.hosts.sync(wanted, linked));
+        effects
+    }
+
+    /// `Intent::SetHostWeight`: keep the new weight in the repository's settings.
+    fn set_host_weight(
+        &mut self,
+        repository_id: &str,
+        environment: String,
+        weight: u8,
+    ) -> Vec<Effect> {
+        let Ok(repository_id) = repository_id.parse::<RepositoryId>() else {
+            return Vec::new();
+        };
+        let mut weights = match &self.repository_hosts {
+            Some((id, weights)) if *id == repository_id => weights.clone(),
+            _ => std::collections::BTreeMap::new(),
+        };
+        weights.insert(environment, weight.min(ot_client::domain::MAX_HOST_WEIGHT));
+        // Shown at once; the daemon's answer replaces it.
+        self.repository_hosts = Some((repository_id, weights.clone()));
+        self.new_thread.hosts.invalidate();
+        vec![Effect::SetHostWeights {
+            repository_id,
+            weights,
+        }]
+    }
+
+    /// The Hosts card of `id`'s page, while this window holds more than one environment.
+    fn repository_hosts_view(
+        &self,
+        id: RepositoryId,
+    ) -> Option<crate::host_choice::RepositoryHostsView> {
+        if self.environments.is_single() {
+            return None;
+        }
+        let empty = std::collections::BTreeMap::new();
+        let weights = self
+            .repository_hosts
+            .as_ref()
+            .filter(|(held, _)| *held == id)
+            .map_or(&empty, |(_, weights)| weights);
+        Some(crate::host_choice::hosts_card(
+            id,
+            weights,
+            self.catalog
+                .environment()
+                .map_or("This computer", |e| e.name.as_str()),
+            &self.environments.linked_status(),
+        ))
+    }
+
+    /// Read the host weights of the repository whose page opened.
+    fn repository_hosts_sync(&mut self) -> Vec<Effect> {
+        let Some(Route::Repository(id)) = self.tab.stack.last().cloned() else {
+            return Vec::new();
+        };
+        if self.environments.is_single()
+            || !self.online()
+            || self
+                .repository_hosts
+                .as_ref()
+                .is_some_and(|(held, _)| *held == id)
+        {
+            return Vec::new();
+        }
+        self.repository_hosts = Some((id, std::collections::BTreeMap::new()));
+        vec![Effect::LoadHostWeights { repository_id: id }]
+    }
+
+    /// What the host picker reads of this window's environments.
+    fn with_hosts<T>(
+        &self,
+        read: impl FnOnce(&crate::host_choice::HostPicker, &crate::host_choice::Environments<'_>) -> T,
+    ) -> T {
+        let running = self
+            .chat_list
+            .rows()
+            .iter()
+            .filter(|row| row.running)
+            .count();
+        let set = &self.environments;
+        let linked = |id: &str| set.load_of(id);
+        let env = crate::host_choice::Environments {
+            primary_id: &self.config.daemon_key,
+            primary_name: self
+                .catalog
+                .environment()
+                .map_or("This computer", |e| e.name.as_str()),
+            primary_running: u32::try_from(running).unwrap_or(u32::MAX),
+            linked: &linked,
+            favorites: self.settings.environment_prefs(),
+        };
+        read(&self.new_thread.hosts, &env)
+    }
+
+    fn host_picker_view(&self) -> Option<crate::host_choice::HostPickerView> {
+        self.with_hosts(|picker, env| picker.view(env))
+    }
+
+    /// A send that creates a thread on the new thread page runs where the host picker says: on a
+    /// linked environment, in its primary checkout of the repository (plan 01a2a1cb, R12).
+    fn route_new_thread_sends(&mut self, effects: &mut [Effect]) {
+        if !self.on_new_thread() {
+            return;
+        }
+        let Some(to) = self.with_hosts(|picker, env| picker.destination(env)) else {
+            return;
+        };
+        for effect in effects {
+            let Effect::SendChat {
+                token,
+                chat_id: None,
+                settings,
+                attachments,
+                environment,
+                ..
+            } = effect
+            else {
+                continue;
+            };
+            // An uploaded image lives on this app's own daemon only: such a send stays here.
+            if !attachments.is_empty() {
+                continue;
+            }
+            settings.targets = settings.worktree.is_none().then(|| vec![to.checkout_id]);
+            if let Some(worktree) = &mut settings.worktree {
+                worktree.repository_id = to.repository_id;
+                worktree.additional_repositories.clear();
+            }
+            // These name things of this app's own daemon.
+            settings.plan_id = None;
+            settings.subject = None;
+            settings.browser_profile_id = None;
+            *environment = Some(to.environment_id.clone());
+            self.new_thread.sent_remotely(*token);
+        }
     }
 
     /// `Intent::StartThreadFromIssue`.
@@ -8312,7 +8799,18 @@ impl App {
             toasts,
             toast_overflow,
             live_plans: self.live_plans.view(self.open_plan()),
-            live_threads: self.live_threads.view(self.selected_chat()),
+            live_threads: self.live_threads.view_merged(
+                self.selected_chat(),
+                self.environments.shows_primary(),
+                &self.environments.listed(),
+            ),
+            environments: self.environments.switcher(
+                self.catalog
+                    .environment()
+                    .map_or("This computer", |e| e.name.as_str()),
+                self.live_threads.len(),
+                self.settings.environment_prefs(),
+            ),
             loops: {
                 let mut view = self.loops.view();
                 if matches!(
@@ -8390,6 +8888,7 @@ impl App {
         view.actions = self.actions_settings_view(id);
         view.loop_validation = self.loop_validation_view(id);
         view.browser_sites = self.repository_browser_view(id);
+        view.hosts = self.repository_hosts_view(id);
         self.apply_row_details(&mut view.threads.rows);
         self.fill_skills(&mut view, id);
         view

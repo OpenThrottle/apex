@@ -106,6 +106,7 @@ pub mod composer_popover;
 pub mod connection;
 pub mod context_chips;
 pub mod context_media;
+pub mod continue_on;
 pub mod control_tip;
 pub mod conversation;
 pub mod default_browser;
@@ -122,10 +123,14 @@ pub mod drawer;
 pub mod driver;
 pub mod effect;
 mod effects;
+pub mod environment_prefs;
+pub mod environment_set;
+pub mod environments;
 pub mod feedback;
 pub mod file_download;
 pub mod file_icon;
 pub mod forge_picker;
+pub mod host_choice;
 pub mod issue_settings;
 pub mod issues;
 pub mod issues_prefs;
@@ -154,6 +159,7 @@ pub mod plan_state;
 pub mod plans;
 pub mod popover_list;
 pub mod popover_placement;
+pub mod port_forwards;
 mod probe;
 pub mod problem;
 pub mod project_context;
@@ -317,6 +323,7 @@ pub use context_chips::{
     ContextChip, ContextChipKind, ContextChipView, PageChipInput, PageContext, PageRect,
     ReplyQuote, ReviewNote, TerminalExcerpt,
 };
+pub use continue_on::{ContinueOnInput, ContinueOnView, ContinueTargetView, ContinuedBarView};
 pub use control_tip::{Control, shortcut_text};
 pub use conversation::{
     ActionRunNoteView, ActivityCountView, ActivityDetailView, ActivityFailureView, ActivityFilter,
@@ -350,8 +357,10 @@ pub use drawer::{
     InFlightView, SessionView, TokenRow,
 };
 pub use effect::Effect;
+pub use environment_set::{EnvironmentChoiceView, EnvironmentSwitcherView};
 pub use file_icon::{FileIconKind, file_icon, mention_label};
 pub use forge_picker::{ForgeTabView, OwnerChoiceView};
+pub use host_choice::{HostChoiceView, HostPickerView, HostWeightRowView, RepositoryHostsView};
 pub use issue_settings::{
     IssueCredentialInput, IssueCredentialView, IssuePickerOptionView, IssuePickerView,
     IssueSettingsInput, IssueSettingsView, IssueTrackerChoiceView, IssueTrackerPickerView,
@@ -421,7 +430,7 @@ pub use ot_client::domain::GoalAction;
 pub use ot_client::domain::{ContextKind, ContextSourceKind};
 pub use ot_markdown as markdown;
 pub use ot_preview as preview;
-pub use pairing::{Credentials, PairScreen, PairView};
+pub use pairing::{Credentials, PairScreen, PairView, WaitingView};
 pub use permission_settings::{
     PermissionModeOptionView, PermissionSettingsInput, PermissionSettingsView, RepositoryRuleView,
 };
@@ -444,6 +453,7 @@ pub use plans::{
 pub use popover_list::{
     PopoverGroupView, PopoverItem, PopoverList, PopoverListView, PopoverRowView,
 };
+pub use port_forwards::{ForwardRowView, ForwardsView};
 pub use probe::mark_first_frame;
 pub use problem::ScreenProblem;
 pub use project_context::{
@@ -539,9 +549,11 @@ pub use session_import::{
     SessionImportSourceView, SessionImportView,
 };
 pub use settings::{
-    DeviceRowView, ExtraPathView, NotificationsView, PairingView, PermissionRowView,
-    PermissionsView, PhoneAccessView, SettingsGroup, SettingsGroupEntry, SettingsPage,
-    SettingsPageEntry, SettingsReveal, SettingsView, WakeView,
+    AccessRequestView, ConnectionTestView, DeviceRowView, EnvironmentView, ExtraPathView,
+    LinkStatus, MachineOfferView, MachineRowView, MachinesView, NotificationsView, PairingView,
+    PendingLinkView, PermissionRowView, PermissionsView, PhoneAccessView, RelayView, SettingsGroup,
+    SettingsGroupEntry, SettingsPage, SettingsPageEntry, SettingsReveal, SettingsView,
+    SshCheckView, SshStepView, WakeView,
 };
 pub use settings_search::{SettingsSearchHit, no_settings_match, search_settings, setting_key};
 pub use side_chat::SideChatOfView;
@@ -569,7 +581,10 @@ pub use slash_commands::SlashCommandView;
 pub use snooze::{
     SnoozeDialogView, SnoozeInput, SnoozePickerView, SnoozePreset, SnoozePresetView, SnoozedBarView,
 };
-pub use source::{SourceError, TokenStore, source_from_env, source_from_env_with};
+pub use source::{
+    SOURCE_DAEMON, SOURCE_REMOTE, SourceError, TokenStore, can_use_this_mac, default_source,
+    saved_source, set_saved_source, source_from_env, source_from_env_with,
+};
 pub use source_control::{
     ForgeChoiceView, ForgeCredentialView, ForgeKindView, ForgeRowView, HostMappingView,
     HostMappingsView, SourceControlCredential, SourceControlInput, SourceControlRowInfo,

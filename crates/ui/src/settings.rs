@@ -28,7 +28,9 @@ use crate::common::{
 };
 use crate::mcp::McpSection;
 use crate::model_download::ModelDownloadRow;
-use crate::pairing::DevicesSection;
+use crate::pairing::{
+    AccessRequestsSection, ConnectionTestSection, DevicesSection, EnvironmentSection,
+};
 use crate::phone::PhoneAccessSection;
 use crate::settings_rows::{
     AdvancedRow, Chevron, ChoiceRow, InactiveRow, PillRow, PlainRow, RowButton, RowButtonKind,
@@ -153,10 +155,20 @@ fn SettingsPageBody(view: SettingsView, loops: LoopsView) -> Element {
                 },
                 SettingsPage::Mcp => rsx! { McpSection { view: view.mcp } },
                 SettingsPage::ConnectedAgents => rsx! { AgentClientsPage { view: view.agent_clients } },
+                SettingsPage::Machines => rsx! { crate::machines::MachinesPage { view } },
                 SettingsPage::Devices => rsx! {
+                    AccessRequestsSection { view: view.clone() }
+                    crate::pairing::MachineOffersSection { view: view.clone() }
+                    if let Some(relay) = view.relay.clone() {
+                        crate::phone::RelaySection { view: relay }
+                    }
                     if let Some(phone) = view.phone_access.clone() {
                         PhoneAccessSection { view: phone }
                     }
+                    crate::pairing::PortsSection { view: view.clone() }
+                    crate::source_switch::SourceSwitchSection {}
+                    EnvironmentSection { view: view.clone() }
+                    ConnectionTestSection { view: view.clone() }
                     DevicesSection { view }
                 },
             }

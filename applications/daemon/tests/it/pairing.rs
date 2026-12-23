@@ -25,13 +25,117 @@ fn other_fingerprint(real: &str) -> String {
     other.into_iter().collect()
 }
 
+/// A client paired with one address learns the others on its next connect (plan 01a2a1cb, R7):
+/// the daemon advertises a tailnet address, and the client keeps it, in memory and in its file.
+#[tokio::test]
+async fn a_client_learns_new_addresses_when_it_connects() -> anyhow::Result<()> {
+    use ot_app_core::client::{Connector as _, RemoteConnector};
+
+    let dir = tempfile::tempdir()?;
+    let otd = Daemon::start_with(dir.path(), TIMING, &["--advertise", "100.64.0.9:7420"]).await?;
+    let paired = otd.pair("phone").await?;
+    let file = dir.path().join("remote.json");
+    std::fs::write(
+        &file,
+        serde_json::json!({
+            "token": paired.token,
+            "deviceId": paired.device.id.to_string(),
+            "deviceName": "phone",
+            "fingerprint": otd.fingerprint,
+            "addresses": [otd.tcp.to_string()],
+        })
+        .to_string(),
+    )?;
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600))?;
+
+    let connector = RemoteConnector::new(
+        vec![otd.tcp.to_string()],
+        otd.fingerprint.clone(),
+        paired.token.clone(),
+        Some(file.clone()),
+    );
+    let _client = connector
+        .connect()
+        .await
+        .map_err(|f| anyhow::anyhow!("{f:?}"))?;
+    let expected = ["100.64.0.9:7420".to_owned(), otd.tcp.to_string()];
+    assert_eq!(connector.addresses(), expected);
+    let stored: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file)?)?;
+    assert_eq!(stored["addresses"], serde_json::json!(expected));
+    assert_eq!(stored["token"], paired.token.as_str());
+
+    // `endpoints.get` says what each address is, to a phone with the `read` scope.
+    let answer = otd.tcp_as(&paired.token).await?.endpoints_get().await?;
+    assert_eq!(answer.endpoints[0].kind, ot_client::EndpointKind::Tailscale);
+    Ok(())
+}
+
+/// A first route that accepts the connection and never answers costs the stagger, not a connect
+/// timeout: the second route wins, and so does pairing over it (plan 01a2a1cb, R7).
+#[tokio::test]
+async fn a_stalled_first_route_costs_the_stagger_not_a_timeout() -> anyhow::Result<()> {
+    use ot_app_core::client::{Connector as _, RemoteConnector};
+
+    let dir = tempfile::tempdir()?;
+    let otd = Daemon::start(dir.path(), TIMING).await?;
+    let paired = otd.pair("phone").await?;
+    let stalled = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let dead = stalled.local_addr()?.to_string();
+    let _hold = tokio::spawn(async move {
+        let mut held = Vec::new();
+        while let Ok((socket, _)) = stalled.accept().await {
+            held.push(socket);
+        }
+    });
+
+    let connector = RemoteConnector::new(
+        vec![dead.clone(), otd.tcp.to_string()],
+        otd.fingerprint.clone(),
+        paired.token.clone(),
+        None,
+    );
+    let started = std::time::Instant::now();
+    let _client = connector
+        .connect()
+        .await
+        .map_err(|f| anyhow::anyhow!("{f:?}"))?;
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "took {:?}",
+        started.elapsed()
+    );
+    assert_eq!(connector.route(), Some(ot_client::route::RouteKind::Lan));
+    // The stalled route did not finish, so only the winner is on record.
+    let attempts = connector.attempts();
+    assert_eq!(attempts.len(), 1);
+    assert_eq!(attempts[0].address, otd.tcp.to_string());
+
+    // Pairing races the same way.
+    let invite = otd.unix().await?.pairing_begin(None).await?;
+    let mut payload = PairingPayload::parse(&invite.payload)?;
+    payload.addresses.insert(0, dead);
+    payload.kinds.clear();
+    let started = std::time::Instant::now();
+    let event = ot_app_core::pairing::complete(ot_app_core::pairing::Effect::Complete {
+        payload,
+        device_name: "tablet".to_owned(),
+    })
+    .await;
+    assert!(
+        matches!(event, ot_app_core::pairing::Event::Succeeded(_)),
+        "{event:?}"
+    );
+    assert!(started.elapsed() < Duration::from_secs(2));
+    Ok(())
+}
+
 #[tokio::test]
 async fn the_whole_flow_pairs_lists_and_authenticates() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let otd = Daemon::start(dir.path(), TIMING).await?;
     let local = otd.unix().await?;
 
-    let invite = local.pairing_begin().await?;
+    let invite = local.pairing_begin(None).await?;
     let payload = PairingPayload::parse(&invite.payload)?;
     assert_eq!(payload.fingerprint, otd.fingerprint);
     assert_eq!(payload.addresses, [otd.tcp.to_string()]);
@@ -114,6 +218,77 @@ async fn a_client_pinned_to_another_fingerprint_fails_the_handshake() -> anyhow:
 }
 
 #[tokio::test]
+async fn a_device_may_do_only_what_its_scopes_allow_and_a_change_drops_its_connections()
+-> anyhow::Result<()> {
+    use ot_client::domain::DevicePreset;
+    const METHOD_NOT_FOUND: i32 = -32601;
+    let dir = tempfile::tempdir()?;
+    let otd = Daemon::start(dir.path(), TIMING).await?;
+    let local = otd.unix().await?;
+
+    // A pairing code made for a Read-only device pairs one.
+    let invite = local
+        .pairing_begin(Some(DevicePreset::ReadOnly.scopes()))
+        .await?;
+    let paired = otd.complete(&invite.payload, "tablet").await?;
+    assert_eq!(paired.device.scopes, DevicePreset::ReadOnly.scopes());
+    // With no scopes asked for, a device is Full.
+    let full = otd.pair("laptop").await?;
+    assert_eq!(full.device.scopes, DevicePreset::Full.scopes());
+
+    let read_only = otd.tcp_as(&paired.token).await?;
+    assert_eq!(read_only.ping().await?, "pong");
+    assert!(
+        read_only
+            .plan_page(None, None, None, None, None, None, None, None)
+            .await
+            .is_ok()
+    );
+    let refused = read_only.terminals_list().await;
+    assert!(is_code(&refused, METHOD_NOT_FOUND), "{refused:?}");
+    let refused = read_only
+        .chat_send(None, "hello".to_owned(), None, None, None)
+        .await
+        .map(drop);
+    assert!(is_code(&refused, METHOD_NOT_FOUND), "{refused:?}");
+
+    // Standard: still no terminals, and no settings or devices.
+    let changed = local
+        .device_set_scopes(paired.device.id, DevicePreset::Standard.scopes())
+        .await?;
+    assert_eq!(changed.scopes.preset(), Some(DevicePreset::Standard));
+    // The open connection was dropped; the token still works on a new one.
+    let mut closed = false;
+    for _ in 0..50 {
+        if read_only.ping().await.is_err() {
+            closed = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(
+        closed,
+        "the device's connection survived a change of its scopes"
+    );
+    let standard = otd.tcp_as(&paired.token).await?;
+    let refused = standard.terminals_list().await;
+    assert!(is_code(&refused, METHOD_NOT_FOUND), "{refused:?}");
+    let refused = standard
+        .device_set_scopes(paired.device.id, DevicePreset::Full.scopes())
+        .await;
+    assert!(is_code(&refused, METHOD_NOT_FOUND), "{refused:?}");
+
+    // The list says so.
+    let listed = local.device_list().await?;
+    assert!(
+        listed
+            .iter()
+            .any(|d| d.id == paired.device.id && d.scopes.preset() == Some(DevicePreset::Standard))
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_revoked_device_stops_working_at_once_on_open_and_new_connections() -> anyhow::Result<()>
 {
     let dir = tempfile::tempdir()?;
@@ -168,7 +343,7 @@ async fn a_token_works_only_for_its_own_device() -> anyhow::Result<()> {
     let as_b = otd.tcp_as(&b.token).await?;
     assert_eq!(as_b.ping().await?, "pong");
     // Nor start a pairing, nor stop the daemon.
-    assert!(is_code(&as_a.pairing_begin().await, codes::FORBIDDEN));
+    assert!(is_code(&as_a.pairing_begin(None).await, codes::FORBIDDEN));
     assert!(is_code(&as_a.system_shutdown().await, codes::FORBIDDEN));
 
     // A's secret under B's id, or B's secret under A's id, authenticates as neither.
@@ -204,7 +379,7 @@ async fn a_token_works_only_for_its_own_device() -> anyhow::Result<()> {
 async fn a_pairing_secret_works_once() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let otd = Daemon::start(dir.path(), TIMING).await?;
-    let invite = otd.unix().await?.pairing_begin().await?;
+    let invite = otd.unix().await?.pairing_begin(None).await?;
     otd.complete(&invite.payload, "first").await?;
     let reused = otd.complete(&invite.payload, "second").await;
     let err = reused.err().context("a reused secret was accepted")?;
@@ -220,7 +395,7 @@ async fn a_pairing_secret_works_once() -> anyhow::Result<()> {
 async fn an_expired_pairing_secret_is_refused() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let otd = Daemon::start_with(dir.path(), TIMING, &["--pairing-ttl-ms", "100"]).await?;
-    let invite = otd.unix().await?.pairing_begin().await?;
+    let invite = otd.unix().await?.pairing_begin(None).await?;
     tokio::time::sleep(Duration::from_millis(400)).await;
     let late = otd.complete(&invite.payload, "late").await;
     let err = late.err().context("an expired secret was accepted")?;
@@ -236,7 +411,7 @@ async fn an_expired_pairing_secret_is_refused() -> anyhow::Result<()> {
 async fn guessing_secrets_locks_pairing_out() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let otd = Daemon::start(dir.path(), TIMING).await?;
-    let invite = otd.unix().await?.pairing_begin().await?;
+    let invite = otd.unix().await?.pairing_begin(None).await?;
     let payload = PairingPayload::parse(&invite.payload)?;
     let pairing = ot_client::connect_pairing(&otd.tcp.to_string(), &otd.fingerprint).await?;
     for _ in 0..5 {
@@ -283,7 +458,7 @@ async fn tcp_without_a_valid_token_reaches_nothing() -> anyhow::Result<()> {
             .map(drop),
         pairing.system_info().await.map(drop),
         pairing.device_list().await.map(drop),
-        pairing.pairing_begin().await.map(drop),
+        pairing.pairing_begin(None).await.map(drop),
     ] {
         assert!(
             matches!(&result, Err(ot_client::ClientError::Call(e)) if e.code() == -32601),
@@ -447,7 +622,7 @@ async fn pairing_is_off_without_tcp() -> anyhow::Result<()> {
     let local = ot_client::connect_unix(&socket).await?;
     let info = local.system_info().await?;
     assert!(!info.paired_devices.supported);
-    let begin = local.pairing_begin().await;
+    let begin = local.pairing_begin(None).await;
     assert!(is_code(&begin, codes::INVALID), "{begin:?}");
     assert!(
         !dir.path().join("tls").exists(),
@@ -594,6 +769,7 @@ async fn the_phone_app_pairs_runs_over_tcp_and_notices_when_it_is_unpaired() -> 
         secret: "00".repeat(32),
         fingerprint: otd.fingerprint.clone(),
         addresses: vec![otd.tcp.to_string()],
+        kinds: Vec::new(),
     };
     screen.update(pairing::Event::PayloadChanged(bogus.encode()));
     let effect = screen.update(pairing::Event::Submit).remove(0);
@@ -605,7 +781,7 @@ async fn the_phone_app_pairs_runs_over_tcp_and_notices_when_it_is_unpaired() -> 
     screen.update(event);
 
     // The real code works. The first address is dead, so it falls through to the second.
-    let invite = local.pairing_begin().await?;
+    let invite = local.pairing_begin(None).await?;
     let mut real = PairingPayload::parse(&invite.payload)?;
     real.addresses.insert(0, "127.0.0.1:1".to_owned());
     screen.update(pairing::Event::PayloadChanged(real.encode()));
@@ -622,7 +798,7 @@ async fn the_phone_app_pairs_runs_over_tcp_and_notices_when_it_is_unpaired() -> 
     // An unreachable daemon is reported as such.
     let nowhere = PairingPayload {
         addresses: vec!["127.0.0.1:1".to_owned()],
-        ..PairingPayload::parse(&local.pairing_begin().await?.payload)?
+        ..PairingPayload::parse(&local.pairing_begin(None).await?.payload)?
     };
     let mut lost = PairScreen::new("iPad");
     lost.update(pairing::Event::PayloadChanged(nowhere.encode()));
@@ -644,6 +820,7 @@ async fn the_phone_app_pairs_runs_over_tcp_and_notices_when_it_is_unpaired() -> 
             addresses: credentials.addresses.clone(),
             fingerprint: credentials.fingerprint.clone(),
             token: credentials.token.clone(),
+            credentials_path: None,
         },
         options,
         sink,
@@ -664,5 +841,455 @@ async fn the_phone_app_pairs_runs_over_tcp_and_notices_when_it_is_unpaired() -> 
     })
     .await?;
     assert_eq!(view.connection.status, ConnectionStatus::Offline);
+    Ok(())
+}
+
+#[tokio::test]
+async fn each_failing_stage_is_recorded_against_a_real_daemon() -> anyhow::Result<()> {
+    use ot_client::{Cause, Stage};
+
+    let dir = tempfile::tempdir()?;
+    let otd = Daemon::start(dir.path(), TIMING).await?;
+    let addr = otd.tcp.to_string();
+    let paired = otd.pair("phone").await?;
+
+    // Everything passes through the version check.
+    let (result, mut ok) =
+        ot_client::connect_tcp_traced(&addr, &otd.fingerprint, &paired.token).await;
+    let client = result?;
+    ot_client::check_api(&client, &mut ok)
+        .await
+        .map_err(anyhow::Error::msg)?;
+    assert!(ok.succeeded(), "{:?}", ok.lines());
+    let stages: Vec<Stage> = ok.stages.iter().map(|r| r.stage).collect();
+    assert_eq!(
+        stages,
+        [
+            Stage::Resolve,
+            Stage::Connect,
+            Stage::Tls,
+            Stage::Auth,
+            Stage::ApiVersion
+        ]
+    );
+
+    // Another certificate: the TLS stage, "certificate changed".
+    let wrong = other_fingerprint(&otd.fingerprint);
+    let (result, attempt) = ot_client::connect_tcp_traced(&addr, &wrong, &paired.token).await;
+    assert!(result.is_err());
+    let (record, failure) = attempt.failure().expect("failed");
+    assert_eq!(
+        (record.stage, failure.cause),
+        (Stage::Tls, Cause::CertificateChanged)
+    );
+
+    // A removed device: the auth stage, and the token is in no line.
+    otd.unix().await?.device_revoke(paired.device.id).await?;
+    let (result, attempt) =
+        ot_client::connect_tcp_traced(&addr, &otd.fingerprint, &paired.token).await;
+    assert!(result.is_err());
+    let (record, failure) = attempt.failure().expect("failed");
+    assert_eq!((record.stage, failure.cause), (Stage::Auth, Cause::Revoked));
+    assert!(!attempt.lines().join("\n").contains(&paired.token));
+    Ok(())
+}
+
+#[tokio::test]
+async fn renaming_the_environment_reaches_every_connected_device_and_a_device_renames_itself()
+-> anyhow::Result<()> {
+    use ot_client::domain::DevicePreset;
+    use ot_client::{Change, EntityChanged, Subscription};
+    const METHOD_NOT_FOUND: i32 = -32601;
+    let dir = tempfile::tempdir()?;
+    let otd = Daemon::start(dir.path(), TIMING).await?;
+    let local = otd.unix().await?;
+
+    let invite = local
+        .pairing_begin(Some(DevicePreset::ReadOnly.scopes()))
+        .await?;
+    let paired = otd.complete(&invite.payload, "tablet").await?;
+    let other = otd.pair("laptop").await?;
+    let tablet = otd.tcp_as(&paired.token).await?;
+    let laptop = otd.tcp_as(&other.token).await?;
+
+    // Until it is named, an environment is the host.
+    let first = tablet.environment_get().await?;
+    assert_eq!(first.name, first.host_name);
+    assert!(!first.name.is_empty());
+
+    let mut seen: Subscription<EntityChanged> = tablet.entity_subscribe_changes(None).await?;
+    let renamed = local
+        .environment_rename(Some("  Studio Mac ".to_owned()))
+        .await?;
+    assert_eq!(renamed.name, "Studio Mac");
+    // Every connected client is told, and reads the same name without a restart.
+    let told = loop {
+        let item = tokio::time::timeout(Duration::from_secs(5), seen.next())
+            .await
+            .map_err(|_| anyhow::anyhow!("no entity change in time"))?
+            .ok_or_else(|| anyhow::anyhow!("subscription ended"))??;
+        if item.change == Change::EnvironmentChanged {
+            break item;
+        }
+    };
+    assert!(told.event_id > 0);
+    assert_eq!(tablet.environment_get().await?.name, "Studio Mac");
+    assert_eq!(laptop.environment_get().await?.name, "Studio Mac");
+
+    // A Read-only device cannot rename the environment; a Full one can (admin).
+    let refused = tablet.environment_rename(Some("x".to_owned())).await;
+    assert!(is_code(&refused, METHOD_NOT_FOUND), "{refused:?}");
+    let back = laptop.environment_rename(None).await?;
+    assert_eq!(back.name, back.host_name);
+    assert!(
+        local
+            .environment_rename(Some("   ".to_owned()))
+            .await
+            .is_err()
+    );
+
+    // A device renames itself after pairing, but not another device without admin.
+    let me = tablet
+        .device_rename(paired.device.id, "Kitchen iPad".to_owned())
+        .await?;
+    assert_eq!(me.name, "Kitchen iPad");
+    let refused = tablet
+        .device_rename(other.device.id, "mine now".to_owned())
+        .await;
+    assert!(is_code(&refused, codes::FORBIDDEN), "{refused:?}");
+    // An admin device and a local client may rename any.
+    laptop
+        .device_rename(paired.device.id, "Hall iPad".to_owned())
+        .await?;
+    let listed = local.device_list().await?;
+    assert!(
+        listed
+            .iter()
+            .any(|d| d.id == paired.device.id && d.name == "Hall iPad")
+    );
+    Ok(())
+}
+
+/// A device asks to be let in by a code (plan 01a2a1cb, R4): the request is approved from the
+/// Mac or from a paired device with `admin`, never from one without.
+#[tokio::test]
+async fn a_device_is_let_in_by_a_code_an_admin_approves() -> anyhow::Result<()> {
+    use ot_client::access::{await_access, request_access};
+    use ot_client::domain::DevicePreset;
+    const METHOD_NOT_FOUND: i32 = -32601;
+    let dir = tempfile::tempdir()?;
+    let otd = Daemon::start(dir.path(), TIMING).await?;
+    let local = otd.unix().await?;
+    let address = otd.tcp.to_string();
+
+    // A Standard device holds no `admin`: it cannot see or settle requests.
+    let invite = local
+        .pairing_begin(Some(DevicePreset::Standard.scopes()))
+        .await?;
+    let standard = otd.complete(&invite.payload, "phone").await?;
+    let standard_client = otd.tcp_as(&standard.token).await?;
+    let refused = standard_client.pairing_requests().await;
+    assert!(is_code(&refused, METHOD_NOT_FOUND), "{refused:?}");
+    let refused = standard_client
+        .pairing_approve("ABCD-EFGH".to_owned(), None)
+        .await
+        .map(drop);
+    assert!(is_code(&refused, METHOD_NOT_FOUND), "{refused:?}");
+
+    // The new device asks, and shows a code and the certificate it saw.
+    let requested = request_access(&address, "new iPad").await?;
+    assert_eq!(requested.fingerprint, otd.fingerprint);
+    assert_eq!(requested.ticket.code.len(), 9, "{:?}", requested.ticket);
+
+    // A Mac sees it on a subscription, with the code to check.
+    let mut feed = local.pairing_subscribe_requests().await?;
+    let waiting = tokio::time::timeout(Duration::from_secs(5), feed.next())
+        .await?
+        .context("the feed ended")??;
+    assert_eq!(waiting.len(), 1);
+    assert_eq!(waiting[0].name, "new iPad");
+    assert_eq!(waiting[0].code, requested.ticket.code);
+    assert_eq!(waiting[0].fingerprint, otd.fingerprint);
+
+    // Still waiting.
+    let pairing = ot_client::connect_pairing(&address, &requested.fingerprint).await?;
+    let state = pairing
+        .pairing_poll(requested.ticket.id.clone(), requested.ticket.secret.clone())
+        .await?;
+    assert_eq!(state, ot_client::AccessOutcome::Pending);
+
+    // A wrong code is refused and the request keeps waiting.
+    let wrong = local.pairing_approve("ZZZZ-ZZZZ".to_owned(), None).await;
+    assert!(is_code(&wrong, codes::INVALID), "{wrong:?}");
+
+    // The right code, with a chosen scope: the waiting device gets its token.
+    let waiter = {
+        let address = address.clone();
+        let requested = requested.clone();
+        tokio::spawn(
+            async move { await_access(&address, &requested, Duration::from_millis(50)).await },
+        )
+    };
+    let approved = local
+        .pairing_approve(
+            requested.ticket.code.to_lowercase(),
+            Some(DevicePreset::ReadOnly.scopes()),
+        )
+        .await?;
+    assert_eq!(approved.name, "new iPad");
+    let paired = tokio::time::timeout(Duration::from_secs(10), waiter)
+        .await??
+        .map_err(|err| anyhow::anyhow!("{err}"))?;
+    assert_eq!(paired.device.id, approved.id);
+    assert_eq!(paired.device.scopes, DevicePreset::ReadOnly.scopes());
+    let ipad = otd.tcp_as(&paired.token).await?;
+    assert_eq!(ipad.ping().await?, "pong");
+    let refused = ipad
+        .chat_send(None, "hello".to_owned(), None, None, None)
+        .await
+        .map(drop);
+    assert!(is_code(&refused, METHOD_NOT_FOUND), "{refused:?}");
+    // The request is spent: the code cannot be used again.
+    let again = local
+        .pairing_approve(requested.ticket.code.clone(), None)
+        .await;
+    assert!(is_code(&again, codes::INVALID), "{again:?}");
+    assert!(
+        local.pairing_requests().await?.is_empty(),
+        "nothing waits any more"
+    );
+
+    // A paired device with `admin` may approve, and a denial is told to the device.
+    let admin = otd.pair("laptop").await?;
+    let admin_client = otd.tcp_as(&admin.token).await?;
+    let second = request_access(&address, "guest tablet").await?;
+    let seen = admin_client.pairing_requests().await?;
+    assert_eq!(seen.len(), 1);
+    admin_client.pairing_deny(seen[0].id.clone()).await?;
+    let denied = await_access(&address, &second, Duration::from_millis(50)).await;
+    assert!(
+        matches!(&denied, Err(err) if err.to_string().contains("turned down")),
+        "{denied:?}"
+    );
+    let third = request_access(&address, "kitchen display").await?;
+    let by_admin = admin_client
+        .pairing_approve(third.ticket.code.clone(), None)
+        .await?;
+    assert_eq!(by_admin.scopes.preset(), Some(DevicePreset::Standard));
+    Ok(())
+}
+
+#[tokio::test]
+async fn pending_requests_are_limited_and_wrong_codes_lock_approval() -> anyhow::Result<()> {
+    use ot_client::access::request_access;
+    let dir = tempfile::tempdir()?;
+    let otd = Daemon::start(dir.path(), TIMING).await?;
+    let local = otd.unix().await?;
+    let address = otd.tcp.to_string();
+    let mut tickets = Vec::new();
+    for n in 0..8 {
+        tickets.push(request_access(&address, &format!("device {n}")).await?);
+    }
+    let ninth = request_access(&address, "one too many")
+        .await
+        .err()
+        .context("a ninth request was accepted")?;
+    assert!(ninth.to_string().contains("too many"), "{ninth}");
+    assert_eq!(local.pairing_requests().await?.len(), 8);
+
+    for _ in 0..5 {
+        let wrong = local.pairing_approve("ZZZZ-ZZZZ".to_owned(), None).await;
+        assert!(is_code(&wrong, codes::INVALID), "{wrong:?}");
+    }
+    // Locked: even the right code is refused for the rest of the minute.
+    let locked = local
+        .pairing_approve(tickets[0].ticket.code.clone(), None)
+        .await;
+    assert!(is_code(&locked, codes::FORBIDDEN), "{locked:?}");
+    assert!(local.device_list().await?.is_empty());
+    Ok(())
+}
+
+/// Account-wide connect (plan 01a2a1cb, R3): a phone paired with Mac A, which is linked to Mac B,
+/// is offered B, and once it accepts it holds a token on B with the scopes of its token on A.
+#[tokio::test]
+async fn a_paired_phone_gets_a_token_for_every_linked_machine() -> anyhow::Result<()> {
+    use ot_client::LinkState;
+    use ot_client::domain::{DevicePreset, DeviceScope};
+    const METHOD_NOT_FOUND: i32 = -32601;
+    let dir_a = tempfile::tempdir()?;
+    let dir_b = tempfile::tempdir()?;
+    let a = Daemon::start(dir_a.path(), TIMING).await?;
+    let b = Daemon::start(dir_b.path(), TIMING).await?;
+    let a_local = a.unix().await?;
+    let b_local = b.unix().await?;
+
+    // A is linked to B as a Full device, so it may mint tokens there.
+    let pending = a_local
+        .machines_request_link(b.tcp.to_string(), Some("studio".to_owned()))
+        .await?;
+    b_local
+        .pairing_approve(pending.code.clone(), Some(DevicePreset::Full.scopes()))
+        .await?;
+    for _ in 0..100 {
+        let all = a_local.machines_pending().await?;
+        if all
+            .iter()
+            .any(|p| p.id == pending.id && matches!(p.state, LinkState::Linked { .. }))
+        {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+
+    // A Standard phone paired with A is offered B.
+    let invite = a_local
+        .pairing_begin(Some(DevicePreset::Standard.scopes()))
+        .await?;
+    let phone = a.complete(&invite.payload, "phone").await?;
+    let phone_on_a = a.tcp_as(&phone.token).await?;
+    let offers = phone_on_a.machines_offers().await?;
+    assert_eq!(offers.len(), 1, "{offers:?}");
+    assert_eq!(offers[0].name, "studio");
+    // The Mac's own app is offered nothing.
+    assert!(a_local.machines_offers().await?.is_empty());
+
+    // Something not on offer fails and changes nothing.
+    let results = phone_on_a
+        .machines_accept_offers(vec!["nowhere".to_owned()])
+        .await?;
+    assert!(matches!(results[0], ot_client::OfferResult::Failed { .. }));
+
+    let results = phone_on_a
+        .machines_accept_offers(vec!["studio".to_owned()])
+        .await?;
+    let ot_client::OfferResult::Granted { grant } = &results[0] else {
+        anyhow::bail!("not granted: {results:?}");
+    };
+    assert_eq!(grant.fingerprint, b.fingerprint);
+    // The token carries the phone's scope on A, not A's own on B.
+    assert_eq!(grant.scopes, DevicePreset::Standard.scopes());
+    let phone_on_b = ot_client::connect_tcp(&b.tcp.to_string(), &b.fingerprint, &grant.token)
+        .await
+        .map_err(|err| anyhow::anyhow!("{err}"))?;
+    assert!(phone_on_b.machines_list().await.is_ok());
+    let refused = phone_on_b.pairing_requests().await;
+    assert!(is_code(&refused, METHOD_NOT_FOUND), "{refused:?}");
+    let devices = b_local.device_list().await?;
+    let minted = devices
+        .iter()
+        .find(|d| d.id == grant.device_id)
+        .ok_or_else(|| anyhow::anyhow!("no minted device on B"))?;
+    assert!(minted.name.starts_with("phone (via "));
+    assert!(minted.scopes.contains(DeviceScope::Operate));
+    assert!(!minted.scopes.contains(DeviceScope::Admin));
+
+    // Answered: not offered again.
+    assert!(phone_on_a.machines_offers().await?.is_empty());
+
+    // A machine linked later is offered to the phone that is already paired, which may decline.
+    let dir_c = tempfile::tempdir()?;
+    let c = Daemon::start(dir_c.path(), TIMING).await?;
+    let c_local = c.unix().await?;
+    let pending = a_local
+        .machines_request_link(c.tcp.to_string(), Some("attic".to_owned()))
+        .await?;
+    c_local
+        .pairing_approve(pending.code, Some(DevicePreset::Full.scopes()))
+        .await?;
+    let mut offered = Vec::new();
+    for _ in 0..100 {
+        offered = phone_on_a.machines_offers().await?;
+        if !offered.is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert_eq!(offered.len(), 1, "{offered:?}");
+    assert_eq!(offered[0].name, "attic");
+    phone_on_a
+        .machines_decline_offers(vec!["attic".to_owned()])
+        .await?;
+    assert!(phone_on_a.machines_offers().await?.is_empty());
+    assert_eq!(c_local.device_list().await?.len(), 1);
+    Ok(())
+}
+
+/// A machine that granted A less than `admin` cannot mint a token, so it is not offered; a device
+/// cannot mint more than it holds.
+#[tokio::test]
+async fn a_token_is_never_minted_with_more_than_the_caller_holds() -> anyhow::Result<()> {
+    use ot_client::domain::{DevicePreset, DeviceScope, DeviceScopes};
+    let dir = tempfile::tempdir()?;
+    let otd = Daemon::start(dir.path(), TIMING).await?;
+    let local = otd.unix().await?;
+    // The Mac itself may mint anything.
+    let minted = local
+        .device_mint("linked".to_owned(), DevicePreset::Standard.scopes())
+        .await?;
+    assert!(minted.device.scopes.contains(DeviceScope::Operate));
+    // A device holding only `admin` and `read` cannot mint `operate`.
+    let invite = local
+        .pairing_begin(Some(DeviceScopes::new([DeviceScope::Admin])))
+        .await?;
+    let admin = otd.complete(&invite.payload, "admin only").await?;
+    let client = otd.tcp_as(&admin.token).await?;
+    let refused = client
+        .device_mint("x".to_owned(), DeviceScopes::new([DeviceScope::Operate]))
+        .await;
+    assert!(refused.is_err(), "{refused:?}");
+    assert!(
+        client
+            .device_mint("y".to_owned(), DeviceScopes::new([DeviceScope::Admin]))
+            .await
+            .is_ok()
+    );
+    Ok(())
+}
+
+/// A headless host asks the machine it wants to join for access (`ot pair --request --link`): its
+/// own daemon makes the request, an admin device of the other machine approves the code, and the
+/// host is then linked to it.
+#[tokio::test]
+async fn a_headless_host_is_linked_once_a_device_approves_its_code() -> anyhow::Result<()> {
+    use ot_client::LinkState;
+    use ot_client::domain::DevicePreset;
+    let dir_a = tempfile::tempdir()?;
+    let dir_h = tempfile::tempdir()?;
+    let a = Daemon::start(dir_a.path(), TIMING).await?;
+    let host = Daemon::start(dir_h.path(), TIMING).await?;
+    let host_local = host.unix().await?;
+
+    let pending = host_local
+        .machines_request_link(a.tcp.to_string(), Some("mac".to_owned()))
+        .await?;
+    // Approved from a paired device with `admin`, not from the Mac itself.
+    let invite = a
+        .unix()
+        .await?
+        .pairing_begin(Some(DevicePreset::Full.scopes()))
+        .await?;
+    let phone = a.complete(&invite.payload, "phone").await?;
+    a.tcp_as(&phone.token)
+        .await?
+        .pairing_approve(pending.code.clone(), Some(DevicePreset::Standard.scopes()))
+        .await?;
+    let mut linked = false;
+    for _ in 0..100 {
+        let all = host_local.machines_pending().await?;
+        if all
+            .iter()
+            .any(|p| p.id == pending.id && matches!(p.state, LinkState::Linked { .. }))
+        {
+            linked = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert!(linked, "the host was not linked");
+    let machines = host_local.machines_list().await?;
+    assert_eq!(machines.len(), 1);
+    assert_eq!(machines[0].name, "mac");
+    assert_eq!(machines[0].scopes, Some(DevicePreset::Standard.scopes()));
     Ok(())
 }

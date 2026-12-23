@@ -146,6 +146,18 @@ fn ThreadProperties(properties: ThreadPropertiesView) -> Element {
                                     onclick: move |_| send(intent.clone()),
                                     "{server.open.label}"
                                 }
+                                if let Some(forward) = server.forward.clone() {
+                                    button {
+                                        class: "link dev-server-forward",
+                                        "data-tip": "{forward.tooltip.clone().unwrap_or_default()}",
+                                        aria_label: "{forward.label} {server.url}",
+                                        onclick: {
+                                            let intent = forward.intent.clone();
+                                            move |_| send(intent.clone())
+                                        },
+                                        "{forward.label}"
+                                    }
+                                }
                                 button {
                                     class: "link dev-server-stop",
                                     disabled: !stop.enabled(),

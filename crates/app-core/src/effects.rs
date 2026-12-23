@@ -2,6 +2,8 @@
 
 mod actions;
 mod attachment_preview;
+mod hosts;
+pub(crate) use hosts::{find_on, read_weights};
 mod issues;
 mod multi_repo;
 mod project_context;
@@ -214,6 +216,13 @@ impl Out {
 
 /// Perform one effect that needs a client. `Persist`, `Reconnect`, `Debounce` and `Subscribe` are
 /// the driver's own.
+fn continue_on_event(chat_id: ChatId, event: crate::continue_on::Event) -> Event {
+    Event::Conversation(conversation::Event::ContinueOn {
+        chat_id: Some(chat_id),
+        event,
+    })
+}
+
 fn attach_visual_event(chat_id: ChatId, event: attach_visual::Event) -> Event {
     Event::Conversation(conversation::Event::AttachVisual {
         chat_id: Some(chat_id),
@@ -329,6 +338,30 @@ async fn cache_draft_images<C: AppClient>(
     }
 }
 
+/// The threads that need the user, then the ones working (what the sidebar lists).
+pub(crate) async fn read_live_threads<C: AppClient>(
+    client: &C,
+) -> Result<Vec<ot_client::domain::ChatListItem>, crate::client::ClientFailure> {
+    let read = |state| {
+        client.chat_list(
+            None,
+            Some(crate::sidebar::LIVE_THREADS_PAGE),
+            ot_client::domain::ChatListView::Active,
+            ot_client::domain::ChatListFilter {
+                state: Some(state),
+                ..Default::default()
+            },
+        )
+    };
+    let (needs_you, working) = tokio::join!(
+        read(ot_client::domain::ChatState::NeedsYou),
+        read(ot_client::domain::ChatState::Working)
+    );
+    let mut items = needs_you?.items;
+    items.extend(working?.items);
+    Ok(items)
+}
+
 pub(crate) async fn perform<C: AppClient>(
     client: &C,
     effect: Effect,
@@ -360,28 +393,9 @@ pub(crate) async fn perform<C: AppClient>(
             out.send(Event::LivePlans(event));
         }
         Effect::LoadLiveThreads { generation } => {
-            let read = |state| {
-                client.chat_list(
-                    None,
-                    Some(crate::sidebar::LIVE_THREADS_PAGE),
-                    ot_client::domain::ChatListView::Active,
-                    ot_client::domain::ChatListFilter {
-                        state: Some(state),
-                        ..Default::default()
-                    },
-                )
-            };
-            let (needs_you, working) = tokio::join!(
-                read(ot_client::domain::ChatState::NeedsYou),
-                read(ot_client::domain::ChatState::Working)
-            );
-            let event = match (needs_you, working) {
-                (Ok(needs_you), Ok(working)) => {
-                    let mut items = needs_you.items;
-                    items.extend(working.items);
-                    crate::sidebar::ThreadEvent::Loaded { generation, items }
-                }
-                (Err(failure), _) | (_, Err(failure)) => {
+            let event = match read_live_threads(client).await {
+                Ok(items) => crate::sidebar::ThreadEvent::Loaded { generation, items },
+                Err(failure) => {
                     out.failed(&failure);
                     crate::sidebar::ThreadEvent::LoadFailed { generation }
                 }
@@ -1066,12 +1080,305 @@ pub(crate) async fn perform<C: AppClient>(
             };
             out.send(Event::Settings(event));
         }
-        Effect::BeginPairing => {
-            let event = match client.pairing_begin().await {
+        Effect::BeginPairing { preset } => {
+            let event = match client.pairing_begin(preset).await {
                 Ok(invite) => settings::Event::PairingStarted(invite),
                 Err(failure) => {
                     out.failed(&failure);
                     settings::Event::PairingFailed {
+                        message: failure.display(),
+                    }
+                }
+            };
+            out.send(Event::Settings(event));
+        }
+        Effect::SetDeviceAccess { device_id, preset } => {
+            let event = match client.device_set_access(device_id, preset).await {
+                Ok(device) => settings::Event::DeviceAccessChanged(device),
+                Err(failure) => {
+                    out.failed(&failure);
+                    settings::Event::DeviceAccessFailed {
+                        message: failure.display(),
+                    }
+                }
+            };
+            out.send(Event::Settings(event));
+        }
+        Effect::RenameDevice { device_id, name } => {
+            let event = match client.device_rename(device_id, name).await {
+                Ok(device) => settings::Event::DeviceRenamed(device),
+                Err(failure) => {
+                    out.failed(&failure);
+                    settings::Event::RenameFailed {
+                        message: failure.display(),
+                    }
+                }
+            };
+            out.send(Event::Settings(event));
+        }
+        Effect::LoadMachines { delay, generation } => {
+            if !delay.is_zero() {
+                tokio::time::sleep(delay).await;
+            }
+            let event = match client.machines().await {
+                Ok(machines) => settings::Event::MachinesLoaded {
+                    generation,
+                    machines,
+                    // Only an admin sees the links being made; for the rest the list is enough.
+                    pending: client.machine_links().await.unwrap_or_default(),
+                },
+                Err(failure) => settings::Event::MachinesUnavailable {
+                    generation,
+                    message: failure
+                        .display()
+                        .unwrap_or_else(|| "The daemon could not be reached.".to_owned()),
+                },
+            };
+            out.send(Event::Settings(event));
+        }
+        Effect::LinkMachine { target, name } => {
+            let event = match client.machine_link(target, name).await {
+                Ok(machine) => settings::Event::MachineActionDone {
+                    notice: format!("Linked {}.", machine.name),
+                },
+                Err(failure) => {
+                    out.failed(&failure);
+                    settings::Event::MachineActionFailed {
+                        message: failure
+                            .display()
+                            .unwrap_or_else(|| "The daemon could not be reached.".to_owned()),
+                    }
+                }
+            };
+            out.send(Event::Settings(event));
+        }
+        Effect::RequestMachineLink { address, name } => {
+            let event = match client.machine_request_link(address, name).await {
+                Ok(link) => settings::Event::MachineActionDone {
+                    notice: format!("Read {} out on {}.", link.code, link.address),
+                },
+                Err(failure) => {
+                    out.failed(&failure);
+                    settings::Event::MachineActionFailed {
+                        message: failure
+                            .display()
+                            .unwrap_or_else(|| "The daemon could not be reached.".to_owned()),
+                    }
+                }
+            };
+            out.send(Event::Settings(event));
+        }
+        Effect::RenameMachine { name, new_name } => {
+            let event = match client.machine_rename(name, new_name).await {
+                Ok(machine) => settings::Event::MachineActionDone {
+                    notice: format!("Renamed to {}.", machine.name),
+                },
+                Err(failure) => {
+                    out.failed(&failure);
+                    settings::Event::MachineActionFailed {
+                        message: failure
+                            .display()
+                            .unwrap_or_else(|| "The daemon could not be reached.".to_owned()),
+                    }
+                }
+            };
+            out.send(Event::Settings(event));
+        }
+        Effect::UnlinkMachine { name } => {
+            let event = match client.machine_unlink(name.clone()).await {
+                Ok(true) => settings::Event::MachineActionDone {
+                    notice: format!("Unlinked {name}, and its token no longer works there."),
+                },
+                Ok(false) => settings::Event::MachineActionDone {
+                    notice: format!(
+                        "Unlinked {name}, but it could not be reached to revoke this Mac's token there: revoke it in that machine's Devices."
+                    ),
+                },
+                Err(failure) => {
+                    out.failed(&failure);
+                    settings::Event::MachineActionFailed {
+                        message: failure
+                            .display()
+                            .unwrap_or_else(|| "The daemon could not be reached.".to_owned()),
+                    }
+                }
+            };
+            out.send(Event::Settings(event));
+        }
+        Effect::LoadSshAliases => {
+            if let Ok(aliases) = client.ssh_aliases().await {
+                out.send(Event::Settings(settings::Event::SshAliasesLoaded(aliases)));
+            }
+        }
+        Effect::SshTest { target } => {
+            let outcome = match client.ssh_test(target.clone()).await {
+                Ok(test) => Ok(test),
+                Err(failure) => {
+                    out.failed(&failure);
+                    Err(failure
+                        .display()
+                        .unwrap_or_else(|| "The daemon could not be reached.".to_owned()))
+                }
+            };
+            out.send(Event::Settings(settings::Event::SshTestDone {
+                target,
+                outcome,
+            }));
+        }
+        Effect::SshLogin { target } => match client.ssh_login(target.clone()).await {
+            // The sign-in is a terminal the daemon announced: show it like any other.
+            Ok(summary) => out.send(Event::Terminal(crate::terminal::Event::Ran(Ok(summary)))),
+            Err(failure) => {
+                out.failed(&failure);
+                out.send(Event::Settings(settings::Event::SshLoginFailed {
+                    target,
+                    message: failure
+                        .display()
+                        .unwrap_or_else(|| "The daemon could not be reached.".to_owned()),
+                }));
+            }
+        },
+        Effect::SshAdd { target, name } => {
+            let outcome = match client.ssh_add(target.clone(), name).await {
+                Ok(machine) => Ok(machine),
+                Err(failure) => {
+                    out.failed(&failure);
+                    Err(failure
+                        .display()
+                        .unwrap_or_else(|| "The daemon could not be reached.".to_owned()))
+                }
+            };
+            out.send(Event::Settings(settings::Event::SshAddDone {
+                target,
+                outcome,
+            }));
+        }
+        Effect::CancelMachineLink { id } => {
+            let event = match client.machine_cancel_link(id).await {
+                Ok(()) => settings::Event::MachineActionDone {
+                    notice: "Stopped waiting.".to_owned(),
+                },
+                Err(failure) => {
+                    out.failed(&failure);
+                    settings::Event::MachineActionFailed {
+                        message: failure
+                            .display()
+                            .unwrap_or_else(|| "The daemon could not be reached.".to_owned()),
+                    }
+                }
+            };
+            out.send(Event::Settings(event));
+        }
+        Effect::LoadAccessRequests { delay, generation } => {
+            if !delay.is_zero() {
+                tokio::time::sleep(delay).await;
+            }
+            let event = match client.access_requests().await {
+                Ok(requests) => settings::Event::RequestsLoaded {
+                    generation,
+                    requests,
+                },
+                // Not an admin (or an older daemon): nothing to show, and no point asking again.
+                Err(_) => settings::Event::RequestsUnavailable { generation },
+            };
+            out.send(Event::Settings(event));
+        }
+        Effect::LoadOffers => {
+            // A local Mac or an older daemon has none to offer.
+            let offers = client.machine_offers().await.unwrap_or_default();
+            out.send(Event::Settings(settings::Event::OffersLoaded(offers)));
+        }
+        Effect::AcceptOffers { names } => {
+            let event = match client.machine_accept_offers(names).await {
+                Ok(results) => {
+                    let mut grants = Vec::new();
+                    let mut failed = Vec::new();
+                    for result in results {
+                        match result {
+                            ot_client::OfferResult::Granted { grant } => grants.push(grant),
+                            ot_client::OfferResult::Failed { name, message } => {
+                                failed.push(format!("{name}: {message}"));
+                            }
+                        }
+                    }
+                    let kept = if grants.is_empty() {
+                        Ok(0)
+                    } else {
+                        crate::environments::save(&grants)
+                    };
+                    match kept {
+                        Ok(count) => settings::Event::OffersAnswered {
+                            notice: (count > 0).then(|| {
+                                format!(
+                                    "Connected to {count} more {}.",
+                                    if count == 1 { "machine" } else { "machines" }
+                                )
+                            }),
+                            error: (!failed.is_empty())
+                                .then(|| format!("Could not connect to {}", failed.join("; "))),
+                        },
+                        Err(err) => settings::Event::OffersAnswered {
+                            notice: None,
+                            error: Some(err.to_string()),
+                        },
+                    }
+                }
+                Err(failure) => {
+                    out.failed(&failure);
+                    settings::Event::OffersAnswered {
+                        notice: None,
+                        error: failure.display(),
+                    }
+                }
+            };
+            out.send(Event::Settings(event));
+        }
+        Effect::DeclineOffers { names } => {
+            let event = match client.machine_decline_offers(names).await {
+                Ok(()) => settings::Event::OffersAnswered {
+                    notice: Some("Left the other machines out.".to_owned()),
+                    error: None,
+                },
+                Err(failure) => {
+                    out.failed(&failure);
+                    settings::Event::OffersAnswered {
+                        notice: None,
+                        error: failure.display(),
+                    }
+                }
+            };
+            out.send(Event::Settings(event));
+        }
+        Effect::ApproveAccess { code, preset } => {
+            let event = match client.access_approve(code, preset).await {
+                Ok(device) => settings::Event::RequestApproved(device),
+                Err(failure) => {
+                    out.failed(&failure);
+                    settings::Event::RequestFailed {
+                        message: failure.display(),
+                    }
+                }
+            };
+            out.send(Event::Settings(event));
+        }
+        Effect::DenyAccess { request_id } => {
+            let event = match client.access_deny(request_id.clone()).await {
+                Ok(()) => settings::Event::RequestDenied { request_id },
+                Err(failure) => {
+                    out.failed(&failure);
+                    settings::Event::RequestFailed {
+                        message: failure.display(),
+                    }
+                }
+            };
+            out.send(Event::Settings(event));
+        }
+        Effect::RenameEnvironment { name } => {
+            let event = match client.environment_rename(name).await {
+                Ok(environment) => settings::Event::EnvironmentRenamed(environment),
+                Err(failure) => {
+                    out.failed(&failure);
+                    settings::Event::RenameFailed {
                         message: failure.display(),
                     }
                 }
@@ -1108,6 +1415,46 @@ pub(crate) async fn perform<C: AppClient>(
                 Err(failure) => {
                     out.failed(&failure);
                     settings::Event::PhoneAccessChangeFailed {
+                        message: failure.display(),
+                    }
+                }
+            };
+            out.send(Event::Settings(event));
+        }
+        Effect::LoadRelay => {
+            let event = match client.relay_access().await {
+                Ok(state) => settings::Event::RelayLoaded(state),
+                Err(failure) => {
+                    out.failed(&failure);
+                    settings::Event::RelayFailed {
+                        message: failure.display(),
+                    }
+                }
+            };
+            out.send(Event::Settings(event));
+        }
+        Effect::SetRelay { update } => {
+            let turning_on = update.enabled == Some(true);
+            let event = match client.set_relay(update).await {
+                Ok(mut state) => {
+                    // The connection takes a moment: say how it came out, not "connecting".
+                    if turning_on {
+                        for _ in 0..30 {
+                            if state.connected || state.error.is_some() {
+                                break;
+                            }
+                            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                            match client.relay_access().await {
+                                Ok(now) => state = now,
+                                Err(_) => break,
+                            }
+                        }
+                    }
+                    settings::Event::RelayChanged(state)
+                }
+                Err(failure) => {
+                    out.failed(&failure);
+                    settings::Event::RelayChangeFailed {
                         message: failure.display(),
                     }
                 }
@@ -3036,6 +3383,7 @@ pub(crate) async fn perform<C: AppClient>(
             driver,
             settings,
             attachments,
+            environment: _,
         } => {
             let result = client
                 .chat_send(chat_id, prompt, driver, Some(settings), attachments)
@@ -3128,6 +3476,12 @@ pub(crate) async fn perform<C: AppClient>(
                 // A failed activity load is not a failed catalog: the list just shows no counts.
                 let activity = client.repository_activity().await.unwrap_or_default();
                 out.send(Event::Catalog(catalog::Event::ActivityLoaded { activity }));
+                // An older daemon has no name to give: the screens fall back to the host's.
+                if let Ok(environment) = client.environment_get().await {
+                    out.send(Event::Catalog(catalog::Event::EnvironmentLoaded {
+                        environment,
+                    }));
+                }
             }
         }
         Effect::LoadCheckouts { repository_id } => {
@@ -3508,6 +3862,47 @@ pub(crate) async fn perform<C: AppClient>(
                     plan_title,
                     outcome,
                 },
+            ));
+        }
+        Effect::LoadContinuation { chat_id } => {
+            let outcome = async {
+                let continuation = client.chat_continuation(chat_id).await?;
+                let machines = client
+                    .machines()
+                    .await?
+                    .into_iter()
+                    .map(|machine| machine.name)
+                    .collect();
+                Ok(crate::continue_on::Known {
+                    continuation,
+                    machines,
+                })
+            }
+            .await;
+            // A daemon that cannot say (an older one, a device without access) offers nothing.
+            out.send(continue_on_event(
+                chat_id,
+                crate::continue_on::Event::Known(outcome),
+            ));
+        }
+        Effect::LoadContinueTargets { chat_id } => {
+            let outcome = client.chat_continue_targets(chat_id).await;
+            if let Err(failure) = &outcome {
+                out.failed(failure);
+            }
+            out.send(continue_on_event(
+                chat_id,
+                crate::continue_on::Event::TargetsLoaded(outcome),
+            ));
+        }
+        Effect::ContinueOn { chat_id, machine } => {
+            let outcome = client.chat_continue_on(chat_id, machine.clone()).await;
+            if let Err(failure) = &outcome {
+                out.failed(failure);
+            }
+            out.send(continue_on_event(
+                chat_id,
+                crate::continue_on::Event::Moved { machine, outcome },
             ));
         }
         Effect::LoadAttachment { id } => {
@@ -4009,6 +4404,9 @@ pub(crate) async fn perform<C: AppClient>(
         | Effect::LoadWorktreeCommands { .. }
         | Effect::ApproveWorktreeCommand { .. }
         | Effect::RevokeWorktreeCommand { .. }) => multi_repo::perform(client, effect, out).await,
+        effect @ (Effect::LoadHostWeights { .. } | Effect::SetHostWeights { .. }) => {
+            hosts::perform(client, effect, out).await;
+        }
         effect @ (Effect::LoadIssues { .. }
         | Effect::LoadNewThreadIssues { .. }
         | Effect::LoadIssue { .. }
@@ -4051,6 +4449,9 @@ pub(crate) async fn perform<C: AppClient>(
         | Effect::OpenUrl { .. }
         | Effect::OpenInPreviousBrowser { .. }
         | Effect::Reconnect
+        | Effect::TestConnection
+        | Effect::ForwardPort { .. }
+        | Effect::StopForward { .. }
         | Effect::RetryPace { .. }
         | Effect::StartingDeadline { .. }
         | Effect::SettleRefresh { .. }
@@ -4072,6 +4473,8 @@ pub(crate) async fn perform<C: AppClient>(
         | Effect::SaveIssuesPrefs { .. }
         | Effect::SaveNotifyPrefs { .. }
         | Effect::SaveLinkPrefs { .. }
+        | Effect::SaveEnvironmentPrefs { .. }
+        | Effect::LoadHostOptions { .. }
         | Effect::Notify { .. }
         | Effect::NewsToast(_)
         | Effect::OpenLink(_)
@@ -4094,7 +4497,8 @@ pub(crate) async fn perform<C: AppClient>(
         | Effect::CancelDictation { .. }
         | Effect::CheckDictationModel { .. }
         | Effect::InstallDictationModel { .. }
-        | Effect::RecordDictation { .. } => {}
+        | Effect::RecordDictation { .. }
+        | Effect::RouteChat { .. } => {}
     }
 }
 

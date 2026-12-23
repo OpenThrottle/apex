@@ -86,8 +86,63 @@ pub fn PairingScreen(
                         }
                     }
                 }
+                if let Some(waiting) = view.waiting.clone() {
+                    div { class: "card pair-card", "data-testid": "pair-waiting",
+                        div { class: "field-label", "Waiting for approval" }
+                        div { class: "pair-wait-code", role: "status", "{waiting.code}" }
+                        p { class: "pair-sub",
+                            "On your Mac, or on a device that is already paired, open Settings › Devices and approve this code. "
+                            "Its certificate starts {waiting.fingerprint}: the approval card shows the same."
+                        }
+                        div { class: "actions",
+                            button {
+                                class: "btn",
+                                r#type: "button",
+                                onclick: move |_| dispatch(pairing::Event::StartOver),
+                                "Cancel"
+                            }
+                        }
+                    }
+                } else {
                 div { class: "card pair-card",
+                    div { class: "pair-modes", role: "tablist", aria_label: "How to pair",
+                        button {
+                            class: if view.request_mode { "btn" } else { "btn primary" },
+                            r#type: "button",
+                            role: "tab",
+                            disabled: view.busy,
+                            onclick: move |_| dispatch(pairing::Event::RequestModeChanged(false)),
+                            "Pairing code"
+                        }
+                        button {
+                            class: if view.request_mode { "btn primary" } else { "btn" },
+                            r#type: "button",
+                            role: "tab",
+                            disabled: view.busy,
+                            onclick: move |_| dispatch(pairing::Event::RequestModeChanged(true)),
+                            "Request access"
+                        }
+                    }
+                    if view.request_mode {
+                        label { class: "pair-field",
+                            div { class: "field-label", "Your Mac's address" }
+                            input {
+                                class: "field code",
+                                placeholder: "192.168.1.5:7420",
+                                autocomplete: "off",
+                                autocapitalize: "off",
+                                spellcheck: "false",
+                                disabled: view.busy,
+                                value: "{view.address_text}",
+                                oninput: move |event| dispatch(pairing::Event::AddressChanged(event.value())),
+                            }
+                            div { class: "caption",
+                                "Shows an 8-character code that you approve on the Mac or on a paired device. No QR code needed."
+                            }
+                        }
+                    }
                     if let Some(scanner) = scanner.clone() {
+                        if !view.request_mode {
                         div { class: "pair-scan",
                             button {
                                 class: "btn",
@@ -97,7 +152,9 @@ pub fn PairingScreen(
                                 "Scan QR code"
                             }
                         }
+                        }
                     }
+                    if !view.request_mode {
                     label { class: "pair-field",
                         div { class: "field-label", "Pairing code" }
                         textarea {
@@ -119,6 +176,7 @@ pub fn PairingScreen(
                             div { class: "caption pair-summary", "Connects to {summary}" }
                         }
                     }
+                    }
                     label { class: "pair-field",
                         div { class: "field-label", "This phone's name" }
                         input {
@@ -131,13 +189,20 @@ pub fn PairingScreen(
                     }
                     div { class: "pair-submit",
                         ActionButton {
-                            label: if view.busy { "Pairing…".to_owned() } else { "Pair".to_owned() },
+                            label: if view.busy {
+                                "Pairing…".to_owned()
+                            } else if view.request_mode {
+                                "Request access".to_owned()
+                            } else {
+                                "Pair".to_owned()
+                            },
                             enabled: view.can_submit,
                             reason: view.submit_disabled_reason.clone(),
                             primary: true,
                             onclick: move |()| dispatch(pairing::Event::Submit),
                         }
                     }
+                }
                 }
                 if let Some(error) = &view.error {
                     div { class: "pair-failure",

@@ -4394,6 +4394,7 @@ dependencies = [
  "cfg-if",
  "cfg_aliases 0.2.2",
  "libc",
+ "memoffset",
 ]
 
 [[package]]
@@ -4899,6 +4900,7 @@ version = "0.0.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
+ "futures-util",
  "jiff",
  "ot-api",
  "ot-charts",
@@ -4968,10 +4970,15 @@ dependencies = [
 name = "ot-client"
 version = "0.0.0"
 dependencies = [
+ "futures-util",
  "http",
  "jsonrpsee",
  "ot-api",
+ "ot-ssh",
+ "rcgen",
+ "ring",
  "rustls",
+ "rustls-platform-verifier",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -4980,6 +4987,8 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tokio-rustls",
+ "tokio-tungstenite",
+ "url",
 ]
 
 [[package]]
@@ -5262,6 +5271,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "ot-relay-wire"
+version = "0.0.0"
+dependencies = [
+ "serde",
+ "sha2 0.10.9",
+]
+
+[[package]]
 name = "ot-schedule"
 version = "0.0.0"
 dependencies = [
@@ -5311,6 +5328,7 @@ dependencies = [
  "ot-api",
  "ot-browser",
  "ot-chat",
+ "ot-client",
  "ot-cookie-import",
  "ot-file-drop",
  "ot-file-index",
@@ -5321,15 +5339,18 @@ dependencies = [
  "ot-oauth",
  "ot-permissions",
  "ot-power",
+ "ot-relay-wire",
  "ot-schedule",
  "ot-search",
  "ot-session-import",
+ "ot-ssh",
  "ot-store",
  "ot-terminal",
  "ot-textgen",
  "ot-usage",
  "rcgen",
  "reqwest",
+ "ring",
  "rustls",
  "serde",
  "serde_json",
@@ -5360,6 +5381,17 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-util",
+]
+
+[[package]]
+name = "ot-ssh"
+version = "0.0.0"
+dependencies = [
+ "sha2 0.10.9",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]
@@ -5457,17 +5489,22 @@ dependencies = [
  "anyhow",
  "base64 0.22.1",
  "clap",
+ "futures-util",
  "ot-agents",
  "ot-app-core",
  "ot-client",
  "ot-domain",
+ "ot-relay-wire",
  "ot-service",
+ "ot-ssh",
  "reqwest",
+ "ring",
  "rustls",
  "serde_json",
  "sha2 0.10.9",
  "tempfile",
  "tokio",
+ "tokio-tungstenite",
  "tracing",
  "tracing-appender",
  "tracing-subscriber",

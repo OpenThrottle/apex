@@ -21,6 +21,24 @@ impl TokenStore for Keychain {
             .map_err(|err| SourceError(format!("saving the device token to the Keychain: {err}")))
     }
 
+    fn save_named(&self, account: &str, token: &str) -> Result<bool, SourceError> {
+        set_generic_password(SERVICE, &Self::named(account), token.as_bytes())
+            .map(|()| true)
+            .map_err(|err| SourceError(format!("saving a device token to the Keychain: {err}")))
+    }
+
+    fn load_named(&self, account: &str) -> Result<Option<String>, SourceError> {
+        match get_generic_password(SERVICE, &Self::named(account)) {
+            Ok(bytes) => String::from_utf8(bytes)
+                .map(Some)
+                .map_err(|_| SourceError("a device token in the Keychain is not UTF-8".to_owned())),
+            Err(err) if err.code() == NOT_FOUND => Ok(None),
+            Err(err) => Err(SourceError(format!(
+                "reading a device token from the Keychain: {err}"
+            ))),
+        }
+    }
+
     fn load(&self) -> Result<Option<String>, SourceError> {
         match get_generic_password(SERVICE, ACCOUNT) {
             Ok(bytes) => String::from_utf8(bytes).map(Some).map_err(|_| {
@@ -31,5 +49,11 @@ impl TokenStore for Keychain {
                 "reading the device token from the Keychain: {err}"
             ))),
         }
+    }
+}
+
+impl Keychain {
+    fn named(account: &str) -> String {
+        format!("{ACCOUNT}/{account}")
     }
 }

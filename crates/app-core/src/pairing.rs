@@ -47,6 +47,14 @@ pub enum Event {
     Failed(String),
     /// Back to the form, keeping what was typed.
     StartOver,
+    /// Switch between pasting a code and asking to be let in (R4).
+    RequestModeChanged(bool),
+    /// The address to ask (`host:port`) was typed.
+    AddressChanged(String),
+    /// "Request access" was tapped.
+    RequestAccess,
+    /// The daemon answered the request: show its code and wait.
+    Requested(ot_client::access::Requested),
 }
 
 /// What the screen asks the app to do.
@@ -57,12 +65,27 @@ pub enum Effect {
         payload: PairingPayload,
         device_name: String,
     },
+    /// Run [`complete`]: ask the daemon at `address` to let this device in, and report its code
+    /// as [`Event::Requested`].
+    Request {
+        address: String,
+        device_name: String,
+    },
+    /// Run [`complete`]: wait until the request is approved or turned down.
+    Wait {
+        address: String,
+        requested: ot_client::access::Requested,
+    },
 }
 
 #[derive(Debug)]
 enum Phase {
     Editing,
     Pairing,
+    /// Asked, and showing the code until someone approves it.
+    Waiting {
+        requested: ot_client::access::Requested,
+    },
     Failed(String),
     Paired(Credentials),
 }
@@ -72,6 +95,9 @@ enum Phase {
 pub struct PairScreen {
     payload_text: String,
     device_name: String,
+    /// Asking to be let in (R4) instead of pasting a code.
+    requesting: bool,
+    address_text: String,
     phase: Phase,
 }
 
@@ -93,6 +119,22 @@ pub struct PairView {
     pub error: Option<String>,
     /// Pairing worked: the app now holds credentials.
     pub paired: bool,
+    /// The screen asks to be let in by a code instead of taking a pasted one.
+    pub request_mode: bool,
+    /// The address typed for a request.
+    pub address_text: String,
+    /// The code to read out while waiting for approval.
+    pub waiting: Option<WaitingView>,
+}
+
+/// A request that is waiting to be approved.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WaitingView {
+    /// `ABCD-EFGH`.
+    pub code: String,
+    /// The certificate the daemon showed, in groups, to compare with the approval card.
+    pub fingerprint: String,
+    pub expires_at_ms: i64,
 }
 
 impl PairScreen {
@@ -102,6 +144,8 @@ impl PairScreen {
         Self {
             payload_text: String::new(),
             device_name: device_name.into(),
+            requesting: false,
+            address_text: String::new(),
             phase: Phase::Editing,
         }
     }
@@ -124,6 +168,18 @@ impl PairScreen {
     }
 
     fn disabled_reason(&self) -> Option<String> {
+        if self.requesting {
+            if self.address_text.trim().is_empty() {
+                return Some("Type the Mac's address, such as 192.168.1.5:7420".to_owned());
+            }
+            if !self.address_text.trim().contains(':') {
+                return Some("Add the port after a colon, such as :7420".to_owned());
+            }
+            if self.name().is_empty() {
+                return Some("Give this phone a name".to_owned());
+            }
+            return None;
+        }
         if self.payload_text.trim().is_empty() {
             return Some("Paste or scan the code the desktop app shows".to_owned());
         }
@@ -152,6 +208,9 @@ impl PairScreen {
                 Vec::new()
             }
             Event::Submit => {
+                if self.requesting {
+                    return self.update(Event::RequestAccess);
+                }
                 if !matches!(self.phase, Phase::Editing | Phase::Failed(_))
                     || self.disabled_reason().is_some()
                 {
@@ -167,7 +226,7 @@ impl PairScreen {
                 }]
             }
             Event::Succeeded(credentials) => {
-                if matches!(self.phase, Phase::Pairing) {
+                if matches!(self.phase, Phase::Pairing | Phase::Waiting { .. }) {
                     // The secret is spent; do not keep it around.
                     self.payload_text.clear();
                     self.phase = Phase::Paired(credentials);
@@ -175,16 +234,53 @@ impl PairScreen {
                 Vec::new()
             }
             Event::Failed(message) => {
-                if matches!(self.phase, Phase::Pairing) {
+                if matches!(self.phase, Phase::Pairing | Phase::Waiting { .. }) {
                     self.phase = Phase::Failed(message);
                 }
                 Vec::new()
             }
             Event::StartOver => {
-                if matches!(self.phase, Phase::Failed(_)) {
+                if matches!(self.phase, Phase::Failed(_) | Phase::Waiting { .. }) {
                     self.phase = Phase::Editing;
                 }
                 Vec::new()
+            }
+            Event::RequestModeChanged(on) => {
+                if matches!(self.phase, Phase::Editing | Phase::Failed(_)) {
+                    self.requesting = on;
+                    self.phase = Phase::Editing;
+                }
+                Vec::new()
+            }
+            Event::AddressChanged(text) => {
+                if matches!(self.phase, Phase::Editing | Phase::Failed(_)) {
+                    self.address_text = text;
+                    self.phase = Phase::Editing;
+                }
+                Vec::new()
+            }
+            Event::RequestAccess => {
+                if !self.requesting
+                    || !matches!(self.phase, Phase::Editing | Phase::Failed(_))
+                    || self.disabled_reason().is_some()
+                {
+                    return Vec::new();
+                }
+                self.phase = Phase::Pairing;
+                vec![Effect::Request {
+                    address: self.address_text.trim().to_owned(),
+                    device_name: self.name().to_owned(),
+                }]
+            }
+            Event::Requested(requested) => {
+                if !matches!(self.phase, Phase::Pairing) {
+                    return Vec::new();
+                }
+                let address = self.address_text.trim().to_owned();
+                self.phase = Phase::Waiting {
+                    requested: requested.clone(),
+                };
+                vec![Effect::Wait { address, requested }]
             }
         }
     }
@@ -218,12 +314,22 @@ impl PairScreen {
                 _ => None,
             },
             paired: matches!(self.phase, Phase::Paired(_)),
+            request_mode: self.requesting,
+            address_text: self.address_text.clone(),
+            waiting: match &self.phase {
+                Phase::Waiting { requested, .. } => Some(WaitingView {
+                    code: requested.ticket.code.clone(),
+                    fingerprint: short_fingerprint(&requested.fingerprint),
+                    expires_at_ms: requested.ticket.expires_at.0,
+                }),
+                _ => None,
+            },
         }
     }
 }
 
 /// `ab12 cd34 ef56 7890`: the first 16 hex digits, grouped, enough to compare by eye.
-fn short_fingerprint(fingerprint: &str) -> String {
+pub(crate) fn short_fingerprint(fingerprint: &str) -> String {
     fingerprint
         .as_bytes()
         .chunks(4)
@@ -237,37 +343,75 @@ fn short_fingerprint(fingerprint: &str) -> String {
 /// code's fingerprint, and call `pairing.complete`. Always returns the event to feed back:
 /// [`Event::Succeeded`] or [`Event::Failed`].
 pub async fn complete(effect: Effect) -> Event {
-    let Effect::Complete {
-        payload,
-        device_name,
-    } = effect;
-    let mut last = String::new();
-    for address in &payload.addresses {
-        let client = match ot_client::connect_pairing(address, &payload.fingerprint).await {
-            Ok(client) => client,
-            Err(err) => {
-                last = err.to_string();
-                continue;
-            }
-        };
-        return match client
-            .pairing_complete(payload.secret.clone(), device_name.clone())
+    let (payload, device_name) = match effect {
+        Effect::Complete {
+            payload,
+            device_name,
+        } => (payload, device_name),
+        Effect::Request {
+            address,
+            device_name,
+        } => {
+            return match ot_client::access::request_access(&address, &device_name).await {
+                Ok(requested) => Event::Requested(requested),
+                Err(err) => Event::Failed(format!(
+                    "Could not ask {address} for access ({err}). Is phone access on, and is this phone on the same network or on Tailscale?"
+                )),
+            };
+        }
+        Effect::Wait { address, requested } => {
+            return match ot_client::access::await_access(
+                &address,
+                &requested,
+                ot_client::access::POLL_INTERVAL,
+            )
             .await
-        {
-            Ok(paired) => Event::Succeeded(Credentials {
-                token: paired.token,
-                device_id: paired.device.id.to_string(),
-                device_name: paired.device.name,
-                fingerprint: payload.fingerprint.clone(),
-                addresses: payload.addresses.clone(),
-            }),
-            // The daemon answered: another address will not change what it said.
-            Err(err) => Event::Failed(refusal(&err)),
-        };
+            {
+                Ok(paired) => Event::Succeeded(Credentials {
+                    token: paired.token,
+                    device_id: paired.device.id.to_string(),
+                    device_name: paired.device.name,
+                    fingerprint: requested.fingerprint.clone(),
+                    addresses: vec![address],
+                }),
+                Err(err) => Event::Failed(format!("Not let in: {err}.")),
+            };
+        }
+    };
+    // Every address at once, the way the app connects: the first to finish the handshake is
+    // asked, and the code is spent on it alone (plan 01a2a1cb, R7).
+    let routes = ot_client::route::routes(&payload.addresses);
+    let raced = ot_client::route::connect_pairing_routes(
+        &routes,
+        &payload.fingerprint,
+        ot_client::route::STAGGER,
+    )
+    .await;
+    let Some(won) = raced.won else {
+        let last = raced
+            .errors
+            .last()
+            .map(|(_, err)| err.to_string())
+            .unwrap_or_default();
+        return Event::Failed(format!(
+            "Could not reach the daemon ({last}). Is this phone on the same network, or on Tailscale?"
+        ));
+    };
+    match won
+        .value
+        .pairing_complete(payload.secret.clone(), device_name.clone())
+        .await
+    {
+        Ok(paired) => Event::Succeeded(Credentials {
+            token: paired.token,
+            device_id: paired.device.id.to_string(),
+            device_name: paired.device.name,
+            fingerprint: payload.fingerprint.clone(),
+            addresses: payload.addresses.clone(),
+        }),
+        // The daemon answered: another address will not change what it said.
+        Err(err) => Event::Failed(refusal(&err)),
     }
-    Event::Failed(format!(
-        "Could not reach the daemon ({last}). Is this phone on the same network, or on Tailscale?"
-    ))
 }
 
 fn refusal(err: &ot_client::ClientError) -> String {
@@ -344,7 +488,10 @@ mod tests {
         let Effect::Complete {
             payload,
             device_name,
-        } = &effects[0];
+        } = &effects[0]
+        else {
+            panic!("expected Complete, got {:?}", effects[0]);
+        };
         assert_eq!(payload.secret, "ab".repeat(32));
         assert_eq!(device_name, "iPhone");
         assert!(screen.view().busy && !screen.view().can_submit);
@@ -385,6 +532,77 @@ mod tests {
         screen.update(Event::Failed("again".to_owned()));
         screen.update(Event::PayloadChanged("new".to_owned()));
         assert!(screen.view().error.is_none());
+    }
+
+    fn requested() -> ot_client::access::Requested {
+        ot_client::access::Requested {
+            ticket: ot_client::AccessTicket {
+                id: "id".to_owned(),
+                secret: "secret".to_owned(),
+                code: "ABCD-EFGH".to_owned(),
+                expires_at: ot_client::domain::UnixMillis(1_000),
+                fingerprint: "cd".repeat(32),
+            },
+            fingerprint: "cd".repeat(32),
+        }
+    }
+
+    #[test]
+    fn requesting_access_shows_the_code_and_waits_for_approval() {
+        let mut screen = PairScreen::new("iPad");
+        screen.update(Event::RequestModeChanged(true));
+        assert!(!screen.view().can_submit, "no address yet");
+        screen.update(Event::AddressChanged("192.168.1.5".to_owned()));
+        assert!(!screen.view().can_submit, "no port");
+        screen.update(Event::AddressChanged(" 192.168.1.5:7420 ".to_owned()));
+        assert!(screen.view().can_submit);
+
+        let effects = screen.update(Event::Submit);
+        assert_eq!(
+            effects,
+            [Effect::Request {
+                address: "192.168.1.5:7420".to_owned(),
+                device_name: "iPad".to_owned()
+            }]
+        );
+        assert!(screen.view().busy);
+
+        let effects = screen.update(Event::Requested(requested()));
+        assert_eq!(
+            effects,
+            [Effect::Wait {
+                address: "192.168.1.5:7420".to_owned(),
+                requested: requested()
+            }]
+        );
+        let waiting = screen.view().waiting.expect("the code is on show");
+        assert_eq!(waiting.code, "ABCD-EFGH");
+        assert_eq!(waiting.fingerprint, "cdcd cdcd cdcd cdcd");
+
+        screen.update(Event::Succeeded(credentials()));
+        assert!(screen.view().paired && screen.view().waiting.is_none());
+    }
+
+    #[test]
+    fn a_turned_down_request_shows_why_and_cancelling_goes_back() {
+        let mut screen = PairScreen::new("iPad");
+        screen.update(Event::RequestModeChanged(true));
+        screen.update(Event::AddressChanged("192.168.1.5:7420".to_owned()));
+        screen.update(Event::Submit);
+        screen.update(Event::Requested(requested()));
+        screen.update(Event::Failed(
+            "Not let in: the request was turned down.".to_owned(),
+        ));
+        assert!(screen.view().error.is_some() && screen.view().waiting.is_none());
+        assert!(screen.view().can_submit, "ask again");
+
+        screen.update(Event::Submit);
+        screen.update(Event::Requested(requested()));
+        screen.update(Event::StartOver);
+        assert!(screen.view().waiting.is_none() && screen.view().can_submit);
+        // An answer to a request that was cancelled changes nothing.
+        screen.update(Event::Succeeded(credentials()));
+        assert!(!screen.view().paired);
     }
 
     #[test]

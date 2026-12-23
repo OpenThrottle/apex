@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE machines SET name = ?2 WHERE name = ?1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "e7e8847bf60119dfbaabe4326d67b164cde26035793f0b9ae47d1b846935b122"
+}

@@ -11,14 +11,15 @@
 //! certificate (ADR-15). Every TCP connection is one of two kinds, decided by the path of its
 //! WebSocket upgrade request:
 //!
-//! * `/pair`: not authenticated, and it can make exactly one call, `pairing.complete`, which
-//!   spends a one-time secret for a device token (ADR-10);
+//! * `/pair`: not authenticated, and it can make three calls: `pairing.complete`, which
+//!   spends a one-time secret for a device token (ADR-10), and `pairing.request` / `pairing.poll`,
+//!   which ask to be approved by code (plan 01a2a1cb, R4);
 //! * anything else: must carry `Authorization: Bearer <token>`; the token is checked against the
 //!   `devices` table on every upgrade, and the connection is closed the moment its device is
 //!   revoked. Its methods are bound to that device (see [`Caller`]). On [`TUNNEL_PATH`] it is a
 //!   preview tunnel instead of the API (`crate::preview_tunnel`).
 
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::SocketAddr;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -30,7 +31,7 @@ use jsonrpsee::server::{
     serve_with_graceful_shutdown, stop_channel,
 };
 use ot_api::domain::{AgentClientId, AgentTier, DeviceId};
-use ot_api::{AGENT_PATH, PAIR_PATH, TUNNEL_PATH};
+use ot_api::{AGENT_PATH, IDENTITY_PATH, MAX_NONCE_BYTES, PAIR_PATH, TUNNEL_PATH};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::{TcpListener, UnixListener};
 use tokio::sync::broadcast;
@@ -41,8 +42,8 @@ use crate::phone::Started;
 use crate::tls::{TlsError, TlsIdentity, load_or_create};
 use crate::{Caller, Service};
 
-/// The one method a connection on [`PAIR_PATH`] may call.
-const PAIR_METHOD: &str = "pairing.complete";
+/// The methods a connection on [`PAIR_PATH`] may call: spend a secret, or ask to be let in.
+const PAIR_METHODS: &[&str] = &["pairing.complete", "pairing.request", "pairing.poll"];
 /// How long a TCP client has to finish the TLS handshake.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -183,6 +184,8 @@ pub async fn serve(service: Service, listeners: Listeners) -> Result<Serving, Se
         Some((addr, fingerprint)) => (Some(addr), Some(fingerprint)),
         None => (None, None),
     };
+    // The relay route, when its setting is on: one outbound connection, nothing listening.
+    service.relay.start(&service, stop.clone()).await;
     let mut unix_socket = None;
     if let Some(path) = listeners.unix {
         // A socket file left by a crashed daemon would make the bind fail; a live one stays.
@@ -240,10 +243,21 @@ pub(crate) async fn start_tcp(
     let local = listener
         .local_addr()
         .map_err(|err| ServeError::Bind(bind.to_string(), err))?;
-    let addresses = advertised(local, advertise);
+    // The `ts.net` certificate first, so the first list already says whether HTTPS is on. A slow
+    // authority does not hold the listener back: the renewal task tries again a minute on.
+    let tailscale_dir = service.tls_dir().join("tailscale");
+    let fetched = local.ip().is_unspecified()
+        && tokio::time::timeout(
+            crate::tailscale_cert::FIRST_FETCH,
+            crate::tailscale_cert::refresh(&tailscale_dir, &identity.tailscale),
+        )
+        .await
+        .is_ok();
+    let mut addresses = crate::endpoints::advertised(local, advertise, &identity.tailscale).await;
+    addresses.extend(service.relay.endpoint());
     service.pairing.set_endpoint(Endpoint {
         fingerprint: identity.fingerprint.clone(),
-        addresses: addresses.clone(),
+        endpoints: addresses.clone(),
         listen: local.to_string(),
     });
     tracing::info!(addr = %local, fingerprint = %identity.fingerprint, "listening on TCP+TLS");
@@ -258,7 +272,20 @@ pub(crate) async fn start_tcp(
             }
         });
     }
+    if local.ip().is_unspecified() {
+        crate::tailscale_cert::spawn_renewal(
+            tailscale_dir,
+            identity.tailscale.clone(),
+            tcp_handle.clone(),
+            if fetched {
+                Duration::from_secs(24 * 60 * 60)
+            } else {
+                Duration::from_secs(60)
+            },
+        );
+    }
     let fingerprint = identity.fingerprint.clone();
+    let tailscale = identity.tailscale.clone();
     let ctx = TcpContext {
         service: service.clone(),
         identity,
@@ -269,31 +296,10 @@ pub(crate) async fn start_tcp(
         local,
         fingerprint,
         addresses,
+        tailscale,
         stop: tcp_handle,
         task,
     })
-}
-
-/// The addresses to give phones.
-pub(crate) fn advertised(bound: SocketAddr, explicit: &[String]) -> Vec<String> {
-    if !explicit.is_empty() {
-        return explicit.to_vec();
-    }
-    if bound.ip().is_unspecified()
-        && let Some(ip) = primary_address()
-    {
-        return vec![SocketAddr::new(ip, bound.port()).to_string()];
-    }
-    vec![bound.to_string()]
-}
-
-/// The address of the interface that routes to the internet, if any. Connecting a UDP socket sends
-/// nothing; it only makes the OS pick a source address.
-fn primary_address() -> Option<IpAddr> {
-    let socket = std::net::UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?;
-    socket.connect((Ipv4Addr::new(192, 0, 2, 1), 9)).ok()?;
-    let ip = socket.local_addr().ok()?.ip();
-    (!ip.is_unspecified() && !ip.is_loopback()).then_some(ip)
 }
 
 /// The methods of the Unix socket, by who connected: a person's client, or an agent's tool server
@@ -455,6 +461,35 @@ struct TcpContext {
     stop: StopHandle,
 }
 
+/// Where relayed streams enter: the same TLS listener path a TCP connection takes (pinned
+/// handshake, Bearer auth, `/pair` and `/tunnel`), with a relay stream where the socket was
+/// (plan 01a2a1cb, R2).
+#[derive(Clone)]
+pub(crate) struct Relayed {
+    ctx: TcpContext,
+}
+
+impl Relayed {
+    /// Streams are stopped when `stop` is.
+    pub(crate) fn new(service: Service, identity: TlsIdentity, stop: StopHandle) -> Self {
+        Self {
+            ctx: TcpContext {
+                service,
+                identity,
+                stop,
+            },
+        }
+    }
+
+    /// Serve one relayed stream as a TCP connection would be.
+    pub(crate) fn serve<S>(&self, stream: S)
+    where
+        S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    {
+        tokio::spawn(tcp_connection(stream, "relay", self.ctx.clone()));
+    }
+}
+
 async fn accept_tcp(listener: TcpListener, ctx: TcpContext) {
     loop {
         tokio::select! {
@@ -472,7 +507,11 @@ async fn accept_tcp(listener: TcpListener, ctx: TcpContext) {
 
 /// One TCP connection: the TLS handshake, then HTTP, whose every request is authorised (or
 /// refused) by [`handle`] before jsonrpsee sees it.
-async fn tcp_connection(stream: tokio::net::TcpStream, peer: SocketAddr, ctx: TcpContext) {
+async fn tcp_connection<S, P>(stream: S, peer: P, ctx: TcpContext)
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    P: std::fmt::Display,
+{
     let tls =
         match tokio::time::timeout(HANDSHAKE_TIMEOUT, ctx.identity.acceptor.accept(stream)).await {
             Ok(Ok(tls)) => tls,
@@ -523,22 +562,72 @@ struct TcpRouter {
 }
 
 impl TcpRouter {
+    /// `GET /identity?nonce=<hex>`: the daemon's pinned certificate and a signature over the
+    /// nonce, for a client on the `ts.net` route (R6). Anonymous: it reveals only a certificate
+    /// every handshake on a pinned route reveals anyway.
+    fn identity(&self, request: &HttpRequest) -> HttpResponse {
+        let nonce = request
+            .uri()
+            .query()
+            .and_then(|query| {
+                form_urlencoded::parse(query.as_bytes())
+                    .find(|(key, _)| key == "nonce")
+                    .and_then(|(_, value)| ot_api::from_hex(&value))
+            })
+            .filter(|nonce| !nonce.is_empty() && nonce.len() <= MAX_NONCE_BYTES);
+        let proof = nonce.and_then(|nonce| self.ctx.identity.prove(&nonce));
+        let (status, body) = match proof.and_then(|proof| serde_json::to_string(&proof).ok()) {
+            Some(body) => (http::StatusCode::OK, body),
+            None => (http::StatusCode::BAD_REQUEST, "bad nonce".to_owned()),
+        };
+        let mut response = HttpResponse::new(HttpBody::from(body.clone()));
+        *response.status_mut() = status;
+        let headers = response.headers_mut();
+        headers.insert(
+            http::header::CONTENT_TYPE,
+            http::HeaderValue::from_static("application/json"),
+        );
+        if let Ok(length) = http::HeaderValue::from_str(&body.len().to_string()) {
+            headers.insert(http::header::CONTENT_LENGTH, length);
+        }
+        response
+    }
+
     async fn handle(self, request: HttpRequest) -> Result<HttpResponse, std::convert::Infallible> {
+        if request.uri().path() == IDENTITY_PATH {
+            return Ok(self.identity(&request));
+        }
         let (caller, watch) = if request.uri().path() == PAIR_PATH {
             (Caller::Anonymous, None)
         } else {
-            // Subscribe before checking, so a revocation between the check and the watch is seen.
+            // Subscribe before checking, so a revocation or a scope change between the check and
+            // the watch is seen.
             let revoked = self.ctx.service.revocations();
+            let rescoped = self.ctx.service.rescopes();
             let presented = bearer_token(&request);
             match self.ctx.service.authenticate(presented.as_deref()).await {
-                Ok(device) => (Caller::Device(device), Some((device, revoked))),
+                Ok(device) => (Caller::Device(device), Some((device, revoked, rescoped))),
                 Err(()) => return Ok(unauthorized()),
             }
         };
-        if let Some((device, revoked)) = watch {
+        // The scopes this connection is registered with, read after the subscriptions above: a
+        // change made after the read closes the connection.
+        let mut scopes = None;
+        if let Caller::Device(device) = caller {
+            match self.ctx.service.device_scopes(device).await {
+                Ok(Some(found)) => scopes = Some(found),
+                Ok(None) => return Ok(unauthorized()),
+                Err(err) => {
+                    tracing::error!(%err, "reading a device's scopes");
+                    return Ok(jsonrpsee::server::http::response::internal_error());
+                }
+            }
+        }
+        if let Some((device, revoked, rescoped)) = watch {
             tokio::spawn(close_on_revoke(
                 device,
                 revoked,
+                rescoped,
                 self.ctx.service.clone(),
                 self.conn_handle.clone(),
             ));
@@ -550,12 +639,19 @@ impl TcpRouter {
             return Ok(crate::preview_tunnel::upgrade(
                 &self.ctx.service,
                 device,
+                scopes.unwrap_or_else(|| ot_api::domain::DeviceScopes::new([])),
                 request,
                 self.conn_stop.clone(),
             )
             .await);
         }
-        let methods = match self.ctx.service.methods_for(caller) {
+        let methods = match (caller, scopes) {
+            (Caller::Device(device), Some(scopes)) => {
+                Ok(self.ctx.service.methods_for_device(device, scopes))
+            }
+            _ => self.ctx.service.methods_for(caller),
+        };
+        let methods = match methods {
             Ok(methods) => methods,
             Err(err) => {
                 tracing::error!(%err, "registering methods");
@@ -580,6 +676,7 @@ impl TcpRouter {
 async fn close_on_revoke(
     device: DeviceId,
     mut revoked: broadcast::Receiver<DeviceId>,
+    mut rescoped: broadcast::Receiver<DeviceId>,
     service: Service,
     conn_handle: ServerHandle,
 ) {
@@ -596,6 +693,20 @@ async fn close_on_revoke(
                 };
                 if gone {
                     tracing::info!(%device, "closing the connection of a revoked device");
+                    let _ = conn_handle.stop();
+                    return;
+                }
+            }
+            // Its scopes changed (or the feed lagged, which closes it to be safe): the next
+            // connection is registered with the new ones.
+            event = rescoped.recv() => {
+                let changed = match event {
+                    Ok(id) => id == device,
+                    Err(broadcast::error::RecvError::Lagged(_)) => true,
+                    Err(broadcast::error::RecvError::Closed) => return,
+                };
+                if changed {
+                    tracing::info!(%device, "closing the connection of a device whose scopes changed");
                     let _ = conn_handle.stop();
                     return;
                 }
@@ -629,7 +740,7 @@ fn unauthorized() -> HttpResponse {
 pub(crate) fn pairing_only(mut module: jsonrpsee::RpcModule<Service>) -> Methods {
     let others: Vec<&'static str> = module
         .method_names()
-        .filter(|name| *name != PAIR_METHOD)
+        .filter(|name| !PAIR_METHODS.contains(name))
         .collect();
     for name in others {
         module.remove_method(name);

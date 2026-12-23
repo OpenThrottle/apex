@@ -1,0 +1,15 @@
+[package]
+name = "ot-relay-wire"
+description = "The relay's wire format and the splice's bookkeeping: framing, caps and expiry. No crypto, no IO."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+serde.workspace = true
+sha2.workspace = true

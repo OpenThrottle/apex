@@ -62,6 +62,8 @@ const fn page_icon(page: SettingsPage) -> &'static str {
         SettingsPage::ScheduledRuns => tab_icon(Tab::Scheduled),
         // A phone.
         SettingsPage::Devices => "M7 2h10v20H7zM11 18h2",
+        // A laptop beside a screen: another computer.
+        SettingsPage::Machines => "M3 5h12v9H3zM1 18h16M17 9h4v10h-4z",
     }
 }
 

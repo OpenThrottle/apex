@@ -50,6 +50,12 @@ pub enum ToastLink {
         run_id: Option<RunId>,
     },
     Chat(ChatId),
+    /// A thread on the linked machine `machine`, which opens in place when this app is connected
+    /// to it and otherwise says where it is.
+    ChatOn {
+        chat_id: ChatId,
+        machine: String,
+    },
     Schedule(ScheduleId),
     Settings(SettingsPage),
     Project(ProjectId),
@@ -74,6 +80,9 @@ impl ToastLink {
             },
             Self::Chat(chat_id) => Intent::OpenChat {
                 chat_id: Some(chat_id.to_string()),
+            },
+            Self::ChatOn { chat_id, machine } => Intent::OpenLink {
+                url: format!("{}?machine={machine}", crate::chat_ref::chat_link(chat_id)),
             },
             Self::Schedule(schedule_id) => Intent::OpenSchedule {
                 schedule_id: schedule_id.to_string(),

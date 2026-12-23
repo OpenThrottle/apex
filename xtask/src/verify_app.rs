@@ -1464,6 +1464,161 @@ const SCENARIOS: &[Scenario] = &[
                  sleep:2500,shot:annotate-chips",
     },
     Scenario {
+        name: "device-access",
+        about: "Settings › Devices as a paired client of the daemon: the device listed with its access, and the New device access choice at Full, Read-only and Standard",
+        open_task: false,
+        open_plan: false,
+        window: None,
+        remote: true,
+        bundled: false,
+        script: "tab:settings,sleep:2000,settingspage:17,sleep:2500,shot:devices-full,\
+                 pairaccess:1,sleep:600,shot:devices-new-read-only,\
+                 pairaccess:2,sleep:600,shot:devices-new-standard",
+    },
+    Scenario {
+        name: "device-approval",
+        about: "Settings › Devices as a paired client while a device asks to be let in by a code: its \"wants access\" card with the code and certificate, then approved with Read-only access and listed",
+        open_task: false,
+        open_plan: false,
+        window: None,
+        remote: true,
+        bundled: false,
+        script: "{accessrequest}tab:settings,sleep:2000,settingspage:17,sleep:3500,shot:wants-access,\
+                 approverequest:1,sleep:2500,shot:device-approved",
+    },
+    Scenario {
+        name: "machines",
+        about: "Settings › Machines as a paired client: empty, a machine linked by its pairing code (the sandbox daemon links itself, over its own address), renamed, then removed",
+        open_task: false,
+        open_plan: false,
+        window: None,
+        remote: true,
+        bundled: false,
+        script: "tab:settings,sleep:2000,settingspage:18,sleep:2500,shot:machines-empty,\
+                 {linkmachine}sleep:3500,shot:machines-linked,\
+                 renamemachine:studio=mini,sleep:2500,shot:machines-renamed,\
+                 unlinkmachine:mini,sleep:3500,shot:machines-removed",
+    },
+    Scenario {
+        name: "ssh-hosts",
+        about: "Settings › Machines › Add SSH host: Test connection on a host that refuses the connection, naming the step that failed and why",
+        open_task: false,
+        open_plan: false,
+        window: None,
+        remote: true,
+        bundled: false,
+        script: "tab:settings,sleep:2000,settingspage:18,sleep:2500,shot:ssh-form,\
+                 testssh:nobody@127.0.0.1:1,sleep:6000,shot:ssh-test-failed",
+    },
+    Scenario {
+        name: "environments",
+        about: "The sidebar over two environments (the sandbox daemon and a second one the app holds a token for): both daemons' threads in one list, the second's labelled, filtered to each, a favorite first, then the second stopped and its thread greyed out",
+        open_task: false,
+        open_plan: false,
+        window: None,
+        remote: true,
+        bundled: false,
+        script: "{environment}sleep:6000,shot:environments-merged,\
+                 environmentpick:2,sleep:1500,shot:environments-studio,\
+                 environmentall,environmentstar:2,sleep:1500,shot:environments-favorite,\
+                 {stopenvironment}sleep:3000,shot:environments-offline",
+    },
+    Scenario {
+        name: "continue-on",
+        about: "Continue on another machine: an idle thread's menu entry offered (its More menu), the picker over the one linked machine (a second `otd` the sandbox daemon is linked to), the move under way, the new thread opened, then the old thread read-only with its \"Continued on\" banner and link",
+        open_task: false,
+        open_plan: false,
+        window: None,
+        remote: true,
+        bundled: false,
+        script: "{environment}{linkstudio}tab:chats,sleep:2000,chat:{continuechat},sleep:6000,\
+                 moremenu,sleep:800,shot:continue-menu,moremenu,sleep:300,\
+                 continueon,sleep:5000,shot:continue-picker,\
+                 continuepick:1,sleep:600,shot:continue-moving,sleep:7000,shot:continue-new-thread,\
+                 chat:{continuechat},sleep:3000,continued,shot:continue-banner",
+    },
+    Scenario {
+        name: "host-picker",
+        about: "Load-balanced new threads over two environments holding the same repository: the repository's Hosts card with a weight lowered, a new thread's host picker (Auto, this computer, the second one), the second picked and a message sent, then the thread running there and listed under its name",
+        open_task: false,
+        open_plan: false,
+        window: None,
+        remote: true,
+        bundled: false,
+        script: "{environment}sleep:6000,tab:repositories,sleep:2000,openrepo,sleep:3000,\
+                 shot:host-weights,hostweight:down:2,sleep:1500,hostweight:down:2,sleep:2500,\
+                 shot:host-weights-lowered,newthreadin,sleep:3500,shot:host-picker,\
+                 pickhost:3,sleep:800,shot:host-picked,send:scripted-reply on the studio,\
+                 sleep:6000,shot:host-thread-on-studio",
+    },
+    Scenario {
+        name: "environment-names",
+        about: "Settings › Devices as a paired client: This computer's name (the host's until renamed), renamed for every device, pinned as a favorite, and the device's own name beside its access",
+        open_task: false,
+        open_plan: false,
+        window: None,
+        remote: true,
+        bundled: false,
+        script: "tab:settings,sleep:2000,settingspage:17,sleep:2500,shot:environment-default,\
+                 renameenvironment:Studio Mac,sleep:2500,shot:environment-renamed,\
+                 favoriteenvironment,sleep:800,shot:environment-favorite",
+    },
+    Scenario {
+        name: "connection-test",
+        about: "Settings › Devices as a paired client: Test connection pressed, each address with its stages (resolve, connect, TLS, auth, API version) and their durations",
+        open_task: false,
+        open_plan: false,
+        window: None,
+        remote: true,
+        bundled: false,
+        script: "tab:settings,sleep:2000,settingspage:17,sleep:2500,shot:connection-test-idle,\
+                 testconnection,sleep:3000,shot:connection-test-done",
+    },
+    Scenario {
+        name: "source-switch",
+        about: "Settings › Devices as a paired client: the Which computer section with Use another computer (and no Use this Mac in a remote-built app)",
+        open_task: false,
+        open_plan: false,
+        window: None,
+        remote: true,
+        bundled: false,
+        script: "tab:settings,sleep:2000,settingspage:17,sleep:2500,shot:source-switch",
+    },
+    Scenario {
+        name: "port-forward",
+        about: "Settings › Devices as a paired client: the Ports list, a host port forwarded to this device with its local URL, Copy and Stop, then stopped",
+        open_task: false,
+        open_plan: false,
+        window: None,
+        remote: true,
+        bundled: false,
+        script: "tab:settings,sleep:2000,settingspage:17,sleep:2500,shot:ports-empty,\
+                 forwardport:5173,sleep:2500,shot:ports-forwarded,\
+                 forwardstop:1,sleep:1500,shot:ports-stopped",
+    },
+    Scenario {
+        name: "phone-access",
+        about: "Settings › Devices on the Mac itself: phone access turned on, the Tailscale row (not installed in the sandbox, with its fix text) and the addresses a pairing code carries, each with its kind",
+        open_task: false,
+        open_plan: false,
+        window: None,
+        remote: false,
+        bundled: false,
+        script: "tab:settings,sleep:2000,settingspage:17,sleep:2000,shot:phone-access-off,\
+                 phoneaccess,sleep:3000,shot:phone-access-on",
+    },
+    Scenario {
+        name: "relay-setting",
+        about: "Settings › Devices on the Mac itself: \"Reach this Mac from anywhere\" off by default with its relay address field, then turned on with no address saved, which says to set one first",
+        open_task: false,
+        open_plan: false,
+        window: None,
+        remote: false,
+        bundled: false,
+        script: "tab:settings,sleep:2000,settingspage:17,sleep:2000,\
+                 shot:relay-off,relay,sleep:1500,shot:relay-needs-address",
+    },
+    Scenario {
         name: "browser-tunnel",
         about: "the app as a paired client of the daemon, as a phone is: a local page in the fixture thread's Browser pane drawn by the app's own webview through otd's preview tunnel, alone and beside the chat",
         open_task: false,
@@ -2049,6 +2204,111 @@ fn scripted_chat_in(
         .context("ot thread start printed no chatId")
 }
 
+/// A second `otd` on its own data, a thread on it that needs the user, and the app's token for it
+/// in `environments.json` beside the app's credentials (plan 01a2a1cb, R12): the token comes from
+/// the same request-and-approve a headless host uses, so the app holds exactly what
+/// Settings › Devices' "Other machines" would have saved. Also a working thread on the app's own
+/// daemon, so both sides of the sidebar have one.
+fn second_environment(root: &Path, sandbox: &Sandbox) -> anyhow::Result<Child> {
+    let binaries = verify_sandbox::binaries(root, false)?;
+    let dir = PathBuf::from("/tmp/ot-verify-env");
+    if dir.exists() {
+        fs::remove_dir_all(&dir).context("clearing the second environment")?;
+    }
+    fs::create_dir_all(dir.join("data"))?;
+    let socket = dir.join("data/otd.sock");
+    let daemon = crate::profile_app::start_daemon(
+        &binaries.otd,
+        &dir,
+        &socket,
+        &dir.join("otd.log"),
+        "fake",
+        &["--scripted-driver", "--tcp", "127.0.0.1:0"],
+        true,
+    )?;
+    let run = |args: &[&str]| -> anyhow::Result<String> {
+        let output = Command::new(&binaries.ot)
+            .args(args)
+            .arg("--socket")
+            .arg(&socket)
+            .output()
+            .with_context(|| format!("running {}", binaries.ot.display()))?;
+        if !output.status.success() {
+            bail!(
+                "ot {} failed: {}",
+                args.join(" "),
+                String::from_utf8_lossy(&output.stderr).trim()
+            );
+        }
+        Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+    };
+    // A thread on each daemon: one working here, one asking there.
+    scripted_chat(root, sandbox, false, "scripted-steer")?;
+    // As registered: `/tmp` is `/private/tmp` on macOS.
+    let repo = sandbox.dir.join("fixture/repo").canonicalize()?;
+    let repo = repo.to_string_lossy();
+    run(&["repo", "add", &repo])?;
+    run(&[
+        "thread",
+        "start",
+        "--json",
+        "--driver",
+        "scripted",
+        "--path",
+        &repo,
+        "scripted-ask",
+    ])?;
+
+    let payload = run(&["pair", "--payload-only"])?;
+    let host = payload
+        .split("addr=")
+        .nth(1)
+        .map(|rest| rest.split(['&', ' ']).next().unwrap_or_default().to_owned())
+        .context("the second daemon printed no address")?;
+    let saved = dir.join("machines");
+    let mut asking = Command::new(&binaries.ot)
+        .args([
+            "pair",
+            "--request",
+            "--name",
+            "Verify client",
+            "--save-as",
+            "studio",
+            "--host",
+        ])
+        .arg(&host)
+        .env("OT_MACHINES_DIR", &saved)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .context("starting `ot pair --request`")?;
+    let stdout = asking.stdout.take().context("no stdout")?;
+    let code = {
+        use std::io::{BufRead as _, BufReader};
+        BufReader::new(stdout)
+            .lines()
+            .map_while(Result::ok)
+            .find_map(|line| line.trim().strip_prefix("code: ").map(str::to_owned))
+            .context("the request printed no code")?
+    };
+    run(&["devices", "approve", &code])?;
+    asking.wait().context("waiting for the approved request")?;
+    let file: serde_json::Value =
+        serde_json::from_slice(&fs::read(saved.join("studio.json")).context("the saved token")?)?;
+    let environments = serde_json::json!({ "environments": [{
+        "name": "Studio",
+        "deviceId": file["deviceId"],
+        "fingerprint": file["fingerprint"],
+        "addresses": file["addresses"],
+        "token": file["token"],
+    }]});
+    fs::write(
+        sandbox.dir.join("environments.json"),
+        serde_json::to_vec_pretty(&environments)?,
+    )?;
+    Ok(daemon)
+}
+
 /// A thread whose agent asks to `git push`, in the fixture repository with a `pre-push` hook and
 /// a change to ship.
 fn push_chat(root: &Path, sandbox: &Sandbox) -> anyhow::Result<String> {
@@ -2104,6 +2364,7 @@ fn drive(
     pairing: Option<&str>,
     out: &Path,
 ) -> anyhow::Result<Vec<PathBuf>> {
+    let mut second: Option<Child> = None;
     let markers = sandbox.dir.join("shots");
     let _ = fs::remove_dir_all(&markers);
     fs::create_dir_all(&markers)?;
@@ -2119,6 +2380,74 @@ fn drive(
     if script.contains("{threads}") {
         more_threads(root, sandbox)?;
         script = script.replace("{threads}", "");
+    }
+    if script.contains("{accessrequest}") {
+        // A device asking to be let in, as `ot pair --request` on a headless host does; it keeps
+        // waiting in the background, so the app's Devices page has a card to show.
+        let binaries = verify_sandbox::binaries(root, false)?;
+        let host = pairing
+            .and_then(|payload| payload.split("addr=").nth(1))
+            .map(|rest| rest.split(['&', ' ']).next().unwrap_or_default().to_owned())
+            .context("the scenario needs a paired client to know the daemon's address")?;
+        Command::new(&binaries.ot)
+            .args([
+                "pair",
+                "--request",
+                "--name",
+                "Kitchen iPad",
+                "--save-as",
+                "kitchen",
+                "--host",
+            ])
+            .arg(&host)
+            .env("OT_MACHINES_DIR", sandbox.dir.join("requested-machines"))
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .context("starting `ot pair --request`")?;
+        script = script.replace("{accessrequest}", "");
+    }
+    if script.contains("{environment}") {
+        second = Some(second_environment(root, sandbox)?);
+        script = script.replace("{environment}", "");
+    }
+    if script.contains("{linkstudio}") {
+        // The sandbox daemon is linked to the second one the way `ot pair --request` saved it
+        // (the daemon imports the file when it lists its machines).
+        let machines = sandbox.dir.join("machines");
+        fs::create_dir_all(&machines)?;
+        fs::copy(
+            "/tmp/ot-verify-env/machines/studio.json",
+            machines.join("studio.json"),
+        )
+        .context("linking the second environment")?;
+        script = script.replace("{linkstudio}", "");
+    }
+    if script.contains("{continuechat}") {
+        let chat = scripted_chat(root, sandbox, false, "scripted-reply a thread to move")?;
+        script = script.replace("{continuechat}", &chat);
+    }
+    if script.contains("{stopenvironment}") {
+        // The app is told through its script when to take the second daemon away.
+        script = script.replace("{stopenvironment}", "daemon:stop,");
+    }
+    if script.contains("{linkmachine}") {
+        // A second pairing code from the same daemon: the app links the daemon to itself, which
+        // is enough to show a linked machine without a second `otd`.
+        let binaries = verify_sandbox::binaries(root, false)?;
+        let output = Command::new(&binaries.ot)
+            .args(["pair", "--payload-only", "--socket"])
+            .arg(&sandbox.socket)
+            .output()
+            .context("minting a second pairing code")?;
+        if !output.status.success() {
+            bail!(
+                "ot pair failed: {}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            );
+        }
+        let code = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+        script = script.replace("{linkmachine}", &format!("linkmachine:studio={code},"));
     }
     if script.contains("{askchat}") {
         let chat = scripted_chat(root, sandbox, false, "scripted-ask")?;
@@ -2265,8 +2594,19 @@ fn drive(
     crate::process_group::own_group(&mut launch);
     let mut child = launch.spawn().context("launching the app")?;
     crate::process_group::register(&child);
-    let result = watch(&mut child, sandbox, &log_path, helper, &markers, out);
+    let result = watch(
+        &mut child,
+        sandbox,
+        &mut second,
+        &log_path,
+        helper,
+        &markers,
+        out,
+    );
     crate::process_group::kill_group(&mut child);
+    if let Some(mut other) = second {
+        crate::process_group::kill_group(&mut other);
+    }
     result
 }
 
@@ -2274,6 +2614,7 @@ fn drive(
 fn watch(
     child: &mut Child,
     sandbox: &mut Sandbox,
+    second: &mut Option<Child>,
     log: &Path,
     helper: &Path,
     markers: &Path,
@@ -2294,7 +2635,12 @@ fn watch(
             .filter_map(|line| line.strip_prefix("ot-app script: daemon "))
             .map(str::trim);
         for what in asked.skip(daemon_steps) {
-            if what == "stop" {
+            if what == "stop" && second.is_some() {
+                // The `environments` scenario takes its second daemon away, not the app's own.
+                if let Some(mut other) = second.take() {
+                    crate::process_group::kill_group(&mut other);
+                }
+            } else if what == "stop" {
                 sandbox.stop_daemon();
             } else {
                 sandbox.start_daemon().context("step `daemon:start`")?;

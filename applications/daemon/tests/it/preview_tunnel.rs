@@ -192,3 +192,55 @@ async fn a_phone_reaches_its_threads_dev_server_and_no_other_port() -> anyhow::R
     assert!(answer.starts_with("HTTP/1.1 401"), "{answer}");
     Ok(())
 }
+
+/// A port forward (plan 01a2a1cb, R14): a device with `terminal` reaches any loopback port from
+/// outside the app, a Standard device is refused a port its thread did not print, and stopping the
+/// forward closes its listener.
+#[tokio::test]
+async fn a_forwarded_port_answers_outside_the_app_and_needs_terminal() -> anyhow::Result<()> {
+    use ot_client::domain::DevicePreset;
+    use ot_client::open_port_forward;
+
+    let dir = tempfile::tempdir()?;
+    let otd = Daemon::start(dir.path(), TIMING).await?;
+    let local = otd.unix().await?;
+    let (port, _) = dev_server().await?;
+    let endpoint = |token: &str| TunnelEndpoint {
+        addresses: vec![otd.tcp.to_string()],
+        fingerprint: otd.fingerprint.clone(),
+        token: token.to_owned(),
+    };
+
+    // A Full device: the forward answers a plain HTTP client on this machine.
+    let full = otd.pair("laptop").await?;
+    let forward = open_port_forward(&endpoint(&full.token), None, port).await?;
+    let answer = get(forward.local()).await.context("the forwarded port")?;
+    assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+    assert!(
+        answer.ends_with(&format!(
+            "host=localhost:{port} origin=http://localhost:{port}"
+        )),
+        "{answer}"
+    );
+
+    // Stopping it closes the listener.
+    let address = forward.local();
+    drop(forward);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(TcpStream::connect(address).await.is_err());
+
+    // A Standard device has no `terminal`: a port its thread did not print is refused, and the
+    // server there is never reached.
+    let (other, other_seen) = dev_server().await?;
+    let invite = local
+        .pairing_begin(Some(DevicePreset::Standard.scopes()))
+        .await?;
+    let standard = otd.complete(&invite.payload, "tablet").await?;
+    let refused = open_port_forward(&endpoint(&standard.token), None, other)
+        .await
+        .err()
+        .context("a Standard device forwarded a port its thread did not print")?;
+    assert!(refused.to_string().contains("`terminal`"), "{refused}");
+    assert!(!other_seen.load(Ordering::SeqCst));
+    Ok(())
+}

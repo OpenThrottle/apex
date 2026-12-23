@@ -273,6 +273,31 @@ Some of the scenarios (`cargo xtask verify-app list` prints all of them):
   the recording row counting (`browserrecord:start`), then stopped and saved
   (`browserrecord:stop`, `browserrecord:saved`) with the GIF's path in the composer as an `@`
   mention.
+- `source-switch`: Settings › Devices as a paired client: the Which computer section with Use another computer (`OT_SOURCE` is set in the sandbox, so the buttons are disabled: the environment wins).
+- `connection-test`: Settings › Devices as a paired client: Test connection (`testconnection`)
+  pressed, with its verdict and each address's stages and durations.
+- `port-forward`: Settings › Devices as a paired client: the Ports list, a host port forwarded to
+  this device (`forwardport:<port>`) with its local URL, Copy and Stop, then stopped
+  (`forwardstop:<n>`).
+- `device-approval`: Settings › Devices as a paired client while a device asks to be let in by a
+  code (`{accessrequest}` in a script starts `ot pair --request` against the sandbox daemon): its
+  "wants access" card with the code and certificate, then Approve (`approverequest:<n>`) and the
+  device listed.
+- `environment-names`: Settings › Devices as a paired client: This computer's Name (the host's until
+  renamed), renamed (`renameenvironment:<name>`) and pinned as a favorite (`favoriteenvironment`).
+- `environments`: the sidebar over two environments: a second `otd` (own data, a thread asking for
+  approval) whose token the app holds in `environments.json`: both daemons' threads in one list with the
+  second labelled, filtered to it (`environmentpick:<n>`), starred first (`environmentstar:<n>`), then the
+  second stopped (`daemon:stop` stops it, not the app's own) and its thread greyed out.
+- `host-picker`: the same two environments holding one repository: its Hosts card with the second's
+  weight lowered (`openrepo`, `hostweight:<up|down>:<n>`), a new thread's host picker (`newthreadin`),
+  the second environment picked (`pickhost:<n>`, 1 is Auto) and a message sent: the thread runs there
+  and is listed under its name.
+- `phone-access`: Settings › Devices on the Mac itself, phone access turned on (`phoneaccess`): the
+  Tailscale row and the addresses a pairing code carries, each with its kind.
+- `relay-setting`: Settings › Devices on the Mac itself, with "Reach this Mac from anywhere" above phone access: off
+  by default with its relay address field, then turned on (`relay`) with no address saved, which says to
+  set one first.
 - `browser-tunnel`: the app as a paired client of the sandbox daemon, as a phone is (it pairs with
   `ot pair` and reaches otd over TCP+TLS only): a local page in the fixture thread's Browser pane,
   drawn by the app's own webview through otd's preview tunnel, alone and beside the chat.
@@ -372,3 +397,15 @@ is saved), `enterkey` and `cmdenter` (Return and ⌘↵ in the composer), `steer
 the one to capture with `inwindow:<n>` first: a window that was never brought forward can capture
 as a blank page. Try steps without a new scenario with `--script "<steps>"`. A new step belongs in
 `crates/app-core/src/script.rs`, with a test.
+
+- `machines`: Settings › Machines as a paired client: empty, a machine linked by its pairing code
+  (`linkmachine:<name>=<code>`; the sandbox daemon links itself), renamed (`renamemachine:<old>=<new>`),
+  then removed (`unlinkmachine:<name>`). The sandbox daemon's machines folder is its own.
+
+- `ssh-hosts`: Settings › Machines › Add SSH host, then Test connection (`testssh:<host>`) on a host that
+  refuses the connection: the Sign-in step is marked failed with ssh's reason.
+
+- `continue-on`: an idle thread's More menu with Continue on another machine…, its picker over the
+  one linked machine (a second `otd` the sandbox daemon is linked to: `{environment}{linkstudio}`),
+  the move (`continueon`, `continuepick:<n>`), the new thread opened, then the old thread with its
+  "Continued on" banner (`continued`). `{continuechat}` starts the thread that moves.

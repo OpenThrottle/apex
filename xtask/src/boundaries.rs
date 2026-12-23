@@ -59,6 +59,13 @@ pub(crate) const LAYERS: &[(&str, &[&str])] = &[
     // A daemon-hosted PTY terminal with bounded scrollback (plan 69db36ec): a leaf; the caller builds
     // the environment, so it reads no config.
     ("ot-terminal", &[]),
+    // SSH hosts (plan 01a2a1cb, R9): the system `ssh` with the user's config, a ControlMaster per
+    // host, a managed otd runtime and a loopback forward to it. A leaf: it runs `ssh` and nothing
+    // of OpenThrottle's; the caller shows the first sign-in in an ot-terminal terminal.
+    ("ot-ssh", &[]),
+    // The relay's wire format and a splice's caps (plan 01a2a1cb, R2): framing and bookkeeping, no IO and
+    // no crypto. The Worker, otd and the tests share it, so it uses no workspace crate.
+    ("ot-relay-wire", &[]),
     // The dedicated browser profile (plan 01a25310): finds an installed Chromium-family browser and owns
     // the one process per profile folder. A leaf; it never reads the profile's cookies or tokens.
     ("ot-browser", &[]),
@@ -131,14 +138,20 @@ pub(crate) const LAYERS: &[(&str, &[&str])] = &[
             "ot-permissions",
             "ot-file-index",
             "ot-terminal",
+            "ot-ssh",
+            // The relay route: framing and caps shared with the Worker (plan 01a2a1cb, R2).
+            "ot-relay-wire",
             "ot-browser",
             "ot-cookie-import",
             "ot-issues",
             "ot-session-import",
+            // Linking another machine: the pairing exchange and the route connector (plan 01a2a1cb, R11).
+            "ot-client",
         ],
     ),
     ("otd", &["ot-service"]),
-    ("ot-client", &["ot-api"]),
+    // `ot-ssh` for the `ssh` route kind: the connector opens the host's forward (plan 01a2a1cb, R9).
+    ("ot-client", &["ot-api", "ot-ssh"]),
     (
         "ot-app-core",
         &[

@@ -131,6 +131,8 @@ mod native_browser;
 
 #[cfg(all(feature = "desktop", target_os = "macos"))]
 mod daemon_agent;
+#[cfg(feature = "desktop")]
+mod source_switch;
 
 #[cfg(all(feature = "desktop", target_os = "macos"))]
 mod image_clipboard;
@@ -248,7 +250,11 @@ fn env_var(name: &str) -> Option<String> {
         .ok()
         .filter(|value| !value.trim().is_empty())
         .or_else(|| match name {
-            "OT_SOURCE" => BUILT_SOURCE.map(str::to_owned),
+            // The choice made in Settings › Devices, else what the build baked in.
+            "OT_SOURCE" => ot_ui::default_source(
+                BUILT_SOURCE,
+                ot_ui::saved_source(&credentials_path_in_use()).as_deref(),
+            ),
             "OTD_SOCKET" => BUILT_SOCKET.map(str::to_owned),
             "OT_REMOTE_CREDENTIALS" => Some(credentials_path().to_string_lossy().into_owned()),
             _ => None,
@@ -303,7 +309,7 @@ fn needs_pairing() -> bool {
         })
 }
 
-/// What this device is called on the daemon's Devices list until the user renames it.
+/// What this device is called on the daemon's Devices list until the user renames it there (Settings › Devices, `device.rename`).
 fn device_name() -> String {
     env_var("OT_DEVICE_NAME").unwrap_or_else(|| {
         if cfg!(target_os = "ios") {
@@ -318,6 +324,11 @@ fn device_name() -> String {
 /// code) is reported and ends the launch rather than silently showing demo data.
 fn source() -> Source {
     let env = |name: &str| env_var(name);
+    // Where the tokens of the daemon's linked machines go once a device accepts them.
+    ot_ui::configure_environments(
+        credentials_path_in_use().with_file_name("environments.json"),
+        token_store(),
+    );
     match ot_ui::source_from_env_with(&env, &home(), token_store()) {
         Ok(source) => source,
         Err(err) => {
@@ -750,7 +761,10 @@ const APP_ICON: &[u8] =
 fn main() {
     #[cfg(all(feature = "desktop", target_os = "macos"))]
     {
-        daemon_agent::start(&home());
+        // Another computer's data needs no login item of this Mac's: leave it as it was.
+        if env_var("OT_SOURCE").as_deref() != Some("remote") {
+            daemon_agent::start(&home());
+        }
         // The banner's Open Login Items… and Try Again reach the agent, when there is one.
         // Settings › Browser's Make OpenThrottle the default browser.
         ot_ui::set_default_browser_host(default_browser::HOST);
@@ -789,6 +803,8 @@ fn main() {
         any(target_os = "macos", target_os = "windows", target_os = "linux")
     ))]
     ot_ui::set_window_focuser(windows::show);
+    #[cfg(feature = "desktop")]
+    ot_ui::set_source_host(source_switch::host());
     let pair = needs_pairing();
     // The windows of the last launch: the first opens here, the others once it is up.
     #[cfg(all(
@@ -1081,7 +1097,10 @@ pub(crate) fn Root() -> Element {
                 on_paired: move |credentials: Credentials| {
                     let path = credentials_path_in_use();
                     match ot_ui::save_credentials_with(&path, &credentials, token_store()) {
-                        Ok(()) => paired.set(Some(ot_ui::remote_source(&credentials))),
+                        Ok(()) => paired.set(Some(ot_ui::with_credentials_path(
+                            ot_ui::remote_source(&credentials),
+                            &path,
+                        ))),
                         // Connect anyway; the next launch asks for a code again.
                         Err(err) => {
                             eprintln!("ot-app: {err}");

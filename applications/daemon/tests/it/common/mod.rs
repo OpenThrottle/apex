@@ -164,7 +164,7 @@ impl Daemon {
 
     /// Pair a new device the way a phone does.
     pub async fn pair(&self, name: &str) -> anyhow::Result<ot_client::PairedDevice> {
-        let invite = self.unix().await?.pairing_begin().await?;
+        let invite = self.unix().await?.pairing_begin(None).await?;
         self.complete(&invite.payload, name).await
     }
 

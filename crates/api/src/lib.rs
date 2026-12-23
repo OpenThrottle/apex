@@ -14,18 +14,23 @@ mod browser;
 mod chain;
 mod chat;
 mod chat_changes;
+mod chat_continue;
 mod chat_edit;
 mod chat_files;
 mod chat_rewind;
 mod cleanup;
 mod composer_draft;
+mod endpoints;
+mod environment;
 mod error;
 mod event;
 mod files;
 mod fs;
 mod id;
+mod identity;
 mod issues;
 mod local_models;
+mod machines;
 mod mcp;
 mod model;
 mod page;
@@ -36,6 +41,7 @@ mod phone;
 mod preview_tunnel;
 mod project;
 mod project_context;
+mod relay;
 mod run;
 mod scheduled_worktrees;
 mod scheduling;
@@ -74,10 +80,10 @@ use ot_domain::{
     ChatId, ChatIssueLink, ChatListItem, ChatListView, ChatRule, ChatRuleId, ChatSort, ChatState,
     ChatTurn, ChatTurnId, Checkout, CheckoutId, CloneEvent, CloneStart, CloneStatus, ContextItem,
     ContextItemId, ContextItemPatch, ContextOverrideMode, CreatedRepository, Device, DeviceId,
-    DiscoveryReport, DriverCapabilities, FiledFeedback, ForgeKind, GoalAction, HideReason, Issue,
-    IssueComment, IssueCounts, IssueFilter, IssueLabel, IssueMilestone, IssuePriority,
-    IssueStateReason, IssueSummary, IssueTrackerKind, IssueTransition, IssueType, IssueUser,
-    JiraProject, JobId, LastActivity, LinearTeam, LinkedWork, Loop, LoopCommands,
+    DeviceScopes, DiscoveryReport, DriverCapabilities, FiledFeedback, ForgeKind, GoalAction,
+    HideReason, Issue, IssueComment, IssueCounts, IssueFilter, IssueLabel, IssueMilestone,
+    IssuePriority, IssueStateReason, IssueSummary, IssueTrackerKind, IssueTransition, IssueType,
+    IssueUser, JiraProject, JobId, LastActivity, LinearTeam, LinkedWork, Loop, LoopCommands,
     LoopCommandsSetting, LoopId, LoopListKind, McpField, McpScope, McpTransport, MessageKind,
     MessageStatus, NewCheckout, NewContextItem, NewFeedback, NewIssue, NewNote, NewPlan,
     NewProject, NewProjectAction, NewProjectRemote, NewRepository, NewSchedule, NewTask,
@@ -121,6 +127,11 @@ pub use chat_changes::{
     DiffLine, DiffLineKind, FileChangeKind, FileDiff, GitActionError, GitActionStep,
     PushConfirmation, RepoActionResult, RepoChanges, RepoDiff, ShipMessages,
 };
+pub use chat_continue::{
+    ChatContinuation, ChatHistory, ContinuationDirection, ContinueManifest, ContinueResult,
+    ContinueTarget, MAX_PACK_BYTES, PACK_CHUNK_BYTES, PackEvent, PackKind, PackRepository,
+    PackTurn, ReceivedChat,
+};
 pub use chat_edit::EditFromResult;
 pub use chat_files::{
     CHAT_FILE_TEXT_MAX, ChatFileChunk, ChatFileContent, ChatFileEntry, ChatFileList,
@@ -133,6 +144,11 @@ pub use composer_draft::{
     ComposerStashContent, DraftContext, DraftMarkup, DraftMarkupEntry, MAX_COMPOSER_STASHES,
     MAX_DRAFT_ITEMS, Mark, MarkColor, MarkShape,
 };
+pub use endpoints::{
+    Endpoint, EndpointKind, Endpoints, TailscaleState, TailscaleStatus,
+    ordered as ordered_endpoints,
+};
+pub use environment::{Environment, MAX_NAME_CHARS, clean_name};
 pub use error::{ApiError, CheckoutProblem, Conflict, FieldError, ScheduleField, codes};
 pub use event::{
     Change, EntityChanged, FEED_PAGE_DEFAULT, FEED_PAGE_MAX, FeedEvent, FeedItem, FeedKind,
@@ -146,10 +162,16 @@ pub use id::{
     ID_RESOLVE_DEFAULT, ID_RESOLVE_MAX, ITEM_RESOLVE_MAX, IdMatch, ResolvedItem, ResolvedKind,
     id_resolve_limit, item_resolve_ids,
 };
+pub use identity::{IDENTITY_PATH, IdentityProof, MAX_NONCE_BYTES, from_hex, identity_message};
 pub use issues::{IssueCredentialStatus, IssueCredentialUpdate, IssueList, IssuesStatus};
 pub use local_models::{
     LocalEndpointConfig, LocalEndpointKey, LocalEndpointKind, LocalEndpointPreset,
     LocalEndpointState, LocalEndpointUpdate, LocalModelsTest, normalize_base_url,
+};
+pub use machines::{
+    LinkState, LinkedMachine, LocalToken, MAX_MACHINE_NAME, MachineCredentials, MachineGrant,
+    MachineOffer, OfferResult, PendingLink, RemoteChild, SshStep, SshTest, clean_machine_name,
+    machine_name_from,
 };
 pub use mcp::{
     McpCatalogEntry, McpImportCandidateState, McpImportFileState, McpImportPick, McpImportScan,
@@ -165,8 +187,8 @@ pub use page::{
     cleanup_log_limit, plan_page_limit,
 };
 pub use pairing::{
-    AGENT_PATH, PAIR_PATH, PairedDevice, PairingInvite, PairingPayload, PayloadError,
-    fingerprint_of, normalize_fingerprint, to_hex,
+    AGENT_PATH, AccessOutcome, AccessRequest, AccessTicket, PAIR_PATH, PairedDevice, PairingInvite,
+    PairingPayload, PayloadError, fingerprint_of, normalize_fingerprint, to_hex,
 };
 pub use path::{
     PathInfo, PathSource, PathUpdate, STATIC_PATH, ShadowKind, ShellFailure, ShellShadow,
@@ -175,7 +197,8 @@ pub use path::{
 pub use permissions::{Permission, PermissionState, PermissionStatus};
 pub use phone::{DEFAULT_PHONE_BIND, PhoneAccess, PhoneAccessUpdate, check_advertise, parse_bind};
 pub use preview_tunnel::{
-    TUNNEL_PATH, TUNNEL_PORT_HEADER, TUNNEL_PROTOCOL, TUNNEL_TAB_HEADER, http_host_port,
+    TUNNEL_FORWARD_HEADER, TUNNEL_PATH, TUNNEL_PORT_HEADER, TUNNEL_PROTOCOL, TUNNEL_TAB_HEADER,
+    http_host_port,
 };
 pub use project::{
     Base64Bytes, PlanActivity, ProjectAvatar, ProjectSummary, RepositoryActivity, RunTarget,
@@ -184,6 +207,7 @@ pub use project::{
 pub use project_context::{
     AgentWork, ContextImage, ContextItemSummary, ContextSourceSummary, PlanContext,
 };
+pub use relay::{RelayAccess, RelayUpdate};
 pub use run::{NextTask, RunSettled};
 pub use scheduled_worktrees::{
     KeptWorktree, PrunedBranch, RemovedScheduledWorktree, ScheduledWorktree, ScheduledWorktreeSize,
@@ -254,14 +278,162 @@ pub trait OtApi {
 
     /// Start pairing a phone (ADR-10): returns the payload to show as a QR code, which carries a
     /// one-time secret that works once and for a few minutes. Local clients only: a paired phone
-    /// cannot pair more phones.
-    #[method(name = "pairing.begin")]
-    async fn pairing_begin(&self) -> RpcResult<PairingInvite>;
+    /// cannot pair more phones. The device that pairs gets `scopes` (Full when none, plan
+    /// 01a2a1cb R5).
+    #[method(name = "pairing.begin", param_kind = map)]
+    async fn pairing_begin(&self, scopes: Option<DeviceScopes>) -> RpcResult<PairingInvite>;
 
     /// Exchange a pairing secret for a per-device token. The only call a connection that has not
     /// authenticated may make, and only on the daemon's pairing path. The token is returned once.
     #[method(name = "pairing.complete", param_kind = map)]
     async fn pairing_complete(&self, secret: String, name: String) -> RpcResult<PairedDevice>;
+
+    /// Ask to be let in without a QR code (plan 01a2a1cb, R4). On the pairing path, not
+    /// authenticated: the new device sends its name and gets a ticket whose code it shows. At most
+    /// 8 requests wait at once, for ten minutes each.
+    #[method(name = "pairing.request", param_kind = map)]
+    async fn pairing_request(&self, name: String) -> RpcResult<AccessTicket>;
+
+    /// How a request stands. On the pairing path; the ticket's secret proves who is asking. An
+    /// approved answer carries the token, once.
+    #[method(name = "pairing.poll", param_kind = map)]
+    async fn pairing_poll(&self, id: String, secret: String) -> RpcResult<AccessOutcome>;
+
+    /// The requests waiting for approval. Local clients and devices with `admin`.
+    #[method(name = "pairing.requests")]
+    async fn pairing_requests(&self) -> RpcResult<Vec<AccessRequest>>;
+
+    /// Follow the waiting requests: the whole list on subscribing, and again whenever it changes.
+    #[subscription(
+        name = "pairing.subscribeRequests" => "pairing.requestsChanged",
+        unsubscribe = "pairing.unsubscribeRequests",
+        item = Vec<AccessRequest>
+    )]
+    async fn pairing_subscribe_requests(&self) -> SubscriptionResult;
+
+    /// Approve the request showing `code` and give its device `scopes` (Standard when none; `read`
+    /// is always kept). A wrong code counts against the pairing lockout. Local clients and devices
+    /// with `admin`.
+    #[method(name = "pairing.approve", param_kind = map)]
+    async fn pairing_approve(
+        &self,
+        code: String,
+        scopes: Option<DeviceScopes>,
+    ) -> RpcResult<Device>;
+
+    /// Turn a request down. The device is told. Local clients and devices with `admin`.
+    #[method(name = "pairing.deny", param_kind = map)]
+    async fn pairing_deny(&self, id: String) -> RpcResult<()>;
+
+    /// The machines this daemon is linked to (plan 01a2a1cb, R11): name, routes, scopes and last
+    /// use, no secret. Needs `read`. Any `machines/*.json` files left by hand are imported first.
+    #[method(name = "machines.list")]
+    async fn machines_list(&self) -> RpcResult<Vec<LinkedMachine>>;
+
+    /// Link a machine by its pairing code (`ot-pair://…`): this daemon becomes a device of it,
+    /// with the scopes that code carries. `name` is what to call it here (the machine's own name
+    /// by default). Local clients and devices with `admin`.
+    #[method(name = "machines.link", param_kind = map)]
+    async fn machines_link(&self, target: String, name: Option<String>)
+    -> RpcResult<LinkedMachine>;
+
+    /// The host aliases in the user's `~/.ssh/config`, to offer when adding an SSH host. Local
+    /// clients and devices with `admin`.
+    #[method(name = "machines.sshAliases")]
+    async fn machines_ssh_aliases(&self) -> RpcResult<Vec<String>>;
+
+    /// Check an SSH host without changing it (plan 01a2a1cb, R9): can this machine sign in to
+    /// `target` (an alias from `~/.ssh/config`, or `user@host[:port]`) without a prompt, what is it
+    /// running on, and is the right `otd` installed. Each stage says how it went; a host that needs
+    /// a password or code first reports `needsLogin`. Local clients and devices with `admin`.
+    #[method(name = "machines.testSsh", param_kind = map)]
+    async fn machines_test_ssh(&self, target: String) -> RpcResult<SshTest>;
+
+    /// Open the first connection to an SSH host in a terminal the app shows (local clients only),
+    /// so a password, a passphrase or a one-time code can be typed there. It leaves a connection
+    /// open for ten minutes, which `machines.addSsh` and `machines.testSsh` reuse; no secret is
+    /// stored. A sign-in already running for that host is returned instead of a second.
+    #[method(name = "machines.sshLogin", param_kind = map)]
+    async fn machines_ssh_login(&self, target: String) -> RpcResult<TerminalSummary>;
+
+    /// Add an SSH host as a linked machine (plan 01a2a1cb, R9). Over the connection `machines.sshLogin`
+    /// opened (or a key that needs no prompt), this daemon installs or reuses a matching `otd` in
+    /// `~/.openthrottle/bin/` on the host, starts it with no network listener, makes a device token
+    /// there and keeps a forward to it; the machine's route is `ssh`. `name` is what to call it
+    /// (the host's own name by default). Local clients and devices with `admin`.
+    #[method(name = "machines.addSsh", param_kind = map)]
+    async fn machines_add_ssh(
+        &self,
+        target: String,
+        name: Option<String>,
+    ) -> RpcResult<LinkedMachine>;
+
+    /// Link a machine by a short code: ask the daemon at `address` (`host:port`) to let this one
+    /// in, and return the code to read out there. The wait goes on in the background; see
+    /// `machines.pending`. Local clients and devices with `admin`.
+    #[method(name = "machines.requestLink", param_kind = map)]
+    async fn machines_request_link(
+        &self,
+        address: String,
+        name: Option<String>,
+    ) -> RpcResult<PendingLink>;
+
+    /// The links being made by code, and how each stands. Local clients and devices with `admin`.
+    #[method(name = "machines.pending")]
+    async fn machines_pending(&self) -> RpcResult<Vec<PendingLink>>;
+
+    /// Stop waiting for a link made by code. Local clients and devices with `admin`.
+    #[method(name = "machines.cancelLink", param_kind = map)]
+    async fn machines_cancel_link(&self, id: String) -> RpcResult<()>;
+
+    /// Call a linked machine something else. Local clients and devices with `admin`.
+    #[method(name = "machines.rename", param_kind = map)]
+    async fn machines_rename(&self, name: String, new_name: String) -> RpcResult<LinkedMachine>;
+
+    /// Unlink a machine: this daemon revokes its own device token on that machine, then forgets
+    /// it. Answers whether the other side was reached and revoked it; when it was not (offline),
+    /// the machine is forgotten anyway and the token should be revoked there by hand. Local
+    /// clients and devices with `admin`.
+    #[method(name = "machines.unlink", param_kind = map)]
+    async fn machines_unlink(&self, name: String) -> RpcResult<bool>;
+
+    /// What a client needs to connect to a linked machine, token included. Local clients and an
+    /// agent's tool server that may launch work: never a paired device.
+    #[method(name = "machines.credentials", param_kind = map)]
+    async fn machines_credentials(&self, name: String) -> RpcResult<MachineCredentials>;
+
+    /// Record that a client reached `name`, and keep the addresses the
+    /// machine now advertises. Local clients and an agent's tool server that may launch work.
+    #[method(name = "machines.seen", param_kind = map)]
+    async fn machines_seen(&self, name: String, addresses: Vec<String>) -> RpcResult<()>;
+
+    /// The linked machines this device has not yet been offered a token for (plan 01a2a1cb, R3):
+    /// one entry for each machine linked before the device was paired, or since. Empty for a
+    /// local client. Needs `read`.
+    #[method(name = "machines.offers")]
+    async fn machines_offers(&self) -> RpcResult<Vec<MachineOffer>>;
+
+    /// Accept offers by machine name: this daemon asks each machine, over its own link, to mint a
+    /// device token with the scopes of the caller's token here, and hands the tokens back. A
+    /// machine that fails stays on offer. Needs `read`.
+    #[method(name = "machines.acceptOffers", param_kind = map)]
+    async fn machines_accept_offers(&self, names: Vec<String>) -> RpcResult<Vec<OfferResult>>;
+
+    /// Turn offers down: they are not offered to this device again. Needs `read`.
+    #[method(name = "machines.declineOffers", param_kind = map)]
+    async fn machines_decline_offers(&self, names: Vec<String>) -> RpcResult<()>;
+
+    /// Make a device token directly, with no pairing code, for a daemon this one has linked
+    /// (plan 01a2a1cb, R3). The caller must hold every scope it asks for. Local clients and
+    /// devices with `admin`.
+    #[method(name = "device.mint", param_kind = map)]
+    async fn device_mint(&self, name: String, scopes: DeviceScopes) -> RpcResult<PairedDevice>;
+
+    /// Every address a client can reach this daemon at right now, best route first, each with its
+    /// kind (LAN, Tailscale, VPN or typed public). A paired client asks on every connect and keeps
+    /// the answer, so it follows the daemon from one network to another (plan 01a2a1cb, R7).
+    #[method(name = "endpoints.get")]
+    async fn endpoints_get(&self) -> RpcResult<Endpoints>;
 
     /// Whether the daemon serves phones, and where: the saved setting plus what is listening now.
     #[method(name = "phoneAccess.get")]
@@ -273,6 +445,16 @@ pub trait OtApi {
     /// while `--tcp` / `OTD_TCP` decided this run (see [`PhoneAccess::fixed_by`]).
     #[method(name = "phoneAccess.set", param_kind = map)]
     async fn phone_access_set(&self, update: PhoneAccessUpdate) -> RpcResult<PhoneAccess>;
+
+    /// The relay setting ("Reach this Mac from anywhere") and whether `otd` is connected to the
+    /// relay now (plan 01a2a1cb, R2).
+    #[method(name = "relay.get")]
+    async fn relay_get(&self) -> RpcResult<RelayAccess>;
+
+    /// Turn the relay route on or off, or change the relay's URL. `otd` then opens or closes its
+    /// one outbound connection at once; the setting is saved. Local clients only.
+    #[method(name = "relay.set", param_kind = map)]
+    async fn relay_set(&self, update: RelayUpdate) -> RpcResult<RelayAccess>;
 
     /// The PATH the daemon runs with, where it came from, and the saved `extra_path` (`ot path`).
     #[method(name = "path.get")]
@@ -811,6 +993,20 @@ pub trait OtApi {
     )]
     async fn model_subscribe_fetch(&self) -> SubscriptionResult;
 
+    /// This daemon's name as every device shows it, and the host's own (plan 01a2a1cb, R10).
+    #[method(name = "environment.get")]
+    async fn environment_get(&self) -> RpcResult<Environment>;
+
+    /// Rename this daemon; every connected client is told (`Change::EnvironmentChanged`). A device
+    /// needs `admin`; a local client may always. `null` goes back to the host's name.
+    #[method(name = "environment.rename", param_kind = map)]
+    async fn environment_rename(&self, name: Option<String>) -> RpcResult<Environment>;
+
+    /// Rename a device. A device may rename itself; renaming another needs `admin` or a local
+    /// client. `NOT_FOUND` for a device that is not paired.
+    #[method(name = "device.rename", param_kind = map)]
+    async fn device_rename(&self, id: DeviceId, name: String) -> RpcResult<Device>;
+
     /// Paired devices, oldest first. A phone sees only itself.
     #[method(name = "device.list")]
     async fn device_list(&self) -> RpcResult<Vec<Device>>;
@@ -819,6 +1015,13 @@ pub trait OtApi {
     /// phone may revoke only itself; a local client may revoke any.
     #[method(name = "device.revoke", param_kind = map)]
     async fn device_revoke(&self, id: DeviceId) -> RpcResult<()>;
+
+    /// Change what a device may do (OT plan 01a2a1cb, R5; `read` is always kept). The device's open
+    /// connections are closed, so the next one is registered with the new scopes, and its token
+    /// stays valid. A device needs `admin` for it; a local client may always. `NOT_FOUND` for a
+    /// device that is not paired.
+    #[method(name = "device.setScopes", param_kind = map)]
+    async fn device_set_scopes(&self, id: DeviceId, scopes: DeviceScopes) -> RpcResult<Device>;
 
     /// Outside agents connected to otd (Claude Code, Codex, OAuth clients), oldest first, with
     /// their tier, last use and expiry. Local clients only.
@@ -2258,6 +2461,22 @@ pub trait OtApi {
     #[method(name = "chat.children", param_kind = map)]
     async fn chat_children(&self, chat_id: ChatId) -> RpcResult<Vec<ChatChild>>;
 
+    /// The chats this chat delegated to a linked machine (plan 01a2a1cb, R11), oldest first. They
+    /// live on that machine's daemon: open one there, or message it with `send_chat_message`.
+    #[method(name = "chat.remoteChildren", param_kind = map)]
+    async fn chat_remote_children(&self, chat_id: ChatId) -> RpcResult<Vec<RemoteChild>>;
+
+    /// Record that `chat_id` on the linked machine `machine` is a child of `parent`, so the
+    /// parent still lists it after a restart. Recording one twice changes nothing.
+    #[method(name = "chat.recordRemoteChild", param_kind = map)]
+    async fn chat_record_remote_child(
+        &self,
+        parent: ChatId,
+        machine: String,
+        chat_id: ChatId,
+        title: String,
+    ) -> RpcResult<()>;
+
     /// A plan's chat (one per plan, shared by the plan screen and its task screens): the newest
     /// of the plan's chats that is not soft-deleted, with its running flag; null when the plan
     /// has none. Create one with `chat.create`'s `planId`.
@@ -2536,6 +2755,62 @@ pub trait OtApi {
     /// Refused when the chat has no settled turn to carry and no session to fork.
     #[method(name = "chat.fork", param_kind = map)]
     async fn chat_fork(&self, chat_id: ChatId) -> RpcResult<Chat>;
+
+    /// Continue an idle thread on a linked machine (plan 01a2a1cb, R13): pack its worktree (its
+    /// commits since the merge-base as a git bundle, its staged, unstaged and untracked changes
+    /// as a binary patch, its events), or its folder when it belongs to no project, send the
+    /// pack to the machine's `chat.receive*` and, once that machine confirms, make this thread
+    /// read-only, "Continued on <environment>". `INVALID` when a turn is running or queued, the
+    /// thread was already moved, or the pack is over 500 MB (the answer says its size); any
+    /// failure on either side leaves this thread untouched and says why.
+    #[method(name = "chat.continueOn", param_kind = map)]
+    async fn chat_continue_on(&self, chat_id: ChatId, machine: String)
+    -> RpcResult<ContinueResult>;
+
+    /// Every linked machine, with whether it answers and whether it could take this thread: it
+    /// asks each one (`chat.receiveCheck`) for the thread's driver and repository. Slow machines
+    /// are given a few seconds, then listed as not answering.
+    #[method(name = "chat.continueTargets", param_kind = map)]
+    async fn chat_continue_targets(&self, chat_id: ChatId) -> RpcResult<Vec<ContinueTarget>>;
+
+    /// What stops this machine from continuing a thread that uses `driver` and, for a thread in a
+    /// repository, `remote_url`: the reason, or none when it could. Changes nothing.
+    #[method(name = "chat.receiveCheck", param_kind = map)]
+    async fn chat_receive_check(
+        &self,
+        driver: String,
+        remote_url: Option<String>,
+    ) -> RpcResult<Option<String>>;
+
+    /// Where a thread was moved to, or came from; none for any other.
+    #[method(name = "chat.continuation", param_kind = map)]
+    async fn chat_continuation(&self, chat_id: ChatId) -> RpcResult<Option<ChatContinuation>>;
+
+    /// Begin receiving a pack from a linked machine and return the transfer's id. Checks what
+    /// can be checked before any byte is sent: the driver, the repository (found by its remote),
+    /// the merge-base, the space on disk and the size. A transfer idle for an hour is dropped.
+    #[method(name = "chat.receiveBegin", param_kind = map)]
+    async fn chat_receive_begin(&self, manifest: ContinueManifest) -> RpcResult<String>;
+
+    /// Append the next piece of a pack, at most `PACK_CHUNK_BYTES`. `offset` counts the bytes
+    /// sent before it.
+    #[method(name = "chat.receiveChunk", param_kind = map)]
+    async fn chat_receive_chunk(
+        &self,
+        transfer: String,
+        offset: u64,
+        data: Base64Bytes,
+    ) -> RpcResult<()>;
+
+    /// Unpack a fully sent pack: a worktree on the same branch name (prefixed when taken) with
+    /// its commits and uncommitted changes, or the folder, and a new thread with the copied
+    /// history. Nothing is left behind when it fails; the answer says why.
+    #[method(name = "chat.receiveFinish", param_kind = map)]
+    async fn chat_receive_finish(&self, transfer: String) -> RpcResult<ReceivedChat>;
+
+    /// Drop a transfer and what was sent of it. An unknown id changes nothing.
+    #[method(name = "chat.receiveCancel", param_kind = map)]
+    async fn chat_receive_cancel(&self, transfer: String) -> RpcResult<()>;
 
     /// `/clear`: end the chat's agent session and begin a fresh one, so the next turn starts with
     /// no context. Earlier turns stay in the transcript, under a "Context cleared" divider, but are

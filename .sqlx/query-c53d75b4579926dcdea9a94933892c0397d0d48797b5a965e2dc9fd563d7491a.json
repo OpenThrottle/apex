@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE machines SET last_seen_at = ?2, addresses = coalesce(?3, addresses) WHERE name = ?1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "c53d75b4579926dcdea9a94933892c0397d0d48797b5a965e2dc9fd563d7491a"
+}

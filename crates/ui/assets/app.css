@@ -148,6 +148,19 @@ input, textarea, [contenteditable], .selectable, .bp-note,
 .tab-count.alert { color: var(--ot-color-tone-warning); }
 .live-plan:hover { background: color-mix(in srgb, var(--ot-color-text) calc(var(--ot-opacity-hover) * 100%), transparent); }
 .live-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* A thread of another environment: its name beside the title; greyed out while it does not answer. */
+.live-env { flex: none; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0 var(--ot-space-xs); border: 1px solid var(--ot-color-border); border-radius: var(--ot-radius-sm); color: var(--ot-color-text-muted); }
+.live-plan.offline { opacity: var(--ot-opacity-disabled); }
+/* The environment switcher over the sidebar: All and one row per environment, favorites first. */
+.env-switcher { display: flex; flex-direction: column; gap: var(--ot-space-xxs); margin-bottom: var(--ot-space-sm); }
+.env-row { display: flex; align-items: center; gap: var(--ot-space-xxs); }
+.env-choice { flex: 1; min-width: 0; display: flex; align-items: center; gap: var(--ot-space-sm); border: 0; border-radius: var(--ot-radius-sm); background: none; padding: var(--ot-space-xs) var(--ot-space-md); color: var(--ot-color-text-muted); text-align: left; font-size: var(--ot-font-size-caption); }
+.env-choice:hover { color: var(--ot-color-text); }
+.env-choice.selected { background: color-mix(in srgb, var(--ot-color-tone-active) calc(var(--ot-opacity-selection) * 100%), transparent); color: var(--ot-color-text); font-weight: 600; }
+.env-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.env-count { flex: none; font-variant-numeric: tabular-nums; }
+.env-star { flex: none; border: 0; background: none; padding: var(--ot-space-xs); color: var(--ot-color-text-muted); font-size: var(--ot-font-size-caption); }
+.env-star.on { color: var(--ot-color-tone-warning); }
 .live-note { flex: none; color: var(--ot-color-text-muted); font-variant-numeric: tabular-nums; }
 .live-note.needs-you { color: var(--ot-color-tone-warning); }
 /* A plan link: two lines, roomier than a thread link (which stays one line). The count and bar
@@ -543,6 +556,9 @@ button.row:hover:not(:disabled) { background: var(--ot-color-border); }
 .pair-code { overflow-wrap: anywhere; }
 .pair-summary { overflow-wrap: anywhere; }
 .pair-scan .btn { width: 100%; }
+.pair-modes { display: flex; gap: var(--ot-space-sm); }
+.pair-modes .btn { flex: 1; }
+.pair-wait-code { font-family: var(--ot-font-mono); font-size: var(--ot-font-size-title); font-weight: 600; letter-spacing: 0.12em; text-align: center; padding: var(--ot-space-md) 0; }
 .pair-submit .action { max-width: none; }
 .pair-submit .btn { width: 100%; }
 .pair-failure { display: flex; flex-direction: column; gap: var(--ot-space-sm); }
@@ -1526,7 +1542,7 @@ input[type="checkbox"]:not(.ws-switch):focus-visible { outline: 2px solid var(--
 .dev-server-url, .dev-server-source { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dev-server-url { font-size: var(--ot-font-size-mono); }
 .dev-server .link { flex: none; }
-.dev-server-stop { color: var(--ot-color-text-muted); }
+.dev-server-stop, .dev-server-forward { color: var(--ot-color-text-muted); }
 .ws-error { font-size: var(--ot-font-size-caption); color: var(--ot-color-tone-danger); }
 .ws-row-control { flex: none; display: flex; align-items: center; justify-content: flex-end; }
 /* Selects and text boxes are one fixed width, right-aligned, so they line up down the page. */
@@ -1939,6 +1955,8 @@ input[type="checkbox"]:not(.ws-switch):focus-visible { outline: 2px solid var(--
 /* The plan picker of Attach to plan… (plan 01a27cfe). */
 .attach-body { display: flex; flex-direction: column; gap: var(--ot-space-sm); }
 .attach-plan { width: 100%; }
+.continue-body { display: flex; flex-direction: column; gap: var(--ot-space-sm); }
+.continue-target { width: 100%; }
 /* Full screen fills the chat (`.chat` holds it), the whole screen on a phone. */
 .chat { position: relative; }
 .app-fullscreen { position: absolute; inset: 0; z-index: 25; display: flex; flex-direction: column; background: var(--ot-color-surface); }
@@ -4012,3 +4030,23 @@ button.skl-call:hover { background: var(--ot-color-surface-raised); }
   .files-ignored { min-height: calc(44px * var(--ot-text-scale)); }
   .file-head .btn, .file-conflict .btn, .file-head .icon-btn { min-height: calc(44px * var(--ot-text-scale)); }
 }
+
+/* The new thread page's host picker and a repository's Hosts card (plan 01a2a1cb, R12). */
+.host-picker { display: flex; flex-wrap: wrap; align-items: center; gap: var(--ot-space-xs); margin-bottom: var(--ot-space-sm); }
+.host-picker-label { font-size: var(--ot-font-size-caption); color: var(--ot-color-text-muted); margin-right: var(--ot-space-xs); }
+.host-picker-value { margin-left: auto; font-size: var(--ot-font-size-caption); color: var(--ot-color-text-muted); }
+.host-choice { display: inline-flex; align-items: center; gap: var(--ot-space-xxs); padding: var(--ot-space-xxs) var(--ot-space-sm); border: 1px solid var(--ot-color-border); border-radius: var(--ot-radius-md); background: none; color: inherit; font: inherit; cursor: pointer; }
+.host-choice:hover:not(:disabled) { background: var(--ot-color-surface-raised); }
+.host-choice.selected { border-color: var(--ot-color-tone-active); background: var(--ot-color-surface-raised); }
+.host-choice:disabled { opacity: 0.5; cursor: default; }
+.host-star { color: var(--ot-color-tone-warning); }
+.host-weight-row { display: flex; align-items: center; gap: var(--ot-space-md); padding: var(--ot-space-sm) 0; border-bottom: 1px solid var(--ot-color-border); }
+.host-weight-row:last-child { border-bottom: 0; }
+.host-weight-name { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.host-weight-status { font-size: var(--ot-font-size-caption); color: var(--ot-color-text-muted); }
+.host-weight-control { display: inline-flex; align-items: center; gap: var(--ot-space-xs); }
+.host-weight-value { min-width: 5em; text-align: center; font-variant-numeric: tabular-nums; }
+
+.source-overlay { position: fixed; inset: 0; z-index: 100; background: var(--ot-color-surface); display: flex; flex-direction: column; }
+.source-overlay .pair-screen { flex: 1; }
+.source-overlay-bar { display: flex; justify-content: center; gap: var(--ot-space-md); }

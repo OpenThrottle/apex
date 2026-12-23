@@ -1,0 +1,33 @@
+# The relay Worker (plan 01a2a1cb, R2). It builds for wasm32 with `worker-build`, and is its own
+# workspace, so the native gate (`cargo xtask ci`) never needs the wasm target or wrangler. Its
+# logic (framing, caps, expiry) is `ot-relay-wire`, which the gate does test.
+[workspace]
+
+[package]
+name = "ot-relay"
+description = "The relay: a blind splice between otd and a paired client, on Cloudflare Workers."
+version = "0.0.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+ot-relay-wire = { path = "../../crates/relay-wire" }
+worker = { version = "0.6" }
+futures-util = { version = "0.3", default-features = false }
+serde_json = "1"
+ed25519-dalek = { version = "2", default-features = false }
+getrandom = { version = "0.3", features = ["wasm_js"] }
+
+# worker-macros uses syn's `full` items without asking for the feature. It is a proc macro, built for
+# the host, so the feature is turned on for host builds here.
+[build-dependencies]
+syn = { version = "2", features = ["full"] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+

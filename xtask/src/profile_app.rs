@@ -581,6 +581,8 @@ pub(crate) fn start_daemon(
         .args(["--reap-first-ms", "86400000"])
         .args(extra)
         .env_remove("OTD_TCP")
+        // Never the user's own linked-machine files: otd imports them and deletes them.
+        .env("OT_MACHINES_DIR", sandbox.join("machines"))
         .stdout(output.try_clone()?)
         .stderr(output)
         .spawn()

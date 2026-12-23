@@ -5,7 +5,7 @@
 //! and the buttons follow `PhoneAccessView` and send intents.
 
 use dioxus::prelude::*;
-use ot_app_core::{Intent, PhoneAccessView, Tone};
+use ot_app_core::{Intent, PhoneAccessView, RelayView, Tone};
 
 use crate::common::{Pill, send};
 use crate::settings_rows::{PlainRow, RowButton, RowButtonKind, SettingsSection, ValueRow};
@@ -55,11 +55,34 @@ pub fn PhoneAccessSection(view: PhoneAccessView) -> Element {
             if let Some(notice) = &view.notice {
                 div { class: "ws-note", role: "status", "{notice}" }
             }
+            if let Some(tailscale) = &view.tailscale {
+                PlainRow {
+                    id: "phone-tailscale",
+                    label: "Tailscale".to_owned(),
+                    description: view.tailscale_fix.clone().unwrap_or_else(|| {
+                        "Found automatically: phones on your tailnet reach this Mac at its tailnet address and name."
+                            .to_owned()
+                    }),
+                    div { class: "ws-inline",
+                        Pill { label: tailscale.clone(), tone: view.tailscale_tone }
+                    }
+                }
+            }
+            if let Some(https) = &view.tailscale_https {
+                PlainRow {
+                    id: "phone-tailscale-https",
+                    label: "Tailscale HTTPS".to_owned(),
+                    description: view.tailscale_https_note.clone().unwrap_or_default(),
+                    div { class: "ws-inline",
+                        Pill { label: https.clone(), tone: view.tailscale_https_tone }
+                    }
+                }
+            }
             if !view.addresses.is_empty() {
                 ValueRow {
                     id: "phone-addresses",
                     label: "A pairing code points at".to_owned(),
-                    value: view.addresses.join(", "),
+                    value: view.routes.clone(),
                     sub: true,
                 }
                 if let Some(fingerprint) = &view.fingerprint {
@@ -108,7 +131,7 @@ pub fn PhoneAccessSection(view: PhoneAccessView) -> Element {
             PlainRow {
                 id: "phone-advertise",
                 label: "Tell phones to use".to_owned(),
-                description: "Comma-separated host:port addresses; empty for automatic.".to_owned(),
+                description: "Comma-separated host:port addresses added to the ones found automatically (local network, Tailscale).".to_owned(),
                 input {
                     r#type: "text",
                     class: "field ws-input",
@@ -119,6 +142,91 @@ pub fn PhoneAccessSection(view: PhoneAccessView) -> Element {
                     placeholder: "192.168.1.20:7420, my-mac.tailnet.ts.net:7420",
                     spellcheck: false,
                     oninput: move |event| advertise.set(Some(event.value())),
+                }
+            }
+        }
+    }
+}
+
+/// "Reach this Mac from anywhere" (plan 01a2a1cb, R2): the relay route's switch and its address.
+/// Off by default; the relay only passes bytes, the pinned TLS and token inside are the same.
+#[component]
+pub fn RelaySection(view: RelayView) -> Element {
+    // What is typed and not saved yet; `None` shows what the daemon has.
+    let mut url = use_signal(|| None::<String>);
+    let shown_url = url().unwrap_or_else(|| view.url.clone());
+    let saved_url = view.url.clone();
+    let enabled = view.enabled;
+    rsx! {
+        SettingsSection { title: "Reach this Mac from anywhere".to_owned(),
+            PlainRow {
+                id: "relay",
+                label: "Use a relay".to_owned(),
+                description: view.explanation.clone(),
+                div { class: "ws-inline",
+                    span { class: "ws-unit", "{view.status}" }
+                    Pill {
+                        label: if enabled { "On".to_owned() } else { "Off".to_owned() },
+                        tone: if enabled { view.tone } else { Tone::Neutral },
+                    }
+                    RowButton {
+                        label: if view.busy {
+                            "Working…".to_owned()
+                        } else if enabled {
+                            "Turn off".to_owned()
+                        } else {
+                            "Turn on".to_owned()
+                        },
+                        kind: if enabled { RowButtonKind::Plain } else { RowButtonKind::Primary },
+                        enabled: view.can_change,
+                        reason: view.change_disabled_reason.clone(),
+                        onclick: move |()| send(Intent::SetRelay { enabled: !enabled }),
+                    }
+                }
+            }
+            if let Some(error) = &view.error {
+                div { class: "ws-note", role: "alert",
+                    span { class: "ws-error", "{error}" }
+                }
+            }
+            if let Some(notice) = &view.notice {
+                div { class: "ws-note", role: "status", "{notice}" }
+            }
+            PlainRow {
+                id: "relay-url",
+                label: "Relay address".to_owned(),
+                description: "The wss:// address of the relay you deployed (docs/remote-access.md, Deploying the relay). Shared with webhook delivery.".to_owned(),
+                div { class: "ws-inline",
+                    input {
+                        r#type: "text",
+                        class: "field ws-input",
+                        aria_labelledby: "relay-url-title",
+                        aria_describedby: "relay-url-desc",
+                        value: "{shown_url}",
+                        disabled: !view.can_change,
+                        placeholder: "wss://relay.example.workers.dev",
+                        spellcheck: false,
+                        oninput: move |event| url.set(Some(event.value())),
+                    }
+                    RowButton {
+                        label: "Save".to_owned(),
+                        enabled: view.can_change,
+                        reason: view.change_disabled_reason.clone(),
+                        onclick: move |()| {
+                            send(Intent::SetRelayUrl {
+                                url: url().unwrap_or_else(|| saved_url.clone()),
+                            });
+                            url.set(None);
+                        },
+                    }
+                }
+            }
+            if let Some(account) = &view.account {
+                ValueRow {
+                    id: "relay-account",
+                    label: "Account on the relay".to_owned(),
+                    value: account.clone(),
+                    sub: true,
                 }
             }
         }

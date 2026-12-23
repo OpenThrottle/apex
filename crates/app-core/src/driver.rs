@@ -43,6 +43,7 @@ use crate::dictation_model::ModelSink;
 use crate::dictation_usage::{self, DictationRecord};
 use crate::effect::Effect;
 use crate::effects::{self, Out};
+use crate::environment_prefs;
 use crate::issues_prefs;
 use crate::link_prefs;
 use crate::memory::MemoryDaemon;
@@ -55,6 +56,7 @@ use crate::terminal::{self, TerminalBuffers, TerminalBytes};
 use crate::toasts::Platform;
 use crate::window_group::{WindowEvent, WindowSeat};
 use crate::window_tabs_file;
+use ot_client::domain::ChatId;
 
 /// The longest a new state waits before the UI sees it.
 pub const FRAME: Duration = Duration::from_millis(16);
@@ -126,6 +128,9 @@ pub enum Source {
         addresses: Vec<String>,
         fingerprint: String,
         token: String,
+        /// The credentials file the addresses came from. Each connect keeps the daemon's current
+        /// addresses there (plan 01a2a1cb, R7). `None` when nothing stores them.
+        credentials_path: Option<PathBuf>,
     },
     /// An in-memory daemon with realistic data for every screen and a simulated run: no daemon
     /// needed. For demos, UI work and the log-streaming benchmark.
@@ -159,6 +164,9 @@ pub struct Options {
     pub cache_dir: Option<PathBuf>,
     /// The first wait between reconnect attempts; it doubles up to five times this.
     pub reconnect_delay: Duration,
+    /// How often a client on a route that is not the best probes the better ones (plan
+    /// 01a2a1cb, R7).
+    pub failback_interval: Duration,
     /// The shortest time between cache writes.
     pub persist_interval: Duration,
     /// The dictation engine, when the platform has one. With none, the composer offers no
@@ -190,6 +198,7 @@ impl std::fmt::Debug for Options {
         f.debug_struct("Options")
             .field("cache_dir", &self.cache_dir)
             .field("reconnect_delay", &self.reconnect_delay)
+            .field("failback_interval", &self.failback_interval)
             .field("persist_interval", &self.persist_interval)
             .field("dictation", &self.dictation.is_some())
             .field("notifier", &self.notifier.is_some())
@@ -206,6 +215,7 @@ impl Default for Options {
         Self {
             cache_dir: None,
             reconnect_delay: Duration::from_secs(1),
+            failback_interval: ot_client::route::PROBE_INTERVAL,
             persist_interval: Duration::from_secs(1),
             dictation: None,
             notifier: None,
@@ -312,12 +322,13 @@ pub fn spawn(source: Source, options: Options, sink: Arc<dyn ViewSink>) -> Contr
                 cache_label,
                 ..AppConfig::default()
             };
-            spawn_with(UnixConnector { socket }, config, options, sink, None)
+            spawn_with(UnixConnector::new(socket), config, options, sink, None)
         }
         Source::Remote {
             addresses,
             fingerprint,
             token,
+            credentials_path,
         } => {
             let config = AppConfig {
                 socket_label: addresses.first().cloned().unwrap_or_default(),
@@ -330,12 +341,24 @@ pub fn spawn(source: Source, options: Options, sink: Arc<dyn ViewSink>) -> Contr
                 same_host: false,
                 ..AppConfig::default()
             };
-            let connector = RemoteConnector {
-                addresses,
-                fingerprint,
-                token,
-            };
-            spawn_with(connector, config, options, sink, None)
+            // The other machines this device holds a token for (R3): one connection each.
+            let linked = crate::environments::load()
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|env| env.fingerprint != fingerprint)
+                .map(|env| LinkedSource {
+                    id: format!("remote:{}", env.fingerprint),
+                    name: env.name,
+                    connector: RemoteConnector::new(
+                        env.addresses,
+                        env.fingerprint,
+                        env.token,
+                        None,
+                    ),
+                })
+                .collect();
+            let connector = RemoteConnector::new(addresses, fingerprint, token, credentials_path);
+            spawn_with_environments(connector, linked, config, options, sink, None)
         }
         Source::Demo(demo) => {
             let daemon = MemoryDaemon::new(demo.clone());
@@ -363,6 +386,34 @@ pub fn spawn_with<K: Connector>(
     sink: Arc<dyn ViewSink>,
     open_run: Option<PlanId>,
 ) -> Controller {
+    spawn_with_environments(connector, Vec::new(), config, options, sink, open_run)
+}
+
+/// A linked environment this app also connects to (plan 01a2a1cb, R12): its own connector, so its
+/// own routes, stages and reconnects.
+#[derive(Debug)]
+pub struct LinkedSource<K> {
+    /// How the app tells it apart: for a remote machine, `remote:<fingerprint>`.
+    pub id: String,
+    /// The name every device shows for it.
+    pub name: String,
+    pub connector: K,
+}
+
+/// [`spawn_with`], with `linked` environments held beside the primary one: each thread they list
+/// joins the sidebar, and every call for it goes over its own connection.
+pub fn spawn_with_environments<K: Connector>(
+    connector: K,
+    linked: Vec<LinkedSource<K>>,
+    mut config: AppConfig,
+    options: Options,
+    sink: Arc<dyn ViewSink>,
+    open_run: Option<PlanId>,
+) -> Controller {
+    config.linked_environments = linked
+        .iter()
+        .map(|env| (env.id.clone(), env.name.clone()))
+        .collect();
     let (tx, rx) = mpsc::unbounded_channel();
     let stop = Arc::new(Notify::new());
     let terminals = Arc::clone(&config.terminal_buffers);
@@ -391,6 +442,7 @@ pub fn spawn_with<K: Connector>(
         avatars,
         images,
         active_tab,
+        linked,
     ));
     controller
 }
@@ -467,6 +519,22 @@ struct Shared<K: Connector> {
     draft_calls: mpsc::UnboundedSender<Effect>,
     /// The Browser pane's open preview tunnels, by tab and port (a paired client's only).
     preview_tunnels: Mutex<HashMap<(BrowserTabId, u16), ot_client::PreviewTunnel>>,
+    /// The ports forwarded to this device, by the local port (plan 01a2a1cb, R14). They live until
+    /// stopped or the app quits.
+    port_forwards: Mutex<HashMap<u16, ot_client::PreviewTunnel>>,
+    /// The linked environments, each with its own connection (plan 01a2a1cb, R12).
+    linked: Vec<LinkedRuntime<K>>,
+    /// Which linked environment listed each thread it holds: every call for the thread goes
+    /// there. A thread not in it lives on this app's own daemon.
+    chat_environment: Mutex<HashMap<ChatId, String>>,
+}
+
+/// One linked environment's connection.
+struct LinkedRuntime<K: Connector> {
+    id: String,
+    name: String,
+    connector: Arc<K>,
+    client: Mutex<Option<Arc<K::Client>>>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -476,6 +544,20 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 impl<K: Connector> Shared<K> {
     fn client(&self) -> Option<Arc<K::Client>> {
         lock(&self.client).clone()
+    }
+
+    /// The connection a call about `chat` goes over: the linked environment that listed the thread
+    /// (none while it does not answer), else this app's own daemon.
+    fn client_for(&self, chat: Option<ChatId>) -> Option<Arc<K::Client>> {
+        let environment = chat.and_then(|chat| lock(&self.chat_environment).get(&chat).cloned());
+        match environment {
+            Some(id) => self
+                .linked
+                .iter()
+                .find(|env| env.id == id)
+                .and_then(|env| lock(&env.client).clone()),
+            None => self.client(),
+        }
     }
 
     fn stop_subscription(&self) {
@@ -518,10 +600,20 @@ impl<K: Connector> Shared<K> {
                         () = shared.retry_now.notified() => {}
                     }
                 }
-                match shared.connector.connect().await {
+                let connected = shared.connector.connect().await;
+                let attempts = shared.connector.attempts();
+                if !attempts.is_empty() {
+                    shared
+                        .out
+                        .send(Event::Connection(ConnectionEvent::Attempts(attempts)));
+                }
+                match connected {
                     Ok(client) => {
                         *lock(&shared.client) = Some(client);
                         shared.reconnecting.store(false, Ordering::SeqCst);
+                        shared.out.send(Event::Connection(ConnectionEvent::Route(
+                            shared.connector.route(),
+                        )));
                         shared
                             .out
                             .send(Event::Connection(ConnectionEvent::Connected));
@@ -590,6 +682,47 @@ impl<K: Connector> Shared<K> {
         match effect {
             // `run` takes it out of the batch before anything is performed.
             Effect::Persist | Effect::SettleRefresh { .. } => {}
+            Effect::TestConnection => {
+                let shared = Arc::clone(self);
+                tokio::spawn(async move {
+                    let attempts = shared.connector.test_connection().await;
+                    shared
+                        .out
+                        .send(Event::Settings(crate::settings::Event::ConnectionTested(
+                            attempts,
+                        )));
+                });
+            }
+            Effect::ForwardPort { port, chat_id } => {
+                let Some(endpoint) = self.connector.tunnel_endpoint() else {
+                    self.out
+                        .send(Event::Settings(crate::settings::Event::ForwardFailed {
+                            message: "this app reaches the daemon on its own machine".to_owned(),
+                        }));
+                    return;
+                };
+                let shared = Arc::clone(self);
+                tokio::spawn(async move {
+                    let event = match ot_client::open_port_forward(&endpoint, chat_id, port).await {
+                        Ok(forward) => {
+                            let local = forward.local().port();
+                            lock(&shared.port_forwards).insert(local, forward);
+                            crate::settings::Event::ForwardOpened {
+                                remote: port,
+                                local,
+                            }
+                        }
+                        Err(err) => crate::settings::Event::ForwardFailed {
+                            message: format!("Could not forward port {port}: {err}"),
+                        },
+                    };
+                    shared.out.send(Event::Settings(event));
+                });
+            }
+            Effect::StopForward { local } => {
+                // Dropping it closes the listener and every connection through it.
+                lock(&self.port_forwards).remove(&local);
+            }
             Effect::Reconnect => {
                 self.stop_subscription();
                 *lock(&self.client) = None;
@@ -1068,7 +1201,9 @@ impl<K: Connector> Shared<K> {
                 generation,
                 delay,
             } => {
-                let Some(client) = self.client() else { return };
+                let Some(client) = self.client_for(Some(chat_id)) else {
+                    return;
+                };
                 let out = self.out.clone();
                 let handle = tokio::spawn(async move {
                     if !delay.is_zero() {
@@ -1223,6 +1358,14 @@ impl<K: Connector> Shared<K> {
                     });
                 }
             }
+            Effect::SaveEnvironmentPrefs { prefs } => {
+                if let Some(dir) = self.options.cache_dir.clone() {
+                    tokio::task::spawn_blocking(move || {
+                        // A star that cannot be saved only costs the next launch's pins.
+                        let _ = environment_prefs::save(&dir, &prefs);
+                    });
+                }
+            }
             Effect::SaveIssuesPrefs { prefs } => {
                 if let Some(dir) = self.options.cache_dir.clone() {
                     tokio::task::spawn_blocking(move || {
@@ -1277,7 +1420,9 @@ impl<K: Connector> Shared<K> {
                 path,
                 name,
             } => {
-                let Some(client) = self.client() else { return };
+                let Some(client) = self.client_for(Some(chat_id)) else {
+                    return;
+                };
                 let out = self.out.clone();
                 let platform = self.options.platform.clone();
                 tokio::spawn(async move {
@@ -1299,8 +1444,97 @@ impl<K: Connector> Shared<K> {
                     drop(refresh);
                 });
             }
+            Effect::LoadHostOptions {
+                token,
+                repository_id,
+            } => {
+                let Some(primary) = self.client() else {
+                    return;
+                };
+                let linked: Vec<_> = self
+                    .linked
+                    .iter()
+                    .map(|env| (env.id.clone(), env.name.clone(), lock(&env.client).clone()))
+                    .collect();
+                let out = self.out.clone();
+                tokio::spawn(async move {
+                    let Ok(repositories) = primary.repository_list(false).await else {
+                        return;
+                    };
+                    let Some(here) = repositories.into_iter().find(|r| r.id == repository_id)
+                    else {
+                        return;
+                    };
+                    let weights = effects::read_weights(&*primary, repository_id)
+                        .await
+                        .unwrap_or_default();
+                    let mut options = Vec::new();
+                    for (id, name, client) in linked {
+                        // An environment that does not answer is not offered; its connection
+                        // coming up asks again.
+                        let Some(client) = client else { continue };
+                        if let Ok(Some(option)) =
+                            effects::find_on(&*client, &here, &id, &name).await
+                        {
+                            options.push(option);
+                        }
+                    }
+                    out.send(Event::HostOptions {
+                        token,
+                        repository_id,
+                        options,
+                        weights,
+                    });
+                });
+            }
+            Effect::SendChat {
+                token,
+                chat_id,
+                prompt,
+                driver,
+                settings,
+                attachments,
+                environment: Some(environment),
+            } => {
+                // A new thread on a linked environment (plan 01a2a1cb, R12): its connection runs
+                // it, and every later call for the thread goes there.
+                let client = self
+                    .linked
+                    .iter()
+                    .find(|env| env.id == environment)
+                    .and_then(|env| lock(&env.client).clone());
+                let out = self.out.clone();
+                let shared = Arc::clone(self);
+                tokio::spawn(async move {
+                    let result = match client {
+                        Some(client) => {
+                            client
+                                .chat_send(chat_id, prompt, driver, Some(settings), attachments)
+                                .await
+                        }
+                        None => Err(crate::client::ClientFailure::unreachable(
+                            "That environment does not answer.",
+                        )),
+                    };
+                    match &result {
+                        Ok(sent) => {
+                            lock(&shared.chat_environment).insert(sent.chat.id, environment);
+                        }
+                        Err(failure) => out.failed(failure),
+                    }
+                    out.send(Event::ChatSendFinished { token, result });
+                });
+            }
+            Effect::RouteChat {
+                chat_id,
+                environment_id,
+            } => {
+                lock(&self.chat_environment).insert(chat_id, environment_id);
+            }
             other => {
-                let Some(client) = self.client() else { return };
+                let Some(client) = self.client_for(other.chat_id()) else {
+                    return;
+                };
                 let out = self.out.clone();
                 let avatars = Arc::clone(&self.avatars);
                 let images = Arc::clone(&self.images);
@@ -1756,6 +1990,172 @@ async fn send_agent_tab_calls<K: Connector>(
 /// per keystroke could let a later one overtake an earlier one, so one task makes the calls, one
 /// at a time; what was typed into the same terminal while a call was out goes in the next call.
 /// Bytes typed with no connection are dropped, as before. Ends when the driver does.
+/// On a route that is not the best, probe the better ones every `every` and move to one that
+/// answers well: the new connection replaces the old and every subscription is made again on it,
+/// as after a reconnect (plan 01a2a1cb, R7).
+/// Keep a connection to the linked environment `at`: list the threads that need the user or
+/// work there, keep them fresh from its thread feed, and say why when it does not answer (plan
+/// 01a2a1cb, R12). Its own backoff: another environment being down never holds this one up.
+async fn follow_environment<K: Connector>(shared: Weak<Shared<K>>, at: usize) {
+    use crate::environment_set::{Event as EnvEvent, State};
+    let Some(strong) = shared.upgrade() else {
+        return;
+    };
+    let (id, name) = (strong.linked[at].id.clone(), strong.linked[at].name.clone());
+    let connector = Arc::clone(&strong.linked[at].connector);
+    let (out, base) = (strong.out.clone(), strong.options.reconnect_delay);
+    drop(strong);
+    let state = |state: State| {
+        out.send(Event::Environment(EnvEvent::State {
+            id: id.clone(),
+            state,
+        }));
+    };
+    let mut delay = Duration::ZERO;
+    loop {
+        if !delay.is_zero() {
+            tokio::time::sleep(delay).await;
+        }
+        if out.0.is_closed() || shared.upgrade().is_none() {
+            return;
+        }
+        let connected = connector.connect().await;
+        let client = match connected {
+            Ok(client) => client,
+            Err(failure) => {
+                let words = crate::connection::stage_words(&connector.attempts(), false, false)
+                    .map(|words| in_words_of(&words, &name))
+                    .unwrap_or_else(|| format!("Can't reach {name}: {}", failure.message));
+                state(State::Offline(words));
+                delay = next_delay(delay, base, false);
+                continue;
+            }
+        };
+        delay = Duration::ZERO;
+        let Some(strong) = shared.upgrade() else {
+            return;
+        };
+        *lock(&strong.linked[at].client) = Some(Arc::clone(&client));
+        drop(strong);
+        let lost = follow_environment_threads(&shared, &*client, &id, &out, &state).await;
+        if let Some(strong) = shared.upgrade() {
+            *lock(&strong.linked[at].client) = None;
+        }
+        state(State::Offline(lost));
+        delay = next_delay(delay, base, false);
+    }
+}
+
+/// The R8 sentence, said of the environment `name` and not "your computer".
+fn in_words_of(words: &str, name: &str) -> String {
+    words
+        .replace(
+            "OpenThrottle on your computer",
+            &format!("OpenThrottle on {name}"),
+        )
+        .replace("Reached your computer", &format!("Reached {name}"))
+        .replace("your computer", name)
+}
+
+/// While `client` answers, send the environment's live threads; the reason it stopped.
+async fn follow_environment_threads<K: Connector>(
+    shared: &Weak<Shared<K>>,
+    client: &K::Client,
+    id: &str,
+    out: &Out,
+    state: &impl Fn(crate::environment_set::State),
+) -> String {
+    use crate::environment_set::{Event as EnvEvent, State};
+    let mut feed = match client
+        .subscribe_chat_list(ot_client::domain::ChatListView::Active)
+        .await
+    {
+        Ok(feed) => feed,
+        Err(failure) => {
+            return format!(
+                "Reached it, but it would not send updates: {}",
+                failure.message
+            );
+        }
+    };
+    let mut every = tokio::time::interval(ENVIRONMENT_REFRESH);
+    every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut first = true;
+    loop {
+        let changed = tokio::select! {
+            item = feed.recv() => item.is_some().then_some(()),
+            _ = every.tick() => Some(()),
+        };
+        if changed.is_none() {
+            return "The connection was lost.".to_owned();
+        }
+        let items = match effects::read_live_threads(client).await {
+            Ok(items) => items,
+            Err(failure) => return format!("The connection was lost: {}", failure.message),
+        };
+        let Some(strong) = shared.upgrade() else {
+            return String::new();
+        };
+        {
+            let mut held = lock(&strong.chat_environment);
+            for item in &items {
+                held.insert(item.chat.id, id.to_owned());
+            }
+        }
+        drop(strong);
+        out.send(Event::Environment(EnvEvent::Threads {
+            id: id.to_owned(),
+            items,
+        }));
+        if std::mem::take(&mut first) {
+            state(State::Online);
+        }
+        // A burst of changes is one read.
+        tokio::time::sleep(ENVIRONMENT_PAUSE).await;
+        while feed.try_recv().is_ok() {}
+    }
+}
+
+/// How often a linked environment's threads are read whether or not its feed said anything.
+const ENVIRONMENT_REFRESH: Duration = Duration::from_secs(15);
+/// How long changes are gathered into one read.
+const ENVIRONMENT_PAUSE: Duration = Duration::from_millis(150);
+
+async fn follow_routes<K: Connector>(shared: Weak<Shared<K>>, every: Duration) {
+    let mut tick = tokio::time::interval_at(tokio::time::Instant::now() + every, every);
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        tick.tick().await;
+        let Some(shared) = shared.upgrade() else {
+            return;
+        };
+        if shared.out.0.is_closed() {
+            return;
+        }
+        if shared.reconnecting.load(Ordering::SeqCst)
+            || shared.client().is_none()
+            || shared.connector.route().is_none()
+        {
+            continue;
+        }
+        let Some(client) = shared.connector.failback().await else {
+            continue;
+        };
+        // The connection dropped while probing: the reconnect in hand wins.
+        if shared.reconnecting.load(Ordering::SeqCst) {
+            continue;
+        }
+        shared.stop_subscription();
+        *lock(&shared.client) = Some(client);
+        shared.out.send(Event::Connection(ConnectionEvent::Route(
+            shared.connector.route(),
+        )));
+        shared
+            .out
+            .send(Event::Connection(ConnectionEvent::Connected));
+    }
+}
+
 async fn send_draft_calls<K: Connector>(
     shared: Weak<Shared<K>>,
     mut calls: mpsc::UnboundedReceiver<Effect>,
@@ -1935,6 +2335,7 @@ async fn run<K: Connector>(
     avatars: Arc<AvatarCache>,
     images: Arc<AttachmentImages>,
     active_tab: Arc<Mutex<Option<window_tabs_file::SavedTab>>>,
+    linked: Vec<LinkedSource<K>>,
 ) {
     let mut config = config;
     config.window_group = options.window.is_some();
@@ -1952,6 +2353,7 @@ async fn run<K: Connector>(
         config.issues_prefs = issues_prefs::load(dir);
         config.notify_prefs = notifications::load(dir);
         config.link_prefs = link_prefs::load(dir);
+        config.environment_prefs = environment_prefs::load(dir);
         config.dictation_usage = dictation_usage::summarise(&dictation_usage::load(dir));
         // In a window group the launcher read the file, and hands each window its own.
         if options.window.is_none() {
@@ -2023,8 +2425,26 @@ async fn run<K: Connector>(
         browser_tab_stream: Mutex::new(None),
         browser_calls,
         preview_tunnels: Mutex::default(),
+        port_forwards: Mutex::default(),
+        linked: linked
+            .into_iter()
+            .map(|env| LinkedRuntime {
+                id: env.id,
+                name: env.name,
+                connector: Arc::new(env.connector),
+                client: Mutex::new(None),
+            })
+            .collect(),
+        chat_environment: Mutex::default(),
     });
+    for at in 0..shared.linked.len() {
+        tokio::spawn(follow_environment(Arc::downgrade(&shared), at));
+    }
     tokio::spawn(send_terminal_input(Arc::downgrade(&shared), typed));
+    tokio::spawn(follow_routes(
+        Arc::downgrade(&shared),
+        shared.options.failback_interval,
+    ));
     tokio::spawn(send_draft_calls(Arc::downgrade(&shared), draft_queue));
     tokio::spawn(send_browser_calls(Arc::downgrade(&shared), browser_queue));
     tokio::spawn(send_agent_tab_calls(

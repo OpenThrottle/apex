@@ -341,6 +341,33 @@ and running the command again makes a new certificate, which resets every grant.
 
 The Rust targets must be installed: `rustup target add aarch64-apple-ios`.
 
+## Deploying the relay
+
+The relay (`applications/relay`, plan 01a2a1cb R2) is a Cloudflare Worker with one Durable Object per
+account. Deploying it is your step: nothing in CI or the gate runs it, and the gate does not need the
+wasm target or `wrangler`. It holds no secret and no key that can read the traffic it carries (see
+[remote-access.md](remote-access.md)).
+
+```bash
+rustup target add wasm32-unknown-unknown       # once
+npm i -g wrangler && wrangler login            # once; wrangler is the only Node tool, and only here
+cd applications/relay
+wrangler dev                                   # try it on http://127.0.0.1:8787 (ws:// works to loopback)
+wrangler deploy                                # builds with worker-build, then publishes
+```
+
+`wrangler.toml` binds the `ACCOUNT` Durable Object class (SQLite-backed, migration `v1`). Deploy
+prints the Worker's address; in the app, **Settings › Devices › Reach this Mac from anywhere**, set the
+relay address to `wss://<that host>` and turn it on. To check it from a shell:
+
+```bash
+curl -i https://<that host>/c/0123456789abcdef0123456789abcdef   # 426: a WebSocket upgrade is needed
+```
+
+Cloudflare's free plan limits Durable Object requests; the relay caps each account at 16 streams, 60 new
+streams a minute and 2 GiB a day, and drops an account unseen for 30 days (an alarm clears its storage).
+Rolling back is `wrangler rollback`; the devices fall back to their other routes meanwhile.
+
 ## Known gaps
 
 - **The app icon is a placeholder, and the TestFlight upload is unverified.** The build compiles

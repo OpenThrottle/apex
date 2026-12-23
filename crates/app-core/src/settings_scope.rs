@@ -56,7 +56,10 @@ impl ScopedPage {
             | SettingKey::TerminalShell
             | SettingKey::TerminalShellArgs
             | SettingKey::LoopsMaxConcurrent
-            | SettingKey::ChatAutoResume => None,
+            | SettingKey::ChatAutoResume
+            | SettingKey::EnvironmentName => None,
+            // Edited in the repository's own Hosts card.
+            SettingKey::ProjectHostWeights => None,
         };
         page == Some(self)
     }

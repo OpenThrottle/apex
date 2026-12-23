@@ -63,6 +63,42 @@ pub(crate) async fn value_in(
 }
 
 impl Store {
+    /// The name the user gave this daemon, if they did.
+    pub async fn environment_name(&self) -> Result<Option<String>, StoreError> {
+        Ok(self
+            .get_setting(SettingsScope::Global, SettingKey::EnvironmentName)
+            .await?
+            .and_then(|value| value.as_str().map(str::to_owned)))
+    }
+
+    /// Name this daemon (`None` goes back to the host's name) and tell every subscriber.
+    pub async fn set_environment_name(&self, name: Option<&str>) -> Result<(), StoreError> {
+        match name {
+            Some(name) => {
+                self.set_setting(
+                    SettingsScope::Global,
+                    SettingKey::EnvironmentName,
+                    &Value::String(name.to_owned()),
+                )
+                .await?;
+            }
+            None => {
+                self.clear_setting(SettingsScope::Global, SettingKey::EnvironmentName)
+                    .await?;
+            }
+        }
+        let mut tx = self.begin().await?;
+        let event = crate::events::record_change(
+            &mut tx,
+            ot_api::Change::EnvironmentChanged,
+            UnixMillis::now(),
+        )
+        .await?;
+        tx.commit().await?;
+        self.publish_changes([event]);
+        Ok(())
+    }
+
     /// The value a scope itself stores for a key (`None` inherits). A repository that does not
     /// exist has none.
     pub async fn get_setting(

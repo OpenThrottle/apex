@@ -374,7 +374,13 @@ impl App {
         if targets.is_empty() {
             return Vec::new();
         }
-        crate::dev_servers::rows(
+        let chat_id = self
+            .conversation
+            .as_ref()
+            .and_then(|conversation| conversation.chat())
+            .map(|chat| chat.id.to_string());
+        let remote = self.settings.is_remote();
+        let mut rows = crate::dev_servers::rows(
             self.terminals
                 .summaries()
                 .filter(|t| t.checkout_id.is_some_and(|id| targets.contains(&id)))
@@ -385,7 +391,15 @@ impl App {
                         .and_then(TerminalViewModel::stop_disabled_reason);
                     (t, self.terminal_title(t), stop_off)
                 }),
-        )
+        );
+        if remote {
+            crate::dev_servers::add_forwards(
+                &mut rows,
+                chat_id.as_deref(),
+                self.settings.port_forwards(),
+            );
+        }
+        rows
     }
 
     /// The bottom panel, its tabs named after the actions and checkouts.

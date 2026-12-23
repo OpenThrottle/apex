@@ -41,6 +41,10 @@ const CHAIN_CHANGED: &str = "chain.changed";
 const TASK_REVIEW_CHANGED: &str = "task.reviewChanged";
 /// The `entity_id` of a change to skill visibility, which names no one entity.
 const SKILLS_ENTITY: &str = "skills";
+/// Under `settings.`, which `changes_after` replays.
+const ENVIRONMENT_CHANGED: &str = "settings.environmentChanged";
+/// The `entity_id` of a change to the environment's name.
+const ENVIRONMENT_ENTITY: &str = "environment";
 
 fn change_parts(change: Change) -> (&'static str, String) {
     match change {
@@ -68,6 +72,7 @@ fn change_parts(change: Change) -> (&'static str, String) {
         Change::LoopChanged(id) => (LOOP_CHANGED, id.to_string()),
         Change::ChainChanged(id) => (CHAIN_CHANGED, id.to_string()),
         Change::TaskReviewChanged(id) => (TASK_REVIEW_CHANGED, id.to_string()),
+        Change::EnvironmentChanged => (ENVIRONMENT_CHANGED, ENVIRONMENT_ENTITY.to_owned()),
     }
 }
 
@@ -108,6 +113,7 @@ fn parse_change(kind: &str, id: &str) -> Result<Change, StoreError> {
         TASK_REVIEW_CHANGED => {
             Change::TaskReviewChanged(id.parse::<TaskId>().map_err(StoreError::corrupt)?)
         }
+        ENVIRONMENT_CHANGED => Change::EnvironmentChanged,
         other => return Err(StoreError::corrupt(format!("unknown event kind {other}"))),
     })
 }

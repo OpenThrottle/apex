@@ -13,7 +13,10 @@ use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 
 use ot_api::domain::BrowserTabId;
-use ot_api::{TUNNEL_PATH, TUNNEL_PORT_HEADER, TUNNEL_PROTOCOL, TUNNEL_TAB_HEADER};
+use ot_api::domain::ChatId;
+use ot_api::{
+    TUNNEL_FORWARD_HEADER, TUNNEL_PATH, TUNNEL_PORT_HEADER, TUNNEL_PROTOCOL, TUNNEL_TAB_HEADER,
+};
 use rustls::pki_types::ServerName;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -81,14 +84,85 @@ pub async fn open_preview_tunnel(
     tab_id: BrowserTabId,
     port: u16,
 ) -> Result<PreviewTunnel, ConnectError> {
-    let connector = pinned_connector(&endpoint.fingerprint)?;
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
         .await
         .map_err(|err| ConnectError::Io("127.0.0.1".to_owned(), err))?;
+    serve_tunnel(
+        endpoint,
+        listener,
+        upgrade_request(&endpoint.token, tab_id, port),
+    )
+}
+
+/// How many ports after the wanted one a port forward tries when it is taken.
+const FORWARD_PORT_SPAN: u16 = 100;
+
+/// Forward `port` on the daemon's machine to a loopback port on this one (plan 01a2a1cb, R14):
+/// the same number when it is free, otherwise the next free one. `chat` names the thread whose
+/// printed dev server it is, if it is one (the daemon then asks for `operate` instead of
+/// `terminal`). A browser or `curl` outside the app reaches the port at `http://localhost:<n>`.
+/// Dropping the [`PreviewTunnel`] closes the listener and every connection through it.
+pub async fn open_port_forward(
+    endpoint: &TunnelEndpoint,
+    chat: Option<ChatId>,
+    port: u16,
+) -> Result<PreviewTunnel, ConnectError> {
+    let mut last = None;
+    let mut listener = None;
+    for candidate in port..=port.saturating_add(FORWARD_PORT_SPAN) {
+        match TcpListener::bind((Ipv4Addr::LOCALHOST, candidate)).await {
+            Ok(bound) => {
+                listener = Some(bound);
+                break;
+            }
+            Err(err) => last = Some(err),
+        }
+    }
+    let Some(listener) = listener else {
+        let err = last.unwrap_or_else(|| std::io::Error::other("no free port"));
+        return Err(ConnectError::Io(format!("127.0.0.1:{port}"), err));
+    };
+    let chat = chat.map_or_else(|| "any".to_owned(), |chat| chat.to_string());
+    let request = format!(
+        "GET {TUNNEL_PATH} HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {}\r\n\
+         Connection: Upgrade\r\nUpgrade: {TUNNEL_PROTOCOL}\r\n{TUNNEL_FORWARD_HEADER}: {chat}\r\n\
+         {TUNNEL_PORT_HEADER}: {port}\r\n\r\n",
+        endpoint.token
+    )
+    .into_bytes();
+    // Ask once now, so a refusal (a port this device may not forward) is said here, not left to
+    // the first connection through the listener.
+    let connector = pinned_connector(&endpoint.fingerprint)?;
+    let mut last = ConnectError::Timeout("no daemon address is known".to_owned());
+    let mut reached = false;
+    for address in &endpoint.addresses {
+        match tokio::time::timeout(CONNECT_TIMEOUT, open(address, &connector, &request)).await {
+            Ok(Ok(Opened::Tunnel(..))) => {
+                reached = true;
+                break;
+            }
+            Ok(Ok(Opened::Refused { reason, .. })) => return Err(ConnectError::Refused(reason)),
+            Ok(Err(err)) => last = err,
+            Err(_) => last = ConnectError::Timeout(address.clone()),
+        }
+    }
+    if !reached {
+        return Err(last);
+    }
+    serve_tunnel(endpoint, listener, request)
+}
+
+/// Accept on `listener`, each connection going through the daemon with `request`.
+fn serve_tunnel(
+    endpoint: &TunnelEndpoint,
+    listener: TcpListener,
+    request: Vec<u8>,
+) -> Result<PreviewTunnel, ConnectError> {
+    let connector = pinned_connector(&endpoint.fingerprint)?;
     let local = listener
         .local_addr()
         .map_err(|err| ConnectError::Io("127.0.0.1".to_owned(), err))?;
-    let request = Arc::new(upgrade_request(&endpoint.token, tab_id, port));
+    let request = Arc::new(request);
     let addresses = Arc::new(endpoint.addresses.clone());
     let task = tokio::spawn(async move {
         // Each connection's task, so dropping the tunnel ends them too.

@@ -3,8 +3,7 @@
 use std::time::Duration;
 
 use ot_client::domain::ChatListView;
-use ot_client::{OtApiClient, machines};
-use tokio::task::JoinSet;
+use ot_client::{Client, OtApiClient, machines};
 
 use crate::composer::{LinkedThreads, MentionThread};
 
@@ -14,28 +13,27 @@ const DEADLINE: Duration = Duration::from_secs(10);
 const THREADS: u32 = 200;
 
 /// Every linked machine's active threads, asked at once, in the machines' name order.
-pub(super) async fn threads() -> Vec<LinkedThreads> {
-    let Some(dir) = machines::machines_dir() else {
+pub(super) async fn threads(local: &Client) -> Vec<LinkedThreads> {
+    let Ok(names) = machines::list(local).await else {
         return Vec::new();
     };
-    let mut asked = JoinSet::new();
-    for machine in machines::names(&dir) {
-        let dir = dir.clone();
-        asked.spawn(async move {
-            let result = tokio::time::timeout(DEADLINE, ask(&dir, &machine))
-                .await
-                .unwrap_or_else(|_| Err(format!("{machine} did not answer")));
-            LinkedThreads { machine, result }
-        });
-    }
-    let mut linked = asked.join_all().await;
+    let mut linked = futures_util::future::join_all(names.into_iter().map(|machine| async move {
+        let machine = machine.name;
+        let result = tokio::time::timeout(DEADLINE, ask(local, &machine))
+            .await
+            .unwrap_or_else(|_| Err(format!("{machine} did not answer")));
+        LinkedThreads { machine, result }
+    }))
+    .await;
     linked.sort_by(|a, b| a.machine.cmp(&b.machine));
     linked
 }
 
-async fn ask(dir: &std::path::Path, name: &str) -> Result<Vec<MentionThread>, String> {
-    let machine = machines::load(dir, name).map_err(|err| err.to_string())?;
-    let client = machines::connect(&machine)
+async fn ask(local: &Client, name: &str) -> Result<Vec<MentionThread>, String> {
+    let machine = machines::load(local, name)
+        .await
+        .map_err(|err| err.to_string())?;
+    let client = machines::connect(local, &machine)
         .await
         .map_err(|err| err.to_string())?;
     let page = client

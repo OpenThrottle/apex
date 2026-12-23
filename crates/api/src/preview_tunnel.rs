@@ -18,6 +18,10 @@ pub const TUNNEL_PROTOCOL: &str = "ot-tunnel";
 pub const TUNNEL_TAB_HEADER: &str = "x-ot-tunnel-tab";
 /// The port on the daemon's machine the tunnel reaches.
 pub const TUNNEL_PORT_HEADER: &str = "x-ot-tunnel-port";
+/// A port forward (plan 01a2a1cb, R14) instead of a tab's tunnel: the request names no tab, and
+/// this header holds the thread (its id) whose printed dev servers the port may be one of, or
+/// `any`. A detected dev server needs the `operate` scope, any other port `terminal`.
+pub const TUNNEL_FORWARD_HEADER: &str = "x-ot-tunnel-forward";
 
 /// The host and port of a plain `http://` address, the only kind a tunnel carries: the host as
 /// written (lower-cased, an IPv6 address without its brackets), the port as written or 80.
