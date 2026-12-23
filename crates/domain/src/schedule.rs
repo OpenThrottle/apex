@@ -168,6 +168,19 @@ pub enum Destination {
 
 str_enum!(Destination, "destination", { NewChat => "newChat", Chat => "chat" });
 
+/// What a fire does when its own chat already has a running turn (plan 01a2a1b8, S1).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum WhenBusy {
+    /// Wait behind the running turn.
+    #[default]
+    Queue,
+    /// Send the prompt into the running turn; queue when the driver or the turn cannot be steered.
+    Steer,
+}
+
+str_enum!(WhenBusy, "when busy", { Queue => "queue", Steer => "steer" });
+
 /// Where a run works.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(
@@ -300,6 +313,9 @@ pub struct ScheduleDraft {
     pub access: ChatAccess,
     #[serde(default)]
     pub destination: Destination,
+    /// What to do when the chat is mid-turn at a fire. Only with [`Destination::Chat`].
+    #[serde(default)]
+    pub when_busy: WhenBusy,
     pub workspace: Workspace,
     pub spec: ScheduleSpec,
     /// An IANA zone name such as `Europe/London`.
@@ -511,6 +527,26 @@ pub struct ScheduleRun {
     /// schedule's history shows costs without reading each turn (plan f7745a8b).
     #[serde(default)]
     pub cost_usd: Option<f64>,
+    /// The run completed with nothing to report (an empty reply or only [`QUIET_TOKEN`]): its chat
+    /// was settled and nobody was notified.
+    #[serde(default)]
+    pub quiet: bool,
+    /// For a run of a Steer schedule that queued instead: why it could not join the running turn.
+    #[serde(default)]
+    pub queued_reason: Option<String>,
+}
+
+/// What a scheduled run's agent replies with when it has nothing to report.
+pub const QUIET_TOKEN: &str = "[[quiet]]";
+
+/// The line every scheduled run's prompt starts with, telling the agent about [`QUIET_TOKEN`].
+pub const QUIET_PREAMBLE: &str = "This is an unattended scheduled run. If there is nothing to report, reply with only [[quiet]].";
+
+/// Whether a run's reply says nothing: empty, or only [`QUIET_TOKEN`].
+#[must_use]
+pub fn reply_is_quiet(reply: &str) -> bool {
+    let reply = reply.trim();
+    reply.is_empty() || reply == QUIET_TOKEN
 }
 
 /// A schedule in words: "Weekdays at 09:00", "Every 30 minutes", "Once on 3 Dec at 14:00".

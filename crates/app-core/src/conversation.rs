@@ -1417,6 +1417,10 @@ impl TurnState {
             }
             ChatAgentEvent::Text { text } => {
                 self.partial = None;
+                // A quiet run's whole reply: never a bubble (plan 01a2a1b8, Q1).
+                if text.trim() == ot_client::domain::QUIET_TOKEN {
+                    return;
+                }
                 self.items.insert(
                     at,
                     Item::Text {

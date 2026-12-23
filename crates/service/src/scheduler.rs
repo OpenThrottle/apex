@@ -210,6 +210,7 @@ impl Service {
                     .await
                 {
                     Ok(fired) => {
+                        self.steer_fired_run(schedule, &fired).await;
                         report.fired.push(fired.run);
                         return;
                     }

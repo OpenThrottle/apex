@@ -132,6 +132,7 @@ impl World {
                         effort: None,
                         access: ChatAccess::FullAccess,
                         destination: Destination::NewChat,
+                        when_busy: Default::default(),
                         workspace: Workspace::NewWorktree {
                             repository_id: self.repository,
                             base_branch: base_branch.map(str::to_owned),

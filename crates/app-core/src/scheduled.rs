@@ -743,7 +743,7 @@ pub(crate) fn last_run_view(run: &ScheduleRun, now: i64) -> LastRunView {
         .or(run.started_at)
         .map_or(run.created_at.0, |t| t.0);
     LastRunView {
-        status_label: run_status_label(run.status).to_owned(),
+        status_label: run_label(run).to_owned(),
         tone: run_tone(run),
         when_label: relative_time(now, at),
         reason: run_reason(run),
@@ -766,6 +766,8 @@ pub(crate) fn run_reason(run: &ScheduleRun) -> Option<String> {
                 None => limit,
             })
         }
+        // A Steer schedule's run that waited its turn says why it could not join.
+        ScheduleRunStatus::Queued | ScheduleRunStatus::Running => run.queued_reason.clone(),
         _ => None,
     }
 }
@@ -792,6 +794,15 @@ pub(crate) fn run_tone(run: &ScheduleRun) -> Tone {
         Tone::Warning
     } else {
         run_status_tone(run.status)
+    }
+}
+
+/// A run's status word: a quiet run (nothing to report) reads "Quiet" rather than "Completed".
+pub(crate) const fn run_label(run: &ScheduleRun) -> &'static str {
+    if run.quiet && matches!(run.status, ScheduleRunStatus::Completed) {
+        "Quiet"
+    } else {
+        run_status_label(run.status)
     }
 }
 
@@ -877,6 +888,7 @@ pub(crate) mod tests {
             effort: Some("medium".to_owned()),
             access: ChatAccess::AutoAcceptEdits,
             destination: Destination::NewChat,
+            when_busy: Default::default(),
             workspace: Workspace::Checkout {
                 repository_id: RepositoryId::new_v7(),
                 checkout_id: CheckoutId::new_v7(),
@@ -951,6 +963,8 @@ pub(crate) mod tests {
             held_reason: None,
             permission_denials: 0,
             cost_usd: None,
+            quiet: false,
+            queued_reason: None,
         }
     }
 

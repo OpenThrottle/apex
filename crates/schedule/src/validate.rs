@@ -2,7 +2,7 @@
 
 use ot_domain::{
     ChatAccess, CronFields, Destination, MAX_KEEP_DAYS, MAX_KEEP_WORKTREES, ScheduleDraft,
-    ScheduleSpec, UnixMillis, Workspace,
+    ScheduleSpec, UnixMillis, WhenBusy, Workspace,
 };
 
 use crate::ScheduleError;
@@ -332,6 +332,9 @@ pub fn validate_draft(draft: &ScheduleDraft, now: UnixMillis) -> Result<(), Sche
     {
         return Err(ScheduleError::ChatNeedsCheckout);
     }
+    if draft.when_busy == WhenBusy::Steer && draft.destination != Destination::Chat {
+        return Err(ScheduleError::SteerNeedsChat);
+    }
     if !(1..=MAX_KEEP_WORKTREES).contains(&draft.keep_worktrees) {
         return Err(ScheduleError::BadKeepWorktrees {
             got: draft.keep_worktrees,
@@ -485,6 +488,7 @@ mod tests {
             effort: None,
             access: ChatAccess::AutoAcceptEdits,
             destination: Destination::NewChat,
+            when_busy: WhenBusy::Queue,
             workspace,
             spec: interval(30, IntervalUnit::Minutes),
             timezone: "UTC".to_owned(),
@@ -564,6 +568,19 @@ mod tests {
             validate_draft(&chat, now),
             Err(ScheduleError::ChatNeedsCheckout)
         );
+    }
+
+    #[test]
+    fn steering_needs_a_chat_destination() {
+        let now = UnixMillis(0);
+        let mut steer = draft(checkout());
+        steer.when_busy = WhenBusy::Steer;
+        assert_eq!(
+            validate_draft(&steer, now),
+            Err(ScheduleError::SteerNeedsChat)
+        );
+        steer.destination = Destination::Chat;
+        assert_eq!(validate_draft(&steer, now), Ok(()));
     }
 
     #[test]

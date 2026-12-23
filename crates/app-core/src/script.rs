@@ -12,7 +12,8 @@
 //! `modelagent:<driver>`, `modeladd:<id>=<name>`, `modelrename:<id>=<name>` and `modelreset:<id>`
 //! drive Settings › Models › Agent models; `choosemodel:<id>`, `planagent:<driver>`,
 //! `planmodel:<id>`, `newschedule:new`, `schedagent:<driver>` and `schedmodel:<id>` pick in the
-//! composer, the plan's run settings and the schedule editor.
+//! composer, the plan's run settings and the schedule editor. `scheddest:<newchat|chat>` and
+//! `schedbusy:<queue|steer>` pick the editor's destination and its "When the chat is busy" choice.
 //!
 //! Steps: `go:<path>` waits until that file exists (`profile-app` creates it once its recorder
 //! is attached, so the capture holds every step after it); `sleep:<ms>`;
@@ -1140,7 +1141,7 @@ fn expand(raw: &str, shot_dir: &std::path::Path) -> Result<Vec<(String, Step)>, 
         ])),
         // Settings › Models › Agent models, and each place a model is picked.
         "modelagent" | "modeladd" | "modelrename" | "modelreset" | "choosemodel" | "planagent"
-        | "planmodel" | "newschedule" | "schedagent" | "schedmodel"
+        | "planmodel" | "newschedule" | "schedagent" | "schedmodel" | "scheddest" | "schedbusy"
             if !arg.is_empty() =>
         {
             one(Step::Model(model_intents(verb, arg)))
@@ -2797,6 +2798,20 @@ fn model_intents(step: &str, arg: &str) -> Vec<crate::app::Intent> {
         "planagent" => vec![Intent::SetPlanRunDriver { driver: id }],
         "planmodel" => vec![Intent::SetPlanRunModel { model: Some(id) }],
         "schedagent" => vec![Intent::SetScheduleDriver { driver: id }],
+        "scheddest" => vec![Intent::SetScheduleDestination {
+            destination: if id == "chat" {
+                ot_client::domain::Destination::Chat
+            } else {
+                ot_client::domain::Destination::NewChat
+            },
+        }],
+        "schedbusy" => vec![Intent::SetScheduleWhenBusy {
+            when_busy: if id == "steer" {
+                ot_client::domain::WhenBusy::Steer
+            } else {
+                ot_client::domain::WhenBusy::Queue
+            },
+        }],
         _ => vec![Intent::SetScheduleModel { model: id }],
     }
 }

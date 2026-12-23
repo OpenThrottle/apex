@@ -160,7 +160,7 @@ pub fn is_decided(run: &ScheduleRun) -> bool {
 /// The notification for a settled run of `schedule`, or `None` when the rules say to stay quiet.
 #[must_use]
 pub fn notice(prefs: &NotifyPrefs, schedule: &Schedule, run: &ScheduleRun) -> Option<Notice> {
-    if !prefs.enabled || !is_decided(run) {
+    if !prefs.enabled || !is_decided(run) || run.quiet {
         return None;
     }
     let name = schedule.draft.name.trim();
@@ -278,6 +278,16 @@ mod tests {
             scope: NotifyScope::EveryRun,
             ..NotifyPrefs::default()
         }
+    }
+
+    #[test]
+    fn a_quiet_run_sends_nothing_even_with_every_run() {
+        let mut quiet = run(ScheduleRunStatus::Completed);
+        quiet.quiet = true;
+        let mut loud = schedule("Nightly", true);
+        loud.draft.notify_on_success = true;
+        assert!(notice(&every_run(), &loud, &quiet).is_none());
+        assert!(notice(&every_run(), &loud, &run(ScheduleRunStatus::Completed)).is_some());
     }
 
     #[test]

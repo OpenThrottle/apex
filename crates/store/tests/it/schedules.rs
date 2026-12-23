@@ -63,6 +63,7 @@ fn draft(world: &World) -> ScheduleDraft {
         effort: None,
         access: ChatAccess::AutoAcceptEdits,
         destination: Destination::NewChat,
+        when_busy: Default::default(),
         workspace: Workspace::Checkout {
             repository_id: world.repository,
             checkout_id: world.checkout,
@@ -481,7 +482,13 @@ async fn firing_writes_the_run_chat_turn_job_and_advances() -> anyhow::Result<()
     assert_eq!(fired.chat.schedule_id, Some(schedule.id));
     assert_eq!(fired.chat.targets, vec![world.checkout]);
     assert!(fired.chat.title.starts_with("Triage · 2026-12-01 "));
-    assert_eq!(fired.turn.prompt, "Look at the open issues");
+    assert!(
+        fired
+            .turn
+            .prompt
+            .starts_with(ot_api::domain::QUIET_PREAMBLE)
+    );
+    assert!(fired.turn.prompt.ends_with("Look at the open issues"));
     assert_eq!(fired.turn.access, ChatAccess::AutoAcceptEdits);
     assert_eq!(fired.turn.status, TurnStatus::Queued);
     assert!(fired.turn.job_id.is_some());
@@ -571,6 +578,60 @@ async fn a_once_schedule_disables_itself_and_run_now_leaves_the_clock() -> anyho
     assert_eq!(
         done.map(|s| (s.next_fire_at, s.enabled)),
         Some((None, false))
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_steered_run_follows_the_turn_it_joined() -> anyhow::Result<()> {
+    let (_dir, store) = store().await?;
+    let world = world(&store).await?;
+    let schedule = make(
+        &store,
+        ScheduleDraft {
+            destination: Destination::Chat,
+            when_busy: ot_api::domain::WhenBusy::Steer,
+            ..every_30_minutes(&world)
+        },
+    )
+    .await?;
+    assert_eq!(schedule.draft.when_busy, ot_api::domain::WhenBusy::Steer);
+
+    let first = store
+        .fire_schedule(schedule.id, ScheduleRunTrigger::Schedule, NOW, NOW)
+        .await?;
+    store.start_chat_turn(first.turn.id).await?;
+    let second = store
+        .fire_schedule(schedule.id, ScheduleRunTrigger::RunNow, NOW, NOW)
+        .await?;
+    store
+        .set_run_queued_reason(second.run.id, "queued behind the running turn: no")
+        .await?;
+    store.request_steer(second.turn.id, first.turn.id).await?;
+    assert!(store.take_steer(second.turn.id, first.turn.id).await?);
+
+    // The run now follows the running turn and is running with it.
+    let joined = store.get_schedule_run(second.run.id).await?;
+    assert_eq!(joined.as_ref().and_then(|r| r.turn_id), Some(first.turn.id));
+    assert_eq!(
+        joined.as_ref().map(|r| r.status),
+        Some(ScheduleRunStatus::Running)
+    );
+    assert_eq!(
+        joined.and_then(|r| r.queued_reason).as_deref(),
+        Some("queued behind the running turn: no")
+    );
+
+    // It settles when that turn ends.
+    store
+        .finish_chat_turn(first.turn.id, TurnStatus::Completed, None, None)
+        .await?;
+    assert_eq!(
+        store
+            .get_schedule_run(second.run.id)
+            .await?
+            .map(|r| r.status),
+        Some(ScheduleRunStatus::Completed)
     );
     Ok(())
 }
@@ -871,6 +932,60 @@ async fn settling_a_turn_settles_its_run() -> anyhow::Result<()> {
             .map(|r| r.status),
         Some(ScheduleRunStatus::Cancelled)
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_run_with_nothing_to_report_is_quiet_and_settles_its_chat() -> anyhow::Result<()> {
+    let (_dir, store) = store().await?;
+    let world = world(&store).await?;
+    let schedule = make(&store, every_30_minutes(&world)).await?;
+    // (reply, status, quiet?)
+    let cases = [
+        (None, TurnStatus::Completed, true),
+        (Some("  [[quiet]]\n"), TurnStatus::Completed, true),
+        (
+            Some("[[quiet]] but one thing broke"),
+            TurnStatus::Completed,
+            false,
+        ),
+        (Some("All good."), TurnStatus::Completed, false),
+        (Some("[[quiet]]"), TurnStatus::Failed, false),
+    ];
+    for (n, (reply, status, quiet)) in (1..).zip(cases) {
+        let fired = store
+            .fire_schedule(
+                schedule.id,
+                ScheduleRunTrigger::RunNow,
+                UnixMillis(NOW.0 + n),
+                UnixMillis(NOW.0 + n),
+            )
+            .await?;
+        store.start_chat_turn(fired.turn.id).await?;
+        if let Some(text) = reply {
+            store
+                .append_chat_event(
+                    fired.chat.id,
+                    Some(fired.turn.id),
+                    "text",
+                    &serde_json::json!({ "kind": "text", "text": text }),
+                )
+                .await?;
+        }
+        store
+            .finish_chat_turn(fired.turn.id, status, None, None)
+            .await?;
+        let run = store
+            .get_schedule_run(fired.run.id)
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("no run"))?;
+        assert_eq!(run.quiet, quiet, "{reply:?} {status:?}");
+        let chat = store
+            .get_chat(fired.chat.id)
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("no chat"))?;
+        assert_eq!(chat.settled_at.is_some(), quiet, "{reply:?} {status:?}");
+    }
     Ok(())
 }
 

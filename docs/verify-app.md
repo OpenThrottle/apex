@@ -374,6 +374,9 @@ Some of the scenarios (`cargo xtask verify-app list` prints all of them):
   (`focuspane`) and part of its reply selected (`selectreply:2`) and added on its own, the sent
   message, then the parent archived from the Threads list and Add to chat disabled in the side
   chat's More actions menu (`moremenu`) and under its reply.
+- `schedule-when-busy`: the schedule editor (`newschedule:new`): no "When the chat is busy" row for a
+  new thread each run, then Continue one thread (`scheddest:chat`) shows it at Queue, and Steer
+  picked (`schedbusy:steer`).
 - `review-round-trip`: comments on a diff line, sends it, waits for the scripted fix turn (a driver that
   appends one line and commits, no agent CLI), and approves, with a shot at each stage.
 

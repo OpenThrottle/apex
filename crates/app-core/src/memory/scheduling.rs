@@ -358,6 +358,7 @@ impl MemoryDaemon {
             effort: Some("medium".to_owned()),
             access,
             destination,
+            when_busy: Default::default(),
             workspace,
             spec,
             timezone: timezone.to_owned(),
@@ -563,6 +564,8 @@ impl MemoryDaemon {
                         held_reason: None,
                         permission_denials: 0,
                         cost_usd: None,
+                        quiet: false,
+                        queued_reason: None,
                     }
                 };
                 runs.push(run(
@@ -630,6 +633,8 @@ impl MemoryDaemon {
                 held_reason: None,
                 permission_denials: 0,
                 cost_usd: None,
+                quiet: false,
+                queued_reason: None,
             });
             let release = schedule.id;
             state.chat.mark_scheduled(&[chat_id], release);
@@ -1127,6 +1132,8 @@ impl MemoryDaemon {
                 held_reason: None,
                 permission_denials: 0,
                 cost_usd: None,
+                quiet: false,
+                queued_reason: None,
             });
             Self::schedule_changed(&mut state, id);
             Self::publish(&mut state, Change::ScheduleRunChanged(id));

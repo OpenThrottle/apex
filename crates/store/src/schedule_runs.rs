@@ -9,8 +9,9 @@
 
 use ot_api::domain::{
     ApprovalState, Chat, ChatRunOutcome, ChatTurn, ChatTurnId, CheckoutId, Destination, NewChat,
-    NewChatTurn, RESUME_PROMPT, Schedule, ScheduleId, ScheduleRun, ScheduleRunId,
+    NewChatTurn, QUIET_PREAMBLE, RESUME_PROMPT, Schedule, ScheduleId, ScheduleRun, ScheduleRunId,
     ScheduleRunStatus, ScheduleRunTrigger, TurnStatus, UnixMillis, Workspace, WorktreeRequest,
+    reply_is_quiet, with_preamble,
 };
 use ot_schedule::{
     ChatState, Decision, Limited, ScheduleError, ScheduleState, check_access, decide, run_title,
@@ -84,6 +85,8 @@ struct RunRow {
     held_reason: Option<String>,
     permission_denials: i64,
     cost_usd: Option<f64>,
+    quiet: bool,
+    queued_reason: Option<String>,
 }
 
 impl TryFrom<RunRow> for ScheduleRun {
@@ -126,6 +129,8 @@ impl TryFrom<RunRow> for ScheduleRun {
             held_reason: row.held_reason,
             permission_denials: u32::try_from(row.permission_denials).unwrap_or(u32::MAX),
             cost_usd: row.cost_usd,
+            quiet: row.quiet,
+            queued_reason: row.queued_reason,
         })
     }
 }
@@ -165,7 +170,7 @@ async fn runs_in(
                   scheduled_for AS "scheduled_for!", outcome, usage_limit_window,
                   usage_limit_resets_at, created_at AS "created_at!", started_at, finished_at,
                   resume_of_run_id, held_reason,
-                  permission_denials AS "permission_denials!",
+                  permission_denials AS "permission_denials!", quiet AS "quiet!: bool", queued_reason,
                   (SELECT t.cost_usd FROM chat_turns t WHERE t.id = schedule_runs.turn_id)
                       AS "cost_usd: f64"
            FROM schedule_runs
@@ -409,12 +414,27 @@ pub(crate) async fn settle_run_in(
     )
     .fetch_one(&mut *conn)
     .await?;
+    // A clean completion with an empty reply, or only the quiet token, has nothing to report.
+    // Failures, usage limits, questions (the turn is not `COMPLETED` while one is open) and runs
+    // the CLI refused tool calls in are never quiet.
+    let mut quiet = false;
+    if run_status == ScheduleRunStatus::Completed.as_str() && denials == 0 {
+        let reply = sqlx::query_scalar!(
+            r#"SELECT group_concat(json_extract(payload, '$.text'), char(10, 10)) AS "reply: String"
+               FROM chat_events WHERE turn_id = ?1 AND kind = 'text'"#,
+            turn_id,
+        )
+        .fetch_one(&mut *conn)
+        .await?;
+        quiet = reply_is_quiet(&reply.unwrap_or_default());
+    }
+    let quiet_flag = i64::from(quiet);
     let now = UnixMillis::now();
     let at = now.0;
     let schedule = sqlx::query_scalar!(
         r#"UPDATE schedule_runs
            SET status = ?2, outcome = ?3, usage_limit_window = ?4, usage_limit_resets_at = ?5,
-               finished_at = ?6, permission_denials = ?7
+               finished_at = ?6, permission_denials = ?7, quiet = ?8
            WHERE turn_id = ?1 AND status IN ('QUEUED', 'RUNNING')
            RETURNING schedule_id AS "schedule_id!""#,
         turn_id,
@@ -424,9 +444,28 @@ pub(crate) async fn settle_run_in(
         resets_at,
         at,
         denials,
+        quiet_flag,
     )
     .fetch_optional(&mut *conn)
     .await?;
+    if quiet && schedule.is_some() {
+        // Settle the chat as the idle sweep would (same guards), now rather than after a week:
+        // nothing in it needs the user. `settled_by` reads `idle`, the column's closest value.
+        let chat_id = turn.chat_id.to_string();
+        sqlx::query!(
+            "UPDATE chats SET settled_at = ?2, settled_by = 'idle', pinned = 0, pin_order = NULL
+             WHERE id = ?1 AND deleted_at IS NULL AND archived_at IS NULL AND settled_at IS NULL
+               AND snoozed_at IS NULL AND pinned = 0 AND auto_settle = 1
+               AND NOT EXISTS (SELECT 1 FROM chat_turns
+                               WHERE chat_id = chats.id
+                                 AND (status = 'RUNNING'
+                                      OR (status = 'QUEUED' AND job_id IS NOT NULL)))",
+            chat_id,
+            at,
+        )
+        .execute(&mut *conn)
+        .await?;
+    }
     changed_in(conn, schedule, now).await
 }
 
@@ -602,7 +641,7 @@ impl Store {
         let busy = chat_running_in(&mut tx, &chat.id.to_string()).await?;
         let new_turn = NewChatTurn {
             chat_id: chat.id,
-            prompt: draft.prompt.clone(),
+            prompt: with_preamble(QUIET_PREAMBLE, &draft.prompt),
             model: draft.model.clone(),
             effort: draft.effort.clone(),
             access: draft.access,
@@ -908,6 +947,29 @@ impl Store {
     ) -> Result<Option<ScheduleRun>, StoreError> {
         let mut conn = self.pool.acquire().await?;
         get_run_in(&mut conn, &id.to_string()).await
+    }
+
+    /// Record on a run why it waits behind the chat's running turn although its schedule asked to
+    /// steer (plan 01a2a1b8, S1).
+    pub async fn set_run_queued_reason(
+        &self,
+        run_id: ScheduleRunId,
+        reason: &str,
+    ) -> Result<(), StoreError> {
+        let id = run_id.to_string();
+        let mut tx = self.begin().await?;
+        let schedule = sqlx::query_scalar!(
+            r#"UPDATE schedule_runs SET queued_reason = ?2 WHERE id = ?1
+               RETURNING schedule_id AS "schedule_id!""#,
+            id,
+            reason,
+        )
+        .fetch_optional(&mut *tx)
+        .await?;
+        let change = changed_in(&mut tx, schedule, UnixMillis::now()).await?;
+        tx.commit().await?;
+        self.publish_changes(change);
+        Ok(())
     }
 
     /// The run that wraps a chat turn, if the turn is a scheduled one.

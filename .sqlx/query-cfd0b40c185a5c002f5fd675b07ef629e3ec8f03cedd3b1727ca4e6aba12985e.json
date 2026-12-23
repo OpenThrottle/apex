@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE schedule_runs SET queued_reason = ?2 WHERE id = ?1\n               RETURNING schedule_id AS \"schedule_id!\"",
+  "describe": {
+    "columns": [
+      {
+        "name": "schedule_id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "schedule_runs",
+            "name": "schedule_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "cfd0b40c185a5c002f5fd675b07ef629e3ec8f03cedd3b1727ca4e6aba12985e"
+}

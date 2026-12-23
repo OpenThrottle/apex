@@ -284,9 +284,10 @@ pub use run::{
 };
 pub use schedule::{
     ApprovalState, DEFAULT_KEEP_WORKTREES, Destination, IntervalUnit, MAX_KEEP_DAYS,
-    MAX_KEEP_WORKTREES, MisfirePolicy, NewSchedule, Schedule, ScheduleCreatedVia, ScheduleDraft,
-    ScheduleParseError, ScheduleRun, ScheduleRunStatus, ScheduleRunTrigger, ScheduleSpec, Weekday,
-    Workspace, WorktreeRepository, WorktreeRequest, describe, describe_in_zone,
+    MAX_KEEP_WORKTREES, MisfirePolicy, NewSchedule, QUIET_PREAMBLE, QUIET_TOKEN, Schedule,
+    ScheduleCreatedVia, ScheduleDraft, ScheduleParseError, ScheduleRun, ScheduleRunStatus,
+    ScheduleRunTrigger, ScheduleSpec, Weekday, WhenBusy, Workspace, WorktreeRepository,
+    WorktreeRequest, describe, describe_in_zone, reply_is_quiet,
 };
 pub use search::{SearchHit, SearchMode, SearchResults, SearchSource, SearchSourceParseError};
 pub use session::WorkSession;

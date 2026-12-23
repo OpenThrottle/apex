@@ -12,7 +12,7 @@ use ot_client::domain::GoalAction;
 use ot_client::domain::{
     AgentStatus, ChatAccess, ChatAttention, ChatId, ChatTurnId, Checkout, CheckoutId, Destination,
     DriverCapabilities, IntervalUnit, MisfirePolicy, PermissionChoice, PlanId, PlanRun, PlanSort,
-    ProjectId, Repository, RepositoryId, RunId, ScheduleId, TaskId, UsageRange, Weekday,
+    ProjectId, Repository, RepositoryId, RunId, ScheduleId, TaskId, UsageRange, Weekday, WhenBusy,
     WorkStatus,
 };
 use ot_client::{
@@ -1983,6 +1983,9 @@ pub enum Intent {
     },
     SetScheduleDestination {
         destination: Destination,
+    },
+    SetScheduleWhenBusy {
+        when_busy: WhenBusy,
     },
     /// `None`: no project, so every repository is offered.
     SetScheduleProject {
