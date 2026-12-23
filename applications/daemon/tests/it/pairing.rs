@@ -527,27 +527,61 @@ async fn the_phone_app_pairs_runs_over_tcp_and_notices_when_it_is_unpaired() -> 
     use ot_app_core::pairing::{self, PairScreen};
     use ot_app_core::{AppView, ConnectionStatus};
 
+    /// Every view the driver rendered, in order, so a state that was shown and then replaced
+    /// (a later reconnect's error over the "no longer paired" detail) cannot be missed by a
+    /// poll that only looks at the latest.
     #[derive(Default)]
-    struct Last(Mutex<Option<AppView>>);
+    struct Last {
+        views: Mutex<Vec<AppView>>,
+        rendered: tokio::sync::Notify,
+    }
     impl ViewSink for Last {
         fn render(&self, view: AppView) {
-            if let Ok(mut last) = self.0.lock() {
-                *last = Some(view);
+            if let Ok(mut views) = self.views.lock() {
+                views.push(view);
             }
+            self.rendered.notify_waiters();
         }
     }
+    /// Waits, up to a wall-clock deadline that does not depend on the machine's speed, for a
+    /// rendered view (from `from` on) that satisfies `ok`. Returns it and the index after it.
     async fn until(
         last: &Last,
         what: &str,
+        from: usize,
         ok: impl Fn(&AppView) -> bool,
-    ) -> anyhow::Result<AppView> {
-        for _ in 0..3000 {
-            if let Some(view) = last.0.lock().ok().and_then(|v| v.clone()).filter(|v| ok(v)) {
-                return Ok(view);
+    ) -> anyhow::Result<(AppView, usize)> {
+        let wait = async {
+            let mut seen = from;
+            loop {
+                let notified = last.rendered.notified();
+                tokio::pin!(notified);
+                notified.as_mut().enable();
+                {
+                    let views = last.views.lock().map_err(|_| anyhow::anyhow!("poisoned"))?;
+                    if let Some(at) = views.iter().skip(seen).position(&ok) {
+                        return anyhow::Ok((views[seen + at].clone(), seen + at + 1));
+                    }
+                    seen = views.len();
+                }
+                notified.await;
             }
-            tokio::time::sleep(Duration::from_millis(10)).await;
+        };
+        match tokio::time::timeout(Duration::from_secs(30), wait).await {
+            Ok(found) => found,
+            Err(_) => {
+                let seen: Vec<_> = last
+                    .views
+                    .lock()
+                    .map(|v| {
+                        v.iter()
+                            .map(|v| (v.connection.online, v.connection.detail.clone()))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                bail!("timed out waiting for {what}; rendered connections: {seen:?}")
+            }
         }
-        bail!("timed out waiting for {what}")
     }
 
     let dir = tempfile::tempdir()?;
@@ -614,14 +648,14 @@ async fn the_phone_app_pairs_runs_over_tcp_and_notices_when_it_is_unpaired() -> 
         options,
         sink,
     );
-    let view = until(&last, "online", |v| v.connection.online).await?;
+    let (view, seen) = until(&last, "online", 0, |v| v.connection.online).await?;
     assert_eq!(view.connection.status, ConnectionStatus::Online);
 
     // Revoked on the Mac: the phone's connection closes and it says it was unpaired.
     local
         .device_revoke(local.device_list().await?[0].id)
         .await?;
-    let view = until(&last, "unpaired", |v| {
+    let (view, _) = until(&last, "unpaired", seen, |v| {
         !v.connection.online
             && v.connection
                 .detail
