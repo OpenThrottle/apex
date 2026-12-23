@@ -3,9 +3,9 @@
 # GitHub cancels a job that no hosted runner picks up within 15 minutes ("The job was not acquired
 # by Runner of type hosted even after multiple attempts"), and macOS arm64 runners are often short.
 # When a Release run on main ends that way, this workflow dispatches release.yml on main again, after
-# a pause so the retry does not land on the same shortage. The retries alternate images, starting
-# with the fallback: macos-15, macos-26, macos-15. It stops after three retries for one commit and
-# ends red, naming the commit.
+# a pause so the retry does not land on the same shortage, and follows each retry until it completes.
+# The retries alternate images, starting with the fallback: macos-15, macos-26, macos-15. It stops
+# after three retries for one commit and ends red, naming the commit and every run id.
 #
 # It retries only that case: a build that ran and failed (its job has a runner) is not retried, nor a
 # run whose commit is no longer main's head or already has a v* tag (the newer run releases).
@@ -13,12 +13,14 @@
 # Once a day it also checks main for a release that was lost some other way (a watcher that failed,
 # a run dropped by concurrency, a cap reached): when main's head is unreleased, changed more than the
 # docs-only paths release.yml ignores, and no Release run is queued or running, it dispatches one
-# release on the fallback image. That run is watched like any other.
+# release on the fallback image and follows it the same way (the shared .github/scripts/release-follow.sh).
 #
 # Why it dispatches instead of `gh run rerun`: a rerun reuses the old run's `version` output, which
 # a newer release may already have taken. A dispatch resolves the version again. Dispatches made with
-# GITHUB_TOKEN do start workflows, and each retry's own `workflow_run` brings it back here, so the
-# cap of three is what ends the chain.
+# GITHUB_TOKEN do start workflows, but GitHub creates no `workflow_run` event for them, so the
+# watcher does not wait to be woken again: one job makes every retry, waiting after each for that run
+# to complete (done if it succeeded or its macos job had a runner; if none picked it up: pause, check
+# main, dispatch the next). The cap of three ends the chain.
 
 name: Release retry
 
@@ -48,78 +50,32 @@ jobs:
       && (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'workflow_dispatch')
       && github.event.workflow_run.conclusion != 'success'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # Up to 3 rounds of (5 min pause + 15 min unacquired), then one full build (~120 min), plus slack.
+    timeout-minutes: 240
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
-      RUN_ID: ${{ github.event.workflow_run.id }}
-      SHA: ${{ github.event.workflow_run.head_sha }}
       MAX_RETRIES: "3"
       PAUSE_SECONDS: "300"
+      SHA: ${{ github.event.workflow_run.head_sha }}
+      RUN_ID: ${{ github.event.workflow_run.id }}
     steps:
-      - name: Dispatch a retry if no runner picked up the macos job
-        run: |
-          set -euo pipefail
-          # The macos job's last attempt: cancelled with no runner, and GitHub's "not acquired" note.
-          job="$(gh api "repos/$GH_REPO/actions/runs/$RUN_ID/jobs" \
-            --jq '[.jobs[] | select(.name == "macos")] | last // empty')"
-          if [[ -z "$job" ]]; then
-            echo "Run $RUN_ID has no macos job; nothing to retry."
-            exit 0
-          fi
-          conclusion="$(jq -r '.conclusion' <<<"$job")"
-          runner="$(jq -r '.runner_name // ""' <<<"$job")"
-          if [[ "$conclusion" != "cancelled" || -n "$runner" ]]; then
-            echo "The macos job ended $conclusion on runner '${runner}'; only a job no runner picked up is retried."
-            exit 0
-          fi
-          job_id="$(jq -r '.id' <<<"$job")"
-          if ! gh api "repos/$GH_REPO/check-runs/$job_id/annotations" --jq '.[].message' \
-            | grep -q 'not acquired by Runner'; then
-            echo "The macos job was cancelled before a runner took it, but not for lack of one (a person or a newer run cancelled it); not retried."
-            exit 0
-          fi
-
-          # Retry only while this commit is still main's head and unreleased.
-          head="$(gh api "repos/$GH_REPO/commits/main" --jq '.sha')"
-          if [[ "$head" != "$SHA" ]]; then
-            echo "main is at $head now, past $SHA; the newer commit's run releases."
-            exit 0
-          fi
-          if gh api "repos/$GH_REPO/git/matching-refs/tags/v" --jq '.[].object.sha' | grep -Fxq "$SHA"; then
-            echo "$SHA already has a v* tag; nothing to retry."
-            exit 0
-          fi
-
-          # Count the retries already made for this commit from their run names (release.yml's run-name).
-          made="$(gh run list --workflow release.yml --event workflow_dispatch --commit "$SHA" \
-            --limit 50 --json displayTitle --jq '[.[] | select(.displayTitle | startswith("Release retry "))] | length')"
-          if (( made >= MAX_RETRIES )); then
-            echo "::error::No macOS runner picked up the release of $SHA in $((made + 1)) runs (the push and $made retries). Start one by hand: gh workflow run release.yml --ref main -f runner=macos-15"
-            exit 1
-          fi
-          attempt=$((made + 1))
-          if (( attempt % 2 == 1 )); then image=macos-15; else image=macos-26; fi
-
-          echo "No runner picked up run $RUN_ID; retry $attempt of $MAX_RETRIES on $image in $PAUSE_SECONDS s."
-          sleep "$PAUSE_SECONDS"
-          # Check again after the pause: a merge during it makes this retry stale.
-          head="$(gh api "repos/$GH_REPO/commits/main" --jq '.sha')"
-          if [[ "$head" != "$SHA" ]]; then
-            echo "main moved to $head during the pause; the newer commit's run releases."
-            exit 0
-          fi
-          gh workflow run release.yml --ref main \
-            -f runner="$image" -f retry_of="$SHA" -f attempt="$attempt"
-          echo "::notice::Dispatched Release retry $attempt ($image) for $SHA."
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/scripts
+      - name: Retry until a runner picks up the macos job
+        run: .github/scripts/release-follow.sh "$SHA" "$RUN_ID"
 
   daily:
     if: github.event_name == 'schedule'
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    # The dispatched release, then up to 3 retries: as long as the watcher job.
+    timeout-minutes: 240
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
+      MAX_RETRIES: "3"
+      PAUSE_SECONDS: "300"
     steps:
       - uses: actions/checkout@v4
         with:
@@ -154,5 +110,5 @@ jobs:
             echo "A Release run is queued or running; it releases main."
             exit 0
           fi
-          gh workflow run release.yml --ref main -f runner=macos-15
-          echo "::warning::main's head $head had no release (last: ${latest:-none}); dispatched one on macos-15."
+          echo "::warning::main's head $head had no release (last: ${latest:-none}); dispatching one on macos-15."
+          .github/scripts/release-follow.sh "$head"

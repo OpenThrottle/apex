@@ -156,16 +156,25 @@ Rerunning the same run seldom helps: one commit's run failed this way four times
   the watcher waits five minutes and dispatches `release.yml` on main again. Retries alternate
   images, starting with the fallback: `macos-15`, `macos-26`, `macos-15`. Each is named
   `Release retry <n> (<image>)` in the Actions list, which is also how the watcher counts them.
+- **One job follows every retry.** GitHub creates no `workflow_run` event for a run that
+  `GITHUB_TOKEN` dispatched, so a retry cannot bring the watcher back; the `workflow_run` trigger
+  only starts the chain for a push run. The one watcher job (`.github/scripts/release-follow.sh`)
+  finds the run it dispatched (by its name and commit), polls it until it completes, and then
+  stops when it succeeded, when its `macos` job had a runner (a real build failure), when main moved
+  on or the commit got a tag. When no runner picked it up again, it pauses, checks main again and
+  dispatches the next retry. The job's 4-hour timeout covers three rounds of 15 minutes queued and
+  a 5-minute pause, then one full build; one run is followed for at most 150 minutes.
 - **Only that case.** A build that ran and failed is not retried, nor a job a person cancelled. A
   commit main has moved past, or one already tagged, is left to the newer run, and a retry that
   starts after main moved on publishes nothing, so an older commit is never released after a
   newer one.
 - **Cap.** After three retries for one commit the watcher stops and its run ends red, naming the
-  commit. A red **Release retry** run means that commit got no release: start one by hand with
+  commit and the run id of every attempt. A red **Release retry** run means that commit got no release: start one by hand with
   the command above.
 - **Daily check.** At 06:00 UTC the same workflow checks main. If its head has no `v*` tag, changed
   more than the docs-only paths since the last release, and no Release run is queued or running, it
-  dispatches one release on `macos-15` and leaves a warning. This catches a release lost any other
+  dispatches one release on `macos-15`, leaves a warning and follows that run with the same script,
+  retrying if no runner picks it up. This catches a release lost any other
   way.
 - **The fallback image.** `macos-15` arm64 ships Xcode 26 beside its default Xcode 16.4. The
   release's "Select an Xcode with the macOS 26 SDK" step switches to the newest Xcode 26 there, and
