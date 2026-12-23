@@ -145,6 +145,39 @@ v1 shares stay.
   gh workflow run release.yml --ref main -f runner=macos-15
   ```
 
+### A build-only run
+
+To measure a change to the release build before it merges, start a build-only run on its branch:
+
+```bash
+gh workflow run release.yml --ref <branch> -f build_only=true    # add -f runner=macos-15 for the fallback image
+```
+
+It works on any ref, `main` included, and publishes nothing. The `version` job sets the placeholder
+version `v0.0.0-build-<run number>` (no release ever uses it: only `vX.Y.Z` tags count) and
+`publish=false`. The `macos` job builds, signs and notarizes the DMG with
+`cargo xtask package-dioxus --require-notarized`, as a release does, and then skips the draft
+release, TestFlight and publish steps. The `homebrew` job is skipped. The run is named
+`Release build-only <branch> (<image>)`, and `release-retry.yml` never retries or counts it, even
+when no runner picks it up: start it again by hand. It has a concurrency group of its own per ref,
+so it never queues behind a release or replaces a waiting one. Its build cache is saved under the
+branch, so a second build-only run on the branch measures a warm build of that branch.
+
+### Build timings
+
+Every run of the release workflow, a build-only one too, sets `OT_CARGO_TIMINGS=1` for the package
+step, so the helper build in `cargo xtask package-dioxus` (`otd`, `ot`, `ot-mcp`) runs with
+`cargo build --timings`. Its reports are uploaded as the artifact `cargo-timings-<run id>-<attempt>`
+(kept 14 days, uploaded even when the step fails) and then deleted, so they never reach the build
+cache. Open `cargo-timing.html` in it for each unit's compile time and what ran in parallel:
+
+```bash
+gh run download <run id> -n cargo-timings-<run id>-1 -D /tmp/timings && open /tmp/timings/cargo-timing.html
+```
+
+`dx bundle`'s own build is not in it. Locally, `OT_CARGO_TIMINGS=1 cargo xtask package-dioxus` does
+the same, into `target.noindex/cargo-timings/`.
+
 ### When no macOS runner is free
 
 GitHub cancels a job that no hosted runner picks up within 15 minutes ("The job was not acquired by
@@ -156,6 +189,7 @@ Rerunning the same run seldom helps: one commit's run failed this way four times
   the watcher waits five minutes and dispatches `release.yml` on main again. Retries alternate
   images, starting with the fallback: `macos-15`, `macos-26`, `macos-15`. Each is named
   `Release retry <n> (<image>)` in the Actions list, which is also how the watcher counts them.
+  A build-only run (above) is never retried, counted or followed.
 - **One job follows every retry.** GitHub creates no `workflow_run` event for a run that
   `GITHUB_TOKEN` dispatched, so a retry cannot bring the watcher back; the `workflow_run` trigger
   only starts the chain for a push run. The one watcher job (`.github/scripts/release-follow.sh`)

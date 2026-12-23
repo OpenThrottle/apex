@@ -75,6 +75,8 @@ pub(crate) fn run(
         // The same floor as the SwiftUI app and `app/build.rs`'s dictation bridge.
         dx.env("MACOSX_DEPLOYMENT_TARGET", apple::MACOS_MIN);
         dx.env("OT_APP_SOURCE", "daemon");
+        // The helper build after it resolves features the same way, to reuse its units.
+        package::unify_features(&mut dx);
     } else {
         // Linux and Windows reach a Mac's daemon: the app asks for a pairing code at first launch.
         dx.env("OT_APP_SOURCE", "remote");

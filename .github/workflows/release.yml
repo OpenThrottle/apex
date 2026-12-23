@@ -4,7 +4,8 @@
 # 9be2c046). Triggers: a push to main that is not docs-only (the version is a patch bump of the
 # highest vX.Y.Z tag), a hand-pushed `v*` tag (a minor or major release; it uses that tag), and a
 # manual run, which releases only from main or a `v*` tag (on any other branch it publishes
-# nothing). Secrets and setup: docs/release.md.
+# nothing). A manual run with `build_only` builds and notarizes the DMG on any ref to measure the
+# build, and publishes nothing. Secrets and setup: docs/release.md.
 #
 # Why the workflow creates the tag itself: a tag or release made with GITHUB_TOKEN starts no other
 # workflow, so it never pushes a tag for the tag trigger to see. `gh release create --target
@@ -47,17 +48,27 @@ on:
         description: Which retry this is (release-retry.yml counts them from the run names)
         type: string
         default: ""
+      # Measures the release build on any ref (a PR branch) before it merges: the package step runs
+      # as in a release, then nothing is uploaded or published (docs/release.md, "A build-only run").
+      build_only:
+        description: Build and notarize the DMG only, on any branch; publish nothing
+        type: boolean
+        default: false
 
 # A retry is named for its attempt and image, so it can be spotted in the Actions list and counted.
-# A push or tag run gets '' here, which leaves GitHub's own name (the commit subject): the commit
-# message would show every line of it.
+# A build-only run is named so release-retry.yml (and release-follow.sh) can leave it out. A push or
+# tag run gets '' here, which leaves GitHub's own name (the commit subject): the commit message
+# would show every line of it.
 run-name: >-
-  ${{ inputs.retry_of != '' && format('Release retry {0} ({1})', inputs.attempt, inputs.runner)
+  ${{ inputs.build_only && format('Release build-only {0} ({1})', github.ref_name, inputs.runner)
+  || inputs.retry_of != '' && format('Release retry {0} ({1})', inputs.attempt, inputs.runner)
   || github.event_name == 'workflow_dispatch' && format('Release ({0})', inputs.runner)
   || '' }}
 
+# A build-only run has a group of its own, per ref: in `release` it would queue behind a release and
+# could replace a waiting one.
 concurrency:
-  group: release
+  group: ${{ inputs.build_only && format('release-build-only-{0}', github.ref) || 'release' }}
   cancel-in-progress: false
 
 permissions:
@@ -69,6 +80,8 @@ jobs:
     timeout-minutes: 5
     outputs:
       version: ${{ steps.resolve.outputs.version }}
+      # 'true' for a release; 'false' for a build-only run, which skips every upload and publish.
+      publish: ${{ steps.resolve.outputs.publish }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -78,9 +91,16 @@ jobs:
         id: resolve
         env:
           RETRY_OF: ${{ inputs.retry_of }}
+          BUILD_ONLY: ${{ inputs.build_only }}
         run: |
           set -euo pipefail
-          if [[ "$GITHUB_REF_TYPE" == "tag" && "$GITHUB_REF_NAME" == v* ]]; then
+          publish=true
+          if [[ "$BUILD_ONLY" == "true" ]]; then
+            # A placeholder that no release uses (only vX.Y.Z tags count), so the build has a version.
+            echo "::notice::A build-only run on $GITHUB_REF: the DMG is built and notarized, nothing is published."
+            version="v0.0.0-build-$GITHUB_RUN_NUMBER"
+            publish=false
+          elif [[ "$GITHUB_REF_TYPE" == "tag" && "$GITHUB_REF_NAME" == v* ]]; then
             version="$GITHUB_REF_NAME"
           elif [[ "$GITHUB_REF" != "refs/heads/main" ]]; then
             # A manual run on another branch or a non-v* tag: releases are immutable, so publish nothing.
@@ -103,7 +123,8 @@ jobs:
             version="v${major}.${minor}.$((patch + 1))"
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "Release version: ${version:-none}"
+          echo "publish=$publish" >> "$GITHUB_OUTPUT"
+          echo "Release version: ${version:-none} (publish: $publish)"
 
   macos:
     needs: version
@@ -162,6 +183,11 @@ jobs:
           workspaces: ". -> target.noindex"
           # One cache per image: units built against one Xcode's SDK are not reused under another.
           shared-key: release-${{ inputs.runner || 'macos-26' }}
+          # Keep the workspace crates' units too, so a release rebuilds only the crates that changed
+          # (plan 01a2a19c). Measured 2026-12-23: about 260 MB more per entry (zstd), on top of ~1 GB.
+          # The key hashes only third-party dependencies, so an entry and its workspace units are
+          # replaced only when Cargo.lock, a manifest's dependencies or the toolchain change.
+          cache-workspace-crates: true
 
       - name: Resolve the dioxus version in Cargo.lock
         id: dx
@@ -208,10 +234,23 @@ jobs:
       - name: Package OpenThrottle.app and its DMG
         env:
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          # The helper build leaves cargo's timing report in target.noindex/cargo-timings/.
+          OT_CARGO_TIMINGS: "1"
         # Fails before anything is uploaded when the DMG would not be notarized.
         run: cargo xtask package-dioxus --require-notarized
 
+      # Each unit's compile time, to read a slow build by (docs/release.md, "Build timings").
+      - name: Upload the cargo timing reports
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: cargo-timings-${{ github.run_id }}-${{ github.run_attempt }}
+          path: target.noindex/cargo-timings/
+          if-no-files-found: ignore
+          retention-days: 14
+
       - name: Upload the DMG and its checksum to a draft release
+        if: ${{ needs.version.outputs.publish == 'true' }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -230,7 +269,7 @@ jobs:
       - name: Package the iOS app and upload it to TestFlight
         # Needs the Apple Distribution certificate in the same .p12 and an App Store provisioning
         # profile for ai.openthrottle.apex.dioxus; skipped until IOS_PROVISIONING_PROFILE_BASE64 is set.
-        if: ${{ env.IOS_PROFILE_B64 != '' }}
+        if: ${{ needs.version.outputs.publish == 'true' && env.IOS_PROFILE_B64 != '' }}
         env:
           IOS_SIGNING_IDENTITY: ${{ secrets.IOS_SIGNING_IDENTITY }}
         run: |
@@ -239,6 +278,7 @@ jobs:
           IOS_PROVISIONING_PROFILE="$RUNNER_TEMP/profile.mobileprovision" cargo xtask package-dioxus-mobile --upload
 
       - name: Check the draft's files and publish it
+        if: ${{ needs.version.outputs.publish == 'true' }}
         # Published releases are immutable: all three files must be there, and the unversioned DMG
         # must be the versioned one.
         env:
@@ -264,13 +304,25 @@ jobs:
           fi
           gh release edit "$VERSION" --draft=false --latest
 
-      # rust-cache saves all of target.noindex/ after the last step; keep the DMGs and app bundles out.
+      # rust-cache saves all of target.noindex/ after the last step; keep the DMGs, app bundles and
+      # timing reports (uploaded above) out. With workspace crates cached it would also keep the
+      # linked ot-app, otd, ot and ot-mcp units (~200 MB, plan 01a2a19c), which every release relinks
+      # anyway: drop each desktop-release unit with a bin fingerprint.
       - name: Drop packaging output from the build cache
         if: ${{ always() }}
-        run: rm -rf target.noindex/package target.noindex/dx/*/bundle
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          rm -rf target.noindex/package target.noindex/dx/*/bundle target.noindex/cargo-timings
+          for unit in target.noindex/{,*/}desktop-release/build/*/*/; do
+            bins=("$unit"fingerprint/bin-*)
+            if (( ${#bins[@]} )); then rm -rf "$unit"; fi
+          done
 
   homebrew:
     needs: [version, macos]
+    # Without a status check this still needs both jobs to succeed; a build-only run publishes no cask.
+    if: ${{ needs.version.outputs.publish == 'true' }}
     uses: ./.github/workflows/homebrew.yml
     with:
       tag: ${{ needs.version.outputs.version }}
