@@ -36,6 +36,7 @@ use crate::request_card::{DockedAsks, PermissionCard};
 use crate::rewind::{EditUndo, MessageFooter, RewindDialog, RewindMarker};
 use crate::sandbox::{FrameMessage, SandboxFrame};
 use crate::terminal::ICON_TERMINAL;
+use crate::thread_find::{ThreadFindBar, ThreadFindMarks};
 use crate::worktree_picker::{RepositoryChips, RepositoryPickerDialog, WorktreePrompts};
 
 const ICON_STOP: &str = "M7 7h10v10H7z";
@@ -470,7 +471,14 @@ pub(crate) fn Thread(view: ChatView) -> Element {
             drawn.set(chat_id);
         })));
     }));
+    let find_chat = view.chat_id.clone().unwrap_or_default();
     rsx! {
+        // The scope of the find bar (⌘F) and its marks; it takes no box of its own.
+        div { class: "thread-find-scope", "data-thread-find": "{find_chat}",
+        if let Some(find) = view.find.clone() {
+            ThreadFindBar { find, chat_id: find_chat.clone() }
+        }
+        ThreadFindMarks { find: view.find.clone(), chat_id: find_chat.clone() }
         // column-reverse keeps the newest content in view without any scrolling code.
         div { class: "thread",
             div { class: "thread-inner", "data-text-menu": "true",
@@ -519,6 +527,7 @@ pub(crate) fn Thread(view: ChatView) -> Element {
                     EditUndo { undo: undo.clone() }
                 }
             }
+        }
         }
     }
 }
@@ -813,7 +822,7 @@ fn Turn(turn: TurnView, add_to_chat: Option<AddToChatView>) -> Element {
         _ => None,
     });
     rsx! {
-        article { class: "turn",
+        article { class: "turn", "data-turn-id": "{turn.id}",
             div { class: "msg",
                 if let Some(label) = &turn.goal_label {
                     div { class: "goal-mark", "{label}" }

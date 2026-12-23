@@ -87,6 +87,7 @@ Some of the scenarios (`cargo xtask verify-app list` prints all of them):
 - `title-style`: Settings › Models, Background text with its Title style field.
 - `threads-project`: the Threads list grouped by Project (`grouping:project`): the project's section
   with its badge, thread count and New thread button, then collapsed (`projecttoggle:1`).
+- `thread-find`: a Zen thread with the find bar (⌘F): "clippy" is only in a hidden step, which opens with the match marked; "linter" marks words in the reply; Esc folds the step back (`threadfind`, `threadfindtype:<text>`, `threadfindnext`, `threadfindprev`, `threadfindclose`).
 - `search-archived`: a thread whose scripted reply says "buffering the whole input"
   (`{archivedchat}` starts it) archived from the Threads list (`archivechat:<title>`): the Archived
   tab (`chattab:archived`) finding it by its reply in the filter's Messages mode

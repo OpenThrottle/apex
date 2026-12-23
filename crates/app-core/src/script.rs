@@ -1899,6 +1899,14 @@ fn expand(raw: &str, shot_dir: &std::path::Path) -> Result<Vec<(String, Step)>, 
         "changesfindclose" => one(Step::Model(vec![Intent::Changes {
             input: ChangesInput::CloseFind,
         }])),
+        // The thread's find bar (⌘F, plan 01a29e9f): open, type (no commas), step, close.
+        "threadfind" => one(Step::Model(vec![Intent::OpenThreadFind])),
+        "threadfindtype" => one(Step::Model(vec![Intent::SetThreadFindQuery {
+            text: arg.to_owned(),
+        }])),
+        "threadfindnext" => one(Step::Model(vec![Intent::NextThreadFindMatch])),
+        "threadfindprev" => one(Step::Model(vec![Intent::PreviousThreadFindMatch])),
+        "threadfindclose" => one(Step::Model(vec![Intent::CloseThreadFind])),
         // The Files view (plan 01a29eaa): the nth folder or file row of the tree, Edit, the text
         // area's content (no commas), Save, and the choices after a refused save.
         "filedir" => match arg.parse::<usize>() {

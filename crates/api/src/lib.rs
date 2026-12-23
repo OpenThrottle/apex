@@ -109,11 +109,12 @@ pub use chain::{
 };
 pub use chat::{
     AgentSessionChange, CHAT_PAGE_DEFAULT, CHAT_PAGE_MAX, CHAT_TURNS_DEFAULT, CHAT_TURNS_MAX,
-    CHILD_STARTED_EVENT, ChatAppCall, ChatAppResolution, ChatAppResource, ChatSent, ChatSession,
-    ChatStreamEvent, ChatTurnEvents, ChatTurnsPage, ChildStarted, DelegateTarget, NewWorktree,
-    RECENT_PROMPTS, RepositoryGrantOffer, ScheduleGrantOffer, ScheduleGrantScope, SessionActivity,
-    SessionContext, SessionCost, SessionSettings, SessionTarget, SessionToolCall, TurnSettings,
-    chat_page_limit, chat_turns_limit,
+    CHILD_STARTED_EVENT, ChatAppCall, ChatAppResolution, ChatAppResource, ChatFindResult,
+    ChatFindTurn, ChatSent, ChatSession, ChatStreamEvent, ChatTurnEvents, ChatTurnsPage,
+    ChildStarted, DelegateTarget, NewWorktree, RECENT_PROMPTS, RepositoryGrantOffer,
+    ScheduleGrantOffer, ScheduleGrantScope, SessionActivity, SessionContext, SessionCost,
+    SessionSettings, SessionTarget, SessionToolCall, TurnSettings, chat_page_limit,
+    chat_turns_limit,
 };
 pub use chat_changes::{
     ChangesBase, ChatChanges, ChatCommit, ChatCommits, CommitsScope, CommittedChange, DiffHunk,
@@ -2572,6 +2573,12 @@ pub trait OtApi {
         before: Option<i64>,
         limit: Option<u32>,
     ) -> RpcResult<ChatTurnsPage>;
+
+    /// Find `query` in one thread: plain, case-insensitive text over each turn's prompt, reply,
+    /// thoughts, tool steps and cards (`ot_domain::turn_pieces`). Returns the matching turns
+    /// oldest first with their match counts and the total; an empty query returns none.
+    #[method(name = "chat.find", param_kind = map)]
+    async fn chat_find(&self, chat_id: ChatId, query: String) -> RpcResult<ChatFindResult>;
 
     /// Send a prompt. With no `chatId` a chat is created first, titled from the prompt (cut to
     /// about 80 characters at a word boundary). The turn runs now when the chat has no turn in

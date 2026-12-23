@@ -1156,6 +1156,27 @@ pub enum Effect {
         before: Option<i64>,
         generation: u64,
     },
+    /// A window of at most `limit` turns before `before`, for find loading back to a match (plan
+    /// 01a29e9f). It answers as `conversation::Event::Loaded` does for an earlier page.
+    LoadConversationPage {
+        chat_id: ChatId,
+        before: i64,
+        limit: u32,
+        generation: u64,
+    },
+    /// After `delay`, report that the pause after the last keystroke in the thread's find bar is
+    /// over (`conversation::FindEvent::PauseDue`).
+    FindPause {
+        generation: u64,
+        delay: Duration,
+    },
+    /// Find `query` in a chat's turns (`chat.find`). `generation` is echoed back, so the answer
+    /// for an older query is dropped.
+    FindInThread {
+        chat_id: ChatId,
+        query: String,
+        generation: u64,
+    },
     /// After `delay`, follow one chat from `since` (`chat.subscribe`), replacing any earlier
     /// follow.
     SubscribeChat {

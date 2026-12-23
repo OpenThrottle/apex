@@ -62,6 +62,7 @@ use crate::thread_repositories::{self, ThreadRepositories, ThreadRepositoriesVie
 mod activity;
 mod announce;
 mod apps;
+mod find;
 pub(crate) mod goal;
 mod replies;
 mod request_card;
@@ -70,6 +71,10 @@ mod visibility;
 use self::activity::{OpenState, StepBody, StepSource, TurnActivity};
 pub use self::announce::{AnnouncementLevel, JOIN_DELAY};
 use self::announce::{Announcer, Phrase};
+pub use self::find::{
+    FIND_COUNT_CAP, FIND_PAUSE, FindEvent, FindHighlightView, FindLocationView, FindRangeView,
+    ThreadFindView,
+};
 use self::visibility::Hidden;
 pub use self::visibility::{ActivityVisibility, HiddenView};
 use crate::attachments::{AttachmentKind, ComposerAttachmentView, TurnAttachmentView};
@@ -196,6 +201,8 @@ pub enum Event {
     /// Load the newest turns again and follow from there (after a reconnect).
     Refresh,
     LoadEarlier,
+    /// The find bar over the thread (plan 01a29e9f): `Intent::OpenThreadFind` and its siblings.
+    Find(FindEvent),
     /// `chat.turns` answered. `generation` and `before` echo [`Effect::LoadConversation`]; `chat`
     /// is the chat's row, read with a first load.
     Loaded {
@@ -1027,6 +1034,9 @@ pub struct ChatView {
     /// Add to chat on a side chat's or subagent's replies (plan 01a29ab9); `None` on a thread
     /// with no parent. Filled in by the app, which knows the parent.
     pub add_to_chat: Option<crate::add_to_chat::AddToChatView>,
+    /// The find bar over the thread, while it is open (plan 01a29e9f). Send `Intent::SetThreadFindQuery`
+    /// and its siblings.
+    pub find: Option<ThreadFindView>,
 }
 
 /// What replaces the composer on a native subagent's thread: why it is read-only, and a way to the
@@ -1807,6 +1817,8 @@ pub struct ConversationScreen {
     /// How much of each turn's work shows, and the turns opened in full despite it.
     visibility: ActivityVisibility,
     revealed_turns: HashSet<String>,
+    /// The find bar, while one is open (plan 01a29e9f).
+    find: find::ThreadFind,
     /// What the thread's live region says.
     announcer: Announcer,
     /// The newest ask of an MCP App already queued, and the error already said.
@@ -1961,6 +1973,7 @@ impl ConversationScreen {
             open_cards: HashSet::new(),
             visibility: ActivityVisibility::default(),
             revealed_turns: HashSet::new(),
+            find: find::ThreadFind::default(),
             announcer: Announcer::default(),
             announced_ask: 0,
             announced_error: None,
@@ -2432,6 +2445,7 @@ impl ConversationScreen {
         effects.extend(self.load_visuals());
         effects.extend(self.update_repositories(&open_before, reads_again));
         effects.extend(self.announce());
+        effects.extend(self.find_after_update());
         effects
     }
 
@@ -2934,27 +2948,10 @@ impl ConversationScreen {
                 Vec::new()
             }
             Event::ToggleHiddenSteps { turn_id } => {
-                let groups: Vec<String> = self
-                    .turns
-                    .iter()
-                    .filter(|t| t.turn.id.to_string() == turn_id)
-                    .flat_map(|t| self.turn_view_in(t, ActivityVisibility::ShowAll).0.items)
-                    .filter_map(|item| match item {
-                        TurnItemView::Activity { group } => Some(group.id),
-                        _ => None,
-                    })
-                    .collect();
-                // Opening the turn opens its line too: the hidden steps are what was asked for.
-                if self.revealed_turns.remove(&turn_id) {
-                    for id in groups {
-                        self.open_groups.remove(&id);
-                    }
-                } else {
-                    self.revealed_turns.insert(turn_id);
-                    self.open_groups.extend(groups);
-                }
+                self.toggle_hidden_steps(turn_id);
                 Vec::new()
             }
+            Event::Find(event) => self.find_update(event),
             Event::ToggleResolvedCard { card_id } => {
                 if !self.open_cards.remove(&card_id) {
                     self.open_cards.insert(card_id);
@@ -3142,6 +3139,7 @@ impl ConversationScreen {
                 if generation == self.generation {
                     self.loading = false;
                     self.loading_earlier = false;
+                    self.find_load_failed();
                     self.not_found = failure.kind == FailureKind::NotFound;
                     self.error = failure.display();
                 }
@@ -4439,9 +4437,32 @@ impl ConversationScreen {
             .collect()
     }
 
-    /// The turn as the visibility choice shows it: whole when the user opened it, or when it
-    /// failed or was stopped.
-    fn turn_view(&self, state: &TurnState) -> TurnView {
+    /// Open or close one turn in full, whatever the visibility choice: its activity line opens
+    /// with it. Find opens a turn the same way (`find.rs`).
+    fn toggle_hidden_steps(&mut self, turn_id: String) {
+        let groups: Vec<String> = self
+            .turns
+            .iter()
+            .filter(|t| t.turn.id.to_string() == turn_id)
+            .flat_map(|t| self.turn_view_in(t, ActivityVisibility::ShowAll).0.items)
+            .filter_map(|item| match item {
+                TurnItemView::Activity { group } => Some(group.id),
+                _ => None,
+            })
+            .collect();
+        // Opening the turn opens its line too: the hidden steps are what was asked for.
+        if self.revealed_turns.remove(&turn_id) {
+            for id in groups {
+                self.open_groups.remove(&id);
+            }
+        } else {
+            self.revealed_turns.insert(turn_id);
+            self.open_groups.extend(groups);
+        }
+    }
+
+    /// The visibility a turn is drawn under: the choice, but whole when it failed or was stopped.
+    fn effective_visibility(&self, state: &TurnState) -> ActivityVisibility {
         let ended_badly = matches!(
             state.turn.status,
             TurnStatus::Failed | TurnStatus::Cancelled | TurnStatus::Interrupted
@@ -4452,11 +4473,17 @@ impl ConversationScreen {
                 ..
             ))
         );
-        let mode = if ended_badly {
+        if ended_badly {
             ActivityVisibility::ShowAll
         } else {
             self.visibility
-        };
+        }
+    }
+
+    /// The turn as the visibility choice shows it: whole when the user opened it, or when it
+    /// failed or was stopped.
+    fn turn_view(&self, state: &TurnState) -> TurnView {
+        let mode = self.effective_visibility(state);
         let (mut view, hidden) = self.turn_view_in(state, mode);
         let revealed = self.revealed_turns.contains(&view.id);
         if revealed {
@@ -5307,6 +5334,7 @@ impl ConversationScreen {
             toolbar: RouteToolbarView::default(),
             strip_visible: false,
             new_thread: None,
+            find: self.find_view(),
         }
     }
 
@@ -5815,7 +5843,13 @@ pub(crate) mod tests {
         }
     }
 
-    fn tool_call(id: i64, turn: &ChatTurn, call: &str, name: &str, input: Value) -> ChatEvent {
+    pub(super) fn tool_call(
+        id: i64,
+        turn: &ChatTurn,
+        call: &str,
+        name: &str,
+        input: Value,
+    ) -> ChatEvent {
         event(
             id,
             turn,
@@ -5824,7 +5858,7 @@ pub(crate) mod tests {
         )
     }
 
-    fn tool_result(id: i64, turn: &ChatTurn, call: &str, output: &str) -> ChatEvent {
+    pub(super) fn tool_result(id: i64, turn: &ChatTurn, call: &str, output: &str) -> ChatEvent {
         event(
             id,
             turn,
@@ -5833,17 +5867,17 @@ pub(crate) mod tests {
         )
     }
 
-    fn text(id: i64, turn: &ChatTurn, text: &str) -> ChatEvent {
+    pub(super) fn text(id: i64, turn: &ChatTurn, text: &str) -> ChatEvent {
         event(id, turn, "text", json!({"kind": "text", "text": text}))
     }
 
-    fn online(chat: &Chat) -> ConversationScreen {
+    pub(super) fn online(chat: &Chat) -> ConversationScreen {
         let mut screen = ConversationScreen::new(Some(chat.id), None);
         screen.set_online(true);
         screen
     }
 
-    fn page(
+    pub(super) fn page(
         turns: Vec<(ChatTurn, Vec<ChatEvent>)>,
         earlier: Option<i64>,
         last: i64,
@@ -5861,7 +5895,7 @@ pub(crate) mod tests {
         }
     }
 
-    fn open(screen: &mut ConversationScreen, page: ChatTurnsPage) -> Vec<Effect> {
+    pub(super) fn open(screen: &mut ConversationScreen, page: ChatTurnsPage) -> Vec<Effect> {
         screen.update(Event::Opened);
         let generation = screen.generation;
         screen.update(Event::Loaded {
