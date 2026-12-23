@@ -184,7 +184,11 @@ fn current_place(find: &ThreadFindView) -> (String, u32, u32) {
         }
         total += count;
     }
-    (current.turn_id.clone(), before + current.range, total)
+    (
+        current.turn_id.clone(),
+        (before + current.range).saturating_sub(current.hidden_before),
+        total,
+    )
 }
 
 /// `(chatId, query, turnId, ordinal, expected, matches)`: mark every match of `query` in the
@@ -212,20 +216,44 @@ function (chatId, query, turnId, ordinal, expected, matches) {
     let target = null;
     for (const turn of root.querySelectorAll('[data-turn-id]')) {
       const found = [];
+      // The text nodes of one block read as one string, so a match running into inline code
+      // (`code`, emphasis, a link) is found; a block boundary never joins two nodes.
+      const blockOf = (el) => el.closest('p, li, pre, h1, h2, h3, h4, h5, h6, blockquote, td, th, div, button, summary, article') || turn;
+      const scan = (group) => {
+        if (!group.nodes.length) return;
+        let text = '';
+        const starts = [];
+        for (const n of group.nodes) { starts.push(text.length); text += n.nodeValue; }
+        let lower = '';
+        for (const n of group.nodes) {
+          const l = n.nodeValue.toLowerCase();
+          lower += l.length === n.nodeValue.length ? l : n.nodeValue;
+        }
+        const locate = (offset, end) => {
+          for (let i = group.nodes.length - 1; i >= 0; i--) {
+            if (offset >= starts[i] && (end ? offset > starts[i] : true)) return [group.nodes[i], offset - starts[i]];
+          }
+          return [group.nodes[0], 0];
+        };
+        for (let at = lower.indexOf(needle); at >= 0; at = lower.indexOf(needle, at + needle.length)) {
+          const [a, ao] = locate(at, false);
+          const [b, bo] = locate(at + needle.length, true);
+          const range = document.createRange();
+          range.setStart(a, ao);
+          range.setEnd(b, bo);
+          found.push(range);
+        }
+      };
+      let group = { block: null, nodes: [] };
       const walker = document.createTreeWalker(turn, NodeFilter.SHOW_TEXT);
       for (let node = walker.nextNode(); node; node = walker.nextNode()) {
         const parent = node.parentElement;
         if (!parent || parent.closest('script, style, [aria-hidden="true"]')) continue;
-        const text = node.nodeValue;
-        const lower = text.toLowerCase();
-        if (lower.length !== text.length) continue;
-        for (let at = lower.indexOf(needle); at >= 0; at = lower.indexOf(needle, at + needle.length)) {
-          const range = document.createRange();
-          range.setStart(node, at);
-          range.setEnd(node, at + needle.length);
-          found.push(range);
-        }
+        const block = blockOf(parent);
+        if (group.block !== block) { scan(group); group = { block, nodes: [] }; }
+        group.nodes.push(node);
       }
+      scan(group);
       const isCurrent = turn.getAttribute('data-turn-id') === turnId && found.length > 0;
       const pick = isCurrent ? Math.min(ordinal, found.length - 1) : -1;
       found.forEach((range, i) => {

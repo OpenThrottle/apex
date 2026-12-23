@@ -473,6 +473,12 @@ fn page_code(step: &PageStep) -> String {
                 Gesture::NewWindowEnter => {
                     "el.focus(); el.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Enter', code: 'Enter', shiftKey: true, metaKey: mac, ctrlKey: !mac }));"
                 }
+                Gesture::FindKey => {
+                    "el.focus(); el.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'f', code: 'KeyF', metaKey: mac, ctrlKey: !mac }));"
+                }
+                Gesture::ShiftEnter => {
+                    "el.focus(); el.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Enter', code: 'Enter', shiftKey: true }));"
+                }
                 Gesture::Reveal => "el.scrollIntoView({ block: 'start' });",
                 Gesture::Hover => {
                     // `mouseenter` does not bubble: a pointer sends it to each element it
