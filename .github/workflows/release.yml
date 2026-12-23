@@ -113,7 +113,8 @@ jobs:
     # Xcode 26.x beside its default 16.4, and the "Select an Xcode" step switches to it. Intel images
     # are no fallback: the DMG is built for the runner's architecture.
     runs-on: ${{ inputs.runner || 'macos-26' }}
-    # v0.1.0 took 53 minutes with no build cache; a warm or faster runner takes about 20.
+    # Measured 2026-12-23: 81 minutes with no build cache, 55 with the cache restored (most of it
+    # building ot-app and the workspace crates twice: OT plan 01a2a1a0).
     timeout-minutes: 120
     env:
       OT_VERSION: ${{ needs.version.outputs.version }}

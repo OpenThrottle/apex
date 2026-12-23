@@ -126,7 +126,7 @@ v1 shares stay.
   cancel-in-progress: false }`. The running release is never cancelled, so no draft is left half
   filled. GitHub keeps only the newest waiting run and cancels older waiting ones, so the newest
   merge wins and the ones it replaced get no release of their own (their changes ship in it). A
-  release takes about 50 minutes, so expect it to trail the merge.
+  release takes about an hour (55 minutes with a warm build cache), so expect it to trail the merge.
 - **A minor or major release:** push the tag by hand, from the commit to release.
 
   ```bash
