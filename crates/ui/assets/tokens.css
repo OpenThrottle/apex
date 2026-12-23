@@ -6,6 +6,8 @@
   --ot-color-chart-codex: #274754;
   --ot-color-chart-other: #E76E50;
   --ot-color-code-background: #F5F5F5;
+  --ot-color-diff-added-alt: #0072B2;
+  --ot-color-diff-removed-alt: #D55E00;
   --ot-color-input-background: #FFFFFF;
   --ot-color-input-border: #CCCCCC;
   --ot-color-input-border-focus: #0088FF;
@@ -72,6 +74,8 @@
     --ot-color-chart-codex: #0088FF;
     --ot-color-chart-other: #AF57DB;
     --ot-color-code-background: #20262D;
+    --ot-color-diff-added-alt: #56B4E9;
+    --ot-color-diff-removed-alt: #E69F00;
     --ot-color-input-background: #0B0D0F;
     --ot-color-input-border: #20262D;
     --ot-color-input-border-focus: #0088FF;
@@ -96,6 +100,8 @@
   --ot-color-chart-codex: #0088FF;
   --ot-color-chart-other: #AF57DB;
   --ot-color-code-background: #20262D;
+  --ot-color-diff-added-alt: #56B4E9;
+  --ot-color-diff-removed-alt: #E69F00;
   --ot-color-input-background: #0B0D0F;
   --ot-color-input-border: #20262D;
   --ot-color-input-border-focus: #0088FF;
@@ -120,6 +126,8 @@
   --ot-color-chart-codex: #274754;
   --ot-color-chart-other: #E76E50;
   --ot-color-code-background: #F5F5F5;
+  --ot-color-diff-added-alt: #0072B2;
+  --ot-color-diff-removed-alt: #D55E00;
   --ot-color-input-background: #FFFFFF;
   --ot-color-input-border: #CCCCCC;
   --ot-color-input-border-focus: #0088FF;
@@ -143,6 +151,8 @@
     --ot-color-chart-codex: #0088FF;
     --ot-color-chart-other: #AF57DB;
     --ot-color-code-background: #20262D;
+    --ot-color-diff-added-alt: #56B4E9;
+    --ot-color-diff-removed-alt: #E69F00;
     --ot-color-input-background: #0B0D0F;
     --ot-color-input-border: #20262D;
     --ot-color-input-border-focus: #0088FF;
@@ -166,6 +176,8 @@
   --ot-color-chart-codex: #0088FF;
   --ot-color-chart-other: #AF57DB;
   --ot-color-code-background: #20262D;
+  --ot-color-diff-added-alt: #56B4E9;
+  --ot-color-diff-removed-alt: #E69F00;
   --ot-color-input-background: #0B0D0F;
   --ot-color-input-border: #20262D;
   --ot-color-input-border-focus: #0088FF;
@@ -190,6 +202,8 @@
   --ot-color-chart-codex: #3775F1;
   --ot-color-chart-other: #A4289E;
   --ot-color-code-background: #EBECF0;
+  --ot-color-diff-added-alt: #0072B2;
+  --ot-color-diff-removed-alt: #D55E00;
   --ot-color-input-background: #FAFAFA;
   --ot-color-input-border: #DCDFE4;
   --ot-color-input-border-focus: #3775F1;
@@ -213,6 +227,8 @@
     --ot-color-chart-codex: #61AFEF;
     --ot-color-chart-other: #C678DD;
     --ot-color-code-background: #3A3F4B;
+    --ot-color-diff-added-alt: #56B4E9;
+    --ot-color-diff-removed-alt: #E69F00;
     --ot-color-input-background: #1F2228;
     --ot-color-input-border: #3E4451;
     --ot-color-input-border-focus: #61AFEF;
@@ -236,6 +252,8 @@
   --ot-color-chart-codex: #61AFEF;
   --ot-color-chart-other: #C678DD;
   --ot-color-code-background: #3A3F4B;
+  --ot-color-diff-added-alt: #56B4E9;
+  --ot-color-diff-removed-alt: #E69F00;
   --ot-color-input-background: #1F2228;
   --ot-color-input-border: #3E4451;
   --ot-color-input-border-focus: #61AFEF;
@@ -260,6 +278,8 @@
   --ot-color-chart-codex: #056E94;
   --ot-color-chart-other: #5736BA;
   --ot-color-code-background: #E9E9E2;
+  --ot-color-diff-added-alt: #0072B2;
+  --ot-color-diff-removed-alt: #D55E00;
   --ot-color-input-background: #F8F8F2;
   --ot-color-input-border: #DDDDD5;
   --ot-color-input-border-focus: #5736BA;
@@ -283,6 +303,8 @@
     --ot-color-chart-codex: #8BE8FD;
     --ot-color-chart-other: #BF95F9;
     --ot-color-code-background: #3B3E4E;
+    --ot-color-diff-added-alt: #56B4E9;
+    --ot-color-diff-removed-alt: #E69F00;
     --ot-color-input-background: #21222C;
     --ot-color-input-border: #44475A;
     --ot-color-input-border-focus: #BF95F9;
@@ -306,6 +328,8 @@
   --ot-color-chart-codex: #8BE8FD;
   --ot-color-chart-other: #BF95F9;
   --ot-color-code-background: #3B3E4E;
+  --ot-color-diff-added-alt: #56B4E9;
+  --ot-color-diff-removed-alt: #E69F00;
   --ot-color-input-background: #21222C;
   --ot-color-input-border: #44475A;
   --ot-color-input-border-focus: #BF95F9;
@@ -330,6 +354,8 @@
   --ot-color-chart-codex: #5882AD;
   --ot-color-chart-other: #8A5C81;
   --ot-color-code-background: #E0E4EB;
+  --ot-color-diff-added-alt: #0072B2;
+  --ot-color-diff-removed-alt: #D55E00;
   --ot-color-input-background: #ECEFF4;
   --ot-color-input-border: #D1D7E0;
   --ot-color-input-border-focus: #5882AD;
@@ -353,6 +379,8 @@
     --ot-color-chart-codex: #87BFCF;
     --ot-color-chart-other: #B48EAD;
     --ot-color-code-background: #454D5F;
+    --ot-color-diff-added-alt: #56B4E9;
+    --ot-color-diff-removed-alt: #E69F00;
     --ot-color-input-background: #20242C;
     --ot-color-input-border: #454D5F;
     --ot-color-input-border-focus: #87BFCF;
@@ -376,6 +404,8 @@
   --ot-color-chart-codex: #87BFCF;
   --ot-color-chart-other: #B48EAD;
   --ot-color-code-background: #454D5F;
+  --ot-color-diff-added-alt: #56B4E9;
+  --ot-color-diff-removed-alt: #E69F00;
   --ot-color-input-background: #20242C;
   --ot-color-input-border: #454D5F;
   --ot-color-input-border-focus: #87BFCF;
@@ -400,6 +430,8 @@
   --ot-color-chart-codex: #315481;
   --ot-color-chart-other: #584A78;
   --ot-color-code-background: #CDCED6;
+  --ot-color-diff-added-alt: #0072B2;
+  --ot-color-diff-removed-alt: #D55E00;
   --ot-color-input-background: #D6D7DC;
   --ot-color-input-border: #C1C4CD;
   --ot-color-input-border-focus: #315481;
@@ -423,6 +455,8 @@
     --ot-color-chart-codex: #81A5F3;
     --ot-color-chart-other: #BE9FF4;
     --ot-color-code-background: #2B2D3B;
+    --ot-color-diff-added-alt: #56B4E9;
+    --ot-color-diff-removed-alt: #E69F00;
     --ot-color-input-background: #181925;
     --ot-color-input-border: #303141;
     --ot-color-input-border-focus: #81A5F3;
@@ -446,6 +480,8 @@
   --ot-color-chart-codex: #81A5F3;
   --ot-color-chart-other: #BE9FF4;
   --ot-color-code-background: #2B2D3B;
+  --ot-color-diff-added-alt: #56B4E9;
+  --ot-color-diff-removed-alt: #E69F00;
   --ot-color-input-background: #181925;
   --ot-color-input-border: #303141;
   --ot-color-input-border-focus: #81A5F3;
@@ -470,6 +506,8 @@
   --ot-color-chart-codex: #1F66F4;
   --ot-color-chart-other: #8839EF;
   --ot-color-code-background: #D3D6DE;
+  --ot-color-diff-added-alt: #0072B2;
+  --ot-color-diff-removed-alt: #D55E00;
   --ot-color-input-background: #EFF1F5;
   --ot-color-input-border: #BCC0CD;
   --ot-color-input-border-focus: #8839EF;
@@ -493,6 +531,8 @@
     --ot-color-chart-codex: #89B5FA;
     --ot-color-chart-other: #CAA6F7;
     --ot-color-code-background: #313244;
+    --ot-color-diff-added-alt: #56B4E9;
+    --ot-color-diff-removed-alt: #E69F00;
     --ot-color-input-background: #181825;
     --ot-color-input-border: #3C3D53;
     --ot-color-input-border-focus: #CAA6F7;
@@ -516,6 +556,8 @@
   --ot-color-chart-codex: #89B5FA;
   --ot-color-chart-other: #CAA6F7;
   --ot-color-code-background: #313244;
+  --ot-color-diff-added-alt: #56B4E9;
+  --ot-color-diff-removed-alt: #E69F00;
   --ot-color-input-background: #181825;
   --ot-color-input-border: #3C3D53;
   --ot-color-input-border-focus: #CAA6F7;
@@ -540,6 +582,8 @@
   --ot-color-chart-codex: #1B8398;
   --ot-color-chart-other: #6A47D1;
   --ot-color-code-background: #E9E9E2;
+  --ot-color-diff-added-alt: #0072B2;
+  --ot-color-diff-removed-alt: #D55E00;
   --ot-color-input-background: #F8F8F2;
   --ot-color-input-border: #DDDDD5;
   --ot-color-input-border-focus: #628321;
@@ -563,6 +607,8 @@
     --ot-color-chart-codex: #78DDF2;
     --ot-color-chart-other: #A385FF;
     --ot-color-code-background: #3A3B35;
+    --ot-color-diff-added-alt: #56B4E9;
+    --ot-color-diff-removed-alt: #E69F00;
     --ot-color-input-background: #23241E;
     --ot-color-input-border: #42443C;
     --ot-color-input-border-focus: #A9E236;
@@ -586,6 +632,8 @@
   --ot-color-chart-codex: #78DDF2;
   --ot-color-chart-other: #A385FF;
   --ot-color-code-background: #3A3B35;
+  --ot-color-diff-added-alt: #56B4E9;
+  --ot-color-diff-removed-alt: #E69F00;
   --ot-color-input-background: #23241E;
   --ot-color-input-border: #42443C;
   --ot-color-input-border-focus: #A9E236;
@@ -610,6 +658,8 @@
   --ot-color-chart-codex: #2586CB;
   --ot-color-chart-other: #D33682;
   --ot-color-code-background: #E6E0CB;
+  --ot-color-diff-added-alt: #0072B2;
+  --ot-color-diff-removed-alt: #D55E00;
   --ot-color-input-background: #FDF6E2;
   --ot-color-input-border: #DBD4BD;
   --ot-color-input-border-focus: #2586CB;
@@ -633,6 +683,8 @@
     --ot-color-chart-codex: #2586CB;
     --ot-color-chart-other: #D33682;
     --ot-color-code-background: #123E49;
+    --ot-color-diff-added-alt: #56B4E9;
+    --ot-color-diff-removed-alt: #E69F00;
     --ot-color-input-background: #002833;
     --ot-color-input-border: #144552;
     --ot-color-input-border-focus: #2586CB;
@@ -656,6 +708,8 @@
   --ot-color-chart-codex: #2586CB;
   --ot-color-chart-other: #D33682;
   --ot-color-code-background: #123E49;
+  --ot-color-diff-added-alt: #56B4E9;
+  --ot-color-diff-removed-alt: #E69F00;
   --ot-color-input-background: #002833;
   --ot-color-input-border: #144552;
   --ot-color-input-border-focus: #2586CB;
@@ -680,6 +734,8 @@
   --ot-color-chart-codex: #096CDC;
   --ot-color-chart-other: #804BDD;
   --ot-color-code-background: #F5F7FA;
+  --ot-color-diff-added-alt: #0072B2;
+  --ot-color-diff-removed-alt: #D55E00;
   --ot-color-input-background: #FFFFFF;
   --ot-color-input-border: #D8DEE4;
   --ot-color-input-border-focus: #096CDC;
@@ -703,6 +759,8 @@
     --ot-color-chart-codex: #318DF6;
     --ot-color-chart-other: #A172F3;
     --ot-color-code-background: #272D34;
+    --ot-color-diff-added-alt: #56B4E9;
+    --ot-color-diff-removed-alt: #E69F00;
     --ot-color-input-background: #0B0F14;
     --ot-color-input-border: #31373F;
     --ot-color-input-border-focus: #318DF6;
@@ -726,6 +784,8 @@
   --ot-color-chart-codex: #318DF6;
   --ot-color-chart-other: #A172F3;
   --ot-color-code-background: #272D34;
+  --ot-color-diff-added-alt: #56B4E9;
+  --ot-color-diff-removed-alt: #E69F00;
   --ot-color-input-background: #0B0F14;
   --ot-color-input-border: #31373F;
   --ot-color-input-border-focus: #318DF6;
@@ -750,6 +810,8 @@
   --ot-color-chart-codex: #468286;
   --ot-color-chart-other: #9C5481;
   --ot-color-code-background: #E7DDC6;
+  --ot-color-diff-added-alt: #0072B2;
+  --ot-color-diff-removed-alt: #D55E00;
   --ot-color-input-background: #FCF4D4;
   --ot-color-input-border: #D8CDB6;
   --ot-color-input-border-focus: #D7550F;
@@ -773,6 +835,8 @@
     --ot-color-chart-codex: #82A696;
     --ot-color-chart-other: #D189AB;
     --ot-color-code-background: #413C3A;
+    --ot-color-diff-added-alt: #56B4E9;
+    --ot-color-diff-removed-alt: #E69F00;
     --ot-color-input-background: #242424;
     --ot-color-input-border: #4D4542;
     --ot-color-input-border-focus: #FE721B;
@@ -796,6 +860,8 @@
   --ot-color-chart-codex: #82A696;
   --ot-color-chart-other: #D189AB;
   --ot-color-code-background: #413C3A;
+  --ot-color-diff-added-alt: #56B4E9;
+  --ot-color-diff-removed-alt: #E69F00;
   --ot-color-input-background: #242424;
   --ot-color-input-border: #4D4542;
   --ot-color-input-border-focus: #FE721B;
@@ -820,6 +886,8 @@
   --ot-color-chart-codex: #4670D2;
   --ot-color-chart-other: #6F4FBA;
   --ot-color-code-background: #E8EAEE;
+  --ot-color-diff-added-alt: #0072B2;
+  --ot-color-diff-removed-alt: #D55E00;
   --ot-color-input-background: #FAFAFA;
   --ot-color-input-border: #D9DCE3;
   --ot-color-input-border-focus: #4670D2;
@@ -843,6 +911,8 @@
     --ot-color-chart-codex: #85A9FF;
     --ot-color-chart-other: #CEA2EB;
     --ot-color-code-background: #172836;
+    --ot-color-diff-added-alt: #56B4E9;
+    --ot-color-diff-removed-alt: #E69F00;
     --ot-color-input-background: #011628;
     --ot-color-input-border: #1C3040;
     --ot-color-input-border-focus: #85A9FF;
@@ -866,6 +936,8 @@
   --ot-color-chart-codex: #85A9FF;
   --ot-color-chart-other: #CEA2EB;
   --ot-color-code-background: #172836;
+  --ot-color-diff-added-alt: #56B4E9;
+  --ot-color-diff-removed-alt: #E69F00;
   --ot-color-input-background: #011628;
   --ot-color-input-border: #1C3040;
   --ot-color-input-border-focus: #85A9FF;

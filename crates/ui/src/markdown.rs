@@ -20,6 +20,11 @@ use crate::table_copy::TableFrame;
 /// The resolved references of a document by id; a reference not in it is unresolved.
 type Refs<'a> = HashMap<&'a str, &'a ReferenceView>;
 
+/// Provided by the thread: a path a reply writes (in a code span or a relative link) opens in the
+/// thread's Files view (plan 01a29eaa).
+#[derive(Clone, Copy)]
+pub(crate) struct FileLinks;
+
 /// A parsed document. `references` are the plan and task ids in it that resolved to a known item
 /// (`PlanDetailView::references`); each draws as a link that sends `Intent::OpenReference`, and any
 /// other id stays the text it was written as. Chat and other callers pass none.
@@ -158,7 +163,24 @@ fn inline(inline: &Inline, refs: &Refs) -> Element {
         Inline::Emphasis { content } => rsx! { em { {inlines(content, refs)} } },
         Inline::Strong { content } => rsx! { strong { {inlines(content, refs)} } },
         Inline::Strikethrough { content } => rsx! { del { {inlines(content, refs)} } },
-        Inline::Code { text } => rsx! { code { "{text}" } },
+        Inline::Code { text } => {
+            if try_use_context::<FileLinks>().is_some() && ot_app_core::looks_like_path(text) {
+                let open = Intent::OpenFilePath { path: text.clone() };
+                rsx! {
+                    code {
+                        class: "md-file",
+                        role: "link",
+                        tabindex: "0",
+                        "data-file-path": "{text}",
+                        "data-tip": "Open in Files",
+                        onclick: move |_| send(open.clone()),
+                        "{text}"
+                    }
+                }
+            } else {
+                rsx! { code { "{text}" } }
+            }
+        }
         Inline::Link {
             url,
             title,
@@ -191,6 +213,21 @@ fn inline(inline: &Inline, refs: &Refs) -> Element {
                             event.prevent_default();
                             send(open.clone());
                         },
+                        {inlines(content, refs)}
+                    }
+                }
+            } else if try_use_context::<FileLinks>().is_some()
+                && (url.starts_with('/') || ot_app_core::looks_like_path(url))
+            {
+                // A path as a link: `[lib.rs](crates/x/src/lib.rs#L10)`.
+                let open = Intent::OpenFilePath { path: url.clone() };
+                rsx! {
+                    button {
+                        class: "md-ref md-file-link",
+                        r#type: "button",
+                        "data-file-path": "{url}",
+                        "data-tip": "Open in Files",
+                        onclick: move |_| send(open.clone()),
                         {inlines(content, refs)}
                     }
                 }

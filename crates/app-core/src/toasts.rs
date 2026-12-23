@@ -149,6 +149,10 @@ fn unapproved_sites(failure: &ClientFailure) -> Option<RepositoryId> {
     }
 }
 
+/// What a save panel resolves to: the place chosen, or `None` when it was cancelled.
+pub type SaveFuture =
+    std::pin::Pin<Box<dyn std::future::Future<Output = Option<std::path::PathBuf>> + Send>>;
+
 /// What a toast button does.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ToastAction {
@@ -156,6 +160,8 @@ pub enum ToastAction {
     Copy { text: String },
     /// Open `url` in the browser, only when [`ot_markdown::is_safe_link`] says so.
     OpenUrl { url: String },
+    /// Reveal `path` in the file manager (`Effect::RevealPath`).
+    Reveal { path: String },
     /// Open a screen.
     Navigate(ToastLink),
     /// Resend `intent`, only while `target` is the screen on top; otherwise it is refused and the
@@ -370,6 +376,16 @@ pub struct ToastView {
 /// `Effect::OpenUrl`. Every call must return quickly. With none set the driver logs and drops
 /// them.
 pub trait Platform: Send + Sync + 'static {
+    /// Ask where to save a copy of a file named `suggested_name`: a save panel, resolving to the
+    /// place chosen, or `None` when it was cancelled. `None` instead of a future: the platform has
+    /// no panel, and the copy goes to the Downloads folder.
+    fn save_file(&self, _suggested_name: &str) -> Option<SaveFuture> {
+        None
+    }
+    /// Offer the file at `path` to the system's share sheet (iOS). `false` when there is none.
+    fn share_file(&self, _path: &std::path::Path) -> bool {
+        false
+    }
     /// Put `text` on the system clipboard.
     fn copy_text(&self, text: &str);
     /// Put a PNG on the system clipboard, then report how it went with `Intent::ImageCopied`.

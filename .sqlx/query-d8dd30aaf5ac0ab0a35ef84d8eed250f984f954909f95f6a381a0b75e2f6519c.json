@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO chat_user_edits (chat_id, checkout_id, path, edited_at)\n             VALUES (?1, ?2, ?3, ?4)\n             ON CONFLICT (chat_id, checkout_id, path) DO UPDATE SET edited_at = excluded.edited_at",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "d8dd30aaf5ac0ab0a35ef84d8eed250f984f954909f95f6a381a0b75e2f6519c"
+}

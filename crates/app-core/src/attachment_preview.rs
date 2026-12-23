@@ -3,7 +3,7 @@
 //! the content, which waits in [`crate::attachments::AttachmentImages`]
 //! (`Controller::attachment_preview`) so no view carries a file's bytes.
 
-use ot_client::domain::AttachmentId;
+use ot_client::domain::{AttachmentId, ChatId, CheckoutId};
 
 use crate::client::ClientFailure;
 use crate::effect::Effect;
@@ -12,6 +12,13 @@ use crate::effect::Effect;
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
     Open(AttachmentId),
+    /// A file of a thread's checkout, from the Files view (plan 01a29eaa): read through
+    /// `chat.files.bytes`, previewed as an attachment is.
+    OpenFile {
+        chat_id: ChatId,
+        checkout_id: CheckoutId,
+        path: String,
+    },
     Close,
     /// Markdown's source (`true`) or rendered form.
     Source(bool),
@@ -65,7 +72,10 @@ pub struct AttachmentPreviewView {
 
 #[derive(Debug)]
 struct Open {
-    id: AttachmentId,
+    /// The attachment; `None` for a file of a checkout, which cannot be copied out or marked up.
+    id: Option<AttachmentId>,
+    /// Where the content waits in the cache (`AttachmentPreviewView::id`).
+    key: String,
     loaded: Option<Loaded>,
     error: Option<String>,
     source: bool,
@@ -84,7 +94,8 @@ impl AttachmentPreview {
             Event::Open(id) => {
                 self.generation += 1;
                 self.open = Some(Open {
-                    id,
+                    id: Some(id),
+                    key: id.to_string(),
                     loaded: None,
                     error: None,
                     source: false,
@@ -94,6 +105,28 @@ impl AttachmentPreview {
                     id,
                 }];
             }
+            Event::OpenFile {
+                chat_id,
+                checkout_id,
+                path,
+            } => {
+                self.generation += 1;
+                let key = format!("file:{checkout_id}:{path}");
+                self.open = Some(Open {
+                    id: None,
+                    key: key.clone(),
+                    loaded: None,
+                    error: None,
+                    source: false,
+                });
+                return vec![Effect::LoadFilePreview {
+                    generation: self.generation,
+                    key,
+                    chat_id,
+                    checkout_id,
+                    path,
+                }];
+            }
             Event::Close => self.open = None,
             Event::Source(source) => {
                 if let Some(open) = &mut self.open {
@@ -101,12 +134,11 @@ impl AttachmentPreview {
                 }
             }
             Event::External { reveal } => {
-                if let Some(open) = &mut self.open {
+                if let Some(open) = &mut self.open
+                    && let Some(id) = open.id
+                {
                     open.error = None;
-                    return vec![Effect::OpenAttachment {
-                        id: open.id,
-                        reveal,
-                    }];
+                    return vec![Effect::OpenAttachment { id, reveal }];
                 }
             }
             Event::Loaded { generation, result } => {
@@ -135,7 +167,7 @@ impl AttachmentPreview {
         let open = self.open.as_ref()?;
         let loaded = open.loaded.as_ref();
         Some(AttachmentPreviewView {
-            id: open.id.to_string(),
+            id: open.key.clone(),
             title: loaded.map_or_else(|| "Attachment".to_owned(), |l| l.file_name.clone()),
             detail: loaded.map(|l| l.detail.clone()).unwrap_or_default(),
             loading: loaded.is_none() && open.error.is_none(),
@@ -143,7 +175,7 @@ impl AttachmentPreview {
             note: loaded.and_then(|l| l.note.clone()),
             can_show_source: loaded.is_some_and(|l| l.markdown),
             show_source: open.source,
-            can_open: cfg!(target_os = "macos") && loaded.is_some(),
+            can_open: cfg!(target_os = "macos") && loaded.is_some() && open.id.is_some(),
             // The composer knows: the app fills these in.
             can_mark_up: false,
             can_revert: false,

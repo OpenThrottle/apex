@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 
-use ot_domain::{ChatPullRequest, CheckoutId, RepositoryId};
+use ot_domain::{ChatPullRequest, ChatTurnId, CheckoutId, RepositoryId};
 use serde::{Deserialize, Serialize};
 
 /// What a chat's changes are measured against.
@@ -17,14 +17,53 @@ pub enum ChangesBase {
     /// default branch. The default.
     #[default]
     MergeBase,
+    /// What one turn changed: its start snapshot against its end snapshot, or against the working
+    /// tree while the turn is still running. A turn whose snapshot is no longer kept shows no
+    /// files and a [`RepoDiff::note`]. Review marks display but are not recorded for it.
+    #[serde(rename_all = "camelCase")]
+    Turn { turn_id: ChatTurnId },
+}
+
+/// Which history `chat.commits` listed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CommitsScope {
+    /// The branch's own commits: those after its merge base with the default branch.
+    Branch,
+    /// The newest commits of the checkout's `HEAD`: it is on the default branch.
+    History,
+}
+
+/// One commit of [`ChatCommits`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatCommit {
+    pub sha: String,
+    pub subject: String,
+    /// Seconds since the epoch.
+    pub committed_at: i64,
+}
+
+/// A checkout's commits (`chat.commits`), newest first.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatCommits {
+    pub scope: CommitsScope,
+    /// The default branch the scope was measured against.
+    pub default_branch: String,
+    pub commits: Vec<ChatCommit>,
 }
 
 /// A chat's changes: one group per target checkout, in target order, each followed by one group per
 /// checked-out submodule inside it (a submodule is a repository of its own: decision 6).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChatChanges {
     pub groups: Vec<RepoChanges>,
+    /// The chat's turns that still have a snapshot, newest first: the ones
+    /// [`ChangesBase::Turn`] can diff.
+    #[serde(default)]
+    pub snapshot_turns: Vec<ChatTurnId>,
 }
 
 /// One checkout's changes.

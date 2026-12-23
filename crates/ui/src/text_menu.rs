@@ -13,8 +13,8 @@ use ot_app_core::text_menu::{TextAction, TextLink, TextMenuItem, TextTarget, tex
 use crate::common::send;
 use crate::open_in_tab::{ContextMenu, return_focus};
 
-/// The document's listener. It sends `[selection, href, linkText, x, y]`, an absent selection or
-/// link as `""`.
+/// The document's listener. It sends `[selection, href, linkText, x, y, filePath]`, an absent
+/// selection, link or file path as `""`.
 ///
 /// `WebKit` selects the word (or link) under a right-click before `contextmenu` fires, so what was
 /// selected is read at `mousedown`: on a link only that counts, or every link would offer Copy.
@@ -36,13 +36,16 @@ const selectionAt = (x, y) => {
   }
   return '';
 };
-const linkOf = (el) => el && el.closest('a[href]');
+// A link, or a path in a reply (a code span or a link to a file, which offers Download).
+const linkOf = (el) => el && el.closest('a[href], [data-file-path]');
 // Focusing a menu item clears the page's selection: it is put back, so what Copy takes stays lit.
 let kept = [];
 const send = (selection, link, x, y) => {
   const s = window.getSelection();
   kept = selection ? Array.from({ length: s.rangeCount }, (_, i) => s.getRangeAt(i).cloneRange()) : [];
-  dioxus.send([selection, link ? link.getAttribute('href') : '', link ? link.textContent : '', x, y]);
+  const file = link ? link.getAttribute('data-file-path') || '' : '';
+  const href = link && !file ? link.getAttribute('href') || '' : '';
+  dioxus.send([selection, href, link ? link.textContent : '', x, y, file]);
 };
 document.addEventListener('focusin', (event) => {
   if (!kept.length || !event.target.closest || !event.target.closest('.context-menu')) return;
@@ -115,12 +118,14 @@ pub(crate) fn TextMenuHost() -> Element {
     let mut menu = use_signal(|| None::<OpenTextMenu>);
     use_future(move || async move {
         let mut listener = document::eval(TEXT_LISTENER);
-        while let Ok((selection, href, text, x, y)) =
-            listener.recv::<(String, String, String, f64, f64)>().await
+        while let Ok((selection, href, text, x, y, file)) = listener
+            .recv::<(String, String, String, f64, f64, String)>()
+            .await
         {
             let target = TextTarget {
                 selection: (!selection.is_empty()).then_some(selection),
                 link: (!href.is_empty()).then_some(TextLink { href, text }),
+                file: (!file.is_empty()).then_some(file),
             };
             // Asked only for a link: the answer comes from the system.
             let status = target

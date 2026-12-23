@@ -1494,6 +1494,51 @@ impl ComposerScreen {
         }]
     }
 
+    /// How diffs are drawn on this device.
+    pub(crate) const fn diff_options(&self) -> crate::diff_options::DiffOptions {
+        self.prefs.diff_options()
+    }
+
+    /// Remember the diff display options; the effect saves the file.
+    pub(crate) fn remember_diff_options(
+        &mut self,
+        options: crate::diff_options::DiffOptions,
+    ) -> Vec<Effect> {
+        self.prefs.set_diff_options(options);
+        vec![Effect::SaveChatPrefs {
+            prefs: self.prefs.clone(),
+        }]
+    }
+
+    /// The Files view lists gitignored files on this device.
+    pub(crate) const fn files_show_ignored(&self) -> bool {
+        self.prefs.files_show_ignored
+    }
+
+    /// Remember the Files view's "Show ignored files"; the effect saves the file.
+    pub(crate) fn remember_files_show_ignored(&mut self, show: bool) -> Vec<Effect> {
+        self.prefs.set_files_show_ignored(show);
+        vec![Effect::SaveChatPrefs {
+            prefs: self.prefs.clone(),
+        }]
+    }
+
+    /// A finished turn that edited files opens the Changes view on this device.
+    pub(crate) const fn auto_open_changes(&self) -> bool {
+        self.prefs.auto_open_changes
+    }
+
+    /// Remember the auto-open choice; the effect saves the file.
+    pub(crate) fn remember_auto_open_changes(&mut self, on: bool) -> Vec<Effect> {
+        if self.prefs.auto_open_changes == on {
+            return Vec::new();
+        }
+        self.prefs.set_auto_open_changes(on);
+        vec![Effect::SaveChatPrefs {
+            prefs: self.prefs.clone(),
+        }]
+    }
+
     /// How much of a thread a screen reader is told.
     pub(crate) fn announcements(&self) -> AnnouncementLevel {
         self.prefs.announcements
@@ -8001,6 +8046,9 @@ mod tests {
             repository: None,
             line_text: "log();".to_owned(),
             comment: "Why?".to_owned(),
+            commit: None,
+            end_line: None,
+            in_file: false,
         }
     }
 

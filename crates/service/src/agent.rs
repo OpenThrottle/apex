@@ -68,6 +68,8 @@ pub(crate) const AGENT_READ: &[&str] = &[
     "chat.turns",
     // A chat's changes and its rewind preview (OT plan a2a61f62) only read.
     "chat.changes",
+    "chat.commitChanges",
+    "chat.commits",
     "chat.rewindPreview",
     // A repository's loop commands setting and what its committed file offers are read only;
     // setting, approving and withdrawing stay the user's (`loopCommands.set` and the rest).
@@ -308,6 +310,11 @@ pub(crate) const AGENT_DENIED: &[&str] = &[
     "chat.addRepositories",
     // "Looked at" is the user's own mark; an agent never sets it.
     "chat.changes.mark",
+    // The Files view is the user's (plan 01a29eaa); an agent has the files themselves.
+    "chat.files.bytes",
+    "chat.files.list",
+    "chat.files.read",
+    "chat.files.write",
     "chat.changes.unmark",
     "chat.app.callTool",
     "chat.app.resolve",

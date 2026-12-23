@@ -172,6 +172,16 @@ pub struct TaskPanel {
 }
 
 impl TaskPanel {
+    /// The device's diff display options, for the review this panel shows.
+    pub fn use_diff_options(&mut self, options: crate::diff_options::DiffOptions) {
+        self.changes.use_options(options);
+    }
+
+    /// New diff display options while the panel is up: hiding whitespace reads the commit again.
+    pub fn set_diff_options(&mut self, options: crate::diff_options::DiffOptions) -> Vec<Effect> {
+        self.changes.set_options(options)
+    }
+
     /// A task came on screen: forget what the last one loaded and read this one's.
     pub fn open(&mut self, plan_id: PlanId, task_id: TaskId) -> Vec<Effect> {
         if self.task != Some((plan_id, task_id)) {

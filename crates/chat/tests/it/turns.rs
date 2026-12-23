@@ -3591,3 +3591,70 @@ async fn a_restart_mid_goal_never_starts_a_second_turn() -> anyhow::Result<()> {
     assert_eq!(h.store.list_chat_turns(chat.id).await?.len(), 1);
     h.stop(worker).await
 }
+
+/// A message that quotes or comments on a file the user also edited: the edited-files line comes
+/// first, once, and the chips' text follows it untouched.
+#[tokio::test]
+async fn the_edited_files_line_comes_before_a_quote_of_the_same_file() -> anyhow::Result<()> {
+    let h = Harness::new(Vec::new(), Duration::from_secs(30)).await?;
+    let worker = h.start_worker();
+    let chat = h.stub_chat().await?;
+    let first = h.send(&chat, "hello").await?;
+    h.wait_status(first.id, TurnStatus::Completed).await?;
+
+    let checkout = ot_store::domain::CheckoutId::new_v7();
+    h.store
+        .record_chat_user_edit(chat.id, checkout, "src/a.rs")
+        .await?;
+    let message = "[Quote 1] why?\n\n[Quote 1] The user quoted these lines of src/a.rs:3-4:\n> x";
+    let second = h.send(&chat, message).await?;
+    h.wait_status(second.id, TurnStatus::Completed).await?;
+
+    let requests = h.stub.requests.lock().expect("requests").clone();
+    let edited = "The user edited these files since your last turn: src/a.rs";
+    assert_eq!(requests[1].prompt, format!("{edited}\n\n{message}"));
+    assert_eq!(requests[1].prompt.matches(edited).count(), 1);
+    worker.abort();
+    Ok(())
+}
+
+/// Files the user saved in the Files view are told to the agent once, ahead of the next prompt,
+/// whatever the driver; the transcript's prompt stays as typed (plan 01a29eaa, decision 12).
+#[tokio::test]
+async fn the_agent_hears_once_of_the_files_the_user_edited() -> anyhow::Result<()> {
+    let h = Harness::new(Vec::new(), Duration::from_secs(30)).await?;
+    let worker = h.start_worker();
+    let chat = h.stub_chat().await?;
+    let first = h.send(&chat, "hello").await?;
+    h.wait_status(first.id, TurnStatus::Completed).await?;
+
+    let checkout = ot_store::domain::CheckoutId::new_v7();
+    h.store
+        .record_chat_user_edit(chat.id, checkout, "src/b.rs")
+        .await?;
+    h.store
+        .record_chat_user_edit(chat.id, checkout, "a.rs")
+        .await?;
+    h.store
+        .record_chat_user_edit(chat.id, checkout, "a.rs")
+        .await?;
+    let second = h.send(&chat, "now what").await?;
+    h.wait_status(second.id, TurnStatus::Completed).await?;
+    let third = h.send(&chat, "and then").await?;
+    h.wait_status(third.id, TurnStatus::Completed).await?;
+
+    let requests = h.stub.requests.lock().expect("requests").clone();
+    assert_eq!(requests[0].prompt, "hello");
+    assert!(
+        requests[1].prompt.starts_with(
+            "The user edited these files since your last turn: src/b.rs, a.rs\n\nnow what"
+        ) || requests[1].prompt.starts_with(
+            "The user edited these files since your last turn: a.rs, src/b.rs\n\nnow what"
+        ),
+        "{}",
+        requests[1].prompt
+    );
+    assert_eq!(requests[2].prompt, "and then");
+    worker.abort();
+    Ok(())
+}

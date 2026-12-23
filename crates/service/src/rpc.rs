@@ -2082,8 +2082,9 @@ impl OtApiServer for Service {
         &self,
         id: TaskId,
         sha: Option<String>,
+        ignore_whitespace: Option<bool>,
     ) -> RpcResult<ot_api::TaskChanges> {
-        Self::task_changes(self, id, sha).await
+        Self::task_changes(self, id, sha, ignore_whitespace.unwrap_or(false)).await
     }
 
     async fn task_review_get(&self, task_id: TaskId) -> RpcResult<ot_api::TaskReview> {
@@ -5190,8 +5191,86 @@ impl OtApiServer for Service {
         &self,
         chat_id: ChatId,
         base: Option<ot_api::ChangesBase>,
+        ignore_whitespace: Option<bool>,
     ) -> RpcResult<ot_api::ChatChanges> {
-        Self::chat_changes(self, chat_id, base).await
+        Self::chat_changes_ws(self, chat_id, base, ignore_whitespace.unwrap_or(false)).await
+    }
+
+    async fn chat_commits(
+        &self,
+        chat_id: ChatId,
+        checkout_id: CheckoutId,
+        limit: Option<u32>,
+    ) -> RpcResult<ot_api::ChatCommits> {
+        Self::chat_commits(self, chat_id, checkout_id, limit).await
+    }
+
+    async fn chat_commit_changes(
+        &self,
+        chat_id: ChatId,
+        checkout_id: CheckoutId,
+        sha: String,
+        ignore_whitespace: Option<bool>,
+    ) -> RpcResult<ot_api::RepoDiff> {
+        Self::chat_commit_changes(
+            self,
+            chat_id,
+            checkout_id,
+            &sha,
+            ignore_whitespace.unwrap_or(false),
+        )
+        .await
+    }
+
+    async fn chat_files_list(
+        &self,
+        chat_id: ChatId,
+        checkout_id: CheckoutId,
+        dir: Option<String>,
+        show_ignored: bool,
+    ) -> RpcResult<ot_api::ChatFileList> {
+        self.chat_files_list_now(chat_id, checkout_id, dir, show_ignored)
+            .await
+    }
+
+    async fn chat_files_read(
+        &self,
+        chat_id: ChatId,
+        checkout_id: CheckoutId,
+        path: String,
+    ) -> RpcResult<ot_api::ChatFileContent> {
+        self.chat_files_read_now(chat_id, checkout_id, path).await
+    }
+
+    async fn chat_files_write(
+        &self,
+        chat_id: ChatId,
+        checkout_id: CheckoutId,
+        path: String,
+        text: String,
+        fingerprint: String,
+        overwrite: Option<bool>,
+    ) -> RpcResult<ot_api::ChatFileWritten> {
+        self.chat_files_write_now(
+            chat_id,
+            checkout_id,
+            path,
+            text,
+            fingerprint,
+            overwrite.unwrap_or(false),
+        )
+        .await
+    }
+
+    async fn chat_files_bytes(
+        &self,
+        chat_id: ChatId,
+        checkout_id: CheckoutId,
+        path: String,
+        offset: u64,
+    ) -> RpcResult<ot_api::ChatFileChunk> {
+        self.chat_files_bytes_now(chat_id, checkout_id, path, offset)
+            .await
     }
 
     async fn chat_changes_mark(

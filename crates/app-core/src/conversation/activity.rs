@@ -203,6 +203,9 @@ pub struct StepFileView {
     pub label: String,
     /// "Open diff of src/lib.rs".
     pub accessible_label: String,
+    /// The turn that wrote it, when that turn still has a snapshot: the diff opens on what the
+    /// turn changed (`ChangesInput::RevealPath`'s `turn_id`), not on the branch.
+    pub turn_id: Option<String>,
 }
 
 /// One thought or tool call of a turn.

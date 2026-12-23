@@ -12,6 +12,7 @@ use ot_client::domain::{
 };
 use ot_client::{TaskChanges, TaskReview};
 
+use crate::changes_find::{ChangesFind, FindMatch};
 use crate::chat_changes::{
     ChangesInput, ChangesReviewView, DiffHunkView, DiffLineKindView, DiffLineView, LineCommentView,
     ReviewCommentView, ReviewProgressView, ReviewRepositoryView, ReviewSelectedView,
@@ -19,6 +20,7 @@ use crate::chat_changes::{
 };
 use crate::client::ClientFailure;
 use crate::common::{IN_REVIEW, Tone, count_of};
+use crate::diff_options::DiffOptions;
 use crate::effect::Effect;
 use crate::stepper::StepDirection;
 use crate::toasts::Toast;
@@ -164,6 +166,10 @@ pub struct TaskChangesModel {
     saving: bool,
     /// The review is being sent or approved.
     acting: bool,
+    /// How diffs are drawn on this device; hiding whitespace is asked of the daemon.
+    options: DiffOptions,
+    /// Find in diff (⌘F).
+    find: ChangesFind,
 }
 
 /// Which side of the diff a line is on, and its number there.
@@ -183,8 +189,26 @@ impl TaskChangesModel {
         *self = Self {
             task: Some(task),
             generation: self.generation + 1,
+            options: self.options,
             ..Self::default()
         };
+    }
+
+    /// Take the device's diff display options without reading anything: a task's changes are
+    /// read when it opens.
+    pub(crate) const fn use_options(&mut self, options: DiffOptions) {
+        self.options = options;
+    }
+
+    /// Take the options and, when hiding whitespace changed, read the commit again.
+    pub(crate) fn set_options(&mut self, options: DiffOptions) -> Vec<Effect> {
+        let refetch = options.hide_whitespace != self.options.hide_whitespace;
+        self.options = options;
+        if refetch && self.loaded.is_some() {
+            self.load()
+        } else {
+            Vec::new()
+        }
     }
 
     /// Read the commits, the diff and the comments again.
@@ -203,6 +227,7 @@ impl TaskChangesModel {
         vec![Effect::LoadTaskChanges {
             task_id,
             sha,
+            ignore_whitespace: self.options.hide_whitespace,
             generation: self.generation,
         }]
     }
@@ -376,6 +401,15 @@ impl TaskChangesModel {
     }
 
     fn review_input(&mut self, input: ChangesInput) -> Vec<Effect> {
+        let mut find = std::mem::take(&mut self.find);
+        let handled = find.handle(&input, &|query| self.find_in(query));
+        self.find = find;
+        if let Some(show) = handled {
+            if let Some((_, path)) = show {
+                self.selected = Some(path);
+            }
+            return Vec::new();
+        }
         match input {
             ChangesInput::SelectFile { path, .. } => self.selected = Some(path),
             ChangesInput::StepFile { direction } => {
@@ -476,6 +510,18 @@ impl TaskChangesModel {
         self.loaded
             .as_ref()
             .map_or_else(Vec::new, |l| review_paths(&l.diff.files))
+    }
+
+    /// Every match of `query` in the loaded files, in the order the review lists them.
+    fn find_in(&self, query: &str) -> Vec<FindMatch> {
+        let Some(loaded) = &self.loaded else {
+            return Vec::new();
+        };
+        let files = self.order().into_iter().filter_map(|path| {
+            let file = loaded.diff.files.iter().find(|f| f.path == path)?;
+            Some((KEY, file))
+        });
+        crate::changes_find::find_matches(query, files)
     }
 
     fn shown_path(&self, order: &[String]) -> Option<String> {
@@ -617,6 +663,11 @@ impl TaskChangesModel {
     fn review_view(&self, changes: &TaskChanges, sha: &str) -> ChangesReviewView {
         let order = self.order();
         let shown = self.shown_path(&order);
+        let found = if self.find.is_open() {
+            self.find_in(self.find.query())
+        } else {
+            Vec::new()
+        };
         let files: Vec<_> = changes
             .diff
             .files
@@ -633,6 +684,7 @@ impl TaskChangesModel {
                 .map(|pick| (pick.hunk, pick.line));
             let mut hunks = hunk_views(&file.hunks, picked);
             self.annotate(&mut hunks, sha, path);
+            let path_find = self.find.mark(&found, KEY, path, &mut hunks);
             Some(ReviewSelectedView {
                 key: KEY.to_owned(),
                 path: path.clone(),
@@ -652,10 +704,14 @@ impl TaskChangesModel {
                 mark_shortcut: String::new(),
                 can_mark: false,
                 comment: self.comment_view(path),
+                path_find,
+                find_opened: self.find.opened(KEY, path),
             })
         });
         ChangesReviewView {
             tabs: Vec::new(),
+            turn_picks: Vec::new(),
+            commits: None,
             repositories: vec![ReviewRepositoryView {
                 key: KEY.to_owned(),
                 name: String::new(),
@@ -672,6 +728,8 @@ impl TaskChangesModel {
             }],
             selected,
             progress: ReviewProgressView::default(),
+            options: self.options,
+            find: self.find.view(&found),
         }
     }
 

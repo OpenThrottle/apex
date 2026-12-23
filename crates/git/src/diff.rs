@@ -27,6 +27,10 @@ pub enum DiffBase {
     /// when that ref exists, else the local branch. When neither resolves, `HEAD` is used and
     /// [`Diff::note`] says so.
     MergeBase { default_branch: String },
+    /// One revision against another (two snapshot commits, say), or against the working tree when
+    /// `to` is `None`. Untracked files are read only for the working-tree case: a snapshot's tree
+    /// already holds them. A revision that does not resolve is an error.
+    Trees { from: String, to: Option<String> },
 }
 
 /// What a diff line is.
@@ -110,6 +114,21 @@ pub async fn diff(
     base: &DiffBase,
     cancel: &CancellationToken,
 ) -> Result<Diff, GitError> {
+    diff_ignoring(git, dir, base, false, cancel).await
+}
+
+/// [`diff`], optionally ignoring whitespace (`git diff -w`): a file whose only change is
+/// whitespace has no hunks and is left out of the list. An untracked file is still an addition.
+///
+/// # Errors
+/// As [`diff`].
+pub async fn diff_ignoring(
+    git: &Git,
+    dir: &Path,
+    base: &DiffBase,
+    ignore_whitespace: bool,
+    cancel: &CancellationToken,
+) -> Result<Diff, GitError> {
     diff_with(
         git,
         dir,
@@ -118,6 +137,7 @@ pub async fn diff(
             lines: MAX_DIFF_LINES,
             untracked_bytes: MAX_UNTRACKED_BYTES,
         },
+        ignore_whitespace,
         cancel,
     )
     .await
@@ -128,6 +148,7 @@ async fn diff_with(
     dir: &Path,
     base: &DiffBase,
     limits: Limits,
+    ignore_whitespace: bool,
     cancel: &CancellationToken,
 ) -> Result<Diff, GitError> {
     let top = crate::inspect::toplevel(git, dir, cancel)
@@ -138,12 +159,46 @@ async fn diff_with(
                 dir.display()
             ))
         })?;
-    let (base_ref, note) = resolve_base(git, &top, base, cancel).await?;
     let mut budget = Budget {
         remaining: limits.lines,
         truncated: false,
     };
-    let mut files = tracked_files(git, &top, &[&base_ref], &mut budget, cancel).await?;
+    let (base_ref, note) = if let DiffBase::Trees { from, to } = base {
+        for rev in std::iter::once(from).chain(to) {
+            if !resolves(git, &top, rev, cancel).await {
+                return Err(GitError::Failed(format!("{rev} is not in this repository")));
+            }
+        }
+        if let Some(to) = to {
+            let files = tracked_files(
+                git,
+                &top,
+                &[from, to],
+                ignore_whitespace,
+                &mut budget,
+                cancel,
+            )
+            .await?;
+            return Ok(Diff {
+                base_ref: from.clone(),
+                files,
+                truncated: budget.truncated,
+                note: None,
+            });
+        }
+        (from.clone(), None)
+    } else {
+        resolve_base(git, &top, base, cancel).await?
+    };
+    let mut files = tracked_files(
+        git,
+        &top,
+        &[&base_ref],
+        ignore_whitespace,
+        &mut budget,
+        cancel,
+    )
+    .await?;
 
     let untracked = git
         .run(
@@ -192,6 +247,20 @@ pub async fn diff_commit(
     sha: &str,
     cancel: &CancellationToken,
 ) -> Result<Diff, GitError> {
+    diff_commit_ignoring(git, dir, sha, false, cancel).await
+}
+
+/// [`diff_commit`], optionally ignoring whitespace (see [`diff_ignoring`]).
+///
+/// # Errors
+/// As [`diff_commit`].
+pub async fn diff_commit_ignoring(
+    git: &Git,
+    dir: &Path,
+    sha: &str,
+    ignore_whitespace: bool,
+    cancel: &CancellationToken,
+) -> Result<Diff, GitError> {
     let verify = async |rev: String| {
         let found = git
             .output(
@@ -214,7 +283,15 @@ pub async fn diff_commit(
         remaining: MAX_DIFF_LINES,
         truncated: false,
     };
-    let files = tracked_files(git, dir, &[&base_ref, &commit], &mut budget, cancel).await?;
+    let files = tracked_files(
+        git,
+        dir,
+        &[&base_ref, &commit],
+        ignore_whitespace,
+        &mut budget,
+        cancel,
+    )
+    .await?;
     Ok(Diff {
         base_ref,
         files,
@@ -229,6 +306,7 @@ async fn tracked_files(
     git: &Git,
     dir: &Path,
     revs: &[&str],
+    ignore_whitespace: bool,
     budget: &mut Budget,
     cancel: &CancellationToken,
 ) -> Result<Vec<FileDiff>, GitError> {
@@ -257,6 +335,11 @@ async fn tracked_files(
         "--dst-prefix=b/",
     ];
     for args in [&mut raw_args, &mut patch_args] {
+        if ignore_whitespace {
+            // After the `diff` word, before the revisions.
+            let at = args.iter().position(|a| *a == "diff").map_or(0, |i| i + 1);
+            args.insert(at, "-w");
+        }
         args.extend(revs);
         args.push("--");
     }
@@ -308,8 +391,10 @@ async fn resolve_base(
             Some("the repository has no commits yet; compared against an empty tree".to_owned()),
         ));
     }
-    let DiffBase::MergeBase { default_branch } = base else {
-        return Ok(("HEAD".to_owned(), None));
+    let default_branch = match base {
+        DiffBase::Head => return Ok(("HEAD".to_owned(), None)),
+        DiffBase::Trees { from, .. } => return Ok((from.clone(), None)),
+        DiffBase::MergeBase { default_branch } => default_branch,
     };
     let candidates = [
         format!("refs/remotes/origin/{default_branch}"),
@@ -634,6 +719,65 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn two_trees_show_an_edit_an_add_a_delete_and_a_rename() {
+        let dir = repo();
+        let p = dir.path();
+        let rev = |rev: &str| {
+            let out = std::process::Command::new("git")
+                .arg("-C")
+                .arg(p)
+                .args(["rev-parse", rev])
+                .output()
+                .expect("git");
+            String::from_utf8_lossy(&out.stdout).trim().to_owned()
+        };
+        let body = "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\n";
+        write(p, "edit", "a\nb\n");
+        write(p, "gone", "bye\n");
+        write(p, "old-name", body);
+        sh(p, &["add", "-A"]);
+        sh(p, &["commit", "-q", "-m", "from"]);
+        let from = rev("HEAD");
+        write(p, "edit", "a\nB\n");
+        write(p, "new", "n\n");
+        sh(p, &["rm", "-q", "gone"]);
+        sh(p, &["mv", "old-name", "new-name"]);
+        sh(p, &["add", "-A"]);
+        sh(p, &["commit", "-q", "-m", "to"]);
+        let to = rev("HEAD");
+        write(p, "dirty", "untracked\n");
+
+        let trees = DiffBase::Trees {
+            from: from.clone(),
+            to: Some(to),
+        };
+        let d = run(p, &trees).await;
+        assert_eq!(d.base_ref, from);
+        assert_eq!(file(&d, "edit").kind, ChangeKind::Modified);
+        assert_eq!(file(&d, "new").kind, ChangeKind::Added);
+        assert_eq!(file(&d, "gone").kind, ChangeKind::Deleted);
+        let renamed = file(&d, "new-name");
+        assert_eq!(renamed.kind, ChangeKind::Renamed);
+        assert_eq!(renamed.original_path.as_deref(), Some("old-name"));
+        assert!(d.files.iter().all(|f| f.path != "dirty"), "{:?}", d.files);
+
+        // Against the working tree, untracked files count.
+        let live = run(p, &DiffBase::Trees { from, to: None }).await;
+        assert_eq!(file(&live, "dirty").kind, ChangeKind::Added);
+        let missing = diff(
+            &Git::new("git"),
+            p,
+            &DiffBase::Trees {
+                from: "0".repeat(40),
+                to: None,
+            },
+            &CancellationToken::new(),
+        )
+        .await;
+        assert!(missing.is_err());
+    }
+
+    #[tokio::test]
     async fn a_commits_diff_is_against_its_parent_and_ignores_the_working_tree() {
         let dir = repo();
         let p = dir.path();
@@ -921,6 +1065,33 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn ignoring_whitespace_drops_a_whitespace_only_change() {
+        let dir = repo();
+        let p = dir.path();
+        write(p, "ws", "a\n b\nc\n");
+        write(p, "real", "x\n");
+        sh(p, &["add", "-A"]);
+        sh(p, &["commit", "-q", "-m", "base"]);
+        write(p, "ws", "a\n      b\nc\n");
+        write(p, "real", "x\ny\n");
+        let git = Git::new("git");
+        let cancel = CancellationToken::new();
+        let plain = diff_ignoring(&git, p, &DiffBase::Head, false, &cancel)
+            .await
+            .expect("diff");
+        assert_eq!(file(&plain, "ws").hunks.len(), 1);
+        let quiet = diff_ignoring(&git, p, &DiffBase::Head, true, &cancel)
+            .await
+            .expect("diff");
+        assert!(
+            quiet.files.iter().all(|f| f.path != "ws"),
+            "{:?}",
+            quiet.files
+        );
+        assert_eq!(file(&quiet, "real").hunks.len(), 1);
+    }
+
+    #[tokio::test]
     async fn output_past_the_budget_is_truncated_but_files_stay_listed() {
         let dir = repo();
         let p = dir.path();
@@ -936,6 +1107,7 @@ mod tests {
                 lines: 60,
                 untracked_bytes: 1000,
             },
+            false,
             &CancellationToken::new(),
         )
         .await

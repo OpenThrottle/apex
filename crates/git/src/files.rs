@@ -41,6 +41,34 @@ pub async fn list_files(
     Ok(parse(&out, limit))
 }
 
+/// The untracked paths git ignores in the checkout at `dir`, relative to it: an ignored folder is
+/// listed once, with a trailing `/`, and not by its contents.
+pub async fn ignored_paths(
+    git: &Git,
+    dir: &Path,
+    cancel: &CancellationToken,
+) -> Result<Vec<String>, GitError> {
+    let out = git
+        .run(
+            dir,
+            &[
+                "ls-files",
+                "--others",
+                "--ignored",
+                "--exclude-standard",
+                "--directory",
+                "-z",
+            ],
+            cancel,
+        )
+        .await?;
+    Ok(out
+        .split('\0')
+        .filter(|p| !p.is_empty())
+        .map(str::to_owned)
+        .collect())
+}
+
 fn parse(out: &str, limit: usize) -> FileList {
     let mut paths: Vec<String> = out
         .split('\0')

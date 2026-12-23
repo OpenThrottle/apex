@@ -1058,9 +1058,11 @@ fn expand(raw: &str, shot_dir: &std::path::Path) -> Result<Vec<(String, Step)>, 
                 "browser" => ThreadPane::Browser,
                 "split" => SidePane::Changes.split(),
                 "browsersplit" => SidePane::Browser.split(),
+                "files" => ThreadPane::Files,
+                "filessplit" => SidePane::Files.split(),
                 _ => {
                     return Err(format!(
-                        "`{raw}`: show chat, changes, browser, split or browsersplit"
+                        "`{raw}`: show chat, changes, browser, split, browsersplit, files or filessplit"
                     ));
                 }
             };
@@ -1878,6 +1880,128 @@ fn expand(raw: &str, shot_dir: &std::path::Path) -> Result<Vec<(String, Step)>, 
         "stepdiff" => match arg.parse::<usize>() {
             Ok(n) if n > 0 => one(Step::Gesture(".act-diff".to_owned(), n, Gesture::Click)),
             _ => Err(format!("`{raw}`: pick an Open diff button by its number, from 1")),
+        },
+        // The Changes view's find bar (⌘F): open, type (no commas), step, close.
+        "changesfind" => one(Step::Model(vec![Intent::Changes {
+            input: ChangesInput::OpenFind,
+        }])),
+        "changesfindtype" => one(Step::Model(vec![Intent::Changes {
+            input: ChangesInput::SetFindQuery {
+                text: arg.to_owned(),
+            },
+        }])),
+        "changesfindnext" => one(Step::Model(vec![Intent::Changes {
+            input: ChangesInput::FindNext,
+        }])),
+        "changesfindprev" => one(Step::Model(vec![Intent::Changes {
+            input: ChangesInput::FindPrevious,
+        }])),
+        "changesfindclose" => one(Step::Model(vec![Intent::Changes {
+            input: ChangesInput::CloseFind,
+        }])),
+        // The Files view (plan 01a29eaa): the nth folder or file row of the tree, Edit, the text
+        // area's content (no commas), Save, and the choices after a refused save.
+        "filedir" => match arg.parse::<usize>() {
+            Ok(n) if n > 0 => one(Step::Gesture(".files-row.dir".to_owned(), n, Gesture::Click)),
+            _ => Err(format!("`{raw}`: pick a folder by its number, from 1")),
+        },
+        "filepick" => match arg.parse::<usize>() {
+            Ok(n) if n > 0 => one(Step::Gesture(".files-row.file".to_owned(), n, Gesture::Click)),
+            _ => Err(format!("`{raw}`: pick a file by its number, from 1")),
+        },
+        "fileopen" if !arg.is_empty() => one(Step::Model(vec![Intent::OpenFilePath {
+            path: arg.to_owned(),
+        }])),
+        "fileedit" => one(Step::Gesture(".file-edit".to_owned(), 1, Gesture::Click)),
+        "filetype" => one(Step::Model(vec![Intent::Changes {
+            input: ChangesInput::Files {
+                input: crate::chat_files::FilesInput::SetText {
+                    text: arg.replace("\\n", "\n"),
+                },
+            },
+        }])),
+        // Lines picked in the viewer: click the nth line number, extend the range to line n
+        // (Shift-click), the comment (no commas), Comment and Quote.
+        "fileline" => match arg.parse::<usize>() {
+            Ok(n) if n > 0 => one(Step::Gesture(".file-no".to_owned(), n, Gesture::Click)),
+            _ => Err(format!("`{raw}`: pick a line by its number, from 1")),
+        },
+        "fileextend" => match arg.parse::<u32>() {
+            Ok(line) if line > 0 => one(Step::Model(vec![Intent::Changes {
+                input: ChangesInput::Files {
+                    input: crate::chat_files::FilesInput::SelectLine { line, extend: true },
+                },
+            }])),
+            _ => Err(format!("`{raw}`: extend to a line by its number, from 1")),
+        },
+        "filenote" => one(Step::Model(vec![Intent::Changes {
+            input: ChangesInput::Files {
+                input: crate::chat_files::FilesInput::SetNote {
+                    text: arg.to_owned(),
+                },
+            },
+        }])),
+        "filecomment" => one(Step::Gesture(".file-comment".to_owned(), 1, Gesture::Click)),
+        "filequote" => one(Step::Gesture(".file-quote".to_owned(), 1, Gesture::Click)),
+        "filecopy" => one(Step::Gesture(".file-copy".to_owned(), 1, Gesture::Click)),
+        "filesave" => one(Step::Gesture(".file-save".to_owned(), 1, Gesture::Click)),
+        "fileignored" => one(Step::Gesture(".files-ignored".to_owned(), 1, Gesture::Click)),
+        "commitstab" => one(Step::Model(vec![Intent::Changes {
+            input: ChangesInput::SetBase {
+                base: crate::chat_changes::ChangesBaseChoice::Commits,
+            },
+        }])),
+        "commitpick" => match arg.parse::<usize>() {
+            Ok(n) if n > 0 => one(Step::Gesture(".commit-row".to_owned(), n, Gesture::Click)),
+            _ => Err(format!("`{raw}`: pick a commit by its number, from 1")),
+        },
+        // The picked commit's header holds Back, Previous and Next, in that order.
+        "commitstep" => match arg {
+            "previous" => one(Step::Gesture(
+                ".commit-head .icon-btn".to_owned(),
+                2,
+                Gesture::Click,
+            )),
+            "next" => one(Step::Gesture(
+                ".commit-head .icon-btn".to_owned(),
+                3,
+                Gesture::Click,
+            )),
+            _ => Err(format!("`{raw}`: step to the previous or next commit")),
+        },
+        // `diffoptions:split+colourblind+hidewhitespace+collapsed`: the View options named, the
+        // rest left at their defaults (`diffoptions:default` is all of them).
+        "diffoptions" => {
+            let mut options = crate::diff_options::DiffOptions::default();
+            for word in arg.split('+').filter(|w| *w != "default") {
+                match word {
+                    "split" => options.layout = crate::diff_options::DiffLayout::Split,
+                    "colourblind" => options.palette = crate::diff_options::DiffPalette::Colourblind,
+                    "hidewhitespace" => options.hide_whitespace = true,
+                    "collapsed" => options.collapsed = true,
+                    _ => {
+                        return Err(format!(
+                            "`{raw}`: use split, colourblind, hidewhitespace or collapsed, joined by +"
+                        ));
+                    }
+                }
+            }
+            one(Step::Model(vec![Intent::SetDiffOptions { options }]))
+        }
+        // `autoopenchanges:<on|off>`: Settings › Threads' "Open changes when a turn edits files".
+        "autoopenchanges" => match arg {
+            "on" | "off" => one(Step::Model(vec![Intent::SetAutoOpenChanges {
+                on: arg == "on",
+            }])),
+            _ => Err(format!("`{raw}`: use on or off")),
+        },
+        "turnchanges" => match arg.parse::<usize>() {
+            Ok(n) if n > 0 => one(Step::Gesture(
+                ".turn-changes .btn".to_owned(),
+                n,
+                Gesture::Click,
+            )),
+            _ => Err(format!("`{raw}`: pick a View changes link by its number, from 1")),
         },
         "hiddenline" => match arg.parse::<usize>() {
             Ok(n) if n > 0 => one(Step::Gesture(".turn-hidden".to_owned(), n, Gesture::Click)),

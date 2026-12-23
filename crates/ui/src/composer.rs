@@ -771,6 +771,7 @@ pub fn Composer(
     }));
     let active_option = selected_mention.map(option_id);
     let compact = style.is_row();
+    let thread_row = style == ComposerStyle::ThreadRow;
     let attach_visible = composer.attach_visible && !compact;
     let can_attach = attach_visible && composer.can_attach && online;
     let zone = use_drop_zone();
@@ -1091,7 +1092,7 @@ pub fn Composer(
                 QueueRows { queued: queued.clone(), note: queue_note.clone() }
             }
             if (attach_visible && !composer.attachments.is_empty())
-                || composer.context_chips.iter().any(|chip| shown_in(compact, chip))
+                || composer.context_chips.iter().any(|chip| shown_in(compact, thread_row, chip))
             {
                 div { class: "attachment-chips", role: "list", aria_label: "Attached context",
                     if attach_visible {
@@ -1099,7 +1100,7 @@ pub fn Composer(
                             AttachmentChip { key: "{attachment.id}", attachment }
                         }
                     }
-                    for chip in composer.context_chips.iter().filter(|chip| shown_in(compact, chip)).cloned() {
+                    for chip in composer.context_chips.iter().filter(|chip| shown_in(compact, thread_row, chip)).cloned() {
                         ContextChip { key: "{chip.id}", chip }
                     }
                 }
@@ -1890,10 +1891,11 @@ pub(crate) fn AttachmentChip(
     }
 }
 
-/// Whether the composer draws `chip`: the compact one shows only the pull requests its own `#`
+/// Whether the composer draws `chip`: a thread's compact row (beside the Changes or Files view)
+/// shows them all, so a comment or quote added from that view is seen; the dock's compact one shows only the pull requests its own `#`
 /// menu and paste add.
-fn shown_in(compact: bool, chip: &ContextChipView) -> bool {
-    !compact || chip.kind == ContextChipKind::PullRequest
+fn shown_in(compact: bool, thread_row: bool, chip: &ContextChipView) -> bool {
+    !compact || thread_row || chip.kind == ContextChipKind::PullRequest
 }
 
 /// A context chip: a page element or region, a review comment or a terminal excerpt. Its crop (or

@@ -6,6 +6,7 @@ use ot_client::domain::{ChatId, ProjectId};
 use super::Out;
 use crate::app::Event;
 use crate::chat_changes::{self, GroupAction};
+use crate::chat_files;
 use crate::client::{AppClient, ClientFailure, Fallible};
 use crate::conversation;
 use crate::effect::Effect;
@@ -155,13 +156,124 @@ pub(super) async fn perform<C: AppClient>(client: &C, effect: Effect, out: &Out)
         Effect::LoadChatChanges {
             chat_id,
             base,
+            ignore_whitespace,
             generation,
         } => {
-            let outcome = settle(out, client.chat_changes(chat_id, Some(base)).await);
+            let outcome = settle(
+                out,
+                client
+                    .chat_changes(chat_id, Some(base), ignore_whitespace)
+                    .await,
+            );
             out.send(changes(
                 chat_id,
                 chat_changes::Event::Loaded {
                     generation,
+                    outcome,
+                },
+            ));
+        }
+        Effect::LoadChatFileList {
+            chat_id,
+            checkout_id,
+            dir,
+            show_ignored,
+            generation,
+        } => {
+            let outcome = settle(
+                out,
+                client
+                    .chat_files_list(
+                        chat_id,
+                        checkout_id,
+                        Some(dir.clone()).filter(|d| !d.is_empty()),
+                        show_ignored,
+                    )
+                    .await,
+            );
+            out.send(changes(
+                chat_id,
+                chat_changes::Event::Files(chat_files::Event::Listed {
+                    generation,
+                    checkout_id,
+                    dir,
+                    outcome,
+                }),
+            ));
+        }
+        Effect::ReadChatFile {
+            chat_id,
+            checkout_id,
+            path,
+            generation,
+        } => {
+            let outcome = settle(
+                out,
+                client.chat_files_read(chat_id, checkout_id, path).await,
+            );
+            out.send(changes(
+                chat_id,
+                chat_changes::Event::Files(chat_files::Event::Read {
+                    generation,
+                    outcome,
+                }),
+            ));
+        }
+        Effect::WriteChatFile {
+            chat_id,
+            checkout_id,
+            path,
+            text,
+            fingerprint,
+            overwrite,
+            generation,
+        } => {
+            let outcome = settle(
+                out,
+                client
+                    .chat_files_write(chat_id, checkout_id, path, text, fingerprint, overwrite)
+                    .await,
+            );
+            out.send(changes(
+                chat_id,
+                chat_changes::Event::Files(chat_files::Event::Written {
+                    generation,
+                    outcome,
+                }),
+            ));
+        }
+        Effect::LoadChatCommits {
+            chat_id,
+            checkout_id,
+            generation,
+        } => {
+            let outcome = settle(out, client.chat_commits(chat_id, checkout_id).await);
+            out.send(changes(
+                chat_id,
+                chat_changes::Event::CommitsLoaded {
+                    generation,
+                    outcome,
+                },
+            ));
+        }
+        Effect::LoadChatCommit {
+            chat_id,
+            checkout_id,
+            sha,
+            ignore_whitespace,
+            generation,
+        } => {
+            let outcome = settle(
+                out,
+                client
+                    .chat_commit_changes(chat_id, checkout_id, sha.clone(), ignore_whitespace)
+                    .await,
+            );
+            out.send(changes(
+                chat_id,
+                chat_changes::Event::CommitLoaded {
+                    generation,
+                    sha,
                     outcome,
                 },
             ));

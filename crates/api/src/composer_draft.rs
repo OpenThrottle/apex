@@ -63,6 +63,15 @@ pub enum DraftContext {
         repository: Option<String>,
         line_text: String,
         comment: String,
+        /// The commit (short sha) the line is in, when it is not the branch's diff.
+        #[serde(default)]
+        commit: Option<String>,
+        /// The last line of a range, for a comment on a file's lines.
+        #[serde(default)]
+        end_line: Option<u32>,
+        /// The lines are a file's from the Files view, not a diff's.
+        #[serde(default)]
+        in_file: bool,
     },
     Terminal {
         number: u32,
@@ -79,6 +88,9 @@ pub enum DraftContext {
         message: String,
         text: String,
         comment: String,
+        /// `path:start-end`, for lines of a file rather than a reply.
+        #[serde(default)]
+        source: Option<String>,
     },
     PullRequest {
         number: u32,

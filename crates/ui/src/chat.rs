@@ -67,6 +67,8 @@ const fn outcome_mark(outcome: PermissionOutcome) -> (&'static str, &'static str
 
 #[component]
 pub fn ChatScreen(view: ChatView, online: bool) -> Element {
+    // Paths in replies open in the Files view.
+    use_context_provider(|| crate::markdown::FileLinks);
     let key = view.chat_id.clone().unwrap_or_else(|| "new".to_owned());
     // A link a sandboxed surface asked to open (app-core checked it is http, https or mailto),
     // once per token: one asked for before this screen appeared is not opened again.
@@ -162,6 +164,20 @@ pub fn ChatScreen(view: ChatView, online: bool) -> Element {
                 ThreadPane::Changes => rsx! {
                     div { class: "review",
                         ChangesScreen { view: view.changes.clone() }
+                    }
+                },
+                ThreadPane::Split { side: SidePane::Files } => rsx! {
+                    div { class: "review",
+                        section { class: "review-convo", aria_label: "Conversation",
+                            ThreadArea { view: thread.clone() }
+                            ThreadFoot { view: view.clone(), online, key_: key.clone(), style: ComposerStyle::ThreadRow }
+                        }
+                        crate::files::FilesScreen { view: view.changes.files.clone() }
+                    }
+                },
+                ThreadPane::Files => rsx! {
+                    div { class: "review",
+                        crate::files::FilesScreen { view: view.changes.files.clone() }
                     }
                 },
                 ThreadPane::Split { side: SidePane::Browser } => rsx! {
@@ -840,6 +856,19 @@ fn Turn(turn: TurnView, add_to_chat: Option<AddToChatView>) -> Element {
             if let Some(add) = add_to_chat {
                 AddToChatFooter { turn_id: id.clone(), add }
             }
+            if let Some(link) = turn.changes_link.clone() {
+                div { class: "turn-changes",
+                    button {
+                        r#type: "button",
+                        class: "btn",
+                        onclick: move |_| {
+                            send(Intent::Changes { input: ChangesInput::SetBase { base: link.base.clone() } });
+                            send(Intent::Changes { input: ChangesInput::SetPane { pane: SidePane::Changes.split() } });
+                        },
+                        "{link.label}"
+                    }
+                }
+            }
             if let Some(failure) = &turn.failure {
                 div { class: "failure",
                     Banner { text: failure.clone(), tone: Tone::Danger }
@@ -1427,13 +1456,14 @@ fn ActivityStep(group_id: String, step: ActivityStepView) -> Element {
 #[component]
 fn StepDiff(file: StepFileView, text: String) -> Element {
     let path = file.path.clone();
+    let turn_id = file.turn_id.clone();
     rsx! {
         button {
             r#type: "button",
             class: "btn act-action act-diff",
             aria_label: "{file.accessible_label}",
             "data-tip": "{file.accessible_label}",
-            onclick: move |_| send(Intent::Changes { input: ChangesInput::RevealPath { path: path.clone() } }),
+            onclick: move |_| send(Intent::Changes { input: ChangesInput::RevealPath { path: path.clone(), turn_id: turn_id.clone() } }),
             "{text}"
         }
     }

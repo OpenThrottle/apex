@@ -32,6 +32,7 @@ mod chat_rules;
 mod chat_snapshots;
 mod chat_steer;
 mod chat_tasks;
+mod chat_user_edits;
 mod repository_rules;
 pub use chat_pending_repositories::PendingRepository;
 pub use chat_permissions::DECLINED as QUESTION_DECLINED;

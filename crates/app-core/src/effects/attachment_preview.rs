@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use ot_client::domain::{Attachment, AttachmentId, attachment_file_name};
+use ot_client::domain::{Attachment, AttachmentId, ChatId, CheckoutId, attachment_file_name};
 
 use crate::attachment_preview::Loaded;
 use crate::attachments::{AttachmentImage, AttachmentImages, size_label};
@@ -60,6 +60,51 @@ pub(super) async fn load<C: AppClient>(
         markdown: matches!(preview.content, ot_preview::Content::Markdown { .. }),
     };
     images.put_preview(id.to_string(), preview);
+    Ok(loaded)
+}
+
+/// A file of a checkout (the Files view): read in pieces through `chat.files.bytes` and worked
+/// out as an attachment is, kept in the cache under `key`.
+pub(super) async fn load_file<C: AppClient>(
+    client: &C,
+    images: &AttachmentImages,
+    key: String,
+    chat_id: ChatId,
+    checkout_id: CheckoutId,
+    path: String,
+) -> Fallible<Loaded> {
+    // Bytes the preview would not read anyway are not fetched.
+    let mut bytes = Vec::new();
+    let mut total: u64;
+    let mut limit: Option<usize> = None;
+    let name = path.rsplit('/').next().unwrap_or(&path).to_owned();
+    loop {
+        let piece = client
+            .chat_files_bytes(chat_id, checkout_id, path.clone(), bytes.len() as u64)
+            .await?;
+        total = piece.size;
+        if piece.data.0.is_empty() {
+            break;
+        }
+        bytes.extend(piece.data.0);
+        limit = limit.or_else(|| ot_preview::read_limit(&name, &bytes));
+        let wanted = limit.map_or(total, |limit| total.min(limit as u64));
+        if bytes.len() as u64 >= wanted {
+            break;
+        }
+    }
+    let preview_name = name.clone();
+    let preview =
+        tokio::task::spawn_blocking(move || ot_preview::preview(&preview_name, bytes, total))
+            .await
+            .map_err(|_| failure("the file could not be previewed"))?;
+    let loaded = Loaded {
+        file_name: name,
+        detail: format!("{} · {}", preview.type_label, size_label(total)),
+        note: preview.note.clone(),
+        markdown: matches!(preview.content, ot_preview::Content::Markdown { .. }),
+    };
+    images.put_preview(key, preview);
     Ok(loaded)
 }
 

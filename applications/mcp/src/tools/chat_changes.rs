@@ -263,7 +263,11 @@ async fn get_chat_changes(shared: Arc<Shared>, args: Changes) -> ToolResult {
         args.max_lines
             .map_or(LINES_DEFAULT, |lines| (lines as usize).clamp(1, LINES_MAX))
     });
-    let changes = shared.client().await?.chat_changes(chat, base).await?;
+    let changes = shared
+        .client()
+        .await?
+        .chat_changes(chat, base, None)
+        .await?;
     let (data, text) = shape(&changes, hunks)?;
     Ok(Outcome::new(text, data))
 }

@@ -33,6 +33,7 @@ mod drawer;
 mod drop_zone;
 mod feedback;
 mod file_icon;
+mod files;
 mod front;
 mod goal;
 mod history;
@@ -275,6 +276,8 @@ pub struct OptionsSpec {
     pub workspace_panel: Option<WorkspacePanel>,
     /// The platform's image clipboard; none leaves out "Copy as image" on a table.
     pub image_clipboard: Option<ImageClipboard>,
+    /// The platform's save panel (Save a copy of a file); none saves into the Downloads folder.
+    pub save_panel: Option<SavePanel>,
 }
 
 /// A dictation engine, compared by identity so [`OptionsSpec`] stays comparable.
@@ -295,6 +298,25 @@ impl std::fmt::Debug for Dictation {
     }
 }
 
+/// The platform's save panel behind Save a copy: given the file's name, it resolves to the place
+/// chosen, or `None` when it was cancelled.
+#[derive(Clone)]
+pub struct SavePanel(pub Arc<dyn Fn(String) -> ot_app_core::SaveFuture + Send + Sync>);
+
+impl PartialEq for SavePanel {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for SavePanel {}
+
+impl std::fmt::Debug for SavePanel {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SavePanel")
+    }
+}
+
 /// What the driver asked of the page: `Effect::CopyText`, `Effect::CopyImage` and `Effect::OpenUrl`.
 enum PlatformRequest {
     Copy(String),
@@ -305,9 +327,15 @@ enum PlatformRequest {
 }
 
 /// Hands the driver's clipboard and link requests to the UI thread.
-struct ChannelPlatform(mpsc::UnboundedSender<PlatformRequest>);
+struct ChannelPlatform(mpsc::UnboundedSender<PlatformRequest>, Option<SavePanel>);
 
 impl ot_app_core::Platform for ChannelPlatform {
+    fn save_file(&self, suggested_name: &str) -> Option<ot_app_core::SaveFuture> {
+        self.1
+            .as_ref()
+            .map(|panel| (panel.0)(suggested_name.to_owned()))
+    }
+
     fn copy_text(&self, text: &str) {
         // The page is gone when the receiver is: nothing left to copy to.
         let _ = self.0.send(PlatformRequest::Copy(text.to_owned()));
@@ -379,7 +407,10 @@ pub fn App(launch: Launch) -> Element {
             Options {
                 cache_dir: launch.options.cache_dir.clone(),
                 dictation: launch.options.dictation.as_ref().map(|d| Arc::clone(&d.0)),
-                platform: Some(Arc::new(ChannelPlatform(platform_tx))),
+                platform: Some(Arc::new(ChannelPlatform(
+                    platform_tx,
+                    launch.options.save_panel.clone(),
+                ))),
                 default_browser: default_browser::status_probe(),
                 start_window: launch.start_window.clone(),
                 // A launcher with several windows names each: their drivers share one group.

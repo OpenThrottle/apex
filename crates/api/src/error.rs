@@ -80,6 +80,10 @@ pub mod codes {
     /// is a [`Conflict::AllowedCommandsFull`] (plan 01a2804e).
     pub const ALLOWED_COMMANDS_FULL: i32 = -32038;
     pub const CANNOT_STEER: i32 = -32039;
+    /// A turn of the chat is queued or running, so its files cannot be saved (plan 01a29eaa).
+    pub const TURN_RUNNING: i32 = -32040;
+    /// The file changed on disk since it was read, so the save is refused (plan 01a29eaa).
+    pub const CHANGED_ON_DISK: i32 = -32041;
     pub const INVALID: i32 = -32602;
     pub const INTERNAL: i32 = -32603;
 }
@@ -200,6 +204,15 @@ pub enum Conflict {
     #[error("chat {chat_id} has a turn queued or running: wait for it or cancel it first")]
     #[serde(rename_all = "camelCase")]
     ChatBusy { chat_id: ChatId },
+    /// A turn of the chat is queued or running, so `chat.files.write` is refused.
+    #[error("chat {chat_id} has a turn queued or running: wait for it to finish")]
+    #[serde(rename_all = "camelCase")]
+    TurnRunning { chat_id: ChatId },
+    /// The file is no longer as it was when read: `chat.files.write` is refused unless it
+    /// overwrites.
+    #[error("{path} changed on disk since it was read")]
+    #[serde(rename_all = "camelCase")]
+    ChangedOnDisk { path: String },
     /// The chat is archived: `chat.send` is refused until `chat.unarchive`.
     #[error("chat {chat_id} is archived: unarchive it to send to it")]
     #[serde(rename_all = "camelCase")]
@@ -332,6 +345,8 @@ impl Conflict {
             Self::AppUnavailable { .. } => codes::APP_UNAVAILABLE,
             Self::ChildrenRunning { .. } => codes::CHILDREN_RUNNING,
             Self::ChatBusy { .. } => codes::CHAT_BUSY,
+            Self::TurnRunning { .. } => codes::TURN_RUNNING,
+            Self::ChangedOnDisk { .. } => codes::CHANGED_ON_DISK,
             Self::ChatArchived { .. } => codes::CHAT_ARCHIVED,
             Self::ChatActiveSince { .. } => codes::CHAT_ACTIVE_SINCE,
             Self::NotARepository { .. } => codes::NOT_A_REPOSITORY,

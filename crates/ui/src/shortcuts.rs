@@ -34,6 +34,10 @@
 //! the window's. Cmd+F while the keyboard is in the pane opens its find bar over the page, ahead
 //! of the chat filter's Cmd+F.
 //!
+//! Find in diff (plan 01a29eaa): Cmd+F while the keyboard is in a thread's Changes view or a
+//! task's review (an element with `data-find-scope`) opens that view's find bar, ahead of the
+//! Browser pane's and the chat's.
+//!
 //! The window's tabs (plan 01a2785b): Cmd+T opens a tab on a new thread, Cmd+W closes it
 //! (anywhere but a terminal, a text field included, typing nothing), Shift+Cmd+T reopens the last
 //! one closed, Cmd+Option+O moves focus to a split view's other pane, Cmd+Option+E maximizes the
@@ -205,6 +209,15 @@ window.addEventListener('keydown', (event) => {
       event.stopPropagation();
       address.focus();
       address.select();
+      return;
+    }
+    // The Changes view or a task's review (plan 01a29eaa): ⌘F opens its find bar over the diff
+    // while the keyboard is anywhere in it, ahead of the thread's and the Browser pane's.
+    const findScope = document.activeElement && document.activeElement.closest
+      && document.activeElement.closest('[data-find-scope]');
+    if (code === 'KeyF' && findScope) {
+      if (!event.repeat) claim(event, 'changes-find:' + findScope.getAttribute('data-find-scope'));
+      else event.preventDefault();
       return;
     }
     if (code === 'KeyF' && within('.browser-pane')) {
@@ -567,7 +580,16 @@ pub(crate) fn ShortcutKeys(chords: Vec<String>) -> Element {
                     direction: ot_app_core::StepDirection::Next,
                 }),
                 _ => {
-                    if let Some(position) = key
+                    if let Some(scope) = key.strip_prefix("changes-find:") {
+                        let input = ot_app_core::ChangesInput::OpenFind;
+                        send_outside(if scope == "task" {
+                            Intent::TaskChanges {
+                                input: ot_app_core::TaskChangesInput::Review { input },
+                            }
+                        } else {
+                            Intent::Changes { input }
+                        });
+                    } else if let Some(position) = key
                         .strip_prefix("tab-select:")
                         .and_then(|digit| digit.parse::<u32>().ok())
                     {

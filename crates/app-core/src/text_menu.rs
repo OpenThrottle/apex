@@ -12,6 +12,9 @@ pub struct TextTarget {
     pub selection: Option<String>,
     /// The link the target is inside.
     pub link: Option<TextLink>,
+    /// The path of the file the target is a link to, as a reply wrote it: a code span or a link
+    /// to a path in a thread. It offers Download.
+    pub file: Option<String>,
 }
 
 /// A link in text.
@@ -80,6 +83,12 @@ pub fn text_menu(
             });
         }
     }
+    if let Some(path) = &target.file {
+        items.push(send(
+            "Download",
+            Intent::DownloadFilePath { path: path.clone() },
+        ));
+    }
     items
 }
 
@@ -120,8 +129,25 @@ mod tests {
     }
 
     #[test]
+    fn a_file_link_offers_download_of_its_path() {
+        let target = TextTarget {
+            file: Some("src/lib.rs:4".into()),
+            selection: None,
+            link: None,
+        };
+        let items = text_menu(&target, None);
+        assert_eq!(labels(&items), ["Download"]);
+        assert!(matches!(
+            &items[0].action,
+            TextAction::Send(intent)
+                if **intent == Intent::DownloadFilePath { path: "src/lib.rs:4".into() }
+        ));
+    }
+
+    #[test]
     fn a_selection_offers_copy_of_exactly_that_text() {
         let target = TextTarget {
+            file: None,
             selection: Some("  two\nlines ".into()),
             link: None,
         };
@@ -133,6 +159,7 @@ mod tests {
     #[test]
     fn a_link_offers_open_copy_and_the_other_browser() {
         let target = TextTarget {
+            file: None,
             selection: None,
             link: link(URL),
         };
@@ -155,6 +182,7 @@ mod tests {
     #[test]
     fn a_link_with_a_selection_also_offers_copy() {
         let target = TextTarget {
+            file: None,
             selection: Some("docs".into()),
             link: link(URL),
         };
@@ -168,6 +196,7 @@ mod tests {
     #[test]
     fn with_no_other_browser_known_it_is_left_out() {
         let target = TextTarget {
+            file: None,
             selection: None,
             link: link(URL),
         };
@@ -188,6 +217,7 @@ mod tests {
     #[test]
     fn mail_has_no_browser_item_and_other_hrefs_no_menu() {
         let at = |href: &str| TextTarget {
+            file: None,
             selection: None,
             link: link(href),
         };
@@ -197,6 +227,7 @@ mod tests {
         );
         assert!(text_menu(&at("#section"), Some(&elsewhere())).is_empty());
         let blank = TextTarget {
+            file: None,
             selection: Some("  \n".into()),
             link: None,
         };

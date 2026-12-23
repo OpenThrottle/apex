@@ -39,7 +39,7 @@ use crate::composer::goal::GoalCommand;
 use crate::composer::{self, ComposerScreen};
 use crate::connection::{Connection, DaemonLifecycle};
 pub use crate::connection::{ConnectionEvent, ConnectionStatus, ConnectionView};
-use crate::context_chips::{PageChipInput, ReplyQuote, TerminalExcerpt};
+use crate::context_chips::{PageChipInput, ReplyQuote, ReviewNote, TerminalExcerpt};
 use crate::conversation::{
     self, APP_MESSAGE_TOKEN, ActivityFilter, ChatView, ConversationScreen, QuestionReply,
     RETRY_TOKEN, TurnItemView,
@@ -1462,6 +1462,29 @@ pub enum Intent {
     /// How much of a turn's work every thread shows.
     SetActivityVisibility {
         visibility: conversation::ActivityVisibility,
+    },
+    /// How diffs are drawn on this device: layout, palette, hidden whitespace, folded files.
+    SetDiffOptions {
+        options: crate::diff_options::DiffOptions,
+    },
+    /// The Files view lists gitignored files too, on this device (plan 01a29eaa).
+    SetShowIgnoredFiles {
+        show: bool,
+    },
+    /// Open the Changes view when a turn that edited files finishes in the thread on screen, on
+    /// this device (Settings › Threads, plan 01a29eaa).
+    SetAutoOpenChanges {
+        on: bool,
+    },
+    /// Open the file at `path` (a link or a code span in a reply: absolute, or relative to the
+    /// thread's checkout, with an optional `:line`) in the Files view of the thread on screen.
+    OpenFilePath {
+        path: String,
+    },
+    /// Save a copy of the file at `path` (named as `OpenFilePath` reads it) of the thread on
+    /// screen: a save panel asks where.
+    DownloadFilePath {
+        path: String,
     },
     /// How much of a thread a screen reader is told (Settings › Appearance).
     SetAnnouncementLevel {
@@ -4269,6 +4292,9 @@ impl App {
         conversation.set_online(self.online());
         conversation.set_visibility(self.composer.activity_visibility());
         conversation.set_announcement_level(self.composer.announcements());
+        let _ = conversation.set_diff_options(self.composer.diff_options());
+        let _ = conversation.set_files_show_ignored(self.composer.files_show_ignored());
+        conversation.set_auto_open_changes(self.composer.auto_open_changes());
         if let Some(pane) = chat_id.and_then(|id| self.thread_panes.get(&id)) {
             conversation.restore_changes_pane(*pane);
         }
@@ -5279,6 +5305,8 @@ impl App {
                         if let Some(top) = self.tab.stack.last_mut() {
                             *top = route;
                         }
+                        self.task_panel
+                            .use_diff_options(self.composer.diff_options());
                         self.task_panel.open(plan_id, task_id)
                     }
                     _ => {
@@ -6528,6 +6556,16 @@ impl App {
                 self.remember_thread_pane();
                 effects
             }
+            Intent::Changes {
+                input:
+                    input @ (crate::chat_changes::ChangesInput::SubmitFileComment
+                    | crate::chat_changes::ChangesInput::QuoteFileSelection),
+            } => {
+                let comment = matches!(input, crate::chat_changes::ChangesInput::SubmitFileComment);
+                let effects = self.add_file_lines(comment);
+                self.remember_thread_pane();
+                effects
+            }
             Intent::BrowserPane { chat_id, input } => self.browser_pane_intent(chat_id, input),
             Intent::AgentTabs {
                 slot,
@@ -6627,6 +6665,56 @@ impl App {
                     conversation.set_visibility(visibility);
                 }
                 self.composer.remember_activity_visibility(visibility)
+            }
+            Intent::SetDiffOptions { options } => {
+                let mut effects = self.composer.remember_diff_options(options);
+                if let Some(conversation) = &mut self.conversation {
+                    effects.extend(conversation.set_diff_options(options));
+                }
+                effects.extend(self.task_panel.set_diff_options(options));
+                effects
+            }
+            Intent::SetShowIgnoredFiles { show } => {
+                let mut effects = self.composer.remember_files_show_ignored(show);
+                if let Some(conversation) = &mut self.conversation {
+                    effects.extend(conversation.set_files_show_ignored(show));
+                }
+                effects
+            }
+            Intent::SetAutoOpenChanges { on } => {
+                if let Some(conversation) = &mut self.conversation {
+                    conversation.set_auto_open_changes(on);
+                }
+                self.composer.remember_auto_open_changes(on)
+            }
+            Intent::OpenFilePath { path } => {
+                // A plan's chat has no Files view: the file opens in its thread.
+                let mut effects = if self.conversation_plan.is_some() {
+                    self.open_dock_chat()
+                } else {
+                    Vec::new()
+                };
+                let more = self.conversation_intent(conversation::Event::Changes {
+                    chat_id: None,
+                    event: crate::chat_changes::Event::Input(
+                        crate::chat_changes::ChangesInput::Files {
+                            input: crate::chat_files::FilesInput::OpenPath { path },
+                        },
+                    ),
+                });
+                effects.extend(more);
+                self.remember_thread_pane();
+                effects
+            }
+            Intent::DownloadFilePath { path } => {
+                self.conversation_intent(conversation::Event::Changes {
+                    chat_id: None,
+                    event: crate::chat_changes::Event::Input(
+                        crate::chat_changes::ChangesInput::Files {
+                            input: crate::chat_files::FilesInput::DownloadPath { path },
+                        },
+                    ),
+                })
             }
             Intent::SetAnnouncementLevel { level } => {
                 if let Some(conversation) = &mut self.conversation {
@@ -7235,6 +7323,44 @@ impl App {
         self.add_to_message(composer::Event::ReviewCommentAdded(note))
     }
 
+    /// The lines picked in the Files view become a chip on the message: a comment on them, or a
+    /// quote of them (whose comment box takes the keyboard).
+    fn add_file_lines(&mut self, comment: bool) -> Vec<Effect> {
+        if !self.composer.can_add_context() {
+            return Vec::new();
+        }
+        let Some(selection) = self
+            .conversation
+            .as_mut()
+            .and_then(|conversation| conversation.take_file_note(comment))
+        else {
+            return Vec::new();
+        };
+        if comment {
+            return self.add_to_message(composer::Event::ReviewCommentAdded(ReviewNote {
+                path: selection.path,
+                line: selection.start,
+                removed: false,
+                repository: selection.repository,
+                line_text: selection.text,
+                comment: selection.comment,
+                commit: None,
+                end_line: (selection.end > selection.start).then_some(selection.end),
+                in_file: true,
+            }));
+        }
+        let Some(quote) = ReplyQuote::file_lines(
+            &selection.path,
+            selection.repository.as_deref(),
+            selection.start,
+            selection.end,
+            &selection.text,
+        ) else {
+            return Vec::new();
+        };
+        self.composer.update(composer::Event::ReplyQuoted(quote))
+    }
+
     /// Put a chip on the message: the chat comes back with the caret in the composer.
     fn add_to_message(&mut self, event: composer::Event) -> Vec<Effect> {
         self.composer_focus += 1;
@@ -7381,6 +7507,8 @@ impl App {
                 };
                 effects.extend(self.enter_dock(plan_id));
                 if let Route::Task { task_id, .. } = route {
+                    self.task_panel
+                        .use_diff_options(self.composer.diff_options());
                     effects.extend(self.task_panel.open(plan_id, task_id));
                 }
                 effects
@@ -8531,6 +8659,7 @@ impl App {
                 view.announcements = self.composer.announcements();
                 view.suggest_prompts = self.composer.suggest_prompts();
                 view.steer_follow_ups = self.composer.steer_follow_ups();
+                view.threads.auto_open_changes = self.composer.auto_open_changes();
                 view.model = self.model.view(self.online());
                 (ScreenView::Settings { view }, "Settings".to_owned())
             }
@@ -8919,6 +9048,7 @@ mod tests {
                 generation,
                 outcome: Ok(ChatChanges {
                     groups: vec![group],
+                    ..Default::default()
                 }),
             },
         }));
@@ -9298,6 +9428,31 @@ mod tests {
         assert_eq!(
             intent(&mut app, Intent::OpenOpenedLink { url: url.clone() }),
             [Effect::CreateBrowserPage { url: Some(url) }]
+        );
+    }
+
+    #[test]
+    fn show_ignored_files_is_saved_with_the_device_prefs() {
+        let mut app = app();
+        let effects = intent(&mut app, Intent::SetShowIgnoredFiles { show: true });
+        assert!(matches!(
+            effects.as_slice(),
+            [Effect::SaveChatPrefs { prefs }] if prefs.files_show_ignored
+        ));
+        let effects = intent(&mut app, Intent::SetShowIgnoredFiles { show: false });
+        assert!(matches!(
+            effects.as_slice(),
+            [Effect::SaveChatPrefs { prefs }] if !prefs.files_show_ignored
+        ));
+        // A path opened with no thread on screen does nothing.
+        assert!(
+            intent(
+                &mut app,
+                Intent::OpenFilePath {
+                    path: "src/lib.rs".to_owned()
+                }
+            )
+            .is_empty()
         );
     }
 

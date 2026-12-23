@@ -541,7 +541,7 @@ async fn the_phone_app_pairs_runs_over_tcp_and_notices_when_it_is_unpaired() -> 
         what: &str,
         ok: impl Fn(&AppView) -> bool,
     ) -> anyhow::Result<AppView> {
-        for _ in 0..500 {
+        for _ in 0..3000 {
             if let Some(view) = last.0.lock().ok().and_then(|v| v.clone()).filter(|v| ok(v)) {
                 return Ok(view);
             }

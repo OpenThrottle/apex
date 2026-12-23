@@ -231,6 +231,23 @@ pub struct ReviewNote {
     pub line_text: String,
     /// What the user asks about it; may be empty.
     pub comment: String,
+    /// The commit whose diff the line is in (its short sha), when it is not the branch's.
+    pub commit: Option<String>,
+    /// The last line of a range, when the comment is on several lines of a file.
+    pub end_line: Option<u32>,
+    /// The lines are a file's as the Files view shows it, not a diff's: `line_text` holds all of
+    /// them.
+    pub in_file: bool,
+}
+
+impl ReviewNote {
+    /// `3` or `3-5`.
+    fn lines(&self) -> String {
+        match self.end_line {
+            Some(end) if end > self.line => format!("{}-{end}", self.line),
+            _ => self.line.to_string(),
+        }
+    }
 }
 
 /// An excerpt of a terminal, already cleaned and cut ([`TerminalExcerpt::new`]).
@@ -281,9 +298,34 @@ pub struct ReplyQuote {
     pub text: String,
     /// What the user says about it; may be empty.
     pub comment: String,
+    /// `path:start-end`, when the lines are a file's (the Files view) and not a reply's.
+    pub source: Option<String>,
 }
 
 impl ReplyQuote {
+    /// Lines `start..=end` of `path` (in `repository`, when the thread has several), keeping at
+    /// most [`MAX_QUOTE_CHARS`]. `None` when they are blank.
+    #[must_use]
+    pub fn file_lines(
+        path: &str,
+        repository: Option<&str>,
+        start: u32,
+        end: u32,
+        text: &str,
+    ) -> Option<Self> {
+        let mut quote = Self::new("", "", text)?;
+        let place = if end > start {
+            format!("{path}:{start}-{end}")
+        } else {
+            format!("{path}:{start}")
+        };
+        quote.source = Some(match repository {
+            Some(name) => format!("{place} (in {name})"),
+            None => place,
+        });
+        Some(quote)
+    }
+
     /// `selection` from the reply to `message` in turn `turn_id`, keeping at most its first
     /// [`MAX_QUOTE_CHARS`]. `None` when nothing but blank space was selected.
     #[must_use]
@@ -299,6 +341,7 @@ impl ReplyQuote {
             message: shorten(&collapse(message), MAX_QUOTED_MESSAGE_CHARS),
             text: cap(text, MAX_QUOTE_CHARS),
             comment: String::new(),
+            source: None,
         })
     }
 
@@ -315,11 +358,17 @@ impl ReplyQuote {
                 }
             })
             .collect();
-        let mut block = format!(
-            "The user quoted this from the reply to their message \"{}\":\n{}",
-            self.message,
-            quoted.join("\n")
-        );
+        let mut block = match &self.source {
+            Some(source) => format!(
+                "The user quoted these lines of {source}:\n{}",
+                quoted.join("\n")
+            ),
+            None => format!(
+                "The user quoted this from the reply to their message \"{}\":\n{}",
+                self.message,
+                quoted.join("\n")
+            ),
+        };
         let comment = self.comment.trim();
         if !comment.is_empty() {
             // A blank line, or Markdown would read the comment as more of the quote.
@@ -424,7 +473,10 @@ impl ContextChip {
             Self::Page(page) => page.title(),
             Self::ReviewComment { note, .. } => {
                 let name = note.path.rsplit('/').next().unwrap_or(&note.path);
-                format!("{name}:{}", note.line)
+                match &note.commit {
+                    Some(commit) => format!("{commit} {name}:{}", note.lines()),
+                    None => format!("{name}:{}", note.lines()),
+                }
             }
             Self::Terminal { excerpt, .. } => excerpt.name.clone(),
             Self::Quote { quote, .. } => shorten(&collapse(&quote.text), 140),
@@ -449,7 +501,10 @@ impl ContextChip {
                     format!("Cut to the last {MAX_TERMINAL_EXCERPT_CHARS} characters")
                 }
             }
-            Self::Quote { quote, .. } => format!("From the reply to \"{}\"", quote.message),
+            Self::Quote { quote, .. } => quote.source.as_ref().map_or_else(
+                || format!("From the reply to \"{}\"", quote.message),
+                |source| format!("From {source}"),
+            ),
             Self::PullRequest { pull, .. } => {
                 let branch = if pull.branch.is_empty() {
                     url_host(&pull.url).map_or_else(|| shorten(&pull.url, 40), str::to_owned)
@@ -484,7 +539,10 @@ impl ContextChip {
         match self {
             Self::Page(page) => page.tip(),
             Self::ReviewComment { note, .. } => {
-                let mut tip = format!("{}:{}\n{}", note.path, note.line, note.line_text);
+                let mut tip = format!("{}:{}\n{}", note.path, note.lines(), note.line_text);
+                if let Some(commit) = &note.commit {
+                    tip = format!("Commit {commit}\n{tip}");
+                }
                 if let Some(comment) = self.comment() {
                     tip.push('\n');
                     tip.push_str(&comment);
@@ -522,6 +580,26 @@ impl ContextChip {
         let token = self.token().unwrap_or_default();
         match self {
             Self::Page(page) => page.prompt_block(with_image),
+            Self::ReviewComment { note, .. } if note.in_file => {
+                let quoted: Vec<String> = note
+                    .line_text
+                    .lines()
+                    .map(|line| format!("> {line}"))
+                    .collect();
+                let repository = note
+                    .repository
+                    .as_ref()
+                    .map_or_else(String::new, |name| format!(" (in {name})"));
+                format!(
+                    "{token} The user commented on lines of the file {}:{}{repository}:\n{}\n{}",
+                    note.path,
+                    note.lines(),
+                    quoted.join("\n"),
+                    note.comment.trim()
+                )
+                .trim_end()
+                .to_owned()
+            }
             Self::ReviewComment { note, .. } => {
                 let block = comment_block(
                     &note.path,
@@ -531,8 +609,12 @@ impl ContextChip {
                     &note.line_text,
                     &note.comment,
                 );
+                let of = note
+                    .commit
+                    .as_ref()
+                    .map_or_else(String::new, |commit| format!(" of commit {commit}"));
                 format!(
-                    "{token} The user commented on this line of the diff:\n{}",
+                    "{token} The user commented on this line of the diff{of}:\n{}",
                     block.trim_end()
                 )
             }
@@ -583,6 +665,9 @@ impl ContextChip {
                 repository: note.repository,
                 line_text: note.line_text,
                 comment: note.comment,
+                commit: note.commit,
+                end_line: note.end_line,
+                in_file: note.in_file,
             },
             Self::Terminal { number, excerpt } => DraftContext::Terminal {
                 number,
@@ -596,6 +681,7 @@ impl ContextChip {
                 message: quote.message,
                 text: quote.text,
                 comment: quote.comment,
+                source: quote.source,
             },
             Self::PullRequest { number, pull } => DraftContext::PullRequest {
                 number,
@@ -646,6 +732,9 @@ impl ContextChip {
                 repository,
                 line_text,
                 comment,
+                commit,
+                end_line,
+                in_file,
             } => Self::ReviewComment {
                 number,
                 note: ReviewNote {
@@ -655,6 +744,9 @@ impl ContextChip {
                     repository,
                     line_text,
                     comment,
+                    commit,
+                    end_line,
+                    in_file,
                 },
             },
             DraftContext::Terminal {
@@ -672,6 +764,7 @@ impl ContextChip {
                 message,
                 text,
                 comment,
+                source,
             } => Self::Quote {
                 number,
                 quote: ReplyQuote {
@@ -679,6 +772,7 @@ impl ContextChip {
                     message,
                     text,
                     comment,
+                    source,
                 },
             },
             DraftContext::PullRequest {
@@ -977,6 +1071,44 @@ mod tests {
     }
 
     #[test]
+    fn a_file_comment_names_its_path_and_lines() {
+        let chip = ContextChip::ReviewComment {
+            number: 1,
+            note: ReviewNote {
+                path: "src/lib.rs".to_owned(),
+                line: 3,
+                removed: false,
+                repository: Some("apex".to_owned()),
+                line_text: "fn a() {}\nfn b() {}".to_owned(),
+                comment: " Why two? ".to_owned(),
+                commit: None,
+                end_line: Some(4),
+                in_file: true,
+            },
+        };
+        assert_eq!(
+            chip.prompt_block(false),
+            "[Comment 1] The user commented on lines of the file src/lib.rs:3-4 (in apex):\n\
+             > fn a() {}\n> fn b() {}\nWhy two?"
+        );
+        assert_eq!(chip.title(), "lib.rs:3-4");
+        assert_eq!(ContextChip::restored(chip.saved()), chip);
+    }
+
+    #[test]
+    fn a_file_quote_carries_the_exact_lines_and_their_range() {
+        let quote = ReplyQuote::file_lines("src/lib.rs", None, 7, 8, "let a = 1;\n\nlet b = 2;")
+            .expect("a quote");
+        let chip = ContextChip::Quote { number: 1, quote };
+        assert_eq!(
+            chip.prompt_block(false),
+            "[Quote 1] The user quoted these lines of src/lib.rs:7-8:\n> let a = 1;\n>\n> let b = 2;"
+        );
+        assert_eq!(chip.detail(), "From src/lib.rs:7-8");
+        assert_eq!(ContextChip::restored(chip.saved()), chip);
+    }
+
+    #[test]
     fn a_review_comment_carries_its_file_and_line() {
         let chip = ContextChip::ReviewComment {
             number: 1,
@@ -987,6 +1119,9 @@ mod tests {
                 repository: None,
                 line_text: "log();".to_owned(),
                 comment: " Why? ".to_owned(),
+                commit: None,
+                end_line: None,
+                in_file: false,
             },
         };
         assert_eq!(
@@ -1074,6 +1209,9 @@ mod tests {
                     repository: Some("apex".to_owned()),
                     line_text: "x".to_owned(),
                     comment: String::new(),
+                    commit: None,
+                    end_line: None,
+                    in_file: false,
                 },
             },
             ContextChip::Terminal {

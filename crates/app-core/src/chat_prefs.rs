@@ -9,6 +9,7 @@ use ot_client::domain::{ChatAccess, CheckoutId};
 use serde::{Deserialize, Serialize};
 
 use crate::conversation::{ActivityVisibility, AnnouncementLevel};
+use crate::diff_options::{DiffLayout, DiffOptions, DiffPalette};
 
 /// The file's name inside the cache directory.
 pub const FILE: &str = "chat-prefs.json";
@@ -137,6 +138,24 @@ pub struct ChatPrefs {
     /// How much of a thread a screen reader is told.
     #[serde(default)]
     pub announcements: AnnouncementLevel,
+    /// Diffs in one column or side by side, on this device.
+    #[serde(default)]
+    pub diff_layout: DiffLayout,
+    /// The colours of added and removed lines.
+    #[serde(default)]
+    pub diff_palette: DiffPalette,
+    /// Leave whitespace-only changes out of diffs.
+    #[serde(default)]
+    pub diff_hide_whitespace: bool,
+    /// Files in a diff start folded.
+    #[serde(default)]
+    pub diff_collapsed: bool,
+    /// The Files view also lists gitignored files, dimmed (plan 01a29eaa).
+    #[serde(default)]
+    pub files_show_ignored: bool,
+    /// Open the Changes view when a turn that edited files finishes (plan 01a29eaa).
+    #[serde(default)]
+    pub auto_open_changes: bool,
 }
 
 impl ChatPrefs {
@@ -265,6 +284,38 @@ impl ChatPrefs {
     pub fn set_activity_visibility(&mut self, visibility: ActivityVisibility) {
         self.version = VERSION;
         self.activity_visibility = visibility;
+    }
+
+    /// The diff display options of this device.
+    #[must_use]
+    pub const fn diff_options(&self) -> DiffOptions {
+        DiffOptions {
+            layout: self.diff_layout,
+            palette: self.diff_palette,
+            hide_whitespace: self.diff_hide_whitespace,
+            collapsed: self.diff_collapsed,
+        }
+    }
+
+    /// Remember the diff display options.
+    pub fn set_diff_options(&mut self, options: DiffOptions) {
+        self.version = VERSION;
+        self.diff_layout = options.layout;
+        self.diff_palette = options.palette;
+        self.diff_hide_whitespace = options.hide_whitespace;
+        self.diff_collapsed = options.collapsed;
+    }
+
+    /// Remember whether the Files view lists ignored files.
+    pub fn set_files_show_ignored(&mut self, show: bool) {
+        self.version = VERSION;
+        self.files_show_ignored = show;
+    }
+
+    /// Remember whether a finished turn that edited files opens the Changes view.
+    pub fn set_auto_open_changes(&mut self, on: bool) {
+        self.version = VERSION;
+        self.auto_open_changes = on;
     }
 
     /// Remember how much of a thread a screen reader is told.
@@ -407,6 +458,28 @@ pub fn merge(base: &ChatPrefs, mine: &ChatPrefs, theirs: &ChatPrefs) -> ChatPref
             &mine.announcements,
             &theirs.announcements,
         ),
+        diff_layout: pick(&base.diff_layout, &mine.diff_layout, &theirs.diff_layout),
+        diff_palette: pick(&base.diff_palette, &mine.diff_palette, &theirs.diff_palette),
+        diff_hide_whitespace: pick(
+            &base.diff_hide_whitespace,
+            &mine.diff_hide_whitespace,
+            &theirs.diff_hide_whitespace,
+        ),
+        diff_collapsed: pick(
+            &base.diff_collapsed,
+            &mine.diff_collapsed,
+            &theirs.diff_collapsed,
+        ),
+        files_show_ignored: pick(
+            &base.files_show_ignored,
+            &mine.files_show_ignored,
+            &theirs.files_show_ignored,
+        ),
+        auto_open_changes: pick(
+            &base.auto_open_changes,
+            &mine.auto_open_changes,
+            &theirs.auto_open_changes,
+        ),
     }
 }
 
@@ -502,6 +575,66 @@ mod tests {
         assert_eq!(merged.activity_visibility, ActivityVisibility::Zen);
         assert_eq!(load(&dir).announcements, AnnouncementLevel::Everything);
         assert_eq!(merged.announcements, AnnouncementLevel::Everything);
+        Ok(())
+    }
+
+    #[test]
+    fn the_diff_options_survive_a_restart_and_merge_across_windows() -> anyhow::Result<()> {
+        let dir = std::env::temp_dir().join(format!("ot-prefs-{}", uuid::Uuid::now_v7()));
+        let base = ChatPrefs::default();
+        assert_eq!(base.diff_options(), DiffOptions::default());
+        let mut mine = base.clone();
+        mine.set_diff_options(DiffOptions {
+            layout: DiffLayout::Split,
+            palette: DiffPalette::Colourblind,
+            hide_whitespace: true,
+            collapsed: false,
+        });
+        save(&dir, &mine)?;
+        assert_eq!(load(&dir).diff_options(), mine.diff_options());
+
+        // Another window turned on "collapsed" meanwhile: both changes survive the merge.
+        let mut theirs = base.clone();
+        theirs.set_diff_options(DiffOptions {
+            collapsed: true,
+            ..DiffOptions::default()
+        });
+        let merged = merge(&base, &mine, &theirs);
+        assert_eq!(
+            merged.diff_options(),
+            DiffOptions {
+                layout: DiffLayout::Split,
+                palette: DiffPalette::Colourblind,
+                hide_whitespace: true,
+                collapsed: true,
+            }
+        );
+        // A file from before the options reads as the defaults.
+        std::fs::write(dir.join(FILE), br#"{"version":1,"drivers":[]}"#)?;
+        assert_eq!(load(&dir).diff_options(), DiffOptions::default());
+        Ok(())
+    }
+
+    #[test]
+    fn show_ignored_files_is_kept_per_device_and_merged() -> anyhow::Result<()> {
+        let dir = std::env::temp_dir().join(format!("ot-prefs-{}", uuid::Uuid::now_v7()));
+        let base = ChatPrefs::default();
+        assert!(!base.files_show_ignored);
+        let mut mine = base.clone();
+        mine.set_files_show_ignored(true);
+        save(&dir, &mine)?;
+        assert!(load(&dir).files_show_ignored);
+        // Another window changed something else meanwhile: the choice survives the merge.
+        let mut theirs = base.clone();
+        theirs.set_diff_options(DiffOptions {
+            collapsed: true,
+            ..DiffOptions::default()
+        });
+        let merged = merge(&base, &mine, &theirs);
+        assert!(merged.files_show_ignored && merged.diff_collapsed);
+        // A file from before the choice reads as off.
+        std::fs::write(dir.join(FILE), br#"{"version":1,"drivers":[]}"#)?;
+        assert!(!load(&dir).files_show_ignored);
         Ok(())
     }
 

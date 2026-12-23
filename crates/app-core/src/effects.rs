@@ -692,10 +692,11 @@ pub(crate) async fn perform<C: AppClient>(
         Effect::LoadTaskChanges {
             task_id,
             sha,
+            ignore_whitespace,
             generation,
         } => {
             let outcome = tokio::try_join!(
-                client.task_changes(task_id, sha),
+                client.task_changes(task_id, sha, ignore_whitespace),
                 client.task_review_get(task_id)
             );
             if let Err(failure) = &outcome {
@@ -3506,6 +3507,35 @@ pub(crate) async fn perform<C: AppClient>(
                 result,
             }));
         }
+        Effect::PreviewChatFile {
+            chat_id,
+            checkout_id,
+            path,
+        } => {
+            out.send(Event::Preview(crate::attachment_preview::Event::OpenFile {
+                chat_id,
+                checkout_id,
+                path,
+            }));
+        }
+        Effect::LoadFilePreview {
+            generation,
+            key,
+            chat_id,
+            checkout_id,
+            path,
+        } => {
+            let result =
+                attachment_preview::load_file(client, images, key, chat_id, checkout_id, path)
+                    .await;
+            if let Err(failure) = &result {
+                out.failed(failure);
+            }
+            out.send(Event::Preview(crate::attachment_preview::Event::Loaded {
+                generation,
+                result,
+            }));
+        }
         Effect::OpenAttachment { id, reveal } => {
             if let Err(failure) = attachment_preview::open(client, id, reveal).await {
                 out.failed(&failure);
@@ -3902,6 +3932,11 @@ pub(crate) async fn perform<C: AppClient>(
         | Effect::RemoveProjectFolder { .. }
         | Effect::RescanProjectFolders { .. }
         | Effect::LoadChatChanges { .. }
+        | Effect::LoadChatCommits { .. }
+        | Effect::LoadChatFileList { .. }
+        | Effect::ReadChatFile { .. }
+        | Effect::WriteChatFile { .. }
+        | Effect::LoadChatCommit { .. }
         | Effect::MarkChatFile { .. }
         | Effect::UnmarkChatFile { .. }
         | Effect::CommitChat { .. }
@@ -3960,6 +3995,7 @@ pub(crate) async fn perform<C: AppClient>(
         | Effect::ToastTimer { .. }
         | Effect::CopyText { .. }
         | Effect::CopyImage { .. }
+        | Effect::DownloadChatFile { .. }
         | Effect::RevealPath { .. }
         | Effect::OpenInEditor { .. }
         | Effect::OpenUrl { .. }

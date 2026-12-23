@@ -226,6 +226,9 @@ fn every_chip_kind_survives_a_stash_and_a_draft() {
         repository: None,
         line_text: "x".to_owned(),
         comment: "why".to_owned(),
+        commit: None,
+        end_line: None,
+        in_file: false,
     }));
     screen.update(Event::TerminalExcerptAdded(
         TerminalExcerpt::new("zsh", "boom").expect("an excerpt"),

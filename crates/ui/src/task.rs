@@ -12,7 +12,7 @@ use ot_app_core::{
 };
 
 use crate::attachment::image_url;
-use crate::changes::{DraftActions, TaskReview};
+use crate::changes::{DiffOptionsMenu, DraftActions, TaskReview, palette_name};
 use crate::common::{Banner, Dot, Progress, Wide, date_time, send, tone};
 use crate::dock::Dock;
 use crate::inspector::DetailLayout;
@@ -217,8 +217,21 @@ fn ChangesTab(changes: TaskChangesView) -> Element {
     let on = use_callback(|input: ChangesInput| {
         self::changes(TaskChangesInput::Review { input });
     });
+    let options = changes
+        .review
+        .as_ref()
+        .map(|r| r.options)
+        .unwrap_or_default();
     rsx! {
-        div { class: "task-changes",
+        div {
+            class: "task-changes",
+            "data-diff-palette": palette_name(options.palette),
+            if let Some(review) = &changes.review {
+                div { class: "task-changes-bar",
+                    span { class: "spacer" }
+                    DiffOptionsMenu { options: review.options }
+                }
+            }
             if !changes.commits.is_empty() {
                 div { class: "task-changes-bar",
                     if changes.commits.len() > 1 {
