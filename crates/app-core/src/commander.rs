@@ -1249,6 +1249,7 @@ pub(crate) fn catalogue(ctx: &Context<'_>) -> Vec<Command> {
         let hint = match Action::parse(&command.id.0) {
             Some(Action::Back) => Some("⌘←".to_owned()),
             Some(Action::Forward) => Some("⌘→".to_owned()),
+            Some(Action::FindInThread) => Some("⌘F".to_owned()),
             Some(Action::ToggleSidebar) => Control::HideSidebar.shortcut(true),
             Some(Action::ToggleSessionDetails) => Control::HideSessionDetails.shortcut(true),
             Some(Action::NewTerminal) => Some(crate::terminal::new_terminal_shortcut(true)),

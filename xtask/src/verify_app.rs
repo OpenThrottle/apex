@@ -120,7 +120,7 @@ const SCENARIOS: &[Scenario] = &[
     },
     Scenario {
         name: "thread-find",
-        about: "find in a thread (⌘F) under Zen: a query that only a hidden step has opens that \
+        about: "find in a thread under Zen, by keyboard (⌘F, Return, ⇧Return, Esc): a query that only a hidden step has opens that \
                 step and marks the match, a second one marks a reply's words, and Esc folds the \
                 step back",
         open_task: false,
@@ -129,9 +129,10 @@ const SCENARIOS: &[Scenario] = &[
         remote: false,
         bundled: false,
         script: "tab:chats,sleep:1500,chat:{stepschat},sleep:5000,activity:zen,sleep:800,\
-                 shot:zen,threadfind,sleep:600,threadfindtype:clippy,sleep:2500,shot:step-opened,\
-                 threadfindtype:linter,sleep:2500,shot:reply-marked,threadfindnext,sleep:800,\
-                 shot:next,threadfindclose,sleep:800,shot:closed",
+                 shot:zen,threadfindkey,sleep:600,threadfindtype:clippy,sleep:2500,shot:step-opened,\
+                 threadfindtype:linter,sleep:2500,shot:reply-marked,threadfindreturn,sleep:800,\
+                 shot:return-older,threadfindshiftreturn,sleep:800,shot:shift-return-newer,\
+                 threadfindesc,sleep:800,shot:closed",
     },
     Scenario {
         name: "announcements",

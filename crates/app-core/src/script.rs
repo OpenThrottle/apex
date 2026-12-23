@@ -367,6 +367,10 @@ pub enum Gesture {
     Enter { new_tab: bool },
     /// ⇧⌘↵ (Ctrl+Shift+Return off macOS) in the element: open in a new window.
     NewWindowEnter,
+    /// ⌘F (Ctrl+F off macOS) with the keyboard in the element: the window's find shortcut.
+    FindKey,
+    /// ⇧Return in the element (a field): step to the previous match.
+    ShiftEnter,
     /// Scroll the element to the top of its scrolling box (`reveal:<selector>`), for a shot of
     /// what is below the fold.
     Reveal,
@@ -1904,6 +1908,28 @@ fn expand(raw: &str, shot_dir: &std::path::Path) -> Result<Vec<(String, Step)>, 
         "threadfindtype" => one(Step::Model(vec![Intent::SetThreadFindQuery {
             text: arg.to_owned(),
         }])),
+        // The real keys, from where the user's hands are: ⌘F from the composer, then Return,
+        // ⇧Return and Esc in the bar's field.
+        "threadfindkey" => one(Step::Gesture(
+            "#composer-input".to_owned(),
+            1,
+            Gesture::FindKey,
+        )),
+        "threadfindreturn" => one(Step::Gesture(
+            ".thread-find .bp-find-input".to_owned(),
+            1,
+            Gesture::Enter { new_tab: false },
+        )),
+        "threadfindshiftreturn" => one(Step::Gesture(
+            ".thread-find .bp-find-input".to_owned(),
+            1,
+            Gesture::ShiftEnter,
+        )),
+        "threadfindesc" => one(Step::Gesture(
+            ".thread-find .bp-find-input".to_owned(),
+            1,
+            Gesture::Escape,
+        )),
         "threadfindnext" => one(Step::Model(vec![Intent::NextThreadFindMatch])),
         "threadfindprev" => one(Step::Model(vec![Intent::PreviousThreadFindMatch])),
         "threadfindclose" => one(Step::Model(vec![Intent::CloseThreadFind])),

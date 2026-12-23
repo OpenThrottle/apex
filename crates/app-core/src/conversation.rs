@@ -123,7 +123,9 @@ pub struct ConversationSnapshot {
 }
 
 /// The longest tool input or output a view carries.
-const TOOL_TEXT_MAX: usize = 4000;
+/// One constant with find's (`ot_domain::FIND_TOOL_TEXT_MAX`): what a step's detail shows is what
+/// find can match, so the daemon's count and the app's highlights agree.
+const TOOL_TEXT_MAX: usize = ot_client::domain::FIND_TOOL_TEXT_MAX;
 /// The longest one-line summary of a tool call.
 const SUMMARY_MAX: usize = 200;
 /// The longest compact JSON a permission prompt falls back to for a tool it has no summary for.

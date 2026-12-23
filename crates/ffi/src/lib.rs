@@ -4382,6 +4382,7 @@ pub struct FindLocationView {
     pub kind: FindPieceKind,
     pub owner: Option<String>,
     pub range: u32,
+    pub hidden_before: u32,
 }
 
 #[uniffi::remote(Record)]

@@ -148,6 +148,10 @@ pub struct FindLocationView {
     pub owner: Option<String>,
     /// The index of the match in its piece's highlight `ranges`.
     pub range: u32,
+    /// How many matches before this one in its turn sit in text the page does not draw (a closed
+    /// step's input and output, a reply Zen folds away), so the page can find the current match
+    /// among the ones it does.
+    pub hidden_before: u32,
 }
 
 /// The find bar over a thread.
@@ -640,6 +644,68 @@ impl ConversationScreen {
         }
     }
 
+    /// For each of a turn's pieces, whether the page draws its text now: the prompt and the cards
+    /// always, a reply unless the visibility folds it away, a step's name while its group is open
+    /// and its thought, input and output while the step is open.
+    fn find_drawn(&self, state: &TurnState, pieces: &[FindPiece]) -> Vec<bool> {
+        let view = self.turn_view(state);
+        let texts = view
+            .items
+            .iter()
+            .filter(|item| matches!(item, TurnItemView::Text { .. }))
+            .count();
+        let mut steps: HashMap<String, bool> = HashMap::new();
+        for item in &view.items {
+            if let TurnItemView::Activity { group } = item
+                && group.open
+            {
+                for step in &group.steps {
+                    steps.insert(step.id.clone(), step.open);
+                }
+            }
+        }
+        let replies = pieces
+            .iter()
+            .filter(|piece| piece.kind == FindPieceKind::Reply)
+            .count();
+        let thoughts: Vec<String> = state
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                Item::Thinking { event_id, text } if !text.is_empty() => {
+                    Some(format!("thought-{event_id}"))
+                }
+                _ => None,
+            })
+            .collect();
+        let (mut reply, mut thought) = (0, 0);
+        pieces
+            .iter()
+            .map(|piece| match piece.kind {
+                FindPieceKind::Prompt | FindPieceKind::Card => true,
+                FindPieceKind::Reply => {
+                    reply += 1;
+                    // Zen folds away the replies before the last, from the first.
+                    replies - (reply - 1) <= texts
+                }
+                FindPieceKind::Thought => {
+                    thought += 1;
+                    thoughts
+                        .get(thought - 1)
+                        .is_some_and(|id| steps.get(id) == Some(&true))
+                }
+                FindPieceKind::ToolName => piece
+                    .owner
+                    .as_ref()
+                    .is_some_and(|id| steps.contains_key(id)),
+                FindPieceKind::ToolInput | FindPieceKind::ToolOutput => piece
+                    .owner
+                    .as_ref()
+                    .is_some_and(|id| steps.get(id) == Some(&true)),
+            })
+            .collect()
+    }
+
     /// The find bar, while it is open.
     pub(super) fn find_view(&self) -> Option<ThreadFindView> {
         let find = &self.find;
@@ -673,14 +739,26 @@ impl ConversationScreen {
                     .current
                     .filter(|(at, _)| *at == seq)
                     .map(|(_, nth)| nth as usize);
+                let drawn = if left.is_some() {
+                    self.find_drawn(state, &pieces)
+                } else {
+                    Vec::new()
+                };
+                let mut undrawn = 0_usize;
                 for found in find_in_pieces(&pieces, &find.query) {
                     let piece = &pieces[found.piece];
                     let len = found.ranges.len();
                     let here = left
                         .filter(|n| *n < len)
                         .map(|n| u32::try_from(n).unwrap_or(0));
-                    if here.is_none() {
+                    if here.is_some() {
+                        // Found: no later piece of this turn holds the current match too.
+                        left = None;
+                    } else {
                         left = left.and_then(|n| n.checked_sub(len));
+                        if left.is_some() && !drawn.get(found.piece).copied().unwrap_or(true) {
+                            undrawn += len;
+                        }
                     }
                     let turn_id = state.turn.id.to_string();
                     let to_u32 = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
@@ -691,6 +769,7 @@ impl ConversationScreen {
                             kind: piece.kind,
                             owner: piece.owner.clone(),
                             range,
+                            hidden_before: to_u32(undrawn),
                         });
                     }
                     highlights.push(FindHighlightView {
@@ -1013,6 +1092,45 @@ mod tests {
         screen.open_groups.is_empty()
             && screen.open_steps.is_empty()
             && screen.revealed_turns.is_empty()
+    }
+
+    #[test]
+    fn the_current_match_says_how_many_matches_before_it_are_not_drawn() {
+        let chat = chat("c", 1, false);
+        let mut screen = online(&chat);
+        screen.set_visibility(ActivityVisibility::ShowAll);
+        let t = turn(chat.id, 1, TurnStatus::Completed, "go");
+        let events = vec![
+            event(
+                1,
+                &t,
+                "thinking",
+                json!({"kind": "thinking", "text": "a needle"}),
+            ),
+            tool_call(2, &t, "r", "Read", json!({"file_path": "a.rs"})),
+            tool_result(3, &t, "r", "a needle"),
+            text(4, &t, "the needle"),
+        ];
+        open(&mut screen, page(vec![(t, events)], None, 4));
+        find(&mut screen, FindEvent::Open);
+        // Pieces: prompt, thought, name, input, output, reply. The newest is the reply.
+        search(&mut screen, &chat, "needle", &found(&[(1, 3)]));
+        let current = bar(&screen).current.expect("loaded");
+        assert_eq!((current.piece, current.range), (5, 0));
+        assert_eq!(
+            current.hidden_before, 2,
+            "the thought and the output sit in closed steps"
+        );
+        find(&mut screen, FindEvent::Next);
+        let current = bar(&screen).current.expect("loaded");
+        assert_eq!(current.piece, 4, "the output, in its opened step");
+        assert_eq!(current.hidden_before, 1, "the thought is still closed");
+        let marked = bar(&screen)
+            .highlights
+            .iter()
+            .filter(|h| h.current.is_some())
+            .count();
+        assert_eq!(marked, 1, "one match is the current one");
     }
 
     #[test]

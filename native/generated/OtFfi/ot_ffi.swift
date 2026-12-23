@@ -17533,15 +17533,17 @@ public struct FindLocationView: Equatable, Hashable {
     public var kind: FindPieceKind
     public var owner: String?
     public var range: UInt32
+    public var hiddenBefore: UInt32
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(turnId: String, piece: UInt32, kind: FindPieceKind, owner: String?, range: UInt32) {
+    public init(turnId: String, piece: UInt32, kind: FindPieceKind, owner: String?, range: UInt32, hiddenBefore: UInt32) {
         self.turnId = turnId
         self.piece = piece
         self.kind = kind
         self.owner = owner
         self.range = range
+        self.hiddenBefore = hiddenBefore
     }
 
     
@@ -17564,7 +17566,8 @@ public struct FfiConverterTypeFindLocationView: FfiConverterRustBuffer {
                 piece: FfiConverterUInt32.read(from: &buf), 
                 kind: FfiConverterTypeFindPieceKind.read(from: &buf), 
                 owner: FfiConverterOptionString.read(from: &buf), 
-                range: FfiConverterUInt32.read(from: &buf)
+                range: FfiConverterUInt32.read(from: &buf), 
+                hiddenBefore: FfiConverterUInt32.read(from: &buf)
         )
     }
 
@@ -17574,6 +17577,7 @@ public struct FfiConverterTypeFindLocationView: FfiConverterRustBuffer {
         FfiConverterTypeFindPieceKind.write(value.kind, into: &buf)
         FfiConverterOptionString.write(value.owner, into: &buf)
         FfiConverterUInt32.write(value.range, into: &buf)
+        FfiConverterUInt32.write(value.hiddenBefore, into: &buf)
     }
 }
 
