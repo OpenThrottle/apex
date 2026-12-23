@@ -899,7 +899,10 @@ mod tests {
         path
     }
 
+    /// For a real timeout only: a fake shell that `sleep`s well past it, or a call that spawns nothing.
     const QUICK: Duration = Duration::from_millis(300);
+    /// For a fake shell meant to answer or fail, so load never turns that into a timeout.
+    const ANSWER: Duration = Duration::from_secs(5);
 
     #[test]
     fn a_shell_that_answers_gives_its_path_and_is_remembered() {
@@ -959,7 +962,7 @@ mod tests {
             "zsh",
             "sleep 4\nprintf '__OT_PATH_BEGIN__/slow/bin__OT_PATH_END__'",
         );
-        let got = resolve(Some(&shell), dir.path(), None, SHELL_TIMEOUT);
+        let got = resolve(Some(&shell), dir.path(), None, Duration::from_secs(60));
         assert_eq!(got.source, PathSource::LoginShell);
         assert!(got.path.starts_with("/slow/bin"));
         assert!(got.took.is_some_and(|took| took >= Duration::from_secs(4)));
@@ -1041,7 +1044,7 @@ mod tests {
 
         // A later failure keeps the shell's answer.
         std::fs::write(&shell, "#!/bin/sh\nexit 1\n").expect("break the shell");
-        assert_eq!(state.reresolve(QUICK), None);
+        assert_eq!(state.reresolve(ANSWER), None);
         assert_eq!(state.info().source, PathSource::LoginShell);
     }
 
@@ -1051,14 +1054,14 @@ mod tests {
         let shell = fake_shell(
             dir.path(),
             "zsh",
-            "sleep 1\nprintf '__OT_PATH_BEGIN__/fresh/bin__OT_PATH_END__'",
+            "sleep 3\nprintf '__OT_PATH_BEGIN__/fresh/bin__OT_PATH_END__'",
         );
         std::fs::write(dir.path().join(LAST_GOOD_FILE), "/remembered/bin").expect("last good");
         save_extra(dir.path(), &["/my/tools".to_owned()]).expect("extra");
 
         let asked = Instant::now();
         let start = quick(Some(&shell), dir.path(), None, Duration::from_secs(5));
-        assert!(asked.elapsed() < Duration::from_millis(500), "no shell yet");
+        assert!(asked.elapsed() < Duration::from_secs(2), "no shell yet");
         assert!(start.pending);
         assert_eq!(start.source, PathSource::LastGood);
         assert_eq!(start.base, "/remembered/bin");
@@ -1078,7 +1081,7 @@ mod tests {
             tokio::time::timeout(Duration::from_millis(50), ot_agents::search_path::settled()).await
         });
         assert!(waited.is_err(), "held back while the shell is unasked");
-        let adopted = state.reresolve(Duration::from_secs(5)).expect("adopted");
+        let adopted = state.reresolve(Duration::from_secs(60)).expect("adopted");
         assert_eq!(adopted.source, PathSource::LoginShell);
         assert!(!adopted.pending && !state.pending() && !state.wants_retry());
         held.block_on(ot_agents::search_path::settled());
@@ -1115,7 +1118,7 @@ mod tests {
             dir.path(),
             Some(quick(Some(&shell), dir.path(), None, QUICK)),
         );
-        let adopted = state.reresolve(QUICK).expect("the failure is recorded");
+        let adopted = state.reresolve(ANSWER).expect("the failure is recorded");
         assert_eq!(adopted.source, PathSource::LastGood);
         assert_eq!(adopted.failure, Some(ShellFailure::Failed));
         assert!(!state.pending());
@@ -1178,13 +1181,14 @@ mod tests {
         let started = Instant::now();
         let err = ask_shell(&shell, true, Duration::from_secs(5)).expect_err("times out");
         assert!(matches!(err, ShellError::TimedOut(..)), "{err}");
-        assert!(started.elapsed() < Duration::from_secs(15));
+        // The grandchild sleeps 60 s, so a kill that missed it would keep the pipe open that long.
+        assert!(started.elapsed() < Duration::from_secs(40));
         let pid: i32 = std::fs::read_to_string(&pidfile)
             .expect("pid file")
             .trim()
             .parse()
             .expect("pid");
-        let gone = (0..100).any(|_| {
+        let gone = (0..500).any(|_| {
             std::thread::sleep(Duration::from_millis(20));
             nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), None).is_err()
         });
