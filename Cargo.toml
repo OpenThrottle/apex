@@ -165,6 +165,10 @@ print_stderr = "allow"
 # Line tables only: most of the debug-info cost for nearly all of the backtrace value.
 debug = "line-tables-only"
 
+[profile.dev.build-override]
+opt-level = 2
+codegen-units = 256
+
 [profile.dev.package."*"]
 debug = false
 
@@ -213,6 +217,15 @@ opt-level = 3
 opt-level = 3
 
 [profile.dev.package.libsqlite3-sys]
+opt-level = 3
+
+[profile.dev.package.ring]
+opt-level = 3
+
+[profile.dev.package.image]
+opt-level = 3
+
+[profile.dev.package.flate2]
 opt-level = 3
 
 [profile.dev.package.sqlite-vec]
