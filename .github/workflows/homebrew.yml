@@ -34,18 +34,48 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  cask:
-    # The prerelease skip is for the release event only; a tag given as input is always wanted.
-    if: ${{ inputs.tag != '' || !github.event.release.prerelease }}
-    # macOS, for `stapler` and `spctl`.
+  # Only for a release a person publishes by hand (the `release` event). release.yml's `macos` job
+  # already ran `cargo xtask package-dioxus --require-notarized` before publishing its release, but
+  # nothing vouches for a hand-published DMG, so check it here. It needs a macOS runner, for `stapler`
+  # and `spctl`; the `cask` job below never does, so a release that is built here never waits for one.
+  notarized:
+    if: ${{ inputs.tag == '' && !github.event.release.prerelease }}
     runs-on: macos-26
+    timeout-minutes: 15
+    env:
+      TAG: ${{ github.event.release.tag_name }}
+    steps:
+      - name: Download the published DMG and check it is notarized
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::$TAG is not v<major>.<minor>.<patch>; publish it as a prerelease"; exit 1; }
+          version="${TAG#v}"
+          dmg="OpenThrottle-$version-macos-arm64.dmg"
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "$dmg" --pattern "$dmg.sha256" --dir "$RUNNER_TEMP/dmg"
+          cd "$RUNNER_TEMP/dmg"
+          shasum -a 256 -c "$dmg.sha256"
+          xcrun stapler validate "$dmg"
+          spctl --assess --type open --context context:primary-signature --verbose "$dmg"
+
+  cask:
+    needs: notarized
+    # `notarized` is skipped for a tag given as input (a release run, or a redo by hand): run anyway,
+    # but not after it failed. The prerelease skip is for the release event only.
+    if: ${{ !cancelled() && needs.notarized.result != 'failure' && (inputs.tag != '' || !github.event.release.prerelease) }}
+    # Linux, so a macOS runner shortage cannot lose a cask update. Notarization was checked before the
+    # release was published: release.yml's `macos` job runs `cargo xtask package-dioxus
+    # --require-notarized`, and the checksum below pins the cask to that exact DMG. A release published
+    # by hand is checked by `notarized`.
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
       TAG: ${{ inputs.tag || github.event.release.tag_name }}
     steps:
       - uses: actions/checkout@v5
 
-      - name: Download the published DMG and check it is notarized
+      - name: Download the published DMG and check its checksum
         id: dmg
         env:
           GH_TOKEN: ${{ github.token }}
@@ -57,11 +87,9 @@ jobs:
           dmg="OpenThrottle-$version-macos-arm64.dmg"
           gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "$dmg" --pattern "$dmg.sha256" --dir "$RUNNER_TEMP/dmg"
           cd "$RUNNER_TEMP/dmg"
-          shasum -a 256 -c "$dmg.sha256"
-          xcrun stapler validate "$dmg"
-          spctl --assess --type open --context context:primary-signature --verbose "$dmg"
+          sha256sum -c "$dmg.sha256"
           echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "sha256=$(shasum -a 256 "$dmg" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          echo "sha256=$(sha256sum "$dmg" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
 
       - uses: actions/checkout@v5
         with:
