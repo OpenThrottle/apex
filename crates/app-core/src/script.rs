@@ -374,6 +374,11 @@ pub enum Gesture {
     NewWindowEnter,
     /// ⌘F (Ctrl+F off macOS) with the keyboard in the element: the window's find shortcut.
     FindKey,
+    /// A press on the element (which focuses nothing), then ⌘F (Ctrl+F off macOS): the key as a
+    /// reader's hands send it after clicking a diff's text.
+    PressFindKey,
+    /// `[` (previous) or `]` (next) typed with the keyboard on the page: the Commits tab's keys.
+    CommitKey { next: bool },
     /// ⇧Return in the element (a field): step to the previous match.
     ShiftEnter,
     /// Scroll the element to the top of its scrolling box (`reveal:<selector>`), for a shot of
@@ -2059,6 +2064,12 @@ fn expand(raw: &str, shot_dir: &std::path::Path) -> Result<Vec<(String, Step)>, 
             1,
             Gesture::FindKey,
         )),
+        // ⌘F after a click on the Changes view's diff, or a task review's, as a reader does it.
+        "changesfindkey" => one(Step::Gesture(
+            "[data-find-scope] .diff-hunk".to_owned(),
+            1,
+            Gesture::PressFindKey,
+        )),
         "threadfindreturn" => one(Step::Gesture(
             ".thread-find .bp-find-input".to_owned(),
             1,
@@ -2122,6 +2133,21 @@ fn expand(raw: &str, shot_dir: &std::path::Path) -> Result<Vec<(String, Step)>, 
         "filecomment" => one(Step::Gesture(".file-comment".to_owned(), 1, Gesture::Click)),
         "filequote" => one(Step::Gesture(".file-quote".to_owned(), 1, Gesture::Click)),
         "filecopy" => one(Step::Gesture(".file-copy".to_owned(), 1, Gesture::Click)),
+        // ⌘S (Ctrl+S) typed in the editor's text area, as the real key.
+        "filesavekey" => one(Step::Gesture(".file-text".to_owned(), 1, Gesture::Save)),
+        // The save conflict's choices, in the bar's order: Reload, Overwrite, Copy my edit.
+        "fileconflict" => match arg {
+            "reload" => one(Step::Gesture(".file-conflict .btn".to_owned(), 1, Gesture::Click)),
+            "overwrite" => one(Step::Gesture(".file-conflict .btn".to_owned(), 2, Gesture::Click)),
+            "copy" => one(Step::Gesture(".file-conflict .btn".to_owned(), 3, Gesture::Click)),
+            _ => Err(format!("`{raw}`: use reload, overwrite or copy")),
+        },
+        // `[` and `]` as keys, from the page itself.
+        "commitkey" => match arg {
+            "previous" => one(Step::Gesture(".changes-view".to_owned(), 1, Gesture::CommitKey { next: false })),
+            "next" => one(Step::Gesture(".changes-view".to_owned(), 1, Gesture::CommitKey { next: true })),
+            _ => Err(format!("`{raw}`: use previous or next")),
+        },
         "filesave" => one(Step::Gesture(".file-save".to_owned(), 1, Gesture::Click)),
         "fileignored" => one(Step::Gesture(".files-ignored".to_owned(), 1, Gesture::Click)),
         "commitstab" => one(Step::Model(vec![Intent::Changes {
@@ -6276,6 +6302,17 @@ mod tests {
                 other => panic!("{step}: expected a failure, got {other:?}"),
             }
         }
+    }
+
+    #[test]
+    fn the_diffs_and_files_key_steps_parse() {
+        let script = Script::parse(
+            "changesfindkey,filesavekey,fileconflict:copy,fileconflict:reload,commitkey:next,commitkey:previous",
+        )
+        .expect("parses");
+        assert_eq!(script.steps.len(), 6);
+        assert!(Script::parse("fileconflict:merge").is_err());
+        assert!(Script::parse("commitkey:up").is_err());
     }
 
     #[test]

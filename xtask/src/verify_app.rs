@@ -256,6 +256,21 @@ const SCENARIOS: &[Scenario] = &[
                  filenote:Why is this here?,sleep:500,filecomment,sleep:1000,shot:file-commented",
     },
     Scenario {
+        name: "file-chip",
+        about: "a sent message with an @file and an @folder chip: clicking the file chip opens it \
+                in the Files view beside the chat, clicking the folder chip shows that folder in \
+                the tree, and a chip outside the thread's checkouts says so in a toast",
+        open_task: false,
+        open_plan: false,
+        window: Some("1400x800"),
+        remote: false,
+        bundled: false,
+        script: "tab:chats,sleep:1500,chat:{editschat},sleep:5000,type:Look at @src/lib.rs and @src/ please,\
+                 sleep:1500,sendtap,sleep:5000,scroll:bottom,sleep:1000,shot:chips-sent,\
+                 fileopen:src/lib.rs,sleep:2500,shot:chip-file-opened,fileopen:src/,sleep:2000,\
+                 shot:chip-folder-shown,fileopen:/etc/hosts,sleep:800,shot:chip-outside",
+    },
+    Scenario {
         name: "chat-commits",
         about: "a thread's Changes view on the Commits tab: the list headed by its scope, one \
                 commit's read-only diff, and the next (older) commit",
@@ -267,6 +282,54 @@ const SCENARIOS: &[Scenario] = &[
         script: "tab:chats,sleep:1500,chat:{editschat},sleep:5000,pane:changes,sleep:1500,\
                  commitstab,sleep:2000,shot:commit-list,commitpick:1,sleep:2000,shot:commit-diff,\
                  commitstep:next,sleep:2000,shot:commit-next",
+    },
+    Scenario {
+        name: "changes-keys",
+        about: "the real keys in a thread's Changes view: ⌘F after a click on the diff opens its \
+                find bar (not the thread's), then [ and ] step through commits",
+        open_task: false,
+        open_plan: false,
+        window: Some("1400x800"),
+        remote: false,
+        bundled: false,
+        script: "{branchchat}tab:chats,sleep:8000,chat:scripted-edits,sleep:5000,pane:changes,sleep:2000,\
+                 changesfindkey,sleep:800,changesfindtype:scripted,sleep:2000,shot:find-key,\
+                 changesfindclose,commitstab,sleep:2000,commitpick:1,sleep:2000,shot:commit-1,\
+                 commitkey:next,sleep:2000,shot:commit-key-next,commitkey:previous,sleep:2000,\
+                 shot:commit-key-previous",
+    },
+    Scenario {
+        name: "files-keys",
+        about: "the Files editor's ⌘S, then a save conflict (the file changed on disk by the \
+                terminal): Copy my edit, then Overwrite, then Reload",
+        open_task: false,
+        open_plan: false,
+        window: Some("1400x1000"),
+        remote: false,
+        bundled: false,
+        script: "tab:chats,sleep:1500,chat:{editschat},sleep:5000,pane:filessplit,sleep:2500,\
+                 fileopen:src/lib.rs,sleep:2500,fileedit,sleep:800,filetype:fn main() {}\\n// mine,\
+                 sleep:800,filesavekey,sleep:2500,shot:saved-by-key,newterm,sleep:6000,panel:260,\
+                 termsend:echo '// changed on disk' >> src/lib.rs\\n,sleep:3000,\
+                 filetype:fn main() {}\\n// second,sleep:800,filesavekey,sleep:2500,shot:conflict,\
+                 fileconflict:copy,sleep:2000,shot:conflict-copy,fileedit,sleep:800,\
+                 filetype:fn main() {}\\n// third,termsend:echo '// again' >> src/lib.rs\\n,sleep:3000,\
+                 filesavekey,sleep:2500,fileconflict:overwrite,sleep:2500,shot:overwritten,\
+                 filetype:fn main() {}\\n// fourth,\
+                 termsend:echo '// once more' >> src/lib.rs\\n,sleep:3000,filesavekey,sleep:2500,\
+                 fileconflict:reload,sleep:2500,shot:reloaded",
+    },
+    Scenario {
+        name: "diffs-narrow",
+        about: "Changes, Commits and Files in a 520 px window",
+        open_task: false,
+        open_plan: false,
+        window: Some("520x800"),
+        remote: false,
+        bundled: false,
+        script: "tab:chats,sleep:1500,chat:{editschat},sleep:5000,pane:changes,sleep:2000,\
+                 shot:changes-narrow,commitstab,sleep:2000,shot:commits-narrow,pane:filessplit,\
+                 sleep:2500,fileopen:src/lib.rs,sleep:2500,shot:files-narrow",
     },
     Scenario {
         name: "changes-find",
@@ -2363,6 +2426,17 @@ fn more_threads(root: &Path, sandbox: &Sandbox) -> anyhow::Result<()> {
 /// the fixture repository on [`FIND_BRANCH`], and its scripted reply names [`FIND_PULL`], which
 /// otd records as its pull request. Its id.
 fn find_chat(root: &Path, sandbox: &Sandbox) -> anyhow::Result<String> {
+    branch_chat(root, sandbox, &format!("scripted-reply {FIND_PULL}"), false)
+}
+
+/// `{branchchat}`: an edits turn in a copy of the fixture repository on [`FIND_BRANCH`] with three
+/// commits of its own, for the Commits tab's heading and its `[` and `]` keys; its id.
+fn branch_chat(
+    root: &Path,
+    sandbox: &Sandbox,
+    prompt: &str,
+    commits: bool,
+) -> anyhow::Result<String> {
     // A copy of the fixture repository (a git worktree would resolve to the registered primary),
     // on its own branch, added to the fixture's project.
     let repo = sandbox.dir.join("fixture/repo");
@@ -2392,6 +2466,34 @@ fn find_chat(root: &Path, sandbox: &Sandbox) -> anyhow::Result<String> {
         ]),
         "git checkout -b",
     )?;
+    if commits {
+        for n in 1..=3 {
+            std::fs::write(
+                worktree.join(format!("feature-{n}.txt")),
+                format!("feature {n}\n"),
+            )?;
+            run(
+                Command::new("git")
+                    .arg("-C")
+                    .arg(&worktree)
+                    .args(["add", "."]),
+                "git add",
+            )?;
+            run(
+                Command::new("git").arg("-C").arg(&worktree).args([
+                    "-c",
+                    "user.name=Fixture",
+                    "-c",
+                    "user.email=fixture@example.com",
+                    "commit",
+                    "--quiet",
+                    "-m",
+                    &format!("feat: step {n} of the feature"),
+                ]),
+                "git commit",
+            )?;
+        }
+    }
     let worktree = worktree.canonicalize()?;
     let binaries = verify_sandbox::binaries(root, false)?;
     run(
@@ -2402,13 +2504,7 @@ fn find_chat(root: &Path, sandbox: &Sandbox) -> anyhow::Result<String> {
             .arg(&worktree),
         "ot project folders add",
     )?;
-    scripted_chat_in(
-        root,
-        sandbox,
-        &worktree,
-        false,
-        &format!("scripted-reply {FIND_PULL}"),
-    )
+    scripted_chat_in(root, sandbox, &worktree, false, prompt)
 }
 
 /// The branch of `{findchat}`'s worktree.
@@ -2975,6 +3071,10 @@ fn drive(
     if script.contains("{findchat}") {
         find_chat(root, sandbox)?;
         script = script.replace("{findchat}", "");
+    }
+    if script.contains("{branchchat}") {
+        branch_chat(root, sandbox, "scripted-edits", true)?;
+        script = script.replace("{branchchat}", "");
     }
     if script.contains("{linkchat}") {
         let chat = scripted_chat(

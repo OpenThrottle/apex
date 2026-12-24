@@ -94,6 +94,8 @@ objc2-service-management = { version = "0.3.2", default-features = false, featur
 block2 = "0.6.2"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "objc2-core-foundation"] }
 objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFCGTypes"] }
+# iOS: the share sheet behind Save a copy (`crates/ui/src/share_sheet.rs`). The same objc2 generation.
+objc2-ui-kit = { version = "0.3.2", default-features = false, features = ["std", "objc2-core-foundation", "UIActivityViewController", "UIApplication", "UIWindow", "UIViewController", "UIView", "UIResponder", "UIPopoverPresentationController", "UIPresentationController", "UIActivity", "UIPopoverSupport", "block2"] }
 objc2-web-kit = { version = "0.3.2", default-features = false, features = ["std", "objc2-core-foundation", "objc2-app-kit", "block2"] }
 # macOS and iOS: ot-file-drop decodes a HEIC picture with ImageIO (plan 01a27336), drawing it into a
 # bitmap context. The same objc2 generation as above.

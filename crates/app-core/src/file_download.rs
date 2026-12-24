@@ -24,6 +24,10 @@ impl Outcome {
     pub fn toast(&self, name: &str) -> Option<Toast> {
         match self {
             Self::Cancelled => None,
+            // iOS shares the copy from its temporary folder: no folder to name.
+            Self::Saved(_) if cfg!(target_os = "ios") => {
+                Some(Toast::success(format!("{name} is ready to share")))
+            }
             Self::Saved(path) => {
                 let shown = path.to_string_lossy().into_owned();
                 let toast = Toast::success(format!("Saved {name}")).with_body(shown.clone());
@@ -80,7 +84,7 @@ pub async fn read_all<C: AppClient>(
 fn fallback_folder() -> PathBuf {
     std::env::var_os("HOME")
         .map(|home| PathBuf::from(home).join("Downloads"))
-        .filter(|folder| folder.is_dir())
+        .filter(|folder| !cfg!(target_os = "ios") && folder.is_dir())
         .unwrap_or_else(std::env::temp_dir)
 }
 

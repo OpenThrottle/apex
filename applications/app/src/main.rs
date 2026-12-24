@@ -155,10 +155,27 @@ use ot_ui::{
     OptionsSpec, PairingScreen, SavePanel, Tab, WidthClass, WorkspacePanel,
 };
 
+/// Whether a desktop portal can be reached: Linux panels need the session bus. Without one the
+/// panels are absent, so Save a copy falls back to the downloads folder and says where.
+#[cfg(target_os = "linux")]
+fn portal_available() -> bool {
+    std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_some()
+        || std::env::var_os("XDG_RUNTIME_DIR")
+            .is_some_and(|dir| std::path::Path::new(&dir).join("bus").exists())
+}
+
+#[cfg(not(target_os = "linux"))]
+fn portal_available() -> bool {
+    true
+}
+
 /// The native folder panel behind Add folder, where the platform has one.
 fn folder_panel() -> Option<FolderPanel> {
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
     {
+        if !portal_available() {
+            return None;
+        }
         Some(FolderPanel(std::sync::Arc::new(|| {
             Box::pin(async {
                 let picked = rfd::AsyncFileDialog::new().pick_folder().await?;
@@ -166,7 +183,7 @@ fn folder_panel() -> Option<FolderPanel> {
             })
         })))
     }
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
     {
         None
     }
@@ -174,8 +191,11 @@ fn folder_panel() -> Option<FolderPanel> {
 
 /// The native file panel behind a project's Import workspace: one `.code-workspace` file.
 fn workspace_panel() -> Option<WorkspacePanel> {
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
     {
+        if !portal_available() {
+            return None;
+        }
         Some(WorkspacePanel(std::sync::Arc::new(|| {
             Box::pin(async {
                 let picked = rfd::AsyncFileDialog::new()
@@ -186,7 +206,7 @@ fn workspace_panel() -> Option<WorkspacePanel> {
             })
         })))
     }
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
     {
         None
     }
@@ -202,8 +222,11 @@ fn save_panel() -> Option<SavePanel> {
             Box::pin(async move { Some(path) })
         })));
     }
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
     {
+        if !portal_available() {
+            return None;
+        }
         Some(SavePanel(std::sync::Arc::new(|name: String| {
             Box::pin(async move {
                 let picked = rfd::AsyncFileDialog::new()
@@ -214,7 +237,7 @@ fn save_panel() -> Option<SavePanel> {
             })
         })))
     }
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
     {
         None
     }

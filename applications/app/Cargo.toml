@@ -25,10 +25,13 @@ ot-ui.workspace = true
 # Native Browser tabs (`src/native_browser.rs`): a page's reports from its webview.
 serde_json.workspace = true
 
-# The native folder panel for Add folder. Linux has no panel here (rfd needs a GTK or portal
-# backend there): the sheet then reports it dismissed.
+# The native folder, file and save panels. Linux goes through the XDG desktop portal (rfd's own
+# D-Bus client: no GTK, no zbus), and without a session bus there is no panel at all.
 [target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
 rfd.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rfd = { workspace = true, features = ["xdg-portal"] }
 
 # Registering `otd` as a login item in the packaged macOS app (`src/daemon_agent.rs`).
 [target.'cfg(target_os = "macos")'.dependencies]
