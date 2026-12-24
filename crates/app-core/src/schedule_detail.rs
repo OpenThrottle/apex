@@ -34,8 +34,7 @@ use crate::route_toolbar::{
 };
 use crate::scheduled::{
     APPROVE_FIRST, AWAITING_APPROVAL, ScheduleNoteView, ScheduleSetup, ScheduleWrite,
-    last_run_view, next_run_label, relative_time, run_reason, run_status_label, run_tone,
-    trigger_label,
+    last_run_view, next_run_label, relative_time, run_reason, run_tone, trigger_label,
 };
 use crate::scheduled_worktrees::{self, ScheduledWorktreeInput, ScheduledWorktrees};
 use crate::toasts::{RetryTarget, Toast};
@@ -1251,7 +1250,7 @@ impl ScheduleDetailScreen {
         };
         ScheduleRunRowView {
             id: run.id.to_string(),
-            status_label: run_status_label(run.status).to_owned(),
+            status_label: crate::scheduled::run_label(run).to_owned(),
             tone: run_tone(run),
             open: run.status.is_open(),
             trigger_label: trigger_label(run.trigger).to_owned(),
@@ -1393,6 +1392,7 @@ mod tests {
     };
 
     use super::*;
+    use crate::scheduled::run_status_label;
     use crate::scheduled::tests::{NOW, item, run};
 
     const HOUR: i64 = 3_600_000;

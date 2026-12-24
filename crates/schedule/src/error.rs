@@ -42,6 +42,8 @@ pub enum ScheduleError {
     BadAllowedCommand { command: String, reason: String },
     #[error("continuing one chat needs an existing checkout, not a new worktree per run")]
     ChatNeedsCheckout,
+    #[error("steering into a busy chat only applies to a schedule that continues one chat")]
+    SteerNeedsChat,
     #[error(
         "full access needs a new worktree per run; on an existing checkout an unattended run \
          is limited to accepting edits"

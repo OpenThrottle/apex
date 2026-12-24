@@ -549,7 +549,8 @@ pub use schedule_editor::{
     AllowedCommandNoteView, IntervalUnitChoiceView, MisfireChoiceView, PreviewFireView,
     ScheduleAccessChoiceView, ScheduleAdditionalRepositoryView, ScheduleDestinationChoiceView,
     ScheduleEditorScreen, ScheduleEditorView, ScheduleExample, ScheduleKind,
-    ScheduleKindChoiceView, ScheduleWorkspaceChoiceView, WeekdayChipView, device_timezone,
+    ScheduleKindChoiceView, ScheduleWhenBusyChoiceView, ScheduleWorkspaceChoiceView,
+    WeekdayChipView, device_timezone,
 };
 pub use scheduled::{
     HISTORY_CELLS, LastRunView, ScheduleDeleteConfirmView, ScheduleExampleView, ScheduleGroupView,

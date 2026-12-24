@@ -474,6 +474,17 @@ const SCENARIOS: &[Scenario] = &[
                  send:scripted-reply again,sleep:5000,shot:still-works",
     },
     Scenario {
+        name: "schedule-when-busy",
+        about: "The schedule editor: no \"When the chat is busy\" choice for a new thread each run, then Continue one thread shows Queue / Steer, and Steer picked",
+        open_task: false,
+        open_plan: true,
+        window: Some("1100x900"),
+        remote: false,
+        bundled: false,
+        script: "sleep:2000,tab:scheduled,sleep:1500,newschedule:new,sleep:2500,shot:new-thread-each-run,\
+                 scheddest:chat,sleep:1500,shot:continue-queue,schedbusy:steer,sleep:1500,shot:continue-steer",
+    },
+    Scenario {
         name: "title-style",
         about: "Settings › Models: the Title style and Commit and pull request instructions fields of Background text, empty",
         open_task: false,

@@ -34,7 +34,7 @@ use ot_app_core::domain::{
     ChatAccess, ChatSort, Destination, DevicePreset, FeedbackKind, FindPieceKind, HideReason,
     IntervalUnit, IssuePriorityRank, IssueSort, IssueStateFilter, MisfirePolicy, PermissionChoice,
     PlanSort, PullRequestChecksState, PullRequestSort, PullRequestSortOrder,
-    PullRequestStateFilter, UsageRange, Weekday,
+    PullRequestStateFilter, UsageRange, Weekday, WhenBusy,
 };
 use ot_app_core::driver::{self, Controller, Demo, Options, Source, ViewSink};
 use ot_app_core::feedback::{FeedbackInput, FeedbackSheetView};
@@ -126,22 +126,23 @@ use ot_app_core::{
     ScheduleHistoryCellView, ScheduleInspectorSectionView, ScheduleKind, ScheduleKindChoiceView,
     ScheduleMentionedFileView, ScheduleNoteView, SchedulePromptView, ScheduleRowView,
     ScheduleRunRowView, ScheduleRunsEmptyView, ScheduleRunsWarningView, ScheduleScopeView,
-    ScheduleWorkspaceChoiceView, ScheduleWorktreeConfirmView, ScheduleWorktreeRowView,
-    ScheduleWorktreesTabView, ScheduledEmptyKind, ScheduledEmptyView, ScheduledFilterChoiceView,
-    ScheduledFilterKind, ScheduledFilterView, ScheduledGroup, ScheduledGroupBy,
-    ScheduledGroupChoiceView, ScheduledInput, ScheduledSort, ScheduledSortChoiceView, ScheduledTab,
-    ScheduledView, ScheduledWorktreeGroupView, ScheduledWorktreeInput, ScheduledWorktreeRowView,
-    ScheduledWorktreesView, ScopedChatsView, ScreenProblem, ScreenView, SearchGroupView,
-    SearchHitView, SearchView, SegmentView, SessionActionView, SessionCommand, SessionDividerKind,
-    SessionDividerView, SessionView, SettingsGroup, SettingsGroupEntry, SettingsPage,
-    SettingsPageEntry, SettingsReveal, SettingsView, SetupCell, SetupCellView, SideChatOfView,
-    SkillActivityView, SkillAgentBadgeView, SkillAgentCountView, SkillAgentUsageView,
-    SkillAttentionView, SkillCallRowView, SkillCallsTabView, SkillCallsView, SkillChartView,
-    SkillChip, SkillChipChoiceView, SkillChipView, SkillChoiceBlockView, SkillCompareView,
-    SkillComparedFileView, SkillContentKind, SkillContentView, SkillCopyDifferenceView,
-    SkillCountView, SkillDayBarView, SkillDaySegmentView, SkillFieldView, SkillFileRowView,
-    SkillFileView, SkillFlagView, SkillGroupKind, SkillGroupView, SkillInsertView, SkillLegendView,
-    SkillLibraryGroupBy, SkillLibraryGroupChoiceView, SkillLibraryGroupView, SkillLibraryInput,
+    ScheduleWhenBusyChoiceView, ScheduleWorkspaceChoiceView, ScheduleWorktreeConfirmView,
+    ScheduleWorktreeRowView, ScheduleWorktreesTabView, ScheduledEmptyKind, ScheduledEmptyView,
+    ScheduledFilterChoiceView, ScheduledFilterKind, ScheduledFilterView, ScheduledGroup,
+    ScheduledGroupBy, ScheduledGroupChoiceView, ScheduledInput, ScheduledSort,
+    ScheduledSortChoiceView, ScheduledTab, ScheduledView, ScheduledWorktreeGroupView,
+    ScheduledWorktreeInput, ScheduledWorktreeRowView, ScheduledWorktreesView, ScopedChatsView,
+    ScreenProblem, ScreenView, SearchGroupView, SearchHitView, SearchView, SegmentView,
+    SessionActionView, SessionCommand, SessionDividerKind, SessionDividerView, SessionView,
+    SettingsGroup, SettingsGroupEntry, SettingsPage, SettingsPageEntry, SettingsReveal,
+    SettingsView, SetupCell, SetupCellView, SideChatOfView, SkillActivityView, SkillAgentBadgeView,
+    SkillAgentCountView, SkillAgentUsageView, SkillAttentionView, SkillCallRowView,
+    SkillCallsTabView, SkillCallsView, SkillChartView, SkillChip, SkillChipChoiceView,
+    SkillChipView, SkillChoiceBlockView, SkillCompareView, SkillComparedFileView, SkillContentKind,
+    SkillContentView, SkillCopyDifferenceView, SkillCountView, SkillDayBarView,
+    SkillDaySegmentView, SkillFieldView, SkillFileRowView, SkillFileView, SkillFlagView,
+    SkillGroupKind, SkillGroupView, SkillInsertView, SkillLegendView, SkillLibraryGroupBy,
+    SkillLibraryGroupChoiceView, SkillLibraryGroupView, SkillLibraryInput,
     SkillLibraryInspectorView, SkillLibraryRowView, SkillLibrarySort, SkillLibrarySortChoiceView,
     SkillLibraryTab, SkillLibraryTabView, SkillLibraryView, SkillLocationView, SkillModeChoiceView,
     SkillOutcomeRowView, SkillPageInspectorView, SkillPageMetaView, SkillPageTab, SkillPageTabView,
@@ -2910,6 +2911,9 @@ pub enum Intent {
     SetScheduleDestination {
         destination: Destination,
     },
+    SetScheduleWhenBusy {
+        when_busy: WhenBusy,
+    },
     SetScheduleProject {
         project_id: Option<String>,
     },
@@ -3012,6 +3016,12 @@ pub enum IntervalUnit {
 pub enum Destination {
     NewChat,
     Chat,
+}
+
+#[uniffi::remote(Enum)]
+pub enum WhenBusy {
+    Queue,
+    Steer,
 }
 
 #[uniffi::remote(Enum)]
@@ -3422,6 +3432,14 @@ pub struct ScheduleDestinationChoiceView {
 }
 
 #[uniffi::remote(Record)]
+pub struct ScheduleWhenBusyChoiceView {
+    pub when_busy: WhenBusy,
+    pub label: String,
+    pub description: String,
+    pub selected: bool,
+}
+
+#[uniffi::remote(Record)]
 pub struct ScheduleKindChoiceView {
     pub kind: ScheduleKind,
     pub label: String,
@@ -3501,6 +3519,7 @@ pub struct ScheduleEditorView {
     pub prompt_error: Option<String>,
     pub destination_choices: Vec<ScheduleDestinationChoiceView>,
     pub destination_error: Option<String>,
+    pub when_busy_choices: Vec<ScheduleWhenBusyChoiceView>,
     pub projects: Vec<ProjectChoiceView>,
     pub no_project_selected: bool,
     pub repositories: Vec<RepositoryChoiceView>,

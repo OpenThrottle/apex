@@ -110,6 +110,7 @@ fn EditorForm(view: ScheduleEditorView, online: bool) -> Element {
                     section { class: "se-section", aria_label: "Where it runs",
                         h3 { class: "se-section-title", "Where it runs" }
                         Destination { view: view.clone() }
+                        WhenBusy { view: view.clone() }
                         Workspace { view: view.clone() }
                     }
                     section { class: "se-section", aria_label: "Agent",
@@ -465,6 +466,38 @@ fn Destination(view: ScheduleEditorView) -> Element {
                 onpick: move |value: String| {
                     if let Some(destination) = value.parse::<usize>().ok().and_then(|i| destinations.get(i)) {
                         send(Intent::SetScheduleDestination { destination: *destination });
+                    }
+                },
+            }
+        }
+    }
+}
+
+/// "When the chat is busy": only for a schedule that continues one thread.
+#[component]
+fn WhenBusy(view: ScheduleEditorView) -> Element {
+    if view.when_busy_choices.is_empty() {
+        return rsx! {};
+    }
+    let choices: Vec<_> = view.when_busy_choices.iter().map(|c| c.when_busy).collect();
+    let options = indexed(
+        view.when_busy_choices
+            .iter()
+            .map(|c| (c.label.as_str(), c.selected, true)),
+    );
+    let note = view
+        .when_busy_choices
+        .iter()
+        .find(|c| c.selected)
+        .map(|c| c.description.clone());
+    rsx! {
+        Prop { label: "When the chat is busy", note,
+            Pick {
+                label: "When the chat is busy",
+                options,
+                onpick: move |value: String| {
+                    if let Some(when_busy) = value.parse::<usize>().ok().and_then(|i| choices.get(i)) {
+                        send(Intent::SetScheduleWhenBusy { when_busy: *when_busy });
                     }
                 },
             }

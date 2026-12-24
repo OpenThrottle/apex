@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT group_concat(json_extract(payload, '$.text'), char(10, 10)) AS \"reply: String\"\n               FROM chat_events WHERE turn_id = ?1 AND kind = 'text'",
+  "describe": {
+    "columns": [
+      {
+        "name": "reply: String",
+        "ordinal": 0,
+        "type_info": "Null",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "933517bc08d92be03e6984b69d01a2afe2581fc6244e2e4965fc12a6388d07c5"
+}

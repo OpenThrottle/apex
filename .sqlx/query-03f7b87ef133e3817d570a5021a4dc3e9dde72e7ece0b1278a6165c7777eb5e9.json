@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE chats SET settled_at = ?2, settled_by = 'idle', pinned = 0, pin_order = NULL\n             WHERE id = ?1 AND deleted_at IS NULL AND archived_at IS NULL AND settled_at IS NULL\n               AND snoozed_at IS NULL AND pinned = 0 AND auto_settle = 1\n               AND NOT EXISTS (SELECT 1 FROM chat_turns\n                               WHERE chat_id = chats.id\n                                 AND (status = 'RUNNING'\n                                      OR (status = 'QUEUED' AND job_id IS NOT NULL)))",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "03f7b87ef133e3817d570a5021a4dc3e9dde72e7ece0b1278a6165c7777eb5e9"
+}

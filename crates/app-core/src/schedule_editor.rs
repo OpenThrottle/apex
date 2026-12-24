@@ -19,7 +19,7 @@ use std::collections::HashMap;
 use ot_client::domain::{
     ApprovalState, ChatAccess, CheckoutId, CheckoutKind, CronFields, Destination,
     DriverCapabilities, IntervalUnit, MisfirePolicy, NewSchedule, ProjectId, RepositoryId,
-    ScheduleDraft, ScheduleId, ScheduleSpec, Weekday, Workspace, WorktreeRepository,
+    ScheduleDraft, ScheduleId, ScheduleSpec, Weekday, WhenBusy, Workspace, WorktreeRepository,
 };
 use ot_client::{AllowedCommandGrant, ScheduleField, ScheduleListItem, SchedulePreview};
 
@@ -178,6 +178,8 @@ pub enum Event {
     NameChanged(String),
     PromptChanged(String),
     DestinationSelected(Destination),
+    /// What a continue-one-thread schedule does when its thread is mid-turn.
+    WhenBusySelected(WhenBusy),
     /// `None`: no project, every repository is offered.
     ProjectSelected(Option<ProjectId>),
     RepositorySelected(RepositoryId),
@@ -240,6 +242,15 @@ pub enum Event {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScheduleDestinationChoiceView {
     pub destination: Destination,
+    pub label: String,
+    pub description: String,
+    pub selected: bool,
+}
+
+/// One "When the chat is busy" choice.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScheduleWhenBusyChoiceView {
+    pub when_busy: WhenBusy,
     pub label: String,
     pub description: String,
     pub selected: bool,
@@ -358,6 +369,8 @@ pub struct ScheduleEditorView {
 
     pub destination_choices: Vec<ScheduleDestinationChoiceView>,
     pub destination_error: Option<String>,
+    /// Queue or Steer; empty unless the schedule continues one thread.
+    pub when_busy_choices: Vec<ScheduleWhenBusyChoiceView>,
 
     /// By name; "No project" is `no_project_selected`.
     pub projects: Vec<ProjectChoiceView>,
@@ -480,6 +493,7 @@ pub struct ScheduleEditorScreen {
     effort: Option<String>,
     access: ChatAccess,
     destination: Destination,
+    when_busy: WhenBusy,
     project: Option<ProjectId>,
     repository: Option<RepositoryId>,
     /// More repositories of a new worktree, in the order picked, each with its own base.
@@ -616,6 +630,7 @@ impl ScheduleEditorScreen {
             effort: None,
             access: ChatAccess::AutoAcceptEdits,
             destination: Destination::NewChat,
+            when_busy: WhenBusy::Queue,
             project: None,
             repository: None,
             additional: Vec::new(),
@@ -696,6 +711,7 @@ impl ScheduleEditorScreen {
         self.effort.clone_from(&draft.effort);
         self.access = draft.access;
         self.destination = draft.destination;
+        self.when_busy = draft.when_busy;
         self.repository = Some(draft.workspace.repository_id());
         self.project = self
             .catalog
@@ -1118,6 +1134,10 @@ impl ScheduleEditorScreen {
                 self.destination = destination;
                 self.clear(&[ScheduleField::Destination, ScheduleField::Workspace]);
             }
+            Event::WhenBusySelected(when_busy) => {
+                self.when_busy = when_busy;
+                self.clear(&[ScheduleField::Destination]);
+            }
             Event::ProjectSelected(project) => {
                 self.project = project;
                 self.clear(&[ScheduleField::Workspace]);
@@ -1410,6 +1430,12 @@ impl ScheduleEditorScreen {
             effort: self.effort.clone(),
             access: self.access,
             destination: self.destination,
+            // Only a thread that continues has a busy state to answer.
+            when_busy: if self.destination == Destination::Chat {
+                self.when_busy
+            } else {
+                WhenBusy::Queue
+            },
             workspace,
             spec,
             timezone: self.timezone.trim().to_owned(),
@@ -1651,6 +1677,32 @@ impl ScheduleEditorScreen {
             )
             .collect(),
             destination_error: self.error_of(ScheduleField::Destination),
+            when_busy_choices: if self.destination == Destination::Chat {
+                [
+                    (
+                        WhenBusy::Queue,
+                        "Queue",
+                        "Wait for the running turn to finish, then run",
+                    ),
+                    (
+                        WhenBusy::Steer,
+                        "Steer",
+                        "Send the prompt into the running turn when the agent can take it",
+                    ),
+                ]
+                .into_iter()
+                .map(
+                    |(when_busy, label, description)| ScheduleWhenBusyChoiceView {
+                        when_busy,
+                        label: label.to_owned(),
+                        description: description.to_owned(),
+                        selected: self.when_busy == when_busy,
+                    },
+                )
+                .collect()
+            } else {
+                Vec::new()
+            },
             projects: self
                 .catalog
                 .projects()

@@ -49,7 +49,9 @@ pub(crate) fn schedule_error(err: ScheduleError) -> ApiError {
         }
         ScheduleError::BadKeepWorktrees { .. } => ScheduleField::KeepWorktrees,
         ScheduleError::BadKeepDays { .. } => ScheduleField::KeepDays,
-        ScheduleError::ChatNeedsCheckout => ScheduleField::Destination,
+        ScheduleError::ChatNeedsCheckout | ScheduleError::SteerNeedsChat => {
+            ScheduleField::Destination
+        }
         ScheduleError::FullAccessNeedsNewWorktree => ScheduleField::Access,
         ScheduleError::UnknownRepository(_)
         | ScheduleError::ArchivedRepository(_)

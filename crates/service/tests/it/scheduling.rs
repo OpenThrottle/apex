@@ -534,6 +534,45 @@ async fn preview_lists_five_fires_and_refuses_a_bad_timing() -> anyhow::Result<(
 }
 
 #[tokio::test]
+async fn a_steer_schedule_on_a_driver_that_cannot_steer_queues_and_says_why() -> anyhow::Result<()>
+{
+    let rig = Rig::start().await?;
+    let created = rig
+        .create(json!({
+            "enabled": false,
+            "driver": "codex",
+            "destination": "chat",
+            "whenBusy": "steer",
+        }))
+        .await?;
+    let id = created.schedule.id;
+    assert_eq!(
+        created.schedule.draft.when_busy,
+        ot_api::domain::WhenBusy::Steer
+    );
+    let store = rig.service.store();
+
+    let first: ScheduleRunStarted = rig.call("scheduling.runNow", json!({"id": id})).await?;
+    store.start_chat_turn(first.turn.id).await?;
+    let second: ScheduleRunStarted = rig.call("scheduling.runNow", json!({"id": id})).await?;
+    assert!(second.queued);
+
+    let run = store
+        .get_schedule_run(second.run.id)
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("no run"))?;
+    let why = run.queued_reason.unwrap_or_default();
+    assert!(
+        why.contains("cannot take a message while it works"),
+        "{why}"
+    );
+    // The first run, which was not busy, has no reason.
+    let first_run = store.get_schedule_run(first.run.id).await?;
+    assert_eq!(first_run.and_then(|r| r.queued_reason), None);
+    Ok(())
+}
+
+#[tokio::test]
 async fn run_now_writes_a_run_that_can_be_cancelled_and_listed() -> anyhow::Result<()> {
     let rig = Rig::start().await?;
     let created = rig.create(json!({"enabled": false})).await?;

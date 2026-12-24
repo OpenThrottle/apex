@@ -12,7 +12,7 @@ use ot_client::OtApiClient;
 use ot_client::ScheduleListItem;
 use ot_client::domain::{
     ChatAccess, Destination, MisfirePolicy, NewSchedule, ScheduleDraft, ScheduleId, ScheduleSpec,
-    Workspace,
+    WhenBusy, Workspace,
 };
 use rmcp::schemars::{self, JsonSchema};
 use serde::Deserialize;
@@ -113,6 +113,10 @@ struct Create {
     /// "newChat" (default) or "chat" (one chat the schedule keeps adding turns to).
     #[serde(default)]
     destination: Option<String>,
+    /// "queue" (default) or "steer": with destination "chat", what a fire does when the chat is
+    /// mid-turn. Steer sends the prompt into the running turn when the agent can take it.
+    #[serde(default)]
+    when_busy: Option<String>,
     /// Where it runs; see the tool description.
     workspace: Value,
     /// When it fires; see the tool description.
@@ -151,6 +155,8 @@ struct Update {
     #[serde(default)]
     destination: Option<String>,
     #[serde(default)]
+    when_busy: Option<String>,
+    #[serde(default)]
     workspace: Option<Value>,
     #[serde(default)]
     spec: Option<Value>,
@@ -184,6 +190,10 @@ fn access(value: &str) -> Result<ChatAccess, ToolError> {
 
 fn destination(value: &str) -> Result<Destination, ToolError> {
     parse("destination", value, "newChat, chat")
+}
+
+fn when_busy(value: &str) -> Result<WhenBusy, ToolError> {
+    parse("whenBusy", value, "queue, steer")
 }
 
 fn misfire(value: &str) -> Result<MisfirePolicy, ToolError> {
@@ -223,6 +233,12 @@ async fn create(shared: Arc<Shared>, args: Create) -> ToolResult {
             .destination
             .as_deref()
             .map(destination)
+            .transpose()?
+            .unwrap_or_default(),
+        when_busy: args
+            .when_busy
+            .as_deref()
+            .map(when_busy)
             .transpose()?
             .unwrap_or_default(),
         workspace: json_arg::<Workspace>("workspace", args.workspace)?,
@@ -306,6 +322,9 @@ async fn update(shared: Arc<Shared>, args: Update) -> ToolResult {
     }
     if let Some(value) = args.destination.as_deref() {
         draft.destination = destination(value)?;
+    }
+    if let Some(value) = args.when_busy.as_deref() {
+        draft.when_busy = when_busy(value)?;
     }
     if let Some(workspace) = args.workspace {
         draft.workspace = json_arg("workspace", workspace)?;

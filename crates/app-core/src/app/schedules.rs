@@ -376,6 +376,9 @@ impl App {
             Intent::SetSchedulePrompt { prompt } => {
                 self.schedule_editor_intent(E::PromptChanged(prompt))
             }
+            Intent::SetScheduleWhenBusy { when_busy } => {
+                self.schedule_editor_intent(E::WhenBusySelected(when_busy))
+            }
             Intent::SetScheduleDestination { destination } => {
                 self.schedule_editor_intent(E::DestinationSelected(destination))
             }

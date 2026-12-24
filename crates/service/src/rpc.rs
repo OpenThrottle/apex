@@ -13,7 +13,7 @@ use ot_api::domain::{
     ChatRuleId, ChatSettledBy, ChatSort, ChatState, ChatSubject, ChatTurn, ChatTurnId, Checkout,
     CheckoutId, CheckoutKind, CloneEvent, CloneStart, CloneStatus, ContextCreator, ContextItem,
     ContextItemId, ContextItemPatch, ContextOverrideMode, CreatedRepository, DEFAULT_GOAL_TURNS,
-    Device, DeviceId, DeviceScope, DeviceScopes, DiscoveryReport, DraftReviewComment,
+    Destination, Device, DeviceId, DeviceScope, DeviceScopes, DiscoveryReport, DraftReviewComment,
     DraftReviewCommentId, DriverCapabilities, FiledFeedback, ForgeKind, GoalAction, HideReason,
     IdQuery, Issue, IssueComment, IssueCounts, IssueFilter, IssueLabel, IssueMilestone,
     IssuePriority, IssueStateReason, IssueSummary, IssueTrackerKind, IssueTransition, IssueType,
@@ -32,14 +32,14 @@ use ot_api::domain::{
     RemoteRepository, Repository, RepositoryId, RepositoryPatch, RepositoryPullRequest,
     RepositoryRule, RepositoryRuleId, RepositoryScopes, ResolvedCheckout, ResolvedLoopCommands,
     ResolvedSetting, ReviewGuide, ReviewVerdict, RuleSpec, RunId, RunMcpServer, RunSkill,
-    RunStatus, SavedPullRequestView, ScheduleDraft, ScheduleId, ScheduleRun, ScheduleRunId,
-    ScheduleRunTrigger, ScheduleSpec, SearchResults, SearchSource, SessionId, SettingKey,
-    SettingsScope, SkillCallEntry, SkillCallPath, SkillName, SkillScope, SkillUsageFilter,
-    SkillUsageWindow, SkillVisibility, StackActionResult, Task, TaskDraft, TaskId,
-    TaskOutcomeSummary, TaskPatch, TurnEdit, TurnStatus, UnixMillis, UsageRange, ViewedFile,
-    WorkArtifact, WorkSession, WorkStatus, WorkspaceImport, WorktreeCommandKind, WorktreeCommands,
-    WorktreeRequest, WorktreeSettingsPatch, activity_window, derive_title, describe_in_zone,
-    prompt_length_refusal,
+    RunStatus, SavedPullRequestView, Schedule, ScheduleDraft, ScheduleId, ScheduleRun,
+    ScheduleRunId, ScheduleRunTrigger, ScheduleSpec, SearchResults, SearchSource, SessionId,
+    SettingKey, SettingsScope, SkillCallEntry, SkillCallPath, SkillName, SkillScope,
+    SkillUsageFilter, SkillUsageWindow, SkillVisibility, StackActionResult, Task, TaskDraft,
+    TaskId, TaskOutcomeSummary, TaskPatch, TurnEdit, TurnStatus, UnixMillis, UsageRange,
+    ViewedFile, WhenBusy, WorkArtifact, WorkSession, WorkStatus, WorkspaceImport,
+    WorktreeCommandKind, WorktreeCommands, WorktreeRequest, WorktreeSettingsPatch, activity_window,
+    derive_title, describe_in_zone, prompt_length_refusal,
 };
 use ot_api::{
     AgentSessionChange, AgentWork, AllowedCommandGrant, ApiError, AttachmentData, Base64Bytes,
@@ -1036,6 +1036,95 @@ impl Service {
         Ok(turn)
     }
 
+    /// Why `running` cannot take a message while it works, or `None` when it can: the driver does
+    /// not take one, the run's access mode or unattended run does not, or the turn is a
+    /// compaction (its run is the compaction).
+    async fn steer_refusal(
+        &self,
+        driver_id: &str,
+        running: &ChatTurn,
+    ) -> RpcResult<Option<String>> {
+        let Some(driver) = self.drivers.get(driver_id) else {
+            return invalid(&format!("no agent driver named {driver_id:?}"));
+        };
+        let name = driver.capabilities().name;
+        if !driver.capabilities().steer {
+            return Ok(Some(format!("{name} cannot take a message while it works")));
+        }
+        let unattended = self
+            .store
+            .schedule_run_for_turn(running.id)
+            .await
+            .map_err(store_error)?
+            .is_some();
+        if !driver.steers_run(ot_agents::PermissionMode::from(running.access), unattended) {
+            return Ok(Some(format!(
+                "{name} cannot take a message during a {}{} turn",
+                if unattended { "scheduled " } else { "" },
+                running.access.as_str()
+            )));
+        }
+        let compacting = self
+            .store
+            .agent_sessions(running.chat_id)
+            .await
+            .map_err(store_error)?
+            .last()
+            .and_then(|session| session.compact_turn_seq)
+            == Some(running.seq);
+        if compacting {
+            return Ok(Some(format!(
+                "{name} is compacting the chat, and a message waits for the next turn"
+            )));
+        }
+        Ok(None)
+    }
+
+    /// A fire of a schedule set to Steer (plan 01a2a1b8, S1): when its prompt waited behind a
+    /// running turn, hand it to that turn instead. When it cannot be steered it stays queued and
+    /// the run records why. Never fails the fire: the prompt is queued either way.
+    pub(crate) async fn steer_fired_run(&self, schedule: &Schedule, fired: &ot_store::FiredRun) {
+        if schedule.draft.when_busy != WhenBusy::Steer
+            || schedule.draft.destination != Destination::Chat
+            || fired.turn.job_id.is_some()
+            || fired.turn.status != TurnStatus::Queued
+        {
+            return;
+        }
+        let outcome: Result<(), String> = async {
+            let running = self
+                .store
+                .active_chat_turn(fired.turn.chat_id)
+                .await
+                .map_err(|err| err.to_string())?
+                .filter(|running| running.status == TurnStatus::Running)
+                .ok_or_else(|| "no turn was running to steer".to_owned())?;
+            if let Some(why) = self
+                .steer_refusal(&fired.chat.driver, &running)
+                .await
+                .map_err(|err| err.to_string())?
+            {
+                return Err(why);
+            }
+            self.store
+                .request_steer(fired.turn.id, running.id)
+                .await
+                .map(|_| ())
+                .map_err(|err| err.to_string())
+        }
+        .await;
+        if let Err(why) = outcome {
+            let reason = format!("queued behind the running turn: {why}");
+            if let Err(err) = self
+                .store
+                .set_run_queued_reason(fired.run.id, &reason)
+                .await
+            {
+                tracing::warn!(%err, run = %fired.run.id, "could not record why a run queued");
+            }
+        }
+    }
+
     /// `chat.steer`: mark a waiting message for the running turn, for its runner to hand over.
     /// Every refusal leaves the message queued.
     async fn chat_steer(&self, turn_id: ChatTurnId) -> RpcResult<ChatTurn> {
@@ -1053,32 +1142,12 @@ impl Service {
             return invalid("no turn is running to steer");
         };
         let chat = self.require_chat(turn.chat_id).await?;
-        let Some(driver) = self.drivers.get(&chat.driver) else {
-            return invalid(&format!("no agent driver named {:?}", chat.driver));
-        };
-        let name = driver.capabilities().name;
-        let refused = |why: String| {
-            Err(ApiError::Conflict(Conflict::CannotSteer {
+        if let Some(why) = self.steer_refusal(&chat.driver, &running).await? {
+            return Err(ApiError::Conflict(Conflict::CannotSteer {
                 driver: chat.driver.clone(),
                 why,
             })
-            .into())
-        };
-        if !driver.capabilities().steer {
-            return refused(format!("{name} cannot take a message while it works"));
-        }
-        let unattended = self
-            .store
-            .schedule_run_for_turn(running.id)
-            .await
-            .map_err(store_error)?
-            .is_some();
-        if !driver.steers_run(ot_agents::PermissionMode::from(running.access), unattended) {
-            return refused(format!(
-                "{name} cannot take a message during a {}{} turn",
-                if unattended { "scheduled " } else { "" },
-                running.access.as_str()
-            ));
+            .into());
         }
         self.store
             .request_steer(turn_id, running.id)
@@ -7292,10 +7361,19 @@ impl OtApiServer for Service {
                 .await
         }
         .map_err(store_error)?;
+        if let Some(schedule) = self.store.get_schedule(id).await.map_err(store_error)? {
+            self.steer_fired_run(&schedule, &fired).await;
+        }
+        let run = self
+            .store
+            .get_schedule_run(fired.run.id)
+            .await
+            .map_err(store_error)?
+            .unwrap_or(fired.run);
         self.schedule_changed.notify_one();
         Ok(ScheduleRunStarted {
             queued: fired.turn.job_id.is_none(),
-            run: fired.run,
+            run,
             chat: fired.chat,
             turn: fired.turn,
         })
