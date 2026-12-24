@@ -13,6 +13,8 @@ use ot_store::domain::{PlanId, PlanRun, RunId, RunStatus};
 use ot_store::{Store, StoreError};
 use tokio_util::sync::CancellationToken;
 
+use crate::forge::{Forge, ForgeError, PullRequestState};
+
 /// A branch an earlier run of the plan left with commits that never shipped.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct UnshippedBranch {
@@ -38,12 +40,188 @@ impl UnshippedBranch {
     }
 }
 
+/// The branch of a plan's newest settled run whose pull request is still open: where a rerun
+/// continues, so it pushes to the same pull request instead of opening a second one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct OpenPullRequestBranch {
+    pub(crate) branch: String,
+    pub(crate) pr_number: i64,
+    pub(crate) run_id: RunId,
+    /// The commit that run ended on, as it recorded it.
+    pub(crate) head_sha: Option<String>,
+    /// The base the run recorded, kept: the loop pushes without force, so it is not rebased.
+    pub(crate) base_branch: Option<String>,
+    pub(crate) base_sha: Option<String>,
+    /// The folder that run worked in, if it recorded one.
+    pub(crate) checkout: Option<String>,
+}
+
+impl OpenPullRequestBranch {
+    /// The folder to look for the branch's worktree in, unless it is the primary checkout.
+    pub(crate) fn worktree(&self, primary: &Path) -> Option<&str> {
+        let real = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+        self.checkout
+            .as_deref()
+            .filter(|c| real(Path::new(c)) != real(primary))
+    }
+
+    /// The base that run recorded, when it recorded both parts.
+    pub(crate) fn base(&self) -> Option<(String, String)> {
+        let branch = self
+            .base_branch
+            .as_deref()
+            .map(str::trim)
+            .filter(|b| !b.is_empty())?;
+        let sha = self
+            .base_sha
+            .as_deref()
+            .map(str::trim)
+            .filter(|b| !b.is_empty())?;
+        Some((branch.to_owned(), sha.to_owned()))
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum UnshippedError {
     #[error(transparent)]
     Store(#[from] StoreError),
     #[error(transparent)]
     Git(#[from] GitError),
+    /// The forge could not say whether a pull request is open. Guessing either way could fork a
+    /// second pull request or push to a merged one.
+    #[error("could not ask the forge whether pull request #{number} is open: {source}")]
+    Forge {
+        number: i64,
+        #[source]
+        source: ForgeError,
+    },
+}
+
+/// The plan's open pull request branch, if any: walks the settled runs newest first (never
+/// `current`), stops at the first with both a pull request and a branch, and asks the forge for
+/// it. A merged or closed one moves on to the next older run with a pull request. A forge that
+/// cannot answer is an error naming the pull request.
+pub(crate) async fn open_pull_request_branch(
+    store: &Store,
+    forge: &dyn Forge,
+    primary: &Path,
+    plan_id: PlanId,
+    current: Option<RunId>,
+    cancel: &CancellationToken,
+) -> Result<Option<OpenPullRequestBranch>, UnshippedError> {
+    let runs = store.list_runs(plan_id).await?;
+    for run in &runs {
+        if Some(run.id) == current || !run.status.is_settled() {
+            continue;
+        }
+        let (Some(number), Some(branch)) = (
+            run.pr_number,
+            run.branch.as_deref().filter(|b| !b.trim().is_empty()),
+        ) else {
+            continue;
+        };
+        let pull = forge
+            .pull_request(primary, number, cancel)
+            .await
+            .map_err(|source| UnshippedError::Forge { number, source })?;
+        if pull.state != PullRequestState::Open {
+            continue;
+        }
+        return Ok(Some(OpenPullRequestBranch {
+            branch: branch.to_owned(),
+            pr_number: number,
+            run_id: run.id,
+            head_sha: run.head_sha.clone(),
+            base_branch: run.base_branch.clone(),
+            base_sha: run.base_sha.clone(),
+            checkout: run.checkout.clone(),
+        }));
+    }
+    Ok(None)
+}
+
+/// The branch a plan keeps across runs once one has pushed it: the newest settled run's branch
+/// when `<remote>/<branch>` exists and no run recorded a pull request on it that is now merged or
+/// closed. Covers a run that pushed and failed before its pull request opened. `None` otherwise,
+/// so a new name is chosen. A forge that cannot report a recorded pull request is an error naming
+/// it.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "mirrors the sibling lookups plus the remote"
+)]
+pub(crate) async fn pushed_branch(
+    store: &Store,
+    git: &Git,
+    forge: &dyn Forge,
+    primary: &Path,
+    remote: &str,
+    plan_id: PlanId,
+    current: Option<RunId>,
+    cancel: &CancellationToken,
+) -> Result<Option<String>, UnshippedError> {
+    let runs = store.list_runs(plan_id).await?;
+    let Some(branch) = runs
+        .iter()
+        .filter(|r| Some(r.id) != current && r.status.is_settled())
+        .find_map(|r| r.branch.as_deref().filter(|b| !b.trim().is_empty()))
+    else {
+        return Ok(None);
+    };
+    if !on_remote(git, primary, remote, branch, cancel).await {
+        return Ok(None);
+    }
+    let mut asked = Vec::new();
+    for number in runs
+        .iter()
+        .filter(|r| r.branch.as_deref() == Some(branch))
+        .filter_map(|r| r.pr_number)
+    {
+        if asked.contains(&number) {
+            continue;
+        }
+        asked.push(number);
+        let pull = forge
+            .pull_request(primary, number, cancel)
+            .await
+            .map_err(|source| UnshippedError::Forge { number, source })?;
+        if matches!(
+            pull.state,
+            PullRequestState::Merged | PullRequestState::Closed
+        ) {
+            return Ok(None);
+        }
+    }
+    Ok(Some(branch.to_owned()))
+}
+
+/// Whether `remote` has the branch: asked of the remote, else (it cannot be reached) of the
+/// remote-tracking ref a fetch or push left.
+async fn on_remote(
+    git: &Git,
+    primary: &Path,
+    remote: &str,
+    branch: &str,
+    cancel: &CancellationToken,
+) -> bool {
+    if branch.starts_with('-') || remote.starts_with('-') {
+        return false;
+    }
+    let name = format!("refs/heads/{branch}");
+    match git
+        .run(primary, &["ls-remote", "--heads", remote, &name], cancel)
+        .await
+    {
+        Ok(out) => out.lines().any(|l| l.ends_with(&name)),
+        Err(_) => {
+            resolves(
+                git,
+                primary,
+                &format!("refs/remotes/{remote}/{branch}"),
+                cancel,
+            )
+            .await
+        }
+    }
 }
 
 /// The unshipped branch of the newest settled run of `plan_id` that has one, if any.
@@ -172,6 +350,7 @@ mod tests {
     use ot_store::domain::NewPlan;
 
     use super::*;
+    use crate::forge::FakeForge;
 
     struct Fixture {
         dir: tempfile::TempDir,
@@ -454,6 +633,177 @@ mod tests {
         f.settle(run, RunStatus::Failed, None, None).await?;
 
         assert_eq!(f.find(None).await?, None);
+        Ok(())
+    }
+
+    async fn pr_run(
+        f: &Fixture,
+        branch: &str,
+        status: RunStatus,
+        pr: Option<i64>,
+    ) -> anyhow::Result<RunId> {
+        let run = f.open_run(f.plan, branch).await?;
+        f.store.set_run_checkout(run, "/tmp/ot-pr").await?;
+        f.settle(run, status, Some("abc123"), pr).await?;
+        Ok(run)
+    }
+
+    async fn open_pr(
+        f: &Fixture,
+        forge: &FakeForge,
+        current: Option<RunId>,
+    ) -> Result<Option<OpenPullRequestBranch>, UnshippedError> {
+        open_pull_request_branch(
+            &f.store,
+            forge,
+            &f.repo(),
+            f.plan,
+            current,
+            &CancellationToken::new(),
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn the_open_pull_request_wins_over_an_older_unshipped_branch() -> anyhow::Result<()> {
+        let f = Fixture::new().await?;
+        f.branch("ot/older", 1).await?;
+        f.failed_run("ot/older").await?;
+        let run = pr_run(&f, "ot/pr", RunStatus::Failed, Some(319)).await?;
+        let forge = FakeForge::default();
+        let current = f.open_run(f.plan, "ot/rerun").await?;
+
+        let found = open_pr(&f, &forge, Some(current)).await?.context("open")?;
+
+        assert_eq!(found.branch, "ot/pr");
+        assert_eq!(found.pr_number, 319);
+        assert_eq!(found.run_id, run);
+        assert_eq!(found.head_sha.as_deref(), Some("abc123"));
+        assert_eq!(found.base_branch.as_deref(), Some("main"));
+        assert_eq!(found.base_sha, Some(f.main_sha().await?));
+        assert_eq!(found.checkout.as_deref(), Some("/tmp/ot-pr"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_merged_or_closed_pull_request_is_passed_over() -> anyhow::Result<()> {
+        let f = Fixture::new().await?;
+        let oldest = pr_run(&f, "ot/open", RunStatus::Completed, Some(1)).await?;
+        pr_run(&f, "ot/closed", RunStatus::Completed, Some(2)).await?;
+        pr_run(&f, "ot/merged", RunStatus::Completed, Some(3)).await?;
+        let forge = FakeForge::default();
+        forge.set_pull_request_state(2, PullRequestState::Closed);
+        forge.set_pull_request_state(3, PullRequestState::Merged);
+
+        let found = open_pr(&f, &forge, None).await?.context("open")?;
+        assert_eq!(found.run_id, oldest);
+
+        forge.set_pull_request_state(1, PullRequestState::Merged);
+        assert_eq!(open_pr(&f, &forge, None).await?, None);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_forge_error_names_the_pull_request() -> anyhow::Result<()> {
+        let f = Fixture::new().await?;
+        pr_run(&f, "ot/pr", RunStatus::Failed, Some(319)).await?;
+        let forge = FakeForge::default();
+        forge.fail_pull_request(319, "gh is not signed in");
+
+        let err = open_pr(&f, &forge, None).await.err().context("an error")?;
+
+        assert!(matches!(err, UnshippedError::Forge { number: 319, .. }));
+        assert!(err.to_string().contains("#319"), "{err}");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn the_asking_run_and_unsettled_runs_are_never_the_answer() -> anyhow::Result<()> {
+        let f = Fixture::new().await?;
+        let asking = pr_run(&f, "ot/asking", RunStatus::Failed, Some(5)).await?;
+        let open = f.open_run(f.plan, "ot/running").await?;
+        f.store
+            .settle_run(open, RunStatus::Failed, None, Some(6), None, None)
+            .await?;
+        // A settled run with no branch or no pull request is not either.
+        pr_run(&f, "ot/none", RunStatus::Failed, None).await?;
+        let forge = FakeForge::default();
+
+        let found = open_pr(&f, &forge, Some(asking)).await?.context("open")?;
+        assert_eq!(found.pr_number, 6);
+        assert_ne!(found.run_id, asking);
+        let found = open_pr(&f, &forge, Some(open)).await?.context("open")?;
+        assert_eq!(found.run_id, asking);
+        Ok(())
+    }
+
+    /// A bare remote `origin` for the fixture, holding `branches` pushed from it.
+    async fn remote_with(f: &Fixture, branches: &[&str]) -> anyhow::Result<()> {
+        let bare = f.dir.path().join("remote.git");
+        let bare = bare.to_string_lossy().into_owned();
+        f.git(&["init", "--quiet", "--bare", &bare]).await?;
+        f.git(&["remote", "add", "origin", &bare]).await?;
+        for branch in branches {
+            f.git(&["push", "--quiet", "origin", branch]).await?;
+        }
+        Ok(())
+    }
+
+    async fn pushed(f: &Fixture, forge: &FakeForge) -> Result<Option<String>, UnshippedError> {
+        pushed_branch(
+            &f.store,
+            &f.git,
+            forge,
+            &f.repo(),
+            "origin",
+            f.plan,
+            None,
+            &CancellationToken::new(),
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn a_branch_that_reached_the_remote_keeps_its_name() -> anyhow::Result<()> {
+        let f = Fixture::new().await?;
+        f.branch("ot/pushed", 1).await?;
+        remote_with(&f, &["ot/pushed"]).await?;
+        f.failed_run("ot/pushed").await?;
+
+        let found = pushed(&f, &FakeForge::default()).await?;
+
+        assert_eq!(found.as_deref(), Some("ot/pushed"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_branch_that_never_reached_the_remote_does_not_pin_the_name() -> anyhow::Result<()> {
+        let f = Fixture::new().await?;
+        f.branch("ot/local", 1).await?;
+        f.branch("ot/other", 1).await?;
+        remote_with(&f, &["ot/other"]).await?;
+        f.failed_run("ot/local").await?;
+
+        assert_eq!(pushed(&f, &FakeForge::default()).await?, None);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_merged_or_closed_pull_request_releases_the_name() -> anyhow::Result<()> {
+        for state in [PullRequestState::Merged, PullRequestState::Closed] {
+            let f = Fixture::new().await?;
+            f.branch("ot/done", 1).await?;
+            remote_with(&f, &["ot/done"]).await?;
+            let run = f.open_run(f.plan, "ot/done").await?;
+            f.settle(run, RunStatus::Completed, Some("abc"), Some(7))
+                .await?;
+            let later = f.failed_run("ot/done").await?;
+            assert_ne!(run, later);
+            let forge = FakeForge::default();
+            forge.set_pull_request_state(7, state);
+
+            assert_eq!(pushed(&f, &forge).await?, None);
+        }
         Ok(())
     }
 }

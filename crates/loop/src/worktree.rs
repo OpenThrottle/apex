@@ -333,6 +333,87 @@ pub(crate) async fn own(
     Ok(None)
 }
 
+/// Bring the local copy of an open PR's branch in line with `remote` before a worktree is placed
+/// for it. Fetches `<remote> <branch>` (a failed fetch, or a branch the remote no longer has,
+/// leaves the local branch as it is), then:
+/// - no local branch: creates it at the remote tip, so [`create`] makes a worktree of it;
+/// - behind the remote: fast-forwards it, in its worktree when one exists and is clean (a dirty
+///   one is left as it is);
+/// - ahead of the remote: keeps it, those are commits an earlier run made after its last push;
+/// - diverged: fails, naming both shas and the worktree.
+///
+/// The caller holds the repository's lock.
+pub(crate) async fn sync_open_branch(
+    git: &Git,
+    placement: &Placement<'_>,
+    remote: &str,
+    cancel: &CancellationToken,
+) -> Result<(), GitError> {
+    let branch = placement.branch;
+    let tracking = format!("refs/remotes/{remote}/{branch}");
+    let refspec = format!("+refs/heads/{branch}:{tracking}");
+    let fetched = git
+        .output(
+            placement.primary,
+            &["fetch", "--quiet", remote, &refspec],
+            cancel,
+        )
+        .await?;
+    if !fetched.success {
+        tracing::warn!(branch, remote, "could not fetch the open PR's branch");
+        return Ok(());
+    }
+    let tip = git
+        .run(
+            placement.primary,
+            &["rev-parse", "--verify", &format!("{tracking}^{{commit}}")],
+            cancel,
+        )
+        .await?
+        .trim()
+        .to_owned();
+    let local_ref = format!("refs/heads/{branch}");
+    if !resolves(git, placement.primary, &local_ref, cancel).await {
+        git.run(placement.primary, &["branch", branch, &tip], cancel)
+            .await?;
+        return Ok(());
+    }
+    let local = git
+        .run(
+            placement.primary,
+            &["rev-parse", "--verify", &format!("{local_ref}^{{commit}}")],
+            cancel,
+        )
+        .await?
+        .trim()
+        .to_owned();
+    if local == tip || is_ancestor(git, placement.primary, &tip, &local, cancel).await? {
+        return Ok(());
+    }
+    let checkout = own(git, placement, cancel).await?;
+    if !is_ancestor(git, placement.primary, &local, &tip, cancel).await? {
+        let at = checkout.as_deref().unwrap_or(placement.path);
+        return Err(GitError::Failed(format!(
+            "branch {branch} has diverged from {remote}/{branch}: local {local}, remote {tip}, \
+             worktree {}",
+            at.display()
+        )));
+    }
+    match checkout {
+        Some(dir) => {
+            let status = git.run(&dir, &["status", "--porcelain"], cancel).await?;
+            if status.trim().is_empty() {
+                git.run(&dir, &["merge", "--ff-only", &tip], cancel).await?;
+            }
+        }
+        None => {
+            git.run(placement.primary, &["branch", "-f", branch, &tip], cancel)
+                .await?;
+        }
+    }
+    Ok(())
+}
+
 /// Add a worktree for the placement's branch: the existing branch when an earlier run left one,
 /// else a new one from the base. Returns the path and `true`. The caller holds the repository's
 /// lock.
@@ -1288,6 +1369,29 @@ impl Workspace {
         if !recorded.is_empty() {
             let head = self.head(git, cancel).await?;
             if is_ancestor(git, &self.path, recorded, &head, cancel).await? {
+                // Commits already pushed are never squashed away: the push does not force, so
+                // the squash goes on the remote's tip when that sits between the base and HEAD.
+                let tracking = format!("refs/remotes/{}/{}", self.forge.remote, self.branch);
+                let out = git
+                    .output(
+                        &self.path,
+                        &[
+                            "rev-parse",
+                            "--verify",
+                            "--quiet",
+                            &format!("{tracking}^{{commit}}"),
+                        ],
+                        cancel,
+                    )
+                    .await?;
+                let pushed = out.stdout.trim().to_owned();
+                if out.success
+                    && pushed != head
+                    && is_ancestor(git, &self.path, recorded, &pushed, cancel).await?
+                    && is_ancestor(git, &self.path, &pushed, &head, cancel).await?
+                {
+                    return Ok(pushed);
+                }
                 return Ok(recorded.to_owned());
             }
             tracing::warn!(
@@ -1834,6 +1938,106 @@ mod tests {
         .await
     }
 
+    /// A bare-remote branch `ot/pr` with one commit pushed from a second clone. Returns its sha.
+    fn push_branch(f: &Fixture, clone: &str, file: &str) -> anyhow::Result<String> {
+        let other = f.root.join(clone);
+        if !other.exists() {
+            sh(
+                &f.root,
+                &[
+                    "clone",
+                    "-q",
+                    &f.remote.to_string_lossy(),
+                    &other.to_string_lossy(),
+                ],
+            )?;
+            sh(&other, &["checkout", "-q", "-B", "ot/pr", "origin/main"])?;
+        } else {
+            sh(&other, &["checkout", "-q", "ot/pr"])?;
+        }
+        let tip = commit(&other, file, "pushed")?;
+        sh(&other, &["push", "-q", "origin", "ot/pr"])?;
+        Ok(tip)
+    }
+
+    async fn sync(f: &Fixture, path: &Path) -> Result<(), GitError> {
+        sync_open_branch(
+            &Git::new("git"),
+            &Placement {
+                primary: &f.repo,
+                path,
+                existing: &[],
+                branch: "ot/pr",
+                base: "main",
+                submodules: Submodules::None,
+            },
+            "origin",
+            &CancellationToken::new(),
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn a_missing_local_branch_is_made_at_the_remote_tip() -> anyhow::Result<()> {
+        let f = fixture()?;
+        identity(&f)?;
+        let tip = push_branch(&f, "pusher", "a.txt")?;
+        let path = f.root.join("wt").join("ot-pr");
+        sync(&f, &path).await?;
+        let (made, created) = prepare_branch(&f, "ot/pr").await?;
+        assert!(created);
+        assert_eq!(sh(&made, &["rev-parse", "HEAD"])?, tip);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_local_branch_behind_the_remote_is_fast_forwarded() -> anyhow::Result<()> {
+        let f = fixture()?;
+        identity(&f)?;
+        let first = push_branch(&f, "pusher", "a.txt")?;
+        let path = f.root.join("wt").join("ot-pr");
+        sync(&f, &path).await?;
+        let (made, _) = prepare_branch(&f, "ot/pr").await?;
+        assert_eq!(sh(&made, &["rev-parse", "HEAD"])?, first);
+        let second = push_branch(&f, "pusher", "b.txt")?;
+        sync(&f, &path).await?;
+        assert_eq!(sh(&made, &["rev-parse", "HEAD"])?, second);
+        assert!(made.join("b.txt").exists());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_local_branch_ahead_of_the_remote_is_kept() -> anyhow::Result<()> {
+        let f = fixture()?;
+        identity(&f)?;
+        push_branch(&f, "pusher", "a.txt")?;
+        let path = f.root.join("wt").join("ot-pr");
+        sync(&f, &path).await?;
+        let (made, _) = prepare_branch(&f, "ot/pr").await?;
+        let ahead = commit(&made, "c.txt", "local")?;
+        sync(&f, &path).await?;
+        assert_eq!(sh(&made, &["rev-parse", "HEAD"])?, ahead);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_diverged_branch_is_refused_naming_both_shas_and_the_worktree() -> anyhow::Result<()>
+    {
+        let f = fixture()?;
+        identity(&f)?;
+        push_branch(&f, "pusher", "a.txt")?;
+        let path = f.root.join("wt").join("ot-pr");
+        sync(&f, &path).await?;
+        let (made, _) = prepare_branch(&f, "ot/pr").await?;
+        let local = commit(&made, "c.txt", "local")?;
+        let remote = push_branch(&f, "pusher", "b.txt")?;
+        let err = sync(&f, &path).await.err().map(|e| e.to_string());
+        let err = err.unwrap_or_default();
+        assert!(err.contains(&local) && err.contains(&remote), "{err}");
+        assert!(err.contains(&made.display().to_string()), "{err}");
+        Ok(())
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn concurrent_prepares_in_one_repository_take_turns() -> anyhow::Result<()> {
         let f = Arc::new(fixture()?);
@@ -2085,6 +2289,24 @@ mod tests {
             sh(&path, &["diff", "--name-only", "HEAD~1", "HEAD"])?,
             "next.txt\ntask.txt"
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn the_squash_keeps_what_the_remote_already_has() -> anyhow::Result<()> {
+        let f = fixture()?;
+        identity(&f)?;
+        let base = sh(&f.repo, &["rev-parse", "HEAD"])?;
+        let (path, _) = prepare_branch(&f, "ot/x").await?;
+        let pushed = commit(&path, "task.txt", "first task")?;
+        sh(&path, &["update-ref", "refs/remotes/origin/ot/x", &pushed])?;
+        commit(&path, "next.txt", "next task")?;
+        let git = Git::new("git");
+        let cancel = CancellationToken::new();
+        let ws = workspace(&f, &path, &base);
+        assert_eq!(ws.squash_base(&git, &cancel).await?, pushed);
+        ws.squash(&git, "feat: more", &cancel).await?;
+        assert_eq!(sh(&path, &["rev-parse", "HEAD~1"])?, pushed);
         Ok(())
     }
 
