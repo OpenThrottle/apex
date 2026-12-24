@@ -896,6 +896,20 @@ const SCENARIOS: &[Scenario] = &[
                  subagentcardtab:1,sleep:2000,shot:new-tab",
     },
     Scenario {
+        name: "real-subagents",
+        about: "a real agent (OT_VERIFY_DRIVER, prompt OT_VERIFY_PROMPT) starts two subagents: the thread is started once the app is open, the second (slow) child is opened while it runs and shot every few seconds, then the parent until it is done, then each child",
+        open_task: false,
+        open_plan: false,
+        window: Some("1400x860"),
+        remote: false,
+        bundled: false,
+        script: "tab:chats,sleep:1500,shot:start,chat:{realtitle},\
+                 sleep:3000,shot:t1,sleep:12000,shot:t2,opensubagentnth:2,sleep:4000,shot:live-1,sleep:4000,shot:live-2,sleep:4000,shot:live-3,sleep:4000,shot:live-4,sleep:4000,shot:live-5,sleep:4000,shot:live-6,sleep:4000,shot:live-7,sleep:4000,shot:live-8,\
+                 tab:chats,sleep:1500,chat:{realtitle},sleep:1000,shot:t3,sleep:5000,shot:t4,sleep:5000,shot:t5,sleep:5000,shot:t6,sleep:5000,shot:t7,sleep:5000,shot:t8,sleep:5000,shot:t9,sleep:5000,shot:t10,sleep:5000,shot:t11,sleep:5000,shot:t12,sleep:5000,shot:t13,sleep:5000,shot:t14,sleep:5000,shot:t15,sleep:5000,shot:t16,sleep:5000,shot:t17,sleep:5000,shot:t18,sleep:5000,shot:t19,sleep:5000,shot:t20,sleep:5000,shot:t21,sleep:5000,shot:t22,sleep:5000,shot:t23,sleep:5000,shot:t24,\
+                 opensubagentnth:1,sleep:2500,shot:child-1,tab:chats,sleep:1500,chat:{realtitle},sleep:2000,\
+                 opensubagentnth:2,sleep:2500,shot:child-2",
+    },
+    Scenario {
         name: "subagents",
         about: "a thread whose agent started two subagents at once (the scripted driver): one card each in the transcript with its title, state and step count, then a subagent's own read-only thread, with no composer",
         open_task: false,
@@ -2404,6 +2418,56 @@ fn scripted_chat(
     scripted_chat_in(root, sandbox, &repo, browser, prompt)
 }
 
+/// The title a [`real_chat`] thread gets, for `chat:<title prefix>`: the prompt's first words, up to
+/// its first comma, colon or parenthesis (a script step ends at a comma) and at most 24 characters.
+fn real_title() -> anyhow::Result<String> {
+    let prompt = std::env::var("OT_VERIFY_PROMPT").context("set OT_VERIFY_PROMPT")?;
+    let head = prompt.split([',', ':', '(']).next().unwrap_or_default();
+    let title: String = head.chars().take(24).collect();
+    let title = title.trim().to_owned();
+    if title.is_empty() {
+        bail!("OT_VERIFY_PROMPT must start with a word");
+    }
+    Ok(title)
+}
+
+/// A thread on a real agent CLI (`OT_VERIFY_DRIVER`, prompt `OT_VERIFY_PROMPT`) at full access, in
+/// the fixture checkout: for the `real-subagents` scenario. The agent uses the user's own sign-in.
+fn real_chat(root: &Path, sandbox: &Sandbox) -> anyhow::Result<String> {
+    let driver = std::env::var("OT_VERIFY_DRIVER").context("set OT_VERIFY_DRIVER")?;
+    let prompt = std::env::var("OT_VERIFY_PROMPT").context("set OT_VERIFY_PROMPT")?;
+    let repo = sandbox.dir.join("fixture/repo").canonicalize()?;
+    let binaries = verify_sandbox::binaries(root, false)?;
+    let output = Command::new(&binaries.ot)
+        .args([
+            "thread",
+            "start",
+            "--json",
+            "--access",
+            "full-access",
+            "--driver",
+        ])
+        .arg(&driver)
+        .arg("--socket")
+        .arg(&sandbox.socket)
+        .arg("--path")
+        .arg(&repo)
+        .arg(&prompt)
+        .output()
+        .with_context(|| format!("running {}", binaries.ot.display()))?;
+    if !output.status.success() {
+        bail!(
+            "ot thread start failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+    }
+    let sent: serde_json::Value = serde_json::from_slice(&output.stdout)?;
+    sent.get("chatId")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned)
+        .context("ot thread start printed no chatId")
+}
+
 /// [`scripted_chat`] in the registered checkout at `path`.
 fn scripted_chat_in(
     root: &Path,
@@ -2847,6 +2911,13 @@ fn drive(
         let chat = push_chat(root, sandbox)?;
         script = script.replace("{pushchat}", &chat);
     }
+    // The real agent's thread starts only once the app is open (its `shot:start`), so its first
+    // seconds are on screen; the script opens it by its title, the prompt's first words.
+    sandbox.real_chat_from = None;
+    if script.contains("{realtitle}") {
+        script = script.replace("{realtitle}", &real_title()?);
+        sandbox.real_chat_from = Some(root.to_owned());
+    }
     if script.contains("{subagentchat}") {
         let chat = scripted_chat(root, sandbox, false, "scripted-subagents")?;
         script = script.replace("{subagentchat}", &chat);
@@ -3065,6 +3136,11 @@ fn watch(
         for name in &names[shots.len()..] {
             let file = out.join(format!("{}-{name}.png", shots.len() + 1));
             capture(child.id(), helper, &file).with_context(|| format!("step `shot:{name}`"))?;
+            if *name == "start"
+                && let Some(root) = sandbox.real_chat_from.clone()
+            {
+                real_chat(&root, sandbox).context("starting the real agent's thread")?;
+            }
             fs::write(markers.join(format!("{name}.done")), "")?;
             shots.push(file);
         }
