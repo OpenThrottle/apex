@@ -1,0 +1,99 @@
+# Shared setup of the macOS release jobs (release.yml): an Xcode with the 26 SDKs, the Rust cache, `dx`
+# at the version in Cargo.lock, and the Developer ID certificate in a temporary keychain.
+name: Set up a macOS release build
+description: Select Xcode 26, restore the Rust cache, install dx and import the signing certificate
+inputs:
+  cache-key:
+    description: The rust-cache shared key (one cache per runner image and job kind)
+    required: true
+  ios:
+    description: Add the iOS target ('true' or 'false')
+    default: "false"
+  certificate-p12-base64:
+    description: The Developer ID certificate (.p12, base64)
+    required: true
+  certificate-password:
+    description: The .p12 password
+    required: true
+runs:
+  using: composite
+  steps:
+    # The dictation engine needs the macOS 26 SDK (SpeechTranscriber), and the iOS build the iOS 26
+    # SDK. macos-26 images' default Xcode has both; macos-15 defaults to Xcode 16.4, so pick its
+    # newest Xcode 26 there. A no-op when the default already has them.
+    - name: Select an Xcode with the macOS 26 SDK
+      shell: bash
+      run: |
+        set -euo pipefail
+        sdk_major() { xcrun --sdk "$1" --show-sdk-version 2>/dev/null | cut -d. -f1; }
+        if [[ "$(sdk_major macosx)" -lt 26 ]]; then
+          xcode="$(find /Applications -maxdepth 1 -name 'Xcode_26*.app' | sort -V | tail -n1)"
+          if [[ -z "$xcode" ]]; then
+            echo "::error::No Xcode 26 on this runner (default SDK $(xcrun --show-sdk-version)); the build needs the macOS 26 SDK."
+            exit 1
+          fi
+          sudo xcode-select -s "$xcode/Contents/Developer"
+        fi
+        xcodebuild -version
+        for sdk in macosx iphoneos; do
+          if [[ "$(sdk_major "$sdk")" -lt 26 ]]; then
+            echo "::error::$(xcode-select -p) has the $sdk SDK $(xcrun --sdk "$sdk" --show-sdk-version), older than 26."
+            exit 1
+          fi
+          echo "$sdk SDK $(xcrun --sdk "$sdk" --show-sdk-version)"
+        done
+    # rustup installs the toolchain pinned in rust-toolchain.toml (with llvm-tools, which `dx`
+    # strips with) on first use; the iOS target is added to that toolchain, not to stable.
+    - name: Add the iOS target
+      if: ${{ inputs.ios == 'true' }}
+      shell: bash
+      run: rustup target add aarch64-apple-ios
+    # Builds go to `target.noindex/` (.cargo/config.toml), not the action's default `target/`.
+    - uses: Swatinem/rust-cache@v2
+      with:
+        workspaces: ". -> target.noindex"
+        shared-key: ${{ inputs.cache-key }}
+        # Keep the workspace crates' units too, so a release rebuilds only the crates that changed
+        # (plan 01a2a19c).
+        cache-workspace-crates: true
+    - name: Resolve the dioxus version in Cargo.lock
+      id: dx
+      shell: bash
+      run: |
+        set -euo pipefail
+        version="$(awk '/^name = "dioxus"$/ { getline; gsub(/[^0-9.]/, ""); print; exit }' Cargo.lock)"
+        echo "version=$version" >> "$GITHUB_OUTPUT"
+    # rust-cache deletes binaries installed during the job from ~/.cargo/bin before it saves, so
+    # `dx` is never in its cache. Cache the binary on its own (per OS and architecture).
+    - name: Restore dx
+      id: dx-cache
+      uses: actions/cache@v4
+      with:
+        path: ~/.cargo/bin/dx
+        key: dx-${{ runner.os }}-${{ runner.arch }}-${{ steps.dx.outputs.version }}
+    - name: Install dx at the dioxus version in Cargo.lock
+      if: ${{ steps.dx-cache.outputs.cache-hit != 'true' }}
+      shell: bash
+      run: cargo install dioxus-cli --version "${{ steps.dx.outputs.version }}" --locked
+    - name: Show the dx version
+      shell: bash
+      run: dx --version
+    - name: Import the Developer ID certificate into a temporary keychain
+      shell: bash
+      env:
+        CERT_P12_BASE64: ${{ inputs.certificate-p12-base64 }}
+        CERT_PASSWORD: ${{ inputs.certificate-password }}
+      run: |
+        set -euo pipefail
+        keychain="$RUNNER_TEMP/release.keychain-db"
+        keychain_password="$(uuidgen)"
+        echo "$CERT_P12_BASE64" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+        security create-keychain -p "$keychain_password" "$keychain"
+        security set-keychain-settings -lut 21600 "$keychain"
+        security unlock-keychain -p "$keychain_password" "$keychain"
+        security import "$RUNNER_TEMP/cert.p12" -P "$CERT_PASSWORD" -A -t cert -f pkcs12 -k "$keychain"
+        security set-key-partition-list -S apple-tool:,apple: -k "$keychain_password" "$keychain"
+        # Split on purpose: each existing keychain is its own argument (runner paths have no spaces).
+        # shellcheck disable=SC2046
+        security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+        rm "$RUNNER_TEMP/cert.p12"

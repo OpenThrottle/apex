@@ -30,7 +30,10 @@ opens that pane (the Dioxus app has no menu-bar item yet: it prints the hint to 
 allows it in System Settings, Login Items). A build outside a bundle (`cargo run`, `dx serve`) registers
 nothing.
 
-The DMG is arm64 only, built on the runner's architecture.
+There are two DMGs, one per Mac architecture, each built natively on a runner of its own
+(`macos-26` for arm64, `macos-26-intel` for x86_64): `package-dioxus` refuses a macOS `--target` for
+another architecture, since `otd`, `ot` and `ot-mcp` are built for the host. They are not merged into a
+universal DMG. A DMG made on an Intel Mac is named `OpenThrottle-<version>-macos-x86_64.dmg`.
 
 ### The daemon's PATH
 
@@ -135,29 +138,34 @@ v1 shares stay.
 
   The workflow uses that tag as it is. A main push for a commit that already carries a `v*` tag
   makes no second release. Later merges bump the patch from the new tag (`v0.2.1`).
-- **Manual run:** the Actions tab can start the workflow (`workflow_dispatch`); it releases only
-  from `main` or a `v*` tag. A run on `main` behaves like a main push and one on a tag like a pushed
-  tag. On any other branch the `version` job prints a notice naming the ref and sets no version, so
-  the `macos` and `homebrew` jobs are skipped and the run ends green with nothing published. The
-  `runner` input picks the image (`macos-26` by default, or `macos-15`):
+- **Manual run:** the Actions tab can start the workflow (`workflow_dispatch`). It is a dry run
+  by default (`build_only` true, below). With `-f build_only=false` it releases, only from `main` or
+  a `v*` tag: a run on `main` behaves like a main push and one on a tag like a pushed tag. On any
+  other branch the `version` job sets no version, so the `desktop` and `homebrew` jobs are skipped
+  and nothing is published. The `runner` input picks the arm64 image (`macos-26` by default, or
+  `macos-15`); the Intel build always runs on `macos-26-intel`:
 
   ```bash
-  gh workflow run release.yml --ref main -f runner=macos-15
+  gh workflow run release.yml --ref main -f build_only=false -f runner=macos-15
   ```
 
-### A build-only run
+  A release builds the arm64 and Intel DMGs in parallel (`desktop` matrix, fail-fast off), the
+  `publish` job (the only one with `contents: write`) needs both, writes `SHA256SUMS` and publishes
+  the release; `ios` runs beside them and never blocks it.
+
+### A build-only run (the default manual run)
 
 To measure a change to the release build before it merges, start a build-only run on its branch:
 
 ```bash
-gh workflow run release.yml --ref <branch> -f build_only=true    # add -f runner=macos-15 for the fallback image
+gh workflow run release.yml --ref <branch> -f build_only=true    # the default; add -f runner=macos-15 for the fallback image
 ```
 
 It works on any ref, `main` included, and publishes nothing. The `version` job sets the placeholder
 version `v0.0.0-build-<run number>` (no release ever uses it: only `vX.Y.Z` tags count) and
-`publish=false`. The `macos` job builds, signs and notarizes the DMG with
-`cargo xtask package-dioxus --require-notarized`, as a release does, and then skips the draft
-release, TestFlight and publish steps. The `homebrew` job is skipped. The run is named
+`publish=false`. The `desktop` jobs build, sign and notarize both DMGs with
+`cargo xtask package-dioxus --require-notarized`, as a release does, and keep them as workflow
+artifacts (`dmg-macos-arm64`, `dmg-macos-x86_64`, 7 days) and skip the `ios`, `publish` and `homebrew` jobs. The run is named
 `Release build-only <branch> (<image>)`, and `release-retry.yml` never retries or counts it, even
 when no runner picks it up: start it again by hand. It has a concurrency group of its own per ref,
 so it never queues behind a release or replaces a waiting one. Its build cache is saved under the
@@ -247,18 +255,30 @@ number becomes the build number.
 `--require-notarized` fails before the build when `APPLE_SIGNING_IDENTITY` or a notary credential is
 missing, and after it unless the DMG is stapled and Gatekeeper accepts it, so a DMG that is not
 notarized never reaches a release. The DMG cannot be downloaded without signing in to GitHub until
-the draft is published. Check a download with `shasum -a 256 -c OpenThrottle-<version>-macos-arm64.dmg.sha256`.
+the draft is published. Check a download with `shasum -a 256 -c OpenThrottle-<version>-macos-<arch>.dmg.sha256`.
 
-A release carries three assets:
+### The publish job
 
-- `OpenThrottle-<version>-macos-arm64.dmg`, the versioned DMG (the Homebrew cask uses it);
-- `OpenThrottle-<version>-macos-arm64.dmg.sha256`, its checksum;
+The `desktop` matrix jobs only build: each uploads its DMG and `.sha256` as a workflow artifact
+(`dmg-macos-arm64`, `dmg-macos-x86_64`). The `publish` job needs every desktop job, downloads their
+artifacts, checks all the files, writes `SHA256SUMS`, uploads everything to a draft release (reusing a
+draft a failed run left) and publishes it. It is the only job with `contents: write`. If either DMG fails
+to build, nothing is published. A Linux or Windows job joins by adding a matrix entry or a sibling job
+and listing it in `publish`'s `needs`. `homebrew` needs `publish`.
+
+A release carries these assets:
+
+- `OpenThrottle-<version>-macos-arm64.dmg` and `OpenThrottle-<version>-macos-x86_64.dmg`, the versioned
+  DMGs (the Homebrew cask reads only the arm64 one for now);
+- `OpenThrottle-<version>-macos-arm64.dmg.sha256` and `OpenThrottle-<version>-macos-x86_64.dmg.sha256`,
+  their checksums;
+- `SHA256SUMS`, the checksums of both DMGs in one file;
 - `OpenThrottle-macos-arm64.dmg`, the same DMG under an unversioned name. The website links to it through
   `https://github.com/OpenThrottle/apex/releases/latest/download/OpenThrottle-macos-arm64.dmg`, so keep the
   name.
 
 **Published releases are immutable: no file can be added or replaced afterwards.** Before publishing,
-the workflow checks that all three files are present and that the unversioned DMG has the same
+the workflow checks that every file above is present and that the unversioned DMG has the same
 SHA-256 as the versioned one, and does not publish otherwise. If you publish a draft by hand, make the
 same checks first.
 
@@ -431,5 +451,9 @@ Rolling back is `wrangler rollback`; the devices fall back to their other routes
   `actool` cannot fix, generate an Xcode project (XcodeGen or Tuist) for the iOS archive only.
 - iOS `altool --upload-app` is the upload path; Apple has deprecated it in favour of `iTMSTransporter`,
   but it still accepts API keys.
+- No Intel build has run yet: the `macos-26-intel` runner label, and an install and first launch of
+  each DMG on its own architecture, are still to be checked.
+- `homebrew.yml` reads only the arm64 DMG, so the cask is Apple silicon only until plan e3392854
+  covers Intel.
 - The release workflow's iOS and TestFlight step has never run: the iOS secrets are not set.
 - No in-app updates (ADR-19: after the first release).

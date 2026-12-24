@@ -23,26 +23,26 @@ MAX_WAIT_MINUTES="${MAX_WAIT_MINUTES:-150}"
 
 attempts=() # run ids of the runs this job knows, for the final error
 
-# True when run $1's macos job (its last attempt) was cancelled with no runner and GitHub's
+# True when run $1's desktop job (its last attempt) was cancelled with no runner and GitHub's
 # "not acquired" note: the one case worth a retry. Prints why not otherwise.
 no_runner() {
   local job conclusion runner job_id
   job="$(gh api "repos/$GH_REPO/actions/runs/$1/jobs" \
-    --jq '[.jobs[] | select(.name == "macos")] | last // empty')"
+    --jq '[.jobs[] | select(.name | startswith("desktop ("))] | last // empty')"
   if [[ -z "$job" ]]; then
-    echo "Run $1 has no macos job; nothing to retry."
+    echo "Run $1 has no desktop job; nothing to retry."
     return 1
   fi
   conclusion="$(jq -r '.conclusion' <<<"$job")"
   runner="$(jq -r '.runner_name // ""' <<<"$job")"
   if [[ "$conclusion" != "cancelled" || -n "$runner" ]]; then
-    echo "The macos job of run $1 ended $conclusion on runner '${runner}'; only a job no runner picked up is retried."
+    echo "The desktop job of run $1 ended $conclusion on runner '${runner}'; only a job no runner picked up is retried."
     return 1
   fi
   job_id="$(jq -r '.id' <<<"$job")"
   if ! gh api "repos/$GH_REPO/check-runs/$job_id/annotations" --jq '.[].message' \
     | grep -q 'not acquired by Runner'; then
-    echo "The macos job of run $1 was cancelled before a runner took it, but not for lack of one (a person or a newer run cancelled it); not retried."
+    echo "The desktop job of run $1 was cancelled before a runner took it, but not for lack of one (a person or a newer run cancelled it); not retried."
     return 1
   fi
 }
@@ -69,11 +69,11 @@ dispatch() {
   if (( attempt > 0 )); then prefix="Release retry $attempt "; else prefix="Release daily ("; fi
   started="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   if (( attempt > 0 )); then
-    gh workflow run release.yml --ref main -f runner="$image" -f retry_of="$SHA" -f attempt="$attempt"
+    gh workflow run release.yml --ref main -f build_only=false -f runner="$image" -f retry_of="$SHA" -f attempt="$attempt"
     echo "::notice::Dispatched Release retry $attempt ($image) for $SHA."
   else
     # origin=daily names the run `Release daily (<image>)`, which only this dispatch makes.
-    gh workflow run release.yml --ref main -f runner="$image" -f origin=daily
+    gh workflow run release.yml --ref main -f build_only=false -f runner="$image" -f origin=daily
     echo "::notice::Dispatched a release on $image for $SHA."
   fi
   # The run: the newest workflow_dispatch run on this commit created after the dispatch, named for
@@ -176,5 +176,5 @@ while (( made + 1 <= MAX_RETRIES )); do
   (( rc == 10 )) || exit 0
   made=$((made + 1))
 done
-echo "::error::No macOS runner picked up the release of $SHA after $MAX_RETRIES retries. Runs: ${attempts[*]}. Start one by hand: gh workflow run release.yml --ref main -f runner=macos-15"
+echo "::error::No macOS runner picked up the release of $SHA after $MAX_RETRIES retries. Runs: ${attempts[*]}. Start one by hand: gh workflow run release.yml --ref main -f build_only=false -f runner=macos-15"
 exit 1
