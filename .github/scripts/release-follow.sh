@@ -6,7 +6,8 @@
 #   <run-id>  the Release run that just ended (the watcher): it is checked first, and retries follow.
 #   no run-id the daily check: dispatch one release on the fallback image first, then follow it.
 #
-# Needs GH_TOKEN, GH_REPO. Optional: MAX_RETRIES (3), PAUSE_SECONDS (300), POLL_SECONDS (60),
+# Needs GH_TOKEN, GH_REPO. Optional: RUN_TITLE (the ended run's name: a `Release build-only …` run is
+# skipped, logged),  MAX_RETRIES (3), PAUSE_SECONDS (300), POLL_SECONDS (60),
 # MAX_WAIT_MINUTES (150, the longest wait for one dispatched run: 15 queued + ~120 build + slack).
 # Exit 0: done (released, a real failure, or main moved on or got a tag), nothing more to dispatch.
 # Exit 1: the cap was reached or something broke; an ::error:: says which.
@@ -14,6 +15,7 @@ set -euo pipefail
 
 SHA="${1:?usage: release-follow.sh <sha> [<run-id>]}"
 RUN_ID="${2:-}"
+RUN_TITLE="${RUN_TITLE:-}"
 MAX_RETRIES="${MAX_RETRIES:-3}"
 PAUSE_SECONDS="${PAUSE_SECONDS:-300}"
 POLL_SECONDS="${POLL_SECONDS:-60}"
@@ -63,24 +65,25 @@ still_head() {
 # the run it created, wait for it to complete, and set `followed` to its id. Returns 0 when it ended
 # and 1 when it did not (not found, or still going after MAX_WAIT_MINUTES).
 dispatch() {
-  local image="$1" attempt="$2" started id="" polls
+  local image="$1" attempt="$2" started id="" polls prefix
+  if (( attempt > 0 )); then prefix="Release retry $attempt "; else prefix="Release daily ("; fi
   started="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   if (( attempt > 0 )); then
     gh workflow run release.yml --ref main -f runner="$image" -f retry_of="$SHA" -f attempt="$attempt"
     echo "::notice::Dispatched Release retry $attempt ($image) for $SHA."
   else
-    gh workflow run release.yml --ref main -f runner="$image"
+    # origin=daily names the run `Release daily (<image>)`, which only this dispatch makes.
+    gh workflow run release.yml --ref main -f runner="$image" -f origin=daily
     echo "::notice::Dispatched a release on $image for $SHA."
   fi
-  # The run: the newest workflow_dispatch run on this commit created after the dispatch (for a
-  # retry, also named for its attempt, so a by-hand run in the same minute is not taken for it; a
-  # build-only run is never it).
+  # The run: the newest workflow_dispatch run on this commit created after the dispatch, named for
+  # this dispatch (`Release retry <n> ` for a retry, `Release daily (` for the daily check), so a
+  # by-hand run in the same minute is not taken for it.
   for _ in $(seq 1 30); do
     id="$(gh run list --workflow release.yml --event workflow_dispatch --commit "$SHA" \
       --limit 20 --json databaseId,displayTitle,createdAt \
       --jq "[.[] | select(.createdAt >= \"$started\")
-             | select(.displayTitle | startswith(\"Release build-only \") | not)
-             | select($attempt == 0 or (.displayTitle | startswith(\"Release retry $attempt \")))]
+             | select(.displayTitle | startswith(\"$prefix\"))]
             | sort_by(.createdAt) | last | .databaseId // empty")"
     [[ -n "$id" ]] && break
     sleep 10
@@ -92,7 +95,8 @@ dispatch() {
   followed="$id"
   attempts+=("$id")
   echo "Following run $id until it completes."
-  polls=$((MAX_WAIT_MINUTES * 60 / POLL_SECONDS))
+  # POLL_SECONDS=0 (the tests) must not divide by zero: count one poll per second then.
+  polls=$((MAX_WAIT_MINUTES * 60 / (POLL_SECONDS > 0 ? POLL_SECONDS : 1)))
   for _ in $(seq 1 "$polls"); do
     if [[ "$(gh run view "$id" --json status --jq .status)" == "completed" ]]; then
       return 0
@@ -120,7 +124,10 @@ judge() {
 }
 
 followed=""
-made=0
+if [[ "$RUN_TITLE" == "Release build-only "* ]]; then
+  echo "Run ${RUN_ID:-?} is a build-only run ($RUN_TITLE): it publishes nothing, so nothing is lost when it gets no runner. Not retried."
+  exit 0
+fi
 if [[ -n "$RUN_ID" ]]; then
   attempts+=("$RUN_ID")
   no_runner "$RUN_ID" || exit 0
@@ -133,22 +140,41 @@ else
   (( rc == 10 )) || exit 0
 fi
 
-# Count the retries already made for this commit from their run names (release.yml's run-name), so
-# a push run's watcher and the daily check agree on how many are left.
-made="$(gh run list --workflow release.yml --event workflow_dispatch --commit "$SHA" \
-  --limit 50 --json displayTitle --jq '[.[] | select(.displayTitle | startswith("Release retry "))] | length')"
-attempt=$((made + 1))
-while (( attempt <= MAX_RETRIES )); do
-  if (( attempt % 2 == 1 )); then image=macos-15; else image=macos-26; fi
-  echo "No runner picked up the last run; retry $attempt of $MAX_RETRIES on $image in $PAUSE_SECONDS s."
+# retry_state: set `made` (the retries already made for this commit, counted from their run names:
+# release.yml's run-name, so every watcher and the daily check agree on how many are left) and `busy`
+# (how many retry or daily runs for it are queued or running, started by another watcher).
+retry_state() {
+  local runs
+  runs="$(gh run list --workflow release.yml --event workflow_dispatch --commit "$SHA" \
+    --limit 50 --json displayTitle,status)"
+  made="$(jq '[.[] | select(.displayTitle | startswith("Release retry "))] | length' <<<"$runs")"
+  busy="$(jq '[.[] | select(.displayTitle | startswith("Release retry ") or startswith("Release daily ("))
+                   | select(.status == "queued" or .status == "in_progress" or .status == "waiting"
+                            or .status == "pending" or .status == "requested")] | length' <<<"$runs")"
+}
+
+# Each watcher has a concurrency group of its own (release-retry.yml), so none is ever dropped for
+# another's sake; this check is what keeps two of them from dispatching one attempt twice.
+retry_state
+while (( made + 1 <= MAX_RETRIES )); do
+  echo "No runner picked up the last run; retry $((made + 1)) of $MAX_RETRIES in $PAUSE_SECONDS s."
   sleep "$PAUSE_SECONDS"
-  # Check again after the pause: a merge during it makes this retry stale.
+  # Check again after the pause: a merge during it makes this retry stale, and another watcher
+  # may have dispatched meanwhile (its run is queued or running, and counts in `made`).
   still_head || exit 0
+  retry_state
+  if (( busy > 0 )); then
+    echo "Another retry or daily run for $SHA is queued or running; its watcher follows it, so this one stops."
+    exit 0
+  fi
+  attempt=$((made + 1))
+  (( attempt <= MAX_RETRIES )) || break
+  if (( attempt % 2 == 1 )); then image=macos-15; else image=macos-26; fi
   dispatch "$image" "$attempt" || exit 1
   rc=0
   judge "$followed" || rc=$?
   (( rc == 10 )) || exit 0
-  attempt=$((attempt + 1))
+  made=$((made + 1))
 done
 echo "::error::No macOS runner picked up the release of $SHA after $MAX_RETRIES retries. Runs: ${attempts[*]}. Start one by hand: gh workflow run release.yml --ref main -f runner=macos-15"
 exit 1
