@@ -118,7 +118,10 @@ use crate::share;
 use crate::summary;
 use crate::task_usage::{self, AttemptSlot};
 use crate::timing::{self, Stage, Timings};
-use crate::unshipped::{UnshippedBranch, UnshippedError, newest_unshipped};
+use crate::unshipped::{
+    OpenPullRequestBranch, UnshippedBranch, UnshippedError, newest_unshipped,
+    open_pull_request_branch, pushed_branch,
+};
 use crate::worktree::{self, Committed, Workspace};
 use crate::{PLAN_RUN, PlanRunPayload, RunOverrides, STUB_DRIVER, StubPlanRunner};
 use ot_git::browser_config::CONFIG_PATH as BROWSER_CONFIG_PATH;
@@ -296,6 +299,11 @@ impl From<UnshippedError> for Stop {
         match err {
             UnshippedError::Store(err) => err.into(),
             UnshippedError::Git(err) => err.into(),
+            UnshippedError::Forge {
+                source: ForgeError::Cancelled,
+                ..
+            } => Self::LeaseLost,
+            err @ UnshippedError::Forge { .. } => Self::Fail(err.to_string()),
         }
     }
 }
@@ -1989,11 +1997,21 @@ impl Inner {
             cancel,
         )
         .await?;
-        let base_sha = commit_of(&self.git, &primary, &base, cancel).await?;
+        let mut base_sha = commit_of(&self.git, &primary, &base, cancel).await?;
         let explicit = branch.map(str::trim).filter(|b| !b.is_empty());
-        let unshipped = match explicit {
+        let open_pr = match explicit {
             Some(_) => None,
             None => {
+                self.open_pr_branch(plan, None, &forge, &primary, cancel)
+                    .await?
+            }
+        };
+        if let Some((_, sha)) = open_pr.as_ref().and_then(|o| o.base()) {
+            base_sha = sha;
+        }
+        let unshipped = match (explicit, &open_pr) {
+            (Some(_), _) | (_, Some(_)) => None,
+            _ => {
                 self.unshipped_branch(
                     plan,
                     None,
@@ -2005,7 +2023,17 @@ impl Inner {
                 .await?
             }
         };
-        let named = explicit.or_else(|| unshipped.as_ref().map(|u| u.branch.as_str()));
+        let pushed = match (explicit, &open_pr, &unshipped) {
+            (None, None, None) => {
+                self.pushed_branch_name(plan, None, &forge, &primary, cancel)
+                    .await?
+            }
+            _ => None,
+        };
+        let named = explicit
+            .or_else(|| open_pr.as_ref().map(|o| o.branch.as_str()))
+            .or_else(|| unshipped.as_ref().map(|u| u.branch.as_str()))
+            .or(pushed.as_deref());
         // A generated name is not known until the claim asks for it, and a fresh name is a fresh
         // worktree. With no text generator the claim falls back to the plan's own name, which is
         // then the branch to look at.
@@ -2034,7 +2062,10 @@ impl Inner {
             &repository.name,
             &branch,
         )?;
-        let recorded = unshipped.as_ref().and_then(|u| u.worktree(&primary));
+        let recorded = open_pr
+            .as_ref()
+            .and_then(|o| o.worktree(&primary))
+            .or_else(|| unshipped.as_ref().and_then(|u| u.worktree(&primary)));
         let existing = self
             .existing_worktrees(recorded, &repository, &branch)
             .await?;
@@ -2106,24 +2137,40 @@ impl Inner {
             .clone()
             .or_else(|| repository.default_branch.clone())
             .filter(|b| !b.trim().is_empty());
+        let explicit_branch = run.branch.as_deref().is_some_and(|b| !b.trim().is_empty());
+        // The plan's open pull request branch comes ahead of any unshipped branch; a branch the
+        // run names beats both.
+        let open_pr = if explicit_branch {
+            None
+        } else {
+            self.open_pr_branch(plan, Some(run.id), &forge, &primary, cancel)
+                .await?
+        };
         let (base, base_sha) = match recorded_base(run) {
             // A resumed attempt: the base was fixed when the worktree was first prepared, and
             // is never looked up by name again.
             Some(recorded) => recorded,
-            None => {
-                self.resolve_base(
-                    run,
-                    &primary,
-                    &forge.remote,
-                    requested,
-                    default_branch.as_deref(),
-                    settings.start_from_remote,
-                    cancel,
-                )
-                .await?
-            }
+            None => match open_pr.as_ref().and_then(|o| o.base()) {
+                // The pull request's own base, kept: its commits are pushed.
+                Some((base, sha)) => {
+                    self.store.set_run_base(run.id, &base, &sha).await?;
+                    (base, sha)
+                }
+                None => {
+                    self.resolve_base(
+                        run,
+                        &primary,
+                        &forge.remote,
+                        requested,
+                        default_branch.as_deref(),
+                        settings.start_from_remote,
+                        cancel,
+                    )
+                    .await?
+                }
+            },
         };
-        let unshipped = if run.branch.as_deref().is_some_and(|b| !b.trim().is_empty()) {
+        let unshipped = if explicit_branch || open_pr.is_some() {
             None
         } else {
             self.unshipped_branch(
@@ -2136,15 +2183,23 @@ impl Inner {
             )
             .await?
         };
-        let mut branch = match &unshipped {
-            Some(unshipped) => unshipped.branch.clone(),
-            None => {
-                let generated = match settings.branch_naming {
-                    BranchNaming::Generated => {
+        let mut branch = match (&open_pr, &unshipped) {
+            (Some(open), _) => open.branch.clone(),
+            (None, Some(unshipped)) => unshipped.branch.clone(),
+            (None, None) => {
+                let pushed = if explicit_branch {
+                    None
+                } else {
+                    self.pushed_branch_name(plan, Some(run.id), &forge, &primary, cancel)
+                        .await?
+                };
+                let generated = match (pushed, settings.branch_naming) {
+                    (Some(pushed), _) => Some(pushed),
+                    (None, BranchNaming::Generated) => {
                         self.generated_branch(run, plan, &settings.branch_prefix)
                             .await
                     }
-                    BranchNaming::StaticPrefix => None,
+                    (None, BranchNaming::StaticPrefix) => None,
                 };
                 generated.unwrap_or_else(|| branch_name(run, plan, &settings.branch_prefix))
             }
@@ -2159,6 +2214,19 @@ impl Inner {
             return Err(Stop::Fail(format!(
                 "the run's branch {branch:?} cannot stack on itself"
             )));
+        }
+        if let Some(open) = &open_pr {
+            PlanOutput::new(self.store.clone(), run.plan_id)
+                .line(
+                    None,
+                    &format!(
+                        "[loop] continuing branch {branch} of open PR #{} (at {}), from run {}",
+                        open.pr_number,
+                        open.head_sha.as_deref().map_or("unknown", short),
+                        open.run_id
+                    ),
+                )
+                .await;
         }
         if let Some(unshipped) = &unshipped {
             PlanOutput::new(self.store.clone(), run.plan_id)
@@ -2194,6 +2262,7 @@ impl Inner {
         let recorded = run
             .checkout
             .as_deref()
+            .or_else(|| open_pr.as_ref().and_then(|o| o.worktree(&primary)))
             .or_else(|| unshipped.as_ref().and_then(|u| u.worktree(&primary)));
         let existing = self
             .existing_worktrees(recorded, &repository, &branch)
@@ -2211,6 +2280,11 @@ impl Inner {
         // two runs starting together never take the same one: the second finds the first's run
         // unsettled on it.
         let locked = ot_git::lock_repository(&primary, cancel).await?;
+        if open_pr.is_some() {
+            worktree::sync_open_branch(&self.git, &placement, &forge.remote, cancel)
+                .await
+                .map_err(|err| Stop::Fail(err.to_string()))?;
+        }
         let (path, created, taken) = match worktree::own(&self.git, &placement, cancel).await? {
             Some(own) => (own, false, None),
             None => match self
@@ -2283,7 +2357,39 @@ impl Inner {
             forge,
             managed_ignored,
         };
+        if open_pr.is_some() {
+            // Its commits are pushed and the loop pushes without force: never rebased here.
+            // `/rebase` moves it onto a newer base.
+            return Ok(ws);
+        }
         self.align_to_base(run, ws, cancel).await
+    }
+
+    /// The plan's open pull request branch ([`open_pull_request_branch`]), if any. A forge that
+    /// cannot say fails the run, naming the pull request.
+    async fn open_pr_branch(
+        &self,
+        plan: &Plan,
+        current: Option<RunId>,
+        forge: &crate::ResolvedForge,
+        primary: &Path,
+        cancel: &CancellationToken,
+    ) -> Result<Option<OpenPullRequestBranch>, Stop> {
+        open_pull_request_branch(
+            &self.store,
+            forge.forge.as_ref(),
+            primary,
+            plan.id,
+            current,
+            cancel,
+        )
+        .await
+        .map_err(|err| match Stop::from(err) {
+            Stop::Fail(why) => {
+                Stop::Fail(format!("{why}; retry the run, or name a branch to work on"))
+            }
+            other => other,
+        })
     }
 
     /// Create the run's worktree: with the repository's approved `create` command when it has
@@ -2325,6 +2431,34 @@ impl Inner {
             custom_worktree::Decision::Absent => {}
         }
         worktree::create(&self.git, placement, cancel).await
+    }
+
+    /// The branch the plan keeps once a run pushed it ([`pushed_branch`]), if any.
+    async fn pushed_branch_name(
+        &self,
+        plan: &Plan,
+        current: Option<RunId>,
+        forge: &crate::ResolvedForge,
+        primary: &Path,
+        cancel: &CancellationToken,
+    ) -> Result<Option<String>, Stop> {
+        pushed_branch(
+            &self.store,
+            &self.git,
+            forge.forge.as_ref(),
+            primary,
+            &forge.remote,
+            plan.id,
+            current,
+            cancel,
+        )
+        .await
+        .map_err(|err| match Stop::from(err) {
+            Stop::Fail(why) => {
+                Stop::Fail(format!("{why}; retry the run, or name a branch to work on"))
+            }
+            other => other,
+        })
     }
 
     /// The branch an earlier run of `plan` left unshipped ([`newest_unshipped`]), if any. Never
@@ -5421,6 +5555,32 @@ impl Inner {
         ws: &mut Workspace,
     ) -> Result<FinishRefresh, Stop> {
         let git = &self.git;
+        // A branch an earlier run already opened a pull request from has pushed commits, and the
+        // loop pushes without force: it keeps the base it has. `/rebase` moves it.
+        let pushed = self
+            .store
+            .list_runs(ctx.run.plan_id)
+            .await?
+            .iter()
+            .find(|r| {
+                r.id != ctx.run.id
+                    && r.pr_number.is_some()
+                    && r.branch.as_deref() == Some(ws.branch.as_str())
+            })
+            .map(|r| (r.id, r.pr_number));
+        if let Some((run_id, Some(number))) = pushed {
+            ctx.out
+                .line(
+                    None,
+                    &format!(
+                        "[loop] kept the base {} ({}): run {run_id} already pushed this branch to                          PR #{number}, and a rebase would need a force push",
+                        ws.base,
+                        short(&ws.base_sha)
+                    ),
+                )
+                .await;
+            return Ok(FinishRefresh::Went(None));
+        }
         let (refreshed, fetch_failure) = match ws.refresh_noting(git, true, ctx.cancel).await {
             Err(GitError::Cancelled) => return Err(Stop::LeaseLost),
             Err(err) => {

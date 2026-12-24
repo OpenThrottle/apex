@@ -1634,6 +1634,223 @@ async fn a_rerun_ships_the_branch_a_failed_squash_left() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// A plan whose first run shipped a pull request that is still open.
+async fn plan_with_open_pull_request(
+    fx: &Fixture,
+    forge: Arc<FakeForge>,
+) -> anyhow::Result<(PlanId, ot_store::domain::PlanRun)> {
+    let plan = fx.plan("chore", None).await?;
+    let first = run_named(
+        fx,
+        plan,
+        StartOptions::default(),
+        Namer::new("first-name"),
+        forge,
+    )
+    .await?;
+    ensure!(first.status == RunStatus::Completed, "{first:?}");
+    ensure!(first.pr_number.is_some(), "{first:?}");
+    fx.store.create_task(NewTask::new(plan, "Do more")).await?;
+    Ok((plan, first))
+}
+
+#[tokio::test]
+async fn a_rerun_continues_on_the_open_pull_requests_branch_and_base() -> anyhow::Result<()> {
+    let fx = Fixture::new().await?;
+    let forge = Arc::new(FakeForge::new(None));
+    let (plan, first) = plan_with_open_pull_request(&fx, forge.clone()).await?;
+    let branch = first.branch.clone().context("no branch")?;
+    let repo = fx.root.join("repo");
+    // The base moves on: the rerun still keeps the pull request's.
+    git(
+        &repo,
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "chore: main moved",
+        ],
+    )?;
+
+    let namer = Namer::new("second-name");
+    let second = run_named(
+        &fx,
+        plan,
+        StartOptions::default(),
+        namer.clone(),
+        forge.clone(),
+    )
+    .await?;
+
+    assert_eq!(second.status, RunStatus::Completed, "{second:?}");
+    assert_eq!(second.branch.as_deref(), Some(branch.as_str()));
+    assert!(!namer.named_a_branch());
+    assert!(first.base_sha.is_some(), "{first:?}");
+    assert_eq!(second.base_sha, first.base_sha, "{first:?} {second:?}");
+    assert_eq!(second.pr_number, first.pr_number);
+    assert_eq!(forge.opened().len(), 1, "{:?}", forge.opened());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_rerun_fails_naming_the_pull_request_when_the_forge_cannot_say() -> anyhow::Result<()> {
+    let fx = Fixture::new().await?;
+    let forge = Arc::new(FakeForge::new(None));
+    let (plan, first) = plan_with_open_pull_request(&fx, forge.clone()).await?;
+    let number = first.pr_number.context("no pull request")?;
+    forge.fail_pull_request(number, "boom");
+
+    let second = run_named(
+        &fx,
+        plan,
+        StartOptions::default(),
+        Namer::new("second-name"),
+        forge,
+    )
+    .await?;
+
+    assert_eq!(second.status, RunStatus::Failed, "{second:?}");
+    let reason = second.settled_reason.clone().unwrap_or_default();
+    assert!(reason.contains(&format!("#{number}")), "{reason}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_requested_branch_beats_the_open_pull_requests_branch() -> anyhow::Result<()> {
+    let fx = Fixture::new().await?;
+    let forge = Arc::new(FakeForge::new(None));
+    let (plan, _first) = plan_with_open_pull_request(&fx, forge.clone()).await?;
+    let options = StartOptions {
+        branch: Some("ot/chosen".to_owned()),
+        ..StartOptions::default()
+    };
+    let second = run_named(&fx, plan, options, Namer::new("second-name"), forge).await?;
+
+    assert_eq!(second.status, RunStatus::Completed, "{second:?}");
+    assert_eq!(second.branch.as_deref(), Some("ot/chosen"));
+    Ok(())
+}
+
+/// Plan 01a29f20's history: run A leaves an unshipped branch `Y` and no pull request, then run B
+/// works on `X`, ships it as a pull request, and a task is left for a rerun. Returns the plan, the
+/// forge, `X`, B's pull request number and the tip B left on `X`.
+async fn plan_with_an_older_unshipped_branch_and_a_pull_request(
+    fx: &Fixture,
+) -> anyhow::Result<(PlanId, Arc<FakeForge>, String, i64, String)> {
+    let plan = fx.plan("chore", None).await?;
+    let a = run_failing_at_the_squash(fx, plan, StartOptions::default()).await?;
+    let y = a.branch.context("run A has no branch")?;
+    fx.store
+        .create_task(NewTask::new(plan, "Task for B"))
+        .await?;
+    let forge = Arc::new(FakeForge::new(None));
+    let x = "ot/pr-branch-of-run-b".to_owned();
+    let b = run_named(
+        fx,
+        plan,
+        StartOptions {
+            branch: Some(x.clone()),
+            ..StartOptions::default()
+        },
+        Namer::new("b-name"),
+        forge.clone(),
+    )
+    .await?;
+    ensure!(b.status == RunStatus::Completed, "{b:?}");
+    ensure!(b.branch.as_deref() == Some(x.as_str()), "{b:?}");
+    ensure!(y != x, "{y}");
+    let number = b.pr_number.context("run B opened no pull request")?;
+    let tip = git_out(&fx.root.join("repo"), &["rev-parse", &x])?;
+    fx.store.create_task(NewTask::new(plan, "Do more")).await?;
+    Ok((plan, forge, x, number, tip))
+}
+
+#[tokio::test]
+async fn a_rerun_of_plan_01a29f20s_shape_continues_the_open_pull_request() -> anyhow::Result<()> {
+    let fx = Fixture::new().await?;
+    let (plan, forge, x, number, tip) =
+        plan_with_an_older_unshipped_branch_and_a_pull_request(&fx).await?;
+    let probe = fx.root.join("probe");
+    // Run C's agent records the branch and commits its worktree starts its turn on.
+    let during: &'static str = Box::leak(
+        format!(
+            "git rev-parse --abbrev-ref HEAD > '{0}.branch'; git rev-parse HEAD > '{0}.head'; \
+             git rev-parse --show-toplevel > '{0}.top'",
+            probe.display()
+        )
+        .into_boxed_str(),
+    );
+    let namer = Namer::new("c-name");
+    let run = PlanRuns::new(fx.store.clone(), fx.jobs.clone())
+        .start(
+            plan,
+            StartOptions {
+                driver: Some("codex".to_owned()),
+                ..StartOptions::default()
+            },
+        )
+        .await?;
+    let lease = fx.jobs.claim("test").await?.context("nothing to claim")?;
+    let runner = PlanRunner::new(
+        fx.store.clone(),
+        RunnerConfig {
+            textgen: TextGen::new(namer.clone()),
+            ..RunnerConfig::new(fx.worktrees())
+        },
+        Drivers::default().with("codex", Fake::codex_during(during)),
+        Arc::new(ForgeRegistry::fake_with(fx.store.clone(), forge.clone())),
+    )
+    .with_account_resolver(AccountResolver::fixed(AgentAccount::unattributed(
+        UnattributedReason::Unsupported,
+    )));
+    let _ = runner.handle(lease.job, CancellationToken::new()).await;
+    let c = fx.store.get_run(run.id).await?.context("run gone")?;
+
+    assert_eq!(c.status, RunStatus::Completed, "{c:?}");
+    assert_eq!(c.branch.as_deref(), Some(x.as_str()));
+    assert!(!namer.named_a_branch());
+    assert_eq!(c.pr_number, Some(number));
+    assert_eq!(forge.opened().len(), 1, "{:?}", forge.opened());
+    let read = |ext: &str| std::fs::read_to_string(format!("{}.{ext}", probe.display()));
+    assert_eq!(read("branch")?.trim(), x);
+    assert_eq!(
+        read("head")?.trim(),
+        tip,
+        "the worktree did not start on run B's commits"
+    );
+    assert_ne!(
+        std::fs::canonicalize(read("top")?.trim())?,
+        fx.root.join("repo").canonicalize()?
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_rerun_does_not_continue_a_merged_pull_requests_branch() -> anyhow::Result<()> {
+    let fx = Fixture::new().await?;
+    let (plan, forge, x, number, _tip) =
+        plan_with_an_older_unshipped_branch_and_a_pull_request(&fx).await?;
+    forge.set_pull_request_state(number, ot_loop::PullRequestState::Merged);
+
+    let c = run_named(
+        &fx,
+        plan,
+        StartOptions::default(),
+        Namer::new("c-name"),
+        forge,
+    )
+    .await?;
+
+    assert_ne!(c.branch.as_deref(), Some(x.as_str()), "{c:?}");
+    assert_ne!(c.pr_number, Some(number), "{c:?}");
+    Ok(())
+}
+
 /// Run `plan` on a `codex` that runs `during` in its turn, to the end of its job.
 async fn run_during(
     fx: &Fixture,
@@ -1915,6 +2132,7 @@ async fn a_squash_merged_branch_does_not_fail_a_run_with_nothing_to_ship() -> an
         .await?;
 
     let forge = Arc::new(FakeForge::new(None));
+    forge.set_pull_request_state(1, ot_loop::PullRequestState::Merged);
     let second = run_named(
         &fx,
         plan,

@@ -3780,6 +3780,9 @@ async fn loop_start_refuses_a_plan_whose_reused_worktree_the_claim_would_refuse(
     let run = wait_until_settled(&client, start(&client, &plan).await?.id).await?;
     assert_eq!(run.status, RunStatus::Completed, "{run:?}");
     let worktree = PathBuf::from(run.checkout.context("no checkout")?);
+    // Named explicitly: a rerun with no branch named continues the open pull request on its own
+    // base, which does not move, so it would not be refused.
+    let branch = run.branch.context("no branch")?;
 
     // The base moves on and the worktree is left dirty: the next run would not be let in.
     std::fs::write(scratch.repo.join("other.txt"), "main moved on\n")?;
@@ -3791,7 +3794,7 @@ async fn loop_start_refuses_a_plan_whose_reused_worktree_the_claim_would_refuse(
     let loops_before = client.loop_list_by_plan(plan.id).await?.len();
 
     let refused = client
-        .loop_start(plan.id, None, None, None, None, None)
+        .loop_start(plan.id, None, None, None, None, Some(branch))
         .await;
     assert!(
         common::is_code(&refused, ot_client::codes::LOOP_REFUSED),
