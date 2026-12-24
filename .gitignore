@@ -3,6 +3,8 @@
 /target
 .DS_Store
 *.db
+# The stores the Goose and Hermes subagent replays read (plan 01a29b70 follow-up).
+!fixtures/replays/*/subagents-home/**/*.db
 *.db-shm
 *.db-wal
 

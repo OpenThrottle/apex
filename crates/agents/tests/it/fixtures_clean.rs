@@ -38,8 +38,8 @@ fn every_recording_is_clean_and_loads() -> anyhow::Result<()> {
         }
     }
     anyhow::ensure!(
-        count >= 172,
-        "expected 29 + 17 + 15 + 15 + 16 + 16 + 15 + 14 + 10 + 10 + 10 + 5 recordings, found {count}"
+        count >= 174,
+        "expected 29 + 17 + 15 + 15 + 16 + 16 + 15 + 15 + 10 + 10 + 11 + 5 recordings, found {count}"
     );
     Ok(())
 }

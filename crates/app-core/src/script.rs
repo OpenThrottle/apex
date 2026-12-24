@@ -1309,6 +1309,21 @@ fn expand(raw: &str, shot_dir: &std::path::Path) -> Result<Vec<(String, Step)>, 
             1,
             Gesture::Click,
         )),
+        // The composer's Targets picker: open it, then tick the nth folder row.
+        "targetsopen" => one(Step::Gesture(".targets-btn".to_owned(), 1, Gesture::Click)),
+        "targetgroup" => one(Step::Gesture(
+            ".target-group-head".to_owned(),
+            1,
+            Gesture::Click,
+        )),
+        "targetpick" => match arg.parse::<usize>() {
+            Ok(n) if n > 0 => one(Step::Gesture(
+                ".target-row input".to_owned(),
+                n,
+                Gesture::Click,
+            )),
+            _ => Err(format!("`{raw}`: targetpick takes a number from 1")),
+        },
         "sendtap" => one(Step::Gesture("button.btn.send".to_owned(), 1, Gesture::Click)),
         // Edit from here on the nth message that offers it, its "Also restore files" box, its
         // confirmation and the Undo after it.

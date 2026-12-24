@@ -456,7 +456,7 @@ pub struct DriverCapabilities {
     pub images: bool,
     /// Whether the driver can tell which steps a subagent the agent started itself made, from its
     /// stream or from the records the CLI keeps of it, so each gets a read-only child thread
-    /// (Claude Code, Copilot, Codex, OpenCode, Grok and Antigravity). Without it whatever the CLI
+    /// (Claude Code, Copilot, Codex, OpenCode, Grok, Antigravity, Goose and Hermes). Without it whatever the CLI
     /// reports of a subagent stays in the starting thread's timeline.
     #[serde(default)]
     pub native_subagents: bool,

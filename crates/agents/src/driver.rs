@@ -487,6 +487,8 @@ pub fn is_context_overflow(text: &str) -> bool {
         "exceeds the available context size",
         "exceeds the context length",
         "greater than the context length",
+        // Ollama 0.40.22 at run time (seen through OpenCode, 2026-12-23).
+        "prompt is longer than the context length",
     ]
     .iter()
     .any(|phrase| text.contains(phrase))
@@ -936,6 +938,9 @@ pub(crate) fn remove_session_folder(root: Option<&Path>, session_id: &str) -> st
     }
 }
 
+/// How often [`Decoder::idle`] is called, in seconds.
+pub(crate) const IDLE_EVERY: u64 = 2;
+
 /// Turns one run's stdout, line by line, into events.
 ///
 /// The contract every driver keeps, and proves in its tests:
@@ -962,6 +967,13 @@ pub trait Decoder: Send {
     /// message too, where the CLI answers it after the turn it was sent into.
     fn steer(&mut self, _steer: &Steer) -> Option<String> {
         None
+    }
+
+    /// Events due while the CLI says nothing: called every [`IDLE_EVERY`] seconds of a run that
+    /// has not finished, whether or not it has printed. A decoder that reads records the CLI
+    /// keeps beside its stream (native subagents) uses it; empty by default.
+    fn idle(&mut self) -> Vec<AgentEvent> {
+        Vec::new()
     }
 
     /// Events held back until the output ended: called once, after the last line.
@@ -1012,6 +1024,8 @@ mod tests {
             "request (40000 tokens) exceeds the available context size (32768 tokens), try increasing it",
             "the input length (9000 tokens) exceeds the context length (8192)",
             "input exceeds maximum context length and cannot be truncated further",
+            // Ollama 0.40.22, from a real run with a 2048-token window.
+            "the prompt is longer than the context length currently available to the model; shorten the prompt, adjust the context length in settings, or use a model with a longer context length",
         ] {
             assert!(is_context_overflow(text), "{text}");
         }
@@ -1067,6 +1081,7 @@ mod tests {
             // OpenCode and local servers.
             "connect ECONNREFUSED 127.0.0.1:11434",
             "the model reached its output token limit",
+            "Cannot connect to API: connect ECONNREFUSED 127.0.0.1:11500",
         ] {
             assert!(!is_context_overflow(text), "{text}");
         }

@@ -135,12 +135,19 @@ top-level `tests/*.rs` file: each of those is its own test binary (`cargo xtask 
     calls but no results, which are only in an undocumented internal store.
   - `pi`: has no subagent feature.
   - `cline`: none. The driver runs it with `--yolo`, which turns its subagents and teams off.
-  - `goose`: not reported yet. Its children are `sub_agent` rows of its own sessions database, but when they are
-    written was never checked (no credits).
-  - `hermes`: unchecked (no provider set up).
+  - `goose`: reported (plan 01a29b70's follow-up, `goose::children`, 1.64.0). Each `delegate` result carries the
+    child's session id in `_meta.subagent_session_id`; the child is a `sub_agent` session in Goose's `sessions.db`
+    (`$GOOSE_PATH_ROOT/data/sessions/`, else `$XDG_DATA_HOME` or `~/.local/share/goose/sessions/`), and its `messages`
+    rows are written while it runs. It ends with its `final_output` call and the `{"summary": …}` text after it; a
+    child that fails first stays open until the turn ends (`goose/subagents.ndjson`, `goose/subagents-home`).
+  - `hermes`: reported (same plan, `hermes::children`, 1.0.7). `delegate_task` is synchronous and its stream never
+    names a child, so the children are the `source = 'subagent'` sessions of the thread's own `state.db` that started
+    after the run did, looked for while the call is open (`Decoder::idle`) and when its result arrives. Their
+    `messages` rows are written while they run, and `ended_at` ends one (`hermes/subagents.ndjson`,
+    `hermes/subagents-home`). Both open the store read-only (`ot_agents::sqlite`) and check every id first.
 
-  `DriverCapabilities::native_subagents` is true for `claude`, `copilot`, `codex`, `opencode`, `grok` and
-  `antigravity`, and Settings › Agents and the composer's switch notice say so for the rest. An ACP decoder reports
+  `DriverCapabilities::native_subagents` is true for `claude`, `copilot`, `codex`, `opencode`, `grok`,
+  `antigravity`, `goose` and `hermes`, and Settings › Agents and the composer's switch notice say so for the rest. An ACP decoder reports
   subagents only with `AcpDecoder::with_subagents` (Copilot's, OpenCode's and Antigravity's `SubagentRecords`), so
   another agent's ACP run reports none. The chat runner stores each as
   a read-only child thread (`chats.native_subagent`, `parent_chat_id` its starter) with one turn and no job: its

@@ -62,6 +62,7 @@
 //! turned off for the run ([`disabled_plugins`]). `AGENTS.md`, `.goosehints` and skills
 //! (`.agents/skills`) are only text and load.
 
+pub mod children;
 pub mod events;
 
 use std::collections::{BTreeMap, HashMap};
@@ -558,7 +559,7 @@ impl AgentDriver for GooseDriver {
             no_tools: false,
             mcp: true,
             images: true,
-            native_subagents: false,
+            native_subagents: true,
         }
     }
 
@@ -660,7 +661,9 @@ impl AgentDriver for GooseDriver {
     }
 
     fn decoder(&self) -> Box<dyn Decoder> {
-        Box::new(GooseDecoder::default())
+        Box::new(GooseDecoder::with_children(children::sessions_db(|name| {
+            std::env::var_os(name)
+        })))
     }
 
     fn decoder_for(&self, spec: &CommandSpec) -> Box<dyn Decoder> {
@@ -670,11 +673,19 @@ impl AgentDriver for GooseDriver {
             .filter_map(|arg| arg.to_str()?.strip_prefix(NAME_FLAG))
             .next()
             .map(str::to_owned);
+        // Goose's own subagents are read from its store, where the run's environment says.
+        let db = children::sessions_db(|name| {
+            spec.env
+                .iter()
+                .find(|(key, _)| key == name)
+                .map(|(_, value)| value.clone())
+                .or_else(|| std::env::var_os(name))
+        });
         Box::new(GooseDecoder {
             name,
             resumed: spec.args.iter().any(|arg| arg == OsStr::new(RESUME_FLAG)),
             totals: Arc::clone(&self.totals),
-            ..GooseDecoder::default()
+            ..GooseDecoder::with_children(db)
         })
     }
 }
@@ -710,6 +721,8 @@ pub struct GooseDecoder {
     /// An error block of kind `contextLengthExceeded`: goose 1.64.0's own category for a
     /// conversation too long for the model's context window.
     context_full: bool,
+    /// Goose's own subagents, read from its session store ([`children`]).
+    children: crate::subagents::Children,
 }
 
 fn other(kind: &str, raw: impl serde::Serialize) -> AgentEvent {
@@ -736,6 +749,20 @@ fn is_usage_limit(message: &str) -> bool {
 }
 
 impl GooseDecoder {
+    /// A decoder that reports Goose's own subagents from the store at `db` ([`children`]); with
+    /// `None`, none.
+    #[must_use]
+    pub fn with_children(db: Option<PathBuf>) -> Self {
+        let source = db.map(|db| {
+            Box::new(children::GooseSessions::new(&db)) as Box<dyn crate::subagents::ChildSource>
+        });
+        Self {
+            children: crate::subagents::Children::new(source)
+                .every(std::time::Duration::from_secs(2)),
+            ..Self::default()
+        }
+    }
+
     /// End the block being streamed, if any: its text whole.
     fn flush(&mut self) -> Option<AgentEvent> {
         let (_, piece, text) = self.open.take()?;
@@ -836,6 +863,9 @@ impl GooseDecoder {
                 tool_result: result,
             } => {
                 let (output, is_error) = tool_result(result);
+                if let Some(child) = children::subagent_id(result) {
+                    self.children.want(&child, Some(id.clone()), None, None);
+                }
                 let denied = is_error && output.contains(REFUSAL);
                 let mut events = vec![AgentEvent::ToolResult {
                     id: id.clone(),
@@ -957,7 +987,30 @@ impl GooseDecoder {
 }
 
 impl Decoder for GooseDecoder {
+    fn idle(&mut self) -> Vec<AgentEvent> {
+        let mut events = Vec::new();
+        self.children.poll_due(&mut events);
+        events
+    }
+
     fn decode(&mut self, line: &str) -> Vec<AgentEvent> {
+        let mut events = Vec::new();
+        self.children.poll_due(&mut events);
+        let decoded = self.decode_line(line);
+        if decoded
+            .iter()
+            .any(|e| matches!(e, AgentEvent::Finished { .. }))
+        {
+            // Whatever the children recorded before the run ended goes before its end.
+            self.children.poll(&mut events);
+        }
+        events.extend(decoded);
+        events
+    }
+}
+
+impl GooseDecoder {
+    fn decode_line(&mut self, line: &str) -> Vec<AgentEvent> {
         match parse_line(line) {
             None => Vec::new(),
             // A run that cannot start says why on stdout, as text, and exits 1.

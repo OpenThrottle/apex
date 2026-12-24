@@ -38,7 +38,7 @@ turn; re-recording `simple-turn` leaves it as it is.
 | `goose/` | `goose run --output-format stream-json`, goose 1.63.0, Ollama's `qwen3.5:latest` | by apex, 2026-12-11 | spec for the Goose driver; full access only (below) |
 | `cline/` | `cline --json --yolo`, cline 3.0.76, Ollama's `qwen3.5:latest` | by apex, 2026-12-11 | spec for the Cline driver; full access only (below) |
 | `hermes/` | `hermes chat --format stream-json`, hermes 1.0.2, Ollama's `qwen3.5:latest` | by apex, 2026-12-11 | spec for the Hermes driver; full access only (below) |
-| `local/` | `opencode run --standalone --format json`, opencode 2.4.1, Ollama's `qwen3.5:latest` | by apex, 2026-12-04 | spec for the local models driver (plan 22da6d99); five recordings, below |
+| `local/` | `opencode run --standalone --format json`, opencode 2.4.1, Ollama's `qwen3.5:latest` | by apex, 2026-12-04 | spec for the local models driver (plan 22da6d99); five recordings, below; `context-overflow` (2026-12-24, Ollama 0.40.22 at a 12288-token window) is Ollama's own text for a prompt longer than the window |
 
 **Steering (`steer`).** `claude/`, `antigravity/` and `pi/` each hold `steer.ndjson`, recorded by
 apex on 2026-12-21 (Claude Code 2.1.353, `agy acp` 1.6.1, `pi --mode rpc` 1.10.0): a message is
@@ -314,3 +314,12 @@ copied-in parent `task_started` and `turn_aborted` it must skip, and its own eve
 runs over ACP, recorded with a small client of `opencode acp` and `agy acp` (its permission answers are the `stdin`
 frames); the request ids were renumbered to the decoder's. Home paths are `<HOME>` and the parent session ids the usual
 `00000000-…-000000000001` where the tests need it.
+
+`goose/subagents.ndjson` (goose 1.64.0) and `hermes/subagents.ndjson` (hermes 1.0.7) are the survey runs of plan 01a29b70's
+follow-up (2026-12-23), on Ollama's `qwen3.5:latest`: each CLI, in an empty folder with a home of its own, was asked to start
+two subagents at once, one running `sleep 25; echo alpha-done` and one `echo beta-done`. Their stdout is as recorded (Goose's
+banner and Hermes' stderr left out), the argv frame written afterwards in the driver's form (Hermes' session id in `result`
+is `local-session`). Both keep the children in SQLite, read read-only, so beside each is a copy of the tables the decoder
+reads, cut to the columns it uses: `goose/subagents-home/data/sessions/sessions.db` (`sessions`, `messages`) and
+`hermes/subagents-home/state.db` (the same). `.gitignore` lets these two `.db` files through. The working folder is `<CWD>`
+and Hermes' home `<HERMES_HOME>`; the sessions' real ids are kept, since the decoder takes them from the store.

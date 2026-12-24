@@ -292,6 +292,8 @@ mod tests {
             "request (40000 tokens) exceeds the available context size (32768 tokens), try increasing it",
             "the input length (9000 tokens) exceeds the context length (8192)",
             "input exceeds maximum context length and cannot be truncated further",
+            // Recorded from a real run: Ollama 0.40.22 with a 2048-token window, through OpenCode 2.4.1.
+            "the prompt is longer than the context length currently available to the model; shorten the prompt, adjust the context length in settings, or use a model with a longer context length",
         ] {
             let line = serde_json::json!({"type": "error", "sessionID": "ses_1",
                 "error": {"type": "provider.invalid-request", "message": text, "status": 400}})
