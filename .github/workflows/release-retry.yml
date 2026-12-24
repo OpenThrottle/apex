@@ -25,7 +25,7 @@
 # a newer release may already have taken. A dispatch resolves the version again. Dispatches made with
 # GITHUB_TOKEN do start workflows, but GitHub creates no `workflow_run` event for them, so the
 # watcher does not wait to be woken again: one job makes every retry, waiting after each for that run
-# to complete (done if it succeeded or its macos job had a runner; if none picked it up: pause, check
+# to complete (done if it succeeded or its desktop jobs had runners; if none picked it up: pause, check
 # main, dispatch the next). The cap of three ends the chain.
 
 name: Release retry
@@ -74,7 +74,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           sparse-checkout: .github/scripts
-      - name: Retry until a runner picks up the macos job
+      - name: Retry until a runner picks up a desktop job
         run: .github/scripts/release-follow.sh "$SHA" "$RUN_ID"
 
   daily:

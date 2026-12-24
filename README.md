@@ -16,7 +16,8 @@ support are coming soon. Expect things to move.
 
 ## Install
 
-On an Apple silicon Mac with macOS 14 (Sonoma) or later, with [Homebrew](https://brew.sh):
+On an Apple silicon Mac with macOS 14 (Sonoma) or later, with [Homebrew](https://brew.sh) (the cask has no
+Intel build yet; on an Intel Mac use the DMG below):
 
 ```bash
 brew install --cask openthrottle/tap/openthrottle
@@ -25,11 +26,12 @@ brew install --cask openthrottle/tap/openthrottle
 This installs `OpenThrottle.app` and puts `ot` and `ot-mcp` on your PATH. Open the app once to start
 the daemon, then run `ot doctor` to check it and your agent CLIs. If you already installed the app from
 a DMG, quit it and add `--force` to replace it; your data stays. You can also download the DMG from the
-[latest release](https://github.com/OpenThrottle/apex/releases/latest). Updating and uninstalling are
+[latest release](https://github.com/OpenThrottle/apex/releases/latest), which has a DMG for Apple
+silicon (`macos-arm64`) and one for Intel (`macos-x86_64`). Updating and uninstalling are
 covered in the [tap's README](https://github.com/OpenThrottle/homebrew-tap#readme).
 
-To install only `otd`, `ot` and `ot-mcp`, without the app, into `~/.local/bin` (Apple silicon Macs
-today):
+To install only `otd`, `ot` and `ot-mcp`, without the app, into `~/.local/bin` (Macs
+only today):
 
 ```bash
 curl -fsSL https://github.com/OpenThrottle/apex/releases/latest/download/install.sh | sh
