@@ -260,6 +260,37 @@ async fn adding_an_ssh_host_installs_starts_and_links_it() -> anyhow::Result<()>
 }
 
 #[tokio::test]
+async fn a_host_whose_preferred_port_is_taken_is_linked_on_another() -> anyhow::Result<()> {
+    let Some(host) = Host::new(false)? else {
+        eprintln!("skipped: no python3, tar or release platform");
+        return Ok(());
+    };
+    // Hold 7422 here (or find it already held): the host's `otd` shares this network namespace.
+    let _held = std::net::TcpListener::bind(("127.0.0.1", 7422));
+    let dir = tempfile::tempdir()?;
+    let daemon = host.daemon(dir.path()).await?;
+    let client = daemon.unix().await?;
+    let machine = client.machines_add_ssh("testhost".to_owned(), None).await?;
+    assert_eq!(machine.route, EndpointKind::Ssh);
+    let address = &machine.addresses[0];
+    assert!(address.starts_with("ssh://testhost?remote="), "{address}");
+    let remote: u16 = address
+        .rsplit_once("?remote=")
+        .and_then(|(_, port)| port.parse().ok())
+        .ok_or_else(|| anyhow::anyhow!("no remote port in {address}"))?;
+    assert!(remote != 7422 && remote != 0, "{address}");
+    // The daemon connected through the forward to that port before recording the machine.
+    assert!(
+        client
+            .machines_list()
+            .await?
+            .iter()
+            .any(|m| m.name == machine.name),
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_checksum_mismatch_installs_nothing_and_says_why() -> anyhow::Result<()> {
     let Some(host) = Host::new(true)? else {
         eprintln!("skipped: no python3, tar or release platform");

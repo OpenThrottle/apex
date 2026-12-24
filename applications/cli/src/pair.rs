@@ -174,9 +174,17 @@ pub(crate) fn pair(args: &PairArgs) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The loopback port a host's daemon listens on for the machine that manages it over SSH (the sign-in
-/// server uses 7421; phone access 7420), or a free one when it is taken.
+/// The preferred loopback port for a host's daemon to listen on for the machine that manages it over
+/// SSH (the sign-in server uses 7421; phone access 7420). Not the only one: when it is taken, a free
+/// concrete port is saved instead, and `LocalToken.port` reports the port actually bound.
 const SSH_HOST_PORT: u16 = 7422;
+
+/// Whether a bind failure, as the daemon words it, is "that address is already in use".
+fn is_address_in_use(message: &str) -> bool {
+    message
+        .to_ascii_lowercase()
+        .contains("address already in use")
+}
 
 /// A loopback port nothing listens on now.
 fn free_loopback_port() -> std::io::Result<u16> {
@@ -220,13 +228,17 @@ fn local_token(args: &PairArgs) -> anyhow::Result<()> {
                 Ok(state) => state,
                 // Something else holds the port (`ot-mcp --http` defaults to it too): take a free
                 // one. A fixed number, so the address the managing machine records survives a restart.
-                Err(taken) => {
+                Err(taken) if is_address_in_use(&taken.to_string()) => {
                     let port = free_loopback_port().with_context(|| {
                         format!("{SSH_HOST_PORT} is taken ({taken}) and no other port is free")
                     })?;
                     listen(port).await.with_context(|| {
                         format!("{SSH_HOST_PORT} is taken ({taken}), and so is {port}")
                     })?
+                }
+                // Any other failure is reported as it is.
+                Err(other) => {
+                    return Err(anyhow::Error::new(other).context("turning on phone access"));
                 }
             };
         }
@@ -572,6 +584,16 @@ mod tests {
             last_seen_at: seen.map(UnixMillis),
             scopes: DevicePreset::Standard.scopes(),
         }
+    }
+
+    #[test]
+    fn only_an_address_in_use_failure_falls_back() {
+        assert!(is_address_in_use(
+            "invalid input: could not listen on 127.0.0.1:7422: Address already in use (os error 48)"
+        ));
+        assert!(!is_address_in_use(
+            "could not listen on 127.0.0.1:7422: Permission denied (os error 13)"
+        ));
     }
 
     #[test]
