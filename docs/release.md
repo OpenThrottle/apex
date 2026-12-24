@@ -277,15 +277,20 @@ The cask lives in [OpenThrottle/homebrew-tap](https://github.com/OpenThrottle/ho
 a GitHub release updates the cask through `.github/workflows/homebrew.yml`. The release workflow calls
 it as a reusable workflow (`workflow_call`, with the tag and `HOMEBREW_TAP_TOKEN`), because publishing
 with `GITHUB_TOKEN` does not fire `release: published`. It still runs on that event, for a release a
-person publishes by hand. It downloads the DMG, checks its SHA-256,
-its notarization ticket and that Gatekeeper accepts it, then pushes the new version and checksum to
-`Casks/openthrottle.rb`. Creating the draft does nothing, since a draft cannot be downloaded.
+person publishes by hand. The `cask` job runs on `ubuntu-latest`, so a macOS runner shortage cannot lose
+a cask update. It downloads the DMG, checks its SHA-256 against the `.sha256` asset, then pushes the new
+version and checksum to `Casks/openthrottle.rb`. It does not check notarization: the release workflow's
+`macos` job ran `cargo xtask package-dioxus --require-notarized` before publishing, and the checksum pins
+the cask to that DMG. For a release a person publishes by hand (the `release: published` event) that
+guarantee does not hold, so a `notarized` job on `macos-26` runs only for that event, checks the
+notarization ticket (`stapler validate`) and that Gatekeeper accepts the DMG (`spctl`), and `cask` waits
+for it. Creating the draft does nothing, since a draft cannot be downloaded.
 
 - A release marked as a prerelease is skipped. Any other tag must be exactly `v<major>.<minor>.<patch>`.
 - A cask that already has a newer version is left alone, so an old release published late is harmless.
 - While the tap has no cask, the run ends with a warning that gives the version and checksum to add.
 - If the run fails, fix the cause and re-run it from the Actions tab; it is safe to repeat. To run it
-  by hand for a tag, use `workflow_dispatch` with the tag (`gh workflow run homebrew.yml -f tag=v0.1.1`).
+  by hand for a tag, use `workflow_dispatch` with the tag (`gh workflow run homebrew.yml --ref main -f tag=vX.Y.Z`).
   A tag given this way is always processed, even if its release is marked as a prerelease.
 
 ## Running the steps locally
