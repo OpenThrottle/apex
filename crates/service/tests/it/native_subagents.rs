@@ -49,13 +49,19 @@ async fn a_subagents_thread_refuses_every_send_and_stays_out_of_the_list() -> an
         })
         .await?;
     let parent: Chat = module
-        .call("chat.create", params(json!({"targets": [checkout.id]}))?)
+        .call(
+            "chat.create",
+            params(json!({"targets": [checkout.id], "access": "fullAccess"}))?,
+        )
         .await?;
     let (child, turn) = service
         .store()
         .create_native_subagent(parent.id, "List the files", "List the files")
         .await?;
     assert!(child.native_subagent);
+    // It shows the access the subagent ran under, its parent's, not a default.
+    assert_eq!(child.access, ot_api::domain::ChatAccess::FullAccess);
+    assert_eq!(turn.access, ot_api::domain::ChatAccess::FullAccess);
 
     for (method, args) in [
         ("chat.send", json!({"chatId": child.id, "prompt": "hello"})),

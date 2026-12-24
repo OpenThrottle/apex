@@ -248,3 +248,133 @@ fn the_image_recording_answers_with_the_pictures_colours() -> anyhow::Result<()>
     }
     Ok(())
 }
+
+/// Plan 01a29b70's follow-up: a turn whose one `delegate_task` call runs two subagents at once
+/// (hermes 1.0.7, on Ollama's `qwen3.5:latest`). The stream never names the children: they are
+/// the `subagent` sessions in the thread's `state.db` (the fixture's `subagents-home`, opened
+/// read-only). Each keeps its own timeline, out of the run's, and the run's tokens are a
+/// decoder's without children.
+#[test]
+fn a_run_keeps_each_subagents_steps_apart_and_out_of_its_own() -> anyhow::Result<()> {
+    let recording = recording("subagents")?;
+    let home = fixtures().join("subagents-home");
+    let decode_with = |mut decoder: ot_agents::hermes::HermesDecoder| -> Vec<AgentEvent> {
+        recording
+            .stdout
+            .iter()
+            .flat_map(|line| ot_agents::Decoder::decode(&mut decoder, line))
+            .collect()
+    };
+    let events = decode_with(ot_agents::hermes::HermesDecoder::with_children_since(
+        Some(&home),
+        0.0,
+    ));
+    let (alpha, beta) = ("20261223_161712_faef58", "20261223_161712_6cfd7f");
+    let mut started = Vec::new();
+    let mut ended = Vec::new();
+    let mut steps: std::collections::BTreeMap<&str, Vec<&AgentEvent>> = Default::default();
+    let mut own_calls = Vec::new();
+    for event in &events {
+        match event {
+            AgentEvent::SubagentStarted {
+                id,
+                call_id,
+                prompt,
+                ..
+            } => {
+                assert!(prompt.as_deref().is_some_and(|p| p.contains("echo")));
+                started.push((id.as_str(), call_id.clone()));
+            }
+            AgentEvent::Subagent { id, event } => {
+                assert!(!ended.contains(&id.as_str()), "{id}: a step after its end");
+                steps.entry(id.as_str()).or_default().push(event);
+            }
+            AgentEvent::SubagentEnded { id, outcome } => {
+                assert_eq!(*outcome, ot_agents::SubagentOutcome::Completed);
+                ended.push(id.as_str());
+            }
+            AgentEvent::ToolCall { name, .. } => own_calls.push(name.as_str()),
+            _ => {}
+        }
+    }
+    started.sort();
+    let call = Some("call_2gk2zs79".to_owned());
+    assert_eq!(started, [(beta, call.clone()), (alpha, call)]);
+    assert_eq!(ended.len(), 2, "{ended:?}");
+    assert_eq!(own_calls, ["delegate_task"]);
+    for (id, word) in [(alpha, "alpha-done"), (beta, "beta-done")] {
+        let timeline = &steps[id];
+        assert!(
+            timeline.iter().any(|e| matches!(
+                e,
+                AgentEvent::ToolCall { name, input, .. }
+                    if name == "terminal"
+                        && input["command"].as_str().is_some_and(|c| c.contains(word))
+            )),
+            "{id}: {timeline:?}"
+        );
+        assert!(
+            timeline.iter().any(|e| matches!(
+                e,
+                AgentEvent::ToolResult { output, is_error: false, .. } if output.trim() == word
+            )),
+            "{id}: {timeline:?}"
+        );
+        assert!(
+            matches!(timeline.last(), Some(AgentEvent::Text(t)) if t.contains(word)),
+            "{id}: {timeline:?}"
+        );
+        let other = if word == "alpha-done" {
+            "beta-done"
+        } else {
+            "alpha-done"
+        };
+        assert!(!format!("{timeline:?}").contains(other), "{id}");
+    }
+    // The children's steps come before the call's own result, which ends the wait.
+    let result_at = events
+        .iter()
+        .position(|e| matches!(e, AgentEvent::ToolResult { id, .. } if id == "call_2gk2zs79"));
+    let last_child = events.iter().rposition(|e| {
+        matches!(
+            e,
+            AgentEvent::Subagent { .. } | AgentEvent::SubagentEnded { .. }
+        )
+    });
+    assert!(last_child < result_at, "{last_child:?} {result_at:?}");
+    let end = |events: &[AgentEvent]| {
+        events.iter().find_map(|e| match e {
+            AgentEvent::Finished {
+                outcome,
+                result,
+                cost_usd,
+                usage,
+                turns,
+                ..
+            } => Some((outcome.clone(), result.clone(), *cost_usd, *usage, *turns)),
+            _ => None,
+        })
+    };
+    let plain = decode_with(ot_agents::hermes::HermesDecoder::default());
+    assert!(end(&events).is_some());
+    assert_eq!(end(&events), end(&plain));
+    assert!(
+        plain.iter().all(|e| !matches!(
+            e,
+            AgentEvent::SubagentStarted { .. } | AgentEvent::Subagent { .. }
+        )),
+        "no store, no children"
+    );
+    // A run that started after the children did finds none of them.
+    let later = decode_with(ot_agents::hermes::HermesDecoder::with_children_since(
+        Some(&home),
+        f64::MAX,
+    ));
+    assert!(
+        later
+            .iter()
+            .all(|e| !matches!(e, AgentEvent::SubagentStarted { .. })),
+        "an earlier turn's children are not this run's"
+    );
+    Ok(())
+}

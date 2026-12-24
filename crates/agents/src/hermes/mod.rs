@@ -65,6 +65,7 @@
 //! - In such a run Hermes also refuses `execute_code`, its Python tool, which could otherwise run
 //!   what the list refuses. Its other tools (writing files, say) are as under `--yolo`.
 
+pub mod children;
 pub mod events;
 pub mod guard;
 
@@ -568,7 +569,7 @@ impl AgentDriver for HermesDriver {
             no_tools: false,
             mcp: true,
             images: true,
-            native_subagents: false,
+            native_subagents: true,
         }
     }
 
@@ -719,9 +720,15 @@ impl AgentDriver for HermesDriver {
             .find(|(name, _)| name == HOME_ENV)
             .and_then(|(_, folder)| Path::new(folder).file_name())
             .map(|id| id.to_string_lossy().into_owned());
+        // The children are in the thread's own home, which the run's environment names.
+        let home = spec
+            .env
+            .iter()
+            .find(|(name, _)| name == HOME_ENV)
+            .map(|(_, folder)| PathBuf::from(folder));
         Box::new(HermesDecoder {
             session,
-            ..HermesDecoder::default()
+            ..HermesDecoder::with_children(home.as_deref())
         })
     }
 }
@@ -737,7 +744,18 @@ pub struct HermesDecoder {
     text: String,
     /// Some text was reported whole.
     spoke: bool,
+    /// Hermes's own subagents, read from its store ([`children`]).
+    children: crate::subagents::Children,
+    /// Where to look for them: the store, and when this run began (epoch seconds).
+    store: Option<(children::HermesSessions, f64)>,
+    /// The `delegate_task` call that has not answered yet, the one the children belong to.
+    delegating: Option<String>,
 }
+
+/// The tool whose call starts Hermes's subagents.
+const DELEGATE: &str = "delegate_task";
+/// A child that started this long before the run's first line still belongs to it.
+const CLOCK_SLACK_SECS: f64 = 2.0;
 
 fn other(kind: &str, raw: impl serde::Serialize) -> AgentEvent {
     AgentEvent::Other {
@@ -760,6 +778,41 @@ fn failure(message: String) -> Outcome {
 }
 
 impl HermesDecoder {
+    /// A decoder that reports Hermes's own subagents from the store in `home` ([`children`]); with
+    /// `None`, none.
+    #[must_use]
+    pub fn with_children(home: Option<&Path>) -> Self {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0.0, |d| d.as_secs_f64());
+        Self::with_children_since(home, now - CLOCK_SLACK_SECS)
+    }
+
+    /// [`Self::with_children`], for the subagents that started at or after `since` (epoch seconds).
+    #[must_use]
+    pub fn with_children_since(home: Option<&Path>, since: f64) -> Self {
+        let Some(home) = home else {
+            return Self::default();
+        };
+        let sessions = children::HermesSessions::new(home);
+        Self {
+            children: crate::subagents::Children::new(Some(Box::new(sessions.clone())))
+                .every(std::time::Duration::from_secs(2)),
+            store: Some((sessions, since)),
+            ..Self::default()
+        }
+    }
+
+    /// Name the children the store has so far, while a `delegate_task` call is open.
+    fn discover(&mut self) {
+        let (Some((sessions, since)), Some(call)) = (&self.store, &self.delegating) else {
+            return;
+        };
+        for id in sessions.started_since(*since) {
+            self.children.want(&id, Some(call.clone()), None, None);
+        }
+    }
+
     /// Report the text streamed so far.
     fn flush(&mut self) -> Option<AgentEvent> {
         let text = std::mem::take(&mut self.text);
@@ -774,6 +827,8 @@ impl HermesDecoder {
     fn finish(&mut self, result: RunResult) -> Vec<AgentEvent> {
         let mut events: Vec<AgentEvent> = self.flush().into_iter().collect();
         self.finished = true;
+        // Whatever the children recorded before the run ended goes before its end.
+        self.children.poll(&mut events);
         let text = result.text.trim().to_owned();
         let (outcome, answer) = match result.exit_code {
             0 => {
@@ -819,6 +874,9 @@ impl HermesDecoder {
                 input,
             } => {
                 let mut events: Vec<AgentEvent> = self.flush().into_iter().collect();
+                if name == DELEGATE {
+                    self.delegating = Some(tool_call_id.clone().unwrap_or_else(|| name.clone()));
+                }
                 events.push(AgentEvent::ToolCall {
                     id: tool_call_id.unwrap_or_else(|| name.clone()),
                     name,
@@ -831,11 +889,21 @@ impl HermesDecoder {
                 tool_call_id,
                 output,
                 is_error,
-            } => vec![AgentEvent::ToolResult {
-                id: tool_call_id.unwrap_or(name),
-                output: tool_output(&output),
-                is_error,
-            }],
+            } => {
+                // The children are done: read what they recorded before the call's result.
+                let mut events = Vec::new();
+                if name == DELEGATE {
+                    self.discover();
+                    self.children.poll(&mut events);
+                    self.delegating = None;
+                }
+                events.push(AgentEvent::ToolResult {
+                    id: tool_call_id.unwrap_or(name),
+                    output: tool_output(&output),
+                    is_error,
+                });
+                events
+            }
             event @ Event::Result(_) if self.finished => vec![other("after_finished", &event)],
             Event::Result(result) => self.finish(result),
         }
@@ -843,6 +911,13 @@ impl HermesDecoder {
 }
 
 impl Decoder for HermesDecoder {
+    fn idle(&mut self) -> Vec<AgentEvent> {
+        let mut events = Vec::new();
+        self.discover();
+        self.children.poll_due(&mut events);
+        events
+    }
+
     fn decode(&mut self, line: &str) -> Vec<AgentEvent> {
         let event = match parse_line(line) {
             None => return Vec::new(),

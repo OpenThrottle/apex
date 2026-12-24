@@ -37,7 +37,8 @@
 //! `newthread` opens a new thread and `accessmenu` the composer's access popover.
 //! `permissionrow:<n>` clicks the nth answer row of the open thread's permission card (a row with
 //! several scopes opens them), and `permissionkey:<k>` answers with number key `k`.
-//! `opensubagent:<title>` opens the subagent thread whose card in the open thread starts with it (OT plan 95d8cd91);
+//! `opensubagent:<title>` opens the subagent thread whose card in the open thread starts with it (OT plan 95d8cd91),
+//! and `opensubagentnth:<n>` the nth subagent card's, both from the view rather than the page;
 //! `forkchat:<title>` forks the Threads list's row that starts with it; `archivechat:<title>`
 //! archives it; `chattab:<active|archived>` shows that Threads tab; `threadsearch:<text>` searches the
 //! threads' messages from the Threads filter (its Messages mode); `searcharchived` the Search tab's Include archived switch and
@@ -632,6 +633,9 @@ enum Step {
     ThreadSearch(String),
     /// Open the subagent thread whose card in the open thread's transcript starts with this.
     OpenSubagent(String),
+    /// Open the nth (from 1) subagent card's thread in the open thread's transcript
+    /// (`opensubagentnth:<n>`), whatever the agent titled it.
+    OpenSubagentNth(usize),
     CtxAttach(String),
     /// Pick the project in the attach dialog whose name starts with this (the first when empty).
     CtxAttachPick(String),
@@ -1309,6 +1313,21 @@ fn expand(raw: &str, shot_dir: &std::path::Path) -> Result<Vec<(String, Step)>, 
             1,
             Gesture::Click,
         )),
+        // The composer's Targets picker: open it, then tick the nth folder row.
+        "targetsopen" => one(Step::Gesture(".targets-btn".to_owned(), 1, Gesture::Click)),
+        "targetgroup" => one(Step::Gesture(
+            ".target-group-head".to_owned(),
+            1,
+            Gesture::Click,
+        )),
+        "targetpick" => match arg.parse::<usize>() {
+            Ok(n) if n > 0 => one(Step::Gesture(
+                ".target-row input".to_owned(),
+                n,
+                Gesture::Click,
+            )),
+            _ => Err(format!("`{raw}`: targetpick takes a number from 1")),
+        },
         "sendtap" => one(Step::Gesture("button.btn.send".to_owned(), 1, Gesture::Click)),
         // Edit from here on the nth message that offers it, its "Also restore files" box, its
         // confirmation and the Undo after it.
@@ -2305,6 +2324,10 @@ fn expand(raw: &str, shot_dir: &std::path::Path) -> Result<Vec<(String, Step)>, 
             _ => Err(format!("`{raw}`: pick a hit's Unarchive by its number, from 1")),
         },
         "opensubagent" => one(Step::OpenSubagent(arg.to_owned())),
+        "opensubagentnth" => match arg.parse::<usize>() {
+            Ok(n) if n >= 1 => one(Step::OpenSubagentNth(n)),
+            _ => Err(format!("`{raw}`: opensubagentnth takes a number from 1")),
+        },
         "ctxattach" => one(Step::CtxAttach(arg.to_owned())),
         "ctxattachpick" => one(Step::CtxAttachPick(arg.to_owned())),
         "ctxattachconfirm" => one(Step::CtxAttachConfirm),
@@ -4054,6 +4077,32 @@ impl Step {
                     None => Act::NotYet(format!("no subagent card titled `{prefix}…` is drawn")),
                 }
             }
+            Self::OpenSubagentNth(n) => {
+                let Some(chat) = open_chat(view) else {
+                    return not_yet("no thread is open");
+                };
+                let cards: Vec<&str> = chat
+                    .turns
+                    .iter()
+                    .flat_map(|turn| &turn.items)
+                    .filter_map(|item| match item {
+                        crate::TurnItemView::Subagent { chat_id, .. } => Some(chat_id.as_str()),
+                        _ => None,
+                    })
+                    .collect();
+                match cards.get(n.saturating_sub(1)) {
+                    Some(chat_id) => Act::Send(
+                        vec![Intent::OpenChat {
+                            chat_id: Some((*chat_id).to_owned()),
+                        }],
+                        Some(Check::ChatOpen((*chat_id).to_owned())),
+                    ),
+                    None => Act::NotYet(format!(
+                        "subagent card {n} is not in the open thread ({} drawn)",
+                        cards.len()
+                    )),
+                }
+            }
             Self::ArchiveChat(prefix) => {
                 let Some(list) = chat_list(view) else {
                     return not_yet("the Threads list is not on screen");
@@ -5684,6 +5733,15 @@ mod tests {
             Step::Gesture(PANE_BACK.to_owned(), 1, Gesture::Click)
         );
         assert!(Script::parse("subagentcard:0").is_err());
+    }
+
+    #[test]
+    fn the_nth_subagent_card_is_opened_from_the_view() {
+        let script = Script::parse("opensubagentnth:2").unwrap_or_else(|err| panic!("{err}"));
+        let steps: Vec<Step> = script.steps.into_iter().map(|(_, step)| step).collect();
+        assert_eq!(steps, [Step::OpenSubagentNth(2)]);
+        assert!(Script::parse("opensubagentnth:0").is_err());
+        assert!(Script::parse("opensubagentnth:x").is_err());
     }
 
     #[test]

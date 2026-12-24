@@ -151,9 +151,15 @@ fn scenarios_decode_to_the_right_events() -> anyhow::Result<()> {
             .filter(|e| matches!(e, AgentEvent::Finished { .. }))
             .count();
         assert_eq!(finishes, 1, "{}", recording.header.scenario);
+        // OpenCode exits 1 when the provider refuses the prompt.
+        let exit = if recording.header.scenario == "context-overflow" {
+            1
+        } else {
+            0
+        };
         assert_eq!(
             recording.exit_code,
-            Some(0),
+            Some(exit),
             "{}",
             recording.header.scenario
         );
@@ -184,5 +190,19 @@ fn scenarios_decode_to_the_right_events() -> anyhow::Result<()> {
         session(&decode(&recording("resume.turn-1")?))
     );
     assert_eq!(finished(&resumed).and_then(|(_, r)| r), Some("heron"));
+    Ok(())
+}
+
+/// A real overflow (OpenCode 2.4.1 on Ollama 0.40.22 with a 12288-token window, 14,000 words sent):
+/// Ollama's own text, passed on as `provider.invalid-request`, ends the run as a context overflow,
+/// not a plain error.
+#[test]
+fn a_prompt_longer_than_the_window_ends_as_a_context_overflow() -> anyhow::Result<()> {
+    let events = decode(&recording("context-overflow")?);
+    let (outcome, _) = finished(&events).expect("finished");
+    let Outcome::ContextOverflow { message } = outcome else {
+        anyhow::bail!("not an overflow: {outcome:?}");
+    };
+    assert!(message.starts_with("the prompt is longer than the context length"));
     Ok(())
 }

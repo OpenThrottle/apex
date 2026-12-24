@@ -300,3 +300,114 @@ fn the_image_recording_answers_with_the_pictures_colours() -> anyhow::Result<()>
     }
     Ok(())
 }
+
+/// Plan 01a29b70's follow-up: a turn that starts two subagents at once (goose 1.64.0, on Ollama's
+/// `qwen3.5:latest`). Each `delegate` result names its child; the children's steps are read from
+/// the `sessions.db` the fixture's `subagents-home` stands in for, read-only. Each keeps its
+/// own timeline, out of the run's, and the run's cost and tokens are a decoder's without children.
+#[test]
+fn a_run_keeps_each_subagents_steps_apart_and_out_of_its_own() -> anyhow::Result<()> {
+    let recording = recording("subagents")?;
+    let db = fixtures().join("subagents-home/data/sessions/sessions.db");
+    let decode_with = |mut decoder: ot_agents::goose::GooseDecoder| -> Vec<AgentEvent> {
+        recording
+            .stdout
+            .iter()
+            .flat_map(|line| ot_agents::Decoder::decode(&mut decoder, line))
+            .collect()
+    };
+    let events = decode_with(ot_agents::goose::GooseDecoder::with_children(Some(db)));
+    let (alpha, beta) = ("20261224_2", "20261224_3");
+    let mut started = Vec::new();
+    let mut ended = Vec::new();
+    let mut steps: std::collections::BTreeMap<&str, Vec<&AgentEvent>> = Default::default();
+    let mut own_calls = Vec::new();
+    for event in &events {
+        match event {
+            AgentEvent::SubagentStarted {
+                id,
+                call_id,
+                prompt,
+                ..
+            } => {
+                assert!(prompt.as_deref().is_some_and(|p| p.contains("echo")));
+                started.push((id.as_str(), call_id.clone()));
+            }
+            AgentEvent::Subagent { id, event } => {
+                assert!(!ended.contains(&id.as_str()), "{id}: a step after its end");
+                steps.entry(id.as_str()).or_default().push(event);
+            }
+            AgentEvent::SubagentEnded { id, outcome } => {
+                assert_eq!(*outcome, ot_agents::SubagentOutcome::Completed);
+                ended.push(id.as_str());
+            }
+            AgentEvent::ToolCall { name, .. } => own_calls.push(name.as_str()),
+            _ => {}
+        }
+    }
+    started.sort();
+    assert_eq!(
+        started,
+        [
+            (alpha, Some("call_m4effqp3".to_owned())),
+            (beta, Some("call_efwngjfy".to_owned())),
+        ]
+    );
+    assert_eq!(ended.len(), 2, "{ended:?}");
+    assert_eq!(own_calls, ["delegate", "delegate"]);
+    for (id, word) in [(alpha, "alpha-done"), (beta, "beta-done")] {
+        let timeline = &steps[id];
+        assert!(
+            timeline.iter().any(|e| matches!(
+                e,
+                AgentEvent::ToolCall { name, input, .. }
+                    if name == "shell"
+                        && input["command"].as_str().is_some_and(|c| c.contains(word))
+            )),
+            "{id}: {timeline:?}"
+        );
+        assert!(
+            timeline.iter().any(|e| matches!(
+                e,
+                AgentEvent::ToolResult { output, is_error: false, .. } if output.trim() == word
+            )),
+            "{id}: {timeline:?}"
+        );
+        assert!(
+            matches!(timeline.last(), Some(AgentEvent::Text(t)) if t.contains(word)),
+            "{id}: {timeline:?}"
+        );
+        // The other child's command is not in this one's timeline.
+        let other = if word == "alpha-done" {
+            "beta-done"
+        } else {
+            "alpha-done"
+        };
+        assert!(!format!("{timeline:?}").contains(other), "{id}");
+    }
+    // The run's own end is what a decoder without children reports.
+    let end = |events: &[AgentEvent]| {
+        events.iter().find_map(|e| match e {
+            AgentEvent::Finished {
+                outcome,
+                result,
+                cost_usd,
+                usage,
+                turns,
+                ..
+            } => Some((outcome.clone(), result.clone(), *cost_usd, *usage, *turns)),
+            _ => None,
+        })
+    };
+    let plain = decode_with(ot_agents::goose::GooseDecoder::default());
+    assert!(end(&events).is_some());
+    assert_eq!(end(&events), end(&plain));
+    assert!(
+        plain.iter().all(|e| !matches!(
+            e,
+            AgentEvent::SubagentStarted { .. } | AgentEvent::Subagent { .. }
+        )),
+        "no store, no children"
+    );
+    Ok(())
+}

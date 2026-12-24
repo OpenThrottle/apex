@@ -2,7 +2,7 @@
 //! whose turn started it, marked native, with one turn of its own that holds its timeline. It has
 //! no job, so nothing runs for it; the runner appends its events and settles its turn.
 
-use ot_api::domain::{Chat, ChatAccess, ChatId, ChatTurn, NewChat, NewChatTurn};
+use ot_api::domain::{Chat, ChatId, ChatTurn, NewChat, NewChatTurn};
 
 use crate::chats::{append_turn_in, get_chat_in, insert_chat_in, mark_app_sent_in};
 use crate::{Store, StoreError};
@@ -32,8 +32,9 @@ impl Store {
             driver: parent_chat.driver.clone(),
             model: parent_chat.model.clone(),
             effort: None,
-            // Read-only: whatever the parent allows, nothing here ever runs.
-            access: ChatAccess::default(),
+            // Read-only, so nothing here ever runs: it shows the access the subagent ran under,
+            // its parent's.
+            access: parent_chat.access,
             targets: Vec::new(),
         };
         let chat = insert_chat_in(&mut tx, &new, None, Some(&parent_key), None).await?;
@@ -57,7 +58,7 @@ impl Store {
                 prompt: prompt.to_owned(),
                 model: chat.model.clone(),
                 effort: None,
-                access: ChatAccess::default(),
+                access: parent_chat.access,
                 targets: Vec::new(),
                 enqueue: false,
                 subject: None,

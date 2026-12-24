@@ -58,6 +58,9 @@ pub(crate) struct Sandbox {
     /// The daemon comes back from a stop with no forge sign-in (the fake forge answers as a
     /// signed-out one), as when a Mac was never logged in to GitHub.
     pub(crate) signed_out_on_restart: bool,
+    /// The worktree to start the `real-subagents` scenario's real-agent thread from, once the app
+    /// takes its `shot:start` (None for every other scenario).
+    pub(crate) real_chat_from: Option<PathBuf>,
     /// A second daemon linked as the machine `studio`, with a sign-in.
     studio: Option<Child>,
 }
@@ -187,6 +190,7 @@ pub(crate) fn start(binaries: &Binaries, fresh: bool, queued: bool) -> anyhow::R
             otd: binaries.otd.clone(),
             daemon: Some(daemon),
             signed_out_on_restart: false,
+            real_chat_from: None,
             studio: None,
         }),
         Err(err) => {

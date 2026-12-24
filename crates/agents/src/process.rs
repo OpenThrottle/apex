@@ -264,11 +264,19 @@ async fn run_inner(
     let mut lines = BufReader::new(stdout).lines();
     // Messages the decoder could not take yet, oldest first.
     let mut unsent: Vec<Steer> = Vec::new();
+    let mut idle = tokio::time::interval(Duration::from_secs(crate::driver::IDLE_EVERY));
+    idle.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         // Lines and messages are taken in one task, so the decoder knows of every message it was
         // given before it reads the line that would end the run.
         let line = tokio::select! {
             line = lines.next_line() => line?,
+            _ = idle.tick(), if !finished => {
+                for event in decoder.idle() {
+                    let _ = events.send(event);
+                }
+                continue;
+            }
             steer = next_steer(&mut steers) => {
                 match steer {
                     Some(steer) => unsent.push(steer),

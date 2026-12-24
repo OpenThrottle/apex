@@ -352,6 +352,15 @@ Some of the scenarios (`cargo xtask verify-app list` prints all of them):
   focused with Promote and Close on the beside pane, Promote (`panepromote`) showing it alone and
   its Back (`paneback`), the other card's pane closed (`paneclose`) leaving the parent alone, then
   a ⌘-click (`subagentcardtab:<n>`) opening a new tab instead.
+- `real-subagents`: a real agent, not the scripted driver, asked to start two subagents. Set
+  `OT_VERIFY_DRIVER` (for example `codex`, `opencode`, `grok`, `antigravity`) and
+  `OT_VERIFY_PROMPT`. The thread starts through `ot thread start --access full-access` in the
+  fixture repo once the app takes its `start` shot, using your own sign-in for that agent, and the
+  script opens it by title (`{realtitle}`: the prompt's first words, up to the first `,` `:` or
+  `(`). Shots are taken while the turn runs, then from the second subagent's thread while it runs
+  (`opensubagentnth:<n>` opens the nth subagent card from the view model, not by a click), then of
+  each child once done. A `--script` of your own must keep `shot:start` and `chat:{realtitle}`.
+  The agent's footer shows its account email: black it out before a shot leaves the Mac.
 - `side-chat`: `/side` and `/btw` on a scripted thread (its agent cannot fork, so the fork goes
   through the handoff) while a `scripted-steer` turn runs with a message queued: the `/` menu's
   `/side` and `/btw`, `/side what does this function return?` opening the fork beside its parent
@@ -396,7 +405,7 @@ screen),
 `pickclick:<x>x<y>` (point at or click the streamed page there while the picker is on), `browserannotate` (the pane's region annotations on, or off as Done does), `annotatedrag:<x>x<y>-<x>x<y>`, `annotatenote:<text>` and `annotateadd` (drag a region out over the streamed page, type its note, no commas, and Add it), `chatdrawer` (open or close the thread's details column), `sidechatparent` (the parent's title in a fork's "Side chat of" line), `addtochat:<n>` (Add to chat under the nth reply that offers it), `moremenu` (the focused toolbar's More actions menu), `devserver:<n>` and `devserverstop:<n>` (Open or Stop on the nth row
 of the thread's Running dev servers; `devservers:<n>` waits until exactly n are listed), `termdrag:<x>x<y>-<x>x<y>`, `termadd` and `askline:<text>` (select in the
 shown terminal, Add to chat, and ask about an added line of the thread's diff), `docksend:<text>` (send from the plan
-chat dock), `subagentcard:<n>` and `subagentcardtab:<n>` (click or ⌘-click the nth subagent or delegated chat's card in the open thread), `panepromote`, `paneclose` and `paneback` (the beside pane's Promote and Close, and the focused pane's Back), `threadfiltertype:<text>` (type into the Threads list's text filter), `tabsbutton`, `tabsrow:<n>` and `tabsclose:<n>` (a narrow window's tabs button, and its
+chat dock), `subagentcard:<n>` and `subagentcardtab:<n>` (click or ⌘-click the nth subagent or delegated chat's card in the open thread), `opensubagentnth:<n>` (open the nth subagent card's thread from the view model), `panepromote`, `paneclose` and `paneback` (the beside pane's Promote and Close, and the focused pane's Back), `threadfiltertype:<text>` (type into the Threads list's text filter), `tabsbutton`, `tabsrow:<n>` and `tabsclose:<n>` (a narrow window's tabs button, and its
 list's nth row and cross), `newtab` (a tab on a new thread, as ⌘T), `selecttab:<n>` and
 `closetab:<n>` (the window's nth tab), `tabmenu:<n>` (right-click the strip's nth tab: Move Tab
 to New Window, Close Tab), `picktab:<n>` and `picktabrange:<n>` (⌘-click and ⇧-click the strip's nth tab: the tab selection), `closekey` and `maximizekey` (⌘W and ⌥⌘E on the page), `opentab:<n>` (the nth row of the Plans or Threads list on
