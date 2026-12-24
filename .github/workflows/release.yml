@@ -131,8 +131,10 @@ jobs:
     if: ${{ needs.version.outputs.version != '' }}
     # macos-26 unless a dispatch names another image. GitHub cancels a job no hosted runner picks up
     # within 15 minutes, and macos-26 arm64 is often short. macos-15 arm64 is the fallback: it ships
-    # Xcode 26.x beside its default 16.4, and the "Select an Xcode" step switches to it. Intel images
-    # are no fallback: the DMG is built for the runner's architecture.
+    # Xcode 26.x beside its default 16.4, and the "Select an Xcode" step switches to it. Its actool
+    # crashes compiling AppIcon.icon (it needs a macOS 26 host), so package-dioxus ships the prebuilt
+    # applications/app/assets/AppIcon.compiled/ there (cargo xtask app-icon). Intel images are no
+    # fallback: the DMG is built for the runner's architecture.
     runs-on: ${{ inputs.runner || 'macos-26' }}
     # Measured 2026-12-23 with the target.noindex cache: the first run took 81 min (package 67, with 12 min
     # building dx), the next two 55 and 59 min (package 53 and 58). Warm is not yet near the 20 min goal:

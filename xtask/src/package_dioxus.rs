@@ -24,6 +24,7 @@ use std::process::Command;
 
 use anyhow::{Context, bail};
 
+use crate::app_icon;
 use crate::apple::{self, Platform};
 use crate::codegen::target_dir;
 use crate::package::{self, Signer};
@@ -158,24 +159,32 @@ fn url_types_plist(types: &[&str]) -> String {
 
 /// Swap the `.icns` `dx` makes from the square PNG for the Icon Composer icon. macOS 26 and later
 /// shrink an icon that is not the rounded-square shape onto a grey plate; `actool` compiles the
-/// `.icon` into `Assets.car` for them and an `AppIcon.icns` fallback for older macOS.
+/// `.icon` into `Assets.car` for them and an `AppIcon.icns` fallback for older macOS. `actool`
+/// crashes on a host older than macOS 26 (the `macos-15` fallback image), so there the committed
+/// `AppIcon.compiled/` (`cargo xtask app-icon`) is copied instead, after checking it matches the
+/// `.icon`; a stale copy fails here, before signing.
 fn add_mac_icon(root: &Path, app: &Path, plist: &Path) -> anyhow::Result<()> {
     let resources = app.join("Contents/Resources");
     let dx_icon = plist_get(plist, "CFBundleIconFile").ok();
     let staged = tempfile::tempdir().context("staging the app icon")?;
     let partial = staged.path().join("icon-info.plist");
-    workspace::run(
-        Command::new("xcrun")
-            .arg("actool")
-            .arg(root.join(MAC_ICON))
-            .arg("--compile")
-            .arg(&resources)
-            .args(["--platform", "macosx"])
-            .args(["--minimum-deployment-target", apple::MACOS_MIN])
-            .args(["--app-icon", "AppIcon"])
-            .arg("--output-partial-info-plist")
-            .arg(&partial),
-    )?;
+    let major = app_icon::host_macos_major();
+    match app_icon::icon_source(major) {
+        app_icon::IconSource::Actool => {
+            println!(
+                "app icon: compiled with actool (host macOS {})",
+                major.unwrap_or_default()
+            );
+            app_icon::run_actool(&root.join(MAC_ICON), &resources, &partial)?;
+        }
+        app_icon::IconSource::Prebuilt => {
+            println!(
+                "app icon: prebuilt copy (host macOS {}, actool needs 26)",
+                major.map_or_else(|| "unknown".to_owned(), |m| m.to_string())
+            );
+            app_icon::use_prebuilt(root, &resources, &partial)?;
+        }
+    }
     if let Some(name) = dx_icon.filter(|name| !name.is_empty() && name != "AppIcon") {
         let file = if name.ends_with(".icns") {
             name

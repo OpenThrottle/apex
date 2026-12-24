@@ -213,7 +213,14 @@ Rerunning the same run seldom helps: one commit's run failed this way four times
 - **The fallback image.** `macos-15` arm64 ships Xcode 26 beside its default Xcode 16.4. The
   release's "Select an Xcode with the macOS 26 SDK" step switches to the newest Xcode 26 there, and
   fails when no Xcode with the macOS and iOS 26 SDKs is installed. Intel images are no fallback: the
-  DMG is built for the runner's architecture. Each image keeps its own build cache.
+  DMG is built for the runner's architecture. Each image keeps its own build cache. Xcode 26's
+  `actool` crashes compiling `AppIcon.icon` on a macOS 15 host (it needs frameworks only macOS 26
+  has), so there `package-dioxus` copies the committed `applications/app/assets/AppIcon.compiled/`
+  (`Assets.car`, `AppIcon.icns`, `icon-info.plist`) instead and prints
+  `app icon: prebuilt copy (host macOS 15.x, actool needs 26)`. On macOS 26 or later it still runs
+  `actool`. A copy that does not match `AppIcon.icon` fails the step before signing: after editing the
+  icon, run `cargo xtask app-icon` on a macOS 26 Mac and commit the result (`cargo xtask app-icon --check`,
+  part of the gate, needs no `actool`).
 
 A release made by the workflow does not push a tag: a tag or release made with `GITHUB_TOKEN`
 starts no other workflow. It builds first, then `gh release create vX.Y.Z --target $GITHUB_SHA`

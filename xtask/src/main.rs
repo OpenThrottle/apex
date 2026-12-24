@@ -2,6 +2,7 @@
 
 mod affected;
 mod agent_config;
+mod app_icon;
 mod apple;
 mod boundaries;
 mod ci;
@@ -107,6 +108,13 @@ enum Command {
     /// Generate the design tokens into CSS and Swift.
     Tokens {
         /// Fail if a generated file is out of date instead of writing it.
+        #[arg(long)]
+        check: bool,
+    },
+    /// Compile AppIcon.icon into the committed AppIcon.compiled/ (macOS 26+), the copy an older
+    /// host ships.
+    AppIcon {
+        /// Fail if the committed copy is stale or incomplete instead of writing it (no actool).
         #[arg(long)]
         check: bool,
     },
@@ -333,6 +341,7 @@ fn main() -> anyhow::Result<()> {
         Command::Codegen { check } => codegen::run(&root, Mode::from_check(check)),
         Command::SqlxPrepare { check } => sqlx_prepare::run(&root, Mode::from_check(check)),
         Command::Tokens { check } => tokens::run(&root, Mode::from_check(check)),
+        Command::AppIcon { check } => app_icon::run(&root, Mode::from_check(check)),
         Command::PortPalettes { monorepo } => port_palettes::run(&root, &monorepo),
         Command::AppleApp {
             platform,
