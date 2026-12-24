@@ -8,8 +8,8 @@
 //!   that thread; one to a linked machine's thread (`…?machine=<name>`) opens a screen that says
 //!   where the thread is, since this app reads only its own daemon's threads;
 //! - a pull request (GitHub, GitLab, Bitbucket or Azure DevOps shaped) of a repository OT knows
-//!   opens the PR view, once [`LinkFeatures::pull_request_page`] says it exists, and a browser
-//!   tab until then; a pull request of a repository OT does not know is a page;
+//!   opens its page on the Pull requests list (while [`LinkFeatures::pull_request_page`] is on;
+//!   off, it opens as a browser tab); a pull request of a repository OT does not know is a page;
 //! - a prompt link opens as an unsent draft, once [`LinkFeatures::prompt_links`] says they exist,
 //!   and a browser tab until then (where an `openthrottle:` address opens nothing, so the link is
 //!   dropped): `openthrottle://new?prompt=…&repo=…&provider=…&model=…&pr=…` a new thread's, and
@@ -73,11 +73,10 @@ pub struct LinkFeatures {
 
 impl LinkFeatures {
     /// What this build has. Prompt links have shipped (plan 01a29e9e): one opens an unsent
-    /// draft, through `open_link` and `route_opened_link`. The PR page has not (plan 01a27bad,
-    /// "Planned now, gated"; checked 2026-12-16), so a PR link opens as a browser tab until plan
-    /// 01a27eaf turns it on.
+    /// draft, through `open_link` and `route_opened_link`. So has the pull requests page (plan
+    /// 01a2a1b0): a PR link of a known repository opens it (plan 01a27eaf).
     pub const SHIPPED: Self = Self {
-        pull_request_page: false,
+        pull_request_page: true,
         prompt_links: true,
     };
 }

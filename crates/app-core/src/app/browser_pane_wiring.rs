@@ -184,7 +184,7 @@ impl App {
     }
 
     /// `Intent::OpenLink`: a link clicked in the app, where [`link_router::route`] sends it. A
-    /// page (and, until the PR page exists, a pull request) opens in the Browser pane of the
+    /// page opens in the Browser pane of the
     /// thread on screen, or the system browser with none, unless Settings › Browser says web
     /// links open in the system browser; another scheme the browser before OpenThrottle opens.
     pub(super) fn open_link(&mut self, url: &str) -> Vec<Effect> {
@@ -212,9 +212,12 @@ impl App {
             LinkDestination::ThreadElsewhere { chat_id, machine } => {
                 self.open_thread_elsewhere(chat_id, machine)
             }
-            LinkDestination::PullRequest { url, .. } | LinkDestination::BrowserTab { url, .. } => {
-                self.open_in_browser_pane(url)
-            }
+            LinkDestination::PullRequest {
+                repository_id,
+                number,
+                ..
+            } => self.open_pull_request(&repository_id.to_string(), number),
+            LinkDestination::BrowserTab { url, .. } => self.open_in_browser_pane(url),
             LinkDestination::SystemBrowser { url } if crate::markdown::is_safe_link(&url) => {
                 vec![Effect::OpenUrl { url }]
             }
@@ -247,7 +250,8 @@ impl App {
 
     /// `Intent::OpenOpenedLink`: a link the system opened in OpenThrottle (as the default
     /// browser, or as the app for `openthrottle:` links, on macOS and iOS). A thread link opens
-    /// its thread in the tab that shows it, else a new tab; a page (and, until the PR page exists, a pull request) lands
+    /// its thread in the tab that shows it, else a new tab; a pull request of a known repository
+    /// opens its page on the Pull requests list; any other page lands
     /// where Settings › Browser says (`browser.openedLinkTarget`): a Browser page (the one on
     /// screen, else a new one), or the focused thread's Browser pane, a Browser page when no
     /// thread is on screen. A prompt link opens its draft (`open_prompt_link`). It never goes to
@@ -305,7 +309,13 @@ impl App {
             LinkDestination::ThreadElsewhere { chat_id, machine } => {
                 self.open_thread_link(chat_id, Some(machine))
             }
-            LinkDestination::PullRequest { url, .. } | LinkDestination::BrowserTab { url, .. } => {
+            // The Pull requests page, not a page or pane: where pages land does not apply.
+            LinkDestination::PullRequest {
+                repository_id,
+                number,
+                ..
+            } => self.open_pull_request(&repository_id.to_string(), number),
+            LinkDestination::BrowserTab { url, .. } => {
                 let in_pane =
                     target == OpenedLinkTarget::ThreadPane && self.focused_thread().is_some();
                 if in_pane || self.browser_page_on_screen().is_some() {

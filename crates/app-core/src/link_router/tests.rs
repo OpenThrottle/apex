@@ -206,18 +206,23 @@ fn every_link_kind_goes_to_its_destination_in_this_build() {
                 chat_id: CHAT.parse().expect("chat id"),
             },
         ),
-        // No PR page yet: a PR of a known repository (GitHub, GitLab) opens as a tab, as does
-        // one of an unknown repository.
+        // A PR of a known repository (GitHub, GitLab) opens the PR page; one of an unknown
+        // repository opens as a tab.
         (
             "https://github.com/OpenThrottle/apex/pull/245",
-            tab("https://github.com/OpenThrottle/apex/pull/245", Streamed),
+            LinkDestination::PullRequest {
+                repository_id: id(APEX),
+                number: 245,
+                url: "https://github.com/OpenThrottle/apex/pull/245".to_owned(),
+            },
         ),
         (
             "https://gitlab.com/group/sub/project/-/merge_requests/12",
-            tab(
-                "https://gitlab.com/group/sub/project/-/merge_requests/12",
-                Streamed,
-            ),
+            LinkDestination::PullRequest {
+                repository_id: id(GITLAB),
+                number: 12,
+                url: "https://gitlab.com/group/sub/project/-/merge_requests/12".to_owned(),
+            },
         ),
         (
             "https://github.com/rust-lang/rust/pull/1",
@@ -357,8 +362,8 @@ fn web_pages_follow_the_setting_and_nothing_else_does() {
     let pages = [
         "http://localhost:3000/",
         "https://example.com/",
-        // No PR page yet, so these would be tabs.
-        "https://github.com/OpenThrottle/apex/pull/245",
+        // A PR of an unknown repository is a page; one of a known repository opens the PR page
+        // whatever the setting says.
         "https://github.com/rust-lang/rust/pull/1",
     ];
     for url in pages {
