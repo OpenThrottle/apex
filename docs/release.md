@@ -189,15 +189,22 @@ Rerunning the same run seldom helps: one commit's run failed this way four times
   the watcher waits five minutes and dispatches `release.yml` on main again. Retries alternate
   images, starting with the fallback: `macos-15`, `macos-26`, `macos-15`. Each is named
   `Release retry <n> (<image>)` in the Actions list, which is also how the watcher counts them.
-  A build-only run (above) is never retried, counted or followed.
+  A build-only run (above) is never retried, counted or followed: the watcher starts for it,
+  logs that it publishes nothing and stops.
 - **One job follows every retry.** GitHub creates no `workflow_run` event for a run that
   `GITHUB_TOKEN` dispatched, so a retry cannot bring the watcher back; the `workflow_run` trigger
   only starts the chain for a push run. The one watcher job (`.github/scripts/release-follow.sh`)
-  finds the run it dispatched (by its name and commit), polls it until it completes, and then
+  finds the run it dispatched (by its name and commit; a by-hand run in the same minute has another name), polls it until it completes, and then
   stops when it succeeded, when its `macos` job had a runner (a real build failure), when main moved
   on or the commit got a tag. When no runner picked it up again, it pauses, checks main again and
   dispatches the next retry. The job's 4-hour timeout covers three rounds of 15 minutes queued and
   a 5-minute pause, then one full build; one run is followed for at most 150 minutes.
+- **No watcher is dropped.** Each watcher has its own concurrency group (`release-retry-<completed
+  run id>`). A per-commit group holds one running and one pending run, and a newer pending run
+  cancels the older pending one, so two completions on one commit during a third watcher's run could
+  lose a retry. Before each dispatch the script looks at the commit's retry and daily runs: if one is
+  queued or running, another watcher follows it and this one stops; the retries made are counted
+  from the run names after the pause, so one attempt is never dispatched twice.
 - **Only that case.** A build that ran and failed is not retried, nor a job a person cancelled. A
   commit main has moved past, or one already tagged, is left to the newer run, and a retry that
   starts after main moved on publishes nothing, so an older commit is never released after a
@@ -207,7 +214,8 @@ Rerunning the same run seldom helps: one commit's run failed this way four times
   the command above.
 - **Daily check.** At 06:00 UTC the same workflow checks main. If its head has no `v*` tag, changed
   more than the docs-only paths since the last release, and no Release run is queued or running, it
-  dispatches one release on `macos-15`, leaves a warning and follows that run with the same script,
+  dispatches one release on `macos-15` with `origin=daily` (the run is named `Release daily (macos-15)`,
+  which only it makes, and is not counted as a retry), leaves a warning and follows that run with the same script,
   retrying if no runner picks it up. This catches a release lost any other
   way.
 - **The fallback image.** `macos-15` arm64 ships Xcode 26 beside its default Xcode 16.4. The

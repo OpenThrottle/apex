@@ -170,6 +170,10 @@ fn steps() -> Vec<(&'static str, Step)> {
             Step::Command(&["bash", "skills/ot-skill-sync/scripts/sync.sh", "--check"]),
         ),
         (
+            "release-follow test",
+            Step::Command(validate_task::RELEASE_FOLLOW_TEST),
+        ),
+        (
             "cargo-deny",
             Step::Command(&["cargo", "deny", "--locked", "check"]),
         ),

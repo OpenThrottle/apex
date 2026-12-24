@@ -10,12 +10,16 @@
 # It retries only that case: a build that ran and failed (its job has a runner) is not retried, nor a
 # run whose commit is no longer main's head or already has a v* tag (the newer run releases). A
 # build-only run (named `Release build-only …` by release.yml's run-name) is never retried or
-# counted: it publishes nothing.
+# counted: it publishes nothing. The watcher still starts for it (so the skip shows in the Actions
+# list) and release-follow.sh logs why it does nothing.
 #
 # Once a day it also checks main for a release that was lost some other way (a watcher that failed,
-# a run dropped by concurrency, a cap reached): when main's head is unreleased, changed more than the
+# a cap reached): when main's head is unreleased, changed more than the
 # docs-only paths release.yml ignores, and no Release run is queued or running, it dispatches one
 # release on the fallback image and follows it the same way (the shared .github/scripts/release-follow.sh).
+# That dispatch passes `origin=daily`, so its run is named `Release daily (macos-15)`: a name only it
+# makes, so a by-hand dispatch in the same minute is never taken for it, and not a retry, so it does
+# not count toward the cap.
 #
 # Why it dispatches instead of `gh run rerun`: a rerun reuses the old run's `version` output, which
 # a newer release may already have taken. A dispatch resolves the version again. Dispatches made with
@@ -33,10 +37,14 @@ on:
   schedule:
     - cron: "0 6 * * *"
 
-# One watcher per commit, so two completions cannot both dispatch the same retry (the daily check
-# has a group of its own).
+# One group per completed run, never per commit: a group holds one running and one pending run, and
+# a newer pending run cancels the older pending one, so two completions on one SHA while a third
+# watcher ran could silently drop a watcher that would have retried. Two watchers for one commit may
+# now run side by side; release-follow.sh refuses to dispatch while another retry for the commit is
+# queued or running, and counts the retries made from their run names, so one attempt is not
+# dispatched twice. (The daily check has a group of its own.)
 concurrency:
-  group: release-retry-${{ github.event.workflow_run.head_sha || 'daily' }}
+  group: release-retry-${{ github.event.workflow_run.id || 'daily' }}
   cancel-in-progress: false
 
 permissions:
@@ -51,7 +59,6 @@ jobs:
       && github.event.workflow_run.head_branch == 'main'
       && (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'workflow_dispatch')
       && github.event.workflow_run.conclusion != 'success'
-      && !startsWith(github.event.workflow_run.display_title, 'Release build-only ')
     runs-on: ubuntu-latest
     # Up to 3 rounds of (5 min pause + 15 min unacquired), then one full build (~120 min), plus slack.
     timeout-minutes: 240
@@ -62,6 +69,7 @@ jobs:
       PAUSE_SECONDS: "300"
       SHA: ${{ github.event.workflow_run.head_sha }}
       RUN_ID: ${{ github.event.workflow_run.id }}
+      RUN_TITLE: ${{ github.event.workflow_run.display_title }}
     steps:
       - uses: actions/checkout@v4
         with:

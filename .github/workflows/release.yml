@@ -48,6 +48,11 @@ on:
         description: Which retry this is (release-retry.yml counts them from the run names)
         type: string
         default: ""
+      # Set to `daily` by release-retry.yml's daily check, so its run has a name no by-hand run shares.
+      origin:
+        description: Who dispatched this run (release-retry.yml sets `daily`); a hand-started run leaves it empty
+        type: string
+        default: ""
       # Measures the release build on any ref (a PR branch) before it merges: the package step runs
       # as in a release, then nothing is uploaded or published (docs/release.md, "A build-only run").
       build_only:
@@ -56,12 +61,14 @@ on:
         default: false
 
 # A retry is named for its attempt and image, so it can be spotted in the Actions list and counted.
+# The daily check's run is `Release daily (<image>)`, a name only it produces (not a retry, so not counted).
 # A build-only run is named so release-retry.yml (and release-follow.sh) can leave it out. A push or
 # tag run gets '' here, which leaves GitHub's own name (the commit subject): the commit message
 # would show every line of it.
 run-name: >-
   ${{ inputs.build_only && format('Release build-only {0} ({1})', github.ref_name, inputs.runner)
   || inputs.retry_of != '' && format('Release retry {0} ({1})', inputs.attempt, inputs.runner)
+  || inputs.origin == 'daily' && format('Release daily ({0})', inputs.runner)
   || github.event_name == 'workflow_dispatch' && format('Release ({0})', inputs.runner)
   || '' }}
 
