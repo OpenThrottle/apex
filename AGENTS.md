@@ -125,6 +125,7 @@ cargo xtask check-spacing                # every padding, gap and line height is
 cargo xtask check-tests                  # no crate has more than one top-level tests/*.rs
 cargo xtask affected --base origin/main  # changed files → crates to check
 cargo xtask validate-task --base <sha>   # one change's check: fmt, clippy + nextest on affected crates, matching drift checks
+cargo xtask app-icon [--check]           # compile AppIcon.icon into the committed AppIcon.compiled/ (macOS 26+ Mac); rerun after editing the .icon
 cargo xtask codegen [--check]            # UniFFI Swift bindings into native/generated/
 cargo xtask sqlx-prepare [--check]       # offline sqlx query data into .sqlx/ (no DATABASE_URL needed)
 cargo xtask swift-smoke                  # macOS: compile and run Swift against the bindings

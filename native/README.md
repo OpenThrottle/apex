@@ -22,5 +22,7 @@
   time. `AppIcon.png` is hand-supplied art (the gauge logo): replace the file to change the icon, and
   nothing regenerates it. The Dioxus app uses the same PNG for its window icon and its iOS icon; its macOS
   icon is `applications/app/assets/AppIcon.icon` (Icon Composer), which draws the same gauge.
+  `actool` compiles it on macOS 26+; on an older host (the `macos-15` release fallback) the packaging copies
+  the committed `AppIcon.compiled/`, which `cargo xtask app-icon` regenerates on a macOS 26 Mac.
   `MenuBarIcon.imageset` is the menu-bar status item's logo: the gauge mark's outer paths in one fill, as
   a template vector (SVG), so macOS tints it for light and dark menu bars.

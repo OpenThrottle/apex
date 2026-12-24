@@ -20,8 +20,8 @@ use std::time::Instant;
 use anyhow::Context;
 
 use crate::{
-    Mode, affected, agent_config, boundaries, codegen, spacing, sqlx_prepare, sweep, test_layout,
-    tokens, validate_task, workspace,
+    Mode, affected, agent_config, app_icon, boundaries, codegen, spacing, sqlx_prepare, sweep,
+    test_layout, tokens, validate_task, workspace,
 };
 
 /// Files and folders whose change the scoped gate cannot reason about: the toolchain, the
@@ -81,6 +81,14 @@ fn unscoped(files: &[String]) -> Option<&str> {
 /// Swift side changed.
 fn needs_swift_smoke(scope: &affected::Scope) -> bool {
     scope.affected.contains("ot-ffi") || scope.files.iter().any(|file| file.starts_with("native/"))
+}
+
+/// Whether the scoped gate checks the compiled app icon: the `.icon` or its compiled copy changed.
+fn needs_app_icon_check(scope: &affected::Scope) -> bool {
+    scope.files.iter().any(|file| {
+        file.starts_with(&format!("{}/", app_icon::ICON_SOURCE))
+            || file.starts_with(&format!("{}/", app_icon::COMPILED))
+    })
 }
 
 /// One step of the gate.
@@ -147,6 +155,10 @@ fn steps() -> Vec<(&'static str, Step)> {
             "tokens --check",
             Step::Xtask(|root| tokens::run(root, Mode::Check)),
         ),
+        (
+            "app-icon --check",
+            Step::Xtask(|root| app_icon::run(root, Mode::Check)),
+        ),
         ("check-spacing", Step::Xtask(spacing::run)),
         ("check-tests", Step::Xtask(test_layout::run)),
         (
@@ -197,6 +209,13 @@ pub(crate) fn run(root: &Path, base: Option<&str>) -> anyhow::Result<()> {
             validate_task::run_scope(root, &scope, "local gate")?;
             if cfg!(target_os = "macos") && needs_swift_smoke(&scope) {
                 run_step(root, "swift-smoke", &Step::Xtask(codegen::swift_smoke))?;
+            }
+            if needs_app_icon_check(&scope) {
+                run_step(
+                    root,
+                    "app-icon --check",
+                    &Step::Xtask(|root| app_icon::run(root, Mode::Check)),
+                )?;
             }
             println!("── scoped local gate passed in {:.0?}", started.elapsed());
         }

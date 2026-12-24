@@ -17,6 +17,7 @@ clap.workspace = true
 rustc-demangle.workspace = true
 ot-design-tokens.workspace = true
 serde.workspace = true
+sha2.workspace = true
 serde_json.workspace = true
 sqlx.workspace = true
 nix.workspace = true
