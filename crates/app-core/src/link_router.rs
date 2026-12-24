@@ -10,9 +10,8 @@
 //! - a pull request (GitHub, GitLab, Bitbucket or Azure DevOps shaped) of a repository OT knows
 //!   opens its page on the Pull requests list (while [`LinkFeatures::pull_request_page`] is on;
 //!   off, it opens as a browser tab); a pull request of a repository OT does not know is a page;
-//! - a prompt link opens as an unsent draft, once [`LinkFeatures::prompt_links`] says they exist,
-//!   and a browser tab until then (where an `openthrottle:` address opens nothing, so the link is
-//!   dropped): `openthrottle://new?prompt=…&repo=…&provider=…&model=…&pr=…` a new thread's, and
+//! - a prompt link opens as an unsent draft (never sent):
+//!   `openthrottle://new?prompt=…&repo=…&provider=…&model=…&pr=…` a new thread's, and
 //!   `openthrottle://chat/<uuid>?prompt=…` an existing thread's (see [`PromptLink`]);
 //! - an `http` or `https` page opens in a browser tab, drawn by the engine
 //!   [`EngineHost::engine_for`] picks (a page on this machine natively, any other streamed). With

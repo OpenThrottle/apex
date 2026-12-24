@@ -1184,6 +1184,29 @@ const SCENARIOS: &[Scenario] = &[
                  shot:tab-menu",
     },
     Scenario {
+        name: "opened-link-pr",
+        about: "a pull request link handed over as macOS does (`openedlink`) for a repository the fixture knows, on the fake forge: it opens the pull request's page (not a browser tab), for the fixture repository and pull request 15",
+        open_task: false,
+        open_plan: false,
+        window: Some("1280x760"),
+        remote: false,
+        bundled: false,
+        script: "tab:plans,sleep:1500,\
+                 openedlink:https://github.com/ot-verify/fixture/pull/15,sleep:4000,shot:opened-link-pr",
+    },
+    Scenario {
+        name: "opened-link-prompt",
+        about: "a prompt link handed over as macOS does (`openedlink`): `openthrottle://new?prompt=…` opens a new draft holding the sample text, unsent (no message in any thread)",
+        open_task: false,
+        open_plan: false,
+        window: Some("1280x760"),
+        remote: false,
+        bundled: false,
+        script: "tab:chats,sleep:1500,\
+                 openedlink:openthrottle://new?prompt=Summarize+the+open+pull+requests,sleep:4000,\
+                 shot:opened-link-prompt",
+    },
+    Scenario {
         name: "browser-streamed",
         about: "the local page in the Browser pane sent from the app's own webview to the streamed profile, as when a webview cannot be made",
         open_task: false,
