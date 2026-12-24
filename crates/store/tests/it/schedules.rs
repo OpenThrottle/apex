@@ -64,6 +64,7 @@ fn draft(world: &World) -> ScheduleDraft {
         access: ChatAccess::AutoAcceptEdits,
         destination: Destination::NewChat,
         when_busy: Default::default(),
+        compact_between_runs: true,
         workspace: Workspace::Checkout {
             repository_id: world.repository,
             checkout_id: world.checkout,
@@ -591,6 +592,7 @@ async fn a_steered_run_follows_the_turn_it_joined() -> anyhow::Result<()> {
         ScheduleDraft {
             destination: Destination::Chat,
             when_busy: ot_api::domain::WhenBusy::Steer,
+            compact_between_runs: true,
             ..every_30_minutes(&world)
         },
     )

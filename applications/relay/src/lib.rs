@@ -6,10 +6,15 @@
 //! all the relay sees is ciphertext, sizes and timing. It holds no secret. Everything it decides
 //! (framing, the stream and byte caps, the 30 days of idleness) is `ot-relay-wire`, tested
 //! natively; this file is only the Cloudflare glue and is built with `worker-build`.
+//!
+//! The same Worker also serves the webhook mailbox (`hooks.rs`, plan 01a2a1b8): `POST /h/<token>`
+//! and otd's signed `/v1/...` calls, in a second Durable Object class, `Mailbox`.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
+
+mod hooks;
 
 use futures_util::StreamExt;
 use ot_relay_wire::{
@@ -23,6 +28,18 @@ const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 #[event(fetch)]
 async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
     let path = req.path();
+    // The webhook mailbox (plan 01a2a1b8): `POST /h/<token>` from a sender, `/v1/...` from otd.
+    if path.starts_with("/h/") || path.starts_with("/v1/") {
+        let Some(account) = hooks::account_of(&path, req.headers()) else {
+            return Response::error("not found", 404);
+        };
+        return env
+            .durable_object("MAILBOX")?
+            .id_from_name(&account)?
+            .get_stub()?
+            .fetch_with_request(req)
+            .await;
+    }
     let mut parts = path.trim_start_matches('/').splitn(2, '/');
     let (role, account) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
     if !matches!(role, "o" | "c") || !is_account_id(account) {

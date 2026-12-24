@@ -837,6 +837,7 @@ pub(crate) const fn trigger_label(trigger: ScheduleRunTrigger) -> &'static str {
         ScheduleRunTrigger::CatchUp => "Catch-up",
         ScheduleRunTrigger::RunNow => "Run now",
         ScheduleRunTrigger::Resume => "Resumed after usage limit",
+        ScheduleRunTrigger::Webhook => "Webhook",
     }
 }
 
@@ -889,6 +890,7 @@ pub(crate) mod tests {
             access: ChatAccess::AutoAcceptEdits,
             destination: Destination::NewChat,
             when_busy: Default::default(),
+            compact_between_runs: true,
             workspace: Workspace::Checkout {
                 repository_id: RepositoryId::new_v7(),
                 checkout_id: CheckoutId::new_v7(),

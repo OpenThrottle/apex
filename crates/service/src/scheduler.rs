@@ -12,8 +12,8 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::Duration;
 
 use ot_api::domain::{
-    DEFAULT_KEEP_WORKTREES, MisfirePolicy, Schedule, ScheduleId, ScheduleRun, ScheduleRunId,
-    ScheduleRunStatus, ScheduleRunTrigger, UnixMillis, Workspace,
+    DEFAULT_KEEP_WORKTREES, Destination, MisfirePolicy, Schedule, ScheduleId, ScheduleRun,
+    ScheduleRunId, ScheduleRunStatus, ScheduleRunTrigger, UnixMillis, Workspace,
 };
 use ot_chat::scheduled_worktrees::KeepPolicy;
 use ot_git::Git;
@@ -103,6 +103,23 @@ pub(crate) struct SchedulerState {
     started: bool,
 }
 
+/// The least context, in tokens, worth compacting between runs: below it the next run's cold start
+/// costs less than the summary.
+pub(crate) const COMPACT_FLOOR_TOKENS: u64 = 20_000;
+
+/// Whether compacting right after a run pays: the next fire lands after the prompt cache is gone
+/// and the session holds more than the floor.
+#[must_use]
+pub(crate) fn compaction_pays(
+    now: UnixMillis,
+    next_fire: UnixMillis,
+    cache_lifetime: Duration,
+    context_tokens: Option<u64>,
+) -> bool {
+    let gap = u128::try_from(next_fire.0.saturating_sub(now.0)).unwrap_or(0);
+    gap > cache_lifetime.as_millis() && context_tokens.is_some_and(|t| t > COMPACT_FLOOR_TOKENS)
+}
+
 impl Service {
     /// Do everything due at `now`: time out overlong runs, fire or skip each due schedule, and
     /// clean up after runs that settled. A schedule that cannot be handled is logged and left for
@@ -115,11 +132,70 @@ impl Service {
             self.handle_due(&schedule, now, &mut report).await;
         }
         self.clean_up_settled(now, &mut report).await?;
+        if let Err(err) = self.compact_settled_runs(now).await {
+            tracing::warn!(%err, "could not check settled runs for compaction");
+        }
         // Last, so it sees the runs this tick started and the schedules it advanced.
         if let Err(err) = self.sync_power(now).await {
             tracing::warn!(%err, "could not update the wake for scheduled runs");
         }
         Ok(report)
+    }
+
+    /// Compact between runs (plan 01a2a1b8, C1): once, for each run that settled, start the chat's
+    /// compaction turn when its schedule continues one chat, asks for it, the next fire is further
+    /// off than the driver's prompt cache lasts and the session holds more than
+    /// [`COMPACT_FLOOR_TOKENS`]. A driver with no known lifetime is skipped silently. A run that
+    /// fires while the compaction runs queues behind it like any message.
+    async fn compact_settled_runs(&self, now: UnixMillis) -> Result<(), StoreError> {
+        for run in self.store.runs_awaiting_compact_check().await? {
+            // Decided once, whatever the answer: a failed start is not retried every tick.
+            self.store.mark_run_compact_checked(run.id).await?;
+            if run.status != ScheduleRunStatus::Completed {
+                continue;
+            }
+            let Some(schedule) = self.store.get_schedule(run.schedule_id).await? else {
+                continue;
+            };
+            let (Some(chat_id), Some(turn_id)) = (run.chat_id, run.turn_id) else {
+                continue;
+            };
+            if schedule.draft.destination != Destination::Chat
+                || !schedule.draft.compact_between_runs
+            {
+                continue;
+            }
+            let Some(lifetime) = self
+                .drivers
+                .get(&schedule.draft.driver)
+                .and_then(|driver| driver.prompt_cache_lifetime())
+            else {
+                continue;
+            };
+            let Some(next) = schedule.next_fire_at else {
+                continue;
+            };
+            if !compaction_pays(
+                now,
+                next,
+                lifetime,
+                self.store.turn_context_tokens(turn_id).await?,
+            ) {
+                continue;
+            }
+            // Something already waits in the chat (a later run, a person's message): compacting
+            // now would only delay it.
+            if self.store.active_chat_turn(chat_id).await?.is_some() {
+                continue;
+            }
+            match self.start_compaction(chat_id).await {
+                Ok(_) => {
+                    tracing::info!(run = %run.id, chat = %chat_id, "compacting a scheduled chat between runs")
+                }
+                Err(err) => tracing::warn!(%err, run = %run.id, "could not compact between runs"),
+            }
+        }
+        Ok(())
     }
 
     /// A usage-limited run resumes by itself after the reset, or is held with the reason on the
@@ -241,7 +317,7 @@ impl Service {
 
     /// D9: why this fire must be skipped, if it must: its previous run is still open, or an
     /// existing checkout it works in is in use by another schedule's open run.
-    async fn overlap(&self, schedule: &Schedule) -> Result<Option<String>, StoreError> {
+    pub(crate) async fn overlap(&self, schedule: &Schedule) -> Result<Option<String>, StoreError> {
         if self.store.open_schedule_run(schedule.id).await?.is_some() {
             return Ok(Some("the previous run was still running".to_owned()));
         }
@@ -371,5 +447,31 @@ impl Service {
     pub fn spawn_scheduler(&self, shutdown: watch::Receiver<bool>) -> tokio::task::JoinHandle<()> {
         let service = self.clone();
         tokio::spawn(async move { service.scheduler_loop(shutdown).await })
+    }
+}
+
+#[cfg(test)]
+mod compact_tests {
+    use super::*;
+
+    const CACHE: Duration = Duration::from_secs(300);
+
+    #[test]
+    fn compaction_pays_only_past_the_cache_and_over_the_floor() {
+        let now = UnixMillis(1_000_000);
+        let after = |secs: i64| UnixMillis(now.0 + secs * 1000);
+        let big = Some(COMPACT_FLOOR_TOKENS + 1);
+        assert!(compaction_pays(now, after(3600), CACHE, big));
+        // Within the lifetime: the next run still reads the cache.
+        assert!(!compaction_pays(now, after(120), CACHE, big));
+        // Under the floor, at it, or unknown: not worth a summary.
+        assert!(!compaction_pays(now, after(3600), CACHE, Some(5_000)));
+        assert!(!compaction_pays(
+            now,
+            after(3600),
+            CACHE,
+            Some(COMPACT_FLOOR_TOKENS)
+        ));
+        assert!(!compaction_pays(now, after(3600), CACHE, None));
     }
 }

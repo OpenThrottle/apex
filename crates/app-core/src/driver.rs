@@ -482,6 +482,8 @@ struct Shared<K: Connector> {
     chat_stream: Mutex<Option<AbortHandle>>,
     /// The schedules list's stream.
     schedule_list_stream: Mutex<Option<AbortHandle>>,
+    /// The open webhook schedule's deliveries (plan 01a2a1b8).
+    deliveries_stream: Mutex<Option<AbortHandle>>,
     /// The terminal list's stream, and the focused terminal's output.
     terminal_list_stream: Mutex<Option<AbortHandle>>,
     terminal_output_stream: Mutex<Option<AbortHandle>>,
@@ -568,6 +570,7 @@ impl<K: Connector> Shared<K> {
             &self.chat_list_stream,
             &self.chat_stream,
             &self.schedule_list_stream,
+            &self.deliveries_stream,
             &self.terminal_list_stream,
             &self.terminal_output_stream,
             &self.browser_tabs_stream,
@@ -1255,6 +1258,24 @@ impl<K: Connector> Shared<K> {
                     }
                 });
                 if let Some(old) = lock(&self.chat_stream).replace(handle.abort_handle()) {
+                    old.abort();
+                }
+            }
+            Effect::SubscribeDeliveries { schedule_id } => {
+                let Some(client) = self.client() else { return };
+                let out = self.out.clone();
+                let handle = tokio::spawn(async move {
+                    // A failed follow is not an error to show: the list is read once with the
+                    // tab, and the next visit follows again.
+                    if let Ok(mut changes) = client.subscribe_deliveries(schedule_id).await {
+                        while changes.recv().await.is_some() {
+                            out.send(Event::ScheduleDetail(
+                                crate::schedule_detail::Event::DeliveriesChanged { schedule_id },
+                            ));
+                        }
+                    }
+                });
+                if let Some(old) = lock(&self.deliveries_stream).replace(handle.abort_handle()) {
                     old.abort();
                 }
             }
@@ -2428,6 +2449,7 @@ async fn run<K: Connector>(
         chat_list_stream: Mutex::new(None),
         chat_stream: Mutex::new(None),
         schedule_list_stream: Mutex::new(None),
+        deliveries_stream: Mutex::new(None),
         terminal_list_stream: Mutex::new(None),
         terminal_output_stream: Mutex::new(None),
         clone_stream: Mutex::new(None),

@@ -117,6 +117,10 @@ struct Create {
     /// mid-turn. Steer sends the prompt into the running turn when the agent can take it.
     #[serde(default)]
     when_busy: Option<String>,
+    /// Compact the chat right after a run when the next fire would miss the agent's prompt cache
+    /// (default true). Only with destination "chat".
+    #[serde(default)]
+    compact_between_runs: Option<bool>,
     /// Where it runs; see the tool description.
     workspace: Value,
     /// When it fires; see the tool description.
@@ -157,6 +161,8 @@ struct Update {
     #[serde(default)]
     when_busy: Option<String>,
     #[serde(default)]
+    compact_between_runs: Option<bool>,
+    #[serde(default)]
     workspace: Option<Value>,
     #[serde(default)]
     spec: Option<Value>,
@@ -181,6 +187,20 @@ fn parse<T: std::str::FromStr>(what: &str, value: &str, valid: &str) -> Result<T
 fn json_arg<T: serde::de::DeserializeOwned>(what: &str, value: Value) -> Result<T, ToolError> {
     serde_json::from_value(value)
         .map_err(|err| ToolError::new(format!("{what} is not valid: {err}. {SHAPES}")))
+}
+
+/// The timing an agent asked for. A webhook trigger is the user's to make (plan 01a2a1b8, W8):
+/// it would let an outside sender start a run with a prompt an agent chose, so it is refused
+/// here, before the daemon is asked.
+fn spec_arg(value: Value) -> Result<ScheduleSpec, ToolError> {
+    let spec = json_arg::<ScheduleSpec>("spec", value)?;
+    if spec == ScheduleSpec::Webhook {
+        return Err(ToolError::new(
+            "a webhook schedule can only be made by the user, in the app or with `ot`: use a \
+             clock timing (atTime, once, interval or cron)",
+        ));
+    }
+    Ok(spec)
 }
 
 /// `auto` parses too, so the store can refuse it by name.
@@ -241,8 +261,9 @@ async fn create(shared: Arc<Shared>, args: Create) -> ToolResult {
             .map(when_busy)
             .transpose()?
             .unwrap_or_default(),
+        compact_between_runs: args.compact_between_runs.unwrap_or(true),
         workspace: json_arg::<Workspace>("workspace", args.workspace)?,
-        spec: json_arg::<ScheduleSpec>("spec", args.spec)?,
+        spec: spec_arg(args.spec)?,
         timezone: args.timezone,
         misfire: args
             .misfire
@@ -326,11 +347,14 @@ async fn update(shared: Arc<Shared>, args: Update) -> ToolResult {
     if let Some(value) = args.when_busy.as_deref() {
         draft.when_busy = when_busy(value)?;
     }
+    if let Some(value) = args.compact_between_runs {
+        draft.compact_between_runs = value;
+    }
     if let Some(workspace) = args.workspace {
         draft.workspace = json_arg("workspace", workspace)?;
     }
     if let Some(spec) = args.spec {
-        draft.spec = json_arg("spec", spec)?;
+        draft.spec = spec_arg(spec)?;
     }
     if let Some(timezone) = args.timezone {
         draft.timezone = timezone;
@@ -391,4 +415,17 @@ async fn run_now(shared: Arc<Shared>, args: IdArgs) -> ToolResult {
             "queued": started.queued,
         }),
     ))
+}
+
+#[cfg(test)]
+mod webhook_spec_tests {
+    use serde_json::json;
+
+    use super::spec_arg;
+
+    #[test]
+    fn a_webhook_timing_is_refused_and_a_clock_one_is_not() {
+        assert!(spec_arg(json!({"kind": "webhook"})).is_err());
+        assert!(spec_arg(json!({"kind": "interval", "every": 30, "unit": "minutes"})).is_ok());
+    }
 }

@@ -25,6 +25,7 @@ pub fn ScheduleDetailScreen(view: ScheduleDetailView) -> Element {
     if view.not_found {
         return rsx! { Empty { text: "This schedule no longer exists." } };
     }
+    let tab_labels: Vec<String> = view.tabs.iter().map(|t| t.label.clone()).collect();
     rsx! {
         DetailLayout {
             open: view.inspector_open,
@@ -39,9 +40,14 @@ pub fn ScheduleDetailScreen(view: ScheduleDetailView) -> Element {
                     label: "Schedule sections",
                     tabs: view.tabs.clone(),
                     onpick: move |index: usize| {
-                        if let Some(tab) = ScheduleDetailTab::ALL.get(index) {
+                        // The tabs shown are a subset of ALL (Deliveries is a webhook's only).
+                        let label = tab_labels.get(index).cloned();
+                        if let Some(tab) = ScheduleDetailTab::ALL
+                            .into_iter()
+                            .find(|t| Some(t.label()) == label.as_deref())
+                        {
                             send(Intent::ScheduleDetail {
-                                input: ScheduleDetailInput::SetTab { tab: *tab },
+                                input: ScheduleDetailInput::SetTab { tab },
                             });
                         }
                     },
@@ -55,6 +61,11 @@ pub fn ScheduleDetailScreen(view: ScheduleDetailView) -> Element {
                     },
                     ScheduleDetailTab::Worktrees => rsx! {
                         WorktreesTab { tab: view.worktrees_tab.clone() }
+                    },
+                    ScheduleDetailTab::Deliveries => rsx! {
+                        if let Some(tab) = view.deliveries_tab.clone() {
+                            crate::schedule_webhook::DeliveriesTab { tab }
+                        }
                     },
                 }
             }

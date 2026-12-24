@@ -84,6 +84,11 @@ impl App {
     /// The editor's events; a clean save leaves it: a new schedule opens on its own detail (with
     /// Back to the list), an edit goes back to where it came from.
     pub(super) fn schedule_editor_event(&mut self, event: schedule_editor::Event) -> Vec<Effect> {
+        // A new webhook schedule stays in the editor, which shows its URL and secret once; the
+        // list still learns of it.
+        if let schedule_editor::Event::WebhookCreated { item, .. } = &event {
+            self.scheduled.upsert((**item).clone());
+        }
         let saved = match &event {
             schedule_editor::Event::Saved { item } => Some((**item).clone()),
             _ => None,
@@ -115,6 +120,24 @@ impl App {
             }
         }
         effects
+    }
+
+    /// The reveal's Done: a schedule just made opens its detail, as a clean save does.
+    fn finish_webhook_reveal(&mut self) -> Vec<Effect> {
+        let Some(editor) = self.schedule_editor.as_mut() else {
+            return Vec::new();
+        };
+        let id = editor.schedule_id();
+        if !editor.webhook_reveal_done() {
+            return Vec::new();
+        }
+        if let (Some(id), Some(top)) = (id, self.tab.stack.last_mut())
+            && *top == Route::ScheduleEditor
+        {
+            *top = Route::Schedule(id);
+            return self.enter();
+        }
+        Vec::new()
     }
 
     /// `scheduling.get` answered: for the detail, the editor still waiting for its schedule, and
@@ -376,6 +399,12 @@ impl App {
             Intent::SetSchedulePrompt { prompt } => {
                 self.schedule_editor_intent(E::PromptChanged(prompt))
             }
+            Intent::ScheduleWebhook {
+                input: schedule_editor::WebhookInput::RevealDismissed,
+            } => self.finish_webhook_reveal(),
+            Intent::ScheduleWebhook { input } => self.schedule_editor_intent(E::Webhook(Box::new(
+                schedule_editor::WebhookEvent::Input(input),
+            ))),
             Intent::SetScheduleWhenBusy { when_busy } => {
                 self.schedule_editor_intent(E::WhenBusySelected(when_busy))
             }
@@ -455,6 +484,9 @@ impl App {
             }
             Intent::SetScheduleKeepDays { text } => {
                 self.schedule_editor_intent(E::KeepDaysChanged(text))
+            }
+            Intent::SetScheduleCompactBetweenRuns { enabled } => {
+                self.schedule_editor_intent(E::CompactBetweenRunsChanged(enabled))
             }
             Intent::SetScheduleNotifyOnSuccess { enabled } => {
                 self.schedule_editor_intent(E::NotifyOnSuccessChanged(enabled))

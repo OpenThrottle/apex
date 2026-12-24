@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE webhook_relay_account SET gap_expired = 0, gap_dropped = 0, gap_at = NULL\n             WHERE id = 1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": []
+  },
+  "hash": "99de0f01b8fdb7bc500a3e505a22d33663e68aac9f4ddb43e0a5fdbb6abd8b12"
+}

@@ -86,6 +86,9 @@ mod tls;
 mod usage;
 mod visuals;
 mod web_page;
+mod webhook_intake;
+mod webhook_relay;
+mod webhook_scheduling;
 mod workspace_file;
 mod worktree_commands;
 
@@ -118,6 +121,7 @@ use crate::phone::PhoneState;
 use crate::power::PowerState;
 use crate::relay::RelayState;
 use crate::scheduler::SchedulerState;
+use crate::webhook_relay::WebhookRelayState;
 
 pub use chain_runner::STOPPED_REASON;
 pub use clone::REPOSITORY_CLONE;
@@ -135,6 +139,7 @@ pub use serve::{
     Listeners, OwnedSocket, ServeError, Serving, TcpListen, clear_stale_socket, serve,
 };
 pub use tls::{TailscaleCerts, TlsError, TlsIdentity, load_or_create as load_tls_identity};
+pub use webhook_relay::DEFAULT_URL as DEFAULT_WEBHOOK_RELAY_URL;
 
 /// How often the daemon looks for a job no enqueue announced (a retry or delayed job coming due,
 /// an expired lease) and wakes the idle workers. Enqueues and the store's chat turns wake them at
@@ -497,6 +502,8 @@ pub struct Service {
     receives: Arc<chat_continue::Receives>,
     phone: Arc<PhoneState>,
     relay: Arc<RelayState>,
+    /// The webhook relay setting and its connection (plan 01a2a1b8).
+    webhook_relay: Arc<WebhookRelayState>,
     /// The saved `extra_path`, and how the process PATH was resolved.
     path: Arc<path_env::PathState>,
     /// The "wake this Mac for scheduled runs" setting and the wake and hold in force.
@@ -692,6 +699,9 @@ impl Service {
             receives: Arc::default(),
             phone: Arc::new(PhoneState::load(path.with_file_name(phone::FILE))),
             relay: Arc::new(RelayState::load(path.with_file_name(relay::FILE))),
+            webhook_relay: Arc::new(WebhookRelayState::load(
+                path.with_file_name(webhook_relay::FILE),
+            )),
             path: Arc::new(path_env::PathState::load(
                 path.parent()
                     .filter(|dir| !dir.as_os_str().is_empty())
@@ -1217,6 +1227,8 @@ impl Service {
         let exhausted_shutdown = shutdown.clone();
         let exhausted_service = self.clone();
         let scheduler_shutdown = shutdown.clone();
+        let webhook_relay_shutdown = shutdown.clone();
+        let webhook_relay_service = self.clone();
         let scheduler_service = self.clone();
         let clone_shutdown = shutdown.clone();
         let model_shutdown = shutdown.clone();
@@ -1274,6 +1286,7 @@ impl Service {
                 wake_service.search_wake_loop(wake_shutdown),
                 chain_service.chain_loop(chain_shutdown),
                 attachment_service.attachment_sweep_loop(attachment_shutdown),
+                webhook_relay_service.webhook_relay_loop(webhook_relay_shutdown),
                 async move {
                     if scheduler_service.config.run_scheduler {
                         scheduler_service.scheduler_loop(scheduler_shutdown).await;

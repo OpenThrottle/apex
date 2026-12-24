@@ -26,6 +26,7 @@ struct ScheduleRow {
     access: String,
     destination: String,
     when_busy: String,
+    compact_between_runs: bool,
     chat_id: Option<String>,
     repository_id: String,
     checkout_id: Option<String>,
@@ -124,6 +125,7 @@ impl TryFrom<ScheduleRow> for Schedule {
                 access: row.access.parse().map_err(StoreError::corrupt)?,
                 destination: row.destination.parse().map_err(StoreError::corrupt)?,
                 when_busy: row.when_busy.parse().map_err(StoreError::corrupt)?,
+                compact_between_runs: row.compact_between_runs,
                 workspace,
                 spec: serde_json::from_str(&row.spec).map_err(StoreError::corrupt)?,
                 timezone: row.timezone,
@@ -169,7 +171,8 @@ async fn schedules_in(
     sqlx::query_as!(
         ScheduleRow,
         r#"SELECT id AS "id!", name AS "name!", prompt AS "prompt!", driver AS "driver!", model,
-                  effort, access AS "access!", destination AS "destination!", when_busy AS "when_busy!", chat_id,
+                  effort, access AS "access!", destination AS "destination!", when_busy AS "when_busy!",
+                  compact_between_runs AS "compact_between_runs!: bool", chat_id,
                   repository_id AS "repository_id!", checkout_id,
                   new_worktree AS "new_worktree!: bool", base_branch,
                   additional_repositories AS "additional_repositories!", spec AS "spec!",
@@ -311,6 +314,17 @@ pub(crate) fn check_agent_owned(schedule: &Schedule) -> Result<(), StoreError> {
     }
 }
 
+/// Webhook triggers are the user's to make: an agent could otherwise point an outside sender at
+/// its own prompt (plan 01a2a1b8, threat model).
+fn check_agent_spec(spec: &ScheduleSpec) -> Result<(), StoreError> {
+    if *spec == ScheduleSpec::Webhook {
+        return Err(StoreError::Invalid(
+            "an agent may not create or change a webhook schedule".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
 fn spec_json(spec: &ScheduleSpec) -> Result<String, StoreError> {
     serde_json::to_string(spec).map_err(StoreError::corrupt)
 }
@@ -358,6 +372,7 @@ impl Store {
             .ok_or(ScheduleGuard::KeyRequired)?
             .to_owned();
         check_agent_access(new.draft.access)?;
+        check_agent_spec(&new.draft.spec)?;
         validate_draft(&new.draft, now)?;
         let new = NewSchedule {
             id: None,
@@ -400,6 +415,7 @@ impl Store {
         let access = draft.access.as_str();
         let destination = draft.destination.as_str();
         let when_busy = draft.when_busy.as_str();
+        let compact_between_runs = draft.compact_between_runs;
         let misfire = draft.misfire.as_str();
         let spec = spec_json(&draft.spec)?;
         let allowed_commands =
@@ -440,9 +456,9 @@ impl Store {
                                     next_fire_at, imported_cron, created_via, approval_state,
                                     idempotency_key, notify_on_success, allowed_commands,
                                     keep_worktrees, keep_days, additional_repositories,
-                                    when_busy, created_at, updated_at)
+                                    when_busy, compact_between_runs, created_at, updated_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
-                     ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?15, ?15)",
+                     ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?15, ?15)",
             id,
             draft.name,
             draft.prompt,
@@ -472,6 +488,7 @@ impl Store {
             draft.keep_days,
             additional_repositories,
             when_busy,
+            compact_between_runs,
         )
         .execute(&mut *tx)
         .await?;
@@ -504,6 +521,7 @@ impl Store {
         now: UnixMillis,
     ) -> Result<Schedule, StoreError> {
         check_agent_access(draft.access)?;
+        check_agent_spec(&draft.spec)?;
         self.update_schedule_for(id, draft, now, Writer::Agent)
             .await
     }
@@ -522,6 +540,7 @@ impl Store {
         let access = draft.access.as_str();
         let destination = draft.destination.as_str();
         let when_busy = draft.when_busy.as_str();
+        let compact_between_runs = draft.compact_between_runs;
         let misfire = draft.misfire.as_str();
         let spec = spec_json(&draft.spec)?;
         let allowed_commands =
@@ -553,7 +572,7 @@ impl Store {
                  timeout_minutes = ?16, anchor_at = ?17, next_fire_at = ?18, updated_at = ?17,
                  enabled = ?19, approval_state = ?20, notify_on_success = ?21,
                  allowed_commands = ?22, keep_worktrees = ?23, keep_days = ?24,
-                 additional_repositories = ?25, when_busy = ?26
+                 additional_repositories = ?25, when_busy = ?26, compact_between_runs = ?27
              WHERE id = ?1",
             id,
             draft.name,
@@ -581,6 +600,7 @@ impl Store {
             draft.keep_days,
             additional_repositories,
             when_busy,
+            compact_between_runs,
         )
         .execute(&mut *tx)
         .await?;
@@ -702,11 +722,11 @@ impl Store {
                                     timezone, anchor_at, misfire, timeout_minutes, enabled,
                                     imported_cron, notify_on_success, allowed_commands,
                                     keep_worktrees, keep_days, additional_repositories,
-                                    when_busy, created_at, updated_at)
+                                    when_busy, compact_between_runs, created_at, updated_at)
              SELECT ?2, name || ' (copy)', prompt, driver, model, effort, access, destination,
                     repository_id, checkout_id, new_worktree, base_branch, spec, timezone, ?3,
                     misfire, timeout_minutes, 0, imported_cron, notify_on_success, allowed_commands,
-                    keep_worktrees, keep_days, additional_repositories, when_busy, ?3, ?3
+                    keep_worktrees, keep_days, additional_repositories, when_busy, compact_between_runs, ?3, ?3
              FROM schedules WHERE id = ?1",
             source,
             new_id,
@@ -760,6 +780,8 @@ impl Store {
         )
         .execute(&mut *tx)
         .await?;
+        // Its endpoint and deliveries go with it, and its relay token is queued for revoking.
+        crate::webhooks::remove_webhook_in(&mut tx, &id, now).await?;
         let schedule = get_schedule_in(&mut tx, &id)
             .await?
             .ok_or(StoreError::NotFound("schedule"))?;

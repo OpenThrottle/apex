@@ -1914,6 +1914,45 @@ pub(crate) async fn perform<C: AppClient>(
             out.send(Event::Settings(event));
         })
         .await,
+        Effect::LoadWebhookRelay => Box::pin(async {
+            let event = match client.webhook_relay().await {
+                Ok(state) => settings::Event::WebhookRelayLoaded(state),
+                Err(failure) => {
+                    out.failed(&failure);
+                    settings::Event::WebhookRelayFailed {
+                        message: failure.display(),
+                    }
+                }
+            };
+            out.send(Event::Settings(event));
+        })
+        .await,
+        Effect::SetWebhookRelay { update } => Box::pin(async {
+            let event = match client.set_webhook_relay(update).await {
+                Ok(state) => settings::Event::WebhookRelayChanged(state),
+                Err(failure) => {
+                    out.failed(&failure);
+                    settings::Event::WebhookRelayChangeFailed {
+                        message: failure.display(),
+                    }
+                }
+            };
+            out.send(Event::Settings(event));
+        })
+        .await,
+        Effect::DismissWebhookRelay { schedule_id } => Box::pin(async {
+            let event = match client.dismiss_webhook_relay(schedule_id).await {
+                Ok(state) => settings::Event::WebhookRelayChanged(state),
+                Err(failure) => {
+                    out.failed(&failure);
+                    settings::Event::WebhookRelayChangeFailed {
+                        message: failure.display(),
+                    }
+                }
+            };
+            out.send(Event::Settings(event));
+        })
+        .await,
         Effect::LoadRelay => Box::pin(async {
             let event = match client.relay_access().await {
                 Ok(state) => settings::Event::RelayLoaded(state),
@@ -4898,8 +4937,100 @@ pub(crate) async fn perform<C: AppClient>(
             out.send(Event::ScheduleDetail(event));
         })
         .await,
+        Effect::LoadWebhookEditor { schedule_id } => Box::pin(async {
+            let relay = client.webhook_relay().await.ok();
+            let event = match schedule_id {
+                Some(id) => match client.scheduling_webhook(id).await {
+                    Ok(info) => schedule_editor::WebhookEvent::Loaded {
+                        schedule_id,
+                        info: info.map(Box::new),
+                        relay: relay.map(Box::new),
+                    },
+                    Err(failure) => {
+                        out.failed(&failure);
+                        schedule_editor::WebhookEvent::LoadFailed {
+                            message: failure.display(),
+                        }
+                    }
+                },
+                None => schedule_editor::WebhookEvent::Loaded {
+                    schedule_id,
+                    info: None,
+                    relay: relay.map(Box::new),
+                },
+            };
+            out.send(Event::ScheduleEditor(schedule_editor::Event::Webhook(Box::new(event))));
+        })
+        .await,
+        Effect::RotateWebhook {
+            schedule_id,
+            rotation,
+        } => Box::pin(async {
+            let result = match rotation {
+                schedule_editor::WebhookRotation::Token => {
+                    client.scheduling_rotate_webhook_token(schedule_id).await
+                }
+                schedule_editor::WebhookRotation::Secret => {
+                    client.scheduling_rotate_webhook_secret(schedule_id).await
+                }
+            };
+            let event = match result {
+                Ok(rotated) => schedule_editor::WebhookEvent::Rotated { rotation, rotated },
+                Err(failure) => {
+                    out.failed(&failure);
+                    schedule_editor::WebhookEvent::RotateFailed { rotation, failure }
+                }
+            };
+            out.send(Event::ScheduleEditor(schedule_editor::Event::Webhook(Box::new(event))));
+        })
+        .await,
+        Effect::TestWebhookDelivery {
+            schedule_id,
+            headers,
+            payload,
+            generation,
+        } => Box::pin(async {
+            let event = match client
+                .scheduling_test_delivery(schedule_id, headers, payload)
+                .await
+            {
+                Ok(result) => schedule_editor::WebhookEvent::TestLoaded { generation, result },
+                Err(failure) => schedule_editor::WebhookEvent::TestFailed {
+                    generation,
+                    message: failure.display(),
+                },
+            };
+            out.send(Event::ScheduleEditor(schedule_editor::Event::Webhook(Box::new(event))));
+        })
+        .await,
+        Effect::LoadDeliveries { schedule_id } => Box::pin(async {
+            let event = match client.scheduling_deliveries(schedule_id).await {
+                Ok(rows) => schedule_detail::Event::DeliveriesLoaded { rows },
+                Err(failure) => {
+                    out.failed(&failure);
+                    schedule_detail::Event::DeliveriesFailed { failure }
+                }
+            };
+            out.send(Event::ScheduleDetail(event));
+        })
+        .await,
         Effect::SaveSchedule { save } => {
             let saved = match save {
+                ScheduleSave::CreateWebhook { new, webhook } => {
+                    let event = match client.scheduling_create_webhook(new, webhook).await {
+                        Ok(created) => schedule_editor::Event::WebhookCreated {
+                            item: Box::new(created.item),
+                            url: created.url,
+                            secret: created.secret,
+                        },
+                        Err(failure) => {
+                            out.failed(&failure);
+                            schedule_editor::Event::SaveFailed { failure }
+                        }
+                    };
+                    out.send(Event::ScheduleEditor(event));
+                    return;
+                }
                 ScheduleSave::Create(new) => client.scheduling_create(new).await,
                 ScheduleSave::Update { id, draft, enabled } => {
                     match client.scheduling_update(id, draft).await {
@@ -4910,6 +5041,18 @@ pub(crate) async fn perform<C: AppClient>(
                         Err(failure) => Err(failure),
                     }
                 }
+                ScheduleSave::UpdateWebhook {
+                    id,
+                    draft,
+                    webhook,
+                    enabled,
+                } => match client.scheduling_update_webhook(id, draft, webhook).await {
+                    Ok(item) => match enabled {
+                        Some(enabled) => client.scheduling_set_enabled(id, enabled).await,
+                        None => Ok(item),
+                    },
+                    Err(failure) => Err(failure),
+                },
             };
             let event = match saved {
                 Ok(item) => schedule_editor::Event::Saved {
@@ -5175,6 +5318,7 @@ pub(crate) async fn perform<C: AppClient>(
         | Effect::Subscribe { .. }
         | Effect::SubscribeChatList { .. }
         | Effect::SubscribeScheduleList { .. }
+        | Effect::SubscribeDeliveries { .. }
         | Effect::SubscribeTerminals { .. }
         | Effect::SubscribeTerminalOutput { .. }
         | Effect::UnsubscribeTerminalOutput

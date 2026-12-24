@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO schedules (id, name, prompt, driver, model, effort, access, destination,\n                                    repository_id, checkout_id, new_worktree, base_branch, spec,\n                                    timezone, anchor_at, misfire, timeout_minutes, enabled,\n                                    imported_cron, notify_on_success, allowed_commands,\n                                    keep_worktrees, keep_days, additional_repositories,\n                                    when_busy, compact_between_runs, created_at, updated_at)\n             SELECT ?2, name || ' (copy)', prompt, driver, model, effort, access, destination,\n                    repository_id, checkout_id, new_worktree, base_branch, spec, timezone, ?3,\n                    misfire, timeout_minutes, 0, imported_cron, notify_on_success, allowed_commands,\n                    keep_worktrees, keep_days, additional_repositories, when_busy, compact_between_runs, ?3, ?3\n             FROM schedules WHERE id = ?1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "9c6b1de0918e9a3d3acd23853d4d88b226c7eb350fd195028c658edd216049f8"
+}

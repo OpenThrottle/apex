@@ -56,6 +56,7 @@ mod textgen;
 mod usage;
 mod visual;
 mod wake;
+mod webhook_relay;
 
 pub use agent_client::{AGENT_TOKEN_ENV, IssuedAgentClient, NewAgentClient};
 pub use attachment::{AttachmentData, MAX_RPC_MESSAGE_BYTES, ScreenshotData};
@@ -102,8 +103,9 @@ use ot_domain::{
     SearchResults, SearchSource, SessionId, SettingKey, SettingsScope, SkillCallEntry,
     SkillCallPath, SkillName, SkillScope, SkillVisibility, StackActionResult, Task, TaskDraft,
     TaskId, TaskOutcomeSummary, TaskPatch, TaskReviewComment, TaskReviewCommentId, TaskReviewRound,
-    TurnEdit, UnixMillis, UsageRange, ViewedFile, WorkArtifact, WorkSession, WorkStatus,
-    WorkspaceImport, WorktreeCommandKind, WorktreeCommands, WorktreeSettingsPatch,
+    TurnEdit, UnixMillis, UsageRange, ViewedFile, WebhookConfig, WebhookDelivery, WorkArtifact,
+    WorkSession, WorkStatus, WorkspaceImport, WorktreeCommandKind, WorktreeCommands,
+    WorktreeSettingsPatch,
 };
 pub use visual::RecordedVisual;
 
@@ -224,7 +226,8 @@ pub use scheduled_worktrees::{
 pub use scheduling::{
     AllowedCommandGrant, SCHEDULE_RECENT_RUNS, SCHEDULE_RUNS_DEFAULT, SCHEDULE_RUNS_MAX,
     ScheduleListChanged, ScheduleListItem, SchedulePreview, ScheduleRunStarted,
-    schedule_runs_limit,
+    WEBHOOK_DELIVERIES_DEFAULT, WebhookCreated, WebhookDeliveriesChanged, WebhookInfo,
+    WebhookRotated, WebhookTestResult, schedule_runs_limit,
 };
 pub use session_import::{
     SessionImportProgress, SessionImportRequest, SessionImportRow, SessionImportRowKind,
@@ -253,6 +256,9 @@ pub use usage::{
 };
 pub use uuid::Uuid;
 pub use wake::{WakeSetting, WakeSettingUpdate};
+pub use webhook_relay::{
+    WebhookRelayGap, WebhookRelayStatus, WebhookRelayUpdate, WebhookSenderUpdate,
+};
 
 /// How many tasks `task.listByCategory` returns when the caller names no limit, and the most it
 /// ever returns.
@@ -462,6 +468,24 @@ pub trait OtApi {
     /// one outbound connection at once; the setting is saved. Local clients only.
     #[method(name = "relay.set", param_kind = map)]
     async fn relay_set(&self, update: RelayUpdate) -> RpcResult<RelayAccess>;
+
+    /// The webhook relay (plan 01a2a1b8): the URL in use, whether `otd` is pulling from it, the
+    /// last pull, the gap notice and the schedules whose senders need a new URL. Local clients only.
+    #[method(name = "webhookRelay.get")]
+    async fn webhook_relay_get(&self) -> RpcResult<WebhookRelayStatus>;
+
+    /// Change the webhook relay's URL (empty is the default). `otd` reconnects at once. Local
+    /// clients only.
+    #[method(name = "webhookRelay.set", param_kind = map)]
+    async fn webhook_relay_set(&self, update: WebhookRelayUpdate) -> RpcResult<WebhookRelayStatus>;
+
+    /// Dismiss the gap notice, or (with a schedule) that schedule's "update the sender" notice.
+    /// Local clients only.
+    #[method(name = "webhookRelay.dismiss", param_kind = map)]
+    async fn webhook_relay_dismiss(
+        &self,
+        schedule_id: Option<ScheduleId>,
+    ) -> RpcResult<WebhookRelayStatus>;
 
     /// The PATH the daemon runs with, where it came from, and the saved `extra_path` (`ot path`).
     #[method(name = "path.get")]
@@ -4762,6 +4786,92 @@ pub trait OtApi {
         param_kind = map
     )]
     async fn scheduling_subscribe_list(&self, since: Option<i64>) -> SubscriptionResult;
+
+    /// Create a webhook schedule (plan 01a2a1b8): `schedule.draft.spec` must be `{"kind":"webhook"}`
+    /// and `webhook` its filters, dedupe, coalescing and rate caps (W9). Checked whole first. The
+    /// reply carries the URL and HMAC secret, the only time the secret is ever returned. Local
+    /// clients only; an agent can never make one (W8).
+    #[method(name = "scheduling.createWebhook", param_kind = map)]
+    async fn scheduling_create_webhook(
+        &self,
+        schedule: NewSchedule,
+        webhook: WebhookConfig,
+    ) -> RpcResult<WebhookCreated>;
+
+    /// Replace a webhook schedule's editable fields and its [`WebhookConfig`], checked as on
+    /// create. Its URL and secret stay as they are. The timing cannot change kind: a clock
+    /// schedule does not become a webhook one or the reverse. Local clients only.
+    #[method(name = "scheduling.updateWebhook", param_kind = map)]
+    async fn scheduling_update_webhook(
+        &self,
+        id: ScheduleId,
+        schedule: ScheduleDraft,
+        webhook: WebhookConfig,
+    ) -> RpcResult<ScheduleListItem>;
+
+    /// A webhook schedule's settings and relay, never its secret or token. Null when the schedule
+    /// has no webhook endpoint. Local clients only.
+    #[method(name = "scheduling.webhook", param_kind = map)]
+    async fn scheduling_webhook(&self, id: ScheduleId) -> RpcResult<Option<WebhookInfo>>;
+
+    /// Give a webhook schedule a new URL token. The old URL stops accepting at once (it is revoked
+    /// at the relay, and `otd` refuses it meanwhile); the reply carries the new URL. Local
+    /// clients only.
+    #[method(name = "scheduling.rotateWebhookToken", param_kind = map)]
+    async fn scheduling_rotate_webhook_token(&self, id: ScheduleId) -> RpcResult<WebhookRotated>;
+
+    /// Give a webhook schedule a new HMAC secret. The old secret fails at once; the reply carries
+    /// the new one, shown this once. Local clients only.
+    #[method(name = "scheduling.rotateWebhookSecret", param_kind = map)]
+    async fn scheduling_rotate_webhook_secret(&self, id: ScheduleId) -> RpcResult<WebhookRotated>;
+
+    /// One page of a webhook schedule's deliveries, newest first: at most the last 200 within 7
+    /// days (W10), headers with secrets redacted, payload, rendered prompt and run. Keyset paging
+    /// as `scheduling.runs`. Local clients only.
+    #[method(name = "scheduling.deliveries", param_kind = map)]
+    async fn scheduling_deliveries(
+        &self,
+        schedule_id: ScheduleId,
+        after: Option<Cursor>,
+        limit: Option<u32>,
+    ) -> RpcResult<Page<WebhookDelivery>>;
+
+    /// Render a sample request through a webhook schedule's filters and template without firing
+    /// anything or recording a delivery. `payload` is the JSON body as text; `headers` are
+    /// `[name, value]` pairs. Local clients only.
+    #[method(name = "scheduling.testDelivery", param_kind = map)]
+    async fn scheduling_test_delivery(
+        &self,
+        schedule_id: ScheduleId,
+        headers: Vec<(String, String)>,
+        payload: String,
+    ) -> RpcResult<WebhookTestResult>;
+
+    /// Fire a webhook schedule from this machine (`ot schedule fire`, W11): the same templating
+    /// as a delivery, trigger `webhook`, no signature (the local API is already authenticated),
+    /// no filters, dedupe or rate caps. `payload` is the JSON body as text; without it the body
+    /// is `{}`. Refused to an agent.
+    #[method(name = "scheduling.fireWebhook", param_kind = map)]
+    async fn scheduling_fire_webhook(
+        &self,
+        id: ScheduleId,
+        payload: Option<String>,
+    ) -> RpcResult<ScheduleRunStarted>;
+
+    /// Follow one webhook schedule's deliveries: a [`WebhookDeliveriesChanged`] each time one is
+    /// recorded or its run changes. `since` replays from the event log as `scheduling.subscribeList`.
+    /// Local clients only.
+    #[subscription(
+        name = "scheduling.subscribeDeliveries" => "scheduling.deliveriesChanged",
+        unsubscribe = "scheduling.unsubscribeDeliveries",
+        item = WebhookDeliveriesChanged,
+        param_kind = map
+    )]
+    async fn scheduling_subscribe_deliveries(
+        &self,
+        schedule_id: ScheduleId,
+        since: Option<i64>,
+    ) -> SubscriptionResult;
 
     /// A repository's actions in their order (`sortOrder`). Changes arrive on
     /// `entity.subscribeChanges` as `projectActionsChanged`.

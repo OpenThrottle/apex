@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE schedules\n             SET name = ?2, prompt = ?3, driver = ?4, model = ?5, effort = ?6, access = ?7,\n                 destination = ?8, repository_id = ?9, checkout_id = ?10, new_worktree = ?11,\n                 base_branch = ?12, spec = ?13, timezone = ?14, misfire = ?15,\n                 timeout_minutes = ?16, anchor_at = ?17, next_fire_at = ?18, updated_at = ?17,\n                 enabled = ?19, approval_state = ?20, notify_on_success = ?21,\n                 allowed_commands = ?22, keep_worktrees = ?23, keep_days = ?24,\n                 additional_repositories = ?25, when_busy = ?26, compact_between_runs = ?27\n             WHERE id = ?1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 27
+    },
+    "nullable": []
+  },
+  "hash": "9a952101e84888fbf4d94ef7c2794702cf2d89ff282769821e9d8d4ca95ffd40"
+}

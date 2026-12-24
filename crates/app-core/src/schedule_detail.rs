@@ -39,7 +39,13 @@ use crate::scheduled::{
 use crate::scheduled_worktrees::{self, ScheduledWorktreeInput, ScheduledWorktrees};
 use crate::toasts::{RetryTarget, Toast};
 
+mod deliveries;
 mod worktrees;
+
+pub use deliveries::{
+    ScheduleDeliveriesTabView, ScheduleDeliveryDetailView, ScheduleDeliveryHeaderView,
+    ScheduleDeliveryRowView,
+};
 
 pub use worktrees::{
     ScheduleWorktreeConfirmView, ScheduleWorktreeRowView, ScheduleWorktreesTabView,
@@ -58,10 +64,12 @@ pub enum ScheduleDetailTab {
     Prompt,
     /// The worktrees its runs left behind.
     Worktrees,
+    /// A webhook schedule's recorded deliveries and what became of each (plan 01a2a1b8).
+    Deliveries,
 }
 
 impl ScheduleDetailTab {
-    pub const ALL: [Self; 3] = [Self::Runs, Self::Prompt, Self::Worktrees];
+    pub const ALL: [Self; 4] = [Self::Runs, Self::Deliveries, Self::Prompt, Self::Worktrees];
 
     #[must_use]
     pub const fn label(self) -> &'static str {
@@ -69,6 +77,7 @@ impl ScheduleDetailTab {
             Self::Runs => "Runs",
             Self::Prompt => "Prompt",
             Self::Worktrees => "Worktrees",
+            Self::Deliveries => "Deliveries",
         }
     }
 }
@@ -92,6 +101,10 @@ pub enum ScheduleDetailInput {
     /// A worktree's ⋯ › Show in Finder.
     RevealWorktree {
         checkout_id: String,
+    },
+    /// A row of the Deliveries tab: show it in full.
+    SelectDelivery {
+        id: String,
     },
 }
 
@@ -148,6 +161,17 @@ pub enum Event {
     NextRunsFailed {
         spec: ScheduleSpec,
         timezone: String,
+    },
+    /// The webhook deliveries arrived.
+    DeliveriesLoaded {
+        rows: Vec<ot_client::domain::WebhookDelivery>,
+    },
+    DeliveriesFailed {
+        failure: ClientFailure,
+    },
+    /// A delivery was recorded or its run changed (`scheduling.subscribeDeliveries`).
+    DeliveriesChanged {
+        schedule_id: ScheduleId,
     },
     /// An answer for a schedule's Worktrees tab (`Effect`s scoped to `schedule_id`); one for
     /// another schedule's is dropped.
@@ -267,6 +291,8 @@ pub struct ScheduleDetailView {
     pub prompt_tab: SchedulePromptView,
     /// The Worktrees tab.
     pub worktrees_tab: ScheduleWorktreesTabView,
+    /// The Deliveries tab; `None` unless the schedule is an "On webhook" one.
+    pub deliveries_tab: Option<ScheduleDeliveriesTabView>,
     /// The inspector under its Enabled switch (`enabled`, `can_toggle`): Next runs, Where it
     /// runs, Agent and Options.
     pub inspector: Vec<ScheduleInspectorSectionView>,
@@ -374,6 +400,8 @@ pub struct ScheduleDetailScreen {
     next_runs: NextRuns,
     /// The Worktrees tab's list: Settings' model, scoped to this schedule.
     worktrees: ScheduledWorktrees,
+    /// The Deliveries tab of a webhook schedule.
+    deliveries: deliveries::Deliveries,
 }
 
 /// The inspector's upcoming runs.
@@ -406,6 +434,7 @@ impl ScheduleDetailScreen {
             preview_for: None,
             next_runs: NextRuns::Waiting,
             worktrees: ScheduledWorktrees::for_schedule(schedule_id),
+            deliveries: deliveries::Deliveries::default(),
         }
     }
 
@@ -427,6 +456,7 @@ impl ScheduleDetailScreen {
         self.online = online;
         self.worktrees.set_online(online);
         if !online {
+            self.deliveries.set_offline();
             self.loading = false;
             self.runs_loading = false;
             self.working = None;
@@ -453,6 +483,7 @@ impl ScheduleDetailScreen {
         effects.extend(self.preview());
         // Read with the rest, so the tab's count is there before the tab is opened.
         effects.extend(self.worktrees.update(scheduled_worktrees::Event::Opened));
+        effects.extend(self.deliveries_effects());
         effects
     }
 
@@ -633,6 +664,26 @@ impl ScheduleDetailScreen {
                 self.tab = tab;
                 Vec::new()
             }
+            Event::Input(ScheduleDetailInput::SelectDelivery { id }) => {
+                self.select_delivery(&id);
+                Vec::new()
+            }
+            Event::DeliveriesLoaded { rows } => {
+                self.deliveries_loaded(rows);
+                Vec::new()
+            }
+            Event::DeliveriesFailed { failure } => {
+                self.deliveries_failed(&failure);
+                Vec::new()
+            }
+            Event::DeliveriesChanged { schedule_id } => {
+                if schedule_id == self.schedule_id {
+                    // Its run changed too, and a new one may be past the loaded page.
+                    self.load()
+                } else {
+                    Vec::new()
+                }
+            }
             Event::Input(ScheduleDetailInput::Worktrees { input }) => self
                 .worktrees
                 .update(scheduled_worktrees::Event::Input(input)),
@@ -749,6 +800,7 @@ impl ScheduleDetailScreen {
             runs_warning: self.runs_warning(block.as_deref()),
             prompt_tab: self.prompt_tab(block.as_deref()),
             worktrees_tab: worktrees::tab_view(&self.worktrees, draft, self.online, now),
+            deliveries_tab: self.deliveries_tab(now),
             inspector: self.inspector(cx, now),
             inspector_open: true,
             confirming_delete: self.confirming_delete,
@@ -974,6 +1026,7 @@ impl ScheduleDetailScreen {
     fn tabs(&self) -> Vec<UnderlineTabView> {
         ScheduleDetailTab::ALL
             .into_iter()
+            .filter(|tab| *tab != ScheduleDetailTab::Deliveries || self.is_webhook())
             .map(|tab| {
                 let selected = tab == self.tab;
                 match tab {
@@ -992,6 +1045,13 @@ impl ScheduleDetailScreen {
                         self.worktrees.is_loaded().then(|| {
                             u32::try_from(self.worktrees.rows().len()).unwrap_or(u32::MAX)
                         }),
+                        selected,
+                    ),
+                    ScheduleDetailTab::Deliveries => UnderlineTabView::new(
+                        tab.label(),
+                        self.deliveries
+                            .loaded
+                            .then(|| u32::try_from(self.deliveries.rows.len()).unwrap_or(u32::MAX)),
                         selected,
                     ),
                     ScheduleDetailTab::Prompt => UnderlineTabView::new(tab.label(), None, selected),
@@ -1296,7 +1356,7 @@ pub(crate) fn timeout_label(minutes: u32) -> String {
 pub(crate) const fn trigger_tone(trigger: ScheduleRunTrigger) -> Tone {
     match trigger {
         ScheduleRunTrigger::Schedule => Tone::Neutral,
-        ScheduleRunTrigger::RunNow => Tone::Active,
+        ScheduleRunTrigger::RunNow | ScheduleRunTrigger::Webhook => Tone::Active,
         ScheduleRunTrigger::CatchUp | ScheduleRunTrigger::Resume => Tone::Warning,
     }
 }

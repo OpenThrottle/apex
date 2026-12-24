@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT token_hash, relay_endpoint_id FROM webhook_revocations\n             ORDER BY created_at, token_hash",
+  "describe": {
+    "columns": [
+      {
+        "name": "token_hash",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "webhook_revocations",
+            "name": "token_hash"
+          }
+        }
+      },
+      {
+        "name": "relay_endpoint_id",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "webhook_revocations",
+            "name": "relay_endpoint_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "89b5118ab8a08bf78fb5b20578bbf4130f1c04f70d262bfeb79063ea9a2bb822"
+}

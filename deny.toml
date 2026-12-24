@@ -5,6 +5,10 @@ all-features = true
 
 [advisories]
 yanked = "deny"
+# curve25519-dalek (ot-webhook-wire's Ed25519 and X25519): the AVX-512 backend miscomputes, but only on
+# a nightly build with that backend turned on, which no apex build is, and the Worker is wasm32. The
+# advisory lists no fixed version (plan 01a2a1b8).
+ignore = ["RUSTSEC-2026-0620"]
 
 [licenses]
 # Permissive licences compatible with shipping apex under Apache-2.0.

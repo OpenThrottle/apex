@@ -34,7 +34,8 @@ use ot_app_core::domain::{
     ChatAccess, ChatSort, Destination, DevicePreset, FeedbackKind, FindPieceKind, HideReason,
     IntervalUnit, IssuePriorityRank, IssueSort, IssueStateFilter, MisfirePolicy, PermissionChoice,
     PlanSort, PullRequestChecksState, PullRequestSort, PullRequestSortOrder,
-    PullRequestStateFilter, UsageRange, Weekday, WhenBusy,
+    PullRequestStateFilter, UsageRange, WebhookOperator, WebhookPreset, WebhookSource, Weekday,
+    WhenBusy,
 };
 use ot_app_core::driver::{self, Controller, Demo, Options, Source, ViewSink};
 use ot_app_core::feedback::{FeedbackInput, FeedbackSheetView};
@@ -120,29 +121,30 @@ use ot_app_core::{
     RepositorySkillsView, RepositoryTab, RepositoryTabView, RouteToolbarView, RowAction,
     RowActionView, RowDetail, RowDetailOptionView, RowDetailsView, RuleScopeView, RunBannerView,
     RunConfigView, RunRowView, RunView, ScheduleAccessChoiceView, ScheduleAdditionalRepositoryView,
-    ScheduleChoiceView, ScheduleDeleteConfirmView, ScheduleDestinationChoiceView,
-    ScheduleDetailInput, ScheduleDetailTab, ScheduleDetailView, ScheduleEditorView,
-    ScheduleExample, ScheduleExampleView, ScheduleGrantedView, ScheduleGroupView,
-    ScheduleHistoryCellView, ScheduleInspectorSectionView, ScheduleKind, ScheduleKindChoiceView,
-    ScheduleMentionedFileView, ScheduleNoteView, SchedulePromptView, ScheduleRowView,
-    ScheduleRunRowView, ScheduleRunsEmptyView, ScheduleRunsWarningView, ScheduleScopeView,
-    ScheduleWhenBusyChoiceView, ScheduleWorkspaceChoiceView, ScheduleWorktreeConfirmView,
-    ScheduleWorktreeRowView, ScheduleWorktreesTabView, ScheduledEmptyKind, ScheduledEmptyView,
-    ScheduledFilterChoiceView, ScheduledFilterKind, ScheduledFilterView, ScheduledGroup,
-    ScheduledGroupBy, ScheduledGroupChoiceView, ScheduledInput, ScheduledSort,
-    ScheduledSortChoiceView, ScheduledTab, ScheduledView, ScheduledWorktreeGroupView,
-    ScheduledWorktreeInput, ScheduledWorktreeRowView, ScheduledWorktreesView, ScopedChatsView,
-    ScreenProblem, ScreenView, SearchGroupView, SearchHitView, SearchView, SegmentView,
-    SessionActionView, SessionCommand, SessionDividerKind, SessionDividerView, SessionView,
-    SettingsGroup, SettingsGroupEntry, SettingsPage, SettingsPageEntry, SettingsReveal,
-    SettingsView, SetupCell, SetupCellView, SideChatOfView, SkillActivityView, SkillAgentBadgeView,
-    SkillAgentCountView, SkillAgentUsageView, SkillAttentionView, SkillCallRowView,
-    SkillCallsTabView, SkillCallsView, SkillChartView, SkillChip, SkillChipChoiceView,
-    SkillChipView, SkillChoiceBlockView, SkillCompareView, SkillComparedFileView, SkillContentKind,
-    SkillContentView, SkillCopyDifferenceView, SkillCountView, SkillDayBarView,
-    SkillDaySegmentView, SkillFieldView, SkillFileRowView, SkillFileView, SkillFlagView,
-    SkillGroupKind, SkillGroupView, SkillInsertView, SkillLegendView, SkillLibraryGroupBy,
-    SkillLibraryGroupChoiceView, SkillLibraryGroupView, SkillLibraryInput,
+    ScheduleChoiceView, ScheduleDeleteConfirmView, ScheduleDeliveriesTabView,
+    ScheduleDeliveryDetailView, ScheduleDeliveryHeaderView, ScheduleDeliveryRowView,
+    ScheduleDestinationChoiceView, ScheduleDetailInput, ScheduleDetailTab, ScheduleDetailView,
+    ScheduleEditorView, ScheduleExample, ScheduleExampleView, ScheduleGrantedView,
+    ScheduleGroupView, ScheduleHistoryCellView, ScheduleInspectorSectionView, ScheduleKind,
+    ScheduleKindChoiceView, ScheduleMentionedFileView, ScheduleNoteView, SchedulePromptView,
+    ScheduleRowView, ScheduleRunRowView, ScheduleRunsEmptyView, ScheduleRunsWarningView,
+    ScheduleScopeView, ScheduleWhenBusyChoiceView, ScheduleWorkspaceChoiceView,
+    ScheduleWorktreeConfirmView, ScheduleWorktreeRowView, ScheduleWorktreesTabView,
+    ScheduledEmptyKind, ScheduledEmptyView, ScheduledFilterChoiceView, ScheduledFilterKind,
+    ScheduledFilterView, ScheduledGroup, ScheduledGroupBy, ScheduledGroupChoiceView,
+    ScheduledInput, ScheduledSort, ScheduledSortChoiceView, ScheduledTab, ScheduledView,
+    ScheduledWorktreeGroupView, ScheduledWorktreeInput, ScheduledWorktreeRowView,
+    ScheduledWorktreesView, ScopedChatsView, ScreenProblem, ScreenView, SearchGroupView,
+    SearchHitView, SearchView, SegmentView, SessionActionView, SessionCommand, SessionDividerKind,
+    SessionDividerView, SessionView, SettingsGroup, SettingsGroupEntry, SettingsPage,
+    SettingsPageEntry, SettingsReveal, SettingsView, SetupCell, SetupCellView, SideChatOfView,
+    SkillActivityView, SkillAgentBadgeView, SkillAgentCountView, SkillAgentUsageView,
+    SkillAttentionView, SkillCallRowView, SkillCallsTabView, SkillCallsView, SkillChartView,
+    SkillChip, SkillChipChoiceView, SkillChipView, SkillChoiceBlockView, SkillCompareView,
+    SkillComparedFileView, SkillContentKind, SkillContentView, SkillCopyDifferenceView,
+    SkillCountView, SkillDayBarView, SkillDaySegmentView, SkillFieldView, SkillFileRowView,
+    SkillFileView, SkillFlagView, SkillGroupKind, SkillGroupView, SkillInsertView, SkillLegendView,
+    SkillLibraryGroupBy, SkillLibraryGroupChoiceView, SkillLibraryGroupView, SkillLibraryInput,
     SkillLibraryInspectorView, SkillLibraryRowView, SkillLibrarySort, SkillLibrarySortChoiceView,
     SkillLibraryTab, SkillLibraryTabView, SkillLibraryView, SkillLocationView, SkillModeChoiceView,
     SkillOutcomeRowView, SkillPageInspectorView, SkillPageMetaView, SkillPageTab, SkillPageTabView,
@@ -165,7 +167,9 @@ use ot_app_core::{
     UsageBreakdownChoiceView, UsageBreakdownRowView, UsageChartTooltipView, UsageCostLegendView,
     UsageCostTooltipView, UsageHoverStep, UsageMetric, UsageMetricChoiceView, UsageProviderRowView,
     UsageRangeChoiceView, UsageScreenView, UsageTileView, UsageTooltipRowView, UsageView,
-    WaitingView, WakeView, WeekdayChipView, WidthClass, WindowTabInput, WorktreeAdvancedView,
+    WaitingView, WakeView, WebhookConditionView, WebhookEditorView, WebhookInput, WebhookRelayView,
+    WebhookRevealView, WebhookRotateConfirmView, WebhookRotation, WebhookSenderNoticeView,
+    WebhookTestView, WeekdayChipView, WidthClass, WindowTabInput, WorktreeAdvancedView,
     WorktreeChoiceOptionView, WorktreeChoiceView, WorktreeCleanNowView, WorktreeCleanupLogRowView,
     WorktreeCleanupLogView, WorktreeField, WorktreeFieldInfo, WorktreeGroup, WorktreeInactiveView,
     WorktreeInput, WorktreePreviewRowView, WorktreePreviewView, WorktreeScopeGroupView,
@@ -2944,6 +2948,13 @@ pub enum Intent {
     SetScheduleKind {
         kind: ScheduleKind,
     },
+    ScheduleWebhook {
+        input: WebhookInput,
+    },
+    SetWebhookRelayUrl {
+        url: String,
+    },
+    DismissWebhookGap,
     SetScheduleTime {
         time: String,
     },
@@ -2975,6 +2986,9 @@ pub enum Intent {
         minutes: String,
     },
     SetScheduleNotifyOnSuccess {
+        enabled: bool,
+    },
+    SetScheduleCompactBetweenRuns {
         enabled: bool,
     },
     SetScheduleAllowedCommands {
@@ -3043,6 +3057,7 @@ pub enum ScheduleKind {
     Once,
     Interval,
     Cron,
+    Webhook,
 }
 
 #[uniffi::remote(Record)]
@@ -3258,6 +3273,7 @@ pub enum ScheduleDetailTab {
     Runs,
     Prompt,
     Worktrees,
+    Deliveries,
 }
 
 #[uniffi::remote(Enum)]
@@ -3266,6 +3282,7 @@ pub enum ScheduleDetailInput {
     Worktrees { input: ScheduledWorktreeInput },
     OpenWorktreeTerminal { checkout_id: String },
     RevealWorktree { checkout_id: String },
+    SelectDelivery { id: String },
 }
 
 #[uniffi::remote(Record)]
@@ -3367,6 +3384,7 @@ pub struct ScheduleDetailView {
     pub runs_warning: Option<ScheduleRunsWarningView>,
     pub prompt_tab: SchedulePromptView,
     pub worktrees_tab: ScheduleWorktreesTabView,
+    pub deliveries_tab: Option<ScheduleDeliveriesTabView>,
     pub inspector: Vec<ScheduleInspectorSectionView>,
     pub inspector_open: bool,
     pub enabled: bool,
@@ -3520,6 +3538,7 @@ pub struct ScheduleEditorView {
     pub destination_choices: Vec<ScheduleDestinationChoiceView>,
     pub destination_error: Option<String>,
     pub when_busy_choices: Vec<ScheduleWhenBusyChoiceView>,
+    pub compact_between_runs: Option<bool>,
     pub projects: Vec<ProjectChoiceView>,
     pub no_project_selected: bool,
     pub repositories: Vec<RepositoryChoiceView>,
@@ -3542,6 +3561,7 @@ pub struct ScheduleEditorView {
     pub access_warning: Option<String>,
     pub kinds: Vec<ScheduleKindChoiceView>,
     pub kind: ScheduleKind,
+    pub webhook: Option<WebhookEditorView>,
     pub time: String,
     pub weekdays: Vec<WeekdayChipView>,
     pub once_date: String,
@@ -10398,6 +10418,201 @@ pub struct PhoneAccessView {
     pub explanation: String,
 }
 
+#[uniffi::remote(Enum)]
+pub enum WebhookPreset {
+    Generic,
+    Github,
+}
+
+#[uniffi::remote(Enum)]
+pub enum WebhookSource {
+    Header,
+    Body,
+}
+
+#[uniffi::remote(Enum)]
+pub enum WebhookOperator {
+    Equals,
+    Contains,
+    Exists,
+}
+
+#[uniffi::remote(Enum)]
+pub enum WebhookRotation {
+    Token,
+    Secret,
+}
+
+#[uniffi::remote(Enum)]
+pub enum WebhookInput {
+    PresetSelected(WebhookPreset),
+    ToleranceChanged(String),
+    ConditionAdded,
+    ConditionRemoved(u32),
+    ConditionSourceSelected {
+        index: u32,
+        source: WebhookSource,
+    },
+    ConditionPathChanged {
+        index: u32,
+        path: String,
+    },
+    ConditionOperatorSelected {
+        index: u32,
+        operator: WebhookOperator,
+    },
+    ConditionValueChanged {
+        index: u32,
+        value: String,
+    },
+    DedupeSourceSelected(Option<WebhookSource>),
+    DedupePathChanged(String),
+    CoalesceChanged(String),
+    PerMinuteChanged(String),
+    PerHourChanged(String),
+    TestPayloadChanged(String),
+    TestHeadersChanged(String),
+    TestTapped,
+    RotateTapped(WebhookRotation),
+    RotateCancelled,
+    RotateConfirmed,
+    RevealDismissed,
+    SenderNoticeDismissed,
+}
+
+#[uniffi::remote(Record)]
+pub struct WebhookConditionView {
+    pub index: u32,
+    pub sources: Vec<ChoiceView>,
+    pub path: String,
+    pub path_placeholder: String,
+    pub operators: Vec<ChoiceView>,
+    pub value: String,
+    pub shows_value: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct WebhookRevealView {
+    pub title: String,
+    pub url: Option<String>,
+    pub secret: Option<String>,
+    pub note: String,
+    pub done_label: String,
+}
+
+#[uniffi::remote(Record)]
+pub struct WebhookSenderNoticeView {
+    pub message: String,
+    pub url: Option<String>,
+    pub secret: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct WebhookRotateConfirmView {
+    pub rotation: WebhookRotation,
+    pub message: String,
+    pub confirm_label: String,
+}
+
+#[uniffi::remote(Record)]
+pub struct WebhookTestView {
+    pub payload: String,
+    pub headers: String,
+    pub can_test: bool,
+    pub disabled_reason: Option<String>,
+    pub testing: bool,
+    pub verdict: Option<String>,
+    pub verdict_tone: Tone,
+    pub prompt: Option<String>,
+    pub error: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct WebhookEditorView {
+    pub presets: Vec<ChoiceView>,
+    pub preset_note: String,
+    pub tolerance: String,
+    pub tolerance_applies: bool,
+    pub conditions: Vec<WebhookConditionView>,
+    pub can_add_condition: bool,
+    pub conditions_note: String,
+    pub dedupe_sources: Vec<ChoiceView>,
+    pub dedupe_path: String,
+    pub dedupe_note: String,
+    pub coalesce: String,
+    pub per_minute: String,
+    pub per_hour: String,
+    pub config_error: Option<String>,
+    pub template_hint: String,
+    pub endpoint_note: String,
+    pub relay_status: String,
+    pub relay_tone: Tone,
+    pub reveal: Option<WebhookRevealView>,
+    pub sender_notice: Option<WebhookSenderNoticeView>,
+    pub can_rotate: bool,
+    pub rotate_disabled_reason: Option<String>,
+    pub rotating: bool,
+    pub rotate_confirm: Option<WebhookRotateConfirmView>,
+    pub test: WebhookTestView,
+    pub error: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct ScheduleDeliveryRowView {
+    pub id: String,
+    pub when_label: String,
+    pub when_ms: i64,
+    pub outcome_label: String,
+    pub tone: Tone,
+    pub reason: Option<String>,
+    pub selected: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct ScheduleDeliveryHeaderView {
+    pub name: String,
+    pub value: String,
+}
+
+#[uniffi::remote(Record)]
+pub struct ScheduleDeliveryDetailView {
+    pub outcome_label: String,
+    pub tone: Tone,
+    pub reason: Option<String>,
+    pub received_label: String,
+    pub headers: Vec<ScheduleDeliveryHeaderView>,
+    pub payload: Option<String>,
+    pub payload_note: Option<String>,
+    pub prompt: Option<String>,
+    pub prompt_note: Option<String>,
+    pub chat_id: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct ScheduleDeliveriesTabView {
+    pub rows: Vec<ScheduleDeliveryRowView>,
+    pub detail: Option<ScheduleDeliveryDetailView>,
+    pub loading: bool,
+    pub empty_message: Option<String>,
+    pub error: Option<String>,
+    pub note: String,
+}
+
+#[uniffi::remote(Record)]
+pub struct WebhookRelayView {
+    pub status: String,
+    pub tone: Tone,
+    pub url: String,
+    pub default_url: bool,
+    pub account: Option<String>,
+    pub gap: Option<String>,
+    pub can_change: bool,
+    pub change_disabled_reason: Option<String>,
+    pub busy: bool,
+    pub error: Option<String>,
+    pub explanation: String,
+}
+
 #[uniffi::remote(Record)]
 pub struct RelayView {
     pub enabled: bool,
@@ -10537,6 +10752,7 @@ pub struct SettingsView {
     pub environment: Option<EnvironmentView>,
     pub phone_access: Option<PhoneAccessView>,
     pub relay: Option<RelayView>,
+    pub webhook_relay: Option<WebhookRelayView>,
     pub permissions: Option<PermissionsView>,
     pub wake: Option<WakeView>,
     pub notifications: Option<NotificationsView>,

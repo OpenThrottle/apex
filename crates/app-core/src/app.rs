@@ -750,6 +750,12 @@ pub enum Intent {
     SetRelayUrl {
         url: String,
     },
+    /// On settings › Scheduled runs: save the webhook relay's address (empty: the default).
+    SetWebhookRelayUrl {
+        url: String,
+    },
+    /// On settings › Scheduled runs: dismiss the notice that webhook deliveries were lost.
+    DismissWebhookGap,
     /// On settings › Agents: add a folder to `extra_path` (the daemon checks it is an absolute directory).
     AddExtraPath {
         folder: String,
@@ -2021,6 +2027,11 @@ pub enum Intent {
     SetScheduleKind {
         kind: ScheduleKind,
     },
+    /// The editor's webhook fields and actions (plan 01a2a1b8): filters, caps, the sample
+    /// preview, rotate (behind a confirm) and the reveal's Done.
+    ScheduleWebhook {
+        input: crate::schedule_editor::WebhookInput,
+    },
     /// At a time: `HH:MM`.
     SetScheduleTime {
         time: String,
@@ -2058,6 +2069,10 @@ pub enum Intent {
     },
     /// The editor's "notify when a run completes" switch (saved with the rest).
     SetScheduleNotifyOnSuccess {
+        enabled: bool,
+    },
+    /// The editor's "compact between runs" switch (saved with the rest).
+    SetScheduleCompactBetweenRuns {
         enabled: bool,
     },
     /// The editor's allowed commands, one per line, as typed (saved with the rest).
@@ -6132,6 +6147,12 @@ impl App {
             Intent::SetRelayUrl { url } => {
                 self.settings.update(settings::Event::RelayUrlSaved { url })
             }
+            Intent::SetWebhookRelayUrl { url } => self
+                .settings
+                .update(settings::Event::WebhookRelayUrlSaved { url }),
+            Intent::DismissWebhookGap => self
+                .settings
+                .update(settings::Event::WebhookRelayGapDismissed),
             Intent::AddExtraPath { folder } => self
                 .settings
                 .update(settings::Event::ExtraPathAddTapped { folder }),

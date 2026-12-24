@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE webhook_relay_account SET\n                 last_pull_at = ?1,\n                 gap_expired = gap_expired + MAX(?2 - expired_seen, 0),\n                 gap_dropped = gap_dropped + MAX(?3 - dropped_seen, 0),\n                 gap_at = CASE WHEN ?2 > expired_seen OR ?3 > dropped_seen THEN ?1 ELSE gap_at END,\n                 expired_seen = ?2,\n                 dropped_seen = ?3\n             WHERE id = 1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "571282e04dba89ca37c5d094f1a9db56ebb60cb8a5c1ecc24994465ec97155f0"
+}

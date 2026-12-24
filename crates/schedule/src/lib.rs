@@ -22,5 +22,6 @@ pub use resume::{
 };
 pub use validate::{
     MAX_ALLOWED_COMMAND_CHARS, MAX_ALLOWED_COMMANDS, MAX_INTERVAL_MINUTES, MAX_TIMEOUT_MINUTES,
-    MIN_INTERVAL_MINUTES, check_access, check_allowed_commands, validate, validate_draft,
+    MIN_INTERVAL_MINUTES, check_access, check_allowed_commands, effective_access, validate,
+    validate_draft,
 };

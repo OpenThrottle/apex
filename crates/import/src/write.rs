@@ -1440,8 +1440,9 @@ async fn chats(
 /// - The workspace is v1's `repository_checkout_id`, as the v2 checkout it became and that
 ///   checkout's repository. A job with no checkout (only the deprecated `cwd`, or nothing), or
 ///   whose checkout was not imported, is skipped and says why: a schedule needs a repository.
-/// - Jobs soft-deleted in v1 are skipped. Webhook triggers are not imported (D1); the summary
-///   counts the jobs that had one.
+/// - Jobs soft-deleted in v1 are skipped. A job with a webhook trigger imports as a `webhook`
+///   schedule, disabled, its settings kept in `schedule_webhook_imports` (never v1's token or
+///   secret); enabling it issues a new URL and secret.
 /// - Runs are history only: no chat or turn is invented (`chat_id` and `turn_id` are NULL). The
 ///   status maps as in [`schedule::run_status`]; a run still `queued` or `running` in v1 becomes
 ///   `INTERRUPTED`. `resume` and `webhook` triggers become `schedule`.
@@ -1459,6 +1460,7 @@ async fn scheduled_jobs(
     );
     let mut imported: HashSet<&str> = HashSet::new();
     let (mut created, mut updated, mut unmapped, mut webhooks) = (0usize, 0usize, 0usize, 0usize);
+    let (mut dropped_filters, mut custom_presets) = (0usize, 0usize);
     let mut bad_zones = 0usize;
     let mut was_enabled = 0usize;
 
@@ -1470,9 +1472,6 @@ async fn scheduled_jobs(
         if job.id.parse::<ot_store::domain::ScheduleId>().is_err() {
             jobs.skip("id is not a UUID");
             continue;
-        }
-        if job.has_webhook {
-            webhooks += 1;
         }
         let Some(v1_checkout) = job.repository_checkout_id.as_deref() else {
             jobs.skip(if job.cwd.as_deref().is_some_and(|cwd| !cwd.is_empty()) {
@@ -1496,9 +1495,22 @@ async fn scheduled_jobs(
             continue;
         };
 
-        let mapped = schedule::map_job(job);
+        let webhook = job.webhook.as_ref().map(schedule::map_webhook);
+        let mapped = match &webhook {
+            // A webhook trigger replaces the clock: the schedule is a webhook schedule.
+            Some(_) => schedule::Mapped {
+                spec: ot_store::domain::ScheduleSpec::Webhook,
+                imported: None,
+            },
+            None => schedule::map_job(job),
+        };
         if mapped.imported.is_some() {
             unmapped += 1;
+        }
+        if let Some(webhook) = &webhook {
+            webhooks += 1;
+            dropped_filters += webhook.dropped_filters;
+            custom_presets += usize::from(webhook.custom_preset);
         }
         let mut timezone = job
             .timezone
@@ -1571,6 +1583,21 @@ async fn scheduled_jobs(
         .execute(&mut *conn)
         .await
         .with_context(|| format!("schedule {}", job.id))?;
+        if let Some(webhook) = &webhook {
+            // Settings only: v1's token and secret are never imported. Enabling the schedule
+            // issues a new relay URL and secret.
+            let schedule_id = job.id.parse::<ot_store::domain::ScheduleId>()?;
+            sqlx::query(
+                "INSERT INTO schedule_webhook_imports (schedule_id, config) VALUES (?1, ?2)
+                 ON CONFLICT (schedule_id) DO UPDATE SET config = excluded.config
+                 WHERE NOT EXISTS (SELECT 1 FROM schedule_webhooks WHERE schedule_id = ?1)",
+            )
+            .bind(schedule_id.to_string())
+            .bind(serde_json::to_string(&webhook.config).context("serialising a webhook config")?)
+            .execute(&mut *conn)
+            .await
+            .with_context(|| format!("webhook settings of schedule {}", job.id))?;
+        }
         jobs.imported += 1;
         if existed {
             updated += 1;
@@ -1670,7 +1697,17 @@ async fn scheduled_jobs(
     }
     if webhooks > 0 {
         jobs.warnings.push(format!(
-            "{webhooks} jobs have a webhook trigger in v1; webhooks are not imported (the schedule is, without the trigger)"
+            "{webhooks} jobs have a webhook trigger in v1; they imported as webhook schedules, disabled, with their preset, filters, dedupe, coalescing and rate cap. v1's URL token and secret are never imported: enabling a schedule in apex issues a new relay URL and secret to paste into its sender"
+        ));
+    }
+    if dropped_filters > 0 {
+        jobs.warnings.push(format!(
+            "{dropped_filters} webhook filters use an operator apex has no counterpart for (not equals, prefix, several values, not exists) and were left out; review each webhook schedule's filters before enabling it"
+        ));
+    }
+    if custom_presets > 0 {
+        jobs.warnings.push(format!(
+            "{custom_presets} webhook triggers used v1's custom signature preset; they imported as generic (HMAC-SHA256 over timestamp.body)"
         ));
     }
     if bad_zones > 0 {

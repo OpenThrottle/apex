@@ -84,6 +84,8 @@ mod task_usage;
 mod tasks;
 mod usage;
 mod visuals;
+mod webhook_relay;
+mod webhooks;
 pub use visuals::VisualCall;
 mod worktree_commands;
 mod worktree_reap;
@@ -132,6 +134,8 @@ pub use search::{DirtyEntity, SearchText};
 pub use skill_usage::{SkillCallPageKey, SkillCallsPage, SkillEventsAdded, SkillUsageOf};
 pub use task_reviews::RecordedCommit;
 pub use task_time::{DEFAULT_TASK_MS, MAX_TASK_TIME_RUNS, MIN_TASK_TIME_RUNS};
+pub use webhook_relay::{InboxDelivery, NewInboxDelivery, WebhookRelayAccount};
+pub use webhooks::{NewWebhookEndpoint, WebhookRevocation};
 pub use worktree_reap::{CheckoutSlotState, CheckoutUsage};
 
 /// How many unread events a slow subscriber may fall behind by before it misses some.

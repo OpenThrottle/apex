@@ -66,6 +66,11 @@ pub(crate) const LAYERS: &[(&str, &[&str])] = &[
     // The relay's wire format and a splice's caps (plan 01a2a1cb, R2): framing and bookkeeping, no IO and
     // no crypto. The Worker, otd and the tests share it, so it uses no workspace crate.
     ("ot-relay-wire", &[]),
+    // The webhook relay's wire types, signed requests, sealed box and mailbox logic behind a storage
+    // trait (plan 01a2a1b8, W3): no IO, no clock. Shared by the Worker, otd and the tests.
+    ("ot-webhook-wire", &["ot-relay-wire"]),
+    // Webhook intake as pure functions (plan 01a2a1b8, W8): the HMAC check and the safe prompt.
+    ("ot-webhook", &["ot-domain"]),
     // The dedicated browser profile (plan 01a25310): finds an installed Chromium-family browser and owns
     // the one process per profile folder. A leaf; it never reads the profile's cookies or tokens.
     ("ot-browser", &[]),
@@ -141,6 +146,10 @@ pub(crate) const LAYERS: &[(&str, &[&str])] = &[
             "ot-ssh",
             // The relay route: framing and caps shared with the Worker (plan 01a2a1cb, R2).
             "ot-relay-wire",
+            // The webhook relay client: signed requests and the sealed box (plan 01a2a1b8, W4 to W6).
+            "ot-webhook-wire",
+            // Signature check and prompt rendering for a webhook delivery (plan 01a2a1b8, W8).
+            "ot-webhook",
             "ot-browser",
             "ot-cookie-import",
             "ot-issues",

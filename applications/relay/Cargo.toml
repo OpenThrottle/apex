@@ -1,6 +1,6 @@
 # The relay Worker (plan 01a2a1cb, R2). It builds for wasm32 with `worker-build`, and is its own
 # workspace, so the native gate (`cargo xtask ci`) never needs the wasm target or wrangler. Its
-# logic (framing, caps, expiry) is `ot-relay-wire`, which the gate does test.
+# logic (framing, caps, expiry) is `ot-relay-wire` and `ot-webhook-wire`, which the gate does test.
 [workspace]
 
 [package]
@@ -16,6 +16,9 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 ot-relay-wire = { path = "../../crates/relay-wire" }
+ot-webhook-wire = { path = "../../crates/webhook-wire" }
+base64 = "0.22"
+serde = { version = "1", features = ["derive"] }
 worker = { version = "0.6" }
 futures-util = { version = "0.3", default-features = false }
 serde_json = "1"

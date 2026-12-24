@@ -392,6 +392,11 @@ impl AgentDriver for ClaudeDriver {
         "claude"
     }
 
+    /// Anthropic's prompt caching docs: the cache lasts 5 minutes from its last use (the default; the 1 hour option is not what Claude Code's CLI sets).
+    fn prompt_cache_lifetime(&self) -> Option<std::time::Duration> {
+        Some(std::time::Duration::from_secs(300))
+    }
+
     fn capabilities(&self) -> DriverCapabilities {
         let model = |id: &str, name: &str| ModelOption {
             id: id.to_owned(),

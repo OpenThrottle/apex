@@ -472,6 +472,17 @@ pub enum Effect {
     SetRelay {
         update: ot_client::RelayUpdate,
     },
+    /// Read the webhook relay setting and connection (`webhookRelay.get`).
+    LoadWebhookRelay,
+    /// Change the webhook relay's address (`webhookRelay.set`).
+    SetWebhookRelay {
+        update: ot_client::WebhookRelayUpdate,
+    },
+    /// Dismiss the relay's gap notice, or one schedule's sender-update notice
+    /// (`webhookRelay.dismiss`). Answered as a relay status either way.
+    DismissWebhookRelay {
+        schedule_id: Option<ScheduleId>,
+    },
     /// Read the embedding model's state (`model.status`).
     LoadModelStatus,
     /// Download the embedding model (`model.fetch`), then follow it.
@@ -1968,6 +1979,33 @@ pub enum Effect {
         schedule_id: ScheduleId,
         spec: ScheduleSpec,
         timezone: String,
+    },
+    /// A webhook schedule's endpoint and the relay's state for the editor (`scheduling.webhook`
+    /// and `webhookRelay.get`); the endpoint only for a saved schedule.
+    LoadWebhookEditor {
+        schedule_id: Option<ScheduleId>,
+    },
+    /// Rotate a webhook schedule's URL token or HMAC secret (`scheduling.rotateWebhook*`).
+    RotateWebhook {
+        schedule_id: ScheduleId,
+        rotation: crate::schedule_editor::WebhookRotation,
+    },
+    /// Render a sample request through the schedule's filters and template
+    /// (`scheduling.testDelivery`); `generation` is echoed so a stale answer is dropped.
+    TestWebhookDelivery {
+        schedule_id: ScheduleId,
+        headers: Vec<(String, String)>,
+        payload: String,
+        generation: u64,
+    },
+    /// Read a webhook schedule's deliveries (`scheduling.deliveries`).
+    LoadDeliveries {
+        schedule_id: ScheduleId,
+    },
+    /// Follow a webhook schedule's deliveries (`scheduling.subscribeDeliveries`), replacing any
+    /// earlier follow; each change is a [`crate::schedule_detail::Event::DeliveriesChanged`].
+    SubscribeDeliveries {
+        schedule_id: ScheduleId,
     },
     /// Create or update a schedule (and, for an update, switch it on or off).
     SaveSchedule {

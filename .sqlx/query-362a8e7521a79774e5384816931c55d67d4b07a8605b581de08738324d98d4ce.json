@@ -1,0 +1,74 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT relay_endpoint_id, token_hash, secret_ref, config, rotated_at\n             FROM schedule_webhooks WHERE schedule_id = ?1",
+  "describe": {
+    "columns": [
+      {
+        "name": "relay_endpoint_id",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "schedule_webhooks",
+            "name": "relay_endpoint_id"
+          }
+        }
+      },
+      {
+        "name": "token_hash",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "schedule_webhooks",
+            "name": "token_hash"
+          }
+        }
+      },
+      {
+        "name": "secret_ref",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "schedule_webhooks",
+            "name": "secret_ref"
+          }
+        }
+      },
+      {
+        "name": "config",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "schedule_webhooks",
+            "name": "config"
+          }
+        }
+      },
+      {
+        "name": "rotated_at",
+        "ordinal": 4,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "schedule_webhooks",
+            "name": "rotated_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "362a8e7521a79774e5384816931c55d67d4b07a8605b581de08738324d98d4ce"
+}

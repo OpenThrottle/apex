@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT OR IGNORE INTO webhook_revocations\n                     (token_hash, relay_endpoint_id, created_at) VALUES (?1, ?2, ?3)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "71e264959ca4ac95aa6758724a86222b8a5607bf26e53228b4071583fa7661fc"
+}

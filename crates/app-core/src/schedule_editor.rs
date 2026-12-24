@@ -35,6 +35,14 @@ use crate::projects::RepositoryChoiceView;
 use crate::scheduled::{ScheduleSetup, relative_time};
 use crate::toasts::{RetryTarget, Toast};
 
+mod webhook;
+
+use webhook::WebhookDraft;
+pub use webhook::{
+    WebhookConditionView, WebhookEditorView, WebhookEvent, WebhookInput, WebhookRevealView,
+    WebhookRotateConfirmView, WebhookRotation, WebhookSenderNoticeView, WebhookTestView,
+};
+
 const DEFAULT_TIME: &str = "09:00";
 const DEFAULT_EVERY: &str = "30";
 const DEFAULT_TIMEOUT: &str = "15";
@@ -158,6 +166,9 @@ pub enum ScheduleKind {
     Interval,
     /// A 5-field cron expression, for patterns the others cannot say.
     Cron,
+    /// A delivery to the schedule's relay URL (plan 01a2a1b8). A schedule keeps this kind or the
+    /// clock kinds for its whole life.
+    Webhook,
 }
 
 /// The schedule write of a save.
@@ -170,6 +181,17 @@ pub enum ScheduleSave {
         draft: ScheduleDraft,
         enabled: Option<bool>,
     },
+    /// A new webhook schedule: `scheduling.createWebhook` (its URL and secret come back once).
+    CreateWebhook {
+        new: NewSchedule,
+        webhook: ot_client::domain::WebhookConfig,
+    },
+    UpdateWebhook {
+        id: ScheduleId,
+        draft: ScheduleDraft,
+        webhook: ot_client::domain::WebhookConfig,
+        enabled: Option<bool>,
+    },
 }
 
 /// What can happen to the editor.
@@ -180,6 +202,8 @@ pub enum Event {
     DestinationSelected(Destination),
     /// What a continue-one-thread schedule does when its thread is mid-turn.
     WhenBusySelected(WhenBusy),
+    /// Compact the thread after a run when the next fire would miss the prompt cache.
+    CompactBetweenRunsChanged(bool),
     /// `None`: no project, every repository is offered.
     ProjectSelected(Option<ProjectId>),
     RepositorySelected(RepositoryId),
@@ -233,6 +257,14 @@ pub enum Event {
     Saved {
         item: Box<ScheduleListItem>,
     },
+    /// A webhook schedule was made: the editor stays to show its URL and secret once.
+    WebhookCreated {
+        item: Box<ScheduleListItem>,
+        url: String,
+        secret: String,
+    },
+    /// The webhook fields and actions.
+    Webhook(Box<WebhookEvent>),
     SaveFailed {
         failure: ClientFailure,
     },
@@ -371,6 +403,8 @@ pub struct ScheduleEditorView {
     pub destination_error: Option<String>,
     /// Queue or Steer; empty unless the schedule continues one thread.
     pub when_busy_choices: Vec<ScheduleWhenBusyChoiceView>,
+    /// The "Compact between runs" switch; `None` unless the schedule continues one thread.
+    pub compact_between_runs: Option<bool>,
 
     /// By name; "No project" is `no_project_selected`.
     pub projects: Vec<ProjectChoiceView>,
@@ -404,6 +438,8 @@ pub struct ScheduleEditorView {
 
     pub kinds: Vec<ScheduleKindChoiceView>,
     pub kind: ScheduleKind,
+    /// The webhook fields, while the kind is "On webhook".
+    pub webhook: Option<WebhookEditorView>,
     /// At a time: `HH:MM`, 24-hour.
     pub time: String,
     pub weekdays: Vec<WeekdayChipView>,
@@ -494,6 +530,8 @@ pub struct ScheduleEditorScreen {
     access: ChatAccess,
     destination: Destination,
     when_busy: WhenBusy,
+    compact_between_runs: bool,
+    webhook: WebhookDraft,
     project: Option<ProjectId>,
     repository: Option<RepositoryId>,
     /// More repositories of a new worktree, in the order picked, each with its own base.
@@ -631,6 +669,8 @@ impl ScheduleEditorScreen {
             access: ChatAccess::AutoAcceptEdits,
             destination: Destination::NewChat,
             when_busy: WhenBusy::Queue,
+            compact_between_runs: true,
+            webhook: WebhookDraft::default(),
             project: None,
             repository: None,
             additional: Vec::new(),
@@ -712,6 +752,7 @@ impl ScheduleEditorScreen {
         self.access = draft.access;
         self.destination = draft.destination;
         self.when_busy = draft.when_busy;
+        self.compact_between_runs = draft.compact_between_runs;
         self.repository = Some(draft.workspace.repository_id());
         self.project = self
             .catalog
@@ -770,6 +811,7 @@ impl ScheduleEditorScreen {
                 self.kind = ScheduleKind::Cron;
                 self.cron.clone_from(expression);
             }
+            ScheduleSpec::Webhook => self.kind = ScheduleKind::Webhook,
         }
     }
 
@@ -790,6 +832,7 @@ impl ScheduleEditorScreen {
             self.load(item);
             let mut effects = self.preview_effects();
             effects.extend(self.forms_effects());
+            effects.extend(self.webhook_load_effects());
             return effects;
         }
         Vec::new()
@@ -833,6 +876,7 @@ impl ScheduleEditorScreen {
         let mut effects = self.preview_effects();
         self.forms_asked = None;
         effects.extend(self.forms_effects());
+        effects.extend(self.webhook_load_effects());
         effects
     }
 
@@ -1032,6 +1076,7 @@ impl ScheduleEditorScreen {
                 }),
                 Err(err) => Err(err.to_string()),
             },
+            ScheduleKind::Webhook => Ok(ScheduleSpec::Webhook),
         }
     }
 
@@ -1045,6 +1090,7 @@ impl ScheduleEditorScreen {
             .retain(|field, _| !matches!(field, ScheduleField::Spec | ScheduleField::Timezone));
         let timezone = self.timezone.trim().to_owned();
         match self.spec() {
+            Ok(ScheduleSpec::Webhook) => Vec::new(),
             Ok(spec) if self.online && !timezone.is_empty() => {
                 self.preview_loading = true;
                 vec![Effect::PreviewSchedule {
@@ -1121,6 +1167,7 @@ impl ScheduleEditorScreen {
 
     pub(crate) fn update(&mut self, event: Event) -> Vec<Effect> {
         let mut preview = false;
+        let mut webhook_load = false;
         match event {
             Event::NameChanged(name) => {
                 self.name = name;
@@ -1138,6 +1185,7 @@ impl ScheduleEditorScreen {
                 self.when_busy = when_busy;
                 self.clear(&[ScheduleField::Destination]);
             }
+            Event::CompactBetweenRunsChanged(on) => self.compact_between_runs = on,
             Event::ProjectSelected(project) => {
                 self.project = project;
                 self.clear(&[ScheduleField::Workspace]);
@@ -1220,7 +1268,12 @@ impl ScheduleEditorScreen {
                 self.clear(&[ScheduleField::Access]);
             }
             Event::KindSelected(kind) => {
+                // A saved schedule keeps its family: a webhook one never gets a clock.
+                if self.original.is_some() && (kind == ScheduleKind::Webhook) != self.is_webhook() {
+                    return Vec::new();
+                }
                 self.kind = kind;
+                webhook_load = kind == ScheduleKind::Webhook;
                 preview = true;
             }
             Event::TimeChanged(time) => {
@@ -1330,6 +1383,10 @@ impl ScheduleEditorScreen {
                 self.load(&item);
                 return Vec::new();
             }
+            Event::Webhook(event) => return self.webhook_update(*event),
+            Event::WebhookCreated { item, url, secret } => {
+                return self.webhook_created(&item, url, secret);
+            }
             Event::SaveFailed { failure } => {
                 self.saving = false;
                 return match failure.field {
@@ -1348,6 +1405,9 @@ impl ScheduleEditorScreen {
         }
         self.normalize();
         let mut effects = self.forms_effects();
+        if webhook_load {
+            effects.extend(self.webhook_load_effects());
+        }
         if preview {
             self.field_errors
                 .retain(|field, _| !matches!(field, ScheduleField::Spec | ScheduleField::Timezone));
@@ -1436,6 +1496,7 @@ impl ScheduleEditorScreen {
             } else {
                 WhenBusy::Queue
             },
+            compact_between_runs: self.compact_between_runs,
             workspace,
             spec,
             timezone: self.timezone.trim().to_owned(),
@@ -1491,6 +1552,9 @@ impl ScheduleEditorScreen {
             return Err("The schedule has not loaded".to_owned());
         }
         let draft = self.build()?;
+        if self.is_webhook() {
+            return self.plan_webhook(draft);
+        }
         match (&self.schedule_id, &self.original) {
             (Some(id), Some(original)) => {
                 // A schedule waiting for approval is switched on by approving it, never here.
@@ -1513,6 +1577,41 @@ impl ScheduleEditorScreen {
                 imported_cron: None,
                 idempotency_key: None,
             })),
+        }
+    }
+
+    /// The write of a webhook schedule: its filters and caps go with the draft.
+    fn plan_webhook(&self, draft: ScheduleDraft) -> Result<ScheduleSave, String> {
+        let webhook = self.webhook.config()?;
+        match (&self.schedule_id, &self.original) {
+            (Some(id), Some(original)) => {
+                if self.webhook.needs_info() {
+                    return Err("Loading the webhook settings…".to_owned());
+                }
+                let pending = original.schedule.approval_state == ApprovalState::Pending;
+                let enabled =
+                    (!pending && original.schedule.enabled != self.enabled).then_some(self.enabled);
+                if draft == original.schedule.draft && enabled.is_none() && !self.webhook.changed()
+                {
+                    return Err("No changes to save".to_owned());
+                }
+                Ok(ScheduleSave::UpdateWebhook {
+                    id: *id,
+                    draft,
+                    webhook,
+                    enabled,
+                })
+            }
+            _ => Ok(ScheduleSave::CreateWebhook {
+                new: NewSchedule {
+                    id: None,
+                    draft,
+                    enabled: self.enabled,
+                    imported_cron: None,
+                    idempotency_key: None,
+                },
+                webhook,
+            }),
         }
     }
 
@@ -1677,6 +1776,8 @@ impl ScheduleEditorScreen {
             )
             .collect(),
             destination_error: self.error_of(ScheduleField::Destination),
+            compact_between_runs: (self.destination == Destination::Chat)
+                .then_some(self.compact_between_runs),
             when_busy_choices: if self.destination == Destination::Chat {
                 [
                     (
@@ -1765,14 +1866,20 @@ impl ScheduleEditorScreen {
                 (ScheduleKind::Interval, "Every"),
                 (ScheduleKind::Once, "Once"),
                 (ScheduleKind::Cron, "Cron"),
+                (ScheduleKind::Webhook, "On webhook"),
             ]
             .into_iter()
+            // A saved schedule keeps its family: clock kinds or webhook, never a change between.
+            .filter(|(kind, _)| {
+                self.original.is_none() || (*kind == ScheduleKind::Webhook) == self.is_webhook()
+            })
             .map(|(kind, label)| ScheduleKindChoiceView {
                 kind,
                 label: label.to_owned(),
                 selected: self.kind == kind,
             })
             .collect(),
+            webhook: self.webhook_view(),
             kind: self.kind,
             time: self.time.clone(),
             weekdays: [
@@ -2266,7 +2373,7 @@ mod tests {
             .iter()
             .map(|k| k.label.clone())
             .collect();
-        assert_eq!(labels, ["At a time", "Every", "Once", "Cron"]);
+        assert_eq!(labels, ["At a time", "Every", "Once", "Cron", "On webhook"]);
         let effects = rig.screen.update(Event::KindSelected(ScheduleKind::Cron));
         let view = rig.screen.view();
         assert_eq!(view.kind, ScheduleKind::Cron);

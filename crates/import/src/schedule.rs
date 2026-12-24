@@ -15,10 +15,94 @@
 use std::collections::BTreeSet;
 
 use ot_store::domain::{
-    IntervalUnit, ScheduleRunStatus, ScheduleRunTrigger, ScheduleSpec, UnixMillis, Weekday,
+    IntervalUnit, ScheduleRunStatus, ScheduleRunTrigger, ScheduleSpec, UnixMillis,
+    WebhookCondition, WebhookConfig, WebhookKeyPath, WebhookOperator, WebhookPreset, WebhookSource,
+    Weekday,
 };
 
-use crate::v1::ScheduledJob;
+use crate::v1::{ScheduledJob, WebhookTrigger};
+
+/// What a v1 webhook trigger became.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct MappedWebhook {
+    pub config: WebhookConfig,
+    /// Filters apex has no operator for (not equals, prefix, a list of values, not exists).
+    pub dropped_filters: usize,
+    /// The `custom` preset has no counterpart: it imports as `generic`.
+    pub custom_preset: bool,
+}
+
+/// Map a v1 trigger's settings (never its token or secret) onto a [`WebhookConfig`].
+pub(crate) fn map_webhook(trigger: &WebhookTrigger) -> MappedWebhook {
+    let defaults = WebhookConfig::default();
+    let source_of = |path: &str| match path.strip_prefix("header:") {
+        Some(name) => (WebhookSource::Header, name.trim().to_owned()),
+        None => (WebhookSource::Body, path.trim().to_owned()),
+    };
+    let mut conditions = Vec::new();
+    let mut dropped = 0usize;
+    let filters: Vec<serde_json::Value> =
+        serde_json::from_str(&trigger.filters).unwrap_or_default();
+    for filter in &filters {
+        let path = filter["path"].as_str().unwrap_or("");
+        let value = &filter["value"];
+        let single = value.as_str().map(str::to_owned).or_else(|| {
+            match value.as_array().map(Vec::as_slice) {
+                Some([only]) => only.as_str().map(str::to_owned),
+                _ => None,
+            }
+        });
+        let (operator, value) = match (filter["op"].as_str(), single) {
+            (Some("equals" | "in"), Some(value)) => (WebhookOperator::Equals, Some(value)),
+            (Some("exists"), _) => (WebhookOperator::Exists, None),
+            _ => {
+                dropped += 1;
+                continue;
+            }
+        };
+        let (source, path) = source_of(path);
+        if path.is_empty() || conditions.len() >= ot_store::domain::WEBHOOK_MAX_CONDITIONS {
+            dropped += 1;
+            continue;
+        }
+        conditions.push(WebhookCondition {
+            source,
+            path,
+            operator,
+            value,
+        });
+    }
+    let dedupe_key = trigger
+        .delivery_id_header
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(|name| WebhookKeyPath {
+            source: WebhookSource::Header,
+            path: name.to_owned(),
+        });
+    let config = WebhookConfig {
+        preset: if trigger.signature_preset == "github" {
+            WebhookPreset::Github
+        } else {
+            WebhookPreset::Generic
+        },
+        timestamp_tolerance_secs: u32::try_from(trigger.timestamp_tolerance_seconds.max(1))
+            .unwrap_or(defaults.timestamp_tolerance_secs),
+        conditions,
+        dedupe_key,
+        coalesce_window_secs: u32::try_from((trigger.coalesce_window_ms.max(0) + 999) / 1000)
+            .unwrap_or(0),
+        rate_per_minute: u32::try_from(trigger.rate_limit_per_minute.max(1))
+            .unwrap_or(defaults.rate_per_minute),
+        rate_per_hour: defaults.rate_per_hour,
+    };
+    MappedWebhook {
+        config,
+        dropped_filters: dropped,
+        custom_preset: trigger.signature_preset == "custom",
+    }
+}
 
 /// What a job's schedule became.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -411,5 +495,40 @@ mod tests {
         assert_eq!(run_trigger("schedule"), ScheduleRunTrigger::Schedule);
         assert_eq!(run_trigger("resume"), ScheduleRunTrigger::Schedule);
         assert_eq!(run_trigger("webhook"), ScheduleRunTrigger::Schedule);
+    }
+
+    #[test]
+    fn a_v1_trigger_maps_onto_a_webhook_config_without_secrets() {
+        let mapped = map_webhook(&WebhookTrigger {
+            signature_preset: "github".to_owned(),
+            timestamp_tolerance_seconds: 120,
+            filters: r#"[{"op":"equals","path":"header:x-github-event","value":"push"},
+                {"op":"in","path":"ref","value":["refs/heads/main"]},
+                {"op":"exists","path":"repository.id"},
+                {"op":"prefix","path":"ref","value":"refs/"},
+                {"op":"in","path":"ref","value":["a","b"]}]"#
+                .to_owned(),
+            delivery_id_header: Some("X-GitHub-Delivery".to_owned()),
+            coalesce_window_ms: 1_500,
+            rate_limit_per_minute: 7,
+        });
+        let config = &mapped.config;
+        assert_eq!(config.preset, WebhookPreset::Github);
+        assert_eq!(config.timestamp_tolerance_secs, 120);
+        assert_eq!(config.conditions.len(), 3);
+        assert_eq!(config.conditions[0].source, WebhookSource::Header);
+        assert_eq!(config.conditions[0].path, "x-github-event");
+        assert_eq!(config.conditions[1].source, WebhookSource::Body);
+        assert_eq!(config.conditions[2].operator, WebhookOperator::Exists);
+        assert_eq!(mapped.dropped_filters, 2);
+        assert_eq!(
+            config.dedupe_key.as_ref().map(|key| key.path.as_str()),
+            Some("X-GitHub-Delivery")
+        );
+        assert_eq!(
+            (config.coalesce_window_secs, config.rate_per_minute),
+            (2, 7)
+        );
+        assert!(config.validate().is_ok());
     }
 }

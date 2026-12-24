@@ -1,6 +1,9 @@
 //! Wire types of the `scheduling.*` methods (plan 9be2c046).
 
-use ot_domain::{Chat, ChatTurn, Schedule, ScheduleRun, ScheduleRunStatus, UnixMillis};
+use ot_domain::{
+    Chat, ChatTurn, DeliveryOutcome, Schedule, ScheduleId, ScheduleRun, ScheduleRunStatus,
+    UnixMillis, WebhookConfig,
+};
 use serde::{Deserialize, Serialize};
 
 /// How many runs `scheduling.runs` returns when the caller names no limit.
@@ -78,4 +81,71 @@ pub struct ScheduleListChanged {
     /// The change's position in the durable event log.
     pub event_id: i64,
     pub item: ScheduleListItem,
+}
+
+/// How many deliveries `scheduling.deliveries` returns when the caller names no limit.
+pub const WEBHOOK_DELIVERIES_DEFAULT: u32 = 50;
+
+/// What `scheduling.createWebhook` made: the schedule and the one time its URL and secret are
+/// shown (plan 01a2a1b8, W8). `otd` keeps both in the secret store and never returns the secret
+/// again: losing it means rotating it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WebhookCreated {
+    pub item: ScheduleListItem,
+    /// The URL a sender posts to, on the relay.
+    pub url: String,
+    /// The HMAC secret to paste into the sender.
+    pub secret: String,
+}
+
+/// A webhook schedule's endpoint as it can be read any time: never the secret, and the URL
+/// without its token.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WebhookInfo {
+    pub schedule_id: ScheduleId,
+    pub config: WebhookConfig,
+    /// The relay the URL is on, as `otd` is set to use it now.
+    pub relay_url: String,
+    /// When the token or secret last changed.
+    pub rotated_at: UnixMillis,
+    /// The sender's URL needs replacing (the account was re-registered) and has not been
+    /// dismissed.
+    pub needs_sender_update: bool,
+}
+
+/// What a rotation reveals: the new URL after a token rotation, the new secret after a secret
+/// rotation. The old value stops working at once; the other one is `None`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WebhookRotated {
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub secret: Option<String>,
+}
+
+/// What `scheduling.testDelivery` made of a sample request, without firing anything.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WebhookTestResult {
+    /// `accepted` when the schedule's filters let the sample through, `filtered` or
+    /// `invalidJson` when not. The signature, duplicate and rate rules are not applied.
+    pub outcome: DeliveryOutcome,
+    /// Why, when it is not accepted.
+    #[serde(default)]
+    pub reason: Option<String>,
+    /// The prompt a run would get. Rendered with a throwaway nonce.
+    pub prompt: String,
+}
+
+/// The deliveries of a schedule changed: read `scheduling.deliveries` again. A ping rather than
+/// the rows, so a burst never loses one.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WebhookDeliveriesChanged {
+    /// The change's position in the durable event log.
+    pub event_id: i64,
+    pub schedule_id: ScheduleId,
 }

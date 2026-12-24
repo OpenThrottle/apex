@@ -28,6 +28,8 @@ ot-chat.workspace = true
 ot-client.workspace = true
 ot-ssh.workspace = true
 ot-relay-wire.workspace = true
+ot-webhook.workspace = true
+ot-webhook-wire.workspace = true
 # Scaling a large attached image (plan 01a29437).
 ot-file-drop = { workspace = true, features = ["decode"] }
 ot-cookie-import.workspace = true

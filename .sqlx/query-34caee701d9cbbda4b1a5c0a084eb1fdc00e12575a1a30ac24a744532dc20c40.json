@@ -1,0 +1,110 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT relay_url, account, relay_delivery_id, token_hash, received_at, status, size,\n                    request\n             FROM webhook_inbox ORDER BY created_at, relay_delivery_id",
+  "describe": {
+    "columns": [
+      {
+        "name": "relay_url",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "webhook_inbox",
+            "name": "relay_url"
+          }
+        }
+      },
+      {
+        "name": "account",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "webhook_inbox",
+            "name": "account"
+          }
+        }
+      },
+      {
+        "name": "relay_delivery_id",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "webhook_inbox",
+            "name": "relay_delivery_id"
+          }
+        }
+      },
+      {
+        "name": "token_hash",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "webhook_inbox",
+            "name": "token_hash"
+          }
+        }
+      },
+      {
+        "name": "received_at",
+        "ordinal": 4,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "webhook_inbox",
+            "name": "received_at"
+          }
+        }
+      },
+      {
+        "name": "status",
+        "ordinal": 5,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "webhook_inbox",
+            "name": "status"
+          }
+        }
+      },
+      {
+        "name": "size",
+        "ordinal": 6,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "webhook_inbox",
+            "name": "size"
+          }
+        }
+      },
+      {
+        "name": "request",
+        "ordinal": 7,
+        "type_info": "Blob",
+        "origin": {
+          "Table": {
+            "table": "webhook_inbox",
+            "name": "request"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "34caee701d9cbbda4b1a5c0a084eb1fdc00e12575a1a30ac24a744532dc20c40"
+}

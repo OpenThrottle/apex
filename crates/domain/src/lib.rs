@@ -152,7 +152,7 @@ pub use ids::{
     ContextItemId, DeviceId, DraftReviewCommentId, IdParseError, JobId, LoopId, McpInstanceId,
     MessageId, NoteId, PlanId, ProjectActionId, ProjectFolderId, ProjectId, PullRequestViewId,
     RepositoryId, RepositoryRuleId, RunId, ScheduleId, ScheduleRunId, SessionId, TaskCommitId,
-    TaskId, TaskReviewCommentId, TaskReviewId,
+    TaskId, TaskReviewCommentId, TaskReviewId, WebhookDeliveryId,
 };
 pub use issue::{
     ChatIssueLink, HideReason, ISSUE_LIST_LIMIT_DEFAULT, ISSUE_LIST_LIMIT_MAX, Issue,
@@ -288,6 +288,13 @@ pub use schedule::{
     ScheduleCreatedVia, ScheduleDraft, ScheduleParseError, ScheduleRun, ScheduleRunStatus,
     ScheduleRunTrigger, ScheduleSpec, Weekday, WhenBusy, Workspace, WorktreeRepository,
     WorktreeRequest, describe, describe_in_zone, reply_is_quiet,
+};
+pub use schedule::{
+    DeliveryOutcome, NewWebhookDelivery, WEBHOOK_BODY_RETENTION_MILLIS, WEBHOOK_DEFAULT_PER_HOUR,
+    WEBHOOK_DEFAULT_PER_MINUTE, WEBHOOK_DEFAULT_TOLERANCE_SECS, WEBHOOK_MAX_CONDITIONS,
+    WEBHOOK_ROW_RETENTION_MILLIS, WEBHOOK_VIEW_LIMIT, WebhookCondition, WebhookConfig,
+    WebhookDelivery, WebhookEndpoint, WebhookKeyPath, WebhookOperator, WebhookPreset,
+    WebhookSource,
 };
 pub use search::{SearchHit, SearchMode, SearchResults, SearchSource, SearchSourceParseError};
 pub use session::WorkSession;

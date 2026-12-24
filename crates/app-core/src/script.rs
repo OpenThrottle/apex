@@ -692,6 +692,8 @@ enum Step {
     Task(usize),
     NewThread,
     OpenFirstRepository,
+    /// The schedule editor's repository of this name.
+    ScheduleRepository(String),
     NewThreadInShown,
     Permissions,
     PermissionScope(usize),
@@ -1147,6 +1149,7 @@ fn expand(raw: &str, shot_dir: &std::path::Path) -> Result<Vec<(String, Step)>, 
         // Settings › Models › Agent models, and each place a model is picked.
         "modelagent" | "modeladd" | "modelrename" | "modelreset" | "choosemodel" | "planagent"
         | "planmodel" | "newschedule" | "schedagent" | "schedmodel" | "scheddest" | "schedbusy"
+        | "schedname" | "schedprompt" | "schedkind" | "schedsave" | "schedwebhook" | "schedtab"
             if !arg.is_empty() =>
         {
             one(Step::Model(model_intents(verb, arg)))
@@ -1625,6 +1628,7 @@ fn expand(raw: &str, shot_dir: &std::path::Path) -> Result<Vec<(String, Step)>, 
         },
         "newthread" => one(Step::NewThread),
         "openrepo" => one(Step::OpenFirstRepository),
+        "schedrepo" if !arg.is_empty() => one(Step::ScheduleRepository(arg.to_owned())),
         "newthreadin" => one(Step::NewThreadInShown),
         "pickhost" => match arg.parse::<usize>() {
             Ok(n) if n > 0 => one(Step::Gesture(
@@ -2829,6 +2833,39 @@ fn model_intents(step: &str, arg: &str) -> Vec<crate::app::Intent> {
                 ot_client::domain::Destination::Chat
             } else {
                 ot_client::domain::Destination::NewChat
+            },
+        }],
+        "schedname" => vec![Intent::SetScheduleName {
+            name: arg.to_owned(),
+        }],
+        "schedprompt" => vec![Intent::SetSchedulePrompt {
+            prompt: arg.to_owned(),
+        }],
+        "schedkind" => vec![Intent::SetScheduleKind {
+            kind: crate::schedule_editor::ScheduleKind::Webhook,
+        }],
+        "schedsave" => vec![Intent::SaveSchedule],
+        "schedwebhook" => {
+            use crate::schedule_editor::{WebhookInput, WebhookRotation};
+            let input = match id.as_str() {
+                "rotate-token" => WebhookInput::RotateTapped(WebhookRotation::Token),
+                "rotate-secret" => WebhookInput::RotateTapped(WebhookRotation::Secret),
+                "confirm" => WebhookInput::RotateConfirmed,
+                "cancel" => WebhookInput::RotateCancelled,
+                "done" => WebhookInput::RevealDismissed,
+                "condition" => WebhookInput::ConditionAdded,
+                "github" => WebhookInput::PresetSelected(ot_client::domain::WebhookPreset::Github),
+                _ => WebhookInput::PresetSelected(ot_client::domain::WebhookPreset::Generic),
+            };
+            vec![Intent::ScheduleWebhook { input }]
+        }
+        "schedtab" => vec![Intent::ScheduleDetail {
+            input: crate::schedule_detail::ScheduleDetailInput::SetTab {
+                tab: if id == "deliveries" {
+                    crate::schedule_detail::ScheduleDetailTab::Deliveries
+                } else {
+                    crate::schedule_detail::ScheduleDetailTab::Runs
+                },
             },
         }],
         "schedbusy" => vec![Intent::SetScheduleWhenBusy {
@@ -4311,6 +4348,20 @@ impl Step {
                     None => not_yet("no repository is listed yet"),
                 },
                 _ => not_yet("the repositories list is not on screen"),
+            },
+            Self::ScheduleRepository(name) => match &view.screen {
+                ScreenView::ScheduleEditor { view: editor, .. } => {
+                    match editor.repositories.iter().find(|r| r.name == *name) {
+                        Some(row) => Act::Send(
+                            vec![Intent::SetScheduleRepository {
+                                repository_id: row.id.clone(),
+                            }],
+                            None,
+                        ),
+                        None => not_yet("no repository is offered yet"),
+                    }
+                }
+                _ => not_yet("the schedule editor is not on screen"),
             },
             Self::NewThreadInShown => match &view.screen {
                 ScreenView::RepositoryDetail { view } => Act::Send(

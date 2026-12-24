@@ -177,6 +177,10 @@ id_type!(
     ScheduleRunId
 );
 id_type!(
+    /// A webhook delivery's id: a row of `webhook_deliveries` (plan 01a2a1b8).
+    WebhookDeliveryId
+);
+id_type!(
     /// A loop's id: a row of `loops` (OT plan 01a25266). Its attempts are `plan_runs` rows.
     LoopId
 );

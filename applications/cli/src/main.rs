@@ -21,6 +21,7 @@ mod phone_access;
 mod project;
 mod repo;
 mod run;
+mod schedule;
 mod settings;
 mod skill_usage;
 mod terminal;
@@ -191,6 +192,12 @@ enum Command {
         #[command(subcommand)]
         action: browser::Action,
     },
+    /// Fire a webhook schedule from this machine with a JSON payload file, through the same
+    /// templating as a delivery from the relay, for scripts and tests (OT plan 01a2a1b8).
+    Schedule {
+        #[command(subcommand)]
+        action: schedule::Action,
+    },
     /// Manage the MCP servers agents get in a run: the catalog, your servers, their secrets,
     /// allowed tools and where each is on (OT plan c95247a4).
     Mcp(mcp::Args),
@@ -355,6 +362,7 @@ fn main() -> anyhow::Result<()> {
         Command::VerifySeed(args) => verify_seed::run(&args),
         Command::VerifyLink(args) => verify_seed::link(&args),
         Command::Browser { action } => browser::run(action),
+        Command::Schedule { action } => schedule::run(action),
         Command::Mcp(args) => mcp::run(args),
         Command::Uninstall(args) => uninstall::run(&args),
         Command::SkillUsage { action } => {

@@ -1,0 +1,247 @@
+//! What becomes of a pulled delivery (plan 01a2a1b8, W8 to W10): verify → filter → dedupe →
+//! coalesce → rate cap → overlap → render → fire.
+//!
+//! The rules are pure functions in `ot-webhook`; this reads what they need from the store and the
+//! secret store, and writes exactly one outcome per delivery. Only `accepted` writes a run, in the
+//! same transaction as the delivery's row (`Store::fire_webhook_schedule`). A delivery nothing is
+//! left to decide for (its schedule was deleted, its token revoked) is marked handled and logged.
+
+use ot_api::domain::{DeliveryOutcome, NewWebhookDelivery, Schedule, UnixMillis, WebhookEndpoint};
+use ot_store::{InboxDelivery, StoreError};
+use ot_webhook::{
+    DEDUPE_MEMORY_MILLIS, Facts, HOUR_MILLIS, MINUTE_MILLIS, RenderInput, Screened, admit,
+    nonce_from_bytes, redact_headers, relay_refusal, render_prompt, screen,
+};
+use ot_webhook_wire::SealedRequest;
+
+use crate::Service;
+
+impl Service {
+    /// Decide every delivery in the inbox, oldest first. A store failure leaves the rest pending
+    /// for the next pass; nothing is decided twice, since the delivery's row is unique.
+    pub(crate) async fn process_webhook_inbox(&self) {
+        let pending = match self.store.webhook_inbox_pending().await {
+            Ok(pending) => pending,
+            Err(err) => {
+                tracing::warn!(%err, "could not read the webhook inbox");
+                return;
+            }
+        };
+        for delivery in pending {
+            if let Err(err) = self.intake_delivery(&delivery).await {
+                tracing::warn!(%err, id = delivery.relay_delivery_id, "a webhook delivery could not be decided");
+                return;
+            }
+            if let Err(err) = self
+                .store
+                .mark_webhook_inbox_handled(
+                    &delivery.relay_url,
+                    &delivery.account,
+                    delivery.relay_delivery_id,
+                    self.now(),
+                )
+                .await
+            {
+                tracing::warn!(%err, "could not mark a webhook delivery handled");
+                return;
+            }
+        }
+    }
+
+    /// One delivery's one outcome. `Ok` means it is decided (recorded, or nothing to record).
+    pub(crate) async fn intake_delivery(
+        &self,
+        delivery: &InboxDelivery,
+    ) -> Result<Option<DeliveryOutcome>, StoreError> {
+        let Some(schedule_id) = self
+            .store
+            .webhook_schedule_for_token(&delivery.token_hash)
+            .await?
+        else {
+            tracing::info!(
+                id = delivery.relay_delivery_id,
+                "a webhook delivery's schedule is gone"
+            );
+            return Ok(None);
+        };
+        let (Some(schedule), Some(endpoint)) = (
+            self.store.get_schedule(schedule_id).await?,
+            self.store.get_schedule_webhook(schedule_id).await?,
+        ) else {
+            return Ok(None);
+        };
+        let request: SealedRequest = serde_json::from_slice(&delivery.request)
+            .map_err(|err| StoreError::Invalid(format!("an unreadable delivery: {err}")))?;
+        let body = decode_body(&request.body);
+        let mut record = NewWebhookDelivery {
+            relay_delivery_id: format!(
+                "{}#{}:{}",
+                delivery.relay_url, delivery.account, delivery.relay_delivery_id
+            ),
+            received_at: delivery.received_at,
+            outcome: DeliveryOutcome::Accepted,
+            reason: None,
+            headers: redact_headers(&request.headers),
+            body: Some(body.clone()),
+            dedupe_key: None,
+        };
+
+        // What the relay itself refused or held too long: nothing to check.
+        let now = self.now();
+        if let Some(refusal) = relay_refusal(&delivery.status, delivery.received_at.0, now.0) {
+            if refusal.outcome == DeliveryOutcome::TooLarge {
+                record.body = None;
+            }
+            return self
+                .refuse_delivery(&schedule, record, refusal.outcome, refusal.reason)
+                .await;
+        }
+
+        let secret = match self.mcp.secrets.get(&endpoint.secret_ref) {
+            Ok(Some(secret)) => secret,
+            // No secret to check against: nothing can pass, so nothing runs.
+            Ok(None) | Err(_) => {
+                let reason = "the webhook's secret is missing from the Keychain".to_owned();
+                return self
+                    .refuse_delivery(&schedule, record, DeliveryOutcome::BadSignature, reason)
+                    .await;
+            }
+        };
+        let screened = match screen(
+            &endpoint.config,
+            secret.expose().as_bytes(),
+            &request.headers,
+            &body,
+            delivery.received_at.0 / 1000,
+        ) {
+            Ok(screened) => screened,
+            Err(refusal) => {
+                return self
+                    .refuse_delivery(&schedule, record, refusal.outcome, refusal.reason)
+                    .await;
+            }
+        };
+        record.dedupe_key.clone_from(&screened.key);
+
+        let facts = self
+            .webhook_facts(&schedule, &endpoint, &screened, delivery.received_at)
+            .await?;
+        if let Err(refusal) = admit(&endpoint.config, &screened, &facts, delivery.received_at.0) {
+            return self
+                .refuse_delivery(&schedule, record, refusal.outcome, refusal.reason)
+                .await;
+        }
+
+        let nonce = random_nonce();
+        let prompt = render_prompt(
+            &schedule.draft.prompt,
+            &RenderInput {
+                payload: &screened.payload,
+                headers: &request.headers,
+            },
+            &nonce,
+        );
+        match self
+            .store
+            .fire_webhook_schedule(schedule.id, &prompt, Some(&record), now)
+            .await
+        {
+            Ok(_) => Ok(Some(DeliveryOutcome::Accepted)),
+            // Recorded before (a crash between the fire and marking the inbox): decided.
+            Err(StoreError::Invalid(message)) if message.contains("already recorded") => Ok(None),
+            Err(StoreError::Invalid(message)) => {
+                let reason = format!("could not start a run: {message}");
+                self.refuse_delivery(&schedule, record, DeliveryOutcome::Filtered, reason)
+                    .await
+            }
+            Err(err) => Err(err),
+        }
+    }
+
+    async fn webhook_facts(
+        &self,
+        schedule: &Schedule,
+        endpoint: &WebhookEndpoint,
+        screened: &Screened,
+        received: UnixMillis,
+    ) -> Result<Facts, StoreError> {
+        let key_seen = match &screened.key {
+            Some(key) => {
+                self.store
+                    .webhook_key_seen(
+                        schedule.id,
+                        key,
+                        UnixMillis(received.0 - DEDUPE_MEMORY_MILLIS),
+                    )
+                    .await?
+            }
+            None => false,
+        };
+        let (last_minute, _) = self
+            .store
+            .webhook_accepted_since(schedule.id, UnixMillis(received.0 - MINUTE_MILLIS))
+            .await?;
+        let (last_hour, _) = self
+            .store
+            .webhook_accepted_since(schedule.id, UnixMillis(received.0 - HOUR_MILLIS))
+            .await?;
+        let window = i64::from(endpoint.config.coalesce_window_secs) * 1000;
+        let last_accepted_at = if window > 0 {
+            self.store
+                .webhook_accepted_since(schedule.id, UnixMillis(received.0 - window))
+                .await?
+                .1
+                .map(|at| at.0)
+        } else {
+            None
+        };
+        Ok(Facts {
+            key_seen,
+            accepted_last_minute: last_minute,
+            accepted_last_hour: last_hour,
+            last_accepted_at,
+            overlap: self.overlap(schedule).await?,
+        })
+    }
+
+    async fn refuse_delivery(
+        &self,
+        schedule: &Schedule,
+        mut record: NewWebhookDelivery,
+        outcome: DeliveryOutcome,
+        reason: String,
+    ) -> Result<Option<DeliveryOutcome>, StoreError> {
+        record.outcome = outcome;
+        record.reason = Some(reason);
+        match self
+            .store
+            .record_webhook_delivery(schedule.id, &record, self.now())
+            .await
+        {
+            Ok(_) => Ok(Some(outcome)),
+            Err(StoreError::Invalid(message)) if message.contains("already recorded") => Ok(None),
+            Err(err) => Err(err),
+        }
+    }
+}
+
+fn decode_body(text: &str) -> Vec<u8> {
+    use base64::Engine as _;
+    base64::engine::general_purpose::STANDARD
+        .decode(text)
+        .unwrap_or_default()
+}
+
+pub(crate) fn random_nonce() -> String {
+    let mut bytes = [0u8; 16];
+    // A failure leaves the zero nonce, which a sender still cannot guess is the one in use only if
+    // randomness never fails; treat it as fatal for the tag's secrecy by mixing in the clock.
+    if getrandom::fill(&mut bytes).is_err() {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or_default();
+        bytes = now.to_le_bytes();
+    }
+    nonce_from_bytes(bytes)
+}

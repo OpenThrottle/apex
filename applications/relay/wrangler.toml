@@ -1,4 +1,4 @@
-# Deploy with `wrangler deploy` from this folder; see docs/remote-access.md § Deploying the relay.
+# Deploy with `wrangler deploy` from this folder; see docs/remote-access.md § Deploying the relay and docs/relay.md.
 # Deploying is the user's step: nothing here runs from the gate.
 name = "openthrottle-relay"
 main = "build/worker/shim.mjs"
@@ -10,8 +10,17 @@ command = "cargo install -q worker-build && worker-build --release"
 # One Durable Object per relay account. It holds no secret: the account's public key and when
 # otd was last here, which is all a blind splice needs.
 [durable_objects]
-bindings = [{ name = "ACCOUNT", class_name = "Account" }]
+bindings = [
+  { name = "ACCOUNT", class_name = "Account" },
+  # The webhook mailbox (plan 01a2a1b8): one object per account, SQLite-backed, holding sealed
+  # deliveries for 24 hours. See docs/relay.md.
+  { name = "MAILBOX", class_name = "Mailbox" },
+]
 
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["Account"]
+
+[[migrations]]
+tag = "v2"
+new_sqlite_classes = ["Mailbox"]

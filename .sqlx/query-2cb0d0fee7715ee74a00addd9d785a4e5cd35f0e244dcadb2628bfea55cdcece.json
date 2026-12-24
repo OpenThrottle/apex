@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT token_hash, relay_endpoint_id FROM schedule_webhooks WHERE schedule_id = ?1",
+  "describe": {
+    "columns": [
+      {
+        "name": "token_hash",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "schedule_webhooks",
+            "name": "token_hash"
+          }
+        }
+      },
+      {
+        "name": "relay_endpoint_id",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "schedule_webhooks",
+            "name": "relay_endpoint_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "2cb0d0fee7715ee74a00addd9d785a4e5cd35f0e244dcadb2628bfea55cdcece"
+}

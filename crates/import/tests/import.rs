@@ -1662,7 +1662,7 @@ fn job(n: u32, name: &str, cron: &str, checkout: Option<u32>) -> v1::ScheduledJo
         misfire_policy: "skip".to_owned(),
         repository_checkout_id: checkout.map(id),
         cwd: None,
-        has_webhook: false,
+        webhook: None,
         last_run_at: Some(5_000),
         created_at: 1_000,
         updated_at: 2_000,
@@ -1692,8 +1692,7 @@ fn job_run(n: u32, job: u32, status: &str, trigger: &str) -> v1::ScheduledJobRun
 /// The repository and checkout of [`snapshot`] plus one job per cron mapping and the ways a job is
 /// left out.
 fn schedule_snapshot() -> Snapshot {
-    let mut daily = job(2_000, "Daily digest", "30 9 * * *", Some(910));
-    daily.has_webhook = true;
+    let daily = job(2_000, "Daily digest", "30 9 * * *", Some(910));
     let weekdays = job(2_001, "Weekday close", "0 17 * * 1-5", Some(910));
     let mut every_15 = job(2_002, "Poll", "*/15 * * * *", Some(910));
     every_15.misfire_policy = "catch_up_once".to_owned();
@@ -1766,7 +1765,6 @@ async fn v1_scheduled_jobs_import_disabled_with_their_cron_mapped_and_runs_as_hi
     assert!(jobs.skipped.contains_key("its checkout was not imported"));
     let detail = jobs.detail.as_deref().unwrap_or_default();
     assert!(detail.contains("all disabled"), "{detail}");
-    assert!(jobs.warnings.iter().any(|w| w.contains("webhook")));
     assert!(jobs.warnings.iter().any(|w| w.contains("placeholder")));
     assert!(summary.to_string().contains("all disabled"));
 
@@ -2063,5 +2061,69 @@ async fn v1_chat_groups_and_each_chats_group_are_imported() -> Result {
         .fetch_one(store.pool())
         .await?;
     assert_eq!(name, "Office");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_v1_webhook_trigger_imports_as_a_disabled_webhook_schedule_without_secrets() -> Result {
+    let (_dir, store) = open().await?;
+    let mut hook = job(2_000, "On push", "30 9 * * *", Some(910));
+    hook.webhook = Some(v1::WebhookTrigger {
+        signature_preset: "github".to_owned(),
+        timestamp_tolerance_seconds: 300,
+        filters: r#"[{"op":"equals","path":"header:x-github-event","value":"push"},
+            {"op":"prefix","path":"ref","value":"refs/"}]"#
+            .to_owned(),
+        delivery_id_header: Some("X-GitHub-Delivery".to_owned()),
+        coalesce_window_ms: 30_000,
+        rate_limit_per_minute: 5,
+    });
+    let snap = Snapshot {
+        scheduled_jobs: vec![hook],
+        ..snapshot()
+    };
+    let summary = import(&store, &snap).await?;
+    let jobs = summary
+        .table("scheduled_agent_jobs")
+        .ok_or(anyhow::anyhow!("no jobs table"))?;
+    assert!(jobs.warnings.iter().any(|w| w.contains("never imported")));
+    assert!(
+        jobs.warnings
+            .iter()
+            .any(|w| w.contains("filters use an operator"))
+    );
+
+    let row = schedule_row(&store, 2_000).await?;
+    assert_eq!(row.get::<i64, _>("enabled"), 0);
+    assert_eq!(row.get::<Option<i64>, _>("next_fire_at"), None);
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&row.get::<String, _>("spec"))?,
+        serde_json::json!({"kind": "webhook"})
+    );
+    let config: String = sqlx::query_scalar("SELECT config FROM schedule_webhook_imports")
+        .fetch_one(store.pool())
+        .await?;
+    let config: serde_json::Value = serde_json::from_str(&config)?;
+    assert_eq!(config["preset"], "github");
+    assert_eq!(config["conditions"].as_array().map(Vec::len), Some(1));
+    assert_eq!(config["dedupeKey"]["path"], "X-GitHub-Delivery");
+    assert_eq!(config["coalesceWindowSecs"], 30);
+    assert_eq!(config["ratePerMinute"], 5);
+    // No endpoint, token or secret came across.
+    let endpoints: i64 = sqlx::query_scalar("SELECT count(*) FROM schedule_webhooks")
+        .fetch_one(store.pool())
+        .await?;
+    assert_eq!(endpoints, 0);
+
+    // A second run adds nothing.
+    import(&store, &snap).await?;
+    let imports: i64 = sqlx::query_scalar("SELECT count(*) FROM schedule_webhook_imports")
+        .fetch_one(store.pool())
+        .await?;
+    let schedules: i64 = sqlx::query_scalar("SELECT count(*) FROM schedules WHERE id = ?1")
+        .bind(id(2_000))
+        .fetch_one(store.pool())
+        .await?;
+    assert_eq!((imports, schedules), (1, 1));
     Ok(())
 }
