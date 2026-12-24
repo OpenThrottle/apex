@@ -476,6 +476,14 @@ fn page_code(step: &PageStep) -> String {
                 Gesture::FindKey => {
                     "el.focus(); el.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'f', code: 'KeyF', metaKey: mac, ctrlKey: !mac }));"
                 }
+                Gesture::PressFindKey => {
+                    "document.activeElement?.blur(); el.dispatchEvent(new PointerEvent('pointerdown', { ...at, pointerId: 1, button: 0 })); document.body.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'f', code: 'KeyF', metaKey: mac, ctrlKey: !mac }));"
+                }
+                Gesture::CommitKey { next } => &format!(
+                    "document.activeElement?.blur(); document.body.dispatchEvent(new KeyboardEvent('keydown', {{ bubbles: true, cancelable: true, key: '{key}', code: '{code}' }}));",
+                    key = if *next { "]" } else { "[" },
+                    code = if *next { "BracketRight" } else { "BracketLeft" }
+                ),
                 Gesture::ShiftEnter => {
                     "el.focus(); el.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Enter', code: 'Enter', shiftKey: true }));"
                 }

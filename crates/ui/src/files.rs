@@ -209,7 +209,7 @@ fn FileViewer(file: OpenFileView) -> Element {
                     onclick: move |_| files(FilesInput::CloseFile),
                     Icon { d: ICON_BACK }
                 }
-                span { class: "mono file-path", title: "{file.path}", "{file.path}" }
+                span { class: "mono file-path", title: "{file.path}", bdi { "{file.path}" } }
                 if !file.repository_name.is_empty() {
                     span { class: "caption file-repo", "{file.repository_name}" }
                 }

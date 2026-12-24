@@ -21,3 +21,10 @@ qrcode.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 webbrowser.workspace = true
+
+# iOS: Save a copy hands the file to the system share sheet (`src/share_sheet.rs`).
+[target.'cfg(target_os = "ios")'.dependencies]
+objc2.workspace = true
+objc2-foundation = { workspace = true, features = ["NSArray", "NSURL"] }
+objc2-core-foundation = { workspace = true, features = ["CFCGTypes"] }
+objc2-ui-kit.workspace = true

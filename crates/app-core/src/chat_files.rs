@@ -193,6 +193,8 @@ pub struct ChatFilesModel {
     roots: Vec<FilesRoot>,
     listings: BTreeMap<(CheckoutId, String), Listing>,
     expanded: BTreeSet<(CheckoutId, String)>,
+    /// The folder a sent `@folder/` chip showed; drawn selected until a file opens.
+    shown_dir: Option<(CheckoutId, String)>,
     filter: String,
     show_ignored: bool,
     /// Tells a late listing from an earlier tree's.
@@ -1008,7 +1010,12 @@ impl ChatFilesModel {
     }
 
     fn open_path(&mut self, written: &str) -> Vec<Effect> {
+        // A trailing slash names a folder (a sent `@folder/` chip): show it in the tree.
+        let is_dir = written.trim().ends_with('/');
         match self.resolve_path(written) {
+            Some((checkout, relative, _)) if is_dir => {
+                self.show_dir(checkout, relative.trim_end_matches('/'))
+            }
             Some((checkout, relative, line)) => self.open_at(checkout, &relative, line),
             None => vec![Effect::Toast(Toast::info(format!(
                 "{written} is not in this thread's checkouts"
@@ -1027,6 +1034,28 @@ impl ChatFilesModel {
             path: path.to_owned(),
             name: path.rsplit('/').next().unwrap_or(path).to_owned(),
         }]
+    }
+
+    /// Unfold `dir` of `checkout` in the tree, select it and go back from any open file.
+    fn show_dir(&mut self, checkout: CheckoutId, dir: &str) -> Vec<Effect> {
+        if self.root_of(checkout).is_none() {
+            return Vec::new();
+        }
+        let mut effects = Vec::new();
+        let mut chain = vec![dir.to_owned()];
+        let mut up = parent_of(dir);
+        while !up.is_empty() {
+            chain.push(up.to_owned());
+            up = parent_of(up);
+        }
+        chain.push(String::new());
+        for ancestor in chain.into_iter().rev() {
+            self.expanded.insert((checkout, ancestor.clone()));
+            effects.extend(self.ensure_listed(checkout, &ancestor));
+        }
+        self.open = None;
+        self.shown_dir = Some((checkout, dir.to_owned()));
+        effects
     }
 
     /// Open `path` of `checkout`, with its folders unfolded in the tree.
@@ -1051,6 +1080,7 @@ impl ChatFilesModel {
             self.expanded.insert((checkout, ancestor.clone()));
             effects.extend(self.ensure_listed(checkout, &ancestor));
         }
+        self.shown_dir = None;
         self.open = Some(Open {
             checkout,
             path: path.to_owned(),
@@ -1235,7 +1265,10 @@ impl ChatFilesModel {
                         .get(&(root.checkout_id, entry.path.clone()))
                         .is_some_and(|l| l.loading),
                     ignored: entry.ignored,
-                    selected: false,
+                    selected: self
+                        .shown_dir
+                        .as_ref()
+                        .is_some_and(|(c, p)| *c == root.checkout_id && *p == entry.path),
                 });
                 rows.extend(inner);
             } else if matches {
@@ -1821,6 +1854,31 @@ mod tests {
         // A path outside the checkouts says so.
         let effects = model.input(FilesInput::OpenPath {
             path: "/etc/hosts".to_owned(),
+        });
+        assert!(matches!(effects.as_slice(), [Effect::Toast(_)]));
+    }
+
+    #[test]
+    fn a_folder_chip_unfolds_and_selects_the_folder_and_closes_the_open_file() {
+        let root = root("apex");
+        let (mut model, _) = model_with(&root);
+        model.input(FilesInput::OpenPath {
+            path: "/work/apex/src/lib.rs".to_owned(),
+        });
+        let effects = model.input(FilesInput::OpenPath {
+            path: "src/".to_owned(),
+        });
+        assert!(
+            effects
+                .iter()
+                .all(|e| !matches!(e, Effect::ReadChatFile { .. }))
+        );
+        let shown = view(&model);
+        assert!(shown.file.is_none());
+        assert!(shown.rows.iter().all(|r| !r.selected || r.path == "src"));
+        // Outside the checkouts it says so.
+        let effects = model.input(FilesInput::OpenPath {
+            path: "/etc/".to_owned(),
         });
         assert!(matches!(effects.as_slice(), [Effect::Toast(_)]));
     }

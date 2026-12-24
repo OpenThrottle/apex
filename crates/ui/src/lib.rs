@@ -308,6 +308,9 @@ impl std::fmt::Debug for Dictation {
     }
 }
 
+#[cfg(target_os = "ios")]
+mod share_sheet;
+
 /// The platform's save panel behind Save a copy: given the file's name, it resolves to the place
 /// chosen, or `None` when it was cancelled.
 #[derive(Clone)]
@@ -334,6 +337,8 @@ enum PlatformRequest {
     Open(String),
     /// `Effect::OpenInPreviousBrowser`: a scheme the app does not handle.
     OpenInPrevious(String),
+    /// `Platform::share_file`: the system share sheet (iOS).
+    Share(std::path::PathBuf),
 }
 
 /// Hands the driver's clipboard and link requests to the UI thread.
@@ -353,6 +358,14 @@ impl ot_app_core::Platform for ChannelPlatform {
 
     fn copy_image(&self, png: Vec<u8>) {
         let _ = self.0.send(PlatformRequest::CopyImage(png));
+    }
+
+    fn share_file(&self, path: &std::path::Path) -> bool {
+        cfg!(target_os = "ios")
+            && self
+                .0
+                .send(PlatformRequest::Share(path.to_path_buf()))
+                .is_ok()
     }
 
     fn open_url(&self, url: &str) {
@@ -375,6 +388,14 @@ fn perform(
         PlatformRequest::Copy(text) => common::copy_text(&text),
         // Handled by the caller, which holds the launcher's image clipboard.
         PlatformRequest::CopyImage(_) => {}
+        PlatformRequest::Share(path) => {
+            #[cfg(target_os = "ios")]
+            if !share_sheet::present(&path) {
+                failed(format!("Could not share {}", path.display()));
+            }
+            #[cfg(not(target_os = "ios"))]
+            let _ = (path, failed);
+        }
         PlatformRequest::Open(url) => common::open_with(&url, opener, failed),
         // The browser before OpenThrottle, when the launcher knows one; else the system's opener.
         PlatformRequest::OpenInPrevious(url) => {

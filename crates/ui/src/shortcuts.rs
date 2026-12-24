@@ -90,6 +90,19 @@ const claim = (event, message) => {
   event.stopPropagation();
   dioxus.send(message);
 };
+// A click on a diff's text focuses nothing (the keyboard stays on the page), so the find scope
+// the pointer last pressed in stands in for the focused element until the focus moves elsewhere.
+let pressedScope = null;
+window.addEventListener('pointerdown', (event) => {
+  pressedScope = event.target && event.target.closest ? event.target.closest('[data-find-scope]') : null;
+}, true);
+const activeFindScope = () => {
+  const active = document.activeElement;
+  const focused = active && active.closest && active.closest('[data-find-scope]');
+  if (focused) return focused;
+  const idle = !active || active === document.body || active === document.documentElement;
+  return idle && pressedScope && pressedScope.isConnected ? pressedScope : null;
+};
 window.addEventListener('keydown', (event) => {
   const cmd = mac ? event.metaKey : (event.ctrlKey && !event.metaKey);
   const ctrl = mac && event.ctrlKey;
@@ -213,8 +226,7 @@ window.addEventListener('keydown', (event) => {
     }
     // The Changes view or a task's review (plan 01a29eaa): ⌘F opens its find bar over the diff
     // while the keyboard is anywhere in it, ahead of the thread's and the Browser pane's.
-    const findScope = document.activeElement && document.activeElement.closest
-      && document.activeElement.closest('[data-find-scope]');
+    const findScope = activeFindScope();
     if (code === 'KeyF' && findScope) {
       if (!event.repeat) claim(event, 'changes-find:' + findScope.getAttribute('data-find-scope'));
       else event.preventDefault();
@@ -266,7 +278,7 @@ window.addEventListener('keydown', (event) => {
     // composer or nowhere in particular; the Browser pane, the terminal and the Changes view took
     // theirs above.
     if (!event.shiftKey && code === 'KeyF' && document.querySelector('[data-thread-find]')
-        && !within('.browser-pane') && !within('#term-panel') && !within('[data-find-scope]')
+        && !within('.browser-pane') && !within('#term-panel') && !activeFindScope()
         && (within('.chat, .dock, .plan-chat, .thread-find-scope') || !within('input, textarea, [contenteditable], aside, nav'))) {
       if (!event.repeat) claim(event, 'thread-find');
       else event.preventDefault();
