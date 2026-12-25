@@ -42,7 +42,7 @@
 pub mod children;
 pub mod events;
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ffi::OsString;
 
 use ot_api::domain::{
@@ -323,6 +323,27 @@ pub fn grok_home(var: impl Fn(&str) -> Option<OsString>) -> Option<std::path::Pa
 struct Spawn {
     description: Option<String>,
     prompt: Option<String>,
+    /// It returns at once, with its child still running.
+    background: bool,
+    /// The child its prompt named, before the call returned.
+    child: Option<String>,
+}
+
+/// The id a background spawn's result text names (it has no `rawOutput.subagent_id`).
+fn background_id(result: &str) -> Option<&str> {
+    result
+        .lines()
+        .find_map(|line| line.strip_prefix("subagent_id: "))
+        .map(str::trim)
+}
+
+/// A call streamed while a background child runs that no record holds yet: grok can print a
+/// call before it has written it, so whose it is is not known.
+#[derive(Debug)]
+struct Held {
+    id: String,
+    /// The call and its updates so far, in stream order.
+    events: Vec<(Event, Value)>,
 }
 
 /// Decodes one grok run.
@@ -347,11 +368,23 @@ pub struct GrokDecoder {
     children: crate::subagents::Children,
     /// Where they are recorded, to link each to its call before the call returns.
     sessions: Option<children::GrokSessions>,
-    /// The `spawn_subagent` calls still running, by call id. While there is one, every other
-    /// event of the stream is a child's.
+    /// The `spawn_subagent` calls still running, by call id. While a foreground one is, every
+    /// other event of the stream is a child's.
     spawns: BTreeMap<String, Spawn>,
+    /// The background children still streaming among the run's own events: from their spawn's
+    /// return until a wait call returns with them ended.
+    background: BTreeSet<String>,
+    /// The `get_command_or_subagent_output` calls still running, with the ids they wait for.
+    waits: BTreeMap<String, Vec<String>>,
+    /// A background child streamed during the current segment, so its text and thinking in the
+    /// stream may be the child's: they are read from the run's own record instead.
+    mixed: bool,
+    /// The run's own latest tool call, where the current segment starts.
+    last_call: Option<String>,
     /// The children's tool calls seen in the stream, kept out of the run's timeline.
     foreign: HashSet<String>,
+    /// Calls waiting for a record to say whose they are ([`Self::release`]).
+    held: Vec<Held>,
     /// When the children's records were last listed.
     listed: Option<std::time::Instant>,
 }
@@ -415,10 +448,15 @@ impl GrokDecoder {
         }
     }
 
-    /// Whether a child is running inside a `spawn_subagent` call, so the stream's other events
-    /// are its own.
+    /// Whether a child is running inside a foreground `spawn_subagent` call, so the stream's
+    /// other events are its own.
     fn spawning(&self) -> bool {
-        self.children.enabled() && !self.spawns.is_empty()
+        self.children.enabled() && self.spawns.values().any(|spawn| !spawn.background)
+    }
+
+    /// Whether the stream's events may be a background child's as well as the run's.
+    fn in_background(&self) -> bool {
+        !self.background.is_empty() || self.spawns.values().any(|spawn| spawn.background)
     }
 
     /// Name each child grok has recorded under the pending call whose prompt is its own; with
@@ -441,9 +479,12 @@ impl GrokDecoder {
             }
             let call = self
                 .spawns
-                .iter()
+                .iter_mut()
                 .find(|(_, spawn)| spawn.prompt.is_some() && spawn.prompt == meta.prompt)
-                .map(|(id, _)| id.clone());
+                .map(|(id, spawn)| {
+                    spawn.child = Some(meta.id.clone());
+                    id.clone()
+                });
             if call.is_some() || all {
                 self.children
                     .want(&meta.id, call, meta.description, meta.prompt);
@@ -470,6 +511,95 @@ impl GrokDecoder {
         Some(text.to_owned())
     }
 
+    /// The segment's thinking and text, ending at the run's call `until` (`None`: the run's
+    /// end); returns its last text. After a background child streamed, they are the ones the
+    /// run's own record holds, and the stream's only if that cannot be read.
+    fn flush_segment(
+        &mut self,
+        until: Option<&str>,
+        events: &mut Vec<AgentEvent>,
+    ) -> Option<String> {
+        let own = match (&mut self.sessions, &self.last_call) {
+            (Some(sessions), Some(after)) if self.mixed => sessions.said_between(after, until),
+            _ => None,
+        };
+        self.mixed = self.in_background();
+        let Some(own) = own else {
+            self.flush_thought(events);
+            return self.flush_text(events);
+        };
+        self.thought.clear();
+        self.text.clear();
+        let answer = own.iter().rev().find_map(|step| match step {
+            AgentEvent::Text(text) => Some(text.clone()),
+            _ => None,
+        });
+        events.extend(own);
+        answer
+    }
+
+    /// Keeps a call back, with its updates, while no record says whose it is. `true` when kept.
+    fn hold(&mut self, event: &Event, raw: &Value) -> bool {
+        match event {
+            Event::ToolCall(call)
+                if self.in_background()
+                    && !self.spawning()
+                    && call.tool_name.as_deref() != Some("spawn_subagent")
+                    && self.sessions.as_mut().is_some_and(|s| {
+                        !s.parents_call(&call.tool_call_id) && !s.childs_call(&call.tool_call_id)
+                    }) =>
+            {
+                self.held.push(Held {
+                    id: call.tool_call_id.clone(),
+                    events: vec![(event.clone(), raw.clone())],
+                });
+                true
+            }
+            Event::ToolCallUpdate(update) => {
+                let held = self.held.iter_mut().find(|h| h.id == update.tool_call_id);
+                held.map(|h| h.events.push((event.clone(), raw.clone())))
+                    .is_some()
+            }
+            _ => false,
+        }
+    }
+
+    /// Takes up the held calls a record names by now: the run's own are decoded, a child's
+    /// dropped. With `end`, a call no record names is taken as the run's.
+    fn release(&mut self, end: bool, events: &mut Vec<AgentEvent>) {
+        for held in std::mem::take(&mut self.held) {
+            let Some(sessions) = self.sessions.as_mut() else {
+                return;
+            };
+            if sessions.childs_call(&held.id) {
+                self.foreign.insert(held.id);
+            } else if end || sessions.parents_call(&held.id) {
+                for (event, raw) in held.events {
+                    events.extend(self.decoded(event, &raw));
+                }
+            } else {
+                self.held.push(held);
+            }
+        }
+    }
+
+    /// A wait call returned: the background children it names that have ended stream no more.
+    fn waited(&mut self, call: &str, events: &mut Vec<AgentEvent>) {
+        let Some(ids) = self.waits.remove(call) else {
+            return;
+        };
+        let Some(sessions) = self.sessions.as_mut() else {
+            return;
+        };
+        for meta in sessions.children() {
+            let ended = meta.status.as_deref().and_then(children::outcome_of);
+            if ids.contains(&meta.id) && ended.is_some() {
+                self.background.remove(&meta.id);
+            }
+        }
+        self.children.poll(events);
+    }
+
     fn open(&mut self, id: &str, name: &str, input: Value, events: &mut Vec<AgentEvent>) {
         if self.opened.insert(id.to_owned()) {
             events.push(AgentEvent::ToolCall {
@@ -485,17 +615,32 @@ impl GrokDecoder {
         if matches!(update.status.as_deref(), Some("completed" | "failed"))
             && let Some(spawn) = self.spawns.remove(&update.tool_call_id)
         {
-            // The call returns its child's id: whatever is left of the child, then its end.
-            if let Some(child) = update.raw_output.get("subagent_id").and_then(Value::as_str) {
+            // The call returns its child's id: whatever is left of the child, then its end. A
+            // background child is only just starting.
+            let result = update.text();
+            let child = update
+                .raw_output
+                .get("subagent_id")
+                .and_then(Value::as_str)
+                .or_else(|| background_id(&result).filter(|_| spawn.background))
+                .map(str::to_owned)
+                .or(spawn.child);
+            if let Some(child) = child {
                 self.children.want(
-                    child,
+                    &child,
                     Some(update.tool_call_id.clone()),
                     spawn.description,
                     spawn.prompt,
                 );
+                if spawn.background && update.status.as_deref() == Some("completed") {
+                    self.background.insert(child);
+                }
             }
             self.link_children(true, false);
             self.children.poll(&mut events);
+        }
+        if matches!(update.status.as_deref(), Some("completed" | "failed")) {
+            self.waited(&update.tool_call_id, &mut events);
         }
         let name = self
             .names
@@ -546,8 +691,7 @@ impl GrokDecoder {
         }
         self.finished = true;
         let mut events = Vec::new();
-        self.flush_thought(&mut events);
-        let answer = self.flush_text(&mut events);
+        let answer = self.flush_segment(None, &mut events);
         if let Some(session_id) = end.session_id {
             events.push(AgentEvent::SessionStarted {
                 session_id,
@@ -581,12 +725,33 @@ impl GrokDecoder {
         events
     }
 
-    /// An event of a child's that the stream carried while a `spawn_subagent` call ran: kept
-    /// out of the run's timeline, its tool list and its last call's usage. `None` for the run's
-    /// own (the spawn calls' updates, the end, an error).
+    /// An event of a child's that the stream carried: kept out of the run's timeline, its tool
+    /// list and its last call's usage. `None` for the run's own (the spawn calls' updates, the
+    /// end, an error).
+    ///
+    /// While a foreground `spawn_subagent` call runs, everything else is a child's. A
+    /// background child streams between the run's own events: its tool calls are the ones its
+    /// record holds, and nothing says whose a usage line or tool list is, so neither is taken.
+    /// Text and thinking are told apart later ([`Self::flush_segment`]).
     fn childs(&mut self, event: &Event, raw: &Value) -> Option<Vec<AgentEvent>> {
         if !self.spawning() {
-            return None;
+            return match event {
+                Event::ToolCall(call)
+                    if self.in_background()
+                        && self
+                            .sessions
+                            .as_mut()
+                            .is_some_and(|s| s.childs_call(&call.tool_call_id)) =>
+                {
+                    self.foreign.insert(call.tool_call_id.clone());
+                    Some(Vec::new())
+                }
+                Event::AvailableCommands(_) if self.in_background() => {
+                    Some(vec![other("available_commands/subagent", raw)])
+                }
+                Event::Usage(_) if self.in_background() => Some(vec![other("usage/subagent", raw)]),
+                _ => None,
+            };
         }
         match event {
             Event::AvailableCommands(_) => Some(vec![other("available_commands/subagent", raw)]),
@@ -608,10 +773,22 @@ impl GrokDecoder {
 
     fn event(&mut self, event: Event, raw: &Value) -> Vec<AgentEvent> {
         let mut events = Vec::new();
-        if self.spawning() {
+        if !self.spawns.is_empty() {
             self.link_children(false, false);
         }
         self.children.poll_due(&mut events);
+        let end = matches!(event, Event::End(_));
+        self.release(end, &mut events);
+        if self.hold(&event, raw) {
+            return events;
+        }
+        events.extend(self.decoded(event, raw));
+        events
+    }
+
+    /// An event whose owner is known, or is told apart by what it is.
+    fn decoded(&mut self, event: Event, raw: &Value) -> Vec<AgentEvent> {
+        let mut events = Vec::new();
         if let Some(childs) = self.childs(&event, raw) {
             events.extend(childs);
             return events;
@@ -633,15 +810,20 @@ impl GrokDecoder {
             },
             Event::Thought(delta) => self.thought.push_str(&delta.data),
             Event::Text(delta) => {
-                self.flush_thought(&mut events);
+                if !self.mixed {
+                    self.flush_thought(&mut events);
+                }
                 if !delta.data.is_empty() {
                     self.text.push_str(&delta.data);
-                    events.push(AgentEvent::TextDelta(delta.data));
+                    // Shown live only when it can only be the run's own.
+                    if !self.in_background() {
+                        events.push(AgentEvent::TextDelta(delta.data));
+                    }
                 }
             }
             Event::ToolCall(call) => {
-                self.flush_thought(&mut events);
-                self.flush_text(&mut events);
+                self.flush_segment(Some(&call.tool_call_id), &mut events);
+                self.last_call = Some(call.tool_call_id.clone());
                 let name = call
                     .tool_name
                     .clone()
@@ -654,13 +836,26 @@ impl GrokDecoder {
                             .and_then(Value::as_str)
                             .map(str::to_owned)
                     };
+                    let background = call.raw_input.get("background") == Some(&Value::Bool(true));
+                    self.mixed |= background;
                     self.spawns.insert(
                         call.tool_call_id.clone(),
                         Spawn {
                             description: input("description"),
                             prompt: input("prompt"),
+                            background,
+                            child: None,
                         },
                     );
+                }
+                if name == "get_command_or_subagent_output" {
+                    let ids = call.raw_input.get("task_ids").and_then(Value::as_array);
+                    let ids = ids
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|id| id.as_str().map(str::to_owned))
+                        .collect();
+                    self.waits.insert(call.tool_call_id.clone(), ids);
                 }
                 self.open(&call.tool_call_id, &name, call.raw_input, &mut events);
             }
@@ -703,6 +898,17 @@ impl GrokDecoder {
 }
 
 impl Decoder for GrokDecoder {
+    /// A background child works while the stream is silent (the run waits on it).
+    fn idle(&mut self) -> Vec<AgentEvent> {
+        let mut events = Vec::new();
+        if !self.spawns.is_empty() {
+            self.link_children(false, false);
+        }
+        self.children.poll_due(&mut events);
+        self.release(false, &mut events);
+        events
+    }
+
     fn decode(&mut self, line: &str) -> Vec<AgentEvent> {
         match parse_line(line) {
             None => Vec::new(),

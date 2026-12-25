@@ -124,8 +124,18 @@ top-level `tests/*.rs` file: each of those is its own test binary (`cargo xtask 
     while the call runs, and by `rawOutput.subagent_id` when it returns. The stream carries a running child's
     thoughts, calls, usage and tool list inline with nothing to tell them apart, so while a spawn is pending they are
     kept out of the run's timeline (before this, the children's replies ran into the run's answer). The run's cost
-    is `end`'s, which counts the children in, as it always did (`grok/subagents.ndjson`). A subagent started in the
-    background was not observed: its inline steps would stay in the run's timeline.
+    is `end`'s, which counts the children in, as it always did (`grok/subagents.ndjson`). A background
+    spawn (`grok/subagents-background.ndjson`) returns at once, with the child's id only in its result text, so the
+    child is linked then (or by its prompt) and read while it runs, between lines and while the stream is silent
+    (`Decoder::idle`). It streams inline between the parent's events until a `get_command_or_subagent_output` call
+    returns with it ended. Meanwhile its tool calls are the ones its `updates.jsonl` holds (Grok can print a
+    call before either record holds it, seen live, so such a call waits until one does), no usage or tool list is
+    taken (nothing says whose they are), and no text is streamed live; text and thinking come whole, at the parent's
+    next call or the run's end, from the parent's own `updates.jsonl`, which holds only the parent's. Gaps: the
+    child's steps arrive as Grok writes its record (text and thinking once whole); if the parent's record cannot be
+    read in time, the stream's text is used, the child's included; if the parent never waits, last-call usage stays
+    as it was at the spawn. Not observed: a parent that never waits, two background children, a child that outlives
+    the turn.
   - `antigravity`: read from `~/.gemini/antigravity-cli/brain/<conversation>/.system_generated/logs/transcript.jsonl`
     (`antigravity::children`, 1.6.1), the conversation from the `invoke_subagent` step, which is now a call in the
     run's timeline. The transcript records no end, so the turn's end ends it. Over ACP nothing is tagged: a child's

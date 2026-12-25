@@ -315,6 +315,12 @@ runs over ACP, recorded with a small client of `opencode acp` and `agy acp` (its
 frames); the request ids were renumbered to the decoder's. Home paths are `<HOME>` and the parent session ids the usual
 `00000000-…-000000000001` where the tests need it.
 
+`grok/subagents-background.ndjson` (grok 1.0.116) is the recorder's `subagents-background` scenario (2026-12-24, OT plan
+01a2a64a): one subagent started in the background while the parent runs a command and then waits for it. Beside it,
+`grok/subagents-background-home/sessions/%3CCWD%3E/…` holds the child's `updates.jsonl`, the parent's
+`subagents/<id>/meta.json` and, unlike `subagents-home`, the parent's own `updates.jsonl` (`subagent_spawned`,
+`subagent_finished` and only the parent's text), all without their `hook_*` lines, which name the host's plugins.
+
 `goose/subagents.ndjson` (goose 1.64.0) and `hermes/subagents.ndjson` (hermes 1.0.7) are the survey runs of plan 01a29b70's
 follow-up (2026-12-23), on Ollama's `qwen3.5:latest`: each CLI, in an empty folder with a home of its own, was asked to start
 two subagents at once, one running `sleep 25; echo alpha-done` and one `echo beta-done`. Their stdout is as recorded (Goose's
