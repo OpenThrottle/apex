@@ -525,7 +525,12 @@ impl<'a> Entry<'a> {
             next_run_label: if pending {
                 AWAITING_APPROVAL.to_owned()
             } else {
-                next_run_label(schedule.enabled, schedule.next_fire_at.map(|t| t.0), now)
+                next_run_label(
+                    &schedule.draft.spec,
+                    schedule.enabled,
+                    schedule.next_fire_at.map(|t| t.0),
+                    now,
+                )
             },
             next_run_ms: schedule
                 .next_fire_at

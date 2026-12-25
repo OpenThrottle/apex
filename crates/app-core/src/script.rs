@@ -1630,6 +1630,20 @@ fn expand(raw: &str, shot_dir: &std::path::Path) -> Result<Vec<(String, Step)>, 
         "openrepo" => one(Step::OpenFirstRepository),
         "schedrepo" if !arg.is_empty() => one(Step::ScheduleRepository(arg.to_owned())),
         "newthreadin" => one(Step::NewThreadInShown),
+        // A schedule's Deliveries tab: its nth row, or the shown delivery's run link.
+        "delivery" => match arg.parse::<usize>() {
+            Ok(n) if n > 0 => one(Step::Gesture(
+                "[data-row=delivery]".to_owned(),
+                n,
+                Gesture::Click,
+            )),
+            _ if arg == "run" => one(Step::Gesture(
+                "[data-row=delivery-run]".to_owned(),
+                1,
+                Gesture::Click,
+            )),
+            _ => Err(format!("`{raw}`: delivery takes a number from 1, or `run`")),
+        },
         "pickhost" => match arg.parse::<usize>() {
             Ok(n) if n > 0 => one(Step::Gesture(
                 "[data-row=host-choice]".to_owned(),

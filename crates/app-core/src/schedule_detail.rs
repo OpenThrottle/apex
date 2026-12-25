@@ -815,7 +815,7 @@ impl ScheduleDetailScreen {
                 if pending {
                     AWAITING_APPROVAL.to_owned()
                 } else {
-                    next_run_label(s.enabled, s.next_fire_at.map(|t| t.0), now)
+                    next_run_label(&s.draft.spec, s.enabled, s.next_fire_at.map(|t| t.0), now)
                 }
             }),
             created_by_label: by_agent.then(|| "Created by an agent".to_owned()),
@@ -990,7 +990,12 @@ impl ScheduleDetailScreen {
                 Tone::Neutral
             };
             (
-                next_run_label(schedule.enabled, schedule.next_fire_at.map(|t| t.0), now),
+                next_run_label(
+                    &schedule.draft.spec,
+                    schedule.enabled,
+                    schedule.next_fire_at.map(|t| t.0),
+                    now,
+                ),
                 tone,
             )
         };
@@ -1228,6 +1233,8 @@ impl ScheduleDetailScreen {
             vec![PropertyRowView::new("", AWAITING_APPROVAL).muted()]
         } else if !schedule.enabled {
             vec![PropertyRowView::new("", "None while it is off").muted()]
+        } else if schedule.draft.spec == ScheduleSpec::Webhook {
+            vec![PropertyRowView::new("", "When a delivery arrives").muted()]
         } else {
             match &self.next_runs {
                 NextRuns::Waiting => vec![PropertyRowView::new("", "Loading…").muted()],

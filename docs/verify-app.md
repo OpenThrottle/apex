@@ -383,6 +383,14 @@ Some of the scenarios (`cargo xtask verify-app list` prints all of them):
   actions), saved (`schedsave:now`): the URL and secret reveal; Done opening the detail, whose Deliveries tab
   (`schedtab:deliveries`) is empty because the sandbox has no relay to deliver anything; then Settings ›
   Scheduled runs with its Webhooks relay section.
+- `webhook-deliveries`: a webhook schedule seeded with `ot verify-seed --webhook` (fired once, so it
+  has a run) and six deliveries written straight into the sandbox's database, since there is no
+  relay: one accepted and linked to the run, and refusals for a bad signature, the filter, a
+  duplicate, the rate cap and size. The Deliveries tab (`schedtab:deliveries`) with each picked
+  (`delivery:<n>`), the detail's redacted headers, payload and prompt, the run's thread
+  (`delivery:run`), then the editor (`schedit`) with its two filter rows and the Rotate URL and
+  Rotate secret confirmations (`schedwebhook:rotate-token`, `rotate-secret`, `cancel`). The
+  headers are seeded already redacted: this does not exercise the redaction itself.
 - `review-round-trip`: comments on a diff line, sends it, waits for the scripted fix turn (a driver that
   appends one line and commits, no agent CLI), and approves, with a shot at each stage.
 

@@ -494,6 +494,36 @@ async fn deliveries_sent_while_otd_is_stopped_arrive_when_it_starts() -> anyhow:
 }
 
 #[tokio::test]
+async fn a_webhook_made_before_the_first_registration_keeps_its_url_and_secret()
+-> anyhow::Result<()> {
+    let rig = Rig::start().await?;
+    let draft = rig.schedule("template").await?.draft;
+    let created = rig
+        .service
+        .scheduling_create_webhook(
+            NewSchedule {
+                id: None,
+                draft,
+                enabled: true,
+                imported_cron: None,
+                idempotency_key: None,
+            },
+            WebhookConfig::default(),
+        )
+        .await?;
+    let schedule = created.item.schedule;
+
+    let client = rig.client();
+    rig.registered(&[&schedule]).await?;
+
+    assert!(created.url.ends_with(&rig.token(&schedule)?));
+    assert_eq!(created.secret, rig.secret(&schedule)?);
+    assert_eq!(rig.relay.post(&rig.token(&schedule)?, b"{}"), 202);
+    assert!(rig.status().await?.sender_updates.is_empty());
+    client.stop().await
+}
+
+#[tokio::test]
 async fn an_acknowledgement_lost_in_flight_does_not_deliver_twice() -> anyhow::Result<()> {
     let rig = Rig::start().await?;
     let schedule = rig.schedule("on push").await?;

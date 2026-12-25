@@ -562,6 +562,22 @@ const SCENARIOS: &[Scenario] = &[
                  tab:settings,sleep:1500,settingspage:15,sleep:2500,shot:settings-relay",
     },
     Scenario {
+        name: "webhook-deliveries",
+        about: "a seeded webhook schedule's Deliveries tab: an accepted delivery and five refusals with their reasons, the detail's redacted headers, payload, rendered prompt and run link (which opens the run's thread), then the editor's filter rows and both rotate confirmations",
+        open_task: false,
+        open_plan: false,
+        window: None,
+        remote: false,
+        bundled: false,
+        script: "sleep:2000,tab:scheduled,sleep:1500,sched,sleep:2000,schedtab:deliveries,sleep:2000,shot:accepted,\
+                 reveal:.wh-detail > .wh-prompt:last-child,sleep:800,shot:accepted-prompt,delivery:2,sleep:800,\
+                 reveal:.wh-note,sleep:500,shot:bad-signature,delivery:3,sleep:800,shot:filtered,delivery:6,sleep:800,\
+                 shot:too-large,delivery:1,sleep:800,delivery:run,sleep:3000,shot:run-thread,\
+                 tab:scheduled,sleep:1500,sched,sleep:1500,schedit,sleep:2500,reveal:.wh-cond,sleep:800,shot:filter-rows,\
+                 schedwebhook:rotate-token,sleep:1000,shot:rotate-url-confirm,schedwebhook:cancel,sleep:800,\
+                 schedwebhook:rotate-secret,sleep:1000,shot:rotate-secret-confirm,schedwebhook:cancel",
+    },
+    Scenario {
         name: "title-style",
         about: "Settings › Models: the Title style and Commit and pull request instructions fields of Background text, empty",
         open_task: false,
@@ -2224,7 +2240,15 @@ pub(crate) fn run(root: &Path, options: &Options) -> anyhow::Result<()> {
     };
 
     // Each run starts from the seed: a scenario may approve the task.
-    let mut sandbox = verify_sandbox::start(&binaries, true, scenario.name == "plans-queued")?;
+    let mut sandbox = verify_sandbox::start(
+        &binaries,
+        true,
+        match scenario.name {
+            "plans-queued" => &["--queued"],
+            "webhook-deliveries" => &["--webhook"],
+            _ => &[],
+        },
+    )?;
     let result = remote_pairing(&binaries, &sandbox, scenario).and_then(|pairing| {
         drive(
             root,

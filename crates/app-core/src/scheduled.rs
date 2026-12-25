@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use ot_client::domain::{
     ApprovalState, Checkout, DriverCapabilities, ScheduleId, ScheduleRun, ScheduleRunId,
-    ScheduleRunStatus, ScheduleRunTrigger,
+    ScheduleRunStatus, ScheduleRunTrigger, ScheduleSpec,
 };
 use ot_client::{ScheduleListChanged, ScheduleListItem};
 
@@ -728,10 +728,19 @@ pub(crate) const AWAITING_APPROVAL: &str = "Waiting for your approval";
 /// Why a schedule an agent made cannot be switched on or run yet.
 pub(crate) const APPROVE_FIRST: &str = "Approve it first: an agent made this schedule";
 
-/// "Next run in 3 h", "Disabled", "No more runs".
-pub(crate) fn next_run_label(enabled: bool, next_fire_ms: Option<i64>, now: i64) -> String {
+/// What an enabled webhook schedule says in place of a next run: it has no clock.
+pub(crate) const WAITING_FOR_WEBHOOK: &str = "Waiting for a webhook";
+
+/// "Next run in 3 h", "Disabled", "No more runs", "Waiting for a webhook".
+pub(crate) fn next_run_label(
+    spec: &ScheduleSpec,
+    enabled: bool,
+    next_fire_ms: Option<i64>,
+    now: i64,
+) -> String {
     match (enabled, next_fire_ms) {
         (false, _) => "Disabled".to_owned(),
+        (true, None) if *spec == ScheduleSpec::Webhook => WAITING_FOR_WEBHOOK.to_owned(),
         (true, Some(at)) => format!("Next run {}", relative_time(now, at)),
         (true, None) => "No more runs".to_owned(),
     }

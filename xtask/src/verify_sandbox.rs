@@ -18,6 +18,7 @@
 //! sandbox stays, so a second run shows the seed is repeatable (`--fresh` starts over).
 
 use std::fs;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 
@@ -45,6 +46,8 @@ pub(crate) struct Seeded {
     pub(crate) plan: String,
     pub(crate) task: String,
     pub(crate) repository: String,
+    /// The accepted delivery's prompt, when the webhook schedule was seeded.
+    pub(crate) webhook_prompt: Option<String>,
 }
 
 /// A running sandbox daemon, with the seed applied.
@@ -167,7 +170,7 @@ pub(crate) fn binaries(root: &Path, build: bool) -> anyhow::Result<Binaries> {
 
 /// Start the sandbox daemon and seed it. `fresh` clears what an earlier run left; otherwise the
 /// daemon opens that run's database and the seed finds its rows in place.
-pub(crate) fn start(binaries: &Binaries, fresh: bool, queued: bool) -> anyhow::Result<Sandbox> {
+pub(crate) fn start(binaries: &Binaries, fresh: bool, extra: &[&str]) -> anyhow::Result<Sandbox> {
     let dir = PathBuf::from(SANDBOX);
     if fresh && dir.exists() {
         fs::remove_dir_all(&dir).context("clearing the last run's sandbox")?;
@@ -182,7 +185,14 @@ pub(crate) fn start(binaries: &Binaries, fresh: bool, queued: bool) -> anyhow::R
     // own (plan 01a29eb2).
     session_sources(&dir.join("import-home"), &dir, &repo)?;
     let mut daemon = launch(&binaries.otd, &dir, &socket, false)?;
-    match seed(&binaries.ot, &socket, &repo, &dir.join("browser"), queued) {
+    let seeded =
+        seed(&binaries.ot, &socket, &repo, &dir.join("browser"), extra).and_then(|seeded| {
+            if let Some(prompt) = &seeded.webhook_prompt {
+                webhook_deliveries(&dir.join("data"), prompt)?;
+            }
+            Ok(seeded)
+        });
+    match seeded {
         Ok(seeded) => Ok(Sandbox {
             dir,
             socket,
@@ -467,15 +477,11 @@ fn seed(
     socket: &Path,
     repo: &Path,
     browser: &Path,
-    queued: bool,
+    extra: &[&str],
 ) -> anyhow::Result<Seeded> {
-    let mut command = Command::new(ot);
-    if queued {
-        command.arg("verify-seed").arg("--queued");
-    } else {
-        command.arg("verify-seed");
-    }
-    let output = command
+    let output = Command::new(ot)
+        .arg("verify-seed")
+        .args(extra)
         .args(["--socket"])
         .arg(socket)
         .arg("--repo")
@@ -503,7 +509,117 @@ fn seed(
         plan: id("plan")?,
         task: id("task")?,
         repository: id("repository")?,
+        webhook_prompt: ids["webhookPrompt"].as_str().map(str::to_owned),
     })
+}
+
+/// The webhook schedule `ot verify-seed --webhook` makes.
+const WEBHOOK_SCHEDULE: &str = "01a2b000-0000-7000-8000-000000000006";
+
+/// Write the webhook schedule's deliveries into the sandbox's database: the sandbox has no relay,
+/// and only a pulled delivery is recorded. One accepted, linked to the seeded run, and five refused,
+/// with the reasons the intake gives and headers as it redacts them.
+fn webhook_deliveries(data: &Path, prompt: &str) -> anyhow::Result<()> {
+    let database = fs::read_dir(data)
+        .context("reading the sandbox's data folder")?
+        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+        .find(|path| path.extension().is_some_and(|e| e == "db" || e == "sqlite"))
+        .context("the sandbox has no database")?;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .context("reading the clock")?
+        .as_millis() as i64;
+    let quote = |text: &str| format!("'{}'", text.replace('\'', "''"));
+    let headers = serde_json::json!([
+        ["content-type", "application/json"],
+        ["user-agent", "GitHub-Hookshot/5f1c2a9"],
+        ["x-github-event", "pull_request"],
+        ["x-github-delivery", "8c3e6a10-c2d4-11f0-9a51-3b7f0e2d4c19"],
+        ["x-hub-signature-256", "[redacted]"],
+        ["authorization", "[redacted]"],
+    ])
+    .to_string();
+    let body = |action: &str| {
+        serde_json::json!({
+            "action": action,
+            "number": 42,
+            "pull_request": {
+                "title": "Stream the lexer's input",
+                "head": { "ref": "feat/streaming-lexer" },
+            },
+            "repository": { "full_name": "ot-verify/fixture" },
+        })
+        .to_string()
+    };
+    // (minutes ago, outcome, reason, body)
+    let rows: [(i64, &str, Option<&str>, Option<String>); 6] = [
+        (3, "accepted", None, Some(body("opened"))),
+        (
+            9,
+            "badSignature",
+            Some("the signature is missing or does not match the secret"),
+            Some(body("opened")),
+        ),
+        (
+            22,
+            "filtered",
+            Some("the body action equals condition did not hold"),
+            Some(body("closed")),
+        ),
+        (
+            48,
+            "duplicate",
+            Some("a delivery with the same key or signature already ran in the last 7 days"),
+            Some(body("opened")),
+        ),
+        (
+            95,
+            "rateLimited",
+            Some("over 10 runs a minute"),
+            Some(body("opened")),
+        ),
+        (
+            180,
+            "tooLarge",
+            Some("over the relay's 1 MiB body limit"),
+            None,
+        ),
+    ];
+    let mut sql = String::from(".timeout 5000\n");
+    for (n, (ago, outcome, reason, body)) in rows.into_iter().enumerate() {
+        let at = now - ago * 60_000;
+        let accepted = outcome == "accepted";
+        let run = if accepted {
+            format!("(SELECT id FROM schedule_runs WHERE schedule_id = '{WEBHOOK_SCHEDULE}')")
+        } else {
+            "NULL".to_owned()
+        };
+        sql.push_str(&format!(
+            "INSERT INTO webhook_deliveries (id, schedule_id, relay_delivery_id, received_at, \
+             outcome, reason, headers, body, rendered_prompt, run_id, created_at) VALUES \
+             ('01a2b000-0000-7000-8000-0000000002{n:02}', '{WEBHOOK_SCHEDULE}', 'verify:{n}', {at}, \
+             '{outcome}', {reason}, {headers}, CAST({body} AS BLOB), {prompt}, {run}, {at});\n",
+            reason = reason.map_or("NULL".to_owned(), quote),
+            headers = quote(&headers),
+            body = body.as_deref().map_or("NULL".to_owned(), quote),
+            prompt = if accepted { quote(prompt) } else { "NULL".to_owned() },
+        ));
+    }
+    let mut child = Command::new("sqlite3")
+        .arg("-bail")
+        .arg(&database)
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .context("running sqlite3 to seed the webhook deliveries")?;
+    child
+        .stdin
+        .take()
+        .context("sqlite3 has no stdin")?
+        .write_all(sql.as_bytes())?;
+    if !child.wait()?.success() {
+        bail!("sqlite3 could not seed the webhook deliveries");
+    }
+    Ok(())
 }
 
 /// The fixture git repository: two files in one commit on `main`, dated and signed the same way
@@ -554,7 +670,7 @@ fn fixture_repo(dir: &Path) -> anyhow::Result<PathBuf> {
 /// `cargo xtask verify-sandbox`: start the sandbox, print the ids, stop the daemon.
 pub(crate) fn run(root: &Path, no_build: bool, fresh: bool) -> anyhow::Result<()> {
     let binaries = binaries(root, !no_build)?;
-    let sandbox = start(&binaries, fresh, false)?;
+    let sandbox = start(&binaries, fresh, &[])?;
     println!("sandbox      {}", sandbox.dir.display());
     println!("socket       {}", sandbox.socket.display());
     println!("project      {}", sandbox.seeded.project);
