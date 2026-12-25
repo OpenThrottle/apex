@@ -101,16 +101,16 @@ scenario() { # scenario <name>: a fresh dir with main at $SHA and no tags
 reset() { rm -f "$D/$1" "$D/$1.n"; } # reset <file>: drop its default answers
 put() { printf '%s\n' "$2" >>"$D/$1"; } # put <file> <doc>: append one answer
 
-# A run whose macos job was cancelled with no runner and GitHub's note. $2: its job id.
+# A run whose desktop job was cancelled with no runner and GitHub's note. $2: its job id.
 no_runner_run() {
   put "view-$1" '{"status":"completed","conclusion":"cancelled"}'
-  put "jobs-$1" '{"jobs":[{"id":'"$2"',"name":"other","conclusion":"success","runner_name":"x"},{"id":'"$2"',"name":"macos","conclusion":"cancelled","runner_name":null}]}'
+  put "jobs-$1" '{"jobs":[{"id":'"$2"',"name":"other","conclusion":"success","runner_name":"x"},{"id":'"$2"',"name":"desktop (macos-arm64)","conclusion":"cancelled","runner_name":null}]}'
   put "annotations-$2" '[{"message":"The job was not acquired by Runner of type hosted even after multiple attempts"}]'
 }
-# A run whose macos job ended $2 on a runner.
+# A run whose desktop job ended $2 on a runner.
 ran_run() {
   put "view-$1" '{"status":"completed","conclusion":"'"$2"'"}'
-  put "jobs-$1" '{"jobs":[{"id":'"$1"'9,"name":"macos","conclusion":"'"$2"'","runner_name":"GitHub Actions 7"}]}'
+  put "jobs-$1" '{"jobs":[{"id":'"$1"'9,"name":"desktop (macos-arm64)","conclusion":"'"$2"'","runner_name":"GitHub Actions 7"}]}'
 }
 # The lookup after dispatch k finds run $2 titled $3, created $4 (default: after the dispatch).
 found() { put "list-find-$1" '[{"databaseId":'"$2"',"displayTitle":"'"$3"'","createdAt":"'"${4:-$LATER}"'"}]'; }
@@ -207,7 +207,7 @@ expect_rc 0
 expect_dispatches
 expect_out "already has a v* tag"
 
-# 6. The trigger's macos job had a runner, was cancelled by a person, or has no macos job.
+# 6. The trigger's desktop job had a runner, was cancelled by a person, or has no desktop job.
 scenario trigger-had-runner
 ran_run 100 failure
 run "$SHA" 100
@@ -216,24 +216,24 @@ expect_dispatches
 expect_out "only a job no runner picked up is retried"
 scenario trigger-cancelled-with-runner
 put view-100 '{"status":"completed","conclusion":"cancelled"}'
-put jobs-100 '{"jobs":[{"id":5,"name":"macos","conclusion":"cancelled","runner_name":"GitHub Actions 7"}]}'
+put jobs-100 '{"jobs":[{"id":5,"name":"desktop (macos-arm64)","conclusion":"cancelled","runner_name":"GitHub Actions 7"}]}'
 run "$SHA" 100
 expect_rc 0
 expect_dispatches
 expect_out "only a job no runner picked up is retried"
 scenario trigger-cancelled-by-hand
-put jobs-100 '{"jobs":[{"id":5,"name":"macos","conclusion":"cancelled","runner_name":null}]}'
+put jobs-100 '{"jobs":[{"id":5,"name":"desktop (macos-arm64)","conclusion":"cancelled","runner_name":null}]}'
 put annotations-5 '[{"message":"The operation was canceled."}]'
 run "$SHA" 100
 expect_rc 0
 expect_dispatches
 expect_out "not for lack of one"
-scenario trigger-no-macos-job
+scenario trigger-no-desktop-job
 put jobs-100 '{"jobs":[{"id":5,"name":"version","conclusion":"failure","runner_name":"x"}]}'
 run "$SHA" 100
 expect_rc 0
 expect_dispatches
-expect_out "has no macos job"
+expect_out "has no desktop job"
 
 # 7. Retries 1 and 2 already made: only attempt 3.
 scenario earlier-retries

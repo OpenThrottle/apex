@@ -1,11 +1,19 @@
-# Release (ADR-19): every merge to main builds the signed, notarized macOS DMG of the Dioxus app
-# (OpenThrottle), publishes it as a GitHub release, updates the Homebrew cask and uploads the iPhone
-# and iPad build to TestFlight. The frozen SwiftUI app (OpenThrottle Beta) is not released (plan
+# Release (ADR-19): every merge to main builds the signed, notarized macOS DMGs of the Dioxus app
+# (OpenThrottle) for Apple Silicon and Intel, in parallel, publishes them as one GitHub release,
+# updates the Homebrew cask and uploads the iPhone and iPad build to TestFlight.
+#
+# Jobs: `version`; `desktop`, a matrix with one native runner per target (macos-26 arm64,
+# macos-26-intel; no cross-compiling, since otd, ot and ot-mcp are built for the host), fail-fast off,
+# each uploading its DMG and .sha256 as a workflow artifact (a Linux or Windows plan adds a matrix
+# entry, or a job beside it, and lists it in `publish`'s needs); `ios`, parallel and skipped without
+# its secret; `publish`, the only job with `contents: write`, which needs every desktop build, so a
+# missing build publishes nothing, writes SHA256SUMS and publishes the draft release. An iOS failure
+# does not block the desktop release. The frozen SwiftUI app (OpenThrottle Beta) is not released (plan
 # 9be2c046). Triggers: a push to main that is not docs-only (the version is a patch bump of the
 # highest vX.Y.Z tag), a hand-pushed `v*` tag (a minor or major release; it uses that tag), and a
-# manual run, which releases only from main or a `v*` tag (on any other branch it publishes
-# nothing). A manual run with `build_only` builds and notarizes the DMG on any ref to measure the
-# build, and publishes nothing. Secrets and setup: docs/release.md.
+# manual run, a dry run by default (`build_only` true): it builds and notarizes every DMG on any
+# ref, keeps them as artifacts and publishes nothing, not even to TestFlight. Only a run with
+# `build_only` false, on main or a `v*` tag, releases (release-retry.yml sets it). Secrets and setup: docs/release.md.
 #
 # Why the workflow creates the tag itself: a tag or release made with GITHUB_TOKEN starts no other
 # workflow, so it never pushes a tag for the tag trigger to see. `gh release create --target
@@ -15,8 +23,8 @@
 # Concurrency: the running release finishes (never cancelled, so no half-filled draft) and GitHub
 # keeps only the newest waiting run, so when merges land close together the newest one wins.
 #
-# No runner: when GitHub cancels the macos job because no hosted runner picked it up, release-retry.yml
-# dispatches this workflow again (up to three times, alternating macos-15 and macos-26) and checks
+# No runner: when GitHub cancels a desktop job because no hosted runner picked it up, release-retry.yml
+# dispatches this workflow again (up to three times, alternating macos-15 and macos-26 for the arm64 build) and checks
 # main daily for a head that never got a release.
 #
 # If a ruleset restricts creating `v*` tags, the token that creates the release needs a bypass.
@@ -34,8 +42,8 @@ on:
   workflow_dispatch:
     inputs:
       runner:
-        # macos-15 is the fallback for when no macos-26 runner is free (see the macos job).
-        description: The macOS runner image to build on
+        # macos-15 is the fallback for when no macos-26 arm64 runner is free (see the desktop job).
+        description: The macOS arm64 runner image (the Intel build always uses macos-26-intel)
         type: choice
         options: [macos-26, macos-15]
         default: macos-26
@@ -53,12 +61,12 @@ on:
         description: Who dispatched this run (release-retry.yml sets `daily`); a hand-started run leaves it empty
         type: string
         default: ""
-      # Measures the release build on any ref (a PR branch) before it merges: the package step runs
+      # A hand-started run is a dry run unless this is turned off. Measures the release build on any ref (a PR branch) before it merges: the package step runs
       # as in a release, then nothing is uploaded or published (docs/release.md, "A build-only run").
       build_only:
-        description: Build and notarize the DMG only, on any branch; publish nothing
+        description: Dry run - build and notarize the DMGs only, on any branch; publish nothing, upload nothing to TestFlight
         type: boolean
-        default: false
+        default: true
 
 # A retry is named for its attempt and image, so it can be spotted in the Actions list and counted.
 # The daily check's run is `Release daily (<image>)`, a name only it produces (not a retry, so not counted).
@@ -66,20 +74,21 @@ on:
 # tag run gets '' here, which leaves GitHub's own name (the commit subject): the commit message
 # would show every line of it.
 run-name: >-
-  ${{ inputs.build_only && format('Release build-only {0} ({1})', github.ref_name, inputs.runner)
+  ${{ inputs.build_only && github.event_name == 'workflow_dispatch' && format('Release build-only {0} ({1})', github.ref_name, inputs.runner)
   || inputs.retry_of != '' && format('Release retry {0} ({1})', inputs.attempt, inputs.runner)
   || inputs.origin == 'daily' && format('Release daily ({0})', inputs.runner)
   || github.event_name == 'workflow_dispatch' && format('Release ({0})', inputs.runner)
   || '' }}
 
-# A build-only run has a group of its own, per ref: in `release` it would queue behind a release and
+# A dry run has a group of its own, per ref: in `release` it would queue behind a release and
 # could replace a waiting one.
 concurrency:
-  group: ${{ inputs.build_only && format('release-build-only-{0}', github.ref) || 'release' }}
+  group: ${{ inputs.build_only && github.event_name == 'workflow_dispatch' && format('release-build-only-{0}', github.ref) || 'release' }}
   cancel-in-progress: false
 
+# Read-only by default; only `publish` writes.
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   version:
@@ -87,7 +96,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       version: ${{ steps.resolve.outputs.version }}
-      # 'true' for a release; 'false' for a build-only run, which skips every upload and publish.
+      # 'true' for a release; 'false' for a dry run, which skips every upload and publish.
       publish: ${{ steps.resolve.outputs.publish }}
     steps:
       - uses: actions/checkout@v4
@@ -104,7 +113,7 @@ jobs:
           publish=true
           if [[ "$BUILD_ONLY" == "true" ]]; then
             # A placeholder that no release uses (only vX.Y.Z tags count), so the build has a version.
-            echo "::notice::A build-only run on $GITHUB_REF: the DMG is built and notarized, nothing is published."
+            echo "::notice::A build-only run on $GITHUB_REF: the DMGs are built and notarized, nothing is published."
             version="v0.0.0-build-$GITHUB_RUN_NUMBER"
             publish=false
           elif [[ "$GITHUB_REF_TYPE" == "tag" && "$GITHUB_REF_NAME" == v* ]]; then
@@ -133,19 +142,27 @@ jobs:
           echo "publish=$publish" >> "$GITHUB_OUTPUT"
           echo "Release version: ${version:-none} (publish: $publish)"
 
-  macos:
+  desktop:
     needs: version
     if: ${{ needs.version.outputs.version != '' }}
-    # macos-26 unless a dispatch names another image. GitHub cancels a job no hosted runner picks up
-    # within 15 minutes, and macos-26 arm64 is often short. macos-15 arm64 is the fallback: it ships
-    # Xcode 26.x beside its default 16.4, and the "Select an Xcode" step switches to it. Its actool
-    # crashes compiling AppIcon.icon (it needs a macOS 26 host), so package-dioxus ships the prebuilt
-    # applications/app/assets/AppIcon.compiled/ there (cargo xtask app-icon). Intel images are no
-    # fallback: the DMG is built for the runner's architecture.
-    runs-on: ${{ inputs.runner || 'macos-26' }}
-    # Measured 2026-12-23 with the target.noindex cache: the first run took 81 min (package 67, with 12 min
-    # building dx), the next two 55 and 59 min (package 53 and 58). Warm is not yet near the 20 min goal:
-    # the helper build still recompiles ot-ui, ot and otd. The 120 min limit leaves room for a cold run.
+    name: desktop (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # macos-26 unless a dispatch names another image. GitHub cancels a job no hosted runner
+          # picks up within 15 minutes, and macos-26 arm64 is often short. macos-15 arm64 is the
+          # fallback: its default Xcode 16.4 is replaced by its Xcode 26.x in the setup action. Its
+          # actool crashes compiling AppIcon.icon (it needs a macOS 26 host), so package-dioxus ships
+          # the prebuilt applications/app/assets/AppIcon.compiled/ there (cargo xtask app-icon).
+          - name: macos-arm64
+            os: ${{ inputs.runner || 'macos-26' }}
+          # A standard GitHub runner (x86_64) with the macOS 26 SDK; never macos-15 (Xcode 16.4).
+          - name: macos-x86_64
+            os: macos-26-intel
+    runs-on: ${{ matrix.os }}
+    # Measured 2026-12-23 (arm64) with the target.noindex cache: the first run took 81 min, warm runs
+    # 55 to 59 min. The 120 min limit leaves room for a cold run. Intel has not been measured.
     timeout-minutes: 120
     env:
       OT_VERSION: ${{ needs.version.outputs.version }}
@@ -154,91 +171,14 @@ jobs:
       APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
       APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
       APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
-      IOS_PROFILE_B64: ${{ secrets.IOS_PROVISIONING_PROFILE_BASE64 }}
     steps:
       - uses: actions/checkout@v4
-      # The dictation engine needs the macOS 26 SDK (SpeechTranscriber), and the iOS build the iOS 26
-      # SDK. macos-26's default Xcode has both; macos-15 defaults to Xcode 16.4, so pick its newest
-      # Xcode 26 there. A no-op when the default already has them.
-      - name: Select an Xcode with the macOS 26 SDK
-        run: |
-          set -euo pipefail
-          sdk_major() { xcrun --sdk "$1" --show-sdk-version 2>/dev/null | cut -d. -f1; }
-          if [[ "$(sdk_major macosx)" -lt 26 ]]; then
-            xcode="$(find /Applications -maxdepth 1 -name 'Xcode_26*.app' | sort -V | tail -n1)"
-            if [[ -z "$xcode" ]]; then
-              echo "::error::No Xcode 26 on this runner (default SDK $(xcrun --show-sdk-version)); the build needs the macOS 26 SDK."
-              exit 1
-            fi
-            sudo xcode-select -s "$xcode/Contents/Developer"
-          fi
-          xcodebuild -version
-          for sdk in macosx iphoneos; do
-            if [[ "$(sdk_major "$sdk")" -lt 26 ]]; then
-              echo "::error::$(xcode-select -p) has the $sdk SDK $(xcrun --sdk "$sdk" --show-sdk-version), older than 26."
-              exit 1
-            fi
-            echo "$sdk SDK $(xcrun --sdk "$sdk" --show-sdk-version)"
-          done
-      # rustup installs the toolchain pinned in rust-toolchain.toml (with llvm-tools, which `dx`
-      # strips with) on first use; the iOS target is added to that toolchain, not to stable.
-      - name: Add the iOS target
-        run: rustup target add aarch64-apple-ios
-      # Builds go to `target.noindex/` (.cargo/config.toml), not the action's default `target/`, so
-      # name it: without this the cache held only the registry. `shared-key` keeps one key family, so
-      # a release after a Cargo.lock change restores the last one and rebuilds only what changed.
-      - uses: Swatinem/rust-cache@v2
+      - uses: ./.github/actions/mac-release-setup
         with:
-          workspaces: ". -> target.noindex"
           # One cache per image: units built against one Xcode's SDK are not reused under another.
-          shared-key: release-${{ inputs.runner || 'macos-26' }}
-          # Keep the workspace crates' units too, so a release rebuilds only the crates that changed
-          # (plan 01a2a19c). Measured 2026-12-23: about 260 MB more per entry (zstd), on top of ~1 GB.
-          # The key hashes only third-party dependencies, so an entry and its workspace units are
-          # replaced only when Cargo.lock, a manifest's dependencies or the toolchain change.
-          cache-workspace-crates: true
-
-      - name: Resolve the dioxus version in Cargo.lock
-        id: dx
-        run: |
-          set -euo pipefail
-          version="$(awk '/^name = "dioxus"$/ { getline; gsub(/[^0-9.]/, ""); print; exit }' Cargo.lock)"
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-
-      # rust-cache deletes binaries installed during the job from ~/.cargo/bin before it saves, so
-      # `dx` is never in its cache and every run compiled dioxus-cli. Cache the binary on its own.
-      - name: Restore dx
-        id: dx-cache
-        uses: actions/cache@v4
-        with:
-          path: ~/.cargo/bin/dx
-          key: dx-${{ runner.os }}-${{ runner.arch }}-${{ steps.dx.outputs.version }}
-
-      - name: Install dx at the dioxus version in Cargo.lock
-        if: ${{ steps.dx-cache.outputs.cache-hit != 'true' }}
-        run: cargo install dioxus-cli --version "${{ steps.dx.outputs.version }}" --locked
-
-      - name: Show the dx version
-        run: dx --version
-
-      - name: Import the Developer ID certificate into a temporary keychain
-        env:
-          CERT_P12_BASE64: ${{ secrets.APPLE_CERTIFICATE_P12_BASE64 }}
-          CERT_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-        run: |
-          set -euo pipefail
-          keychain="$RUNNER_TEMP/release.keychain-db"
-          keychain_password="$(uuidgen)"
-          echo "$CERT_P12_BASE64" | base64 --decode > "$RUNNER_TEMP/cert.p12"
-          security create-keychain -p "$keychain_password" "$keychain"
-          security set-keychain-settings -lut 21600 "$keychain"
-          security unlock-keychain -p "$keychain_password" "$keychain"
-          security import "$RUNNER_TEMP/cert.p12" -P "$CERT_PASSWORD" -A -t cert -f pkcs12 -k "$keychain"
-          security set-key-partition-list -S apple-tool:,apple: -k "$keychain_password" "$keychain"
-          # Split on purpose: each existing keychain is its own argument (runner paths have no spaces).
-          # shellcheck disable=SC2046
-          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
-          rm "$RUNNER_TEMP/cert.p12"
+          cache-key: release-${{ matrix.os }}
+          certificate-p12-base64: ${{ secrets.APPLE_CERTIFICATE_P12_BASE64 }}
+          certificate-password: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
 
       - name: Package OpenThrottle.app and its DMG
         env:
@@ -253,65 +193,21 @@ jobs:
         if: ${{ always() }}
         uses: actions/upload-artifact@v4
         with:
-          name: cargo-timings-${{ github.run_id }}-${{ github.run_attempt }}
+          name: cargo-timings-${{ matrix.name }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: target.noindex/cargo-timings/
           if-no-files-found: ignore
           retention-days: 14
 
-      - name: Upload the DMG and its checksum to a draft release
-        if: ${{ needs.version.outputs.publish == 'true' }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          dmg="$(ls target.noindex/package/dioxus-macos/*.dmg)"
-          # Reuse a draft a failed run left; --target makes the tag point at the built commit.
-          gh release view "$VERSION" >/dev/null 2>&1 || gh release create "$VERSION" --draft --target "$GITHUB_SHA" --title "$VERSION" --generate-notes
-          # An unversioned copy, so releases/latest/download/OpenThrottle-macos-arm64.dmg resolves for the
-          # website. The Homebrew cask reads the versioned asset.
-          latest="$RUNNER_TEMP/OpenThrottle-macos-arm64.dmg"
-          cp "$dmg" "$latest"
-          gh release upload "$VERSION" "$dmg" "$dmg.sha256" "$latest" --clobber
-
-      # TestFlight comes before publishing on purpose: a failure here leaves only a draft, so a
-      # published macOS release always reaches the `homebrew` job (which needs this job to pass).
-      - name: Package the iOS app and upload it to TestFlight
-        # Needs the Apple Distribution certificate in the same .p12 and an App Store provisioning
-        # profile for ai.openthrottle.apex.dioxus; skipped until IOS_PROVISIONING_PROFILE_BASE64 is set.
-        if: ${{ needs.version.outputs.publish == 'true' && env.IOS_PROFILE_B64 != '' }}
-        env:
-          IOS_SIGNING_IDENTITY: ${{ secrets.IOS_SIGNING_IDENTITY }}
-        run: |
-          set -euo pipefail
-          echo "$IOS_PROFILE_B64" | base64 --decode > "$RUNNER_TEMP/profile.mobileprovision"
-          IOS_PROVISIONING_PROFILE="$RUNNER_TEMP/profile.mobileprovision" cargo xtask package-dioxus-mobile --upload
-
-      - name: Check the draft's files and publish it
-        if: ${{ needs.version.outputs.publish == 'true' }}
-        # Published releases are immutable: all three files must be there, and the unversioned DMG
-        # must be the versioned one.
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          dmg="$(ls target.noindex/package/dioxus-macos/*.dmg)"
-          versioned="$(basename "$dmg")"
-          unversioned="OpenThrottle-macos-arm64.dmg"
-          assets="$(gh release view "$VERSION" --json assets --jq '.assets[].name')"
-          for name in "$versioned" "$versioned.sha256" "$unversioned"; do
-            grep -Fxq "$name" <<<"$assets" || { echo "::error::$name is missing from the draft $VERSION"; exit 1; }
-          done
-          check="$RUNNER_TEMP/release-check"
-          rm -rf "$check"
-          mkdir -p "$check"
-          gh release download "$VERSION" --dir "$check" --pattern "$versioned.sha256" --pattern "$unversioned"
-          expected="$(awk '{print $1; exit}' "$check/$versioned.sha256")"
-          actual="$(shasum -a 256 "$check/$unversioned" | awk '{print $1}')"
-          if [[ -z "$expected" || "$expected" != "$actual" ]]; then
-            echo "::error::$unversioned has SHA-256 $actual, the .sha256 says $expected"
-            exit 1
-          fi
-          gh release edit "$VERSION" --draft=false --latest
+      # The `publish` job downloads every `dmg-*` artifact; a dry run keeps them for a week.
+      - name: Upload the DMG and its checksum as a workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: dmg-${{ matrix.name }}
+          path: |
+            target.noindex/package/dioxus-macos/*.dmg
+            target.noindex/package/dioxus-macos/*.dmg.sha256
+          if-no-files-found: error
+          retention-days: ${{ needs.version.outputs.publish == 'true' && 14 || 7 }}
 
       # rust-cache saves all of target.noindex/ after the last step; keep the DMGs, app bundles and
       # timing reports (uploaded above) out. With workspace crates cached it would also keep the
@@ -328,9 +224,104 @@ jobs:
             if (( ${#bins[@]} )); then rm -rf "$unit"; fi
           done
 
+  # The iPhone and iPad build, parallel to the desktop builds. Nothing needs it, so its failure
+  # never blocks the desktop release. Skipped without its provisioning profile, and in a dry run.
+  ios:
+    needs: version
+    if: ${{ needs.version.outputs.publish == 'true' }}
+    runs-on: macos-26
+    timeout-minutes: 120
+    env:
+      OT_VERSION: ${{ needs.version.outputs.version }}
+      VERSION: ${{ needs.version.outputs.version }}
+      OT_BUILD_NUMBER: ${{ github.run_number }}
+      APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+      APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+      APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+      IOS_PROFILE_B64: ${{ secrets.IOS_PROVISIONING_PROFILE_BASE64 }}
+    steps:
+      - name: Check for the provisioning profile
+        if: ${{ env.IOS_PROFILE_B64 == '' }}
+        run: echo "::notice::IOS_PROVISIONING_PROFILE_BASE64 is not set; no iOS build."
+      - uses: actions/checkout@v4
+        if: ${{ env.IOS_PROFILE_B64 != '' }}
+      - uses: ./.github/actions/mac-release-setup
+        if: ${{ env.IOS_PROFILE_B64 != '' }}
+        with:
+          ios: "true"
+          cache-key: release-ios-macos-26
+          certificate-p12-base64: ${{ secrets.APPLE_CERTIFICATE_P12_BASE64 }}
+          certificate-password: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+      - name: Package the iOS app and upload it to TestFlight
+        # Needs the Apple Distribution certificate in the same .p12 and an App Store provisioning
+        # profile for ai.openthrottle.apex.dioxus.
+        if: ${{ env.IOS_PROFILE_B64 != '' }}
+        env:
+          IOS_SIGNING_IDENTITY: ${{ secrets.IOS_SIGNING_IDENTITY }}
+        run: |
+          set -euo pipefail
+          echo "$IOS_PROFILE_B64" | base64 --decode > "$RUNNER_TEMP/profile.mobileprovision"
+          IOS_PROVISIONING_PROFILE="$RUNNER_TEMP/profile.mobileprovision" cargo xtask package-dioxus-mobile --upload
+
+  # The only job that writes to the repository's releases. It runs only when every desktop build
+  # succeeded, so a missing DMG publishes nothing.
+  publish:
+    needs: [version, desktop]
+    if: ${{ needs.version.outputs.publish == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: dmg-*
+          path: dist
+          merge-multiple: true
+      - name: Check the files and write SHA256SUMS
+        run: |
+          set -euo pipefail
+          cd dist
+          for arch in arm64 x86_64; do
+            dmg="OpenThrottle-$VERSION-macos-$arch.dmg"
+            [[ -f "$dmg" && -f "$dmg.sha256" ]] || { echo "::error::$dmg or its .sha256 is missing from the desktop builds"; exit 1; }
+            shasum -a 256 -c "$dmg.sha256"
+          done
+          # An unversioned arm64 copy, so releases/latest/download/OpenThrottle-macos-arm64.dmg
+          # resolves for the website. The Homebrew cask reads the versioned asset.
+          cp "OpenThrottle-$VERSION-macos-arm64.dmg" OpenThrottle-macos-arm64.dmg
+          shasum -a 256 OpenThrottle-*.dmg > SHA256SUMS
+          cat SHA256SUMS
+      - name: Create or update the draft release
+        run: |
+          set -euo pipefail
+          # Reuse a draft a failed run left; --target makes the tag point at the built commit.
+          gh release view "$VERSION" >/dev/null 2>&1 || gh release create "$VERSION" --draft --target "$GITHUB_SHA" --title "$VERSION" --generate-notes
+          gh release upload "$VERSION" dist/*.dmg dist/*.dmg.sha256 dist/SHA256SUMS --clobber
+      - name: Check the draft's files and publish it
+        # Published releases are immutable: every file must be there, and the unversioned DMG
+        # must be the versioned one.
+        run: |
+          set -euo pipefail
+          assets="$(gh release view "$VERSION" --json assets --jq '.assets[].name')"
+          for name in "OpenThrottle-$VERSION-macos-arm64.dmg" "OpenThrottle-$VERSION-macos-arm64.dmg.sha256" \
+            "OpenThrottle-$VERSION-macos-x86_64.dmg" "OpenThrottle-$VERSION-macos-x86_64.dmg.sha256" \
+            OpenThrottle-macos-arm64.dmg SHA256SUMS; do
+            grep -Fxq "$name" <<<"$assets" || { echo "::error::$name is missing from the draft $VERSION"; exit 1; }
+          done
+          check="$RUNNER_TEMP/release-check"
+          rm -rf "$check"
+          mkdir -p "$check"
+          gh release download "$VERSION" --dir "$check" --pattern SHA256SUMS --pattern '*.dmg'
+          (cd "$check" && sha256sum -c SHA256SUMS)
+          gh release edit "$VERSION" --draft=false --latest
+
   homebrew:
-    needs: [version, macos]
-    # Without a status check this still needs both jobs to succeed; a build-only run publishes no cask.
+    needs: [version, publish]
+    # Needs the published release; a dry run publishes no cask.
     if: ${{ needs.version.outputs.publish == 'true' }}
     uses: ./.github/workflows/homebrew.yml
     with:
