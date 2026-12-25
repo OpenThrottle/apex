@@ -158,3 +158,96 @@ impl App {
         view
     }
 }
+
+#[cfg(test)]
+mod link_tests {
+    use ot_client::domain::{OpenedLinkTarget, Repository, RepositoryId, UnixMillis};
+
+    use crate::app::{App, AppConfig, Event, Intent, Route};
+    use crate::catalog;
+    use crate::connection::ConnectionEvent;
+    use crate::effect::Effect;
+
+    const KNOWN: &str = "https://github.com/OpenThrottle/apex/pull/245";
+    const UNKNOWN: &str = "https://github.com/rust-lang/rust/pull/1";
+
+    fn app() -> (App, RepositoryId) {
+        let mut app = App::new(AppConfig::default(), None, 0);
+        app.update(Event::Connection(ConnectionEvent::Connected));
+        let id = RepositoryId::new_v7();
+        let apex = Repository {
+            id,
+            name: "apex".to_owned(),
+            remote_url: Some("https://github.com/OpenThrottle/apex".to_owned()),
+            default_branch: Some("main".to_owned()),
+            created_at: UnixMillis(1),
+            updated_at: UnixMillis(1),
+            archived_at: None,
+        };
+        app.update(Event::Catalog(catalog::Event::Loaded {
+            projects: Vec::new(),
+            repositories: vec![apex],
+        }));
+        (app, id)
+    }
+
+    fn on_pr_page(app: &App, id: RepositoryId, number: u64) -> bool {
+        app.tab.stack.last()
+            == Some(&Route::PullRequest {
+                repository_id: id,
+                number,
+            })
+    }
+
+    fn opens_a_tab(effects: &[Effect]) -> bool {
+        effects.iter().any(|e| {
+            matches!(
+                e,
+                Effect::CreateBrowserPage { url: Some(url) } | Effect::OpenUrl { url }
+                    if url == UNKNOWN
+            )
+        })
+    }
+
+    #[test]
+    fn a_pr_link_of_a_known_repository_clicked_in_the_app_opens_the_pr_page() {
+        let (mut app, id) = app();
+        app.update(Event::Intent(Intent::OpenLink {
+            url: KNOWN.to_owned(),
+        }));
+        assert!(on_pr_page(&app, id, 245), "{:?}", app.tab.stack);
+    }
+
+    #[test]
+    fn a_pr_link_of_an_unknown_repository_clicked_in_the_app_still_opens_a_tab() {
+        let (mut app, id) = app();
+        let before = app.tab.stack.clone();
+        let effects = app.open_link(UNKNOWN);
+        assert_eq!(app.tab.stack, before);
+        assert!(!on_pr_page(&app, id, 1));
+        assert!(opens_a_tab(&effects), "{effects:?}");
+    }
+
+    #[test]
+    fn a_pr_link_of_a_known_repository_macos_opens_opens_the_pr_page() {
+        let (mut app, id) = app();
+        let effects = app.route_opened_link(KNOWN.to_owned(), OpenedLinkTarget::default());
+        assert!(on_pr_page(&app, id, 245), "{:?}", app.tab.stack);
+        assert!(
+            effects
+                .iter()
+                .all(|e| !matches!(e, Effect::CreateBrowserPage { .. })),
+            "{effects:?}"
+        );
+    }
+
+    #[test]
+    fn a_pr_link_of_an_unknown_repository_macos_opens_still_opens_a_browser_page() {
+        let (mut app, id) = app();
+        let before = app.tab.stack.clone();
+        let effects = app.route_opened_link(UNKNOWN.to_owned(), OpenedLinkTarget::default());
+        assert_eq!(app.tab.stack, before);
+        assert!(!on_pr_page(&app, id, 1));
+        assert!(opens_a_tab(&effects), "{effects:?}");
+    }
+}
