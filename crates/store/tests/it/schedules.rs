@@ -992,6 +992,103 @@ async fn a_run_with_nothing_to_report_is_quiet_and_settles_its_chat() -> anyhow:
 }
 
 #[tokio::test]
+async fn a_settled_run_awaits_one_compaction_check() -> anyhow::Result<()> {
+    let (_dir, store) = store().await?;
+    let world = world(&store).await?;
+    let schedule = make(&store, every_30_minutes(&world)).await?;
+    let mut fired = Vec::new();
+    for n in 1..=2 {
+        let at = UnixMillis(NOW.0 + n);
+        let run = store
+            .fire_schedule(schedule.id, ScheduleRunTrigger::RunNow, at, at)
+            .await?;
+        store.start_chat_turn(run.turn.id).await?;
+        fired.push(run);
+    }
+    let awaiting = || async {
+        let runs = store.runs_awaiting_compact_check().await?;
+        Ok::<_, StoreError>(runs.iter().map(|r| r.id).collect::<Vec<_>>())
+    };
+    // Still running: nothing to decide.
+    assert_eq!(awaiting().await?, vec![]);
+
+    // A failed run is listed too (the scheduler decides), in the order they settled.
+    for (run, status) in [
+        (&fired[1], TurnStatus::Failed),
+        (&fired[0], TurnStatus::Completed),
+    ] {
+        store
+            .finish_chat_turn(run.turn.id, status, None, None)
+            .await?;
+        // `finished_at` is in milliseconds: keep the two apart.
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    assert_eq!(awaiting().await?, vec![fired[1].run.id, fired[0].run.id]);
+
+    store.mark_run_compact_checked(fired[1].run.id).await?;
+    assert_eq!(awaiting().await?, vec![fired[0].run.id]);
+    store.mark_run_compact_checked(fired[0].run.id).await?;
+    assert_eq!(awaiting().await?, vec![]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn turn_context_tokens_is_the_last_model_calls_prompt() -> anyhow::Result<()> {
+    let (_dir, store) = store().await?;
+    let world = world(&store).await?;
+    let schedule = make(&store, every_30_minutes(&world)).await?;
+    // (the turn's `finished` events, oldest first, and the tokens expected)
+    let cases = [
+        (vec![], None),
+        // Input plus both cache counts; output and the turn's total usage are not context.
+        (
+            vec![serde_json::json!({
+                "kind": "finished",
+                "lastCallUsage": {"input": 2, "cacheRead": 13_000, "cacheCreation": 14_000, "output": 9},
+                "usage": {"input": 900_000},
+            })],
+            Some(27_002),
+        ),
+        // A driver with no cache counts.
+        (
+            vec![serde_json::json!({"kind": "finished", "lastCallUsage": {"input": 500}})],
+            Some(500),
+        ),
+        // None reported.
+        (
+            vec![serde_json::json!({"kind": "finished", "usage": {"input": 500}})],
+            None,
+        ),
+        // The newest event wins.
+        (
+            vec![
+                serde_json::json!({"kind": "finished", "lastCallUsage": {"input": 1}}),
+                serde_json::json!({"kind": "finished", "lastCallUsage": {"input": 2}}),
+            ],
+            Some(2),
+        ),
+    ];
+    for (n, (events, expected)) in (1..).zip(cases) {
+        let at = UnixMillis(NOW.0 + n);
+        let fired = store
+            .fire_schedule(schedule.id, ScheduleRunTrigger::RunNow, at, at)
+            .await?;
+        store.start_chat_turn(fired.turn.id).await?;
+        for payload in &events {
+            store
+                .append_chat_event(fired.chat.id, Some(fired.turn.id), "finished", payload)
+                .await?;
+        }
+        assert_eq!(
+            store.turn_context_tokens(fired.turn.id).await?,
+            expected,
+            "{events:?}"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn removing_a_queued_scheduled_turn_cancels_its_run() -> anyhow::Result<()> {
     let (_dir, store) = store().await?;
     let world = world(&store).await?;

@@ -746,6 +746,16 @@ impl Service {
             // never an old one.
             let flag = previous.is_some() || forced;
             for (id, name) in &schedules {
+                // The first registration there has been (the relay was not reached before): a
+                // schedule made meanwhile already shows a URL and secret of this account.
+                if previous.is_none()
+                    && !forced
+                    && let Some(endpoint) = self.store.get_schedule_webhook(*id).await?
+                    && endpoint.relay_endpoint_id == credentials.account
+                {
+                    relay.put_token(&endpoint.token_hash, self.now()).await?;
+                    continue;
+                }
                 self.issue_webhook_endpoint(&relay, &credentials, *id, flag)
                     .await
                     .map_err(|err| {

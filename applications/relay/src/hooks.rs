@@ -12,6 +12,8 @@
 use std::cell::RefCell;
 use std::time::Duration;
 
+use futures_util::StreamExt as _;
+
 use ot_relay_wire::{account_id, from_hex, to_hex};
 use ot_webhook_wire::store::{Account, Delivery};
 use ot_webhook_wire::{DeliveryStatus, Relay, Request as Wire, Store, sign, token_account};
@@ -300,8 +302,13 @@ impl DurableObject for Mailbox {
             .get("content-length")?
             .and_then(|length| length.parse::<u64>().ok())
             .unwrap_or(0);
-        // A body over the cap is never read: the relay records it as metadata.
+        // A body over the cap is never kept: the relay records it as metadata. It is still read and
+        // thrown away, or answering with it unread can cut the sender off before the 413 arrives.
         let body = if declared > ot_webhook_wire::MAX_BODY {
+            let mut stream = req.stream()?;
+            while let Some(chunk) = stream.next().await {
+                chunk?;
+            }
             Vec::new()
         } else {
             req.bytes().await?

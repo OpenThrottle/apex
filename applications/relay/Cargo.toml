@@ -19,16 +19,11 @@ ot-relay-wire = { path = "../../crates/relay-wire" }
 ot-webhook-wire = { path = "../../crates/webhook-wire" }
 base64 = "0.22"
 serde = { version = "1", features = ["derive"] }
-worker = { version = "0.6" }
+worker = { version = "0.9" }
 futures-util = { version = "0.3", default-features = false }
 serde_json = "1"
 ed25519-dalek = { version = "2", default-features = false }
 getrandom = { version = "0.3", features = ["wasm_js"] }
-
-# worker-macros uses syn's `full` items without asking for the feature. It is a proc macro, built for
-# the host, so the feature is turned on for host builds here.
-[build-dependencies]
-syn = { version = "2", features = ["full"] }
 
 [profile.release]
 opt-level = "s"

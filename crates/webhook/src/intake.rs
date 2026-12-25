@@ -14,7 +14,7 @@ use ot_domain::{
 use serde_json::Value;
 
 use crate::render::{header_value, payload_value};
-use crate::verify::{VerifyError, verify};
+use crate::verify::{VerifyError, signed_digest, verify};
 
 /// How long a dedupe key is remembered (W9).
 pub const DEDUPE_MEMORY_MILLIS: i64 = 7 * 24 * 60 * 60 * 1000;
@@ -64,7 +64,8 @@ pub fn relay_refusal(status: &str, received_at_ms: i64, now_ms: i64) -> Option<R
 #[derive(Clone, Debug, PartialEq)]
 pub struct Screened {
     pub payload: Value,
-    /// The value of the schedule's dedupe key, when it has one and the delivery carries it.
+    /// The value of the schedule's dedupe key, when it has one and the delivery carries it. A
+    /// `generic` delivery without one is keyed by what it signed, so a replay is a duplicate.
     pub key: Option<String>,
 }
 
@@ -159,8 +160,13 @@ pub fn screen(
             ));
         }
     }
-    let key =
-        effective_dedupe_key(config).and_then(|key| read(key.source, &key.path, headers, &payload));
+    let key = effective_dedupe_key(config)
+        .and_then(|key| read(key.source, &key.path, headers, &payload))
+        .or_else(|| {
+            (config.preset == WebhookPreset::Generic)
+                .then(|| signed_digest(headers, body))
+                .flatten()
+        });
     Ok(Screened { payload, key })
 }
 
@@ -191,7 +197,7 @@ pub fn admit(
     if facts.key_seen && screened.key.is_some() {
         return Err(refuse(
             DeliveryOutcome::Duplicate,
-            "a delivery with the same key already ran in the last 7 days",
+            "a delivery with the same key or signature already ran in the last 7 days",
         ));
     }
     if config.coalesce_window_secs > 0
@@ -399,6 +405,27 @@ mod tests {
         );
         // A delivery with no key is never a duplicate.
         assert!(admit(&config, &pass(), &facts, NOW).is_ok());
+    }
+
+    #[test]
+    fn a_replayed_generic_delivery_has_the_same_key_however_it_is_spelled() {
+        let body = br#"{"a":1}"#;
+        let config = WebhookConfig::default();
+        let signature = crate::verify::sign_generic(SECRET, NOW, body);
+        let key = |signature: &str, at: i64| {
+            let at = at.to_string();
+            let headers = h(&[("x-ot-timestamp", &at), ("x-ot-signature", signature)]);
+            screen(&config, SECRET, &headers, body, NOW)
+                .expect("passes")
+                .key
+        };
+        let first = key(&signature, NOW);
+        assert!(first.is_some());
+        let upper = format!("sha256={}", signature[7..].to_ascii_uppercase());
+        assert_eq!(key(&upper, NOW), first);
+        // Signed again a second later, it is a new delivery.
+        let later = crate::verify::sign_generic(SECRET, NOW + 1, body);
+        assert_ne!(key(&later, NOW + 1), first);
     }
 
     #[test]

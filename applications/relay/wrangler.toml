@@ -5,7 +5,8 @@ main = "build/worker/shim.mjs"
 compatibility_date = "2025-01-01"
 
 [build]
-command = "cargo install -q worker-build && worker-build --release"
+# worker-build and the `worker` crate (Cargo.toml) move together: a mismatch refuses to build.
+command = "cargo install -q worker-build@^0.9 && worker-build --release"
 
 # One Durable Object per relay account. It holds no secret: the account's public key and when
 # otd was last here, which is all a blind splice needs.

@@ -809,6 +809,15 @@ pub trait AgentDriver: Send + Sync {
     /// starts from a cold, full-price context (plan 01a2a1b8, C1). `None` is unknown: only a
     /// lifetime the vendor documents is filled in, and a driver without one is never compacted
     /// between scheduled runs to save the cache.
+    ///
+    /// Unknown for every other driver (checked 2026-12-24). Cursor, Copilot, OpenCode, Pi, Goose,
+    /// Cline, Hermes and `local` run whichever model or endpoint the user picks, and no one figure
+    /// holds for them all. Grok: xAI says entries can be evicted and gives no duration
+    /// (<https://docs.grok.com/developers/advanced-api-usage/prompt-caching/best-practices>).
+    /// Antigravity: it documents none, and Gemini's implicit caching guarantees no window
+    /// (<https://ai.google.dev/gemini-api/docs/generate-content/caching>, which announces a
+    /// 5-minute minimum for Gemini 4 from 2027-01-12: not in effect yet, and about the Gemini
+    /// API, not `agy`).
     fn prompt_cache_lifetime(&self) -> Option<std::time::Duration> {
         None
     }

@@ -54,6 +54,18 @@ pub fn sign_generic(secret: &[u8], timestamp: i64, body: &[u8]) -> String {
     format!("sha256={}", hex(&hmac_sha256(secret, &message)))
 }
 
+/// What tells one signed `generic` request from another: a digest of exactly what was signed, so a
+/// replay matches however its signature is spelled. `None` without a timestamp header.
+#[must_use]
+pub fn signed_digest(headers: &[(String, String)], body: &[u8]) -> Option<String> {
+    let raw = header_value(headers, GENERIC_TIMESTAMP_HEADER)?;
+    let mut digest = Sha256::new();
+    digest.update(raw.trim().as_bytes());
+    digest.update(b".");
+    digest.update(body);
+    Some(format!("signed:{}", hex(&digest.finalize())))
+}
+
 /// Checks a delivery. `now_secs` is the time in unix seconds, `tolerance_secs` the window either
 /// side of it. The signature is compared first, so an unsigned or forged request never learns
 /// whether its timestamp would have passed.

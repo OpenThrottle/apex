@@ -256,8 +256,9 @@ fn Condition(condition: WebhookConditionView) -> Element {
             button {
                 class: "btn",
                 aria_label: "Remove condition {number}",
+                "data-tip": "Remove",
                 onclick: move |_| input(WebhookInput::ConditionRemoved(index)),
-                "Remove"
+                "✕"
             }
         }
     }
@@ -368,7 +369,6 @@ pub fn DeliveriesTab(tab: ScheduleDeliveriesTabView) -> Element {
                     div { class: "wh-delivery sched-run-head", role: "row",
                         span { role: "columnheader", "When" }
                         span { role: "columnheader", "Outcome" }
-                        span { role: "columnheader", "Reason" }
                     }
                     for row in tab.rows.iter() {
                         DeliveryRow { key: "{row.id}", row: row.clone() }
@@ -389,14 +389,17 @@ fn DeliveryRow(row: ScheduleDeliveryRowView) -> Element {
         button {
             class: if row.selected { "wh-delivery open selected" } else { "wh-delivery open" },
             role: "row",
+            "data-row": "delivery",
             aria_pressed: "{row.selected}",
             onclick: move |_| send(Intent::ScheduleDetail {
                 input: ScheduleDetailInput::SelectDelivery { id: id.clone() },
             }),
             span { class: "sched-run-when", role: "cell", "{row.when_label}" }
-            span { role: "cell", span { class: "row-status {tone(row.tone)}", "{row.outcome_label}" } }
-            span { class: "sched-run-reason", role: "cell", title: "{row.reason.clone().unwrap_or_default()}",
-                {row.reason.clone().unwrap_or_default()}
+            span { class: "wh-delivery-result", role: "cell",
+                span { class: "row-status {tone(row.tone)}", "{row.outcome_label}" }
+                if let Some(reason) = &row.reason {
+                    span { class: "caption muted wh-delivery-reason", title: "{reason}", "{reason}" }
+                }
             }
         }
     }
@@ -412,6 +415,7 @@ fn DeliveryDetail(detail: ScheduleDeliveryDetailView) -> Element {
                 if let Some(chat_id) = detail.chat_id.clone() {
                     button {
                         class: "btn",
+                        "data-row": "delivery-run",
                         onclick: move |_| open_chat(Some(chat_id.clone())),
                         "Open the run's thread"
                     }

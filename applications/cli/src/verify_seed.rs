@@ -17,7 +17,9 @@ use clap::Args as ClapArgs;
 use ot_client::OtApiClient;
 use ot_client::domain::{
     CheckoutId, ContextKind, NewContextItem, NewContextSource, NewPlan, NewProject, NewRepository,
-    NewTask, PlanId, ProjectId, RunStatus, SettingKey, SettingsScope, TaskId,
+    NewSchedule, NewTask, PlanId, ProjectId, RepositoryId, RunStatus, ScheduleId, ScheduleSpec,
+    SettingKey, SettingsScope, TaskId, WebhookCondition, WebhookConfig, WebhookOperator,
+    WebhookPreset, WebhookSource, Workspace,
 };
 use serde_json::json;
 
@@ -28,6 +30,8 @@ const PROJECT: &str = "01a2b000-0000-7000-8000-000000000001";
 const PLAN: &str = "01a2b000-0000-7000-8000-000000000002";
 const TASK: &str = "01a2b000-0000-7000-8000-000000000003";
 const REPOSITORY: &str = "01a2b000-0000-7000-8000-000000000004";
+/// The webhook schedule of `--webhook`; xtask writes its deliveries by this id.
+const WEBHOOK_SCHEDULE: &str = "01a2b000-0000-7000-8000-000000000006";
 /// The fixture's remote: a host the forge table knows, never contacted (the forge is fake). A
 /// repository is one remote, so it pins the id.
 const REMOTE: &str = "https://github.com/ot-verify/fixture.git";
@@ -54,6 +58,10 @@ pub(crate) struct Args {
     /// (the `plans-queued` scenario).
     #[arg(long)]
     queued: bool,
+    /// Also make a webhook schedule and fire it once (the `webhook-deliveries` scenario); its
+    /// rendered prompt is printed as `webhookPrompt`.
+    #[arg(long)]
+    webhook: bool,
 }
 
 pub(crate) fn run(args: &Args) -> anyhow::Result<()> {
@@ -224,6 +232,11 @@ pub(crate) fn run(args: &Args) -> anyhow::Result<()> {
         if args.queued {
             seed_queued(&client, project, REPOSITORY).await?;
         }
+        let webhook_prompt = if args.webhook {
+            Some(seed_webhook(&client, repository_id, added.checkout.id).await?)
+        } else {
+            None
+        };
         println!(
             "{}",
             json!({
@@ -231,10 +244,70 @@ pub(crate) fn run(args: &Args) -> anyhow::Result<()> {
                 "plan": PLAN,
                 "task": TASK,
                 "repository": REPOSITORY,
+                "webhookPrompt": webhook_prompt,
             })
         );
         anyhow::Ok(())
     })
+}
+
+/// A GitHub webhook schedule with two filter conditions, fired once by hand so it has a run with
+/// a thread. The sandbox has no relay, so the deliveries themselves are written by xtask; the
+/// prompt returned is the one the daemon renders for the accepted one.
+async fn seed_webhook(
+    client: &impl OtApiClient,
+    repository_id: RepositoryId,
+    checkout_id: CheckoutId,
+) -> anyhow::Result<String> {
+    let id: ScheduleId = WEBHOOK_SCHEDULE.parse()?;
+    let condition = |source, path: &str, value: &str| WebhookCondition {
+        source,
+        path: path.to_owned(),
+        operator: WebhookOperator::Equals,
+        value: Some(value.to_owned()),
+    };
+    let schedule: NewSchedule = serde_json::from_value(json!({
+        "id": id,
+        "name": "Review new pull requests",
+        "prompt": "Review pull request {{payload.number}} titled {{payload.pull_request.title}} and report.",
+        "driver": "scripted",
+        "workspace": Workspace::Checkout { repository_id, checkout_id },
+        "spec": ScheduleSpec::Webhook,
+        "timezone": "Europe/London",
+    }))?;
+    client
+        .scheduling_create_webhook(
+            schedule,
+            WebhookConfig {
+                preset: WebhookPreset::Github,
+                conditions: vec![
+                    condition(WebhookSource::Header, "X-GitHub-Event", "pull_request"),
+                    condition(WebhookSource::Body, "action", "opened"),
+                ],
+                ..WebhookConfig::default()
+            },
+        )
+        .await
+        .context("creating the webhook schedule")?;
+    let payload = json!({
+        "action": "opened",
+        "number": 42,
+        "pull_request": { "title": "Stream the lexer's input" },
+    })
+    .to_string();
+    client
+        .scheduling_fire_webhook(id, Some(payload.clone()))
+        .await
+        .context("firing the webhook schedule")?;
+    let rendered = client
+        .scheduling_test_delivery(
+            id,
+            vec![("X-GitHub-Event".to_owned(), "pull_request".to_owned())],
+            payload,
+        )
+        .await
+        .context("rendering the delivery's prompt")?;
+    Ok(rendered.prompt)
 }
 
 /// Six plans, each with one task that waits in review once run, started in one call with three
