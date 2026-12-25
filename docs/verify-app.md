@@ -334,6 +334,9 @@ Some of the scenarios (`cargo xtask verify-app list` prints all of them):
   (`prdguidefollow`) bringing the first hunk into view with its Look closely flag, Next
   (`prdguidenext`), the daemon restarted and the guide read back, then a push (`prdpush`) marking it
   stale with Regenerate.
+- `opened-link-pr`: a pull request link of the fixture's repository handed over as macOS does (`openedlink`) on
+  the fake forge: it opens the pull request's page, not a browser tab.
+- `opened-link-prompt`: a prompt link (`openthrottle://new?prompt=…`) handed over as macOS does (`openedlink`): a new draft holding the sample text, nothing sent.
 - `pull-requests`: the Pull requests page on the fake forge, over the fixture and a second
   repository: both repositories' pull requests in one list with review and checks, narrowed
   (`prmenu:<state|author|reviewer|repository|checks|sort|order>:<n>` picks the nth option), saved
