@@ -207,6 +207,81 @@ pub struct AgentStatus {
     /// the local models endpoint is not configured, does not answer or serves no models.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unavailable: Option<String>,
+    /// How the CLI at [`Self::path`] was installed, from where its real path leads. `None` for a
+    /// driver with no CLI or one that is not installed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub install_method: Option<AgentInstallMethod>,
+    /// The command that updates it for that method (`claude update`, `brew upgrade --cask
+    /// claude-code`). `None` when apex does not know one: update it the way it was installed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update_command: Option<String>,
+    /// The newest version, when cheaply knowable (the npm registry or Homebrew); `None` is
+    /// "unknown", and an update is still offered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latest_version: Option<String>,
+}
+
+/// How an agent CLI got onto this machine.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AgentInstallKind {
+    /// A Homebrew formula (its Cellar).
+    Homebrew,
+    /// A Homebrew cask (its Caskroom).
+    HomebrewCask,
+    /// A global `npm install -g`.
+    Npm,
+    Pnpm,
+    Bun,
+    /// The vendor's own installer, which keeps the CLI in a folder of its own.
+    Native,
+    Pipx,
+    Cargo,
+    /// None of the above.
+    Unknown,
+}
+
+/// [`AgentInstallKind`] with the package or formula name the path gave.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentInstallMethod {
+    pub kind: AgentInstallKind,
+    /// The formula, cask, npm package or pipx app, when the path names it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub package: Option<String>,
+}
+
+impl AgentInstallMethod {
+    /// A few words for a row: "Homebrew", "npm", "Its own installer".
+    #[must_use]
+    pub const fn label(&self) -> &'static str {
+        match self.kind {
+            AgentInstallKind::Homebrew => "Homebrew",
+            AgentInstallKind::HomebrewCask => "Homebrew cask",
+            AgentInstallKind::Npm => "npm",
+            AgentInstallKind::Pnpm => "pnpm",
+            AgentInstallKind::Bun => "Bun",
+            AgentInstallKind::Native => "its own installer",
+            AgentInstallKind::Pipx => "pipx",
+            AgentInstallKind::Cargo => "cargo",
+            AgentInstallKind::Unknown => "an unknown method",
+        }
+    }
+}
+
+/// What `agents.update` did.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentUpdateResult {
+    pub id: String,
+    /// The command exited 0.
+    pub ok: bool,
+    /// The command that ran.
+    pub command: String,
+    /// The last lines it printed (stdout and stderr, in order).
+    pub output: String,
+    pub version_before: Option<String>,
+    pub version_after: Option<String>,
 }
 
 /// How to install an agent CLI, as structured data both UIs and `ot doctor` draw.
@@ -356,6 +431,9 @@ mod tests {
                 commands: vec!["npm i -g @openai/codex".to_owned()],
             }),
             unavailable: None,
+            install_method: None,
+            update_command: None,
+            latest_version: None,
         }
     }
 

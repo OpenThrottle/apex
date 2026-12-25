@@ -52,7 +52,7 @@ How it works: [docs/browser.md](docs/browser.md).
 | Folder | Holds |
 | --- | --- |
 | `applications/` | Binaries: `daemon` (`otd`), `app` (`ot-app`), `mcp` (`ot-mcp`), `cli` (`ot`); `relay` (`ot-relay`, the Cloudflare Worker: its own wasm32 workspace, outside the native gate) |
-| `crates/` | Libraries: `domain`, `markdown`, `commander`, `charts`, `toast`, `file-drop`, `preview`, `schedule`, `guard`, `api`, `store`, `jobs`, `search`, `file-index`, `git`, `import`, `session-import`, `agents`, `textgen`, `loop`, `issues`, `chat`, `usage`, `oauth`, `power`, `terminal`, `ssh`, `relay-wire`, `webhook-wire`, `webhook`, `browser`, `cookie-import`, `service`, `client`, `app-core`, `ui`, `design-tokens`, `ffi` |
+| `crates/` | Libraries: `domain`, `markdown`, `commander`, `charts`, `toast`, `file-drop`, `preview`, `schedule`, `guard`, `api`, `store`, `jobs`, `search`, `file-index`, `git`, `import`, `session-import`, `agents`, `textgen`, `loop`, `issues`, `chat`, `usage`, `oauth`, `power`, `terminal`, `ssh`, `relay-wire`, `webhook-wire`, `webhook`, `browser`, `cookie-import`, `update`, `service`, `client`, `app-core`, `ui`, `design-tokens`, `ffi` |
 | `databases/openthrottle/migrations/` | `sqlx` migrations |
 | `.openthrottle/` | What OpenThrottle reads from this repository: `ot-loop.json` (a loop's commands) and `browser.json` (the sites a loop run's browser may open); each counts only once the user approves it |
 | `native/` | Swift: the generated UniFFI bindings (`native/generated/`) and native app projects |
@@ -80,6 +80,8 @@ oauth ← service                    (the OAuth client otd signs in to MCP serve
 session-import ← service          (past agent sessions as chats: a reader per agent, one writer; needs store and git to place a session at its checkout, plan 01a29eb2)
 loop ← issues ← service            (issue trackers: the forges' issues, Linear and Jira Cloud, plan 01a2344c)
 api ← file-index ← service       (a folder's paths for `@` mentions: gitignore-aware walk, fuzzy search)
+api ← host ← service              (memory, CPU, load and disks of the daemon's machine, on sysinfo: `host.stats`, plan 01a2a1c2)
+api ← update ← service            (the updater: a track's release feed, a verified download; no install logic, plan 01a2a1c2)
 power ← service                    (wake the Mac for a scheduled run, keep it awake mid-run; macOS IOKit, plan 9be2c046)
 permissions ← {service, loop, cli} (Screen Recording status in otd; its fix text shared by the loop and `ot doctor`, plans 01a272da, 01a26879)
 browser ← service                  (the dedicated browser profile: find a Chromium-family browser, own its one process, plan 01a25310)

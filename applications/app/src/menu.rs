@@ -7,8 +7,8 @@
 //!
 //! Dioxus replaces its default menu bar when one is given and does not export the default, so
 //! [`menu_bar`] rebuilds the same Window and Edit menus (Edit carries the macOS copy and paste
-//! shortcuts, which the terminal's copy and paste use too) and, in debug builds, the Help menu
-//! whose items Dioxus handles by id. Window's Close Tab (Cmd+W) closes the focused terminal's tab
+//! shortcuts, which the terminal's copy and paste use too) and adds a Help menu: the Welcome page
+//! and, in debug builds, Dioxus's items, which it handles by id. Window's Close Tab (Cmd+W) closes the focused terminal's tab
 //! while a terminal has the keyboard (plan 74423800), else the window's active tab (plan
 //! 01a2785b); Close Window moves to Shift+Cmd+W.
 //!
@@ -42,6 +42,7 @@ const DECREASE: &str = "ot-text-decrease";
 const RESET: &str = "ot-text-reset";
 const COMMANDER: &str = "ot-open-commander";
 const SIDEBAR: &str = "ot-toggle-sidebar";
+const WELCOME: &str = "ot-welcome";
 const DETAILS: &str = "ot-toggle-session-details";
 const TERMINAL: &str = "ot-toggle-terminal";
 const NEW_TERMINAL: &str = "ot-new-terminal";
@@ -166,23 +167,33 @@ fn default_menus() -> Result<Menu, dioxus::desktop::muda::Error> {
     Ok(menu)
 }
 
-/// Dioxus's debug-only Help menu; it handles these ids itself.
-fn debug_help_menu() -> Result<Submenu, dioxus::desktop::muda::Error> {
+/// The Help menu: the Welcome page, and in debug builds Dioxus's own items, whose ids it handles
+/// itself.
+fn help_menu() -> Result<Submenu, dioxus::desktop::muda::Error> {
     let help = Submenu::new("Help", true);
-    help.append_items(&[
-        &MenuItem::with_id(
-            "dioxus-toggle-dev-tools",
-            "Toggle Developer Tools",
-            true,
-            None,
-        ),
-        &MenuItem::with_id(
-            "dioxus-float-top",
-            "Float on Top (dev mode only)",
-            true,
-            None,
-        ),
-    ])?;
+    help.append_items(&[&MenuItem::with_id(
+        WELCOME,
+        "Welcome to OpenThrottle",
+        true,
+        None,
+    )])?;
+    if cfg!(debug_assertions) {
+        help.append_items(&[
+            &PredefinedMenuItem::separator(),
+            &MenuItem::with_id(
+                "dioxus-toggle-dev-tools",
+                "Toggle Developer Tools",
+                true,
+                None,
+            ),
+            &MenuItem::with_id(
+                "dioxus-float-top",
+                "Float on Top (dev mode only)",
+                true,
+                None,
+            ),
+        ])?;
+    }
     #[cfg(target_os = "macos")]
     help.set_as_help_menu_for_nsapp();
     Ok(help)
@@ -190,7 +201,7 @@ fn debug_help_menu() -> Result<Submenu, dioxus::desktop::muda::Error> {
 
 /// The menu bar: Window, File (New Window), Edit, View (Toggle Sidebar, Toggle Session Details, Toggle Terminal, New
 /// Terminal, Maximize Beside Pane, Increase / Decrease / Actual Size), Go (Back / Forward / Open Commander…), and Help
-/// in debug builds.
+/// (Welcome; Dioxus's items in debug builds).
 pub(crate) fn menu_bar() -> Menu {
     let menu = default_menus().unwrap_or_else(|err| {
         eprintln!("ot-app: cannot build the default menus: {err}");
@@ -243,15 +254,13 @@ pub(crate) fn menu_bar() -> Menu {
     } else if let Err(err) = menu.append(&go) {
         eprintln!("ot-app: cannot add the Go menu: {err}");
     }
-    if cfg!(debug_assertions) {
-        match debug_help_menu() {
-            Ok(help) => {
-                if let Err(err) = menu.append(&help) {
-                    eprintln!("ot-app: cannot add the Help menu: {err}");
-                }
+    match help_menu() {
+        Ok(help) => {
+            if let Err(err) = menu.append(&help) {
+                eprintln!("ot-app: cannot add the Help menu: {err}");
             }
-            Err(err) => eprintln!("ot-app: cannot build the Help menu: {err}"),
         }
+        Err(err) => eprintln!("ot-app: cannot build the Help menu: {err}"),
     }
     ZOOM_ITEMS.with(|items| {
         items.borrow_mut().push(ZoomItems {
@@ -306,6 +315,11 @@ pub(crate) fn zoom_for(event: &MenuEvent) -> Option<TextZoom> {
         RESET => Some(TextZoom::Reset),
         _ => None,
     }
+}
+
+/// Whether a menu event is Help → Welcome to OpenThrottle.
+pub(crate) fn is_welcome(event: &MenuEvent) -> bool {
+    event.id().as_ref() == WELCOME
 }
 
 /// Whether a menu event is View → Toggle Sidebar.

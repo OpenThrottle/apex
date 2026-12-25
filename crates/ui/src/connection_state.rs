@@ -20,6 +20,10 @@ pub struct ConnectionState {
     pub status: ConnectionStatus,
     /// app-core's status line: "Connecting…", "Starting…", "Connected" or "Offline: …".
     pub label: String,
+    /// The version of an update that is available or ready: the status item offers it.
+    pub update_available: Option<String>,
+    /// The worst host health notice, for the status item's line.
+    pub host_warning: Option<String>,
 }
 
 impl Default for ConnectionState {
@@ -28,6 +32,8 @@ impl Default for ConnectionState {
             online: false,
             status: ConnectionStatus::Connecting,
             label: String::new(),
+            update_available: None,
+            host_warning: None,
         }
     }
 }
@@ -38,6 +44,8 @@ impl ConnectionState {
             online: view.connection.online,
             status: view.connection.status,
             label: view.connection.label.clone(),
+            update_available: view.update_available.clone(),
+            host_warning: view.host_warning.clone(),
         }
     }
 }

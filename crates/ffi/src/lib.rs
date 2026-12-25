@@ -14,6 +14,7 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 use ot_app_core::Control;
+use ot_app_core::HostStopConfirmView;
 use ot_app_core::OpenLinksIn;
 use ot_app_core::agent_preview::{
     AgentPreviewView, AgentTabChoice, AgentTabsInput, AgentTabsSlot, AgentTabsView, PreviewCorner,
@@ -39,6 +40,7 @@ use ot_app_core::domain::{
 };
 use ot_app_core::driver::{self, Controller, Demo, Options, Source, ViewSink};
 use ot_app_core::feedback::{FeedbackInput, FeedbackSheetView};
+use ot_app_core::host_stats::{MachineStatDiskView, MachineStatRowView, MachineStatsView};
 use ot_app_core::markdown::CodeClass;
 use ot_app_core::markdown::{
     Block, ColumnAlignment, Document, Inline, ListItem, TableCell, TableRow,
@@ -155,26 +157,27 @@ use ot_app_core::{
     StackGroup, StackGroupView, StackNodeKind, StackNodeState, StackNodeView, StackPanelView,
     StackRowView, StackStatView, StackTreeItemView, StackTreeRowView, StagedIssueView,
     StartProblemView, StashRowView, StatusStripView, SteeredView, StepFileView, StepperView,
-    StripState, SwatchView, Tab, TabEntry, TabTarget, TargetChoiceView, TargetGroupView,
-    TaskChangesInput, TaskChangesView, TaskCommitView, TaskDetailRowView, TaskDetailView,
-    TaskGroupView, TaskMessageView, TaskPanelView, TaskRefView, TaskReviewBarView, TaskRowView,
-    TaskScreenshotView, TaskTab, TerminalBytes, TerminalCloseConfirmView, TerminalPanelView,
-    TerminalSearchHit, TerminalSearchView, TerminalTabView, TerminalView, TextGenChoiceView,
-    TextGenInput, TextGenRowView, TextGenSettingsView, TextGenTestView, TextScale, ThreadFindView,
-    ToastActionView, ToastTone, ToastView, TokenRow, Tone, ToolCallView, ToolCategory,
-    ToolbarActionView, ToolbarMenuView, ToolbarStepperView, TurnAttachmentView,
-    TurnChangesLinkView, TurnItemView, TurnView, UnderlineTabView, UndoView, UsageBreakdown,
+    StorageRowView, StorageView, StripState, SwatchView, Tab, TabEntry, TabTarget,
+    TargetChoiceView, TargetGroupView, TaskChangesInput, TaskChangesView, TaskCommitView,
+    TaskDetailRowView, TaskDetailView, TaskGroupView, TaskMessageView, TaskPanelView, TaskRefView,
+    TaskReviewBarView, TaskRowView, TaskScreenshotView, TaskTab, TerminalBytes,
+    TerminalCloseConfirmView, TerminalPanelView, TerminalSearchHit, TerminalSearchView,
+    TerminalTabView, TerminalView, TextGenChoiceView, TextGenInput, TextGenRowView,
+    TextGenSettingsView, TextGenTestView, TextScale, ThreadFindView, ToastActionView, ToastTone,
+    ToastView, TokenRow, Tone, ToolCallView, ToolCategory, ToolbarActionView, ToolbarMenuView,
+    ToolbarStepperView, TrackView, TurnAttachmentView, TurnChangesLinkView, TurnItemView, TurnView,
+    UnderlineTabView, UndoView, UpdateCardView, UpdateRowView, UpdatesView, UsageBreakdown,
     UsageBreakdownChoiceView, UsageBreakdownRowView, UsageChartTooltipView, UsageCostLegendView,
     UsageCostTooltipView, UsageHoverStep, UsageMetric, UsageMetricChoiceView, UsageProviderRowView,
     UsageRangeChoiceView, UsageScreenView, UsageTileView, UsageTooltipRowView, UsageView,
     WaitingView, WakeView, WebhookConditionView, WebhookEditorView, WebhookInput, WebhookRelayView,
     WebhookRevealView, WebhookRotateConfirmView, WebhookRotation, WebhookSenderNoticeView,
-    WebhookTestView, WeekdayChipView, WidthClass, WindowTabInput, WorktreeAdvancedView,
-    WorktreeChoiceOptionView, WorktreeChoiceView, WorktreeCleanNowView, WorktreeCleanupLogRowView,
-    WorktreeCleanupLogView, WorktreeField, WorktreeFieldInfo, WorktreeGroup, WorktreeInactiveView,
-    WorktreeInput, WorktreePreviewRowView, WorktreePreviewView, WorktreeScopeGroupView,
-    WorktreeScopeOptionView, WorktreeSettingsView, WorktreeSourceKind, WorktreeTextView,
-    WorktreeToggleView,
+    WebhookTestView, WeekdayChipView, WelcomeInput, WelcomeStep, WelcomeStepView, WelcomeToolsView,
+    WelcomeView, WidthClass, WindowTabInput, WorktreeAdvancedView, WorktreeChoiceOptionView,
+    WorktreeChoiceView, WorktreeCleanNowView, WorktreeCleanupLogRowView, WorktreeCleanupLogView,
+    WorktreeField, WorktreeFieldInfo, WorktreeGroup, WorktreeInactiveView, WorktreeInput,
+    WorktreePreviewRowView, WorktreePreviewView, WorktreeScopeGroupView, WorktreeScopeOptionView,
+    WorktreeSettingsView, WorktreeSourceKind, WorktreeTextView, WorktreeToggleView,
 };
 use ot_app_core::{
     AllowedRuleView, BranchRowView, ChangedFileRowView, ThreadPropertiesView, ThreadStatusView,
@@ -1864,6 +1867,10 @@ pub enum Intent {
     OpenIssues {
         repository_id: Option<String>,
     },
+    /// See `ot_app_core::WelcomeInput`.
+    Welcome {
+        input: WelcomeInput,
+    },
     Feedback {
         input: FeedbackInput,
     },
@@ -2102,6 +2109,9 @@ pub enum Intent {
         on: bool,
     },
     RefreshAgents,
+    UpdateAgent {
+        driver: String,
+    },
     DownloadModel,
     CancelModelDownload,
     AddExtraPath {
@@ -2239,6 +2249,27 @@ pub enum Intent {
     Worktrees {
         input: WorktreeInput,
     },
+    RefreshStorage,
+    ReclaimStorage,
+    AskStopHeaviest {
+        pid: u32,
+    },
+    ConfirmStopHeaviest,
+    CancelStopHeaviest,
+    ReclaimFromNotice,
+    CheckUpdates,
+    SetUpdateTrack {
+        track: String,
+    },
+    SetCheckUpdatesAutomatically {
+        on: bool,
+    },
+    InstallUpdate,
+    UpdateEverything,
+    RetryUpdate {
+        key: String,
+    },
+    CopyUpdateCommand,
     ScheduledWorktrees {
         input: ScheduledWorktreeInput,
     },
@@ -4987,6 +5018,15 @@ pub struct AgentRowView {
     pub fix: Option<String>,
     pub install: Option<AgentInstallView>,
     pub subagents_note: Option<String>,
+    pub install_method: Option<String>,
+    pub latest_version: Option<String>,
+    pub update_line: Option<String>,
+    pub update_command: Option<String>,
+    pub update_note: Option<String>,
+    pub can_update: bool,
+    pub update_enabled: bool,
+    pub update_disabled_reason: Option<String>,
+    pub updating: bool,
 }
 
 #[uniffi::remote(Record)]
@@ -5432,6 +5472,34 @@ pub struct DrawerView {
     pub agents: Option<Vec<ChildAgentRowView>>,
     pub actions: Option<Vec<ActionRunRowView>>,
     pub properties: Option<ThreadPropertiesView>,
+    pub machine: Option<MachineStatsView>,
+}
+
+#[uniffi::remote(Record)]
+pub struct HostStopConfirmView {
+    pub title: String,
+    pub body: String,
+}
+
+#[uniffi::remote(Record)]
+pub struct MachineStatRowView {
+    pub label: String,
+    pub value: String,
+    pub tone: Tone,
+}
+
+#[uniffi::remote(Record)]
+pub struct MachineStatDiskView {
+    pub mount_point: String,
+    pub value: String,
+    pub holds: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct MachineStatsView {
+    pub title: String,
+    pub rows: Vec<MachineStatRowView>,
+    pub disks: Vec<MachineStatDiskView>,
 }
 
 #[uniffi::remote(Enum)]
@@ -6458,6 +6526,7 @@ pub enum ThreadDetail {
     DevServers,
     Allowed,
     Keys,
+    Machine,
 }
 
 #[uniffi::remote(Record)]
@@ -10675,6 +10744,83 @@ pub enum OpenLinksIn {
     SystemBrowser,
 }
 
+/// One line of Settings › Storage's sizes: see `ot_app_core::StorageRowView`.
+#[uniffi::remote(Record)]
+pub struct StorageRowView {
+    pub label: String,
+    pub detail: String,
+    pub size: String,
+}
+
+/// One track of Settings › Updates: see `ot_app_core::TrackView`.
+#[uniffi::remote(Record)]
+pub struct TrackView {
+    pub id: String,
+    pub label: String,
+    pub description: String,
+    pub selected: bool,
+}
+
+/// The update card: see `ot_app_core::UpdateCardView`.
+#[uniffi::remote(Record)]
+pub struct UpdateCardView {
+    pub headline: String,
+    pub notes: Option<Document>,
+    pub progress: Option<u8>,
+    pub detail: Option<String>,
+    pub can_install: bool,
+    pub install_label: String,
+    pub managed_by: Option<String>,
+    pub command: Option<String>,
+    pub failed: bool,
+}
+
+/// One line of "Update everything": see `ot_app_core::UpdateRowView`.
+#[uniffi::remote(Record)]
+pub struct UpdateRowView {
+    pub key: String,
+    pub label: String,
+    pub detail: String,
+    pub progress: Option<u8>,
+    pub busy: bool,
+    pub failed: bool,
+    pub can_retry: bool,
+}
+
+/// Settings › Updates: see `ot_app_core::UpdatesView`.
+#[uniffi::remote(Record)]
+pub struct UpdatesView {
+    pub app_version: String,
+    pub daemon_version: Option<String>,
+    pub track: String,
+    pub tracks: Vec<TrackView>,
+    pub check_automatically: bool,
+    pub checking: bool,
+    pub check_label: String,
+    pub status_line: Option<String>,
+    pub card: Option<UpdateCardView>,
+    pub enabled: bool,
+    pub disabled_reason: Option<String>,
+    pub error: Option<String>,
+    pub install_method: Option<String>,
+    pub can_update_everything: bool,
+    pub update_everything_label: String,
+    pub rows: Vec<UpdateRowView>,
+    pub track_note: Option<String>,
+}
+
+/// Settings › Storage: see `ot_app_core::StorageView`.
+#[uniffi::remote(Record)]
+pub struct StorageView {
+    pub rows: Vec<StorageRowView>,
+    pub loading: bool,
+    pub reclaim_label: String,
+    pub reclaiming: bool,
+    pub notice: Option<String>,
+    pub can_reclaim: bool,
+    pub last_result: Option<String>,
+}
+
 /// One page of Settings: see `ot_app_core::SettingsPage`.
 #[uniffi::remote(Enum)]
 pub enum SettingsPage {
@@ -10696,6 +10842,8 @@ pub enum SettingsPage {
     Threads,
     Devices,
     Machines,
+    Storage,
+    Updates,
 }
 
 /// A heading of the Settings sidebar: see `ot_app_core::SettingsGroup`.
@@ -10706,6 +10854,7 @@ pub enum SettingsGroup {
     Repositories,
     Automation,
     Access,
+    Data,
 }
 
 /// A page of Settings as a list shows it: see `ot_app_core::SettingsPageEntry`.
@@ -10777,6 +10926,8 @@ pub struct SettingsView {
     pub devices_error: Option<String>,
     pub devices_notice: Option<String>,
     pub machines: MachinesView,
+    pub storage: StorageView,
+    pub updates: UpdatesView,
     pub worktrees: WorktreeSettingsView,
     pub source_control: SourceControlView,
     pub issues: IssueSettingsView,
@@ -11974,6 +12125,9 @@ pub struct ThreadSettingsView {
     pub auto_resume_label: String,
     pub auto_resume_description: String,
     pub auto_resume: bool,
+    pub continue_label: String,
+    pub continue_description: String,
+    pub continue_after_restart: bool,
     pub auto_open_changes_label: String,
     pub auto_open_changes_description: String,
     pub auto_open_changes: bool,
@@ -11990,6 +12144,7 @@ pub struct ThreadSettingsView {
 pub enum ThreadSettingsInput {
     Open,
     AutoResumeChanged { on: bool },
+    ContinueAfterRestartChanged { on: bool },
 }
 
 #[uniffi::remote(Enum)]
@@ -13702,6 +13857,9 @@ pub struct AppView {
     pub can_go_forward: bool,
     pub page_scroll: PageScrollView,
     pub connection: ConnectionView,
+    pub update_available: Option<String>,
+    pub host_warning: Option<String>,
+    pub host_stop: Option<HostStopConfirmView>,
     pub refreshing: bool,
     pub problem: Option<ScreenProblem>,
     pub import_card: Option<SessionImportCardView>,
@@ -13718,7 +13876,64 @@ pub struct AppView {
     pub toolbar: Option<RouteToolbarView>,
     pub context_attach: Option<ContextAttachView>,
     pub feedback: Option<FeedbackSheetView>,
+    pub welcome: Option<Box<WelcomeView>>,
     pub beside: Option<Box<BesidePaneView>>,
+}
+
+/// A step of the Welcome page: see `ot_app_core::WelcomeStep`.
+#[uniffi::remote(Enum)]
+pub enum WelcomeStep {
+    Agents,
+    Projects,
+    Tools,
+    Phone,
+}
+
+/// What the user does on the Welcome page: see `ot_app_core::WelcomeInput`.
+#[uniffi::remote(Enum)]
+pub enum WelcomeInput {
+    Open,
+    Next,
+    Back,
+    Show { step: WelcomeStep },
+    Close,
+    InstallTools,
+    PairPhone,
+}
+
+/// One entry of the step list: see `ot_app_core::WelcomeStepView`.
+#[uniffi::remote(Record)]
+pub struct WelcomeStepView {
+    pub step: WelcomeStep,
+    pub label: String,
+    pub current: bool,
+}
+
+/// The command-line tools step: see `ot_app_core::WelcomeToolsView`.
+#[uniffi::remote(Record)]
+pub struct WelcomeToolsView {
+    pub available: bool,
+    pub busy: bool,
+    pub button_label: String,
+    pub lines: Vec<String>,
+    pub errors: Vec<String>,
+}
+
+/// The Welcome page: see `ot_app_core::WelcomeView`.
+#[uniffi::remote(Record)]
+pub struct WelcomeView {
+    pub title: String,
+    pub step: WelcomeStep,
+    pub steps: Vec<WelcomeStepView>,
+    pub line: String,
+    pub can_go_back: bool,
+    pub next_label: String,
+    pub skip_label: String,
+    pub settings: SettingsView,
+    pub add_actions: Vec<AddActionView>,
+    pub add: Option<AddRepositoryView>,
+    pub repositories: Vec<String>,
+    pub tools: WelcomeToolsView,
 }
 
 /// The split's other pane: see `ot_app_core::BesidePaneView`.

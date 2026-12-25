@@ -233,7 +233,8 @@ never per work commit (those carry Plan-Id: / Task-Id: footers).
 - Use append_plan_output / get_plan_output for progress narration on a running plan; \
 delete_plan_output removes a single chunk (chunkId) or clears a plan's output (optionally scoped \
 to taskId).
-- Use semantic_search to read the knowledge base before searching ad hoc.";
+- Use semantic_search to read the knowledge base before searching ad hoc.
+- Before starting a heavy build or test run, call get_machine_load and follow its guidance.";
 
 /// Added when the `scheduling` toolset is on.
 const SCHEDULING_INSTRUCTIONS: &str = "\

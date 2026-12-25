@@ -647,6 +647,14 @@ pub struct Chat {
     pub updated_at: UnixMillis,
 }
 
+/// The prompt of the turn otd queues after a restart cut a turn off, in the same agent session
+/// (`chat.continueAfterRestart`).
+pub const RESTART_RESUME_PROMPT: &str =
+    "OpenThrottle restarted while you were working. Continue where you left off.";
+
+/// How long after a turn was cut off otd may still continue it.
+pub const RESTART_RESUME_WINDOW_MS: i64 = 24 * 60 * 60 * 1000;
+
 /// What a resume after a usage limit asks the agent: a scheduled run's continuation and an
 /// interactive thread's Resume (plan 01a29ab9, decision 7) send the same text.
 pub const RESUME_PROMPT: &str = "The usage limit has reset. Continue the previous run from where it stopped, and finish the task.";

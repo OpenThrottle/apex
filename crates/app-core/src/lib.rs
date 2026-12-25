@@ -131,6 +131,9 @@ pub mod file_download;
 pub mod file_icon;
 pub mod forge_picker;
 pub mod host_choice;
+mod host_notices;
+pub mod host_stats;
+pub use host_notices::HostStopConfirmView;
 pub mod issue_settings;
 pub mod issues;
 pub mod issues_prefs;
@@ -211,6 +214,7 @@ pub mod source;
 pub mod source_control;
 mod step_diff;
 pub mod stepper;
+pub mod storage;
 pub mod task;
 pub mod task_changes;
 pub mod task_panel;
@@ -229,8 +233,11 @@ pub mod thread_repositories;
 pub mod thread_settings;
 pub mod toasts;
 pub mod tooltip;
+pub mod update_everything;
+pub mod updates;
 pub mod usage;
 pub mod usage_limit;
+pub mod welcome;
 pub mod window_group;
 pub mod window_tabs_file;
 pub mod window_title;
@@ -624,6 +631,7 @@ pub use source_control::{
     VcsRowView,
 };
 pub use stepper::{StepDirection, StepperView};
+pub use storage::{StorageRowView, StorageView};
 pub use task::{TaskDetailView, TaskRefView};
 pub use task_changes::{TaskChangesInput, TaskChangesView, TaskCommitView, TaskReviewBarView};
 pub use task_panel::{
@@ -660,6 +668,7 @@ pub use toasts::{
     ToastView,
 };
 pub use tooltip::{Tip, TipClock};
+pub use updates::{TrackView, UpdateCardView, UpdateRowView, UpdatesPrefs, UpdatesView};
 pub use usage::{
     UsageBreakdown, UsageBreakdownChoiceView, UsageBreakdownRowView, UsageChartTooltipView,
     UsageCostLegendView, UsageCostTooltipView, UsageHoverStep, UsageMetric, UsageMetricChoiceView,
@@ -667,6 +676,10 @@ pub use usage::{
     UsageTooltipRowView,
 };
 pub use usage_limit::{UsageLimitAction, UsageLimitView};
+pub use welcome::{
+    CliTools, CliToolsOutcome, WelcomeInput, WelcomeStep, WelcomeStepView, WelcomeToolsView,
+    WelcomeView,
+};
 pub use worktree_settings::{
     WorktreeAdvancedView, WorktreeChoiceOptionView, WorktreeChoiceView, WorktreeCleanNowView,
     WorktreeCleanupLogRowView, WorktreeCleanupLogView, WorktreeCommandRowView,

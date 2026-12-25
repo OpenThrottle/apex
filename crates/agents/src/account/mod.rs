@@ -23,7 +23,7 @@ use std::time::{Duration, Instant};
 
 use ot_api::domain::{AgentAccount, AgentInstall, AgentStatus, UnattributedReason};
 
-use crate::{AgentDriver, child_env};
+use crate::{AgentDriver, child_env, install_method};
 
 /// How long a status is reused.
 pub const TTL: Duration = Duration::from_secs(60);
@@ -85,6 +85,12 @@ pub trait Host: Send + Sync {
 
     /// A file's text; `None` when it is missing or unreadable.
     fn read_to_string(&self, path: &Path) -> Option<String>;
+
+    /// `path` with its symlinks resolved, for telling how a CLI was installed; `path` itself when
+    /// that cannot be read.
+    fn real_path(&self, path: &Path) -> PathBuf {
+        std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+    }
 
     /// Run `program` with exactly `env` and stdin closed. `None` when it cannot start or outlives
     /// `timeout` (it is killed). A non-zero exit still returns its output: `claude auth status`
@@ -295,6 +301,18 @@ pub async fn inspect<H: Host>(
         AgentAccount::unattributed(UnattributedReason::ProbeFailed)
     };
     let path_found = path.is_some() && binary.is_some();
+    let (install_method, update_command) = match (&path, binary) {
+        (Some(path), Some(binary)) => {
+            let real = host.real_path(path);
+            let home = var(&env, "HOME").map(PathBuf::from);
+            let method =
+                install_method::detect(&real, home.as_deref(), &capabilities.id, binary.name);
+            let command = install_method::update_plan(&method, &capabilities.id, binary.name, path)
+                .map(|plan| plan.display);
+            (Some(method), command)
+        }
+        _ => (None, None),
+    };
     AgentStatus {
         id: capabilities.id,
         name: capabilities.name,
@@ -316,6 +334,9 @@ pub async fn inspect<H: Host>(
             }),
         unavailable: unavailable(driver, path_found, version.as_deref()),
         version,
+        install_method,
+        update_command,
+        latest_version: None,
     }
 }
 

@@ -18,6 +18,7 @@ use serde_json::json;
 use crate::cli_tools::{self, CliStatus, LinkState, LinkStatus};
 use crate::daemon::{Where, probe};
 use crate::mcp_register::{self, ClientStatus, McpStatus, State};
+use crate::service;
 
 #[derive(Debug, Parser)]
 pub(crate) struct Args {
@@ -25,7 +26,7 @@ pub(crate) struct Args {
     at: Where,
     /// Machine-readable output: one JSON object with `ok`, `problems`, `warnings`, `socket` and
     /// `daemon` (the daemon's `system.info`, or null) and `agents` (`agents.list`: empty when the
-    /// daemon is unreachable), `forges` (one entry per forge: its `sourceControl.status` row and
+    /// daemon is unreachable), `service` (which service manager runs `otd`), `forges` (one entry per forge: its `sourceControl.status` row and
     /// the number of repositories that use it), `cli` (`ot cli status`), `mcp` (`ot mcp
     /// status`) and `scheduledWorktrees` (the worktrees scheduled runs left: counts and size, or
     /// null when the daemon cannot say); `git` and `gh` are inside `daemon`. `cli` and `mcp` are
@@ -49,6 +50,8 @@ struct Gathered {
     cli: Option<CliStatus>,
     /// `ot mcp status`; `None` when it could not be gathered.
     mcp: Option<McpStatus>,
+    /// What runs `otd`; `None` without a home folder.
+    service: Option<service::Detected>,
 }
 
 /// The embedding model `otd` searches with, and where its files come from.
@@ -84,6 +87,13 @@ fn findings(info: Option<&DaemonInfo>, socket: &Path, gathered: &Gathered) -> Fi
 }
 
 fn daemon_findings(found: &mut Findings, info: &DaemonInfo, socket: &Path, agents: &[AgentStatus]) {
+    let own = ot_client::version::version();
+    if info.version != own {
+        found.warnings.push(format!(
+            "ot is {own} but the running otd is {}; run `ot daemon stop` then `ot daemon start`, or reinstall so both match",
+            info.version
+        ));
+    }
     if info.schema_version.is_none() {
         found
             .problems
@@ -554,6 +564,38 @@ async fn scheduled_worktrees(socket: &Path) -> Option<ScheduledWorktreeSummary> 
     tokio::time::timeout(AGENTS_WAIT, call).await.ok().flatten()
 }
 
+/// The database and the rest of the data (`storage.usage`); `None` when the daemon cannot say.
+async fn storage_usage(socket: &Path) -> Option<ot_client::StorageUsage> {
+    let call = async {
+        let client = ot_client::connect_unix(socket).await.ok()?;
+        client.storage_usage().await.ok()
+    };
+    tokio::time::timeout(AGENTS_WAIT, call).await.ok().flatten()
+}
+
+/// The free-page share of the database above which `ot doctor` suggests Reclaim.
+const RECLAIM_SUGGEST_PERCENT: u64 = 25;
+
+fn storage_line(usage: &ot_client::StorageUsage) -> String {
+    format!(
+        "database {} + WAL {}, {}% free, attachments {}",
+        bytes(usage.database_bytes),
+        bytes(usage.wal_bytes),
+        usage.free_percent(),
+        bytes(usage.attachment_bytes)
+    )
+}
+
+fn storage_warning(usage: &ot_client::StorageUsage) -> Option<String> {
+    (usage.free_percent() > RECLAIM_SUGGEST_PERCENT).then(|| {
+        format!(
+            "database: {}% of {} is free space; run `ot storage reclaim` (or Reclaim in Settings › Storage) to shrink it",
+            usage.free_percent(),
+            bytes(usage.database_bytes)
+        )
+    })
+}
+
 /// `none`, or `5 worktrees, 120.0 MB, 1 with uncommitted changes, 2 unpushed`.
 fn worktree_line(summary: &ScheduledWorktreeSummary) -> String {
     if summary.total == 0 {
@@ -635,11 +677,18 @@ pub(crate) fn run(args: &Args) -> anyhow::Result<()> {
         Some(_) => runtime.block_on(scheduled_worktrees(&socket)),
         None => None,
     };
+    let storage = match info {
+        Some(_) => runtime.block_on(storage_usage(&socket)),
+        None => None,
+    };
     let screen = match info {
         Some(_) => runtime.block_on(screen_recording(&socket)),
         None => None,
     };
-    let gathered = gather(info.as_ref(), agents);
+    let mut gathered = gather(info.as_ref(), agents);
+    gathered.service = crate::home()
+        .ok()
+        .map(|home| service::detect(&home, info.as_ref().map(|info| info.pid)));
     let mut found = findings(info.as_ref(), &socket, &gathered);
     found
         .warnings
@@ -648,6 +697,9 @@ pub(crate) fn run(args: &Args) -> anyhow::Result<()> {
         screen
             .and_then(|(state, approved_verify)| screen_recording_finding(state, approved_verify)),
     );
+    found
+        .warnings
+        .extend(storage.as_ref().and_then(storage_warning));
     let ok = found.problems.is_empty();
 
     if args.json {
@@ -657,6 +709,10 @@ pub(crate) fn run(args: &Args) -> anyhow::Result<()> {
             "warnings": found.warnings,
             "socket": socket.display().to_string(),
             "daemon": info,
+            "service": gathered
+                .service
+                .as_ref()
+                .map(|service| json!({"manager": service.manager, "summary": service.summary})),
             "agents": gathered.agents,
             "forges": forges
                 .iter()
@@ -665,6 +721,7 @@ pub(crate) fn run(args: &Args) -> anyhow::Result<()> {
             "cli": gathered.cli,
             "mcp": gathered.mcp,
             "scheduledWorktrees": worktrees.map(worktrees_json),
+            "storage": storage,
         });
         println!("{}", serde_json::to_string_pretty(&report)?);
     } else {
@@ -674,6 +731,7 @@ pub(crate) fn run(args: &Args) -> anyhow::Result<()> {
             &gathered,
             &forges,
             worktrees.as_ref(),
+            storage.as_ref(),
             &found,
         );
     }
@@ -724,7 +782,12 @@ fn gather(info: Option<&DaemonInfo>, agents: Vec<AgentStatus>) -> Gathered {
         codex_override: codex_override.as_deref(),
     };
     let mcp = Some(mcp_register::status(&lookup, &exe_dir.join("ot-mcp"), None));
-    Gathered { agents, cli, mcp }
+    Gathered {
+        agents,
+        cli,
+        mcp,
+        service: None,
+    }
 }
 
 fn print_report(
@@ -733,6 +796,7 @@ fn print_report(
     gathered: &Gathered,
     forges: &[ForgeReport],
     worktrees: Option<&ScheduledWorktreeSummary>,
+    storage: Option<&ot_client::StorageUsage>,
     found: &Findings,
 ) {
     println!("ot doctor");
@@ -744,6 +808,7 @@ fn print_report(
                 info.pid,
                 duration(info.uptime_ms)
             );
+            println!("  ot version:     {}", ot_client::version::version());
             println!("  socket:         {}", socket.display());
             println!("  data folder:    {}", info.data_dir);
             match info.schema_version {
@@ -811,6 +876,9 @@ fn print_report(
                 "  logs:           {}",
                 info.log_dir.as_deref().unwrap_or("none (stderr only)")
             );
+            if let Some(storage) = storage {
+                println!("  storage:        {}", storage_line(storage));
+            }
             if let Some(worktrees) = worktrees {
                 println!("  scheduled runs: {}", worktree_line(worktrees));
             }
@@ -824,6 +892,9 @@ fn print_report(
                 );
             }
         }
+    }
+    if let Some(service) = &gathered.service {
+        println!("  service:        {}", service.summary);
     }
     if !gathered.agents.is_empty() {
         println!("  agents:");
@@ -880,7 +951,7 @@ pub(crate) fn duration(ms: u64) -> String {
 }
 
 /// `357.0 MB`, binary-free: decimal megabytes, which is what Finder shows.
-fn bytes(n: u64) -> String {
+pub(crate) fn bytes(n: u64) -> String {
     #[allow(clippy::cast_precision_loss)]
     let n = n as f64;
     if n >= 1e9 {
@@ -1035,13 +1106,16 @@ mod tests {
             override_env: Some(format!("OT_{}_BIN", id.to_uppercase())),
             install: None,
             unavailable: None,
+            install_method: None,
+            update_command: None,
+            latest_version: None,
         }
     }
 
     fn info(source: PathSource, git: bool, gh: bool) -> DaemonInfo {
         let dir = std::env::temp_dir().display().to_string();
         DaemonInfo {
-            version: "0".to_owned(),
+            version: ot_client::version::version(),
             pid: 1,
             started_at: ot_client::domain::UnixMillis::now(),
             uptime_ms: 0,
@@ -1070,6 +1144,8 @@ mod tests {
             git: git.then(|| "/usr/bin/git".to_owned()),
             gh: gh.then(|| "/opt/homebrew/bin/gh".to_owned()),
             login_shell: Some("/bin/zsh".to_owned()),
+            track: ot_client::version::Track::Dev,
+            install_method: ot_client::version::InstallMethod::Source,
         }
     }
 
@@ -1534,6 +1610,7 @@ mod tests {
                 true,
                 vec![client(Client::Claude, State::NotConnected, None)],
             )),
+            ..Gathered::default()
         };
         let found = findings(
             Some(&info(PathSource::Static, true, false)),

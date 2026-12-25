@@ -18,7 +18,7 @@ use tokio::sync::watch;
 
 /// The OpenThrottle daemon.
 #[derive(Debug, Parser)]
-#[command(name = "otd", version)]
+#[command(name = "otd", version = ot_api::version::version_str())]
 struct Args {
     /// The SQLite file. Default: `~/.openthrottle/apex/otd.db` (ADR-13).
     #[arg(long, env = "OTD_DB")]
@@ -497,6 +497,12 @@ async fn run(
     let config = Config {
         session_import_home: args.session_import_home,
         session_import_pause: std::time::Duration::from_millis(args.session_import_pause_ms),
+        // The real daemon looks for updates; a test's service does not.
+        updates: ot_service::UpdatesConfig {
+            enabled: ot_api::version::track() != ot_api::version::Track::Dev,
+            socket: Some(socket.clone()),
+            ..ot_service::UpdatesConfig::default()
+        },
         ..config
     };
     let config = Config {
@@ -579,7 +585,7 @@ async fn run(
         "startup"
     );
     tracing::info!(
-        version = env!("CARGO_PKG_VERSION"),
+        version = ot_api::version::version(),
         pid = std::process::id(),
         "otd ready"
     );

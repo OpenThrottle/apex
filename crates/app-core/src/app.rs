@@ -227,6 +227,10 @@ pub enum Intent {
     OpenIssues {
         repository_id: Option<String>,
     },
+    /// Something on the Welcome page (see [`crate::welcome::WelcomeInput`]).
+    Welcome {
+        input: crate::welcome::WelcomeInput,
+    },
     /// Something on the feedback sheet (see [`crate::feedback::FeedbackInput`]).
     Feedback {
         input: crate::feedback::FeedbackInput,
@@ -595,6 +599,10 @@ pub enum Intent {
     },
     /// On settings: read the agent CLIs again (the daemon may answer from a one-minute cache).
     RefreshAgents,
+    /// On settings → Agents: update one agent CLI with the command the daemon reports for it.
+    UpdateAgent {
+        driver: String,
+    },
     /// Download the embedding model that hybrid search needs, or retry a failed download. Settings
     /// and the keyword-only notices send it; see [`crate::model_fetch`].
     DownloadModel,
@@ -801,6 +809,38 @@ pub enum Intent {
     /// On settings → Worktrees: something in the scheduled-run worktrees list (plan 9be2c046):
     /// remove one (the second tap, with its confirmation, for work that is not pushed), remove
     /// the clean ones, prune branches.
+    /// Settings › Storage: read the sizes again.
+    RefreshStorage,
+    /// Settings › Storage: Reclaim.
+    ReclaimStorage,
+    /// A memory notice's "Stop heaviest": ask before stopping the run whose CLI is `pid`.
+    AskStopHeaviest {
+        pid: u32,
+    },
+    ConfirmStopHeaviest,
+    CancelStopHeaviest,
+    /// A disk notice's Reclaim: open Settings › Storage and reclaim.
+    ReclaimFromNotice,
+    /// Settings › Updates: Check now.
+    CheckUpdates,
+    /// Settings › Updates: follow `stable` or `nightly`.
+    SetUpdateTrack {
+        track: String,
+    },
+    /// Settings › Updates: Check automatically.
+    SetCheckUpdatesAutomatically {
+        on: bool,
+    },
+    /// Settings › Updates: Install and restart.
+    InstallUpdate,
+    /// Settings › Updates: Update everything.
+    UpdateEverything,
+    /// Settings › Updates: retry one row of "Update everything".
+    RetryUpdate {
+        key: String,
+    },
+    /// Settings › Updates: copy the package manager's command.
+    CopyUpdateCommand,
     ScheduledWorktrees {
         input: crate::scheduled_worktrees::ScheduledWorktreeInput,
     },
@@ -2097,6 +2137,19 @@ pub enum Intent {
 /// Everything that can happen to the app.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
+    /// A reading of the machine `environment` (this app's daemon when none), or `None` when the
+    /// follow was lost.
+    HostStats {
+        environment: Option<String>,
+        stats: Option<ot_client::HostStats>,
+    },
+    /// The host health notices that hold (`host.subscribeNotices`).
+    HostNotices(Vec<ot_client::HostNotice>),
+    /// `host.stopRun` answered.
+    HostRunStopped {
+        name: String,
+        result: Result<(), ClientFailure>,
+    },
     /// `/fork` made `chat` (see `Effect::ForkFromComposer`): it opens with `draft`, and the
     /// `typed` command leaves the thread it was written in.
     ForkedFromComposer {
@@ -2125,6 +2178,8 @@ pub enum Event {
     /// The attachment preview's answers.
     Preview(attachment_preview::Event),
     Intent(Intent),
+    /// The Welcome page's setting was read, or its tools were installed.
+    Welcome(crate::welcome::Event),
     /// A `feedback.file` ended.
     Feedback(crate::feedback::FeedbackEvent),
     /// A start's grace period ran out (`Effect::StartingDeadline`); `generation` makes one from
@@ -2378,6 +2433,11 @@ pub struct AppConfig {
     /// folder with a native panel; otherwise Add folder browses the daemon's folders. The
     /// driver sets it from the connection.
     pub same_host: bool,
+    /// Show the Welcome page to a data folder that has not finished or skipped it: the desktop
+    /// app on its own daemon.
+    pub welcome: bool,
+    /// The platform can install the command-line tools (the Welcome page's step).
+    pub cli_tools: bool,
     /// How long a start may take before the app says the daemon is unreachable.
     pub starting_grace: Duration,
     /// Where the terminals' bytes are kept for the UI to read (`Controller::terminal_bytes`). The
@@ -2420,6 +2480,8 @@ impl Default for AppConfig {
             dictation_available: false,
             dictation_usage: DictationUsage::default(),
             same_host: true,
+            welcome: false,
+            cli_tools: false,
             starting_grace: crate::connection::STARTING_GRACE,
             terminal_buffers: TerminalBuffers::new(),
             window_tabs: None,
@@ -2748,6 +2810,12 @@ pub struct AppView {
     /// Where the page on show starts: a UI scrolls there each time `seq` changes.
     pub page_scroll: PageScrollView,
     pub connection: ConnectionView,
+    /// The version of an update that is available, downloading or ready: the tray offers it.
+    pub update_available: Option<String>,
+    /// The worst host health notice's title: the status item's line.
+    pub host_warning: Option<String>,
+    /// The question before "Stop heaviest" stops a run.
+    pub host_stop: Option<crate::host_notices::HostStopConfirmView>,
     /// An `Intent::Refresh` is still reading: the header's refresh button spins until it is done.
     pub refreshing: bool,
     /// The screen on show failed its last refresh; `None` while all is well, loading included.
@@ -2756,6 +2824,8 @@ pub struct AppView {
     /// The one-time "Found N sessions" card (plan 01a29eb2): `None` once it was dismissed, and
     /// when no session waits to be imported.
     pub import_card: Option<crate::session_import::SessionImportCardView>,
+    /// The Welcome page, while it is open, over the whole window.
+    pub welcome: Option<Box<crate::welcome::WelcomeView>>,
     /// The ⌘K palette, drawn over `screen` while it is open; `None` while it is closed.
     pub commander: Option<CommanderView>,
     /// The navigation sidebar is hidden (`Intent::ToggleSidebar`). Only a wide layout has one;
@@ -2851,6 +2921,9 @@ pub struct App {
     live_threads: LiveThreads,
     /// This daemon and the linked environments shown with it (plan 01a2a1cb, R12).
     environments: crate::environment_set::EnvironmentSet,
+    /// The machine readings thread details is following.
+    host_watch: Option<crate::host_stats::HostWatch>,
+    host_notices: crate::host_notices::HostNotices,
     /// The host weights of the repository whose page is open (plan 01a2a1cb, R12).
     repository_hosts: Option<(RepositoryId, std::collections::BTreeMap<String, u8>)>,
     /// The Loops view: every loop and chain (see [`crate::loops`]).
@@ -2888,6 +2961,7 @@ pub struct App {
     issues: IssuesScreen,
     /// The bug report / feature request sheet (OT plan 01a27b06).
     feedback: crate::feedback::Feedback,
+    welcome: crate::welcome::Welcome,
     /// The new thread page: the open issues it offers and the one staged (see [`crate::new_thread`]).
     new_thread: crate::new_thread::NewThread,
     /// The Add menu's flows, drawn as a sheet over the repositories list.
@@ -3132,6 +3206,7 @@ impl App {
                 issues
             },
             feedback: crate::feedback::Feedback::default(),
+            welcome: crate::welcome::Welcome::new(config.welcome, config.cli_tools),
             new_thread: crate::new_thread::NewThread::default(),
             cursor: cache.usable_cursor(now_ms),
             chat_list,
@@ -3206,6 +3281,8 @@ impl App {
             plans,
             live_plans: LivePlans::default(),
             live_threads: LiveThreads::new(live_threads_clock),
+            host_watch: None,
+            host_notices: Default::default(),
             environments,
             repository_hosts: None,
             loops: LoopsModel::default(),
@@ -3405,6 +3482,7 @@ impl App {
         effects.extend(self.repository_browser_sync());
         effects.extend(self.new_thread_sync());
         effects.extend(self.repository_hosts_sync());
+        effects.extend(self.host_sync());
         // Another tab was selected: its stack is no step in this one's history, and its page goes
         // back to where it was left.
         let switched = self.tab.id != tab_before;
@@ -3652,7 +3730,27 @@ impl App {
                     }
                     _ => Vec::new(),
                 };
+                let updates = matches!(&event, settings::Event::Updates(_));
+                if updates {
+                    self.settings.restore_updates(self.composer.update_prefs());
+                }
+                // The version this device last saw decides whether "Updated to" shows.
+                if matches!(
+                    &event,
+                    settings::Event::Updates(
+                        crate::updates::Event::Status(_) | crate::updates::Event::LocalChecked(_)
+                    )
+                ) {
+                    self.settings
+                        .set_known_version(self.composer.last_version().map(str::to_owned));
+                }
                 effects.extend(self.settings.update(event));
+                if let Some(version) = self.settings.take_version_to_save() {
+                    effects.extend(self.composer.remember_last_version(&version));
+                }
+                if updates && let Some(prefs) = self.settings.update_prefs() {
+                    effects.extend(self.composer.remember_update_prefs(prefs));
+                }
                 if pages && let Some(defaults) = self.settings.browser_page_defaults() {
                     let commands = self.browser_pane.set_page_defaults(defaults.clone());
                     effects.extend(commands.into_iter().map(Effect::BrowserPane));
@@ -3686,6 +3784,15 @@ impl App {
                 effects
             }
             Event::Feedback(event) => self.feedback.event(event),
+            Event::Welcome(event) => {
+                let was_open = self.welcome.is_open();
+                self.welcome.event(event);
+                if !was_open && self.welcome.is_open() {
+                    self.enter_welcome_step()
+                } else {
+                    Vec::new()
+                }
+            }
             Event::Issues(issues::Event::LinkedToChat { token, result }) => {
                 self.issue_linked(token, result)
             }
@@ -4059,16 +4166,53 @@ impl App {
                 self.link.replaced();
                 vec![Effect::NewsToast(daemon_replaced_toast(pid))]
             }
+            Event::HostStats { environment, stats } => {
+                if let Some(watch) = self
+                    .host_watch
+                    .as_mut()
+                    .filter(|watch| watch.environment == environment)
+                {
+                    watch.stats = stats;
+                }
+                Vec::new()
+            }
+            Event::HostNotices(notices) => {
+                let (effects, ended) = self.host_notices.changed(notices);
+                for key in ended {
+                    self.dismiss_toast_key(key);
+                }
+                effects
+            }
+            Event::HostRunStopped { name, result } => match result {
+                Ok(()) => {
+                    self.dismiss_toast_key(crate::host_notices::toast_key(
+                        ot_client::HostNoticeKind::Memory,
+                    ));
+                    vec![Effect::Toast(Toast::success(format!("Stopping {name}")))]
+                }
+                Err(failure) => Toast::action_failed("Could not stop the agent", &failure),
+            },
             Event::Connection(ConnectionEvent::Connected) => {
                 self.link.connected();
+                // The old connection's follow went with it.
+                self.host_watch = None;
                 self.avatars_asked.clear();
                 let sent = self.set_online(true);
                 // What waited goes first: the lists are read once it is done.
                 let mut effects = self.chat_list.send_queue();
                 effects.extend(sent);
                 effects.push(Effect::Subscribe { since: self.cursor });
+                effects.push(Effect::SubscribeHostNotices);
                 effects.extend(self.settings.import_card_check());
+                effects.extend(
+                    self.settings
+                        .update(settings::Event::Updates(crate::updates::Event::Connected)),
+                );
                 effects.extend(self.open_waiting_links());
+                effects.extend(self.welcome.connected());
+                if self.welcome.is_open() {
+                    effects.extend(self.enter_welcome_step());
+                }
                 effects
             }
             Event::Connection(ConnectionEvent::Lost { reason }) => self.lost(reason),
@@ -4122,8 +4266,103 @@ impl App {
         }
         effects.extend(self.repository_arrived());
         effects.extend(self.repository_published());
+        effects.extend(self.pair_for_welcome());
         effects.dedup();
         effects
+    }
+
+    fn welcome_input(&mut self, input: crate::welcome::WelcomeInput) -> Vec<Effect> {
+        use crate::welcome::WelcomeInput;
+        let (was_open, step) = (self.welcome.is_open(), self.welcome.step());
+        let mut effects = self.welcome.input(input);
+        if input == WelcomeInput::PairPhone && was_open {
+            let view = self.settings_view_now();
+            if view.can_pair {
+                effects.extend(self.settings.update(settings::Event::PairTapped));
+            } else if view.pair_needs_phone_access {
+                self.welcome.pair_wanted = true;
+                effects.extend(
+                    self.settings
+                        .update(settings::Event::PhoneAccessTapped { enabled: true }),
+                );
+            }
+        }
+        let left_phone = was_open
+            && step == crate::welcome::WelcomeStep::Phone
+            && (!self.welcome.is_open() || self.welcome.step() != step);
+        if left_phone {
+            // The code is a secret that works once: it does not wait in the background.
+            self.welcome.pair_wanted = false;
+            effects.extend(self.settings.update(settings::Event::DismissPairing));
+        }
+        if self.welcome.is_open() {
+            if !was_open || self.welcome.step() != step {
+                effects.extend(self.enter_welcome_step());
+            }
+        } else if was_open {
+            // Back to what is under the page.
+            effects.extend(match self.tab.stack.last() {
+                Some(Route::Settings(page)) => {
+                    let page = *page;
+                    self.settings.update(settings::Event::Opened { page })
+                }
+                _ => self.settings.update(settings::Event::Left),
+            });
+        }
+        effects
+    }
+
+    /// Load what the Welcome page's step shows.
+    fn enter_welcome_step(&mut self) -> Vec<Effect> {
+        match self.welcome.step().settings_page() {
+            Some(page) => self.settings.update(settings::Event::Opened { page }),
+            None => Vec::new(),
+        }
+    }
+
+    /// "Pair a phone" turned phone access on: show the code once phones can reach this computer.
+    fn pair_for_welcome(&mut self) -> Vec<Effect> {
+        if !self.welcome.pair_wanted {
+            return Vec::new();
+        }
+        let view = self.settings_view_now();
+        if view.can_pair {
+            self.welcome.pair_wanted = false;
+            return self.settings.update(settings::Event::PairTapped);
+        }
+        if view
+            .phone_access
+            .as_ref()
+            .is_some_and(|phone| phone.error.is_some())
+        {
+            self.welcome.pair_wanted = false;
+        }
+        Vec::new()
+    }
+
+    fn settings_view_now(&self) -> crate::settings::SettingsView {
+        let connection = self.connection_view();
+        self.settings.view((
+            &connection.label,
+            connection.tone,
+            connection.detail.as_deref(),
+        ))
+    }
+
+    fn welcome_view(&self) -> Option<crate::welcome::WelcomeView> {
+        self.welcome.is_open().then(|| {
+            self.welcome.view(crate::welcome::Parts {
+                settings: self.settings_view_now(),
+                add_actions: crate::add_repository::add_actions(self.online()),
+                add: self.add.view(),
+                repositories: self
+                    .catalog
+                    .repositories()
+                    .iter()
+                    .map(|repository| repository.name.clone())
+                    .collect(),
+            })
+        })
     }
 
     /// A finished add flow made a repository: put it in the catalog, refresh the list, and open
@@ -4137,7 +4376,7 @@ impl App {
             self.catalog.put_repository(repository);
             effects.extend(self.catalog_changed());
         }
-        if self.tab.stack.last() == Some(&Route::Repositories) {
+        if self.tab.stack.last() == Some(&Route::Repositories) && !self.welcome.is_open() {
             self.tab.stack.push(Route::Repository(arrival.id));
             effects.extend(self.enter());
         } else {
@@ -5610,6 +5849,7 @@ impl App {
             )],
             Intent::OpenIssues { repository_id } => self.open_issues(repository_id.as_deref()),
             Intent::Feedback { input } => self.feedback.input(input),
+            Intent::Welcome { input } => self.welcome_input(input),
             Intent::Issues { input } => self.issues_intent(input),
             Intent::PullRequests { input } => self
                 .pull_requests
@@ -5960,6 +6200,7 @@ impl App {
             Intent::AddRepository { input } => {
                 // A flow opens over the repositories list or the projects list only.
                 if matches!(input, AddRepositoryInput::Open { .. })
+                    && !self.welcome.is_open()
                     && !matches!(
                         self.tab.stack.last(),
                         Some(Route::Repositories | Route::Projects)
@@ -6186,6 +6427,55 @@ impl App {
             Intent::SourceControl { input } => self.settings.update(
                 settings::Event::SourceControl(source_control::Event::Input(input)),
             ),
+            Intent::RefreshStorage => self
+                .settings
+                .update(settings::Event::Storage(crate::storage::Event::Refresh)),
+            Intent::AskStopHeaviest { pid } => {
+                self.host_notices.ask_stop(pid);
+                Vec::new()
+            }
+            Intent::ConfirmStopHeaviest => self.host_notices.confirm_stop(),
+            Intent::CancelStopHeaviest => {
+                self.host_notices.cancel_stop();
+                Vec::new()
+            }
+            Intent::ReclaimFromNotice => {
+                let mut effects = self.intent(Intent::OpenSettingsPage {
+                    page: SettingsPage::Storage,
+                });
+                effects.extend(
+                    self.settings
+                        .update(settings::Event::Storage(crate::storage::Event::Reclaim)),
+                );
+                effects
+            }
+            Intent::ReclaimStorage => self
+                .settings
+                .update(settings::Event::Storage(crate::storage::Event::Reclaim)),
+            Intent::CheckUpdates => self
+                .settings
+                .update(settings::Event::Updates(crate::updates::Event::CheckNow)),
+            Intent::SetUpdateTrack { track } => {
+                self.settings
+                    .update(settings::Event::Updates(crate::updates::Event::SetTrack(
+                        track,
+                    )))
+            }
+            Intent::SetCheckUpdatesAutomatically { on } => self.settings.update(
+                settings::Event::Updates(crate::updates::Event::SetCheckAutomatically(on)),
+            ),
+            Intent::InstallUpdate => self
+                .settings
+                .update(settings::Event::Updates(crate::updates::Event::Install)),
+            Intent::UpdateEverything => self.settings.update(settings::Event::Updates(
+                crate::updates::Event::UpdateEverything,
+            )),
+            Intent::RetryUpdate { key } => self
+                .settings
+                .update(settings::Event::Updates(crate::updates::Event::Retry(key))),
+            Intent::CopyUpdateCommand => self
+                .settings
+                .update(settings::Event::Updates(crate::updates::Event::CopyCommand)),
             Intent::ScheduledWorktrees { input } => self.settings.update(
                 settings::Event::ScheduledWorktrees(scheduled_worktrees::Event::Input(input)),
             ),
@@ -6932,6 +7222,9 @@ impl App {
                 self.detail_intent(detail::Event::RunReviewPicked(on))
             }
             Intent::RefreshAgents => self.settings.update(settings::Event::RefreshAgentsTapped),
+            Intent::UpdateAgent { driver } => self
+                .settings
+                .update(settings::Event::UpdateAgentTapped { driver }),
             Intent::SetChatModel { model } => {
                 self.composer.update(composer::Event::ModelSelected(model))
             }
@@ -7427,6 +7720,7 @@ impl App {
             online: self.online(),
             pair,
             wide: self.width == WidthClass::Wide,
+            welcome: self.welcome.enabled(),
             sidebar_hidden: self.sidebar_hidden,
             visibility: self.composer.activity_visibility(),
             actions: self.action_commands(),
@@ -7974,6 +8268,43 @@ impl App {
             self.conversation_intent(conversation::Event::LoadEarlier)
         } else {
             Vec::new()
+        }
+    }
+
+    /// Follow the machine's readings while thread details shows its Machine section, and only
+    /// then: of the linked machine that holds the thread, else this app's daemon's.
+    fn host_sync(&mut self) -> Vec<Effect> {
+        let shown = self
+            .open_chat_id()
+            .filter(|_| {
+                self.composer.drawer_open(self.width) && self.composer.thread_details().machine
+            })
+            .map(|chat| {
+                let environment = self.environments.environment_of(chat).map(str::to_owned);
+                (chat, environment)
+            });
+        match shown {
+            None => {
+                if self.host_watch.take().is_some() {
+                    vec![Effect::UnsubscribeHost]
+                } else {
+                    Vec::new()
+                }
+            }
+            Some((chat, environment)) => {
+                if self
+                    .host_watch
+                    .as_ref()
+                    .is_some_and(|watch| watch.environment == environment)
+                {
+                    return Vec::new();
+                }
+                self.host_watch = Some(crate::host_stats::HostWatch {
+                    environment: environment.clone(),
+                    stats: None,
+                });
+                vec![Effect::SubscribeHost { chat, environment }]
+            }
         }
     }
 
@@ -8553,6 +8884,17 @@ impl App {
         let (Some(drawer), true) = (view.drawer.as_mut(), started) else {
             return;
         };
+        drawer.machine = self
+            .host_watch
+            .as_ref()
+            .filter(|_| self.composer.thread_details().machine)
+            .and_then(|watch| {
+                let stats = watch.stats.as_ref()?;
+                Some(crate::host_stats::build(
+                    stats,
+                    watch.environment.as_deref(),
+                ))
+            });
         let plan = chat.and_then(|c| c.plan_id).map(|plan_id| PlanLink {
             plan_id: plan_id.to_string(),
             title: self
@@ -9006,6 +9348,9 @@ impl App {
         let window_title = self.window_title(&open_tabs);
         let (toasts, toast_overflow) = self.toast_views();
         AppView {
+            update_available: self.settings.update_available(),
+            host_warning: self.host_notices.warning(),
+            host_stop: self.host_notices.confirm_view(),
             toasts,
             toast_overflow,
             live_plans: self.live_plans.view(self.open_plan()),
@@ -9059,6 +9404,7 @@ impl App {
             refreshing: self.refreshing,
             problem,
             import_card: self.settings.import_card(),
+            welcome: self.welcome_view().map(Box::new),
             commander,
             sidebar_hidden: self.sidebar_hidden,
             sidebar_width: self.sidebar_width,
@@ -11506,8 +11852,10 @@ mod tests {
             app.update(Event::Connection(ConnectionEvent::Connected)),
             [
                 Effect::Subscribe { since: None },
+                Effect::SubscribeHostNotices,
                 Effect::LoadSessionImportScan,
-                Effect::LoadAgents
+                Effect::LoadAgents,
+                Effect::SubscribeUpdates
             ]
         );
         let effects = app.update(Event::StatusSubscribed);
@@ -12184,8 +12532,10 @@ mod tests {
             second.update(Event::Connection(ConnectionEvent::Connected)),
             [
                 Effect::Subscribe { since: Some(4) },
+                Effect::SubscribeHostNotices,
                 Effect::LoadSessionImportScan,
-                Effect::LoadAgents
+                Effect::LoadAgents,
+                Effect::SubscribeUpdates
             ]
         );
         let mut old = App::new(
@@ -12197,8 +12547,10 @@ mod tests {
             old.update(Event::Connection(ConnectionEvent::Connected)),
             [
                 Effect::Subscribe { since: None },
+                Effect::SubscribeHostNotices,
                 Effect::LoadSessionImportScan,
-                Effect::LoadAgents
+                Effect::LoadAgents,
+                Effect::SubscribeUpdates
             ]
         );
     }
@@ -13031,6 +13383,55 @@ mod tests {
         let command = |id: &str| commands.iter().find(|c| c.id.0 == id).expect("listed");
         assert!(command("activity-zen").enabled.is_err());
         assert!(command("activity-hide-all").enabled.is_ok());
+    }
+
+    #[test]
+    fn the_machine_is_followed_only_while_thread_details_shows_it() {
+        use crate::thread_details::ThreadDetail;
+        let mut app = app();
+        intent(&mut app, Intent::OpenTab { tab: Tab::Chats });
+        let chat = ot_client::domain::ChatId::new_v7();
+        let effects = intent(
+            &mut app,
+            Intent::SelectChat {
+                chat_id: Some(chat.to_string()),
+            },
+        );
+        let follow = Effect::SubscribeHost {
+            chat,
+            environment: None,
+        };
+        assert!(effects.contains(&follow), "{effects:?}");
+        // Following already: nothing is asked again.
+        let effects = intent(&mut app, Intent::ToggleChatDrawer);
+        assert!(effects.contains(&Effect::UnsubscribeHost), "{effects:?}");
+        let effects = intent(&mut app, Intent::ToggleChatDrawer);
+        assert!(effects.contains(&follow), "{effects:?}");
+        let effects = intent(
+            &mut app,
+            Intent::SetThreadDetail {
+                detail: ThreadDetail::Machine,
+                on: false,
+            },
+        );
+        assert!(effects.contains(&Effect::UnsubscribeHost), "{effects:?}");
+        let effects = intent(
+            &mut app,
+            Intent::SetThreadDetail {
+                detail: ThreadDetail::Machine,
+                on: true,
+            },
+        );
+        assert!(effects.contains(&follow), "{effects:?}");
+        // A new connection follows again.
+        app.update(Event::Connection(ConnectionEvent::Lost {
+            reason: "gone".to_owned(),
+        }));
+        let effects = app.update(Event::Connection(ConnectionEvent::Connected));
+        assert!(effects.contains(&follow), "{effects:?}");
+        // Leaving the thread stops it.
+        let effects = intent(&mut app, Intent::OpenTab { tab: Tab::Usage });
+        assert!(effects.contains(&Effect::UnsubscribeHost), "{effects:?}");
     }
 
     #[test]
@@ -14072,6 +14473,34 @@ mod tests {
         assert!(settings_view(&app).reveal.expect("again").token > reveal.token);
         intent(&mut app, Intent::OpenDictationSettings);
         assert!(!settings_view(&app).reveal.expect("dictation").highlight);
+    }
+
+    #[test]
+    fn the_welcome_page_opens_once_and_can_be_reopened() {
+        use crate::welcome::{Event as Loaded, WelcomeInput};
+        let config = AppConfig {
+            welcome: true,
+            ..AppConfig::default()
+        };
+        let mut app = App::new(config, None, 0);
+        let effects = app.update(Event::Connection(ConnectionEvent::Connected));
+        assert!(effects.contains(&Effect::LoadWelcome), "{effects:?}");
+        let effects = app.update(Event::Welcome(Loaded::Loaded { done: false }));
+        assert!(effects.contains(&Effect::LoadAgents), "{effects:?}");
+        assert!(app.view().welcome.is_some());
+
+        let close = Intent::Welcome {
+            input: WelcomeInput::Close,
+        };
+        let effects = intent(&mut app, close);
+        assert!(effects.contains(&Effect::MarkWelcomeDone), "{effects:?}");
+        assert!(app.view().welcome.is_none());
+
+        let open = Intent::Welcome {
+            input: WelcomeInput::Open,
+        };
+        intent(&mut app, open);
+        assert!(app.view().welcome.is_some());
     }
 
     #[test]

@@ -22,11 +22,12 @@ pub enum ThreadDetail {
     DevServers,
     Allowed,
     Keys,
+    Machine,
 }
 
 impl ThreadDetail {
     /// The menu's order, which is the column's.
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 14] = [
         Self::Status,
         Self::Project,
         Self::Agent,
@@ -40,6 +41,7 @@ impl ThreadDetail {
         Self::DevServers,
         Self::Allowed,
         Self::Keys,
+        Self::Machine,
     ];
 
     #[must_use]
@@ -58,6 +60,7 @@ impl ThreadDetail {
             Self::DevServers => crate::dev_servers::DEV_SERVERS_TITLE,
             Self::Allowed => "Allowed in this thread",
             Self::Keys => "Keys",
+            Self::Machine => "Machine",
         }
     }
 }
@@ -80,6 +83,7 @@ pub struct ThreadDetails {
     pub dev_servers: bool,
     pub allowed: bool,
     pub keys: bool,
+    pub machine: bool,
 }
 
 impl Default for ThreadDetails {
@@ -98,6 +102,7 @@ impl Default for ThreadDetails {
             dev_servers: true,
             allowed: true,
             keys: true,
+            machine: true,
         }
     }
 }
@@ -119,6 +124,7 @@ impl ThreadDetails {
             ThreadDetail::DevServers => self.dev_servers,
             ThreadDetail::Allowed => self.allowed,
             ThreadDetail::Keys => self.keys,
+            ThreadDetail::Machine => self.machine,
         }
     }
 
@@ -137,6 +143,7 @@ impl ThreadDetails {
             ThreadDetail::DevServers => self.dev_servers = on,
             ThreadDetail::Allowed => self.allowed = on,
             ThreadDetail::Keys => self.keys = on,
+            ThreadDetail::Machine => self.machine = on,
         }
     }
 

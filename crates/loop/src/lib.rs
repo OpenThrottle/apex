@@ -49,7 +49,7 @@ use serde::{Deserialize, Serialize};
 use sqlx::SqliteConnection;
 
 pub use availability::{
-    BrowserCheck, DriverCheck, PermissionCheck, RegistryCheck, screen_recording_refusal,
+    BrowserCheck, DiskCheck, DriverCheck, PermissionCheck, RegistryCheck, screen_recording_refusal,
 };
 pub use browser_sites::{BrowserSitesError, LoopBrowserSites, loop_browser_sites};
 pub use commands::{
@@ -82,6 +82,7 @@ pub use restack::{LayerRebase, StackRebaseLayer, rebase_stack};
 pub use runner::{PlanRunner, RunnerConfig};
 pub use scripted::{FIX_LINE, SCRIPTED_FILE, ScriptedDriver};
 pub use search::{SEARCH_INDEX, Search, SearchError, SearchQueue};
+pub use share::gates_running;
 pub use stub::StubPlanRunner;
 
 /// The job kind of a plan run.

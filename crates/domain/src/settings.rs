@@ -73,7 +73,49 @@ pub enum SettingType {
     RecordingFrameRate,
     /// An object of environment key to a whole number 0 to [`MAX_HOST_WEIGHT`] (plan 01a2a1cb, R12).
     HostWeights,
+    /// `stable` or `nightly` (plan 01a2a1c2).
+    UpdateTrack,
+    /// A [`HostThresholds`] object; a field left out keeps its default.
+    HostThresholds,
+    /// A niceness to add to agent processes, 0 (off) to 19.
+    Niceness,
 }
+
+/// When `otd` warns that its machine is in trouble (`host.noticeThresholds`, plan 01a2a1c2).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default, deny_unknown_fields)]
+pub struct HostThresholds {
+    /// How long memory pressure must stay critical.
+    pub memory_seconds: u64,
+    /// Free space under this many GB (GiB) on the data or worktree disk is low.
+    pub disk_free_gb: u64,
+    /// So is free space under this share of the disk, in percent.
+    pub disk_free_percent: u64,
+    /// The 1-minute load above this many times the cores is too high.
+    pub load_per_core: f64,
+    /// How long the load must stay there.
+    pub load_seconds: u64,
+    /// How long a notice is not raised again after it was raised.
+    pub cooldown_minutes: u64,
+}
+
+impl Default for HostThresholds {
+    fn default() -> Self {
+        Self {
+            memory_seconds: 30,
+            disk_free_gb: 5,
+            disk_free_percent: 5,
+            load_per_core: 2.0,
+            load_seconds: 120,
+            cooldown_minutes: 30,
+        }
+    }
+}
+
+/// How much nicer than `otd` agent processes run when `agents.niceness` is unset.
+pub const DEFAULT_AGENT_NICENESS: u8 = 5;
+/// The largest niceness a Unix process has.
+pub const MAX_AGENT_NICENESS: u8 = 19;
 
 /// The largest weight an environment has for new threads of a repository.
 pub const MAX_HOST_WEIGHT: u8 = 100;
@@ -143,6 +185,9 @@ pub enum SettingKey {
     /// Whether a thread whose turn hit a usage limit resumes by itself a minute after the reset
     /// (global only, off by default, plan 01a29ab9). Agents cannot write it.
     ChatAutoResume,
+    /// Whether a turn cut off by a daemon stop, crash or update is continued in its session when
+    /// otd starts (global only, on by default). Agents cannot write it.
+    ChatContinueAfterRestart,
     /// The name this daemon is shown under on every device (OT plan 01a2a1cb, R10); unset, the
     /// host's name. Global only; `environment.rename` writes it.
     EnvironmentName,
@@ -151,6 +196,20 @@ pub enum SettingKey {
     /// `self` is the daemon that keeps the setting; any other is a linked machine's certificate
     /// fingerprint.
     ProjectHostWeights,
+    /// The release track updates come from, `stable` (default) or `nightly` (global only, plan
+    /// 01a2a1c2). Agents cannot write it.
+    UpdatesTrack,
+    /// Whether otd looks for an update at start and every 6 hours (global only, on by default).
+    UpdatesCheckAutomatically,
+    /// The app's Welcome page was finished or skipped, so it does not come back by itself (global
+    /// only, off by default, plan 01a2a1c2).
+    AppWelcomeDone,
+    /// The thresholds of the host health notices (global only, plan 01a2a1c2).
+    HostNoticeThresholds,
+    /// How agent processes and loop gate commands yield to `otd`: the niceness added to them, and
+    /// on Linux whether the OOM killer takes them first. 0 turns both off (global only, plan
+    /// 01a2a1c2). Agents cannot write it.
+    AgentsNiceness,
 }
 
 /// The arguments an interactive terminal shell starts with when `terminal.shellArgs` is unset:
@@ -172,7 +231,7 @@ pub enum SettingError {
 
 impl SettingKey {
     /// Every key, in a stable order.
-    pub const ALL: [Self; 33] = [
+    pub const ALL: [Self; 39] = [
         Self::ForgeGithubEnabled,
         Self::ForgeGitlabEnabled,
         Self::ForgeBitbucketEnabled,
@@ -204,8 +263,14 @@ impl SettingKey {
         Self::LoopsMaxConcurrent,
         Self::ChatDefaultAccess,
         Self::ChatAutoResume,
+        Self::ChatContinueAfterRestart,
         Self::EnvironmentName,
         Self::ProjectHostWeights,
+        Self::UpdatesTrack,
+        Self::UpdatesCheckAutomatically,
+        Self::AppWelcomeDone,
+        Self::HostNoticeThresholds,
+        Self::AgentsNiceness,
     ];
 
     /// The stored and wire name.
@@ -243,8 +308,14 @@ impl SettingKey {
             Self::LoopsMaxConcurrent => "loops.maxConcurrent",
             Self::ChatDefaultAccess => "chat.defaultAccess",
             Self::ChatAutoResume => "chat.autoResume",
+            Self::ChatContinueAfterRestart => "chat.continueAfterRestart",
             Self::EnvironmentName => "environment.name",
             Self::ProjectHostWeights => "project.hostWeights",
+            Self::UpdatesTrack => "updates.track",
+            Self::UpdatesCheckAutomatically => "updates.checkAutomatically",
+            Self::AppWelcomeDone => "app.welcomeDone",
+            Self::HostNoticeThresholds => "host.noticeThresholds",
+            Self::AgentsNiceness => "agents.niceness",
         }
     }
 
@@ -268,7 +339,10 @@ impl SettingKey {
             | Self::SourceControlDraft
             | Self::BrowserAgentTabsFloat
             | Self::BrowserRecordingShowInput
-            | Self::ChatAutoResume => SettingType::Bool,
+            | Self::ChatAutoResume
+            | Self::ChatContinueAfterRestart
+            | Self::UpdatesCheckAutomatically
+            | Self::AppWelcomeDone => SettingType::Bool,
             Self::ForgeHostMappings => SettingType::HostMappings,
             Self::ForgeKind => SettingType::OptionalForgeKind,
             Self::SourceControlRemote => SettingType::String,
@@ -293,6 +367,9 @@ impl SettingKey {
             Self::LoopsMaxConcurrent => SettingType::LoopSlots,
             Self::ChatDefaultAccess => SettingType::OptionalChatAccess,
             Self::ProjectHostWeights => SettingType::HostWeights,
+            Self::UpdatesTrack => SettingType::UpdateTrack,
+            Self::HostNoticeThresholds => SettingType::HostThresholds,
+            Self::AgentsNiceness => SettingType::Niceness,
         }
     }
 
@@ -323,7 +400,13 @@ impl SettingKey {
                 | Self::TerminalShellArgs
                 | Self::LoopsMaxConcurrent
                 | Self::ChatAutoResume
+                | Self::ChatContinueAfterRestart
                 | Self::EnvironmentName
+                | Self::UpdatesTrack
+                | Self::UpdatesCheckAutomatically
+                | Self::AppWelcomeDone
+                | Self::HostNoticeThresholds
+                | Self::AgentsNiceness
         )
     }
 
@@ -332,7 +415,9 @@ impl SettingKey {
     pub fn default_value(self) -> Value {
         match self.value_type() {
             // An unattended turn the user did not ask for: off until they turn it on.
-            SettingType::Bool if self == Self::ChatAutoResume => Value::Bool(false),
+            SettingType::Bool if matches!(self, Self::ChatAutoResume | Self::AppWelcomeDone) => {
+                Value::Bool(false)
+            }
             SettingType::Bool => Value::Bool(true),
             SettingType::String => Value::String("origin".to_owned()),
             SettingType::OptionalString
@@ -341,7 +426,7 @@ impl SettingKey {
             | SettingType::OptionalIssueTracker
             | SettingType::OptionalExecutable
             | SettingType::OptionalArguments => Value::Null,
-            SettingType::HostMappings | SettingType::HostWeights => {
+            SettingType::HostMappings | SettingType::HostWeights | SettingType::HostThresholds => {
                 Value::Object(serde_json::Map::new())
             }
             SettingType::SiteList => Value::Array(Vec::new()),
@@ -366,6 +451,8 @@ impl SettingKey {
             }
             SettingType::SearchEngine => Value::String(SEARCH_PRESETS[0].id.to_owned()),
             SettingType::RecordingFrameRate => Value::from(DEFAULT_RECORDING_FRAME_RATE),
+            SettingType::UpdateTrack => Value::String("stable".to_owned()),
+            SettingType::Niceness => Value::from(DEFAULT_AGENT_NICENESS),
         }
     }
 
@@ -476,6 +563,11 @@ impl SettingKey {
                         "must be a whole number from 1 to {MAX_LOOP_SLOTS}"
                     ))
                 }),
+            SettingType::Niceness => value
+                .as_u64()
+                .filter(|n| *n <= u64::from(MAX_AGENT_NICENESS))
+                .map(Value::from)
+                .ok_or_else(|| bad("must be a whole number from 0 to 19")),
             SettingType::PageZoom => value
                 .as_u64()
                 .and_then(|n| u16::try_from(n).ok())
@@ -553,6 +645,28 @@ impl SettingKey {
                     out.insert(host, Value::String(kind.as_str().to_owned()));
                 }
                 Ok(Value::Object(out.into_iter().collect()))
+            }
+            SettingType::UpdateTrack => {
+                let text = text(value)?.to_ascii_lowercase();
+                match text.as_str() {
+                    "stable" | "nightly" => Ok(Value::String(text)),
+                    _ => Err(bad("must be one of stable, nightly")),
+                }
+            }
+            SettingType::HostThresholds => {
+                let thresholds: HostThresholds =
+                    serde_json::from_value(value.clone()).map_err(|_| {
+                        bad(
+                            "must be an object of memorySeconds, diskFreeGb, diskFreePercent, \
+                             loadPerCore, loadSeconds and cooldownMinutes, each a number",
+                        )
+                    })?;
+                if thresholds.disk_free_percent > 100 || thresholds.load_per_core <= 0.0 {
+                    return Err(bad(
+                        "diskFreePercent is at most 100 and loadPerCore above 0",
+                    ));
+                }
+                Ok(value.clone())
             }
             SettingType::HostWeights => {
                 let map = value

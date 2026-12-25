@@ -749,6 +749,12 @@ impl SourceControl {
             | SettingKey::LoopsMaxConcurrent
             | SettingKey::ChatDefaultAccess
             | SettingKey::ChatAutoResume
+            | SettingKey::ChatContinueAfterRestart
+            | SettingKey::UpdatesTrack
+            | SettingKey::UpdatesCheckAutomatically
+            | SettingKey::AppWelcomeDone
+            | SettingKey::HostNoticeThresholds
+            | SettingKey::AgentsNiceness
             | SettingKey::EnvironmentName
             | SettingKey::ProjectHostWeights => return None,
         })

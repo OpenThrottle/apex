@@ -66,7 +66,7 @@ impl Service {
         }
         let block = if feedback.include_diagnostics {
             Some(diagnostics_block(
-                env!("CARGO_PKG_VERSION"),
+                ot_api::version::version_str(),
                 &os_description().await,
                 BUILD_COMMIT,
             ))

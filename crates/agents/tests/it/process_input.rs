@@ -170,3 +170,40 @@ async fn without_an_input_side_stdin_is_null() -> anyhow::Result<()> {
     assert_eq!(texts(&events), ["eof"]);
     Ok(())
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn an_agent_cli_runs_nicer_than_its_runner() -> anyhow::Result<()> {
+    // Waits, so the priority is set before it looks. Relative to ours: this may run in a gate.
+    let report = "sleep 1; ps -o nice= -p $$; cat /proc/self/oom_score_adj 2>/dev/null || true";
+    let numbers = |text: &str| -> Result<Vec<i32>, std::num::ParseIntError> {
+        text.lines().map(|line| line.trim().parse()).collect()
+    };
+    let ours = std::process::Command::new("/bin/sh")
+        .args(["-c", report])
+        .output()?;
+    let ours = numbers(&String::from_utf8(ours.stdout)?)?;
+    let dir = tempfile::tempdir()?;
+    let spec = ot_agents::CommandSpec {
+        program: "/bin/sh".into(),
+        args: vec!["-c".into(), format!("{{ {report}; }} > out").into()],
+        cwd: Some(dir.path().to_owned()),
+        env: Vec::new(),
+    };
+    let (events, _received) = tokio::sync::mpsc::unbounded_channel();
+    ot_agents::process::run(
+        &ot_agents::claude::ClaudeDriver::default(),
+        spec,
+        events,
+        None,
+    )
+    .await?;
+    let theirs = numbers(&std::fs::read_to_string(dir.path().join("out"))?)?;
+    assert!(!ours.is_empty(), "ps printed no niceness");
+    assert_eq!(
+        theirs.first(),
+        ours.first().map(|n| (n + 5).min(19)).as_ref()
+    );
+    assert_eq!(theirs.get(1), ours.get(1).map(|&n| n.max(500)).as_ref());
+    Ok(())
+}

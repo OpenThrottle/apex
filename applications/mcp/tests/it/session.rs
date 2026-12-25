@@ -76,6 +76,7 @@ pub(crate) const EXPECTED_TOOLS: &[&str] = &[
     "get_issue",
     "get_last_activity",
     "get_loop_commands",
+    "get_machine_load",
     "get_next_task",
     "get_note",
     "get_plan",
@@ -751,6 +752,19 @@ async fn every_tool() -> anyhow::Result<()> {
     assert_eq!(str_at(&health, "/serverHealth/api")?, "ok");
     let auth = s.ok("auth_status", json!({})).await?;
     assert_eq!(auth["authenticated"], json!(true));
+    let load = s.ok("get_machine_load", json!({})).await?;
+    assert!(
+        load["cores"].as_u64().is_some_and(|cores| cores > 0),
+        "{load}"
+    );
+    assert!(
+        load["memoryTotalBytes"]
+            .as_u64()
+            .is_some_and(|total| total > 0)
+    );
+    assert!(load["diskFreeBytes"].as_u64().is_some(), "{load}");
+    assert_eq!(load["activeGates"], json!(0));
+    assert!(["light", "busy", "heavy"].contains(&str_at(&load, "/level")?));
 
     // --- show_visual ---------------------------------------------------------------------------
     let shown = s

@@ -1,5 +1,5 @@
 # Release (ADR-19): every merge to main builds the signed, notarized macOS DMG of the Dioxus app
-# (OpenThrottle), publishes it as a GitHub release, updates the Homebrew cask and uploads the iPhone
+# (OpenThrottle), publishes it as a Nightly (prerelease) GitHub release and uploads the iPhone
 # and iPad build to TestFlight. The frozen SwiftUI app (OpenThrottle Beta) is not released (plan
 # 9be2c046). Triggers: a push to main that is not docs-only (the version is a patch bump of the
 # highest vX.Y.Z tag), a hand-pushed `v*` tag (a minor or major release; it uses that tag), and a
@@ -7,10 +7,14 @@
 # nothing). A manual run with `build_only` builds and notarizes the DMG on any ref to measure the
 # build, and publishes nothing. Secrets and setup: docs/release.md.
 #
+# Tracks: a release made here is a prerelease (Nightly). promote.yml makes one Stable (and starts
+# homebrew.yml). Each release also carries the CLI tarball, release.json, SHA256SUMS and
+# SHA256SUMS.sig (minisign, secret OT_UPDATE_SIGNING_KEY) for the updater.
+#
 # Why the workflow creates the tag itself: a tag or release made with GITHUB_TOKEN starts no other
 # workflow, so it never pushes a tag for the tag trigger to see. `gh release create --target
-# $GITHUB_SHA` creates the tag at the built commit when the release is made, and the final job calls
-# homebrew.yml directly, since publishing with GITHUB_TOKEN does not fire its `release: published`.
+# $GITHUB_SHA` creates the tag at the built commit when the release is made, and promote.yml calls
+# homebrew.yml directly, since editing a release with GITHUB_TOKEN does not fire its `released` event.
 #
 # Concurrency: the running release finishes (never cancelled, so no half-filled draft) and GitHub
 # keeps only the newest waiting run, so when merges land close together the newest one wins.
@@ -149,6 +153,8 @@ jobs:
     timeout-minutes: 120
     env:
       OT_VERSION: ${{ needs.version.outputs.version }}
+      # Every release starts as Nightly; promote.yml makes one Stable (docs/release.md, "Tracks").
+      OT_TRACK: nightly
       VERSION: ${{ needs.version.outputs.version }}
       OT_BUILD_NUMBER: ${{ github.run_number }}
       APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
@@ -258,6 +264,27 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
+      - name: Install minisign
+        if: ${{ needs.version.outputs.publish == 'true' }}
+        run: brew install minisign
+
+      # The CLI tarball, release.json, SHA256SUMS and its minisign signature, for the in-app updater.
+      - name: Make the update assets
+        if: ${{ needs.version.outputs.publish == 'true' }}
+        env:
+          OT_UPDATE_SIGNING_KEY: ${{ secrets.OT_UPDATE_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$OT_UPDATE_SIGNING_KEY" ]]; then
+            echo "::error::The OT_UPDATE_SIGNING_KEY secret is not set (docs/release.md, \"Update signing key\")"
+            exit 1
+          fi
+          dmg="$(ls target.noindex/package/dioxus-macos/*.dmg)"
+          export OT_RELEASE_NOTES="$(git log -1 --format=%s)"
+          .github/scripts/release-assets.sh "$VERSION" "$OT_TRACK" \
+            target.noindex/package/dioxus-macos/OpenThrottle.app/Contents/MacOS "$dmg" "$RUNNER_TEMP/update-assets"
+          .github/scripts/verify-release.sh "$RUNNER_TEMP/update-assets"
+
       - name: Upload the DMG and its checksum to a draft release
         if: ${{ needs.version.outputs.publish == 'true' }}
         env:
@@ -266,15 +293,19 @@ jobs:
           set -euo pipefail
           dmg="$(ls target.noindex/package/dioxus-macos/*.dmg)"
           # Reuse a draft a failed run left; --target makes the tag point at the built commit.
-          gh release view "$VERSION" >/dev/null 2>&1 || gh release create "$VERSION" --draft --target "$GITHUB_SHA" --title "$VERSION" --generate-notes
+          gh release view "$VERSION" >/dev/null 2>&1 || gh release create "$VERSION" --draft --prerelease --target "$GITHUB_SHA" --title "$VERSION" --generate-notes
           # An unversioned copy, so releases/latest/download/OpenThrottle-macos-arm64.dmg resolves for the
           # website. The Homebrew cask reads the versioned asset.
           latest="$RUNNER_TEMP/OpenThrottle-macos-arm64.dmg"
           cp "$dmg" "$latest"
           gh release upload "$VERSION" "$dmg" "$dmg.sha256" "$latest" --clobber
+          # The one-line installers, so releases/latest/download/install.sh resolves.
+          gh release upload "$VERSION" scripts/install/install.sh scripts/install/install.ps1 --clobber
+          cd "$RUNNER_TEMP/update-assets"
+          gh release upload "$VERSION" ot-cli-*.tar.gz release.json SHA256SUMS SHA256SUMS.sig --clobber
 
       # TestFlight comes before publishing on purpose: a failure here leaves only a draft, so a
-      # published macOS release always reaches the `homebrew` job (which needs this job to pass).
+      # published macOS release always carries every update asset.
       - name: Package the iOS app and upload it to TestFlight
         # Needs the Apple Distribution certificate in the same .p12 and an App Store provisioning
         # profile for ai.openthrottle.apex.dioxus; skipped until IOS_PROVISIONING_PROFILE_BASE64 is set.
@@ -288,7 +319,7 @@ jobs:
 
       - name: Check the draft's files and publish it
         if: ${{ needs.version.outputs.publish == 'true' }}
-        # Published releases are immutable: all three files must be there, and the unversioned DMG
+        # Published releases are immutable: every file must be there, and the unversioned DMG
         # must be the versioned one.
         env:
           GH_TOKEN: ${{ github.token }}
@@ -298,7 +329,8 @@ jobs:
           versioned="$(basename "$dmg")"
           unversioned="OpenThrottle-macos-arm64.dmg"
           assets="$(gh release view "$VERSION" --json assets --jq '.assets[].name')"
-          for name in "$versioned" "$versioned.sha256" "$unversioned"; do
+          version="${VERSION#v}"
+          for name in "$versioned" "$versioned.sha256" "$unversioned" "ot-cli-$version-macos-arm64.tar.gz" release.json SHA256SUMS SHA256SUMS.sig install.sh install.ps1; do
             grep -Fxq "$name" <<<"$assets" || { echo "::error::$name is missing from the draft $VERSION"; exit 1; }
           done
           check="$RUNNER_TEMP/release-check"
@@ -311,7 +343,8 @@ jobs:
             echo "::error::$unversioned has SHA-256 $actual, the .sha256 says $expected"
             exit 1
           fi
-          gh release edit "$VERSION" --draft=false --latest
+          # A Nightly: a prerelease, never "latest". promote.yml makes it Stable.
+          gh release edit "$VERSION" --draft=false --prerelease --latest=false
 
       # rust-cache saves all of target.noindex/ after the last step; keep the DMGs, app bundles and
       # timing reports (uploaded above) out. With workspace crates cached it would also keep the
@@ -327,12 +360,3 @@ jobs:
             bins=("$unit"fingerprint/bin-*)
             if (( ${#bins[@]} )); then rm -rf "$unit"; fi
           done
-
-  homebrew:
-    needs: [version, macos]
-    # Without a status check this still needs both jobs to succeed; a build-only run publishes no cask.
-    if: ${{ needs.version.outputs.publish == 'true' }}
-    uses: ./.github/workflows/homebrew.yml
-    with:
-      tag: ${{ needs.version.outputs.version }}
-    secrets: inherit

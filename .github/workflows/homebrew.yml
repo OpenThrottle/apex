@@ -9,7 +9,9 @@ name: Homebrew
 # GITHUB_TOKEN does not fire `release: published`); or run it by hand to redo a failed cask update.
 on:
   release:
-    types: [published]
+    # `released` is a prerelease made Stable by hand (the Releases page); promote.yml calls this
+    # workflow itself, since a release edited with GITHUB_TOKEN fires no event.
+    types: [published, released]
   workflow_call:
     inputs:
       tag:

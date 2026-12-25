@@ -1,8 +1,9 @@
 //! `ot`: the command-line tool.
 //!
 //! Agent hooks are subcommands of this one binary (ADR-05), so no hook needs Node or a script.
-//! `ot thread` drives chats from a shell (plan 01a23a7f); `ot chat create|send|show|cancel` creates a chat, streams a turn's reply, prints a transcript and stops a turn (follow-up of plan 01a23011); `ot loop start` starts a plan's loop (plan 01a25c4d); `ot run start|list|show|cancel` starts, lists, follows and cancels plan runs (follow-up of plan 01a23011). `ot model` fetches the embedding model. `ot settings` reads and changes the daemon's settings (plan 01a239ed). `ot doctor` reports health (ADR-21); `ot pair`, `ot devices` and `ot phone-access` pair and manage phones (ADR-10); `ot daemon start|stop|status` runs `otd` headless (ADR-12). `ot import v1` copies v1's data in (ADR-18). `ot triage` drafts a bug report for review (plan 01a23a7f).
+//! `ot thread` drives chats from a shell (plan 01a23a7f); `ot chat create|send|show|cancel` creates a chat, streams a turn's reply, prints a transcript and stops a turn (follow-up of plan 01a23011); `ot loop start` starts a plan's loop (plan 01a25c4d); `ot run start|list|show|cancel` starts, lists, follows and cancels plan runs (follow-up of plan 01a23011). `ot model` fetches the embedding model. `ot settings` reads and changes the daemon's settings (plan 01a239ed). `ot doctor` reports health (ADR-21); `ot pair`, `ot devices` and `ot phone-access` pair and manage phones (ADR-10); `ot daemon start|stop|status` runs `otd` headless (ADR-12), and `ot service install|uninstall|status` under a service manager (OT plan 01a2a1c2). `ot import v1` copies v1's data in (ADR-18). `ot triage` drafts a bug report for review (plan 01a23a7f).
 
+mod agents;
 mod browser;
 mod chain;
 mod chat;
@@ -22,13 +23,16 @@ mod project;
 mod repo;
 mod run;
 mod schedule;
+mod service;
 mod settings;
 mod skill_usage;
+mod storage;
 mod terminal;
 mod thread;
 mod thread_changes;
 mod triage;
 mod uninstall;
+mod update;
 mod verify_seed;
 mod worktree_deregister;
 mod worktree_settings;
@@ -51,7 +55,7 @@ const SOCKET_ENV: &str = "OTD_SOCKET";
 const HOOK_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Parser)]
-#[command(name = "ot", version, about = "OpenThrottle command-line tool")]
+#[command(name = "ot", version = ot_client::version::version_str(), about = "OpenThrottle command-line tool")]
 struct Cli {
     #[command(subcommand)]
     command: Command,
@@ -80,6 +84,12 @@ enum Command {
     Daemon {
         #[command(subcommand)]
         action: daemon::Action,
+    },
+    /// Run `otd` under launchd (macOS), systemd (Linux) or Task Scheduler (Windows), for a
+    /// machine without the app.
+    Service {
+        #[command(subcommand)]
+        action: service::Action,
     },
     /// Pair a phone: print a one-time code (and a QR code) for the OpenThrottle iOS app. Needs phone
     /// access on (`ot phone-access on`) (ADR-10).
@@ -171,6 +181,20 @@ enum Command {
         #[command(subcommand)]
         action: settings::Action,
     },
+    /// The agent CLIs: versions and how each was installed (`ot agents list`), and updating one
+    /// (`ot agents update claude`).
+    Agents {
+        #[command(subcommand)]
+        action: agents::Action,
+    },
+    /// What the data takes on disk, and Reclaim: prune, checkpoint the WAL and VACUUM the database.
+    Storage {
+        #[command(subcommand)]
+        action: storage::Action,
+    },
+    /// Check for an update and install it (`ot update`, `ot update apply`), for machines with no
+    /// app. `otd` does the download and starts a helper to swap the files.
+    Update(update::Args),
     /// The embedding model that powers semantic search: show whether it is installed, download it
     /// (`ot model fetch`, checked against pinned checksums), or stop a download.
     Model {
@@ -329,6 +353,7 @@ fn main() -> anyhow::Result<()> {
         Command::Doctor(args) => doctor::run(&args),
         Command::Triage(args) => triage::run(&args),
         Command::Daemon { action } => daemon::run(action),
+        Command::Service { action } => service::run(action),
         Command::Pair(args) => pair::pair(&args),
         Command::Devices { action } => pair::devices(action),
         Command::PhoneAccess { action } => phone_access::run(action),
@@ -357,6 +382,9 @@ fn main() -> anyhow::Result<()> {
         },
         Command::WorktreeSettings(args) => worktree_settings::run(&args),
         Command::Settings { action } => settings::run(action),
+        Command::Agents { action } => agents::run(action),
+        Command::Storage { action } => storage::run(action),
+        Command::Update(args) => update::run(args),
         Command::Model { action } => model::run(action),
         Command::WorktreeDeregister(args) => worktree_deregister::run(&args),
         Command::VerifySeed(args) => verify_seed::run(&args),

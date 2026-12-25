@@ -9,7 +9,6 @@
 use std::fmt::Write as _;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use anyhow::Context;
@@ -26,10 +25,6 @@ use crate::mcp_register::{self as register, Lookup, Outcome, SERVER, State, stat
 /// Exit code when the app's login item is registered and neither `--app` nor `--force` was given.
 /// (78 is `EX_CONFIG` in `sysexits.h`; distinct from 1 and from [`EXIT_NEEDS_ADMIN`].)
 pub(crate) const EXIT_USE_APP: i32 = 78;
-
-/// The launchd label of the bundled agent. Kept equal to `AGENT_LABEL` in `xtask/src/package.rs`
-/// by a test: xtask does not depend on the domain crate.
-const LAUNCH_AGENT_LABEL: &str = "ai.openthrottle.otd";
 
 /// How long one question to the daemon may take when counting live work.
 const COUNT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -153,7 +148,7 @@ pub(crate) fn run(args: &Args) -> anyhow::Result<()> {
         expected_mcp: &expected,
         link_dirs: candidate_dirs(&home).to_vec(),
         socket,
-        login_item_loaded: &launchd_job_loaded,
+        login_item_loaded: &crate::service::app_login_item_loaded,
     };
     let options = Options {
         delete_data: args.delete_data,
@@ -172,30 +167,6 @@ pub(crate) fn run(args: &Args) -> anyhow::Result<()> {
         std::process::exit(report.exit_code);
     }
     Ok(())
-}
-
-/// Whether launchd has the app's agent loaded for this user: `launchctl print gui/<uid>/<label>`
-/// succeeds. Never true off macOS.
-fn launchd_job_loaded() -> bool {
-    if !cfg!(target_os = "macos") {
-        return false;
-    }
-    let quiet = |program: &str, args: &[&str]| {
-        Command::new(program)
-            .args(args)
-            .stdin(Stdio::null())
-            .stderr(Stdio::null())
-            .output()
-    };
-    let Ok(uid) = quiet("id", &["-u"]) else {
-        return false;
-    };
-    let uid = String::from_utf8_lossy(&uid.stdout).trim().to_owned();
-    if uid.is_empty() {
-        return false;
-    }
-    let target = format!("gui/{uid}/{LAUNCH_AGENT_LABEL}");
-    quiet("launchctl", &["print", &target]).is_ok_and(|out| out.status.success())
 }
 
 async fn execute(ctx: &Env<'_>, options: &Options) -> Report {
@@ -381,7 +352,25 @@ fn links_step(ctx: &Env<'_>, dry_run: bool) -> (Step, bool, bool) {
 
 // ---- daemon ----------------------------------------------------------------------------------
 
+/// Remove an `ot service install` service first, or it starts `otd` again at the next login.
 async fn daemon_step(ctx: &Env<'_>, dry_run: bool) -> Step {
+    let service = if !crate::service::installed(ctx.home) {
+        None
+    } else if dry_run {
+        Some("would remove the otd service".to_owned())
+    } else {
+        match crate::service::remove(ctx.home) {
+            Ok(removed) => removed.map(|what| format!("removed the otd service ({what})")),
+            Err(err) => {
+                return Step {
+                    step: "daemon",
+                    status: Status::Failed,
+                    detail: format!("removing the otd service: {err:#}"),
+                    retry: Some("ot service uninstall".to_owned()),
+                };
+            }
+        }
+    };
     let retry = "ot daemon stop".to_owned();
     let (status, detail, retry) = if dry_run {
         match probe(&ctx.socket).await {
@@ -394,6 +383,11 @@ async fn daemon_step(ctx: &Env<'_>, dry_run: bool) -> Step {
             Ok(None) => (Status::Skipped, "otd is not running".to_owned(), None),
             Err(err) => (Status::Failed, format!("{err:#}"), Some(retry)),
         }
+    };
+    let (status, detail) = match service {
+        Some(service) if status != Status::Failed => (Status::Ok, format!("{service}; {detail}")),
+        Some(service) => (status, format!("{service}; {detail}")),
+        None => (status, detail),
     };
     Step {
         step: "daemon",
@@ -955,17 +949,6 @@ esac
         assert!(
             text.contains("retry: ot mcp uninstall --client claude"),
             "{text}"
-        );
-    }
-
-    #[test]
-    fn the_launch_agent_label_matches_the_packaged_plist() {
-        let package = include_str!("../../../xtask/src/package.rs");
-        assert!(
-            package.contains(&format!(
-                "const AGENT_LABEL: &str = \"{LAUNCH_AGENT_LABEL}\";"
-            )),
-            "xtask/src/package.rs AGENT_LABEL changed: update LAUNCH_AGENT_LABEL"
         );
     }
 }

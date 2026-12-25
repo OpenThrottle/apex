@@ -38,6 +38,7 @@ mod files;
 mod front;
 mod goal;
 mod history;
+mod host_stop;
 mod inspector;
 mod issue_settings;
 mod issues;
@@ -108,6 +109,7 @@ mod thread_find;
 mod toasts;
 mod tooltip;
 mod usage;
+mod welcome;
 mod window_tabs;
 mod worktree_picker;
 
@@ -160,13 +162,15 @@ pub use ot_app_core::{
     ThreadRepositoriesInput, TokenStore, WidthClass, demo_tracker_intents, source_from_env,
     source_from_env_with,
 };
+pub use ot_app_core::{CliTools, CliToolsOutcome};
+pub use ot_app_core::{Notification, Notifier};
 pub use pair_phone::{PairingScreen, QrScanner};
 pub use repository_sheets::{FolderPanel, PanelFuture, WorkspacePanel};
 pub use script::{set_window_focuser, set_window_opener, set_window_sizer};
 pub use shell::NARROW_MAX_WIDTH;
 pub use shortcuts::{
     close_browser_tab, close_focused_terminal, close_window_tab, new_browser_tab, new_terminal,
-    new_window_tab, next_window_tab, previous_window_tab, reopen_window_tab,
+    new_window_tab, next_window_tab, open_welcome, previous_window_tab, reopen_window_tab,
     terminal_close_confirm_open, terminal_has_focus, terminal_takes_commander_key,
     toggle_maximized_pane, toggle_session_details, toggle_sidebar, toggle_terminal,
 };
@@ -289,6 +293,48 @@ pub struct OptionsSpec {
     pub image_clipboard: Option<ImageClipboard>,
     /// The platform's save panel (Save a copy of a file); none saves into the Downloads folder.
     pub save_panel: Option<SavePanel>,
+    /// The platform's desktop notifications; none leaves them in the log.
+    pub notifier: Option<NotifierHandle>,
+    /// Show the Welcome page to a new data folder.
+    pub welcome: bool,
+    /// Installs the command-line tools for the Welcome page.
+    pub cli_tools: Option<CliToolsHandle>,
+}
+
+/// The platform's command-line tools installer, compared by identity like [`NotifierHandle`].
+#[derive(Clone)]
+pub struct CliToolsHandle(pub Arc<dyn CliTools>);
+
+impl PartialEq for CliToolsHandle {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for CliToolsHandle {}
+
+impl std::fmt::Debug for CliToolsHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("CliToolsHandle")
+    }
+}
+
+/// A platform notifier, compared by identity so [`OptionsSpec`] stays comparable.
+#[derive(Clone)]
+pub struct NotifierHandle(pub Arc<dyn Notifier>);
+
+impl PartialEq for NotifierHandle {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for NotifierHandle {}
+
+impl std::fmt::Debug for NotifierHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("NotifierHandle")
+    }
 }
 
 /// A dictation engine, compared by identity so [`OptionsSpec`] stays comparable.
@@ -439,6 +485,9 @@ pub fn App(launch: Launch) -> Element {
             Options {
                 cache_dir: launch.options.cache_dir.clone(),
                 dictation: launch.options.dictation.as_ref().map(|d| Arc::clone(&d.0)),
+                notifier: launch.options.notifier.as_ref().map(|n| Arc::clone(&n.0)),
+                welcome: launch.options.welcome,
+                cli_tools: launch.options.cli_tools.as_ref().map(|t| Arc::clone(&t.0)),
                 platform: Some(Arc::new(ChannelPlatform(
                     platform_tx,
                     launch.options.save_panel.clone(),

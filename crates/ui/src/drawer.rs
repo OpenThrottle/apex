@@ -7,6 +7,7 @@ use ot_app_core::dev_servers::DEV_SERVERS_TITLE;
 use ot_app_core::drawer::{
     ActivityView, ChildAgentRowView, ContextView, CostView, DrawerView, EnvironmentRow, SessionView,
 };
+use ot_app_core::host_stats::MachineStatsView;
 use ot_app_core::{
     ActionRunRowView, ActionRunState, CopyActionView, Intent, ThreadDetailsMenuView,
     ThreadPropertiesView, Tone,
@@ -58,6 +59,9 @@ pub fn Drawer(view: DrawerView, sheet: bool, copy: Vec<CopyActionView>) -> Eleme
             }
             if let Some(agents) = &view.agents {
                 Agents { rows: agents.clone() }
+            }
+            if let Some(machine) = &view.machine {
+                Machine { machine: machine.clone() }
             }
             if let Some(properties) = &view.properties {
                 if !properties.keys.is_empty() {
@@ -363,6 +367,36 @@ fn Actions(rows: Vec<ActionRunRowView>) -> Element {
                                 if running { "Show" } else { "Run" }
                             }
                         }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The machine the thread runs on: CPU, memory, load and disks.
+#[component]
+fn Machine(machine: MachineStatsView) -> Element {
+    rsx! {
+        section { class: "drawer-section",
+            h3 { class: "drawer-heading", "{machine.title}" }
+            for row in machine.rows.iter() {
+                div { key: "{row.label}", class: "drawer-row",
+                    span { class: "drawer-label", "{row.label}" }
+                    span { class: "drawer-value drawer-call",
+                        if row.tone != Tone::Neutral {
+                            Dot { tone: row.tone, active: false }
+                        }
+                        "{row.value}"
+                    }
+                }
+            }
+            for disk in machine.disks.iter() {
+                div { key: "{disk.mount_point}", class: "drawer-target",
+                    div { class: "drawer-path", title: "{disk.mount_point}", "{disk.mount_point}" }
+                    div { "{disk.value}" }
+                    if let Some(holds) = &disk.holds {
+                        div { class: "caption", "{holds}" }
                     }
                 }
             }

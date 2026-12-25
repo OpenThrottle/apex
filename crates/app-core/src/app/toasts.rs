@@ -170,6 +170,10 @@ impl App {
         self.toasts.queue.dismiss(ToastId(toast_id));
     }
 
+    pub(super) fn dismiss_toast_key(&mut self, key: &str) {
+        self.toasts.queue.dismiss_key(key);
+    }
+
     pub(super) fn hover_toast(&mut self, toast_id: u64, hovered: bool) {
         let now = self.toasts.now();
         self.toasts
@@ -205,6 +209,7 @@ impl App {
                 vec![Effect::OpenLink(link)]
             }
             ToastAction::Navigate(link) => self.intent(link.intent()),
+            ToastAction::Send(intent) => self.intent(*intent),
             ToastAction::RestoreDraft { token } => self.restore_discarded_draft(token),
             ToastAction::UndoLinkPrompt { token } => self.undo_link_prompt(token),
             ToastAction::Retry { intent, target } => {

@@ -160,6 +160,13 @@ pub struct ChatPrefs {
     /// by default: they are stripped.
     #[serde(default)]
     pub keep_agent_credits: bool,
+    /// The version of otd this device last saw running, so an update installed since shows
+    /// "Updated to <version>" (plan 01a2a1c2).
+    #[serde(default)]
+    pub last_version: Option<String>,
+    /// What "Update everything" left to retry, and machines still owed the release track.
+    #[serde(default)]
+    pub updates: crate::updates::UpdatesPrefs,
 }
 
 impl ChatPrefs {
@@ -326,6 +333,18 @@ impl ChatPrefs {
     pub fn set_keep_agent_credits(&mut self, keep: bool) {
         self.version = VERSION;
         self.keep_agent_credits = keep;
+    }
+
+    /// Remember the version of otd last seen running.
+    pub fn set_last_version(&mut self, version: &str) {
+        self.version = VERSION;
+        self.last_version = Some(version.to_owned());
+    }
+
+    /// Remember what the updater has left to do.
+    pub fn set_updates(&mut self, updates: crate::updates::UpdatesPrefs) {
+        self.version = VERSION;
+        self.updates = updates;
     }
 
     /// Remember how much of a thread a screen reader is told.
@@ -495,6 +514,8 @@ pub fn merge(base: &ChatPrefs, mine: &ChatPrefs, theirs: &ChatPrefs) -> ChatPref
             &mine.keep_agent_credits,
             &theirs.keep_agent_credits,
         ),
+        last_version: pick(&base.last_version, &mine.last_version, &theirs.last_version),
+        updates: pick(&base.updates, &mine.updates, &theirs.updates),
     }
 }
 

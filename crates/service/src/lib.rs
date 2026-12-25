@@ -46,6 +46,9 @@ mod local_models;
 mod machines;
 mod ssh_hosts;
 pub use machines::default_machines_dir;
+mod agent_updates;
+mod host;
+mod host_notices;
 mod loop_commands;
 mod loop_slots;
 mod loops;
@@ -79,6 +82,9 @@ mod sign_in;
 mod skill_copies;
 mod skills;
 mod snooze_wake;
+mod storage;
+mod updates;
+pub use updates::UpdatesConfig;
 mod tailscale_cert;
 mod task_review;
 mod textgen;
@@ -305,6 +311,8 @@ pub struct Config {
     /// A wait after each imported session, so a test can cancel an import part-way; zero by
     /// default.
     pub session_import_pause: Duration,
+    /// The release feed and where updates go (plan 01a2a1c2).
+    pub updates: UpdatesConfig,
 }
 
 /// Which transcripts the usage scan reads.
@@ -404,6 +412,7 @@ impl Default for Config {
             loop_poll: Duration::from_secs(2),
             session_import_home: None,
             session_import_pause: Duration::ZERO,
+            updates: UpdatesConfig::default(),
         }
     }
 }
@@ -508,6 +517,12 @@ pub struct Service {
     path: Arc<path_env::PathState>,
     /// The "wake this Mac for scheduled runs" setting and the wake and hold in force.
     power_state: Arc<PowerState>,
+    /// The machine's latest reading and its sampler (`host.stats`).
+    host_state: Arc<host::HostState>,
+    /// The updater's state (`updates.*`).
+    updates: Arc<updates::UpdateRuntime>,
+    /// Agent CLI updates and their newest versions (`agents.update`).
+    agent_updates: Arc<agent_updates::AgentUpdates>,
     /// Background text generation: the saved choice and the service the runners share.
     textgen_settings: Arc<textgen::TextGenSettings>,
     suggestions: Arc<composer_suggest::Suggestions>,
@@ -709,6 +724,9 @@ impl Service {
                 config_path,
             )),
             power_state: Arc::new(PowerState::load(path.with_file_name(power::FILE))),
+            host_state: Arc::default(),
+            updates: Arc::default(),
+            agent_updates: Arc::default(),
             suggestions: Arc::default(),
             textgen_settings: Arc::new(textgen::TextGenSettings::load(
                 path.with_file_name(textgen::FILE),
@@ -1067,6 +1085,7 @@ impl Service {
                 service: self.clone(),
                 registry: ot_loop::RegistryCheck(self.drivers.clone()),
             }))
+            .with_disk_check(Arc::new(host_notices::DiskRoom(self.clone())))
             .with_browser_check(Arc::new(browser::Installed(self.config.browser.clone())))
             .with_visual_renderer(Arc::new(ot_loop::McpVisualRenderer {
                 command: self
@@ -1145,6 +1164,7 @@ impl Service {
         // Plan runs get one lane per loop slot; `loops.maxConcurrent` decides how many claim, and
         // the claim order (the job's priority) puts a user's loop before an agent's.
         self.refresh_loop_slots().await;
+        self.refresh_agent_niceness().await;
         let loop_workers: Vec<_> = (0..loop_slots::pool_size())
             .map(|slot| {
                 Worker::new(self.jobs.clone(), Arc::clone(&handler), self.config.worker)
@@ -1219,6 +1239,10 @@ impl Service {
         let wake_shutdown = shutdown.clone();
         let search_shutdown = shutdown.clone();
         let wake_service = self.clone();
+        let host_shutdown = shutdown.clone();
+        let host_service = self.clone();
+        let checkpoint_shutdown = shutdown.clone();
+        let checkpoint_service = self.clone();
         let chat_shutdown = shutdown.clone();
         let loop_shutdown = shutdown.clone();
         let reap_shutdown = shutdown.clone();
@@ -1242,6 +1266,8 @@ impl Service {
         let settle_service = self.clone();
         let snooze_shutdown = shutdown.clone();
         let snooze_service = self.clone();
+        let update_shutdown = shutdown.clone();
+        let update_service = self.clone();
         let resume_shutdown = shutdown.clone();
         let resume_service = self.clone();
         let review_shutdown = shutdown.clone();
@@ -1284,6 +1310,9 @@ impl Service {
                 resume_service.chat_resume_loop(resume_shutdown),
                 review_service.review_watch_loop(review_shutdown),
                 wake_service.search_wake_loop(wake_shutdown),
+                host_service.host_sample_loop(host_shutdown),
+                update_service.update_loop(update_shutdown),
+                checkpoint_service.wal_checkpoint_loop(checkpoint_shutdown),
                 chain_service.chain_loop(chain_shutdown),
                 attachment_service.attachment_sweep_loop(attachment_shutdown),
                 webhook_relay_service.webhook_relay_loop(webhook_relay_shutdown),

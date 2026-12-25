@@ -38,6 +38,20 @@ pub struct DaemonInfo {
     /// the daemon's `$SHELL`; `None` when neither names one.
     #[serde(default)]
     pub login_shell: Option<String>,
+    /// The release track this build was made for (`stable`, `nightly` or `dev`).
+    #[serde(default = "default_track")]
+    pub track: crate::version::Track,
+    /// How this copy was installed, which decides how it updates.
+    #[serde(default = "default_install_method")]
+    pub install_method: crate::version::InstallMethod,
+}
+
+fn default_track() -> crate::version::Track {
+    crate::version::Track::Dev
+}
+
+fn default_install_method() -> crate::version::InstallMethod {
+    crate::version::InstallMethod::Unknown
 }
 
 /// The embedding model's cache and whether it is in memory.

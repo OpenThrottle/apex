@@ -259,6 +259,11 @@ pub enum Effect {
     /// [`Effect::LoadAgents`] after the daemon looked again: `agents.refresh` (settings' Refresh
     /// button only). Reports `Event::Agents`.
     RefreshAgents,
+    /// Update one agent CLI (`agents.update`). Reports `Event::Settings` with `AgentUpdated` or
+    /// `AgentUpdateFailed`.
+    UpdateAgent {
+        driver: String,
+    },
     /// Add and remove `extra_path` folders (`path.set`). Reports `Event::Settings` with
     /// `PathChanged` or `PathChangeFailed`.
     SetExtraPath {
@@ -800,12 +805,14 @@ pub enum Effect {
     CancelSessionImport,
     /// `sessionImport.dismissCard`: the one-time card never shows again.
     DismissSessionImportCard,
-    /// Read Settings > Threads' `chat.autoResume` (global): answered as
+    /// Read Settings > Threads' `chat.autoResume` and `chat.continueAfterRestart` (global): answered as
     /// `thread_settings::Event::Loaded`.
     LoadThreadSettings,
-    /// Write `chat.autoResume` (global), then read it back as `LoadThreadSettings` does.
+    /// Write one of the Threads switches (`chat.autoResume`, `chat.continueAfterRestart`; global),
+    /// then read it back as `LoadThreadSettings` does.
     WriteThreadSetting {
-        auto_resume: bool,
+        key: ot_client::domain::SettingKey,
+        on: bool,
     },
     /// Read what Settings > Permissions shows for a scope.
     LoadPermissionSettings {
@@ -894,6 +901,75 @@ pub enum Effect {
     /// The Jira projects the scope's site login can see (`issues.jiraProjects`).
     LoadJiraProjects {
         scope: SettingsScope,
+    },
+    /// Read what the data takes on disk (`storage.usage`).
+    LoadStorage,
+    /// Reclaim space: prune, checkpoint and vacuum the database (`storage.reclaim`).
+    ReclaimStorage,
+    /// "Update everything": read this daemon's agents and linked machines
+    /// (`updates::Event::Planned`).
+    PlanUpdateEverything,
+    /// "Update everything": update one of this daemon's agent CLIs.
+    UpdateEverythingAgent {
+        driver: String,
+    },
+    /// "Update everything": update a linked machine, following each step.
+    UpdateLinkedMachine {
+        name: String,
+        track: String,
+    },
+    /// Send the release track to the linked machines: `only` those, or every one.
+    PushUpdateTrack {
+        track: String,
+        only: Option<Vec<String>>,
+    },
+    /// "Update everything": check for this machine's own update (`updates::Event::LocalChecked`).
+    CheckUpdatesForRun,
+    /// Follow otd's updater (`updates.subscribe`); each status arrives as an `updates::Event`.
+    SubscribeUpdates,
+    /// Follow the machine's readings (`host.subscribe`) on the daemon that holds `chat`, naming
+    /// the linked machine `environment` in each event. Replaces any follow before it.
+    SubscribeHost {
+        chat: ChatId,
+        environment: Option<String>,
+    },
+    UnsubscribeHost,
+    /// Follow otd's host health notices (`host.subscribeNotices`).
+    SubscribeHostNotices,
+    /// Stop the agent run whose CLI is `pid` (`host.stopRun`), `name` being what to call it.
+    StopHostRun {
+        pid: u32,
+        name: String,
+    },
+    /// An OS notification of a new host notice, unless the app has the focus.
+    NotifyHost {
+        id: String,
+        title: String,
+        body: String,
+    },
+    /// Read the updater status once (`updates.status`).
+    LoadUpdates,
+    /// Read `app.welcomeDone`: answered as a [`crate::welcome::Event`].
+    LoadWelcome,
+    /// Write `app.welcomeDone`: the Welcome page was finished or skipped.
+    MarkWelcomeDone,
+    /// Run `ot cli install` and `ot mcp install` through the platform's
+    /// [`crate::welcome::CliTools`]; the driver performs it.
+    InstallCliTools,
+    /// Read the release feed now (`updates.check`); `track` overrides the setting for this check.
+    CheckUpdates {
+        track: Option<String>,
+    },
+    /// Install the downloaded update (`updates.apply`).
+    InstallUpdate,
+    /// Write a global updater setting (`updates.track`, `updates.checkAutomatically`).
+    WriteUpdateSetting {
+        key: ot_client::domain::SettingKey,
+        value: serde_json::Value,
+    },
+    /// An update is ready: post an OS notification, named by the version so it posts once.
+    NotifyUpdate {
+        version: String,
     },
     /// Read the per-run worktrees scheduled runs left (`scheduling.worktrees`). `token` is
     /// echoed back, so an older answer is dropped. `scope` names whose list asked: `None` is

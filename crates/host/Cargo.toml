@@ -1,0 +1,18 @@
+[package]
+name = "ot-host"
+description = "Readings of the daemon's machine: memory and its pressure, CPU, load, disks and a process tree's use."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+ot-api.workspace = true
+sysinfo.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+libc.workspace = true

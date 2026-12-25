@@ -45,6 +45,7 @@ objc2-app-kit = { workspace = true, features = ["NSBitmapImageRep", "NSImage", "
 objc2-core-foundation.workspace = true
 objc2-web-kit = { workspace = true, features = ["WKSnapshotConfiguration", "WKWebView"] }
 objc2-service-management.workspace = true
+objc2-user-notifications.workspace = true
 libc.workspace = true
 # The agent's state, published to the status item from its thread.
 tokio.workspace = true
@@ -57,3 +58,7 @@ serde_json.workspace = true
 [target.'cfg(target_os = "ios")'.dependencies]
 security-framework.workspace = true
 tokio.workspace = true
+
+# Notifications where UNUserNotificationCenter is not (`src/notifier.rs`).
+[target.'cfg(any(target_os = "linux", target_os = "windows"))'.dependencies]
+notify-rust.workspace = true

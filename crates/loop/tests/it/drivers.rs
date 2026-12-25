@@ -14,8 +14,8 @@ use ot_agents::{
 };
 use ot_jobs::{Handler, Jobs};
 use ot_loop::{
-    BoxFuture, DriverCheck, Drivers, FakeForge, ForgeRegistry, PermissionCheck, PlanRunner,
-    PlanRuns, RunnerConfig, StartOptions,
+    BoxFuture, DiskCheck, DriverCheck, Drivers, FakeForge, ForgeRegistry, PermissionCheck,
+    PlanRunner, PlanRuns, RunnerConfig, StartOptions,
 };
 
 use ot_api::{FeedItem, FeedKind};
@@ -742,6 +742,65 @@ async fn an_unavailable_driver_fails_the_run_before_any_worktree_is_made() -> an
         let listed = String::from_utf8_lossy(&listed.stdout);
         assert_eq!(listed.matches("worktree ").count(), 1, "{listed}");
         assert_eq!(run.checkout, None);
+    }
+    Ok(())
+}
+
+/// Room on disk for the first `room` asks, then none.
+#[derive(Debug)]
+struct Disk {
+    room: usize,
+    asks: Mutex<usize>,
+}
+
+impl DiskCheck for Disk {
+    fn refusal(&self) -> BoxFuture<'_, Option<String>> {
+        let mut asks = self.asks.lock().expect("asks");
+        *asks += 1;
+        let low = *asks > self.room;
+        Box::pin(async move { low.then(|| "Disk space is low.".to_owned()) })
+    }
+}
+
+/// With no room at the start the run makes no worktree; with room only for that, it starts no
+/// task either.
+#[tokio::test]
+async fn a_low_disk_keeps_a_run_from_starting_a_task() -> anyhow::Result<()> {
+    for room in [0, 1] {
+        let fx = Fixture::new().await?;
+        let plan = fx.plan("chore", None).await?;
+        let fake = Fake::new("codex", None);
+        let run = PlanRuns::new(fx.store.clone(), fx.jobs.clone())
+            .start(
+                plan,
+                StartOptions {
+                    driver: Some("codex".to_owned()),
+                    ..StartOptions::default()
+                },
+            )
+            .await?;
+        let lease = fx.jobs.claim("test").await?.context("nothing to claim")?;
+        let _ = PlanRunner::new(
+            fx.store.clone(),
+            RunnerConfig::new(fx.worktrees()),
+            Drivers::default().with("codex", fake.clone()),
+            Arc::new(ForgeRegistry::fake(fx.store.clone(), None)),
+        )
+        .with_account_resolver(AccountResolver::fixed(AgentAccount::unattributed(
+            UnattributedReason::Unsupported,
+        )))
+        .with_driver_check(Arc::new(Fixed(Ok(()))))
+        .with_disk_check(Arc::new(Disk {
+            room,
+            asks: Mutex::new(0),
+        }))
+        .handle(lease.job, CancellationToken::new())
+        .await;
+        let run = fx.store.get_run(run.id).await?.context("run gone")?;
+        assert_eq!(run.status, RunStatus::Failed, "{run:?}");
+        assert_eq!(run.settled_reason.as_deref(), Some("Disk space is low."));
+        assert!(fake.requests().is_empty(), "no task was started");
+        assert_eq!(fx.worktrees().exists(), room > 0);
     }
     Ok(())
 }

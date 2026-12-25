@@ -25,7 +25,7 @@ use rmcp::ServiceExt;
 
 /// The OpenThrottle MCP server.
 #[derive(Debug, Parser)]
-#[command(name = "ot-mcp", version)]
+#[command(name = "ot-mcp", version = ot_client::version::version_str())]
 struct Args {
     /// The daemon's Unix socket. Default: `~/.openthrottle/apex/otd.sock` (ADR-13), the socket
     /// `otd` listens on when it is started without `--socket`.

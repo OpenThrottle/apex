@@ -84,7 +84,8 @@ pub use activity::{
 };
 pub use agent::{
     API_KEY_ACCOUNT_ID, AgentAccount, AgentAccountIdentity, AgentAccountRecord, AgentInstall,
-    AgentStatus, CredentialKind, LoginStatus, UnattributedReason,
+    AgentInstallKind, AgentInstallMethod, AgentStatus, AgentUpdateResult, CredentialKind,
+    LoginStatus, UnattributedReason,
 };
 pub use agent_client::{
     AGENT_CLIENT_IDLE_EXPIRY_MS, AGENT_CLIENT_NAME_MAX, AgentClient, AgentClientKind,
@@ -125,10 +126,10 @@ pub use chat::{
     ChatSubject, ChatTurn, ChatTurnKind, ChildRequest, ChildState, DERIVED_TITLE_MAX,
     DriverCapabilities, ImportHistoryReason, MAX_RESET_AHEAD_MS, ModelOption, NewChat, NewChatTurn,
     PermissionAnswer, PermissionChoice, PermissionRequest, PermissionResolvedBy, QUESTION_TOOL,
-    Question, QuestionAnswers, QuestionAttachments, QuestionFiles, QuestionOption, RESUME_DELAY_MS,
-    RESUME_PROMPT, RepositoryAccessDefault, SUBAGENT_ENDED_EVENT, SUBAGENT_STARTED_EVENT,
-    SubagentEnded, SubagentStarted, TokenUsage, TurnEdit, TurnStatus, derive_title,
-    resume_at_reset,
+    Question, QuestionAnswers, QuestionAttachments, QuestionFiles, QuestionOption,
+    RESTART_RESUME_PROMPT, RESTART_RESUME_WINDOW_MS, RESUME_DELAY_MS, RESUME_PROMPT,
+    RepositoryAccessDefault, SUBAGENT_ENDED_EVENT, SUBAGENT_STARTED_EVENT, SubagentEnded,
+    SubagentStarted, TokenUsage, TurnEdit, TurnStatus, derive_title, resume_at_reset,
 };
 pub use chat_find::{ChatFindFields, pull_request_label};
 pub use chat_rule::{ChatRule, RuleKind, RuleSpec};
@@ -299,9 +300,10 @@ pub use schedule::{
 pub use search::{SearchHit, SearchMode, SearchResults, SearchSource, SearchSourceParseError};
 pub use session::WorkSession;
 pub use settings::{
-    DEFAULT_HOST_WEIGHT, DEFAULT_SHELL_ARGS, FORGE_KINDS, HOST_WEIGHT_SELF, MAX_HOST_WEIGHT,
-    ResolvedSetting, SettingError, SettingKey, SettingType, allowed_sites, host_mappings,
-    loop_slots, normalize_site, resolve_setting, shell_args, site_allowed,
+    DEFAULT_AGENT_NICENESS, DEFAULT_HOST_WEIGHT, DEFAULT_SHELL_ARGS, FORGE_KINDS, HOST_WEIGHT_SELF,
+    HostThresholds, MAX_AGENT_NICENESS, MAX_HOST_WEIGHT, ResolvedSetting, SettingError, SettingKey,
+    SettingType, allowed_sites, host_mappings, loop_slots, normalize_site, resolve_setting,
+    shell_args, site_allowed,
 };
 pub use skill::{
     HiddenSkill, SKILL_NAME_MAX, SkillName, SkillNameError, SkillRepositoryOverride, SkillScope,

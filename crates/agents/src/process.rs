@@ -22,6 +22,25 @@ const STDERR_KEEP: usize = 64 * 1024;
 /// How long a CLI sent SIGTERM has to exit before its process group is SIGKILLed.
 pub const STOP_GRACE: Duration = Duration::from_secs(3);
 
+/// What a run works for, so that whoever picks a process out of [`live_runs`] can stop it the
+/// way its own screen would: by cancelling the thread's turn or the plan's run.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RunOwner {
+    /// A thread's turn, by chat id.
+    Chat(String),
+    /// A plan run, by run id.
+    PlanRun(String),
+}
+
+tokio::task_local! {
+    static OWNER: RunOwner;
+}
+
+/// Run `future`, listing every agent CLI it starts as `owner`'s.
+pub async fn owned_by<F: std::future::Future>(owner: RunOwner, future: F) -> F::Output {
+    OWNER.scope(owner, future).await
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum RunError {
     #[error("could not start {program}: {source}")]
@@ -220,6 +239,21 @@ async fn run_inner(
             RunError::Spawn { program, source }
         }
     })?;
+    if let Some(pid) = child.id() {
+        crate::priority::yield_to_daemon(pid, cfg!(unix));
+    }
+    // Declared after `_ended` and before the child's own guard: the run is listed while it lives.
+    let _live = child.id().map(|pid| {
+        LiveGuard::register(LiveRun {
+            pid,
+            program: std::path::Path::new(&spec.program).file_name().map_or_else(
+                || spec.program.to_string_lossy().into_owned(),
+                |name| name.to_string_lossy().into_owned(),
+            ),
+            cwd: spec.cwd.clone(),
+            owner: OWNER.try_with(Clone::clone).ok(),
+        })
+    });
     // Without an input side an open stdin is held, never written, until the process ends.
     let mut held_stdin = None;
     let mut close_input = None;
@@ -393,6 +427,44 @@ struct Ended<'a> {
 impl Drop for Ended<'_> {
     fn drop(&mut self) {
         self.driver.run_ended(self.spec);
+    }
+}
+
+/// An agent CLI that is running now: its pid (the leader of its process group) and where it runs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LiveRun {
+    pub pid: u32,
+    pub program: String,
+    pub cwd: Option<std::path::PathBuf>,
+    /// The thread or plan run it works for; `None` for a helper run (background text).
+    pub owner: Option<RunOwner>,
+}
+
+static LIVE: std::sync::Mutex<Vec<LiveRun>> = std::sync::Mutex::new(Vec::new());
+
+/// The agent CLIs running in this process, for the host stats (`host.stats`).
+pub fn live_runs() -> Vec<LiveRun> {
+    LIVE.lock().map(|live| live.clone()).unwrap_or_default()
+}
+
+/// Keeps a run in [`live_runs`] until it is dropped.
+struct LiveGuard(u32);
+
+impl LiveGuard {
+    fn register(run: LiveRun) -> Self {
+        let pid = run.pid;
+        if let Ok(mut live) = LIVE.lock() {
+            live.push(run);
+        }
+        Self(pid)
+    }
+}
+
+impl Drop for LiveGuard {
+    fn drop(&mut self) {
+        if let Ok(mut live) = LIVE.lock() {
+            live.retain(|run| run.pid != self.0);
+        }
     }
 }
 

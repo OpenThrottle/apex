@@ -26,6 +26,7 @@ use crate::common::{
     ActionButton, Banner, Icon, Modal, Pill, Progress, Segmented, copy, date_time, open_url, send,
     tone,
 };
+use crate::markdown::Markdown;
 use crate::mcp::McpSection;
 use crate::model_download::ModelDownloadRow;
 use crate::pairing::{
@@ -159,6 +160,8 @@ fn SettingsPageBody(view: SettingsView, loops: LoopsView) -> Element {
                 SettingsPage::Mcp => rsx! { McpSection { view: view.mcp } },
                 SettingsPage::ConnectedAgents => rsx! { AgentClientsPage { view: view.agent_clients } },
                 SettingsPage::Machines => rsx! { crate::machines::MachinesPage { view } },
+                SettingsPage::Storage => rsx! { StorageSection { view: view.storage } },
+                SettingsPage::Updates => rsx! { UpdatesSection { view: view.updates } },
                 SettingsPage::Devices => rsx! {
                     AccessRequestsSection { view: view.clone() }
                     crate::pairing::MachineOffersSection { view: view.clone() }
@@ -292,6 +295,27 @@ fn ThreadsSection(view: ot_app_core::thread_settings::ThreadSettingsView) -> Ele
                     aria_describedby: "threads-auto-resume-desc",
                     onchange: move |event| send(Intent::ThreadSettings {
                         input: ot_app_core::thread_settings::ThreadSettingsInput::AutoResumeChanged {
+                            on: event.checked(),
+                        },
+                    }),
+                }
+            }
+            PlainRow {
+                id: "threads-continue-after-restart",
+                label: view.continue_label.clone(),
+                description: view.continue_description.clone(),
+                input {
+                    r#type: "checkbox",
+                    role: "switch",
+                    class: "ws-switch",
+                    checked: view.continue_after_restart,
+                    disabled: !view.enabled,
+                    title: view.disabled_reason.clone().unwrap_or_default(),
+                    aria_checked: if view.continue_after_restart { "true" } else { "false" },
+                    aria_labelledby: "threads-continue-after-restart-title",
+                    aria_describedby: "threads-continue-after-restart-desc",
+                    onchange: move |event| send(Intent::ThreadSettings {
+                        input: ot_app_core::thread_settings::ThreadSettingsInput::ContinueAfterRestartChanged {
                             on: event.checked(),
                         },
                     }),
@@ -453,6 +477,230 @@ fn WakeSection(view: WakeView) -> Element {
                     reason: view.change_disabled_reason.clone(),
                     kind: if enabled { RowButtonKind::Danger } else { RowButtonKind::Primary },
                     onclick: move |()| send(Intent::SetWakeForSchedules { enabled: !enabled }),
+                }
+            }
+            if let Some(error) = &view.error {
+                Banner { text: error.clone(), tone: Tone::Danger }
+            }
+        }
+    }
+}
+
+/// Settings › Storage: the sizes, and Reclaim. app-core's view decides every word.
+#[component]
+fn StorageSection(view: ot_app_core::StorageView) -> Element {
+    rsx! {
+        SettingsSection { title: "Storage".to_owned(),
+            for row in view.rows.iter() {
+                ValueRow {
+                    key: "{row.label}",
+                    id: format!("storage-{}", row.label.to_lowercase().replace(' ', "-")),
+                    label: row.label.clone(),
+                    description: row.detail.clone(),
+                    value: row.size.clone(),
+                }
+            }
+            if view.loading && view.rows.is_empty() {
+                p { class: "para muted", "Measuring…" }
+            }
+        }
+        SettingsSection { title: "Reclaim".to_owned(), padded: true,
+            p { class: "para",
+                "Prunes old events and unsent attachments, then folds the write-ahead log into the database and compacts it so the file shrinks. It waits for no one: it is refused while a thread or plan run is working."
+            }
+            div { class: "actions",
+                RowButton {
+                    label: view.reclaim_label.clone(),
+                    enabled: view.can_reclaim,
+                    reason: view.notice.clone().filter(|_| !view.can_reclaim),
+                    kind: RowButtonKind::Primary,
+                    onclick: move |()| send(Intent::ReclaimStorage),
+                }
+                if let Some(last) = &view.last_result {
+                    span { class: "muted", "{last}" }
+                }
+            }
+            if view.reclaiming {
+                p { class: "para muted", "Compacting the database. This can take a minute on a large one." }
+            }
+            if let Some(notice) = &view.notice {
+                if view.can_reclaim {
+                    Banner { text: notice.clone(), tone: Tone::Danger }
+                }
+            }
+        }
+    }
+}
+
+/// Settings › Updates: the versions, the track, Check now and the update card. app-core's view
+/// decides every word.
+#[component]
+fn UpdatesSection(view: ot_app_core::UpdatesView) -> Element {
+    let daemon = view
+        .daemon_version
+        .clone()
+        .unwrap_or_else(|| "Not connected".to_owned());
+    let items: Vec<(String, bool)> = view
+        .tracks
+        .iter()
+        .map(|track| (track.label.clone(), track.selected))
+        .collect();
+    let ids: Vec<String> = view.tracks.iter().map(|track| track.id.clone()).collect();
+    let track_note = view
+        .tracks
+        .iter()
+        .find(|track| track.selected)
+        .map(|track| track.description.clone())
+        .unwrap_or_default();
+    let enabled = view.enabled;
+    rsx! {
+        SettingsSection { title: "Version".to_owned(),
+            ValueRow {
+                id: "updates-app-version",
+                label: "OpenThrottle".to_owned(),
+                description: "The app you are looking at.".to_owned(),
+                value: view.app_version.clone(),
+            }
+            ValueRow {
+                id: "updates-daemon-version",
+                label: "otd".to_owned(),
+                description: "The daemon that runs your threads and plans.".to_owned(),
+                value: daemon,
+            }
+            if let Some(method) = &view.install_method {
+                ValueRow {
+                    id: "updates-install-method",
+                    label: "Installed with".to_owned(),
+                    description: "How this copy was installed decides how it updates.".to_owned(),
+                    value: method.clone(),
+                }
+            }
+        }
+        SettingsSection { title: "Release track".to_owned(),
+            SegmentedRow {
+                id: "updates-track",
+                label: "Track".to_owned(),
+                description: track_note,
+                items,
+                onpick: move |index: usize| {
+                    if enabled && let Some(track) = ids.get(index) {
+                        send(Intent::SetUpdateTrack { track: track.clone() });
+                    }
+                },
+            }
+            PlainRow {
+                id: "updates-check-automatically",
+                label: "Check automatically".to_owned(),
+                description: "Look for an update when otd starts and every few hours.".to_owned(),
+                input {
+                    r#type: "checkbox",
+                    role: "switch",
+                    class: "ws-switch",
+                    checked: view.check_automatically,
+                    disabled: !enabled,
+                    title: view.disabled_reason.clone().unwrap_or_default(),
+                    aria_checked: if view.check_automatically { "true" } else { "false" },
+                    aria_labelledby: "updates-check-automatically-title",
+                    aria_describedby: "updates-check-automatically-desc",
+                    onchange: move |event| send(Intent::SetCheckUpdatesAutomatically {
+                        on: event.checked(),
+                    }),
+                }
+            }
+        }
+        SettingsSection { title: "Update everything".to_owned(), padded: true,
+            p { class: "para muted",
+                "Linked machines and agent CLIs first, this computer last: it restarts."
+            }
+            for row in view.rows.iter() {
+                div {
+                    key: "{row.key}",
+                    class: "update-row",
+                    "data-row": "update-row",
+                    "data-key": "{row.key}",
+                    div { class: "update-row-text",
+                        span { class: "update-row-label", "{row.label}" }
+                        span {
+                            class: if row.failed { "update-row-detail failed" } else { "update-row-detail muted" },
+                            "aria-live": "polite",
+                            "{row.detail}"
+                        }
+                        if let Some(percent) = row.progress {
+                            progress { class: "update-progress", max: "100", value: "{percent}" }
+                        }
+                    }
+                    if row.can_retry {
+                        RowButton {
+                            label: "Retry".to_owned(),
+                            onclick: {
+                                let key = row.key.clone();
+                                move |()| send(Intent::RetryUpdate { key: key.clone() })
+                            },
+                        }
+                    }
+                }
+            }
+            if let Some(note) = &view.track_note {
+                p { class: "para muted", "{note}" }
+            }
+            div { class: "actions", "data-row": "update-everything",
+                RowButton {
+                    label: view.update_everything_label.clone(),
+                    kind: RowButtonKind::Primary,
+                    enabled: view.can_update_everything,
+                    reason: view.disabled_reason.clone(),
+                    onclick: move |()| send(Intent::UpdateEverything),
+                }
+            }
+        }
+        SettingsSection { title: "Update".to_owned(), padded: true,
+            if let Some(card) = &view.card {
+                div { class: "update-card", "data-row": "update-card",
+                    h4 { class: "ws-subheading", "{card.headline}" }
+                    if let Some(percent) = card.progress {
+                        progress { class: "update-progress", max: "100", value: "{percent}" }
+                    }
+                    if let Some(detail) = &card.detail {
+                        p { class: "para muted", "{detail}" }
+                    }
+                    if let Some(doc) = &card.notes {
+                        div { class: "update-notes",
+                            Markdown { doc: doc.clone() }
+                        }
+                    }
+                    if let Some(manager) = &card.managed_by {
+                        p { class: "para", "This copy is updated by {manager}. Run:" }
+                        if let Some(command) = &card.command {
+                            div { class: "actions",
+                                code { class: "update-command", "{command}" }
+                                RowButton {
+                                    label: "Copy".to_owned(),
+                                    onclick: move |()| send(Intent::CopyUpdateCommand),
+                                }
+                            }
+                        }
+                    }
+                }
+            } else if let Some(line) = &view.status_line {
+                p { class: "para", "{line}" }
+            }
+            div { class: "actions", "data-row": "update-check",
+                RowButton {
+                    label: view.check_label.clone(),
+                    enabled: enabled && !view.checking,
+                    reason: view.disabled_reason.clone(),
+                    onclick: move |()| send(Intent::CheckUpdates),
+                }
+                if let Some(card) = &view.card {
+                    if card.can_install {
+                        RowButton {
+                            label: card.install_label.clone(),
+                            kind: RowButtonKind::Primary,
+                            enabled,
+                            reason: view.disabled_reason.clone(),
+                            onclick: move |()| send(Intent::InstallUpdate),
+                        }
+                    }
                 }
             }
             if let Some(error) = &view.error {
@@ -2038,7 +2286,7 @@ fn CleanupLog(view: WorktreeSettingsView) -> Element {
 /// One agent CLI as a settings row: name and version, the account a run on it would bill (or the
 /// fix it needs, or how to install it), and its status pill on the right.
 #[component]
-fn AgentRow(agent: AgentRowView) -> Element {
+pub(crate) fn AgentRow(agent: AgentRowView) -> Element {
     rsx! {
         div { class: "ws-row", "data-row": "agent-{agent.id}",
             div { class: "ws-row-text",
@@ -2055,6 +2303,15 @@ fn AgentRow(agent: AgentRowView) -> Element {
                 }
                 if let Some(fix) = &agent.fix {
                     div { class: "caption warn", "{fix}" }
+                }
+                if let Some(how) = &agent.install_method {
+                    div { class: "ws-row-desc", "Installed with {how}" }
+                }
+                if let Some(line) = &agent.update_line {
+                    div { class: "ws-row-desc", "{line}" }
+                }
+                if let Some(note) = &agent.update_note {
+                    div { class: "caption", "{note}" }
                 }
                 if let Some(note) = &agent.subagents_note {
                     div { class: "caption", "{note}" }
@@ -2090,6 +2347,17 @@ fn AgentRow(agent: AgentRowView) -> Element {
                 }
             }
             div { class: "ws-row-control",
+                if agent.can_update {
+                    RowButton {
+                        label: if agent.updating { "Updating…".to_owned() } else { "Update".to_owned() },
+                        enabled: agent.update_enabled,
+                        reason: agent.update_disabled_reason.clone(),
+                        onclick: {
+                            let driver = agent.id.clone();
+                            move |()| send(Intent::UpdateAgent { driver: driver.clone() })
+                        },
+                    }
+                }
                 Pill { label: agent.status_label.clone(), tone: agent.tone }
             }
         }

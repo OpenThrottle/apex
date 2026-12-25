@@ -354,6 +354,16 @@ pub fn toggle_sidebar() {
     send_once("sidebar", Intent::ToggleSidebar);
 }
 
+/// Shows the Welcome page again (Help › Welcome); app-core ignores it where there is none.
+pub fn open_welcome() {
+    send_once(
+        "welcome",
+        Intent::Welcome {
+            input: ot_app_core::WelcomeInput::Open,
+        },
+    );
+}
+
 /// Shows the session details beside the thread on screen, or hides them; app-core ignores it
 /// anywhere else. Safe to call twice for one press, like [`toggle_sidebar`].
 pub fn toggle_session_details() {

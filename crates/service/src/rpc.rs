@@ -6,37 +6,37 @@ use jsonrpsee::PendingSubscriptionSink;
 use jsonrpsee::core::{SubscriptionResult, async_trait};
 use ot_api::domain::{
     AccessDefaults, Activity, AddedFolder, AgentClient, AgentClientId, AgentModels,
-    AgentSessionEnd, AgentStatus, AgentTier, ArtifactId, ArtifactKind, Attachment, AttachmentId,
-    BrowserProfileId, BrowserSites, BrowserTabId, ChainId, ChainSettings, Chat, ChatAccess,
-    ChatAgentEvent, ChatBulkAction, ChatBulkFailure, ChatBulkResult, ChatChild, ChatCounts,
-    ChatGoal, ChatGroup, ChatGroupId, ChatId, ChatIssueLink, ChatListItem, ChatListView, ChatRule,
-    ChatRuleId, ChatSettledBy, ChatSort, ChatState, ChatSubject, ChatTurn, ChatTurnId, Checkout,
-    CheckoutId, CheckoutKind, CloneEvent, CloneStart, CloneStatus, ContextCreator, ContextItem,
-    ContextItemId, ContextItemPatch, ContextOverrideMode, CreatedRepository, DEFAULT_GOAL_TURNS,
-    Destination, Device, DeviceId, DeviceScope, DeviceScopes, DiscoveryReport, DraftReviewComment,
-    DraftReviewCommentId, DriverCapabilities, FiledFeedback, ForgeKind, GoalAction, HideReason,
-    IdQuery, Issue, IssueComment, IssueCounts, IssueFilter, IssueLabel, IssueMilestone,
-    IssuePriority, IssueStateReason, IssueSummary, IssueTrackerKind, IssueTransition, IssueType,
-    IssueUser, JiraProject, JobId, LastActivity, LinearTeam, LinkedWork, Loop, LoopCommands,
-    LoopCommandsSetting, LoopId, LoopListKind, LoopOverrides, MAX_GOAL_TURNS, MAX_TURN_ATTACHMENTS,
-    McpField, McpScope, McpToolsets, McpTransport, MergeMethod, MessageKind, MessageStatus,
-    NewArtifact, NewChat, NewChatTurn, NewCheckout, NewContextItem, NewDraftReviewComment,
-    NewFeedback, NewIssue, NewNote, NewPlan, NewProject, NewProjectAction, NewProjectRemote,
-    NewRepository, NewSchedule, NewTask, Note, NoteId, NotePatch, OutputChunk, PermissionAnswer,
-    PermissionChoice, PermissionRequest, PermissionResolvedBy, Plan, PlanDraft, PlanId,
-    PlanIssueLink, PlanMessage, PlanPatch, PlanRun, PlanSort, PlanTag, ProjectAction,
-    ProjectActionId, ProjectActionPatch, ProjectFolder, ProjectFolderId, ProjectFolderKind,
-    ProjectId, ProjectPatch, PublishedRepository, PullRequestCapabilities, PullRequestDetail,
-    PullRequestFilter, PullRequestSearch, PullRequestSort, PullRequestSortOrder, PullRequestStack,
-    PullRequestViewId, PullRequestWrite, QuestionAnswers, QuestionAttachments, RemoteOwner,
-    RemoteRepository, Repository, RepositoryId, RepositoryPatch, RepositoryPullRequest,
-    RepositoryRule, RepositoryRuleId, RepositoryScopes, ResolvedCheckout, ResolvedLoopCommands,
-    ResolvedSetting, ReviewGuide, ReviewVerdict, RuleSpec, RunId, RunMcpServer, RunSkill,
-    RunStatus, SavedPullRequestView, Schedule, ScheduleDraft, ScheduleId, ScheduleRun,
-    ScheduleRunId, ScheduleRunTrigger, ScheduleSpec, SearchResults, SearchSource, SessionId,
-    SettingKey, SettingsScope, SkillCallEntry, SkillCallPath, SkillName, SkillScope,
-    SkillUsageFilter, SkillUsageWindow, SkillVisibility, StackActionResult, Task, TaskDraft,
-    TaskId, TaskOutcomeSummary, TaskPatch, TurnEdit, TurnStatus, UnixMillis, UsageRange,
+    AgentSessionEnd, AgentStatus, AgentTier, AgentUpdateResult, ArtifactId, ArtifactKind,
+    Attachment, AttachmentId, BrowserProfileId, BrowserSites, BrowserTabId, ChainId, ChainSettings,
+    Chat, ChatAccess, ChatAgentEvent, ChatBulkAction, ChatBulkFailure, ChatBulkResult, ChatChild,
+    ChatCounts, ChatGoal, ChatGroup, ChatGroupId, ChatId, ChatIssueLink, ChatListItem,
+    ChatListView, ChatRule, ChatRuleId, ChatSettledBy, ChatSort, ChatState, ChatSubject, ChatTurn,
+    ChatTurnId, Checkout, CheckoutId, CheckoutKind, CloneEvent, CloneStart, CloneStatus,
+    ContextCreator, ContextItem, ContextItemId, ContextItemPatch, ContextOverrideMode,
+    CreatedRepository, DEFAULT_GOAL_TURNS, Destination, Device, DeviceId, DeviceScope,
+    DeviceScopes, DiscoveryReport, DraftReviewComment, DraftReviewCommentId, DriverCapabilities,
+    FiledFeedback, ForgeKind, GoalAction, HideReason, IdQuery, Issue, IssueComment, IssueCounts,
+    IssueFilter, IssueLabel, IssueMilestone, IssuePriority, IssueStateReason, IssueSummary,
+    IssueTrackerKind, IssueTransition, IssueType, IssueUser, JiraProject, JobId, LastActivity,
+    LinearTeam, LinkedWork, Loop, LoopCommands, LoopCommandsSetting, LoopId, LoopListKind,
+    LoopOverrides, MAX_GOAL_TURNS, MAX_TURN_ATTACHMENTS, McpField, McpScope, McpToolsets,
+    McpTransport, MergeMethod, MessageKind, MessageStatus, NewArtifact, NewChat, NewChatTurn,
+    NewCheckout, NewContextItem, NewDraftReviewComment, NewFeedback, NewIssue, NewNote, NewPlan,
+    NewProject, NewProjectAction, NewProjectRemote, NewRepository, NewSchedule, NewTask, Note,
+    NoteId, NotePatch, OutputChunk, PermissionAnswer, PermissionChoice, PermissionRequest,
+    PermissionResolvedBy, Plan, PlanDraft, PlanId, PlanIssueLink, PlanMessage, PlanPatch, PlanRun,
+    PlanSort, PlanTag, ProjectAction, ProjectActionId, ProjectActionPatch, ProjectFolder,
+    ProjectFolderId, ProjectFolderKind, ProjectId, ProjectPatch, PublishedRepository,
+    PullRequestCapabilities, PullRequestDetail, PullRequestFilter, PullRequestSearch,
+    PullRequestSort, PullRequestSortOrder, PullRequestStack, PullRequestViewId, PullRequestWrite,
+    QuestionAnswers, QuestionAttachments, RemoteOwner, RemoteRepository, Repository, RepositoryId,
+    RepositoryPatch, RepositoryPullRequest, RepositoryRule, RepositoryRuleId, RepositoryScopes,
+    ResolvedCheckout, ResolvedLoopCommands, ResolvedSetting, ReviewGuide, ReviewVerdict, RuleSpec,
+    RunId, RunMcpServer, RunSkill, RunStatus, SavedPullRequestView, Schedule, ScheduleDraft,
+    ScheduleId, ScheduleRun, ScheduleRunId, ScheduleRunTrigger, ScheduleSpec, SearchResults,
+    SearchSource, SessionId, SettingKey, SettingsScope, SkillCallEntry, SkillCallPath, SkillName,
+    SkillScope, SkillUsageFilter, SkillUsageWindow, SkillVisibility, StackActionResult, Task,
+    TaskDraft, TaskId, TaskOutcomeSummary, TaskPatch, TurnEdit, TurnStatus, UnixMillis, UsageRange,
     ViewedFile, WhenBusy, WorkArtifact, WorkSession, WorkStatus, WorkspaceImport,
     WorktreeCommandKind, WorktreeCommands, WorktreeRequest, WorktreeSettingsPatch, activity_window,
     derive_title, describe_in_zone, prompt_length_refusal,
@@ -52,7 +52,7 @@ use ot_api::{
     ChatTurnEvents, ChatTurnsPage, CheckoutFiles, ChildStarted, Conflict, ContextImage,
     ContextItemSummary, Cursor, DaemonInfo, DelegateTarget, DirectoryListing, Endpoints, FeedKind,
     FeedPage, FileSearchParams, FileSearchResult, ForgeCredentialStatus, ForgeCredentialUpdate,
-    IdMatch, IssueCredentialStatus, IssueCredentialUpdate, IssueList, IssuedAgentClient,
+    HostStats, IdMatch, IssueCredentialStatus, IssueCredentialUpdate, IssueList, IssuedAgentClient,
     IssuesStatus, LocalEndpointConfig, LocalEndpointState, LocalEndpointUpdate, LocalModelsTest,
     LoopChildren, LoopDelegated, LoopSettingsPatch, LoopStartOutcome, LoopStarted, LoopsOverview,
     McpCatalogEntry, McpDuplicates, McpImportPick, McpImportScan, McpImported, McpInstancePatch,
@@ -68,13 +68,13 @@ use ot_api::{
     ScheduledWorktreeSize, ScreenshotData, SessionActivity, SessionContext, SessionCost,
     SessionImportProgress, SessionImportRequest, SessionImportScan, SessionSettings, SessionTarget,
     SessionToolCall, SettingEntry, SkillCatalog, SkillFileComparison, SkillFolder,
-    SkillUsageDetail, SkillUsageSummary, SourceControlStatus, TerminalForeground, TerminalId,
-    TerminalScreenText, TerminalSearchResult, TerminalSummary, TextGenConfig, TextGenState,
-    TextGenTest, TextGenUpdate, TurnSettings, UsageSummary, Uuid, WakeSetting, WakeSettingUpdate,
-    WebhookRelayStatus, WebhookRelayUpdate, WorktreeCleanupEntry, WorktreeCleanupEvent,
-    WorktreeRemoval, WorktreeSettingsState, chat_page_limit, chat_turns_limit, cleanup_log_limit,
-    feed_page_limit, id_resolve_limit, item_resolve_ids, plan_page_limit, schedule_runs_limit,
-    skill_calls_limit,
+    SkillUsageDetail, SkillUsageSummary, SourceControlStatus, StorageReclaimed, StorageUsage,
+    TerminalForeground, TerminalId, TerminalScreenText, TerminalSearchResult, TerminalSummary,
+    TextGenConfig, TextGenState, TextGenTest, TextGenUpdate, TurnSettings, UpdateStatus,
+    UsageSummary, Uuid, WakeSetting, WakeSettingUpdate, WebhookRelayStatus, WebhookRelayUpdate,
+    WorktreeCleanupEntry, WorktreeCleanupEvent, WorktreeRemoval, WorktreeSettingsState,
+    chat_page_limit, chat_turns_limit, cleanup_log_limit, feed_page_limit, id_resolve_limit,
+    item_resolve_ids, plan_page_limit, schedule_runs_limit, skill_calls_limit,
 };
 use ot_api::{ChatContinuation, ContinueManifest, ContinueResult, ContinueTarget, ReceivedChat};
 use ot_api::{
@@ -515,6 +515,7 @@ impl Service {
                 });
             }
         }
+        self.add_latest_versions(&mut statuses).await;
         statuses
     }
 
@@ -1389,10 +1390,13 @@ impl Service {
 
 impl Service {
     /// Who may write the setting `key`: a local client, and for the host weights of a repository
-    /// (plan 01a2a1cb, R12) also a paired device, which holds `settings.set` only with `admin`.
+    /// (plan 01a2a1cb, R12) and the release track (plan 01a2a1c2, sent to linked machines) also a
+    /// paired device, which holds `settings.set` only with `admin`.
     fn settings_writer(&self, key: SettingKey, what: &str) -> RpcResult<()> {
         match (key, &self.caller) {
-            (SettingKey::ProjectHostWeights, Caller::Device(_)) => Ok(()),
+            (SettingKey::ProjectHostWeights | SettingKey::UpdatesTrack, Caller::Device(_)) => {
+                Ok(())
+            }
             _ => self.local_only(what),
         }
     }
@@ -1425,7 +1429,9 @@ impl OtApiServer for Service {
             .unwrap_or_else(|| Path::new("."));
         let path = self.path.info();
         Ok(DaemonInfo {
-            version: env!("CARGO_PKG_VERSION").to_owned(),
+            version: ot_api::version::version(),
+            track: ot_api::version::track(),
+            install_method: ot_api::version::install_method(),
             pid: std::process::id(),
             started_at: self.started_at,
             uptime_ms: u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX),
@@ -1556,6 +1562,125 @@ impl OtApiServer for Service {
     async fn session_import_dismiss_card(&self) -> RpcResult<()> {
         self.local_only("dismiss the import card")?;
         Ok(Service::session_import_dismiss_card(self)?)
+    }
+
+    async fn host_stats(&self) -> RpcResult<HostStats> {
+        if matches!(self.caller, Caller::Anonymous) {
+            return Err(ApiError::Forbidden("not authenticated".to_owned()).into());
+        }
+        let mut stats = Service::host_stats(self).await?;
+        // An agent reads the machine's load, not where the other runs work.
+        if matches!(self.caller, Caller::Agent { .. }) {
+            stats.runs.iter_mut().for_each(|run| run.cwd = None);
+        }
+        Ok(stats)
+    }
+
+    async fn host_subscribe(&self, pending: PendingSubscriptionSink) -> SubscriptionResult {
+        if matches!(self.caller, Caller::Anonymous) {
+            pending
+                .reject(ApiError::Forbidden("not authenticated".to_owned()))
+                .await;
+            return Ok(());
+        }
+        let sink = pending.accept().await?;
+        let mut every = tokio::time::interval(crate::host::BUSY_EVERY);
+        every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tokio::select! {
+                _ = every.tick() => {
+                    // A reading that fails is skipped: the next one may work.
+                    if let Ok(stats) = Service::host_stats(self).await {
+                        sink.send(serde_json::value::to_raw_value(&stats)?).await?;
+                    }
+                }
+                () = sink.closed() => return Ok(()),
+            }
+        }
+    }
+
+    async fn host_subscribe_notices(&self, pending: PendingSubscriptionSink) -> SubscriptionResult {
+        if matches!(self.caller, Caller::Anonymous) {
+            pending
+                .reject(ApiError::Forbidden("not authenticated".to_owned()))
+                .await;
+            return Ok(());
+        }
+        let sink = pending.accept().await?;
+        let mut changed = self.host_notices_changed();
+        // A reading now, so a client that just connected does not wait for the next idle one.
+        let _ = self.sample_host().await;
+        loop {
+            let notices = changed.borrow_and_update().clone();
+            sink.send(serde_json::value::to_raw_value(&notices)?)
+                .await?;
+            tokio::select! {
+                result = changed.changed() => if result.is_err() { return Ok(()) },
+                () = sink.closed() => return Ok(()),
+            }
+        }
+    }
+
+    async fn host_stop_run(&self, pid: u32) -> RpcResult<()> {
+        self.approver("stop an agent run")?;
+        Ok(self
+            .stop_host_run(pid, &crate::host_notices::live_owners())
+            .await?)
+    }
+
+    async fn updates_status(&self) -> RpcResult<UpdateStatus> {
+        if matches!(self.caller, Caller::Anonymous) {
+            return Err(ApiError::Forbidden("not authenticated".to_owned()).into());
+        }
+        Ok(Service::updates_status(self).await)
+    }
+
+    async fn updates_check(&self, track: Option<String>) -> RpcResult<UpdateStatus> {
+        self.approver("check for updates")?;
+        Service::updates_check(self, track).await
+    }
+
+    async fn updates_apply(&self) -> RpcResult<UpdateStatus> {
+        self.approver("install an update")?;
+        Service::updates_apply(self).await
+    }
+
+    async fn updates_subscribe(&self, pending: PendingSubscriptionSink) -> SubscriptionResult {
+        if matches!(self.caller, Caller::Anonymous) {
+            pending
+                .reject(ApiError::Forbidden("not authenticated".to_owned()))
+                .await;
+            return Ok(());
+        }
+        let sink = pending.accept().await?;
+        // Subscribe before reading, so no change between the two is lost.
+        let mut changed = self.updates_changed();
+        let first = Service::updates_status(self).await;
+        sink.send(serde_json::value::to_raw_value(&first)?).await?;
+        loop {
+            tokio::select! {
+                state = changed.recv() => {
+                    let mut status = Service::updates_status(self).await;
+                    if let Ok(state) = state {
+                        status.state = state;
+                    }
+                    sink.send(serde_json::value::to_raw_value(&status)?).await?;
+                }
+                () = sink.closed() => return Ok(()),
+            }
+        }
+    }
+
+    async fn storage_usage(&self) -> RpcResult<StorageUsage> {
+        if matches!(self.caller, Caller::Anonymous) {
+            return Err(ApiError::Forbidden("not authenticated".to_owned()).into());
+        }
+        Service::storage_usage(self).await
+    }
+
+    async fn storage_reclaim(&self) -> RpcResult<StorageReclaimed> {
+        self.local_only("reclaim storage")?;
+        Service::storage_reclaim(self).await
     }
 
     async fn wake_get(&self) -> RpcResult<WakeSetting> {
@@ -2657,6 +2782,7 @@ impl OtApiServer for Service {
         branch: Option<String>,
         driver: Option<String>,
     ) -> RpcResult<PlanRun> {
+        self.refuse_while_updating()?;
         if model.as_deref().is_some_and(blank)
             || branch.as_deref().is_some_and(blank)
             || driver.as_deref().is_some_and(blank)
@@ -2811,6 +2937,7 @@ impl OtApiServer for Service {
         auto_start_children: Option<bool>,
         branch: Option<String>,
     ) -> RpcResult<LoopStarted> {
+        self.refuse_while_updating()?;
         let request = LoopRequest {
             overrides: LoopOverrides {
                 driver,
@@ -2825,6 +2952,7 @@ impl OtApiServer for Service {
     }
 
     async fn loop_start_many(&self, plan_ids: Vec<PlanId>) -> RpcResult<Vec<LoopStartOutcome>> {
+        self.refuse_while_updating()?;
         self.start_plan_loops(plan_ids).await
     }
 
@@ -4151,6 +4279,11 @@ impl OtApiServer for Service {
         Ok(self.agent_statuses(false).await)
     }
 
+    async fn agents_update(&self, driver: String) -> RpcResult<AgentUpdateResult> {
+        self.approver("update an agent")?;
+        Ok(Service::agents_update(self, driver).await?)
+    }
+
     async fn agents_refresh(&self) -> RpcResult<Vec<AgentStatus>> {
         let path = std::sync::Arc::clone(&self.path);
         // The shell can take seconds: off the async runtime.
@@ -4799,6 +4932,7 @@ impl OtApiServer for Service {
         settings: Option<TurnSettings>,
         attachments: Option<Vec<AttachmentId>>,
     ) -> RpcResult<ChatSent> {
+        self.refuse_while_updating()?;
         let title = derive_title(&prompt);
         if title.is_empty() {
             return invalid("a prompt needs words");
