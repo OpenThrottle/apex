@@ -19,6 +19,7 @@ use tokio::time::Instant;
 
 use crate::default_browser::DefaultBrowserStatus;
 pub use crate::memory::Demo;
+use crate::welcome::CliTools;
 
 use crate::add_repository;
 use crate::agent_preview::{AgentTabsCommand, AgentTabsEvent, AgentTabsSlot, FRAME_INTERVAL};
@@ -175,6 +176,11 @@ pub struct Options {
     /// Posts scheduled-run notifications to the platform. With none the driver writes them to the
     /// log (`ot::notify`) and Settings says so; the rules are the same either way.
     pub notifier: Option<Arc<dyn Notifier>>,
+    /// Show the Welcome page when this app drives its own daemon (the desktop app).
+    pub welcome: bool,
+    /// Installs the command-line tools for the Welcome page. None leaves that step without a
+    /// button.
+    pub cli_tools: Option<Arc<dyn CliTools>>,
     /// Copies to the clipboard and opens links for `Effect::CopyText` and `Effect::OpenUrl`. With
     /// none the driver logs and drops them.
     pub platform: Option<Arc<dyn Platform>>,
@@ -219,6 +225,8 @@ impl Default for Options {
             persist_interval: Duration::from_secs(1),
             dictation: None,
             notifier: None,
+            welcome: false,
+            cli_tools: None,
             platform: None,
             default_browser: None,
             start_window: None,
@@ -320,6 +328,7 @@ pub fn spawn(source: Source, options: Options, sink: Arc<dyn ViewSink>) -> Contr
                 socket_label: socket.display().to_string(),
                 daemon_key: format!("socket:{}", socket.display()),
                 cache_label,
+                welcome: options.welcome,
                 ..AppConfig::default()
             };
             spawn_with(UnixConnector::new(socket), config, options, sink, None)
@@ -491,6 +500,11 @@ struct Shared<K: Connector> {
     clone_stream: Mutex<Option<AbortHandle>>,
     /// The embedding model download being followed.
     model_stream: Mutex<Option<AbortHandle>>,
+    updates_stream: Mutex<Option<AbortHandle>>,
+    /// The machine readings being followed, for thread details.
+    host_stream: Mutex<Option<AbortHandle>>,
+    /// The host health notices being followed.
+    host_notices_stream: Mutex<Option<AbortHandle>>,
     /// The offline queue, shared with the other windows, and its sending.
     outbox: Arc<Outbox>,
     queue_send: Mutex<Option<AbortHandle>>,
@@ -577,6 +591,9 @@ impl<K: Connector> Shared<K> {
             &self.browser_tab_stream,
             &self.clone_stream,
             &self.model_stream,
+            &self.updates_stream,
+            &self.host_stream,
+            &self.host_notices_stream,
             &self.queue_send,
         ] {
             if let Some(handle) = lock(slot).take() {
@@ -874,6 +891,100 @@ impl<K: Connector> Shared<K> {
                 });
                 if let Some(old) = lock(&self.model_stream).replace(handle.abort_handle()) {
                     old.abort();
+                }
+            }
+            Effect::SubscribeUpdates => {
+                let Some(client) = self.client() else { return };
+                let out = self.out.clone();
+                let handle = tokio::spawn(async move {
+                    match client.subscribe_updates().await {
+                        Err(failure) => {
+                            if failure.is_unreachable() {
+                                out.send(Event::Connection(ConnectionEvent::Lost {
+                                    reason: failure.message.clone(),
+                                }));
+                            }
+                        }
+                        Ok(mut statuses) => {
+                            while let Some(status) = statuses.recv().await {
+                                out.send(Event::Settings(crate::settings::Event::Updates(
+                                    crate::updates::Event::Status(status),
+                                )));
+                            }
+                            out.send(Event::Settings(crate::settings::Event::Updates(
+                                crate::updates::Event::StreamEnded,
+                            )));
+                        }
+                    }
+                });
+                if let Some(old) = lock(&self.updates_stream).replace(handle.abort_handle()) {
+                    old.abort();
+                }
+            }
+            Effect::SubscribeHost { chat, environment } => {
+                let weak = Arc::downgrade(self);
+                let handle = tokio::spawn(follow_host(weak, chat, environment));
+                if let Some(old) = lock(&self.host_stream).replace(handle.abort_handle()) {
+                    old.abort();
+                }
+            }
+            Effect::SubscribeHostNotices => {
+                let Some(client) = self.client() else { return };
+                let out = self.out.clone();
+                let handle = tokio::spawn(async move {
+                    // A lost connection is the status follow's to report.
+                    if let Ok(mut lists) = client.subscribe_host_notices().await {
+                        while let Some(notices) = lists.recv().await {
+                            out.send(Event::HostNotices(notices));
+                        }
+                    }
+                });
+                if let Some(old) = lock(&self.host_notices_stream).replace(handle.abort_handle()) {
+                    old.abort();
+                }
+            }
+            Effect::NotifyHost { id, title, body } => {
+                let notifier = self.options.notifier.as_ref();
+                if notifier.is_some_and(|notifier| notifier.app_is_focused()) {
+                    return;
+                }
+                if let Some(seat) = &self.options.window
+                    && !seat.claim_notification(&id)
+                {
+                    return;
+                }
+                let notification = Notification {
+                    id,
+                    title,
+                    body,
+                    chat_id: None,
+                };
+                match notifier {
+                    Some(notifier) => notifier.notify(notification),
+                    None => LogNotifier.notify(notification),
+                }
+            }
+            Effect::UnsubscribeHost => {
+                if let Some(handle) = lock(&self.host_stream).take() {
+                    handle.abort();
+                }
+            }
+            Effect::NotifyUpdate { version } => {
+                // Every window's app sees the update become ready: one posts it.
+                if let Some(seat) = &self.options.window
+                    && !seat.claim_notification(&format!("update-{version}"))
+                {
+                    return;
+                }
+                let notification = Notification {
+                    id: format!("update-{version}"),
+                    title: "Update ready".to_owned(),
+                    body: format!("OpenThrottle {version} is ready to install."),
+                    chat_id: None,
+                };
+                match &self.options.notifier {
+                    Some(notifier) => notifier.notify(notification),
+                    None => LogNotifier.notify(notification),
                 }
             }
             Effect::UnsubscribeClone => {
@@ -1305,6 +1416,16 @@ impl<K: Connector> Shared<K> {
                 match &self.options.notifier {
                     Some(notifier) => notifier.notify(notification),
                     None => LogNotifier.notify(notification),
+                }
+            }
+            Effect::InstallCliTools => {
+                if let Some(tools) = self.options.cli_tools.clone() {
+                    let out = self.out.clone();
+                    tokio::task::spawn_blocking(move || {
+                        out.send(Event::Welcome(crate::welcome::Event::ToolsInstalled(
+                            tools.install(),
+                        )));
+                    });
                 }
             }
             Effect::ToastTimer {
@@ -2084,6 +2205,43 @@ async fn follow_environment<K: Connector>(shared: Weak<Shared<K>>, at: usize) {
     }
 }
 
+/// Follow the readings of the machine that holds `chat` until aborted. A machine that does not
+/// answer, or whose stream ends, is asked again: its readings are cleared meanwhile.
+async fn follow_host<K: Connector>(
+    shared: Weak<Shared<K>>,
+    chat: ChatId,
+    environment: Option<String>,
+) {
+    loop {
+        let Some(strong) = shared.upgrade() else {
+            return;
+        };
+        let (client, out) = (strong.client_for(Some(chat)), strong.out.clone());
+        drop(strong);
+        let send = |stats| {
+            out.send(Event::HostStats {
+                environment: environment.clone(),
+                stats,
+            });
+        };
+        if let Some(client) = client
+            && let Ok(mut readings) = client.subscribe_host().await
+        {
+            while let Some(stats) = readings.recv().await {
+                send(Some(stats));
+            }
+            send(None);
+        }
+        if out.0.is_closed() {
+            return;
+        }
+        tokio::time::sleep(HOST_RETRY).await;
+    }
+}
+
+/// How long to wait before asking a machine for its readings again.
+const HOST_RETRY: Duration = Duration::from_secs(10);
+
 /// The R8 sentence, said of the environment `name` and not "your computer".
 fn in_words_of(words: &str, name: &str) -> String {
     words
@@ -2381,6 +2539,7 @@ async fn run<K: Connector>(
     config.default_browser = options.default_browser;
     config.notifications_available = true;
     config.notifications_log_only = options.notifier.is_none();
+    config.cli_tools = options.cli_tools.is_some();
     let cache_dir = options.cache_dir.clone();
     let persist_interval = options.persist_interval;
     let cached = cache_dir.as_deref().and_then(cache::load);
@@ -2454,6 +2613,9 @@ async fn run<K: Connector>(
         terminal_output_stream: Mutex::new(None),
         clone_stream: Mutex::new(None),
         model_stream: Mutex::new(None),
+        updates_stream: Mutex::new(None),
+        host_stream: Mutex::new(None),
+        host_notices_stream: Mutex::new(None),
         outbox,
         queue_send: Mutex::new(None),
         reconnecting: AtomicBool::new(false),

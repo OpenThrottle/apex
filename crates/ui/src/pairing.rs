@@ -515,7 +515,7 @@ fn preset_id(preset: DevicePreset) -> &'static str {
 }
 
 #[component]
-fn PairingCode(pairing: PairingView) -> Element {
+pub(crate) fn PairingCode(pairing: PairingView) -> Element {
     let svg = qr_svg(&pairing.payload);
     rsx! {
         div { class: "pairing",

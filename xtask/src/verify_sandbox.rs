@@ -58,6 +58,9 @@ pub(crate) struct Sandbox {
     /// The daemon comes back from a stop with no forge sign-in (the fake forge answers as a
     /// signed-out one), as when a Mac was never logged in to GitHub.
     pub(crate) signed_out_on_restart: bool,
+    /// A restarted daemon finds only a stub Cline CLI and no sign-ins: agents both installed and
+    /// missing, and no account of the user\'s in a shot (the `welcome` scenario).
+    pub(crate) stub_agents_on_restart: bool,
     /// The worktree to start the `real-subagents` scenario's real-agent thread from, once the app
     /// takes its `shot:start` (None for every other scenario).
     pub(crate) real_chat_from: Option<PathBuf>,
@@ -91,7 +94,14 @@ impl Sandbox {
         }
         fs::create_dir_all(dir.join("data")).context("creating the studio sandbox")?;
         let socket = dir.join("data/otd.sock");
-        let mut daemon = launch(&binaries.otd, &dir, &socket, false)?;
+        // Its own stub folder: `launch` looks for `agent-bin` in the daemon's folder.
+        let mut daemon = launch(
+            &binaries.otd,
+            &dir,
+            &socket,
+            false,
+            self.stub_agents_on_restart,
+        )?;
         let linked = (|| -> anyhow::Result<()> {
             {
                 let output = Command::new(&binaries.ot)
@@ -130,6 +140,7 @@ impl Sandbox {
                 &self.dir,
                 &self.socket,
                 self.signed_out_on_restart,
+                self.stub_agents_on_restart,
             )?);
         }
         Ok(())
@@ -181,7 +192,7 @@ pub(crate) fn start(binaries: &Binaries, fresh: bool, queued: bool) -> anyhow::R
     // The agents' past sessions Settings › Import lists: seeded in the same home, never the user's
     // own (plan 01a29eb2).
     session_sources(&dir.join("import-home"), &dir, &repo)?;
-    let mut daemon = launch(&binaries.otd, &dir, &socket, false)?;
+    let mut daemon = launch(&binaries.otd, &dir, &socket, false, false)?;
     match seed(&binaries.ot, &socket, &repo, &dir.join("browser"), queued) {
         Ok(seeded) => Ok(Sandbox {
             dir,
@@ -190,6 +201,7 @@ pub(crate) fn start(binaries: &Binaries, fresh: bool, queued: bool) -> anyhow::R
             otd: binaries.otd.clone(),
             daemon: Some(daemon),
             signed_out_on_restart: false,
+            stub_agents_on_restart: false,
             real_chat_from: None,
             studio: None,
         }),
@@ -202,11 +214,45 @@ pub(crate) fn start(binaries: &Binaries, fresh: bool, queued: bool) -> anyhow::R
 }
 
 /// Start the sandbox's daemon and wait until its socket answers.
-fn launch(otd: &Path, dir: &Path, socket: &Path, signed_out: bool) -> anyhow::Result<Child> {
+fn launch(
+    otd: &Path,
+    dir: &Path,
+    socket: &Path,
+    signed_out: bool,
+    stub_agents: bool,
+) -> anyhow::Result<Child> {
     let model_dir = dir.join("data/model");
     let model_dir = model_dir.to_string_lossy();
     let import_home = dir.join("import-home");
     let import_home = import_home.to_string_lossy();
+    let path = format!("{}:/usr/bin:/bin", dir.join("agent-bin").display());
+    let mut env: Vec<(&str, &str)> = Vec::new();
+    // The fake forge answers every pull request call as "not signed in".
+    if signed_out {
+        env.push(("OT_FAKE_ISSUES_UNREACHABLE", "1"));
+    }
+    let no_agent = dir.join("no-agent");
+    let no_agent = no_agent.to_string_lossy();
+    if stub_agents {
+        env.push(("PATH", &path));
+        env.push(("HOME", &import_home));
+        // A CLI in a Homebrew folder is found past PATH and HOME: name a file that is not there,
+        // so no scenario can update one of the user's own.
+        for var in [
+            "OT_AGY_BIN",
+            "OT_CLAUDE_BIN",
+            "OT_CODEX_BIN",
+            "OT_COPILOT_BIN",
+            "OT_CURSOR_BIN",
+            "OT_GOOSE_BIN",
+            "OT_GROK_BIN",
+            "OT_HERMES_BIN",
+            "OT_OPENCODE_BIN",
+            "OT_PI_BIN",
+        ] {
+            env.push((var, &no_agent));
+        }
+    }
     // The model folder stays in the sandbox: the default is under `~/.openthrottle`.
     start_daemon(
         otd,
@@ -229,12 +275,7 @@ fn launch(otd: &Path, dir: &Path, socket: &Path, signed_out: bool) -> anyhow::Re
             "--session-import-pause-ms",
             "700",
         ],
-        // The fake forge answers every pull request call as "not signed in".
-        if signed_out {
-            &[("OT_FAKE_ISSUES_UNREACHABLE", "1")]
-        } else {
-            &[]
-        },
+        &env,
         true,
     )
 }

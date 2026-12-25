@@ -134,7 +134,7 @@ const input = (input) => send({ input });
 // it changes: a native webview over the area follows it, and hides while it would cover a
 // popover, a sheet, a menu or the commander.
 const OVERLAYS = '[role=dialog],[role=alertdialog],[role=menu],.popover,.composer-popover,.cmd-overlay,'
-  + '.menu-backdrop,.drawer-backdrop,.modal-overlay,.modal-backdrop,.more-sheet,.view-sheet';
+  + '.menu-backdrop,.drawer-backdrop,.modal-overlay,.modal-backdrop,.more-sheet,.view-sheet,.welcome';
 let lastPlace = '';
 const place = () => {
   if (!view.isConnected) return;

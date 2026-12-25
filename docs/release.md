@@ -3,7 +3,7 @@
 ADR-19 sets the shape: macOS ships as a notarized Developer ID DMG, iOS through TestFlight, no App
 Store. Since 2026-12-07 (plan 9be2c046, overriding ADR-22) both ship the Dioxus
 app as **OpenThrottle**; the frozen SwiftUI app ships as **OpenThrottle Beta**, a window with no daemon of
-its own. In-app updates are not built yet. `.github/workflows/release.yml` releases only OpenThrottle
+its own. `otd` updates the app itself (see *How an install updates*). `.github/workflows/release.yml` releases only OpenThrottle
 (`package-dioxus` and `package-dioxus-mobile --upload`); Beta is no longer released, and
 `package-macos` and `package-ios` remain for building it locally.
 
@@ -114,7 +114,7 @@ v1 shares stay.
 
 ## Cutting a release
 
-**Every merge to main that touches code publishes a patch release.** Nothing is run by hand.
+**Every merge to main that touches code publishes a patch release, as a Nightly prerelease** (see "Tracks" below; `promote.yml` makes one Stable). Nothing is run by hand.
 `.github/workflows/release.yml` starts on the push, picks the version, builds, and publishes.
 
 - **Version:** a patch bump of the highest `vX.Y.Z` tag (`v0.1.0` becomes `v0.1.1`). Prerelease and
@@ -274,10 +274,119 @@ same checks first.
 | `APPLE_API_KEY_P8` | yes | The full text of `AuthKey_<id>.p8` (downloadable once). Used for notarization and the TestFlight upload |
 | `IOS_PROVISIONING_PROFILE_BASE64` | yes | `base64 -i profile.mobileprovision`, an App Store distribution profile for `ai.openthrottle.apex.dioxus`. The iOS step is skipped while this is unset |
 | `IOS_SIGNING_IDENTITY` | yes | e.g. `Apple Distribution: Name (TEAMID)` |
+| `OT_UPDATE_SIGNING_KEY` | no | The text of the minisign secret key that signs `SHA256SUMS` (see "Update signing key"). A release fails without it |
 | `HOMEBREW_TAP_TOKEN` | no | A fine-grained GitHub token for `OpenThrottle/homebrew-tap` only, with Contents read and write. It expires: renew it, or cask updates stop |
 
 The API key needs the App Manager role or higher for TestFlight uploads. Register the bundle id
 `ai.openthrottle.apex.dioxus` and create the app record in App Store Connect once, by hand.
+
+## Tracks, promotion and the update signing key
+
+### Tracks
+
+Every merge to main is published as a **prerelease**: that is the **Nightly** track. A release is
+**Stable** once someone promotes it. Nightly builds are stamped `OT_TRACK=nightly` (with `OT_VERSION`),
+but promotion does not rebuild: a promoted build is the same binaries, so its stamp still says
+`nightly`. **The updater decides by the feed, not by the stamp**: a release is Stable if GitHub lists it
+as a non-prerelease, and an install follows the track its user chose in settings. Treat the stamped
+track as the track the build was made on, nothing more. `release.json`'s `track` is stamped the same way.
+
+### Promote a release
+
+```bash
+gh workflow run promote.yml -f tag=v0.1.7
+```
+
+`promote.yml` checks the release is published and has its DMG, `release.json`, `SHA256SUMS` and
+`SHA256SUMS.sig`, clears the prerelease flag and marks it latest, then calls `homebrew.yml`, which bumps
+the cask (the cask only ever sees Stable releases: `homebrew.yml` skips prereleases). Promoting by hand
+on the Releases page also works: `homebrew.yml` runs on the `released` event.
+
+### What each release holds
+
+The DMG (and its `.sha256` and the unversioned copy), `ot-cli-<v>-<os>-<arch>.tar.gz` (`otd`, `ot` and
+`ot-mcp`; macOS arm64 today, the Linux, Windows and Intel jobs add theirs), `release.json` (version,
+track, notes, and each platform's asset names and sizes), `SHA256SUMS` (over the DMG, tarball and
+`release.json`), `SHA256SUMS.sig`, a minisign signature of `SHA256SUMS`, and `install.sh` and
+`install.ps1`. `.github/scripts/release-assets.sh`
+makes them. To check a release against the committed key:
+
+```bash
+gh release download v0.1.7 --dir /tmp/rel && .github/scripts/verify-release.sh /tmp/rel   # needs minisign
+```
+
+### Update signing key
+
+The public key is `keys/update.pub`; the updater compiles it in. The private half is the
+repository secret `OT_UPDATE_SIGNING_KEY`, the full text of a minisign secret key file made without a
+password. **Setting the secret is a manual step:**
+
+```bash
+minisign -G -W -p keys/update.pub -s update.key    # -f to replace an existing pair
+gh secret set OT_UPDATE_SIGNING_KEY < update.key && shred -u update.key   # rm -P on macOS
+```
+
+**Rotation:** an updater only trusts the key it was built with, so rotate in two releases. Release N
+ships the new public key in the app (still signed with the old key). Once the installs have updated to
+N, change the secret to the new key and commit the matching `update.pub`; releases signed with the new
+key then verify. If the key leaks, do the same at once and tell users to update by hand, since an
+attacker holding the old key can sign for installs that still trust it.
+
+## One-line install
+
+`scripts/install/install.sh` (macOS and Linux) and `install.ps1` (Windows) are attached to every
+release, so these always run the newest Stable release's copy:
+
+```bash
+curl -fsSL https://github.com/OpenThrottle/apex/releases/latest/download/install.sh | sh
+curl -fsSL https://github.com/OpenThrottle/apex/releases/latest/download/install.sh | sh -s -- --nightly
+```
+
+```powershell
+irm https://github.com/OpenThrottle/apex/releases/latest/download/install.ps1 | iex
+```
+
+The script reads the releases feed for the track (`--nightly`, else Stable), downloads
+`ot-cli-<v>-<os>-<arch>.tar.gz`, checks it against `SHA256SUMS` (and the signature, when a minisign
+2.0 or later is on PATH) and installs `otd`, `ot` and `ot-mcp` into `~/.local/bin`, or `<prefix>/bin`
+with `--prefix`. It writes `~/.openthrottle/apex/install-method`, so `otd` updates the install itself.
+`--uninstall` (with the same `--prefix`) removes the binaries and the marker, never your data. As root
+it needs `--prefix`. Only macOS arm64 has a tarball today: elsewhere the script says so and installs
+nothing. The scripts embed `keys/update.pub`, so a key rotation changes them too.
+`cargo nextest run --workspace -E 'package(xtask)'` runs `install.sh` against a fake release
+(`OT_INSTALL_RELEASE_DIR`).
+
+## How an install updates
+
+`otd` owns updates (crate `ot-update` reads and checks the feed; `ot-service`'s `updates.rs` drives it).
+Settings `updates.track` (`stable`, the default, or `nightly`) and `updates.checkAutomatically` (on) choose
+what it follows. It checks 20 s after it starts and every 6 hours, from the GitHub Releases feed, and
+downloads in the background once a newer release is on the track. `updates.status` reads where it stands,
+`updates.subscribe` follows it, `updates.check` reads the feed now (`ot update`, `--track` to switch;
+an explicit track also offers an older release, Nightly to Stable) and `updates.apply` installs
+(`ot update apply`). The states are `UpToDate`, `Available`, `Downloading`, `Ready`, `Installing` and
+`Failed`. The download's SHA-256 and the signature on `SHA256SUMS` are checked before it is kept.
+
+How an install was made (`system.info`'s `installMethod`) decides what apply does:
+
+| Install | Apply |
+| --- | --- |
+| `dmg` (macOS) | Mounts the DMG, checks the new `OpenThrottle.app` with `codesign --verify --deep --strict` and that its Team ID is the running bundle's, copies it beside the installed one as `.OpenThrottle.app.update`, then starts `ot update finish` detached |
+| `homebrew` | Runs `brew upgrade --cask openthrottle` (found on otd's PATH), its output as the progress line, then the helper reopens the app |
+| `script` | Unpacks the CLI tarball and has the helper replace `otd`, `ot` and `ot-mcp` in place |
+| winget, Scoop, Nix, a Linux package | `Failed`: "Updated by <manager>: run <command>". No file is touched |
+| a source build, anything else | `Failed`; nothing is touched |
+
+Before otd quits it refuses new chat turns and plan runs ("installing an update"). Turns that are running are
+left `Running`: the next otd start settles them Interrupted and continues each in its own session
+(`chat.continueAfterRestart`), and a plan run stops at the safe point it already resumes from.
+
+`ot update finish` is a copy of `ot` (`<data>/updates/ot-finish`), so it survives the swap. It waits for otd to
+exit, asks the app to quit, renames the installed bundle to `.OpenThrottle.app.old` and the staged one into
+place, opens the app (which re-registers the login item when it sees its bundle was replaced, see the launch
+constraint note in `xtask/src/package.rs`) and waits up to 60 s for the new otd to answer with the new
+version. If it does not, or the rename fails part way, it puts the old bundle back and opens it. The old one
+is deleted only after the new otd answers.
 
 ## Homebrew
 
@@ -294,7 +403,7 @@ guarantee does not hold, so a `notarized` job on `macos-26` runs only for that e
 notarization ticket (`stapler validate`) and that Gatekeeper accepts the DMG (`spctl`), and `cask` waits
 for it. Creating the draft does nothing, since a draft cannot be downloaded.
 
-- A release marked as a prerelease is skipped. Any other tag must be exactly `v<major>.<minor>.<patch>`.
+- A release marked as a prerelease (every Nightly) is skipped until `promote.yml` promotes it. Any other tag must be exactly `v<major>.<minor>.<patch>`.
 - A cask that already has a newer version is left alone, so an old release published late is harmless.
 - While the tap has no cask, the run ends with a warning that gives the version and checksum to add.
 - If the run fails, fix the cause and re-run it from the Actions tab; it is safe to repeat. To run it
@@ -432,4 +541,5 @@ Rolling back is `wrangler rollback`; the devices fall back to their other routes
 - iOS `altool --upload-app` is the upload path; Apple has deprecated it in favour of `iTMSTransporter`,
   but it still accepts API keys.
 - The release workflow's iOS and TestFlight step has never run: the iOS secrets are not set.
-- No in-app updates (ADR-19: after the first release).
+- In-app updates are built for macOS DMG, Homebrew and script installs. Not yet run against a real
+  Nightly-to-Nightly release; the Settings page for the track and the app's Update button are separate tasks.

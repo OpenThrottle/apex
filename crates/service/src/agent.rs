@@ -61,6 +61,8 @@ pub(crate) const AGENT_READ: &[&str] = &[
     "usage.skills",
     // Finished loop tasks' cost, turns and gate outcome (plan 01a28f12), aggregated only.
     "usage.taskOutcomes",
+    // The machine's load, for `get_machine_load`; the runs' folders are withheld from agents.
+    "host.stats",
     "chat.count",
     "chat.counts",
     "chat.get",
@@ -216,6 +218,11 @@ pub(crate) const AGENT_DENIED: &[&str] = &[
     // token and the offers of linked machines to a device (R3).
     "device.setScopes",
     "device.mint",
+    "host.stopRun",
+    "host.subscribe",
+    "host.subscribeNotices",
+    "host.unsubscribe",
+    "host.unsubscribeNotices",
     "machines.offers",
     "machines.acceptOffers",
     "machines.declineOffers",
@@ -266,6 +273,7 @@ pub(crate) const AGENT_DENIED: &[&str] = &[
     "agentClient.setTier",
     "agents.list",
     "agents.refresh",
+    "agents.update",
     // Chat images are the user's composer's (plan b8f7f54e).
     "attachment.get",
     "attachment.read",
@@ -274,6 +282,13 @@ pub(crate) const AGENT_DENIED: &[&str] = &[
     "attachment.uploadCancel",
     "attachment.uploadChunk",
     "attachment.uploadFinish",
+    "storage.reclaim",
+    "storage.usage",
+    "updates.apply",
+    "updates.check",
+    "updates.status",
+    "updates.subscribe",
+    "updates.unsubscribe",
     // Drawing a kept visual is the apps'; an agent only records one (`visual.record`).
     "visual.get",
     // Watching an agent's tabs is the user's (plan 01a27bad).
@@ -705,6 +720,11 @@ pub(crate) const AGENT_DENIED: &[&str] = &[
 
 /// `read`: list and read everything. Every device has it.
 pub(crate) const DEVICE_READ: &[&str] = &[
+    "host.stats",
+    "host.subscribe",
+    "host.subscribeNotices",
+    "host.unsubscribe",
+    "host.unsubscribeNotices",
     "pullRequests.access",
     "pullRequests.capabilities",
     "pullRequests.drafts",
@@ -734,6 +754,7 @@ pub(crate) const DEVICE_READ: &[&str] = &[
     "model.unsubscribeFetch",
     "repository.unsubscribeClone",
     "scheduling.unsubscribeList",
+    "storage.usage",
     "task.unsubscribeStatus",
     "actions.get",
     "actions.list",
@@ -894,6 +915,9 @@ pub(crate) const DEVICE_READ: &[&str] = &[
     "task.subscribeStatus",
     "taskReview.get",
     "textgen.get",
+    "updates.status",
+    "updates.subscribe",
+    "updates.unsubscribe",
     "usage.skill",
     "usage.skillCalls",
     "usage.skills",
@@ -1284,10 +1308,15 @@ pub(crate) const DEVICE_ADMIN: &[&str] = &[
     "settings.worktrees.reset",
     "settings.worktrees.set",
     "skills.setHidden",
+    "agents.update",
+    "host.stopRun",
+    "storage.reclaim",
     "system.shutdown",
     "textgen.draftIssue",
     "textgen.set",
     "textgen.test",
+    "updates.apply",
+    "updates.check",
     "wake.set",
     "worktree.approveCommand",
     "worktree.revokeCommand",

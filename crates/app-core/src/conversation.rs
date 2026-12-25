@@ -821,7 +821,8 @@ pub struct TurnView {
     /// message to the agent. `prompt` holds its text ("Rewound to before turn 3"), `items` is
     /// empty, and `rewind_label` is "Undo this rewind".
     pub is_rewind_marker: bool,
-    /// Set on a goal turn, to mark its prompt as not typed by the user.
+    /// Set on a goal turn, or on the turn otd sent after a restart ("Resumed after restart"), to
+    /// mark its prompt as not typed by the user.
     pub goal_label: Option<String>,
     /// The footer under the message: when it was sent ("11:40 AM", with the day when it was not
     /// today), then "Rewind to here" and "Copy". Quiet until the message is hovered or focused.
@@ -5177,7 +5178,10 @@ impl ConversationScreen {
             created_at_ms: turn.created_at.0,
             divider: None,
             is_rewind_marker: marker,
-            goal_label: turn.goal_step.map(goal::turn_label),
+            goal_label: turn.goal_step.map(goal::turn_label).or_else(|| {
+                (turn.app_sent && turn.prompt == ot_client::domain::RESTART_RESUME_PROMPT)
+                    .then(|| "Resumed after restart".to_owned())
+            }),
             edit_label: if marker || turn.app_sent || self.is_compaction_turn(turn.seq) {
                 String::new()
             } else {

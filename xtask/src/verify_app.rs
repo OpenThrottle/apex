@@ -482,7 +482,7 @@ const SCENARIOS: &[Scenario] = &[
                  chat:{limitchat},sleep:2500,usagelimit:cancel,sleep:2500,shot:resume-cancelled,\
                  chat:{unknownlimitchat},sleep:3000,shot:limit-unknown,\
                  usagelimit:resumenow,sleep:5000,shot:resumed-now,\
-                 tab:settings,sleep:1500,settingspage:15,sleep:2500,shot:settings-threads,\
+                 tab:settings,sleep:1500,settingspage:16,sleep:2500,shot:settings-threads,\
                  autoresume,sleep:2000,shot:settings-threads-on,\
                  chat:{unknownlimitchat},sleep:2500,send:scripted-limit 120,sleep:6000,shot:auto-resume",
     },
@@ -560,6 +560,66 @@ const SCENARIOS: &[Scenario] = &[
                  schedrepo:fixture,sleep:800,schedwebhook:github,sleep:1500,reveal:.wh-preview,sleep:800,shot:editor,schedsave:now,sleep:3500,reveal:#schedule-name,sleep:500,shot:after-save,reveal:.wh-reveal,sleep:800,shot:created,\
                  schedwebhook:done,sleep:2500,shot:detail,schedtab:deliveries,sleep:1500,shot:deliveries,\
                  tab:settings,sleep:1500,settingspage:15,sleep:2500,shot:settings-relay",
+    },
+    Scenario {
+        name: "welcome",
+        about: "The Welcome page as a new data folder shows it: the agents, the projects step with past sessions, the command-line tools installed into the sandbox, the pairing code, then Finish",
+        open_task: false,
+        open_plan: false,
+        window: Some("1100x900"),
+        remote: false,
+        bundled: false,
+        script: "sleep:5000,shot:agents,welcomenext,sleep:3000,shot:projects,welcomenext,sleep:1500,welcomeinstall,sleep:3000,shot:tools,welcomenext,sleep:2500,welcomepair,sleep:4000,shot:phone,welcomenext,sleep:2000,shot:finished",
+    },
+    Scenario {
+        name: "storage-reclaim",
+        about: "Settings › Storage: the database, WAL, snapshot, attachment and worktree sizes, then Reclaim pressed and its result",
+        open_task: false,
+        open_plan: false,
+        window: None,
+        remote: false,
+        bundled: false,
+        script: "tab:settings,sleep:1500,settingspage:19,sleep:1500,shot:storage,reclaimstorage,sleep:2000,shot:storage-reclaimed",
+    },
+    Scenario {
+        name: "host-notice",
+        about: "a low-disk notice (the sandbox's threshold set to 100% free): its toast with Reclaim and Open Storage, then Settings › Storage",
+        open_task: false,
+        open_plan: false,
+        window: None,
+        remote: false,
+        bundled: false,
+        script: "sleep:4000,shot:notice,tab:settings,sleep:1500,settingspage:19,sleep:2000,shot:storage",
+    },
+    Scenario {
+        name: "agents-update",
+        about: "Settings › Agents: each agent CLI's version, how it was installed and its update line, an Update button where apex knows the command and the way to update where it does not",
+        open_task: false,
+        open_plan: false,
+        window: None,
+        remote: false,
+        bundled: false,
+        script: "tab:settings,sleep:1500,settingspage:6,sleep:4000,shot:agents",
+    },
+    Scenario {
+        name: "updates",
+        about: "Settings › Updates: the app and otd versions, the track picker, the update card, Nightly picked (which re-checks) and Check now",
+        open_task: false,
+        open_plan: false,
+        window: None,
+        remote: false,
+        bundled: false,
+        script: "tab:settings,sleep:1500,settingspage:20,sleep:1500,shot:updates,updatetrack:nightly,sleep:2500,shot:updates-nightly,checkupdates,sleep:2500,shot:updates-checked",
+    },
+    Scenario {
+        name: "update-everything",
+        about: "Settings › Updates with a linked machine (`studio`) and one nothing answers on (`attic`): Nightly picked (sent to `studio`, `attic` marked as not reached), then Update everything with a line and its state for this computer, each agent CLI and each linked machine",
+        open_task: false,
+        open_plan: false,
+        window: Some("1200x1000"),
+        remote: false,
+        bundled: false,
+        script: "tab:settings,sleep:1500,settingspage:20,sleep:1500,updatetrack:nightly,sleep:5000,reveal:[data-row=update-everything],sleep:500,shot:track-sent,updateeverything,sleep:20000,reveal:[data-row=update-everything],sleep:500,shot:updated-everything,reveal:[data-key=this],sleep:500,shot:this-computer",
     },
     Scenario {
         name: "title-style",
@@ -2088,7 +2148,19 @@ const SCENARIOS: &[Scenario] = &[
                  detailsmenu,sleep:500,shot:show-in-details-menu,detailsitem:5,detailsitem:6,sleep:800,\
                  shot:context-started-hidden,tab:chats,sleep:1000,newwindow,inwindow:2,sleep:2500,\
                  window:1400x1000,tab:chats,sleep:2000,chat:Fixture thread,sleep:3000,shot:other-window,detailsmenu,sleep:500,\
-                 detailsitem:1,detailsitem:2,detailsitem:3,detailsitem:4,detailsitem:7,detailsitem:8,detailsitem:9,detailsitem:10,detailsitem:11,detailsitem:12,detailsitem:13,sleep:800,shot:every-row-hidden,detailsitem:14,sleep:800,shot:reset-to-default",
+                 detailsitem:1,detailsitem:2,detailsitem:3,detailsitem:4,detailsitem:7,detailsitem:8,detailsitem:9,detailsitem:10,detailsitem:11,detailsitem:12,detailsitem:13,detailsitem:14,sleep:800,shot:every-row-hidden,detailsitem:15,sleep:800,shot:reset-to-default",
+    },
+    Scenario {
+        name: "machine-stats",
+        about: "thread details' Machine section: CPU, memory and its pressure, load and each disk with the data-folder and worktree disks marked, read again while it is open",
+        open_task: false,
+        open_plan: false,
+        window: Some("1400x1000"),
+        remote: false,
+        bundled: false,
+        script: "tab:chats,sleep:1500,chat:Fixture thread,sleep:3500,detailsmenu,sleep:500,\
+                 detailsitem:2,detailsitem:3,detailsitem:4,detailsitem:5,detailsitem:6,detailsitem:7,detailsitem:8,\
+                 detailsitem:13,detailsmenu,sleep:1500,shot:machine,sleep:12000,shot:machine-later",
     },
     Scenario {
         name: "side-chat",
@@ -3171,8 +3243,43 @@ fn drive(
         sandbox.link_studio(&verify_sandbox::binaries(root, false)?)?;
         sandbox.signed_out_on_restart = true;
     }
+    if scenario.name == "update-everything" {
+        // Stub agents only, on both daemons: the button must never update the user's own CLIs.
+        stub_agent(&sandbox.dir.join("agent-bin"))?;
+        sandbox.stub_agents_on_restart = true;
+        sandbox.stop_daemon();
+        sandbox.start_daemon()?;
+        sandbox.link_studio(&verify_sandbox::binaries(root, false)?)?;
+        unreachable_machine(&sandbox.dir.join("machines"))?;
+    }
     if scenario.name == "composer-mentions" {
         unreachable_machine(&sandbox.dir.join("machines"))?;
+    }
+    if scenario.name == "welcome" {
+        // Undo the seed: this scenario starts as a new data folder does.
+        workspace::run(
+            Command::new(&verify_sandbox::binaries(root, false)?.ot)
+                .args(["settings", "clear", "app.welcomeDone", "--socket"])
+                .arg(&sandbox.socket),
+        )?;
+        stub_agent(&sandbox.dir.join("agent-bin"))?;
+        sandbox.stub_agents_on_restart = true;
+        sandbox.stop_daemon();
+        sandbox.start_daemon()?;
+    }
+    if scenario.name == "host-notice" {
+        // No disk has this share free, so the notice is up as soon as the app asks.
+        workspace::run(
+            Command::new(&verify_sandbox::binaries(root, false)?.ot)
+                .args([
+                    "settings",
+                    "set",
+                    "host.noticeThresholds",
+                    r#"{"diskFreePercent":100}"#,
+                    "--socket",
+                ])
+                .arg(&sandbox.socket),
+        )?;
     }
     let Seeded { plan, task, .. } = &sandbox.seeded;
 
@@ -3191,6 +3298,10 @@ fn drive(
         .stderr(log);
     if scenario.name == "file-download" {
         launch.env("OT_APP_SAVE_DIR", sandbox.dir.join("saved"));
+    }
+    if scenario.name == "welcome" {
+        // Never the user's own PATH folders or agent configuration.
+        launch.env("OT_APP_CLI_DIR", sandbox.dir.join("cli-bin"));
     }
     if let Some(size) = scenario.window {
         launch.env("OT_APP_WINDOW_SIZE", size);
@@ -3356,6 +3467,16 @@ fn capture(pid: u32, helper: &Path, file: &Path) -> anyhow::Result<()> {
     if fs::metadata(file).map_or(true, |meta| meta.len() == 0) {
         bail!("screencapture wrote no image to {}", file.display());
     }
+    Ok(())
+}
+
+/// A `cline` that only says its version, for the `welcome` scenario's one installed agent.
+fn stub_agent(bin: &Path) -> anyhow::Result<()> {
+    use std::os::unix::fs::PermissionsExt as _;
+    fs::create_dir_all(bin)?;
+    let stub = bin.join("cline");
+    fs::write(&stub, "#!/bin/sh\necho 3.0.0\n")?;
+    fs::set_permissions(&stub, fs::Permissions::from_mode(0o755))?;
     Ok(())
 }
 

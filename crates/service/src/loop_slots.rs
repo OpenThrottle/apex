@@ -34,10 +34,29 @@ impl Service {
         }
     }
 
-    /// After a settings write: refresh the slots when it was `loops.maxConcurrent`.
+    /// Hand `agents.niceness` to what starts agents and gate commands.
+    pub(crate) async fn refresh_agent_niceness(&self) {
+        match self
+            .store
+            .resolve_setting(SettingKey::AgentsNiceness, None)
+            .await
+        {
+            Ok(resolved) => {
+                if let Some(niceness) = resolved.value.as_u64().and_then(|n| u8::try_from(n).ok()) {
+                    ot_agents::priority::set_niceness(niceness);
+                }
+            }
+            Err(err) => tracing::warn!(%err, "could not read how agents yield to otd"),
+        }
+    }
+
+    /// After a settings write: apply it where `otd` holds it in memory.
     pub(crate) async fn on_setting_changed(&self, key: SettingKey) {
         if key == SettingKey::LoopsMaxConcurrent {
             self.refresh_loop_slots().await;
+        }
+        if key == SettingKey::AgentsNiceness {
+            self.refresh_agent_niceness().await;
         }
     }
 }

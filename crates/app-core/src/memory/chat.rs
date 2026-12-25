@@ -1840,6 +1840,12 @@ impl MemoryDaemon {
                 override_env: Some("OT_CLAUDE_BIN".to_owned()),
                 install: None,
                 unavailable: None,
+                install_method: Some(ot_client::domain::AgentInstallMethod {
+                    kind: ot_client::domain::AgentInstallKind::Native,
+                    package: None,
+                }),
+                update_command: Some("claude update".to_owned()),
+                latest_version: Some("2.1.9".to_owned()),
             },
             AgentStatus {
                 id: "codex".to_owned(),
@@ -1852,6 +1858,12 @@ impl MemoryDaemon {
                 override_env: Some("OT_CODEX_BIN".to_owned()),
                 install: None,
                 unavailable: None,
+                install_method: Some(ot_client::domain::AgentInstallMethod {
+                    kind: ot_client::domain::AgentInstallKind::Unknown,
+                    package: None,
+                }),
+                update_command: None,
+                latest_version: None,
             },
             AgentStatus {
                 id: "antigravity".to_owned(),
@@ -1867,6 +1879,9 @@ impl MemoryDaemon {
                     commands: vec!["curl -fsSL https://antigravity.google/cli | bash".to_owned()],
                 }),
                 unavailable: None,
+                install_method: None,
+                update_command: None,
+                latest_version: None,
             },
             AgentStatus {
                 id: "local".to_owned(),
@@ -1879,6 +1894,9 @@ impl MemoryDaemon {
                 override_env: None,
                 install: None,
                 unavailable: self.local_models_unavailable(),
+                install_method: None,
+                update_command: None,
+                latest_version: None,
             },
         ]
     }

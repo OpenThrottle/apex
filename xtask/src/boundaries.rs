@@ -78,6 +78,11 @@ pub(crate) const LAYERS: &[(&str, &[&str])] = &[
     // only when asked and only for the sites asked for. A leaf; it never reads OT's own profiles.
     ("ot-cookie-import", &[]),
     ("ot-api", &["ot-domain"]),
+    // Host readings (plan 01a2a1c2): memory, CPU, load and disks on `sysinfo`; uses ot-api's types.
+    ("ot-host", &["ot-api"]),
+    // The updater (plan 01a2a1c2): reads a track's release feed, verifies and downloads an update. No
+    // install logic; the caller passes the HTTP client.
+    ("ot-update", &["ot-api"]),
     ("ot-store", &["ot-api", "ot-schedule"]),
     ("ot-jobs", &["ot-api"]),
     ("ot-search", &["ot-api", "ot-markdown"]),
@@ -140,6 +145,8 @@ pub(crate) const LAYERS: &[(&str, &[&str])] = &[
             "ot-usage",
             "ot-oauth",
             "ot-power",
+            "ot-host",
+            "ot-update",
             "ot-permissions",
             "ot-file-index",
             "ot-terminal",

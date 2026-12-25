@@ -27,6 +27,11 @@ impl Drop for GateGuard {
     }
 }
 
+/// The gates running now in this process.
+pub fn gates_running() -> usize {
+    GATES.load(Ordering::Relaxed)
+}
+
 /// How many gates compete for the cores. A caller in a gate is already counted; an agent turn
 /// may build too, so it counts as one more.
 pub(crate) fn competing(in_gate: bool) -> usize {

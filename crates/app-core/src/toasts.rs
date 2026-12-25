@@ -173,6 +173,8 @@ pub enum ToastAction {
     Reveal { path: String },
     /// Open a screen.
     Navigate(ToastLink),
+    /// Send `intent`, whatever screen is up: it names what it acts on.
+    Send(Box<Intent>),
     /// Resend `intent`, only while `target` is the screen on top; otherwise it is refused and the
     /// toast stays.
     Retry {

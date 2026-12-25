@@ -33,7 +33,7 @@ use dioxus::desktop::trayicon::menu::{
 };
 use dioxus::desktop::trayicon::{Icon, TrayIcon, TrayIconBuilder};
 use dioxus::prelude::*;
-use ot_ui::{AddAction, AddRepositoryInput, ConnectionState, Intent, Tab};
+use ot_ui::{AddAction, AddRepositoryInput, ConnectionState, Intent, SettingsPage, Tab};
 
 use crate::daemon_health::{AgentState, ClaudeCode, Health, registration_error};
 
@@ -46,6 +46,7 @@ const OPEN: &str = "ot-tray-open";
 const LOGIN_ITEMS: &str = "ot-tray-login-items";
 const RESTART: &str = "ot-tray-restart-daemon";
 const CLAUDE_CODE: &str = "ot-tray-claude-code";
+const UPDATE: &str = "ot-tray-update";
 
 /// Where the error line goes: under the health line.
 const ERROR_AT: usize = 1;
@@ -55,6 +56,9 @@ const LOGIN_ITEMS_AT: usize = 6;
 /// Where Claude Code not found goes, before the error and Login Items lines are counted: right
 /// after where Open Login Items Settings… goes, so above Open OpenThrottle too.
 const CLAUDE_CODE_AT: usize = LOGIN_ITEMS_AT;
+
+/// Where Update available goes: under the health line, and under the error line when it shows.
+const UPDATE_AT: usize = 1;
 
 /// The macOS menu bar glyph: the SwiftUI app's `MenuBarIcon.svg` drawn black on clear at 2x the
 /// 18 pt the status item is drawn at. It is a template image, so macOS tints it for light and dark
@@ -77,7 +81,9 @@ pub(crate) struct StatusItem {
     login_items: MenuItem,
     /// Claude Code not found; in the menu only while the daemon cannot find it.
     claude_code: MenuItem,
-    /// Which of the three are in the menu now.
+    /// "Update available"; in the menu only while otd has one to offer. Opens Settings › Updates.
+    update: MenuItem,
+    /// Which of the entries that come and go are in the menu now.
     shown: std::rc::Rc<std::cell::Cell<Shown>>,
 }
 
@@ -87,6 +93,7 @@ struct Shown {
     error: bool,
     login_items: bool,
     claude_code: bool,
+    update: bool,
 }
 
 impl StatusItem {
@@ -95,7 +102,12 @@ impl StatusItem {
     fn sync(&self, connection: &ConnectionState, agent: Option<&AgentState>, claude: &ClaudeCode) {
         let registration = agent.map(|agent| &agent.registration);
         let health = Health::resolve(registration, connection.status);
-        self.health.set_text(health.label());
+        // A machine in trouble says so in place of "Daemon running".
+        let warning = connection
+            .host_warning
+            .as_deref()
+            .filter(|_| health == Health::Connected);
+        self.health.set_text(warning.unwrap_or(health.label()));
         let error = registration_error(registration);
         if let Some(reason) = error {
             self.error.set_text(reason);
@@ -106,22 +118,40 @@ impl StatusItem {
             error: error.is_some(),
             login_items: health == Health::NeedsApproval,
             claude_code: matches!(claude, ClaudeCode::Missing { .. }),
+            update: connection.update_available.is_some(),
         };
         let mut now = self.shown.get();
         if want.error != now.error && self.toggle(&self.error, want.error, ERROR_AT) {
             now.error = want.error;
         }
-        let login_items_at = LOGIN_ITEMS_AT + usize::from(now.error);
+        let login_items_at = LOGIN_ITEMS_AT + usize::from(now.error) + usize::from(now.update);
         if want.login_items != now.login_items
             && self.toggle(&self.login_items, want.login_items, login_items_at)
         {
             now.login_items = want.login_items;
         }
-        let claude_code_at = CLAUDE_CODE_AT + usize::from(now.error) + usize::from(now.login_items);
+        let claude_code_at = CLAUDE_CODE_AT
+            + usize::from(now.error)
+            + usize::from(now.update)
+            + usize::from(now.login_items);
         if want.claude_code != now.claude_code
             && self.toggle(&self.claude_code, want.claude_code, claude_code_at)
         {
             now.claude_code = want.claude_code;
+        }
+        // Last, so it sits above the other optional entries: right under the health line.
+        let want_update = want.update;
+        if let Some(version) = &connection.update_available {
+            self.update.set_text(format!("Update available: {version}"));
+        }
+        if want_update != now.update
+            && self.toggle(
+                &self.update,
+                want_update,
+                UPDATE_AT + usize::from(now.error),
+            )
+        {
+            now.update = want_update;
         }
         self.shown.set(now);
     }
@@ -190,6 +220,7 @@ fn build(app_icon: &[u8], restart: bool) -> Result<StatusItem, BuildError> {
     let error = MenuItem::new("", false, None);
     let login_items = item(LOGIN_ITEMS, "Open Login Items Settings…", None);
     let claude_code = item(CLAUDE_CODE, "Claude Code not found", None);
+    let update = item(UPDATE, "Update available", None);
     let new_repository = SubmenuBuilder::new()
         .text("New Repository")
         .items(&[
@@ -233,6 +264,7 @@ fn build(app_icon: &[u8], restart: bool) -> Result<StatusItem, BuildError> {
         new_scheduled_run,
         login_items,
         claude_code,
+        update,
         shown: std::rc::Rc::default(),
     })
 }
@@ -270,6 +302,9 @@ fn intents_for(id: &str) -> Option<Vec<Intent>> {
             Intent::OpenScheduleEditor { schedule_id: None },
         ],
         OPEN => Vec::new(),
+        UPDATE => vec![Intent::OpenSettingsPage {
+            page: SettingsPage::Updates,
+        }],
         _ => return None,
     })
 }
@@ -475,5 +510,11 @@ mod tests {
         assert_eq!(intents_for(RESTART), None);
         assert_eq!(intents_for(LOGIN_ITEMS), None);
         assert_eq!(intents_for(CLAUDE_CODE), None);
+        assert_eq!(
+            intents_for(UPDATE),
+            Some(vec![Intent::OpenSettingsPage {
+                page: SettingsPage::Updates
+            }])
+        );
     }
 }

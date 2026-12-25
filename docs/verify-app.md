@@ -87,6 +87,18 @@ Some of the scenarios (`cargo xtask verify-app list` prints all of them):
   note and Mark all read, Settle all and Archive all, then Archive all asking with the count
   (`groupmenuitem:3`) and confirmed (`grouparchiveconfirm`).
 - `threads-regenerate-title`: a thread with a finished turn, its row menu with Regenerate title (`E`), chosen with no generator signed in: the failure toast with its reason and Retry.
+- `updates`: Settings › Updates (`settingspage:20`): the app and otd versions, the track picker and the update card
+  (`shot:updates`), Nightly picked (`updatetrack:nightly`, which writes `updates.track` and re-checks), then Check now
+  (`checkupdates`). The sandbox's otd is an unstamped dev build, so its feed is never reached: the card shows the
+  failure a check gets, not a release.
+- `welcome`: the Welcome page on a data folder that has not dealt with it: the agents, projects with past sessions, the command-line tools linked into the sandbox (`welcomeinstall`; `OT_APP_CLI_DIR` keeps the real PATH and agent configs untouched), the pairing code (`welcomepair`), then Finish (`welcomenext`, `welcomeclose` skips). The daemon sees only a stub `cline` and no sign-ins, so the agents step shows installed and missing ones.
+- `update-everything`: Settings › Updates with a linked machine (`studio`) and one nothing answers
+  on (`attic`): Nightly picked and sent to them, then Update everything (`updateeverything`) with a
+  line for this computer, each agent CLI and each linked machine. Both daemons see only a stub CLI.
+- `host-notice`: a low-disk notice (the sandbox's `host.noticeThresholds` set to 100% free): its toast with
+  Reclaim and Open Storage, then Settings › Storage.
+- `storage-reclaim`: Settings › Storage (`settingspage:19`): the sizes (`shot:storage`), then Reclaim pressed (`reclaimstorage`) and its toast.
+- `agents-update`: Settings › Agents (`settingspage:6`): each CLI's version, how it was installed, its update line and an Update button, or how to update it where apex has no command (the real agents on this machine; the button is not pressed).
 - `title-style`: Settings › Models, Background text with its Title style field.
 - `threads-project`: the Threads list grouped by Project (`grouping:project`): the project's section
   with its badge, thread count and New thread button, then collapsed (`projecttoggle:1`).
@@ -102,7 +114,7 @@ Some of the scenarios (`cargo xtask verify-app list` prints all of them):
   Resume at and Snooze until the reset, Resume at pressed (`usagelimit:<resumenow|resumeat|snooze|cancel>`)
   showing Resumes at with Cancel, the Threads row saying when it resumes, then Cancel; a thread
   with no reset time (`{unknownlimitchat}`) offering only Resume now and Snooze…, resumed now;
-  Settings › Threads (`settingspage:15`) with its switch turned on (`autoresume`), and a new
+  Settings › Threads (`settingspage:16`) with its switch turned on (`autoresume`), and a new
   limited turn getting its resume without a click.
 - `threads-row-details`: the Threads list's Row details checklist (`rowdetails`), then Branch, Agent and
   model, Pull request and Activity turned on and Status off (`rowdetailitem:<n>`, the tenth is Reset to
@@ -191,8 +203,11 @@ Some of the scenarios (`cargo xtask verify-app list` prints all of them):
   other apps row, set to the focused thread's pane (`pagedefault:openedlinks:threadPane`); a link
   handed over landing in the fixture thread's Browser pane; and that tab's right-click menu
   (`browsertabmenu:1`) with Open in the other browser, Copy Address and Close Tab.
+- `machine-stats`: the fixture thread's details column with most other rows hidden, so its Machine
+  section (CPU, memory and pressure, load, disks with the data-folder and worktree ones marked) is in
+  view, then again after the next readings.
 - `thread-details-rows`: the fixture thread's details column with its "Show in details" menu
-  (`detailsmenu`): Context and Started unticked (`detailsitem:<n>`, the fourteenth is Reset to
+  (`detailsmenu`): Context and Started unticked (`detailsitem:<n>`, the fifteenth is Reset to
   default), the same rows hidden in a second window, every row hidden with the header and its
   menu left, then Reset to default.
 - `browser-find`: find on page in that pane (⌘F), on the page sent to the streamed profile: matches

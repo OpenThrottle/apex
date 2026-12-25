@@ -12,6 +12,8 @@ use crate::effect::Effect;
 
 /// The key the page shows.
 pub(crate) const KEY: SettingKey = SettingKey::ChatAutoResume;
+/// The second key: a turn a restart cut off is continued (on by default).
+pub(crate) const CONTINUE_KEY: SettingKey = SettingKey::ChatContinueAfterRestart;
 const READ_ONLY_REASON: &str = "Thread settings can only be changed from the Mac app";
 
 /// What the user can do on the page.
@@ -21,6 +23,8 @@ pub enum ThreadSettingsInput {
     Open,
     /// The automatic resume switch.
     AutoResumeChanged { on: bool },
+    /// The "Continue threads after a restart" switch.
+    ContinueAfterRestartChanged { on: bool },
 }
 
 /// What can happen to the page.
@@ -42,6 +46,10 @@ pub struct ThreadSettingsView {
     pub auto_resume_label: String,
     pub auto_resume_description: String,
     pub auto_resume: bool,
+    /// "Continue threads after a restart".
+    pub continue_label: String,
+    pub continue_description: String,
+    pub continue_after_restart: bool,
     /// "Open changes when a turn edits files": a per-device choice (`ChatPrefs`), off by default,
     /// changed with `Intent::SetAutoOpenChanges`; the app fills it in.
     pub auto_open_changes_label: String,
@@ -65,6 +73,9 @@ pub struct ThreadSettings {
     read_only: bool,
     /// The setting as last read.
     auto_resume: Option<bool>,
+    continue_after_restart: Option<bool>,
+    /// The key of the write in flight.
+    last_write: Option<SettingKey>,
     writing: bool,
     error: Option<String>,
 }
@@ -100,13 +111,29 @@ impl ThreadSettings {
                 self.error = None;
                 // Shown at once; a refusal puts it back.
                 self.auto_resume = Some(on);
-                vec![Effect::WriteThreadSetting { auto_resume: on }]
+                self.last_write = Some(KEY);
+                vec![Effect::WriteThreadSetting { key: KEY, on }]
+            }
+            Event::Input(ThreadSettingsInput::ContinueAfterRestartChanged { on }) => {
+                if !self.view().enabled || self.continue_after_restart == Some(on) {
+                    return Vec::new();
+                }
+                self.writing = true;
+                self.error = None;
+                self.continue_after_restart = Some(on);
+                self.last_write = Some(CONTINUE_KEY);
+                vec![Effect::WriteThreadSetting {
+                    key: CONTINUE_KEY,
+                    on,
+                }]
             }
             Event::Loaded(entry) => {
                 self.writing = false;
                 self.error = None;
                 if entry.key == KEY {
                     self.auto_resume = Some(entry.value.as_bool().unwrap_or(false));
+                } else if entry.key == CONTINUE_KEY {
+                    self.continue_after_restart = Some(entry.value.as_bool().unwrap_or(true));
                 }
                 Vec::new()
             }
@@ -117,7 +144,13 @@ impl ThreadSettings {
             Event::WriteFailed(failure) => {
                 self.writing = false;
                 self.error = failure.display();
-                self.auto_resume = self.auto_resume.map(|on| !on);
+                // Put back whichever switch was flipped last: the one that was just written.
+                match self.last_write.take() {
+                    Some(CONTINUE_KEY) => {
+                        self.continue_after_restart = self.continue_after_restart.map(|on| !on);
+                    }
+                    _ => self.auto_resume = self.auto_resume.map(|on| !on),
+                }
                 Vec::new()
             }
         }
@@ -140,6 +173,12 @@ impl ThreadSettings {
                 message first, or Cancel on the thread, stops it. Weekly limits are left to you."
                 .to_owned(),
             auto_resume: self.auto_resume.unwrap_or(false),
+            continue_label: "Continue threads after a restart".to_owned(),
+            continue_description: "A turn that was running when otd stopped, crashed or updated \
+                carries on in the same agent session once otd starts, with a short note saying it \
+                restarted. A turn you stopped, or one cut off over a day ago, is left as it is."
+                .to_owned(),
+            continue_after_restart: self.continue_after_restart.unwrap_or(true),
             auto_open_changes_label: "Open changes when a turn edits files".to_owned(),
             auto_open_changes_description: "When a turn that changed files finishes in the thread \
                 you are looking at, show its Changes beside the chat, on what that turn changed. \
@@ -192,7 +231,7 @@ mod tests {
         let on = ThreadSettingsInput::AutoResumeChanged { on: true };
         assert_eq!(
             page.update(Event::Input(on.clone())),
-            [Effect::WriteThreadSetting { auto_resume: true }]
+            [Effect::WriteThreadSetting { key: KEY, on: true }]
         );
         assert!(page.view().auto_resume && !page.view().enabled);
         page.update(Event::Loaded(entry(true)));

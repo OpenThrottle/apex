@@ -64,6 +64,12 @@ const fn page_icon(page: SettingsPage) -> &'static str {
         SettingsPage::Devices => "M7 2h10v20H7zM11 18h2",
         // A laptop beside a screen: another computer.
         SettingsPage::Machines => "M3 5h12v9H3zM1 18h16M17 9h4v10h-4z",
+        // A disk: a stack of three plates.
+        SettingsPage::Storage => {
+            "M4 6c0-1.700 3.500-3 8-3s8 1.300 8 3-3.500 3-8 3-8-1.300-8-3zM4 6v6c0 1.700 3.500 3 8 3s8-1.300 8-3V6M4 12v6c0 1.700 3.500 3 8 3s8-1.300 8-3v-6"
+        }
+        // An arrow rising out of a tray: a download.
+        SettingsPage::Updates => "M12 3v12M7 10l5 5 5-5M4 20h16",
     }
 }
 

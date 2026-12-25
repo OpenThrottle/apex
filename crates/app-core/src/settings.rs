@@ -37,6 +37,7 @@ use crate::agent_clients_settings::{self, AgentClientsSettings, AgentClientsSett
 use crate::agent_models_settings::{self, AgentModelsSettings, AgentModelsSettingsView};
 use crate::agents::{self, AgentPathNoteView, AgentRowView};
 use crate::browser_settings::{self, BrowserSettings, BrowserSettingsView};
+use crate::client::ClientFailure;
 use crate::common::{OFFLINE_REASON, Tone};
 use crate::dictation_model::DictationModelView;
 use crate::dictation_settings::{self, DictationSettingsView};
@@ -56,6 +57,7 @@ use crate::source_control::{self, SourceControl, SourceControlInput, SourceContr
 use crate::terminal_settings::{self, TerminalSettings, TerminalSettingsView};
 use crate::textgen_settings::{self, TextGenSettings, TextGenSettingsView};
 use crate::thread_settings::{self, ThreadSettings, ThreadSettingsInput, ThreadSettingsView};
+use crate::toasts::Toast;
 use crate::worktree_settings::{self, WorktreeSettingsView, WorktreesSettings};
 
 /// One page of Settings. The order of [`SettingsPage::ALL`] is the order both UIs list them in:
@@ -103,6 +105,11 @@ pub enum SettingsPage {
     Devices,
     /// The other machines this one is linked to (plan 01a2a1cb, R11).
     Machines,
+    /// What the database, snapshots, attachments and worktrees take, and Reclaim (plan
+    /// 01a2a1c2).
+    Storage,
+    /// The version, the release track and installing an update (plan 01a2a1c2).
+    Updates,
 }
 
 /// A heading the Settings sidebar lists pages under. The order of [`SettingsGroup::ALL`] is the
@@ -120,16 +127,19 @@ pub enum SettingsGroup {
     Automation,
     /// Who else reaches this daemon: phones.
     Access,
+    /// What the daemon keeps on disk, and how to shrink it.
+    Data,
 }
 
 impl SettingsGroup {
     /// Every group, in the order they are listed.
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::App,
         Self::Agents,
         Self::Repositories,
         Self::Automation,
         Self::Access,
+        Self::Data,
     ];
 
     /// The group's heading.
@@ -141,6 +151,7 @@ impl SettingsGroup {
             Self::Repositories => "Repositories",
             Self::Automation => "Automation",
             Self::Access => "Access",
+            Self::Data => "Data",
         }
     }
 
@@ -156,7 +167,7 @@ impl SettingsGroup {
 
 impl SettingsPage {
     /// Every page, in the order they are listed: by group, in each group's order.
-    pub const ALL: [Self; 18] = [
+    pub const ALL: [Self; 20] = [
         Self::General,
         Self::Appearance,
         Self::Terminal,
@@ -175,6 +186,8 @@ impl SettingsPage {
         Self::Threads,
         Self::Devices,
         Self::Machines,
+        Self::Storage,
+        Self::Updates,
     ];
 
     /// The group the page is listed under.
@@ -192,6 +205,7 @@ impl SettingsPage {
             }
             Self::ScheduledRuns | Self::Threads => SettingsGroup::Automation,
             Self::Devices | Self::Machines => SettingsGroup::Access,
+            Self::Storage | Self::Updates => SettingsGroup::Data,
         }
     }
 
@@ -217,6 +231,8 @@ impl SettingsPage {
             Self::ScheduledRuns => "Scheduled runs",
             Self::Devices => "Devices",
             Self::Machines => "Machines",
+            Self::Storage => "Storage",
+            Self::Updates => "Updates",
         }
     }
 
@@ -253,6 +269,8 @@ impl SettingsPage {
                 "Waking this Mac, notifications, and the worktrees scheduled runs leave behind."
             }
             Self::Devices => "Phone access, pairing and the devices you have paired.",
+            Self::Storage => "What the database and its files take on disk, and how to shrink it.",
+            Self::Updates => "The version you run, the release track, and installing an update.",
             Self::Machines => {
                 "Other computers this one is linked to, to start threads there and read them."
             }
@@ -290,6 +308,8 @@ impl SettingsPage {
             Self::ScheduledRuns => "scheduled-runs",
             Self::Devices => "devices",
             Self::Machines => "machines",
+            Self::Storage => "storage",
+            Self::Updates => "updates",
         }
     }
 
@@ -678,6 +698,8 @@ pub enum Event {
     Worktrees(worktree_settings::Event),
     /// Something in the scheduled-run worktrees list under it.
     ScheduledWorktrees(scheduled_worktrees::Event),
+    Storage(crate::storage::Event),
+    Updates(crate::updates::Event),
     /// Something in the MCP servers section.
     Mcp(mcp_settings::Event),
     /// Something in the Agents page's background text section (plan 01a23a7f).
@@ -728,6 +750,16 @@ pub enum Event {
     },
     /// "Refresh" was tapped in the Agents section.
     RefreshAgentsTapped,
+    /// The Update button on one agent's row.
+    UpdateAgentTapped {
+        driver: String,
+    },
+    /// `agents.update` finished (it may have failed: `ok` says).
+    AgentUpdated(ot_client::domain::AgentUpdateResult),
+    AgentUpdateFailed {
+        driver: String,
+        failure: ClientFailure,
+    },
 }
 
 /// Settings › Agent CLIs › Extra PATH folders. Every string is final copy.
@@ -1357,6 +1389,8 @@ pub struct SettingsView {
     pub terminal: TerminalSettingsView,
     /// The worktrees scheduled runs left behind: size, run, dirty or unpushed, and removing them.
     pub scheduled_worktrees: ScheduledWorktreesView,
+    pub storage: crate::storage::StorageView,
+    pub updates: crate::updates::UpdatesView,
     /// The MCP servers agent runs can use: what is on, where, and how to add and manage them.
     pub mcp: McpSettingsView,
     /// Dictation: the speech model, its download, and how dictation has been used (see
@@ -1492,6 +1526,8 @@ pub struct SettingsScreen {
     import: SessionImport,
     terminal: TerminalSettings,
     scheduled_worktrees: ScheduledWorktrees,
+    storage: crate::storage::Storage,
+    updates: crate::updates::Updates,
     mcp: McpSettings,
     textgen: TextGenSettings,
     local_models: LocalModelsSettings,
@@ -1508,6 +1544,8 @@ pub struct SettingsScreen {
     agents: Option<Vec<AgentStatus>>,
     capabilities: Vec<DriverCapabilities>,
     agents_refreshing: bool,
+    /// The agent whose CLI is being updated.
+    agent_updating: Option<String>,
     agents_error: Option<String>,
     path: Option<PathInfo>,
     path_busy: bool,
@@ -1588,6 +1626,8 @@ impl SettingsScreen {
             import: SessionImport::new(),
             terminal: TerminalSettings::new(),
             scheduled_worktrees: ScheduledWorktrees::new(),
+            storage: crate::storage::Storage::new(),
+            updates: crate::updates::Updates::new(),
             mcp: McpSettings::new(),
             textgen: TextGenSettings::new(),
             local_models: LocalModelsSettings::new(),
@@ -1602,6 +1642,7 @@ impl SettingsScreen {
             agents: None,
             capabilities: Vec::new(),
             agents_refreshing: false,
+            agent_updating: None,
             agents_error: None,
             path_busy: false,
             path_error: None,
@@ -1817,6 +1858,31 @@ impl SettingsScreen {
         self.route = route.map(|route| route.via().to_owned());
     }
 
+    /// The running version this device last saw (from its prefs), before a status is taken in.
+    pub(crate) fn set_known_version(&mut self, version: Option<String>) {
+        self.updates.set_known_version(version);
+    }
+
+    /// What the updater left to do, from the prefs.
+    pub(crate) fn restore_updates(&mut self, prefs: &crate::updates::UpdatesPrefs) {
+        self.updates.restore(prefs);
+    }
+
+    /// What the updater wants remembered, once the prefs were read.
+    pub(crate) fn update_prefs(&self) -> Option<crate::updates::UpdatesPrefs> {
+        self.updates.prefs()
+    }
+
+    pub(crate) fn take_version_to_save(&mut self) -> Option<String> {
+        self.updates.take_version_to_save()
+    }
+
+    /// The version of an update that is available, downloading or ready, for the tray line.
+    #[must_use]
+    pub fn update_available(&self) -> Option<String> {
+        self.updates.available()
+    }
+
     pub(crate) fn set_online(&mut self, online: bool) {
         self.worktrees.set_online(online);
         self.source_control.set_online(online);
@@ -1826,6 +1892,8 @@ impl SettingsScreen {
         self.import.set_online(online);
         self.terminal.set_online(online);
         self.scheduled_worktrees.set_online(online);
+        self.storage.set_online(online);
+        self.updates.set_online(online);
         self.textgen.set_online(online);
         self.local_models.set_online(online);
         self.agent_models.set_online(online);
@@ -2807,6 +2875,8 @@ impl SettingsScreen {
             }
             Event::Terminal(event) => self.terminal.update(event),
             Event::ScheduledWorktrees(event) => self.scheduled_worktrees.update(event),
+            Event::Storage(event) => self.storage.update(event),
+            Event::Updates(event) => self.updates.update(event),
             Event::TextGen(event) => self.textgen.update(event),
             Event::LocalModels(event) => self.local_models.update(event),
             Event::AgentModels(event) => self.agent_models.update(event),
@@ -2875,6 +2945,54 @@ impl SettingsScreen {
                 self.agents_refreshing = false;
                 self.agents_error = message;
                 Vec::new()
+            }
+            Event::UpdateAgentTapped { driver } => {
+                let can = self.online
+                    && self.agent_updating.is_none()
+                    && self
+                        .agents
+                        .as_deref()
+                        .and_then(|a| a.iter().find(|a| a.id == driver))
+                        .is_some_and(|a| a.installed && a.update_command.is_some());
+                if !can {
+                    return Vec::new();
+                }
+                self.agent_updating = Some(driver.clone());
+                vec![Effect::UpdateAgent { driver }]
+            }
+            Event::AgentUpdated(result) => {
+                self.agent_updating = None;
+                let name = self
+                    .agents
+                    .as_deref()
+                    .and_then(|a| a.iter().find(|a| a.id == result.id))
+                    .map_or_else(|| result.id.clone(), |a| a.name.clone());
+                let toast = if result.ok {
+                    let version = agents::version_number(result.version_after.as_deref());
+                    Toast::success(match version {
+                        Some(version) => format!("{name} updated to {version}"),
+                        None => format!("{name} updated"),
+                    })
+                } else {
+                    Toast::error(
+                        format!("Could not update {name}"),
+                        format!("`{}` failed.\n{}", result.command, result.output),
+                    )
+                };
+                // The daemon forgot what it knew of the CLI: read the list again.
+                vec![Effect::Toast(toast), Effect::LoadAgents]
+            }
+            Event::AgentUpdateFailed { driver, failure } => {
+                self.agent_updating = None;
+                let name = self
+                    .agents
+                    .as_deref()
+                    .and_then(|a| a.iter().find(|a| a.id == driver))
+                    .map_or(driver, |a| a.name.clone());
+                vec![Effect::Toast(Toast::error_from(
+                    format!("Could not update {name}"),
+                    &failure,
+                ))]
             }
             Event::RefreshAgentsTapped => {
                 if !self.online || self.agents_refreshing {
@@ -3063,6 +3181,8 @@ impl SettingsScreen {
                 });
                 effects
             }
+            SettingsPage::Storage => self.storage.update(crate::storage::Event::Opened),
+            SettingsPage::Updates => self.updates.update(crate::updates::Event::Opened),
             SettingsPage::Machines => {
                 self.machines_generation += 1;
                 self.machines_error = None;
@@ -3515,10 +3635,14 @@ impl SettingsScreen {
             wake: self.wake_view(),
             notifications: self.notifications_view(),
             open_links_in: self.links.open_links_in,
-            agents: self
-                .agents
-                .as_deref()
-                .map_or_else(Vec::new, |a| agents::rows(a, &self.capabilities)),
+            agents: self.agents.as_deref().map_or_else(Vec::new, |a| {
+                agents::rows(
+                    a,
+                    &self.capabilities,
+                    self.agent_updating.as_deref(),
+                    self.online,
+                )
+            }),
             agents_loaded: self.agents.is_some(),
             agents_refreshing: self.agents_refreshing,
             can_refresh_agents: self.online && !self.agents_refreshing,
@@ -3573,6 +3697,8 @@ impl SettingsScreen {
             import: self.import.view(&self.capabilities),
             terminal: self.terminal.view(),
             scheduled_worktrees: self.scheduled_worktrees.view(),
+            storage: self.storage.view(),
+            updates: self.updates.view(),
             mcp: self.mcp.view(),
             dictation: dictation_settings::view(
                 self.dictation_available,
@@ -4055,7 +4181,7 @@ mod tests {
     }
 
     #[test]
-    fn eighteen_pages_are_listed_in_five_groups_in_order() {
+    fn nineteen_pages_are_listed_in_six_groups_in_order() {
         let listed: Vec<(&str, Vec<&str>)> = SettingsGroup::ALL
             .into_iter()
             .map(|group| {
@@ -4088,6 +4214,7 @@ mod tests {
                 ),
                 ("Automation", vec!["Scheduled runs", "Threads"]),
                 ("Access", vec!["Devices", "Machines"]),
+                ("Data", vec!["Storage", "Updates"]),
             ]
         );
         // `ALL` is the groups' pages run together, so a flat list reads in the same order.
@@ -5065,6 +5192,57 @@ mod tests {
             []
         );
         assert!(view(&screen).access_requests.is_empty());
+    }
+
+    #[test]
+    fn update_asks_the_daemon_once_and_reads_the_list_again_when_it_is_done() {
+        use crate::agents::tests::status;
+        use ot_client::domain::{AgentUpdateResult, LoginStatus};
+        let mut screen = online();
+        let mut claude = status("claude", true, LoginStatus::Authenticated);
+        claude.update_command = Some("claude update".to_owned());
+        screen.update(Event::AgentsLoaded(vec![
+            claude,
+            status("codex", true, LoginStatus::Authenticated),
+        ]));
+        assert_eq!(
+            screen.update(Event::UpdateAgentTapped {
+                driver: "codex".to_owned()
+            }),
+            [],
+            "no command: nothing to run"
+        );
+        assert_eq!(
+            screen.update(Event::UpdateAgentTapped {
+                driver: "claude".to_owned()
+            }),
+            [Effect::UpdateAgent {
+                driver: "claude".to_owned()
+            }]
+        );
+        assert!(view(&screen).agents[0].updating);
+        assert_eq!(
+            screen.update(Event::UpdateAgentTapped {
+                driver: "claude".to_owned()
+            }),
+            [],
+            "once at a time"
+        );
+        let effects = screen.update(Event::AgentUpdated(AgentUpdateResult {
+            id: "claude".to_owned(),
+            ok: true,
+            command: "claude update".to_owned(),
+            output: String::new(),
+            version_before: Some("2.1.3 (Claude Code)".to_owned()),
+            version_after: Some("2.1.9 (Claude Code)".to_owned()),
+        }));
+        assert!(effects.contains(&Effect::LoadAgents), "{effects:?}");
+        assert!(
+            effects
+                .iter()
+                .any(|e| matches!(e, Effect::Toast(t) if t.0.title == "Claude updated to 2.1.9"))
+        );
+        assert!(!view(&screen).agents[0].updating);
     }
 
     #[test]

@@ -31,6 +31,21 @@ impl DriverCheck for RegistryCheck {
     }
 }
 
+/// Whether there is room on disk to start work (OT plan 01a2a1c2). `Some` is why not, for people.
+pub trait DiskCheck: fmt::Debug + Send + Sync {
+    fn refusal(&self) -> BoxFuture<'_, Option<String>>;
+}
+
+/// Takes it that there is room: the default (tests).
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct AssumeRoom;
+
+impl DiskCheck for AssumeRoom {
+    fn refusal(&self) -> BoxFuture<'_, Option<String>> {
+        Box::pin(async { None })
+    }
+}
+
 /// Whether a browser is installed for a run that may have one, asked as the attempt starts.
 pub trait BrowserCheck: Send + Sync + std::fmt::Debug {
     fn installed(&self) -> bool;

@@ -26,6 +26,7 @@ mod error;
 mod event;
 mod files;
 mod fs;
+mod host;
 mod id;
 mod identity;
 mod issues;
@@ -50,10 +51,13 @@ mod session_import;
 mod settings;
 mod skills;
 mod source_control;
+mod storage;
 mod system;
 mod task_review;
 mod textgen;
+mod updates;
 mod usage;
+pub mod version;
 mod visual;
 mod wake;
 mod webhook_relay;
@@ -76,36 +80,36 @@ use jsonrpsee::types::ErrorObjectOwned;
 pub use ot_domain as domain;
 use ot_domain::{
     AccessDefaults, ActionSuggestion, Activity, AddedFolder, AgentClient, AgentClientId,
-    AgentModels, AgentStatus, AgentTier, ArtifactId, ArtifactKind, Attachment, AttachmentId,
-    BrowserProfileId, BrowserSites, BrowserTabId, ChainId, ChainSettings, Chat, ChatAccess,
-    ChatBulkAction, ChatBulkResult, ChatChild, ChatCounts, ChatGoal, ChatGroup, ChatGroupId,
-    ChatId, ChatIssueLink, ChatListItem, ChatListView, ChatRule, ChatRuleId, ChatSort, ChatState,
-    ChatTurn, ChatTurnId, Checkout, CheckoutId, CloneEvent, CloneStart, CloneStatus, ContextItem,
-    ContextItemId, ContextItemPatch, ContextOverrideMode, CreatedRepository, Device, DeviceId,
-    DeviceScopes, DiscoveryReport, DraftReviewComment, DraftReviewCommentId, DriverCapabilities,
-    FiledFeedback, ForgeAccess, ForgeKind, GoalAction, HideReason, Issue, IssueComment,
-    IssueCounts, IssueFilter, IssueLabel, IssueMilestone, IssuePriority, IssueStateReason,
-    IssueSummary, IssueTrackerKind, IssueTransition, IssueType, IssueUser, JiraProject, JobId,
-    LastActivity, LinearTeam, LinkedWork, Loop, LoopCommands, LoopCommandsSetting, LoopId,
-    LoopListKind, McpField, McpScope, McpTransport, MergeMethod, MessageKind, MessageStatus,
-    NewCheckout, NewContextItem, NewDraftReviewComment, NewFeedback, NewIssue, NewNote, NewPlan,
-    NewProject, NewProjectAction, NewProjectRemote, NewRepository, NewSchedule, NewTask,
-    NewTaskReviewComment, Note, NoteId, NotePatch, OutputChunk, PermissionChoice, Plan, PlanDraft,
-    PlanId, PlanIssueLink, PlanMessage, PlanPatch, PlanRun, PlanSort, PlanTag, ProjectAction,
-    ProjectActionId, ProjectActionPatch, ProjectFolder, ProjectFolderId, ProjectId, ProjectPatch,
-    PublishedRepository, PullRequestCapabilities, PullRequestDetail, PullRequestFilter,
-    PullRequestSearch, PullRequestSort, PullRequestSortOrder, PullRequestStack, PullRequestViewId,
-    PullRequestWrite, QuestionAnswers, QuestionAttachments, RemoteOwner, RemoteRepository,
-    Repository, RepositoryId, RepositoryPatch, RepositoryPullRequest, RepositoryRule,
-    RepositoryRuleId, ResolvedCheckout, ResolvedLoopCommands, ResolvedSetting, RevertedPullRequest,
-    ReviewGuide, ReviewVerdict, RuleSpec, RunId, RunMcpServer, RunSkill, RunStatus,
-    SavedPullRequestView, ScheduleDraft, ScheduleId, ScheduleRun, ScheduleRunId, ScheduleSpec,
-    SearchResults, SearchSource, SessionId, SettingKey, SettingsScope, SkillCallEntry,
-    SkillCallPath, SkillName, SkillScope, SkillVisibility, StackActionResult, Task, TaskDraft,
-    TaskId, TaskOutcomeSummary, TaskPatch, TaskReviewComment, TaskReviewCommentId, TaskReviewRound,
-    TurnEdit, UnixMillis, UsageRange, ViewedFile, WebhookConfig, WebhookDelivery, WorkArtifact,
-    WorkSession, WorkStatus, WorkspaceImport, WorktreeCommandKind, WorktreeCommands,
-    WorktreeSettingsPatch,
+    AgentModels, AgentStatus, AgentTier, AgentUpdateResult, ArtifactId, ArtifactKind, Attachment,
+    AttachmentId, BrowserProfileId, BrowserSites, BrowserTabId, ChainId, ChainSettings, Chat,
+    ChatAccess, ChatBulkAction, ChatBulkResult, ChatChild, ChatCounts, ChatGoal, ChatGroup,
+    ChatGroupId, ChatId, ChatIssueLink, ChatListItem, ChatListView, ChatRule, ChatRuleId, ChatSort,
+    ChatState, ChatTurn, ChatTurnId, Checkout, CheckoutId, CloneEvent, CloneStart, CloneStatus,
+    ContextItem, ContextItemId, ContextItemPatch, ContextOverrideMode, CreatedRepository, Device,
+    DeviceId, DeviceScopes, DiscoveryReport, DraftReviewComment, DraftReviewCommentId,
+    DriverCapabilities, FiledFeedback, ForgeAccess, ForgeKind, GoalAction, HideReason, Issue,
+    IssueComment, IssueCounts, IssueFilter, IssueLabel, IssueMilestone, IssuePriority,
+    IssueStateReason, IssueSummary, IssueTrackerKind, IssueTransition, IssueType, IssueUser,
+    JiraProject, JobId, LastActivity, LinearTeam, LinkedWork, Loop, LoopCommands,
+    LoopCommandsSetting, LoopId, LoopListKind, McpField, McpScope, McpTransport, MergeMethod,
+    MessageKind, MessageStatus, NewCheckout, NewContextItem, NewDraftReviewComment, NewFeedback,
+    NewIssue, NewNote, NewPlan, NewProject, NewProjectAction, NewProjectRemote, NewRepository,
+    NewSchedule, NewTask, NewTaskReviewComment, Note, NoteId, NotePatch, OutputChunk,
+    PermissionChoice, Plan, PlanDraft, PlanId, PlanIssueLink, PlanMessage, PlanPatch, PlanRun,
+    PlanSort, PlanTag, ProjectAction, ProjectActionId, ProjectActionPatch, ProjectFolder,
+    ProjectFolderId, ProjectId, ProjectPatch, PublishedRepository, PullRequestCapabilities,
+    PullRequestDetail, PullRequestFilter, PullRequestSearch, PullRequestSort, PullRequestSortOrder,
+    PullRequestStack, PullRequestViewId, PullRequestWrite, QuestionAnswers, QuestionAttachments,
+    RemoteOwner, RemoteRepository, Repository, RepositoryId, RepositoryPatch,
+    RepositoryPullRequest, RepositoryRule, RepositoryRuleId, ResolvedCheckout,
+    ResolvedLoopCommands, ResolvedSetting, RevertedPullRequest, ReviewGuide, ReviewVerdict,
+    RuleSpec, RunId, RunMcpServer, RunSkill, RunStatus, SavedPullRequestView, ScheduleDraft,
+    ScheduleId, ScheduleRun, ScheduleRunId, ScheduleSpec, SearchResults, SearchSource, SessionId,
+    SettingKey, SettingsScope, SkillCallEntry, SkillCallPath, SkillName, SkillScope,
+    SkillVisibility, StackActionResult, Task, TaskDraft, TaskId, TaskOutcomeSummary, TaskPatch,
+    TaskReviewComment, TaskReviewCommentId, TaskReviewRound, TurnEdit, UnixMillis, UsageRange,
+    ViewedFile, WebhookConfig, WebhookDelivery, WorkArtifact, WorkSession, WorkStatus,
+    WorkspaceImport, WorktreeCommandKind, WorktreeCommands, WorktreeSettingsPatch,
 };
 pub use visual::RecordedVisual;
 
@@ -165,6 +169,10 @@ pub use files::{
     CHECKOUT_FILES_MAX, CheckoutFiles, FileKind, FileMatch, FileSearchParams, FileSearchResult,
 };
 pub use fs::{DirectoryEntry, DirectoryListing, LIST_DIRECTORIES_MAX};
+pub use host::{
+    HostCpu, HostDisk, HostMemory, HostNotice, HostNoticeKind, HostNoticeRun, HostRun, HostStats,
+    MemoryPressure,
+};
 pub use id::{
     ID_RESOLVE_DEFAULT, ID_RESOLVE_MAX, ITEM_RESOLVE_MAX, IdMatch, ResolvedItem, ResolvedKind,
     id_resolve_limit, item_resolve_ids,
@@ -244,12 +252,14 @@ pub use skills::{
     SkillFolder, SkillFrontmatterField, SkillLineDifference, SkillSource,
 };
 pub use source_control::{ForgeAuth, ForgeRow, Resolved, SourceControlStatus, VcsRow, VcsState};
+pub use storage::{StorageReclaimed, StorageUsage};
 pub use system::{DaemonInfo, ModelCacheInfo, PairedDevices};
 pub use task_review::{TaskChanges, TaskCommit, TaskReview};
 pub use textgen::{
     TextGenConfig, TextGenKey, TextGenMode, TextGenProvider, TextGenState, TextGenTest,
     TextGenUpdate, TextGeneration,
 };
+pub use updates::{UPDATE_TRACKS, UpdateState, UpdateStatus};
 pub use usage::{
     SKILL_CALLS_DEFAULT, SKILL_CALLS_MAX, SKILL_USAGE_DEFAULT_DAYS, SKILL_USAGE_MAX_DAYS,
     SkillUsageDetail, SkillUsageSummary, UsageCostByType, UsageSummary, skill_calls_limit,
@@ -524,6 +534,69 @@ pub trait OtApi {
     /// `otd`. Local clients only.
     #[method(name = "sessionImport.dismissCard")]
     async fn session_import_dismiss_card(&self) -> RpcResult<()>;
+
+    /// The latest reading of the daemon's machine: memory and its pressure, CPU, load, disks
+    /// (marking the one holding the data folder) and the active agent runs, largest memory first.
+    #[method(name = "host.stats")]
+    async fn host_stats(&self) -> RpcResult<HostStats>;
+
+    /// Follow the machine's readings: one now, then one every 10 s while subscribed.
+    #[subscription(
+        name = "host.subscribe" => "host.event",
+        unsubscribe = "host.unsubscribe",
+        item = HostStats
+    )]
+    async fn host_subscribe(&self) -> SubscriptionResult;
+
+    /// Follow the host health notices that hold: the list now, then on every change. A notice is
+    /// raised once, not again within its cooldown, and leaves when its condition ends.
+    #[subscription(
+        name = "host.subscribeNotices" => "host.noticeEvent",
+        unsubscribe = "host.unsubscribeNotices",
+        item = Vec<HostNotice>
+    )]
+    async fn host_subscribe_notices(&self) -> SubscriptionResult;
+
+    /// Stop the agent run whose CLI is `pid`, as a memory notice names it: its thread's turn or
+    /// its plan run is cancelled, which sends SIGTERM and then SIGKILL to the process group.
+    #[method(name = "host.stopRun", param_kind = map)]
+    async fn host_stop_run(&self, pid: u32) -> RpcResult<()>;
+
+    /// Where the updater stands: up to date, an update available, downloading, ready, installing
+    /// or failed, for this daemon's track.
+    #[method(name = "updates.status")]
+    async fn updates_status(&self) -> RpcResult<UpdateStatus>;
+
+    /// Read the release feed now (`track` overrides the setting for this check, which is how a
+    /// switch from Nightly to Stable offers the older Stable release). An update found downloads in
+    /// the background.
+    #[method(name = "updates.check", param_kind = map)]
+    async fn updates_check(&self, track: Option<String>) -> RpcResult<UpdateStatus>;
+
+    /// Install the downloaded update: `otd` stops taking new turns, a helper swaps the app and
+    /// `otd` starts again as the new version. Local clients and devices with `admin`, which is
+    /// how a linked machine is updated.
+    #[method(name = "updates.apply")]
+    async fn updates_apply(&self) -> RpcResult<UpdateStatus>;
+
+    /// Follow the updater: the first item is the status, then one per change.
+    #[subscription(
+        name = "updates.subscribe" => "updates.event",
+        unsubscribe = "updates.unsubscribe",
+        item = UpdateStatus
+    )]
+    async fn updates_subscribe(&self) -> SubscriptionResult;
+
+    /// What the database, its WAL, the turn snapshots, the attachments and the scheduled-run
+    /// worktrees take on disk.
+    #[method(name = "storage.usage")]
+    async fn storage_usage(&self) -> RpcResult<StorageUsage>;
+
+    /// Prune what is past its keeping, then checkpoint the WAL and `VACUUM` the database so the
+    /// file shrinks. Refused (`INVALID`, with the reason) while a chat turn or plan run is active.
+    /// Local clients only.
+    #[method(name = "storage.reclaim")]
+    async fn storage_reclaim(&self) -> RpcResult<StorageReclaimed>;
 
     /// The "wake this Mac for scheduled runs" setting and the wake registered for it.
     #[method(name = "wake.get")]
@@ -2478,6 +2551,13 @@ pub trait OtApi {
     /// cached for about a minute; a probe that fails shows as `unknown`, never as an error.
     #[method(name = "agents.list")]
     async fn agents_list(&self) -> RpcResult<Vec<AgentStatus>>;
+
+    /// Update one agent CLI with the command `agents.list` reports for it (`updateCommand`), then
+    /// read its status again. `INVALID` when the agent has no update command (an unknown install
+    /// method) and while it has an active turn or run. The output is the command's last lines.
+    /// Local clients and devices with `admin`.
+    #[method(name = "agents.update", param_kind = map)]
+    async fn agents_update(&self, driver: String) -> RpcResult<AgentUpdateResult>;
 
     /// `agents.list` looked up afresh: the daemon asks the login shell for its PATH again (when it
     /// resolves PATH itself; a failed ask keeps the PATH it has), forgets every CLI it found and

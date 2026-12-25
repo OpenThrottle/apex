@@ -1,0 +1,50 @@
+# Promote (plan 01a2a1c2): make one Nightly release Stable. It clears the prerelease flag and marks the
+# release latest, then calls homebrew.yml (an edit made with GITHUB_TOKEN fires no `released` event).
+# The binaries are the same ones; only the feed the updater reads them from changes. Docs: docs/release.md.
+#
+#   gh workflow run promote.yml -f tag=v0.1.7
+
+name: Promote
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: The release to make Stable, exactly v<major>.<minor>.<patch>
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: promote
+  cancel-in-progress: false
+
+jobs:
+  promote:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      TAG: ${{ inputs.tag }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Check the release is complete and publish it as Stable
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::$TAG is not v<major>.<minor>.<patch>"; exit 1; }
+          json="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft,assets)"
+          [[ "$(jq -r .isDraft <<<"$json")" == "false" ]] || { echo "::error::$TAG is a draft"; exit 1; }
+          version="${TAG#v}"
+          for name in "OpenThrottle-$version-macos-arm64.dmg" "OpenThrottle-$version-macos-arm64.dmg.sha256" release.json SHA256SUMS SHA256SUMS.sig install.sh install.ps1; do
+            jq -e --arg n "$name" '.assets[] | select(.name == $n)' <<<"$json" >/dev/null \
+              || { echo "::error::$name is missing from $TAG"; exit 1; }
+          done
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --prerelease=false --latest
+
+  homebrew:
+    needs: promote
+    uses: ./.github/workflows/homebrew.yml
+    with:
+      tag: ${{ inputs.tag }}
+    secrets: inherit

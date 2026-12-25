@@ -10,6 +10,8 @@ mod codegen;
 mod commit_lint;
 mod daemon_repro;
 mod dev_app;
+#[cfg(all(test, unix))]
+mod install_script;
 mod local_signing;
 mod nightly;
 mod package;

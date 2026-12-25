@@ -769,6 +769,8 @@ pub(crate) enum Action {
     ReportBug,
     /// Open the feedback sheet for a feature request.
     RequestFeature,
+    /// Show the Welcome page again (plan 01a2a1c2).
+    Welcome,
 }
 
 const fn tab_slug(tab: Tab) -> &'static str {
@@ -877,6 +879,7 @@ impl Action {
             Self::NewBrowserTab,
             Self::ReportBug,
             Self::RequestFeature,
+            Self::Welcome,
         ]);
         all.extend(ActivityVisibility::ALL.into_iter().map(Self::Activity));
         all
@@ -906,6 +909,7 @@ impl Action {
             Self::NewBrowserTab => "new-browser-tab".to_owned(),
             Self::ReportBug => "report-bug".to_owned(),
             Self::RequestFeature => "request-feature".to_owned(),
+            Self::Welcome => "welcome".to_owned(),
         }
     }
 
@@ -926,6 +930,8 @@ pub(crate) struct Context<'a> {
     pub pair: Result<(), String>,
     /// The layout is wide, so it has a navigation sidebar to hide.
     pub wide: bool,
+    /// This app has a Welcome page to show again.
+    pub welcome: bool,
     /// The navigation sidebar is hidden.
     pub sidebar_hidden: bool,
     /// How much of a turn's work threads show now.
@@ -1279,6 +1285,15 @@ pub(crate) fn catalogue(ctx: &Context<'_>) -> Vec<Command> {
         Section::Help,
         Ok(()),
     );
+    if ctx.welcome {
+        add(
+            Action::Welcome,
+            "Welcome to OpenThrottle".to_owned(),
+            &["welcome", "setup", "onboarding", "getting started", "help"],
+            Section::Help,
+            Ok(()),
+        );
+    }
     for action in &ctx.actions {
         out.push(Command {
             id: CommandId(format!("{RUN_ACTION_PREFIX}{}", action.action_id)),
@@ -1397,6 +1412,9 @@ pub(crate) fn intents(action: Action, screen: &ScreenView, on_plans_list: bool) 
                 kind: FeedbackKind::Feature,
             },
         }],
+        Action::Welcome => vec![Intent::Welcome {
+            input: crate::welcome::WelcomeInput::Open,
+        }],
         Action::PairPhone => vec![
             Intent::OpenSettingsPage {
                 page: SettingsPage::Devices,
@@ -1438,6 +1456,7 @@ mod tests {
             online,
             pair: Ok(()),
             wide: true,
+            welcome: false,
             sidebar_hidden: false,
             visibility: ActivityVisibility::default(),
             actions: Vec::new(),
@@ -1454,6 +1473,7 @@ mod tests {
             online: true,
             pair: Ok(()),
             wide: true,
+            welcome: false,
             sidebar_hidden: false,
             visibility: ActivityVisibility::default(),
             actions: Vec::new(),
@@ -1868,6 +1888,7 @@ mod tests {
             online: true,
             pair: Err("Pair from the Mac".to_owned()),
             wide: true,
+            welcome: false,
             sidebar_hidden: false,
             visibility: ActivityVisibility::default(),
             actions: Vec::new(),
@@ -1951,6 +1972,7 @@ mod tests {
                 online: true,
                 pair: Ok(()),
                 wide,
+                welcome: false,
                 sidebar_hidden,
                 visibility: ActivityVisibility::default(),
                 actions: Vec::new(),

@@ -8,8 +8,8 @@
 //! a run.
 
 use ot_client::domain::{
-    AgentAccount, AgentAccountId, AgentAccountRecord, AgentStatus, DriverCapabilities, LoginStatus,
-    UnattributedReason, UnixMillis,
+    AgentAccount, AgentAccountId, AgentAccountRecord, AgentInstallKind, AgentInstallMethod,
+    AgentStatus, DriverCapabilities, LoginStatus, UnattributedReason, UnixMillis,
 };
 use ot_client::{PathInfo, PathSource, ShellFailure};
 
@@ -71,6 +71,26 @@ pub struct AgentRowView {
     pub install: Option<AgentInstallView>,
     /// Set on an installed agent whose own subagents get no threads of their own.
     pub subagents_note: Option<String>,
+    /// How it was installed, in a few words: "Homebrew", "npm", "its own installer".
+    pub install_method: Option<String>,
+    /// The newest version, when the daemon could read it.
+    pub latest_version: Option<String>,
+    /// One line on where it stands: "Update available: 2.1.9", "Up to date", or the command
+    /// that updates it. `None` when nothing is known.
+    pub update_line: Option<String>,
+    /// The command the Update button runs.
+    pub update_command: Option<String>,
+    /// Said where there is no Update button: how to update it, "Update it the way you installed
+    /// it."
+    pub update_note: Option<String>,
+    /// The Update button is shown (the agent is installed and apex knows its command).
+    pub can_update: bool,
+    /// It can be pressed now.
+    pub update_enabled: bool,
+    /// Why not, for a tooltip.
+    pub update_disabled_reason: Option<String>,
+    /// This agent is being updated now.
+    pub updating: bool,
 }
 
 /// What Settings › Agents says of a driver without `native_subagents`.
@@ -261,10 +281,29 @@ pub(crate) fn capitalized(text: &str) -> String {
     })
 }
 
+/// The version number in a `--version` line: the first word that starts with digits and has a dot
+/// (`2.1.9 (Claude Code)` and `codex-cli 0.5.0` give `2.1.9` and `0.5.0`), without a leading `v`.
+#[must_use]
+pub(crate) fn version_number(line: Option<&str>) -> Option<String> {
+    line?
+        .split_whitespace()
+        .map(|word| word.trim_start_matches('v'))
+        .find(|word| word.contains('.') && word.starts_with(|c: char| c.is_ascii_digit()))
+        .map(|word| {
+            word.trim_end_matches(|c: char| !c.is_ascii_alphanumeric())
+                .to_owned()
+        })
+}
+
 /// Settings' rows, in the order the daemon lists them. A driver `capabilities` does not list (not
 /// loaded yet) gets no subagent note.
 #[must_use]
-pub fn rows(agents: &[AgentStatus], capabilities: &[DriverCapabilities]) -> Vec<AgentRowView> {
+pub fn rows(
+    agents: &[AgentStatus],
+    capabilities: &[DriverCapabilities],
+    updating: Option<&str>,
+    online: bool,
+) -> Vec<AgentRowView> {
     agents
         .iter()
         .map(|agent| {
@@ -293,6 +332,45 @@ pub fn rows(agents: &[AgentStatus], capabilities: &[DriverCapabilities]) -> Vec<
                 ),
             };
             let install = install_view(agent);
+            let is_updating = updating == Some(agent.id.as_str());
+            let can_update = agent.installed && agent.update_command.is_some();
+            let update_disabled_reason = if !online {
+                Some("Offline".to_owned())
+            } else if updating.is_some() {
+                Some(if is_updating {
+                    "Updating…".to_owned()
+                } else {
+                    "Another agent is updating".to_owned()
+                })
+            } else {
+                None
+            };
+            let update_note = (agent.installed && agent.update_command.is_none()).then(|| {
+                match agent.install_method.as_ref().map(AgentInstallMethod::label) {
+                    Some(how)
+                        if agent
+                            .install_method
+                            .as_ref()
+                            .is_some_and(|m| m.kind != AgentInstallKind::Unknown) =>
+                    {
+                        format!("Installed with {how}. Update it the way you installed it.")
+                    }
+                    _ => "Update it the way you installed it.".to_owned(),
+                }
+            });
+            let update_line = agent.installed.then(|| {
+                match (
+                    version_number(agent.version.as_deref()),
+                    &agent.latest_version,
+                ) {
+                    (Some(have), Some(latest)) if have == *latest => "Up to date".to_owned(),
+                    (_, Some(latest)) => format!("Update available: {latest}"),
+                    _ => agent
+                        .update_command
+                        .as_ref()
+                        .map_or_else(String::new, |c| format!("Updates with `{c}`")),
+                }
+            });
             // The install block carries the how; what is left is the override.
             let fix = match (&install, &agent.override_env) {
                 (Some(_), Some(var)) => {
@@ -324,6 +402,19 @@ pub fn rows(agents: &[AgentStatus], capabilities: &[DriverCapabilities]) -> Vec<
                     .find(|c| c.id == agent.id)
                     .filter(|c| agent.installed && !c.native_subagents)
                     .map(|_| NO_SUBAGENT_THREADS.to_owned()),
+                install_method: agent
+                    .install_method
+                    .as_ref()
+                    .filter(|_| agent.installed)
+                    .map(|m| capitalized(m.label())),
+                latest_version: agent.latest_version.clone(),
+                update_line: update_line.filter(|line| !line.is_empty()),
+                update_command: agent.update_command.clone(),
+                update_note,
+                can_update,
+                update_enabled: can_update && update_disabled_reason.is_none(),
+                update_disabled_reason: update_disabled_reason.filter(|_| can_update),
+                updating: is_updating,
             }
         })
         .collect()
@@ -448,6 +539,9 @@ pub(crate) mod tests {
                 commands: vec![format!("brew install {id}"), format!("npm i -g {id}")],
             }),
             unavailable: None,
+            install_method: None,
+            update_command: None,
+            latest_version: None,
         }
     }
 
@@ -501,7 +595,7 @@ pub(crate) mod tests {
             Some("Local models unavailable"),
             "a picker's option is a few words; the reason is its tooltip"
         );
-        let rows = rows(&agents, &[]);
+        let rows = rows(&agents, &[], None, true);
         assert_eq!(rows[0].status_label, "Unavailable");
         assert_eq!(rows[0].tone, Tone::Danger);
         assert!(
@@ -510,6 +604,64 @@ pub(crate) mod tests {
                 .as_deref()
                 .is_some_and(|f| f.starts_with("unavailable:"))
         );
+    }
+
+    #[test]
+    fn version_numbers_come_out_of_each_clis_line() {
+        assert_eq!(
+            version_number(Some("2.1.9 (Claude Code)")).as_deref(),
+            Some("2.1.9")
+        );
+        assert_eq!(
+            version_number(Some("codex-cli 0.5.0")).as_deref(),
+            Some("0.5.0")
+        );
+        assert_eq!(
+            version_number(Some("opencode v2.4.1")).as_deref(),
+            Some("2.4.1")
+        );
+        assert_eq!(version_number(Some("no number")), None);
+        assert_eq!(version_number(None), None);
+    }
+
+    #[test]
+    fn a_known_update_command_gets_a_button_and_an_unknown_method_gets_a_note() {
+        use ot_client::domain::{AgentInstallKind, AgentInstallMethod};
+        let mut claude = status("claude", true, LoginStatus::Authenticated);
+        claude.version = Some("2.1.3 (Claude Code)".to_owned());
+        claude.latest_version = Some("2.1.9".to_owned());
+        claude.update_command = Some("claude update".to_owned());
+        claude.install_method = Some(AgentInstallMethod {
+            kind: AgentInstallKind::Native,
+            package: None,
+        });
+        let mut codex = status("codex", true, LoginStatus::Authenticated);
+        codex.install_method = Some(AgentInstallMethod {
+            kind: AgentInstallKind::Unknown,
+            package: None,
+        });
+        let rows = rows(&[claude.clone(), codex], &[], None, true);
+        assert!(rows[0].can_update && rows[0].update_enabled);
+        assert_eq!(
+            rows[0].update_line.as_deref(),
+            Some("Update available: 2.1.9")
+        );
+        assert_eq!(rows[0].install_method.as_deref(), Some("Its own installer"));
+        assert!(!rows[1].can_update);
+        assert_eq!(
+            rows[1].update_note.as_deref(),
+            Some("Update it the way you installed it.")
+        );
+
+        let rows = rows_updating(&claude);
+        assert!(rows[0].updating && !rows[0].update_enabled);
+        claude.version = Some("2.1.9 (Claude Code)".to_owned());
+        let rows = super::rows(&[claude], &[], None, true);
+        assert_eq!(rows[0].update_line.as_deref(), Some("Up to date"));
+    }
+
+    fn rows_updating(claude: &AgentStatus) -> Vec<AgentRowView> {
+        super::rows(std::slice::from_ref(claude), &[], Some("claude"), true)
     }
 
     #[test]
@@ -546,6 +698,8 @@ pub(crate) mod tests {
                 caps("codex", false),
                 caps("pi", false),
             ],
+            None,
+            true,
         );
         assert_eq!(rows[0].subagents_note, None);
         assert_eq!(rows[1].subagents_note.as_deref(), Some(NO_SUBAGENT_THREADS));
@@ -559,7 +713,7 @@ pub(crate) mod tests {
             status("codex", false, LoginStatus::Unknown),
             status("antigravity", true, LoginStatus::Unauthenticated),
         ];
-        let rows = rows(&agents, &[]);
+        let rows = rows(&agents, &[], None, true);
         assert_eq!(rows[0].status_label, "Ready");
         assert_eq!(rows[0].version.as_deref(), Some("1.0"));
         assert_eq!(

@@ -7,6 +7,7 @@ mod delegate;
 mod delegate_loops;
 mod events;
 mod issues;
+mod load;
 mod machine;
 mod messages;
 mod notes;
@@ -49,6 +50,7 @@ const MODULES: &[(Option<Toolset>, Module)] = &[
     (None, project_context::tools),
     (None, search::tools),
     (None, system::tools),
+    (None, load::tools),
     (None, visuals::tools),
     (Some(Toolset::Issues), issues::tools),
     (Some(Toolset::Projects), projects::tools),

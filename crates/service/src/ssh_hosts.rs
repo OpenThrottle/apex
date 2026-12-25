@@ -17,7 +17,10 @@ use ot_ssh::{ReleaseSource, Ssh, SshError, Target};
 use crate::Service;
 
 /// The version the host's `otd` must be: this daemon's own.
-const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// The version the managed `otd` on a host must report: this one's, as stamped by the release build.
+fn version() -> &'static str {
+    ot_api::version::version_str()
+}
 /// How long the first connection through a new host's forward may take.
 const VERIFY_DEADLINE: std::time::Duration = std::time::Duration::from_secs(30);
 
@@ -96,19 +99,20 @@ impl Service {
             "Connected without a prompt".to_owned(),
         );
         // 2 and 3. What it runs on, and what is installed. Nothing is changed.
-        match runtime::inspect(&ssh, &target, VERSION).await {
+        let current = version();
+        match runtime::inspect(&ssh, &target, current).await {
             Ok(found) => {
                 step(&mut test, "Platform", true, found.platform.slug());
                 let (ok, detail) = match found.installed {
-                    Installed::Current => (true, format!("otd {VERSION} is installed")),
+                    Installed::Current => (true, format!("otd {current} is installed")),
                     Installed::Missing => (
                         true,
-                        format!("otd is not installed; adding the host installs {VERSION}"),
+                        format!("otd is not installed; adding the host installs {current}"),
                     ),
                     Installed::Different(version) => (
                         true,
                         format!(
-                            "otd {version} is installed; adding the host replaces it with {VERSION}"
+                            "otd {version} is installed; adding the host replaces it with {current}"
                         ),
                     ),
                 };
@@ -130,8 +134,9 @@ impl Service {
         let target = target_of(&target)?;
         let ssh = runner()?;
         // A host's runtime is installed over the host's own connection only.
-        let source = ReleaseSource::for_version(VERSION).map_err(|err| invalid(err.to_string()))?;
-        let installed = runtime::ensure(&ssh, &target, VERSION, &source)
+        let source =
+            ReleaseSource::for_version(version()).map_err(|err| invalid(err.to_string()))?;
+        let installed = runtime::ensure(&ssh, &target, version(), &source)
             .await
             .map_err(|err| match err {
                 RuntimeError::Ssh(SshError::NeedsLogin { .. }) => invalid(format!(

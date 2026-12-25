@@ -83,8 +83,8 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::availability::{
-    AssumeBrowser, AssumeGranted, BrowserCheck, DriverCheck, PermissionCheck, RegistryCheck,
-    screen_recording_refusal,
+    AssumeBrowser, AssumeGranted, AssumeRoom, BrowserCheck, DiskCheck, DriverCheck,
+    PermissionCheck, RegistryCheck, screen_recording_refusal,
 };
 use crate::browser_sites::{BrowserSitesError, LoopBrowserSites, loop_browser_sites};
 use crate::caveat_report;
@@ -256,6 +256,8 @@ struct Inner {
     drivers: Drivers,
     /// Whether a run's driver can run, asked before the run gets a worktree.
     availability: Arc<dyn DriverCheck>,
+    /// Whether there is disk space to start a task (the daemon's host notices).
+    disk: Arc<dyn DiskCheck>,
     /// Whether there is a browser to give a run whose repository asks for one.
     browser: Arc<dyn BrowserCheck>,
     /// Whether otd holds Screen Recording, asked only for a plan with a screenshot task left or
@@ -1217,6 +1219,7 @@ impl PlanRunner {
                 drivers,
                 availability,
                 browser: Arc::new(AssumeBrowser),
+                disk: Arc::new(AssumeRoom),
                 permissions: Arc::new(AssumeGranted),
                 accounts,
                 forges,
@@ -1245,6 +1248,16 @@ impl PlanRunner {
     pub fn with_driver_check(mut self, check: Arc<dyn DriverCheck>) -> Self {
         if let Some(inner) = Arc::get_mut(&mut self.inner) {
             inner.availability = check;
+        }
+        self
+    }
+
+    /// Ask `check` for disk space before the run's worktree and before each task it starts (the
+    /// daemon asks its host readings; the default assumes there is room).
+    #[must_use]
+    pub fn with_disk_check(mut self, check: Arc<dyn DiskCheck>) -> Self {
+        if let Some(inner) = Arc::get_mut(&mut self.inner) {
+            inner.disk = check;
         }
         self
     }
@@ -1400,6 +1413,10 @@ impl Inner {
             && !self.permissions.screen_recording_granted()
         {
             return Err(Stop::Fail(screen_recording_refusal()));
+        }
+        // A worktree and its build need disk too.
+        if let Some(why) = self.disk.refusal().await {
+            return Err(Stop::Fail(why));
         }
         let out = PlanOutput::new(self.store.clone(), plan.id);
         let ws = self
@@ -1588,6 +1605,9 @@ impl Inner {
                 }
                 continue;
             };
+            if let Some(why) = self.disk.refusal().await {
+                return Err(Stop::Fail(why));
+            }
             for (stage, list) in std::mem::take(&mut setups) {
                 ctx.out
                     .line(None, &format!("[loop] {}", stage.names().0))
@@ -4696,8 +4716,13 @@ impl Inner {
             None
         };
         let driver = Arc::clone(&ctx.driver);
+        let owner = ot_agents::process::RunOwner::PlanRun(ctx.run.id.to_string());
         let process = async move {
-            ot_agents::process::run_request(driver.as_ref(), &request, spec, tx, input).await
+            ot_agents::process::owned_by(
+                owner,
+                ot_agents::process::run_request(driver.as_ref(), &request, spec, tx, input),
+            )
+            .await
         };
         let consume = async {
             let mut lines = Lines::default();
@@ -6727,8 +6752,17 @@ pub(crate) async fn run_command(
         .arg(command)
         .current_dir(dir)
         .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
         .kill_on_drop(true);
-    match tokio::time::timeout(timeout, child.output()).await {
+    let output = async {
+        let child = child.spawn()?;
+        if let Some(pid) = child.id() {
+            ot_agents::priority::yield_to_daemon(pid, false);
+        }
+        child.wait_with_output().await
+    };
+    match tokio::time::timeout(timeout, output).await {
         Err(_) => Err((Some(TIMEOUT_EXIT), format!("timed out after {timeout:?}"))),
         Ok(Err(err)) => Err((None, format!("could not run it: {err}"))),
         Ok(Ok(output)) => {
@@ -6846,6 +6880,36 @@ enum Moved {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // A gate's shell, like an agent, yields to the daemon (`ot_agents::priority`).
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_gate_command_runs_nicer_than_its_runner() -> anyhow::Result<()> {
+        // Waits, so the priority is set before it looks. Relative to ours: this may run in a gate.
+        let report = "sleep 1; ps -o nice= -p $$; cat /proc/self/oom_score_adj 2>/dev/null || true";
+        let ours = std::process::Command::new("/bin/sh")
+            .args(["-c", report])
+            .output()?;
+        let ours: Vec<i32> = String::from_utf8(ours.stdout)?
+            .lines()
+            .map(|line| line.trim().parse())
+            .collect::<Result<_, _>>()?;
+        let env = std::env::vars_os().collect();
+        let printed = run_command(report, Duration::from_secs(30), Path::new("/"), env)
+            .await
+            .map_err(|(_, text)| anyhow::anyhow!(text))?;
+        let theirs: Vec<i32> = printed
+            .lines()
+            .map(|line| line.trim().parse())
+            .collect::<Result<_, _>>()?;
+        assert!(!ours.is_empty(), "ps printed no niceness");
+        assert_eq!(
+            theirs.first(),
+            ours.first().map(|n| (n + 5).min(19)).as_ref()
+        );
+        assert_eq!(theirs.get(1), ours.get(1).map(|&n| n.max(500)).as_ref());
+        Ok(())
+    }
 
     #[test]
     fn a_header_scope_is_read_back() {

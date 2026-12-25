@@ -123,6 +123,11 @@ pub trait Notifier: Send + Sync + 'static {
     /// The user turned notifications on: ask the platform's permission now if it has not been
     /// asked yet, so the prompt comes with the switch rather than with the first failure.
     fn prepare(&self);
+    /// Whether a window of the app has the focus, so a toast is enough. A platform that cannot
+    /// tell says no, and the notification is posted.
+    fn app_is_focused(&self) -> bool {
+        false
+    }
 }
 
 /// The notifier a shell without a platform delivery gets: it writes the notification to the log

@@ -1,0 +1,1 @@
+{"version":"1.4.0","track":"stable","notes":"Fixture release","platforms":[{"os":"macos","arch":"arm64","assets":[{"kind":"app","name":"OpenThrottle-1.4.0-macos-arm64.dmg","size":48},{"kind":"cli","name":"ot-cli-1.4.0-macos-arm64.tar.gz","size":10}]}]}

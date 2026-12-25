@@ -72,6 +72,8 @@ const typing = (target) => target && target.closest
 document.addEventListener('keydown', (event) => {
   // Keys typed into a terminal are the terminal's (Esc, the arrows, Cmd/Alt chords included).
   if (event.target.closest && event.target.closest('.xterm')) return;
+  // The Welcome page covers the app: none of its keys reach what is under it.
+  if (document.querySelector('.welcome')) return;
   // Esc in a dialog (the rewind dialog among them) closes that dialog, nothing else: not the
   // changes review, the inspector, the dock, a turn. The dialog's own handler does the closing.
   if (event.key === 'Escape' && document.querySelector('.modal-overlay')) return;
@@ -828,6 +830,8 @@ pub fn Shell(view: AppView) -> Element {
     let commander = view.commander.clone();
     let context_attach = view.context_attach.clone();
     let feedback = view.feedback.clone();
+    let host_stop = view.host_stop.clone();
+    let welcome = view.welcome.clone();
     let preview = view.attachment_preview.clone();
     let markup = view.markup.clone();
     let toasts = view.toasts.clone();
@@ -921,11 +925,17 @@ pub fn Shell(view: AppView) -> Element {
                 }
                 crate::terminal::TerminalPanel { panel: terminal_panel }
             }
+            if let Some(view) = welcome {
+                crate::welcome::WelcomePage { view: *view }
+            }
             if let Some(view) = context_attach {
                 crate::project_context::ContextAttach { view }
             }
             if let Some(view) = commander {
                 commander::Commander { view }
+            }
+            if let Some(view) = host_stop {
+                crate::host_stop::HostStopDialog { view }
             }
             if let Some(sheet) = feedback {
                 crate::feedback::FeedbackSheet { sheet }

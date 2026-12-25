@@ -27,6 +27,7 @@ ot-browser = { workspace = true, features = ["cdp"] }
 ot-chat.workspace = true
 ot-client.workspace = true
 ot-ssh.workspace = true
+ot-update.workspace = true
 ot-relay-wire.workspace = true
 ot-webhook.workspace = true
 ot-webhook-wire.workspace = true
@@ -39,6 +40,7 @@ ot-issues.workspace = true
 ot-jobs.workspace = true
 ot-loop.workspace = true
 ot-oauth.workspace = true
+ot-host.workspace = true
 ot-power.workspace = true
 ot-permissions.workspace = true
 ot-schedule.workspace = true

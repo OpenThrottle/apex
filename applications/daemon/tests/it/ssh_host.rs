@@ -95,7 +95,7 @@ impl Host {
         }
         let release = root.join("release");
         std::fs::create_dir_all(&release)?;
-        let version = env!("CARGO_PKG_VERSION");
+        let version = ot_api::version::version_str();
         let asset = platform.asset(version);
         let status = Command::new("tar")
             .arg("czf")

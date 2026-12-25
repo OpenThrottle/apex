@@ -26,7 +26,8 @@ use ot_store::domain::{
     CredentialKind, GoalAction, GoalState, Issue, IssueState, IssueSummary, IssueTrackerKind,
     McpToolset, McpToolsets, NewChat, NewChatTurn, NewCheckout, NewPlan, NewRepository, NewTask,
     PermissionAnswer, PermissionResolvedBy, Question, QuestionAnswers, QuestionAttachments,
-    QuestionOption, TurnStatus, UnattributedReason, UnixMillis,
+    QuestionOption, RESTART_RESUME_PROMPT, SettingKey, SettingsScope, TurnStatus,
+    UnattributedReason, UnixMillis,
 };
 use ot_store::{QUESTION_DECLINED, Store, StoreError};
 use ot_textgen::{FakeGenerator, TextGen, TextKind};
@@ -719,6 +720,30 @@ impl Harness {
                 attachments: Vec::new(),
             })
             .await
+    }
+
+    /// Turn Settings › Threads' "Continue threads after a restart" on or off.
+    async fn continue_after_restart(&self, on: bool) -> anyhow::Result<()> {
+        self.store
+            .set_setting(
+                SettingsScope::Global,
+                SettingKey::ChatContinueAfterRestart,
+                &serde_json::Value::Bool(on),
+            )
+            .await?;
+        Ok(())
+    }
+
+    /// A chat whose turn one was claimed by an otd that died while it ran; the lease has expired.
+    async fn killed_mid_turn(&self, chat: &Chat, prompt: &str) -> anyhow::Result<ChatTurn> {
+        let one = self.send(chat, prompt).await?;
+        self.jobs
+            .claim("dead-otd")
+            .await?
+            .context("a job to claim")?;
+        self.store.start_chat_turn(one.id).await?;
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        Ok(one)
     }
 
     async fn status(&self, id: ChatTurnId) -> anyhow::Result<TurnStatus> {
@@ -1922,6 +1947,7 @@ async fn an_expired_lease_mid_turn_interrupts_it_and_the_next_send_resumes() -> 
         Duration::from_millis(300),
     )
     .await?;
+    h.continue_after_restart(false).await?;
     let chat = h.chat(ChatAccess::Supervised, Vec::new()).await?;
     h.store
         .set_chat_resume_session(chat.id, FIXTURE_SESSION)
@@ -2379,6 +2405,7 @@ async fn a_driver_that_cannot_prompt_never_prompts() -> anyhow::Result<()> {
 async fn a_restart_with_a_request_pending_interrupts_the_turn_and_the_request() -> anyhow::Result<()>
 {
     let h = Harness::new(Vec::new(), Duration::from_millis(300)).await?;
+    h.continue_after_restart(false).await?;
     let chat = h.prompt_chat(ChatAccess::Supervised).await?;
     let one = h.send(&chat, "list").await?;
     // The first otd claims the job, starts the turn and records a request, then dies.
@@ -3657,4 +3684,150 @@ async fn the_agent_hears_once_of_the_files_the_user_edited() -> anyhow::Result<(
     assert_eq!(requests[2].prompt, "and then");
     worker.abort();
     Ok(())
+}
+
+/// A replay chat with the fixture's session already recorded, as a turn that reported one leaves it.
+async fn session_chat(h: &Harness) -> anyhow::Result<Chat> {
+    let chat = h.chat(ChatAccess::Supervised, Vec::new()).await?;
+    h.store
+        .set_chat_resume_session(chat.id, FIXTURE_SESSION)
+        .await?;
+    Ok(chat)
+}
+
+#[tokio::test]
+async fn a_turn_cut_off_by_a_restart_continues_in_the_same_session() -> anyhow::Result<()> {
+    let h = Harness::new(
+        vec![Script::scenario("resume.turn-1")?],
+        Duration::from_millis(300),
+    )
+    .await?;
+    let chat = session_chat(&h).await?;
+    let one = h.killed_mid_turn(&chat, "lost to a crash").await?;
+
+    let worker = h.start_worker();
+    h.wait_status(one.id, TurnStatus::Interrupted).await?;
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let two = loop {
+        let turns = h.store.list_chat_turns(chat.id).await?;
+        if let Some(two) = turns.into_iter().find(|t| t.seq == 2)
+            && two.status == TurnStatus::Completed
+        {
+            break two;
+        }
+        ensure!(
+            Instant::now() < deadline,
+            "the continuation never completed"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    assert_eq!(two.prompt, RESTART_RESUME_PROMPT);
+    assert!(two.app_sent, "the thread can tell it was sent by otd");
+    assert_eq!(two.access, one.access);
+    let requests = h.driver.requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(
+        requests[0].session,
+        Session::Resume(FIXTURE_SESSION.to_owned())
+    );
+    assert_eq!(requests[0].prompt, RESTART_RESUME_PROMPT);
+    h.stop(worker).await
+}
+
+#[tokio::test]
+async fn a_turn_the_user_stopped_is_not_continued() -> anyhow::Result<()> {
+    let h = Harness::new(
+        vec![Script::scenario("resume.turn-1")?],
+        Duration::from_millis(300),
+    )
+    .await?;
+    let chat = session_chat(&h).await?;
+    let one = h.send(&chat, "stopped by hand").await?;
+    h.jobs.claim("dead-otd").await?.context("a job to claim")?;
+    h.store.start_chat_turn(one.id).await?;
+    // The Stop was recorded, then otd died before it settled the turn.
+    h.store.request_chat_cancel(chat.id).await?;
+    tokio::time::sleep(Duration::from_millis(400)).await;
+
+    let worker = h.start_worker();
+    h.wait_status(one.id, TurnStatus::Interrupted).await?;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(h.driver.requests().is_empty());
+    assert_eq!(h.store.list_chat_turns(chat.id).await?.len(), 1);
+    h.stop(worker).await
+}
+
+#[tokio::test]
+async fn a_turn_cut_off_over_a_day_ago_is_not_continued() -> anyhow::Result<()> {
+    let h = Harness::new(
+        vec![Script::scenario("resume.turn-1")?],
+        Duration::from_millis(300),
+    )
+    .await?;
+    let chat = session_chat(&h).await?;
+    let one = h.killed_mid_turn(&chat, "long ago").await?;
+    let old = UnixMillis::now().0 - 25 * 60 * 60 * 1000;
+    sqlx::query("UPDATE chat_turns SET started_at = ?1, created_at = ?1 WHERE id = ?2")
+        .bind(old)
+        .bind(one.id.to_string())
+        .execute(h.store.pool())
+        .await?;
+
+    let worker = h.start_worker();
+    h.wait_status(one.id, TurnStatus::Interrupted).await?;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(h.driver.requests().is_empty());
+    assert_eq!(h.store.list_chat_turns(chat.id).await?.len(), 1);
+    h.stop(worker).await
+}
+
+#[tokio::test]
+async fn with_the_setting_off_a_cut_off_turn_stays_interrupted() -> anyhow::Result<()> {
+    let h = Harness::new(
+        vec![Script::scenario("resume.turn-1")?],
+        Duration::from_millis(300),
+    )
+    .await?;
+    h.continue_after_restart(false).await?;
+    let chat = session_chat(&h).await?;
+    let one = h.killed_mid_turn(&chat, "off").await?;
+
+    let worker = h.start_worker();
+    h.wait_status(one.id, TurnStatus::Interrupted).await?;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(h.driver.requests().is_empty());
+    assert_eq!(h.store.list_chat_turns(chat.id).await?.len(), 1);
+    h.stop(worker).await
+}
+
+#[tokio::test]
+async fn a_turn_before_any_session_is_sent_again_once_and_a_continuation_is_not_repeated()
+-> anyhow::Result<()> {
+    let h = Harness::new(
+        vec![Script::scenario("resume.turn-1")?],
+        Duration::from_millis(300),
+    )
+    .await?;
+    let chat = h.chat(ChatAccess::Supervised, Vec::new()).await?;
+    let one = h.killed_mid_turn(&chat, "never started").await?;
+
+    let worker = h.start_worker();
+    h.wait_status(one.id, TurnStatus::Interrupted).await?;
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let two = loop {
+        if let Some(two) = h
+            .store
+            .list_chat_turns(chat.id)
+            .await?
+            .into_iter()
+            .find(|t| t.seq == 2 && t.status == TurnStatus::Completed)
+        {
+            break two;
+        }
+        ensure!(Instant::now() < deadline, "the second run never completed");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    assert_eq!(two.prompt, "never started");
+    assert_eq!(h.driver.requests()[0].prompt, "never started");
+    h.stop(worker).await
 }

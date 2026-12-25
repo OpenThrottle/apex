@@ -17,8 +17,9 @@ use ot_jobs::{Handler, HandlerError, Job};
 use ot_store::domain::{
     AttachmentMime, BUILTIN_MCP_NAME, BranchNaming, CONTEXT_TEXT_MAX_BYTES, Chat, ChatAccess,
     ChatAgentEvent, ChatId, ChatRunOutcome, ChatTurn, ChatTurnId, ChildState, DriverCapabilities,
-    McpToolset, McpToolsets, PermissionAnswer, PermissionResolvedBy, PlanId, QuestionAnswers,
-    QuestionFiles, RepositoryId, SUBAGENT_ENDED_EVENT, SUBAGENT_STARTED_EVENT, SubagentEnded,
+    McpToolset, McpToolsets, NewChatTurn, PermissionAnswer, PermissionResolvedBy, PlanId,
+    QuestionAnswers, QuestionFiles, RESTART_RESUME_PROMPT, RESTART_RESUME_WINDOW_MS, RepositoryId,
+    SUBAGENT_ENDED_EVENT, SUBAGENT_STARTED_EVENT, SettingKey, SettingsScope, SubagentEnded,
     SubagentStarted, TaskId, TurnPrUrl, TurnStatus, WorktreeSettings, goal_instruction,
     unhideable_skills_warning,
 };
@@ -257,6 +258,7 @@ impl ChatRunner {
                     false,
                 )
                 .await;
+                self.continue_after_restart(&turn).await;
                 return Ok(());
             }
             _ => {}
@@ -748,7 +750,10 @@ impl ChatRunner {
             let (steer_tx, steers) = mpsc::unbounded_channel();
             let ended = {
                 // Dropping this future at the end of the block kills the child.
-                let run = process::run_steerable(&*driver, &fitted, spec, tx, input, steers);
+                let run = process::owned_by(
+                    process::RunOwner::Chat(started.chat_id.to_string()),
+                    process::run_steerable(&*driver, &fitted, spec, tx, input, steers),
+                );
                 tokio::pin!(run);
                 let mut tick = tokio::time::interval(self.config.cancel_poll);
                 tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -2255,6 +2260,78 @@ impl ChatRunner {
         if let Err(err) = self.store.stop_waiting_goal(turn.id, why).await {
             tracing::warn!(%err, turn = %turn.id, "could not stop the chat's goal");
         }
+    }
+
+    /// A turn a restart cut off (found RUNNING at a claim, now settled INTERRUPTED) goes on: one
+    /// new turn, sent by otd, in the chat's same agent session. Never for a turn the user stopped
+    /// (`cancel_requested_at`), one cut off over a day ago, one that is itself such a
+    /// continuation (at most one automatic resume per turn), or with `chat.continueAfterRestart`
+    /// off. A chat with no session yet (the agent never reported one) gets the original message
+    /// again instead, unless that message was not the user's. Any failure is logged: the turn stays
+    /// interrupted, as it was before this existed.
+    async fn continue_after_restart(&self, turn: &ChatTurn) {
+        if let Err(err) = self.try_continue_after_restart(turn).await {
+            tracing::warn!(turn = %turn.id, %err, "could not continue an interrupted turn after the restart");
+        }
+    }
+
+    async fn try_continue_after_restart(&self, turn: &ChatTurn) -> Result<(), StoreError> {
+        if turn.cancel_requested_at.is_some() || turn.kind != ot_store::domain::ChatTurnKind::Prompt
+        {
+            return Ok(());
+        }
+        let cut_off = turn.started_at.unwrap_or(turn.created_at).0;
+        if ot_store::domain::UnixMillis::now()
+            .0
+            .saturating_sub(cut_off)
+            > RESTART_RESUME_WINDOW_MS
+        {
+            return Ok(());
+        }
+        let key = SettingKey::ChatContinueAfterRestart;
+        let on = self
+            .store
+            .get_setting(SettingsScope::Global, key)
+            .await?
+            .unwrap_or_else(|| key.default_value())
+            .as_bool()
+            .unwrap_or(true);
+        if !on {
+            return Ok(());
+        }
+        let continuation = turn.app_sent && turn.prompt == RESTART_RESUME_PROMPT;
+        if continuation {
+            return Ok(());
+        }
+        let Some(chat) = self.store.get_chat(turn.chat_id).await? else {
+            return Ok(());
+        };
+        if chat.archived_at.is_some() || chat.deleted_at.is_some() {
+            return Ok(());
+        }
+        let prompt = if chat.resume_session_id.is_some() {
+            RESTART_RESUME_PROMPT.to_owned()
+        } else if turn.app_sent {
+            return Ok(());
+        } else {
+            turn.prompt.clone()
+        };
+        let sent = self
+            .store
+            .send_app_chat_turn(NewChatTurn {
+                chat_id: turn.chat_id,
+                prompt,
+                model: turn.model.clone(),
+                effort: turn.effort.clone(),
+                access: turn.access,
+                targets: turn.targets.clone(),
+                enqueue: false,
+                subject: turn.subject,
+                attachments: Vec::new(),
+            })
+            .await?;
+        tracing::info!(chat = %turn.chat_id, turn = %sent.id, "continuing a turn the restart cut off");
+        Ok(())
     }
 
     async fn resolve_pending(&self, turn_id: ChatTurnId, by: PermissionResolvedBy) {

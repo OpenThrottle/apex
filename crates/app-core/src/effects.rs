@@ -635,6 +635,14 @@ pub(crate) async fn perform<C: AppClient>(
             };
             out.send(Event::Agents(event));
         }
+        Effect::UpdateAgent { driver } => Box::pin(async {
+            let event = match client.agents_update(driver.clone()).await {
+                Ok(result) => settings::Event::AgentUpdated(result),
+                Err(failure) => settings::Event::AgentUpdateFailed { driver, failure },
+            };
+            out.send(Event::Settings(event));
+        })
+        .await,
         Effect::SetExtraPath { add, remove } => Box::pin(async {
             let event = match client.path_set(PathUpdate { add, remove }).await {
                 Ok(path) => settings::Event::PathChanged(path),
@@ -2387,6 +2395,159 @@ pub(crate) async fn perform<C: AppClient>(
             out.send(Event::Settings(settings::Event::LocalModels(event)));
         })
         .await,
+        Effect::LoadStorage => Box::pin(async {
+            let event = match client.storage_usage().await {
+                Ok(usage) => crate::storage::Event::Loaded(usage),
+                Err(failure) => crate::storage::Event::LoadFailed(failure),
+            };
+            out.send(Event::Settings(settings::Event::Storage(event)));
+        })
+        .await,
+        Effect::StopHostRun { pid, name } => Box::pin(async move {
+            let result = client.stop_host_run(pid).await;
+            out.send(Event::HostRunStopped { name, result });
+        })
+        .await,
+        Effect::ReclaimStorage => Box::pin(async {
+            let event = match client.storage_reclaim().await {
+                Ok(done) => crate::storage::Event::Reclaimed(done),
+                Err(failure) => crate::storage::Event::ReclaimFailed(failure),
+            };
+            out.send(Event::Settings(settings::Event::Storage(event)));
+        })
+        .await,
+        Effect::LoadWelcome => Box::pin(async {
+            let key = ot_client::domain::SettingKey::AppWelcomeDone;
+            let event = match client.get_setting(SettingsScope::Global, key).await {
+                Ok(entry) => crate::welcome::Event::Loaded {
+                    done: entry.value.as_bool().unwrap_or(false),
+                },
+                Err(failure) => {
+                    out.failed(&failure);
+                    crate::welcome::Event::LoadFailed(failure)
+                }
+            };
+            out.send(Event::Welcome(event));
+        })
+        .await,
+        Effect::MarkWelcomeDone => Box::pin(async {
+            let key = ot_client::domain::SettingKey::AppWelcomeDone;
+            // A failure only means the page comes back on the next launch.
+            if let Err(failure) = client
+                .set_setting(SettingsScope::Global, key, serde_json::Value::Bool(true))
+                .await
+            {
+                out.failed(&failure);
+            }
+        })
+        .await,
+        Effect::PlanUpdateEverything => Box::pin(async {
+            let event = crate::updates::Event::Planned {
+                agents: client.agents_list().await,
+                machines: client
+                    .machines()
+                    .await
+                    .map(|all| all.into_iter().map(|machine| machine.name).collect()),
+            };
+            out.send(Event::Settings(settings::Event::Updates(event)));
+        })
+        .await,
+        Effect::UpdateEverythingAgent { driver } => Box::pin(async {
+            let result = client.agents_update(driver.clone()).await;
+            out.send(Event::Settings(settings::Event::Updates(
+                crate::updates::Event::AgentDone { driver, result },
+            )));
+        })
+        .await,
+        Effect::UpdateLinkedMachine { name, track } => Box::pin(async {
+            let (out, machine) = (out.clone(), name.clone());
+            client
+                .update_machine(
+                    name,
+                    track,
+                    Box::new(move |progress| {
+                        out.send(Event::Settings(settings::Event::Updates(
+                            crate::updates::Event::MachineProgress {
+                                name: machine.clone(),
+                                progress,
+                            },
+                        )));
+                    }),
+                )
+                .await;
+        })
+        .await,
+        Effect::PushUpdateTrack { track, only } => Box::pin(async {
+            let names = match only {
+                Some(names) => names,
+                // No list (a phone, an older daemon) is no linked machine to tell.
+                None => client.machines().await.map_or_else(
+                    |_| Vec::new(),
+                    |all| all.into_iter().map(|machine| machine.name).collect(),
+                ),
+            };
+            // All at once: one that does not answer must not hold the others back.
+            futures_util::future::join_all(names.into_iter().map(|name| {
+                let track = track.clone();
+                async move {
+                    let reached = client
+                        .push_update_track(name.clone(), track)
+                        .await
+                        .is_ok();
+                    out.send(Event::Settings(settings::Event::Updates(
+                        crate::updates::Event::TrackPushed { name, reached },
+                    )));
+                }
+            }))
+            .await;
+        })
+        .await,
+        Effect::CheckUpdatesForRun => Box::pin(async {
+            let result = client.updates_check(None).await;
+            out.send(Event::Settings(settings::Event::Updates(
+                crate::updates::Event::LocalChecked(result),
+            )));
+        })
+        .await,
+        Effect::LoadUpdates => Box::pin(async {
+            let event = match client.updates_status().await {
+                Ok(status) => crate::updates::Event::Status(status),
+                Err(failure) => crate::updates::Event::Failed(failure),
+            };
+            out.send(Event::Settings(settings::Event::Updates(event)));
+        })
+        .await,
+        Effect::CheckUpdates { track } => Box::pin(async {
+            let event = match client.updates_check(track).await {
+                Ok(status) => crate::updates::Event::Status(status),
+                Err(failure) => {
+                    out.failed(&failure);
+                    crate::updates::Event::Failed(failure)
+                }
+            };
+            out.send(Event::Settings(settings::Event::Updates(event)));
+        })
+        .await,
+        Effect::InstallUpdate => Box::pin(async {
+            let event = match client.updates_apply().await {
+                Ok(status) => crate::updates::Event::Status(status),
+                Err(failure) => {
+                    out.failed(&failure);
+                    crate::updates::Event::Failed(failure)
+                }
+            };
+            out.send(Event::Settings(settings::Event::Updates(event)));
+        })
+        .await,
+        Effect::WriteUpdateSetting { key, value } => Box::pin(async {
+            if let Err(failure) = client.set_setting(SettingsScope::Global, key, value).await {
+                out.failed(&failure);
+                out.send(Event::Settings(settings::Event::Updates(
+                    crate::updates::Event::Failed(failure),
+                )));
+            }
+        })
+        .await,
         Effect::LoadWake => Box::pin(async {
             let event = match client.wake_setting().await {
                 Ok(state) => settings::Event::WakeLoaded(state),
@@ -2516,26 +2677,24 @@ pub(crate) async fn perform<C: AppClient>(
         })
         .await,
         Effect::LoadThreadSettings => Box::pin(async {
-            let event = match client
-                .get_setting(SettingsScope::Global, crate::thread_settings::KEY)
-                .await
-            {
-                Ok(entry) => crate::thread_settings::Event::Loaded(entry),
-                Err(failure) => {
-                    out.failed(&failure);
-                    crate::thread_settings::Event::LoadFailed(failure)
-                }
-            };
-            out.send(Event::Settings(settings::Event::Threads(event)));
+            for key in [
+                crate::thread_settings::KEY,
+                crate::thread_settings::CONTINUE_KEY,
+            ] {
+                let event = match client.get_setting(SettingsScope::Global, key).await {
+                    Ok(entry) => crate::thread_settings::Event::Loaded(entry),
+                    Err(failure) => {
+                        out.failed(&failure);
+                        crate::thread_settings::Event::LoadFailed(failure)
+                    }
+                };
+                out.send(Event::Settings(settings::Event::Threads(event)));
+            }
         })
         .await,
-        Effect::WriteThreadSetting { auto_resume } => Box::pin(async {
+        Effect::WriteThreadSetting { key, on } => Box::pin(async {
             let event = match client
-                .set_setting(
-                    SettingsScope::Global,
-                    crate::thread_settings::KEY,
-                    serde_json::Value::Bool(auto_resume),
-                )
+                .set_setting(SettingsScope::Global, key, serde_json::Value::Bool(on))
                 .await
             {
                 Ok(entry) => crate::thread_settings::Event::Loaded(entry),
@@ -5292,6 +5451,13 @@ pub(crate) async fn perform<C: AppClient>(
         | Effect::SubscribeClone { .. }
         | Effect::UnsubscribeClone
         | Effect::SubscribeModelFetch
+        | Effect::SubscribeUpdates
+        | Effect::SubscribeHost { .. }
+        | Effect::SubscribeHostNotices
+        | Effect::NotifyHost { .. }
+        | Effect::UnsubscribeHost
+        | Effect::NotifyUpdate { .. }
+        | Effect::InstallCliTools
         | Effect::ReloadPlans
         | Effect::Toast(_)
         | Effect::ToastTimer { .. }

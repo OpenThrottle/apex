@@ -60,6 +60,7 @@ mod settings;
 mod skill_usage;
 mod skills;
 mod stale_runs;
+mod storage;
 mod task_reviews;
 mod task_time;
 mod task_usage;

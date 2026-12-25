@@ -120,6 +120,12 @@ mod qr_scan;
 ))]
 mod windows;
 
+#[cfg(all(
+    feature = "desktop",
+    any(target_os = "macos", target_os = "windows", target_os = "linux")
+))]
+mod notifier;
+
 #[cfg(any(
     all(
         feature = "desktop",
@@ -142,6 +148,8 @@ mod default_browser;
 
 #[cfg(all(feature = "desktop", target_os = "macos"))]
 mod claude_code;
+#[cfg(unix)]
+mod cli_tools;
 
 #[cfg(target_os = "ios")]
 mod keychain;
@@ -868,6 +876,9 @@ fn main() {
             workspace_panel: workspace_panel(),
             image_clipboard: image_clipboard(),
             save_panel: save_panel(),
+            notifier: notifier(),
+            welcome: cfg!(not(target_os = "ios")),
+            cli_tools: cli_tools(),
         },
         changes_open: std::env::var("OT_APP_CHANGES").as_deref() == Ok("open"),
         script: script(),
@@ -1013,6 +1024,8 @@ pub(crate) fn Root() -> Element {
                 } else {
                     ot_ui::toggle_commander();
                 }
+            } else if menu::is_welcome(event) {
+                ot_ui::open_welcome();
             } else if menu::is_sidebar(event) {
                 ot_ui::toggle_sidebar();
             } else if menu::is_session_details(event) {
@@ -1053,9 +1066,14 @@ pub(crate) fn Root() -> Element {
             match event {
                 // Only this window's own events arrive here (Dioxus filters them by window).
                 Event::WindowEvent {
+                    event: WindowEvent::Focused(false),
+                    ..
+                } => notifier::window_focused(false),
+                Event::WindowEvent {
                     event: WindowEvent::Focused(true),
                     ..
                 } => {
+                    notifier::window_focused(true);
                     windows::focused(key);
                     // The menus follow the window in front.
                     menu::sync_items(*scale.peek());
@@ -1156,4 +1174,37 @@ fn remember_launch(window: u64, launch: &Launch) {
 /// The credentials file this launch reads and writes: `OT_REMOTE_CREDENTIALS`, else the default.
 fn credentials_path_in_use() -> PathBuf {
     env_var("OT_REMOTE_CREDENTIALS").map_or_else(credentials_path, PathBuf::from)
+}
+
+/// The Welcome page's command-line tools installer; `ot cli install` makes symlinks, so Unix
+/// desktops only.
+fn cli_tools() -> Option<ot_ui::CliToolsHandle> {
+    #[cfg(all(unix, not(target_os = "ios")))]
+    {
+        Some(ot_ui::CliToolsHandle(std::sync::Arc::new(
+            cli_tools::BundledOt,
+        )))
+    }
+    #[cfg(not(all(unix, not(target_os = "ios"))))]
+    {
+        None
+    }
+}
+
+/// The platform's desktop notifications (`notifier.rs`); none where the app has no desktop shell.
+fn notifier() -> Option<ot_ui::NotifierHandle> {
+    #[cfg(all(
+        feature = "desktop",
+        any(target_os = "macos", target_os = "windows", target_os = "linux")
+    ))]
+    {
+        notifier::notifier().map(ot_ui::NotifierHandle)
+    }
+    #[cfg(not(all(
+        feature = "desktop",
+        any(target_os = "macos", target_os = "windows", target_os = "linux")
+    )))]
+    {
+        None
+    }
 }

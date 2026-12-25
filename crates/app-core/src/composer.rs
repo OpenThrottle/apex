@@ -1555,6 +1555,41 @@ impl ComposerScreen {
         }]
     }
 
+    /// The version of otd this device last saw running.
+    pub(crate) fn last_version(&self) -> Option<&str> {
+        self.prefs.last_version.as_deref()
+    }
+
+    /// Remember it; the effect saves the file.
+    pub(crate) fn remember_last_version(&mut self, version: &str) -> Vec<Effect> {
+        if self.prefs.last_version.as_deref() == Some(version) {
+            return Vec::new();
+        }
+        self.prefs.set_last_version(version);
+        vec![Effect::SaveChatPrefs {
+            prefs: self.prefs.clone(),
+        }]
+    }
+
+    /// What the updater left to do, as last saved.
+    pub(crate) fn update_prefs(&self) -> &crate::updates::UpdatesPrefs {
+        &self.prefs.updates
+    }
+
+    /// Remember it; the effect saves the file.
+    pub(crate) fn remember_update_prefs(
+        &mut self,
+        updates: crate::updates::UpdatesPrefs,
+    ) -> Vec<Effect> {
+        if self.prefs.updates == updates {
+            return Vec::new();
+        }
+        self.prefs.set_updates(updates);
+        vec![Effect::SaveChatPrefs {
+            prefs: self.prefs.clone(),
+        }]
+    }
+
     /// How much of a thread a screen reader is told.
     pub(crate) fn announcements(&self) -> AnnouncementLevel {
         self.prefs.announcements

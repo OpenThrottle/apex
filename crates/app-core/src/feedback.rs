@@ -246,7 +246,7 @@ impl Feedback {
 pub fn diagnostics_preview() -> String {
     format!(
         "```\nOpenThrottle: {}\nOS: {} ({})\n```",
-        env!("CARGO_PKG_VERSION"),
+        ot_api::version::version(),
         std::env::consts::OS,
         std::env::consts::ARCH
     )

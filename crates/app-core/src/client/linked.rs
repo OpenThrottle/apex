@@ -1,11 +1,14 @@
-//! Listing linked machines' threads for the composer's `@` menu (plan 01a29437).
+//! Reaching linked machines: their threads for the composer's `@` menu (plan 01a29437), and
+//! their updater for "Update everything" (plan 01a2a1c2).
 
 use std::time::Duration;
 
-use ot_client::domain::ChatListView;
+use ot_client::domain::{ChatListView, DeviceScope};
 use ot_client::{Client, OtApiClient, machines};
 
+use crate::client::{ClientFailure, Fallible};
 use crate::composer::{LinkedThreads, MentionThread};
+use crate::update_everything::{self, Daemon as _, MachineProgress};
 
 /// How long one machine has to connect and answer.
 const DEADLINE: Duration = Duration::from_secs(10);
@@ -57,4 +60,35 @@ async fn ask(local: &Client, name: &str) -> Result<Vec<MentionThread>, String> {
             title: item.chat.title,
         })
         .collect())
+}
+
+async fn connect(local: &Client, name: &str) -> Fallible<Client> {
+    let reach = async {
+        let machine = machines::load(local, name).await?;
+        machines::connect(local, &machine).await
+    };
+    tokio::time::timeout(DEADLINE, reach)
+        .await
+        .map_err(|_| ClientFailure::unreachable(format!("{name} did not answer")))?
+        .map_err(|err| ClientFailure::unreachable(err.to_string()))
+}
+
+pub(super) async fn update(
+    local: &Client,
+    name: &str,
+    track: &str,
+    report: &(dyn Fn(MachineProgress) + Send + Sync),
+) {
+    // A machine linked by hand has no known scopes: it is tried.
+    let admin = machines::list(local).await.ok().is_none_or(|all| {
+        all.iter()
+            .find(|machine| machine.name == name)
+            .and_then(|machine| machine.scopes)
+            .is_none_or(|scopes| scopes.contains(DeviceScope::Admin))
+    });
+    update_everything::run(|| connect(local, name), admin, track, report).await;
+}
+
+pub(super) async fn push_track(local: &Client, name: &str, track: &str) -> Fallible<()> {
+    connect(local, name).await?.set_track(track).await
 }

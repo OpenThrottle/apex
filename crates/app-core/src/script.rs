@@ -2336,6 +2336,53 @@ fn expand(raw: &str, shot_dir: &std::path::Path) -> Result<Vec<(String, Step)>, 
             1,
             Gesture::Click,
         )),
+        "welcomenext" => one(Step::Gesture(
+            "[data-welcome=next]".to_owned(),
+            1,
+            Gesture::Click,
+        )),
+        "welcomeclose" => one(Step::Gesture(
+            "[data-welcome=close]".to_owned(),
+            1,
+            Gesture::Click,
+        )),
+        "welcomeinstall" => one(Step::Gesture(
+            "[data-welcome=install]".to_owned(),
+            1,
+            Gesture::Click,
+        )),
+        "welcomepair" => one(Step::Gesture(
+            "[data-welcome=pair]".to_owned(),
+            1,
+            Gesture::Click,
+        )),
+        "reclaimstorage" => one(Step::Gesture(
+            "[data-row=storage-reclaim] button, .settings .actions button".to_owned(),
+            1,
+            Gesture::Click,
+        )),
+        "updateeverything" => one(Step::Gesture(
+            "[data-row=update-everything] button".to_owned(),
+            1,
+            Gesture::Click,
+        )),
+        "checkupdates" => one(Step::Gesture(
+            "[data-row=update-check] button".to_owned(),
+            1,
+            Gesture::Click,
+        )),
+        "updatetrack" => {
+            let nth = match arg {
+                "stable" => 1,
+                "nightly" => 2,
+                _ => return Err(format!("`{raw}`: pick stable or nightly")),
+            };
+            one(Step::Gesture(
+                "[data-row=updates-track] .seg".to_owned(),
+                nth,
+                Gesture::Click,
+            ))
+        }
         "autoresume" => one(Step::Gesture(
             "[data-row=threads-auto-resume] .ws-switch".to_owned(),
             1,

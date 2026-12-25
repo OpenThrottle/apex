@@ -62,6 +62,46 @@ Precedence, highest first:
 `ot daemon start -- --tcp 0.0.0.0:7420` therefore still works headless. For a headless server,
 prefer `ot phone-access on` once.
 
+### Run otd headless
+
+On a machine without the app (a server, a script install), have the system's service manager run
+`otd`, so it starts at login and restarts after a crash:
+
+```bash
+ot service install     # register and start it
+ot service status      # which manager runs otd; exits 3 when none does
+ot service uninstall   # stop it and remove the service; data is kept
+```
+
+- **macOS:** a launchd agent, `~/Library/LaunchAgents/ai.openthrottle.otd.plist`. It is refused
+  while the app's login item runs `otd`; turn that off first. Do not keep both: installing the app
+  later means running `ot service uninstall` first.
+- **Linux:** a systemd user unit, `~/.config/systemd/user/otd.service`. systemd stops it when you
+  log out unless the user lingers: `ot service install --linger` (`loginctl enable-linger`).
+- **Windows:** a Task Scheduler task at logon. `ot` does not build for Windows yet.
+
+#### When memory runs out
+
+Agents yield to `otd`. Every agent CLI and loop gate command, with what it starts, runs 5 nicer than
+`otd`, and on Linux with `oom_score_adj` 500, so the kernel kills one of them first.
+`ot settings set agents.niceness <0-19>` changes the niceness for processes started afterwards; 0
+turns both off. macOS has no OOM score, so only the niceness applies there.
+
+The systemd unit also carries:
+
+- `OOMPolicy=continue`: an agent killed by the kernel does not make systemd stop the whole unit.
+- `ManagedOOMPreference=avoid`: asks `systemd-oomd` to pick other cgroups first. For a user unit it
+  is honoured only where the monitored slice has the same owner, so it often has no effect.
+- `OOMScoreAdjust=-100`: written only if `ot service install` finds that your user manager can
+  apply it. Everything else `otd` starts, such as terminals, then inherits it too.
+
+Agents stay in `otd`'s own cgroup, so `systemd-oomd`, which kills whole cgroups, would take them
+together. If `otd` is killed anyway, it is a crash like any other: systemd restarts it, and chat
+turns and plan runs resume.
+
+`--db`, `--socket`, `--otd` and arguments after `--` change what the service runs; run
+`install` again to replace it. `ot doctor` names the service manager.
+
 Do not forward port 7420 on your router. The certificate and tokens make a stolen link useless
 without the phone's token, but a daemon that drives coding agents on your machine should not be on
 the public internet at all.

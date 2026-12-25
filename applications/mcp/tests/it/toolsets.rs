@@ -62,6 +62,7 @@ const CORE: &[&str] = &[
     // search, system, visuals
     "semantic_search",
     "auth_status",
+    "get_machine_load",
     "health",
     "check_visual",
     "show_visual",

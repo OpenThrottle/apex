@@ -130,7 +130,7 @@ fn describe(info: &DaemonInfo, socket: &Path) -> String {
 }
 
 /// The `otd` beside the running `ot`, else the bare name for PATH lookup.
-fn find_otd(explicit: Option<PathBuf>) -> PathBuf {
+pub(crate) fn find_otd(explicit: Option<PathBuf>) -> PathBuf {
     explicit
         .or_else(|| {
             let exe = std::env::current_exe()

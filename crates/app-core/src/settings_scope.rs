@@ -57,6 +57,12 @@ impl ScopedPage {
             | SettingKey::TerminalShellArgs
             | SettingKey::LoopsMaxConcurrent
             | SettingKey::ChatAutoResume
+            | SettingKey::ChatContinueAfterRestart
+            | SettingKey::UpdatesTrack
+            | SettingKey::UpdatesCheckAutomatically
+            | SettingKey::AppWelcomeDone
+            | SettingKey::HostNoticeThresholds
+            | SettingKey::AgentsNiceness
             | SettingKey::EnvironmentName => None,
             // Edited in the repository's own Hosts card.
             SettingKey::ProjectHostWeights => None,

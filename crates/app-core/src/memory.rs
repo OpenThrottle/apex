@@ -271,6 +271,19 @@ pub struct MemoryDaemon {
     inner: Arc<Inner>,
 }
 
+/// The updater status the demo daemon answers: up to date.
+fn fixture_update_status() -> ot_client::UpdateStatus {
+    ot_client::UpdateStatus {
+        state: ot_client::UpdateState::UpToDate,
+        current_version: "1.0.0".to_owned(),
+        track: "stable".to_owned(),
+        install_method: ot_client::version::InstallMethod::Dmg,
+        check_automatically: true,
+        checked_at: None,
+        command: None,
+    }
+}
+
 /// The account the demo's agent work is billed to.
 fn demo_account() -> AgentAccountRecord {
     AgentAccountRecord {
@@ -2981,6 +2994,109 @@ impl AppClient for MemoryDaemon {
         self.clear_forge_credential_now(kind, host, repository_id)
     }
 
+    async fn storage_usage(&self) -> Fallible<ot_client::StorageUsage> {
+        self.reach()?;
+        Ok(ot_client::StorageUsage {
+            database_bytes: 48_234_496,
+            wal_bytes: 4_194_304,
+            free_bytes: 18_874_368,
+            snapshot_bytes: 1_310_720,
+            snapshot_count: 212,
+            attachment_bytes: 9_437_184,
+            worktree_bytes: 734_003_200,
+            worktrees_capped: false,
+        })
+    }
+
+    async fn update_machine(
+        &self,
+        _machine: String,
+        _track: String,
+        report: Box<dyn Fn(crate::update_everything::MachineProgress) + Send + Sync>,
+    ) {
+        report(crate::update_everything::MachineProgress::Done(
+            "Up to date".to_owned(),
+        ));
+    }
+
+    async fn push_update_track(&self, _machine: String, _track: String) -> Fallible<()> {
+        self.reach()
+    }
+
+    async fn updates_status(&self) -> Fallible<ot_client::UpdateStatus> {
+        self.reach()?;
+        Ok(fixture_update_status())
+    }
+
+    async fn updates_check(&self, _track: Option<String>) -> Fallible<ot_client::UpdateStatus> {
+        self.reach()?;
+        Ok(fixture_update_status())
+    }
+
+    async fn updates_apply(&self) -> Fallible<ot_client::UpdateStatus> {
+        self.reach()?;
+        Ok(fixture_update_status())
+    }
+
+    async fn subscribe_host(&self) -> Fallible<crate::client::HostStream> {
+        self.reach()?;
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let gb = 1024 * 1024 * 1024;
+        let _ = tx.send(ot_client::HostStats {
+            sampled_at: ot_client::domain::UnixMillis(0),
+            memory: ot_client::HostMemory {
+                total_bytes: 32 * gb,
+                used_bytes: 20 * gb,
+                available_bytes: 12 * gb,
+                pressure: ot_client::MemoryPressure::Normal,
+            },
+            cpu: ot_client::HostCpu {
+                cores: 10,
+                usage_percent: 23.0,
+                load1: 3.2,
+                load5: 2.8,
+                load15: 2.5,
+            },
+            disks: Vec::new(),
+            runs: Vec::new(),
+            gates: 0,
+        });
+        // Held open, as the daemon's stream is.
+        std::mem::forget(tx);
+        Ok(rx)
+    }
+
+    async fn subscribe_host_notices(&self) -> Fallible<crate::client::HostNoticesStream> {
+        self.reach()?;
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        // Held open, as the daemon's stream is; the demo's machine is well.
+        std::mem::forget(tx);
+        Ok(rx)
+    }
+
+    async fn stop_host_run(&self, _pid: u32) -> Fallible<()> {
+        self.reach()
+    }
+
+    async fn subscribe_updates(&self) -> Fallible<crate::client::UpdatesStream> {
+        self.reach()?;
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let _ = tx.send(fixture_update_status());
+        // Held open, as the daemon's stream is.
+        std::mem::forget(tx);
+        Ok(rx)
+    }
+
+    async fn storage_reclaim(&self) -> Fallible<ot_client::StorageReclaimed> {
+        self.reach()?;
+        Ok(ot_client::StorageReclaimed {
+            bytes_before: 52_428_800,
+            bytes_after: 29_360_128,
+            events_pruned: 120,
+            attachments_deleted: 2,
+        })
+    }
+
     async fn scheduled_worktrees(&self) -> Fallible<Vec<ot_client::ScheduledWorktree>> {
         self.reach()?;
         Ok(self.scheduled_worktrees_now())
@@ -5003,6 +5119,21 @@ impl AppClient for MemoryDaemon {
     async fn agents_refresh(&self) -> Fallible<Vec<AgentStatus>> {
         self.reach()?;
         Ok(self.agents_now())
+    }
+
+    async fn agents_update(
+        &self,
+        driver: String,
+    ) -> Fallible<ot_client::domain::AgentUpdateResult> {
+        self.reach()?;
+        Ok(ot_client::domain::AgentUpdateResult {
+            id: driver,
+            ok: true,
+            command: "claude update".to_owned(),
+            output: "Successfully updated".to_owned(),
+            version_before: Some("2.1.3 (Claude Code)".to_owned()),
+            version_after: Some("2.1.9 (Claude Code)".to_owned()),
+        })
     }
 
     async fn chain_list(&self) -> Fallible<Vec<ot_client::ChainDetail>> {

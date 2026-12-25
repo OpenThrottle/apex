@@ -28,6 +28,21 @@ a DMG, quit it and add `--force` to replace it; your data stays. You can also do
 [latest release](https://github.com/OpenThrottle/apex/releases/latest). Updating and uninstalling are
 covered in the [tap's README](https://github.com/OpenThrottle/homebrew-tap#readme).
 
+To install only `otd`, `ot` and `ot-mcp`, without the app, into `~/.local/bin` (Apple silicon Macs
+today):
+
+```bash
+curl -fsSL https://github.com/OpenThrottle/apex/releases/latest/download/install.sh | sh
+```
+
+Add `-s -- --nightly` after `sh` for the newest build, `--prefix <dir>` to install into `<dir>/bin`,
+or `--uninstall` to remove it. Windows will use this once a Windows build is published; until then
+it installs nothing:
+
+```powershell
+irm https://github.com/OpenThrottle/apex/releases/latest/download/install.ps1 | iex
+```
+
 ## What it does
 
 - **Plans and tasks.** Write a plan, break it into tasks, and keep the decisions behind it beside it.

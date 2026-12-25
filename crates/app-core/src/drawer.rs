@@ -101,6 +101,8 @@ pub struct DrawerView {
     /// The properties column's top (Status … Keys); the app fills it in with what only it knows
     /// (the project, the plan). None for a chat not started yet.
     pub properties: Option<crate::thread_chrome::ThreadPropertiesView>,
+    /// The machine the thread's daemon runs on; the app fills it in once a reading has arrived.
+    pub machine: Option<crate::host_stats::MachineStatsView>,
 }
 
 /// One chat this chat's agent delegated, as the drawer's Agents section lists it. Selecting it
@@ -177,6 +179,7 @@ pub fn build(session: &ChatSession, now_ms: i64, home: Option<&str>) -> DrawerVi
         agents: None,
         actions: None,
         properties: None,
+        machine: None,
     }
 }
 

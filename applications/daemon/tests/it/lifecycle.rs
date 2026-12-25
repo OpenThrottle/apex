@@ -30,7 +30,7 @@ async fn info_reports_the_daemon_and_logs_go_to_files() -> anyhow::Result<()> {
     let info = daemon.unix().await?.system_info().await?;
 
     assert_eq!(Some(info.pid), daemon.child.id());
-    assert_eq!(info.version, env!("CARGO_PKG_VERSION"));
+    assert_eq!(info.version, ot_client::version::version());
     assert!(
         info.schema_version.is_some_and(|version| version >= 1),
         "{info:?}"

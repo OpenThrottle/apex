@@ -665,6 +665,23 @@ const INDEX: &[Indexed] = &[
         "With a short code",
         "Ask another computer to let this one in, and check the code on its screen.",
     ),
+    // Storage
+    card(
+        P::Storage,
+        "Storage",
+        "How much disk the database, snapshots, attachments and scheduled-run worktrees take.",
+    ),
+    card(
+        P::Storage,
+        "Reclaim",
+        "Shrink the database: prune old events, fold the write-ahead log in and compact the file.",
+    ),
+    // Updates
+    card(
+        P::Updates,
+        "Updates",
+        "The version you run, the Stable or Nightly track, checking for updates and installing one.",
+    ),
 ];
 
 /// The key a settings card or row is found by on its page: `setting-` and its title, lower case,

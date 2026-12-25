@@ -203,6 +203,12 @@ pub type CloneStream = mpsc::UnboundedReceiver<CloneEvent>;
 /// The embedding model download's live events (`model.subscribeFetch`): a snapshot first, then
 /// progress, then one last finished, failed or cancelled. The channel closing means the stream
 /// ended.
+/// The updater statuses (`updates.subscribe`).
+pub type UpdatesStream = mpsc::UnboundedReceiver<ot_client::UpdateStatus>;
+/// The machine's readings (`host.subscribe`).
+pub type HostStream = mpsc::UnboundedReceiver<ot_client::HostStats>;
+/// The host health notices that hold (`host.subscribeNotices`).
+pub type HostNoticesStream = mpsc::UnboundedReceiver<Vec<ot_client::HostNotice>>;
 pub type ModelFetchStream = mpsc::UnboundedReceiver<ModelFetchEvent>;
 
 /// The sidebar's live changes. The channel closing means the stream ended.
@@ -1485,6 +1491,42 @@ pub trait AppClient: Send + Sync + 'static {
         after: Option<Cursor>,
         limit: Option<u32>,
     ) -> impl Future<Output = Fallible<Page<WorktreeCleanupEvent>>> + Send;
+    /// What the data takes on disk (`storage.usage`).
+    fn storage_usage(&self) -> impl Future<Output = Fallible<ot_client::StorageUsage>> + Send;
+    /// The updater status (`updates.status`).
+    /// "Update everything" on the linked machine `machine`: its agent CLIs, then its otd, with
+    /// `track` sent first. Each step goes to `report`; the last one is the outcome.
+    fn update_machine(
+        &self,
+        machine: String,
+        track: String,
+        report: Box<dyn Fn(crate::update_everything::MachineProgress) + Send + Sync>,
+    ) -> impl Future<Output = ()> + Send;
+    /// Send the release track to the linked machine `machine`.
+    fn push_update_track(
+        &self,
+        machine: String,
+        track: String,
+    ) -> impl Future<Output = Fallible<()>> + Send;
+    fn updates_status(&self) -> impl Future<Output = Fallible<ot_client::UpdateStatus>> + Send;
+    /// Read the feed now (`updates.check`).
+    fn updates_check(
+        &self,
+        track: Option<String>,
+    ) -> impl Future<Output = Fallible<ot_client::UpdateStatus>> + Send;
+    /// Install the downloaded update (`updates.apply`).
+    fn updates_apply(&self) -> impl Future<Output = Fallible<ot_client::UpdateStatus>> + Send;
+    /// Follow the updater (`updates.subscribe`): the status now, then on every change.
+    fn subscribe_updates(&self) -> impl Future<Output = Fallible<UpdatesStream>> + Send;
+    /// Follow the machine's readings (`host.subscribe`).
+    fn subscribe_host(&self) -> impl Future<Output = Fallible<HostStream>> + Send;
+    /// Follow the host health notices (`host.subscribeNotices`).
+    fn subscribe_host_notices(&self) -> impl Future<Output = Fallible<HostNoticesStream>> + Send;
+    /// Stop an agent run a memory notice names (`host.stopRun`).
+    fn stop_host_run(&self, pid: u32) -> impl Future<Output = Fallible<()>> + Send;
+    /// Prune, checkpoint and vacuum (`storage.reclaim`).
+    fn storage_reclaim(&self)
+    -> impl Future<Output = Fallible<ot_client::StorageReclaimed>> + Send;
     /// The per-run worktrees scheduled runs left, with git's view of each
     /// (`scheduling.worktrees`).
     fn scheduled_worktrees(&self) -> impl Future<Output = Fallible<Vec<ScheduledWorktree>>> + Send;
@@ -1755,6 +1797,11 @@ pub trait AppClient: Send + Sync + 'static {
     ) -> impl Future<Output = Fallible<LoopDelegated>> + Send;
     /// The same, looked up afresh: PATH re-resolved and the cache bypassed (`agents.refresh`).
     fn agents_refresh(&self) -> impl Future<Output = Fallible<Vec<AgentStatus>>> + Send;
+    /// Update one agent CLI (`agents.update`).
+    fn agents_update(
+        &self,
+        driver: String,
+    ) -> impl Future<Output = Fallible<ot_client::domain::AgentUpdateResult>> + Send;
     /// The PATH the daemon runs with and where it came from (`path.get`).
     fn path_get(&self) -> impl Future<Output = Fallible<PathInfo>> + Send;
     /// Add and remove `extra_path` folders; the daemon applies the new PATH at once (`path.set`).
@@ -4732,6 +4779,95 @@ impl AppClient for ot_client::Client {
             .map_err(failure)
     }
 
+    async fn storage_usage(&self) -> Fallible<ot_client::StorageUsage> {
+        OtApiClient::storage_usage(self).await.map_err(failure)
+    }
+
+    async fn storage_reclaim(&self) -> Fallible<ot_client::StorageReclaimed> {
+        OtApiClient::storage_reclaim(self).await.map_err(failure)
+    }
+
+    async fn update_machine(
+        &self,
+        machine: String,
+        track: String,
+        report: Box<dyn Fn(crate::update_everything::MachineProgress) + Send + Sync>,
+    ) {
+        linked::update(self, &machine, &track, &*report).await;
+    }
+
+    async fn push_update_track(&self, machine: String, track: String) -> Fallible<()> {
+        linked::push_track(self, &machine, &track).await
+    }
+
+    async fn updates_status(&self) -> Fallible<ot_client::UpdateStatus> {
+        OtApiClient::updates_status(self).await.map_err(failure)
+    }
+
+    async fn updates_check(&self, track: Option<String>) -> Fallible<ot_client::UpdateStatus> {
+        OtApiClient::updates_check(self, track)
+            .await
+            .map_err(failure)
+    }
+
+    async fn updates_apply(&self) -> Fallible<ot_client::UpdateStatus> {
+        OtApiClient::updates_apply(self).await.map_err(failure)
+    }
+
+    async fn subscribe_host(&self) -> Fallible<HostStream> {
+        let mut items = OtApiClient::host_subscribe(self).await.map_err(failure)?;
+        let (tx, rx) = mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    item = items.next() => {
+                        let Some(Ok(stats)) = item else { break };
+                        if tx.send(stats).is_err() {
+                            break;
+                        }
+                    }
+                    // Dropping the receiver unsubscribes at once, not at the next reading.
+                    () = tx.closed() => break,
+                }
+            }
+        });
+        Ok(rx)
+    }
+
+    async fn subscribe_host_notices(&self) -> Fallible<HostNoticesStream> {
+        let mut items = OtApiClient::host_subscribe_notices(self)
+            .await
+            .map_err(failure)?;
+        let (tx, rx) = mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            while let Some(Ok(notices)) = items.next().await {
+                if tx.send(notices).is_err() {
+                    break;
+                }
+            }
+        });
+        Ok(rx)
+    }
+
+    async fn stop_host_run(&self, pid: u32) -> Fallible<()> {
+        OtApiClient::host_stop_run(self, pid).await.map_err(failure)
+    }
+
+    async fn subscribe_updates(&self) -> Fallible<UpdatesStream> {
+        let mut items = OtApiClient::updates_subscribe(self)
+            .await
+            .map_err(failure)?;
+        let (tx, rx) = mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            while let Some(Ok(status)) = items.next().await {
+                if tx.send(status).is_err() {
+                    break;
+                }
+            }
+        });
+        Ok(rx)
+    }
+
     async fn scheduled_worktrees(&self) -> Fallible<Vec<ScheduledWorktree>> {
         OtApiClient::scheduling_worktrees(self, None)
             .await
@@ -4989,6 +5125,15 @@ impl AppClient for ot_client::Client {
 
     async fn agents_refresh(&self) -> Fallible<Vec<AgentStatus>> {
         OtApiClient::agents_refresh(self).await.map_err(failure)
+    }
+
+    async fn agents_update(
+        &self,
+        driver: String,
+    ) -> Fallible<ot_client::domain::AgentUpdateResult> {
+        OtApiClient::agents_update(self, driver)
+            .await
+            .map_err(failure)
     }
 
     async fn chain_list(&self) -> Fallible<Vec<ChainDetail>> {

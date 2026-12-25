@@ -75,6 +75,11 @@ pub(crate) fn run(args: &Args) -> anyhow::Result<()> {
                 .await
                 .context("setting the browser profile's folder")?;
         }
+        // Every scenario but `welcome` starts past the Welcome page.
+        client
+            .settings_set(SettingsScope::Global, SettingKey::AppWelcomeDone, json!(true))
+            .await
+            .context("closing the Welcome page")?;
         let (project, plan, task, repository): (ProjectId, PlanId, TaskId, String) = (
             PROJECT.parse()?,
             PLAN.parse()?,

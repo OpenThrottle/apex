@@ -326,6 +326,13 @@ impl<A> ToastQueue<A> {
         self.toasts.len() != before
     }
 
+    /// Removes the toast with `key`, visible or queued. Returns whether there was one.
+    pub fn dismiss_key(&mut self, key: &str) -> bool {
+        let before = self.toasts.len();
+        self.toasts.retain(|t| t.spec.key.as_deref() != Some(key));
+        self.toasts.len() != before
+    }
+
     /// Pauses (`true`) or resumes (`false`) a toast's timer. Pausing keeps the time left. A
     /// queued toast cannot be hovered (it has no view), so `true` is ignored for it. No-op when
     /// nothing changes or the id is unknown.
