@@ -3,6 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
+use anyhow::Context as _;
 use ot_agents::grok::GrokDriver;
 use ot_agents::grok::events::{Line, parse_line};
 use ot_agents::record::{swap_args, turn_swaps};
@@ -143,7 +144,11 @@ fn argv_matches_every_recording() -> anyhow::Result<()> {
                 permission: PermissionMode::AcceptEdits,
                 ..request(&prompt)
             },
-            "multi-tool" | "full-access" | "slow-command" | "subagents" => RunRequest {
+            "multi-tool"
+            | "full-access"
+            | "slow-command"
+            | "subagents"
+            | "subagents-background" => RunRequest {
                 permission: PermissionMode::Bypass,
                 ..request(&prompt)
             },
@@ -447,5 +452,170 @@ fn a_run_keeps_each_subagents_steps_apart_and_out_of_its_own() -> anyhow::Result
         _ => None,
     });
     assert_eq!(last_commands, plain_first);
+    Ok(())
+}
+
+/// A `spawn_subagent` call with `background: true` (grok 1.0.116) returns at once, and the
+/// child then streams between the parent's own events. The card comes with the spawn, and the
+/// answer is what the parent's own record holds.
+#[test]
+fn a_background_subagent_is_reported_at_once_and_kept_out_of_the_answer() -> anyhow::Result<()> {
+    let recording = recording("subagents-background")?;
+    let sessions = ot_agents::grok::children::GrokSessions::new(
+        &fixtures().join("subagents-background-home"),
+        FIRST,
+    );
+    let mut decoder = ot_agents::grok::GrokDecoder::with_children(sessions);
+    let events: Vec<AgentEvent> = recording
+        .stdout
+        .iter()
+        .flat_map(|line| ot_agents::Decoder::decode(&mut decoder, line))
+        .collect();
+    let child = "00000000-0000-4000-8000-000000000003";
+    let position = |found: &dyn Fn(&AgentEvent) -> bool| events.iter().position(found);
+
+    let started = position(&|e| {
+        matches!(e, AgentEvent::SubagentStarted { id, call_id: Some(call), .. }
+            if id == child && call.ends_with("-0"))
+    });
+    let echoed = position(
+        &|e| matches!(e, AgentEvent::ToolResult { output, .. } if output.trim() == "parent-busy"),
+    );
+    let finished_at = position(&|e| matches!(e, AgentEvent::Finished { .. }));
+    assert!(
+        started.is_some() && started < echoed,
+        "{started:?} {echoed:?}"
+    );
+    assert!(echoed < finished_at);
+    let ended = position(&|e| matches!(e, AgentEvent::SubagentEnded { .. }));
+    assert!(ended.is_some() && ended < finished_at);
+
+    let steps: Vec<&AgentEvent> = events
+        .iter()
+        .filter_map(|e| match e {
+            AgentEvent::Subagent { id, event } if id == child => Some(&**event),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        steps
+            .iter()
+            .any(|e| matches!(e, AgentEvent::ToolResult { output, .. }
+            if output.trim() == "bg-done")),
+        "{steps:?}"
+    );
+    assert!(matches!(steps.last(), Some(AgentEvent::Text(t)) if t == "bg-done"));
+
+    assert_eq!(
+        tools(&events),
+        [
+            "spawn_subagent",
+            "run_terminal_command",
+            "get_command_or_subagent_output"
+        ]
+    );
+    let texts: Vec<&str> = events
+        .iter()
+        .filter_map(|e| match e {
+            AgentEvent::Text(text) => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        texts,
+        [
+            "I'll start the background subagent, run `echo parent-busy` while it sleeps, then wait for both outputs.",
+            "The parent command printed `parent-busy`. Waiting for the background subagent to finish.",
+            "parent-busy bg-done",
+        ]
+    );
+    assert_eq!(
+        finished(&events),
+        Some((&Outcome::Success, Some("parent-busy bg-done")))
+    );
+    let live: String = events
+        .iter()
+        .filter_map(|e| match e {
+            AgentEvent::TextDelta(text) => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(!live.contains("run that command"), "{live}");
+    assert!(live.ends_with("parent-busy bg-done"), "{live}");
+    assert!(
+        events.iter().all(|e| !matches!(e, AgentEvent::Thinking(t)
+            if t.contains("run a specific shell command") || t.contains("only the command's stdout"))),
+        "a child's thinking in the run's timeline"
+    );
+    Ok(())
+}
+
+/// grok can print a call before the record of whoever made it holds it (seen live on 1.0.116:
+/// the child's `sleep 20`). The call waits, so the child's is never taken as the run's and its
+/// text never ends a segment of the run's.
+#[test]
+fn a_childs_record_that_lags_does_not_let_its_call_or_text_in() -> anyhow::Result<()> {
+    let recording = recording("subagents-background")?;
+    let home = tempfile::tempdir()?;
+    let folder = Path::new("sessions/%3CCWD%3E");
+    let child = "00000000-0000-4000-8000-000000000003";
+    for file in [
+        format!("{FIRST}/updates.jsonl"),
+        format!("{FIRST}/subagents/{child}/meta.json"),
+        format!("{child}/updates.jsonl"),
+    ] {
+        let to = home.path().join(folder).join(&file);
+        std::fs::create_dir_all(to.parent().context("a parent folder")?)?;
+        let from = fixtures()
+            .join("subagents-background-home")
+            .join(folder)
+            .join(&file);
+        std::fs::copy(from, to)?;
+    }
+    let record = home.path().join(folder).join(child).join("updates.jsonl");
+    let whole = std::fs::read_to_string(&record)?;
+    // The child's record as it stood before its own call.
+    let lagging: String = whole
+        .lines()
+        .take_while(|line| !line.contains("\"tool_call\""))
+        .map(|line| format!("{line}\n"))
+        .collect();
+    assert!(lagging.len() < whole.len());
+    std::fs::write(&record, &lagging)?;
+
+    let sessions = ot_agents::grok::children::GrokSessions::new(home.path(), FIRST);
+    let mut decoder = ot_agents::grok::GrokDecoder::with_children(sessions);
+    let mut events = Vec::new();
+    for line in &recording.stdout {
+        events.extend(ot_agents::Decoder::decode(&mut decoder, line));
+        if line.contains("\"tool_call\"") && line.contains("sleep 20; echo bg-done") {
+            // The record catches up while the stream is silent.
+            std::fs::write(&record, &whole)?;
+            events.extend(ot_agents::Decoder::idle(&mut decoder));
+        }
+    }
+    assert_eq!(
+        tools(&events),
+        [
+            "spawn_subagent",
+            "run_terminal_command",
+            "get_command_or_subagent_output"
+        ]
+    );
+    let texts: Vec<&str> = events
+        .iter()
+        .filter_map(|e| match e {
+            AgentEvent::Text(text) => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        texts,
+        [
+            "I'll start the background subagent, run `echo parent-busy` while it sleeps, then wait for both outputs.",
+            "The parent command printed `parent-busy`. Waiting for the background subagent to finish.",
+            "parent-busy bg-done",
+        ]
+    );
     Ok(())
 }

@@ -14,7 +14,12 @@
 //!   the child's `sessionId` (`agent_thought_chunk`, `agent_message_chunk`, `tool_call`,
 //!   `tool_call_update`) and `_x.ai/session/update` `turn_completed`.
 //!
-//! The call names its child only when it completes (`rawOutput.subagent_id`).
+//! A foreground call names its child only when it completes (`rawOutput.subagent_id`).
+//!
+//! A `background: true` call completes at once, naming its child only in its result text, and the
+//! child then streams inline between the parent's own events. The parent's `updates.jsonl` holds
+//! only the parent's thoughts, messages and calls, so that is where they are told apart
+//! ([`GrokSessions::said_between`]).
 
 use std::path::{Path, PathBuf};
 
@@ -105,6 +110,56 @@ impl GrokSessions {
         metas.sort_by(|a, b| a.id.cmp(&b.id));
         metas
     }
+
+    /// Whether the parent's own record holds its tool call `call`.
+    pub fn parents_call(&mut self, call: &str) -> bool {
+        self.parent_dir()
+            .and_then(|dir| std::fs::read_to_string(dir.join("updates.jsonl")).ok())
+            .is_some_and(|text| {
+                steps(&text, &self.parent, false)
+                    .steps
+                    .iter()
+                    .any(|step| matches!(step, AgentEvent::ToolCall { id, .. } if id == call))
+            })
+    }
+
+    /// Whether a recorded child made the tool call `call`.
+    pub fn childs_call(&mut self, call: &str) -> bool {
+        self.children().into_iter().any(|meta| {
+            self.read(&meta.id).is_some_and(|log| {
+                log.steps
+                    .iter()
+                    .any(|step| matches!(step, AgentEvent::ToolCall { id, .. } if id == call))
+            })
+        })
+    }
+
+    /// The parent's own thoughts and messages after its call `after`, up to its call `until`
+    /// (`None`: the turn's end). `None` while its record does not hold them yet.
+    pub fn said_between(&mut self, after: &str, until: Option<&str>) -> Option<Vec<AgentEvent>> {
+        let text = std::fs::read_to_string(self.parent_dir()?.join("updates.jsonl")).ok()?;
+        let steps = steps(&text, &self.parent, true).steps;
+        let call_at = |call: &str| {
+            steps
+                .iter()
+                .position(|s| matches!(s, AgentEvent::ToolCall { id, .. } if id == call))
+        };
+        let from = call_at(after)? + 1;
+        let to = until.and_then(call_at);
+        let said: Vec<AgentEvent> = steps[from..to.unwrap_or(steps.len()).max(from)]
+            .iter()
+            .filter(|s| matches!(s, AgentEvent::Thinking(_) | AgentEvent::Text(_)))
+            .cloned()
+            .collect();
+        let whole = match until {
+            Some(_) => to.is_some(),
+            None => text
+                .lines()
+                .last()
+                .is_some_and(|line| line.contains("\"turn_completed\"")),
+        };
+        (whole || said.iter().any(|s| matches!(s, AgentEvent::Text(_)))).then_some(said)
+    }
 }
 
 impl ChildSource for GrokSessions {
@@ -164,6 +219,11 @@ fn content_text(content: Option<&Value>) -> String {
 /// whole, once the next step or the end of its turn closes them, so a step never changes.
 #[must_use]
 pub fn updates_log(text: &str, id: &str) -> ChildLog {
+    steps(text, id, false)
+}
+
+/// [`updates_log`]; with `close`, what is still streaming at the end is a step too.
+fn steps(text: &str, id: &str, close: bool) -> ChildLog {
     let mut log = ChildLog::default();
     let mut thought = String::new();
     let mut said = String::new();
@@ -235,6 +295,9 @@ pub fn updates_log(text: &str, id: &str) -> ChildLog {
             Some("turn_completed") => flush(&mut log.steps, &mut thought, &mut said),
             _ => {}
         }
+    }
+    if close {
+        flush(&mut log.steps, &mut thought, &mut said);
     }
     log
 }

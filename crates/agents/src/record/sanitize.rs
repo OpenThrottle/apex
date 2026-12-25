@@ -64,6 +64,15 @@ static CWD_ANY: LazyLock<Regex> = LazyLock::new(|| {
         .expect("cwd pattern")
 });
 
+/// The same folder URL-encoded: grok names a session's folder after its cwd, and prints that path.
+#[allow(clippy::expect_used)]
+static CWD_ENCODED: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?:%2Fprivate)?%2Fvar%2Ffolders%2F[^%/\s]+%2F[^%/\s]+%2FT%2Fot-record-cwd-[A-Za-z0-9]+",
+    )
+    .expect("encoded cwd pattern")
+});
+
 /// The Pi driver's extension folder (`crate::pi`), whatever its random suffix.
 #[allow(clippy::expect_used)]
 static PI_EXTENSION: LazyLock<Regex> = LazyLock::new(|| {
@@ -266,6 +275,7 @@ impl Sanitizer {
         let out = CLAUDE_TMP.replace_all(text, "<CLAUDE_TMP>");
         let out = CLAUDE_PROJECT.replace_all(&out, "<CLAUDE_PROJECT>");
         let out = PI_EXTENSION.replace_all(&out, "<OT_PI>");
+        let out = CWD_ENCODED.replace_all(&out, "%3CCWD%3E");
         let mut out = CWD_ANY.replace_all(&out, "<CWD>").into_owned();
         for entry in &self.paths {
             out = out.replace(&entry.path, entry.token);
@@ -522,6 +532,15 @@ mod tests {
                 token: "<CWD>",
             },
         ])
+    }
+
+    #[test]
+    fn the_url_encoded_cwd_is_tokenized() {
+        let text = "sessions/%2Fprivate%2Fvar%2Ffolders%2Fab%2Fcd%2FT%2Fot-record-cwd-Xy12/s";
+        assert_eq!(
+            Sanitizer::new(Vec::new()).text(text),
+            "sessions/%3CCWD%3E/s"
+        );
     }
 
     #[test]

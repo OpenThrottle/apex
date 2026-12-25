@@ -1,0 +1,18 @@
+{
+  "subagent_id": "00000000-0000-4000-8000-000000000003",
+  "attempt_id": "at1.7dd21bf5e5164561822aabd20a10c137",
+  "parent_session_id": "00000000-0000-4000-8000-000000000001",
+  "child_session_id": "00000000-0000-4000-8000-000000000003",
+  "subagent_type": "general-purpose",
+  "description": "Background sleep then echo",
+  "prompt": "Run this exact shell command and nothing else: sleep 20; echo bg-done\n\nWhen it finishes, reply with only the command's stdout (the single word bg-done). Do not add any other text.",
+  "status": "completed",
+  "started_at": "2026-12-25T02:38:11.000408Z",
+  "completed_at": "2026-12-25T02:38:35.627803Z",
+  "duration_ms": 24629,
+  "tool_calls": 1,
+  "turns": 1,
+  "effective_context_source": "new",
+  "child_cwd": "<CWD>",
+  "effective_model_id": "grok-4.7"
+}

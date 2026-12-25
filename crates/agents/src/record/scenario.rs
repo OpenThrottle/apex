@@ -430,6 +430,19 @@ pub fn scenarios() -> Vec<Scenario> {
                 }],
             )
         },
+        Scenario {
+            drivers: &["grok"],
+            ..Scenario::new(
+                "subagents-background",
+                "A turn that starts one subagent in the background and works while it runs: what the stream says of the child after its call returns (OT plan 01a2a64a).",
+                vec![Turn {
+                    permission: PermissionMode::Bypass,
+                    ..Turn::new(
+                        "Start one subagent in the background (do not wait for it to finish before continuing) that runs `sleep 20; echo bg-done`. While it runs, run `echo parent-busy` yourself. Then wait for the subagent and reply with one line with both outputs.",
+                    )
+                }],
+            )
+        },
         Scenario::new(
             "full-access",
             "Full access in chat: a shell command writes a file without approval.",
@@ -761,12 +774,13 @@ mod tests {
             .flat_map(|s| (0..s.turns.len()).map(|i| s.stem(i)))
             .collect();
         // 28, then the Auto live tests: two turns for each of seven drivers, and Claude's
-        // prompting one; then subagents, the slow command and the two image entries; then three
-        // steered turns.
-        assert_eq!(stems.len(), 50, "{stems:?}");
+        // prompting one; then subagents and grok's background one, the slow command and the two
+        // image entries; then three steered turns.
+        assert_eq!(stems.len(), 51, "{stems:?}");
         assert!(stems.contains(&"auto-review.turn-2".to_owned()));
         assert!(stems.contains(&"auto-review-prompt".to_owned()));
         assert!(stems.contains(&"subagents".to_owned()));
+        assert!(stems.contains(&"subagents-background".to_owned()));
         assert!(stems.contains(&"slow-command".to_owned()));
         assert!(stems.contains(&"automation-denied".to_owned()));
         assert!(stems.contains(&"mcp-strict".to_owned()));
