@@ -5919,6 +5919,115 @@ impl AppClient for MemoryDaemon {
         Ok(self.subscribe_schedule_list_now())
     }
 
+    async fn scheduling_create_webhook(
+        &self,
+        schedule: NewSchedule,
+        _webhook: ot_client::domain::WebhookConfig,
+    ) -> Fallible<ot_client::WebhookCreated> {
+        self.reach()?;
+        let item = self.schedule_create_now(schedule)?;
+        Ok(ot_client::WebhookCreated {
+            item,
+            url: "https://relay.example/h/memory-token".to_owned(),
+            secret: "memory-secret".to_owned(),
+        })
+    }
+
+    async fn scheduling_update_webhook(
+        &self,
+        id: ScheduleId,
+        schedule: ScheduleDraft,
+        _webhook: ot_client::domain::WebhookConfig,
+    ) -> Fallible<ScheduleListItem> {
+        self.reach()?;
+        self.schedule_update_now(id, schedule)
+    }
+
+    async fn scheduling_webhook(
+        &self,
+        _id: ScheduleId,
+    ) -> Fallible<Option<ot_client::WebhookInfo>> {
+        self.reach()?;
+        Ok(None)
+    }
+
+    async fn scheduling_rotate_webhook_token(
+        &self,
+        _id: ScheduleId,
+    ) -> Fallible<ot_client::WebhookRotated> {
+        self.reach()?;
+        Ok(ot_client::WebhookRotated {
+            url: Some("https://relay.example/h/rotated-token".to_owned()),
+            secret: None,
+        })
+    }
+
+    async fn scheduling_rotate_webhook_secret(
+        &self,
+        _id: ScheduleId,
+    ) -> Fallible<ot_client::WebhookRotated> {
+        self.reach()?;
+        Ok(ot_client::WebhookRotated {
+            url: None,
+            secret: Some("rotated-secret".to_owned()),
+        })
+    }
+
+    async fn scheduling_deliveries(
+        &self,
+        _schedule_id: ScheduleId,
+    ) -> Fallible<Vec<ot_client::domain::WebhookDelivery>> {
+        self.reach()?;
+        Ok(Vec::new())
+    }
+
+    async fn scheduling_test_delivery(
+        &self,
+        _schedule_id: ScheduleId,
+        _headers: Vec<(String, String)>,
+        payload: String,
+    ) -> Fallible<ot_client::WebhookTestResult> {
+        self.reach()?;
+        Ok(ot_client::WebhookTestResult {
+            outcome: ot_client::domain::DeliveryOutcome::Accepted,
+            reason: None,
+            prompt: payload,
+        })
+    }
+
+    async fn subscribe_deliveries(
+        &self,
+        _schedule_id: ScheduleId,
+    ) -> Fallible<tokio::sync::mpsc::UnboundedReceiver<()>> {
+        self.reach()?;
+        let (_tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        Ok(rx)
+    }
+
+    async fn webhook_relay(&self) -> Fallible<ot_client::WebhookRelayStatus> {
+        self.reach()?;
+        Ok(ot_client::WebhookRelayStatus::default())
+    }
+
+    async fn set_webhook_relay(
+        &self,
+        update: ot_client::WebhookRelayUpdate,
+    ) -> Fallible<ot_client::WebhookRelayStatus> {
+        self.reach()?;
+        Ok(ot_client::WebhookRelayStatus {
+            url: update.url.unwrap_or_default(),
+            ..Default::default()
+        })
+    }
+
+    async fn dismiss_webhook_relay(
+        &self,
+        _schedule_id: Option<ScheduleId>,
+    ) -> Fallible<ot_client::WebhookRelayStatus> {
+        self.reach()?;
+        Ok(ot_client::WebhookRelayStatus::default())
+    }
+
     async fn actions_list(
         &self,
         repository_id: RepositoryId,

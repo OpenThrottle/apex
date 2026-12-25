@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT json_extract(payload, '$.lastCallUsage.input')\n                    + COALESCE(json_extract(payload, '$.lastCallUsage.cacheRead'), 0)\n                    + COALESCE(json_extract(payload, '$.lastCallUsage.cacheCreation'), 0)\n                      AS \"tokens: i64\"\n               FROM chat_events WHERE turn_id = ?1 AND kind = 'finished'\n               ORDER BY id DESC LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "name": "tokens: i64",
+        "ordinal": 0,
+        "type_info": "Null",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "2c5649cd4d602bb2477591f428ecb643ed7c0287cb8c583a2a4c87a14ee5d9e0"
+}

@@ -226,6 +226,7 @@ fn minutes_of(time: &str) -> Option<i64> {
 /// zone database).
 fn fires(spec: &ScheduleSpec, now: i64) -> Vec<i64> {
     match spec {
+        ScheduleSpec::Webhook => Vec::new(),
         ScheduleSpec::AtTime { time, weekdays } => {
             let Some(minutes) = minutes_of(time) else {
                 return Vec::new();
@@ -328,6 +329,7 @@ fn check_spec(spec: &ScheduleSpec, timezone: &str, now: i64) -> Result<(), Clien
                 ));
             }
         }
+        ScheduleSpec::Webhook => {}
     }
     Ok(())
 }
@@ -359,6 +361,7 @@ impl MemoryDaemon {
             access,
             destination,
             when_busy: Default::default(),
+            compact_between_runs: true,
             workspace,
             spec,
             timezone: timezone.to_owned(),

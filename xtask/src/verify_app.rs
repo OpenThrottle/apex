@@ -548,6 +548,20 @@ const SCENARIOS: &[Scenario] = &[
                  scheddest:chat,sleep:1500,shot:continue-queue,schedbusy:steer,sleep:1500,shot:continue-steer",
     },
     Scenario {
+        name: "schedule-webhook",
+        about: "The schedule editor's On webhook kind: its fields, a webhook schedule created with its URL and secret shown once, rotate behind a confirm and the new secret revealed, the detail's Deliveries tab, and Settings \u{203a} Scheduled runs' relay",
+        open_task: false,
+        open_plan: true,
+        window: Some("1100x1100"),
+        remote: false,
+        bundled: false,
+        script: "sleep:2000,tab:scheduled,sleep:1500,newschedule:new,sleep:2500,schedkind:webhook,sleep:1500,\
+                 schedname:Review new pull requests,schedprompt:Review pull request {{payload.number}} titled {{payload.pull_request.title}} and report,\
+                 schedrepo:fixture,sleep:800,schedwebhook:github,sleep:1500,reveal:.wh-preview,sleep:800,shot:editor,schedsave:now,sleep:3500,reveal:#schedule-name,sleep:500,shot:after-save,reveal:.wh-reveal,sleep:800,shot:created,\
+                 schedwebhook:done,sleep:2500,shot:detail,schedtab:deliveries,sleep:1500,shot:deliveries,\
+                 tab:settings,sleep:1500,settingspage:15,sleep:2500,shot:settings-relay",
+    },
+    Scenario {
         name: "title-style",
         about: "Settings › Models: the Title style and Commit and pull request instructions fields of Background text, empty",
         open_task: false,

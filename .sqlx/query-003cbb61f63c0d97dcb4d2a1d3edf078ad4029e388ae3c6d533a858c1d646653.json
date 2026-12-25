@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE webhook_deliveries SET body = NULL, rendered_prompt = NULL\n             WHERE received_at < ?1 AND (body IS NOT NULL OR rendered_prompt IS NOT NULL)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "003cbb61f63c0d97dcb4d2a1d3edf078ad4029e388ae3c6d533a858c1d646653"
+}

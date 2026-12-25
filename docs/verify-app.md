@@ -376,7 +376,13 @@ Some of the scenarios (`cargo xtask verify-app list` prints all of them):
   chat's More actions menu (`moremenu`) and under its reply.
 - `schedule-when-busy`: the schedule editor (`newschedule:new`): no "When the chat is busy" row for a
   new thread each run, then Continue one thread (`scheddest:chat`) shows it at Queue, and Steer
-  picked (`schedbusy:steer`).
+  picked (`schedbusy:steer`). Continue one thread also shows the "Compact between runs" switch, on.
+- `schedule-webhook`: the schedule editor's On webhook kind (`schedkind:webhook`) with a name and a prompt
+  template (`schedname:`, `schedprompt:`), the GitHub preset (`schedwebhook:github`;
+  `condition`, `rotate-token`, `rotate-secret`, `confirm`, `cancel` and `done` are the other
+  actions), saved (`schedsave:now`): the URL and secret reveal; Done opening the detail, whose Deliveries tab
+  (`schedtab:deliveries`) is empty because the sandbox has no relay to deliver anything; then Settings ›
+  Scheduled runs with its Webhooks relay section.
 - `review-round-trip`: comments on a diff line, sends it, waits for the scripted fix turn (a driver that
   appends one line and commits, no agent CLI), and approves, with a shot at each stage.
 

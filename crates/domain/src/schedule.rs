@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     ChatAccess, ChatId, ChatTurnId, CheckoutId, CronFields, RepositoryId, ScheduleId,
-    ScheduleRunId, TurnStatus, UnixMillis,
+    ScheduleRunId, TurnStatus, UnixMillis, WebhookDeliveryId,
 };
 
 /// A stored schedule value that is not one of the known names.
@@ -153,6 +153,9 @@ pub enum ScheduleSpec {
     /// A 5-field cron expression (`minute hour day-of-month month day-of-week`) read in the
     /// schedule's time zone, for patterns the other kinds cannot say. See [`CronFields`].
     Cron { expression: String },
+    /// A delivery to the schedule's relay URL (plan 01a2a1b8, W7). No clock: it never has a next
+    /// fire. The endpoint and its [`WebhookConfig`] live in `schedule_webhooks`.
+    Webhook,
 }
 
 /// What a fire does with its chat.
@@ -298,6 +301,10 @@ const fn default_keep_worktrees() -> u32 {
     DEFAULT_KEEP_WORKTREES
 }
 
+fn default_compact_between_runs() -> bool {
+    true
+}
+
 /// The editable part of a schedule: what `scheduling.create` takes and an edit replaces.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -316,6 +323,10 @@ pub struct ScheduleDraft {
     /// What to do when the chat is mid-turn at a fire. Only with [`Destination::Chat`].
     #[serde(default)]
     pub when_busy: WhenBusy,
+    /// Compact the chat right after a run when the next fire would miss the driver's prompt
+    /// cache. Only with [`Destination::Chat`].
+    #[serde(default = "default_compact_between_runs")]
+    pub compact_between_runs: bool,
     pub workspace: Workspace,
     pub spec: ScheduleSpec,
     /// An IANA zone name such as `Europe/London`.
@@ -438,10 +449,13 @@ pub enum ScheduleRunTrigger {
     RunNow,
     /// A continuation of a run that stopped on a usage limit, started after the limit lifted.
     Resume,
+    /// A delivery to the schedule's webhook URL (or `ot schedule fire`).
+    Webhook,
 }
 
 str_enum!(ScheduleRunTrigger, "run trigger", {
     Schedule => "schedule", CatchUp => "catchUp", RunNow => "runNow", Resume => "resume",
+    Webhook => "webhook",
 });
 
 /// Where a scheduled run is. `Queued` and `Running` are open; the rest are settled.
@@ -562,6 +576,7 @@ pub fn describe(spec: &ScheduleSpec) -> String {
             format!("Every {every} {}", unit.as_str())
         }
         ScheduleSpec::Cron { expression } => describe_cron(expression),
+        ScheduleSpec::Webhook => "On webhook".to_owned(),
     }
 }
 
@@ -570,7 +585,7 @@ pub fn describe(spec: &ScheduleSpec) -> String {
 pub fn describe_in_zone(spec: &ScheduleSpec, timezone: &str) -> String {
     match spec {
         // An interval is a length of time, so a zone says nothing about it.
-        ScheduleSpec::Interval { .. } => describe(spec),
+        ScheduleSpec::Interval { .. } | ScheduleSpec::Webhook => describe(spec),
         _ => format!("{} ({timezone})", describe(spec)),
     }
 }
@@ -818,4 +833,226 @@ mod tests {
         assert!("nope".parse::<ScheduleRunStatus>().is_err());
         Ok(())
     }
+}
+
+// ---- Webhook schedules (plan 01a2a1b8, W7 to W10) -----------------------------------------------
+
+/// The most conditions a webhook filter holds (W9).
+pub const WEBHOOK_MAX_CONDITIONS: usize = 16;
+/// The longest a signed timestamp may be from now, in seconds, unless the schedule says otherwise.
+pub const WEBHOOK_DEFAULT_TOLERANCE_SECS: u32 = 300;
+/// Default rate caps per schedule (W9).
+pub const WEBHOOK_DEFAULT_PER_MINUTE: u32 = 10;
+pub const WEBHOOK_DEFAULT_PER_HOUR: u32 = 100;
+/// How long a delivery's body and rendered prompt are kept, and how long its outcome row is (W10).
+pub const WEBHOOK_BODY_RETENTION_MILLIS: i64 = 7 * 24 * 60 * 60 * 1000;
+pub const WEBHOOK_ROW_RETENTION_MILLIS: i64 = 30 * 24 * 60 * 60 * 1000;
+/// How many deliveries the view lists, newest first (W10).
+pub const WEBHOOK_VIEW_LIMIT: u32 = 200;
+
+/// How a sender signs its requests.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum WebhookPreset {
+    /// HMAC-SHA256 over `<timestamp>.<body>`, the timestamp in a header.
+    #[default]
+    Generic,
+    /// GitHub's `X-Hub-Signature-256`; it has no timestamp, so `X-GitHub-Delivery` dedupes.
+    Github,
+}
+
+str_enum!(WebhookPreset, "webhook preset", { Generic => "generic", Github => "github" });
+
+/// Where a condition or a key reads its value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum WebhookSource {
+    /// A request header, by name (case-insensitive).
+    Header,
+    /// A path into the JSON body, `a.b.0.c`.
+    Body,
+}
+
+str_enum!(WebhookSource, "webhook source", { Header => "header", Body => "body" });
+
+/// How a condition compares (W9: no regex).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum WebhookOperator {
+    Equals,
+    Contains,
+    Exists,
+}
+
+str_enum!(WebhookOperator, "webhook operator", {
+    Equals => "equals", Contains => "contains", Exists => "exists",
+});
+
+/// One filter condition: all of a schedule's conditions must match for a delivery to run.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WebhookCondition {
+    pub source: WebhookSource,
+    pub path: String,
+    pub operator: WebhookOperator,
+    /// The value compared with; none for `exists`.
+    #[serde(default)]
+    pub value: Option<String>,
+}
+
+/// A header or body path whose value identifies a delivery for dedupe.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WebhookKeyPath {
+    pub source: WebhookSource,
+    pub path: String,
+}
+
+/// A webhook schedule's settings, stored as JSON in `schedule_webhooks.config`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct WebhookConfig {
+    pub preset: WebhookPreset,
+    /// How far a signed timestamp may be from now, in seconds.
+    pub timestamp_tolerance_secs: u32,
+    pub conditions: Vec<WebhookCondition>,
+    /// Where a duplicate key is read from; remembered for 7 days. None turns dedupe off (the
+    /// `github` preset defaults it to `X-GitHub-Delivery`).
+    pub dedupe_key: Option<WebhookKeyPath>,
+    /// After a delivery fires, later ones inside this many seconds are recorded as coalesced.
+    /// 0 is off.
+    pub coalesce_window_secs: u32,
+    pub rate_per_minute: u32,
+    pub rate_per_hour: u32,
+}
+
+impl Default for WebhookConfig {
+    fn default() -> Self {
+        Self {
+            preset: WebhookPreset::Generic,
+            timestamp_tolerance_secs: WEBHOOK_DEFAULT_TOLERANCE_SECS,
+            conditions: Vec::new(),
+            dedupe_key: None,
+            coalesce_window_secs: 0,
+            rate_per_minute: WEBHOOK_DEFAULT_PER_MINUTE,
+            rate_per_hour: WEBHOOK_DEFAULT_PER_HOUR,
+        }
+    }
+}
+
+impl WebhookConfig {
+    /// Whether the config is allowed: at most [`WEBHOOK_MAX_CONDITIONS`] conditions, each with a
+    /// path, and a value unless it is `exists`; rate caps above zero.
+    ///
+    /// # Errors
+    /// A line saying what is wrong.
+    pub fn validate(&self) -> Result<(), String> {
+        if self.conditions.len() > WEBHOOK_MAX_CONDITIONS {
+            return Err(format!(
+                "a webhook filter holds at most {WEBHOOK_MAX_CONDITIONS} conditions"
+            ));
+        }
+        for condition in &self.conditions {
+            if condition.path.trim().is_empty() {
+                return Err("a condition needs a header name or body path".to_owned());
+            }
+            if condition.operator != WebhookOperator::Exists && condition.value.is_none() {
+                return Err(format!(
+                    "{} needs a value to compare with",
+                    condition.operator
+                ));
+            }
+        }
+        if self
+            .dedupe_key
+            .as_ref()
+            .is_some_and(|key| key.path.trim().is_empty())
+        {
+            return Err("the dedupe key needs a header name or body path".to_owned());
+        }
+        if self.rate_per_minute == 0 || self.rate_per_hour == 0 {
+            return Err("a rate cap must be at least 1".to_owned());
+        }
+        if self.timestamp_tolerance_secs == 0 {
+            return Err("the timestamp tolerance must be at least 1 second".to_owned());
+        }
+        Ok(())
+    }
+}
+
+/// What became of one delivery. Exactly one per delivery; only `Accepted` writes a run (W9).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DeliveryOutcome {
+    Accepted,
+    BadSignature,
+    StaleTimestamp,
+    Filtered,
+    Duplicate,
+    Coalesced,
+    RateLimited,
+    /// The schedule's previous run was still going.
+    Overlapping,
+    /// Over the relay's body cap: metadata only.
+    TooLarge,
+    InvalidJson,
+    /// Held at the relay past its 24 hours before otd pulled it.
+    Expired,
+}
+
+str_enum!(DeliveryOutcome, "delivery outcome", {
+    Accepted => "accepted", BadSignature => "badSignature", StaleTimestamp => "staleTimestamp",
+    Filtered => "filtered", Duplicate => "duplicate", Coalesced => "coalesced",
+    RateLimited => "rateLimited", Overlapping => "overlapping", TooLarge => "tooLarge",
+    InvalidJson => "invalidJson", Expired => "expired",
+});
+
+/// A schedule's relay endpoint. The secret itself is in the Keychain; `secret_ref` names it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WebhookEndpoint {
+    pub schedule_id: ScheduleId,
+    /// The relay's id for the endpoint (the account it belongs to).
+    pub relay_endpoint_id: String,
+    /// sha256 of the URL's token, hex; the token itself is never stored.
+    pub token_hash: String,
+    /// The Keychain item holding the HMAC secret.
+    pub secret_ref: String,
+    pub config: WebhookConfig,
+    /// When the token or secret last changed.
+    pub rotated_at: UnixMillis,
+}
+
+/// A delivery as recorded, for the deliveries view (W10).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WebhookDelivery {
+    pub id: WebhookDeliveryId,
+    pub schedule_id: ScheduleId,
+    /// The relay's id for the delivery; recording one twice is refused.
+    pub relay_delivery_id: String,
+    pub received_at: UnixMillis,
+    pub outcome: DeliveryOutcome,
+    pub reason: Option<String>,
+    /// The request's headers as `[name, value]` pairs, secrets already redacted.
+    pub headers: Vec<(String, String)>,
+    /// The payload; none once pruned (7 days) or for `tooLarge`.
+    pub body: Option<Vec<u8>>,
+    /// The prompt the run got; none unless accepted, or once pruned.
+    pub rendered_prompt: Option<String>,
+    pub run_id: Option<ScheduleRunId>,
+}
+
+/// A delivery to record. The store assigns its id; `outcome` is anything but `Accepted` for
+/// `record_webhook_delivery`, and ignored (it is `Accepted`) for `fire_webhook_schedule`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewWebhookDelivery {
+    pub relay_delivery_id: String,
+    pub received_at: UnixMillis,
+    pub outcome: DeliveryOutcome,
+    pub reason: Option<String>,
+    pub headers: Vec<(String, String)>,
+    pub body: Option<Vec<u8>>,
+    /// The value of the schedule's dedupe key for this delivery, when it has one.
+    pub dedupe_key: Option<String>,
 }

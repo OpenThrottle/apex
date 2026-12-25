@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE webhook_inbox SET handled_at = ?4\n             WHERE relay_url = ?1 AND account = ?2 AND relay_delivery_id = ?3",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "6626970c8c5a0beff444010ee88f8c44338c34eef0349d93b569d84f86423b31"
+}

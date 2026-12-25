@@ -359,6 +359,11 @@ impl AgentDriver for CodexDriver {
         })
     }
 
+    /// OpenAI's prompt caching guide: a cached prefix generally stays active for 5 to 10 minutes of inactivity; the shorter figure is used.
+    fn prompt_cache_lifetime(&self) -> Option<std::time::Duration> {
+        Some(std::time::Duration::from_secs(300))
+    }
+
     fn capabilities(&self) -> DriverCapabilities {
         let model = |id: &str, name: &str| ModelOption {
             id: id.to_owned(),

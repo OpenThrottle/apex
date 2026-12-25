@@ -65,4 +65,5 @@ mod task_time;
 mod task_usage;
 mod usage;
 mod validated_tree;
+mod webhooks;
 mod worktree_settings;

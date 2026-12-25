@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO schedule_webhooks (schedule_id, relay_endpoint_id, token_hash, secret_ref,\n                                            config, rotated_at)\n             VALUES (?1, ?2, ?3, ?4, ?5, ?6)\n             ON CONFLICT (schedule_id) DO UPDATE SET\n                 relay_endpoint_id = excluded.relay_endpoint_id,\n                 token_hash = excluded.token_hash, secret_ref = excluded.secret_ref,\n                 config = excluded.config, rotated_at = excluded.rotated_at",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 6
+    },
+    "nullable": []
+  },
+  "hash": "4ec826d46a61c2427cace571667437f50b98bc4db3beddcfc56b0ce6cff9d382"
+}

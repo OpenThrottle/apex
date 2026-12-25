@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM schedule_webhook_imports WHERE schedule_id = ?1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "684b165b98a4e01239dcad92484f2b8dcd2b3f9effd08b35af517204cc55e5d2"
+}

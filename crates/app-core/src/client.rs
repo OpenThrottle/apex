@@ -2235,6 +2235,65 @@ pub trait AppClient: Send + Sync + 'static {
     /// Follow the schedules list (`scheduling.subscribeList`).
     fn subscribe_schedule_list(&self) -> impl Future<Output = Fallible<ScheduleListStream>> + Send;
 
+    // ----- webhook schedules (plan 01a2a1b8) -----
+
+    /// `scheduling.createWebhook`: the schedule, and the one time its URL and secret show.
+    fn scheduling_create_webhook(
+        &self,
+        schedule: NewSchedule,
+        webhook: ot_client::domain::WebhookConfig,
+    ) -> impl Future<Output = Fallible<ot_client::WebhookCreated>> + Send;
+    /// `scheduling.updateWebhook`.
+    fn scheduling_update_webhook(
+        &self,
+        id: ScheduleId,
+        schedule: ScheduleDraft,
+        webhook: ot_client::domain::WebhookConfig,
+    ) -> impl Future<Output = Fallible<ScheduleListItem>> + Send;
+    /// `scheduling.webhook`: the settings and relay, never the secret or token.
+    fn scheduling_webhook(
+        &self,
+        id: ScheduleId,
+    ) -> impl Future<Output = Fallible<Option<ot_client::WebhookInfo>>> + Send;
+    fn scheduling_rotate_webhook_token(
+        &self,
+        id: ScheduleId,
+    ) -> impl Future<Output = Fallible<ot_client::WebhookRotated>> + Send;
+    fn scheduling_rotate_webhook_secret(
+        &self,
+        id: ScheduleId,
+    ) -> impl Future<Output = Fallible<ot_client::WebhookRotated>> + Send;
+    /// The schedule's recorded deliveries, newest first (`scheduling.deliveries`).
+    fn scheduling_deliveries(
+        &self,
+        schedule_id: ScheduleId,
+    ) -> impl Future<Output = Fallible<Vec<ot_client::domain::WebhookDelivery>>> + Send;
+    /// `scheduling.testDelivery`: a sample through the filters and template.
+    fn scheduling_test_delivery(
+        &self,
+        schedule_id: ScheduleId,
+        headers: Vec<(String, String)>,
+        payload: String,
+    ) -> impl Future<Output = Fallible<ot_client::WebhookTestResult>> + Send;
+    /// A ping each time the schedule's deliveries change (`scheduling.subscribeDeliveries`).
+    fn subscribe_deliveries(
+        &self,
+        schedule_id: ScheduleId,
+    ) -> impl Future<Output = Fallible<mpsc::UnboundedReceiver<()>>> + Send;
+    /// The webhook relay setting and connection (`webhookRelay.get`).
+    fn webhook_relay(&self)
+    -> impl Future<Output = Fallible<ot_client::WebhookRelayStatus>> + Send;
+    /// Change the relay URL (`webhookRelay.set`); empty is the default.
+    fn set_webhook_relay(
+        &self,
+        update: ot_client::WebhookRelayUpdate,
+    ) -> impl Future<Output = Fallible<ot_client::WebhookRelayStatus>> + Send;
+    /// Dismiss the gap notice, or one schedule's sender-update notice (`webhookRelay.dismiss`).
+    fn dismiss_webhook_relay(
+        &self,
+        schedule_id: Option<ScheduleId>,
+    ) -> impl Future<Output = Fallible<ot_client::WebhookRelayStatus>> + Send;
+
     // ----- project actions and their terminals (plan 69db36ec) -----
     fn actions_list(
         &self,
@@ -5844,6 +5903,127 @@ impl AppClient for ot_client::Client {
             }
         });
         Ok(rx)
+    }
+
+    async fn scheduling_create_webhook(
+        &self,
+        schedule: NewSchedule,
+        webhook: ot_client::domain::WebhookConfig,
+    ) -> Fallible<ot_client::WebhookCreated> {
+        OtApiClient::scheduling_create_webhook(self, schedule, webhook)
+            .await
+            .map_err(failure)
+    }
+
+    async fn scheduling_update_webhook(
+        &self,
+        id: ScheduleId,
+        schedule: ScheduleDraft,
+        webhook: ot_client::domain::WebhookConfig,
+    ) -> Fallible<ScheduleListItem> {
+        OtApiClient::scheduling_update_webhook(self, id, schedule, webhook)
+            .await
+            .map_err(failure)
+    }
+
+    async fn scheduling_webhook(&self, id: ScheduleId) -> Fallible<Option<ot_client::WebhookInfo>> {
+        OtApiClient::scheduling_webhook(self, id)
+            .await
+            .map_err(failure)
+    }
+
+    async fn scheduling_rotate_webhook_token(
+        &self,
+        id: ScheduleId,
+    ) -> Fallible<ot_client::WebhookRotated> {
+        OtApiClient::scheduling_rotate_webhook_token(self, id)
+            .await
+            .map_err(failure)
+    }
+
+    async fn scheduling_rotate_webhook_secret(
+        &self,
+        id: ScheduleId,
+    ) -> Fallible<ot_client::WebhookRotated> {
+        OtApiClient::scheduling_rotate_webhook_secret(self, id)
+            .await
+            .map_err(failure)
+    }
+
+    async fn scheduling_deliveries(
+        &self,
+        schedule_id: ScheduleId,
+    ) -> Fallible<Vec<ot_client::domain::WebhookDelivery>> {
+        let mut all = Vec::new();
+        let mut after = None;
+        // The daemon keeps at most 200, a few pages.
+        for _ in 0..8 {
+            let page = OtApiClient::scheduling_deliveries(
+                self,
+                schedule_id,
+                after.take(),
+                Some(ot_client::domain::WEBHOOK_VIEW_LIMIT),
+            )
+            .await
+            .map_err(failure)?;
+            all.extend(page.items);
+            match page.next {
+                Some(next) => after = Some(next),
+                None => break,
+            }
+        }
+        Ok(all)
+    }
+
+    async fn scheduling_test_delivery(
+        &self,
+        schedule_id: ScheduleId,
+        headers: Vec<(String, String)>,
+        payload: String,
+    ) -> Fallible<ot_client::WebhookTestResult> {
+        OtApiClient::scheduling_test_delivery(self, schedule_id, headers, payload)
+            .await
+            .map_err(failure)
+    }
+
+    async fn subscribe_deliveries(
+        &self,
+        schedule_id: ScheduleId,
+    ) -> Fallible<mpsc::UnboundedReceiver<()>> {
+        let mut changes = OtApiClient::scheduling_subscribe_deliveries(self, schedule_id, None)
+            .await
+            .map_err(failure)?;
+        let (tx, rx) = mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            while let Some(Ok(_)) = changes.next().await {
+                if tx.send(()).is_err() {
+                    break;
+                }
+            }
+        });
+        Ok(rx)
+    }
+
+    async fn webhook_relay(&self) -> Fallible<ot_client::WebhookRelayStatus> {
+        OtApiClient::webhook_relay_get(self).await.map_err(failure)
+    }
+
+    async fn set_webhook_relay(
+        &self,
+        update: ot_client::WebhookRelayUpdate,
+    ) -> Fallible<ot_client::WebhookRelayStatus> {
+        OtApiClient::webhook_relay_set(self, update)
+            .await
+            .map_err(failure)
+    }
+
+    async fn dismiss_webhook_relay(
+        &self,
+        schedule_id: Option<ScheduleId>,
+    ) -> Fallible<ot_client::WebhookRelayStatus> {
+        OtApiClient::webhook_relay_dismiss(self, schedule_id)
+            .await
+            .map_err(failure)
     }
 
     async fn actions_list(&self, repository_id: RepositoryId) -> Fallible<Vec<ProjectAction>> {

@@ -540,6 +540,10 @@ pub use run_output::{
 };
 pub use run_screen::{CloseOutView, LOG_WINDOW, RecoverView, RunView, TaskRowView, TaskSnapshot};
 pub use schedule_detail::{
+    ScheduleDeliveriesTabView, ScheduleDeliveryDetailView, ScheduleDeliveryHeaderView,
+    ScheduleDeliveryRowView,
+};
+pub use schedule_detail::{
     ScheduleDetailInput, ScheduleDetailScreen, ScheduleDetailTab, ScheduleDetailView,
     ScheduleInspectorSectionView, ScheduleMentionedFileView, SchedulePromptView,
     ScheduleRunRowView, ScheduleRunsEmptyView, ScheduleRunsWarningView,
@@ -551,6 +555,10 @@ pub use schedule_editor::{
     ScheduleEditorScreen, ScheduleEditorView, ScheduleExample, ScheduleKind,
     ScheduleKindChoiceView, ScheduleWhenBusyChoiceView, ScheduleWorkspaceChoiceView,
     WeekdayChipView, device_timezone,
+};
+pub use schedule_editor::{
+    WebhookConditionView, WebhookEditorView, WebhookInput, WebhookRevealView,
+    WebhookRotateConfirmView, WebhookRotation, WebhookSenderNoticeView, WebhookTestView,
 };
 pub use scheduled::{
     HISTORY_CELLS, LastRunView, ScheduleDeleteConfirmView, ScheduleExampleView, ScheduleGroupView,
@@ -577,7 +585,7 @@ pub use settings::{
     LinkStatus, MachineOfferView, MachineRowView, MachinesView, NotificationsView, PairingView,
     PendingLinkView, PermissionRowView, PermissionsView, PhoneAccessView, RelayView, SettingsGroup,
     SettingsGroupEntry, SettingsPage, SettingsPageEntry, SettingsReveal, SettingsView,
-    SshCheckView, SshStepView, WakeView,
+    SshCheckView, SshStepView, WakeView, WebhookRelayView,
 };
 pub use settings_search::{SettingsSearchHit, no_settings_match, search_settings, setting_key};
 pub use side_chat::SideChatOfView;

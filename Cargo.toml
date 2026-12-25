@@ -48,6 +48,8 @@ ot-file-index = { path = "crates/file-index" }
 ot-terminal = { path = "crates/terminal" }
 ot-ssh = { path = "crates/ssh" }
 ot-relay-wire = { path = "crates/relay-wire" }
+ot-webhook = { path = "crates/webhook" }
+ot-webhook-wire = { path = "crates/webhook-wire" }
 ot-issues = { path = "crates/issues" }
 ot-textgen = { path = "crates/textgen" }
 
@@ -119,6 +121,12 @@ security-framework = "3.7.0"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.154"
 sha2 = "0.10.9"
+# The webhook relay (ot-webhook-wire): a sealed box and signed requests, pure Rust so the Worker's wasm32
+# build shares them with otd (plan 01a2a1b8).
+chacha20poly1305 = { version = "0.10.1", default-features = false, features = ["alloc"] }
+ed25519-dalek = { version = "2.2.0", default-features = false, features = ["std"] }
+hkdf = "0.12.4"
+x25519-dalek = { version = "2.0.1", default-features = false, features = ["static_secrets"] }
 # Line diffs of two texts (how a skill's copies differ, ot-service).
 similar = { version = "3.2.1", default-features = false, features = ["std"] }
 sqlite-vec = "0.1.9"

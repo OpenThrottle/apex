@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT w.schedule_id AS \"id!\", s.name AS \"name!\"\n               FROM schedule_webhooks w\n               JOIN schedules s ON s.id = w.schedule_id AND s.deleted_at IS NULL\n               WHERE w.sender_update_needed = 1\n               ORDER BY s.created_at, s.id",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "schedule_webhooks",
+            "name": "schedule_id"
+          }
+        }
+      },
+      {
+        "name": "name!",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "schedules",
+            "name": "name"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "73c6e826237e45069ba6bb7bfd7d375e9f9069918cf5070206c69d0f9306bb6c"
+}

@@ -15,7 +15,7 @@ use crate::file_icon::FileIcon;
 use crate::request_card::Ticked;
 
 /// What a `<select>` offers: value, label, selected, can be picked.
-type Option4 = (String, String, bool, bool);
+pub(crate) type Option4 = (String, String, bool, bool);
 
 /// The sentinel value of the "new worktree" workspace (its model id is `None`).
 const NEW_WORKTREE: &str = "\u{0}new-worktree";
@@ -105,12 +105,16 @@ fn EditorForm(view: ScheduleEditorView, online: bool) -> Element {
                 div { class: "se-main",
                     Basics { view: view.clone() }
                     Timing { view: view.clone() }
+                    if let Some(webhook) = view.webhook.clone() {
+                        crate::schedule_webhook::WebhookSection { webhook }
+                    }
                 }
                 div { class: "se-side",
                     section { class: "se-section", aria_label: "Where it runs",
                         h3 { class: "se-section-title", "Where it runs" }
                         Destination { view: view.clone() }
                         WhenBusy { view: view.clone() }
+                        CompactBetweenRuns { view: view.clone() }
                         Workspace { view: view.clone() }
                     }
                     section { class: "se-section", aria_label: "Agent",
@@ -129,7 +133,7 @@ fn EditorForm(view: ScheduleEditorView, online: bool) -> Element {
 
 /// A field's error, next to it.
 #[component]
-fn FieldError(text: Option<String>) -> Element {
+pub(crate) fn FieldError(text: Option<String>) -> Element {
     match text {
         Some(text) => rsx! { span { class: "caption error", role: "alert", "{text}" } },
         None => rsx! {},
@@ -139,7 +143,12 @@ fn FieldError(text: Option<String>) -> Element {
 /// A right-column row: the label in the shared fixed-width column, then the field at the shared
 /// width with its note and error under it.
 #[component]
-fn Prop(label: String, note: Option<String>, error: Option<String>, children: Element) -> Element {
+pub(crate) fn Prop(
+    label: String,
+    note: Option<String>,
+    error: Option<String>,
+    children: Element,
+) -> Element {
     rsx! {
         div { class: "se-prop",
             span { class: "se-prop-label", "{label}" }
@@ -156,7 +165,7 @@ fn Prop(label: String, note: Option<String>, error: Option<String>, children: El
 
 /// A drop-down over the model's choices: the value at the left, the chevron at the right edge.
 #[component]
-fn Pick(label: String, options: Vec<Option4>, onpick: EventHandler<String>) -> Element {
+pub(crate) fn Pick(label: String, options: Vec<Option4>, onpick: EventHandler<String>) -> Element {
     rsx! {
         select {
             class: "field se-select",
@@ -175,7 +184,7 @@ fn Pick(label: String, options: Vec<Option4>, onpick: EventHandler<String>) -> E
     }
 }
 
-fn choices(list: &[ot_app_core::ChoiceView]) -> Vec<Option4> {
+pub(crate) fn choices(list: &[ot_app_core::ChoiceView]) -> Vec<Option4> {
     list.iter()
         .map(|c| (c.id.clone(), c.label.clone(), c.selected, true))
         .collect()
@@ -369,14 +378,19 @@ fn Timing(view: ScheduleEditorView) -> Element {
                     }
                     span { class: "caption", "{view.cron_hint}" }
                 },
+                ScheduleKind::Webhook => rsx! {
+                    span { class: "caption", "Starts when its webhook URL receives a delivery." }
+                },
             }
             FieldError { text: view.spec_error.clone() }
             FieldError { text: view.timezone_error.clone() }
-            Preview {
-                fires: view.preview.clone(),
-                description: view.preview_description.clone(),
-                loading: view.preview_loading,
-                zone: view.timezone.clone(),
+            if view.kind != ScheduleKind::Webhook {
+                Preview {
+                    fires: view.preview.clone(),
+                    description: view.preview_description.clone(),
+                    loading: view.preview_loading,
+                    zone: view.timezone.clone(),
+                }
             }
         }
     }
@@ -500,6 +514,30 @@ fn WhenBusy(view: ScheduleEditorView) -> Element {
                         send(Intent::SetScheduleWhenBusy { when_busy: *when_busy });
                     }
                 },
+            }
+        }
+    }
+}
+
+/// "Compact between runs": only for a schedule that continues one thread.
+#[component]
+fn CompactBetweenRuns(view: ScheduleEditorView) -> Element {
+    let Some(on) = view.compact_between_runs else {
+        return rsx! {};
+    };
+    rsx! {
+        Prop {
+            label: "Compact between runs",
+            note: "Summarize the thread right after a run when the next one is too far off to reuse the agent's prompt cache".to_owned(),
+            div { class: "switch-row",
+                Switch {
+                    label: "Compact between runs",
+                    on,
+                    enabled: true,
+                    reason: None,
+                    onchange: move |enabled| send(Intent::SetScheduleCompactBetweenRuns { enabled }),
+                }
+                span { "Compact after a run" }
             }
         }
     }

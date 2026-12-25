@@ -17,7 +17,7 @@ use ot_api::domain::{
 };
 use ot_api::{OtApiServer as _, ScheduleListItem, WakeSetting};
 use ot_power::FakePower;
-use ot_service::{Clock as _, Config, Drivers, ManualClock, Service};
+use ot_service::{Clock as _, Config, Drivers, ManualClock, Service, UsageSources};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use tokio::sync::watch;
@@ -181,6 +181,12 @@ impl Rig {
                 }),
             )),
             run_scheduler: false,
+            // Never this machine's own transcripts: scanning them holds up the test's one thread
+            // long enough to interrupt runs.
+            usage: UsageSources::Roots {
+                claude: Vec::new(),
+                codex: Vec::new(),
+            },
             worker: ot_jobs::WorkerConfig {
                 idle_poll: Duration::from_millis(20),
                 ..ot_jobs::WorkerConfig::default()

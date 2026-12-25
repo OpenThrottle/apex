@@ -1,0 +1,28 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT COUNT(*) AS \"count!: i64\", MAX(received_at) AS \"latest: i64\"\n               FROM webhook_deliveries\n               WHERE schedule_id = ?1 AND outcome = 'accepted' AND received_at >= ?2",
+  "describe": {
+    "columns": [
+      {
+        "name": "count!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "latest: i64",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false,
+      true
+    ]
+  },
+  "hash": "c5b204a9ff72848ac4ef1ab93d33586a2e5d2dd6ba47b30ead7b17e8781dbed4"
+}

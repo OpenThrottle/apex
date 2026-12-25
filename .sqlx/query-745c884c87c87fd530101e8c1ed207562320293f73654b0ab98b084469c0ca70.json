@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO webhook_relay_account (id, account, url, registered_at)\n                 VALUES (1, ?1, ?2, ?3)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "745c884c87c87fd530101e8c1ed207562320293f73654b0ab98b084469c0ca70"
+}

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE schedule_webhooks SET sender_update_needed = ?2 WHERE schedule_id = ?1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "6ba51f91376ef555aed3d8c403a04c0229efa6735cc65af85b5e6c8dc1f00ef4"
+}

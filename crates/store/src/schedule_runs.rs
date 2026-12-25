@@ -8,14 +8,14 @@
 //! policy about misfires or overlap: it writes what the scheduler decides and answers its queries.
 
 use ot_api::domain::{
-    ApprovalState, Chat, ChatRunOutcome, ChatTurn, ChatTurnId, CheckoutId, Destination, NewChat,
-    NewChatTurn, QUIET_PREAMBLE, RESUME_PROMPT, Schedule, ScheduleId, ScheduleRun, ScheduleRunId,
-    ScheduleRunStatus, ScheduleRunTrigger, TurnStatus, UnixMillis, Workspace, WorktreeRequest,
-    reply_is_quiet, with_preamble,
+    ApprovalState, Chat, ChatRunOutcome, ChatTurn, ChatTurnId, CheckoutId, DeliveryOutcome,
+    Destination, NewChat, NewChatTurn, NewWebhookDelivery, QUIET_PREAMBLE, RESUME_PROMPT, Schedule,
+    ScheduleId, ScheduleRun, ScheduleRunId, ScheduleRunStatus, ScheduleRunTrigger, ScheduleSpec,
+    TurnStatus, UnixMillis, Workspace, WorktreeRequest, reply_is_quiet, with_preamble,
 };
 use ot_schedule::{
-    ChatState, Decision, Limited, ScheduleError, ScheduleState, check_access, decide, run_title,
-    worktree_branch,
+    ChatState, Decision, Limited, ScheduleError, ScheduleState, check_access, decide,
+    effective_access, run_title, worktree_branch,
 };
 use sqlx::SqliteConnection;
 
@@ -29,6 +29,7 @@ use crate::schedules::{
     Writer, check_agent_owned, get_schedule_in, live_schedule_in, next_fire_for,
     set_schedule_chat_in,
 };
+use crate::webhooks::{DeliveryInsert, insert_delivery_in};
 use crate::{Change, EntityChanged, Store, StoreError};
 
 /// The key of a run in a schedule's history: `(created_at, id)`, both descending.
@@ -50,6 +51,12 @@ pub enum LimitResolution {
     Resumed(Box<ScheduleRun>),
     /// The policy held the run; its `held_reason` says why.
     Held(Box<ScheduleRun>),
+}
+
+/// A webhook fire: the rendered prompt and the delivery it came from, when it came from one.
+struct WebhookFire<'a> {
+    prompt: &'a str,
+    delivery: Option<&'a NewWebhookDelivery>,
 }
 
 /// How far back a chain of continuations is followed; far past the policy's limit.
@@ -288,6 +295,8 @@ async fn advance_in(
         }
         None => (schedule.next_fire_at.map(|at| at.0), schedule.enabled),
     };
+    // No clock fires a webhook schedule, so having no next fire never turns it off.
+    let enabled = enabled || (schedule.enabled && schedule.draft.spec == ScheduleSpec::Webhook);
     let updated = now.0;
     sqlx::query!(
         "UPDATE schedules
@@ -544,8 +553,39 @@ impl Store {
         scheduled_for: UnixMillis,
         now: UnixMillis,
     ) -> Result<FiredRun, StoreError> {
-        self.fire_schedule_for(schedule_id, trigger, scheduled_for, now, Writer::User)
+        self.fire_schedule_for(schedule_id, trigger, scheduled_for, now, Writer::User, None)
             .await
+    }
+
+    /// Fire a webhook schedule with a prompt the caller rendered from a delivery (trigger
+    /// `webhook`). The delivery, when there is one, is recorded as `accepted` in the same
+    /// transaction as its run, so a crash leaves both or neither; a delivery already recorded
+    /// (the relay's id is unique) is refused and nothing fires. `None` is a local fire
+    /// (`ot schedule fire`), which has no delivery to record.
+    ///
+    /// # Errors
+    /// `Invalid` when the schedule is not an enabled webhook schedule or the delivery was
+    /// already recorded.
+    pub async fn fire_webhook_schedule(
+        &self,
+        schedule_id: ScheduleId,
+        rendered_prompt: &str,
+        delivery: Option<&NewWebhookDelivery>,
+        now: UnixMillis,
+    ) -> Result<FiredRun, StoreError> {
+        let webhook = WebhookFire {
+            prompt: rendered_prompt,
+            delivery,
+        };
+        self.fire_schedule_for(
+            schedule_id,
+            ScheduleRunTrigger::Webhook,
+            now,
+            now,
+            Writer::User,
+            Some(webhook),
+        )
+        .await
     }
 
     /// [`Store::fire_schedule`] for an agent ("run now" through `ot-mcp`): only a schedule agents
@@ -557,8 +597,15 @@ impl Store {
         scheduled_for: UnixMillis,
         now: UnixMillis,
     ) -> Result<FiredRun, StoreError> {
-        self.fire_schedule_for(schedule_id, trigger, scheduled_for, now, Writer::Agent)
-            .await
+        self.fire_schedule_for(
+            schedule_id,
+            trigger,
+            scheduled_for,
+            now,
+            Writer::Agent,
+            None,
+        )
+        .await
     }
 
     async fn fire_schedule_for(
@@ -568,6 +615,7 @@ impl Store {
         scheduled_for: UnixMillis,
         now: UnixMillis,
         writer: Writer,
+        webhook: Option<WebhookFire<'_>>,
     ) -> Result<FiredRun, StoreError> {
         let id = schedule_id.to_string();
         let mut tx = self.begin().await?;
@@ -580,7 +628,25 @@ impl Store {
             return Err(crate::error::ScheduleGuard::ApprovalPending.into());
         }
         let draft = &schedule.draft;
+        if webhook.is_some() {
+            if draft.spec != ScheduleSpec::Webhook {
+                return Err(StoreError::Invalid(
+                    "the schedule is not a webhook schedule".to_owned(),
+                ));
+            }
+            if !schedule.enabled {
+                return Err(StoreError::Invalid("the schedule is off".to_owned()));
+            }
+        } else if draft.spec == ScheduleSpec::Webhook && trigger != ScheduleRunTrigger::RunNow {
+            // Only a delivery starts a webhook schedule (and "run now", which sends its own prompt).
+            return Err(StoreError::Invalid(
+                "a webhook schedule starts from a delivery".to_owned(),
+            ));
+        }
         check_access(&draft.workspace, draft.access)?;
+        // A webhook's input is untrusted: on an existing checkout it never runs above
+        // `autoAcceptEdits` (W8), even if the stored schedule says more.
+        let access = effective_access(webhook.is_some(), &draft.workspace, draft.access);
 
         // The working directory: an existing checkout's path now, or a worktree made at start.
         let (targets, checkout, worktree) = match &draft.workspace {
@@ -627,7 +693,7 @@ impl Store {
                     driver: draft.driver.clone(),
                     model: draft.model.clone(),
                     effort: draft.effort.clone(),
-                    access: draft.access,
+                    access,
                     targets: targets.clone(),
                 };
                 let chat = insert_chat_in(&mut tx, &new, Some(&id), None, None).await?;
@@ -641,10 +707,13 @@ impl Store {
         let busy = chat_running_in(&mut tx, &chat.id.to_string()).await?;
         let new_turn = NewChatTurn {
             chat_id: chat.id,
-            prompt: with_preamble(QUIET_PREAMBLE, &draft.prompt),
+            prompt: with_preamble(
+                QUIET_PREAMBLE,
+                webhook.as_ref().map_or(draft.prompt.as_str(), |w| w.prompt),
+            ),
             model: draft.model.clone(),
             effort: draft.effort.clone(),
-            access: draft.access,
+            access,
             targets,
             enqueue: false,
             subject: None,
@@ -677,6 +746,15 @@ impl Store {
             },
         )
         .await?;
+
+        if let Some(delivery) = webhook.as_ref().and_then(|w| w.delivery) {
+            let record = DeliveryInsert {
+                outcome: DeliveryOutcome::Accepted,
+                run_id: Some(&run.id.to_string()),
+                rendered_prompt: webhook.as_ref().map(|w| w.prompt),
+            };
+            insert_delivery_in(&mut tx, &id, delivery, record, now).await?;
+        }
 
         let after = (trigger != ScheduleRunTrigger::RunNow).then(|| now.max(scheduled_for));
         advance_in(&mut tx, &schedule, now, true, after).await?;
@@ -970,6 +1048,60 @@ impl Store {
         tx.commit().await?;
         self.publish_changes(change);
         Ok(())
+    }
+
+    /// Settled runs the scheduler has not yet decided about compacting after (plan 01a2a1b8, C1),
+    /// oldest first. A run settled before the column existed counts as decided.
+    pub async fn runs_awaiting_compact_check(&self) -> Result<Vec<ScheduleRun>, StoreError> {
+        let mut conn = self.pool.acquire().await?;
+        let ids = sqlx::query_scalar!(
+            r#"SELECT id AS "id!" FROM schedule_runs
+               WHERE compact_checked = 0 AND finished_at IS NOT NULL
+               ORDER BY finished_at, id"#,
+        )
+        .fetch_all(&mut *conn)
+        .await?;
+        let mut runs = Vec::with_capacity(ids.len());
+        for id in ids {
+            if let Some(run) = get_run_in(&mut conn, &id).await? {
+                runs.push(run);
+            }
+        }
+        Ok(runs)
+    }
+
+    /// Record that the scheduler has decided about compacting after this run, so it never asks again.
+    pub async fn mark_run_compact_checked(&self, run_id: ScheduleRunId) -> Result<(), StoreError> {
+        let id = run_id.to_string();
+        sqlx::query!(
+            "UPDATE schedule_runs SET compact_checked = 1 WHERE id = ?1",
+            id
+        )
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// The prompt size of the last model call of a turn: the context the session held when it
+    /// ended. `None` when the driver reported none.
+    pub async fn turn_context_tokens(
+        &self,
+        turn_id: ChatTurnId,
+    ) -> Result<Option<u64>, StoreError> {
+        let turn = turn_id.to_string();
+        let tokens = sqlx::query_scalar!(
+            r#"SELECT json_extract(payload, '$.lastCallUsage.input')
+                    + COALESCE(json_extract(payload, '$.lastCallUsage.cacheRead'), 0)
+                    + COALESCE(json_extract(payload, '$.lastCallUsage.cacheCreation'), 0)
+                      AS "tokens: i64"
+               FROM chat_events WHERE turn_id = ?1 AND kind = 'finished'
+               ORDER BY id DESC LIMIT 1"#,
+            turn,
+        )
+        .fetch_optional(&self.pool)
+        .await?
+        .flatten();
+        Ok(tokens.and_then(|t| u64::try_from(t).ok()))
     }
 
     /// The run that wraps a chat turn, if the turn is a scheduled one.

@@ -103,11 +103,13 @@ pub use ot_api::{
     TerminalSearchMatch, TerminalSearchResult, TerminalStatus, TerminalSummary, TextGenConfig,
     TextGenKey, TextGenMode, TextGenProvider, TextGenState, TextGenTest, TextGenUpdate,
     TextGeneration, TurnSettings, UsageCostByType, UsageSummary, VcsRow, VcsState, WakeSetting,
-    WakeSettingUpdate, WorktreeCleanupEntry, WorktreeCleanupEvent, WorktreeRemoval,
-    WorktreeSettingsState, browser_modifiers, chat_page_limit, chat_turns_limit, check_advertise,
-    cleanup_log_limit, codes, domain, feed_page_limit, fingerprint_of, http_host_port,
-    id_resolve_limit, item_resolve_ids, normalize_fingerprint, parse_bind, plan_page_limit,
-    schedule_runs_limit, skill_calls_limit, summarize_scheduled_worktrees,
+    WakeSettingUpdate, WebhookCreated, WebhookInfo, WebhookRelayGap, WebhookRelayStatus,
+    WebhookRelayUpdate, WebhookRotated, WebhookSenderUpdate, WebhookTestResult,
+    WorktreeCleanupEntry, WorktreeCleanupEvent, WorktreeRemoval, WorktreeSettingsState,
+    browser_modifiers, chat_page_limit, chat_turns_limit, check_advertise, cleanup_log_limit,
+    codes, domain, feed_page_limit, fingerprint_of, http_host_port, id_resolve_limit,
+    item_resolve_ids, normalize_fingerprint, parse_bind, plan_page_limit, schedule_runs_limit,
+    skill_calls_limit, summarize_scheduled_worktrees,
 };
 pub use ot_api::{
     ChatContinuation, ContinuationDirection, ContinueResult, ContinueTarget, ReceivedChat,

@@ -62,6 +62,8 @@ pub fn validate(
                 return Err(ScheduleError::CronNeverFires);
             }
         }
+        // Nothing to check: a delivery starts it.
+        ScheduleSpec::Webhook => {}
     }
     Ok(())
 }
@@ -74,6 +76,21 @@ pub const fn check_access(workspace: &Workspace, access: ChatAccess) -> Result<(
             Err(ScheduleError::FullAccessNeedsNewWorktree)
         }
         _ => Ok(()),
+    }
+}
+
+/// The access a run actually gets (W8): a webhook run's input is untrusted, so on an existing
+/// checkout it never runs above `autoAcceptEdits`, whatever the schedule says (Auto included);
+/// `fullAccess` and Auto stay possible only on a new worktree per run. Other triggers keep theirs.
+#[must_use]
+pub const fn effective_access(
+    webhook: bool,
+    workspace: &Workspace,
+    access: ChatAccess,
+) -> ChatAccess {
+    match (webhook, workspace) {
+        (true, Workspace::Checkout { .. }) => access.capped_at(ChatAccess::AutoAcceptEdits),
+        _ => access,
     }
 }
 
@@ -489,6 +506,7 @@ mod tests {
             access: ChatAccess::AutoAcceptEdits,
             destination: Destination::NewChat,
             when_busy: WhenBusy::Queue,
+            compact_between_runs: true,
             workspace,
             spec: interval(30, IntervalUnit::Minutes),
             timezone: "UTC".to_owned(),
@@ -598,6 +616,22 @@ mod tests {
         // Supervised is allowed anywhere.
         on_checkout.access = ChatAccess::Supervised;
         assert_eq!(validate_draft(&on_checkout, now), Ok(()));
+    }
+
+    #[test]
+    fn a_webhook_run_on_a_checkout_never_runs_above_auto_accept_edits() {
+        use ChatAccess::{Auto, AutoAcceptEdits, FullAccess, Supervised};
+        let on_checkout = checkout();
+        let in_worktree = worktree();
+        for access in [Supervised, AutoAcceptEdits, Auto, FullAccess] {
+            let got = effective_access(true, &on_checkout, access);
+            assert!(!got.exceeds(AutoAcceptEdits), "{access:?} gave {got:?}");
+        }
+        assert_eq!(effective_access(true, &on_checkout, Supervised), Supervised);
+        assert_eq!(effective_access(true, &on_checkout, Auto), AutoAcceptEdits);
+        // A new worktree per run keeps what the schedule says; so does any other trigger.
+        assert_eq!(effective_access(true, &in_worktree, FullAccess), FullAccess);
+        assert_eq!(effective_access(false, &on_checkout, Auto), Auto);
     }
 
     #[test]

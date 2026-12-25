@@ -143,7 +143,8 @@ fn cron_next(
     Ok(best)
 }
 
-/// The first fire strictly after `after`, or `None` when there is none (a `once` that has passed).
+/// The first fire strictly after `after`, or `None` when there is none (a `once` that has passed,
+/// or a webhook, which no clock fires).
 ///
 /// `anchor` is only used by intervals, which fire at `anchor + k * every` for `k >= 1` and ignore
 /// daylight saving. `atTime` reads its time of day in `tz`; a spring-forward gap fires just after
@@ -196,6 +197,8 @@ pub fn next_fire(
             Ok(Some(UnixMillis(fire)))
         }
         ScheduleSpec::Cron { expression } => cron_next(&tz, expression, after),
+        // A webhook has no clock: a delivery starts it, so it never has a next fire.
+        ScheduleSpec::Webhook => Ok(None),
     }
 }
 
@@ -246,6 +249,14 @@ mod tests {
     use super::*;
 
     type Test = Result<(), Box<dyn std::error::Error>>;
+
+    #[test]
+    fn a_webhook_never_has_a_next_fire() -> Test {
+        let now = at("2026-12-01T12:00:00Z")?;
+        assert_eq!(next_fire(&ScheduleSpec::Webhook, "UTC", now, now)?, None);
+        crate::validate(&ScheduleSpec::Webhook, "UTC", now)?;
+        Ok(())
+    }
 
     /// Unix millis of an RFC 3339 instant.
     fn at(text: &str) -> Result<UnixMillis, jiff::Error> {

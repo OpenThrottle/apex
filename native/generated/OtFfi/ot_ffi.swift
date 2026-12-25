@@ -45000,6 +45000,290 @@ public func FfiConverterTypeScheduleDeleteConfirmView_lift(_ buf: RustBuffer) th
 }
 
 
+public struct ScheduleDeliveriesTabView: Equatable, Hashable {
+    public var rows: [ScheduleDeliveryRowView]
+    public var detail: ScheduleDeliveryDetailView?
+    public var loading: Bool
+    public var emptyMessage: String?
+    public var error: String?
+    public var note: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(rows: [ScheduleDeliveryRowView], detail: ScheduleDeliveryDetailView?, loading: Bool, emptyMessage: String?, error: String?, note: String) {
+        self.rows = rows
+        self.detail = detail
+        self.loading = loading
+        self.emptyMessage = emptyMessage
+        self.error = error
+        self.note = note
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension ScheduleDeliveriesTabView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeScheduleDeliveriesTabView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ScheduleDeliveriesTabView {
+        return
+            try ScheduleDeliveriesTabView(
+                rows: FfiConverterSequenceTypeScheduleDeliveryRowView.read(from: &buf), 
+                detail: FfiConverterOptionTypeScheduleDeliveryDetailView.read(from: &buf), 
+                loading: FfiConverterBool.read(from: &buf), 
+                emptyMessage: FfiConverterOptionString.read(from: &buf), 
+                error: FfiConverterOptionString.read(from: &buf), 
+                note: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: ScheduleDeliveriesTabView, into buf: inout [UInt8]) {
+        FfiConverterSequenceTypeScheduleDeliveryRowView.write(value.rows, into: &buf)
+        FfiConverterOptionTypeScheduleDeliveryDetailView.write(value.detail, into: &buf)
+        FfiConverterBool.write(value.loading, into: &buf)
+        FfiConverterOptionString.write(value.emptyMessage, into: &buf)
+        FfiConverterOptionString.write(value.error, into: &buf)
+        FfiConverterString.write(value.note, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeScheduleDeliveriesTabView_lift(_ buf: RustBuffer) throws -> ScheduleDeliveriesTabView {
+    return try FfiConverterTypeScheduleDeliveriesTabView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeScheduleDeliveriesTabView_lower(_ value: ScheduleDeliveriesTabView) -> RustBuffer {
+    return FfiConverterTypeScheduleDeliveriesTabView.lower(value)
+}
+
+
+public struct ScheduleDeliveryDetailView: Equatable, Hashable {
+    public var outcomeLabel: String
+    public var tone: Tone
+    public var reason: String?
+    public var receivedLabel: String
+    public var headers: [ScheduleDeliveryHeaderView]
+    public var payload: String?
+    public var payloadNote: String?
+    public var prompt: String?
+    public var promptNote: String?
+    public var chatId: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(outcomeLabel: String, tone: Tone, reason: String?, receivedLabel: String, headers: [ScheduleDeliveryHeaderView], payload: String?, payloadNote: String?, prompt: String?, promptNote: String?, chatId: String?) {
+        self.outcomeLabel = outcomeLabel
+        self.tone = tone
+        self.reason = reason
+        self.receivedLabel = receivedLabel
+        self.headers = headers
+        self.payload = payload
+        self.payloadNote = payloadNote
+        self.prompt = prompt
+        self.promptNote = promptNote
+        self.chatId = chatId
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension ScheduleDeliveryDetailView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeScheduleDeliveryDetailView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ScheduleDeliveryDetailView {
+        return
+            try ScheduleDeliveryDetailView(
+                outcomeLabel: FfiConverterString.read(from: &buf), 
+                tone: FfiConverterTypeTone.read(from: &buf), 
+                reason: FfiConverterOptionString.read(from: &buf), 
+                receivedLabel: FfiConverterString.read(from: &buf), 
+                headers: FfiConverterSequenceTypeScheduleDeliveryHeaderView.read(from: &buf), 
+                payload: FfiConverterOptionString.read(from: &buf), 
+                payloadNote: FfiConverterOptionString.read(from: &buf), 
+                prompt: FfiConverterOptionString.read(from: &buf), 
+                promptNote: FfiConverterOptionString.read(from: &buf), 
+                chatId: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: ScheduleDeliveryDetailView, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.outcomeLabel, into: &buf)
+        FfiConverterTypeTone.write(value.tone, into: &buf)
+        FfiConverterOptionString.write(value.reason, into: &buf)
+        FfiConverterString.write(value.receivedLabel, into: &buf)
+        FfiConverterSequenceTypeScheduleDeliveryHeaderView.write(value.headers, into: &buf)
+        FfiConverterOptionString.write(value.payload, into: &buf)
+        FfiConverterOptionString.write(value.payloadNote, into: &buf)
+        FfiConverterOptionString.write(value.prompt, into: &buf)
+        FfiConverterOptionString.write(value.promptNote, into: &buf)
+        FfiConverterOptionString.write(value.chatId, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeScheduleDeliveryDetailView_lift(_ buf: RustBuffer) throws -> ScheduleDeliveryDetailView {
+    return try FfiConverterTypeScheduleDeliveryDetailView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeScheduleDeliveryDetailView_lower(_ value: ScheduleDeliveryDetailView) -> RustBuffer {
+    return FfiConverterTypeScheduleDeliveryDetailView.lower(value)
+}
+
+
+public struct ScheduleDeliveryHeaderView: Equatable, Hashable {
+    public var name: String
+    public var value: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(name: String, value: String) {
+        self.name = name
+        self.value = value
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension ScheduleDeliveryHeaderView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeScheduleDeliveryHeaderView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ScheduleDeliveryHeaderView {
+        return
+            try ScheduleDeliveryHeaderView(
+                name: FfiConverterString.read(from: &buf), 
+                value: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: ScheduleDeliveryHeaderView, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.name, into: &buf)
+        FfiConverterString.write(value.value, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeScheduleDeliveryHeaderView_lift(_ buf: RustBuffer) throws -> ScheduleDeliveryHeaderView {
+    return try FfiConverterTypeScheduleDeliveryHeaderView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeScheduleDeliveryHeaderView_lower(_ value: ScheduleDeliveryHeaderView) -> RustBuffer {
+    return FfiConverterTypeScheduleDeliveryHeaderView.lower(value)
+}
+
+
+public struct ScheduleDeliveryRowView: Equatable, Hashable {
+    public var id: String
+    public var whenLabel: String
+    public var whenMs: Int64
+    public var outcomeLabel: String
+    public var tone: Tone
+    public var reason: String?
+    public var selected: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(id: String, whenLabel: String, whenMs: Int64, outcomeLabel: String, tone: Tone, reason: String?, selected: Bool) {
+        self.id = id
+        self.whenLabel = whenLabel
+        self.whenMs = whenMs
+        self.outcomeLabel = outcomeLabel
+        self.tone = tone
+        self.reason = reason
+        self.selected = selected
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension ScheduleDeliveryRowView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeScheduleDeliveryRowView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ScheduleDeliveryRowView {
+        return
+            try ScheduleDeliveryRowView(
+                id: FfiConverterString.read(from: &buf), 
+                whenLabel: FfiConverterString.read(from: &buf), 
+                whenMs: FfiConverterInt64.read(from: &buf), 
+                outcomeLabel: FfiConverterString.read(from: &buf), 
+                tone: FfiConverterTypeTone.read(from: &buf), 
+                reason: FfiConverterOptionString.read(from: &buf), 
+                selected: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: ScheduleDeliveryRowView, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.id, into: &buf)
+        FfiConverterString.write(value.whenLabel, into: &buf)
+        FfiConverterInt64.write(value.whenMs, into: &buf)
+        FfiConverterString.write(value.outcomeLabel, into: &buf)
+        FfiConverterTypeTone.write(value.tone, into: &buf)
+        FfiConverterOptionString.write(value.reason, into: &buf)
+        FfiConverterBool.write(value.selected, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeScheduleDeliveryRowView_lift(_ buf: RustBuffer) throws -> ScheduleDeliveryRowView {
+    return try FfiConverterTypeScheduleDeliveryRowView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeScheduleDeliveryRowView_lower(_ value: ScheduleDeliveryRowView) -> RustBuffer {
+    return FfiConverterTypeScheduleDeliveryRowView.lower(value)
+}
+
+
 public struct ScheduleDestinationChoiceView: Equatable, Hashable {
     public var destination: Destination
     public var label: String
@@ -45073,6 +45357,7 @@ public struct ScheduleDetailView: Equatable, Hashable {
     public var runsWarning: ScheduleRunsWarningView?
     public var promptTab: SchedulePromptView
     public var worktreesTab: ScheduleWorktreesTabView
+    public var deliveriesTab: ScheduleDeliveriesTabView?
     public var inspector: [ScheduleInspectorSectionView]
     public var inspectorOpen: Bool
     public var enabled: Bool
@@ -45130,7 +45415,7 @@ public struct ScheduleDetailView: Equatable, Hashable {
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(scheduleId: String, toolbar: RouteToolbarView, name: String, nextRunPill: ScheduleNoteView, meta: [String], tabs: [UnderlineTabView], tab: ScheduleDetailTab, runsWarning: ScheduleRunsWarningView?, promptTab: SchedulePromptView, worktreesTab: ScheduleWorktreesTabView, inspector: [ScheduleInspectorSectionView], inspectorOpen: Bool, enabled: Bool, description: String, timezone: String, nextRunLabel: String, nextRunMs: Int64?, lastRunLabel: String?, prompt: String, destinationLabel: String, chatId: String?, repositoryName: String, workspaceLabel: String, workspaceDetail: String?, driverName: String, modelLabel: String, effortLabel: String, accessLabel: String, misfireLabel: String, timeoutLabel: String, allowedCommands: [String], runsOn: String, importedCron: String?, importedNote: String?, createdByLabel: String?, approvalPending: Bool, approvalNote: String?, approvalBanner: ScheduleRunsWarningView?, canApprove: Bool, approveDisabledReason: String?, runs: [ScheduleRunRowView], runsLoading: Bool, hasMoreRuns: Bool, canLoadMoreRuns: Bool, runsEmptyMessage: String?, runsEmpty: ScheduleRunsEmptyView?, canRunNow: Bool, runNowDisabledReason: String?, canEdit: Bool, editDisabledReason: String?, canToggle: Bool, toggleDisabledReason: String?, canDuplicate: Bool, duplicateDisabledReason: String?, canDelete: Bool, deleteDisabledReason: String?, confirmingDelete: Bool, deleteConfirmMessage: String, working: Bool, loading: Bool, notFound: Bool, stale: Bool, banner: String?, bannerTone: Tone) {
+    public init(scheduleId: String, toolbar: RouteToolbarView, name: String, nextRunPill: ScheduleNoteView, meta: [String], tabs: [UnderlineTabView], tab: ScheduleDetailTab, runsWarning: ScheduleRunsWarningView?, promptTab: SchedulePromptView, worktreesTab: ScheduleWorktreesTabView, deliveriesTab: ScheduleDeliveriesTabView?, inspector: [ScheduleInspectorSectionView], inspectorOpen: Bool, enabled: Bool, description: String, timezone: String, nextRunLabel: String, nextRunMs: Int64?, lastRunLabel: String?, prompt: String, destinationLabel: String, chatId: String?, repositoryName: String, workspaceLabel: String, workspaceDetail: String?, driverName: String, modelLabel: String, effortLabel: String, accessLabel: String, misfireLabel: String, timeoutLabel: String, allowedCommands: [String], runsOn: String, importedCron: String?, importedNote: String?, createdByLabel: String?, approvalPending: Bool, approvalNote: String?, approvalBanner: ScheduleRunsWarningView?, canApprove: Bool, approveDisabledReason: String?, runs: [ScheduleRunRowView], runsLoading: Bool, hasMoreRuns: Bool, canLoadMoreRuns: Bool, runsEmptyMessage: String?, runsEmpty: ScheduleRunsEmptyView?, canRunNow: Bool, runNowDisabledReason: String?, canEdit: Bool, editDisabledReason: String?, canToggle: Bool, toggleDisabledReason: String?, canDuplicate: Bool, duplicateDisabledReason: String?, canDelete: Bool, deleteDisabledReason: String?, confirmingDelete: Bool, deleteConfirmMessage: String, working: Bool, loading: Bool, notFound: Bool, stale: Bool, banner: String?, bannerTone: Tone) {
         self.scheduleId = scheduleId
         self.toolbar = toolbar
         self.name = name
@@ -45141,6 +45426,7 @@ public struct ScheduleDetailView: Equatable, Hashable {
         self.runsWarning = runsWarning
         self.promptTab = promptTab
         self.worktreesTab = worktreesTab
+        self.deliveriesTab = deliveriesTab
         self.inspector = inspector
         self.inspectorOpen = inspectorOpen
         self.enabled = enabled
@@ -45223,6 +45509,7 @@ public struct FfiConverterTypeScheduleDetailView: FfiConverterRustBuffer {
                 runsWarning: FfiConverterOptionTypeScheduleRunsWarningView.read(from: &buf), 
                 promptTab: FfiConverterTypeSchedulePromptView.read(from: &buf), 
                 worktreesTab: FfiConverterTypeScheduleWorktreesTabView.read(from: &buf), 
+                deliveriesTab: FfiConverterOptionTypeScheduleDeliveriesTabView.read(from: &buf), 
                 inspector: FfiConverterSequenceTypeScheduleInspectorSectionView.read(from: &buf), 
                 inspectorOpen: FfiConverterBool.read(from: &buf), 
                 enabled: FfiConverterBool.read(from: &buf), 
@@ -45291,6 +45578,7 @@ public struct FfiConverterTypeScheduleDetailView: FfiConverterRustBuffer {
         FfiConverterOptionTypeScheduleRunsWarningView.write(value.runsWarning, into: &buf)
         FfiConverterTypeSchedulePromptView.write(value.promptTab, into: &buf)
         FfiConverterTypeScheduleWorktreesTabView.write(value.worktreesTab, into: &buf)
+        FfiConverterOptionTypeScheduleDeliveriesTabView.write(value.deliveriesTab, into: &buf)
         FfiConverterSequenceTypeScheduleInspectorSectionView.write(value.inspector, into: &buf)
         FfiConverterBool.write(value.inspectorOpen, into: &buf)
         FfiConverterBool.write(value.enabled, into: &buf)
@@ -45374,6 +45662,7 @@ public struct ScheduleEditorView: Equatable, Hashable {
     public var destinationChoices: [ScheduleDestinationChoiceView]
     public var destinationError: String?
     public var whenBusyChoices: [ScheduleWhenBusyChoiceView]
+    public var compactBetweenRuns: Bool?
     public var projects: [ProjectChoiceView]
     public var noProjectSelected: Bool
     public var repositories: [RepositoryChoiceView]
@@ -45396,6 +45685,7 @@ public struct ScheduleEditorView: Equatable, Hashable {
     public var accessWarning: String?
     public var kinds: [ScheduleKindChoiceView]
     public var kind: ScheduleKind
+    public var webhook: WebhookEditorView?
     public var time: String
     public var weekdays: [WeekdayChipView]
     public var onceDate: String
@@ -45440,7 +45730,7 @@ public struct ScheduleEditorView: Equatable, Hashable {
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(scheduleId: String?, isNew: Bool, name: String, nameError: String?, prompt: String, promptError: String?, destinationChoices: [ScheduleDestinationChoiceView], destinationError: String?, whenBusyChoices: [ScheduleWhenBusyChoiceView], projects: [ProjectChoiceView], noProjectSelected: Bool, repositories: [RepositoryChoiceView], selectedRepositoryId: String?, additionalRepositories: [ScheduleAdditionalRepositoryView], workspaces: [ScheduleWorkspaceChoiceView], workspaceError: String?, showBaseBranch: Bool, baseBranch: String, baseBranchPlaceholder: String, baseBranchError: String?, drivers: [ChoiceView], driverError: String?, models: [ChoiceView], modelError: String?, efforts: [ChoiceView], effortError: String?, accessModes: [ScheduleAccessChoiceView], accessError: String?, accessWarning: String?, kinds: [ScheduleKindChoiceView], kind: ScheduleKind, time: String, weekdays: [WeekdayChipView], onceDate: String, onceTime: String, every: String, unitChoices: [IntervalUnitChoiceView], cron: String, cronHint: String, specError: String?, timezone: String, timezoneError: String?, preview: [PreviewFireView], previewDescription: String?, previewLoading: Bool, misfireChoices: [MisfireChoiceView], timeout: String, timeoutError: String?, notifyOnSuccess: Bool, notifyOnSuccessDescription: String, keepWorktrees: String, keepWorktreesError: String?, keepDays: String, keepDaysError: String?, keepApplies: Bool, keepDescription: String, keepDaysDescription: String, allowedCommands: String, allowedCommandsSupported: Bool, allowedCommandsDescription: String, allowedCommandsError: String?, allowedCommandNotes: [AllowedCommandNoteView], enabled: Bool, enabledLockedReason: String?, runsOn: String, ready: Bool, canSave: Bool, saveDisabledReason: String?, saving: Bool, stale: Bool, banner: String?, bannerTone: Tone) {
+    public init(scheduleId: String?, isNew: Bool, name: String, nameError: String?, prompt: String, promptError: String?, destinationChoices: [ScheduleDestinationChoiceView], destinationError: String?, whenBusyChoices: [ScheduleWhenBusyChoiceView], compactBetweenRuns: Bool?, projects: [ProjectChoiceView], noProjectSelected: Bool, repositories: [RepositoryChoiceView], selectedRepositoryId: String?, additionalRepositories: [ScheduleAdditionalRepositoryView], workspaces: [ScheduleWorkspaceChoiceView], workspaceError: String?, showBaseBranch: Bool, baseBranch: String, baseBranchPlaceholder: String, baseBranchError: String?, drivers: [ChoiceView], driverError: String?, models: [ChoiceView], modelError: String?, efforts: [ChoiceView], effortError: String?, accessModes: [ScheduleAccessChoiceView], accessError: String?, accessWarning: String?, kinds: [ScheduleKindChoiceView], kind: ScheduleKind, webhook: WebhookEditorView?, time: String, weekdays: [WeekdayChipView], onceDate: String, onceTime: String, every: String, unitChoices: [IntervalUnitChoiceView], cron: String, cronHint: String, specError: String?, timezone: String, timezoneError: String?, preview: [PreviewFireView], previewDescription: String?, previewLoading: Bool, misfireChoices: [MisfireChoiceView], timeout: String, timeoutError: String?, notifyOnSuccess: Bool, notifyOnSuccessDescription: String, keepWorktrees: String, keepWorktreesError: String?, keepDays: String, keepDaysError: String?, keepApplies: Bool, keepDescription: String, keepDaysDescription: String, allowedCommands: String, allowedCommandsSupported: Bool, allowedCommandsDescription: String, allowedCommandsError: String?, allowedCommandNotes: [AllowedCommandNoteView], enabled: Bool, enabledLockedReason: String?, runsOn: String, ready: Bool, canSave: Bool, saveDisabledReason: String?, saving: Bool, stale: Bool, banner: String?, bannerTone: Tone) {
         self.scheduleId = scheduleId
         self.isNew = isNew
         self.name = name
@@ -45450,6 +45740,7 @@ public struct ScheduleEditorView: Equatable, Hashable {
         self.destinationChoices = destinationChoices
         self.destinationError = destinationError
         self.whenBusyChoices = whenBusyChoices
+        self.compactBetweenRuns = compactBetweenRuns
         self.projects = projects
         self.noProjectSelected = noProjectSelected
         self.repositories = repositories
@@ -45472,6 +45763,7 @@ public struct ScheduleEditorView: Equatable, Hashable {
         self.accessWarning = accessWarning
         self.kinds = kinds
         self.kind = kind
+        self.webhook = webhook
         self.time = time
         self.weekdays = weekdays
         self.onceDate = onceDate
@@ -45540,6 +45832,7 @@ public struct FfiConverterTypeScheduleEditorView: FfiConverterRustBuffer {
                 destinationChoices: FfiConverterSequenceTypeScheduleDestinationChoiceView.read(from: &buf), 
                 destinationError: FfiConverterOptionString.read(from: &buf), 
                 whenBusyChoices: FfiConverterSequenceTypeScheduleWhenBusyChoiceView.read(from: &buf), 
+                compactBetweenRuns: FfiConverterOptionBool.read(from: &buf), 
                 projects: FfiConverterSequenceTypeProjectChoiceView.read(from: &buf), 
                 noProjectSelected: FfiConverterBool.read(from: &buf), 
                 repositories: FfiConverterSequenceTypeRepositoryChoiceView.read(from: &buf), 
@@ -45562,6 +45855,7 @@ public struct FfiConverterTypeScheduleEditorView: FfiConverterRustBuffer {
                 accessWarning: FfiConverterOptionString.read(from: &buf), 
                 kinds: FfiConverterSequenceTypeScheduleKindChoiceView.read(from: &buf), 
                 kind: FfiConverterTypeScheduleKind.read(from: &buf), 
+                webhook: FfiConverterOptionTypeWebhookEditorView.read(from: &buf), 
                 time: FfiConverterString.read(from: &buf), 
                 weekdays: FfiConverterSequenceTypeWeekdayChipView.read(from: &buf), 
                 onceDate: FfiConverterString.read(from: &buf), 
@@ -45616,6 +45910,7 @@ public struct FfiConverterTypeScheduleEditorView: FfiConverterRustBuffer {
         FfiConverterSequenceTypeScheduleDestinationChoiceView.write(value.destinationChoices, into: &buf)
         FfiConverterOptionString.write(value.destinationError, into: &buf)
         FfiConverterSequenceTypeScheduleWhenBusyChoiceView.write(value.whenBusyChoices, into: &buf)
+        FfiConverterOptionBool.write(value.compactBetweenRuns, into: &buf)
         FfiConverterSequenceTypeProjectChoiceView.write(value.projects, into: &buf)
         FfiConverterBool.write(value.noProjectSelected, into: &buf)
         FfiConverterSequenceTypeRepositoryChoiceView.write(value.repositories, into: &buf)
@@ -45638,6 +45933,7 @@ public struct FfiConverterTypeScheduleEditorView: FfiConverterRustBuffer {
         FfiConverterOptionString.write(value.accessWarning, into: &buf)
         FfiConverterSequenceTypeScheduleKindChoiceView.write(value.kinds, into: &buf)
         FfiConverterTypeScheduleKind.write(value.kind, into: &buf)
+        FfiConverterOptionTypeWebhookEditorView.write(value.webhook, into: &buf)
         FfiConverterString.write(value.time, into: &buf)
         FfiConverterSequenceTypeWeekdayChipView.write(value.weekdays, into: &buf)
         FfiConverterString.write(value.onceDate, into: &buf)
@@ -49121,6 +49417,7 @@ public struct SettingsView: Equatable, Hashable {
     public var environment: EnvironmentView?
     public var phoneAccess: PhoneAccessView?
     public var relay: RelayView?
+    public var webhookRelay: WebhookRelayView?
     public var permissions: PermissionsView?
     public var wake: WakeView?
     public var notifications: NotificationsView?
@@ -49170,7 +49467,7 @@ public struct SettingsView: Equatable, Hashable {
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(page: SettingsPage, pages: [SettingsPageEntry], groups: [SettingsGroupEntry], socketPath: String, connectionLabel: String, connectionTone: Tone, online: Bool, connectionDetail: String?, latencyMs: UInt64?, searchMode: String?, searchNote: String?, cachePath: String?, cacheSavedAtMs: Int64?, devices: [DeviceRowView], accessRequests: [AccessRequestView], machineOffers: [MachineOfferView], devicesEmptyMessage: String, connectionTest: ConnectionTestView?, forwards: ForwardsView?, pairing: PairingView?, pairingAccess: DevicePreset, environment: EnvironmentView?, phoneAccess: PhoneAccessView?, relay: RelayView?, permissions: PermissionsView?, wake: WakeView?, notifications: NotificationsView?, openLinksIn: OpenLinksIn, agents: [AgentRowView], agentsLoaded: Bool, agentsRefreshing: Bool, canRefreshAgents: Bool, refreshAgentsDisabledReason: String?, agentsError: String?, agentsPathNote: AgentPathNoteView?, extraPath: ExtraPathView?, textgen: TextGenSettingsView, localModels: LocalModelsSettingsView, agentModels: AgentModelsSettingsView, browser: BrowserSettingsView, agentClients: AgentClientsSettingsView, canPair: Bool, pairDisabledReason: String?, pairNeedsPhoneAccess: Bool, pairingBusy: Bool, devicesError: String?, devicesNotice: String?, machines: MachinesView, worktrees: WorktreeSettingsView, sourceControl: SourceControlView, issues: IssueSettingsView, threadPermissions: PermissionSettingsView, threads: ThreadSettingsView, `import`: SessionImportView, terminal: TerminalSettingsView, scheduledWorktrees: ScheduledWorktreesView, mcp: McpSettingsView, dictation: DictationSettingsView, model: ModelDownloadView, reveal: SettingsReveal?, liveMarkdown: Bool, announcements: AnnouncementLevel, liveMarkdownLabel: String, liveMarkdownDescription: String, steerFollowUps: Bool, followUpsLabel: String, followUpsDescription: String, suggestPrompts: Bool, suggestPromptsLabel: String, suggestPromptsDescription: String) {
+    public init(page: SettingsPage, pages: [SettingsPageEntry], groups: [SettingsGroupEntry], socketPath: String, connectionLabel: String, connectionTone: Tone, online: Bool, connectionDetail: String?, latencyMs: UInt64?, searchMode: String?, searchNote: String?, cachePath: String?, cacheSavedAtMs: Int64?, devices: [DeviceRowView], accessRequests: [AccessRequestView], machineOffers: [MachineOfferView], devicesEmptyMessage: String, connectionTest: ConnectionTestView?, forwards: ForwardsView?, pairing: PairingView?, pairingAccess: DevicePreset, environment: EnvironmentView?, phoneAccess: PhoneAccessView?, relay: RelayView?, webhookRelay: WebhookRelayView?, permissions: PermissionsView?, wake: WakeView?, notifications: NotificationsView?, openLinksIn: OpenLinksIn, agents: [AgentRowView], agentsLoaded: Bool, agentsRefreshing: Bool, canRefreshAgents: Bool, refreshAgentsDisabledReason: String?, agentsError: String?, agentsPathNote: AgentPathNoteView?, extraPath: ExtraPathView?, textgen: TextGenSettingsView, localModels: LocalModelsSettingsView, agentModels: AgentModelsSettingsView, browser: BrowserSettingsView, agentClients: AgentClientsSettingsView, canPair: Bool, pairDisabledReason: String?, pairNeedsPhoneAccess: Bool, pairingBusy: Bool, devicesError: String?, devicesNotice: String?, machines: MachinesView, worktrees: WorktreeSettingsView, sourceControl: SourceControlView, issues: IssueSettingsView, threadPermissions: PermissionSettingsView, threads: ThreadSettingsView, `import`: SessionImportView, terminal: TerminalSettingsView, scheduledWorktrees: ScheduledWorktreesView, mcp: McpSettingsView, dictation: DictationSettingsView, model: ModelDownloadView, reveal: SettingsReveal?, liveMarkdown: Bool, announcements: AnnouncementLevel, liveMarkdownLabel: String, liveMarkdownDescription: String, steerFollowUps: Bool, followUpsLabel: String, followUpsDescription: String, suggestPrompts: Bool, suggestPromptsLabel: String, suggestPromptsDescription: String) {
         self.page = page
         self.pages = pages
         self.groups = groups
@@ -49195,6 +49492,7 @@ public struct SettingsView: Equatable, Hashable {
         self.environment = environment
         self.phoneAccess = phoneAccess
         self.relay = relay
+        self.webhookRelay = webhookRelay
         self.permissions = permissions
         self.wake = wake
         self.notifications = notifications
@@ -49283,6 +49581,7 @@ public struct FfiConverterTypeSettingsView: FfiConverterRustBuffer {
                 environment: FfiConverterOptionTypeEnvironmentView.read(from: &buf), 
                 phoneAccess: FfiConverterOptionTypePhoneAccessView.read(from: &buf), 
                 relay: FfiConverterOptionTypeRelayView.read(from: &buf), 
+                webhookRelay: FfiConverterOptionTypeWebhookRelayView.read(from: &buf), 
                 permissions: FfiConverterOptionTypePermissionsView.read(from: &buf), 
                 wake: FfiConverterOptionTypeWakeView.read(from: &buf), 
                 notifications: FfiConverterOptionTypeNotificationsView.read(from: &buf), 
@@ -49357,6 +49656,7 @@ public struct FfiConverterTypeSettingsView: FfiConverterRustBuffer {
         FfiConverterOptionTypeEnvironmentView.write(value.environment, into: &buf)
         FfiConverterOptionTypePhoneAccessView.write(value.phoneAccess, into: &buf)
         FfiConverterOptionTypeRelayView.write(value.relay, into: &buf)
+        FfiConverterOptionTypeWebhookRelayView.write(value.webhookRelay, into: &buf)
         FfiConverterOptionTypePermissionsView.write(value.permissions, into: &buf)
         FfiConverterOptionTypeWakeView.write(value.wake, into: &buf)
         FfiConverterOptionTypeNotificationsView.write(value.notifications, into: &buf)
@@ -61373,6 +61673,584 @@ public func FfiConverterTypeWakeView_lift(_ buf: RustBuffer) throws -> WakeView 
 }
 
 
+public struct WebhookConditionView: Equatable, Hashable {
+    public var index: UInt32
+    public var sources: [ChoiceView]
+    public var path: String
+    public var pathPlaceholder: String
+    public var operators: [ChoiceView]
+    public var value: String
+    public var showsValue: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(index: UInt32, sources: [ChoiceView], path: String, pathPlaceholder: String, operators: [ChoiceView], value: String, showsValue: Bool) {
+        self.index = index
+        self.sources = sources
+        self.path = path
+        self.pathPlaceholder = pathPlaceholder
+        self.operators = operators
+        self.value = value
+        self.showsValue = showsValue
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension WebhookConditionView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeWebhookConditionView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> WebhookConditionView {
+        return
+            try WebhookConditionView(
+                index: FfiConverterUInt32.read(from: &buf), 
+                sources: FfiConverterSequenceTypeChoiceView.read(from: &buf), 
+                path: FfiConverterString.read(from: &buf), 
+                pathPlaceholder: FfiConverterString.read(from: &buf), 
+                operators: FfiConverterSequenceTypeChoiceView.read(from: &buf), 
+                value: FfiConverterString.read(from: &buf), 
+                showsValue: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: WebhookConditionView, into buf: inout [UInt8]) {
+        FfiConverterUInt32.write(value.index, into: &buf)
+        FfiConverterSequenceTypeChoiceView.write(value.sources, into: &buf)
+        FfiConverterString.write(value.path, into: &buf)
+        FfiConverterString.write(value.pathPlaceholder, into: &buf)
+        FfiConverterSequenceTypeChoiceView.write(value.operators, into: &buf)
+        FfiConverterString.write(value.value, into: &buf)
+        FfiConverterBool.write(value.showsValue, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWebhookConditionView_lift(_ buf: RustBuffer) throws -> WebhookConditionView {
+    return try FfiConverterTypeWebhookConditionView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeWebhookConditionView_lower(_ value: WebhookConditionView) -> RustBuffer {
+    return FfiConverterTypeWebhookConditionView.lower(value)
+}
+
+
+public struct WebhookEditorView: Equatable, Hashable {
+    public var presets: [ChoiceView]
+    public var presetNote: String
+    public var tolerance: String
+    public var toleranceApplies: Bool
+    public var conditions: [WebhookConditionView]
+    public var canAddCondition: Bool
+    public var conditionsNote: String
+    public var dedupeSources: [ChoiceView]
+    public var dedupePath: String
+    public var dedupeNote: String
+    public var coalesce: String
+    public var perMinute: String
+    public var perHour: String
+    public var configError: String?
+    public var templateHint: String
+    public var endpointNote: String
+    public var relayStatus: String
+    public var relayTone: Tone
+    public var reveal: WebhookRevealView?
+    public var senderNotice: WebhookSenderNoticeView?
+    public var canRotate: Bool
+    public var rotateDisabledReason: String?
+    public var rotating: Bool
+    public var rotateConfirm: WebhookRotateConfirmView?
+    public var test: WebhookTestView
+    public var error: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(presets: [ChoiceView], presetNote: String, tolerance: String, toleranceApplies: Bool, conditions: [WebhookConditionView], canAddCondition: Bool, conditionsNote: String, dedupeSources: [ChoiceView], dedupePath: String, dedupeNote: String, coalesce: String, perMinute: String, perHour: String, configError: String?, templateHint: String, endpointNote: String, relayStatus: String, relayTone: Tone, reveal: WebhookRevealView?, senderNotice: WebhookSenderNoticeView?, canRotate: Bool, rotateDisabledReason: String?, rotating: Bool, rotateConfirm: WebhookRotateConfirmView?, test: WebhookTestView, error: String?) {
+        self.presets = presets
+        self.presetNote = presetNote
+        self.tolerance = tolerance
+        self.toleranceApplies = toleranceApplies
+        self.conditions = conditions
+        self.canAddCondition = canAddCondition
+        self.conditionsNote = conditionsNote
+        self.dedupeSources = dedupeSources
+        self.dedupePath = dedupePath
+        self.dedupeNote = dedupeNote
+        self.coalesce = coalesce
+        self.perMinute = perMinute
+        self.perHour = perHour
+        self.configError = configError
+        self.templateHint = templateHint
+        self.endpointNote = endpointNote
+        self.relayStatus = relayStatus
+        self.relayTone = relayTone
+        self.reveal = reveal
+        self.senderNotice = senderNotice
+        self.canRotate = canRotate
+        self.rotateDisabledReason = rotateDisabledReason
+        self.rotating = rotating
+        self.rotateConfirm = rotateConfirm
+        self.test = test
+        self.error = error
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension WebhookEditorView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeWebhookEditorView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> WebhookEditorView {
+        return
+            try WebhookEditorView(
+                presets: FfiConverterSequenceTypeChoiceView.read(from: &buf), 
+                presetNote: FfiConverterString.read(from: &buf), 
+                tolerance: FfiConverterString.read(from: &buf), 
+                toleranceApplies: FfiConverterBool.read(from: &buf), 
+                conditions: FfiConverterSequenceTypeWebhookConditionView.read(from: &buf), 
+                canAddCondition: FfiConverterBool.read(from: &buf), 
+                conditionsNote: FfiConverterString.read(from: &buf), 
+                dedupeSources: FfiConverterSequenceTypeChoiceView.read(from: &buf), 
+                dedupePath: FfiConverterString.read(from: &buf), 
+                dedupeNote: FfiConverterString.read(from: &buf), 
+                coalesce: FfiConverterString.read(from: &buf), 
+                perMinute: FfiConverterString.read(from: &buf), 
+                perHour: FfiConverterString.read(from: &buf), 
+                configError: FfiConverterOptionString.read(from: &buf), 
+                templateHint: FfiConverterString.read(from: &buf), 
+                endpointNote: FfiConverterString.read(from: &buf), 
+                relayStatus: FfiConverterString.read(from: &buf), 
+                relayTone: FfiConverterTypeTone.read(from: &buf), 
+                reveal: FfiConverterOptionTypeWebhookRevealView.read(from: &buf), 
+                senderNotice: FfiConverterOptionTypeWebhookSenderNoticeView.read(from: &buf), 
+                canRotate: FfiConverterBool.read(from: &buf), 
+                rotateDisabledReason: FfiConverterOptionString.read(from: &buf), 
+                rotating: FfiConverterBool.read(from: &buf), 
+                rotateConfirm: FfiConverterOptionTypeWebhookRotateConfirmView.read(from: &buf), 
+                test: FfiConverterTypeWebhookTestView.read(from: &buf), 
+                error: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: WebhookEditorView, into buf: inout [UInt8]) {
+        FfiConverterSequenceTypeChoiceView.write(value.presets, into: &buf)
+        FfiConverterString.write(value.presetNote, into: &buf)
+        FfiConverterString.write(value.tolerance, into: &buf)
+        FfiConverterBool.write(value.toleranceApplies, into: &buf)
+        FfiConverterSequenceTypeWebhookConditionView.write(value.conditions, into: &buf)
+        FfiConverterBool.write(value.canAddCondition, into: &buf)
+        FfiConverterString.write(value.conditionsNote, into: &buf)
+        FfiConverterSequenceTypeChoiceView.write(value.dedupeSources, into: &buf)
+        FfiConverterString.write(value.dedupePath, into: &buf)
+        FfiConverterString.write(value.dedupeNote, into: &buf)
+        FfiConverterString.write(value.coalesce, into: &buf)
+        FfiConverterString.write(value.perMinute, into: &buf)
+        FfiConverterString.write(value.perHour, into: &buf)
+        FfiConverterOptionString.write(value.configError, into: &buf)
+        FfiConverterString.write(value.templateHint, into: &buf)
+        FfiConverterString.write(value.endpointNote, into: &buf)
+        FfiConverterString.write(value.relayStatus, into: &buf)
+        FfiConverterTypeTone.write(value.relayTone, into: &buf)
+        FfiConverterOptionTypeWebhookRevealView.write(value.reveal, into: &buf)
+        FfiConverterOptionTypeWebhookSenderNoticeView.write(value.senderNotice, into: &buf)
+        FfiConverterBool.write(value.canRotate, into: &buf)
+        FfiConverterOptionString.write(value.rotateDisabledReason, into: &buf)
+        FfiConverterBool.write(value.rotating, into: &buf)
+        FfiConverterOptionTypeWebhookRotateConfirmView.write(value.rotateConfirm, into: &buf)
+        FfiConverterTypeWebhookTestView.write(value.test, into: &buf)
+        FfiConverterOptionString.write(value.error, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWebhookEditorView_lift(_ buf: RustBuffer) throws -> WebhookEditorView {
+    return try FfiConverterTypeWebhookEditorView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeWebhookEditorView_lower(_ value: WebhookEditorView) -> RustBuffer {
+    return FfiConverterTypeWebhookEditorView.lower(value)
+}
+
+
+public struct WebhookRelayView: Equatable, Hashable {
+    public var status: String
+    public var tone: Tone
+    public var url: String
+    public var defaultUrl: Bool
+    public var account: String?
+    public var gap: String?
+    public var canChange: Bool
+    public var changeDisabledReason: String?
+    public var busy: Bool
+    public var error: String?
+    public var explanation: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(status: String, tone: Tone, url: String, defaultUrl: Bool, account: String?, gap: String?, canChange: Bool, changeDisabledReason: String?, busy: Bool, error: String?, explanation: String) {
+        self.status = status
+        self.tone = tone
+        self.url = url
+        self.defaultUrl = defaultUrl
+        self.account = account
+        self.gap = gap
+        self.canChange = canChange
+        self.changeDisabledReason = changeDisabledReason
+        self.busy = busy
+        self.error = error
+        self.explanation = explanation
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension WebhookRelayView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeWebhookRelayView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> WebhookRelayView {
+        return
+            try WebhookRelayView(
+                status: FfiConverterString.read(from: &buf), 
+                tone: FfiConverterTypeTone.read(from: &buf), 
+                url: FfiConverterString.read(from: &buf), 
+                defaultUrl: FfiConverterBool.read(from: &buf), 
+                account: FfiConverterOptionString.read(from: &buf), 
+                gap: FfiConverterOptionString.read(from: &buf), 
+                canChange: FfiConverterBool.read(from: &buf), 
+                changeDisabledReason: FfiConverterOptionString.read(from: &buf), 
+                busy: FfiConverterBool.read(from: &buf), 
+                error: FfiConverterOptionString.read(from: &buf), 
+                explanation: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: WebhookRelayView, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.status, into: &buf)
+        FfiConverterTypeTone.write(value.tone, into: &buf)
+        FfiConverterString.write(value.url, into: &buf)
+        FfiConverterBool.write(value.defaultUrl, into: &buf)
+        FfiConverterOptionString.write(value.account, into: &buf)
+        FfiConverterOptionString.write(value.gap, into: &buf)
+        FfiConverterBool.write(value.canChange, into: &buf)
+        FfiConverterOptionString.write(value.changeDisabledReason, into: &buf)
+        FfiConverterBool.write(value.busy, into: &buf)
+        FfiConverterOptionString.write(value.error, into: &buf)
+        FfiConverterString.write(value.explanation, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWebhookRelayView_lift(_ buf: RustBuffer) throws -> WebhookRelayView {
+    return try FfiConverterTypeWebhookRelayView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeWebhookRelayView_lower(_ value: WebhookRelayView) -> RustBuffer {
+    return FfiConverterTypeWebhookRelayView.lower(value)
+}
+
+
+public struct WebhookRevealView: Equatable, Hashable {
+    public var title: String
+    public var url: String?
+    public var secret: String?
+    public var note: String
+    public var doneLabel: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(title: String, url: String?, secret: String?, note: String, doneLabel: String) {
+        self.title = title
+        self.url = url
+        self.secret = secret
+        self.note = note
+        self.doneLabel = doneLabel
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension WebhookRevealView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeWebhookRevealView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> WebhookRevealView {
+        return
+            try WebhookRevealView(
+                title: FfiConverterString.read(from: &buf), 
+                url: FfiConverterOptionString.read(from: &buf), 
+                secret: FfiConverterOptionString.read(from: &buf), 
+                note: FfiConverterString.read(from: &buf), 
+                doneLabel: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: WebhookRevealView, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.title, into: &buf)
+        FfiConverterOptionString.write(value.url, into: &buf)
+        FfiConverterOptionString.write(value.secret, into: &buf)
+        FfiConverterString.write(value.note, into: &buf)
+        FfiConverterString.write(value.doneLabel, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWebhookRevealView_lift(_ buf: RustBuffer) throws -> WebhookRevealView {
+    return try FfiConverterTypeWebhookRevealView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeWebhookRevealView_lower(_ value: WebhookRevealView) -> RustBuffer {
+    return FfiConverterTypeWebhookRevealView.lower(value)
+}
+
+
+public struct WebhookRotateConfirmView: Equatable, Hashable {
+    public var rotation: WebhookRotation
+    public var message: String
+    public var confirmLabel: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(rotation: WebhookRotation, message: String, confirmLabel: String) {
+        self.rotation = rotation
+        self.message = message
+        self.confirmLabel = confirmLabel
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension WebhookRotateConfirmView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeWebhookRotateConfirmView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> WebhookRotateConfirmView {
+        return
+            try WebhookRotateConfirmView(
+                rotation: FfiConverterTypeWebhookRotation.read(from: &buf), 
+                message: FfiConverterString.read(from: &buf), 
+                confirmLabel: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: WebhookRotateConfirmView, into buf: inout [UInt8]) {
+        FfiConverterTypeWebhookRotation.write(value.rotation, into: &buf)
+        FfiConverterString.write(value.message, into: &buf)
+        FfiConverterString.write(value.confirmLabel, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWebhookRotateConfirmView_lift(_ buf: RustBuffer) throws -> WebhookRotateConfirmView {
+    return try FfiConverterTypeWebhookRotateConfirmView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeWebhookRotateConfirmView_lower(_ value: WebhookRotateConfirmView) -> RustBuffer {
+    return FfiConverterTypeWebhookRotateConfirmView.lower(value)
+}
+
+
+public struct WebhookSenderNoticeView: Equatable, Hashable {
+    public var message: String
+    public var url: String?
+    public var secret: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(message: String, url: String?, secret: String?) {
+        self.message = message
+        self.url = url
+        self.secret = secret
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension WebhookSenderNoticeView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeWebhookSenderNoticeView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> WebhookSenderNoticeView {
+        return
+            try WebhookSenderNoticeView(
+                message: FfiConverterString.read(from: &buf), 
+                url: FfiConverterOptionString.read(from: &buf), 
+                secret: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: WebhookSenderNoticeView, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.message, into: &buf)
+        FfiConverterOptionString.write(value.url, into: &buf)
+        FfiConverterOptionString.write(value.secret, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWebhookSenderNoticeView_lift(_ buf: RustBuffer) throws -> WebhookSenderNoticeView {
+    return try FfiConverterTypeWebhookSenderNoticeView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeWebhookSenderNoticeView_lower(_ value: WebhookSenderNoticeView) -> RustBuffer {
+    return FfiConverterTypeWebhookSenderNoticeView.lower(value)
+}
+
+
+public struct WebhookTestView: Equatable, Hashable {
+    public var payload: String
+    public var headers: String
+    public var canTest: Bool
+    public var disabledReason: String?
+    public var testing: Bool
+    public var verdict: String?
+    public var verdictTone: Tone
+    public var prompt: String?
+    public var error: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(payload: String, headers: String, canTest: Bool, disabledReason: String?, testing: Bool, verdict: String?, verdictTone: Tone, prompt: String?, error: String?) {
+        self.payload = payload
+        self.headers = headers
+        self.canTest = canTest
+        self.disabledReason = disabledReason
+        self.testing = testing
+        self.verdict = verdict
+        self.verdictTone = verdictTone
+        self.prompt = prompt
+        self.error = error
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension WebhookTestView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeWebhookTestView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> WebhookTestView {
+        return
+            try WebhookTestView(
+                payload: FfiConverterString.read(from: &buf), 
+                headers: FfiConverterString.read(from: &buf), 
+                canTest: FfiConverterBool.read(from: &buf), 
+                disabledReason: FfiConverterOptionString.read(from: &buf), 
+                testing: FfiConverterBool.read(from: &buf), 
+                verdict: FfiConverterOptionString.read(from: &buf), 
+                verdictTone: FfiConverterTypeTone.read(from: &buf), 
+                prompt: FfiConverterOptionString.read(from: &buf), 
+                error: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: WebhookTestView, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.payload, into: &buf)
+        FfiConverterString.write(value.headers, into: &buf)
+        FfiConverterBool.write(value.canTest, into: &buf)
+        FfiConverterOptionString.write(value.disabledReason, into: &buf)
+        FfiConverterBool.write(value.testing, into: &buf)
+        FfiConverterOptionString.write(value.verdict, into: &buf)
+        FfiConverterTypeTone.write(value.verdictTone, into: &buf)
+        FfiConverterOptionString.write(value.prompt, into: &buf)
+        FfiConverterOptionString.write(value.error, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWebhookTestView_lift(_ buf: RustBuffer) throws -> WebhookTestView {
+    return try FfiConverterTypeWebhookTestView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeWebhookTestView_lower(_ value: WebhookTestView) -> RustBuffer {
+    return FfiConverterTypeWebhookTestView.lower(value)
+}
+
+
 public struct WeekdayChipView: Equatable, Hashable {
     public var weekday: Weekday
     public var label: String
@@ -73138,6 +74016,11 @@ public enum Intent: Equatable, Hashable {
     )
     case setScheduleKind(kind: ScheduleKind
     )
+    case scheduleWebhook(input: WebhookInput
+    )
+    case setWebhookRelayUrl(url: String
+    )
+    case dismissWebhookGap
     case setScheduleTime(time: String
     )
     case toggleScheduleWeekday(weekday: Weekday
@@ -73159,6 +74042,8 @@ public enum Intent: Equatable, Hashable {
     case setScheduleTimeout(minutes: String
     )
     case setScheduleNotifyOnSuccess(enabled: Bool
+    )
+    case setScheduleCompactBetweenRuns(enabled: Bool
     )
     case setScheduleAllowedCommands(text: String
     )
@@ -74414,52 +75299,63 @@ public struct FfiConverterTypeIntent: FfiConverterRustBuffer {
         case 446: return .setScheduleKind(kind: try FfiConverterTypeScheduleKind.read(from: &buf)
         )
         
-        case 447: return .setScheduleTime(time: try FfiConverterString.read(from: &buf)
+        case 447: return .scheduleWebhook(input: try FfiConverterTypeWebhookInput.read(from: &buf)
         )
         
-        case 448: return .toggleScheduleWeekday(weekday: try FfiConverterTypeWeekday.read(from: &buf)
+        case 448: return .setWebhookRelayUrl(url: try FfiConverterString.read(from: &buf)
         )
         
-        case 449: return .setScheduleOnceDate(date: try FfiConverterString.read(from: &buf)
+        case 449: return .dismissWebhookGap
+        
+        case 450: return .setScheduleTime(time: try FfiConverterString.read(from: &buf)
         )
         
-        case 450: return .setScheduleOnceTime(time: try FfiConverterString.read(from: &buf)
+        case 451: return .toggleScheduleWeekday(weekday: try FfiConverterTypeWeekday.read(from: &buf)
         )
         
-        case 451: return .setScheduleInterval(every: try FfiConverterString.read(from: &buf)
+        case 452: return .setScheduleOnceDate(date: try FfiConverterString.read(from: &buf)
         )
         
-        case 452: return .setScheduleIntervalUnit(unit: try FfiConverterTypeIntervalUnit.read(from: &buf)
+        case 453: return .setScheduleOnceTime(time: try FfiConverterString.read(from: &buf)
         )
         
-        case 453: return .setScheduleCron(expression: try FfiConverterString.read(from: &buf)
+        case 454: return .setScheduleInterval(every: try FfiConverterString.read(from: &buf)
         )
         
-        case 454: return .setScheduleTimezone(timezone: try FfiConverterString.read(from: &buf)
+        case 455: return .setScheduleIntervalUnit(unit: try FfiConverterTypeIntervalUnit.read(from: &buf)
         )
         
-        case 455: return .setScheduleMisfire(policy: try FfiConverterTypeMisfirePolicy.read(from: &buf)
+        case 456: return .setScheduleCron(expression: try FfiConverterString.read(from: &buf)
         )
         
-        case 456: return .setScheduleTimeout(minutes: try FfiConverterString.read(from: &buf)
+        case 457: return .setScheduleTimezone(timezone: try FfiConverterString.read(from: &buf)
         )
         
-        case 457: return .setScheduleNotifyOnSuccess(enabled: try FfiConverterBool.read(from: &buf)
+        case 458: return .setScheduleMisfire(policy: try FfiConverterTypeMisfirePolicy.read(from: &buf)
         )
         
-        case 458: return .setScheduleAllowedCommands(text: try FfiConverterString.read(from: &buf)
+        case 459: return .setScheduleTimeout(minutes: try FfiConverterString.read(from: &buf)
         )
         
-        case 459: return .setScheduleKeepWorktrees(text: try FfiConverterString.read(from: &buf)
+        case 460: return .setScheduleNotifyOnSuccess(enabled: try FfiConverterBool.read(from: &buf)
         )
         
-        case 460: return .setScheduleKeepDays(text: try FfiConverterString.read(from: &buf)
+        case 461: return .setScheduleCompactBetweenRuns(enabled: try FfiConverterBool.read(from: &buf)
         )
         
-        case 461: return .setScheduleDraftEnabled(enabled: try FfiConverterBool.read(from: &buf)
+        case 462: return .setScheduleAllowedCommands(text: try FfiConverterString.read(from: &buf)
         )
         
-        case 462: return .saveSchedule
+        case 463: return .setScheduleKeepWorktrees(text: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 464: return .setScheduleKeepDays(text: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 465: return .setScheduleDraftEnabled(enabled: try FfiConverterBool.read(from: &buf)
+        )
+        
+        case 466: return .saveSchedule
         
         default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -76667,83 +77563,102 @@ public struct FfiConverterTypeIntent: FfiConverterRustBuffer {
             FfiConverterTypeScheduleKind.write(kind, into: &buf)
             
         
-        case let .setScheduleTime(time):
+        case let .scheduleWebhook(input):
             writeInt(&buf, Int32(447))
-            FfiConverterString.write(time, into: &buf)
+            FfiConverterTypeWebhookInput.write(input, into: &buf)
             
         
-        case let .toggleScheduleWeekday(weekday):
+        case let .setWebhookRelayUrl(url):
             writeInt(&buf, Int32(448))
-            FfiConverterTypeWeekday.write(weekday, into: &buf)
+            FfiConverterString.write(url, into: &buf)
             
         
-        case let .setScheduleOnceDate(date):
+        case .dismissWebhookGap:
             writeInt(&buf, Int32(449))
-            FfiConverterString.write(date, into: &buf)
-            
         
-        case let .setScheduleOnceTime(time):
+        
+        case let .setScheduleTime(time):
             writeInt(&buf, Int32(450))
             FfiConverterString.write(time, into: &buf)
             
         
-        case let .setScheduleInterval(every):
+        case let .toggleScheduleWeekday(weekday):
             writeInt(&buf, Int32(451))
+            FfiConverterTypeWeekday.write(weekday, into: &buf)
+            
+        
+        case let .setScheduleOnceDate(date):
+            writeInt(&buf, Int32(452))
+            FfiConverterString.write(date, into: &buf)
+            
+        
+        case let .setScheduleOnceTime(time):
+            writeInt(&buf, Int32(453))
+            FfiConverterString.write(time, into: &buf)
+            
+        
+        case let .setScheduleInterval(every):
+            writeInt(&buf, Int32(454))
             FfiConverterString.write(every, into: &buf)
             
         
         case let .setScheduleIntervalUnit(unit):
-            writeInt(&buf, Int32(452))
+            writeInt(&buf, Int32(455))
             FfiConverterTypeIntervalUnit.write(unit, into: &buf)
             
         
         case let .setScheduleCron(expression):
-            writeInt(&buf, Int32(453))
+            writeInt(&buf, Int32(456))
             FfiConverterString.write(expression, into: &buf)
             
         
         case let .setScheduleTimezone(timezone):
-            writeInt(&buf, Int32(454))
+            writeInt(&buf, Int32(457))
             FfiConverterString.write(timezone, into: &buf)
             
         
         case let .setScheduleMisfire(policy):
-            writeInt(&buf, Int32(455))
+            writeInt(&buf, Int32(458))
             FfiConverterTypeMisfirePolicy.write(policy, into: &buf)
             
         
         case let .setScheduleTimeout(minutes):
-            writeInt(&buf, Int32(456))
+            writeInt(&buf, Int32(459))
             FfiConverterString.write(minutes, into: &buf)
             
         
         case let .setScheduleNotifyOnSuccess(enabled):
-            writeInt(&buf, Int32(457))
+            writeInt(&buf, Int32(460))
             FfiConverterBool.write(enabled, into: &buf)
             
         
-        case let .setScheduleAllowedCommands(text):
-            writeInt(&buf, Int32(458))
-            FfiConverterString.write(text, into: &buf)
-            
-        
-        case let .setScheduleKeepWorktrees(text):
-            writeInt(&buf, Int32(459))
-            FfiConverterString.write(text, into: &buf)
-            
-        
-        case let .setScheduleKeepDays(text):
-            writeInt(&buf, Int32(460))
-            FfiConverterString.write(text, into: &buf)
-            
-        
-        case let .setScheduleDraftEnabled(enabled):
+        case let .setScheduleCompactBetweenRuns(enabled):
             writeInt(&buf, Int32(461))
             FfiConverterBool.write(enabled, into: &buf)
             
         
-        case .saveSchedule:
+        case let .setScheduleAllowedCommands(text):
             writeInt(&buf, Int32(462))
+            FfiConverterString.write(text, into: &buf)
+            
+        
+        case let .setScheduleKeepWorktrees(text):
+            writeInt(&buf, Int32(463))
+            FfiConverterString.write(text, into: &buf)
+            
+        
+        case let .setScheduleKeepDays(text):
+            writeInt(&buf, Int32(464))
+            FfiConverterString.write(text, into: &buf)
+            
+        
+        case let .setScheduleDraftEnabled(enabled):
+            writeInt(&buf, Int32(465))
+            FfiConverterBool.write(enabled, into: &buf)
+            
+        
+        case .saveSchedule:
+            writeInt(&buf, Int32(466))
         
         }
     }
@@ -86038,6 +86953,8 @@ public enum ScheduleDetailInput: Equatable, Hashable {
     )
     case revealWorktree(checkoutId: String
     )
+    case selectDelivery(id: String
+    )
 
 
 
@@ -86071,6 +86988,9 @@ public struct FfiConverterTypeScheduleDetailInput: FfiConverterRustBuffer {
         case 4: return .revealWorktree(checkoutId: try FfiConverterString.read(from: &buf)
         )
         
+        case 5: return .selectDelivery(id: try FfiConverterString.read(from: &buf)
+        )
+        
         default: throw UniffiInternalError.unexpectedEnumCase
         }
     }
@@ -86097,6 +87017,11 @@ public struct FfiConverterTypeScheduleDetailInput: FfiConverterRustBuffer {
         case let .revealWorktree(checkoutId):
             writeInt(&buf, Int32(4))
             FfiConverterString.write(checkoutId, into: &buf)
+            
+        
+        case let .selectDelivery(id):
+            writeInt(&buf, Int32(5))
+            FfiConverterString.write(id, into: &buf)
             
         }
     }
@@ -86125,6 +87050,7 @@ public enum ScheduleDetailTab: Equatable, Hashable {
     case runs
     case prompt
     case worktrees
+    case deliveries
 
 
 
@@ -86152,6 +87078,8 @@ public struct FfiConverterTypeScheduleDetailTab: FfiConverterRustBuffer {
         
         case 3: return .worktrees
         
+        case 4: return .deliveries
+        
         default: throw UniffiInternalError.unexpectedEnumCase
         }
     }
@@ -86170,6 +87098,10 @@ public struct FfiConverterTypeScheduleDetailTab: FfiConverterRustBuffer {
         
         case .worktrees:
             writeInt(&buf, Int32(3))
+        
+        
+        case .deliveries:
+            writeInt(&buf, Int32(4))
         
         }
     }
@@ -86272,6 +87204,7 @@ public enum ScheduleKind: Equatable, Hashable {
     case once
     case interval
     case cron
+    case webhook
 
 
 
@@ -86301,6 +87234,8 @@ public struct FfiConverterTypeScheduleKind: FfiConverterRustBuffer {
         
         case 4: return .cron
         
+        case 5: return .webhook
+        
         default: throw UniffiInternalError.unexpectedEnumCase
         }
     }
@@ -86323,6 +87258,10 @@ public struct FfiConverterTypeScheduleKind: FfiConverterRustBuffer {
         
         case .cron:
             writeInt(&buf, Int32(4))
+        
+        
+        case .webhook:
+            writeInt(&buf, Int32(5))
         
         }
     }
@@ -92719,6 +93658,525 @@ public func FfiConverterTypeUsageRange_lift(_ buf: RustBuffer) throws -> UsageRa
 
 
 
+
+public enum WebhookInput: Equatable, Hashable {
+    
+    case presetSelected(WebhookPreset
+    )
+    case toleranceChanged(String
+    )
+    case conditionAdded
+    case conditionRemoved(UInt32
+    )
+    case conditionSourceSelected(index: UInt32, source: WebhookSource
+    )
+    case conditionPathChanged(index: UInt32, path: String
+    )
+    case conditionOperatorSelected(index: UInt32, `operator`: WebhookOperator
+    )
+    case conditionValueChanged(index: UInt32, value: String
+    )
+    case dedupeSourceSelected(WebhookSource?
+    )
+    case dedupePathChanged(String
+    )
+    case coalesceChanged(String
+    )
+    case perMinuteChanged(String
+    )
+    case perHourChanged(String
+    )
+    case testPayloadChanged(String
+    )
+    case testHeadersChanged(String
+    )
+    case testTapped
+    case rotateTapped(WebhookRotation
+    )
+    case rotateCancelled
+    case rotateConfirmed
+    case revealDismissed
+    case senderNoticeDismissed
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension WebhookInput: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeWebhookInput: FfiConverterRustBuffer {
+    typealias SwiftType = WebhookInput
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> WebhookInput {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .presetSelected(try FfiConverterTypeWebhookPreset.read(from: &buf)
+        )
+        
+        case 2: return .toleranceChanged(try FfiConverterString.read(from: &buf)
+        )
+        
+        case 3: return .conditionAdded
+        
+        case 4: return .conditionRemoved(try FfiConverterUInt32.read(from: &buf)
+        )
+        
+        case 5: return .conditionSourceSelected(index: try FfiConverterUInt32.read(from: &buf), source: try FfiConverterTypeWebhookSource.read(from: &buf)
+        )
+        
+        case 6: return .conditionPathChanged(index: try FfiConverterUInt32.read(from: &buf), path: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 7: return .conditionOperatorSelected(index: try FfiConverterUInt32.read(from: &buf), operator: try FfiConverterTypeWebhookOperator.read(from: &buf)
+        )
+        
+        case 8: return .conditionValueChanged(index: try FfiConverterUInt32.read(from: &buf), value: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 9: return .dedupeSourceSelected(try FfiConverterOptionTypeWebhookSource.read(from: &buf)
+        )
+        
+        case 10: return .dedupePathChanged(try FfiConverterString.read(from: &buf)
+        )
+        
+        case 11: return .coalesceChanged(try FfiConverterString.read(from: &buf)
+        )
+        
+        case 12: return .perMinuteChanged(try FfiConverterString.read(from: &buf)
+        )
+        
+        case 13: return .perHourChanged(try FfiConverterString.read(from: &buf)
+        )
+        
+        case 14: return .testPayloadChanged(try FfiConverterString.read(from: &buf)
+        )
+        
+        case 15: return .testHeadersChanged(try FfiConverterString.read(from: &buf)
+        )
+        
+        case 16: return .testTapped
+        
+        case 17: return .rotateTapped(try FfiConverterTypeWebhookRotation.read(from: &buf)
+        )
+        
+        case 18: return .rotateCancelled
+        
+        case 19: return .rotateConfirmed
+        
+        case 20: return .revealDismissed
+        
+        case 21: return .senderNoticeDismissed
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: WebhookInput, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case let .presetSelected(v1):
+            writeInt(&buf, Int32(1))
+            FfiConverterTypeWebhookPreset.write(v1, into: &buf)
+            
+        
+        case let .toleranceChanged(v1):
+            writeInt(&buf, Int32(2))
+            FfiConverterString.write(v1, into: &buf)
+            
+        
+        case .conditionAdded:
+            writeInt(&buf, Int32(3))
+        
+        
+        case let .conditionRemoved(v1):
+            writeInt(&buf, Int32(4))
+            FfiConverterUInt32.write(v1, into: &buf)
+            
+        
+        case let .conditionSourceSelected(index,source):
+            writeInt(&buf, Int32(5))
+            FfiConverterUInt32.write(index, into: &buf)
+            FfiConverterTypeWebhookSource.write(source, into: &buf)
+            
+        
+        case let .conditionPathChanged(index,path):
+            writeInt(&buf, Int32(6))
+            FfiConverterUInt32.write(index, into: &buf)
+            FfiConverterString.write(path, into: &buf)
+            
+        
+        case let .conditionOperatorSelected(index,`operator`):
+            writeInt(&buf, Int32(7))
+            FfiConverterUInt32.write(index, into: &buf)
+            FfiConverterTypeWebhookOperator.write(`operator`, into: &buf)
+            
+        
+        case let .conditionValueChanged(index,value):
+            writeInt(&buf, Int32(8))
+            FfiConverterUInt32.write(index, into: &buf)
+            FfiConverterString.write(value, into: &buf)
+            
+        
+        case let .dedupeSourceSelected(v1):
+            writeInt(&buf, Int32(9))
+            FfiConverterOptionTypeWebhookSource.write(v1, into: &buf)
+            
+        
+        case let .dedupePathChanged(v1):
+            writeInt(&buf, Int32(10))
+            FfiConverterString.write(v1, into: &buf)
+            
+        
+        case let .coalesceChanged(v1):
+            writeInt(&buf, Int32(11))
+            FfiConverterString.write(v1, into: &buf)
+            
+        
+        case let .perMinuteChanged(v1):
+            writeInt(&buf, Int32(12))
+            FfiConverterString.write(v1, into: &buf)
+            
+        
+        case let .perHourChanged(v1):
+            writeInt(&buf, Int32(13))
+            FfiConverterString.write(v1, into: &buf)
+            
+        
+        case let .testPayloadChanged(v1):
+            writeInt(&buf, Int32(14))
+            FfiConverterString.write(v1, into: &buf)
+            
+        
+        case let .testHeadersChanged(v1):
+            writeInt(&buf, Int32(15))
+            FfiConverterString.write(v1, into: &buf)
+            
+        
+        case .testTapped:
+            writeInt(&buf, Int32(16))
+        
+        
+        case let .rotateTapped(v1):
+            writeInt(&buf, Int32(17))
+            FfiConverterTypeWebhookRotation.write(v1, into: &buf)
+            
+        
+        case .rotateCancelled:
+            writeInt(&buf, Int32(18))
+        
+        
+        case .rotateConfirmed:
+            writeInt(&buf, Int32(19))
+        
+        
+        case .revealDismissed:
+            writeInt(&buf, Int32(20))
+        
+        
+        case .senderNoticeDismissed:
+            writeInt(&buf, Int32(21))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWebhookInput_lift(_ buf: RustBuffer) throws -> WebhookInput {
+    return try FfiConverterTypeWebhookInput.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeWebhookInput_lower(_ value: WebhookInput) -> RustBuffer {
+    return FfiConverterTypeWebhookInput.lower(value)
+}
+
+
+
+
+public enum WebhookOperator: Equatable, Hashable {
+    
+    case equals
+    case contains
+    case exists
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension WebhookOperator: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeWebhookOperator: FfiConverterRustBuffer {
+    typealias SwiftType = WebhookOperator
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> WebhookOperator {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .equals
+        
+        case 2: return .contains
+        
+        case 3: return .exists
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: WebhookOperator, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .equals:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .contains:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .exists:
+            writeInt(&buf, Int32(3))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWebhookOperator_lift(_ buf: RustBuffer) throws -> WebhookOperator {
+    return try FfiConverterTypeWebhookOperator.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeWebhookOperator_lower(_ value: WebhookOperator) -> RustBuffer {
+    return FfiConverterTypeWebhookOperator.lower(value)
+}
+
+
+
+
+public enum WebhookPreset: Equatable, Hashable {
+    
+    case generic
+    case github
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension WebhookPreset: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeWebhookPreset: FfiConverterRustBuffer {
+    typealias SwiftType = WebhookPreset
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> WebhookPreset {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .generic
+        
+        case 2: return .github
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: WebhookPreset, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .generic:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .github:
+            writeInt(&buf, Int32(2))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWebhookPreset_lift(_ buf: RustBuffer) throws -> WebhookPreset {
+    return try FfiConverterTypeWebhookPreset.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeWebhookPreset_lower(_ value: WebhookPreset) -> RustBuffer {
+    return FfiConverterTypeWebhookPreset.lower(value)
+}
+
+
+
+
+public enum WebhookRotation: Equatable, Hashable {
+    
+    case token
+    case secret
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension WebhookRotation: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeWebhookRotation: FfiConverterRustBuffer {
+    typealias SwiftType = WebhookRotation
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> WebhookRotation {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .token
+        
+        case 2: return .secret
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: WebhookRotation, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .token:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .secret:
+            writeInt(&buf, Int32(2))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWebhookRotation_lift(_ buf: RustBuffer) throws -> WebhookRotation {
+    return try FfiConverterTypeWebhookRotation.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeWebhookRotation_lower(_ value: WebhookRotation) -> RustBuffer {
+    return FfiConverterTypeWebhookRotation.lower(value)
+}
+
+
+
+
+public enum WebhookSource: Equatable, Hashable {
+    
+    case header
+    case body
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension WebhookSource: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeWebhookSource: FfiConverterRustBuffer {
+    typealias SwiftType = WebhookSource
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> WebhookSource {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .header
+        
+        case 2: return .body
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: WebhookSource, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .header:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .body:
+            writeInt(&buf, Int32(2))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWebhookSource_lift(_ buf: RustBuffer) throws -> WebhookSource {
+    return try FfiConverterTypeWebhookSource.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeWebhookSource_lower(_ value: WebhookSource) -> RustBuffer {
+    return FfiConverterTypeWebhookSource.lower(value)
+}
+
+
+
 /**
  * When a scheduled run fires with nobody watching (plan 9be2c046): see `Weekday`, `IntervalUnit`,
  * `Destination` and `MisfirePolicy` below.
@@ -98677,6 +100135,54 @@ fileprivate struct FfiConverterOptionTypeScheduleDeleteConfirmView: FfiConverter
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionTypeScheduleDeliveriesTabView: FfiConverterRustBuffer {
+    typealias SwiftType = ScheduleDeliveriesTabView?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeScheduleDeliveriesTabView.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeScheduleDeliveriesTabView.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeScheduleDeliveryDetailView: FfiConverterRustBuffer {
+    typealias SwiftType = ScheduleDeliveryDetailView?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeScheduleDeliveryDetailView.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeScheduleDeliveryDetailView.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionTypeScheduleDetailView: FfiConverterRustBuffer {
     typealias SwiftType = ScheduleDetailView?
 
@@ -99877,6 +101383,126 @@ fileprivate struct FfiConverterOptionTypeWakeView: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionTypeWebhookEditorView: FfiConverterRustBuffer {
+    typealias SwiftType = WebhookEditorView?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeWebhookEditorView.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeWebhookEditorView.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeWebhookRelayView: FfiConverterRustBuffer {
+    typealias SwiftType = WebhookRelayView?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeWebhookRelayView.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeWebhookRelayView.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeWebhookRevealView: FfiConverterRustBuffer {
+    typealias SwiftType = WebhookRevealView?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeWebhookRevealView.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeWebhookRevealView.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeWebhookRotateConfirmView: FfiConverterRustBuffer {
+    typealias SwiftType = WebhookRotateConfirmView?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeWebhookRotateConfirmView.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeWebhookRotateConfirmView.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeWebhookSenderNoticeView: FfiConverterRustBuffer {
+    typealias SwiftType = WebhookSenderNoticeView?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeWebhookSenderNoticeView.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeWebhookSenderNoticeView.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionTypeWorktreeCommandsView: FfiConverterRustBuffer {
     typealias SwiftType = WorktreeCommandsView?
 
@@ -100397,6 +102023,30 @@ fileprivate struct FfiConverterOptionTypeTone: FfiConverterRustBuffer {
         switch try readInt(&buf) as Int8 {
         case 0: return nil
         case 1: return try FfiConverterTypeTone.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeWebhookSource: FfiConverterRustBuffer {
+    typealias SwiftType = WebhookSource?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeWebhookSource.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeWebhookSource.read(from: &buf)
         default: throw UniffiInternalError.unexpectedOptionalTag
         }
     }
@@ -106725,6 +108375,56 @@ fileprivate struct FfiConverterSequenceTypeScheduleAdditionalRepositoryView: Ffi
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypeScheduleDeliveryHeaderView: FfiConverterRustBuffer {
+    typealias SwiftType = [ScheduleDeliveryHeaderView]
+
+    public static func write(_ value: [ScheduleDeliveryHeaderView], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeScheduleDeliveryHeaderView.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [ScheduleDeliveryHeaderView] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [ScheduleDeliveryHeaderView]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeScheduleDeliveryHeaderView.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeScheduleDeliveryRowView: FfiConverterRustBuffer {
+    typealias SwiftType = [ScheduleDeliveryRowView]
+
+    public static func write(_ value: [ScheduleDeliveryRowView], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeScheduleDeliveryRowView.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [ScheduleDeliveryRowView] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [ScheduleDeliveryRowView]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeScheduleDeliveryRowView.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeScheduleDestinationChoiceView: FfiConverterRustBuffer {
     typealias SwiftType = [ScheduleDestinationChoiceView]
 
@@ -109592,6 +111292,31 @@ fileprivate struct FfiConverterSequenceTypeVcsRowView: FfiConverterRustBuffer {
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypeVcsRowView.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeWebhookConditionView: FfiConverterRustBuffer {
+    typealias SwiftType = [WebhookConditionView]
+
+    public static func write(_ value: [WebhookConditionView], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeWebhookConditionView.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [WebhookConditionView] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [WebhookConditionView]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeWebhookConditionView.read(from: &buf))
         }
         return seq
     }

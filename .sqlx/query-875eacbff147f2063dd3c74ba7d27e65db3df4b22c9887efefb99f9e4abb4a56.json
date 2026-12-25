@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO schedule_webhook_imports (schedule_id, config) VALUES (?1, ?2)\n             ON CONFLICT (schedule_id) DO UPDATE SET config = excluded.config",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "875eacbff147f2063dd3c74ba7d27e65db3df4b22c9887efefb99f9e4abb4a56"
+}

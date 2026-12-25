@@ -375,12 +375,27 @@ pub struct ScheduledJob {
     pub repository_checkout_id: Option<String>,
     /// The deprecated free-text working directory.
     pub cwd: Option<String>,
-    /// Whether the job has a webhook trigger (not imported).
-    pub has_webhook: bool,
+    /// The job's webhook trigger settings. Its token and secret are never read.
+    pub webhook: Option<WebhookTrigger>,
     pub last_run_at: Option<i64>,
     pub created_at: i64,
     pub updated_at: i64,
     pub deleted: bool,
+}
+
+/// A job's webhook trigger (`scheduled_agent_job_webhook_triggers`), without its token hash,
+/// token prefix or secret: those are never imported.
+#[derive(Clone, Debug, Default)]
+pub struct WebhookTrigger {
+    /// `generic`, `github` or `custom`.
+    pub signature_preset: String,
+    pub timestamp_tolerance_seconds: i64,
+    /// The `filters` JSON: `[{"op", "path", "value"}]`.
+    pub filters: String,
+    /// The header carrying the sender's delivery id (the dedupe key), if any.
+    pub delivery_id_header: Option<String>,
+    pub coalesce_window_ms: i64,
+    pub rate_limit_per_minute: i64,
 }
 
 /// One run of a scheduled job (`scheduled_agent_job_runs`).
@@ -909,14 +924,32 @@ pub async fn read(pool: &PgPool) -> anyhow::Result<Snapshot> {
         });
     }
 
-    let webhook_jobs: std::collections::HashSet<String> = query_scalar(
-        "SELECT DISTINCT scheduled_agent_job_id::text FROM scheduled_agent_job_webhook_triggers",
+    let mut webhook_triggers: std::collections::HashMap<String, WebhookTrigger> =
+        std::collections::HashMap::new();
+    for row in sqlx::query(
+        "SELECT scheduled_agent_job_id::text AS job_id, signature_preset, \
+         timestamp_tolerance_seconds, filters::text AS filters, delivery_id_header, \
+         coalesce_window_ms, rate_limit_per_minute \
+         FROM scheduled_agent_job_webhook_triggers",
     )
     .fetch_all(pool)
     .await
     .context("reading scheduled_agent_job_webhook_triggers")?
-    .into_iter()
-    .collect();
+    {
+        webhook_triggers.insert(
+            row.try_get("job_id")?,
+            WebhookTrigger {
+                signature_preset: row.try_get("signature_preset")?,
+                timestamp_tolerance_seconds: i64::from(
+                    row.try_get::<i32, _>("timestamp_tolerance_seconds")?,
+                ),
+                filters: row.try_get("filters")?,
+                delivery_id_header: row.try_get("delivery_id_header")?,
+                coalesce_window_ms: i64::from(row.try_get::<i32, _>("coalesce_window_ms")?),
+                rate_limit_per_minute: i64::from(row.try_get::<i32, _>("rate_limit_per_minute")?),
+            },
+        );
+    }
     for row in sqlx::query(concat!(
         "SELECT id::text AS id, name, prompt, driver_id, model, schedule_kind, cron_pattern, ",
         "interval_ms, timezone, timeout_ms, enabled, misfire_policy, ",
@@ -937,7 +970,7 @@ pub async fn read(pool: &PgPool) -> anyhow::Result<Snapshot> {
     {
         let id: String = row.try_get("id")?;
         snapshot.scheduled_jobs.push(ScheduledJob {
-            has_webhook: webhook_jobs.contains(&id),
+            webhook: webhook_triggers.remove(&id),
             id,
             name: row.try_get("name")?,
             prompt: row.try_get("prompt")?,

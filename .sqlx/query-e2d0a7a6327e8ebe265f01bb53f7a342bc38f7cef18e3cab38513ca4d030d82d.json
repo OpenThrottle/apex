@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT EXISTS (SELECT 1 FROM webhook_deliveries\n                              WHERE schedule_id = ?1 AND dedupe_key = ?2 AND outcome = 'accepted'\n                                AND received_at >= ?3) AS \"seen!: bool\"",
+  "describe": {
+    "columns": [
+      {
+        "name": "seen!: bool",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "e2d0a7a6327e8ebe265f01bb53f7a342bc38f7cef18e3cab38513ca4d030d82d"
+}

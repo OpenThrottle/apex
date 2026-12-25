@@ -599,6 +599,21 @@ pub enum Event {
     RelayUrlSaved {
         url: String,
     },
+    /// The webhook relay's setting and connection (plan 01a2a1b8).
+    WebhookRelayLoaded(ot_client::WebhookRelayStatus),
+    WebhookRelayFailed {
+        message: Option<String>,
+    },
+    /// "Save" was tapped on the webhook relay's address; empty goes back to the default.
+    WebhookRelayUrlSaved {
+        url: String,
+    },
+    /// "Dismiss" was tapped on the gap notice.
+    WebhookRelayGapDismissed,
+    WebhookRelayChanged(ot_client::WebhookRelayStatus),
+    WebhookRelayChangeFailed {
+        message: Option<String>,
+    },
     RelayChanged(ot_client::RelayAccess),
     RelayChangeFailed {
         message: Option<String>,
@@ -1004,6 +1019,26 @@ pub struct RelayView {
     pub explanation: String,
 }
 
+/// The webhook relay section (Scheduled runs page): where webhook deliveries are held for this
+/// Mac, and whether it is pulling from there (plan 01a2a1b8, W1 to W6).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WebhookRelayView {
+    /// "Connected", "Not connected: …", "No relay deployed yet".
+    pub status: String,
+    pub tone: Tone,
+    /// The address in use, for its field.
+    pub url: String,
+    pub default_url: bool,
+    pub account: Option<String>,
+    /// Deliveries the relay dropped while this Mac was off, until dismissed.
+    pub gap: Option<String>,
+    pub can_change: bool,
+    pub change_disabled_reason: Option<String>,
+    pub busy: bool,
+    pub error: Option<String>,
+    pub explanation: String,
+}
+
 /// The phone access section.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PhoneAccessView {
@@ -1257,6 +1292,8 @@ pub struct SettingsView {
     pub phone_access: Option<PhoneAccessView>,
     /// "Reach this Mac from anywhere" (the relay route). `None` on a phone.
     pub relay: Option<RelayView>,
+    /// The webhook relay (where webhook deliveries wait for this Mac). `None` on a phone.
+    pub webhook_relay: Option<WebhookRelayView>,
     /// Waking the Mac for scheduled runs. `None` on a phone, which cannot change it.
     pub wake: Option<WakeView>,
     /// otd's macOS permissions. `None` on a phone, which cannot ask for them.
@@ -1415,6 +1452,9 @@ pub struct SettingsScreen {
     relay_busy: bool,
     relay_error: Option<String>,
     relay_notice: Option<String>,
+    webhook_relay: Option<ot_client::WebhookRelayStatus>,
+    webhook_relay_busy: bool,
+    webhook_relay_error: Option<String>,
     /// Test connection: `None` before the first test, `Some(None)` while it runs, then its stages.
     connection_test: Option<Option<Vec<ot_client::Attempt>>>,
     /// The route kind the connection runs over, for a remote source.
@@ -1523,6 +1563,9 @@ impl SettingsScreen {
             relay_busy: false,
             relay_error: None,
             relay_notice: None,
+            webhook_relay: None,
+            webhook_relay_busy: false,
+            webhook_relay_error: None,
             phone_error: None,
             phone_notice: None,
             wake: None,
@@ -2482,6 +2525,44 @@ impl SettingsScreen {
                 self.connection_test = Some(Some(attempts));
                 Vec::new()
             }
+            Event::WebhookRelayLoaded(state) => {
+                self.webhook_relay = Some(state);
+                Vec::new()
+            }
+            Event::WebhookRelayFailed { message } => {
+                self.webhook_relay_error = message;
+                Vec::new()
+            }
+            Event::WebhookRelayUrlSaved { url } => {
+                if !self.can_change_webhook_relay() {
+                    return Vec::new();
+                }
+                self.webhook_relay_busy = true;
+                self.webhook_relay_error = None;
+                vec![Effect::SetWebhookRelay {
+                    update: ot_client::WebhookRelayUpdate {
+                        url: Some(url.trim().to_owned()),
+                    },
+                }]
+            }
+            Event::WebhookRelayGapDismissed => {
+                if !self.can_change_webhook_relay() {
+                    return Vec::new();
+                }
+                self.webhook_relay_busy = true;
+                vec![Effect::DismissWebhookRelay { schedule_id: None }]
+            }
+            Event::WebhookRelayChanged(state) => {
+                self.webhook_relay_busy = false;
+                self.webhook_relay_error = None;
+                self.webhook_relay = Some(state);
+                Vec::new()
+            }
+            Event::WebhookRelayChangeFailed { message } => {
+                self.webhook_relay_busy = false;
+                self.webhook_relay_error = message;
+                vec![Effect::LoadWebhookRelay]
+            }
             Event::RelayLoaded(state) => {
                 self.relay = Some(state);
                 Vec::new()
@@ -2928,6 +3009,7 @@ impl SettingsScreen {
                 let mut effects = Vec::new();
                 if self.pairing_unavailable.is_none() {
                     effects.push(Effect::LoadWake);
+                    effects.push(Effect::LoadWebhookRelay);
                 }
                 effects.extend(
                     self.scheduled_worktrees
@@ -3010,6 +3092,72 @@ impl SettingsScreen {
             && self.pairing_unavailable.is_none()
             && !self.relay_busy
             && self.relay.is_some()
+    }
+
+    fn can_change_webhook_relay(&self) -> bool {
+        self.online
+            && self.pairing_unavailable.is_none()
+            && !self.webhook_relay_busy
+            && self.webhook_relay.is_some()
+    }
+
+    fn webhook_relay_view(&self) -> Option<WebhookRelayView> {
+        // A paired phone may not read or change it (local clients only).
+        if self.pairing_unavailable.is_some() {
+            return None;
+        }
+        let relay = self.webhook_relay.clone().unwrap_or_default();
+        let (status, tone) = match &self.webhook_relay {
+            None => ("Checking…".to_owned(), Tone::Neutral),
+            Some(_) if !relay.configured => (
+                "No relay is deployed at the default address yet; set one below".to_owned(),
+                Tone::Neutral,
+            ),
+            Some(_) if relay.connected => ("Connected".to_owned(), Tone::Success),
+            Some(_) => (
+                format!(
+                    "Not connected: {}",
+                    relay.error.as_deref().unwrap_or("connecting…")
+                ),
+                Tone::Danger,
+            ),
+        };
+        let gap = relay.gap.as_ref().and_then(|gap| {
+            let lost = gap.expired + gap.dropped;
+            (lost > 0).then(|| {
+                let noun = if lost == 1 {
+                    "delivery was"
+                } else {
+                    "deliveries were"
+                };
+                let why = if gap.dropped > 0 && gap.expired == 0 {
+                    "refused: the relay's mailbox was full"
+                } else {
+                    "lost: held for 24 hours without this Mac pulling them"
+                };
+                format!("{lost} {noun} {why}.")
+            })
+        });
+        let change_disabled_reason = if !self.online {
+            Some(OFFLINE_REASON.to_owned())
+        } else if self.webhook_relay.is_none() {
+            Some("Waiting for the daemon".to_owned())
+        } else {
+            None
+        };
+        Some(WebhookRelayView {
+            status,
+            tone,
+            url: relay.url.clone(),
+            default_url: relay.default_url,
+            account: relay.account.clone(),
+            gap,
+            can_change: self.can_change_webhook_relay(),
+            change_disabled_reason,
+            busy: self.webhook_relay_busy,
+            error: self.webhook_relay_error.clone(),
+            explanation: "A webhook schedule's URL points at a relay, which holds each delivery for up to 24 hours, sealed so only this Mac can read it. This Mac pulls them from there, so nothing listens on a public port and a delivery sent while this Mac is off still arrives. Leave the address empty to use OpenThrottle's relay, or run your own (docs/relay.md).".to_owned(),
+        })
     }
 
     fn relay_view(&self) -> Option<RelayView> {
@@ -3362,6 +3510,7 @@ impl SettingsScreen {
                 }),
             phone_access: self.phone_view(),
             relay: self.relay_view(),
+            webhook_relay: self.webhook_relay_view(),
             permissions: self.permissions_view(),
             wake: self.wake_view(),
             notifications: self.notifications_view(),
@@ -3616,6 +3765,7 @@ mod tests {
             open(&mut screen, SettingsPage::ScheduledRuns),
             [
                 Effect::LoadWake,
+                Effect::LoadWebhookRelay,
                 Effect::LoadScheduledWorktrees {
                     token: 1,
                     scope: None

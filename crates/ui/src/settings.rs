@@ -143,6 +143,9 @@ fn SettingsPageBody(view: SettingsView, loops: LoopsView) -> Element {
                     if let Some(wake) = view.wake.clone() {
                         WakeSection { view: wake }
                     }
+                    if let Some(webhook_relay) = view.webhook_relay.clone() {
+                        WebhookRelaySection { view: webhook_relay }
+                    }
                     if let Some(notifications) = view.notifications.clone() {
                         NotificationsSection { view: notifications }
                     }
@@ -350,6 +353,72 @@ fn LoopsSection(view: LoopsView) -> Element {
                         send(Intent::Loops { input: LoopsInput::SetMaxConcurrent { slots } });
                     }
                 },
+            }
+        }
+    }
+}
+
+/// The webhook relay: where webhook deliveries are held for this Mac, its address and whether
+/// this Mac is pulling from it (plan 01a2a1b8). app-core's view decides every word.
+#[component]
+fn WebhookRelaySection(view: ot_app_core::WebhookRelayView) -> Element {
+    // What is typed and not saved yet; `None` shows what the daemon has.
+    let mut url = use_signal(|| None::<String>);
+    let shown_url = url().unwrap_or_else(|| {
+        if view.default_url {
+            String::new()
+        } else {
+            view.url.clone()
+        }
+    });
+    rsx! {
+        SettingsSection { title: "Webhooks".to_owned(), padded: true,
+            div { class: "title-row",
+                Pill { label: if view.tone == Tone::Success { "Connected".to_owned() } else { "Relay".to_owned() }, tone: view.tone }
+                span { class: "muted", "{view.status}" }
+            }
+            p { class: "para", "{view.explanation}" }
+            if let Some(gap) = view.gap.clone() {
+                div { class: "wh-box wh-notice", role: "status",
+                    span { "{gap}" }
+                    div { class: "actions",
+                        RowButton {
+                            label: "Dismiss".to_owned(),
+                            enabled: view.can_change,
+                            reason: view.change_disabled_reason.clone(),
+                            kind: RowButtonKind::Plain,
+                            onclick: move |()| send(Intent::DismissWebhookGap),
+                        }
+                    }
+                }
+            }
+            div { class: "ws-inline",
+                input {
+                    r#type: "text",
+                    class: "field ws-input",
+                    aria_label: "Webhook relay address",
+                    value: "{shown_url}",
+                    disabled: !view.can_change,
+                    placeholder: if view.default_url { view.url.clone() } else { "https://relay.example.workers.dev".to_owned() },
+                    spellcheck: false,
+                    oninput: move |event| url.set(Some(event.value())),
+                }
+                RowButton {
+                    label: if view.busy { "Saving…".to_owned() } else { "Save".to_owned() },
+                    enabled: view.can_change && url().is_some(),
+                    reason: view.change_disabled_reason.clone(),
+                    kind: RowButtonKind::Primary,
+                    onclick: move |()| {
+                        send(Intent::SetWebhookRelayUrl { url: url().unwrap_or_default() });
+                        url.set(None);
+                    },
+                }
+            }
+            if let Some(account) = &view.account {
+                div { class: "caption muted", "Account on the relay: {account}" }
+            }
+            if let Some(error) = &view.error {
+                Banner { text: error.clone(), tone: Tone::Danger }
             }
         }
     }

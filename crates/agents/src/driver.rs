@@ -805,6 +805,14 @@ pub trait AgentDriver: Send + Sync {
         None
     }
 
+    /// How long the vendor keeps a prompt cached after its last use, so a message sent later
+    /// starts from a cold, full-price context (plan 01a2a1b8, C1). `None` is unknown: only a
+    /// lifetime the vendor documents is filled in, and a driver without one is never compacted
+    /// between scheduled runs to save the cache.
+    fn prompt_cache_lifetime(&self) -> Option<std::time::Duration> {
+        None
+    }
+
     /// Whether a run of this driver in `access` can be steered ([`Decoder::steer`]), when it was
     /// started by a schedule (`unattended`) or by a person. Only a driver whose
     /// [`DriverCapabilities::steer`] is true says so for any.

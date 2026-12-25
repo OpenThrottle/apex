@@ -41,6 +41,7 @@ use ot_api::domain::{
     WorktreeCommandKind, WorktreeCommands, WorktreeRequest, WorktreeSettingsPatch, activity_window,
     derive_title, describe_in_zone, prompt_length_refusal,
 };
+use ot_api::domain::{WebhookConfig, WebhookDelivery};
 use ot_api::{
     AgentSessionChange, AgentWork, AllowedCommandGrant, ApiError, AttachmentData, Base64Bytes,
     BrowserAgentOwner, BrowserAgentTabReport, BrowserAgentTabs, BrowserEndpoint, BrowserFound,
@@ -70,13 +71,18 @@ use ot_api::{
     SkillUsageDetail, SkillUsageSummary, SourceControlStatus, TerminalForeground, TerminalId,
     TerminalScreenText, TerminalSearchResult, TerminalSummary, TextGenConfig, TextGenState,
     TextGenTest, TextGenUpdate, TurnSettings, UsageSummary, Uuid, WakeSetting, WakeSettingUpdate,
-    WorktreeCleanupEntry, WorktreeCleanupEvent, WorktreeRemoval, WorktreeSettingsState,
-    chat_page_limit, chat_turns_limit, cleanup_log_limit, feed_page_limit, id_resolve_limit,
-    item_resolve_ids, plan_page_limit, schedule_runs_limit, skill_calls_limit,
+    WebhookRelayStatus, WebhookRelayUpdate, WorktreeCleanupEntry, WorktreeCleanupEvent,
+    WorktreeRemoval, WorktreeSettingsState, chat_page_limit, chat_turns_limit, cleanup_log_limit,
+    feed_page_limit, id_resolve_limit, item_resolve_ids, plan_page_limit, schedule_runs_limit,
+    skill_calls_limit,
 };
 use ot_api::{ChatContinuation, ContinueManifest, ContinueResult, ContinueTarget, ReceivedChat};
 use ot_api::{
     ComposerDraft, ComposerDraftItem, ComposerDraftTarget, ComposerStash, ComposerStashContent,
+};
+use ot_api::{
+    FieldError, ScheduleField, WebhookCreated, WebhookDeliveriesChanged, WebhookInfo,
+    WebhookRotated, WebhookTestResult,
 };
 use ot_chat::apps::{AppError, ServerSpec, server_spec};
 use ot_git::Git;
@@ -1036,6 +1042,38 @@ impl Service {
         Ok(turn)
     }
 
+    /// Start the chat's compaction turn: the CLI's own `/compact`, or a summary for a new session.
+    pub(crate) async fn start_compaction(&self, chat_id: ChatId) -> RpcResult<ChatTurn> {
+        let chat = self.require_chat(chat_id).await?;
+        refuse_native(&chat)?;
+        if chat.deleted_at.is_some() {
+            return invalid("the chat is deleted; restore it first");
+        }
+        if chat.archived_at.is_some() {
+            return Err(ApiError::Conflict(Conflict::ChatArchived { chat_id }).into());
+        }
+        let caps = self.chat_driver_caps(&chat).await?;
+        let prompt = if caps.native_compact {
+            "/compact"
+        } else {
+            ot_chat::SUMMARY_PROMPT
+        };
+        self.store
+            .send_compact_turn(NewChatTurn {
+                chat_id,
+                prompt: prompt.to_owned(),
+                model: chat.model,
+                effort: chat.effort,
+                access: chat.access,
+                targets: chat.targets,
+                enqueue: true,
+                subject: None,
+                attachments: Vec::new(),
+            })
+            .await
+            .map_err(store_error)
+    }
+
     /// Why `running` cannot take a message while it works, or `None` when it can: the driver does
     /// not take one, the run's access mode or unattended run does not, or the turn is a
     /// compaction (its run is the compaction).
@@ -1466,6 +1504,24 @@ impl OtApiServer for Service {
         // A phone must never open or close the way around the network it came in by.
         self.local_only("change the relay")?;
         Ok(self.relay.update(self, update).await?)
+    }
+
+    async fn webhook_relay_get(&self) -> RpcResult<WebhookRelayStatus> {
+        self.local_only("read the webhook relay")?;
+        Ok(self.webhook_relay_status().await?)
+    }
+
+    async fn webhook_relay_set(&self, update: WebhookRelayUpdate) -> RpcResult<WebhookRelayStatus> {
+        self.local_only("change the webhook relay")?;
+        Ok(self.webhook_relay_update(update).await?)
+    }
+
+    async fn webhook_relay_dismiss(
+        &self,
+        schedule_id: Option<ScheduleId>,
+    ) -> RpcResult<WebhookRelayStatus> {
+        self.local_only("dismiss a webhook relay notice")?;
+        Ok(self.dismiss_webhook_notice(schedule_id).await?)
     }
 
     async fn phone_access_set(&self, update: PhoneAccessUpdate) -> RpcResult<PhoneAccess> {
@@ -4636,34 +4692,7 @@ impl OtApiServer for Service {
     }
 
     async fn chat_compact(&self, chat_id: ChatId) -> RpcResult<ChatTurn> {
-        let chat = self.require_chat(chat_id).await?;
-        refuse_native(&chat)?;
-        if chat.deleted_at.is_some() {
-            return invalid("the chat is deleted; restore it first");
-        }
-        if chat.archived_at.is_some() {
-            return Err(ApiError::Conflict(Conflict::ChatArchived { chat_id }).into());
-        }
-        let caps = self.chat_driver_caps(&chat).await?;
-        let prompt = if caps.native_compact {
-            "/compact"
-        } else {
-            ot_chat::SUMMARY_PROMPT
-        };
-        self.store
-            .send_compact_turn(NewChatTurn {
-                chat_id,
-                prompt: prompt.to_owned(),
-                model: chat.model,
-                effort: chat.effort,
-                access: chat.access,
-                targets: chat.targets,
-                enqueue: true,
-                subject: None,
-                attachments: Vec::new(),
-            })
-            .await
-            .map_err(store_error)
+        self.start_compaction(chat_id).await
     }
 
     async fn chat_restart(&self, chat_id: ChatId) -> RpcResult<AgentSessionChange> {
@@ -7232,6 +7261,10 @@ impl OtApiServer for Service {
     }
 
     async fn scheduling_create(&self, schedule: NewSchedule) -> RpcResult<ScheduleListItem> {
+        if schedule.draft.spec == ScheduleSpec::Webhook {
+            // An agent may never make one (W8); a person makes one with its endpoint.
+            return Err(webhook_spec_refusal(self.caller.is_agent(), "create"));
+        }
         let now = self.now();
         self.validate_schedule(&schedule.draft, now).await?;
         let created = if self.caller.is_agent() {
@@ -7249,7 +7282,10 @@ impl OtApiServer for Service {
         id: ScheduleId,
         schedule: ScheduleDraft,
     ) -> RpcResult<ScheduleListItem> {
-        require_schedule(&self.store, id).await?;
+        let current = require_schedule(&self.store, id).await?;
+        if schedule.spec == ScheduleSpec::Webhook || current.draft.spec == ScheduleSpec::Webhook {
+            return Err(webhook_spec_refusal(self.caller.is_agent(), "change"));
+        }
         let now = self.now();
         self.validate_schedule(&schedule, now).await?;
         let updated = if self.caller.is_agent() {
@@ -7260,6 +7296,130 @@ impl OtApiServer for Service {
         .map_err(store_error)?;
         self.schedule_changed.notify_one();
         self.schedule_item(updated).await
+    }
+
+    async fn scheduling_create_webhook(
+        &self,
+        schedule: NewSchedule,
+        webhook: WebhookConfig,
+    ) -> RpcResult<WebhookCreated> {
+        self.local_only("create a webhook schedule")?;
+        self.create_webhook_schedule(schedule, webhook).await
+    }
+
+    async fn scheduling_update_webhook(
+        &self,
+        id: ScheduleId,
+        schedule: ScheduleDraft,
+        webhook: WebhookConfig,
+    ) -> RpcResult<ScheduleListItem> {
+        self.local_only("change a webhook schedule")?;
+        self.update_webhook_schedule(id, schedule, webhook).await
+    }
+
+    async fn scheduling_webhook(&self, id: ScheduleId) -> RpcResult<Option<WebhookInfo>> {
+        self.local_only("read a webhook schedule")?;
+        self.webhook_info(id).await
+    }
+
+    async fn scheduling_rotate_webhook_token(&self, id: ScheduleId) -> RpcResult<WebhookRotated> {
+        self.local_only("rotate a webhook's URL")?;
+        self.rotate_webhook(id, true).await
+    }
+
+    async fn scheduling_rotate_webhook_secret(&self, id: ScheduleId) -> RpcResult<WebhookRotated> {
+        self.local_only("rotate a webhook's secret")?;
+        self.rotate_webhook(id, false).await
+    }
+
+    async fn scheduling_deliveries(
+        &self,
+        schedule_id: ScheduleId,
+        after: Option<Cursor>,
+        limit: Option<u32>,
+    ) -> RpcResult<Page<WebhookDelivery>> {
+        self.local_only("read a webhook's deliveries")?;
+        self.webhook_deliveries_page(schedule_id, after, limit)
+            .await
+    }
+
+    async fn scheduling_test_delivery(
+        &self,
+        schedule_id: ScheduleId,
+        headers: Vec<(String, String)>,
+        payload: String,
+    ) -> RpcResult<WebhookTestResult> {
+        self.local_only("test a webhook")?;
+        self.webhook_test(schedule_id, headers, &payload).await
+    }
+
+    async fn scheduling_fire_webhook(
+        &self,
+        id: ScheduleId,
+        payload: Option<String>,
+    ) -> RpcResult<ScheduleRunStarted> {
+        // Firing a webhook schedule by hand is the person's: an agent could otherwise start one
+        // with a payload of its own choosing.
+        if matches!(self.caller, Caller::Agent { .. } | Caller::Anonymous) {
+            return Err(ApiError::Forbidden(
+                "only a person may fire a webhook schedule".to_owned(),
+            )
+            .into());
+        }
+        self.fire_webhook_locally(id, payload).await
+    }
+
+    async fn scheduling_subscribe_deliveries(
+        &self,
+        pending: PendingSubscriptionSink,
+        schedule_id: ScheduleId,
+        since: Option<i64>,
+    ) -> SubscriptionResult {
+        self.local_only("follow a webhook's deliveries")?;
+        let mut wake = self.store.subscribe_changes();
+        let mut cursor = match since {
+            Some(since) => since,
+            None => self.store.latest_event_id().await.map_err(store_error)?,
+        };
+        let sink = pending.accept().await?;
+        loop {
+            loop {
+                let page = self
+                    .store
+                    .changes_after(cursor, REPLAY_PAGE)
+                    .await
+                    .map_err(|err| err.to_string())?;
+                let full = page.len() as i64 >= REPLAY_PAGE;
+                let mut last = None;
+                for event in page {
+                    cursor = event.event_id;
+                    if let Change::ScheduleRunChanged(id) = event.change
+                        && id == schedule_id
+                    {
+                        last = Some(event.event_id);
+                    }
+                }
+                if let Some(event_id) = last {
+                    let changed = WebhookDeliveriesChanged {
+                        event_id,
+                        schedule_id,
+                    };
+                    sink.send(serde_json::value::to_raw_value(&changed)?)
+                        .await?;
+                }
+                if !full {
+                    break;
+                }
+            }
+            tokio::select! {
+                wakeup = wake.recv() => match wakeup {
+                    Ok(_) => {}
+                    Err(RecvError::Lagged(_)) => {}
+                    Err(RecvError::Closed) => return Ok(()),
+                },
+                () = sink.closed() => return Ok(()),
+            }
+        }
     }
 
     async fn scheduling_add_allowed_command(
@@ -7288,6 +7448,13 @@ impl OtApiServer for Service {
     }
 
     async fn scheduling_duplicate(&self, id: ScheduleId) -> RpcResult<ScheduleListItem> {
+        if require_schedule(&self.store, id).await?.draft.spec == ScheduleSpec::Webhook {
+            return Err(ApiError::Field(FieldError::new(
+                ScheduleField::Spec,
+                "a copy would share no URL or secret: make a new webhook schedule instead",
+            ))
+            .into());
+        }
         let copy = self
             .store
             .duplicate_schedule(id, self.now())
@@ -7307,6 +7474,7 @@ impl OtApiServer for Service {
             // A checkout, branch or driver may have changed since it was saved.
             let current = require_schedule(&self.store, id).await?;
             self.validate_schedule(&current.draft, now).await?;
+            self.issue_imported_webhook(id, &current.draft.spec).await?;
         }
         let updated = self
             .store
@@ -7349,6 +7517,14 @@ impl OtApiServer for Service {
     }
 
     async fn scheduling_run_now(&self, id: ScheduleId) -> RpcResult<ScheduleRunStarted> {
+        if require_schedule(&self.store, id).await?.draft.spec == ScheduleSpec::Webhook {
+            // Its prompt is a template: only a delivery (or `ot schedule fire`) fills it in.
+            return Err(ApiError::Field(FieldError::new(
+                ScheduleField::Spec,
+                "a webhook schedule starts from a delivery: use `ot schedule fire` to start it here",
+            ))
+            .into());
+        }
         let now = self.now();
         let fired = if self.caller.is_agent() {
             // An agent runs only an approved schedule an agent made, never the user's own.
@@ -7704,6 +7880,20 @@ impl OtApiServer for Service {
                 () = sink.closed() => return Ok(()),
             }
         }
+    }
+}
+
+/// Why the generic schedule methods refuse a webhook timing: it needs its own endpoint (the URL
+/// and secret), which only a person makes.
+fn webhook_spec_refusal(agent: bool, verb: &str) -> jsonrpsee::types::ErrorObjectOwned {
+    if agent {
+        ApiError::Forbidden(format!("an agent may not {verb} a webhook schedule")).into()
+    } else {
+        ApiError::Field(FieldError::new(
+            ScheduleField::Spec,
+            format!("{verb} a webhook schedule with scheduling.createWebhook or scheduling.updateWebhook"),
+        ))
+        .into()
     }
 }
 

@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT config FROM schedule_webhook_imports WHERE schedule_id = ?1",
+  "describe": {
+    "columns": [
+      {
+        "name": "config",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "schedule_webhook_imports",
+            "name": "config"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "6b9a130ee6098a315ede7e516a2841689e45168187f4445881960a2a07c93329"
+}
