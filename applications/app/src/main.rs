@@ -1081,6 +1081,7 @@ pub(crate) fn Root() -> Element {
                     // The OS can install or remove the speech model while the window is away:
                     // ask again.
                     ot_ui::check_dictation_model();
+                    ot_ui::check_permissions();
                 }
                 // Its place is kept for the next launch.
                 Event::WindowEvent {

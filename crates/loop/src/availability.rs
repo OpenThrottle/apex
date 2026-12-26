@@ -66,7 +66,7 @@ impl BrowserCheck for AssumeBrowser {
 /// verify commands, which are not offered without it (plan 01a26879). Never asked otherwise.
 pub trait PermissionCheck: Send + Sync + std::fmt::Debug {
     /// `false` only when the permission applies here and is not granted.
-    fn screen_recording_granted(&self) -> bool;
+    fn screen_recording_granted(&self) -> BoxFuture<'_, bool>;
 }
 
 /// Takes the permission as granted: the default (non-macOS, tests).
@@ -74,8 +74,8 @@ pub trait PermissionCheck: Send + Sync + std::fmt::Debug {
 pub(crate) struct AssumeGranted;
 
 impl PermissionCheck for AssumeGranted {
-    fn screen_recording_granted(&self) -> bool {
-        true
+    fn screen_recording_granted(&self) -> BoxFuture<'_, bool> {
+        Box::pin(async { true })
     }
 }
 

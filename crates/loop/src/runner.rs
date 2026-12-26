@@ -1410,7 +1410,7 @@ impl Inner {
             .await?
             .iter()
             .any(|task| !task.status.is_resolved() && task.needs_screenshot())
-            && !self.permissions.screen_recording_granted()
+            && !self.permissions.screen_recording_granted().await
         {
             return Err(Stop::Fail(screen_recording_refusal()));
         }
@@ -1439,10 +1439,13 @@ impl Inner {
         // Asked only for a repository with verify commands. A run that reached here without the
         // grant has no screenshot task (that refused it above), so it goes on, without offering
         // the commands.
-        let verify = commands.approved_verify().cloned().map(|list| RunVerify {
-            granted: self.permissions.screen_recording_granted(),
-            list,
-        });
+        let verify = match commands.approved_verify().cloned() {
+            Some(list) => Some(RunVerify {
+                granted: self.permissions.screen_recording_granted().await,
+                list,
+            }),
+            None => None,
+        };
         let worktree_setup = self.worktree_setup(repository, &ws.path).await?;
         // Read once per attempt, from the primary checkout: nothing a task writes in the
         // worktree changes what this attempt may open.

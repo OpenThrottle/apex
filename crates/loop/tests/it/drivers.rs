@@ -3917,9 +3917,10 @@ struct Screen {
 }
 
 impl PermissionCheck for Screen {
-    fn screen_recording_granted(&self) -> bool {
+    fn screen_recording_granted(&self) -> BoxFuture<'_, bool> {
         *self.asks.lock().expect("asks") += 1;
-        self.granted
+        let granted = self.granted;
+        Box::pin(async move { granted })
     }
 }
 

@@ -666,6 +666,8 @@ pub enum Event {
     PermissionsFailed {
         message: Option<String>,
     },
+    /// The window came to the front.
+    WindowFocused,
     /// **Reset and ask** was tapped.
     ScreenRecordingAskTapped,
     /// The daemon reset the entry, asked macOS and read the status again.
@@ -2770,6 +2772,17 @@ impl SettingsScreen {
                 self.permission_error = message;
                 Vec::new()
             }
+            Event::WindowFocused => {
+                let shown = self.showing
+                    && self.page == SettingsPage::General
+                    && self.pairing_unavailable.is_none();
+                // A request reads the status itself once it is done.
+                if shown && self.online && !self.permission_busy {
+                    vec![Effect::LoadPermissions]
+                } else {
+                    Vec::new()
+                }
+            }
             Event::ScreenRecordingAskTapped => {
                 if !self.can_ask_screen_recording() {
                     return Vec::new();
@@ -4061,6 +4074,48 @@ mod tests {
         )]));
         let denied = view(&screen).permissions.expect("shown").screen_recording;
         assert!(denied.can_ask && denied.offer_restart && denied.status == "Not granted");
+    }
+
+    #[test]
+    fn the_window_coming_to_the_front_rereads_the_permissions_general_shows() {
+        let focused = |screen: &mut SettingsScreen| screen.update(Event::WindowFocused);
+        let general = || Event::Opened {
+            page: SettingsPage::General,
+        };
+        let mut screen = online();
+        assert_eq!(focused(&mut screen), [], "Devices shows no permissions");
+
+        screen.update(general());
+        assert_eq!(focused(&mut screen), [Effect::LoadPermissions]);
+
+        // The request reads the status itself.
+        screen.update(Event::PermissionsLoaded(vec![screen_recording(
+            PermissionState::NotGranted,
+        )]));
+        screen.update(Event::ScreenRecordingAskTapped);
+        assert_eq!(focused(&mut screen), [], "a request is in progress");
+        screen.update(Event::ScreenRecordingAsked(screen_recording(
+            PermissionState::NotGranted,
+        )));
+
+        // Back from the macOS prompt: the grant shows without a restart.
+        assert_eq!(focused(&mut screen), [Effect::LoadPermissions]);
+        screen.update(Event::PermissionsLoaded(vec![screen_recording(
+            PermissionState::Granted,
+        )]));
+        let row = view(&screen).permissions.expect("shown").screen_recording;
+        assert!(row.granted && !row.offer_restart);
+
+        screen.set_online(false);
+        assert_eq!(focused(&mut screen), [], "offline");
+        screen.set_online(true);
+
+        screen.update(Event::Left);
+        assert_eq!(focused(&mut screen), [], "Settings is not on screen");
+
+        screen.update(general());
+        screen.set_pairing_unavailable(Some("a paired device".to_owned()));
+        assert_eq!(focused(&mut screen), [], "a phone shows no permissions");
     }
 
     #[test]

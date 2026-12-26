@@ -5500,6 +5500,7 @@ name = "ot-permissions"
 version = "0.0.0"
 dependencies = [
  "thiserror 2.0.21",
+ "tracing",
 ]
 
 [[package]]
@@ -5793,6 +5794,7 @@ dependencies = [
  "ot-app-core",
  "ot-client",
  "ot-domain",
+ "ot-permissions",
  "ot-relay-wire",
  "ot-service",
  "ot-ssh",
