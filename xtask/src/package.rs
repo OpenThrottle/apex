@@ -336,6 +336,11 @@ pub(crate) fn add_daemon(
     workspace::run(&mut cargo)?;
 
     let built = target.join(&triple).join("desktop-release");
+    if let Some(release) = env("OT_VERSION") {
+        for helper in HELPERS {
+            check_helper_version(&built.join(helper), &release)?;
+        }
+    }
     let macos_dir = app.join("Contents/MacOS");
     for helper in HELPERS {
         let dest = macos_dir.join(helper);
@@ -353,6 +358,24 @@ pub(crate) fn add_daemon(
     for helper in HELPERS {
         let identifier = helper_identifier(helper, bundle_id);
         signer.sign(&macos_dir.join(helper), Some(&identifier), None)?;
+    }
+    Ok(())
+}
+
+/// Fail unless `helper --version` prints the release it was built as. A binary that does not stamp
+/// itself (`ot_api::version::stamp`) reports a dev build, and `otd` then never updates: nothing
+/// else in a release would show it.
+fn check_helper_version(helper: &Path, release: &str) -> anyhow::Result<()> {
+    let printed = workspace::output(Command::new(helper).arg("--version"))?;
+    // clap prints `<name> <version>`.
+    let version = printed.split_whitespace().last().unwrap_or_default();
+    let expected = release.trim().trim_start_matches('v');
+    if version != expected {
+        bail!(
+            "{} reports version {version:?}, but OT_VERSION is {release:?} (expected {expected:?}): \
+             its `main` must start with `ot_api::version::stamp`",
+            helper.display()
+        );
     }
     Ok(())
 }
@@ -721,6 +744,24 @@ mod tests {
         assert_eq!(resolve_version(Some("v1.2.3".into())), "1.2.3");
         assert_eq!(resolve_version(Some("v1.2.3-rc.1".into())), "1.2.3");
         assert_eq!(resolve_version(Some("main".into())), "0.0.0");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_helper_must_report_the_release_version() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let otd = dir.path().join("otd");
+        fs::write(&otd, "#!/bin/sh\necho \"otd 1.2.3\"\n").unwrap();
+        fs::set_permissions(&otd, fs::Permissions::from_mode(0o755)).unwrap();
+
+        check_helper_version(&otd, "v1.2.3").unwrap();
+        check_helper_version(&otd, "1.2.3").unwrap();
+        let err = check_helper_version(&otd, "v1.2.4")
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("otd reports version \"1.2.3\""), "{err}");
+        assert!(err.contains("OT_VERSION is \"v1.2.4\""), "{err}");
     }
 
     #[test]

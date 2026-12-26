@@ -63,6 +63,11 @@ on:
         description: Build and notarize the DMG only, on any branch; publish nothing
         type: boolean
         default: false
+      # Skips the build cache's units (docs/release.md, "The build cache"); the run saves a new entry.
+      clean:
+        description: Restore no cached build units and compile everything, when a cached unit is suspected
+        type: boolean
+        default: false
 
 # A retry is named for its attempt and image, so it can be spotted in the Actions list and counted.
 # The daily check's run is `Release daily (<image>)`, a name only it produces (not a retry, so not counted).
@@ -151,6 +156,10 @@ jobs:
     # building dx), the next two 55 and 59 min (package 53 and 58). Warm is not yet near the 20 min goal:
     # the helper build still recompiles ot-ui, ot and otd. The 120 min limit leaves room for a cold run.
     timeout-minutes: 120
+    permissions:
+      contents: write
+      # `gh cache delete`, for the build cache entries this run replaces.
+      actions: write
     env:
       OT_VERSION: ${{ needs.version.outputs.version }}
       # Every release starts as Nightly; promote.yml makes one Stable (docs/release.md, "Tracks").
@@ -190,19 +199,50 @@ jobs:
       # strips with) on first use; the iOS target is added to that toolchain, not to stable.
       - name: Add the iOS target
         run: rustup target add aarch64-apple-ios
-      # Builds go to `target.noindex/` (.cargo/config.toml), not the action's default `target/`, so
-      # name it: without this the cache held only the registry. `shared-key` keeps one key family, so
-      # a release after a Cargo.lock change restores the last one and rebuilds only what changed.
+      # The cargo registry only: its key changes only with the dependencies, so it cannot keep the
+      # workspace's units current. The build units have a cache of their own, below.
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: ". -> target.noindex"
-          # One cache per image: units built against one Xcode's SDK are not reused under another.
-          shared-key: release-${{ inputs.runner || 'macos-26' }}
-          # Keep the workspace crates' units too, so a release rebuilds only the crates that changed
-          # (plan 01a2a19c). Measured 2026-12-23: about 260 MB more per entry (zstd), on top of ~1 GB.
-          # The key hashes only third-party dependencies, so an entry and its workspace units are
-          # replaced only when Cargo.lock, a manifest's dependencies or the toolchain change.
-          cache-workspace-crates: true
+          shared-key: release-registry-${{ inputs.runner || 'macos-26' }}
+          cache-targets: false
+
+      # The build cache (docs/release.md, "The build cache"): all of target.noindex/, saved by every
+      # run that packages. One family per image and toolchain, Xcode's build included: units built
+      # against one SDK are not reused under another, and rustc's version is in every unit's hash, so
+      # units of another toolchain could never be reused and nothing would ever remove them.
+      - name: Name the build cache
+        id: cache-key
+        env:
+          IMAGE: ${{ inputs.runner || 'macos-26' }}
+          LOCK: ${{ hashFiles('Cargo.lock') }}
+        run: |
+          set -euo pipefail
+          rust="$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)"
+          xcode="$(xcodebuild -version | awk '/^Build version/ { print $3 }')"
+          if [[ -z "$rust" || -z "$xcode" ]]; then
+            echo "::error::No toolchain for the cache key (rust '$rust', Xcode '$xcode')."
+            exit 1
+          fi
+          {
+            echo "image=release-target-$IMAGE-"
+            echo "toolchain=release-target-$IMAGE-$rust-$xcode-"
+            echo "lock=release-target-$IMAGE-$rust-$xcode-${LOCK:0:16}-"
+            echo "key=release-target-$IMAGE-$rust-$xcode-${LOCK:0:16}-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          } >> "$GITHUB_OUTPUT"
+      - name: Restore the build cache
+        if: ${{ !inputs.clean }}
+        uses: actions/cache/restore@v4
+        with:
+          path: target.noindex
+          key: ${{ steps.cache-key.outputs.key }}
+          restore-keys: |
+            ${{ steps.cache-key.outputs.lock }}
+            ${{ steps.cache-key.outputs.toolchain }}
+      # The checkout gave every source a new mtime, which would make every cached workspace unit
+      # stale. Before any cargo command here: a source the manifest knows gets its recorded time back.
+      # Without a manifest (a clean run, a first run) every file keeps its checkout time.
+      - name: Restore the source file times
+        run: .github/scripts/source-times.py restore target.noindex/source-times.json
 
       - name: Resolve the dioxus version in Cargo.lock
         id: dx
@@ -211,8 +251,8 @@ jobs:
           version="$(awk '/^name = "dioxus"$/ { getline; gsub(/[^0-9.]/, ""); print; exit }' Cargo.lock)"
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
-      # rust-cache deletes binaries installed during the job from ~/.cargo/bin before it saves, so
-      # `dx` is never in its cache and every run compiled dioxus-cli. Cache the binary on its own.
+      # rust-cache deletes the binaries that were in ~/.cargo/bin before the job from what it saves,
+      # and its key does not change with the dx version. Cache `dx` on its own.
       - name: Restore dx
         id: dx-cache
         uses: actions/cache@v4
@@ -247,12 +287,22 @@ jobs:
           rm "$RUNNER_TEMP/cert.p12"
 
       - name: Package OpenThrottle.app and its DMG
+        id: package
         env:
+          BUILD_ONLY: ${{ inputs.build_only }}
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
           # The helper build leaves cargo's timing report in target.noindex/cargo-timings/.
           OT_CARGO_TIMINGS: "1"
         # Fails before anything is uploaded when the DMG would not be notarized.
-        run: cargo xtask package-dioxus --require-notarized
+        run: |
+          set -euo pipefail
+          if [[ "$BUILD_ONLY" == "true" ]]; then
+            # Log why each unit was compiled (`Dirty <crate>: …`). dx hides its cargo's output below
+            # its trace level, and an empty DIOXUS_LOG would hide the rest, so set both only here.
+            export CARGO_TERM_VERBOSE=true
+            export DIOXUS_LOG=error,dx=info,dx::build::context=trace
+          fi
+          cargo xtask package-dioxus --require-notarized
 
       # Each unit's compile time, to read a slow build by (docs/release.md, "Build timings").
       - name: Upload the cargo timing reports
@@ -346,17 +396,61 @@ jobs:
           # A Nightly: a prerelease, never "latest". promote.yml makes it Stable.
           gh release edit "$VERSION" --draft=false --prerelease --latest=false
 
-      # rust-cache saves all of target.noindex/ after the last step; keep the DMGs, app bundles and
-      # timing reports (uploaded above) out. With workspace crates cached it would also keep the
-      # linked ot-app, otd, ot and ot-mcp units (~200 MB, plan 01a2a19c), which every release relinks
-      # anyway: drop each desktop-release unit with a bin fingerprint.
+      # From here on, the build cache. Every run whose package step succeeded saves one, also when a
+      # later upload failed. Nothing below fails the run: the release is already out.
+      #
+      # Keep the DMGs, app bundles and timing reports (uploaded above) out, and the linked ot-app,
+      # otd, ot and ot-mcp (~200 MB, plan 01a2a19c), which every release relinks anyway: drop each
+      # release unit with a bin fingerprint and the profile dirs' own hard links to them.
       - name: Drop packaging output from the build cache
-        if: ${{ always() }}
+        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
+        continue-on-error: true
         run: |
           set -euo pipefail
           shopt -s nullglob
-          rm -rf target.noindex/package target.noindex/dx/*/bundle target.noindex/cargo-timings
-          for unit in target.noindex/{,*/}desktop-release/build/*/*/; do
-            bins=("$unit"fingerprint/bin-*)
-            if (( ${#bins[@]} )); then rm -rf "$unit"; fi
+          rm -rf target.noindex/package target.noindex/dx/ot-app target.noindex/cargo-timings
+          for profile in target.noindex/{,*/}{desktop,ios}-release/; do
+            [[ -d "$profile" ]] || continue
+            find "$profile" -maxdepth 1 -type f ! -name '.cargo*' -delete
+            for unit in "$profile"build/*/*/; do
+              bins=("$unit"fingerprint/bin-*)
+              if (( ${#bins[@]} )); then rm -rf "$unit"; fi
+            done
           done
+
+      # Cargo never deletes old units, so without this each entry would be larger than the last.
+      - name: Remove the build units cargo can no longer reuse
+        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
+        continue-on-error: true
+        run: |
+          cargo xtask sweep --min-age 0
+          du -sh target.noindex
+
+      - name: Record the source file times
+        id: source-times
+        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
+        continue-on-error: true
+        run: .github/scripts/source-times.py save target.noindex/source-times.json
+
+      # Only with times recorded for these very units: an older manifest beside them could date a
+      # source to before a unit that was built from something else.
+      - name: Save the build cache
+        if: ${{ !cancelled() && steps.source-times.outcome == 'success' }}
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: target.noindex
+          key: ${{ steps.cache-key.outputs.key }}
+
+      # One entry per ref and image, whatever its toolchain: they are about 2 GB each and the
+      # repository has 10 GB. A failed save is only a warning in the step above, so delete the older
+      # entries only once the new one is listed.
+      - name: Delete the build cache entries this one replaces
+        if: ${{ !cancelled() && steps.source-times.outcome == 'success' }}
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          IMAGE_PREFIX: ${{ steps.cache-key.outputs.image }}
+          KEY: ${{ steps.cache-key.outputs.key }}
+        run: .github/scripts/prune-build-cache.sh "$GITHUB_REF" "$IMAGE_PREFIX" "$KEY"

@@ -58,7 +58,8 @@ pub(crate) fn output(command: &mut Command) -> anyhow::Result<String> {
     String::from_utf8(out.stdout).context("command output was not UTF-8")
 }
 
-/// Variables `cargo run` sets to describe xtask itself, which no inner cargo should see.
+/// Variables `cargo run` sets to describe xtask itself, which no inner cargo should see, whether
+/// xtask starts it ([`cargo`]) or a tool xtask starts does (`dx`): [`strip_xtask_identity`].
 ///
 /// `CARGO_MANIFEST_DIR` is the one that bites: `ring`'s build script tracks it, so an inner
 /// cargo that inherits xtask's value rebuilds `ring` and everything above it whenever the last
@@ -85,13 +86,21 @@ const XTASK_IDENTITY_VARS: [&str; 16] = [
     "CARGO_PKG_VERSION_PRE",
 ];
 
-/// `cargo`, as the one running this xtask (respects `CARGO` from the toolchain), without the
-/// variables in [`XTASK_IDENTITY_VARS`]. Every cargo xtask starts goes through here.
-pub(crate) fn cargo() -> Command {
-    let mut command = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
+/// Start `command` without the variables in [`XTASK_IDENTITY_VARS`]. For [`cargo`], and for any
+/// other tool that runs cargo itself (`dx`): two builds of one target dir must agree on them.
+pub(crate) fn strip_xtask_identity(command: &mut Command) -> &mut Command {
     for name in XTASK_IDENTITY_VARS {
         command.env_remove(name);
     }
+    command
+}
+
+/// `cargo`, as the one running this xtask (respects `CARGO` from the toolchain), without the
+/// variables in [`XTASK_IDENTITY_VARS`]. Every cargo xtask starts itself goes through here; one
+/// started by another tool gets the same from [`strip_xtask_identity`].
+pub(crate) fn cargo() -> Command {
+    let mut command = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
+    strip_xtask_identity(&mut command);
     command
 }
 
@@ -144,7 +153,7 @@ fn write_sync_hooks(dir: &Path) -> anyhow::Result<()> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// A temp repo whose sync script removes dangling links (or fails when `fail` is set).
@@ -181,9 +190,8 @@ mod tests {
             .is_ok()
     }
 
-    #[test]
-    fn cargo_strips_xtask_identity_but_keeps_the_toolchain() {
-        let command = cargo();
+    /// Assert `command` starts without xtask's identity and with the toolchain's variables.
+    pub(crate) fn assert_strips_xtask_identity(command: &Command) {
         let removed: Vec<_> = command
             .get_envs()
             .filter(|(_, value)| value.is_none())
@@ -198,6 +206,11 @@ mod tests {
                 "{kept} must reach the inner cargo"
             );
         }
+    }
+
+    #[test]
+    fn cargo_strips_xtask_identity_but_keeps_the_toolchain() {
+        assert_strips_xtask_identity(&cargo());
     }
 
     #[test]

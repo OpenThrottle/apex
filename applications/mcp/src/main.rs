@@ -65,6 +65,7 @@ struct Args {
 }
 
 fn main() -> anyhow::Result<()> {
+    ot_client::version::stamp(option_env!("OT_VERSION"), option_env!("OT_TRACK"));
     let args = Args::parse();
     if args.render_visual {
         #[cfg(target_os = "macos")]
