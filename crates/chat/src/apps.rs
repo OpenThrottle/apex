@@ -11,6 +11,12 @@
 //! A stdio server is started as a child process; a remote server is reached over streamable HTTP
 //! with the instance's headers (an OAuth sign-in's bearer token among them), and its session is
 //! ended when the request is done.
+//!
+//! The chat's resolved set can lack a server the agent had: one the runner adds for a turn (the
+//! browser), one from the agent CLI's own configuration, or one since removed or turned off. That
+//! is [`AppError::UnknownServer`]. Resolving an app then answers "no app", whatever `ui://` URI
+//! the result names, since the user never asked for the lookup and there is no server to ask. An
+//! app's own tool call still fails with it, since there the user needs the reason.
 
 mod client;
 
@@ -31,6 +37,7 @@ use self::client::{APP_MIME_TYPE, Connection};
 /// Why an app could not be shown or a call could not be made.
 #[derive(Debug, thiserror::Error)]
 pub enum AppError {
+    /// The chat's set has no such server: no app when resolving, an error when calling a tool.
     #[error("no MCP server named {0} is on for this chat")]
     UnknownServer(String),
     /// The server is on but was left out of the chat's set; the message is the run's warning.
