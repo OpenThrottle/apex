@@ -3169,8 +3169,8 @@ pub trait OtApi {
     /// The call is named, never the server: the daemon starts the server the call's agent used
     /// (`mcp__<server>__<tool>`), as the chat's MCP set gives it (the instances on for the
     /// checkout's repository, plan c95247a4), and reads the resource the tool declares (`_meta.ui.resourceUri`) or the `ui://` URI its result
-    /// names. A server that is not on, was left out, or cannot be started, reached or read is
-    /// `APP_UNAVAILABLE`; an unknown
+    /// names. A server the chat's set does not have is null too, whatever its result names; one
+    /// that was left out, or cannot be started, reached or read, is `APP_UNAVAILABLE`; an unknown
     /// turn or call, or a built-in tool, is not found.
     #[method(name = "chat.app.resolve", param_kind = map)]
     async fn chat_app_resolve(
