@@ -778,6 +778,9 @@ pub enum Intent {
     },
     /// On settings › General: **Reset and ask** for otd's Screen Recording permission.
     AskForScreenRecording,
+    /// The window came to the front: read otd's permissions again if Settings › General shows them.
+    /// The user may have answered the macOS prompt or used System Settings meanwhile.
+    CheckPermissions,
     /// On settings: turn notifications about scheduled runs on or off (this device only).
     SetNotificationsEnabled {
         enabled: bool,
@@ -6406,6 +6409,7 @@ impl App {
             Intent::AskForScreenRecording => self
                 .settings
                 .update(settings::Event::ScreenRecordingAskTapped),
+            Intent::CheckPermissions => self.settings.update(settings::Event::WindowFocused),
             Intent::SetNotificationsEnabled { enabled } => {
                 self.change_notifications(settings::Event::NotifyEnabledTapped { enabled })
             }

@@ -356,6 +356,12 @@ fn set_process_path(path: &str) {
 fn main() -> anyhow::Result<()> {
     ot_api::version::stamp(option_env!("OT_VERSION"), option_env!("OT_TRACK"));
     let started = Instant::now();
+    // The status probe otd runs itself as: it answers before the arguments are even parsed, so
+    // it opens no database, socket or log.
+    if let Some(status) = ot_permissions::answer_probe(std::env::args_os().skip(1)) {
+        println!("{status}");
+        return Ok(());
+    }
     let mut args = Args::parse();
 
     let db = match args.db.take() {
@@ -477,6 +483,13 @@ async fn run(
         secrets: (args.secrets == "memory")
             .then(|| Arc::new(MemorySecretStore::new()) as Arc<dyn SecretStore>),
         path,
+        permissions: match std::env::current_exe() {
+            Ok(otd) => ot_permissions::from_otd(otd),
+            Err(error) => {
+                tracing::warn!(%error, "no path to otd's executable: a new Screen Recording grant may need a restart to be seen");
+                ot_permissions::system()
+            }
+        },
         machines_dir: ot_service::default_machines_dir(),
         textgen_default: if args.textgen == "off" {
             TextGenMode::Off

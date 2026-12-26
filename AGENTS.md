@@ -83,7 +83,7 @@ api ← file-index ← service       (a folder's paths for `@` mentions: gitigno
 api ← host ← service              (memory, CPU, load and disks of the daemon's machine, on sysinfo: `host.stats`, plan 01a2a1c2)
 api ← update ← service            (the updater: a track's release feed, a verified download; no install logic, plan 01a2a1c2)
 power ← service                    (wake the Mac for a scheduled run, keep it awake mid-run; macOS IOKit, plan 9be2c046)
-permissions ← {service, loop, cli} (Screen Recording status in otd; its fix text shared by the loop and `ot doctor`, plans 01a272da, 01a26879)
+permissions ← {service, loop, cli, daemon} (Screen Recording status in otd, read by running otd again; its fix text shared by the loop and `ot doctor`, plans 01a272da, 01a26879, 01a2b345)
 browser ← service                  (the dedicated browser profile: find a Chromium-family browser, own its one process, plan 01a25310)
 cookie-import ← service            (a one-time copy of sign-ins from the user's own browsers, plan 01a27bad)
 terminal ← service                 (a PTY shell with bounded scrollback for project actions, plan 69db36ec)

@@ -23,6 +23,11 @@ fn params(value: serde_json::Value) -> anyhow::Result<ObjectParams> {
 
 /// A Claude Code session of one prompt in `folder`, under `home/.claude/projects/p`.
 fn claude_session(home: &Path, folder: &Path, n: usize) -> anyhow::Result<()> {
+    claude_session_on(home, folder, n, "claude-opus-5")
+}
+
+/// [`claude_session`], recorded on `model`.
+fn claude_session_on(home: &Path, folder: &Path, n: usize, model: &str) -> anyhow::Result<()> {
     let dir = home.join(".claude/projects/p");
     std::fs::create_dir_all(&dir)?;
     let id = format!("00000000-0000-4000-8000-{n:012}");
@@ -30,7 +35,7 @@ fn claude_session(home: &Path, folder: &Path, n: usize) -> anyhow::Result<()> {
         json!({"type":"user","sessionId":id,"cwd":folder,"timestamp":"2026-08-24T05:53:40.000Z",
             "message":{"role":"user","content":format!("Question {n}")}}),
         json!({"type":"assistant","sessionId":id,"cwd":folder,"timestamp":"2026-08-24T05:53:41.000Z",
-            "message":{"model":"claude-opus-5","content":[{"type":"text","text":"An answer."}]}}),
+            "message":{"model":model,"content":[{"type":"text","text":"An answer."}]}}),
     ];
     let text = lines.map(|l| l.to_string()).join("\n");
     std::fs::write(dir.join(format!("{id}.jsonl")), text)?;
@@ -182,6 +187,32 @@ async fn start_imports_the_preselected_rows_and_reports_progress() -> anyhow::Re
             .any(|s| s.reason == "already imported" && s.sessions == 3)
     );
     assert_eq!(chats(&service).await?, 4);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_claude_model_is_stored_as_its_listed_family_or_as_recorded() -> anyhow::Result<()> {
+    let fixture = fixture(0)?;
+    claude_session_on(&fixture.home, &fixture.repo, 1, "claude-sonnet-5-5")?;
+    claude_session_on(&fixture.home, &fixture.repo, 2, "claude-haiku-5-5")?;
+    let (service, module) = open(&fixture, Duration::ZERO).await?;
+    module
+        .call::<_, SessionImportProgress>(
+            "sessionImport.start",
+            params(json!({"request": {"folders": [fixture.repo]}}))?,
+        )
+        .await?;
+    let done = wait_for(&module, |p| p.state != SessionImportState::Running).await?;
+    assert_eq!(done.imported, 2, "{done:?}");
+    let models: Vec<(String, String, String)> = sqlx::query_as(
+        "SELECT t.prompt, c.model, t.model FROM chats c JOIN chat_turns t ON t.chat_id = c.id
+         ORDER BY t.prompt",
+    )
+    .fetch_all(service.store().pool())
+    .await?;
+    let expected = [("Question 1", "sonnet"), ("Question 2", "claude-haiku-5-5")]
+        .map(|(prompt, model)| (prompt.to_owned(), model.to_owned(), model.to_owned()));
+    assert_eq!(models, expected);
     Ok(())
 }
 

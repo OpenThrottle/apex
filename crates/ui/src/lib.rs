@@ -121,7 +121,7 @@ pub use app_windows::{
 };
 pub use appearance::{AppearancePrefs, use_appearance};
 pub use browser_pane::browser_pane_has_focus;
-pub use commander::{check_dictation_model, toggle_commander};
+pub use commander::{check_dictation_model, check_permissions, toggle_commander};
 pub use connection_state::{
     ConnectionState, DaemonHost, report_daemon_lifecycle, report_daemon_replaced, send_intent,
     set_daemon_host, use_connection_state,

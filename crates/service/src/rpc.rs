@@ -805,20 +805,20 @@ impl Service {
         given: TurnSettings,
         fallback: Option<&Chat>,
     ) -> RpcResult<ChatSettings> {
-        // A model the chat used may be gone from a driver's list: a local model that was removed,
-        // or the model an imported session ran on that this driver does not offer under that id.
-        // Unless the caller names one, the turn runs on the default
-        // instead and says so, rather than being refused.
+        // An imported session's chat may hold the id its CLI recorded: the driver maps that to
+        // the one it lists. A model may also be gone from a driver's list: a local model that was
+        // removed, or one an imported session ran on that the driver does not offer. Unless the
+        // caller names one, the turn runs on the default instead and says so, rather than being
+        // refused.
         let carried = fallback.and_then(|chat| chat.model.clone());
-        let gone = given.model.is_none()
-            && !caps.models.is_empty()
-            && carried
-                .as_ref()
-                .is_some_and(|model| !caps.models.iter().any(|option| &option.id == model));
-        let (carried, replaced_model) = if gone {
-            (None, carried)
-        } else {
-            (carried, None)
+        let (carried, replaced_model) = match carried {
+            Some(saved) if given.model.is_none() && !caps.models.is_empty() => {
+                match self.drivers.listed_model(caps, &saved) {
+                    Some(listed) => (Some(listed), None),
+                    None => (None, Some(saved)),
+                }
+            }
+            carried => (carried, None),
         };
         // The setting seeds a new chat only: an existing one keeps its own mode.
         let default_access = match (given.access, fallback) {
@@ -1287,8 +1287,9 @@ impl Service {
 /// and tool it called, read from the stored call, never from the request.
 struct AppCall {
     cwd: std::path::PathBuf,
-    /// How the turn's agent started the server: the chat's resolved MCP set, as now.
-    spec: ServerSpec,
+    /// How the turn's agent started the server: the chat's resolved MCP set, as now. Why there is
+    /// none is kept typed, since an unknown server means "no app" to a resolve and fails a call.
+    spec: Result<ServerSpec, AppError>,
     server: String,
     tool: String,
     /// The `ui://` URI the call's result names, if it names one.
@@ -1361,10 +1362,9 @@ impl Service {
             .await
             .map_err(store_error)?;
         let prepared = self.mcp.prepare(&instances).await;
-        let spec = server_spec(&prepared, server).map_err(|err| app_error(server, &err))?;
         Ok(AppCall {
             cwd: checkout.path.into(),
-            spec,
+            spec: server_spec(&prepared, server),
             server: server.to_owned(),
             tool: tool.to_owned(),
             hint,
@@ -1699,7 +1699,7 @@ impl OtApiServer for Service {
         if matches!(self.caller, Caller::Anonymous) {
             return Err(ApiError::Forbidden("not authenticated".to_owned()).into());
         }
-        Ok(vec![self.screen_recording_status()])
+        Ok(vec![self.screen_recording_status().await?])
     }
 
     async fn permissions_request(&self, permission: Permission) -> RpcResult<PermissionStatus> {
@@ -5806,10 +5806,20 @@ impl OtApiServer for Service {
         call_id: String,
     ) -> RpcResult<Option<ChatAppResource>> {
         let call = self.app_call(chat_id, turn_id, &call_id).await?;
+        let spec = match &call.spec {
+            Ok(spec) => spec,
+            // The lookup is speculative: with no server to ask, nothing says the tool has an app.
+            // Not even a `ui://` hint, which may be any text the result carried.
+            Err(err @ AppError::UnknownServer(_)) => {
+                tracing::debug!(%chat_id, call_id, "no app for a tool call: {err}");
+                return Ok(None);
+            }
+            Err(err) => return Err(app_error(&call.server, err)),
+        };
         self.config
             .mcp_apps
             .resolve(
-                &call.spec,
+                spec,
                 &call.cwd,
                 &call.server,
                 &call.tool,
@@ -5868,9 +5878,13 @@ impl OtApiServer for Service {
             return invalid("an app names the tool it calls");
         }
         let call = self.app_call(chat_id, turn_id, &call_id).await?;
+        let spec = call
+            .spec
+            .as_ref()
+            .map_err(|err| app_error(&call.server, err))?;
         self.config
             .mcp_apps
-            .call_tool(&call.spec, &call.cwd, &tool, arguments.unwrap_or_default())
+            .call_tool(spec, &call.cwd, &tool, arguments.unwrap_or_default())
             .await
             .map_err(|err| app_error(&call.server, &err))
     }

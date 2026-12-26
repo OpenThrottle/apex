@@ -1,9 +1,17 @@
 //! The macOS privacy permissions `otd` needs for what its agents do (plan 01a272da): today only
 //! Screen Recording, which a `screenshot` task needs to capture the running app.
 //!
-//! [`Permissions`] is the whole surface. The status is read in `otd`'s own process
-//! (`CGPreflightScreenCaptureAccess`), because TCC treats `otd` as the responsible process for
-//! what its agents run, and looks the grant up under the app's bundle id ([`BUNDLE_ID`]).
+//! [`Permissions`] is the whole surface. TCC treats `otd` as the responsible process for what its
+//! agents run, and looks the grant up under the app's bundle id ([`BUNDLE_ID`]).
+//!
+//! # Why each read is a new process
+//!
+//! `otd` runs for weeks, and a process may go on getting the answer it got first from
+//! `CGPreflightScreenCaptureAccess`, so a grant made meanwhile would need an `otd` restart, which
+//! interrupts running loops and chats. So `otd` runs its own executable with [`PROBE_ARG`] for
+//! every read ([`from_otd`]): the child ([`answer_probe`]) is judged by `otd`'s grant like any
+//! other process it starts, prints the status and exits. If it cannot, `otd` asks in its own
+//! process and logs a warning (plan 01a2b345).
 //!
 //! # Why asking resets first
 //!
@@ -15,11 +23,15 @@
 //! `tccutil reset ScreenCapture <bundle id>` first. That loses nothing: an entry that does not
 //! match grants nothing.
 
+use std::ffi::OsString;
 use std::fmt;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 
 #[cfg(target_os = "macos")]
 mod mac;
+#[cfg(any(target_os = "macos", all(test, unix)))]
+mod probe;
 
 #[cfg(target_os = "macos")]
 pub use mac::MacPermissions;
@@ -33,6 +45,10 @@ pub const SCREEN_CAPTURE_SERVICE: &str = "ScreenCapture";
 /// Where the user switches Screen Recording on.
 pub const SCREEN_RECORDING_PANE: &str =
     "System Settings > Privacy & Security > Screen & System Audio Recording";
+
+/// The one argument that makes `otd` print its Screen Recording status and exit. Internal: not in
+/// `otd --help`.
+pub const PROBE_ARG: &str = "--screen-recording-status";
 
 /// The launchd label of `otd`'s login item, for `launchctl kickstart`.
 pub const OTD_LAUNCH_LABEL: &str = "ai.openthrottle.otd";
@@ -71,6 +87,24 @@ pub enum Status {
     NotApplicable,
 }
 
+impl Status {
+    /// The word a probe prints for it.
+    fn word(self) -> &'static str {
+        match self {
+            Self::Granted => "granted",
+            Self::NotGranted => "not-granted",
+            Self::NotApplicable => "not-applicable",
+        }
+    }
+
+    #[cfg(any(target_os = "macos", all(test, unix)))]
+    fn from_word(word: &str) -> Option<Self> {
+        [Self::Granted, Self::NotGranted, Self::NotApplicable]
+            .into_iter()
+            .find(|status| status.word() == word)
+    }
+}
+
 /// Why a reset or a request failed.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("{0}")]
@@ -78,7 +112,8 @@ pub struct PermissionError(pub String);
 
 /// `otd`'s privacy permissions.
 pub trait Permissions: Send + Sync + fmt::Debug {
-    /// Screen Recording as `otd` has it now. Never prompts.
+    /// Screen Recording as `otd` has it now. Never prompts. Blocks while a child process answers,
+    /// so call it off the async workers.
     fn screen_recording(&self) -> Status;
 
     /// Reset the app's Screen Recording entry, ask macOS for it (the prompt appears) and read the
@@ -91,17 +126,40 @@ pub trait Permissions: Send + Sync + fmt::Debug {
     fn reset_and_ask_screen_recording(&self) -> Result<Status, PermissionError>;
 }
 
-/// The platform's implementation: CoreGraphics on macOS, [`NoPermissions`] elsewhere.
+/// The platform's implementation: CoreGraphics on macOS, [`NoPermissions`] elsewhere. It asks in
+/// this process; `otd` uses [`from_otd`].
 #[must_use]
 pub fn system() -> Arc<dyn Permissions> {
     #[cfg(target_os = "macos")]
     {
-        Arc::new(MacPermissions)
+        Arc::new(MacPermissions::default())
     }
     #[cfg(not(target_os = "macos"))]
     {
         Arc::new(NoPermissions)
     }
+}
+
+/// [`system`], reading the status in a new process of `otd` (its executable) each time.
+#[must_use]
+pub fn from_otd(otd: PathBuf) -> Arc<dyn Permissions> {
+    #[cfg(target_os = "macos")]
+    {
+        Arc::new(MacPermissions::from_otd(otd))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        drop(otd);
+        system()
+    }
+}
+
+/// The child's half of [`from_otd`]: when `args` (without the program) is just [`PROBE_ARG`], the
+/// word to print before exiting. Call it before anything else `otd` does.
+#[must_use]
+pub fn answer_probe(args: impl IntoIterator<Item = OsString>) -> Option<&'static str> {
+    let mut args = args.into_iter();
+    (args.next()? == PROBE_ARG && args.next().is_none()).then(|| system().screen_recording().word())
 }
 
 /// Every other platform: nothing to grant.
@@ -193,6 +251,14 @@ mod tests {
         assert!(fix.contains("interrupts running loops and chats"), "{fix}");
         assert!(fix.contains("only clears the old entry"), "{fix}");
         assert!(fix.contains("launchctl kickstart -k gui/$(id -u)/ai.openthrottle.otd"));
+    }
+
+    #[test]
+    fn only_the_probe_argument_alone_is_answered() {
+        let ask = |args: &[&str]| answer_probe(args.iter().map(OsString::from));
+        assert_eq!(ask(&[]), None);
+        assert_eq!(ask(&["--resolve-path"]), None);
+        assert_eq!(ask(&[PROBE_ARG, "--resolve-path"]), None);
     }
 
     #[test]
