@@ -67,6 +67,9 @@ pub struct PullRequestRequest {
     /// ancestors are all the loop's own work or the base. A remote tip reachable from it is the
     /// loop's own earlier push. Final-gate fix re-squashes do not change it.
     pub own_history: String,
+    /// The heads earlier runs of the plan recorded, each with that run's pull request: a remote
+    /// tip among them is the loop's own, so refusing to overwrite it must say so.
+    pub recorded_heads: Vec<(String, Option<i64>)>,
     pub title: String,
     pub body: String,
 }
@@ -226,10 +229,26 @@ async fn push_branch(
         .await
         .map(drop);
     }
-    Err(ForgeError::Failed(format!(
-        "the branch on {remote} has commits the loop did not make ({short}); \
-         a person needs to merge or drop them"
-    )))
+    let recorded = request
+        .recorded_heads
+        .iter()
+        .filter(|(head, _)| *head == tip)
+        .map(|(_, number)| *number)
+        .max();
+    Err(ForgeError::Failed(match recorded {
+        Some(Some(number)) => format!(
+            "the branch on {remote} belongs to an earlier pull request (#{number}), whose head \
+             {short} this run's commits do not build on; they need a new branch"
+        ),
+        Some(None) => format!(
+            "the branch on {remote} holds a commit an earlier run of this plan made ({short}), \
+             which this run's commits do not build on; they need a new branch"
+        ),
+        None => format!(
+            "the branch on {remote} has commits the loop did not make ({short}); \
+             a person needs to merge or drop them"
+        ),
+    }))
 }
 
 /// Why a pull request could not be opened.
@@ -502,6 +521,7 @@ mod tests {
             draft: true,
             head_sha: git(&s.work, &["rev-parse", "HEAD"]),
             own_history: own_history.to_owned(),
+            recorded_heads: Vec::new(),
             title: "t".to_owned(),
             body: "b".to_owned(),
         }
@@ -588,6 +608,24 @@ mod tests {
         assert!(message.contains("a person needs to merge or drop them"));
         assert_eq!(remote_tip(&s), foreign);
         assert_ne!(rebuilt, foreign);
+    }
+
+    #[tokio::test]
+    async fn a_recorded_tip_is_refused_as_an_earlier_pull_requests() {
+        let s = setup();
+        let old = commit(&s.work, "b", "one");
+        push(&"git".into(), &request(&s, &old)).await.expect("push");
+        git(&s.work, &["reset", "--hard", "main"]);
+        let fresh = commit(&s.work, "c", "two");
+        let mut request = request(&s, &fresh);
+        request.recorded_heads = vec![(old.clone(), None), (old.clone(), Some(7))];
+        let message = push(&"git".into(), &request)
+            .await
+            .expect_err("refused")
+            .to_string();
+        assert!(message.contains("earlier pull request (#7)"), "{message}");
+        assert!(!message.contains("did not make"), "{message}");
+        assert_eq!(remote_tip(&s), old);
     }
 
     #[tokio::test]

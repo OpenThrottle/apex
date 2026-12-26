@@ -1693,6 +1693,63 @@ async fn a_rerun_ships_the_branch_a_failed_squash_left() -> anyhow::Result<()> {
     Ok(())
 }
 
+#[tokio::test]
+async fn a_refused_pull_request_is_noted_on_the_plan_until_a_rerun_opens_it() -> anyhow::Result<()>
+{
+    for written in [None, Some("Written by a person.")] {
+        let fx = Fixture::new().await?;
+        let plan = fx.plan("chore", None).await?;
+        if let Some(text) = written {
+            let patch = PlanPatch {
+                summary: Patch::Set(text.to_owned()),
+                ..PlanPatch::default()
+            };
+            fx.store.update_plan(plan, patch).await?;
+        }
+        let forge = Arc::new(FakeForge::new(None));
+        forge.refuse_open(Some("the push was refused"));
+        let run = || {
+            run_named(
+                &fx,
+                plan,
+                StartOptions::default(),
+                Namer::new("first-name"),
+                forge.clone(),
+            )
+        };
+
+        let first = run().await?;
+        assert_eq!(first.status, RunStatus::Failed, "{first:?}");
+        let branch = first.branch.clone().context("no branch")?;
+        let head = first.head_sha.clone().context("no head")?;
+        let noted = fx.store.get_plan(plan).await?.context("no plan")?;
+        let summary = noted.summary.context("no summary")?;
+        for part in ["Unshipped work", &branch, &head, "the push was refused"] {
+            assert!(summary.contains(part), "{part}: {summary}");
+        }
+        assert!(
+            summary.starts_with(written.unwrap_or("Unshipped work")),
+            "{summary}"
+        );
+        let tasks = fx.store.list_tasks(plan).await?;
+        assert!(
+            tasks.iter().all(|t| t.status == WorkStatus::Completed),
+            "{tasks:?}"
+        );
+
+        forge.refuse_open(None);
+        let second = run().await?;
+        assert_eq!(second.status, RunStatus::Completed, "{second:?}");
+        assert_eq!(fx.store.list_tasks(plan).await?, tasks, "a task was redone");
+        let shipped = fx.store.get_plan(plan).await?.context("no plan")?;
+        assert_eq!(shipped.summary.as_deref(), written);
+        let opened = forge.opened();
+        let body = &opened.first().context("no pull request")?.request.body;
+        assert!(!body.contains("Unshipped work"), "{body}");
+    }
+    Ok(())
+}
+
 /// A plan whose first run shipped a pull request that is still open.
 async fn plan_with_open_pull_request(
     fx: &Fixture,
@@ -1907,6 +1964,321 @@ async fn a_rerun_does_not_continue_a_merged_pull_requests_branch() -> anyhow::Re
 
     assert_ne!(c.branch.as_deref(), Some(x.as_str()), "{c:?}");
     assert_ne!(c.pr_number, Some(number), "{c:?}");
+    Ok(())
+}
+
+/// Plan 01a2941f's history: a plan's pull request merged, its branch left on the remote and
+/// deleted locally, and a task left for a rerun. Returns the plan, the forge, the branch and the
+/// merged pull request's number.
+async fn plan_with_a_merged_branch_left_on_the_remote(
+    fx: &Fixture,
+) -> anyhow::Result<(PlanId, Arc<FakeForge>, String, i64)> {
+    let repo = fx.root.join("repo");
+    let origin = fx.root.join("origin.git");
+    git(
+        &fx.root,
+        &["init", "-q", "--bare", &origin.to_string_lossy()],
+    )?;
+    git(
+        &repo,
+        &["remote", "add", "origin", &origin.to_string_lossy()],
+    )?;
+    git(&repo, &["push", "-q", "origin", "main"])?;
+    let forge = Arc::new(FakeForge::new(None));
+    let (plan, first) = plan_with_open_pull_request(fx, forge.clone()).await?;
+    let branch = first.branch.context("no branch")?;
+    let number = first.pr_number.context("no pull request")?;
+    git(&repo, &["push", "-q", "origin", &branch])?;
+    let checkout = first.checkout.context("no checkout")?;
+    git(&repo, &["worktree", "remove", "--force", &checkout])?;
+    git(&repo, &["branch", "-q", "-D", &branch])?;
+    forge.set_pull_request_state(number, ot_loop::PullRequestState::Merged);
+    Ok((plan, forge, branch, number))
+}
+
+#[tokio::test]
+async fn a_rerun_never_reuses_a_merged_branch_the_remote_still_has() -> anyhow::Result<()> {
+    let fx = Fixture::new().await?;
+    let (plan, forge, x, number) = plan_with_a_merged_branch_left_on_the_remote(&fx).await?;
+
+    // The generator repeats itself.
+    let second = run_named(
+        &fx,
+        plan,
+        StartOptions::default(),
+        Namer::new("first-name"),
+        forge.clone(),
+    )
+    .await?;
+
+    assert_eq!(second.status, RunStatus::Completed, "{second:?}");
+    assert_eq!(second.branch, Some(format!("{x}-2")));
+    assert_ne!(second.pr_number, Some(number), "{second:?}");
+    assert_eq!(forge.opened().len(), 2, "{:?}", forge.opened());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_rerun_skips_every_taken_name_with_no_text_generator() -> anyhow::Result<()> {
+    for naming in [BranchNaming::Generated, BranchNaming::StaticPrefix] {
+        let fx = Fixture::new().await?;
+        let repo = fx.root.join("repo");
+        fx.store
+            .set_worktree_settings(
+                SettingsScope::Global,
+                WorktreeSettingsPatch {
+                    branch_naming: Patch::Set(naming),
+                    ..WorktreeSettingsPatch::default()
+                },
+            )
+            .await?;
+        let plan = fx.plan("chore", None).await?;
+        let forge = Arc::new(FakeForge::new(None));
+        let first = run_during(&fx, plan, "", forge.clone()).await?;
+        let x = first.branch.context("no branch")?;
+        let number = first.pr_number.context("no pull request")?;
+        forge.set_pull_request_state(number, ot_loop::PullRequestState::Merged);
+        // A local branch takes a name too.
+        git(&repo, &["branch", &format!("{x}-2"), "main"])?;
+        fx.store.create_task(NewTask::new(plan, "Do more")).await?;
+
+        let second = run_during(&fx, plan, "", forge.clone()).await?;
+
+        assert_eq!(second.status, RunStatus::Completed, "{second:?}");
+        assert_eq!(second.branch, Some(format!("{x}-3")), "{naming:?}");
+        assert_ne!(second.pr_number, Some(number), "{second:?}");
+    }
+    Ok(())
+}
+
+/// The preflight check looks at the name the claim would use, not the merged branch's worktree.
+#[tokio::test]
+async fn a_merged_branchs_dirty_worktree_does_not_refuse_the_start() -> anyhow::Result<()> {
+    let fx = Fixture::new().await?;
+    let plan = fx.plan("chore", None).await?;
+    let forge = Arc::new(FakeForge::new(None));
+    let first = run_during(&fx, plan, "", forge.clone()).await?;
+    let x = first.branch.context("no branch")?;
+    let worktree = PathBuf::from(first.checkout.context("no checkout")?);
+    let number = first.pr_number.context("no pull request")?;
+    forge.set_pull_request_state(number, ot_loop::PullRequestState::Merged);
+    std::fs::write(worktree.join("wip.txt"), "uncommitted")?;
+    git(
+        &fx.root.join("repo"),
+        &["commit", "-q", "--allow-empty", "-m", "chore: move on"],
+    )?;
+    fx.store.create_task(NewTask::new(plan, "Do more")).await?;
+    let runner = PlanRunner::new(
+        fx.store.clone(),
+        RunnerConfig::new(fx.worktrees()),
+        Drivers::default(),
+        Arc::new(ForgeRegistry::fake_with(fx.store.clone(), forge.clone())),
+    );
+
+    assert_eq!(runner.worktree_refusal(plan, None).await, None);
+    let second = run_during(&fx, plan, "", forge).await?;
+
+    assert_eq!(second.status, RunStatus::Completed, "{second:?}");
+    assert_eq!(second.branch, Some(format!("{x}-2")));
+    Ok(())
+}
+
+/// A branch the run names is used as it is, though the remote and a local branch have it. Only
+/// when it is the merged pull request's does the run ship from another name.
+#[tokio::test]
+async fn a_named_branch_that_exists_is_renamed_only_once_its_pull_request_merged()
+-> anyhow::Result<()> {
+    use ot_loop::PullRequestState::{Merged, Open};
+    for (state, suffix) in [(Open, ""), (Merged, "-2")] {
+        let fx = Fixture::new().await?;
+        let (plan, forge, x, number) = plan_with_a_merged_branch_left_on_the_remote(&fx).await?;
+        forge.set_pull_request_state(number, state);
+        git(&fx.root.join("repo"), &["branch", &x, "main"])?;
+        let options = StartOptions {
+            branch: Some(x.clone()),
+            ..StartOptions::default()
+        };
+
+        let second = run_named(&fx, plan, options, Namer::new("unused"), forge).await?;
+
+        assert_eq!(second.branch, Some(format!("{x}{suffix}")), "{second:?}");
+    }
+    Ok(())
+}
+
+/// Plan 01a2941f's run 01a2a8f5: a merged pull request's branch still on the remote, and a
+/// failed run's unshipped commits on a local branch of the same name, cut fresh from the base.
+/// Returns the plan, the forge, the branch, the merged number and the remote's tip.
+async fn plan_stuck_on_a_merged_branch(
+    fx: &Fixture,
+) -> anyhow::Result<(PlanId, Arc<FakeForge>, String, i64, String)> {
+    let (plan, forge, x, number) = plan_with_a_merged_branch_left_on_the_remote(fx).await?;
+    let remote_tip = git_out(&fx.root.join("origin.git"), &["rev-parse", &x])?;
+    let options = StartOptions {
+        branch: Some(x.clone()),
+        ..StartOptions::default()
+    };
+    let failed = run_failing_at_the_squash(fx, plan, options).await?;
+    ensure!(failed.branch.as_deref() == Some(x.as_str()), "{failed:?}");
+    ensure!(failed.pr_number.is_none(), "{failed:?}");
+    Ok((plan, forge, x, number, remote_tip))
+}
+
+#[tokio::test]
+async fn a_rerun_ships_unshipped_work_from_a_new_name_past_a_merged_branch() -> anyhow::Result<()> {
+    let fx = Fixture::new().await?;
+    let (plan, forge, x, number, remote_tip) = plan_stuck_on_a_merged_branch(&fx).await?;
+    let repo = fx.root.join("repo");
+
+    let rerun = run_named(
+        &fx,
+        plan,
+        StartOptions::default(),
+        Namer::new("unused"),
+        forge.clone(),
+    )
+    .await?;
+
+    let new = format!("{x}-2");
+    assert_eq!(rerun.status, RunStatus::Completed, "{rerun:?}");
+    assert_eq!(rerun.branch.as_deref(), Some(new.as_str()));
+    assert_ne!(rerun.pr_number, Some(number), "{rerun:?}");
+    let opened = forge.opened();
+    let pr = opened
+        .iter()
+        .find(|pr| Some(pr.number) == rerun.pr_number)
+        .context("no new pull request")?;
+    assert_eq!(pr.request.branch, new);
+    assert_eq!(
+        git_out(&repo, &["diff", "--name-only", "main", &new])?,
+        "work.txt"
+    );
+    assert_eq!(
+        git_out(&fx.root.join("origin.git"), &["rev-parse", &x])?,
+        remote_tip
+    );
+    // The old name is gone locally, so no later run takes its commits for unshipped again.
+    assert_eq!(git_out(&repo, &["branch", "--list", &x])?, "");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_rerun_stuck_on_a_branch_fails_naming_the_unreadable_pull_request() -> anyhow::Result<()>
+{
+    let fx = Fixture::new().await?;
+    let (plan, forge, x, number, _tip) = plan_stuck_on_a_merged_branch(&fx).await?;
+    forge.fail_pull_request(number, "boom");
+
+    let rerun = run_named(
+        &fx,
+        plan,
+        StartOptions::default(),
+        Namer::new("unused"),
+        forge,
+    )
+    .await?;
+
+    assert_eq!(rerun.status, RunStatus::Failed, "{rerun:?}");
+    let reason = rerun.settled_reason.unwrap_or_default();
+    assert!(reason.contains(&format!("#{number}")), "{reason}");
+    assert!(!git_out(&fx.root.join("repo"), &["branch", "--list", &x])?.is_empty());
+    Ok(())
+}
+
+/// The remote's tip is not a head any run recorded: it may be a person's, so nothing moves (the
+/// push then refuses it, see `a_foreign_commit_is_refused_with_its_sha`).
+#[tokio::test]
+async fn an_unrecorded_remote_tip_does_not_move_the_branch() -> anyhow::Result<()> {
+    let fx = Fixture::new().await?;
+    let (plan, forge, x, _number, _tip) = plan_stuck_on_a_merged_branch(&fx).await?;
+    let repo = fx.root.join("repo");
+    let theirs = git_out(
+        &repo,
+        &[
+            "-c",
+            "user.name=p",
+            "-c",
+            "user.email=p@p",
+            "commit-tree",
+            "main^{tree}",
+            "-p",
+            "main",
+            "-m",
+            "fix: by a person",
+        ],
+    )?;
+    git(
+        &repo,
+        &[
+            "push",
+            "-q",
+            "-f",
+            "origin",
+            &format!("{theirs}:refs/heads/{x}"),
+        ],
+    )?;
+
+    let rerun = run_named(
+        &fx,
+        plan,
+        StartOptions::default(),
+        Namer::new("unused"),
+        forge,
+    )
+    .await?;
+
+    assert_eq!(rerun.branch.as_deref(), Some(x.as_str()), "{rerun:?}");
+    Ok(())
+}
+
+/// The base moves during the run: it follows at finish only when the branch's earlier pull
+/// request is no longer open.
+#[tokio::test]
+async fn only_an_open_pull_request_holds_the_base_at_finish() -> anyhow::Result<()> {
+    use ot_loop::PullRequestState::{Closed, Merged, Open};
+    for state in [Open, Merged, Closed] {
+        let fx = Fixture::new().await?;
+        let forge = Arc::new(FakeForge::new(None));
+        let (plan, first) = plan_with_open_pull_request(&fx, forge.clone()).await?;
+        forge.set_pull_request_state(first.pr_number.context("no pull request")?, state);
+        let repo = fx.root.join("repo");
+        let during: &'static str = Box::leak(
+            format!(
+                "git -C '{}' -c user.name=t -c user.email=t@t commit -q --allow-empty \
+                 -m 'chore: main moved'; echo more > more.txt",
+                repo.display()
+            )
+            .into_boxed_str(),
+        );
+        let options = StartOptions {
+            driver: Some("codex".to_owned()),
+            branch: first.branch.clone(),
+            ..StartOptions::default()
+        };
+        let run = PlanRuns::new(fx.store.clone(), fx.jobs.clone())
+            .start(plan, options)
+            .await?;
+        let lease = fx.jobs.claim("test").await?.context("nothing to claim")?;
+        let runner = PlanRunner::new(
+            fx.store.clone(),
+            RunnerConfig::new(fx.worktrees()),
+            Drivers::default().with("codex", Fake::codex_during(during)),
+            Arc::new(ForgeRegistry::fake_with(fx.store.clone(), forge)),
+        )
+        .with_account_resolver(AccountResolver::fixed(AgentAccount::unattributed(
+            UnattributedReason::Unsupported,
+        )));
+        let _ = runner.handle(lease.job, CancellationToken::new()).await;
+        let second = fx.store.get_run(run.id).await?.context("run gone")?;
+
+        assert_eq!(second.status, RunStatus::Completed, "{state:?} {second:?}");
+        let main = git_out(&repo, &["rev-parse", "main"])?;
+        assert_eq!(
+            second.base_sha.as_deref() == Some(main.as_str()),
+            state != Open,
+            "{state:?} {second:?}"
+        );
+    }
     Ok(())
 }
 

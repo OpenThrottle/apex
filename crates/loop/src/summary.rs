@@ -4,6 +4,55 @@
 
 use std::path::Path;
 
+/// The first line of [`unshipped_note`].
+const UNSHIPPED: &str = "Unshipped work: committed, but no pull request was opened (OT Loop).";
+/// What each further line of the note starts with.
+const UNSHIPPED_FIELDS: [&str; 4] = ["- Branch: ", "- Commit: ", "- Worktree: ", "- Reason: "];
+/// The longest refusal the note quotes; the run's own reason has all of it.
+const UNSHIPPED_REASON: usize = 600;
+
+/// What a plan's summary says of a run whose pull request could not be opened.
+pub(crate) fn unshipped_note(branch: &str, head: &str, worktree: &Path, reason: &str) -> String {
+    let values = [
+        branch.to_owned(),
+        head.to_owned(),
+        worktree.display().to_string(),
+        // One line each, so [`without_unshipped_note`] can find where the note ends.
+        reason
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .chars()
+            .take(UNSHIPPED_REASON)
+            .collect(),
+    ];
+    let mut note = UNSHIPPED.to_owned();
+    for (field, value) in UNSHIPPED_FIELDS.iter().zip(values) {
+        note.push('\n');
+        note.push_str(field);
+        note.push_str(&value);
+    }
+    note
+}
+
+/// A plan's summary without [`unshipped_note`]: what a person (or anyone else) wrote.
+pub(crate) fn without_unshipped_note(summary: &str) -> String {
+    let mut in_note = false;
+    let kept: Vec<&str> = summary
+        .lines()
+        .filter(|line| {
+            let line = line.trim_end();
+            in_note = line == UNSHIPPED
+                || (in_note
+                    && UNSHIPPED_FIELDS
+                        .iter()
+                        .any(|f| line.starts_with(f.trim_end())));
+            !in_note
+        })
+        .collect();
+    kept.join("\n").trim().to_owned()
+}
+
 /// `text` with every link into `root` made relative to it: `{root}/src/x.rs` and
 /// `file://{root}/src/x.rs` become `src/x.rs`, and `root` alone becomes `.`. A longer name that
 /// merely starts with `root` (`{root}-old/x`) is left alone.
@@ -142,6 +191,18 @@ mod tests {
     use super::*;
 
     const ROOT: &str = "/Users/me/.openthrottle/worktrees/acme/apex/plan-x";
+
+    #[test]
+    fn the_unshipped_note_comes_off_and_leaves_the_rest() {
+        let note = unshipped_note("ot/x", "abc", Path::new("/w"), "refused:\n\nby origin");
+        assert!(note.ends_with("- Reason: refused: by origin"), "{note}");
+        assert_eq!(without_unshipped_note(&note), "");
+        let written = format!("Mine.\n\n{note}\n- A list of mine");
+        assert_eq!(
+            without_unshipped_note(&written),
+            "Mine.\n\n- A list of mine"
+        );
+    }
 
     #[test]
     fn plain_paths_become_repo_relative() {
