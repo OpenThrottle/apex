@@ -152,9 +152,11 @@ jobs:
     # applications/app/assets/AppIcon.compiled/ there (cargo xtask app-icon). Intel images are no
     # fallback: the DMG is built for the runner's architecture.
     runs-on: ${{ inputs.runner || 'macos-26' }}
-    # Measured 2026-12-23 with the target.noindex cache: the first run took 81 min (package 67, with 12 min
-    # building dx), the next two 55 and 59 min (package 53 and 58). Warm is not yet near the 20 min goal:
-    # the helper build still recompiles ot-ui, ot and otd. The 120 min limit leaves room for a cold run.
+    # Measured 2026-12-26 on macos-26 (build-only runs, plan 01a2a953): 59 min with no build cache
+    # (package 57), 28 min with a full one and no source change (package 26: dx bundle 7, helpers 17).
+    # Then only ot-app, otd, ot and ot-mcp compile. A change low in the workspace adds its dependents;
+    # one in crates/service is estimated at 37 min, not measured. The 120 min limit leaves room for a
+    # cold run that also builds dx (12 min) and for a slow runner: times vary by about 40 %.
     timeout-minutes: 120
     permissions:
       contents: write

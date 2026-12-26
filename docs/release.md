@@ -126,7 +126,9 @@ v1 shares stay.
   cancel-in-progress: false }`. The running release is never cancelled, so no draft is left half
   filled. GitHub keeps only the newest waiting run and cancels older waiting ones, so the newest
   merge wins and the ones it replaced get no release of their own (their changes ship in it). A
-  release takes about 55 minutes (measured 2026-12-23, warm cache), so expect it to trail the merge.
+  release's build takes about 28 minutes when the build cache is current and no library crate changed,
+  longer when one did, and about an hour without a cache (build-only runs on macos-26, 2026-12-26), so
+  expect it to trail the merge. See *Build timings* for the parts.
 - **A minor or major release:** push the tag by hand, from the commit to release.
 
   ```bash
@@ -217,6 +219,18 @@ gh run download <run id> -n cargo-timings-<run id>-1 -D /tmp/timings && open /tm
 
 `dx bundle`'s own build is not in it. Locally, `OT_CARGO_TIMINGS=1 cargo xtask package-dioxus` does
 the same, into `target.noindex/cargo-timings/`.
+
+Measured on macos-26 with build-only runs on 2026-12-26 (plan 01a2a953), against 41 to 53 min for a warm
+release before it:
+
+| Run | macos job | Package step | dx bundle | Helper build | Units compiled (dx / helpers) |
+| --- | --- | --- | --- | --- | --- |
+| 51991149934, no build cache | 58m48 | 57m27 | 20m00 | 32m16 | everything |
+| 52000658663, same commit, new version | 27m34 | 25m32 | 7m12 | 16m50 | 1 (`ot-app`) / 3 (`otd`, `ot`, `ot-mcp`) |
+
+The four binaries compile on every run: the cache leaves them out, since each carries the version. `gh run
+view --log` can drop lines from these long logs; read the whole log with
+`gh api --allow-escape-sequences repos/{owner}/{repo}/actions/jobs/<job id>/logs`.
 
 ### When no macOS runner is free
 
