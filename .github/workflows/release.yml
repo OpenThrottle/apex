@@ -341,11 +341,18 @@ jobs:
         if: ${{ needs.version.outputs.publish == 'true' }}
         env:
           GH_TOKEN: ${{ github.token }}
+          # The last upload runs outside the checkout, where gh cannot read the repository from git.
+          GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
           dmg="$(ls target.noindex/package/dioxus-macos/*.dmg)"
-          # Reuse a draft a failed run left; --target makes the tag point at the built commit.
-          gh release view "$VERSION" >/dev/null 2>&1 || gh release create "$VERSION" --draft --prerelease --target "$GITHUB_SHA" --title "$VERSION" --generate-notes
+          # Reuse a draft a failed run left; --target makes the tag point at the built commit, also
+          # when the draft was made for an older one.
+          if gh release view "$VERSION" >/dev/null 2>&1; then
+            gh release edit "$VERSION" --target "$GITHUB_SHA"
+          else
+            gh release create "$VERSION" --draft --prerelease --target "$GITHUB_SHA" --title "$VERSION" --generate-notes
+          fi
           # An unversioned copy, so releases/latest/download/OpenThrottle-macos-arm64.dmg resolves for the
           # website. The Homebrew cask reads the versioned asset.
           latest="$RUNNER_TEMP/OpenThrottle-macos-arm64.dmg"
