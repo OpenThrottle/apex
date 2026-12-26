@@ -1287,8 +1287,9 @@ impl Service {
 /// and tool it called, read from the stored call, never from the request.
 struct AppCall {
     cwd: std::path::PathBuf,
-    /// How the turn's agent started the server: the chat's resolved MCP set, as now.
-    spec: ServerSpec,
+    /// How the turn's agent started the server: the chat's resolved MCP set, as now. Why there is
+    /// none is kept typed, since an unknown server means "no app" to a resolve and fails a call.
+    spec: Result<ServerSpec, AppError>,
     server: String,
     tool: String,
     /// The `ui://` URI the call's result names, if it names one.
@@ -1361,10 +1362,9 @@ impl Service {
             .await
             .map_err(store_error)?;
         let prepared = self.mcp.prepare(&instances).await;
-        let spec = server_spec(&prepared, server).map_err(|err| app_error(server, &err))?;
         Ok(AppCall {
             cwd: checkout.path.into(),
-            spec,
+            spec: server_spec(&prepared, server),
             server: server.to_owned(),
             tool: tool.to_owned(),
             hint,
@@ -5806,10 +5806,20 @@ impl OtApiServer for Service {
         call_id: String,
     ) -> RpcResult<Option<ChatAppResource>> {
         let call = self.app_call(chat_id, turn_id, &call_id).await?;
+        let spec = match &call.spec {
+            Ok(spec) => spec,
+            // The lookup is speculative: with no server to ask, nothing says the tool has an app.
+            // Not even a `ui://` hint, which may be any text the result carried.
+            Err(err @ AppError::UnknownServer(_)) => {
+                tracing::debug!(%chat_id, call_id, "no app for a tool call: {err}");
+                return Ok(None);
+            }
+            Err(err) => return Err(app_error(&call.server, err)),
+        };
         self.config
             .mcp_apps
             .resolve(
-                &call.spec,
+                spec,
                 &call.cwd,
                 &call.server,
                 &call.tool,
@@ -5868,9 +5878,13 @@ impl OtApiServer for Service {
             return invalid("an app names the tool it calls");
         }
         let call = self.app_call(chat_id, turn_id, &call_id).await?;
+        let spec = call
+            .spec
+            .as_ref()
+            .map_err(|err| app_error(&call.server, err))?;
         self.config
             .mcp_apps
-            .call_tool(&call.spec, &call.cwd, &tool, arguments.unwrap_or_default())
+            .call_tool(spec, &call.cwd, &tool, arguments.unwrap_or_default())
             .await
             .map_err(|err| app_error(&call.server, &err))
     }
