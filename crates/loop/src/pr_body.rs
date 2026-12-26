@@ -4,6 +4,7 @@
 //! and `## Decided without you` from each task's caveats. Screenshots are named as recorded
 //! locally; they are never uploaded.
 
+use crate::summary::without_unshipped_note;
 use std::fmt::Write as _;
 
 use ot_store::domain::{
@@ -29,11 +30,10 @@ const NOT_REPORTED: &str = "the agent did not report";
 /// then the titles of the tasks the pull request ships.
 pub(crate) fn fallback_summary(plan: &Plan, tasks: &[BodyTask]) -> String {
     let mut summary = String::new();
-    if let Some(text) = plan.summary.as_deref().map(str::trim)
-        && !text.is_empty()
-    {
-        summary.push_str(text);
-    }
+    // Not the note of an earlier run's refused push: this pull request ships that work.
+    summary.push_str(&without_unshipped_note(
+        plan.summary.as_deref().unwrap_or_default(),
+    ));
     if !tasks.is_empty() {
         if !summary.is_empty() {
             summary.push_str("\n\n");

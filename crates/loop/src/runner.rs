@@ -119,8 +119,8 @@ use crate::summary;
 use crate::task_usage::{self, AttemptSlot};
 use crate::timing::{self, Stage, Timings};
 use crate::unshipped::{
-    OpenPullRequestBranch, UnshippedBranch, UnshippedError, newest_unshipped,
-    open_pull_request_branch, pushed_branch,
+    OpenPullRequestBranch, UnshippedBranch, UnshippedError, free_branch, newest_unshipped,
+    open_pull_request_branch, pushed_branch, spent_pull_request,
 };
 use crate::worktree::{self, Committed, Workspace};
 use crate::{PLAN_RUN, PlanRunPayload, RunOverrides, STUB_DRIVER, StubPlanRunner};
@@ -2063,12 +2063,16 @@ impl Inner {
         {
             return Ok(None);
         }
-        let branch = branch_for(
+        let mut branch = branch_for(
             named,
             &plan.title,
             &plan.id.to_string(),
             &settings.branch_prefix,
         );
+        if named.is_none() {
+            // The name [`Self::workspace`] would take.
+            branch = free_branch(&self.git, &primary, &forge.remote, &branch, cancel).await?;
+        }
         let home = std::env::var_os("HOME").map(PathBuf::from);
         let root = match settings.location.as_deref().map(str::trim) {
             Some(location) if !location.is_empty() => {
@@ -2203,23 +2207,29 @@ impl Inner {
             )
             .await?
         };
-        let mut branch = match (&open_pr, &unshipped) {
-            (Some(open), _) => open.branch.clone(),
-            (None, Some(unshipped)) => unshipped.branch.clone(),
-            (None, None) => {
-                let pushed = if explicit_branch {
-                    None
-                } else {
-                    self.pushed_branch_name(plan, Some(run.id), &forge, &primary, cancel)
-                        .await?
-                };
-                let generated = match (pushed, settings.branch_naming) {
-                    (Some(pushed), _) => Some(pushed),
-                    (None, BranchNaming::Generated) => {
+        let pushed = if explicit_branch || open_pr.is_some() || unshipped.is_some() {
+            None
+        } else {
+            self.pushed_branch_name(plan, Some(run.id), &forge, &primary, cancel)
+                .await?
+        };
+        let continued = open_pr
+            .as_ref()
+            .map(|o| o.branch.clone())
+            .or_else(|| unshipped.as_ref().map(|u| u.branch.clone()))
+            .or(pushed);
+        // Only a new name must be free: a branch the run names (asked for, or recorded by an
+        // earlier attempt) and one it continues are used as they are.
+        let new_name = !explicit_branch && continued.is_none();
+        let mut branch = match continued {
+            Some(continued) => continued,
+            None => {
+                let generated = match settings.branch_naming {
+                    BranchNaming::Generated => {
                         self.generated_branch(run, plan, &settings.branch_prefix)
                             .await
                     }
-                    (None, BranchNaming::StaticPrefix) => None,
+                    BranchNaming::StaticPrefix => None,
                 };
                 generated.unwrap_or_else(|| branch_name(run, plan, &settings.branch_prefix))
             }
@@ -2229,6 +2239,9 @@ impl Inner {
         }
         if !ot_git::valid_branch(&self.git, &primary, &branch, cancel).await? {
             return Err(Stop::Fail(format!("{branch:?} is not a valid branch name")));
+        }
+        if new_name {
+            branch = free_branch(&self.git, &primary, &forge.remote, &branch, cancel).await?;
         }
         if requested.is_some_and(|on| on == branch) {
             return Err(Stop::Fail(format!(
@@ -5183,6 +5196,7 @@ impl Inner {
                 // Tasks the run checked can report caveats even when nothing changed.
                 let tasks = self.body_tasks(ctx, &[]).await?;
                 self.write_caveats(ctx, &tasks).await;
+                self.note_unshipped(ctx.plan.id, None).await?;
                 self.complete_plan(ctx).await?;
                 self.settle(ctx, RunStatus::Completed, None, None, "no changes to ship")
                     .await?;
@@ -5354,6 +5368,10 @@ impl Inner {
                 return Ok(());
             }
         };
+        // Before anything is pushed. A run with nothing to ship keeps its branch as it is.
+        if !owned.commits(&self.git, ctx.cancel).await?.is_empty() {
+            self.leave_spent_branch(ctx, &mut owned).await?;
+        }
         let ws = &owned;
         let git = &self.git;
         let commits = ws.commits(git, ctx.cancel).await?;
@@ -5501,6 +5519,13 @@ impl Inner {
             draft: true,
             head_sha: head.clone(),
             own_history,
+            recorded_heads: self
+                .store
+                .list_runs(ctx.run.plan_id)
+                .await?
+                .into_iter()
+                .filter_map(|run| Some((run.head_sha?, run.pr_number)))
+                .collect(),
             title,
             body,
         };
@@ -5540,6 +5565,7 @@ impl Inner {
                         ),
                     )
                     .await;
+                self.note_unshipped(ctx.plan.id, None).await?;
                 if red_gate.is_none() && reported.is_none() {
                     self.complete_plan(ctx).await?;
                 }
@@ -5561,12 +5587,73 @@ impl Inner {
             Err(ForgeError::Cancelled) => Err(Stop::LeaseLost),
             Err(ForgeError::Failed(why)) => {
                 let reason = format!("could not open the pull request: {why}");
+                // The tasks stay as they are: their work is committed, only not shipped.
+                let note = summary::unshipped_note(&ws.branch, &head, &ws.path, &reason);
+                self.note_unshipped(ctx.plan.id, Some(&note)).await?;
                 self.settle(ctx, RunStatus::Failed, Some(&head), None, &failed(reason))
                     .await?;
                 self.flag_trust(ctx, &tasks).await;
                 Ok(())
             }
         }
+    }
+
+    /// Before the push: when the remote's branch of this name is the head of one of the plan's
+    /// merged or closed pull requests ([`spent_pull_request`]), move the run's commits to a free
+    /// name and ship from there. The remote branch is left as it is. This also unsticks a plan
+    /// whose earlier run committed on such a name and was refused the push.
+    async fn leave_spent_branch(&self, ctx: &Ctx<'_>, ws: &mut Workspace) -> Result<(), Stop> {
+        let git = &self.git;
+        let spent = spent_pull_request(
+            &self.store,
+            git,
+            ws.forge.forge.as_ref(),
+            &ws.primary,
+            &ws.forge.remote,
+            ctx.run.plan_id,
+            &ws.branch,
+            ctx.cancel,
+        )
+        .await?;
+        let Some(number) = spent else {
+            return Ok(());
+        };
+        let old = ws.branch.clone();
+        let locked = ot_git::lock_repository(&ws.primary, ctx.cancel).await?;
+        let new = free_branch(git, &ws.primary, &ws.forge.remote, &old, ctx.cancel).await?;
+        // The new name first, and recorded before the old one goes: stopped anywhere in
+        // between, the commits are still under a name a run row has.
+        git.run(&ws.path, &["branch", &new, &old], ctx.cancel)
+            .await?;
+        self.store.set_run_branch(ctx.run.id, &new).await?;
+        // Renames the old branch onto its copy, taking the worktree's HEAD with it.
+        git.run(&ws.path, &["branch", "-M", &old, &new], ctx.cancel)
+            .await?;
+        let (repository, _) = self.repository(&ctx.plan).await?;
+        self.store
+            .register_checkout(NewCheckout {
+                repository_id: repository.id,
+                kind: CheckoutKind::Worktree,
+                path: ws.path.to_string_lossy().into_owned(),
+                branch: Some(new.clone()),
+                display_name: None,
+                foreign_skill_injection_enabled: false,
+                managed: true,
+            })
+            .await?;
+        drop(locked);
+        ctx.out
+            .line(
+                None,
+                &format!(
+                    "[loop] {}/{old} belongs to pull request #{number}, which is no longer open: \
+                     moved the branch's commits to {new}",
+                    ws.forge.remote
+                ),
+            )
+            .await;
+        ws.branch = new;
+        Ok(())
     }
 
     /// At finish, before the squash: fetch the base branch and rebase the branch onto its tip
@@ -5580,27 +5667,40 @@ impl Inner {
         ws: &mut Workspace,
     ) -> Result<FinishRefresh, Stop> {
         let git = &self.git;
-        // A branch an earlier run already opened a pull request from has pushed commits, and the
-        // loop pushes without force: it keeps the base it has. `/rebase` moves it.
-        let pushed = self
-            .store
-            .list_runs(ctx.run.plan_id)
-            .await?
-            .iter()
-            .find(|r| {
-                r.id != ctx.run.id
-                    && r.pr_number.is_some()
-                    && r.branch.as_deref() == Some(ws.branch.as_str())
-            })
-            .map(|r| (r.id, r.pr_number));
-        if let Some((run_id, Some(number))) = pushed {
+        // A branch with an open pull request has pushed commits, and the loop pushes without
+        // force: it keeps the base it has. `/rebase` moves it. A merged or closed one holds
+        // nothing.
+        let runs = self.store.list_runs(ctx.run.plan_id).await?;
+        let mut asked = Vec::new();
+        for run in &runs {
+            let Some(number) = run.pr_number else {
+                continue;
+            };
+            if run.id == ctx.run.id
+                || run.branch.as_deref() != Some(ws.branch.as_str())
+                || asked.contains(&number)
+            {
+                continue;
+            }
+            asked.push(number);
+            let pull = ws
+                .forge
+                .forge
+                .pull_request(&ws.primary, number, ctx.cancel)
+                .await
+                .map_err(|source| Stop::from(UnshippedError::Forge { number, source }))?;
+            if pull.state != PullRequestState::Open {
+                continue;
+            }
             ctx.out
                 .line(
                     None,
                     &format!(
-                        "[loop] kept the base {} ({}): run {run_id} already pushed this branch to                          PR #{number}, and a rebase would need a force push",
+                        "[loop] kept the base {} ({}): run {} already pushed this branch to PR \
+                         #{number}, which is open, and a rebase would need a force push",
                         ws.base,
-                        short(&ws.base_sha)
+                        short(&ws.base_sha),
+                        run.id
                     ),
                 )
                 .await;
@@ -6226,6 +6326,37 @@ impl Inner {
             marked ready"
                 .to_owned(),
         )
+    }
+
+    /// Set the plan's note of unshipped work, or with `None` take it off. The note sits below
+    /// whatever else the summary says, which is kept.
+    async fn note_unshipped(
+        &self,
+        plan_id: ot_store::domain::PlanId,
+        note: Option<&str>,
+    ) -> Result<(), StoreError> {
+        let Some(plan) = self.store.get_plan(plan_id).await? else {
+            return Ok(());
+        };
+        let current = plan.summary.unwrap_or_default();
+        let kept = summary::without_unshipped_note(&current);
+        let next = match note {
+            Some(note) if kept.is_empty() => note.to_owned(),
+            Some(note) => format!("{kept}\n\n{note}"),
+            // No note to take off: leave the summary exactly as written.
+            None if kept == current.trim() => return Ok(()),
+            None => kept,
+        };
+        let patch = PlanPatch {
+            summary: if next.is_empty() {
+                Patch::Clear
+            } else {
+                Patch::Set(next)
+            },
+            ..PlanPatch::default()
+        };
+        self.store.update_plan(plan_id, patch).await?;
+        Ok(())
     }
 
     /// Mark the plan `COMPLETED` when nothing in it is left open; otherwise leave it.

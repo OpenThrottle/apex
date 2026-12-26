@@ -194,6 +194,107 @@ pub(crate) async fn pushed_branch(
     Ok(Some(branch.to_owned()))
 }
 
+/// The merged or closed pull request of this plan whose head is what `remote` has under
+/// `branch`, if any: nothing more may be pushed to that name. Decided by the head each run
+/// recorded and the state the forge reports, never by ancestry (a squash-merged head is no
+/// ancestor of the base). `None` when the remote does not have the branch, or its tip is not a
+/// recorded head (it may be a person's commit, which the push refuses), or the pull request is
+/// open. A forge that cannot report the pull request is an error naming it.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "mirrors the sibling lookups plus the remote"
+)]
+pub(crate) async fn spent_pull_request(
+    store: &Store,
+    git: &Git,
+    forge: &dyn Forge,
+    primary: &Path,
+    remote: &str,
+    plan_id: PlanId,
+    branch: &str,
+    cancel: &CancellationToken,
+) -> Result<Option<i64>, UnshippedError> {
+    let runs = store.list_runs(plan_id).await?;
+    let mut numbers = Vec::new();
+    for number in runs
+        .iter()
+        .filter(|r| r.branch.as_deref() == Some(branch))
+        .filter_map(|r| r.pr_number)
+    {
+        if !numbers.contains(&number) {
+            numbers.push(number);
+        }
+    }
+    if numbers.is_empty() || branch.starts_with('-') || remote.starts_with('-') {
+        return Ok(None);
+    }
+    let name = format!("refs/heads/{branch}");
+    // Not the tracking ref when the remote cannot be asked: it may be behind a person's commit,
+    // and nothing can be pushed then anyway.
+    let listed = match git
+        .run(primary, &["ls-remote", "--heads", remote, &name], cancel)
+        .await
+    {
+        Ok(listed) => listed,
+        Err(GitError::Cancelled) => return Err(GitError::Cancelled.into()),
+        Err(_) => return Ok(None),
+    };
+    let Some(remote_tip) = listed
+        .lines()
+        .filter_map(|line| line.split_once('\t'))
+        .find(|(_, found)| *found == name)
+        .map(|(sha, _)| sha)
+    else {
+        return Ok(None);
+    };
+    // Any run's: one recovered by hand records the pull request on a run of another branch.
+    if !runs
+        .iter()
+        .any(|r| r.head_sha.as_deref() == Some(remote_tip))
+    {
+        return Ok(None);
+    }
+    for number in numbers {
+        let pull = forge
+            .pull_request(primary, number, cancel)
+            .await
+            .map_err(|source| UnshippedError::Forge { number, source })?;
+        if pull.state == PullRequestState::Open {
+            return Ok(None);
+        }
+        let headed_here = runs
+            .iter()
+            .any(|r| r.pr_number == Some(number) && r.head_sha.as_deref() == Some(remote_tip));
+        if headed_here {
+            return Ok(Some(number));
+        }
+    }
+    Ok(None)
+}
+
+/// The name a run that continues no branch takes: `name`, else the first of `<name>-2`,
+/// `<name>-3`, ... that neither a local branch nor `remote` has. A taken name may hold a merged
+/// pull request's commits, or a person's, which the run could never push over.
+pub(crate) async fn free_branch(
+    git: &Git,
+    primary: &Path,
+    remote: &str,
+    name: &str,
+    cancel: &CancellationToken,
+) -> Result<String, GitError> {
+    let numbered = (2..100).map(|n| format!("{name}-{n}"));
+    for candidate in std::iter::once(name.to_owned()).chain(numbered) {
+        if tip(git, primary, &candidate, cancel).await?.is_none()
+            && !on_remote(git, primary, remote, &candidate, cancel).await
+        {
+            return Ok(candidate);
+        }
+    }
+    Err(GitError::Failed(format!(
+        "no free branch name after {name}: delete old branches, or name a branch to work on"
+    )))
+}
+
 /// Whether `remote` has the branch: asked of the remote, else (it cannot be reached) of the
 /// remote-tracking ref a fetch or push left.
 async fn on_remote(

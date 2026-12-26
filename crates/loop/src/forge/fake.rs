@@ -77,6 +77,8 @@ pub struct FakeForge {
     bases: Mutex<Vec<(i64, String)>>,
     /// Every comment, in order: the number and the text.
     comments: Mutex<Vec<(i64, String)>>,
+    /// The error `open_pull_request` fails with, while set.
+    refuse_open: Mutex<Option<String>>,
     /// Whether `update_pull_request_body` fails.
     refuse_edits: AtomicBool,
     /// The repositories `list_repositories` answers from, and `create_repository` adds to.
@@ -103,6 +105,7 @@ impl FakeForge {
             bodies: Mutex::default(),
             bases: Mutex::default(),
             comments: Mutex::default(),
+            refuse_open: Mutex::default(),
             refuse_edits: AtomicBool::new(false),
             repositories: Mutex::default(),
             owners: Mutex::default(),
@@ -187,6 +190,14 @@ impl FakeForge {
     pub fn fail_pull_request(&self, number: i64, message: &str) {
         if let Ok(mut failures) = self.failures.lock() {
             failures.insert(number, message.to_owned());
+        }
+    }
+
+    /// Make `open_pull_request` fail with `message`, as a refused push does; `None` lets it
+    /// open again.
+    pub fn refuse_open(&self, message: Option<&str>) {
+        if let Ok(mut refusal) = self.refuse_open.lock() {
+            *refusal = message.map(str::to_owned);
         }
     }
 
@@ -312,7 +323,13 @@ impl Forge for FakeForge {
         request: &'a PullRequestRequest,
         _cancel: &'a CancellationToken,
     ) -> BoxFuture<'a, Result<i64, ForgeError>> {
-        Box::pin(async move { self.open(request) })
+        Box::pin(async move {
+            let refusal = self.refuse_open.lock().ok().and_then(|r| r.clone());
+            match refusal {
+                Some(message) => Err(ForgeError::Failed(message)),
+                None => self.open(request),
+            }
+        })
     }
 
     fn pull_request<'a>(
@@ -569,6 +586,7 @@ mod tests {
             draft: true,
             head_sha: "0".repeat(40),
             own_history: "0".repeat(40),
+            recorded_heads: Vec::new(),
             title: "feat: x".to_owned(),
             body: String::new(),
         }

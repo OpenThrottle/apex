@@ -1246,6 +1246,7 @@ impl Service {
             base,
             draft: draft.unwrap_or(resolved.draft),
             own_history: head_sha.clone(),
+            recorded_heads: Vec::new(),
             head_sha,
             title,
             body: body.clone(),

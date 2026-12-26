@@ -831,6 +831,7 @@ mod tests {
             draft,
             head_sha: "abc".to_owned(),
             own_history: "abc".to_owned(),
+            recorded_heads: Vec::new(),
             title: "A title".to_owned(),
             body: "A body".to_owned(),
         }
