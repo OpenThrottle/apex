@@ -98,8 +98,9 @@ struct Rig {
 
 impl Rig {
     /// A chat working in a folder whose `.mcp.json` names the example server `demo`, with one turn
-    /// that called `mcp__demo__show_forecast` (`app`), `mcp__demo__plain_tool` (`plain`) and
-    /// `Bash` (`bash`).
+    /// that called `mcp__demo__show_forecast` (`app`), `mcp__demo__plain_tool` (`plain`), `Bash`
+    /// (`bash`), and `mcp__browser__read_text`, whose server is not in the chat's set, on a page
+    /// without (`page`) and with (`uipage`) a `ui://` URI in its text.
     async fn start() -> anyhow::Result<Self> {
         Self::serving(Serve::Stdio).await
     }
@@ -222,6 +223,22 @@ impl Rig {
                 "toolCall",
                 json!({"kind": "toolCall", "id": "bash", "name": "Bash", "input": {"command": "ls"}}),
             ),
+            (
+                "toolCall",
+                json!({"kind": "toolCall", "id": "page", "name": "mcp__browser__read_text", "input": {}}),
+            ),
+            (
+                "toolResult",
+                json!({"kind": "toolResult", "id": "page", "output": "Example Domain", "isError": false}),
+            ),
+            (
+                "toolCall",
+                json!({"kind": "toolCall", "id": "uipage", "name": "mcp__browser__read_text", "input": {}}),
+            ),
+            (
+                "toolResult",
+                json!({"kind": "toolResult", "id": "uipage", "output": "Docs: see ui://some/page", "isError": false}),
+            ),
         ] {
             store
                 .append_chat_event(chat.id, Some(turn.id), kind, &payload)
@@ -307,6 +324,69 @@ async fn many_calls_resolve_in_one_ask_each_failing_alone() -> anyhow::Result<()
             ("plain", Some("ui://demo/hinted"), false),
             ("nope", None, true),
         ]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_call_of_an_unknown_server_has_no_app() -> anyhow::Result<()> {
+    let rig = Rig::start().await?;
+    // A `ui://` URI in the result's text is no evidence of an app: it may be a page's words.
+    for call in ["page", "uipage"] {
+        assert!(rig.resolve(call).await?.is_none(), "{call}");
+    }
+    let calls: Vec<Value> = ["page", "app", "uipage"]
+        .iter()
+        .map(|call| json!({"turnId": rig.turn, "callId": call}))
+        .collect();
+    let answers: Vec<ChatAppResolution> = rig
+        .module
+        .call(
+            "chat.app.resolveMany",
+            params(json!({"chatId": rig.chat, "calls": calls}))?,
+        )
+        .await?;
+    let shown: Vec<(&str, Option<&str>, Option<&str>)> = answers
+        .iter()
+        .map(|a| {
+            (
+                a.call_id.as_str(),
+                a.app.as_ref().map(|app| app.uri.as_str()),
+                a.error.as_deref(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            ("page", None, None),
+            ("app", Some("ui://demo/forecast"), None),
+            ("uipage", None, None),
+        ]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn calling_a_tool_on_an_unknown_server_fails_and_names_it() -> anyhow::Result<()> {
+    let rig = Rig::start().await?;
+    let answer = rig
+        .module
+        .call::<_, Value>(
+            "chat.app.callTool",
+            params(
+                json!({"chatId": rig.chat, "turnId": rig.turn, "callId": "page",
+                "tool": "read_text"}),
+            )?,
+        )
+        .await;
+    let Err(MethodsError::JsonRpc(err)) = answer else {
+        anyhow::bail!("a call to an unknown server is an error");
+    };
+    assert_eq!(err.code(), codes::APP_UNAVAILABLE);
+    assert!(
+        err.message().contains("no MCP server named browser"),
+        "{err:?}"
     );
     Ok(())
 }

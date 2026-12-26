@@ -4695,6 +4695,8 @@ impl ConversationScreen {
                     if *child_chat_id == child)
             })
         };
+        // The app failures already noted in this turn, by server and message.
+        let mut app_failures: HashSet<(Option<&str>, String)> = HashSet::new();
         // The steered messages, each with whether the activity line had begun when it arrived.
         let mut steered: Vec<(bool, SteeredView)> = Vec::new();
         for (index, item) in state.items.iter().enumerate() {
@@ -4797,8 +4799,15 @@ impl ConversationScreen {
                             files,
                         },
                     });
-                    // The call's MCP App, right below it.
-                    let app = self.apps.view(call_id);
+                    // The call's MCP App, right below it. A server that is broken fails every
+                    // call alike: only the first says so.
+                    let app = self.apps.view(call_id).filter(|(app, _)| match app {
+                        AppSurfaceView::Unavailable { message } => {
+                            let server = mcp_tool_parts(name).map(|(server, _)| server);
+                            app_failures.insert((server, message.clone()))
+                        }
+                        AppSurfaceView::Loading | AppSurfaceView::Ready { .. } => true,
+                    });
                     if app.is_some() && zen && !waits(call_id) {
                         hidden.cards += 1;
                         hidden.mark(items.len());
@@ -7297,6 +7306,102 @@ pub(crate) mod tests {
             .map(|(_, call_id)| call_id.as_str())
             .collect();
         assert_eq!(asked, ["b"]);
+    }
+
+    #[test]
+    fn the_same_app_failure_shows_once_per_turn() {
+        const DOWN: &str = "the server did not start";
+        const SIGN_IN: &str = "sign in again";
+        let chat = chat("c", 1, false);
+        let mut screen = online(&chat);
+        let first = turn(chat.id, 1, TurnStatus::Completed, "go");
+        let second = turn(chat.id, 2, TurnStatus::Completed, "again");
+        // Each call's id, server and failure; `None` is an app that resolved.
+        let in_first = [
+            ("a1", "demo", Some(DOWN)),
+            ("a2", "demo", Some(DOWN)),
+            ("ready1", "demo", None),
+            ("a3", "demo", Some(DOWN)),
+            ("a4", "demo", Some(SIGN_IN)),
+            ("b1", "other", Some(DOWN)),
+            ("b2", "other", Some(DOWN)),
+            ("ready2", "demo", None),
+        ];
+        let in_second = [("c1", "demo", Some(DOWN)), ("c2", "demo", Some(DOWN))];
+        let mut seq = 0;
+        let mut events = |t: &ChatTurn, calls: &[(&str, &str, Option<&str>)]| {
+            let mut events = Vec::new();
+            for (n, (id, server, _)) in calls.iter().enumerate() {
+                let tool = format!("mcp__{server}__tool_{n}");
+                events.push(tool_call(seq + 1, t, id, &tool, json!({})));
+                events.push(tool_result(seq + 2, t, id, "ok"));
+                seq += 2;
+            }
+            events
+        };
+        let first_events = events(&first, &in_first);
+        let second_events = events(&second, &in_second);
+        open(
+            &mut screen,
+            page(
+                vec![(first, first_events), (second, second_events)],
+                None,
+                20,
+            ),
+        );
+        let generation = screen.generation;
+        screen.update(Event::AppsResolved {
+            generation,
+            answers: in_first
+                .iter()
+                .chain(&in_second)
+                .map(|(id, _, error)| ChatAppResolution {
+                    call_id: (*id).to_owned(),
+                    app: error.is_none().then(demo_app),
+                    error: error.map(str::to_owned),
+                })
+                .collect(),
+        });
+        let drawn = |screen: &ConversationScreen, turn: usize| -> Vec<String> {
+            view(screen).turns[turn]
+                .items
+                .iter()
+                .filter_map(|item| match item {
+                    TurnItemView::App { id, .. } => Some(id.clone()),
+                    _ => None,
+                })
+                .collect()
+        };
+        assert_eq!(drawn(&screen, 0), ["a1", "ready1", "a4", "b1", "ready2"]);
+        assert_eq!(drawn(&screen, 1), ["c1"]);
+
+        // Zen counts each note once too.
+        screen.set_visibility(ActivityVisibility::Zen);
+        let hidden: Vec<Option<String>> = view(&screen)
+            .turns
+            .iter()
+            .map(|t| t.hidden.as_ref().map(|h| h.label.clone()))
+            .collect();
+        assert_eq!(
+            hidden,
+            [
+                Some("8 steps and 5 cards hidden".to_owned()),
+                Some("2 steps and 1 card hidden".to_owned())
+            ]
+        );
+
+        // A refresh asks again about every failed call, drawn or not.
+        let effects = screen.update(Event::Refresh);
+        let asked: Vec<&str> = effects
+            .iter()
+            .filter_map(|e| match e {
+                Effect::ResolveApps { calls, .. } => Some(calls),
+                _ => None,
+            })
+            .flatten()
+            .map(|(_, call_id)| call_id.as_str())
+            .collect();
+        assert_eq!(asked, ["a1", "a2", "a3", "a4", "b1", "b2", "c1", "c2"]);
     }
 
     #[test]
