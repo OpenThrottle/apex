@@ -15,6 +15,8 @@
 //! * It arrives Settled and Supervised with the session's own times. When the session's folder is
 //!   a registered (or registrable) checkout root the chat targets it and has a `chat_sessions`
 //!   row, so it resumes in its own agent; otherwise it is history only, with the reason kept.
+//! * The model is the id the agent's driver lists for the recorded one, when the caller's
+//!   [`Control::listed_model`] knows it; otherwise the recorded id.
 //! * The title is the one the session recorded, else derived from its first prompt.
 //! * A turn is a human prompt and what the agent did until the next one; text becomes `text`
 //!   events (what the search index embeds), tool calls and results are kept (output cut to
@@ -35,7 +37,7 @@ pub use scan::{
     Probe, RowKind, Scan, imported_pairs, known_checkouts, scan,
 };
 pub use source::{Item, OUTPUT_MAX, Session, SessionMeta, SessionSource, Turn};
-pub use write::{Control, import_sessions, import_source};
+pub use write::{Control, ListedModel, import_sessions, import_source};
 
 /// What an import did, for the report.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
