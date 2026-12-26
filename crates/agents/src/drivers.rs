@@ -189,6 +189,22 @@ impl Drivers {
         })
     }
 
+    /// The model of `caps` that a chat saved on `model` runs on: `model` itself when `caps` lists
+    /// it (the user's added models included), else the one its driver maps it to
+    /// ([`AgentDriver::listed_model`]). `None` when `caps` lists neither.
+    #[must_use]
+    pub fn listed_model(&self, caps: &DriverCapabilities, model: &str) -> Option<String> {
+        let listed = |id: &str| caps.models.iter().any(|option| option.id == id);
+        if listed(model) {
+            return Some(model.to_owned());
+        }
+        self.drivers
+            .get(&caps.id)?
+            .driver
+            .listed_model(model)
+            .filter(|id| listed(id))
+    }
+
     /// `message`, a failed turn's error on `model`, naming the model and where to fix it when the
     /// user added that model and the error reads as the CLI refusing it: it speaks of a model, or
     /// the CLI gave no result at all (`refused_without_result`).
@@ -440,6 +456,37 @@ mod tests {
 
     fn with(binary: Option<Binary>) -> Drivers {
         Drivers::default().with("fake", Arc::new(Fake(binary)))
+    }
+
+    #[test]
+    fn a_saved_model_is_mapped_only_when_it_is_not_listed_itself() {
+        let drivers = Drivers::standard().with("fake", Arc::new(Fake(None)));
+        let mapped = |model: &str| {
+            let caps = drivers.capabilities_of("claude").expect("claude");
+            drivers.listed_model(&caps, model)
+        };
+        assert_eq!(mapped("opus").as_deref(), Some("opus"));
+        assert_eq!(mapped("claude-sonnet-5-5").as_deref(), Some("sonnet"));
+        assert_eq!(mapped("claude-haiku-5-5"), None);
+        // The user added that exact version: it is what the chat ran on.
+        drivers.set_model_overrides(ModelOverrides {
+            models: vec![ot_api::domain::ModelOverride {
+                driver: "claude".to_owned(),
+                id: "claude-sonnet-5-5".to_owned(),
+                name: None,
+                context_window: None,
+            }],
+            removed: Vec::new(),
+        });
+        assert_eq!(
+            mapped("claude-sonnet-5-5").as_deref(),
+            Some("claude-sonnet-5-5")
+        );
+
+        // A driver with no mapping of its own knows only the ids it lists.
+        let fake = Fake(None);
+        assert_eq!(fake.listed_model("opus").as_deref(), Some("opus"));
+        assert_eq!(fake.listed_model("claude-opus-5-5"), None);
     }
 
     #[test]

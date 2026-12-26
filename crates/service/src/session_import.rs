@@ -346,10 +346,13 @@ impl Service {
             let on_session = move |report: &Report| {
                 fill(&mut imports.inner().progress, &snapshot, report);
             };
+            let caps = self.drivers.capabilities_of(source.id());
+            let listed_model = |recorded: &str| self.drivers.listed_model(caps.as_ref()?, recorded);
             let control = Control {
                 cancel: Some(cancel),
                 on_session: Some(&on_session),
                 pause: self.config.session_import_pause,
+                listed_model: Some(&listed_model),
             };
             let report = import_sessions(&self.store, &**source, metas, &placer, &control)
                 .await
