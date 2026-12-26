@@ -354,6 +354,7 @@ fn set_process_path(path: &str) {
 ///
 /// Not `#[tokio::main]`: with `--resolve-path` the PATH is set before the runtime exists.
 fn main() -> anyhow::Result<()> {
+    ot_api::version::stamp(option_env!("OT_VERSION"), option_env!("OT_TRACK"));
     let started = Instant::now();
     let mut args = Args::parse();
 

@@ -24,6 +24,9 @@ use crate::{
 /// The release watcher's script test: bash, jq and coreutils against a fake `gh`.
 pub(crate) const RELEASE_FOLLOW_TEST: &[&str] = &["bash", ".github/scripts/release-follow.test.sh"];
 
+/// The release build's file-time script's test: python3 and git in a throwaway repository.
+pub(crate) const SOURCE_TIMES_TEST: &[&str] = &["python3", ".github/scripts/source-times.test.py"];
+
 /// A check that runs only when the changed files call for it. Declared in the order the gate runs
 /// them, which is the order they run here.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -37,6 +40,7 @@ enum Check {
     SqlxPrepare,
     SkillLayout,
     ReleaseFollow,
+    SourceTimes,
     Deny,
 }
 
@@ -52,6 +56,7 @@ impl Check {
             Self::SqlxPrepare => "sqlx-prepare --check",
             Self::SkillLayout => "skill layout",
             Self::ReleaseFollow => "release-follow test",
+            Self::SourceTimes => "source-times test",
             Self::Deny => "cargo-deny",
         }
     }
@@ -69,6 +74,7 @@ impl Check {
                 Step::Command(&["bash", "skills/ot-skill-sync/scripts/sync.sh", "--check"])
             }
             Self::ReleaseFollow => Step::Command(RELEASE_FOLLOW_TEST),
+            Self::SourceTimes => Step::Command(SOURCE_TIMES_TEST),
             Self::Deny => Step::Command(&["cargo", "deny", "--locked", "check"]),
         }
     }
@@ -111,6 +117,7 @@ fn checks_for(files: &[String], uses_sqlx_query: impl Fn(&str) -> bool) -> BTree
             || (file.starts_with(".github/workflows/release") && file.ends_with(".yml"))
         {
             checks.insert(Check::ReleaseFollow);
+            checks.insert(Check::SourceTimes);
         }
         if matches!(
             file,
@@ -203,15 +210,16 @@ mod tests {
     }
 
     #[test]
-    fn the_release_scripts_and_workflows_call_for_their_test() {
+    fn the_release_scripts_and_workflows_call_for_their_tests() {
         for file in [
             ".github/scripts/release-follow.sh",
+            ".github/scripts/source-times.py",
             ".github/workflows/release-retry.yml",
             ".github/workflows/release.yml",
         ] {
             assert_eq!(
                 checks(&[file]),
-                [Check::SkillLayout, Check::ReleaseFollow],
+                [Check::SkillLayout, Check::ReleaseFollow, Check::SourceTimes],
                 "{file}"
             );
         }

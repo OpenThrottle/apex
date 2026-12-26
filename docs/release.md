@@ -163,6 +163,46 @@ when no runner picks it up: start it again by hand. It has a concurrency group o
 so it never queues behind a release or replaces a waiting one. Its build cache is saved under the
 branch, so a second build-only run on the branch measures a warm build of that branch.
 
+Its log also says why each unit was compiled: the package step sets `CARGO_TERM_VERBOSE=true`, and
+`DIOXUS_LOG` so that `dx` prints its cargo's lines too. Search the log for `Dirty`.
+
+### The build cache
+
+The `macos` job caches all of `target.noindex/`, workspace crates included, so a release compiles only
+the crates that changed, what depends on them, and the binaries. Three parts make that work:
+
+- **The entry.** Its key is `release-target-<image>-<rust>-<Xcode build>-<Cargo.lock hash>-<run id>-<attempt>`,
+  so every run whose package step succeeded saves a new one, also when a later upload failed. A run
+  restores the newest entry with its `Cargo.lock` hash, else the newest for its image and toolchain, from
+  its own ref first and then from `main`. Another toolchain's units could never be reused, so a new Rust
+  or Xcode version starts from an empty cache. Before saving, the job drops the packages and the linked
+  binaries and runs `cargo xtask sweep --min-age 0`, which removes the units cargo can no longer reuse.
+  After saving, `.github/scripts/prune-build-cache.sh` deletes the ref's older entries for the same image,
+  so `main` keeps one per image: each is about 2 GB, and the repository has 10 GB for all its caches.
+- **The file times.** Cargo compares each source's modification time with the unit built from it, and a
+  checkout gives every file a new one. `.github/scripts/source-times.py` keeps a manifest in the entry
+  (`target.noindex/source-times.json`): each tracked file's content hash and time, and for each folder a
+  hash of its file names, because a `rerun-if-changed` on a folder reads the folder's own time.
+  `restore` gives an unchanged file or folder its recorded time back; a changed or new one keeps its
+  checkout time. The recorded time is when a run first saw that content, so a unit that an earlier run
+  did not rebuild (the iOS app, another feature set) is still older than a source that changed since.
+  Without a readable manifest every file keeps its checkout time, and the build is a full one.
+- **The registry.** `Swatinem/rust-cache` caches only the downloaded crates (`cache-targets: false`).
+
+A build script or macro that reads a file without telling cargo is not rebuilt when that file changes:
+add a `cargo::rerun-if-changed` line for it (see `crates/store/build.rs`).
+
+**When a cached unit is suspected** (a release behaves as if a merged change were missing, a link error
+that does not reproduce locally, or an entry that keeps growing), start a run with `clean`. It restores no
+build units, compiles everything, and saves an entry that replaces the old one on that ref and image:
+
+```bash
+gh workflow run release.yml --ref main -f clean=true                       # a release, or
+gh workflow run release.yml --ref <branch> -f build_only=true -f clean=true  # a cold build to measure
+```
+
+`gh cache list --key release-target-` shows the entries.
+
 ### Build timings
 
 Every run of the release workflow, a build-only one too, sets `OT_CARGO_TIMINGS=1` for the package
@@ -221,7 +261,7 @@ Rerunning the same run seldom helps: one commit's run failed this way four times
 - **The fallback image.** `macos-15` arm64 ships Xcode 26 beside its default Xcode 16.4. The
   release's "Select an Xcode with the macOS 26 SDK" step switches to the newest Xcode 26 there, and
   fails when no Xcode with the macOS and iOS 26 SDKs is installed. Intel images are no fallback: the
-  DMG is built for the runner's architecture. Each image keeps its own build cache. Xcode 26's
+  DMG is built for the runner's architecture. Each image keeps its own build cache (above). Xcode 26's
   `actool` crashes compiling `AppIcon.icon` on a macOS 15 host (it needs frameworks only macOS 26
   has), so there `package-dioxus` copies the committed `applications/app/assets/AppIcon.compiled/`
   (`Assets.car`, `AppIcon.icns`, `icon-info.plist`) instead and prints
@@ -290,6 +330,11 @@ but promotion does not rebuild: a promoted build is the same binaries, so its st
 `nightly`. **The updater decides by the feed, not by the stamp**: a release is Stable if GitHub lists it
 as a non-prerelease, and an install follows the track its user chose in settings. Treat the stamped
 track as the track the build was made on, nothing more. `release.json`'s `track` is stamped the same way.
+
+Only the binaries in `applications/` read `OT_VERSION` and `OT_TRACK`, and pass them to
+`ot_api::version::stamp` first thing in `main`: a library that read them would be rebuilt, with everything
+above it, on every release. `package-dioxus` fails when a packaged `otd`, `ot` or `ot-mcp` does not report
+`OT_VERSION`.
 
 ### Promote a release
 

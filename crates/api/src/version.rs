@@ -3,16 +3,20 @@
 //! One place, so `otd`, `ot`, `ot-mcp` and the app agree. A release build sets `OT_VERSION` (and
 //! optionally `OT_TRACK`) in the environment of the `cargo` that builds it; any other build reports
 //! the workspace version with `-dev` and the `dev` track.
+//!
+//! Only the binaries read those two variables, and hand them to [`stamp`] first thing in `main`.
+//! No library may: rustc records them in the crate that reads them, so each release would rebuild
+//! that crate and everything above it (plan 01a2a953).
 
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use serde::{Deserialize, Serialize};
 
-const STAMPED: Option<&str> = option_env!("OT_VERSION");
-const STAMPED_TRACK: Option<&str> = option_env!("OT_TRACK");
+/// What an unstamped binary reports: the workspace version, marked `-dev`.
+const DEV_VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "-dev");
 
-/// The workspace version, what a build with no `OT_VERSION` falls back to.
-const CARGO_VERSION: &str = env!("CARGO_PKG_VERSION");
+static STAMP: Stamp = Stamp::new();
 
 /// Where an install gets its releases from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -41,31 +45,63 @@ pub enum InstallMethod {
     Unknown,
 }
 
-/// The release version this binary reports: `OT_VERSION` at build time, else `<cargo version>-dev`.
+/// The release a binary was built as, set at most once. Until then it reads as a dev build, and
+/// that fallback is never stored, so a read before the stamp cannot hide it from later reads.
+struct Stamp(OnceLock<(String, Track)>);
+
+impl Stamp {
+    const fn new() -> Self {
+        Self(OnceLock::new())
+    }
+
+    /// Only the first version given counts; a missing or blank one leaves the dev fallback.
+    fn set(&self, version: Option<&str>, track: Option<&str>) {
+        let version = version.map_or("", |v| v.trim().trim_start_matches('v'));
+        if version.is_empty() {
+            return;
+        }
+        self.0
+            .get_or_init(|| (version.to_owned(), track_from(version, track)));
+    }
+
+    fn is_set(&self) -> bool {
+        self.0.get().is_some()
+    }
+
+    fn version(&self) -> &str {
+        self.0.get().map_or(DEV_VERSION, |(version, _)| version)
+    }
+
+    fn track(&self) -> Track {
+        self.0.get().map_or(Track::Dev, |(_, track)| *track)
+    }
+}
+
+/// Record the release this binary was built as. Every binary calls it as the first statement of
+/// `main`, before clap reads [`version_str`] and before any thread starts, with the
+/// `OT_VERSION` and `OT_TRACK` it was compiled with. Without it the binary is a dev build, and
+/// `otd` on the `dev` track never updates itself.
+pub fn stamp(version: Option<&str>, track: Option<&str>) {
+    STAMP.set(version, track);
+}
+
+/// The release version this binary reports: the stamped `OT_VERSION`, else `<cargo version>-dev`.
 pub fn version() -> String {
-    version_from(STAMPED)
+    version_str().to_owned()
 }
 
 /// The release track this binary was built for.
 pub fn track() -> Track {
-    track_from(STAMPED, STAMPED_TRACK)
+    STAMP.track()
 }
 
 /// [`version`] as a `&'static str`, for clap's `version =`.
 pub fn version_str() -> &'static str {
-    static VERSION: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    VERSION.get_or_init(version)
+    STAMP.version()
 }
 
-fn version_from(stamped: Option<&str>) -> String {
-    match stamped.map(|v| v.trim().trim_start_matches('v')) {
-        Some(v) if !v.is_empty() => v.to_owned(),
-        _ => format!("{CARGO_VERSION}-dev"),
-    }
-}
-
-fn track_from(stamped: Option<&str>, track: Option<&str>) -> Track {
-    if version_from(stamped).ends_with("-dev") {
+fn track_from(version: &str, track: Option<&str>) -> Track {
+    if version.ends_with("-dev") {
         return Track::Dev;
     }
     match track.map(|t| t.trim().to_ascii_lowercase()).as_deref() {
@@ -140,7 +176,7 @@ pub fn detect_install_method(probe: &InstallProbe<'_>) -> InstallMethod {
         Some(name) => InstallMethod::PackageManager {
             name: name.to_owned(),
         },
-        None if STAMPED.is_none() => InstallMethod::Source,
+        None if !STAMP.is_set() => InstallMethod::Source,
         None => InstallMethod::Unknown,
     }
 }
@@ -184,23 +220,54 @@ mod tests {
         assert_eq!(detect_install_method(&p), InstallMethod::Dmg);
     }
 
+    fn stamped(version: Option<&str>, track: Option<&str>) -> (String, Track) {
+        let stamp = Stamp::new();
+        stamp.set(version, track);
+        (stamp.version().to_owned(), stamp.track())
+    }
+
+    fn dev() -> (String, Track) {
+        let version = format!("{}-dev", env!("CARGO_PKG_VERSION"));
+        (version, Track::Dev)
+    }
+
     #[test]
     fn stamped_version_wins_and_drops_a_v() {
-        assert_eq!(version_from(Some("1.2.3")), "1.2.3");
-        assert_eq!(version_from(Some("v1.2.3")), "1.2.3");
+        assert_eq!(stamped(Some("1.2.3"), None).0, "1.2.3");
+        assert_eq!(stamped(Some("v1.2.3"), None).0, "1.2.3");
     }
 
     #[test]
     fn no_stamp_is_a_dev_build() {
-        assert_eq!(version_from(None), format!("{CARGO_VERSION}-dev"));
-        assert_eq!(version_from(Some("  ")), format!("{CARGO_VERSION}-dev"));
-        assert_eq!(track_from(None, Some("nightly")), Track::Dev);
+        assert_eq!(stamped(None, None), dev());
+        assert_eq!(stamped(None, Some("nightly")), dev());
+        assert_eq!(stamped(Some("  "), Some("nightly")), dev());
     }
 
     #[test]
     fn a_release_is_stable_unless_it_says_otherwise() {
-        assert_eq!(track_from(Some("1.2.3"), None), Track::Stable);
-        assert_eq!(track_from(Some("1.2.3"), Some("Nightly")), Track::Nightly);
+        assert_eq!(stamped(Some("1.2.3"), None).1, Track::Stable);
+        assert_eq!(stamped(Some("1.2.3"), Some("Nightly")).1, Track::Nightly);
+        assert_eq!(stamped(Some("1.2.3-dev"), Some("nightly")).1, Track::Dev);
+    }
+
+    #[test]
+    fn a_read_before_the_stamp_does_not_hide_it() {
+        let stamp = Stamp::new();
+        assert_eq!((stamp.version().to_owned(), stamp.track()), dev());
+        stamp.set(Some("v1.2.3"), Some("nightly"));
+        assert_eq!((stamp.version(), stamp.track()), ("1.2.3", Track::Nightly));
+        stamp.set(Some("v9.9.9"), None);
+        assert_eq!((stamp.version(), stamp.track()), ("1.2.3", Track::Nightly));
+    }
+
+    /// The process-wide stamp. No other test here may read `STAMP` for an unknown path.
+    #[test]
+    fn a_stamp_before_the_first_read_is_what_every_reader_sees() {
+        stamp(Some("v1.2.3"), Some("nightly"));
+        assert_eq!(version_str(), "1.2.3");
+        assert_eq!(version(), "1.2.3");
+        assert_eq!(track(), Track::Nightly);
     }
 
     #[test]

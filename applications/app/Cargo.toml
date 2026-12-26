@@ -21,6 +21,8 @@ mobile = ["dioxus/mobile"]
 
 [dependencies]
 dioxus.workspace = true
+# The release version, stamped first thing in `main` (`ot_api::version::stamp`).
+ot-api.workspace = true
 ot-ui.workspace = true
 # Native Browser tabs (`src/native_browser.rs`): a page's reports from its webview.
 serde_json.workspace = true
