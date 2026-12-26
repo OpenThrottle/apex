@@ -27,7 +27,10 @@ pub async fn import_source(
     import_sessions(store, source, source.find()?, placer, &Control::default()).await
 }
 
-/// How a running import is watched and stopped.
+/// A recorded model id to the one its driver lists; see [`Control::listed_model`].
+pub type ListedModel<'a> = dyn Fn(&str) -> Option<String> + Send + Sync + 'a;
+
+/// How a running import is watched and stopped, and what the caller knows that the writer does not.
 #[derive(Default)]
 pub struct Control<'a> {
     /// Checked between sessions: once cancelled, no further session is started and what was
@@ -38,6 +41,9 @@ pub struct Control<'a> {
     /// A wait after each session (cut short by cancelling); zero in real use, so a test can
     /// cancel an import part-way.
     pub pause: std::time::Duration,
+    /// The id the source's driver lists for a model id its sessions record. `None` (also from the
+    /// function) keeps the recorded id. Given by the caller: this crate knows no driver.
+    pub listed_model: Option<&'a ListedModel<'a>>,
 }
 
 impl std::fmt::Debug for Control<'_> {
@@ -46,6 +52,7 @@ impl std::fmt::Debug for Control<'_> {
             .field("cancel", &self.cancel)
             .field("on_session", &self.on_session.is_some())
             .field("pause", &self.pause)
+            .field("listed_model", &self.listed_model.is_some())
             .finish()
     }
 }
@@ -63,7 +70,7 @@ pub async fn import_sessions(
         if control.cancel.is_some_and(CancellationToken::is_cancelled) {
             break;
         }
-        import_one(store, source, placer, &meta, &mut report).await?;
+        import_one(store, source, placer, &meta, control, &mut report).await?;
         report.files += 1;
         if let Some(on_session) = control.on_session {
             on_session(&report);
@@ -88,10 +95,11 @@ async fn import_one(
     source: &dyn SessionSource,
     placer: &Placer,
     meta: &SessionMeta,
+    control: &Control<'_>,
     report: &mut Report,
 ) -> anyhow::Result<()> {
     {
-        let session = match source.read(meta) {
+        let mut session = match source.read(meta) {
             Ok(session) => session,
             Err(err) => {
                 report
@@ -123,6 +131,11 @@ async fn import_one(
         if session.turns.is_empty() {
             report.skip("no prompt in it");
             return Ok(());
+        }
+        if let (Some(listed_model), Some(recorded)) = (control.listed_model, &session.model)
+            && let Some(listed) = listed_model(recorded)
+        {
+            session.model = Some(listed);
         }
         let native = session.id.clone().unwrap_or_else(|| meta.native_id.clone());
         let driver = source.id();
@@ -840,6 +853,74 @@ mod tests {
             one::<i64>(&store, "SELECT count(*) FROM chat_turns").await?,
             4
         );
+        Ok(())
+    }
+
+    /// Import `source`, its driver listing `sonnet` for the recorded `m` when `mapped`.
+    async fn import_mapped(store: &Store, source: &Fake, mapped: bool) -> anyhow::Result<Report> {
+        let listed = |id: &str| (mapped && id == "m").then(|| "sonnet".to_owned());
+        let control = Control {
+            listed_model: Some(&listed),
+            ..Control::default()
+        };
+        import_sessions(store, source, source.find()?, &placer(), &control).await
+    }
+
+    async fn turn_models(store: &Store) -> anyhow::Result<Vec<String>> {
+        Ok(
+            sqlx::query_scalar("SELECT model FROM chat_turns ORDER BY seq")
+                .fetch_all(store.pool())
+                .await?,
+        )
+    }
+
+    #[tokio::test]
+    async fn the_model_is_stored_as_the_driver_lists_it() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = store(dir.path()).await?;
+        let source = Fake {
+            folder: None,
+            turns: 2,
+            title: None,
+        };
+        import_mapped(&store, &source, true).await?;
+        assert_eq!(
+            one::<String>(&store, "SELECT model FROM chats").await?,
+            "sonnet"
+        );
+        assert_eq!(turn_models(&store).await?, ["sonnet", "sonnet"]);
+        // The turn inside the events says the same.
+        let in_events: Vec<String> = sqlx::query_scalar(
+            "SELECT DISTINCT json_extract(payload, '$.turn.model') FROM chat_events
+             WHERE kind IN ('turnAdded', 'turnUpdated')",
+        )
+        .fetch_all(store.pool())
+        .await?;
+        assert_eq!(in_events, ["sonnet"]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_unmapped_model_is_kept_and_a_rerun_leaves_existing_turns_on_it()
+    -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = store(dir.path()).await?;
+        let at = |turns| Fake {
+            folder: None,
+            turns,
+            title: None,
+        };
+        import_mapped(&store, &at(1), false).await?;
+        assert_eq!(one::<String>(&store, "SELECT model FROM chats").await?, "m");
+        assert_eq!(turn_models(&store).await?, ["m"]);
+
+        // The driver maps it now: nothing already written changes, only a new turn gets the id.
+        import_mapped(&store, &at(1), true).await?;
+        assert_eq!(turn_models(&store).await?, ["m"]);
+        let more = import_mapped(&store, &at(2), true).await?;
+        assert_eq!(more.appended, 1);
+        assert_eq!(turn_models(&store).await?, ["m", "sonnet"]);
+        assert_eq!(one::<String>(&store, "SELECT model FROM chats").await?, "m");
         Ok(())
     }
 

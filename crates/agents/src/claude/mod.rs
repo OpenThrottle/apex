@@ -431,6 +431,19 @@ impl AgentDriver for ClaudeDriver {
         }
     }
 
+    /// Claude Code records the full id (`claude-sonnet-5-5`), and is run by the family's alias.
+    fn listed_model(&self, native: &str) -> Option<String> {
+        let (family, version) = native.strip_prefix("claude-")?.split_once('-')?;
+        if !version.starts_with(|c: char| c.is_ascii_digit()) {
+            return None;
+        }
+        self.capabilities()
+            .models
+            .into_iter()
+            .map(|model| model.id)
+            .find(|id| id == family)
+    }
+
     fn binary(&self) -> Option<Binary> {
         Some(BINARY)
     }
@@ -1118,6 +1131,28 @@ mod tests {
         match ClaudeDecoder::default().decode(result_line).pop() {
             Some(AgentEvent::Finished { outcome, .. }) => outcome,
             other => panic!("no finish: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_recorded_model_id_maps_to_its_listed_family() {
+        let driver = ClaudeDriver::default();
+        for (native, listed) in [
+            ("claude-opus-5-5", Some("opus")),
+            ("claude-sonnet-5-5", Some("sonnet")),
+            ("claude-sonnet-4-5-20250929", Some("sonnet")),
+            ("claude-fable-5-2", Some("fable")),
+            ("claude-haiku-5-5", None),
+            ("claude-3-5-sonnet-20241022", None),
+            ("claude-opus", None),
+            ("claude-opus-", None),
+            ("claude-opus-mine", None),
+            ("gpt-5.6-terra", None),
+            ("sonnet-5-5", None),
+            ("<synthetic>", None),
+            ("", None),
+        ] {
+            assert_eq!(driver.listed_model(native).as_deref(), listed, "{native:?}");
         }
     }
 

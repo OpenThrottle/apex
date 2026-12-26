@@ -11,6 +11,7 @@ mod chat_browser;
 mod chat_find;
 mod chat_forget_sessions;
 mod chat_fork;
+mod chat_native_model;
 mod chat_permission;
 mod chat_prompt_length;
 mod chat_regenerate_title;

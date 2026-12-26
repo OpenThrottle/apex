@@ -805,20 +805,20 @@ impl Service {
         given: TurnSettings,
         fallback: Option<&Chat>,
     ) -> RpcResult<ChatSettings> {
-        // A model the chat used may be gone from a driver's list: a local model that was removed,
-        // or the model an imported session ran on that this driver does not offer under that id.
-        // Unless the caller names one, the turn runs on the default
-        // instead and says so, rather than being refused.
+        // An imported session's chat may hold the id its CLI recorded: the driver maps that to
+        // the one it lists. A model may also be gone from a driver's list: a local model that was
+        // removed, or one an imported session ran on that the driver does not offer. Unless the
+        // caller names one, the turn runs on the default instead and says so, rather than being
+        // refused.
         let carried = fallback.and_then(|chat| chat.model.clone());
-        let gone = given.model.is_none()
-            && !caps.models.is_empty()
-            && carried
-                .as_ref()
-                .is_some_and(|model| !caps.models.iter().any(|option| &option.id == model));
-        let (carried, replaced_model) = if gone {
-            (None, carried)
-        } else {
-            (carried, None)
+        let (carried, replaced_model) = match carried {
+            Some(saved) if given.model.is_none() && !caps.models.is_empty() => {
+                match self.drivers.listed_model(caps, &saved) {
+                    Some(listed) => (Some(listed), None),
+                    None => (None, Some(saved)),
+                }
+            }
+            carried => (carried, None),
         };
         // The setting seeds a new chat only: an existing one keeps its own mode.
         let default_access = match (given.access, fallback) {

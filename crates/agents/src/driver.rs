@@ -724,6 +724,18 @@ pub trait AgentDriver: Send + Sync {
     /// is no list changes nothing.
     fn models_listed(&self, _stdout: &str) {}
 
+    /// The id in [`Self::capabilities`]' models that stands for `native`, a model id as the CLI
+    /// records it in its own sessions; `None` when this driver lists nothing for it. By default
+    /// only a listed id stands for itself. Read it through [`crate::Drivers::listed_model`],
+    /// which also knows the user's added models.
+    fn listed_model(&self, native: &str) -> Option<String> {
+        self.capabilities()
+            .models
+            .into_iter()
+            .map(|model| model.id)
+            .find(|id| id == native)
+    }
+
     /// How the CLI is driven where CLIs differ; Claude's by default.
     fn traits(&self) -> DriverTraits {
         DriverTraits::default()
