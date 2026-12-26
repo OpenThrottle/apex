@@ -1699,7 +1699,7 @@ impl OtApiServer for Service {
         if matches!(self.caller, Caller::Anonymous) {
             return Err(ApiError::Forbidden("not authenticated".to_owned()).into());
         }
-        Ok(vec![self.screen_recording_status()])
+        Ok(vec![self.screen_recording_status().await?])
     }
 
     async fn permissions_request(&self, permission: Permission) -> RpcResult<PermissionStatus> {

@@ -102,6 +102,12 @@ pub fn check_dictation_model() {
     send_outside(Intent::CheckDictationModel);
 }
 
+/// Read otd's permissions again if they are on screen: the window came to the front, and the user
+/// may have answered the macOS prompt or changed System Settings meanwhile.
+pub fn check_permissions() {
+    send_outside(Intent::CheckPermissions);
+}
+
 /// Send `intent` from outside the component tree (a menu handler), to the front window's app.
 pub(crate) fn send_outside(intent: Intent) {
     send_event_outside(Event::Intent(intent));

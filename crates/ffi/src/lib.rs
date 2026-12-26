@@ -2221,6 +2221,7 @@ pub enum Intent {
         enabled: bool,
     },
     AskForScreenRecording,
+    CheckPermissions,
     SetNotificationsEnabled {
         enabled: bool,
     },

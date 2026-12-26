@@ -35,6 +35,7 @@ mod mcp_import;
 mod mcp_oauth;
 mod notes;
 mod pairing;
+mod permission_probe;
 mod phone_access;
 mod planning;
 mod preview_tunnel;

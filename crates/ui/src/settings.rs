@@ -747,7 +747,7 @@ fn PermissionsSection(view: PermissionsView) -> Element {
             }
             if row.offer_restart {
                 Banner {
-                    text: "Not granted. After you allow OpenThrottle in the macOS prompt or in System Settings, restart otd if this still says Not granted: otd only sees a new grant once it restarts. A restart interrupts running loops and chats, and happens only when you press Restart otd.".to_owned(),
+                    text: "Allow OpenThrottle in the macOS prompt or in System Settings, then come back to this window: the status updates by itself. If it still says Not granted, press Restart otd. That interrupts running loops and chats.".to_owned(),
                     tone: Tone::Warning,
                 }
             }

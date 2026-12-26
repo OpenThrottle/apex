@@ -5,6 +5,7 @@
 use std::sync::Arc;
 
 use ot_api::{ApiError, Permission, PermissionState, PermissionStatus};
+use ot_loop::BoxFuture;
 use ot_permissions::Status;
 
 use crate::Service;
@@ -14,9 +15,24 @@ use crate::Service;
 pub(crate) struct ScreenRecording(pub(crate) Arc<dyn ot_permissions::Permissions>);
 
 impl ot_loop::PermissionCheck for ScreenRecording {
-    fn screen_recording_granted(&self) -> bool {
-        self.0.screen_recording() != Status::NotGranted
+    fn screen_recording_granted(&self) -> BoxFuture<'_, bool> {
+        Box::pin(async move {
+            match read(Arc::clone(&self.0)).await {
+                Ok(status) => status != Status::NotGranted,
+                Err(error) => {
+                    tracing::warn!(%error, "could not read Screen Recording for a loop run");
+                    false
+                }
+            }
+        })
     }
+}
+
+/// Read the status off the async workers: on macOS a child process answers it.
+async fn read(permissions: Arc<dyn ot_permissions::Permissions>) -> Result<Status, ApiError> {
+    tokio::task::spawn_blocking(move || permissions.screen_recording())
+        .await
+        .map_err(|e| ApiError::Internal(format!("the permission check stopped: {e}")))
 }
 
 fn state(status: Status) -> PermissionState {
@@ -36,8 +52,10 @@ fn screen_recording(status: Status) -> PermissionStatus {
 
 impl Service {
     /// Screen Recording as `otd` has it now.
-    pub(crate) fn screen_recording_status(&self) -> PermissionStatus {
-        screen_recording(self.config.permissions.screen_recording())
+    pub(crate) async fn screen_recording_status(&self) -> Result<PermissionStatus, ApiError> {
+        read(self.config.permissions.clone())
+            .await
+            .map(screen_recording)
     }
 
     /// Reset the app's Screen Recording entry, ask macOS and read the status again.

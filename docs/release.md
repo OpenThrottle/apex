@@ -490,9 +490,9 @@ tccutil reset ScreenCapture ai.openthrottle.apex.dioxus
 
 `tccutil reset` only deletes the entry; it neither prompts nor grants. Grant afterwards with Reset and
 ask in OpenThrottle > Settings > Permissions (approve the macOS prompt), or switch OpenThrottle on in
-System Settings > Privacy & Security > Screen & System Audio Recording. Then, if `ot doctor` still
-warns, restart otd: quitting the app does not stop it, and it may keep its earlier answer until it
-restarts. This interrupts running loops and chats.
+System Settings > Privacy & Security > Screen & System Audio Recording. otd checks in a new process
+each time, so it sees the grant while it runs. If `ot doctor` still warns, restart otd as a fallback:
+quitting the app does not stop it. This interrupts running loops and chats.
 
 ```bash
 launchctl kickstart -k gui/$(id -u)/ai.openthrottle.otd
