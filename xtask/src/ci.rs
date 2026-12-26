@@ -174,6 +174,10 @@ fn steps() -> Vec<(&'static str, Step)> {
             Step::Command(validate_task::RELEASE_FOLLOW_TEST),
         ),
         (
+            "source-times test",
+            Step::Command(validate_task::SOURCE_TIMES_TEST),
+        ),
+        (
             "cargo-deny",
             Step::Command(&["cargo", "deny", "--locked", "check"]),
         ),

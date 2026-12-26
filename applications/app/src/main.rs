@@ -790,7 +790,9 @@ fn main_window(restored: Option<&ot_ui::SavedWindow>) -> dioxus::desktop::Window
 const APP_ICON: &[u8] =
     include_bytes!("../../../native/apple/Assets.xcassets/AppIcon.appiconset/AppIcon.png");
 
+/// The entry point on every platform: iOS starts the binary here too.
 fn main() {
+    ot_api::version::stamp(option_env!("OT_VERSION"), option_env!("OT_TRACK"));
     #[cfg(all(feature = "desktop", target_os = "macos"))]
     {
         // Another computer's data needs no login item of this Mac's: leave it as it was.

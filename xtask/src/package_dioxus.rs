@@ -299,9 +299,13 @@ fn dx_bundle(root: &Path, out: &Path) -> anyhow::Result<Command> {
     Ok(dx)
 }
 
-/// `dx <subcommand> --release` of the app.
+/// `dx <subcommand> --release` of the app, desktop or mobile. `dx` runs cargo itself, so it starts
+/// without xtask's identity like [`workspace::cargo`] does: `ring` tracks those variables, and
+/// otherwise this build and [`package::add_daemon`]'s would each rebuild the other's `ring` and
+/// everything above it (plan 01a2a953).
 fn dx(root: &Path, subcommand: &str) -> anyhow::Result<Command> {
     let mut dx = Command::new("dx");
+    workspace::strip_xtask_identity(&mut dx);
     dx.current_dir(root.join(APP_DIR))
         .args([subcommand, "--release", "--package", APP_PACKAGE]);
     if cfg!(target_os = "macos") {
@@ -438,6 +442,14 @@ fn sysroot_lib() -> anyhow::Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dx_strips_xtask_identity_but_keeps_the_toolchain() {
+        let root = workspace::root().unwrap();
+        for subcommand in ["bundle", "build"] {
+            workspace::tests::assert_strips_xtask_identity(&dx(&root, subcommand).unwrap());
+        }
+    }
 
     #[test]
     fn quote_escapes_quotes_and_backslashes() {

@@ -344,6 +344,7 @@ struct V1Args {
 }
 
 fn main() -> anyhow::Result<()> {
+    ot_client::version::stamp(option_env!("OT_VERSION"), option_env!("OT_TRACK"));
     let cli = match Cli::try_parse() {
         Ok(cli) => cli,
         Err(error) => parse_failed(&error),
