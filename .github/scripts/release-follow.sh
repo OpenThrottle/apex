@@ -8,7 +8,7 @@
 #
 # Needs GH_TOKEN, GH_REPO. Optional: RUN_TITLE (the ended run's name: a `Release build-only …` run is
 # skipped, logged),  MAX_RETRIES (3), PAUSE_SECONDS (300), POLL_SECONDS (60),
-# MAX_WAIT_MINUTES (150, the longest wait for one dispatched run: 15 queued + ~120 build + slack).
+# MAX_WAIT_MINUTES (280, the longest wait for one dispatched run: 15 queued + 240 Intel build + publish).
 # Exit 0: done (released, a real failure, or main moved on or got a tag), nothing more to dispatch.
 # Exit 1: the cap was reached or something broke; an ::error:: says which.
 set -euo pipefail
@@ -19,7 +19,7 @@ RUN_TITLE="${RUN_TITLE:-}"
 MAX_RETRIES="${MAX_RETRIES:-3}"
 PAUSE_SECONDS="${PAUSE_SECONDS:-300}"
 POLL_SECONDS="${POLL_SECONDS:-60}"
-MAX_WAIT_MINUTES="${MAX_WAIT_MINUTES:-150}"
+MAX_WAIT_MINUTES="${MAX_WAIT_MINUTES:-280}"
 
 attempts=() # run ids of the runs this job knows, for the final error
 

@@ -60,8 +60,9 @@ jobs:
       && (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'workflow_dispatch')
       && github.event.workflow_run.conclusion != 'success'
     runs-on: ubuntu-latest
-    # Up to 3 rounds of (5 min pause + 15 min unacquired), then one full build (~120 min), plus slack.
-    timeout-minutes: 240
+    # Up to 3 rounds of (5 min pause + 15 min unacquired), then one full build (240 min at most). A round
+    # takes longer when one architecture builds while the other gets no runner. GitHub's limit is 360.
+    timeout-minutes: 350
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
@@ -81,7 +82,7 @@ jobs:
     if: github.event_name == 'schedule'
     runs-on: ubuntu-latest
     # The dispatched release, then up to 3 retries: as long as the watcher job.
-    timeout-minutes: 240
+    timeout-minutes: 350
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}

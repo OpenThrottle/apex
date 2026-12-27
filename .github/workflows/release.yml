@@ -174,18 +174,22 @@ jobs:
             arch: arm64
             os: ${{ inputs.runner || 'macos-26' }}
             cache: ${{ inputs.runner || 'macos-26' }}
+            timeout: 120
           # `cache` is not the image's name: see cache-name in the setup action.
           - name: macos-x86_64
             arch: x86_64
             os: macos-26-intel
             cache: intel-macos-26
+            timeout: 240
     runs-on: ${{ matrix.os }}
     # arm64, measured 2026-12-26 on macos-26 (build-only runs, plan 01a2a953): 59 min with no build cache
     # (package 57), 28 min with a full one and no source change (package 26: dx bundle 7, helpers 17).
     # Then only ot-app, otd, ot and ot-mcp compile. A change low in the workspace adds its dependents;
     # one in crates/service is estimated at 37 min, not measured. The 120 min limit leaves room for a
     # cold run that also builds dx (12 min) and for a slow runner: times vary by about 40 %.
-    timeout-minutes: 120
+    # x86_64 compiles about 2.2 times slower: a cold run that also built dx (26 min) was cancelled at
+    # 120 min in its last crate, otd (run 52059451222).
+    timeout-minutes: ${{ matrix.timeout }}
     permissions:
       contents: read
       # `gh cache delete`, for the build cache entries this run replaces.

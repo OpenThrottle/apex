@@ -259,8 +259,8 @@ Rerunning the same run seldom helps: one commit's run failed this way four times
   finds the run it dispatched (by its name and commit; a by-hand run in the same minute has another name), polls it until it completes, and then
   stops when it succeeded, when its `desktop` jobs had runners (a real build failure), when main moved
   on or the commit got a tag. When no runner picked it up again, it pauses, checks main again and
-  dispatches the next retry. The job's 4-hour timeout covers three rounds of 15 minutes queued and
-  a 5-minute pause, then one full build; one run is followed for at most 150 minutes.
+  dispatches the next retry. The job's 350-minute timeout covers three rounds of 15 minutes queued and
+  a 5-minute pause, then one full build; one run is followed for at most 280 minutes.
 - **No watcher is dropped.** Each watcher has its own concurrency group (`release-retry-<completed
   run id>`). A per-commit group holds one running and one pending run, and a newer pending run
   cancels the older pending one, so two completions on one commit during a third watcher's run could
