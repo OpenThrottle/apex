@@ -36,7 +36,7 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # Only for a release a person publishes by hand (the `release` event). release.yml's `macos` job
+  # Only for a release a person publishes by hand (the `release` event). release.yml's `desktop` job
   # already ran `cargo xtask package-dioxus --require-notarized` before publishing its release, but
   # nothing vouches for a hand-published DMG, so check it here. It needs a macOS runner, for `stapler`
   # and `spctl`; the `cask` job below never does, so a release that is built here never waits for one.
@@ -67,7 +67,7 @@ jobs:
     # but not after it failed. The prerelease skip is for the release event only.
     if: ${{ !cancelled() && needs.notarized.result != 'failure' && (inputs.tag != '' || !github.event.release.prerelease) }}
     # Linux, so a macOS runner shortage cannot lose a cask update. Notarization was checked before the
-    # release was published: release.yml's `macos` job runs `cargo xtask package-dioxus
+    # release was published: release.yml's `desktop` job runs `cargo xtask package-dioxus
     # --require-notarized`, and the checksum below pins the cask to that exact DMG. A release published
     # by hand is checked by `notarized`.
     runs-on: ubuntu-latest

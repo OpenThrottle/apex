@@ -1,0 +1,155 @@
+# Shared setup of the macOS release jobs (release.yml): an Xcode with the 26 SDKs, the cargo registry
+# and build caches, `dx` at the version in Cargo.lock, and the Developer ID certificate in a temporary
+# keychain. mac-release-save-cache saves the build cache at the end of the job.
+name: Set up a macOS release build
+description: Select Xcode 26, restore the caches, install dx and import the signing certificate
+inputs:
+  cache-name:
+    description: >-
+      Names this job's caches, one per runner image and kind of build. No name may be the start of
+      another followed by a dash (macos-26 and macos-26-intel): saving one deletes older entries by prefix.
+    required: true
+  clean:
+    description: Restore no build units ('true' or 'false')
+    default: "false"
+  ios:
+    description: Add the iOS target ('true' or 'false')
+    default: "false"
+  certificate-p12-base64:
+    description: The Developer ID certificate (.p12, base64)
+    required: true
+  certificate-password:
+    description: The .p12 password
+    required: true
+outputs:
+  cache-prefix:
+    description: The start of every build cache key of this cache-name
+    value: ${{ steps.cache-key.outputs.prefix }}
+  cache-key:
+    description: The key to save this run's build cache under
+    value: ${{ steps.cache-key.outputs.key }}
+runs:
+  using: composite
+  steps:
+    # The dictation engine needs the macOS 26 SDK (SpeechTranscriber), and the iOS build the iOS 26
+    # SDK. macos-26's default Xcode has both; macos-15 defaults to Xcode 16.4, so pick its newest
+    # Xcode 26 there. A no-op when the default already has them.
+    - name: Select an Xcode with the macOS 26 SDK
+      shell: bash
+      run: |
+        set -euo pipefail
+        sdk_major() { xcrun --sdk "$1" --show-sdk-version 2>/dev/null | cut -d. -f1; }
+        if [[ "$(sdk_major macosx)" -lt 26 ]]; then
+          xcode="$(find /Applications -maxdepth 1 -name 'Xcode_26*.app' | sort -V | tail -n1)"
+          if [[ -z "$xcode" ]]; then
+            echo "::error::No Xcode 26 on this runner (default SDK $(xcrun --show-sdk-version)); the build needs the macOS 26 SDK."
+            exit 1
+          fi
+          sudo xcode-select -s "$xcode/Contents/Developer"
+        fi
+        xcodebuild -version
+        for sdk in macosx iphoneos; do
+          if [[ "$(sdk_major "$sdk")" -lt 26 ]]; then
+            echo "::error::$(xcode-select -p) has the $sdk SDK $(xcrun --sdk "$sdk" --show-sdk-version), older than 26."
+            exit 1
+          fi
+          echo "$sdk SDK $(xcrun --sdk "$sdk" --show-sdk-version)"
+        done
+    # rustup installs the toolchain pinned in rust-toolchain.toml (with llvm-tools, which `dx`
+    # strips with) on first use; the iOS target is added to that toolchain, not to stable.
+    - name: Add the iOS target
+      if: ${{ inputs.ios == 'true' }}
+      shell: bash
+      run: rustup target add aarch64-apple-ios
+    # The cargo registry only: its key changes only with the dependencies, so it cannot keep the
+    # workspace's units current. The build units have a cache of their own, below.
+    - uses: Swatinem/rust-cache@v2
+      with:
+        shared-key: release-registry-${{ inputs.cache-name }}
+        cache-targets: false
+
+    # The build cache (docs/release.md, "The build cache"): all of target.noindex/, saved by every
+    # run that packages. One family per image and toolchain, Xcode's build included: units built
+    # against one SDK are not reused under another, and rustc's version is in every unit's hash, so
+    # units of another toolchain could never be reused and nothing would ever remove them.
+    - name: Name the build cache
+      id: cache-key
+      env:
+        NAME: ${{ inputs.cache-name }}
+        LOCK: ${{ hashFiles('Cargo.lock') }}
+      shell: bash
+      run: |
+        set -euo pipefail
+        rust="$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)"
+        xcode="$(xcodebuild -version | awk '/^Build version/ { print $3 }')"
+        if [[ -z "$rust" || -z "$xcode" ]]; then
+          echo "::error::No toolchain for the cache key (rust '$rust', Xcode '$xcode')."
+          exit 1
+        fi
+        {
+          echo "prefix=release-target-$NAME-"
+          echo "toolchain=release-target-$NAME-$rust-$xcode-"
+          echo "lock=release-target-$NAME-$rust-$xcode-${LOCK:0:16}-"
+          echo "key=release-target-$NAME-$rust-$xcode-${LOCK:0:16}-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+        } >> "$GITHUB_OUTPUT"
+    - name: Restore the build cache
+      if: ${{ inputs.clean != 'true' }}
+      uses: actions/cache/restore@v4
+      with:
+        path: target.noindex
+        key: ${{ steps.cache-key.outputs.key }}
+        restore-keys: |
+          ${{ steps.cache-key.outputs.lock }}
+          ${{ steps.cache-key.outputs.toolchain }}
+    # The checkout gave every source a new mtime, which would make every cached workspace unit
+    # stale. Before any cargo command here: a source the manifest knows gets its recorded time back.
+    # Without a manifest (a clean run, a first run) every file keeps its checkout time.
+    - name: Restore the source file times
+      shell: bash
+      run: .github/scripts/source-times.py restore target.noindex/source-times.json
+
+    - name: Resolve the dioxus version in Cargo.lock
+      id: dx
+      shell: bash
+      run: |
+        set -euo pipefail
+        version="$(awk '/^name = "dioxus"$/ { getline; gsub(/[^0-9.]/, ""); print; exit }' Cargo.lock)"
+        echo "version=$version" >> "$GITHUB_OUTPUT"
+
+    # rust-cache deletes the binaries that were in ~/.cargo/bin before the job from what it saves,
+    # and its key does not change with the dx version. Cache `dx` on its own.
+    - name: Restore dx
+      id: dx-cache
+      uses: actions/cache@v4
+      with:
+        path: ~/.cargo/bin/dx
+        key: dx-${{ runner.os }}-${{ runner.arch }}-${{ steps.dx.outputs.version }}
+
+    - name: Install dx at the dioxus version in Cargo.lock
+      if: ${{ steps.dx-cache.outputs.cache-hit != 'true' }}
+      shell: bash
+      run: cargo install dioxus-cli --version "${{ steps.dx.outputs.version }}" --locked
+
+    - name: Show the dx version
+      shell: bash
+      run: dx --version
+
+    - name: Import the Developer ID certificate into a temporary keychain
+      env:
+        CERT_P12_BASE64: ${{ inputs.certificate-p12-base64 }}
+        CERT_PASSWORD: ${{ inputs.certificate-password }}
+      shell: bash
+      run: |
+        set -euo pipefail
+        keychain="$RUNNER_TEMP/release.keychain-db"
+        keychain_password="$(uuidgen)"
+        echo "$CERT_P12_BASE64" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+        security create-keychain -p "$keychain_password" "$keychain"
+        security set-keychain-settings -lut 21600 "$keychain"
+        security unlock-keychain -p "$keychain_password" "$keychain"
+        security import "$RUNNER_TEMP/cert.p12" -P "$CERT_PASSWORD" -A -t cert -f pkcs12 -k "$keychain"
+        security set-key-partition-list -S apple-tool:,apple: -k "$keychain_password" "$keychain"
+        # Split on purpose: each existing keychain is its own argument (runner paths have no spaces).
+        # shellcheck disable=SC2046
+        security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+        rm "$RUNNER_TEMP/cert.p12"

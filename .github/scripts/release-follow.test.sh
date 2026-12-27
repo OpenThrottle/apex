@@ -101,16 +101,16 @@ scenario() { # scenario <name>: a fresh dir with main at $SHA and no tags
 reset() { rm -f "$D/$1" "$D/$1.n"; } # reset <file>: drop its default answers
 put() { printf '%s\n' "$2" >>"$D/$1"; } # put <file> <doc>: append one answer
 
-# A run whose macos job was cancelled with no runner and GitHub's note. $2: its job id.
+# A run whose desktop job was cancelled with no runner and GitHub's note. $2: its job id.
 no_runner_run() {
   put "view-$1" '{"status":"completed","conclusion":"cancelled"}'
-  put "jobs-$1" '{"jobs":[{"id":'"$2"',"name":"other","conclusion":"success","runner_name":"x"},{"id":'"$2"',"name":"macos","conclusion":"cancelled","runner_name":null}]}'
+  put "jobs-$1" '{"jobs":[{"id":'"$2"',"name":"other","conclusion":"success","runner_name":"x"},{"id":'"$2"',"name":"desktop (macos-arm64)","conclusion":"cancelled","runner_name":null}]}'
   put "annotations-$2" '[{"message":"The job was not acquired by Runner of type hosted even after multiple attempts"}]'
 }
-# A run whose macos job ended $2 on a runner.
+# A run whose desktop job ended $2 on a runner.
 ran_run() {
   put "view-$1" '{"status":"completed","conclusion":"'"$2"'"}'
-  put "jobs-$1" '{"jobs":[{"id":'"$1"'9,"name":"macos","conclusion":"'"$2"'","runner_name":"GitHub Actions 7"}]}'
+  put "jobs-$1" '{"jobs":[{"id":'"$1"'9,"name":"desktop (macos-arm64)","conclusion":"'"$2"'","runner_name":"GitHub Actions 7"}]}'
 }
 # The lookup after dispatch k finds run $2 titled $3, created $4 (default: after the dispatch).
 found() { put "list-find-$1" '[{"databaseId":'"$2"',"displayTitle":"'"$3"'","createdAt":"'"${4:-$LATER}"'"}]'; }
@@ -207,7 +207,7 @@ expect_rc 0
 expect_dispatches
 expect_out "already has a v* tag"
 
-# 6. The trigger's macos job had a runner, was cancelled by a person, or has no macos job.
+# 6. The trigger's desktop job had a runner, was cancelled by a person, or has no desktop job.
 scenario trigger-had-runner
 ran_run 100 failure
 run "$SHA" 100
@@ -216,24 +216,60 @@ expect_dispatches
 expect_out "only a job no runner picked up is retried"
 scenario trigger-cancelled-with-runner
 put view-100 '{"status":"completed","conclusion":"cancelled"}'
-put jobs-100 '{"jobs":[{"id":5,"name":"macos","conclusion":"cancelled","runner_name":"GitHub Actions 7"}]}'
+put jobs-100 '{"jobs":[{"id":5,"name":"desktop (macos-arm64)","conclusion":"cancelled","runner_name":"GitHub Actions 7"}]}'
 run "$SHA" 100
 expect_rc 0
 expect_dispatches
 expect_out "only a job no runner picked up is retried"
 scenario trigger-cancelled-by-hand
-put jobs-100 '{"jobs":[{"id":5,"name":"macos","conclusion":"cancelled","runner_name":null}]}'
+put jobs-100 '{"jobs":[{"id":5,"name":"desktop (macos-arm64)","conclusion":"cancelled","runner_name":null}]}'
 put annotations-5 '[{"message":"The operation was canceled."}]'
 run "$SHA" 100
 expect_rc 0
 expect_dispatches
 expect_out "not for lack of one"
-scenario trigger-no-macos-job
+scenario trigger-no-desktop-job
 put jobs-100 '{"jobs":[{"id":5,"name":"version","conclusion":"failure","runner_name":"x"}]}'
 run "$SHA" 100
 expect_rc 0
 expect_dispatches
-expect_out "has no macos job"
+expect_out "has no desktop job"
+
+# 6b. One architecture got no runner while the other succeeded (in either order), failed, or both
+# succeeded and a later job failed.
+two_jobs() { # two_jobs <run> <first job> <second job>: each `<id> <conclusion> <runner or empty>`
+  local id conclusion runner docs=()
+  for job in "$2" "$3"; do
+    IFS=' ' read -r id conclusion runner <<<"$job"
+    docs+=('{"id":'"$id"',"name":"desktop (job-'"$id"')","conclusion":"'"$conclusion"'","runner_name":"'"$runner"'"}')
+  done
+  put "view-$1" '{"status":"completed","conclusion":"failure"}'
+  put "jobs-$1" '{"jobs":['"${docs[0]},${docs[1]}"']}'
+}
+NOT_ACQUIRED='[{"message":"The job was not acquired by Runner of type hosted even after multiple attempts"}]'
+for order in first last; do
+  scenario "one-arch-no-runner-$order"
+  if [[ "$order" == first ]]; then two_jobs 100 "7 cancelled" "8 success R1"; else two_jobs 100 "8 success R1" "7 cancelled"; fi
+  put annotations-7 "$NOT_ACQUIRED"
+  found 1 201 "Release retry 1 (macos-15) $SHA"
+  ran_run 201 success
+  run "$SHA" 100
+  expect_rc 0
+  expect_dispatches macos-15/1
+done
+scenario one-arch-no-runner-other-failed
+two_jobs 100 "7 cancelled" "8 failure R1"
+put annotations-7 "$NOT_ACQUIRED"
+run "$SHA" 100
+expect_rc 0
+expect_dispatches
+expect_out "only a job no runner picked up is retried"
+scenario both-archs-built-publish-failed
+two_jobs 100 "7 success R1" "8 success R2"
+run "$SHA" 100
+expect_rc 0
+expect_dispatches
+expect_out "Every desktop job of run 100 succeeded"
 
 # 7. Retries 1 and 2 already made: only attempt 3.
 scenario earlier-retries

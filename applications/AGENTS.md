@@ -70,7 +70,7 @@ workaround itself. On macOS it then makes the result the release: `OpenThrottle.
 in place of the square `.icns` `dx` makes (macOS 26 and later put a square icon on a grey plate; `actool` compiles it on a macOS 26+ host, and on an older one, the `macos-15` release fallback, the committed `AppIcon.compiled/` from `cargo xtask app-icon` is copied after a staleness check), signed (with `APPLE_SIGNING_IDENTITY`, else an Apple Development identity from the keychain, else
 the `cargo xtask local-signing` identity, else ad hoc; the last three keep no hardened runtime, and
 only a team id lets an update start `otd` on its first try, see docs/release.md) and wrapped in
-`OpenThrottle-<version>-macos-arm64.dmg`. Elsewhere it leaves `dx`'s installers as they are; `--target
+`OpenThrottle-<version>-macos-<arch>.dmg` (`arm64` or `x86_64`, the host's; a release builds one on each of a `macos-26` and a `macos-26-intel` runner). Elsewhere it leaves `dx`'s installers as they are; `--target
 <triple>` builds another architecture there (a macOS `--target` is refused, since the daemon is built for
 this one).
 

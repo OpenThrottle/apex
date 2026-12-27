@@ -25,7 +25,7 @@
 # a newer release may already have taken. A dispatch resolves the version again. Dispatches made with
 # GITHUB_TOKEN do start workflows, but GitHub creates no `workflow_run` event for them, so the
 # watcher does not wait to be woken again: one job makes every retry, waiting after each for that run
-# to complete (done if it succeeded or its macos job had a runner; if none picked it up: pause, check
+# to complete (done if it succeeded or its desktop jobs had runners; if none picked it up: pause, check
 # main, dispatch the next). The cap of three ends the chain.
 
 name: Release retry
@@ -60,8 +60,9 @@ jobs:
       && (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'workflow_dispatch')
       && github.event.workflow_run.conclusion != 'success'
     runs-on: ubuntu-latest
-    # Up to 3 rounds of (5 min pause + 15 min unacquired), then one full build (~120 min), plus slack.
-    timeout-minutes: 240
+    # Up to 3 rounds of (5 min pause + 15 min unacquired), then one full build (240 min at most). A round
+    # takes longer when one architecture builds while the other gets no runner. GitHub's limit is 360.
+    timeout-minutes: 350
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
@@ -74,14 +75,14 @@ jobs:
       - uses: actions/checkout@v4
         with:
           sparse-checkout: .github/scripts
-      - name: Retry until a runner picks up the macos job
+      - name: Retry until a runner picks up a desktop job
         run: .github/scripts/release-follow.sh "$SHA" "$RUN_ID"
 
   daily:
     if: github.event_name == 'schedule'
     runs-on: ubuntu-latest
     # The dispatched release, then up to 3 retries: as long as the watcher job.
-    timeout-minutes: 240
+    timeout-minutes: 350
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}

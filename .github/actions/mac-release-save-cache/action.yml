@@ -1,0 +1,74 @@
+# Save the build cache of a macOS release job (release.yml; docs/release.md, "The build cache"). Run it
+# after the package step succeeded and everything in target.noindex/package was uploaded: it deletes
+# that. Nothing here fails the job.
+name: Save the macOS release build cache
+description: Prune target.noindex, record the source file times, save the cache and delete older entries
+inputs:
+  key:
+    description: mac-release-setup's cache-key output
+    required: true
+  prefix:
+    description: mac-release-setup's cache-prefix output
+    required: true
+  token:
+    description: A token with actions write, to delete the older entries
+    required: true
+runs:
+  using: composite
+  steps:
+    # Keep the DMGs, app bundles and timing reports (uploaded above) out, and the linked ot-app,
+    # otd, ot and ot-mcp (~200 MB, plan 01a2a19c), which every release relinks anyway: drop each
+    # release unit with a bin fingerprint and the profile dirs' own hard links to them.
+    - name: Drop packaging output from the build cache
+      continue-on-error: true
+      shell: bash
+      run: |
+        set -euo pipefail
+        shopt -s nullglob
+        rm -rf target.noindex/package target.noindex/dx/ot-app target.noindex/cargo-timings
+        for profile in target.noindex/{,*/}{desktop,ios}-release/; do
+          [[ -d "$profile" ]] || continue
+          find "$profile" -maxdepth 1 -type f ! -name '.cargo*' -delete
+          for unit in "$profile"build/*/*/; do
+            bins=("$unit"fingerprint/bin-*)
+            if (( ${#bins[@]} )); then rm -rf "$unit"; fi
+          done
+        done
+
+    # Cargo never deletes old units, so without this each entry would be larger than the last.
+    - name: Remove the build units cargo can no longer reuse
+      continue-on-error: true
+      shell: bash
+      run: |
+        cargo xtask sweep --min-age 0
+        du -sh target.noindex
+
+    - name: Record the source file times
+      id: source-times
+      continue-on-error: true
+      shell: bash
+      run: .github/scripts/source-times.py save target.noindex/source-times.json
+
+    # Only with times recorded for these very units: an older manifest beside them could date a
+    # source to before a unit that was built from something else.
+    - name: Save the build cache
+      if: ${{ steps.source-times.outcome == 'success' }}
+      continue-on-error: true
+      uses: actions/cache/save@v4
+      with:
+        path: target.noindex
+        key: ${{ inputs.key }}
+
+    # One entry per ref and cache name, whatever its toolchain: they are about 1 GB each and the
+    # repository has 10 GB. A failed save is only a warning in the step above, so delete the older
+    # entries only once the new one is listed.
+    - name: Delete the build cache entries this one replaces
+      if: ${{ steps.source-times.outcome == 'success' }}
+      continue-on-error: true
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+        GH_REPO: ${{ github.repository }}
+        PREFIX: ${{ inputs.prefix }}
+        KEY: ${{ inputs.key }}
+      shell: bash
+      run: .github/scripts/prune-build-cache.sh "$GITHUB_REF" "$PREFIX" "$KEY"

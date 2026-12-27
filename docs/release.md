@@ -30,7 +30,10 @@ opens that pane (the Dioxus app has no menu-bar item yet: it prints the hint to 
 allows it in System Settings, Login Items). A build outside a bundle (`cargo run`, `dx serve`) registers
 nothing.
 
-The DMG is arm64 only, built on the runner's architecture.
+There are two DMGs, one per Mac architecture, each built natively on a runner of its own
+(`macos-26` for arm64, `macos-26-intel` for x86_64): `package-dioxus` refuses a macOS `--target` for
+another architecture, since `otd`, `ot` and `ot-mcp` are built for the host. They are not merged into a
+universal DMG. A DMG made on an Intel Mac is named `OpenThrottle-<version>-macos-x86_64.dmg`.
 
 ### The daemon's PATH
 
@@ -137,29 +140,31 @@ v1 shares stay.
 
   The workflow uses that tag as it is. A main push for a commit that already carries a `v*` tag
   makes no second release. Later merges bump the patch from the new tag (`v0.2.1`).
-- **Manual run:** the Actions tab can start the workflow (`workflow_dispatch`); it releases only
-  from `main` or a `v*` tag. A run on `main` behaves like a main push and one on a tag like a pushed
-  tag. On any other branch the `version` job prints a notice naming the ref and sets no version, so
-  the `macos` and `homebrew` jobs are skipped and the run ends green with nothing published. The
-  `runner` input picks the image (`macos-26` by default, or `macos-15`):
+- **Manual run:** the Actions tab can start the workflow (`workflow_dispatch`). It is a dry run
+  by default (`build_only` true, below). With `-f build_only=false` it releases, only from `main` or
+  a `v*` tag: a run on `main` behaves like a main push and one on a tag like a pushed tag. On any
+  other branch the `version` job sets no version, so every other job is skipped and nothing is published. The `runner` input picks the arm64 image (`macos-26` by default, or
+  `macos-15`); the Intel build always runs on `macos-26-intel`:
 
   ```bash
-  gh workflow run release.yml --ref main -f runner=macos-15
+  gh workflow run release.yml --ref main -f build_only=false -f runner=macos-15
   ```
 
-### A build-only run
+  The jobs are described in *The publish job* below.
+
+### A build-only run (the default manual run)
 
 To measure a change to the release build before it merges, start a build-only run on its branch:
 
 ```bash
-gh workflow run release.yml --ref <branch> -f build_only=true    # add -f runner=macos-15 for the fallback image
+gh workflow run release.yml --ref <branch> -f build_only=true    # the default; add -f runner=macos-15 for the fallback image
 ```
 
 It works on any ref, `main` included, and publishes nothing. The `version` job sets the placeholder
 version `v0.0.0-build-<run number>` (no release ever uses it: only `vX.Y.Z` tags count) and
-`publish=false`. The `macos` job builds, signs and notarizes the DMG with
-`cargo xtask package-dioxus --require-notarized`, as a release does, and then skips the draft
-release, TestFlight and publish steps. The `homebrew` job is skipped. The run is named
+`publish=false`. The `desktop` jobs build, sign and notarize both DMGs with
+`cargo xtask package-dioxus --require-notarized`, as a release does, and keep them as workflow
+artifacts (`dmg-macos-arm64`, `dmg-macos-x86_64`, 7 days). The `ios` and `publish` jobs are skipped. The run is named
 `Release build-only <branch> (<image>)`, and `release-retry.yml` never retries or counts it, even
 when no runner picks it up: start it again by hand. It has a concurrency group of its own per ref,
 so it never queues behind a release or replaces a waiting one. Its build cache is saved under the
@@ -170,17 +175,19 @@ Its log also says why each unit was compiled: the package step sets `CARGO_TERM_
 
 ### The build cache
 
-The `macos` job caches all of `target.noindex/`, workspace crates included, so a release compiles only
-the crates that changed, what depends on them, and the binaries. Three parts make that work:
+Each macOS job caches all of `target.noindex/`, workspace crates included, so a release compiles only
+the crates that changed, what depends on them, and the binaries. The steps are in
+`.github/actions/mac-release-setup` and `mac-release-save-cache`. Three parts make that work:
 
-- **The entry.** Its key is `release-target-<image>-<rust>-<Xcode build>-<Cargo.lock hash>-<run id>-<attempt>`,
+- **The entry.** Its key is `release-target-<name>-<rust>-<Xcode build>-<Cargo.lock hash>-<run id>-<attempt>`,
+  where the name is `macos-26` or `macos-15` (arm64), `intel-macos-26` or `ios-macos-26`,
   so every run whose package step succeeded saves a new one, also when a later upload failed. A run
-  restores the newest entry with its `Cargo.lock` hash, else the newest for its image and toolchain, from
+  restores the newest entry with its `Cargo.lock` hash, else the newest for its name and toolchain, from
   its own ref first and then from `main`. Another toolchain's units could never be reused, so a new Rust
   or Xcode version starts from an empty cache. Before saving, the job drops the packages and the linked
   binaries and runs `cargo xtask sweep --min-age 0`, which removes the units cargo can no longer reuse.
-  After saving, `.github/scripts/prune-build-cache.sh` deletes the ref's older entries for the same image,
-  so `main` keeps one per image: each is about 2 GB, and the repository has 10 GB for all its caches.
+  After saving, `.github/scripts/prune-build-cache.sh` deletes the ref's older entries for the same name,
+  so `main` keeps one per name: each is about 1 GB, and the repository has 10 GB for all its caches.
 - **The file times.** Cargo compares each source's modification time with the unit built from it, and a
   checkout gives every file a new one. `.github/scripts/source-times.py` keeps a manifest in the entry
   (`target.noindex/source-times.json`): each tracked file's content hash and time, and for each folder a
@@ -196,10 +203,10 @@ add a `cargo::rerun-if-changed` line for it (see `crates/store/build.rs`).
 
 **When a cached unit is suspected** (a release behaves as if a merged change were missing, a link error
 that does not reproduce locally, or an entry that keeps growing), start a run with `clean`. It restores no
-build units, compiles everything, and saves an entry that replaces the old one on that ref and image:
+build units, compiles everything, and saves an entry that replaces the old one on that ref, for each job:
 
 ```bash
-gh workflow run release.yml --ref main -f clean=true                       # a release, or
+gh workflow run release.yml --ref main -f build_only=false -f clean=true     # a release, or
 gh workflow run release.yml --ref <branch> -f build_only=true -f clean=true  # a cold build to measure
 ```
 
@@ -209,21 +216,21 @@ gh workflow run release.yml --ref <branch> -f build_only=true -f clean=true  # a
 
 Every run of the release workflow, a build-only one too, sets `OT_CARGO_TIMINGS=1` for the package
 step, so the helper build in `cargo xtask package-dioxus` (`otd`, `ot`, `ot-mcp`) runs with
-`cargo build --timings`. Its reports are uploaded as the artifact `cargo-timings-<run id>-<attempt>`
+`cargo build --timings`. Its reports are uploaded as the artifact `cargo-timings-macos-<arch>-<run id>-<attempt>`
 (kept 14 days, uploaded even when the step fails) and then deleted, so they never reach the build
 cache. Open `cargo-timing.html` in it for each unit's compile time and what ran in parallel:
 
 ```bash
-gh run download <run id> -n cargo-timings-<run id>-1 -D /tmp/timings && open /tmp/timings/cargo-timing.html
+gh run download <run id> -n cargo-timings-macos-arm64-<run id>-1 -D /tmp/timings && open /tmp/timings/cargo-timing.html
 ```
 
 `dx bundle`'s own build is not in it. Locally, `OT_CARGO_TIMINGS=1 cargo xtask package-dioxus` does
 the same, into `target.noindex/cargo-timings/`.
 
-Measured on macos-26 with build-only runs on 2026-12-26 (plan 01a2a953), against 41 to 53 min for a warm
+The arm64 build measured on macos-26 with build-only runs on 2026-12-26 (plan 01a2a953), against 41 to 53 min for a warm
 release before it:
 
-| Run | macos job | Package step | dx bundle | Helper build | Units compiled (dx / helpers) |
+| Run | Whole job | Package step | dx bundle | Helper build | Units compiled (dx / helpers) |
 | --- | --- | --- | --- | --- | --- |
 | 51991149934, no build cache | 58m48 | 57m27 | 20m00 | 32m16 | everything |
 | 52000658663, same commit, new version | 27m34 | 25m32 | 7m12 | 16m50 | 1 (`ot-app`) / 3 (`otd`, `ot`, `ot-mcp`) |
@@ -239,9 +246,10 @@ Runner of type hosted even after multiple attempts"), and macOS arm64 runners ar
 Rerunning the same run seldom helps: one commit's run failed this way four times in a row.
 `.github/workflows/release-retry.yml` handles it without anyone stepping in:
 
-- **Retry.** When a Release run on main ends with its `macos` job cancelled for want of a runner,
-  the watcher waits five minutes and dispatches `release.yml` on main again. Retries alternate
-  images, starting with the fallback: `macos-15`, `macos-26`, `macos-15`. Each is named
+- **Retry.** When a Release run on main ends with a `desktop` job cancelled for want of a runner,
+  and the other one did not fail,
+  the watcher waits five minutes and dispatches `release.yml` on main again. Retries build
+  both architectures again and alternate the arm64 image, starting with the fallback: `macos-15`, `macos-26`, `macos-15`. Each is named
   `Release retry <n> (<image>)` in the Actions list, which is also how the watcher counts them.
   A build-only run (above) is never retried, counted or followed: the watcher starts for it,
   logs that it publishes nothing and stops.
@@ -249,10 +257,10 @@ Rerunning the same run seldom helps: one commit's run failed this way four times
   `GITHUB_TOKEN` dispatched, so a retry cannot bring the watcher back; the `workflow_run` trigger
   only starts the chain for a push run. The one watcher job (`.github/scripts/release-follow.sh`)
   finds the run it dispatched (by its name and commit; a by-hand run in the same minute has another name), polls it until it completes, and then
-  stops when it succeeded, when its `macos` job had a runner (a real build failure), when main moved
+  stops when it succeeded, when its `desktop` jobs had runners (a real build failure), when main moved
   on or the commit got a tag. When no runner picked it up again, it pauses, checks main again and
-  dispatches the next retry. The job's 4-hour timeout covers three rounds of 15 minutes queued and
-  a 5-minute pause, then one full build; one run is followed for at most 150 minutes.
+  dispatches the next retry. The job's 350-minute timeout covers three rounds of 15 minutes queued and
+  a 5-minute pause, then one full build; one run is followed for at most 280 minutes.
 - **No watcher is dropped.** Each watcher has its own concurrency group (`release-retry-<completed
   run id>`). A per-commit group holds one running and one pending run, and a newer pending run
   cancels the older pending one, so two completions on one commit during a third watcher's run could
@@ -274,8 +282,8 @@ Rerunning the same run seldom helps: one commit's run failed this way four times
   way.
 - **The fallback image.** `macos-15` arm64 ships Xcode 26 beside its default Xcode 16.4. The
   release's "Select an Xcode with the macOS 26 SDK" step switches to the newest Xcode 26 there, and
-  fails when no Xcode with the macOS and iOS 26 SDKs is installed. Intel images are no fallback: the
-  DMG is built for the runner's architecture. Each image keeps its own build cache (above). Xcode 26's
+  fails when no Xcode with the macOS and iOS 26 SDKs is installed. Neither architecture's image is
+  a fallback for the other: the DMG is built for the runner's architecture, and Intel has only `macos-26-intel`. Each image keeps its own build cache (above). Xcode 26's
   `actool` crashes compiling `AppIcon.icon` on a macOS 15 host (it needs frameworks only macOS 26
   has), so there `package-dioxus` copies the committed `applications/app/assets/AppIcon.compiled/`
   (`Assets.car`, `AppIcon.icns`, `icon-info.plist`) instead and prints
@@ -286,34 +294,40 @@ Rerunning the same run seldom helps: one commit's run failed this way four times
 
 A release made by the workflow does not push a tag: a tag or release made with `GITHUB_TOKEN`
 starts no other workflow. It builds first, then `gh release create vX.Y.Z --target $GITHUB_SHA`
-creates the tag at the built commit, and the last job calls `homebrew.yml` itself. If a ruleset
+creates the tag at the built commit. `promote.yml` calls `homebrew.yml` itself. If a ruleset
 restricts creating `v*` tags, the token that creates the release needs a bypass.
 
-The run imports the certificate into a temporary keychain, installs `dx` at the `dioxus` version in
+Each `desktop` job imports the certificate into a temporary keychain, installs `dx` at the `dioxus` version in
 `Cargo.lock`, runs `cargo xtask package-dioxus --require-notarized` (bundle, add the daemon, sign
-with the hardened runtime, DMG, notarize, staple, SHA-256), uploads the assets to a draft release
-(reusing a draft a failed run left), and, when the iOS profile secret exists, runs
-`cargo xtask package-dioxus-mobile --upload`, which signs the IPA and uploads it to TestFlight.
-Only then does it check the assets and publish, so a TestFlight failure leaves a draft and holds
-back the release. The tag becomes the bundle version (`v1.2.3-rc.1` becomes `1.2.3`); the run
+with the hardened runtime, DMG, notarize, staple, SHA-256). When the iOS profile secret exists, the
+`ios` job runs `cargo xtask package-dioxus-mobile --upload` beside them, which signs the IPA and uploads
+it to TestFlight. Nothing waits for it, so a TestFlight failure does not hold back the desktop release,
+and a failed desktop build does not hold back TestFlight. The tag becomes the bundle version (`v1.2.3-rc.1` becomes `1.2.3`); the run
 number becomes the build number.
 
 `--require-notarized` fails before the build when `APPLE_SIGNING_IDENTITY` or a notary credential is
 missing, and after it unless the DMG is stapled and Gatekeeper accepts it, so a DMG that is not
 notarized never reaches a release. The DMG cannot be downloaded without signing in to GitHub until
-the draft is published. Check a download with `shasum -a 256 -c OpenThrottle-<version>-macos-arm64.dmg.sha256`.
+the draft is published. Check a download with `shasum -a 256 -c OpenThrottle-<version>-macos-<arch>.dmg.sha256`.
 
-A release carries three assets:
+### The publish job
 
-- `OpenThrottle-<version>-macos-arm64.dmg`, the versioned DMG (the Homebrew cask uses it);
-- `OpenThrottle-<version>-macos-arm64.dmg.sha256`, its checksum;
-- `OpenThrottle-macos-arm64.dmg`, the same DMG under an unversioned name. The website links to it through
-  `https://github.com/OpenThrottle/apex/releases/latest/download/OpenThrottle-macos-arm64.dmg`, so keep the
-  name.
+The `desktop` matrix builds each architecture on a runner of its own, checks with `lipo` that every binary
+is for that architecture, and uploads its DMG, `.sha256` and CLI tarball as a workflow artifact
+(`dmg-macos-arm64`, `dmg-macos-x86_64`). The `publish` job needs both. It downloads their artifacts, makes
+`release.json`, `SHA256SUMS` and its signature for all platforms at once
+(`.github/scripts/release-assets.sh`), uploads everything to a draft release (reusing a draft a failed run
+left), checks the draft and publishes it. It is the only job with `contents: write`. If either build fails
+or gets no runner, nothing is published. A Linux or Windows build joins as a matrix entry or a job
+beside it listed in `publish`'s `needs`, and as a platform in that job's `PLATFORMS`.
+
+*What each release holds*, below, lists the files. The website links to the unversioned arm64 copy through
+`https://github.com/OpenThrottle/apex/releases/latest/download/OpenThrottle-macos-arm64.dmg`, so keep the
+name.
 
 **Published releases are immutable: no file can be added or replaced afterwards.** Before publishing,
-the workflow checks that all three files are present and that the unversioned DMG has the same
-SHA-256 as the versioned one, and does not publish otherwise. If you publish a draft by hand, make the
+the workflow downloads the draft again and checks that every file is present, matches its checksum and the
+signature, and that the unversioned DMG is the versioned one, and does not publish otherwise. If you publish a draft by hand, make the
 same checks first.
 
 ## Secrets (repository settings, Actions)
@@ -363,9 +377,10 @@ on the Releases page also works: `homebrew.yml` runs on the `released` event.
 
 ### What each release holds
 
-The DMG (and its `.sha256` and the unversioned copy), `ot-cli-<v>-<os>-<arch>.tar.gz` (`otd`, `ot` and
-`ot-mcp`; macOS arm64 today, the Linux, Windows and Intel jobs add theirs), `release.json` (version,
-track, notes, and each platform's asset names and sizes), `SHA256SUMS` (over the DMG, tarball and
+For each of `macos-arm64` and `macos-x86_64`: the DMG (`OpenThrottle-<v>-macos-<arch>.dmg`), its `.sha256`,
+and `ot-cli-<v>-macos-<arch>.tar.gz` (`otd`, `ot` and `ot-mcp`). Once per release: the unversioned copy of
+the arm64 DMG (`OpenThrottle-macos-arm64.dmg`), `release.json` (version,
+track, notes, and each platform's asset names and sizes), `SHA256SUMS` (over the DMGs, tarballs and
 `release.json`), `SHA256SUMS.sig`, a minisign signature of `SHA256SUMS`, and `install.sh` and
 `install.ps1`. `.github/scripts/release-assets.sh`
 makes them. To check a release against the committed key:
@@ -410,7 +425,7 @@ The script reads the releases feed for the track (`--nightly`, else Stable), dow
 2.0 or later is on PATH) and installs `otd`, `ot` and `ot-mcp` into `~/.local/bin`, or `<prefix>/bin`
 with `--prefix`. It writes `~/.openthrottle/apex/install-method`, so `otd` updates the install itself.
 `--uninstall` (with the same `--prefix`) removes the binaries and the marker, never your data. As root
-it needs `--prefix`. Only macOS arm64 has a tarball today: elsewhere the script says so and installs
+it needs `--prefix`. Only macOS (arm64 and Intel) has a tarball today: elsewhere the script says so and installs
 nothing. The scripts embed `keys/update.pub`, so a key rotation changes them too.
 `cargo nextest run --workspace -E 'package(xtask)'` runs `install.sh` against a fake release
 (`OT_INSTALL_RELEASE_DIR`).
@@ -456,7 +471,7 @@ with `GITHUB_TOKEN` does not fire `release: published`. It still runs on that ev
 person publishes by hand. The `cask` job runs on `ubuntu-latest`, so a macOS runner shortage cannot lose
 a cask update. It downloads the DMG, checks its SHA-256 against the `.sha256` asset, then pushes the new
 version and checksum to `Casks/openthrottle.rb`. It does not check notarization: the release workflow's
-`macos` job ran `cargo xtask package-dioxus --require-notarized` before publishing, and the checksum pins
+`desktop` job ran `cargo xtask package-dioxus --require-notarized` before publishing, and the checksum pins
 the cask to that DMG. For a release a person publishes by hand (the `release: published` event) that
 guarantee does not hold, so a `notarized` job on `macos-26` runs only for that event, checks the
 notarization ticket (`stapler validate`) and that Gatekeeper accepts the DMG (`spctl`), and `cask` waits
@@ -478,7 +493,7 @@ cargo xtask package-dioxus-mobile            # the device app; signed into an IP
 cargo xtask package-dioxus-mobile --upload   # and to TestFlight (needs the API key variables)
 ```
 
-Outputs land in `target.noindex/package/dioxus-macos/` (`OpenThrottle.app`, `OpenThrottle-<version>-macos-arm64.dmg`)
+Outputs land in `target.noindex/package/dioxus-macos/` (`OpenThrottle.app`, `OpenThrottle-<version>-macos-<arch>.dmg`)
 and `target.noindex/package/dioxus-ios/`. `dx` must match the `dioxus` version in `Cargo.lock`
 (`cargo install dioxus-cli --version <it> --locked`, see [applications/AGENTS.md](../applications/AGENTS.md)).
 `package-macos` and `package-ios` build the Beta the same way into `target.noindex/package/macos/` and
@@ -599,6 +614,9 @@ Rolling back is `wrangler rollback`; the devices fall back to their other routes
   `actool` cannot fix, generate an Xcode project (XcodeGen or Tuist) for the iOS archive only.
 - iOS `altool --upload-app` is the upload path; Apple has deprecated it in favour of `iTMSTransporter`,
   but it still accepts API keys.
+- The Intel DMG has not been installed and opened on an Intel Mac yet.
+- `homebrew.yml` reads only the arm64 DMG, so the cask is Apple silicon only until plan e3392854
+  covers Intel.
 - The release workflow's iOS and TestFlight step has never run: the iOS secrets are not set.
 - In-app updates are built for macOS DMG, Homebrew and script installs. Not yet run against a real
   Nightly-to-Nightly release; the Settings page for the track and the app's Update button are separate tasks.
