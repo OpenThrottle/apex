@@ -18,6 +18,8 @@ fi
 tag="$1" track="$2" dir="$3"
 shift 3
 version="${tag#v}"
+# package-dioxus names the DMG for the bundle version, which has no suffix: 1.2.3 for v1.2.3-rc.1.
+bundle_version="${version%%-*}"
 
 sha() { if command -v sha256sum >/dev/null; then sha256sum "$@"; else shasum -a 256 "$@"; fi; }
 size() { wc -c <"$1" | tr -d ' '; }
@@ -28,7 +30,7 @@ platforms="[]"
 for platform in "$@"; do
   os="${platform%%-*}" arch="${platform#*-}"
   case "$os" in
-    macos) app="OpenThrottle-$version-$platform.dmg" ;;
+    macos) app="OpenThrottle-$bundle_version-$platform.dmg" ;;
     *) echo "release-assets.sh: no app package is known for $platform" >&2; exit 2 ;;
   esac
   cli="ot-cli-$version-$platform.tar.gz"

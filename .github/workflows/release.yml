@@ -373,7 +373,8 @@ jobs:
           .github/scripts/verify-release.sh dist
           # An unversioned copy, so releases/latest/download/OpenThrottle-macos-arm64.dmg resolves for the
           # website. The Homebrew cask reads the versioned asset.
-          cp "dist/OpenThrottle-${VERSION#v}-macos-arm64.dmg" dist/OpenThrottle-macos-arm64.dmg
+          version="${VERSION#v}"
+          cp "dist/OpenThrottle-${version%%-*}-macos-arm64.dmg" dist/OpenThrottle-macos-arm64.dmg
           # The one-line installers, so releases/latest/download/install.sh resolves.
           cp scripts/install/install.sh scripts/install/install.ps1 dist/
 
@@ -402,6 +403,7 @@ jobs:
           done
           .github/scripts/verify-release.sh "$check"
           (cd "$check" && sha256sum -c ./*.dmg.sha256)
-          cmp "$check/OpenThrottle-macos-arm64.dmg" "$check/OpenThrottle-${VERSION#v}-macos-arm64.dmg"
+          version="${VERSION#v}"
+          cmp "$check/OpenThrottle-macos-arm64.dmg" "$check/OpenThrottle-${version%%-*}-macos-arm64.dmg"
           # A Nightly: a prerelease, never "latest". promote.yml makes it Stable.
           gh release edit "$VERSION" --draft=false --prerelease --latest=false
