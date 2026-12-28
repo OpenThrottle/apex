@@ -3,7 +3,8 @@ resolver = "3"
 members = ["applications/*", "crates/*", "xtask"]
 # The Cloudflare Worker builds for wasm32 and is its own workspace, so no native gate needs the wasm
 # target or wrangler (plan 01a2a1cb, R2). Its logic is `ot-relay-wire`, which the gate does test.
-exclude = ["applications/relay"]
+# `vendor/` holds third-party crates, which the workspace's lints and format do not cover.
+exclude = ["applications/relay", "vendor"]
 
 [workspace.package]
 version = "0.0.0"
@@ -174,6 +175,13 @@ tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 uniffi = "0.33.0"
 url = "2.5.9"
 uuid = { version = "1.29.3", features = ["v7", "serde"] }
+
+[patch.crates-io]
+# iOS only: an app built with the iOS 27 SDK must have the UIScene life cycle, which Dioxus 0.7 lacks.
+# dioxus-desktop takes tao 0.37 on iOS, and that tao reads the link that launched the app. The other
+# platforms keep the registry's tao 0.34. When and how to drop both: vendor/README.md.
+dioxus-desktop = { path = "vendor/dioxus-desktop" }
+tao = { path = "vendor/tao" }
 
 [workspace.lints.rust]
 unsafe_code = "deny"

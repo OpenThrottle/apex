@@ -171,8 +171,11 @@ xcrun simctl install booted target.noindex/package/dioxus-ios-sim/OpenThrottle.a
 ```
 
 To see the pairing flow in the simulator, launch the app with `OT_SOURCE=remote`, which overrides the
-source baked into the build. Use a simulator with iOS 26 or older: iOS 27 stops an app built with its SDK that
-has no `UIScene` life cycle, which the app's window library does not have yet.
+source baked into the build. The app runs on iOS 26 and iOS 27; for iOS 27 the build uses two patched crates, which
+[vendor/README.md](vendor/README.md) explains. On iOS 27 it has been checked only in a simulator (27.3, on
+2026-12-28): pairing with a pasted code, reconnecting after a relaunch and after the background, the on-screen
+keyboard, turning the phone, thread links, and opening and closing the QR scanner. A simulator has no camera, so
+scanning a code was not checked, and neither was a real iPhone on iOS 27.
 
 A device build needs a signing identity and a provisioning profile:
 
