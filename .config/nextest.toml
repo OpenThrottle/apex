@@ -55,11 +55,13 @@ filter = """
     (package(otd) & kind(test)
         & (test(/^loop_runs::/) | test(/^lifecycle::/) | test(/^cli_mcp::/) | test(/^cli_repo::/)))
     | (package(ot-mcp) & kind(test))
-    | (package(ot) & kind(test) & test(/^(loop_cmd|browser)::/))
+    | (package(ot) & kind(test) & test(/^(loop_cmd|browser|device)::/))
     | (package(ot-loop) & test(/^forge::forgejo::/))
 """
 test-group = "heavy"
 
 [[profile.default.scripts]]
-filter = "(package(otd) | package(ot-mcp) | (package(ot) & test(/^(loop_cmd|browser)::/))) & kind(test)"
+# Every integration test of the three packages that spawn them, not the modules that do: a new module
+# missing from a list here would build both inside its test and time out (OT plan 01a2bafd).
+filter = "(package(otd) | package(ot-mcp) | package(ot)) & kind(test)"
 setup = "test-bins"

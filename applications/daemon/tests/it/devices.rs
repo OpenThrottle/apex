@@ -99,8 +99,19 @@ async fn watch(
     Ok((stream, viewer))
 }
 
+/// The next item that is not about preparing the device: on a busy machine it takes long enough to
+/// open that the daemon says what it is doing before the first frame.
+async fn once_prepared(stream: &mut Stream) -> anyhow::Result<HostDeviceStream> {
+    loop {
+        match next(stream).await? {
+            HostDeviceStream::Preparing { .. } => {}
+            item => return Ok(item),
+        }
+    }
+}
+
 async fn frame(stream: &mut Stream) -> anyhow::Result<()> {
-    match next(stream).await? {
+    match once_prepared(stream).await? {
         HostDeviceStream::Frame {
             data,
             width,
@@ -625,8 +636,10 @@ async fn a_paired_device_watches_and_touches_but_changes_nothing() -> anyhow::Re
     Ok(())
 }
 
-/// How many frames come within `time`.
+/// How many more frames come within `time` of the first.
 async fn frames_within(stream: &mut Stream, time: Duration) -> anyhow::Result<u32> {
+    let first = once_prepared(stream).await?;
+    ensure!(matches!(first, HostDeviceStream::Frame { .. }));
     let end = tokio::time::Instant::now() + time;
     let mut count = 0;
     while let Ok(item) = tokio::time::timeout_at(end, stream.next()).await {
