@@ -112,6 +112,13 @@ struct Args {
     /// With `--forge fake`, append each pull request it "opens" to this file as a JSON line.
     #[arg(long)]
     forge_log: Option<PathBuf>,
+    /// The devices `devices.*` offers: `system` (this machine's simulators, emulators and phones) or
+    /// `fake` (made-up ones; for tests and local checks; `fake-no-android` as without its SDK).
+    #[arg(long, default_value = "system", value_parser = ["system", "fake", "fake-no-android"])]
+    devices: String,
+    /// With made-up devices, append what the devices are told to do, and each frame, to this file.
+    #[arg(long)]
+    devices_log: Option<PathBuf>,
     /// Where MCP server secrets are kept: `platform` (the macOS Keychain; on Linux nothing can be
     /// saved) or `memory` (this process only, lost on exit; for tests and local checks).
     #[arg(long, env = "OTD_SECRETS", default_value = "platform", value_parser = ["platform", "memory"])]
@@ -362,6 +369,15 @@ fn main() -> anyhow::Result<()> {
         println!("{status}");
         return Ok(());
     }
+    // The simulator helper otd runs itself as (docs/devices.md), as early for the same reason.
+    let mut words = std::env::args().skip(1);
+    if words.next().as_deref() == Some(ot_service::SIMULATOR_HELPER_ARG) {
+        let udid = words
+            .next()
+            .context("the helper needs a simulator's UDID")?;
+        ot_service::simulator_helper(&udid);
+        return Ok(());
+    }
     let mut args = Args::parse();
 
     let db = match args.db.take() {
@@ -471,6 +487,11 @@ async fn run(
         forge: match args.forge.as_str() {
             "fake" => ForgeChoice::Fake(args.forge_log),
             _ => ForgeChoice::Detect,
+        },
+        devices: match args.devices.as_str() {
+            "fake" => ot_service::DeviceHosts::fake(args.devices_log),
+            "fake-no-android" => ot_service::DeviceHosts::fake_without_android(args.devices_log),
+            _ => ot_service::DeviceHosts::system(ot_api::version::version_str(), db.parent()),
         },
         embedder_idle: Duration::from_millis(args.embedder_idle_ms),
         log_dir: Some(log_dir),

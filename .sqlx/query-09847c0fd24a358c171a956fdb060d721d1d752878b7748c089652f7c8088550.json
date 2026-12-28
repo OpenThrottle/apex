@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO chat_device_tabs (chat_id, device_id, name, kind, position, selected,\n                                           created_at)\n             SELECT ?1, ?2, ?3, ?4,\n                    COALESCE((SELECT MAX(position) + 1 FROM chat_device_tabs WHERE chat_id = ?1), 0),\n                    0, ?5\n             WHERE EXISTS (SELECT 1 FROM chats\n                           WHERE id = ?1 AND archived_at IS NULL AND deleted_at IS NULL)\n             ON CONFLICT (chat_id, device_id) DO UPDATE SET name = excluded.name",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": []
+  },
+  "hash": "09847c0fd24a358c171a956fdb060d721d1d752878b7748c089652f7c8088550"
+}

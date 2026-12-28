@@ -281,7 +281,7 @@ fn env_var(name: &str) -> Option<String> {
         .ok()
         .filter(|value| !value.trim().is_empty())
         .or_else(|| match name {
-            // The choice made in Settings › Devices, else what the build baked in.
+            // The choice made in Settings › Paired devices, else what the build baked in.
             "OT_SOURCE" => ot_ui::default_source(
                 BUILT_SOURCE,
                 ot_ui::saved_source(&credentials_path_in_use()).as_deref(),
@@ -340,7 +340,7 @@ fn needs_pairing() -> bool {
         })
 }
 
-/// What this device is called on the daemon's Devices list until the user renames it there (Settings › Devices, `device.rename`).
+/// What this device is called on the daemon's Devices list until the user renames it there (Settings › Paired devices, `device.rename`).
 fn device_name() -> String {
     env_var("OT_DEVICE_NAME").unwrap_or_else(|| {
         if cfg!(target_os = "ios") {
@@ -556,7 +556,7 @@ fn start_intents() -> Vec<Intent> {
                 intents.push(Intent::OpenSettingsPage { page });
             }
             (other, None) => eprintln!(
-                "ot-app: unknown OT_APP_SETTINGS_SECTION {other:?}; try general, appearance, terminal, dictation, agent-clis, models, local-models, mcp, browser, connected-agents, worktrees, source-control, issues, scheduled-runs or devices"
+                "ot-app: unknown OT_APP_SETTINGS_SECTION {other:?}; try general, appearance, terminal, dictation, agent-clis, models, local-models, mcp, browser, devices, connected-agents, worktrees, source-control, issues, scheduled-runs or paired-devices"
             ),
         }
     }

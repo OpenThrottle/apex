@@ -18,7 +18,7 @@ use crate::WidthClass;
 use crate::browser_pane::{
     BrowserPaneCommand, BrowserPaneEvent, BrowserPaneInput, BrowserPaneModel, BrowserPaneView,
 };
-use crate::chat_changes::{ChangesInput, SidePane};
+use crate::chat_changes::{ChangesInput, SidePane, ThreadPane};
 use crate::client::ClientFailure;
 use crate::conversation;
 use crate::effect::Effect;
@@ -371,24 +371,29 @@ impl App {
     /// Show the Browser pane of the thread on screen, beside the chat in a wide window, unless it
     /// already shows.
     pub(super) fn show_browser_pane(&mut self) -> Vec<Effect> {
+        self.show_side_pane(SidePane::Browser)
+    }
+
+    /// The same for any pane beside the chat.
+    pub(super) fn show_side_pane(&mut self, side: SidePane) -> Vec<Effect> {
         let pane = self
             .conversation
             .as_ref()
             .map(conversation::ConversationScreen::changes_pane)
             .unwrap_or_default();
-        let mut effects = Vec::new();
-        if pane.side() != Some(SidePane::Browser) {
-            let pane = if self.width == WidthClass::Wide && pane.shows_chat() {
-                SidePane::Browser.split()
-            } else {
-                SidePane::Browser.alone()
-            };
-            effects.extend(self.conversation_intent(conversation::Event::Changes {
-                chat_id: None,
-                event: crate::chat_changes::Event::Input(ChangesInput::SetPane { pane }),
-            }));
-            self.remember_thread_pane();
+        if pane.side() == Some(side) {
+            return Vec::new();
         }
+        let beside = self.width == WidthClass::Wide && pane.shows_chat();
+        self.set_thread_pane(if beside { side.split() } else { side.alone() })
+    }
+
+    pub(super) fn set_thread_pane(&mut self, pane: ThreadPane) -> Vec<Effect> {
+        let effects = self.conversation_intent(conversation::Event::Changes {
+            chat_id: None,
+            event: crate::chat_changes::Event::Input(ChangesInput::SetPane { pane }),
+        });
+        self.remember_thread_pane();
         effects
     }
 

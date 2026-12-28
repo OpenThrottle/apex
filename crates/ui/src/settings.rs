@@ -1,6 +1,4 @@
-//! Settings, one page at a time (app-core's `SettingsPage`, 14 pages in 5 groups): General,
-//! Appearance, Terminal, Dictation; Agent CLIs, Models, MCP & Skills, Browser, Connected agents;
-//! Worktrees, Source control, Issues; Scheduled runs; Devices.
+//! Settings, one page at a time (app-core's `SettingsPage`, 21 pages in 6 groups).
 //! Every page is a centred 680px column under its title and one-line description
 //! (`SettingsPageColumn`). A wide window lists the pages under Settings in the sidebar; a narrow
 //! one shows them as a segmented control at the top of the screen.
@@ -139,6 +137,7 @@ fn SettingsPageBody(view: SettingsView, loops: LoopsView) -> Element {
                 SettingsPage::Browser => rsx! {
                     BrowserSection { view: view.browser, open_links_in: view.open_links_in }
                 },
+                SettingsPage::Devices => rsx! { crate::devices_settings::DevicesSettingsPage { view: view.host_devices } },
                 SettingsPage::Worktrees => rsx! { WorktreesSection { view: view.worktrees } },
                 SettingsPage::ScheduledRuns => rsx! {
                     if let Some(wake) = view.wake.clone() {
@@ -162,7 +161,7 @@ fn SettingsPageBody(view: SettingsView, loops: LoopsView) -> Element {
                 SettingsPage::Machines => rsx! { crate::machines::MachinesPage { view } },
                 SettingsPage::Storage => rsx! { StorageSection { view: view.storage } },
                 SettingsPage::Updates => rsx! { UpdatesSection { view: view.updates } },
-                SettingsPage::Devices => rsx! {
+                SettingsPage::PairedDevices => rsx! {
                     AccessRequestsSection { view: view.clone() }
                     crate::pairing::MachineOffersSection { view: view.clone() }
                     if let Some(relay) = view.relay.clone() {

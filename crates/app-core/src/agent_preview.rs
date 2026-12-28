@@ -7,7 +7,7 @@
 //! most one every [`FRAME_INTERVAL`]), a picker when there are several tabs, Collapse, Close and
 //! **Open in Browser pane**. It sits in a corner of the conversation, above the composer, and is
 //! dragged to another ([`AgentTabsInput::MoveTo`]). With Settings › Browser's Agent tabs on
-//! "Browser pane" (`browser.agentTabsFloat` off), or once the user opened it there, it is drawn at
+//! "Browser or Devices pane" (`browser.agentTabsFloat` off), or once the user opened it there, it is drawn at
 //! the top of the thread's Browser pane instead ([`AgentTabsView::docked`]), and a new agent tab
 //! opens the pane ([`AgentTabsModel::take_pane_request`]). A loop run's agent tabs are always
 //! docked, on its run page ([`AgentTabsSlot::Run`]); they never float.
@@ -66,6 +66,13 @@ pub enum PreviewCorner {
 }
 
 impl PreviewCorner {
+    pub const ALL: [Self; 4] = [
+        Self::TopLeft,
+        Self::TopRight,
+        Self::BottomLeft,
+        Self::BottomRight,
+    ];
+
     /// The class suffix the UI places it with (`top-left`).
     #[must_use]
     pub const fn as_str(self) -> &'static str {
@@ -74,6 +81,17 @@ impl PreviewCorner {
             Self::TopRight => "top-right",
             Self::BottomLeft => "bottom-left",
             Self::BottomRight => "bottom-right",
+        }
+    }
+
+    /// The corner across from it: where a second preview goes when both are in the same one.
+    #[must_use]
+    pub const fn beside(self) -> Self {
+        match self {
+            Self::TopLeft => Self::TopRight,
+            Self::TopRight => Self::TopLeft,
+            Self::BottomLeft => Self::BottomRight,
+            Self::BottomRight => Self::BottomLeft,
         }
     }
 

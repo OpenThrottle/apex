@@ -482,7 +482,7 @@ const SCENARIOS: &[Scenario] = &[
                  chat:{limitchat},sleep:2500,usagelimit:cancel,sleep:2500,shot:resume-cancelled,\
                  chat:{unknownlimitchat},sleep:3000,shot:limit-unknown,\
                  usagelimit:resumenow,sleep:5000,shot:resumed-now,\
-                 tab:settings,sleep:1500,settingspage:16,sleep:2500,shot:settings-threads,\
+                 tab:settings,sleep:1500,settingspage:17,sleep:2500,shot:settings-threads,\
                  autoresume,sleep:2000,shot:settings-threads-on,\
                  chat:{unknownlimitchat},sleep:2500,send:scripted-limit 120,sleep:6000,shot:auto-resume",
     },
@@ -524,14 +524,14 @@ const SCENARIOS: &[Scenario] = &[
         window: Some("1100x900"),
         remote: false,
         bundled: false,
-        script: "sleep:2000,tab:settings,sleep:1500,settingspage:6,sleep:2500,modelagent:claude,modelrename:opus=Deep thinker,\
+        script: "sleep:2000,tab:settings,sleep:1500,settingspage:7,sleep:2500,modelagent:claude,modelrename:opus=Deep thinker,\
                  sleep:1500,modeladd:claude-opus-9-preview=Opus preview,sleep:2000,modeladd:-danger,sleep:1000,\
                  reveal:#settings-agent-models,sleep:800,shot:settings-added,reveal:#settings-agent-models .actions,sleep:800,shot:settings-refused,modelagent:scripted,\
                  modeladd:my-model=My model,sleep:2000,shot:settings-scripted,tab:chats,sleep:1500,chat:{visualchat},sleep:6000,\
                  choosemodel:my-model,sleep:800,send:scripted-reply hello,sleep:5000,modelpicker,sleep:1000,\
                  shot:thread-picker,tab:plans,sleep:1500,opentab:1,sleep:800,selecttab:2,sleep:2000,planagent:claude,sleep:2000,planmodel:claude-opus-9-preview,\
                  sleep:2000,shot:plan-run,tab:scheduled,sleep:1500,newschedule:new,sleep:2500,schedagent:claude,sleep:1000,\
-                 schedmodel:claude-opus-9-preview,sleep:1500,shot:schedule,tab:settings,sleep:1500,settingspage:6,sleep:1500,\
+                 schedmodel:claude-opus-9-preview,sleep:1500,shot:schedule,tab:settings,sleep:1500,settingspage:7,sleep:1500,\
                  modelagent:scripted,modelreset:my-model,sleep:2000,modelagent:claude,modelreset:opus,sleep:2000,\
                  shot:settings-reset,tab:chats,sleep:1500,chat:{visualchat},sleep:4000,shot:removed-model,\
                  send:scripted-reply again,sleep:5000,shot:still-works",
@@ -559,7 +559,7 @@ const SCENARIOS: &[Scenario] = &[
                  schedname:Review new pull requests,schedprompt:Review pull request {{payload.number}} titled {{payload.pull_request.title}} and report,\
                  schedrepo:fixture,sleep:800,schedwebhook:github,sleep:1500,reveal:.wh-preview,sleep:800,shot:editor,schedsave:now,sleep:3500,reveal:#schedule-name,sleep:500,shot:after-save,reveal:.wh-reveal,sleep:800,shot:created,\
                  schedwebhook:done,sleep:2500,shot:detail,schedtab:deliveries,sleep:1500,shot:deliveries,\
-                 tab:settings,sleep:1500,settingspage:15,sleep:2500,shot:settings-relay",
+                 tab:settings,sleep:1500,settingspage:16,sleep:2500,shot:settings-relay",
     },
     Scenario {
         name: "welcome",
@@ -579,7 +579,7 @@ const SCENARIOS: &[Scenario] = &[
         window: None,
         remote: false,
         bundled: false,
-        script: "tab:settings,sleep:1500,settingspage:19,sleep:1500,shot:storage,reclaimstorage,sleep:2000,shot:storage-reclaimed",
+        script: "tab:settings,sleep:1500,settingspage:20,sleep:1500,shot:storage,reclaimstorage,sleep:2000,shot:storage-reclaimed",
     },
     Scenario {
         name: "host-notice",
@@ -589,7 +589,150 @@ const SCENARIOS: &[Scenario] = &[
         window: None,
         remote: false,
         bundled: false,
-        script: "sleep:4000,shot:notice,tab:settings,sleep:1500,settingspage:19,sleep:2000,shot:storage",
+        script: "sleep:4000,shot:notice,tab:settings,sleep:1500,settingspage:20,sleep:2000,shot:storage",
+    },
+    Scenario {
+        name: "devices-settings",
+        about: "Settings › Devices on made-up devices: each kind of device ready, Agents can use devices off and then on, and how to connect an Android device; then the daemon back without an Android SDK: the switch still on, what to install, and Check again",
+        open_task: false,
+        open_plan: false,
+        window: Some("1100x900"),
+        remote: false,
+        bundled: false,
+        script: "tab:settings,sleep:1500,settingspage:10,sleep:2500,shot:ready,agentsusedevices,sleep:1500,shot:agents-on,\
+                 daemon:stop,sleep:2000,daemon:start,sleep:6000,checkdevices,sleep:2500,shot:no-android",
+    },
+    Scenario {
+        name: "devices-ssh",
+        about: "Settings › Devices › Add source on made-up machines: Test connection on a Mac that has everything, then it and a machine that goes away added, then Test connection on one that accepts no key; and the fixture thread's Devices pane with the first one's devices, the other's offline, and a simulator over SSH with the notice about localhost",
+        open_task: false,
+        open_plan: false,
+        window: Some("1100x1300"),
+        remote: false,
+        bundled: false,
+        script: "tab:settings,sleep:1500,settingspage:10,sleep:2500,devicesource:me@studio,sleep:400,devicesourcetest,sleep:1500,reveal:[data-setting=setting-add-source],sleep:500,shot:tested,\
+                 devicesourceadd,sleep:2500,devicesource:attic,sleep:400,devicesourceadd,sleep:3500,\
+                 devicesource:locked,sleep:400,devicesourcetest,sleep:1500,checkdevices,sleep:5500,checkdevices,sleep:3000,reveal:[data-setting=setting-other-machines],sleep:500,shot:machines,\
+                 tab:chats,sleep:1500,chat:Fixture thread,sleep:1000,pane:devices,sleep:3000,shot:list,\
+                 reveal:.dp-row:disabled,sleep:500,shot:offline,devicepick:3,sleep:3000,shot:remote-simulator",
+    },
+    Scenario {
+        name: "devices-versions",
+        about: "Settings › Devices › Check versions on made-up machines: this computer's tools and helpers, with an older otd's helper on its phone, a Mac over SSH with its helpers installed and a machine that does not answer; then Update now on the phone's",
+        open_task: false,
+        open_plan: false,
+        window: Some("1100x1300"),
+        remote: false,
+        bundled: false,
+        script: "tab:settings,sleep:1500,settingspage:10,sleep:2500,devicesource:me@studio,sleep:400,devicesourceadd,sleep:3000,\
+                 devicesource:nowhere,sleep:400,devicesourceadd,sleep:2500,\
+                 checkdeviceversions,sleep:3000,reveal:[data-setting=setting-versions],sleep:500,shot:stale,\
+                 updatedevicehelper:1,sleep:3000,shot:updated,reveal:[data-machine=nowhere],sleep:500,shot:other-machines",
+    },
+    Scenario {
+        name: "devices-switch",
+        about: "the message box's Devices switch: disabled while Agents can use devices is off, with a tooltip saying where to turn that on; then the setting on and the switch pressed",
+        open_task: false,
+        open_plan: false,
+        window: None,
+        remote: false,
+        bundled: false,
+        script: "tab:chats,sleep:1500,chat:Fixture thread,sleep:2000,hover:[data-switch=devices],sleep:1200,shot:setting-off,\
+                 tab:settings,sleep:1500,settingspage:10,sleep:2500,agentsusedevices,sleep:1500,\
+                 tab:chats,sleep:1500,chat:Fixture thread,sleep:2000,threaddevices,sleep:1200,\
+                 hover:[data-switch=devices],sleep:1200,shot:on",
+    },
+    Scenario {
+        name: "devices-pane",
+        about: "the fixture thread's Devices pane on made-up devices: the list, a running simulator attached to, dragged and typed on, a stopped one started in a second tab, both beside the chat, a tab closed; then the daemon back without an Android SDK: the kept tab offering Start, and the list saying what to install",
+        open_task: false,
+        open_plan: false,
+        window: None,
+        remote: false,
+        bundled: false,
+        script: "tab:chats,sleep:1500,chat:Fixture thread,sleep:1000,pane:devices,sleep:2500,shot:list,\
+                 devicepick:1,sleep:2500,devicedrag:50x70-50x30,sleep:500,devicetype:5,sleep:1000,shot:attached,\
+                 devicenew,sleep:1500,devicepick:2,sleep:4000,shot:started,\
+                 pane:devicessplit,sleep:3000,shot:split,deviceclose:1,sleep:2000,shot:closed,\
+                 daemon:stop,sleep:2000,daemon:start,sleep:6000,shot:after-restart,\
+                 devicenew,sleep:2500,shot:no-android",
+    },
+    Scenario {
+        name: "devices-remote",
+        about: "the Devices pane of a paired client of the daemon, on made-up devices: the list, where only this computer can start a device that is off, a running simulator watched, dragged and typed on, then the same in a phone-sized window",
+        open_task: false,
+        open_plan: false,
+        window: None,
+        remote: true,
+        bundled: false,
+        script: "tab:chats,sleep:2500,chat:Fixture thread,sleep:1500,pane:devices,sleep:3000,shot:remote-list,\
+                 devicepick:1,sleep:3000,devicedrag:50x70-50x30,sleep:500,devicetype:5,sleep:1000,\
+                 shot:remote-device,window:390x844,sleep:2000,shot:remote-phone",
+    },
+    Scenario {
+        name: "devices-toolbar",
+        about: "the Devices pane's toolbar on made-up devices: a simulator with Back and Fold disabled and Back's tooltip saying why, turned left and right, in the 3D view and dragged, Power off asking and then the simulator off; then a foldable emulator with every device button, turned and folded",
+        open_task: false,
+        open_plan: false,
+        window: None,
+        remote: false,
+        bundled: false,
+        script: "tab:chats,sleep:1500,chat:Fixture thread,sleep:1000,pane:devices,sleep:2500,\
+                 devicepick:1,sleep:2500,devicetool:home,hover:.dp-tool[data-tool=back],sleep:1200,shot:back-disabled,\
+                 devicetool:rotateLeft,sleep:1200,devicedrag:30x50-60x50,sleep:400,shot:rotated,\
+                 devicetool:rotateRight,sleep:800,devicetool:threeD,sleep:600,shot:three-d,\
+                 devicedrag:30x50-80x40,sleep:600,shot:three-d-turned,devicetool:threeD,\
+                 devicetool:powerOff,sleep:600,shot:power-off,devicepoweroff:yes,sleep:3000,shot:off,\
+                 devicenew,sleep:1500,devicepick:3,sleep:5000,devicetool:back,devicetool:recents,devicetool:fold,\
+                 sleep:600,shot:foldable,devicetool:unfold,devicetool:rotateLeft,sleep:1200,shot:foldable-turned",
+    },
+    Scenario {
+        name: "devices-tools",
+        about: "the Devices pane's Tools drawer on made-up devices: a simulator's settings with what it lacks disabled and why, the app inspected with one element outlined, dark mode, VoiceOver, a larger text size, a place, a permission and a test push; then the drawer beside the chat in a narrow pane, and a phone's, with its orientation and network",
+        open_task: false,
+        open_plan: false,
+        window: None,
+        remote: false,
+        bundled: false,
+        script: "tab:chats,sleep:1500,chat:Fixture thread,sleep:1000,pane:devices,sleep:2500,\
+                 devicepick:1,sleep:2500,devicetool:tools,sleep:1500,shot:tools,\
+                 deviceinspect,sleep:1500,deviceelement:6,sleep:600,shot:inspected,\
+                 deviceswitch:darkMode,deviceswitch:voiceOver,devicechoose:textSize=extra-large,sleep:1500,\
+                 reveal:.dp-control[data-control=darkMode],sleep:500,shot:settings,\
+                 deviceplace:4,sleep:800,devicepermission:8=grant,sleep:1200,reveal:.dp-location,sleep:500,shot:location,\
+                 devicepush,sleep:1200,reveal:.dp-push,sleep:500,shot:push,\
+                 pane:devicessplit,sleep:2500,shot:narrow,pane:devices,sleep:1500,\
+                 devicenew,sleep:1500,devicepick:4,sleep:3000,deviceswitch:layoutBounds,deviceswitch:wifi,\
+                 devicechoose:orientation=1,devicepermission:1=revoke,deviceinspect,sleep:1500,deviceelement:4,sleep:600,shot:android,\
+                 reveal:.dp-control[data-control=orientation],sleep:500,shot:android-network",
+    },
+    Scenario {
+        name: "device-float",
+        about: "a thread whose (scripted) agent opened two made-up devices: the last one floating over the chat, dragged on, taken from the agent and handed back, moved to a corner and dragged to another, collapsed, docked in the Devices pane, floated again with Float over chat, closed; then a phone-sized window: the button above the composer, and the device it opens",
+        open_task: false,
+        open_plan: false,
+        window: None,
+        remote: false,
+        bundled: false,
+        script: "tab:chats,sleep:1500,chat:{devicechat},sleep:9000,shot:floating,\
+                 devicedrag:50x70-50x40,sleep:1200,shot:touched,devicefloat:control,sleep:1000,\
+                 devicefloat:corner:top-left,sleep:800,shot:corner,devicefloat:drag,sleep:1000,shot:dragged,\
+                 devicefloat:collapse,sleep:800,shot:collapsed,devicefloat:collapse,sleep:1500,\
+                 devicefloat:dock,sleep:3000,shot:docked,devicetool:rotateLeft,devicetool:float,sleep:3000,shot:floated,\
+                 devicefloat:close,sleep:800,shot:closed,window:390x844,sleep:1500,shot:phone-button,\
+                 devicebutton,sleep:3000,devicedrag:50x70-50x40,sleep:500,shot:phone-device",
+    },
+    Scenario {
+        name: "device-docked",
+        about: "Settings › Browser's Agent tabs set to the pane, then a thread whose (scripted) agent opened a device: the Devices pane opens beside the chat by itself, and nothing floats",
+        open_task: false,
+        open_plan: false,
+        window: None,
+        remote: false,
+        bundled: false,
+        script: "tab:settings,sleep:1500,settingspage:9,sleep:2500,reveal:#browser-pages,\
+                 pagedefault:agenttabs:pane,sleep:1000,shot:setting,\
+                 tab:chats,sleep:1500,chat:{devicechat},sleep:9000,shot:docked",
     },
     Scenario {
         name: "agents-update",
@@ -609,7 +752,7 @@ const SCENARIOS: &[Scenario] = &[
         window: None,
         remote: false,
         bundled: false,
-        script: "tab:settings,sleep:1500,settingspage:20,sleep:1500,shot:updates,updatetrack:nightly,sleep:2500,shot:updates-nightly,checkupdates,sleep:2500,shot:updates-checked",
+        script: "tab:settings,sleep:1500,settingspage:21,sleep:1500,shot:updates,updatetrack:nightly,sleep:2500,shot:updates-nightly,checkupdates,sleep:2500,shot:updates-checked",
     },
     Scenario {
         name: "update-everything",
@@ -619,7 +762,7 @@ const SCENARIOS: &[Scenario] = &[
         window: Some("1200x1000"),
         remote: false,
         bundled: false,
-        script: "tab:settings,sleep:1500,settingspage:20,sleep:1500,updatetrack:nightly,sleep:5000,reveal:[data-row=update-everything],sleep:500,shot:track-sent,updateeverything,sleep:20000,reveal:[data-row=update-everything],sleep:500,shot:updated-everything,reveal:[data-key=this],sleep:500,shot:this-computer",
+        script: "tab:settings,sleep:1500,settingspage:21,sleep:1500,updatetrack:nightly,sleep:5000,reveal:[data-row=update-everything],sleep:500,shot:track-sent,updateeverything,sleep:20000,reveal:[data-row=update-everything],sleep:500,shot:updated-everything,reveal:[data-key=this],sleep:500,shot:this-computer",
     },
     Scenario {
         name: "title-style",
@@ -779,7 +922,7 @@ const SCENARIOS: &[Scenario] = &[
         window: None,
         remote: false,
         bundled: false,
-        script: "tab:settings,settingspage:7,sleep:1500,shot:mcp-servers",
+        script: "tab:settings,settingspage:8,sleep:1500,shot:mcp-servers",
     },
     Scenario {
         name: "mcp-import-merged",
@@ -1158,7 +1301,7 @@ const SCENARIOS: &[Scenario] = &[
         window: None,
         remote: false,
         bundled: true,
-        script: "tab:settings,sleep:1500,settingspage:8,sleep:2500,shot:default-browser,\
+        script: "tab:settings,sleep:1500,settingspage:9,sleep:2500,shot:default-browser,\
                  openlinksin:system,sleep:1200,shot:links-in-system-browser,\
                  openlinksin:openthrottle,sleep:1200,\
                  openedlink:{page},sleep:4000,shot:opened-link",
@@ -1237,7 +1380,7 @@ const SCENARIOS: &[Scenario] = &[
         window: None,
         remote: false,
         bundled: true,
-        script: "tab:settings,sleep:1500,settingspage:8,sleep:2500,reveal:#browser-search-title,\
+        script: "tab:settings,sleep:1500,settingspage:9,sleep:2500,reveal:#browser-search-title,\
                  sleep:800,shot:setting-default,pagedefault:openedlinks:threadPane,sleep:1200,\
                  shot:setting-pane,tab:chats,sleep:1500,chat:Fixture thread,sleep:1500,\
                  openedlink:{page},sleep:4500,shot:opened-in-pane,browsertabmenu:1,sleep:1000,\
@@ -1644,7 +1787,7 @@ const SCENARIOS: &[Scenario] = &[
     },
     Scenario {
         name: "pull-request-merge",
-        about: "a pull request's merge control on the fake forge (plan 01a2a1b0): the Overview tab's Merge section with only the methods the repository allows (the fake's repository has no rebase), the proposed squash message without the agent's Co-authored-by and Generated-with lines but with the human co-author and the Plan-Id and Task-Id footers, the title edited (`prdmergetitle`), another method picked (`prdmerge`), Auto-merge turned on (`prdautomerge:on`), then Settings › Threads' switch for leaving agent credits out (`settingspage:16`) turned off and the message back with the credits",
+        about: "a pull request's merge control on the fake forge (plan 01a2a1b0): the Overview tab's Merge section with only the methods the repository allows (the fake's repository has no rebase), the proposed squash message without the agent's Co-authored-by and Generated-with lines but with the human co-author and the Plan-Id and Task-Id footers, the title edited (`prdmergetitle`), another method picked (`prdmerge`), Auto-merge turned on (`prdautomerge:on`), then Settings › Threads' switch for leaving agent credits out (`settingspage:17`) turned off and the message back with the credits",
         open_task: false,
         open_plan: false,
         window: Some("1280x1000"),
@@ -1654,7 +1797,7 @@ const SCENARIOS: &[Scenario] = &[
                  prdmergetitle:Fix the launch crash (#1),sleep:600,shot:title-edited,\
                  prdmerge:merge,sleep:600,shot:merge-commit,prdmerge:squash,sleep:600,\
                  prdautomerge:on,sleep:2500,shot:auto-merge-on,\
-                 tab:settings,sleep:1500,settingspage:16,sleep:1500,reveal:[data-row=threads-strip-agent-credits],sleep:500,shot:setting,stripcredits:off,sleep:600,shot:setting-off,\
+                 tab:settings,sleep:1500,settingspage:17,sleep:1500,reveal:[data-row=threads-strip-agent-credits],sleep:500,shot:setting,stripcredits:off,sleep:600,shot:setting-off,\
                  tab:pullrequests,sleep:2000,propen:1,sleep:2500,shot:credits-kept",
     },
     Scenario {
@@ -1886,25 +2029,25 @@ const SCENARIOS: &[Scenario] = &[
     },
     Scenario {
         name: "device-access",
-        about: "Settings › Devices as a paired client of the daemon: the device listed with its access, and the New device access choice at Full, Read-only and Standard",
+        about: "Settings › Paired devices as a paired client of the daemon: the device listed with its access, and the New device access choice at Full, Read-only and Standard",
         open_task: false,
         open_plan: false,
         window: None,
         remote: true,
         bundled: false,
-        script: "tab:settings,sleep:2000,settingspage:17,sleep:2500,shot:devices-full,\
+        script: "tab:settings,sleep:2000,settingspage:18,sleep:2500,shot:devices-full,\
                  pairaccess:1,sleep:600,shot:devices-new-read-only,\
                  pairaccess:2,sleep:600,shot:devices-new-standard",
     },
     Scenario {
         name: "device-approval",
-        about: "Settings › Devices as a paired client while a device asks to be let in by a code: its \"wants access\" card with the code and certificate, then approved with Read-only access and listed",
+        about: "Settings › Paired devices as a paired client while a device asks to be let in by a code: its \"wants access\" card with the code and certificate, then approved with Read-only access and listed",
         open_task: false,
         open_plan: false,
         window: None,
         remote: true,
         bundled: false,
-        script: "{accessrequest}tab:settings,sleep:2000,settingspage:17,sleep:3500,shot:wants-access,\
+        script: "{accessrequest}tab:settings,sleep:2000,settingspage:18,sleep:3500,shot:wants-access,\
                  approverequest:1,sleep:2500,shot:device-approved",
     },
     Scenario {
@@ -1915,7 +2058,7 @@ const SCENARIOS: &[Scenario] = &[
         window: None,
         remote: true,
         bundled: false,
-        script: "tab:settings,sleep:2000,settingspage:18,sleep:2500,shot:machines-empty,\
+        script: "tab:settings,sleep:2000,settingspage:19,sleep:2500,shot:machines-empty,\
                  {linkmachine}sleep:3500,shot:machines-linked,\
                  renamemachine:studio=mini,sleep:2500,shot:machines-renamed,\
                  unlinkmachine:mini,sleep:3500,shot:machines-removed",
@@ -1928,7 +2071,7 @@ const SCENARIOS: &[Scenario] = &[
         window: None,
         remote: true,
         bundled: false,
-        script: "tab:settings,sleep:2000,settingspage:18,sleep:2500,shot:ssh-form,\
+        script: "tab:settings,sleep:2000,settingspage:19,sleep:2500,shot:ssh-form,\
                  testssh:nobody@127.0.0.1:1,sleep:6000,shot:ssh-test-failed",
     },
     Scenario {
@@ -1974,69 +2117,69 @@ const SCENARIOS: &[Scenario] = &[
     },
     Scenario {
         name: "environment-names",
-        about: "Settings › Devices as a paired client: This computer's name (the host's until renamed), renamed for every device, pinned as a favorite, and the device's own name beside its access",
+        about: "Settings › Paired devices as a paired client: This computer's name (the host's until renamed), renamed for every device, pinned as a favorite, and the device's own name beside its access",
         open_task: false,
         open_plan: false,
         window: None,
         remote: true,
         bundled: false,
-        script: "tab:settings,sleep:2000,settingspage:17,sleep:2500,shot:environment-default,\
+        script: "tab:settings,sleep:2000,settingspage:18,sleep:2500,shot:environment-default,\
                  renameenvironment:Studio Mac,sleep:2500,shot:environment-renamed,\
                  favoriteenvironment,sleep:800,shot:environment-favorite",
     },
     Scenario {
         name: "connection-test",
-        about: "Settings › Devices as a paired client: Test connection pressed, each address with its stages (resolve, connect, TLS, auth, API version) and their durations",
+        about: "Settings › Paired devices as a paired client: Test connection pressed, each address with its stages (resolve, connect, TLS, auth, API version) and their durations",
         open_task: false,
         open_plan: false,
         window: None,
         remote: true,
         bundled: false,
-        script: "tab:settings,sleep:2000,settingspage:17,sleep:2500,shot:connection-test-idle,\
+        script: "tab:settings,sleep:2000,settingspage:18,sleep:2500,shot:connection-test-idle,\
                  testconnection,sleep:3000,shot:connection-test-done",
     },
     Scenario {
         name: "source-switch",
-        about: "Settings › Devices as a paired client: the Which computer section with Use another computer (and no Use this Mac in a remote-built app)",
+        about: "Settings › Paired devices as a paired client: the Which computer section with Use another computer (and no Use this Mac in a remote-built app)",
         open_task: false,
         open_plan: false,
         window: None,
         remote: true,
         bundled: false,
-        script: "tab:settings,sleep:2000,settingspage:17,sleep:2500,shot:source-switch",
+        script: "tab:settings,sleep:2000,settingspage:18,sleep:2500,shot:source-switch",
     },
     Scenario {
         name: "port-forward",
-        about: "Settings › Devices as a paired client: the Ports list, a host port forwarded to this device with its local URL, Copy and Stop, then stopped",
+        about: "Settings › Paired devices as a paired client: the Ports list, a host port forwarded to this device with its local URL, Copy and Stop, then stopped",
         open_task: false,
         open_plan: false,
         window: None,
         remote: true,
         bundled: false,
-        script: "tab:settings,sleep:2000,settingspage:17,sleep:2500,shot:ports-empty,\
+        script: "tab:settings,sleep:2000,settingspage:18,sleep:2500,shot:ports-empty,\
                  forwardport:5173,sleep:2500,shot:ports-forwarded,\
                  forwardstop:1,sleep:1500,shot:ports-stopped",
     },
     Scenario {
         name: "phone-access",
-        about: "Settings › Devices on the Mac itself: phone access turned on, the Tailscale row (not installed in the sandbox, with its fix text) and the addresses a pairing code carries, each with its kind",
+        about: "Settings › Paired devices on the Mac itself: phone access turned on, the Tailscale row (not installed in the sandbox, with its fix text) and the addresses a pairing code carries, each with its kind",
         open_task: false,
         open_plan: false,
         window: None,
         remote: false,
         bundled: false,
-        script: "tab:settings,sleep:2000,settingspage:17,sleep:2000,shot:phone-access-off,\
+        script: "tab:settings,sleep:2000,settingspage:18,sleep:2000,shot:phone-access-off,\
                  phoneaccess,sleep:3000,shot:phone-access-on",
     },
     Scenario {
         name: "relay-setting",
-        about: "Settings › Devices on the Mac itself: \"Reach this Mac from anywhere\" off by default with its relay address field, then turned on with no address saved, which says to set one first",
+        about: "Settings › Paired devices on the Mac itself: \"Reach this Mac from anywhere\" off by default with its relay address field, then turned on with no address saved, which says to set one first",
         open_task: false,
         open_plan: false,
         window: None,
         remote: false,
         bundled: false,
-        script: "tab:settings,sleep:2000,settingspage:17,sleep:2000,\
+        script: "tab:settings,sleep:2000,settingspage:18,sleep:2000,\
                  shot:relay-off,relay,sleep:1500,shot:relay-needs-address",
     },
     Scenario {
@@ -2074,7 +2217,7 @@ const SCENARIOS: &[Scenario] = &[
         window: None,
         remote: false,
         bundled: false,
-        script: "tab:settings,sleep:1500,settingspage:8,sleep:1500,reveal:#browser-pages,sleep:500,\
+        script: "tab:settings,sleep:1500,settingspage:9,sleep:1500,reveal:#browser-pages,sleep:500,\
                  shot:pages-defaults,\
                  pagedefault:scheme:dark,sleep:800,pagedefault:zoom:125,sleep:800,\
                  pagedefault:search:custom,sleep:800,shot:pages-changed,\
@@ -2090,7 +2233,7 @@ const SCENARIOS: &[Scenario] = &[
         window: None,
         remote: false,
         bundled: false,
-        script: "tab:settings,sleep:1500,settingspage:8,sleep:1500,reveal:#browser-profiles,sleep:500,\
+        script: "tab:settings,sleep:1500,settingspage:9,sleep:1500,reveal:#browser-profiles,sleep:500,\
                  shot:profiles-one,profileadd:Work,sleep:1500,profileadd:Testing,sleep:1500,\
                  reveal:#browser-profiles,sleep:500,shot:profiles,\
                  tab:chats,sleep:1500,chat:Fixture thread,sleep:1500,shot:composer-profile,\
@@ -2105,7 +2248,7 @@ const SCENARIOS: &[Scenario] = &[
         window: None,
         remote: false,
         bundled: false,
-        script: "tab:settings,sleep:1500,settingspage:8,sleep:1500,reveal:#browser-profiles,sleep:500,\
+        script: "tab:settings,sleep:1500,settingspage:9,sleep:1500,reveal:#browser-profiles,sleep:500,\
                  importopen:Default,sleep:2000,shot:import-sites,importsearch:sample,sleep:500,\
                  importtick:mail.sample.test,importtick:news.sample.test,sleep:500,shot:import-ticked,\
                  importrun,sleep:15000,shot:import-done,importsource:Safari,sleep:2000,\
@@ -2511,6 +2654,30 @@ fn agent_chat(root: &Path, sandbox: &Sandbox, page: &str) -> anyhow::Result<Stri
     )
 }
 
+/// `{devicechat}`: a thread whose agent, the scripted driver with devices on, opens the sandbox's
+/// iPhone 17 and its phone and goes on using them (plan 01a2a1bd); its id.
+fn device_chat(root: &Path, sandbox: &Sandbox) -> anyhow::Result<String> {
+    workspace::run(
+        Command::new(&verify_sandbox::binaries(root, false)?.ot)
+            .args([
+                "settings",
+                "set",
+                "devices.agentsAllowed",
+                "true",
+                "--socket",
+            ])
+            .arg(&sandbox.socket),
+    )?;
+    let repo = sandbox.dir.join("fixture/repo").canonicalize()?;
+    scripted_chat_in(
+        root,
+        sandbox,
+        &repo,
+        &["--devices"],
+        "scripted-devices ios:FAKE-IPHONE-17 adb:FAKEPHONE",
+    )
+}
+
 /// `{visualchat}`: a thread whose agent (the scripted driver) drew one visual with `show_visual`
 /// (plan 01a27cfe); its id.
 fn visual_chat(root: &Path, sandbox: &Sandbox) -> anyhow::Result<String> {
@@ -2613,7 +2780,7 @@ fn branch_chat(
             .arg(&worktree),
         "ot project folders add",
     )?;
-    scripted_chat_in(root, sandbox, &worktree, false, prompt)
+    scripted_chat_in(root, sandbox, &worktree, &[], prompt)
 }
 
 /// The branch of `{findchat}`'s worktree.
@@ -2631,7 +2798,8 @@ fn scripted_chat(
 ) -> anyhow::Result<String> {
     // As registered: `/tmp` is `/private/tmp` on macOS.
     let repo = sandbox.dir.join("fixture/repo").canonicalize()?;
-    scripted_chat_in(root, sandbox, &repo, browser, prompt)
+    let with: &[&str] = if browser { &["--browser"] } else { &[] };
+    scripted_chat_in(root, sandbox, &repo, with, prompt)
 }
 
 /// The title a [`real_chat`] thread gets, for `chat:<title prefix>`: the prompt's first words, up to
@@ -2689,16 +2857,14 @@ fn scripted_chat_in(
     root: &Path,
     sandbox: &Sandbox,
     path: &Path,
-    browser: bool,
+    with: &[&str],
     prompt: &str,
 ) -> anyhow::Result<String> {
     let binaries = verify_sandbox::binaries(root, false)?;
     let mut start = Command::new(&binaries.ot);
     start.args(["thread", "start", "--json", "--driver", "scripted"]);
-    if browser {
-        start.arg("--browser");
-    }
     let output = start
+        .args(with)
         .arg("--socket")
         .arg(&sandbox.socket)
         .arg("--path")
@@ -2723,7 +2889,7 @@ fn scripted_chat_in(
 /// A second `otd` on its own data, a thread on it that needs the user, and the app's token for it
 /// in `environments.json` beside the app's credentials (plan 01a2a1cb, R12): the token comes from
 /// the same request-and-approve a headless host uses, so the app holds exactly what
-/// Settings › Devices' "Other machines" would have saved. Also a working thread on the app's own
+/// Settings › Paired devices' "Other machines" would have saved. Also a working thread on the app's own
 /// daemon, so both sides of the sidebar have one.
 fn second_environment(root: &Path, sandbox: &Sandbox) -> anyhow::Result<Child> {
     let binaries = verify_sandbox::binaries(root, false)?;
@@ -3198,6 +3364,10 @@ fn drive(
         let chat = visual_chat(root, sandbox)?;
         script = script.replace("{visualchat}", &chat);
     }
+    if script.contains("{devicechat}") {
+        let chat = device_chat(root, sandbox)?;
+        script = script.replace("{devicechat}", &chat);
+    }
     if script.contains("{page}") || script.contains("{agentchat}") {
         let page = serve_page()?;
         if script.contains("{agentchat}") {
@@ -3228,6 +3398,9 @@ fn drive(
         )?;
         sandbox.stop_daemon();
         sandbox.start_daemon()?;
+    }
+    if matches!(scenario.name, "devices-settings" | "devices-pane") {
+        sandbox.no_android_on_restart = true;
     }
     if scenario.name == "context-overflow" {
         // The local models driver at a second Ollama whose window is 2048 tokens.

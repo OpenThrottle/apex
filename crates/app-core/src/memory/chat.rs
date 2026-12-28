@@ -331,6 +331,7 @@ impl ChatState {
             auto_settle: true,
             browser: false,
             browser_profile_id: None,
+            devices: false,
             unread: true,
             forked_from_chat_id: None,
             parent_chat_id: None,
@@ -571,6 +572,7 @@ impl ChatState {
             auto_settle: true,
             browser: false,
             browser_profile_id: None,
+            devices: false,
             unread: false,
             forked_from_chat_id: None,
             parent_chat_id: None,
@@ -1122,6 +1124,7 @@ impl MemoryDaemon {
                 auto_settle: true,
                 browser: false,
                 browser_profile_id: None,
+                devices: false,
                 unread: false,
                 forked_from_chat_id: None,
                 parent_chat_id: None,
@@ -2333,6 +2336,7 @@ impl MemoryDaemon {
             auto_settle: true,
             browser: false,
             browser_profile_id: None,
+            devices: false,
             unread: false,
             forked_from_chat_id: None,
             parent_chat_id: None,
@@ -2750,6 +2754,14 @@ impl MemoryDaemon {
     pub(super) fn chat_set_browser_now(&self, chat_id: ChatId, browser: bool) -> Fallible<Chat> {
         self.edit_chat(chat_id, |chat, _| {
             chat.browser = browser;
+            Ok(())
+        })
+    }
+
+    /// `chat.setDevices`.
+    pub(super) fn chat_set_devices_now(&self, chat_id: ChatId, devices: bool) -> Fallible<Chat> {
+        self.edit_chat(chat_id, |chat, _| {
+            chat.devices = devices;
             Ok(())
         })
     }
@@ -3334,6 +3346,7 @@ impl MemoryDaemon {
                         auto_settle: true,
                         browser: settings.browser == Some(true),
                         browser_profile_id: None,
+                        devices: settings.devices == Some(true),
                         unread: false,
                         forked_from_chat_id: None,
                         parent_chat_id: None,

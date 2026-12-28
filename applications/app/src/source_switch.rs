@@ -1,4 +1,4 @@
-//! Settings › Devices › Which computer: the launcher's half. It writes the choice of source beside
+//! Settings › Paired devices › Which computer: the launcher's half. It writes the choice of source beside
 //! the credentials (`remote.json`) and restarts the app, so an installed desktop app moves to another
 //! computer's otd and back with no reinstall and no environment variable (plan 01a2a1cb, R15).
 

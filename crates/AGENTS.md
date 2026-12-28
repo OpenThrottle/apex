@@ -284,6 +284,29 @@ top-level `tests/*.rs` file: each of those is its own test binary (`cargo xtask 
   `v10`/`v11` values use the Safe Storage key (Keychain, Secret Service through `secret-tool`, DPAPI through PowerShell),
   behind `Secrets` for tests; `v20` (app-bound) values are skipped and counted. It never reads `~/.openthrottle` or any
   folder passed as excluded (every dedicated profile). A leaf; only `service` may use it.
+- `devices`: iOS Simulators, Android emulators and phones over `adb` (plan 01a2a1bd; how they are captured is in
+  [docs/devices.md](../docs/devices.md)). `DeviceHost::list` returns one `HostDevice` type (not `domain::Device`, a paired
+  phone) and a `ToolStatus` with fix text per tool: a missing or broken Xcode or Android SDK is never an error. `boot`
+  returns once the start is under way, `attach` waits until the device is ready (and gives the reason when it quit),
+  `shutdown` waits until it has gone; a phone can only be attached to. An emulator started here outlives `otd`. The tools
+  sit behind `Finder` and `Runner`, so tests use the recorded output in `src/fixtures`; one `#[ignore]` test boots real
+  devices. `open` connects to a running device's `Screen`: `watch` gives JPEG frames, made only while someone watches,
+  and `send` takes an `Input` (a button the kind lacks is an error naming the kind). `Input::Rotate` turns the device; frames stay
+  upright and positions are fractions of what they show. `fold` is for foldable emulators. `controls`,
+  `change` and `inspect` are the Tools drawer's: settings, permissions, location, push and the accessibility tree, with a reason
+  for what a device lacks. Each platform has a helper process
+  speaking `src/wire.rs`: `otd --simulator-helper` for simulators, a server pushed over `adb` for Android. After
+  changing `android/DeviceServer.java` run `cargo xtask device-server`. The `device_screen` example drives a real one. `DeviceHost::fake`
+  (`otd --devices fake`) has made-up devices behind the real code. `service` serves it all as `devices.*`: starting and
+  stopping are for local clients only, and a paired device's stream is capped lower in size and rate (`REMOTE_CAP`). Agents have only `devices.agent.list` and `act` (`ot-mcp --devices`, `ot device`), under a
+  grant per turn (`agents::device_grant`) that the chat runner issues while `devices.agentsAllowed` and `chats.devices` are both
+  on; `service::agent_devices` checks both again on each call and refuses input while the user holds the device. A thread's open device tabs
+  (`devices.tabs.*`, table `chat_device_tabs`) are one per device; closing one never stops its device. `DeviceHosts` holds
+  this machine's `DeviceHost` and one per machine added over SSH (`devices.sources.*`, table `device_sources`, local clients only):
+  `remote.rs` probes it and copies the helpers there, `ssh.rs` is the `Runner` that runs each command through the system's `ssh`.
+  otd's helpers have one pinned version each, and `helpers.rs` installs it before use and then removes the old one
+  (`devices.versions.check` and `.update`, Settings › Devices › Check versions).
+  A `DeviceId` names the machine (`ssh://<host>/ios:<udid>`). Uses `ssh`; only `service` may use it.
 - `oauth`: the OAuth 2.1 client `otd` signs in to remote MCP servers with (plan c95247a4): discovery
   (RFC 9728 resource metadata, RFC 8414 / OpenID server metadata), dynamic registration (RFC 7591),
   PKCE S256 with `resource` (RFC 8707), the one-shot 127.0.0.1 redirect listener, code exchange and

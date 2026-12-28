@@ -29,6 +29,8 @@ mod context_preview;
 mod continue_on;
 mod default_browser;
 mod detail;
+mod devices_pane;
+mod devices_settings;
 mod dock;
 mod drawer;
 mod drop_zone;

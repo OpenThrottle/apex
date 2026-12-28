@@ -230,6 +230,166 @@ pub type BrowserTabsStream = mpsc::UnboundedReceiver<ot_client::BrowserTabs>;
 /// One tab's stream (`browser.tabs.stream`): attached, its state, frames, closed.
 pub type BrowserTabStreamItems = mpsc::UnboundedReceiver<ot_client::BrowserTabStream>;
 
+/// A device's screen (`devices.stream`, plan 01a2a1bd): attached, its state, frames, closed.
+pub type DeviceStreamItems = mpsc::UnboundedReceiver<ot_client::HostDeviceStream>;
+
+/// A thread's device tabs as they change (`devices.tabs.subscribe`, plan 01a2a1bd).
+pub type DeviceTabsStream = mpsc::UnboundedReceiver<ot_client::HostDeviceTabs>;
+
+/// Something done with a device (plan 01a2a1bd), one `devices.*` method each.
+#[derive(Clone, Debug, PartialEq)]
+pub enum DeviceCall {
+    /// Boot it. Only on the machine otd runs on.
+    Start {
+        device_id: String,
+    },
+    /// Wait until it is ready.
+    Attach {
+        device_id: String,
+    },
+    /// Shut it down. Only on the machine otd runs on.
+    Stop {
+        device_id: String,
+    },
+    Input {
+        device_id: String,
+        input: ot_client::HostDeviceInput,
+    },
+    Button {
+        device_id: String,
+        button: ot_client::HostDeviceButton,
+    },
+    /// Turn it a quarter.
+    Rotate {
+        device_id: String,
+        rotation: ot_client::HostDeviceRotation,
+    },
+    /// Fold it, or unfold it.
+    Fold {
+        device_id: String,
+        folded: bool,
+    },
+    /// What can be changed about it, and how it stands.
+    Controls {
+        device_id: String,
+    },
+    Change {
+        device_id: String,
+        change: ot_client::HostDeviceChange,
+    },
+    /// The accessibility tree of its app in front.
+    Inspect {
+        device_id: String,
+    },
+    Screenshot {
+        device_id: String,
+    },
+    /// The stream `viewer` names is shown at another size.
+    Resize {
+        viewer: u64,
+        size: ot_client::HostDeviceSize,
+    },
+    /// Open a tab of the device in a thread, and show it.
+    OpenTab {
+        chat_id: ChatId,
+        device_id: String,
+        name: String,
+        kind: ot_client::HostDeviceKind,
+    },
+    /// Close a thread's tab of the device, which keeps running.
+    CloseTab {
+        chat_id: ChatId,
+        device_id: String,
+    },
+    SelectTab {
+        chat_id: ChatId,
+        device_id: String,
+    },
+    /// Take control of a device the thread's agent uses.
+    TakeControl {
+        chat_id: ChatId,
+        device_id: String,
+    },
+    HandBack {
+        chat_id: ChatId,
+        device_id: String,
+    },
+}
+
+impl DeviceCall {
+    /// Take `later`, the call after this one, into this one when one call does for both, so that a
+    /// slow device is not sent every step of what is long over: the last of several moves or sizes,
+    /// text and scrolling added up. `later` comes back when it does not.
+    pub(crate) fn absorb(&mut self, later: Self) -> Option<Self> {
+        use ot_client::{HostDeviceInput as Input, HostDeviceTouch as Touch};
+        match (&mut *self, later) {
+            (
+                Self::Input { device_id, input },
+                Self::Input {
+                    device_id: same,
+                    input: next,
+                },
+            ) if *device_id == same => {
+                match (&mut *input, &next) {
+                    (Input::Text { text }, Input::Text { text: more }) => text.push_str(more),
+                    (
+                        Input::Touch {
+                            phase: Touch::Move, ..
+                        },
+                        Input::Touch {
+                            phase: Touch::Move, ..
+                        },
+                    ) => *input = next,
+                    (
+                        Input::Scroll { x, y, dx, dy },
+                        Input::Scroll {
+                            x: at_x,
+                            y: at_y,
+                            dx: more_x,
+                            dy: more_y,
+                        },
+                    ) => {
+                        (*x, *y) = (*at_x, *at_y);
+                        *dx += more_x;
+                        *dy += more_y;
+                    }
+                    _ => {
+                        return Some(Self::Input {
+                            device_id: same,
+                            input: next,
+                        });
+                    }
+                }
+                None
+            }
+            (
+                Self::Resize { viewer, size },
+                Self::Resize {
+                    viewer: same,
+                    size: next,
+                },
+            ) if *viewer == same => {
+                *size = next;
+                None
+            }
+            (_, later) => Some(later),
+        }
+    }
+}
+
+/// What a [`DeviceCall`] answered.
+#[derive(Clone, Debug, PartialEq)]
+pub enum DeviceAnswer {
+    Done,
+    /// The device after `Start` or `Attach`.
+    Device(ot_client::HostDevice),
+    Screenshot(ot_client::HostDeviceScreenshot),
+    Controls(ot_client::HostDeviceControls),
+    Inspection(ot_client::HostDeviceInspection),
+    /// The thread's tabs after `OpenTab`, `CloseTab` or `SelectTab`.
+    Tabs(ot_client::HostDeviceTabs),
+}
+
 /// A thread's or run's agent tabs as they change (`browser.agentTabs.subscribe`, plan 01a27bad).
 pub type AgentTabsStream = mpsc::UnboundedReceiver<ot_client::BrowserAgentTabs>;
 
@@ -985,6 +1145,49 @@ pub trait AppClient: Send + Sync + 'static {
         &self,
         call: BrowserTabCall,
     ) -> impl Future<Output = Fallible<BrowserTabAnswer>> + Send;
+    /// `devices.status`: whether each kind of device can be used (plan 01a2a1bd).
+    fn devices_status(&self)
+    -> impl Future<Output = Fallible<ot_client::HostDevicesStatus>> + Send;
+    /// `devices.sources.list`: the machines whose devices are used over SSH.
+    fn device_sources(
+        &self,
+    ) -> impl Future<Output = Fallible<Vec<ot_client::HostDeviceSource>>> + Send;
+    /// `devices.sources.test`: connect to one, added or not, and say what is there.
+    fn test_device_source(
+        &self,
+        target: String,
+    ) -> impl Future<Output = Fallible<Vec<ot_client::HostDeviceSourceCheck>>> + Send;
+    /// `devices.sources.add`.
+    fn add_device_source(
+        &self,
+        target: String,
+    ) -> impl Future<Output = Fallible<ot_client::HostDeviceSource>> + Send;
+    /// `devices.sources.remove`.
+    fn remove_device_source(&self, target: String) -> impl Future<Output = Fallible<()>> + Send;
+    /// `devices.versions.check`: the tools and helpers of every machine.
+    fn device_versions(
+        &self,
+    ) -> impl Future<Output = Fallible<Vec<ot_client::HostDeviceVersions>>> + Send;
+    /// `devices.versions.update`: `false` while it still goes on.
+    fn update_device_helper(
+        &self,
+        place: crate::devices_settings::DeviceHelperPlace,
+    ) -> impl Future<Output = Fallible<bool>> + Send;
+    /// `devices.list`: the simulators, emulators and phones of otd's machine, and of those added.
+    fn devices(&self) -> impl Future<Output = Fallible<Vec<ot_client::HostDevice>>> + Send;
+    /// `devices.stream`: show a running device's screen at most at `size`.
+    fn stream_device(
+        &self,
+        device_id: String,
+        size: ot_client::HostDeviceSize,
+    ) -> impl Future<Output = Fallible<DeviceStreamItems>> + Send;
+    /// `devices.tabs.subscribe`: a thread's device tabs now and on every change.
+    fn subscribe_device_tabs(
+        &self,
+        chat_id: ChatId,
+    ) -> impl Future<Output = Fallible<DeviceTabsStream>> + Send;
+    /// One of the other `devices.*` methods.
+    fn device_call(&self, call: DeviceCall) -> impl Future<Output = Fallible<DeviceAnswer>> + Send;
     /// `browser.agentTabs.subscribe`: a thread's or run's agent tabs now and on every change.
     fn subscribe_agent_tabs(
         &self,
@@ -1953,6 +2156,12 @@ pub trait AppClient: Send + Sync + 'static {
         id: ChatId,
         browser: bool,
     ) -> impl Future<Output = Fallible<Chat>> + Send;
+    /// Let a chat's agent use devices, or stop it (`chat.setDevices`).
+    fn chat_set_devices(
+        &self,
+        id: ChatId,
+        devices: bool,
+    ) -> impl Future<Output = Fallible<Chat>> + Send;
     /// Pick the browser profile a thread uses, `None` for the default (`chat.setBrowserProfile`).
     fn chat_set_browser_profile(
         &self,
@@ -2771,7 +2980,7 @@ pub trait Connector: Send + Sync + 'static {
         Vec::new()
     }
 
-    /// Try every address once, without keeping the connection, for Settings › Devices' Test
+    /// Try every address once, without keeping the connection, for Settings › Paired devices' Test
     /// connection.
     fn test_connection(&self) -> impl Future<Output = Vec<ot_client::Attempt>> + Send {
         async { Vec::new() }
@@ -3853,6 +4062,171 @@ impl AppClient for ot_client::Client {
             }
         });
         Ok(rx)
+    }
+
+    async fn devices_status(&self) -> Fallible<ot_client::HostDevicesStatus> {
+        OtApiClient::devices_status(self).await.map_err(failure)
+    }
+
+    async fn device_sources(&self) -> Fallible<Vec<ot_client::HostDeviceSource>> {
+        OtApiClient::devices_sources_list(self)
+            .await
+            .map_err(failure)
+    }
+
+    async fn test_device_source(
+        &self,
+        target: String,
+    ) -> Fallible<Vec<ot_client::HostDeviceSourceCheck>> {
+        OtApiClient::devices_sources_test(self, target)
+            .await
+            .map_err(failure)
+    }
+
+    async fn add_device_source(&self, target: String) -> Fallible<ot_client::HostDeviceSource> {
+        OtApiClient::devices_sources_add(self, target)
+            .await
+            .map_err(failure)
+    }
+
+    async fn remove_device_source(&self, target: String) -> Fallible<()> {
+        OtApiClient::devices_sources_remove(self, target)
+            .await
+            .map_err(failure)
+    }
+
+    async fn device_versions(&self) -> Fallible<Vec<ot_client::HostDeviceVersions>> {
+        OtApiClient::devices_versions_check(self)
+            .await
+            .map_err(failure)
+    }
+
+    async fn update_device_helper(
+        &self,
+        place: crate::devices_settings::DeviceHelperPlace,
+    ) -> Fallible<bool> {
+        OtApiClient::devices_versions_update(self, place.host, place.helper, place.device_id)
+            .await
+            .map_err(failure)
+    }
+
+    async fn devices(&self) -> Fallible<Vec<ot_client::HostDevice>> {
+        OtApiClient::devices_list(self).await.map_err(failure)
+    }
+
+    async fn stream_device(
+        &self,
+        device_id: String,
+        size: ot_client::HostDeviceSize,
+    ) -> Fallible<DeviceStreamItems> {
+        let mut items = OtApiClient::devices_stream(self, device_id, size)
+            .await
+            .map_err(failure)?;
+        let (tx, rx) = mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            loop {
+                // Letting go of the stream at once stops the device's frames; an unchanged screen
+                // sends no item that would show nobody reads them.
+                let item = tokio::select! {
+                    () = tx.closed() => break,
+                    item = items.next() => item,
+                };
+                let Some(Ok(item)) = item else { break };
+                if tx.send(item).is_err() {
+                    break;
+                }
+            }
+        });
+        Ok(rx)
+    }
+
+    async fn subscribe_device_tabs(&self, chat_id: ChatId) -> Fallible<DeviceTabsStream> {
+        let mut items = OtApiClient::devices_tabs_subscribe(self, chat_id)
+            .await
+            .map_err(failure)?;
+        let (tx, rx) = mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            while let Some(Ok(item)) = items.next().await {
+                if tx.send(item).is_err() {
+                    break;
+                }
+            }
+        });
+        Ok(rx)
+    }
+
+    async fn device_call(&self, call: DeviceCall) -> Fallible<DeviceAnswer> {
+        let done = |result: Result<(), _>| result.map(|()| DeviceAnswer::Done);
+        match call {
+            DeviceCall::Start { device_id } => OtApiClient::devices_start(self, device_id)
+                .await
+                .map(DeviceAnswer::Device),
+            DeviceCall::Attach { device_id } => OtApiClient::devices_attach(self, device_id)
+                .await
+                .map(DeviceAnswer::Device),
+            DeviceCall::Stop { device_id } => {
+                done(OtApiClient::devices_stop(self, device_id).await)
+            }
+            DeviceCall::Input { device_id, input } => {
+                done(OtApiClient::devices_input(self, device_id, input).await)
+            }
+            DeviceCall::Button { device_id, button } => {
+                done(OtApiClient::devices_button(self, device_id, button).await)
+            }
+            DeviceCall::Rotate {
+                device_id,
+                rotation,
+            } => done(OtApiClient::devices_rotate(self, device_id, rotation).await),
+            DeviceCall::Fold { device_id, folded } => {
+                done(OtApiClient::devices_fold(self, device_id, folded).await)
+            }
+            DeviceCall::Controls { device_id } => OtApiClient::devices_controls(self, device_id)
+                .await
+                .map(DeviceAnswer::Controls),
+            DeviceCall::Change { device_id, change } => {
+                done(OtApiClient::devices_change(self, device_id, change).await)
+            }
+            DeviceCall::Inspect { device_id } => OtApiClient::devices_inspect(self, device_id)
+                .await
+                .map(DeviceAnswer::Inspection),
+            DeviceCall::Screenshot { device_id } => {
+                OtApiClient::devices_screenshot(self, device_id)
+                    .await
+                    .map(DeviceAnswer::Screenshot)
+            }
+            DeviceCall::Resize { viewer, size } => {
+                done(OtApiClient::devices_resize(self, viewer, size).await)
+            }
+            DeviceCall::OpenTab {
+                chat_id,
+                device_id,
+                name,
+                kind,
+            } => OtApiClient::devices_tabs_open(self, chat_id, device_id, name, kind)
+                .await
+                .map(DeviceAnswer::Tabs),
+            DeviceCall::CloseTab { chat_id, device_id } => {
+                OtApiClient::devices_tabs_close(self, chat_id, device_id)
+                    .await
+                    .map(DeviceAnswer::Tabs)
+            }
+            DeviceCall::TakeControl { chat_id, device_id } => {
+                OtApiClient::devices_agent_take_control(self, chat_id, device_id)
+                    .await
+                    .map(DeviceAnswer::Tabs)
+            }
+            DeviceCall::HandBack { chat_id, device_id } => {
+                OtApiClient::devices_agent_hand_back(self, chat_id, device_id)
+                    .await
+                    .map(DeviceAnswer::Tabs)
+            }
+            DeviceCall::SelectTab { chat_id, device_id } => {
+                OtApiClient::devices_tabs_select(self, chat_id, device_id)
+                    .await
+                    .map(DeviceAnswer::Tabs)
+            }
+        }
+        .map_err(failure)
     }
 
     async fn subscribe_agent_tabs(
@@ -5511,6 +5885,12 @@ impl AppClient for ot_client::Client {
             .map_err(failure)
     }
 
+    async fn chat_set_devices(&self, id: ChatId, devices: bool) -> Fallible<Chat> {
+        OtApiClient::chat_set_devices(self, id, devices)
+            .await
+            .map_err(failure)
+    }
+
     async fn chat_set_browser_profile(
         &self,
         id: ChatId,
@@ -7089,6 +7469,40 @@ impl Connector for RemoteConnector {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn device_input_that_waits_is_merged_without_losing_a_press_or_a_letter() {
+        use ot_client::{HostDeviceInput as Input, HostDeviceTouch as Touch};
+        let to = |device: &str, input| DeviceCall::Input {
+            device_id: device.to_owned(),
+            input,
+        };
+        let touch = |phase, x| Input::Touch { phase, x, y: 0.5 };
+        let text = |text: &str| Input::Text {
+            text: text.to_owned(),
+        };
+        let mut waiting = to("a", touch(Touch::Move, 0.1));
+        assert_eq!(waiting.absorb(to("a", touch(Touch::Move, 0.2))), None);
+        assert_eq!(waiting, to("a", touch(Touch::Move, 0.2)));
+        let up = to("a", touch(Touch::Up, 0.2));
+        assert_eq!(waiting.absorb(up.clone()), Some(up));
+        let elsewhere = to("b", touch(Touch::Move, 0.3));
+        assert_eq!(waiting.absorb(elsewhere.clone()), Some(elsewhere));
+
+        let mut typed = to("a", text("he"));
+        assert_eq!(typed.absorb(to("a", text("y"))), None);
+        assert_eq!(typed, to("a", text("hey")));
+
+        let scroll = |x, dy| Input::Scroll {
+            x,
+            y: 0.5,
+            dx: 0.0,
+            dy,
+        };
+        let mut turned = to("a", scroll(0.1, 0.25));
+        assert_eq!(turned.absorb(to("a", scroll(0.2, 0.5))), None);
+        assert_eq!(turned, to("a", scroll(0.2, 0.75)));
+    }
 
     fn invalid(message: &str) -> ot_client::ClientError {
         ot_client::ClientError::Call(ot_api::ApiError::Invalid(message.to_owned()).into())

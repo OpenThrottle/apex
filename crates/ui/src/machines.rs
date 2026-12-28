@@ -147,7 +147,7 @@ fn LinkForm() -> Element {
             PlainRow {
                 id: "machines-link-code",
                 label: "With its pairing code".to_owned(),
-                description: "On the other machine open Settings › Devices, choose Pair a phone and paste the text under the QR code here.".to_owned(),
+                description: "On the other machine open Settings › Paired devices, choose Pair a phone and paste the text under the QR code here.".to_owned(),
                 input {
                     r#type: "text",
                     class: "field ws-input",
@@ -171,7 +171,7 @@ fn LinkForm() -> Element {
             PlainRow {
                 id: "machines-link-short-code",
                 label: "With a short code".to_owned(),
-                description: "Give the other machine's address. It shows an approval card with a short code to check, in Settings › Devices.".to_owned(),
+                description: "Give the other machine's address. It shows an approval card with a short code to check, in Settings › Paired devices.".to_owned(),
                 input {
                     r#type: "text",
                     class: "field ws-input",
@@ -213,7 +213,7 @@ fn PendingLinks(view: MachinesView) -> Element {
                                     div { class: "ws-desc",
                                         "On that machine, approve the code "
                                         strong { "{link.code}" }
-                                        " (Settings › Devices). Its certificate starts {link.fingerprint}."
+                                        " (Settings › Paired devices). Its certificate starts {link.fingerprint}."
                                     }
                                 },
                                 LinkStatus::Linked => rsx! {

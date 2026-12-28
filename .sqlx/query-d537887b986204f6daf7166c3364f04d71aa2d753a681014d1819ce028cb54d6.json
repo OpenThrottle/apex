@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT target AS \"target!\", seen AS \"seen!\" FROM device_sources\n               ORDER BY rowid",
+  "describe": {
+    "columns": [
+      {
+        "name": "target!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "device_sources",
+            "name": "target"
+          }
+        }
+      },
+      {
+        "name": "seen!",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "device_sources",
+            "name": "seen"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "d537887b986204f6daf7166c3364f04d71aa2d753a681014d1819ce028cb54d6"
+}

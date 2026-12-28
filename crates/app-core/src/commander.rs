@@ -1417,7 +1417,7 @@ pub(crate) fn intents(action: Action, screen: &ScreenView, on_plans_list: bool) 
         }],
         Action::PairPhone => vec![
             Intent::OpenSettingsPage {
-                page: SettingsPage::Devices,
+                page: SettingsPage::PairedDevices,
             },
             Intent::StartPairing,
         ],

@@ -10,6 +10,7 @@ mod codegen;
 mod commit_lint;
 mod daemon_repro;
 mod dev_app;
+mod device_server;
 #[cfg(all(test, unix))]
 mod install_script;
 mod local_signing;
@@ -120,6 +121,9 @@ enum Command {
         #[arg(long)]
         check: bool,
     },
+    /// Compile DeviceServer.java into the committed device-server.dex (ot-devices). Needs a JDK and an
+    /// Android SDK.
+    DeviceServer,
     /// Port OpenThrottle v1's palettes (HSL, from the monorepo's TS data) into tokens.toml.
     PortPalettes {
         /// The v1 monorepo checkout.
@@ -344,6 +348,7 @@ fn main() -> anyhow::Result<()> {
         Command::SqlxPrepare { check } => sqlx_prepare::run(&root, Mode::from_check(check)),
         Command::Tokens { check } => tokens::run(&root, Mode::from_check(check)),
         Command::AppIcon { check } => app_icon::run(&root, Mode::from_check(check)),
+        Command::DeviceServer => device_server::run(&root),
         Command::PortPalettes { monorepo } => port_palettes::run(&root, &monorepo),
         Command::AppleApp {
             platform,

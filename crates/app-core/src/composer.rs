@@ -229,6 +229,16 @@ pub enum Event {
     /// The Browser toggle: give the thread the browser toolset, or take it away. A new thread keeps
     /// it as composer state until its first send; an existing one saves it (`chat.setBrowser`).
     BrowserToggled(bool),
+    /// The Devices switch: let the thread's agent use devices, or stop it (plan 01a2a1bd). A new thread
+    /// keeps it until its first send; an existing one saves it (`chat.setDevices`).
+    DevicesToggled(bool),
+    /// `chat.setDevices` went through; this is the chat as it stands.
+    DevicesSaved(Chat),
+    /// `chat.setDevices` failed: the switch goes back to the chat's setting.
+    DevicesSaveFailed {
+        chat_id: ChatId,
+        failure: ClientFailure,
+    },
     /// `browser.status` arrived: whether a browser is installed and a site could be signed in.
     BrowserStatusLoaded(BrowserStatus),
     /// `browserProfiles.list` arrived: the profiles a thread may pick beside its Browser switch.
@@ -487,6 +497,21 @@ pub struct BrowserToggleView {
     pub hint: Option<String>,
 }
 
+/// The Devices switch: whether the thread's agent may use simulators, emulators and phones.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DevicesToggleView {
+    pub label: String,
+    /// What the switch does, for a tooltip.
+    pub description: String,
+    /// The thread's agent may use devices (a new thread: once it is sent).
+    pub enabled: bool,
+    pub can_toggle: bool,
+    /// Why it cannot be turned on: offline, or agents may not use devices at all.
+    pub disabled_reason: Option<String>,
+    /// A note that does not disable it: how an agent that takes no MCP servers reaches them.
+    pub hint: Option<String>,
+}
+
 /// The browser profile picker beside the Browser switch (plan 01a27bad-f70c). Drawn only when
 /// there is more than one profile to pick from.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -682,6 +707,8 @@ pub struct ComposerView {
     pub access_modes: Vec<AccessChoiceView>,
     /// The thread's browser switch, beside access. Off for a new thread.
     pub browser: BrowserToggleView,
+    /// The thread's Devices switch, beside the browser's. Off for a new thread.
+    pub devices: DevicesToggleView,
     /// The browser profile the thread uses, beside the switch.
     pub browser_profile: BrowserProfilePickerView,
     /// The target picker: checkouts grouped by repository.
@@ -1119,6 +1146,8 @@ pub struct ComposerScreen {
     access_unmet: Option<ChatAccess>,
     /// The thread has the browser toolset. Never remembered: a new thread starts with it off.
     browser: bool,
+    /// The thread's agent may use devices.
+    devices: bool,
     /// The browser as `browser.status` last said; `None` until it has.
     browser_status: Option<BrowserStatus>,
     /// The browser profiles, as `browserProfiles.list` last said.
@@ -1269,6 +1298,14 @@ enum SkillsState {
 /// Why the Browser toggle is off on a driver that cannot take MCP servers (the browser is one).
 pub(crate) const BROWSER_NO_MCP_REASON: &str = "This agent cannot use the browser";
 
+/// The note on the Devices switch for a driver that cannot take MCP servers.
+pub(crate) const DEVICES_NO_MCP_REASON: &str =
+    "This agent takes no MCP servers: it uses devices with the `ot device` command";
+
+/// Why the Devices switch cannot be turned on while the setting for all agents is off.
+pub(crate) const DEVICES_OFF_REASON: &str =
+    "Agents may not use devices: turn on Agents can use devices in Settings › Devices";
+
 /// The note on the Browser toggle while the profile was never opened.
 pub(crate) const BROWSER_UNSIGNED_HINT: &str =
     "No sites signed in yet: open the browser from Settings › Browser";
@@ -1359,6 +1396,7 @@ impl ComposerScreen {
             access_from: None,
             access_unmet: None,
             browser: false,
+            devices: false,
             browser_status: None,
             browser_profiles: Vec::new(),
             browser_profile: None,
@@ -1927,6 +1965,7 @@ impl ComposerScreen {
             chat.access
         };
         self.browser = chat.browser;
+        self.devices = chat.devices;
         self.browser_profile = chat.browser_profile_id;
         self.browser_profile_saved = chat.browser_profile_id;
         self.targets.clone_from(&chat.targets);
@@ -2713,9 +2752,10 @@ impl ComposerScreen {
                         self.apply_prefs();
                         self.apply_link_choice();
                         self.synced = chat_id.is_none();
-                        // Never remembered: each new thread starts without the browser, on
+                        // Never remembered: each new thread starts without the browser or devices, on
                         // the default profile.
                         self.browser = false;
+                        self.devices = false;
                         self.browser_profile = None;
                         self.browser_profile_saved = None;
                         // A default may have been set since the last new thread.
@@ -2735,6 +2775,7 @@ impl ComposerScreen {
                         self.origin = Some(chat.clone());
                     }
                     self.browser = chat.browser;
+                    self.devices = chat.devices;
                     self.browser_profile = chat.browser_profile_id;
                     self.browser_profile_saved = chat.browser_profile_id;
                 }
@@ -2875,6 +2916,33 @@ impl ComposerScreen {
                     }],
                     None => Vec::new(),
                 }
+            }
+            Event::DevicesToggled(enabled) => {
+                if !self.online || self.devices == enabled {
+                    return Vec::new();
+                }
+                self.devices = enabled;
+                match self.chat_id {
+                    Some(chat_id) => vec![Effect::SetChatDevices {
+                        chat_id,
+                        devices: enabled,
+                    }],
+                    None => Vec::new(),
+                }
+            }
+            Event::DevicesSaved(chat) => {
+                if Some(chat.id) == self.chat_id {
+                    self.devices = chat.devices;
+                }
+                Vec::new()
+            }
+            Event::DevicesSaveFailed { chat_id, failure } => {
+                if Some(chat_id) == self.chat_id {
+                    // The daemon kept the old setting.
+                    self.devices = !self.devices;
+                    self.error = failure.display();
+                }
+                Vec::new()
             }
             Event::BrowserStatusLoaded(status) => {
                 self.browser_status = Some(status);
@@ -3055,6 +3123,7 @@ impl ComposerScreen {
                         browser_profile_id: self.browser_profile.filter(|_| {
                             self.chat_id.is_none() && self.browser && !self.browser_unsupported()
                         }),
+                        devices: (self.chat_id.is_none() && self.devices).then_some(true),
                         targets: Some(self.send_targets())
                             .filter(|t| !t.is_empty() && self.new_worktree().is_none()),
                         worktree: self.new_worktree(),
@@ -3972,6 +4041,7 @@ impl ComposerScreen {
             efforts: efforts.clone(),
             access_modes: access_modes.clone(),
             browser: self.browser_view(),
+            devices: self.devices_view(None),
             browser_profile: self.browser_profile_view(),
             target_groups: self.target_groups(max),
             target_filter: self.target_picker.query().to_owned(),
@@ -4189,6 +4259,32 @@ impl ComposerScreen {
                 })
                 .collect(),
             can_change: self.online && !self.read_only(),
+        }
+    }
+
+    /// The Devices switch. `allowed` is the setting Agents can use devices, `None` until it was read.
+    pub(crate) fn devices_view(&self, allowed: Option<bool>) -> DevicesToggleView {
+        let disabled_reason = if !self.online {
+            Some(OFFLINE_REASON.to_owned())
+        } else if !self.devices && allowed == Some(false) {
+            Some(DEVICES_OFF_REASON.to_owned())
+        } else {
+            None
+        };
+        let hint = if allowed == Some(false) {
+            Some(DEVICES_OFF_REASON)
+        } else {
+            // Without MCP servers, as the browser's is.
+            self.browser_unsupported().then_some(DEVICES_NO_MCP_REASON)
+        };
+        DevicesToggleView {
+            label: "Devices".to_owned(),
+            description: "Lets the agent use this machine's simulators, emulators and phones"
+                .to_owned(),
+            enabled: self.devices,
+            can_toggle: disabled_reason.is_none(),
+            disabled_reason,
+            hint: hint.map(str::to_owned),
         }
     }
 
@@ -5183,6 +5279,7 @@ mod tests {
                     plan_id: None,
                     browser: None,
                     browser_profile_id: None,
+                    devices: None,
                     goal: None,
                 },
                 attachments: Vec::new(),
@@ -5460,6 +5557,76 @@ mod tests {
                 profile: None
             }]
         );
+    }
+
+    #[test]
+    fn the_devices_switch_rides_a_new_threads_first_send_and_is_never_remembered() {
+        let (mut screen, checkouts) = ready(ChatPrefs::default());
+        screen.update(Event::TargetToggled(id_of(&checkouts, "main")));
+        assert!(!screen.view(false).devices.enabled);
+        assert_eq!(screen.update(Event::DevicesToggled(true)), []);
+        assert!(screen.view(false).devices.enabled);
+        screen.update(Event::DraftChanged("tap it".to_owned()));
+        let sent = screen.update(Event::SendTapped);
+        let [Effect::SendChat { settings, .. }] = sent.as_slice() else {
+            panic!("one send, got {sent:?}");
+        };
+        assert_eq!(settings.devices, Some(true));
+        screen.update(Event::Opened {
+            chat_id: None,
+            chat: None,
+            plan_id: None,
+        });
+        assert!(!screen.view(false).devices.enabled, "never remembered");
+    }
+
+    #[test]
+    fn an_existing_threads_devices_switch_saves_the_chat() {
+        let (mut screen, _) = ready(ChatPrefs::default());
+        let mut existing = chat("old", 1, false);
+        screen.update(Event::Opened {
+            chat_id: Some(existing.id),
+            chat: Some(existing.clone()),
+            plan_id: None,
+        });
+        let save = |devices| Effect::SetChatDevices {
+            chat_id: existing.id,
+            devices,
+        };
+        assert_eq!(screen.update(Event::DevicesToggled(true)), [save(true)]);
+        assert_eq!(screen.update(Event::DevicesToggled(true)), [], "no change");
+        let off = save(false);
+        existing.devices = true;
+        screen.update(Event::DevicesSaved(existing.clone()));
+        assert_eq!(screen.update(Event::DevicesToggled(false)), [off]);
+        screen.update(Event::DevicesSaveFailed {
+            chat_id: existing.id,
+            failure: ClientFailure::new(crate::client::FailureKind::Other, "no"),
+        });
+        assert!(screen.view(false).devices.enabled, "it goes back");
+    }
+
+    #[test]
+    fn the_devices_switch_says_where_agents_are_allowed_and_how_one_without_mcp_does_it() {
+        let mut screen = three_drivers(ChatPrefs::default());
+        let on = screen.devices_view(Some(true));
+        assert!(on.can_toggle && on.hint.is_none());
+
+        // Off for all agents: nothing to turn on here, but a thread that has it may let go.
+        let off = screen.devices_view(Some(false));
+        assert!(!off.can_toggle);
+        assert_eq!(off.disabled_reason.as_deref(), Some(DEVICES_OFF_REASON));
+        screen.update(Event::DevicesToggled(true));
+        let had = screen.devices_view(Some(false));
+        assert!(had.enabled && had.can_toggle);
+        assert_eq!(had.hint.as_deref(), Some(DEVICES_OFF_REASON));
+
+        // An agent without MCP servers has `ot device`, so the switch stays usable, and on.
+        screen.update(Event::DriverSelected("codex".to_owned()));
+        let cli = screen.devices_view(Some(true));
+        assert!(cli.enabled && cli.can_toggle);
+        assert_eq!(cli.hint.as_deref(), Some(DEVICES_NO_MCP_REASON));
+        assert!(DEVICES_NO_MCP_REASON.contains("ot device"));
     }
 
     #[test]

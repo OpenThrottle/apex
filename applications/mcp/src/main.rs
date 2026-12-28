@@ -7,6 +7,7 @@
 //! JSON-RPC API: this binary never opens the database.
 
 mod browser;
+mod devices;
 mod feed;
 mod http;
 mod render;
@@ -54,13 +55,17 @@ struct Args {
     /// the grant `otd` put in `OT_BROWSER_GRANT`. Without a live one every call is refused.
     #[arg(long, requires = "browser")]
     run_grant: bool,
+    /// Serve only the device tools (plan 01a2a1bd), over stdio: how the `devices` MCP server runs for
+    /// an agent. `otd` drives the devices, for the turn whose grant is in `OT_DEVICES_GRANT`.
+    #[arg(long, conflicts_with_all = ["browser", "http"])]
+    devices: bool,
     /// Internal: be `check_visual`'s renderer (macOS). Reads a render job on stdin and writes the
     /// snapshots on stdout; `ot-mcp` starts itself this way, since AppKit needs the main thread.
-    #[arg(long, hide = true, conflicts_with_all = ["browser", "http"])]
+    #[arg(long, hide = true, conflicts_with_all = ["browser", "devices", "http"])]
     render_visual: bool,
     /// Internal: render the visual HTML on stdin as the chat shows it (light) and write the PNG
     /// on stdout; the loop uses it to give an agent a picture of a design (macOS).
-    #[arg(long, hide = true, conflicts_with_all = ["browser", "http", "render_visual"])]
+    #[arg(long, hide = true, conflicts_with_all = ["browser", "devices", "http", "render_visual"])]
     render_html: bool,
 }
 
@@ -113,7 +118,7 @@ async fn serve(args: Args) -> anyhow::Result<()> {
             let watched = Arc::clone(&shared);
             tokio::spawn(async move { watched.browser().watch_grant(&watched).await });
         }
-        let running = server::BrowserServer::new(Arc::clone(&shared))
+        let running = server::ToolServer::browser(Arc::clone(&shared))
             .serve(rmcp::transport::stdio())
             .await
             .context("starting the browser MCP server")?;
@@ -125,6 +130,15 @@ async fn serve(args: Args) -> anyhow::Result<()> {
         // The tabs this session opened go with it.
         shared.browser().shutdown().await;
         ended?;
+        return Ok(());
+    }
+    if args.devices {
+        let shared = state::Shared::new(socket, token_of(args.token));
+        let running = server::ToolServer::devices(shared)
+            .serve(rmcp::transport::stdio())
+            .await
+            .context("starting the devices MCP server")?;
+        running.waiting().await.context("serving MCP")?;
         return Ok(());
     }
     if let Some(bind) = args.http {

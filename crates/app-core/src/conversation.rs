@@ -1018,6 +1018,9 @@ pub struct ChatView {
     /// The thread's Browser pane (plan 01a27bad), drawn while `changes.pane` shows it. Send
     /// `Intent::BrowserPane`.
     pub browser: crate::browser_pane::BrowserPaneView,
+    /// The thread's Devices pane (plan 01a2a1bd); the app fills it. A UI sends
+    /// `Intent::DevicesPane`.
+    pub devices: crate::devices_pane::DevicesPaneView,
     /// The agent's browser tabs (plan 01a27bad): floating over the chat, or docked at the top of
     /// the Browser pane. Send `Intent::AgentTabs` with the `Thread` slot.
     pub agent_tabs: crate::agent_preview::AgentTabsView,
@@ -3620,6 +3623,7 @@ impl ConversationScreen {
                         plan_id: None,
                         browser: None,
                         browser_profile_id: None,
+                        devices: None,
                         goal: None,
                     },
                     // An image belongs to the turn that sent it: a retry runs without it.
@@ -4387,6 +4391,7 @@ impl ConversationScreen {
                         plan_id: None,
                         browser: None,
                         browser_profile_id: None,
+                        devices: None,
                         goal: None,
                     },
                     attachments: Vec::new(),
@@ -5514,6 +5519,7 @@ impl ConversationScreen {
                 changes
             },
             browser: crate::browser_pane::BrowserPaneView::default(),
+            devices: crate::devices_pane::DevicesPaneView::default(),
             agent_tabs: crate::agent_preview::AgentTabsView::default(),
             rewind: self.rewind.view(self.rewind_subject().as_ref()),
             attach_visual: self.attach_visual.view(),
@@ -7545,6 +7551,7 @@ pub(crate) mod tests {
                     plan_id: None,
                     browser: None,
                     browser_profile_id: None,
+                    devices: None,
                     goal: None,
                 },
                 attachments: Vec::new(),

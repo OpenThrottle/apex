@@ -68,6 +68,9 @@ fn main() -> Result<(), Box<dyn Error>> {
             } else {
                 ("iphoneos", "")
             };
+            if simulator {
+                simulator_entitlements()?;
+            }
             Bridge {
                 module: "OtQrScan",
                 lib: "ot_qr_scan",
@@ -82,6 +85,27 @@ fn main() -> Result<(), Box<dyn Error>> {
         _ => return Ok(()),
     };
     build(&bridge)
+}
+
+/// A simulator reads an app's entitlements from a section of its executable, as Xcode links it: an ad-hoc
+/// signature may not carry them. Without an identity of its own the app has no Keychain, so it could
+/// not keep the token it gets when it pairs. A device build gets its own from its profile.
+fn simulator_entitlements() -> Result<(), Box<dyn Error>> {
+    let file = PathBuf::from(env::var("OUT_DIR")?).join("simulator.entitlements");
+    std::fs::write(
+        &file,
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>application-identifier</key><string>SIMULATOR.ai.openthrottle.apex.dioxus</string>
+</dict></plist>
+"#,
+    )?;
+    println!(
+        "cargo:rustc-link-arg-bins=-Wl,-sectcreate,__TEXT,__entitlements,{}",
+        file.display()
+    );
+    Ok(())
 }
 
 fn build(bridge: &Bridge) -> Result<(), Box<dyn Error>> {

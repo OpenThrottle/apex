@@ -18,8 +18,8 @@ use ot_app_core::domain::{PASTE_FILE_CHARS, PASTE_FILE_LINES, prompt_length_refu
 use ot_app_core::{
     AttachmentKind, AttachmentState, BrowserProfilePickerView, BrowserToggleView, ChoiceView,
     ComposerAttachmentView, ComposerStyle, ComposerView, ContextChipKind, ContextChipView,
-    DictationModelStatus, DictationPhase, DictationView, EffortSliderView, FileIconKind,
-    FileMentionView, Intent, LinkPullTone, LinkPullView, MentionKey, MentionSection,
+    DevicesToggleView, DictationModelStatus, DictationPhase, DictationView, EffortSliderView,
+    FileIconKind, FileMentionView, Intent, LinkPullTone, LinkPullView, MentionKey, MentionSection,
     ModelPickerAgentView, ModelPickerView, ModelRowView, PasteAllows, PopoverItem, QueuedTurnView,
     SetupCellView, SkillInsertView, SlashCommandView,
 };
@@ -1151,6 +1151,7 @@ pub fn Composer(
                 }
                 AccessShield { composer: composer.clone(), disabled: !editable, where_: !in_strip }
                 BrowserButton { browser: composer.browser.clone(), disabled: !editable }
+                DevicesButton { devices: composer.devices.clone(), disabled: !editable }
                 if composer.browser_profile.visible {
                     BrowserProfileChip { picker: composer.browser_profile.clone(), disabled: !editable }
                 }
@@ -1744,6 +1745,30 @@ fn BrowserButton(browser: BrowserToggleView, disabled: bool) -> Element {
             disabled: disabled || !browser.can_toggle,
             onclick: move |_| send(Intent::SetChatBrowser { enabled: !on }),
             Icon { d: ICON_GLOBE }
+        }
+    }
+}
+
+/// The devices switch as an icon: pressed while the thread's agent may use devices.
+#[component]
+fn DevicesButton(devices: DevicesToggleView, disabled: bool) -> Element {
+    let tip = devices
+        .disabled_reason
+        .clone()
+        .or(devices.hint.clone())
+        .unwrap_or_else(|| devices.description.clone());
+    let on = devices.enabled;
+    rsx! {
+        button {
+            class: if on { "bar-icon on" } else { "bar-icon" },
+            "data-switch": "devices",
+            "data-tip": "{devices.label}",
+            "data-tip-detail": "{tip}",
+            aria_label: "{devices.label}",
+            aria_pressed: on,
+            disabled: disabled || !devices.can_toggle,
+            onclick: move |_| send(Intent::SetChatDevices { enabled: !on }),
+            Icon { d: crate::devices_pane::ICON_DEVICE }
         }
     }
 }

@@ -28,6 +28,7 @@ use crate::common::{Banner, Dot, Empty, Icon, Pill, send, tone as tone_class};
 use crate::composer::ICON_DOCUMENT;
 use crate::composer::{AttachmentThumb, Composer};
 use crate::continue_on::ContinueOnDialog;
+use crate::devices_pane::{DeviceButton, DevicesPane, DevicesWatch, FloatingDevice};
 use crate::file_icon::FileIcon;
 use crate::front::InFront;
 use crate::goal::GoalStrip;
@@ -153,6 +154,9 @@ pub fn ChatScreen(view: ChatView, online: bool) -> Element {
                     pane_shown: matches!(pane, ThreadPane::Browser | ThreadPane::Split { side: SidePane::Browser }),
                 }
             }
+            if let Some(chat_id) = view.chat_id.clone() {
+                DevicesWatch { key: "{chat_id}", chat_id: chat_id.clone() }
+            }
             match pane {
                 ThreadPane::Split { side: SidePane::Changes } => rsx! {
                     div { class: "review",
@@ -196,6 +200,20 @@ pub fn ChatScreen(view: ChatView, online: bool) -> Element {
                         BrowserPane { key: "{key}", view: view.browser.clone(), chat_id: key.clone(), agent: view.agent_tabs.docked.clone() }
                     }
                 },
+                ThreadPane::Split { side: SidePane::Devices } => rsx! {
+                    div { class: "review",
+                        section { class: "review-convo", aria_label: "Conversation",
+                            ThreadArea { view: thread.clone() }
+                            ThreadFoot { view: view.clone(), online, key_: key.clone(), style: ComposerStyle::ThreadRow }
+                        }
+                        DevicesPane { key: "{key}", view: view.devices.clone(), chat_id: key.clone() }
+                    }
+                },
+                ThreadPane::Devices => rsx! {
+                    div { class: "review",
+                        DevicesPane { key: "{key}", view: view.devices.clone(), chat_id: key.clone() }
+                    }
+                },
                 ThreadPane::Chat => rsx! {
                     ThreadArea { view: thread }
                     ThreadFoot { view: view.clone(), online, key_: key.clone(), style: ComposerStyle::Thread }
@@ -214,12 +232,17 @@ pub fn ChatScreen(view: ChatView, online: bool) -> Element {
     }
 }
 
-/// The conversation's area above the composer, with the agent's floating browser preview over
-/// it (plan 01a27bad): placed inside this area, the preview never covers the composer and moves up
-/// as the composer grows.
+/// The conversation's area above the composer, with the agent's floating browser preview (plan
+/// 01a27bad) and the floating device (plan 01a2a1bd) over it: placed inside this area, they never
+/// cover the composer and move up as it grows.
 #[component]
 fn ThreadArea(view: ChatView) -> Element {
     let floating = view.agent_tabs.floating.clone();
+    let device = view
+        .devices
+        .floating
+        .is_some()
+        .then(|| view.devices.clone());
     let chat_id = view.chat_id.clone();
     let can_cite = view.can_cite;
     rsx! {
@@ -227,6 +250,9 @@ fn ThreadArea(view: ChatView) -> Element {
             Thread { view }
             if can_cite {
                 CiteLayer {}
+            }
+            if let (Some(device), Some(chat_id)) = (device, chat_id.clone()) {
+                FloatingDevice { key: "device-{chat_id}", view: device, chat_id: chat_id.clone() }
             }
             if let (Some(preview), Some(chat_id)) = (floating, chat_id) {
                 FloatingPreview { key: "{chat_id}", view: preview, chat_id: chat_id.clone() }
@@ -260,6 +286,9 @@ pub(crate) fn ThreadFoot(
         }
         if let Some(goal) = &view.goal && view.native_subagent.is_none() && view.archived.is_none() && view.history_only.is_none() {
             GoalStrip { goal: goal.clone() }
+        }
+        if let (Some(button), Some(chat_id)) = (view.devices.button.clone(), view.chat_id.clone()) {
+            DeviceButton { key: "device-{chat_id}", view: button, chat_id: chat_id.clone() }
         }
         // Keyed by chat, so switching chats starts the composer's typing state afresh.
         if let Some(bar) = &view.native_subagent {

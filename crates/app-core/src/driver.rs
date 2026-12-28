@@ -31,14 +31,15 @@ use crate::cache;
 use crate::chat_list;
 use crate::chat_prefs;
 use crate::client::{
-    AgentTabCall, AppClient, BrowserTabAnswer, BrowserTabCall, Connector, RemoteConnector,
-    UnixConnector,
+    AgentTabCall, AppClient, BrowserTabAnswer, BrowserTabCall, Connector, DeviceAnswer, DeviceCall,
+    RemoteConnector, UnixConnector,
 };
 use crate::commander;
 use crate::commander_prefs;
 use crate::composer;
 use crate::connection::STARTING_RETRY;
 use crate::conversation;
+use crate::devices_pane::{DevicesPaneCommand, DevicesPaneEvent};
 use crate::dictation::{DictationEngine, DictationSink};
 use crate::dictation_model::ModelSink;
 use crate::dictation_usage::{self, DictationRecord};
@@ -526,6 +527,13 @@ struct Shared<K: Connector> {
     /// The pane's calls on their way to the daemon, in order ([`send_browser_calls`]): a press
     /// never overtakes the move before it, nor a release its press.
     browser_calls: mpsc::UnboundedSender<BrowserTabCall>,
+    /// The Devices pane's thread tabs and its selected device's stream (plan 01a2a1bd).
+    device_tabs_stream: Mutex<Option<AbortHandle>>,
+    device_stream: Mutex<Option<AbortHandle>>,
+    /// Input to devices, and changes to the pane's tabs, on their way to the daemon, each in order
+    /// ([`send_device_calls`]). Apart, so that a device slow to answer does not hold its tab open.
+    device_calls: mpsc::UnboundedSender<DeviceCall>,
+    device_tab_calls: mpsc::UnboundedSender<DeviceCall>,
     /// The agent tabs' follows and streams, by slot (plan 01a27bad): `false` the list, `true` the
     /// watched tab.
     agent_tabs_streams: Mutex<HashMap<(AgentTabsSlot, bool), AbortHandle>>,
@@ -589,6 +597,8 @@ impl<K: Connector> Shared<K> {
             &self.terminal_output_stream,
             &self.browser_tabs_stream,
             &self.browser_tab_stream,
+            &self.device_tabs_stream,
+            &self.device_stream,
             &self.clone_stream,
             &self.model_stream,
             &self.updates_stream,
@@ -1556,6 +1566,7 @@ impl<K: Connector> Shared<K> {
                 let _ = self.terminal_input.send((terminal_id, data));
             }
             Effect::BrowserPane(command) => self.browser_pane(command),
+            Effect::DevicesPane(command) => self.devices_pane(command),
             Effect::UploadAttachment {
                 local,
                 file_name,
@@ -2015,6 +2026,262 @@ impl<K: Connector> Shared<K> {
             }
         };
         let _ = self.browser_calls.send(call);
+    }
+
+    /// The Devices pane's commands (plan 01a2a1bd): its two streams here, listing and starting on
+    /// tasks of their own, as either can take a while, and the rest through the ordered queues.
+    fn devices_pane(self: &Arc<Self>, command: DevicesPaneCommand) {
+        let out = self.out.clone();
+        let send = move |event| out.send(Event::DevicesPane(event));
+        let follow = |slot: &Mutex<Option<AbortHandle>>, handle: Option<AbortHandle>| {
+            if let Some(old) = std::mem::replace(&mut *lock(slot), handle) {
+                old.abort();
+            }
+        };
+        match command {
+            DevicesPaneCommand::SubscribeTabs { chat_id } => {
+                let Some(client) = self.client() else { return };
+                let handle = tokio::spawn(async move {
+                    match client.subscribe_device_tabs(chat_id).await {
+                        Err(failure) => send(DevicesPaneEvent::TabsFailed {
+                            message: failure.message,
+                        }),
+                        Ok(mut lists) => {
+                            while let Some(tabs) = lists.recv().await {
+                                send(DevicesPaneEvent::Tabs(tabs));
+                            }
+                        }
+                    }
+                });
+                follow(&self.device_tabs_stream, Some(handle.abort_handle()));
+            }
+            DevicesPaneCommand::UnsubscribeTabs => follow(&self.device_tabs_stream, None),
+            DevicesPaneCommand::Stream {
+                device_id,
+                generation,
+                size,
+            } => {
+                let Some(client) = self.client() else { return };
+                let handle = tokio::spawn(async move {
+                    match client.stream_device(device_id, size).await {
+                        Err(failure) => send(DevicesPaneEvent::StreamFailed {
+                            generation,
+                            message: failure.message,
+                        }),
+                        Ok(mut items) => {
+                            while let Some(item) = items.recv().await {
+                                send(DevicesPaneEvent::Stream { generation, item });
+                            }
+                        }
+                    }
+                });
+                follow(&self.device_stream, Some(handle.abort_handle()));
+            }
+            DevicesPaneCommand::Unstream => follow(&self.device_stream, None),
+            DevicesPaneCommand::List => {
+                let Some(client) = self.client() else { return };
+                tokio::spawn(async move {
+                    send(match client.devices().await {
+                        Ok(devices) => DevicesPaneEvent::Listed(devices),
+                        Err(failure) => DevicesPaneEvent::ListFailed {
+                            message: failure.message,
+                        },
+                    });
+                });
+            }
+            DevicesPaneCommand::Start { device_id } => {
+                let Some(client) = self.client() else { return };
+                tokio::spawn(async move {
+                    let call = DeviceCall::Start {
+                        device_id: device_id.clone(),
+                    };
+                    match client.device_call(call).await {
+                        Ok(DeviceAnswer::Device(device)) => {
+                            send(DevicesPaneEvent::Started(device));
+                        }
+                        Ok(_) => {}
+                        Err(failure) => send(DevicesPaneEvent::StartFailed {
+                            device_id,
+                            message: failure.message,
+                        }),
+                    }
+                });
+            }
+            DevicesPaneCommand::OpenTab {
+                chat_id,
+                device_id,
+                name,
+                kind,
+            } => {
+                let _ = self.device_tab_calls.send(DeviceCall::OpenTab {
+                    chat_id,
+                    device_id,
+                    name,
+                    kind,
+                });
+            }
+            DevicesPaneCommand::CloseTab { chat_id, device_id } => {
+                let _ = self
+                    .device_tab_calls
+                    .send(DeviceCall::CloseTab { chat_id, device_id });
+            }
+            DevicesPaneCommand::SelectTab { chat_id, device_id } => {
+                let _ = self
+                    .device_tab_calls
+                    .send(DeviceCall::SelectTab { chat_id, device_id });
+            }
+            DevicesPaneCommand::TakeControl { chat_id, device_id } => {
+                let _ = self
+                    .device_tab_calls
+                    .send(DeviceCall::TakeControl { chat_id, device_id });
+            }
+            DevicesPaneCommand::HandBack { chat_id, device_id } => {
+                let _ = self
+                    .device_tab_calls
+                    .send(DeviceCall::HandBack { chat_id, device_id });
+            }
+            DevicesPaneCommand::Resize { viewer, size } => {
+                let _ = self.device_calls.send(DeviceCall::Resize { viewer, size });
+            }
+            DevicesPaneCommand::Stop { device_id } => {
+                let Some(client) = self.client() else { return };
+                tokio::spawn(async move {
+                    let call = DeviceCall::Stop {
+                        device_id: device_id.clone(),
+                    };
+                    send(match client.device_call(call).await {
+                        Ok(_) => DevicesPaneEvent::Stopped { device_id },
+                        Err(failure) => DevicesPaneEvent::StopFailed {
+                            device_id,
+                            message: failure.message,
+                        },
+                    });
+                });
+            }
+            DevicesPaneCommand::Controls { device_id } => {
+                let Some(client) = self.client() else { return };
+                tokio::spawn(async move {
+                    let call = DeviceCall::Controls {
+                        device_id: device_id.clone(),
+                    };
+                    let controls = match client.device_call(call).await {
+                        Ok(DeviceAnswer::Controls(controls)) => Ok(controls),
+                        Ok(_) => return,
+                        Err(failure) => Err(failure.message),
+                    };
+                    send(DevicesPaneEvent::ControlsRead {
+                        device_id,
+                        controls,
+                    });
+                });
+            }
+            DevicesPaneCommand::Inspect { device_id } => {
+                let Some(client) = self.client() else { return };
+                tokio::spawn(async move {
+                    let call = DeviceCall::Inspect {
+                        device_id: device_id.clone(),
+                    };
+                    let inspection = match client.device_call(call).await {
+                        Ok(DeviceAnswer::Inspection(inspection)) => Ok(inspection),
+                        Ok(_) => return,
+                        Err(failure) => Err(failure.message),
+                    };
+                    send(DevicesPaneEvent::Inspected {
+                        device_id,
+                        inspection,
+                    });
+                });
+            }
+            // The model sends the next one when this one is done.
+            DevicesPaneCommand::Change { device_id, change } => {
+                let Some(client) = self.client() else { return };
+                tokio::spawn(async move {
+                    let call = DeviceCall::Change {
+                        device_id: device_id.clone(),
+                        change,
+                    };
+                    let result = client.device_call(call).await;
+                    send(DevicesPaneEvent::Changed {
+                        device_id,
+                        result: result.map(|_| ()).map_err(|failure| failure.message),
+                    });
+                });
+            }
+            DevicesPaneCommand::Button { device_id, button } => {
+                let _ = self
+                    .device_calls
+                    .send(DeviceCall::Button { device_id, button });
+            }
+            DevicesPaneCommand::Rotate {
+                device_id,
+                rotation,
+            } => {
+                let _ = self.device_calls.send(DeviceCall::Rotate {
+                    device_id,
+                    rotation,
+                });
+            }
+            DevicesPaneCommand::Fold { device_id, folded } => {
+                let _ = self
+                    .device_calls
+                    .send(DeviceCall::Fold { device_id, folded });
+            }
+            DevicesPaneCommand::Input { device_id, input } => {
+                let _ = self
+                    .device_calls
+                    .send(DeviceCall::Input { device_id, input });
+            }
+        }
+    }
+}
+
+/// Makes the Devices pane's calls one at a time, in the order asked (plan 01a2a1bd): a drag's steps
+/// have to reach the device one after another. What piled up behind a slow answer goes as one call
+/// where that does ([`DeviceCall::absorb`]). A call made with no connection is dropped. Ends when the
+/// driver does.
+async fn send_device_calls<K: Connector>(
+    shared: Weak<Shared<K>>,
+    mut calls: mpsc::UnboundedReceiver<DeviceCall>,
+) {
+    let mut next = None;
+    loop {
+        let taken = match next.take() {
+            Some(call) => Some(call),
+            None => calls.recv().await,
+        };
+        let Some(mut call) = taken else { return };
+        while next.is_none()
+            && let Ok(later) = calls.try_recv()
+        {
+            next = call.absorb(later);
+        }
+        let Some(shared) = shared.upgrade() else {
+            return;
+        };
+        let Some(client) = shared.client() else {
+            continue;
+        };
+        let out = shared.out.clone();
+        // Not held across the call: the driver may end while the daemon answers.
+        drop(shared);
+        let tabs = matches!(
+            call,
+            DeviceCall::OpenTab { .. } | DeviceCall::CloseTab { .. } | DeviceCall::SelectTab { .. }
+        );
+        // The stream a resize names may have ended meanwhile: nobody misses it.
+        let quiet = matches!(call, DeviceCall::Resize { .. });
+        let event = match client.device_call(call).await {
+            Ok(DeviceAnswer::Tabs(tabs)) => DevicesPaneEvent::TabsChanged(tabs),
+            Ok(_) => continue,
+            Err(_) if quiet => continue,
+            Err(failure) if tabs => DevicesPaneEvent::TabsFailed {
+                message: failure.message,
+            },
+            Err(failure) => DevicesPaneEvent::Failed {
+                message: failure.message,
+            },
+        };
+        out.send(Event::DevicesPane(event));
     }
 }
 
@@ -2595,6 +2862,8 @@ async fn run<K: Connector>(
     let (draft_calls, draft_queue) = mpsc::unbounded_channel();
     let (browser_calls, browser_queue) = mpsc::unbounded_channel();
     let (agent_tab_calls, agent_tab_queue) = mpsc::unbounded_channel();
+    let (device_calls, device_queue) = mpsc::unbounded_channel();
+    let (device_tab_calls, device_tab_queue) = mpsc::unbounded_channel();
     let shared = Arc::new(Shared {
         daemon_key,
         connector,
@@ -2631,6 +2900,10 @@ async fn run<K: Connector>(
         agent_tab_calls,
         browser_tab_stream: Mutex::new(None),
         browser_calls,
+        device_tabs_stream: Mutex::new(None),
+        device_stream: Mutex::new(None),
+        device_calls,
+        device_tab_calls,
         preview_tunnels: Mutex::default(),
         port_forwards: Mutex::default(),
         linked: linked
@@ -2654,6 +2927,9 @@ async fn run<K: Connector>(
     ));
     tokio::spawn(send_draft_calls(Arc::downgrade(&shared), draft_queue));
     tokio::spawn(send_browser_calls(Arc::downgrade(&shared), browser_queue));
+    for queue in [device_queue, device_tab_queue] {
+        tokio::spawn(send_device_calls(Arc::downgrade(&shared), queue));
+    }
     tokio::spawn(send_agent_tab_calls(
         Arc::downgrade(&shared),
         agent_tab_queue,

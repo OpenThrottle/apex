@@ -38,7 +38,7 @@ pub struct ForwardRowView {
     pub detail: String,
 }
 
-/// The Ports list in Settings › Devices, for a remote source.
+/// The Ports list in Settings › Paired devices, for a remote source.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ForwardsView {
     pub rows: Vec<ForwardRowView>,

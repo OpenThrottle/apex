@@ -385,6 +385,7 @@ async fn delegate(shared: Arc<Shared>, args: Delegate, task: Option<TaskId>) -> 
                         plan_id: None,
                         browser: None,
                         browser_profile_id: None,
+                        devices: None,
                         goal: None,
                     }),
                     Some(target.clone()),

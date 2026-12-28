@@ -283,6 +283,11 @@ impl AgentDriver for StubDriver {
             .replace("{session}", &session);
         let (output, script) = match output.strip_suffix("\nhang") {
             Some(output) => (output.to_owned(), "printf '%s\\n' \"$0\"; exec sleep 60"),
+            // `{grant}` is what `ot device` would find in the agent's environment.
+            None if output.contains("{grant}") => (
+                output,
+                "printf '%s\\n' \"$0\" | sed \"s/{grant}/<$OT_DEVICES_GRANT>/\"",
+            ),
             None => (output, "printf '%s\\n' \"$0\""),
         };
         Ok(CommandSpec {
@@ -556,6 +561,8 @@ struct Harness {
     textgen: TextGen,
     /// How the browser server runs, when the daemon offers it; none by default.
     browser: Option<ot_agents::mcp::BrowserMcp>,
+    /// How agents reach devices, when the daemon offers it; none by default.
+    devices: Option<ot_agents::mcp::DevicesMcp>,
     /// How the built-in ot-mcp runs; `ot-mcp` off `PATH` by default.
     builtin: Option<ot_agents::mcp::BuiltinMcp>,
 }
@@ -583,6 +590,7 @@ impl Harness {
             issues: None,
             textgen: TextGen::disabled(),
             browser: None,
+            devices: None,
             builtin: None,
         })
     }
@@ -602,6 +610,7 @@ impl Harness {
                 textgen: self.textgen.clone(),
                 mcp: ot_agents::mcp::McpContext {
                     browser: self.browser.clone(),
+                    devices: self.devices.clone(),
                     builtin: self.builtin.clone(),
                     ..ot_agents::mcp::McpContext::default()
                 },
@@ -1536,6 +1545,110 @@ async fn a_driver_without_mcp_is_handed_no_servers() -> anyhow::Result<()> {
             .as_deref()
             .is_none_or(|prompt| !prompt.contains(ot_agents::mcp::BROWSER_SYSTEM_PROMPT))
     );
+    h.stop(worker).await
+}
+
+impl Harness {
+    /// A daemon that offers devices, with the setting Agents can use devices at `allowed`.
+    async fn with_devices(scripts: Vec<Script>, allowed: bool) -> anyhow::Result<Self> {
+        let mut h = Self::new(scripts, Duration::from_secs(30)).await?;
+        h.devices = Some(ot_agents::mcp::DevicesMcp {
+            command: "/bin/sh".into(),
+            socket: h.dir.path().join("otd.sock"),
+            cli: Some("/Applications/Open Throttle/ot".into()),
+        });
+        h.allow_devices(allowed).await?;
+        Ok(h)
+    }
+
+    async fn allow_devices(&self, allowed: bool) -> anyhow::Result<()> {
+        let key = SettingKey::DevicesAgentsAllowed;
+        self.store
+            .set_setting(SettingsScope::Global, key, &serde_json::json!(allowed))
+            .await?;
+        Ok(())
+    }
+
+    /// Run a turn that prints its device grant: the request, and the grant between `<` and `>`.
+    async fn device_turn(&self, chat: &Chat) -> anyhow::Result<(RunRequest, String)> {
+        self.stub
+            .then_print("session {session}\ntext {grant}\ndone");
+        let turn = self.send(chat, "tap it").await?;
+        self.wait_status(turn.id, TurnStatus::Completed).await?;
+        let request = self.stub.requests.lock().expect("requests").last().cloned();
+        let request = request.expect("the turn's request");
+        let said = self.texts(chat.id).await?.pop().unwrap_or_default();
+        let (_, grant) = said.split_once('<').expect("a grant");
+        let (grant, _) = grant.split_once('>').expect("a grant");
+        Ok((request, grant.to_owned()))
+    }
+}
+
+fn devices_servers(request: &RunRequest) -> usize {
+    request.mcp.as_ref().map_or(0, |mcp| {
+        let servers = mcp.included.iter();
+        servers
+            .filter(|server| server.name.as_str() == "devices")
+            .count()
+    })
+}
+
+/// The devices server is in a turn's set only when agents may use devices and the thread's switch is
+/// on; so is the grant that `ot device` needs.
+#[tokio::test]
+async fn devices_need_the_setting_and_the_threads_switch() -> anyhow::Result<()> {
+    let h = Harness::with_devices(Vec::new(), false).await?;
+    let worker = h.start_worker();
+    let chat = h.stub_chat().await?;
+    assert!(!chat.devices, "off for a new chat");
+    for (allowed, switch) in [(false, false), (true, false), (false, true), (true, true)] {
+        h.allow_devices(allowed).await?;
+        h.store.set_chat_devices(chat.id, switch).await?;
+        let (request, grant) = h.device_turn(&chat).await?;
+        let both = allowed && switch;
+        let case = format!("allowed {allowed}, switch {switch}");
+        assert_eq!(devices_servers(&request), usize::from(both), "{case}");
+        assert_eq!(grant.len(), if both { 64 } else { 0 }, "{case}");
+        let told = request.append_system_prompt.unwrap_or_default();
+        assert_eq!(
+            told.contains(ot_agents::mcp::DEVICES_SYSTEM_PROMPT),
+            both,
+            "{case}"
+        );
+        assert!(!told.contains("ot' device"), "{case}: it has the tools");
+        // The token travels in the environment only.
+        if both {
+            let mcp = format!("{:?}{told}", request.mcp);
+            assert!(!mcp.contains(&grant), "{case}");
+        }
+    }
+    h.stop(worker).await
+}
+
+/// A driver that takes no MCP servers is handed none and told of `ot device` instead, with the grant
+/// it needs.
+#[tokio::test]
+async fn a_driver_without_mcp_gets_devices_as_commands() -> anyhow::Result<()> {
+    let mut h = Harness::with_devices(Vec::new(), true).await?;
+    h.stub = Arc::new(StubDriver {
+        no_mcp: true,
+        ..StubDriver::default()
+    });
+    let worker = h.start_worker();
+    let chat = h.stub_chat().await?;
+    let (request, grant) = h.device_turn(&chat).await?;
+    assert_eq!((request.append_system_prompt, grant.as_str()), (None, ""));
+
+    h.store.set_chat_devices(chat.id, true).await?;
+    let (request, grant) = h.device_turn(&chat).await?;
+    assert_eq!(request.mcp, None);
+    assert_eq!(grant.len(), 64);
+    let told = request.append_system_prompt.unwrap_or_default();
+    let command = format!(
+        "'/Applications/Open Throttle/ot' device --socket '{}' list",
+        h.dir.path().join("otd.sock").display()
+    );
+    assert!(told.contains(&command), "{told}");
     h.stop(worker).await
 }
 

@@ -31,6 +31,21 @@ use ot_app_core::charts::{
 };
 use ot_app_core::context_media::ContextPreviewView;
 use ot_app_core::dev_servers::DevServerRowView;
+use ot_app_core::devices_pane::{
+    DeviceAgentView, DeviceButtonView, DeviceChoiceView, DeviceConfirmView, DeviceControlGroupView,
+    DeviceControlView, DeviceDrawerInput, DeviceDrawerView, DeviceElementView, DeviceFloatInput,
+    DeviceGroupView, DeviceInspectView, DeviceLocationView, DeviceNoticeView, DeviceOptionView,
+    DeviceOutlineView, DevicePermissionView, DevicePermissionsView, DevicePickerView,
+    DevicePushView, DeviceScreenView, DeviceStageView, DeviceTabView, DeviceTiltView, DeviceTool,
+    DeviceToolView, DevicesArea, DevicesPaneInput, DevicesPaneView, FloatingDeviceView,
+    HostDeviceAccess, HostDeviceModifiers, HostDeviceSetting, HostDeviceTouch,
+};
+use ot_app_core::devices_settings::{
+    DeviceHelperVersionView, DeviceKindRowView, DeviceMachineVersionsView, DeviceSourceCheckView,
+    DeviceSourceRowView, DeviceSourceTestView, DeviceSourcesInput, DeviceSourcesView,
+    DeviceToolVersionView, DeviceVersionsInput, DeviceVersionsView, DevicesSettingsInput,
+    DevicesSettingsView, DevicesSetupView,
+};
 use ot_app_core::domain::{
     ChatAccess, ChatSort, Destination, DevicePreset, FeedbackKind, FindPieceKind, HideReason,
     IntervalUnit, IssuePriorityRank, IssueSort, IssueStateFilter, MisfirePolicy, PermissionChoice,
@@ -76,12 +91,12 @@ use ot_app_core::{
     CommanderHintView, CommanderOpenTabView, CommanderRowKind, CommanderRowView, CommanderView,
     ComposerAttachmentView, ComposerView, ConnectionAction, ConnectionBanner, ConnectionStatus,
     ConnectionTestView, ConnectionView, ContextChipKind, ContextChipView, ContextView, CostView,
-    Credentials, CrumbView, DaemonLifecycle, DeviceRowView, DictationModelStatus,
-    DictationModelView, DictationPhase, DictationSettingsView, DictationView, DrawerView,
-    DriverChoiceView, EffortSliderView, EffortStopView, EnvironmentChoiceView, EnvironmentRow,
-    EnvironmentSwitcherView, EnvironmentView, ExtraPathView, FileInput, FileMentionKind,
-    FileMentionView, FilterChipView, FolderBrowserView, FolderEntryView, ForgeTabView,
-    ForwardRowView, ForwardsView, GroupActionsView, GroupBulkAction, GroupTargetKind,
+    Credentials, CrumbView, DaemonLifecycle, DeviceRowView, DevicesToggleView,
+    DictationModelStatus, DictationModelView, DictationPhase, DictationSettingsView, DictationView,
+    DrawerView, DriverChoiceView, EffortSliderView, EffortStopView, EnvironmentChoiceView,
+    EnvironmentRow, EnvironmentSwitcherView, EnvironmentView, ExtraPathView, FileInput,
+    FileMentionKind, FileMentionView, FilterChipView, FolderBrowserView, FolderEntryView,
+    ForgeTabView, ForwardRowView, ForwardsView, GroupActionsView, GroupBulkAction, GroupTargetKind,
     GroupTargetView, HiddenView, HighlightRange, HostChoiceView, HostPickerView, HostWeightRowView,
     InFlightView, InitialiseView, Intent, IntervalUnitChoiceView, IssuedTokenView, LastRunView,
     LinkPullTone, LinkPullView, LinkStatus, LivePlanView, LiveThreadView, LocalChoiceView,
@@ -1089,6 +1104,7 @@ pub enum ThreadPane {
     Changes,
     Browser,
     Files,
+    Devices,
     Split { side: SidePane },
 }
 
@@ -1097,6 +1113,7 @@ pub enum SidePane {
     Changes,
     Browser,
     Files,
+    Devices,
 }
 
 #[uniffi::remote(Enum)]
@@ -1889,6 +1906,9 @@ pub enum Intent {
     SessionImport {
         input: SessionImportInput,
     },
+    DevicesSettings {
+        input: DevicesSettingsInput,
+    },
     ThreadSettings {
         input: ThreadSettingsInput,
     },
@@ -2292,6 +2312,10 @@ pub enum Intent {
     BrowserPane {
         chat_id: Option<String>,
         input: BrowserPaneInput,
+    },
+    DevicesPane {
+        chat_id: Option<String>,
+        input: DevicesPaneInput,
     },
     AgentTabs {
         slot: AgentTabsSlot,
@@ -2738,6 +2762,9 @@ pub enum Intent {
         access: ChatAccess,
     },
     SetChatBrowser {
+        enabled: bool,
+    },
+    SetChatDevices {
         enabled: bool,
     },
     SetChatBrowserProfile {
@@ -4930,6 +4957,16 @@ pub struct BrowserToggleView {
 }
 
 #[uniffi::remote(Record)]
+pub struct DevicesToggleView {
+    pub label: String,
+    pub description: String,
+    pub enabled: bool,
+    pub can_toggle: bool,
+    pub disabled_reason: Option<String>,
+    pub hint: Option<String>,
+}
+
+#[uniffi::remote(Record)]
 pub struct BrowserProfilePickerView {
     pub visible: bool,
     pub label: String,
@@ -5171,6 +5208,7 @@ pub struct ComposerView {
     pub efforts: Vec<ChoiceView>,
     pub access_modes: Vec<AccessChoiceView>,
     pub browser: BrowserToggleView,
+    pub devices: DevicesToggleView,
     pub browser_profile: BrowserProfilePickerView,
     pub target_groups: Vec<TargetGroupView>,
     pub target_filter: String,
@@ -5240,6 +5278,7 @@ pub struct ChatView {
     pub snoozed: Option<SnoozedBarView>,
     pub changes: ChangesView,
     pub browser: BrowserPaneView,
+    pub devices: DevicesPaneView,
     pub agent_tabs: AgentTabsView,
     pub rewind: Option<RewindView>,
     pub attach_visual: Option<AttachVisualView>,
@@ -10834,6 +10873,7 @@ pub enum SettingsPage {
     Models,
     Mcp,
     Browser,
+    Devices,
     ConnectedAgents,
     Worktrees,
     SourceControl,
@@ -10841,7 +10881,7 @@ pub enum SettingsPage {
     Permissions,
     ScheduledRuns,
     Threads,
-    Devices,
+    PairedDevices,
     Machines,
     Storage,
     Updates,
@@ -10919,6 +10959,7 @@ pub struct SettingsView {
     pub local_models: LocalModelsSettingsView,
     pub agent_models: AgentModelsSettingsView,
     pub browser: BrowserSettingsView,
+    pub host_devices: DevicesSettingsView,
     pub agent_clients: AgentClientsSettingsView,
     pub can_pair: bool,
     pub pair_disabled_reason: Option<String>,
@@ -12117,6 +12158,597 @@ pub enum SessionImportInput {
     Start,
     Cancel,
     DismissCard,
+}
+
+/// Settings › Devices: see `ot_app_core::devices_settings::DevicesSettingsView`.
+#[uniffi::remote(Record)]
+pub struct DevicesSettingsView {
+    pub tools_heading: String,
+    pub kinds: Vec<DeviceKindRowView>,
+    pub check_label: String,
+    pub can_check: bool,
+    pub agents_heading: String,
+    pub agents_label: String,
+    pub agents_description: String,
+    pub agents_allowed: bool,
+    pub agents_enabled: bool,
+    pub disabled_reason: Option<String>,
+    pub connect_heading: String,
+    pub usb_label: String,
+    pub usb_description: String,
+    pub wireless_label: String,
+    pub wireless_description: String,
+    pub sources: DeviceSourcesView,
+    pub versions: DeviceVersionsView,
+    pub setup: Option<DevicesSetupView>,
+    pub error: Option<String>,
+}
+
+/// A kind of device on Settings › Devices: see `ot_app_core::devices_settings::DeviceKindRowView`.
+#[uniffi::remote(Record)]
+pub struct DeviceKindRowView {
+    pub id: String,
+    pub label: String,
+    pub description: String,
+    pub status_label: String,
+    pub status_tone: Tone,
+}
+
+/// The first-time question: see `ot_app_core::devices_settings::DevicesSetupView`.
+#[uniffi::remote(Record)]
+pub struct DevicesSetupView {
+    pub heading: String,
+    pub message: String,
+    pub allow_label: String,
+    pub deny_label: String,
+}
+
+/// What the user does on Settings › Devices: see `ot_app_core::devices_settings::DevicesSettingsInput`.
+#[uniffi::remote(Enum)]
+pub enum DevicesSettingsInput {
+    Open,
+    CheckAgain,
+    PaneShown,
+    AgentsAllowedChanged { on: bool },
+    Sources { input: DeviceSourcesInput },
+    Versions { input: DeviceVersionsInput },
+}
+
+/// The machines used over SSH: see `ot_app_core::devices_settings::DeviceSourcesView`.
+#[uniffi::remote(Record)]
+pub struct DeviceSourcesView {
+    pub heading: String,
+    pub description: String,
+    pub rows: Vec<DeviceSourceRowView>,
+    pub empty_label: Option<String>,
+    pub remove_label: String,
+    pub add_heading: String,
+    pub ssh_label: String,
+    pub ssh_description: String,
+    pub placeholder: String,
+    pub target: String,
+    pub aliases: Vec<String>,
+    pub test_label: String,
+    pub add_label: String,
+    pub can_manage: bool,
+    pub can_test: bool,
+    pub can_add: bool,
+    pub disabled_reason: Option<String>,
+    pub test: Option<DeviceSourceTestView>,
+    pub error: Option<String>,
+}
+
+/// One of them: see `ot_app_core::devices_settings::DeviceSourceRowView`.
+#[uniffi::remote(Record)]
+pub struct DeviceSourceRowView {
+    pub target: String,
+    pub description: String,
+    pub status_label: String,
+    pub status_tone: Tone,
+    pub busy: bool,
+}
+
+/// A connection test: see `ot_app_core::devices_settings::DeviceSourceTestView`.
+#[uniffi::remote(Record)]
+pub struct DeviceSourceTestView {
+    pub target: String,
+    pub message: Option<String>,
+    pub running: bool,
+    pub lines: Vec<DeviceSourceCheckView>,
+}
+
+/// A line of one: see `ot_app_core::devices_settings::DeviceSourceCheckView`.
+#[uniffi::remote(Record)]
+pub struct DeviceSourceCheckView {
+    pub label: String,
+    pub ok: bool,
+    pub detail: String,
+    pub fix: Option<String>,
+}
+
+/// See `ot_app_core::devices_settings::DeviceSourcesInput`.
+#[uniffi::remote(Enum)]
+pub enum DeviceSourcesInput {
+    TargetChanged { text: String },
+    Test { target: String },
+    Add,
+    Remove { target: String },
+}
+
+/// The versions of tools and helpers: see `ot_app_core::devices_settings::DeviceVersionsView`.
+#[uniffi::remote(Record)]
+pub struct DeviceVersionsView {
+    pub heading: String,
+    pub description: String,
+    pub check_label: String,
+    pub can_check: bool,
+    pub machines: Vec<DeviceMachineVersionsView>,
+    pub empty_label: Option<String>,
+    pub disabled_reason: Option<String>,
+    pub error: Option<String>,
+}
+
+/// A machine's: see `ot_app_core::devices_settings::DeviceMachineVersionsView`.
+#[uniffi::remote(Record)]
+pub struct DeviceMachineVersionsView {
+    pub name: String,
+    pub problem: Option<String>,
+    pub tools: Vec<DeviceToolVersionView>,
+    pub helpers: Vec<DeviceHelperVersionView>,
+}
+
+/// See `ot_app_core::devices_settings::DeviceToolVersionView`.
+#[uniffi::remote(Record)]
+pub struct DeviceToolVersionView {
+    pub name: String,
+    pub version: String,
+}
+
+/// See `ot_app_core::devices_settings::DeviceHelperVersionView`.
+#[uniffi::remote(Record)]
+pub struct DeviceHelperVersionView {
+    pub id: String,
+    pub label: String,
+    pub description: String,
+    pub status_label: String,
+    pub status_tone: Tone,
+    pub update_label: Option<String>,
+    pub can_update: bool,
+}
+
+/// See `ot_app_core::devices_settings::DeviceVersionsInput`.
+#[uniffi::remote(Enum)]
+pub enum DeviceVersionsInput {
+    Check,
+    Update { id: String },
+}
+
+/// See `ot_app_core::devices_pane::DeviceNoticeView`.
+#[uniffi::remote(Record)]
+pub struct DeviceNoticeView {
+    pub message: String,
+    pub command: String,
+    pub dismiss_label: String,
+}
+
+/// See `ot_app_core::devices_pane::DeviceAgentView`.
+#[uniffi::remote(Record)]
+pub struct DeviceAgentView {
+    pub message: String,
+    pub held: bool,
+    pub action_label: String,
+}
+
+/// A thread's Devices pane: see `ot_app_core::devices_pane::DevicesPaneView`.
+#[uniffi::remote(Record)]
+pub struct DevicesPaneView {
+    pub tabs: Vec<DeviceTabView>,
+    pub new_label: String,
+    pub toolbar: Vec<DeviceToolView>,
+    pub agent: Option<DeviceAgentView>,
+    pub notice: Option<DeviceNoticeView>,
+    pub confirm: Option<DeviceConfirmView>,
+    pub picker: Option<DevicePickerView>,
+    pub screen: Option<DeviceScreenView>,
+    pub stage: Option<DeviceStageView>,
+    pub drawer: Option<DeviceDrawerView>,
+    pub setup: Option<DevicesSetupView>,
+    pub floating: Option<FloatingDeviceView>,
+    pub button: Option<DeviceButtonView>,
+    pub error: Option<String>,
+}
+
+/// The device over the chat: see `ot_app_core::devices_pane::FloatingDeviceView`.
+#[uniffi::remote(Record)]
+pub struct FloatingDeviceView {
+    pub title: String,
+    pub detail: String,
+    pub devices: Vec<DeviceTabView>,
+    pub collapsed: bool,
+    pub corner: PreviewCorner,
+    pub landscape: bool,
+    pub tools: Vec<DeviceToolView>,
+}
+
+/// The button above a phone's composer: see `ot_app_core::devices_pane::DeviceButtonView`.
+#[uniffi::remote(Record)]
+pub struct DeviceButtonView {
+    pub label: String,
+    pub detail: String,
+    pub live: bool,
+}
+
+/// What happens to the devices outside the pane: see `ot_app_core::devices_pane::DeviceFloatInput`.
+#[uniffi::remote(Enum)]
+pub enum DeviceFloatInput {
+    Watch,
+    Unwatch,
+    Show { area: DevicesArea },
+    Hide,
+    Select { device_id: String },
+    ToggleCollapsed,
+    Close,
+    MoveTo { corner: PreviewCorner },
+    Dock,
+    OpenPane,
+}
+
+/// A button of the device toolbar: see `ot_app_core::devices_pane::DeviceTool`.
+#[uniffi::remote(Enum)]
+pub enum DeviceTool {
+    Home,
+    Back,
+    Recents,
+    RotateLeft,
+    RotateRight,
+    Fold,
+    Unfold,
+    ThreeD,
+    Tools,
+    Float,
+    PowerOff,
+}
+
+/// How that button is drawn: see `ot_app_core::devices_pane::DeviceToolView`.
+#[uniffi::remote(Record)]
+pub struct DeviceToolView {
+    pub tool: DeviceTool,
+    pub label: String,
+    pub tip: String,
+    pub enabled: bool,
+    pub on: bool,
+}
+
+/// The question Power off asks: see `ot_app_core::devices_pane::DeviceConfirmView`.
+#[uniffi::remote(Record)]
+pub struct DeviceConfirmView {
+    pub message: String,
+    pub confirm_label: String,
+    pub cancel_label: String,
+}
+
+/// How far the 3D view is turned: see `ot_app_core::devices_pane::DeviceTiltView`.
+#[uniffi::remote(Record)]
+pub struct DeviceTiltView {
+    pub yaw: f64,
+    pub pitch: f64,
+}
+
+/// An open device: see `ot_app_core::devices_pane::DeviceTabView`.
+#[uniffi::remote(Record)]
+pub struct DeviceTabView {
+    pub id: String,
+    pub title: String,
+    pub selected: bool,
+    pub connecting: bool,
+}
+
+/// The devices to pick from: see `ot_app_core::devices_pane::DevicePickerView`.
+#[uniffi::remote(Record)]
+pub struct DevicePickerView {
+    pub heading: String,
+    pub groups: Vec<DeviceGroupView>,
+    pub message: Option<String>,
+    pub fixes: Vec<DeviceKindRowView>,
+    pub settings_label: String,
+    pub refresh_label: String,
+    pub can_refresh: bool,
+    pub can_close: bool,
+}
+
+/// The devices of one kind: see `ot_app_core::devices_pane::DeviceGroupView`.
+#[uniffi::remote(Record)]
+pub struct DeviceGroupView {
+    pub label: String,
+    pub devices: Vec<DeviceChoiceView>,
+}
+
+/// A device to pick: see `ot_app_core::devices_pane::DeviceChoiceView`.
+#[uniffi::remote(Record)]
+pub struct DeviceChoiceView {
+    pub id: String,
+    pub name: String,
+    pub detail: String,
+    pub state_label: String,
+    pub state_tone: Tone,
+    pub action_label: String,
+    pub enabled: bool,
+    pub note: Option<String>,
+}
+
+/// The selected device's screen: see `ot_app_core::devices_pane::DeviceScreenView`.
+#[uniffi::remote(Record)]
+pub struct DeviceScreenView {
+    pub data: String,
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+    pub bezel: f64,
+    pub tilt: Option<DeviceTiltView>,
+    pub outline: Option<DeviceOutlineView>,
+}
+
+/// What shows in place of a screen: see `ot_app_core::devices_pane::DeviceStageView`.
+#[uniffi::remote(Record)]
+pub struct DeviceStageView {
+    pub message: String,
+    pub action_label: Option<String>,
+}
+
+/// The area a device is drawn in: see `ot_app_core::devices_pane::DevicesArea`.
+#[uniffi::remote(Record)]
+pub struct DevicesArea {
+    pub width: f64,
+    pub height: f64,
+    pub scale: f64,
+}
+
+/// What the user does in the Devices pane: see `ot_app_core::devices_pane::DevicesPaneInput`.
+#[uniffi::remote(Enum)]
+pub enum DevicesPaneInput {
+    Show {
+        area: DevicesArea,
+    },
+    Hide,
+    Resize {
+        area: DevicesArea,
+    },
+    OpenPicker,
+    ClosePicker,
+    Refresh,
+    Pick {
+        device_id: String,
+    },
+    SelectTab {
+        device_id: String,
+    },
+    CloseTab {
+        device_id: String,
+    },
+    Connect,
+    TakeControl,
+    HandBack,
+    Tool {
+        tool: DeviceTool,
+    },
+    Drawer {
+        input: DeviceDrawerInput,
+    },
+    Float {
+        input: DeviceFloatInput,
+    },
+    ConfirmPowerOff,
+    CancelPowerOff,
+    ResetTilt,
+    Pointer {
+        phase: HostDeviceTouch,
+        x: f64,
+        y: f64,
+    },
+    Wheel {
+        x: f64,
+        y: f64,
+        delta_x: f64,
+        delta_y: f64,
+    },
+    Text {
+        text: String,
+    },
+    Key {
+        key: String,
+        modifiers: HostDeviceModifiers,
+    },
+    DismissNotice,
+    DismissError,
+}
+
+/// What the user does in the Tools drawer: see `ot_app_core::devices_pane::DeviceDrawerInput`.
+#[uniffi::remote(Enum)]
+pub enum DeviceDrawerInput {
+    Reload,
+    Inspect,
+    Hover {
+        index: Option<u32>,
+    },
+    Select {
+        index: u32,
+    },
+    Switch {
+        setting: HostDeviceSetting,
+        on: bool,
+    },
+    Choose {
+        setting: HostDeviceSetting,
+        choice: String,
+    },
+    EditLatitude {
+        text: String,
+    },
+    EditLongitude {
+        text: String,
+    },
+    PickPlace {
+        index: u32,
+    },
+    SetLocation,
+    ClearLocation,
+    Permission {
+        id: String,
+        access: HostDeviceAccess,
+    },
+    EditPayload {
+        text: String,
+    },
+    SendPush,
+    DismissError,
+}
+
+/// One value of a device's setting: see `ot_app_core::devices_pane::DeviceOptionView`.
+#[uniffi::remote(Record)]
+pub struct DeviceOptionView {
+    pub id: String,
+    pub label: String,
+    pub selected: bool,
+}
+
+/// A device's setting: see `ot_app_core::devices_pane::DeviceControlView`.
+#[uniffi::remote(Record)]
+pub struct DeviceControlView {
+    pub setting: HostDeviceSetting,
+    pub name: String,
+    pub label: String,
+    pub on: bool,
+    pub options: Vec<DeviceOptionView>,
+    pub enabled: bool,
+    pub note: Option<String>,
+}
+
+/// Settings that go together: see `ot_app_core::devices_pane::DeviceControlGroupView`.
+#[uniffi::remote(Record)]
+pub struct DeviceControlGroupView {
+    pub label: String,
+    pub controls: Vec<DeviceControlView>,
+}
+
+/// A row of the accessibility tree: see `ot_app_core::devices_pane::DeviceElementView`.
+#[uniffi::remote(Record)]
+pub struct DeviceElementView {
+    pub depth: u32,
+    pub role: String,
+    pub label: String,
+    pub frame: String,
+    pub selected: bool,
+}
+
+/// Inspect app: see `ot_app_core::devices_pane::DeviceInspectView`.
+#[uniffi::remote(Record)]
+pub struct DeviceInspectView {
+    pub action_label: String,
+    pub enabled: bool,
+    pub note: String,
+    pub elements: Vec<DeviceElementView>,
+}
+
+/// Mock location: see `ot_app_core::devices_pane::DeviceLocationView`.
+#[uniffi::remote(Record)]
+pub struct DeviceLocationView {
+    pub latitude: String,
+    pub longitude: String,
+    pub places: Vec<String>,
+    pub enabled: bool,
+    pub can_set: bool,
+    pub can_clear: bool,
+    pub note: Option<String>,
+}
+
+/// A permission of the app in front: see `ot_app_core::devices_pane::DevicePermissionView`.
+#[uniffi::remote(Record)]
+pub struct DevicePermissionView {
+    pub id: String,
+    pub label: String,
+    pub state_label: Option<String>,
+    pub allowed: bool,
+    pub enabled: bool,
+    pub note: Option<String>,
+}
+
+/// Its permissions: see `ot_app_core::devices_pane::DevicePermissionsView`.
+#[uniffi::remote(Record)]
+pub struct DevicePermissionsView {
+    pub rows: Vec<DevicePermissionView>,
+    pub note: Option<String>,
+}
+
+/// Test push: see `ot_app_core::devices_pane::DevicePushView`.
+#[uniffi::remote(Record)]
+pub struct DevicePushView {
+    pub payload: String,
+    pub enabled: bool,
+    pub note: Option<String>,
+}
+
+/// The Tools drawer: see `ot_app_core::devices_pane::DeviceDrawerView`.
+#[uniffi::remote(Record)]
+pub struct DeviceDrawerView {
+    pub app: Option<String>,
+    pub message: Option<String>,
+    pub can_reload: bool,
+    pub error: Option<String>,
+    pub done: Option<String>,
+    pub inspect: DeviceInspectView,
+    pub groups: Vec<DeviceControlGroupView>,
+    pub location: Option<DeviceLocationView>,
+    pub permissions: Option<DevicePermissionsView>,
+    pub push: Option<DevicePushView>,
+}
+
+/// The outline of the element inspected: see `ot_app_core::devices_pane::DeviceOutlineView`.
+#[uniffi::remote(Record)]
+pub struct DeviceOutlineView {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+#[uniffi::remote(Enum)]
+pub enum HostDeviceSetting {
+    DarkMode,
+    TextSize,
+    IncreaseContrast,
+    LayoutBounds,
+    ShowTouches,
+    VoiceOver,
+    Location,
+    Permissions,
+    Push,
+    Orientation,
+    Wifi,
+    MobileData,
+    AirplaneMode,
+}
+
+#[uniffi::remote(Enum)]
+pub enum HostDeviceAccess {
+    Grant,
+    Revoke,
+    Reset,
+}
+
+#[uniffi::remote(Enum)]
+pub enum HostDeviceTouch {
+    Down,
+    Move,
+    Up,
+}
+
+#[uniffi::remote(Record)]
+pub struct HostDeviceModifiers {
+    pub shift: bool,
+    pub control: bool,
+    pub alt: bool,
+    pub meta: bool,
 }
 
 /// Settings › Threads: see `ot_app_core::thread_settings::ThreadSettingsView`.

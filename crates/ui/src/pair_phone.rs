@@ -80,7 +80,7 @@ pub fn PairingScreen(
                     p { class: "pair-sub",
                         "On your Mac, run "
                         code { "ot pair" }
-                        ", or open OpenThrottle's Settings › Devices and choose Pair a phone. Phone access must be on."
+                        ", or open OpenThrottle's Settings › Paired devices and choose Pair a phone. Phone access must be on."
                         if scanner.is_some() {
                             " Then scan the QR code it shows, or paste the code."
                         }
@@ -91,7 +91,7 @@ pub fn PairingScreen(
                         div { class: "field-label", "Waiting for approval" }
                         div { class: "pair-wait-code", role: "status", "{waiting.code}" }
                         p { class: "pair-sub",
-                            "On your Mac, or on a device that is already paired, open Settings › Devices and approve this code. "
+                            "On your Mac, or on a device that is already paired, open Settings › Paired devices and approve this code. "
                             "Its certificate starts {waiting.fingerprint}: the approval card shows the same."
                         }
                         div { class: "actions",

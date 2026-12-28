@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM device_sources WHERE target = ?1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "6a42f26e4d28f393f8a0d0394d00a6579372cdaf64330e7941b97fb5894da16e"
+}

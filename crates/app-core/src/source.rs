@@ -115,7 +115,7 @@ pub const SOURCE_REMOTE: &str = "remote";
 /// The source name for this Mac's own daemon.
 pub const SOURCE_DAEMON: &str = "daemon";
 
-/// The source the user chose in Settings › Devices (`remote` or `daemon`), kept in the credentials
+/// The source the user chose in Settings › Paired devices (`remote` or `daemon`), kept in the credentials
 /// file beside the pairing it goes with. `None` when the file is missing, unreadable or has no choice.
 #[must_use]
 pub fn saved_source(path: &Path) -> Option<String> {

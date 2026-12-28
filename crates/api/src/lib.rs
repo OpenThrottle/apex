@@ -20,6 +20,7 @@ mod chat_files;
 mod chat_rewind;
 mod cleanup;
 mod composer_draft;
+mod devices;
 mod endpoints;
 mod environment;
 mod error;
@@ -154,6 +155,18 @@ pub use composer_draft::{
     ComposerDraft, ComposerDraftEntry, ComposerDraftItem, ComposerDraftTarget, ComposerStash,
     ComposerStashContent, DraftContext, DraftMarkup, DraftMarkupEntry, MAX_COMPOSER_STASHES,
     MAX_DRAFT_ITEMS, Mark, MarkColor, MarkShape,
+};
+pub use devices::{
+    DEVICES_GRANT_ENV, HostDevice, HostDeviceAccess, HostDeviceAction, HostDeviceAgentList,
+    HostDeviceAgentUse, HostDeviceButton, HostDeviceChange, HostDeviceChoice, HostDeviceControl,
+    HostDeviceControls, HostDeviceElement, HostDeviceHelper, HostDeviceHelperState,
+    HostDeviceHelperStatus, HostDeviceInput, HostDeviceInspection, HostDeviceKind,
+    HostDeviceKindStatus, HostDeviceModifiers, HostDeviceOutcome, HostDevicePermission,
+    HostDeviceReply, HostDeviceRequirement, HostDeviceRotation, HostDeviceScreenshot,
+    HostDeviceSetting, HostDeviceSize, HostDeviceSource, HostDeviceSourceCheck,
+    HostDeviceSourceState, HostDeviceState, HostDeviceStream, HostDeviceTab, HostDeviceTabs,
+    HostDeviceTool, HostDeviceToolState, HostDeviceToolVersion, HostDeviceTouch,
+    HostDeviceVersions, HostDevicesStatus, host_of_device,
 };
 pub use endpoints::{
     Endpoint, EndpointKind, Endpoints, TailscaleState, TailscaleStatus,
@@ -970,6 +983,211 @@ pub trait OtApi {
         tab_id: BrowserTabId,
         viewport: BrowserViewport,
     ) -> SubscriptionResult;
+
+    // The iOS Simulators, Android emulators and phones of this machine (plan 01a2a1bd,
+    // docs/devices.md). A paired device may watch and use them; only a local client may start or
+    // stop one.
+
+    /// Whether each kind of device can be used here, and what to install or fix when not.
+    #[method(name = "devices.status", param_kind = map)]
+    async fn devices_status(&self) -> RpcResult<HostDevicesStatus>;
+
+    /// Every device, running or not. One whose tools are missing is not listed; `devices.status`
+    /// says so.
+    #[method(name = "devices.list", param_kind = map)]
+    async fn devices_list(&self) -> RpcResult<Vec<HostDevice>>;
+
+    /// Start a device that is shut down, with no window. Answers once the start is under way, with
+    /// the device `booting`: attach to it or stream it to wait. One that already runs is answered as
+    /// it is. Local clients only.
+    #[method(name = "devices.start", param_kind = map)]
+    async fn devices_start(&self, device_id: String) -> RpcResult<HostDevice>;
+
+    /// Wait until a running device is ready to use, for at most 45 seconds: one still `booting` in the
+    /// answer needs another call. `INVALID` when it is shut down.
+    #[method(name = "devices.attach", param_kind = map)]
+    async fn devices_attach(&self, device_id: String) -> RpcResult<HostDevice>;
+
+    /// Shut a simulator or an emulator down, and answer once it has stopped. `INVALID` for a phone.
+    /// Local clients only.
+    #[method(name = "devices.stop", param_kind = map)]
+    async fn devices_stop(&self, device_id: String) -> RpcResult<()>;
+
+    /// The machines whose devices are used over SSH, in the order they were added. Asks each whether it
+    /// answers, for a few seconds at most.
+    #[method(name = "devices.sources.list", param_kind = map)]
+    async fn devices_sources_list(&self) -> RpcResult<Vec<HostDeviceSource>>;
+
+    /// Use the devices of another Mac or Linux machine too: `target` is an alias from `~/.ssh/config`
+    /// or `user@host[:port]`. `otd` runs the system's `ssh` with the user's own config and keys and
+    /// never asks for a password. It is added whether or not it answers; one that is there already is
+    /// answered as it is. Local clients only.
+    #[method(name = "devices.sources.add", param_kind = map)]
+    async fn devices_sources_add(&self, target: String) -> RpcResult<HostDeviceSource>;
+
+    /// Forget a machine. Its devices go on as they are. `NOT_FOUND` when there is none. Local clients
+    /// only.
+    #[method(name = "devices.sources.remove", param_kind = map)]
+    async fn devices_sources_remove(&self, target: String) -> RpcResult<()>;
+
+    /// Connect to a machine, added or not, and say line by line what is there and how to fix the rest.
+    /// Changes nothing there. Local clients only.
+    #[method(name = "devices.sources.test", param_kind = map)]
+    async fn devices_sources_test(&self, target: String) -> RpcResult<Vec<HostDeviceSourceCheck>>;
+
+    /// The versions of the platform tools and of otd's own helpers on every machine, `otd`'s first, with
+    /// the version of each helper that this `otd` wants. Installs nothing.
+    #[method(name = "devices.versions.check", param_kind = map)]
+    async fn devices_versions_check(&self) -> RpcResult<Vec<HostDeviceVersions>>;
+
+    /// Install the wanted version of a helper now, on the machine `host` (none: `otd`'s own) or on an
+    /// Android device of it. The old version goes once the new one is there. `true` when it is done;
+    /// `false` when it still goes on after 45 seconds, and another call waits on. Without this call a
+    /// helper is updated before its next use. Local clients only.
+    #[method(name = "devices.versions.update", param_kind = map)]
+    async fn devices_versions_update(
+        &self,
+        host: Option<String>,
+        helper: HostDeviceHelper,
+        device_id: Option<String>,
+    ) -> RpcResult<bool>;
+
+    /// Touch, scroll, text or key input. Answers once the device has it; send the steps of a drag one
+    /// after another, each after the answer to the one before. It needs no open stream, but the first
+    /// input without one takes a second or more.
+    #[method(name = "devices.input", param_kind = map)]
+    async fn devices_input(&self, device_id: String, input: HostDeviceInput) -> RpcResult<()>;
+
+    /// Press a hardware or navigation button. `INVALID`, naming the kind of device, for one it does
+    /// not have.
+    #[method(name = "devices.button", param_kind = map)]
+    async fn devices_button(&self, device_id: String, button: HostDeviceButton) -> RpcResult<()>;
+
+    /// Turn the device a quarter. The picture turns once the app on the screen does, and input stays
+    /// in fractions of the picture; an app that does not turn, as most home screens, leaves it as it
+    /// is. On Android this switches auto-rotate off.
+    #[method(name = "devices.rotate", param_kind = map)]
+    async fn devices_rotate(
+        &self,
+        device_id: String,
+        rotation: HostDeviceRotation,
+    ) -> RpcResult<()>;
+
+    /// Fold a running foldable Android emulator, or unfold it. `INVALID` for any other device.
+    #[method(name = "devices.fold", param_kind = map)]
+    async fn devices_fold(&self, device_id: String, folded: bool) -> RpcResult<()>;
+
+    /// What can be changed about a running device now, how each setting stands, and the app in front
+    /// with its permissions. A setting this device lacks says why.
+    #[method(name = "devices.controls", param_kind = map)]
+    async fn devices_controls(&self, device_id: String) -> RpcResult<HostDeviceControls>;
+
+    /// Change a setting, the location or a permission of a running device, or send its app a push.
+    /// `INVALID` for one it does not have, `INTERNAL` with the device's own words when it failed.
+    #[method(name = "devices.change", param_kind = map)]
+    async fn devices_change(&self, device_id: String, change: HostDeviceChange) -> RpcResult<()>;
+
+    /// The app in front and its accessibility tree. It takes up to a few seconds.
+    #[method(name = "devices.inspect", param_kind = map)]
+    async fn devices_inspect(&self, device_id: String) -> RpcResult<HostDeviceInspection>;
+
+    /// The device's whole screen as a PNG, at its full size.
+    #[method(name = "devices.screenshot", param_kind = map)]
+    async fn devices_screenshot(&self, device_id: String) -> RpcResult<HostDeviceScreenshot>;
+
+    /// A stream is shown at another size. `viewer` is from its `attached`.
+    #[method(name = "devices.resize", param_kind = map)]
+    async fn devices_resize(&self, viewer: u64, size: HostDeviceSize) -> RpcResult<()>;
+
+    /// Show a running device's screen: sends [`HostDeviceStream`] items. One that is still starting is
+    /// waited for. The device sends frames only while some stream of it is open, at the largest of
+    /// their sizes; closing the last one leaves the device running. Refused with `INVALID` when it is
+    /// shut down.
+    #[subscription(
+        name = "devices.stream" => "devices.frame",
+        unsubscribe = "devices.unstream",
+        item = HostDeviceStream,
+        param_kind = map
+    )]
+    async fn devices_stream(&self, device_id: String, size: HostDeviceSize) -> SubscriptionResult;
+
+    // The devices a thread shows beside its chat. A tab never changes its device: opening one does
+    // not start it, and closing one leaves it running.
+
+    /// Open a device's tab at the end of a thread's, or take the one it has, and select it. `name` and
+    /// `kind` are the device's, from `devices.list`. Answers the thread's tabs.
+    #[method(name = "devices.tabs.open", param_kind = map)]
+    async fn devices_tabs_open(
+        &self,
+        chat_id: ChatId,
+        device_id: String,
+        name: String,
+        kind: HostDeviceKind,
+    ) -> RpcResult<HostDeviceTabs>;
+
+    /// Close a device's tab; the tab after it, else the one before, is selected in its place. Answers
+    /// the thread's tabs. One that is gone already is not an error.
+    #[method(name = "devices.tabs.close", param_kind = map)]
+    async fn devices_tabs_close(
+        &self,
+        chat_id: ChatId,
+        device_id: String,
+    ) -> RpcResult<HostDeviceTabs>;
+
+    /// Show a device's tab. Answers the thread's tabs.
+    #[method(name = "devices.tabs.select", param_kind = map)]
+    async fn devices_tabs_select(
+        &self,
+        chat_id: ChatId,
+        device_id: String,
+    ) -> RpcResult<HostDeviceTabs>;
+
+    /// Follow a thread's device tabs: the list now, then again on every change.
+    #[subscription(
+        name = "devices.tabs.subscribe" => "devices.tabs.changed",
+        unsubscribe = "devices.tabs.unsubscribe",
+        item = HostDeviceTabs,
+        param_kind = map
+    )]
+    async fn devices_tabs_subscribe(&self, chat_id: ChatId) -> SubscriptionResult;
+
+    // What agents do with devices, for `ot-mcp --devices` and `ot device`. `grant` is the turn's
+    // (`OT_DEVICES_GRANT`), and says whose agent asks; without one only the user's own shell is
+    // answered. Refused with `FORBIDDEN` while the setting `devices.agentsAllowed` or the thread's
+    // Devices switch is off.
+
+    /// The devices, which of them this turn has open, and which the user has control of.
+    #[method(name = "devices.agent.list", param_kind = map)]
+    async fn devices_agent_list(&self, grant: Option<String>) -> RpcResult<HostDeviceAgentList>;
+
+    /// Do something with a device. An agent has to `open` it first in each turn, which also shows it in
+    /// the thread's Devices pane. While the user has control of it only looking is allowed: anything
+    /// else is refused with `INVALID` and a message for the agent.
+    #[method(name = "devices.agent.act", param_kind = map)]
+    async fn devices_agent_act(
+        &self,
+        grant: Option<String>,
+        device_id: String,
+        action: HostDeviceAction,
+    ) -> RpcResult<HostDeviceReply>;
+
+    /// The user takes control of a device the thread's agent has open; their input to it does so too.
+    /// Answers the thread's tabs. `NOT_FOUND` when its agent has it no longer.
+    #[method(name = "devices.agent.takeControl", param_kind = map)]
+    async fn devices_agent_take_control(
+        &self,
+        chat_id: ChatId,
+        device_id: String,
+    ) -> RpcResult<HostDeviceTabs>;
+
+    /// Give a device back to the agent, which is told to look again. Answers the thread's tabs. One the
+    /// user does not have control of is not an error.
+    #[method(name = "devices.agent.handBack", param_kind = map)]
+    async fn devices_agent_hand_back(
+        &self,
+        chat_id: ChatId,
+        device_id: String,
+    ) -> RpcResult<HostDeviceTabs>;
 
     // An agent's own tabs (plan 01a27bad): each `ot-mcp --browser` reports the tabs it opens and
     // closes, under the chat or loop run its grant names, and `otd` keeps them in memory while
@@ -2843,6 +3061,11 @@ pub trait OtApi {
     /// Give a chat the browser toolset, or take it away. Off by default; only the user sets it.
     #[method(name = "chat.setBrowser", param_kind = map)]
     async fn chat_set_browser(&self, id: ChatId, browser: bool) -> RpcResult<Chat>;
+
+    /// Let a chat's agent use simulators, emulators and phones, or stop it (plan 01a2a1bd). Off by
+    /// default; only the user sets it, and it does nothing while `devices.agentsAllowed` is off.
+    #[method(name = "chat.setDevices", param_kind = map)]
+    async fn chat_set_devices(&self, id: ChatId, devices: bool) -> RpcResult<Chat>;
 
     /// Pick the browser profile a thread's browser uses (plan 01a27bad-f70c), or `None` for the
     /// default. Applies from the thread's next turn. Only the user sets it. `NOT_FOUND` for a

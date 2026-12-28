@@ -411,6 +411,7 @@ async fn the_choice_is_refused_withheld_or_disabled_when_it_cannot_apply() -> an
                 plan_id: None,
                 browser: None,
                 browser_profile_id: None,
+                devices: None,
                 goal: None,
             }),
             None,

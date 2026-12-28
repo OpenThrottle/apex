@@ -87,7 +87,7 @@ Some of the scenarios (`cargo xtask verify-app list` prints all of them):
   note and Mark all read, Settle all and Archive all, then Archive all asking with the count
   (`groupmenuitem:3`) and confirmed (`grouparchiveconfirm`).
 - `threads-regenerate-title`: a thread with a finished turn, its row menu with Regenerate title (`E`), chosen with no generator signed in: the failure toast with its reason and Retry.
-- `updates`: Settings › Updates (`settingspage:20`): the app and otd versions, the track picker and the update card
+- `updates`: Settings › Updates (`settingspage:21`): the app and otd versions, the track picker and the update card
   (`shot:updates`), Nightly picked (`updatetrack:nightly`, which writes `updates.track` and re-checks), then Check now
   (`checkupdates`). The sandbox's otd is an unstamped dev build, so its feed is never reached: the card shows the
   failure a check gets, not a release.
@@ -97,7 +97,42 @@ Some of the scenarios (`cargo xtask verify-app list` prints all of them):
   line for this computer, each agent CLI and each linked machine. Both daemons see only a stub CLI.
 - `host-notice`: a low-disk notice (the sandbox's `host.noticeThresholds` set to 100% free): its toast with
   Reclaim and Open Storage, then Settings › Storage.
-- `storage-reclaim`: Settings › Storage (`settingspage:19`): the sizes (`shot:storage`), then Reclaim pressed (`reclaimstorage`) and its toast.
+- `storage-reclaim`: Settings › Storage (`settingspage:20`): the sizes (`shot:storage`), then Reclaim pressed (`reclaimstorage`) and its toast.
+- `devices-settings`: Settings › Devices (`settingspage:10`) on the sandbox's made-up devices (`otd --devices fake`):
+  each kind ready, Agents can use devices turned on (`agentsusedevices`), then the daemon back (`daemon:stop`,
+  `daemon:start`) as on a machine with no Android SDK: the switch still on, what to install, and Check again (`checkdevices`).
+- `devices-ssh`: Settings › Devices' other machines on made-up ones (`crates/devices/src/fake.rs`): `me@studio` written into the
+  field (`devicesource:<host>`), tested (`devicesourcetest`) and added (`devicesourceadd`), `attic`, which goes away once it was
+  listed, and `locked`, which accepts no key, tested; then the Devices pane with the studio's devices and the attic's offline,
+  and the studio's iPhone 17 with the notice about localhost. `devicesourceremove:<n>` presses the nth machine's Remove.
+- `devices-versions`: Settings › Devices' Versions on made-up machines: `me@studio` and `nowhere` added, Check versions
+  (`checkdeviceversions`) with an older helper on this computer's phone, then its Update now (`updatedevicehelper:<n>`, the
+  nth Update now or Install now).
+- `devices-switch`: the message box's Devices switch: disabled while Agents can use devices is off, with where to turn that
+  on in its tooltip, then the setting on (`agentsusedevices`) and the switch pressed (`threaddevices`).
+- `devices-pane`: the fixture thread's Devices pane (`pane:devices`, `pane:devicessplit`) on the same devices: the list,
+  the running iPhone 17 attached to (`devicepick:1`), dragged (`devicedrag:`) and typed on (`devicetype:`), the stopped
+  iPhone 17 Pro started in a second tab (`devicenew`, `devicepick:2`), beside the chat, the first tab closed
+  (`deviceclose:1`), then the daemon back with no Android SDK: the kept tab offering Start and the list saying what to
+  install. What reached the devices is in the sandbox's `devices.log`.
+- `devices-remote`: that pane in a paired client of the daemon, as a phone or another computer is: the list, where a device
+  that is off can only be started on the daemon's computer, the running simulator watched, dragged and typed on, then the
+  same in a 390 × 844 window.
+- `devices-toolbar`: that pane's toolbar (`devicetool:<home|back|recents|rotateLeft|rotateRight|fold|unfold|threeD|tools|float|powerOff>`):
+  the iPhone 17 with Back disabled and its tooltip (`hover:.dp-tool[data-tool=back]`), turned, in the 3D view and
+  dragged (`devicedrag:`), Power off asking (`devicepoweroff:<yes|no>`) and the device off; then the foldable emulator,
+  turned and folded.
+- `devices-tools`: that pane's Tools drawer (`devicetool:tools`): the iPhone 17's settings, with what a simulator lacks
+  disabled and why, Inspect app (`deviceinspect`) with an element outlined (`deviceelement:<n>`), dark mode and VoiceOver
+  (`deviceswitch:<setting>`), a text size (`devicechoose:<textSize|orientation>=<value>`), a place (`deviceplace:<n>`), a
+  permission (`devicepermission:<n>=<grant|revoke|reset>`) and a test push (`devicepush`); the drawer under the screen
+  beside the chat; then the phone's, with its orientation and network. What reached the devices is in `devices.log`.
+- `device-float`: a thread whose agent (the scripted driver, with devices on) opened the iPhone 17 and the phone through
+  `ot-mcp --devices` (`{devicechat}` starts it): the one it opened last floating over the chat, touched (`devicedrag:`), handed back
+  (`devicefloat:control`), in a corner (`devicefloat:corner:top-left`), dragged to the next (`devicefloat:drag`),
+  collapsed (`devicefloat:collapse`), docked (`devicefloat:dock`), floated with the toolbar (`devicetool:float`) and
+  closed (`devicefloat:close`); then a 390 × 844 window with the button above the composer (`devicebutton`) and the device.
+- `device-docked`: the same thread with Settings › Browser's Agent tabs on the pane: the Devices pane opens by itself.
 - `agents-update`: Settings › Agents (`settingspage:6`): each CLI's version, how it was installed, its update line and an Update button, or how to update it where apex has no command (the real agents on this machine; the button is not pressed).
 - `title-style`: Settings › Models, Background text with its Title style field.
 - `threads-project`: the Threads list grouped by Project (`grouping:project`): the project's section
@@ -114,7 +149,7 @@ Some of the scenarios (`cargo xtask verify-app list` prints all of them):
   Resume at and Snooze until the reset, Resume at pressed (`usagelimit:<resumenow|resumeat|snooze|cancel>`)
   showing Resumes at with Cancel, the Threads row saying when it resumes, then Cancel; a thread
   with no reset time (`{unknownlimitchat}`) offering only Resume now and Snooze…, resumed now;
-  Settings › Threads (`settingspage:16`) with its switch turned on (`autoresume`), and a new
+  Settings › Threads (`settingspage:17`) with its switch turned on (`autoresume`), and a new
   limited turn getting its resume without a click.
 - `threads-row-details`: the Threads list's Row details checklist (`rowdetails`), then Branch, Agent and
   model, Pull request and Activity turned on and Status off (`rowdetailitem:<n>`, the tenth is Reset to
@@ -291,17 +326,17 @@ Some of the scenarios (`cargo xtask verify-app list` prints all of them):
   the recording row counting (`browserrecord:start`), then stopped and saved
   (`browserrecord:stop`, `browserrecord:saved`) with the GIF's path in the composer as an `@`
   mention.
-- `source-switch`: Settings › Devices as a paired client: the Which computer section with Use another computer (`OT_SOURCE` is set in the sandbox, so the buttons are disabled: the environment wins).
-- `connection-test`: Settings › Devices as a paired client: Test connection (`testconnection`)
+- `source-switch`: Settings › Paired devices as a paired client: the Which computer section with Use another computer (`OT_SOURCE` is set in the sandbox, so the buttons are disabled: the environment wins).
+- `connection-test`: Settings › Paired devices as a paired client: Test connection (`testconnection`)
   pressed, with its verdict and each address's stages and durations.
-- `port-forward`: Settings › Devices as a paired client: the Ports list, a host port forwarded to
+- `port-forward`: Settings › Paired devices as a paired client: the Ports list, a host port forwarded to
   this device (`forwardport:<port>`) with its local URL, Copy and Stop, then stopped
   (`forwardstop:<n>`).
-- `device-approval`: Settings › Devices as a paired client while a device asks to be let in by a
+- `device-approval`: Settings › Paired devices as a paired client while a device asks to be let in by a
   code (`{accessrequest}` in a script starts `ot pair --request` against the sandbox daemon): its
   "wants access" card with the code and certificate, then Approve (`approverequest:<n>`) and the
   device listed.
-- `environment-names`: Settings › Devices as a paired client: This computer's Name (the host's until
+- `environment-names`: Settings › Paired devices as a paired client: This computer's Name (the host's until
   renamed), renamed (`renameenvironment:<name>`) and pinned as a favorite (`favoriteenvironment`).
 - `environments`: the sidebar over two environments: a second `otd` (own data, a thread asking for
   approval) whose token the app holds in `environments.json`: both daemons' threads in one list with the
@@ -311,9 +346,9 @@ Some of the scenarios (`cargo xtask verify-app list` prints all of them):
   weight lowered (`openrepo`, `hostweight:<up|down>:<n>`), a new thread's host picker (`newthreadin`),
   the second environment picked (`pickhost:<n>`, 1 is Auto) and a message sent: the thread runs there
   and is listed under its name.
-- `phone-access`: Settings › Devices on the Mac itself, phone access turned on (`phoneaccess`): the
+- `phone-access`: Settings › Paired devices on the Mac itself, phone access turned on (`phoneaccess`): the
   Tailscale row and the addresses a pairing code carries, each with its kind.
-- `relay-setting`: Settings › Devices on the Mac itself, with "Reach this Mac from anywhere" above phone access: off
+- `relay-setting`: Settings › Paired devices on the Mac itself, with "Reach this Mac from anywhere" above phone access: off
   by default with its relay address field, then turned on (`relay`) with no address saved, which says to
   set one first.
 - `browser-tunnel`: the app as a paired client of the sandbox daemon, as a phone is (it pairs with

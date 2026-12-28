@@ -61,6 +61,8 @@ pub(crate) struct Sandbox {
     /// A restarted daemon finds only a stub Cline CLI and no sign-ins: agents both installed and
     /// missing, and no account of the user\'s in a shot (the `welcome` scenario).
     pub(crate) stub_agents_on_restart: bool,
+    /// A restarted daemon's machine has no Android SDK (the `devices-settings` scenario).
+    pub(crate) no_android_on_restart: bool,
     /// The worktree to start the `real-subagents` scenario's real-agent thread from, once the app
     /// takes its `shot:start` (None for every other scenario).
     pub(crate) real_chat_from: Option<PathBuf>,
@@ -101,6 +103,7 @@ impl Sandbox {
             &socket,
             false,
             self.stub_agents_on_restart,
+            false,
         )?;
         let linked = (|| -> anyhow::Result<()> {
             {
@@ -141,6 +144,7 @@ impl Sandbox {
                 &self.socket,
                 self.signed_out_on_restart,
                 self.stub_agents_on_restart,
+                self.no_android_on_restart,
             )?);
         }
         Ok(())
@@ -192,7 +196,7 @@ pub(crate) fn start(binaries: &Binaries, fresh: bool, queued: bool) -> anyhow::R
     // The agents' past sessions Settings › Import lists: seeded in the same home, never the user's
     // own (plan 01a29eb2).
     session_sources(&dir.join("import-home"), &dir, &repo)?;
-    let mut daemon = launch(&binaries.otd, &dir, &socket, false, false)?;
+    let mut daemon = launch(&binaries.otd, &dir, &socket, false, false, false)?;
     match seed(&binaries.ot, &socket, &repo, &dir.join("browser"), queued) {
         Ok(seeded) => Ok(Sandbox {
             dir,
@@ -202,6 +206,7 @@ pub(crate) fn start(binaries: &Binaries, fresh: bool, queued: bool) -> anyhow::R
             daemon: Some(daemon),
             signed_out_on_restart: false,
             stub_agents_on_restart: false,
+            no_android_on_restart: false,
             real_chat_from: None,
             studio: None,
         }),
@@ -220,11 +225,14 @@ fn launch(
     socket: &Path,
     signed_out: bool,
     stub_agents: bool,
+    no_android: bool,
 ) -> anyhow::Result<Child> {
     let model_dir = dir.join("data/model");
     let model_dir = model_dir.to_string_lossy();
     let import_home = dir.join("import-home");
     let import_home = import_home.to_string_lossy();
+    let devices_log = dir.join("devices.log");
+    let devices_log = devices_log.to_string_lossy();
     let path = format!("{}:/usr/bin:/bin", dir.join("agent-bin").display());
     let mut env: Vec<(&str, &str)> = Vec::new();
     // The fake forge answers every pull request call as "not signed in".
@@ -267,6 +275,16 @@ fn launch(
             &model_dir,
             "--tcp",
             "127.0.0.1:0",
+            // Made-up devices, never the ones on this machine.
+            "--devices",
+            if no_android {
+                "fake-no-android"
+            } else {
+                "fake"
+            },
+            // What they are told, a line each.
+            "--devices-log",
+            &devices_log,
             "--cookie-import-home",
             &import_home,
             "--session-import-home",

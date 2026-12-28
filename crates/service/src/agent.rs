@@ -105,6 +105,9 @@ pub(crate) const AGENT_READ: &[&str] = &[
     // whether a run's grant is still live (plan 01a2631d). The other browser methods (status, open,
     // clearProfile) stay the user's.
     "browser.ensure",
+    // Every call shows the turn's grant, which a thread has only with devices on (plan 01a2a1bd).
+    "devices.agent.act",
+    "devices.agent.list",
     "browser.checkGrant",
     // ...and report the tabs it opens under the chat or run its grant names (plan 01a27bad). Only
     // a holder of a live grant gets past either.
@@ -210,6 +213,38 @@ pub(crate) fn allows(tier: AgentTier, method: &str) -> bool {
 /// list or the other).
 #[cfg(test)]
 pub(crate) const AGENT_DENIED: &[&str] = &[
+    // Simulators, emulators and phones (plan 01a2a1bd): the user's. An agent has `devices.agent.list`
+    // and `act`, which check its turn's grant; whether it may, and who has control, is the user's.
+    "chat.setDevices",
+    "devices.agent.handBack",
+    "devices.agent.takeControl",
+    "devices.attach",
+    "devices.button",
+    "devices.change",
+    "devices.controls",
+    "devices.fold",
+    "devices.input",
+    "devices.inspect",
+    "devices.list",
+    "devices.resize",
+    "devices.rotate",
+    "devices.screenshot",
+    "devices.sources.add",
+    "devices.sources.list",
+    "devices.sources.remove",
+    "devices.sources.test",
+    "devices.start",
+    "devices.status",
+    "devices.stop",
+    "devices.stream",
+    "devices.tabs.close",
+    "devices.tabs.open",
+    "devices.tabs.select",
+    "devices.tabs.subscribe",
+    "devices.tabs.unsubscribe",
+    "devices.unstream",
+    "devices.versions.check",
+    "devices.versions.update",
     // The environment's name and a device's name are the user's (plan 01a2a1cb, R10).
     "environment.get",
     "environment.rename",
@@ -720,6 +755,19 @@ pub(crate) const AGENT_DENIED: &[&str] = &[
 
 /// `read`: list and read everything. Every device has it.
 pub(crate) const DEVICE_READ: &[&str] = &[
+    // This machine's simulators, emulators and phones (plan 01a2a1bd).
+    "devices.attach",
+    "devices.controls",
+    "devices.inspect",
+    "devices.list",
+    "devices.screenshot",
+    "devices.sources.list",
+    "devices.status",
+    "devices.stream",
+    "devices.tabs.subscribe",
+    "devices.tabs.unsubscribe",
+    "devices.unstream",
+    "devices.versions.check",
     "host.stats",
     "host.subscribe",
     "host.subscribeNotices",
@@ -933,6 +981,17 @@ pub(crate) const DEVICE_READ: &[&str] = &[
 
 /// `operate`: send messages, answer approvals and questions, start and stop runs, settle threads.
 pub(crate) const DEVICE_OPERATE: &[&str] = &[
+    "devices.agent.handBack",
+    "devices.agent.takeControl",
+    "devices.button",
+    "devices.change",
+    "devices.fold",
+    "devices.input",
+    "devices.resize",
+    "devices.rotate",
+    "devices.tabs.close",
+    "devices.tabs.open",
+    "devices.tabs.select",
     "chat.setWakeOnPr",
     "chat.wakeOnPr",
     "pullRequests.addDraft",
@@ -1041,6 +1100,7 @@ pub(crate) const DEVICE_OPERATE: &[&str] = &[
     "chat.send",
     "chat.setAutoSettle",
     "chat.setBrowser",
+    "chat.setDevices",
     "chat.setBrowserProfile",
     "chat.setGroup",
     "chat.settle",
@@ -1152,6 +1212,15 @@ pub(crate) const DEVICE_TERMINAL: &[&str] = &[
 
 /// `admin`: settings, schedules and their approvals, pairing, devices, machines, folders, secrets.
 pub(crate) const DEVICE_ADMIN: &[&str] = &[
+    // An agent's, or the user's own shell: refused to a phone in any case.
+    "devices.agent.act",
+    "devices.agent.list",
+    "devices.sources.add",
+    "devices.sources.remove",
+    "devices.sources.test",
+    "devices.start",
+    "devices.stop",
+    "devices.versions.update",
     "chat.unlinkPullRequest",
     "pullRequests.agentWrite",
     "pullRequests.ci",
@@ -1522,13 +1591,31 @@ mod tests {
             "terminals.open",
             "terminals.input",
             "settings.set",
+            "devices.input",
+            "devices.button",
+            "devices.change",
+            "devices.fold",
+            "devices.rotate",
+            "devices.start",
+            "devices.sources.add",
+            "devices.sources.test",
+            "devices.versions.update",
         ] {
             anyhow::ensure!(
                 !names.contains(&refused),
                 "a read-only device may call {refused}"
             );
         }
-        for allowed in ["chat.list", "chat.get", "chat.subscribe", "system.ping"] {
+        for allowed in [
+            "chat.list",
+            "chat.get",
+            "chat.subscribe",
+            "system.ping",
+            "devices.list",
+            "devices.controls",
+            "devices.inspect",
+            "devices.stream",
+        ] {
             anyhow::ensure!(
                 names.contains(&allowed),
                 "a read-only device may not call {allowed}"

@@ -52,7 +52,7 @@ impl WelcomeStep {
             Self::Agents => Some(SettingsPage::AgentClis),
             Self::Projects => Some(SettingsPage::Import),
             Self::Tools => None,
-            Self::Phone => Some(SettingsPage::Devices),
+            Self::Phone => Some(SettingsPage::PairedDevices),
         }
     }
 

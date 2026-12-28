@@ -2395,8 +2395,8 @@ input[type="checkbox"]:not(.ws-switch):focus-visible { outline: 2px solid var(--
 .bp-tab-close:hover, .bp-new:hover { background: var(--ot-color-border); color: var(--ot-color-text); }
 .bp-new:focus-visible { outline: 2px solid var(--ot-color-tone-active); outline-offset: 1px; }
 .bp-bar { flex: none; display: flex; align-items: center; gap: var(--ot-space-xs); padding: var(--ot-space-xs) var(--ot-space-sm); border-bottom: 1px solid var(--ot-color-border); }
-.bp-bar .icon-btn { border: 0; background: none; padding: var(--ot-space-xs); border-radius: var(--ot-radius-sm); color: var(--ot-color-text-muted); }
-.bp-bar .icon-btn:not(:disabled):hover { background: var(--ot-color-border); color: var(--ot-color-text); }
+.dp-toolbar .icon-btn, .bp-bar .icon-btn { border: 0; background: none; padding: var(--ot-space-xs); border-radius: var(--ot-radius-sm); color: var(--ot-color-text-muted); }
+.dp-toolbar .icon-btn:not(:disabled):hover, .bp-bar .icon-btn:not(:disabled):hover { background: var(--ot-color-border); color: var(--ot-color-text); }
 .bp-address.invalid { border-color: var(--ot-color-tone-danger); }
 .bp-engine { flex: none; display: inline-flex; align-items: center; gap: var(--ot-space-xxs); padding: var(--ot-space-xxs) var(--ot-space-sm); border-radius: var(--ot-radius-sm); background: var(--ot-color-border); color: var(--ot-color-text-muted); font-size: var(--ot-font-size-caption); white-space: nowrap; }
 .bp-engine .icon { width: calc(14px * var(--ot-text-scale)); height: calc(14px * var(--ot-text-scale)); }
@@ -2469,6 +2469,87 @@ input[type="checkbox"]:not(.ws-switch):focus-visible { outline: 2px solid var(--
   .browser-pane { min-width: 0; }
 }
 .browser-pane:has(.bp-keys:focus) .bp-view { box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--ot-color-tone-active) 50%, transparent); }
+/* A thread's Devices pane (plan 01a2a1bd): the Browser pane's strip and banner, then the selected
+   device's screen in a bezel, or the list of devices. The model places the screen in `.dp-view`. */
+.devices-pane { container: devicespane / inline-size; flex: 1 1 calc(var(--ot-layout-list) * 1.8); min-width: calc(var(--ot-layout-list) * 1.2); min-height: 0; display: flex; flex-direction: column; background: var(--ot-color-surface); }
+.dp-toolbar { flex: none; display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: var(--ot-space-xxs); padding: var(--ot-space-xs) var(--ot-space-sm); border-bottom: 1px solid var(--ot-color-border); }
+.dp-toolbar .dp-tool.pressed { background: var(--ot-color-border); }
+.dp-body { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.dp-view { position: relative; flex: 1; min-height: 0; overflow: hidden; background: var(--ot-color-surface); cursor: default; touch-action: none; -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
+.dp-device { position: absolute; border-radius: var(--ot-radius-md); pointer-events: none; box-shadow: 0 0 0 var(--dp-bezel) color-mix(in srgb, black 80%, white), 0 0 0 calc(var(--dp-bezel) + 1px) var(--ot-color-border), 0 8px 24px var(--dp-bezel) color-mix(in srgb, black calc(var(--ot-opacity-shadow) * 100%), transparent); }
+.dp-screen { position: absolute; inset: 0; display: block; width: 100%; height: 100%; border-radius: var(--ot-radius-md); background: black; }
+/* The 3D view: a stack of slices behind the screen gives the device its thickness. */
+.dp-device.tilted { transform-style: preserve-3d; }
+.dp-view:has(.dp-device.tilted) { cursor: grab; }
+.dp-view:has(.dp-device.tilted):active { cursor: grabbing; }
+.dp-slice { position: absolute; inset: 0; border-radius: var(--ot-radius-md); background: color-mix(in srgb, black 65%, white); box-shadow: 0 0 0 var(--dp-bezel) color-mix(in srgb, black 65%, white); }
+.devices-pane:has(.bp-keys:focus) .dp-device { box-shadow: 0 0 0 var(--dp-bezel) color-mix(in srgb, black 80%, white), 0 0 0 calc(var(--dp-bezel) + 2px) var(--ot-color-tone-active); }
+/* Over the area, so that asking does not resize the device's stream. */
+/* Questions and notes, not alarms: a banner without a tone has no background of its own. */
+.dp-agent, .dp-notice, .dp-confirm { border: 1px solid var(--ot-color-border); background: var(--ot-color-surface-raised); color: var(--ot-color-text); }
+.dp-notice { flex-wrap: wrap; justify-content: flex-end; }
+.dp-notice .bp-banner-text { flex-basis: 100%; font-size: var(--ot-font-size-caption); }
+.dp-notice code { overflow-wrap: anywhere; user-select: text; }
+.dp-confirm { position: absolute; top: var(--ot-space-sm); left: var(--ot-space-sm); right: var(--ot-space-sm); z-index: 1; border-radius: var(--ot-radius-md); }
+.dp-stage { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--ot-space-md); padding: var(--ot-space-lg); text-align: center; color: var(--ot-color-text-muted); }
+.dp-keyboard { display: none; position: absolute; right: var(--ot-space-sm); bottom: var(--ot-space-sm); }
+@media (pointer: coarse) { .dp-keyboard.on { display: flex; } }
+.devices-pane:has(.bp-keys:focus) .dp-keyboard { background: var(--ot-color-border); color: var(--ot-color-text); }
+/* The list lies over the area rather than taking its place, so the area keeps its size. */
+.dp-picker { position: absolute; inset: 0; z-index: 1; overflow-y: auto; display: flex; flex-direction: column; gap: var(--ot-space-md); padding: var(--ot-space-md); background: var(--ot-color-surface); }
+.dp-head { display: flex; align-items: center; gap: var(--ot-space-sm); }
+.dp-head h2 { flex: 1; min-width: 0; margin: 0; font-size: var(--ot-font-size-headline); }
+.dp-group { display: flex; flex-direction: column; gap: var(--ot-space-xs); }
+.dp-group h3 { margin: 0; font-size: var(--ot-font-size-caption); font-weight: 600; color: var(--ot-color-text-muted); }
+.dp-row { display: flex; align-items: center; gap: var(--ot-space-sm); width: 100%; box-sizing: border-box; padding: var(--ot-space-sm) var(--ot-space-md); border: 1px solid var(--ot-color-border); border-radius: var(--ot-radius-sm); background: none; color: var(--ot-color-text); font-size: var(--ot-font-size-body); text-align: left; }
+.dp-row:not(:disabled):hover { background: var(--ot-color-surface-raised); }
+.dp-row:focus-visible { outline: 2px solid var(--ot-color-tone-active); outline-offset: 1px; }
+.dp-row:disabled .dp-row-main { opacity: 0.6; }
+.dp-row-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: var(--ot-space-xxs); overflow-wrap: anywhere; }
+.dp-row-action { flex: none; min-width: 3.5em; text-align: right; font-weight: 600; color: var(--ot-color-text-muted); }
+.dp-row:not(:disabled):hover .dp-row-action { color: var(--ot-color-text); }
+.dp-fix { display: flex; flex-direction: column; gap: var(--ot-space-xs); padding: var(--ot-space-sm) var(--ot-space-md); border: 1px solid var(--ot-color-border); border-radius: var(--ot-radius-sm); }
+.dp-fix-head { display: flex; align-items: center; justify-content: space-between; gap: var(--ot-space-sm); font-weight: 600; }
+.dp-setup { flex: none; display: flex; flex-direction: column; gap: var(--ot-space-xs); margin: var(--ot-space-sm) var(--ot-space-sm) 0; padding: var(--ot-space-sm) var(--ot-space-md); border: 1px solid var(--ot-color-border); border-radius: var(--ot-radius-md); background: var(--ot-color-surface-raised); }
+.dp-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--ot-space-sm); }
+/* The Tools drawer: beside the device, and under it in a narrow pane. */
+.dp-main { flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: row; }
+.dp-body { min-width: 0; }
+.dp-outline { position: absolute; box-sizing: border-box; border: 2px solid var(--ot-color-tone-active); border-radius: 2px; background: color-mix(in srgb, var(--ot-color-tone-active) 20%, transparent); }
+.dp-drawer { flex: 0 0 calc(300px * var(--ot-text-scale)); min-width: 0; min-height: 0; overflow-y: auto; box-sizing: border-box; display: flex; flex-direction: column; gap: var(--ot-space-lg); padding: var(--ot-space-md); border-left: 1px solid var(--ot-color-border); }
+.dp-drawer .caption { margin-top: 0; }
+.dp-drawer .btn { padding: var(--ot-space-xs) var(--ot-space-md); }
+.dp-section { display: flex; flex-direction: column; gap: var(--ot-space-sm); }
+.dp-section h3 { margin: 0; font-size: var(--ot-font-size-caption); font-weight: 600; color: var(--ot-color-text-muted); }
+.dp-app { flex: 1; min-width: 0; overflow-wrap: anywhere; font-family: var(--ot-font-mono); font-size: var(--ot-font-size-caption); -webkit-user-select: text; user-select: text; }
+.dp-control { display: flex; flex-direction: column; gap: var(--ot-space-xxs); }
+.dp-control-row { display: flex; align-items: center; justify-content: space-between; gap: var(--ot-space-sm); min-height: calc(28px * var(--ot-text-scale)); }
+.dp-control-row > span:first-child { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.dp-control.off .dp-control-row > span:first-child { opacity: 0.6; }
+.dp-tree { max-height: calc(260px * var(--ot-text-scale)); overflow: auto; display: flex; flex-direction: column; border: 1px solid var(--ot-color-border); border-radius: var(--ot-radius-sm); }
+.dp-element { flex: none; display: flex; align-items: baseline; gap: var(--ot-space-xs); min-width: 100%; box-sizing: border-box; padding: var(--ot-space-xxs) var(--ot-space-sm); padding-left: calc(var(--ot-space-sm) + min(var(--depth), 12) * var(--ot-space-sm)); border: 0; background: none; color: var(--ot-color-text); font-size: var(--ot-font-size-caption); text-align: left; white-space: nowrap; }
+.dp-element:hover, .dp-element.selected { background: var(--ot-color-surface-raised); }
+.dp-element.selected { box-shadow: inset 2px 0 0 var(--ot-color-tone-active); }
+.dp-element:focus-visible { outline: 2px solid var(--ot-color-tone-active); outline-offset: -2px; }
+.dp-element-role { flex: none; color: var(--ot-color-text-muted); }
+.dp-element-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.dp-place { display: grid; grid-template-columns: 1fr 1fr; gap: var(--ot-space-sm); }
+.dp-place label { min-width: 0; display: flex; flex-direction: column; gap: var(--ot-space-xxs); }
+.dp-place .field { flex: none; width: 100%; box-sizing: border-box; }
+.dp-permission { flex-flow: row wrap; align-items: center; justify-content: space-between; gap: var(--ot-space-xxs) var(--ot-space-sm); }
+.dp-permission .dp-control-row { flex: 1 1 auto; }
+.dp-permission .seg-group { flex: none; }
+.dp-permission .seg-group button { padding: 0 var(--ot-space-sm); }
+.dp-said { position: sticky; bottom: 0; z-index: 1; margin-top: auto; display: flex; flex-direction: column; gap: var(--ot-space-sm); }
+.dp-done { padding: var(--ot-space-sm) var(--ot-space-md); border: 1px solid var(--ot-color-border); border-radius: var(--ot-radius-sm); background: var(--ot-color-surface-raised); font-size: var(--ot-font-size-caption); overflow-wrap: anywhere; }
+@container devicespane (max-width: 620px) {
+  .dp-main { flex-direction: column; }
+  .dp-body { min-height: 45%; }
+  .dp-drawer { flex: 0 1 55%; border-left: 0; border-top: 1px solid var(--ot-color-border); }
+}
+@media (max-width: 700px), (max-width: 1023px) and (pointer: coarse) {
+  .devices-pane { min-width: 0; }
+}
 /* The viewport menu: the selected tab's viewport and its size, a rotate button beside a sized one. */
 .bp-viewport { position: relative; flex: none; display: flex; align-items: center; gap: var(--ot-space-xxs); }
 .bp-viewport-btn { display: inline-flex; align-items: center; gap: var(--ot-space-xxs); padding: var(--ot-space-xxs) var(--ot-space-xs); border: 0; border-radius: var(--ot-radius-sm); background: none; color: var(--ot-color-text-muted); font-size: var(--ot-font-size-caption); white-space: nowrap; }
@@ -3919,6 +4000,23 @@ button.skl-call:hover { background: var(--ot-color-surface-raised); }
 .agent-preview.dragging { transition: none; opacity: 0.92; cursor: grabbing; }
 .agent-preview.collapsed { width: auto; max-width: calc(260px * var(--ot-text-scale)); }
 .agent-preview .ap-head { cursor: grab; }
+/* A device in that box (plan 01a2a1bd): tall and narrow, or wide when the device is turned. */
+.agent-preview.device { width: calc(228px * var(--ot-text-scale)); }
+.agent-preview.device.landscape { width: calc(320px * var(--ot-text-scale)); }
+.agent-preview.device.collapsed { width: auto; }
+.ap-device { position: relative; flex: 0 1 calc(420px * var(--ot-text-scale)); min-height: calc(80px * var(--ot-text-scale)); display: flex; flex-direction: column; }
+.landscape .ap-device { flex-basis: calc(180px * var(--ot-text-scale)); }
+.ap-device .dp-view { background: none; }
+.ap-device .dp-stage { padding: var(--ot-space-sm); font-size: var(--ot-font-size-caption); }
+.ap-device:has(.bp-keys:focus) .dp-device { box-shadow: 0 0 0 var(--dp-bezel) color-mix(in srgb, black 80%, white), 0 0 0 calc(var(--dp-bezel) + 2px) var(--ot-color-tone-active); }
+.agent-preview.device .dp-toolbar { padding: 0; border-bottom: 0; }
+.agent-preview.device .ap-actions { flex-wrap: wrap; justify-content: center; }
+/* The button above a phone's composer that opens the thread's device. */
+.device-button { display: flex; align-items: center; gap: var(--ot-space-sm); width: calc(100% - 2 * var(--ot-space-md)); min-height: 44px; margin: 0 auto var(--ot-space-xs); padding: var(--ot-space-xs) var(--ot-space-md); box-sizing: border-box; border: 1px solid var(--ot-color-border); border-radius: var(--ot-radius-md); background: var(--ot-color-surface-raised); color: var(--ot-color-text); font: inherit; text-align: left; }
+.device-button:focus-visible { outline: 2px solid var(--ot-color-tone-active); outline-offset: 1px; }
+.device-button .icon { flex: none; }
+.device-button-name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.device-button-detail { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ot-color-text-muted); font-size: var(--ot-font-size-caption); }
 .ap-head { flex: none; display: flex; align-items: center; gap: var(--ot-space-xs); min-width: 0; user-select: none; -webkit-user-select: none; }
 .ap-head .icon-btn { flex: none; border: 0; background: none; padding: var(--ot-space-xxs); border-radius: var(--ot-radius-sm); color: var(--ot-color-text-muted); }
 .ap-head .icon-btn:hover { background: var(--ot-color-border); color: var(--ot-color-text); }

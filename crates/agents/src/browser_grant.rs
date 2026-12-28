@@ -17,6 +17,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use ot_api::domain::{ChatId, McpField, McpInstanceId, RunId, secret_ref};
 use ot_api::{BROWSER_GRANT_ENV, BrowserAgentOwner};
 
+use crate::device_grant::DeviceGrants;
 use crate::secrets::{SecretError, SecretStore, SecretValue};
 
 struct Entry {
@@ -182,6 +183,7 @@ impl Drop for BrowserGrant {
 #[derive(Debug)]
 pub(crate) struct GrantSecrets<'a> {
     pub(crate) grants: &'a BrowserGrants,
+    pub(crate) devices: &'a DeviceGrants,
     pub(crate) inner: &'a dyn SecretStore,
 }
 
@@ -191,7 +193,8 @@ impl SecretStore for GrantSecrets<'_> {
     }
 
     fn get(&self, secret_ref: &str) -> Result<Option<SecretValue>, SecretError> {
-        match self.grants.token_for(secret_ref) {
+        let token = self.grants.token_for(secret_ref);
+        match token.or_else(|| self.devices.token_for(secret_ref)) {
             Some(token) => Ok(Some(token)),
             None => self.inner.get(secret_ref),
         }

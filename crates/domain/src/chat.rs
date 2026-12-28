@@ -604,6 +604,11 @@ pub struct Chat {
     /// deleted.
     #[serde(default)]
     pub browser_profile_id: Option<BrowserProfileId>,
+    /// Whether the thread's agent may use simulators, emulators and phones (plan 01a2a1bd). Off
+    /// until the user turns it on for this thread; an agent cannot. It does nothing while the
+    /// setting `devices.agentsAllowed` is off.
+    #[serde(default)]
+    pub devices: bool,
     /// A turn settled since the user last looked: set when a turn ends, cleared by `chat.send`
     /// and `chat.markRead`, set by `chat.markUnread`. Never moves `updated_at`.
     #[serde(default)]

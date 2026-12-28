@@ -276,31 +276,39 @@ fn instructions(toolsets: Toolsets) -> String {
     text
 }
 
-/// The server behind `ot-mcp --browser`: the browser tools and nothing else (no OT tools, no
-/// resources).
+/// The server behind `ot-mcp --browser` and `ot-mcp --devices`: those tools and nothing else (no OT
+/// tools, no resources).
 #[derive(Debug, Clone)]
-pub(crate) struct BrowserServer {
+pub(crate) struct ToolServer {
     shared: Arc<Shared>,
+    instructions: &'static str,
     tools: Arc<BTreeMap<&'static str, ToolDef>>,
 }
 
-impl BrowserServer {
-    pub(crate) fn new(shared: Arc<Shared>) -> Self {
-        let tools = crate::browser::tools()
-            .into_iter()
-            .map(|def| (def.name, def))
-            .collect();
+impl ToolServer {
+    pub(crate) fn browser(shared: Arc<Shared>) -> Self {
+        Self::new(shared, crate::browser::tools(), BROWSER_INSTRUCTIONS)
+    }
+
+    pub(crate) fn devices(shared: Arc<Shared>) -> Self {
+        let tools = crate::devices::tools();
+        Self::new(shared, tools, crate::devices::INSTRUCTIONS)
+    }
+
+    fn new(shared: Arc<Shared>, tools: Vec<ToolDef>, instructions: &'static str) -> Self {
+        let tools = tools.into_iter().map(|def| (def.name, def)).collect();
         Self {
             shared,
+            instructions,
             tools: Arc::new(tools),
         }
     }
 }
 
-impl ServerHandler for BrowserServer {
+impl ServerHandler for ToolServer {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
-            .with_instructions(BROWSER_INSTRUCTIONS.to_owned())
+            .with_instructions(self.instructions.to_owned())
     }
 
     async fn list_tools(

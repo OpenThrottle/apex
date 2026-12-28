@@ -3725,6 +3725,88 @@ impl AppClient for MemoryDaemon {
         Ok(rx)
     }
 
+    // The demo's machine has no devices.
+    async fn devices_status(&self) -> Fallible<ot_client::HostDevicesStatus> {
+        self.reach()?;
+        Ok(ot_client::HostDevicesStatus::default())
+    }
+
+    async fn device_sources(&self) -> Fallible<Vec<ot_client::HostDeviceSource>> {
+        self.reach()?;
+        Ok(Vec::new())
+    }
+
+    async fn test_device_source(
+        &self,
+        _target: String,
+    ) -> Fallible<Vec<ot_client::HostDeviceSourceCheck>> {
+        self.reach()?;
+        Err(ClientFailure::new(
+            FailureKind::Invalid,
+            "The demo reaches no other machine",
+        ))
+    }
+
+    async fn add_device_source(&self, _target: String) -> Fallible<ot_client::HostDeviceSource> {
+        self.reach()?;
+        Err(ClientFailure::new(
+            FailureKind::Invalid,
+            "The demo reaches no other machine",
+        ))
+    }
+
+    async fn remove_device_source(&self, _target: String) -> Fallible<()> {
+        self.reach()
+    }
+
+    async fn device_versions(&self) -> Fallible<Vec<ot_client::HostDeviceVersions>> {
+        self.reach()?;
+        Ok(Vec::new())
+    }
+
+    async fn update_device_helper(
+        &self,
+        _place: crate::devices_settings::DeviceHelperPlace,
+    ) -> Fallible<bool> {
+        self.reach()?;
+        Ok(true)
+    }
+
+    async fn devices(&self) -> Fallible<Vec<ot_client::HostDevice>> {
+        self.reach()?;
+        Ok(Vec::new())
+    }
+
+    async fn stream_device(
+        &self,
+        _device_id: String,
+        _size: ot_client::HostDeviceSize,
+    ) -> Fallible<crate::client::DeviceStreamItems> {
+        self.reach()?;
+        Err(ClientFailure::new(FailureKind::NotFound, "no such device"))
+    }
+
+    async fn subscribe_device_tabs(
+        &self,
+        chat_id: ChatId,
+    ) -> Fallible<crate::client::DeviceTabsStream> {
+        self.reach()?;
+        let (tx, rx) = mpsc::unbounded_channel();
+        let _sent = tx.send(ot_client::HostDeviceTabs {
+            chat_id,
+            tabs: Vec::new(),
+        });
+        Ok(rx)
+    }
+
+    async fn device_call(
+        &self,
+        _call: crate::client::DeviceCall,
+    ) -> Fallible<crate::client::DeviceAnswer> {
+        self.reach()?;
+        Err(ClientFailure::new(FailureKind::NotFound, "no such device"))
+    }
+
     async fn subscribe_agent_tabs(
         &self,
         owner: ot_client::BrowserAgentOwner,
@@ -5516,6 +5598,10 @@ impl AppClient for MemoryDaemon {
     async fn chat_set_browser(&self, id: ChatId, browser: bool) -> Fallible<Chat> {
         self.reach()?;
         self.chat_set_browser_now(id, browser)
+    }
+    async fn chat_set_devices(&self, id: ChatId, devices: bool) -> Fallible<Chat> {
+        self.reach()?;
+        self.chat_set_devices_now(id, devices)
     }
     async fn chat_set_browser_profile(
         &self,

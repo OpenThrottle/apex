@@ -24,6 +24,7 @@ mod clone;
 mod common;
 mod crash_recovery;
 mod create_repository;
+mod devices;
 mod fs_list;
 mod latency;
 mod ledger;

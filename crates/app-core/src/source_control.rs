@@ -739,6 +739,7 @@ impl SourceControl {
             | SettingKey::BrowserAgentTabsFloat
             | SettingKey::BrowserRecordingFrameRate
             | SettingKey::BrowserRecordingShowInput
+            | SettingKey::DevicesAgentsAllowed
             | SettingKey::AttachmentsLocation
             | SettingKey::IssuesTracker
             | SettingKey::IssuesLinearTeam

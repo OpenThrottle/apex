@@ -100,14 +100,17 @@ impl Ssh {
             format!("ControlPath={socket}")
         };
         let mut args: Vec<OsString> = self.extra.clone();
-        args.extend([
-            "-o".into(),
-            "ControlMaster=auto".into(),
-            "-o".into(),
-            path.into(),
-            "-o".into(),
-            format!("ControlPersist={CONTROL_PERSIST}").into(),
-        ]);
+        // Windows' OpenSSH has no control sockets and fails when asked for one.
+        if !cfg!(windows) {
+            args.extend([
+                "-o".into(),
+                "ControlMaster=auto".into(),
+                "-o".into(),
+                path.into(),
+                "-o".into(),
+                format!("ControlPersist={CONTROL_PERSIST}").into(),
+            ]);
+        }
         if let Some(port) = target.port {
             args.push("-p".into());
             args.push(port.to_string().into());
@@ -146,6 +149,29 @@ impl Ssh {
             .join(" ")
     }
 
+    /// The program and arguments that run `remote` on the host in batch mode, which never asks
+    /// anything, for a caller that runs the process itself.
+    #[must_use]
+    pub fn batch(&self, target: &Target, remote: &str) -> (PathBuf, Vec<OsString>) {
+        let mut args = self.common(target);
+        args.extend([
+            "-o".into(),
+            "BatchMode=yes".into(),
+            "-o".into(),
+            format!("ConnectTimeout={CONNECT_TIMEOUT_SECS}").into(),
+            "-T".into(),
+            target.destination().into(),
+            remote.into(),
+        ]);
+        (self.bin.clone(), args)
+    }
+
+    /// Why an `ssh` that ended with `code` failed, from what it printed to stderr.
+    #[must_use]
+    pub fn failure(target: &Target, stderr: &str, code: Option<i32>) -> SshError {
+        classify(&target.display(), &last_lines(stderr, 3), code)
+    }
+
     /// Run `remote` on the host in batch mode (it never asks anything), with `stdin` fed to it.
     /// Returns what it printed to stdout.
     pub async fn run(
@@ -155,18 +181,9 @@ impl Ssh {
         stdin: Option<&[u8]>,
         timeout: Duration,
     ) -> Result<String, SshError> {
-        let mut command = Command::new(&self.bin);
-        command
-            .args(self.common(target))
-            .args([
-                "-o",
-                "BatchMode=yes",
-                "-o",
-                &format!("ConnectTimeout={CONNECT_TIMEOUT_SECS}"),
-                "-T",
-            ])
-            .arg(target.destination())
-            .arg(remote);
+        let (program, args) = self.batch(target, remote);
+        let mut command = Command::new(program);
+        command.args(args);
         let output = self.finish(command, target, stdin, timeout).await?;
         Ok(String::from_utf8_lossy(&output).into_owned())
     }
@@ -256,8 +273,7 @@ impl Ssh {
             return Ok(output.stdout);
         }
         let stderr = String::from_utf8_lossy(&output.stderr);
-        let detail = last_lines(&stderr, 3);
-        Err(classify(&host, &detail, output.status.code()))
+        Err(Self::failure(target, &stderr, output.status.code()))
     }
 }
 
@@ -340,6 +356,21 @@ mod tests {
             "{line}"
         );
         assert!(!line.contains("BatchMode"), "{line}");
+    }
+
+    #[test]
+    fn a_batch_command_never_asks_and_shares_the_master() {
+        let ssh = Ssh::new("/tmp/ot-ssh").with_bin("ssh");
+        let target = Target::parse("me@host").unwrap_or_else(|e| panic!("{e}"));
+        let (_, args) = ssh.batch(&target, "true");
+        let args: Vec<_> = args.iter().map(|a| a.to_string_lossy()).collect();
+        let line = args.join(" ");
+        assert!(line.contains("BatchMode=yes"), "{line}");
+        assert!(
+            cfg!(windows) || line.contains("ControlMaster=auto"),
+            "{line}"
+        );
+        assert!(line.ends_with("-T me@host true"), "{line}");
     }
 
     #[test]

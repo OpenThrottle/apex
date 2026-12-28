@@ -40,6 +40,7 @@ use crate::commander;
 use crate::composer;
 use crate::conversation;
 use crate::detail;
+use crate::devices_settings::{DeviceSourcesEvent, DeviceVersionsEvent};
 use crate::effect::Effect;
 use crate::forge_picker::{ForgeEvent, ForgeFlow};
 use crate::local_models_settings;
@@ -205,6 +206,16 @@ impl Out {
     pub(crate) fn send(&self, event: Event) {
         // Gone only once the UI dropped the app; nothing to do then.
         let _ = self.0.send(event);
+    }
+
+    fn device_sources(&self, event: DeviceSourcesEvent) {
+        let event = crate::devices_settings::Event::Sources(event);
+        self.send(Event::Settings(settings::Event::HostDevices(event)));
+    }
+
+    fn device_versions(&self, event: DeviceVersionsEvent) {
+        let event = crate::devices_settings::Event::Versions(event);
+        self.send(Event::Settings(settings::Event::HostDevices(event)));
     }
 
     /// An unreachable daemon is the connection's business, not the screen's.
@@ -2676,6 +2687,90 @@ pub(crate) async fn perform<C: AppClient>(
             let _ = client.session_import_dismiss_card().await;
         })
         .await,
+        Effect::LoadDevicesStatus => Box::pin(async {
+            let event = match client.devices_status().await {
+                Ok(status) => crate::devices_settings::Event::StatusLoaded(status),
+                Err(failure) => {
+                    out.failed(&failure);
+                    crate::devices_settings::Event::StatusFailed(failure)
+                }
+            };
+            out.send(Event::Settings(settings::Event::HostDevices(event)));
+        })
+        .await,
+        Effect::LoadAgentsUseDevices => Box::pin(async {
+            let event = match client
+                .get_setting(SettingsScope::Global, crate::devices_settings::KEY)
+                .await
+            {
+                Ok(entry) => crate::devices_settings::Event::AllowedLoaded(entry),
+                Err(failure) => {
+                    out.failed(&failure);
+                    crate::devices_settings::Event::AllowedLoadFailed(failure)
+                }
+            };
+            out.send(Event::Settings(settings::Event::HostDevices(event)));
+        })
+        .await,
+        Effect::WriteAgentsUseDevices { on } => Box::pin(async {
+            let event = match client
+                .set_setting(
+                    SettingsScope::Global,
+                    crate::devices_settings::KEY,
+                    serde_json::Value::Bool(on),
+                )
+                .await
+            {
+                Ok(entry) => crate::devices_settings::Event::AllowedLoaded(entry),
+                Err(failure) => {
+                    out.failed(&failure);
+                    crate::devices_settings::Event::AllowedWriteFailed(failure)
+                }
+            };
+            out.send(Event::Settings(settings::Event::HostDevices(event)));
+        })
+        .await,
+        Effect::LoadDeviceSources => Box::pin(async {
+            let event = match client.device_sources().await {
+                Ok(sources) => DeviceSourcesEvent::Loaded(sources),
+                Err(failure) => {
+                    out.failed(&failure);
+                    DeviceSourcesEvent::LoadFailed(failure)
+                }
+            };
+            out.device_sources(event);
+        })
+        .await,
+        Effect::TestDeviceSource { target } => Box::pin(async {
+            let result = client.test_device_source(target.clone()).await;
+            let result = result.inspect_err(|failure| out.failed(failure));
+            out.device_sources(DeviceSourcesEvent::Tested { target, result });
+        })
+        .await,
+        Effect::AddDeviceSource { target } => Box::pin(async {
+            let result = client.add_device_source(target).await;
+            let result = result.inspect_err(|failure| out.failed(failure));
+            out.device_sources(DeviceSourcesEvent::Added { result });
+        })
+        .await,
+        Effect::RemoveDeviceSource { target } => Box::pin(async {
+            let result = client.remove_device_source(target.clone()).await;
+            let result = result.inspect_err(|failure| out.failed(failure));
+            out.device_sources(DeviceSourcesEvent::Removed { target, result });
+        })
+        .await,
+        Effect::CheckDeviceVersions => Box::pin(async {
+            let result = client.device_versions().await;
+            let result = result.inspect_err(|failure| out.failed(failure));
+            out.device_versions(DeviceVersionsEvent::Checked(result));
+        })
+        .await,
+        Effect::UpdateDeviceHelper { place } => Box::pin(async {
+            let result = client.update_device_helper(place.clone()).await;
+            let result = result.inspect_err(|failure| out.failed(failure));
+            out.device_versions(DeviceVersionsEvent::Updated { place, result });
+        })
+        .await,
         Effect::LoadThreadSettings => Box::pin(async {
             for key in [
                 crate::thread_settings::KEY,
@@ -3664,6 +3759,17 @@ pub(crate) async fn perform<C: AppClient>(
             out.send(Event::Composer(event));
         })
         .await,
+        Effect::SetChatDevices { chat_id, devices } => Box::pin(async {
+            let event = match client.chat_set_devices(chat_id, devices).await {
+                Ok(chat) => composer::Event::DevicesSaved(chat),
+                Err(failure) => {
+                    out.failed(&failure);
+                    composer::Event::DevicesSaveFailed { chat_id, failure }
+                }
+            };
+            out.send(Event::Composer(event));
+        })
+        .await,
         Effect::ResolveChatHits { ids } => Box::pin(async {
             let mut chats = Vec::new();
             for id in ids {
@@ -4208,6 +4314,15 @@ pub(crate) async fn perform<C: AppClient>(
                 out.send(Event::Composer(composer::Event::BrowserStatusLoaded(
                     status,
                 )));
+            }
+            // Whether agents may use devices at all, which the Devices switch says.
+            if loaded.is_ok()
+                && let Ok(entry) = client
+                    .get_setting(SettingsScope::Global, crate::devices_settings::KEY)
+                    .await
+            {
+                let allowed = crate::devices_settings::Event::AllowedLoaded(entry);
+                out.send(Event::Settings(settings::Event::HostDevices(allowed)));
             }
             // The profiles a thread may pick beside its Browser switch.
             if loaded.is_ok()
@@ -5489,6 +5604,7 @@ pub(crate) async fn perform<C: AppClient>(
         | Effect::SubscribeTerminalOutput { .. }
         | Effect::UnsubscribeTerminalOutput
         | Effect::BrowserPane(_)
+        | Effect::DevicesPane(_)
         | Effect::AgentTabs { .. }
         | Effect::SubscribeChat { .. }
         | Effect::UnsubscribeChat
