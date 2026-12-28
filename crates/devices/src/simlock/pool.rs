@@ -54,7 +54,7 @@ enum Held {
     },
     Leased {
         id: String,
-        host: DeviceHost,
+        host: Box<DeviceHost>,
         /// What `host` calls the device.
         device: HostDeviceId,
         _renewing: AbortOnDrop,
@@ -107,8 +107,9 @@ impl Pool {
 
     pub(crate) fn status(&self) -> PoolStatus {
         let state = self.lock();
-        let leased = state.held.iter().filter_map(|(device, held)| {
-            matches!(held, Held::Leased { .. }).then(|| device.model.clone())
+        let leased = state.held.iter().filter_map(|(device, held)| match held {
+            Held::Leased { .. } => Some(device.model.clone()),
+            Held::Asking { .. } => None,
         });
         let mut leased: Vec<String> = leased.collect();
         leased.sort();
@@ -336,7 +337,7 @@ impl Pool {
         state.failures.remove(&device);
         let held = Held::Leased {
             id,
-            host: DeviceHost::leased(described, Arc::new(runner)),
+            host: Box::new(DeviceHost::leased(described, Arc::new(runner))),
             device: inner,
             _renewing: AbortOnDrop(renewing.abort_handle()),
         };
@@ -376,7 +377,7 @@ impl Pool {
     pub(crate) fn leased(&self, device: &PoolDevice) -> Result<(DeviceHost, HostDeviceId), Error> {
         let running = self.running(device)?;
         match self.lock().held.get(device) {
-            Some(Held::Leased { host, device, .. }) => Ok((host.clone(), device.clone())),
+            Some(Held::Leased { host, device, .. }) => Ok((host.as_ref().clone(), device.clone())),
             _ => Err(Error::Starting(running.name)),
         }
     }
