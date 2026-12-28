@@ -329,6 +329,27 @@ fn init_logging(dir: &Path, keep: usize) -> Option<tracing_appender::non_blockin
     }
 }
 
+/// Log each panic, in place of the default message on stderr (logs go there too). A panic in a
+/// request or a job ends only that task, so without this nothing in the log file says why a call
+/// was never answered. `RUST_BACKTRACE=1` adds the backtrace.
+fn log_panics() {
+    std::panic::set_hook(Box::new(|panic| {
+        let message = panic.payload_as_str().unwrap_or("(no message)");
+        let location = panic.location().map(ToString::to_string);
+        let thread = std::thread::current();
+        let backtrace = std::backtrace::Backtrace::capture();
+        let backtrace = (backtrace.status() == std::backtrace::BacktraceStatus::Captured)
+            .then(|| backtrace.to_string());
+        tracing::error!(
+            panic = message,
+            location = location.as_deref(),
+            thread = thread.name(),
+            backtrace,
+            "panicked"
+        );
+    }));
+}
+
 /// Install the SIGTERM and SIGINT handlers now, and return a future that resolves when one
 /// arrives (SIGTERM is what `launchd` and `ot daemon stop` fallbacks send). Installing is separate
 /// from waiting so it can finish before the ready line: a signal sent after that line is then
@@ -397,6 +418,7 @@ fn main() -> anyhow::Result<()> {
         .take()
         .unwrap_or_else(|| db.with_file_name("logs"));
     let _log_guard = init_logging(&log_dir, args.log_files);
+    log_panics();
 
     let home = path_env::home();
     let path = if args.resolve_path {
@@ -641,4 +663,36 @@ async fn run(
         owned.remove_if_ours();
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_panic_is_written_to_the_log_file_with_where_it_happened() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let guard = init_logging(dir.path(), 1).context("the log file opens")?;
+        log_panics();
+        let task = std::thread::Builder::new()
+            .name("a-request".to_owned())
+            .spawn(|| panic!("no provider for {}", "tls"))?;
+        assert!(task.join().is_err());
+        // Dropping it flushes the file.
+        drop(guard);
+        let mut log = String::new();
+        for file in std::fs::read_dir(dir.path())? {
+            log.push_str(&std::fs::read_to_string(file?.path())?);
+        }
+        for part in [
+            "ERROR",
+            "panicked",
+            "no provider for tls",
+            "main.rs:",
+            "a-request",
+        ] {
+            assert!(log.contains(part), "{part:?} is missing from {log:?}");
+        }
+        Ok(())
+    }
 }

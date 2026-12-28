@@ -479,7 +479,7 @@ impl Terminals {
                 generation,
                 failure,
             } => {
-                if generation == self.list_generation && !failure.is_unreachable() {
+                if generation == self.list_generation && !failure.is_unanswered() {
                     // Not the connection: try the stream again.
                     self.list_generation += 1;
                     vec![Effect::SubscribeTerminals {

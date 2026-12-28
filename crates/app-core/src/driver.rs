@@ -510,6 +510,8 @@ struct Shared<K: Connector> {
     outbox: Arc<Outbox>,
     queue_send: Mutex<Option<AbortHandle>>,
     reconnecting: AtomicBool,
+    /// A timed-out call has the daemon being asked whether it still answers.
+    checking: AtomicBool,
     /// The daemon is starting: the connection is tried every `STARTING_RETRY`, not backed off.
     /// `retry_now` ends the wait in hand when that begins.
     retry_fast: AtomicBool,
@@ -665,6 +667,29 @@ impl<K: Connector> Shared<K> {
         });
     }
 
+    /// A call timed out: go offline for `reason` only if the daemon does not answer a ping
+    /// either. One check at a time answers for every call that times out meanwhile.
+    fn check_connection(self: &Arc<Self>, reason: String) {
+        let Some(client) = self.client() else { return };
+        if self.checking.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let shared = Arc::clone(self);
+        tokio::spawn(async move {
+            let answers = still_answers(&*client, PING_TIMEOUT).await;
+            shared.checking.store(false, Ordering::SeqCst);
+            // A connection replaced meanwhile is not the one that was asked.
+            let current = shared
+                .client()
+                .is_some_and(|now| Arc::ptr_eq(&now, &client));
+            if !answers && current {
+                shared
+                    .out
+                    .send(Event::Connection(ConnectionEvent::Lost { reason }));
+            }
+        });
+    }
+
     /// Log a dictation session, append it to the usage file and tell the app. The record holds
     /// no transcript text, so nothing here can leak it.
     fn record_dictation(self: &Arc<Self>, record: DictationRecord) {
@@ -760,6 +785,7 @@ impl<K: Connector> Shared<K> {
                 *lock(&self.client) = None;
                 self.reconnect();
             }
+            Effect::CheckConnection { reason } => self.check_connection(reason),
             Effect::RetryPace { fast } => {
                 self.retry_fast.store(fast, Ordering::SeqCst);
                 if fast {
@@ -850,11 +876,7 @@ impl<K: Connector> Shared<K> {
                 let handle = tokio::spawn(async move {
                     match client.subscribe_clone(job_id).await {
                         Err(failure) => {
-                            if failure.is_unreachable() {
-                                out.send(Event::Connection(ConnectionEvent::Lost {
-                                    reason: failure.message.clone(),
-                                }));
-                            }
+                            out.unanswered(&failure);
                             out.send(Event::AddRepository(
                                 add_repository::Event::CloneStreamFailed { job_id, failure },
                             ));
@@ -882,11 +904,7 @@ impl<K: Connector> Shared<K> {
                 let handle = tokio::spawn(async move {
                     match client.subscribe_model_fetch().await {
                         Err(failure) => {
-                            if failure.is_unreachable() {
-                                out.send(Event::Connection(ConnectionEvent::Lost {
-                                    reason: failure.message.clone(),
-                                }));
-                            }
+                            out.unanswered(&failure);
                             out.send(Event::Model(model_fetch::Event::StreamFailed(
                                 failure.display(),
                             )));
@@ -909,11 +927,7 @@ impl<K: Connector> Shared<K> {
                 let handle = tokio::spawn(async move {
                     match client.subscribe_updates().await {
                         Err(failure) => {
-                            if failure.is_unreachable() {
-                                out.send(Event::Connection(ConnectionEvent::Lost {
-                                    reason: failure.message.clone(),
-                                }));
-                            }
+                            out.unanswered(&failure);
                         }
                         Ok(mut statuses) => {
                             while let Some(status) = statuses.recv().await {
@@ -1182,11 +1196,7 @@ impl<K: Connector> Shared<K> {
                     }
                     match client.subscribe_chat_list(view).await {
                         Err(failure) => {
-                            if failure.is_unreachable() {
-                                out.send(Event::Connection(ConnectionEvent::Lost {
-                                    reason: failure.message.clone(),
-                                }));
-                            }
+                            out.unanswered(&failure);
                             out.send(Event::ChatList(chat_list::Event::SubscribeFailed {
                                 generation,
                                 failure,
@@ -1219,11 +1229,7 @@ impl<K: Connector> Shared<K> {
                     }
                     match client.subscribe_schedule_list().await {
                         Err(failure) => {
-                            if failure.is_unreachable() {
-                                out.send(Event::Connection(ConnectionEvent::Lost {
-                                    reason: failure.message.clone(),
-                                }));
-                            }
+                            out.unanswered(&failure);
                             out.send(Event::Scheduled(scheduled::Event::SubscribeFailed {
                                 generation,
                                 failure,
@@ -1258,11 +1264,7 @@ impl<K: Connector> Shared<K> {
                     }
                     match client.subscribe_terminals().await {
                         Err(failure) => {
-                            if failure.is_unreachable() {
-                                out.send(Event::Connection(ConnectionEvent::Lost {
-                                    reason: failure.message.clone(),
-                                }));
-                            }
+                            out.unanswered(&failure);
                             out.send(Event::Terminal(terminal::Event::SubscribeFailed {
                                 generation,
                                 failure,
@@ -1299,11 +1301,7 @@ impl<K: Connector> Shared<K> {
                     tracing::debug!(target: "ot_timing", hop = "effect.output.subscribed");
                     match subscribed {
                         Err(failure) => {
-                            if failure.is_unreachable() {
-                                out.send(Event::Connection(ConnectionEvent::Lost {
-                                    reason: failure.message.clone(),
-                                }));
-                            }
+                            out.unanswered(&failure);
                             out.send(Event::Terminal(terminal::Event::OutputFailed {
                                 terminal_id,
                                 generation,
@@ -1352,11 +1350,7 @@ impl<K: Connector> Shared<K> {
                     }
                     match client.subscribe_chat(chat_id, since).await {
                         Err(failure) => {
-                            if failure.is_unreachable() {
-                                out.send(Event::Connection(ConnectionEvent::Lost {
-                                    reason: failure.message.clone(),
-                                }));
-                            }
+                            out.unanswered(&failure);
                             out.send(Event::Conversation(conversation::Event::StreamFailed {
                                 generation,
                                 failure,
@@ -2584,6 +2578,18 @@ const ENVIRONMENT_REFRESH: Duration = Duration::from_secs(15);
 /// How long changes are gathered into one read.
 const ENVIRONMENT_PAUSE: Duration = Duration::from_millis(150);
 
+/// How long the daemon may take to answer a ping before the connection counts as lost.
+const PING_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Whether the daemon answers a ping within `wait`. A refusal is an answer.
+async fn still_answers<C: AppClient>(client: &C, wait: Duration) -> bool {
+    match tokio::time::timeout(wait, client.ping()).await {
+        Ok(Ok(())) => true,
+        Ok(Err(failure)) => !failure.is_unanswered(),
+        Err(_) => false,
+    }
+}
+
 async fn follow_routes<K: Connector>(shared: Weak<Shared<K>>, every: Duration) {
     let mut tick = tokio::time::interval_at(tokio::time::Instant::now() + every, every);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -2888,6 +2894,7 @@ async fn run<K: Connector>(
         outbox,
         queue_send: Mutex::new(None),
         reconnecting: AtomicBool::new(false),
+        checking: AtomicBool::new(false),
         retry_fast: AtomicBool::new(false),
         retry_now: Notify::new(),
         commander_prefs: Mutex::new(None),
@@ -3199,6 +3206,20 @@ mod tests {
         assert!(gate.grew("a", t0 + ms(500)));
         // Terminals are gated apart.
         assert!(gate.grew("b", t0 + ms(500)));
+    }
+
+    #[tokio::test]
+    async fn a_daemon_that_refuses_a_ping_still_answers_and_a_silent_one_does_not() {
+        use crate::client::FailureKind;
+        let daemon = crate::memory::MemoryDaemon::new(Demo::default());
+        let wait = Duration::from_secs(5);
+        assert!(still_answers(&daemon, wait).await);
+        daemon.set_ping_failure(Some(FailureKind::Forbidden));
+        assert!(still_answers(&daemon, wait).await, "a refusal is an answer");
+        daemon.set_ping_failure(Some(FailureKind::TimedOut));
+        assert!(!still_answers(&daemon, wait).await);
+        daemon.set_ping_failure(Some(FailureKind::Unreachable));
+        assert!(!still_answers(&daemon, wait).await);
     }
 
     #[test]

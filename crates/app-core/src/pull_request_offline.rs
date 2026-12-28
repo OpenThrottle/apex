@@ -210,8 +210,8 @@ pub(crate) async fn send<C: AppClient>(client: &C, entries: Vec<QueuedWrite>, ou
             .pull_request_detail(entry.repository_id, entry.number)
             .await
         {
-            Err(failure) if failure.is_unreachable() => {
-                out.failed(&failure);
+            Err(failure) if failure.is_unanswered() => {
+                out.unanswered(&failure);
                 lost = true;
                 break;
             }
@@ -226,8 +226,8 @@ pub(crate) async fn send<C: AppClient>(client: &C, entries: Vec<QueuedWrite>, ou
                     .await
                 {
                     Ok(()) => Outcome::Sent,
-                    Err(failure) if failure.is_unreachable() => {
-                        out.failed(&failure);
+                    Err(failure) if failure.is_unanswered() => {
+                        out.unanswered(&failure);
                         lost = true;
                         break;
                     }

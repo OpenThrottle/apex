@@ -1138,6 +1138,11 @@ pub enum Effect {
     },
     /// Drop the connection and keep trying to make a new one.
     Reconnect,
+    /// A call timed out: ask the daemon whether it still answers, and send
+    /// `ConnectionEvent::Lost` with `reason` only when it does not.
+    CheckConnection {
+        reason: String,
+    },
     /// How often the connection is tried from now on: every
     /// [`STARTING_RETRY`](crate::connection::STARTING_RETRY) while the daemon is starting
     /// (`fast`, and the next try is now), else the usual backoff.

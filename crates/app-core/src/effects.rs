@@ -218,9 +218,25 @@ impl Out {
         self.send(Event::Settings(settings::Event::HostDevices(event)));
     }
 
-    /// An unreachable daemon is the connection's business, not the screen's.
+    /// An unreachable daemon is the connection's business, not the screen's. A call that timed
+    /// out is both: the screen says so, and the connection is checked.
     pub(crate) fn failed(&self, failure: &ClientFailure) {
-        if failure.is_unreachable() {
+        let reason = failure.message.clone();
+        match failure.kind {
+            FailureKind::Unreachable => {
+                self.send(Event::Connection(ConnectionEvent::Lost { reason }));
+            }
+            FailureKind::TimedOut => {
+                self.send(Event::Connection(ConnectionEvent::TimedOut { reason }));
+            }
+            _ => {}
+        }
+    }
+
+    /// [`Self::failed`] for a stream or a queue of writes: with no answer, only a new connection
+    /// starts the stream again or resends what waits, so a timeout counts as a lost one.
+    pub(crate) fn unanswered(&self, failure: &ClientFailure) {
+        if failure.is_unanswered() {
             self.send(Event::Connection(ConnectionEvent::Lost {
                 reason: failure.message.clone(),
             }));
@@ -5584,6 +5600,7 @@ pub(crate) async fn perform<C: AppClient>(
         | Effect::OpenUrl { .. }
         | Effect::OpenInPreviousBrowser { .. }
         | Effect::Reconnect
+        | Effect::CheckConnection { .. }
         | Effect::TestConnection
         | Effect::ForwardPort { .. }
         | Effect::StopForward { .. }
@@ -5776,7 +5793,7 @@ async fn restore_chats<C: AppClient>(
             match answer {
                 Ok(chat) => restored = Some(chat),
                 Err(err) => {
-                    if err.is_unreachable() {
+                    if err.is_unanswered() {
                         out.failed(&err);
                         lost = Some(err.clone());
                     }
