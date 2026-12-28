@@ -123,11 +123,11 @@ pub use ot_api::{
     HostDeviceControls, HostDeviceElement, HostDeviceHelper, HostDeviceHelperState,
     HostDeviceHelperStatus, HostDeviceInput, HostDeviceInspection, HostDeviceKind,
     HostDeviceKindStatus, HostDeviceModifiers, HostDeviceOutcome, HostDevicePermission,
-    HostDeviceReply, HostDeviceRequirement, HostDeviceRotation, HostDeviceScreenshot,
-    HostDeviceSetting, HostDeviceSize, HostDeviceSource, HostDeviceSourceCheck,
-    HostDeviceSourceState, HostDeviceState, HostDeviceStream, HostDeviceTab, HostDeviceTabs,
-    HostDeviceTool, HostDeviceToolState, HostDeviceToolVersion, HostDeviceTouch,
-    HostDeviceVersions, HostDevicesStatus, host_of_device,
+    HostDevicePool, HostDevicePoolState, HostDeviceReply, HostDeviceRequirement,
+    HostDeviceRotation, HostDeviceScreenshot, HostDeviceSetting, HostDeviceSize, HostDeviceSource,
+    HostDeviceSourceCheck, HostDeviceSourceState, HostDeviceState, HostDeviceStream, HostDeviceTab,
+    HostDeviceTabs, HostDeviceTool, HostDeviceToolState, HostDeviceToolVersion, HostDeviceTouch,
+    HostDeviceVersions, HostDevicesStatus, host_of_device, pool_of_device,
 };
 pub use ot_api::{Environment, SshStep, SshTest, clean_name};
 pub use ot_api::{

@@ -1076,3 +1076,177 @@ fn leaving_the_thread_ends_what_it_followed() {
     assert_eq!(next, [Command::Unstream, Command::UnsubscribeTabs]);
     assert_eq!(floats(&pane), None);
 }
+
+const POOLED: &str = "pool:pool.example.com/ios/26.4/iPhone+17+Pro";
+
+fn pooled(state: HostDeviceState) -> HostDevice {
+    HostDevice {
+        name: "iPhone 17 Pro".to_owned(),
+        ..device(POOLED, state)
+    }
+}
+
+/// A pane that shows the screen of a leased device.
+fn leased() -> (DevicesPaneModel, ChatId) {
+    let (mut pane, chat, _) = shown(&[]);
+    pane.update(Event::Listed(vec![pooled(HostDeviceState::Booted)]));
+    let device_id = POOLED.to_owned();
+    let commands = input(&mut pane, Input::Pick { device_id });
+    assert_eq!(streamed(&commands), Some(POOLED));
+    frame(&mut pane, 200, 400);
+    (pane, chat)
+}
+
+fn stops(commands: &[Command]) -> bool {
+    let stop = Command::Stop {
+        device_id: POOLED.to_owned(),
+    };
+    commands.contains(&stop)
+}
+
+#[test]
+fn opening_a_pool_device_leases_it_and_names_the_pool() {
+    let (mut pane, _, _) = shown(&[]);
+    pane.update(Event::Listed(vec![
+        pooled(HostDeviceState::Shutdown),
+        device(PRO, HostDeviceState::Shutdown),
+    ]));
+    let picker = pane.view().picker.expect("the list");
+    let [row, local] = picker.groups[0].devices.as_slice() else {
+        panic!("{picker:?}");
+    };
+    assert_eq!(row.detail, "iOS 27.3 · pool.example.com");
+    assert_eq!(row.state_label, "Available");
+    assert_eq!(row.action_label, "Lease");
+    assert_eq!(local.action_label, "Start");
+
+    let device_id = POOLED.to_owned();
+    let commands = input(&mut pane, Input::Pick { device_id });
+    let start = Command::Start {
+        device_id: POOLED.to_owned(),
+    };
+    assert!(commands.contains(&start), "{commands:?}");
+    let view = pane.view();
+    assert_eq!(view.tabs[0].title, "iPhone 17 Pro · pool.example.com");
+    let stage = view.stage.expect("no screen yet").message;
+    assert!(stage.starts_with("Leasing iPhone 17 Pro from pool.example.com"));
+
+    let commands = pane.update(Event::Started(pooled(HostDeviceState::Booting)));
+    assert_eq!(streamed(&commands), Some(POOLED));
+}
+
+#[test]
+fn a_pool_device_takes_touches_and_has_its_whole_toolbar_disabled() {
+    let (mut pane, _) = leased();
+    let view = pane.view();
+    assert_eq!(view.toolbar.len(), DeviceTool::ALL.len());
+    for tool in &view.toolbar {
+        assert!(!tool.enabled && tool.tip.contains("pool"), "{tool:?}");
+    }
+    for tool in DeviceTool::ALL {
+        assert!(press(&mut pane, tool).is_empty(), "{tool:?}");
+    }
+    assert_eq!(pane.view().drawer, None);
+    assert_eq!(pane.view().notice, None, "it is no machine over SSH");
+    let down = Input::Pointer {
+        phase: HostDeviceTouch::Down,
+        x: 224.0,
+        y: 324.0,
+    };
+    assert!(matches!(
+        input(&mut pane, down).as_slice(),
+        [Command::Input { device_id, .. }] if device_id == POOLED
+    ));
+
+    // The Tools drawer of another device does not follow to it, and asks it nothing.
+    let (mut pane, chat, _) = shown(&[PHONE, POOLED]);
+    frame(&mut pane, 200, 400);
+    press(&mut pane, DeviceTool::Tools);
+    assert!(pane.view().drawer.is_some());
+    let device_id = POOLED.to_owned();
+    input(&mut pane, Input::SelectTab { device_id });
+    let mut selected = tabs(chat, &[PHONE, POOLED]);
+    selected.tabs[0].selected = false;
+    selected.tabs[1].selected = true;
+    pane.update(Event::TabsChanged(selected));
+    let frame = HostDeviceStream::Frame {
+        data: "jpeg".to_owned(),
+        width: 200,
+        height: 400,
+        timestamp: 0.0,
+    };
+    assert!(item(&mut pane, frame).is_empty());
+    assert_eq!(pane.view().drawer, None);
+}
+
+#[test]
+fn returning_a_device_asks_first_and_closes_its_tab_once_it_is_back() {
+    let (mut pane, chat) = leased();
+    let label = pane.view().tabs[0].return_label.clone();
+    assert_eq!(label.as_deref(), Some("Return device to the pool"));
+    let give_back = || Input::ReturnDevice {
+        device_id: POOLED.to_owned(),
+    };
+    assert!(input(&mut pane, give_back()).is_empty());
+    let asked = pane.view().confirm.expect("asks");
+    assert!(asked.message.contains("wipes"), "{asked:?}");
+    input(&mut pane, Input::CancelPowerOff);
+    assert_eq!(pane.view().confirm, None);
+
+    input(&mut pane, give_back());
+    assert!(stops(&input(&mut pane, Input::ConfirmPowerOff)));
+    assert_eq!(pane.view().tabs[0].return_label, None, "under way");
+    let commands = pane.update(Event::Stopped {
+        device_id: POOLED.to_owned(),
+    });
+    let close = Command::CloseTab {
+        chat_id: chat,
+        device_id: POOLED.to_owned(),
+    };
+    assert!(commands.contains(&close), "{commands:?}");
+    let view = pane.view();
+    assert!(view.tabs.is_empty());
+    assert_eq!(view.kept, None);
+
+    // A return that fails leaves the tab.
+    let (mut pane, _) = leased();
+    input(&mut pane, give_back());
+    input(&mut pane, Input::ConfirmPowerOff);
+    pane.update(Event::StopFailed {
+        device_id: POOLED.to_owned(),
+        message: "the gateway does not answer".to_owned(),
+    });
+    assert_eq!(pane.view().tabs.len(), 1);
+    assert!(pane.view().tabs[0].return_label.is_some());
+
+    // A paired phone neither leases nor returns.
+    pane.set_read_only(true);
+    assert_eq!(pane.view().tabs[0].return_label, None);
+    assert!(input(&mut pane, give_back()).is_empty());
+    assert_eq!(pane.view().confirm, None);
+}
+
+#[test]
+fn closing_the_tab_of_a_leased_device_says_that_it_stays_leased() {
+    let close = |id: &str| Input::CloseTab {
+        device_id: id.to_owned(),
+    };
+    let (mut pane, _) = leased();
+    let commands = input(&mut pane, close(POOLED));
+    assert!(!stops(&commands), "{commands:?}");
+    let kept = pane.view().kept.expect("says so");
+    assert!(kept.message.contains("stays leased from pool.example.com"));
+    input(&mut pane, Input::DismissKept);
+    assert_eq!(pane.view().kept, None);
+
+    let (mut pane, _) = leased();
+    input(&mut pane, close(POOLED));
+    let device_id = pane.view().kept.expect("says so").device_id;
+    assert!(stops(&input(&mut pane, Input::ReturnDevice { device_id })));
+    assert_eq!(pane.view().kept, None);
+
+    // One of this machine goes on as before.
+    let (mut pane, _, _) = shown(&[PHONE]);
+    input(&mut pane, close(PHONE));
+    assert_eq!(pane.view().kept, None);
+}

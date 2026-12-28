@@ -53,6 +53,7 @@ impl ScopedPage {
             | SettingKey::BrowserRecordingFrameRate
             | SettingKey::BrowserRecordingShowInput
             | SettingKey::DevicesAgentsAllowed
+            | SettingKey::DevicesSimlockEnabled
             | SettingKey::AttachmentsLocation
             | SettingKey::TerminalShell
             | SettingKey::TerminalShellArgs

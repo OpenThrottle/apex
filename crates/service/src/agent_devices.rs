@@ -362,7 +362,7 @@ impl Service {
         let host = self.config.devices.clone();
         let deadline = tokio::time::Instant::now() + ATTACH_LIMIT;
         let running = match host.running(id).await {
-            Err(Error::NotRunning(_) | Error::Boot(..)) => None,
+            Err(Error::NotRunning(_) | Error::NotLeased(_) | Error::Boot(..)) => None,
             other => Some(other.map_err(device_error)?),
         };
         let was_off = running.is_none();

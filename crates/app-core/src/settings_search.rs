@@ -388,6 +388,17 @@ const INDEX: &[Indexed] = &[
         "Over Wi-Fi",
         "Wireless debugging with adb pair and adb connect.",
     ),
+    card(
+        P::Devices,
+        "Device pools",
+        "Lease simulators and emulators from a Simlock pool (alpha).",
+    ),
+    row(
+        P::Devices,
+        "Device pools",
+        "Simlock device hosts",
+        "Use a Simlock gateway's devices, with its HTTPS address and an agent token.",
+    ),
     // Connected agents
     card(
         P::ConnectedAgents,

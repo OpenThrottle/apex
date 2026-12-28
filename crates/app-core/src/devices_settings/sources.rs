@@ -123,7 +123,7 @@ pub(super) struct DeviceSources {
     error: Option<String>,
 }
 
-fn message(failure: &ClientFailure) -> String {
+pub(super) fn message(failure: &ClientFailure) -> String {
     let said = failure.display();
     said.unwrap_or_else(|| "The daemon could not be reached.".to_owned())
 }

@@ -16,8 +16,8 @@
 
 use dioxus::prelude::*;
 use ot_app_core::devices_pane::{
-    DeviceConfirmView, DeviceFloatInput, DeviceNoticeView, DevicePickerView, DeviceTiltView,
-    DeviceTool, DeviceToolView, DevicesArea, DevicesPaneInput, DevicesPaneView,
+    DeviceConfirmView, DeviceFloatInput, DeviceKeptView, DeviceNoticeView, DevicePickerView,
+    DeviceTiltView, DeviceTool, DeviceToolView, DevicesArea, DevicesPaneInput, DevicesPaneView,
     HostDeviceModifiers, HostDeviceTouch,
 };
 use ot_app_core::devices_settings::{DevicesSettingsInput, DevicesSetupView};
@@ -259,6 +259,8 @@ fn pane_input(chat_id: String) -> impl FnMut(DevicesPaneInput) + 'static {
 #[component]
 pub(crate) fn DevicesPane(view: DevicesPaneView, chat_id: String) -> Element {
     let pane = use_callback(pane_input(chat_id.clone()));
+    // A tab's right-click menu: the tab, and where the pointer was.
+    let mut tab_menu = use_signal(|| None::<(String, f64, f64)>);
     rsx! {
         section { class: "devices-pane", aria_label: "Devices",
             div { class: "bp-tabs", role: "tablist", aria_label: "Open devices",
@@ -274,6 +276,14 @@ pub(crate) fn DevicesPane(view: DevicesPaneView, chat_id: String) -> Element {
                             let device_id = tab.id.clone();
                             move |_| pane.call(DevicesPaneInput::SelectTab { device_id: device_id.clone() })
                         },
+                        oncontextmenu: {
+                            let device_id = tab.id.clone();
+                            move |event: MouseEvent| {
+                                event.prevent_default();
+                                let at = event.client_coordinates();
+                                tab_menu.set(Some((device_id.clone(), at.x, at.y)));
+                            }
+                        },
                         span { class: if tab.connecting { "bp-tab-icon loading" } else { "bp-tab-icon" },
                             Icon { d: ICON_DEVICE }
                         }
@@ -282,7 +292,7 @@ pub(crate) fn DevicesPane(view: DevicesPaneView, chat_id: String) -> Element {
                             class: "bp-tab-close",
                             tabindex: "-1",
                             aria_label: "Close {tab.title}",
-                            "data-tip": "Close tab. The device keeps running.",
+                            "data-tip": "{tab.close_tip}",
                             onclick: {
                                 let device_id = tab.id.clone();
                                 move |event: MouseEvent| {
@@ -291,6 +301,22 @@ pub(crate) fn DevicesPane(view: DevicesPaneView, chat_id: String) -> Element {
                                 }
                             },
                             Icon { d: ICON_CLOSE }
+                        }
+                    }
+                }
+                if let Some((device_id, x, y)) = tab_menu()
+                    && let Some(tab) = view.tabs.iter().find(|tab| tab.id == device_id)
+                {
+                    crate::open_in_tab::ContextMenu {
+                        key: "{x},{y}",
+                        x,
+                        y,
+                        on_close: move |()| tab_menu.set(None),
+                        TabMenuItems {
+                            device_id,
+                            return_label: tab.return_label.clone(),
+                            pane,
+                            on_done: move |()| tab_menu.set(None),
                         }
                     }
                 }
@@ -323,6 +349,9 @@ pub(crate) fn DevicesPane(view: DevicesPaneView, chat_id: String) -> Element {
             }
             if let Some(notice) = view.notice.clone() {
                 Notice { view: notice, pane }
+            }
+            if let Some(kept) = view.kept.clone() {
+                Kept { view: kept, pane }
             }
             if let Some(error) = view.error.clone() {
                 div { class: "banner bp-banner {tone(Tone::Danger)}", role: "alert",
@@ -520,7 +549,66 @@ fn Notice(view: DeviceNoticeView, pane: Callback<DevicesPaneInput>) -> Element {
     }
 }
 
-/// Asks before the device is shut down.
+/// A tab's right-click menu: Return device to the pool for a leased one, and Close Tab.
+#[component]
+fn TabMenuItems(
+    device_id: String,
+    return_label: Option<String>,
+    pane: Callback<DevicesPaneInput>,
+    on_done: EventHandler<()>,
+) -> Element {
+    let returned = device_id.clone();
+    let returns = return_label.is_some();
+    rsx! {
+        if let Some(label) = return_label {
+            button {
+                role: "menuitem",
+                "data-item": "return-device",
+                onclick: move |_| {
+                    on_done.call(());
+                    pane.call(DevicesPaneInput::ReturnDevice { device_id: returned.clone() });
+                },
+                span { class: "menu-label", "{label}" }
+            }
+        }
+        button {
+            role: "menuitem",
+            class: if returns { "menu-sep-above" } else { "" },
+            onclick: move |_| {
+                on_done.call(());
+                pane.call(DevicesPaneInput::CloseTab { device_id: device_id.clone() });
+            },
+            span { class: "menu-label", "Close Tab" }
+        }
+    }
+}
+
+/// The device whose tab was closed stays leased from its pool.
+#[component]
+fn Kept(view: DeviceKeptView, pane: Callback<DevicesPaneInput>) -> Element {
+    let device_id = view.device_id.clone();
+    rsx! {
+        div { class: "banner bp-banner dp-kept", role: "status",
+            span { class: "bp-banner-text", "{view.message}" }
+            if let Some(label) = &view.return_label {
+                button {
+                    class: "btn",
+                    "data-answer": "return",
+                    onclick: move |_| pane.call(DevicesPaneInput::ReturnDevice { device_id: device_id.clone() }),
+                    "{label}"
+                }
+            }
+            button {
+                class: "btn",
+                "data-answer": "dismiss",
+                onclick: move |_| pane.call(DevicesPaneInput::DismissKept),
+                "{view.dismiss_label}"
+            }
+        }
+    }
+}
+
+/// Asks before the device is shut down, or returned to its pool.
 #[component]
 fn Confirm(view: DeviceConfirmView, pane: Callback<DevicesPaneInput>) -> Element {
     rsx! {

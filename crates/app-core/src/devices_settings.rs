@@ -8,9 +8,10 @@
 //! [`DevicesSettingsView::setup`], the question whether agents may use devices. Either answer writes
 //! the setting, and a setting that was ever written is not asked about again, on any client.
 //!
-//! The machines whose devices are used over SSH are [`sources`], and the versions of the tools and helpers on
-//! all of them [`versions`].
+//! The machines whose devices are used over SSH are [`sources`], the versions of the tools and helpers on
+//! all of them [`versions`], and the Simlock pools whose devices are leased [`pools`].
 
+pub(crate) mod pools;
 mod sources;
 mod versions;
 
@@ -23,6 +24,10 @@ use crate::client::ClientFailure;
 use crate::common::{OFFLINE_REASON, Tone};
 use crate::effect::Effect;
 
+use pools::DevicePools;
+pub use pools::{
+    DevicePoolRowView, DevicePoolToken, DevicePoolsEvent, DevicePoolsInput, DevicePoolsView,
+};
 use sources::DeviceSources;
 pub use sources::{
     DeviceSourceCheckView, DeviceSourceRowView, DeviceSourceTestView, DeviceSourcesEvent,
@@ -61,6 +66,8 @@ pub enum DevicesSettingsInput {
     Sources { input: DeviceSourcesInput },
     /// Something done about the versions.
     Versions { input: DeviceVersionsInput },
+    /// Something done about the Simlock pools.
+    Pools { input: DevicePoolsInput },
 }
 
 /// What can happen to the page.
@@ -75,6 +82,7 @@ pub enum Event {
     AllowedWriteFailed(ClientFailure),
     Sources(DeviceSourcesEvent),
     Versions(DeviceVersionsEvent),
+    Pools(DevicePoolsEvent),
 }
 
 /// A kind of device and whether it can be used.
@@ -123,6 +131,7 @@ pub struct DevicesSettingsView {
     pub wireless_description: String,
     pub sources: DeviceSourcesView,
     pub versions: DeviceVersionsView,
+    pub pools: DevicePoolsView,
     /// What a Devices pane asks, until it is answered once.
     pub setup: Option<DevicesSetupView>,
     pub error: Option<String>,
@@ -143,6 +152,7 @@ pub struct DevicesSettings {
     pane_shown: bool,
     sources: DeviceSources,
     versions: DeviceVersions,
+    pools: DevicePools,
     status_error: Option<String>,
     setting_error: Option<String>,
 }
@@ -160,6 +170,7 @@ impl DevicesSettings {
             self.writing = None;
             self.sources.disconnected();
             self.versions.disconnected();
+            self.pools.disconnected();
         }
     }
 
@@ -193,6 +204,7 @@ impl DevicesSettings {
                 let mut effects = self.open();
                 if self.online {
                     effects.extend(self.sources.load());
+                    effects.extend(self.pools.load());
                     // To pick from when adding a machine, which only this machine's client does.
                     if !self.read_only {
                         effects.push(Effect::LoadSshAliases);
@@ -204,6 +216,7 @@ impl DevicesSettings {
                 let mut effects = self.check();
                 if self.online {
                     effects.extend(self.sources.load());
+                    effects.extend(self.pools.load());
                 }
                 effects
             }
@@ -215,6 +228,10 @@ impl DevicesSettings {
                 self.versions.input(input, self.online, self.read_only)
             }
             Event::Versions(event) => self.versions.update(event),
+            Event::Input(DevicesSettingsInput::Pools { input }) => {
+                self.pools.input(input, self.online && !self.read_only)
+            }
+            Event::Pools(event) => self.pools.update(event),
             Event::Input(DevicesSettingsInput::PaneShown) => {
                 self.pane_shown = true;
                 if self.status.is_none() || self.allowed.is_none() {
@@ -355,6 +372,7 @@ impl DevicesSettings {
                 .to_owned(),
             sources: self.sources.view(self.online, self.read_only),
             versions: self.versions.view(self.online, self.read_only),
+            pools: self.pools.view(self.online, self.read_only),
             setup: (self.pane_shown && unanswered && self.can_write()).then(|| DevicesSetupView {
                 heading: "Let agents use devices?".to_owned(),
                 message:
@@ -457,10 +475,15 @@ mod tests {
                 Effect::LoadDevicesStatus,
                 Effect::LoadAgentsUseDevices,
                 Effect::LoadDeviceSources,
+                Effect::LoadDevicePools,
                 Effect::LoadSshAliases,
             ]
         );
         page.update(Event::Sources(DeviceSourcesEvent::Loaded(Vec::new())));
+        page.update(Event::Pools(DevicePoolsEvent::Loaded {
+            on: false,
+            pools: Vec::new(),
+        }));
         assert!(
             page.view()
                 .kinds
@@ -528,7 +551,11 @@ mod tests {
         assert_eq!(page.to_fix(), rows[..2], "what a Devices pane repeats");
         assert_eq!(
             page.update(Event::Input(DevicesSettingsInput::CheckAgain)),
-            [Effect::LoadDevicesStatus, Effect::LoadDeviceSources]
+            [
+                Effect::LoadDevicesStatus,
+                Effect::LoadDeviceSources,
+                Effect::LoadDevicePools
+            ]
         );
     }
 

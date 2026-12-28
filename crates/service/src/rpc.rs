@@ -2049,6 +2049,22 @@ impl OtApiServer for Service {
         self.device_source_test_now(&target).await
     }
 
+    async fn devices_pools_list(&self) -> RpcResult<Vec<ot_api::HostDevicePool>> {
+        self.device_pools_now().await
+    }
+
+    async fn devices_pools_add(
+        &self,
+        url: String,
+        token: String,
+    ) -> RpcResult<ot_api::HostDevicePool> {
+        self.device_pool_add_now(&url, &token).await
+    }
+
+    async fn devices_pools_remove(&self, url: String) -> RpcResult<()> {
+        self.device_pool_remove_now(&url).await
+    }
+
     async fn devices_versions_check(&self) -> RpcResult<Vec<ot_api::HostDeviceVersions>> {
         Ok(self.device_versions_now().await)
     }

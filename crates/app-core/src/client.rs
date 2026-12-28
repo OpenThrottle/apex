@@ -1164,6 +1164,17 @@ pub trait AppClient: Send + Sync + 'static {
     ) -> impl Future<Output = Fallible<ot_client::HostDeviceSource>> + Send;
     /// `devices.sources.remove`.
     fn remove_device_source(&self, target: String) -> impl Future<Output = Fallible<()>> + Send;
+    /// `devices.pools.list`: the Simlock pools whose devices are leased.
+    fn device_pools(&self)
+    -> impl Future<Output = Fallible<Vec<ot_client::HostDevicePool>>> + Send;
+    /// `devices.pools.add`.
+    fn add_device_pool(
+        &self,
+        url: String,
+        token: crate::devices_settings::DevicePoolToken,
+    ) -> impl Future<Output = Fallible<ot_client::HostDevicePool>> + Send;
+    /// `devices.pools.remove`.
+    fn remove_device_pool(&self, url: String) -> impl Future<Output = Fallible<()>> + Send;
     /// `devices.versions.check`: the tools and helpers of every machine.
     fn device_versions(
         &self,
@@ -4091,6 +4102,26 @@ impl AppClient for ot_client::Client {
 
     async fn remove_device_source(&self, target: String) -> Fallible<()> {
         OtApiClient::devices_sources_remove(self, target)
+            .await
+            .map_err(failure)
+    }
+
+    async fn device_pools(&self) -> Fallible<Vec<ot_client::HostDevicePool>> {
+        OtApiClient::devices_pools_list(self).await.map_err(failure)
+    }
+
+    async fn add_device_pool(
+        &self,
+        url: String,
+        token: crate::devices_settings::DevicePoolToken,
+    ) -> Fallible<ot_client::HostDevicePool> {
+        OtApiClient::devices_pools_add(self, url, token.secret)
+            .await
+            .map_err(failure)
+    }
+
+    async fn remove_device_pool(&self, url: String) -> Fallible<()> {
+        OtApiClient::devices_pools_remove(self, url)
             .await
             .map_err(failure)
     }

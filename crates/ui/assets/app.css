@@ -1603,6 +1603,8 @@ input[type="checkbox"]:not(.ws-switch):focus-visible { outline: 2px solid var(--
 .ws-row[data-row="browser-profile-add"] { justify-content: flex-start; gap: var(--ot-space-sm); }
 .ws-row.disabled .ws-row-title, .ws-row.disabled .ws-row-desc { opacity: var(--ot-opacity-disabled); }
 .ws-inline { display: flex; align-items: center; gap: var(--ot-space-sm); }
+.device-pool-form { flex: none; width: calc(320px * var(--ot-text-scale)); max-width: 100%; display: flex; flex-direction: column; align-items: flex-end; gap: var(--ot-space-sm); }
+.device-pool-form .ws-input { width: 100%; }
 .ws-unit { color: var(--ot-color-text-muted); }
 .ws-input { box-sizing: border-box; flex: none; width: calc(240px * var(--ot-text-scale)); max-width: 100%; color: var(--ot-color-text); }
 .ws-input.ws-number { width: calc(64px * var(--ot-text-scale)); text-align: right; }
@@ -2486,9 +2488,9 @@ input[type="checkbox"]:not(.ws-switch):focus-visible { outline: 2px solid var(--
 .devices-pane:has(.bp-keys:focus) .dp-device { box-shadow: 0 0 0 var(--dp-bezel) color-mix(in srgb, black 80%, white), 0 0 0 calc(var(--dp-bezel) + 2px) var(--ot-color-tone-active); }
 /* Over the area, so that asking does not resize the device's stream. */
 /* Questions and notes, not alarms: a banner without a tone has no background of its own. */
-.dp-agent, .dp-notice, .dp-confirm { border: 1px solid var(--ot-color-border); background: var(--ot-color-surface-raised); color: var(--ot-color-text); }
-.dp-notice { flex-wrap: wrap; justify-content: flex-end; }
-.dp-notice .bp-banner-text { flex-basis: 100%; font-size: var(--ot-font-size-caption); }
+.dp-agent, .dp-notice, .dp-kept, .dp-confirm { border: 1px solid var(--ot-color-border); background: var(--ot-color-surface-raised); color: var(--ot-color-text); }
+.dp-notice, .dp-kept { flex-wrap: wrap; justify-content: flex-end; }
+.dp-notice .bp-banner-text, .dp-kept .bp-banner-text { flex-basis: 100%; font-size: var(--ot-font-size-caption); }
 .dp-notice code { overflow-wrap: anywhere; user-select: text; }
 .dp-confirm { position: absolute; top: var(--ot-space-sm); left: var(--ot-space-sm); right: var(--ot-space-sm); z-index: 1; border-radius: var(--ot-radius-md); }
 .dp-stage { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--ot-space-md); padding: var(--ot-space-lg); text-align: center; color: var(--ot-color-text-muted); }

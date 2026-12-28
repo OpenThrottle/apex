@@ -17,6 +17,7 @@ use crate::host::{DeviceHost, Error, Listing};
 use crate::remote::{Check, HelperSource, Reached, RemoteHost, hex};
 use crate::run::{Runner, SystemRunner};
 use crate::screen::Screen;
+use crate::simlock::{self, Pool, PoolAddress, PoolStatus, PoolToken, Transport};
 use crate::ssh::{SshRunner, system_ssh};
 
 /// How long a machine may take to say its versions: a client gives up on an answer after 60 s.
@@ -41,12 +42,16 @@ fn owner(data_dir: &Path) -> String {
     made
 }
 
-/// How machines are reached: what runs `ssh`, and the `ssh` to run.
+/// How to a gateway with a token.
+type Connect = dyn Fn(&PoolAddress, &PoolToken) -> Result<Arc<dyn Transport>, String> + Send + Sync;
+
+/// How machines and pools are reached: what runs `ssh`, and the `ssh` to run, and the way to a gateway.
 #[derive(Clone)]
 pub(crate) struct Link {
     pub(crate) runner: Arc<dyn Runner>,
     pub(crate) ssh: Arc<dyn Fn() -> Result<Ssh, SshError> + Send + Sync>,
     pub(crate) source: HelperSource,
+    pub(crate) pools: Arc<Connect>,
 }
 
 /// How a machine added over SSH stands.
@@ -61,13 +66,21 @@ pub struct Machine {
     pub updating: Option<String>,
 }
 
-/// This machine's devices and those of the machines added over SSH. Cheap to clone; every clone has the
+/// A device by what its host calls it.
+struct Placed {
+    host: DeviceHost,
+    device: HostDeviceId,
+}
+
+/// This machine's devices, those of the machines added over SSH and those of Simlock pools. Cheap to clone; every clone has the
 /// same machines.
 #[derive(Clone)]
 pub struct DeviceHosts {
     here: DeviceHost,
     /// In the order they were added.
     there: Arc<RwLock<Vec<Arc<RemoteHost>>>>,
+    /// The Simlock pools, in the order they were added.
+    pools: Arc<RwLock<Vec<Arc<Pool>>>>,
     link: Link,
 }
 
@@ -92,6 +105,7 @@ impl DeviceHosts {
                 runner: Arc::new(SystemRunner),
                 ssh: Arc::new(system_ssh),
                 source,
+                pools: Arc::new(simlock::connect),
             },
         )
     }
@@ -100,6 +114,7 @@ impl DeviceHosts {
         Self {
             here,
             there: Arc::default(),
+            pools: Arc::default(),
             link,
         }
     }
@@ -150,10 +165,68 @@ impl DeviceHosts {
         self.all().iter().map(machine).collect()
     }
 
-    /// Ask every machine for its devices, for a few seconds at most.
+    /// Ask every machine and pool for its devices, for a few seconds at most.
     pub async fn refresh(&self) {
-        let there = self.all();
-        join_all(there.iter().map(RemoteHost::refresh)).await;
+        let (there, pools) = (self.all(), self.all_pools());
+        tokio::join!(
+            join_all(there.iter().map(RemoteHost::refresh)),
+            join_all(pools.iter().map(Pool::refresh))
+        );
+    }
+
+    /// Ask the pools alone.
+    pub async fn refresh_pools(&self) {
+        let pools = self.all_pools();
+        join_all(pools.iter().map(Pool::refresh)).await;
+    }
+
+    fn all_pools(&self) -> Vec<Arc<Pool>> {
+        let pools = self.pools.read().unwrap_or_else(PoisonError::into_inner);
+        pools.clone()
+    }
+
+    fn pool(&self, name: &str) -> Result<Arc<Pool>, Error> {
+        let mut pools = self.all_pools().into_iter();
+        pools
+            .find(|pool| pool.name() == name)
+            .ok_or_else(|| Error::NoPool(name.to_owned()))
+    }
+
+    /// Lease devices from the pool at `address` too. Nothing is asked yet. One that is there already is
+    /// left as it is.
+    pub fn add_pool(&self, address: &PoolAddress, token: &PoolToken) -> Result<(), String> {
+        let pool = Pool::new(address, (self.link.pools)(address, token)?);
+        let mut pools = self.pools.write().unwrap_or_else(PoisonError::into_inner);
+        if !pools.iter().any(|known| known.name() == pool.name()) {
+            pools.push(pool);
+        }
+        Ok(())
+    }
+
+    /// Whether a gateway answers and takes the token, or why not.
+    pub async fn check_pool(&self, address: &PoolAddress, token: &PoolToken) -> Result<(), String> {
+        let transport = (self.link.pools)(address, token)?;
+        Pool::new(address, transport).check().await
+    }
+
+    /// Return everything that is leased from a pool. One that is not there has nothing.
+    pub async fn return_pool(&self, name: &str) -> Result<(), Error> {
+        match self.pool(name) {
+            Ok(pool) => pool.give_all_back().await,
+            Err(_) => Ok(()),
+        }
+    }
+
+    /// Forget a pool. What is leased from it is not renewed any more, so it runs out there.
+    pub fn remove_pool(&self, name: &str) {
+        let mut pools = self.pools.write().unwrap_or_else(PoisonError::into_inner);
+        pools.retain(|pool| pool.name() != name);
+    }
+
+    /// The pools, as they stood when they were asked last.
+    #[must_use]
+    pub fn pools(&self) -> Vec<PoolStatus> {
+        self.all_pools().iter().map(|pool| pool.status()).collect()
     }
 
     /// Look at `target`, added or not, and say what is there and what is missing.
@@ -253,13 +326,23 @@ impl DeviceHosts {
         for host in self.all() {
             listing.devices.extend(host.devices());
         }
+        for pool in self.all_pools() {
+            listing.devices.extend(pool.devices());
+        }
         listing
     }
 
-    /// The host of a device, once its machine answers. For its screen the helpers have to be there.
-    async fn on(&self, id: &DeviceId, screen: bool) -> Result<DeviceHost, Error> {
+    /// The host of a device, once its machine answers or its pool has leased it. For its screen the
+    /// helpers have to be there.
+    async fn on(&self, id: &DeviceId, screen: bool) -> Result<Placed, Error> {
+        if let HostDeviceId::Pool(device) = &id.device {
+            let (host, device) = self.pool(&device.pool)?.leased(device)?;
+            return Ok(Placed { host, device });
+        }
+        let device = id.device.clone();
         let Some(name) = &id.machine else {
-            return Ok(self.here.clone());
+            let host = self.here.clone();
+            return Ok(Placed { host, device });
         };
         let machine = self.machine(name);
         let machine = machine.ok_or_else(|| Error::NoMachine(name.clone()))?;
@@ -268,30 +351,47 @@ impl DeviceHosts {
         } else {
             machine.host().await?
         };
-        Ok(host.clone())
+        let host = host.clone();
+        Ok(Placed { host, device })
     }
 
-    /// [`DeviceHost::boot`].
+    /// [`DeviceHost::boot`]. A device of a pool is asked for there.
     pub async fn boot(&self, id: &DeviceId) -> Result<HostDevice, Error> {
-        let booted = self.on(id, false).await?.boot(&id.device).await;
+        if let HostDeviceId::Pool(device) = &id.device {
+            return self.pool(&device.pool)?.boot(device).await;
+        }
+        let on = self.on(id, false).await?;
+        let booted = on.host.boot(&on.device).await;
         booted.map(|device| placed(device, id))
     }
 
     /// [`DeviceHost::running`].
     pub async fn running(&self, id: &DeviceId) -> Result<HostDevice, Error> {
-        let running = self.on(id, false).await?.running(&id.device).await;
+        if let HostDeviceId::Pool(device) = &id.device {
+            return self.pool(&device.pool)?.running(device);
+        }
+        let on = self.on(id, false).await?;
+        let running = on.host.running(&on.device).await;
         running.map(|device| placed(device, id))
     }
 
-    /// [`DeviceHost::attach`].
+    /// [`DeviceHost::attach`]. For a device of a pool, until it is leased.
     pub async fn attach(&self, id: &DeviceId) -> Result<HostDevice, Error> {
-        let attached = self.on(id, false).await?.attach(&id.device).await;
+        if let HostDeviceId::Pool(device) = &id.device {
+            return self.pool(&device.pool)?.attach(device).await;
+        }
+        let on = self.on(id, false).await?;
+        let attached = on.host.attach(&on.device).await;
         attached.map(|device| placed(device, id))
     }
 
-    /// [`DeviceHost::shutdown`].
+    /// [`DeviceHost::shutdown`]. A device of a pool is returned to it, which wipes it.
     pub async fn shutdown(&self, id: &DeviceId) -> Result<(), Error> {
-        self.on(id, false).await?.shutdown(&id.device).await
+        if let HostDeviceId::Pool(device) = &id.device {
+            return self.pool(&device.pool)?.give_back(device).await;
+        }
+        let on = self.on(id, false).await?;
+        on.host.shutdown(&on.device).await
     }
 
     /// [`DeviceHost::open`].
@@ -299,51 +399,66 @@ impl DeviceHosts {
         if let Some(screen) = self.opened(id) {
             return Ok(screen);
         }
-        self.on(id, true).await?.open(&id.device).await
+        if matches!(id.device, HostDeviceId::Pool(_)) {
+            self.attach(id).await?;
+        }
+        let on = self.on(id, true).await?;
+        on.host.open(&on.device).await
     }
 
     /// [`DeviceHost::opened`].
     #[must_use]
     pub fn opened(&self, id: &DeviceId) -> Option<Arc<Screen>> {
-        match &id.machine {
-            None => self.here.opened(&id.device),
-            Some(name) => self.machine(name)?.host_now().opened(&id.device),
+        match (&id.device, &id.machine) {
+            (HostDeviceId::Pool(device), _) => {
+                let (host, device) = self.pool(&device.pool).ok()?.leased(device).ok()?;
+                host.opened(&device)
+            }
+            (device, None) => self.here.opened(device),
+            (device, Some(name)) => self.machine(name)?.host_now().opened(device),
         }
     }
 
     /// [`DeviceHost::screenshot`].
     pub async fn screenshot(&self, id: &DeviceId) -> Result<Vec<u8>, Error> {
-        self.on(id, false).await?.screenshot(&id.device).await
+        let on = self.on(id, false).await?;
+        on.host.screenshot(&on.device).await
     }
 
     /// [`DeviceHost::fold`].
     pub async fn fold(&self, id: &DeviceId, folded: bool) -> Result<(), Error> {
-        self.on(id, false).await?.fold(&id.device, folded).await
+        let on = self.on(id, false).await?;
+        on.host.fold(&on.device, folded).await
     }
 
     /// [`DeviceHost::controls`].
     pub async fn controls(&self, id: &DeviceId) -> Result<Controls, Error> {
-        self.on(id, true).await?.controls(&id.device).await
+        let on = self.on(id, true).await?;
+        on.host.controls(&on.device).await
     }
 
     /// [`DeviceHost::change`].
     pub async fn change(&self, id: &DeviceId, change: &Change) -> Result<(), Error> {
-        self.on(id, false).await?.change(&id.device, change).await
+        let on = self.on(id, false).await?;
+        on.host.change(&on.device, change).await
     }
 
     /// [`DeviceHost::inspect`].
     pub async fn inspect(&self, id: &DeviceId) -> Result<Inspection, Error> {
-        self.on(id, true).await?.inspect(&id.device).await
+        let on = self.on(id, true).await?;
+        on.host.inspect(&on.device).await
     }
 
     /// [`DeviceHost::install`]. `path` is on this machine, whichever the device is on.
     pub async fn install(&self, id: &DeviceId, path: &Path) -> Result<(), Error> {
-        self.on(id, false).await?.install(&id.device, path).await
+        let on = self.on(id, false).await?;
+        on.host.install(&on.device, path).await
     }
 
     /// [`DeviceHost::launch`].
     pub async fn launch(&self, id: &DeviceId, app: &str) -> Result<(), Error> {
-        self.on(id, false).await?.launch(&id.device, app).await
+        let on = self.on(id, false).await?;
+        on.host.launch(&on.device, app).await
     }
 
     /// Made-up devices ([`DeviceHost::fake`]), here and on every machine that is added: see

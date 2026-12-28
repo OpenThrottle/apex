@@ -33,6 +33,12 @@
 //! picked while that machine is out of reach. A notice says once that `localhost` on it is that machine,
 //! with the command that forwards a port ([`DeviceNoticeView`]).
 //!
+//! **A Simlock pool.** A device that is leased from a pool (alpha) names the pool beside its own name.
+//! Opening one that is not leased takes a lease, as starting does elsewhere. Its toolbar is disabled as a
+//! whole, for people: agents have their own tools. Its tab's menu returns it to the pool
+//! ([`DeviceTabView::return_label`]), which asks first, since the pool wipes it, and closes the tab. Closing
+//! the tab alone keeps the lease and says so ([`DeviceKeptView`]).
+//!
 //! **3D view.** A way of looking at the device, kept by tab while the pane follows the thread: the
 //! screen is drawn tilted, and dragging turns it instead of touching the device.
 //!
@@ -50,6 +56,7 @@ use std::collections::{HashMap, HashSet};
 use ot_client::domain::ChatId;
 use ot_client::{
     HostDevice, HostDeviceButton, HostDeviceKind, HostDeviceState, HostDeviceTab, host_of_device,
+    pool_of_device,
 };
 pub use ot_client::{
     HostDeviceAccess, HostDeviceModifiers, HostDeviceSetting, HostDeviceSize, HostDeviceTouch,
@@ -184,6 +191,11 @@ pub enum DevicesPaneInput {
     SelectTab { device_id: String },
     /// Close a tab. Its device keeps running.
     CloseTab { device_id: String },
+    /// Return a leased device to its pool: from its tab's menu, which asks first
+    /// ([`DevicesPaneView::confirm`]), or from [`DevicesPaneView::kept`], which said it all.
+    ReturnDevice { device_id: String },
+    /// Close [`DevicesPaneView::kept`].
+    DismissKept,
     /// The button beside [`DeviceStageView::message`]: start the selected device, or connect again.
     Connect,
     /// The strip's Take control ([`DevicesPaneView::agent`]): the agent stops using the device.
@@ -469,7 +481,7 @@ pub struct DeviceAgentView {
     pub action_label: String,
 }
 
-/// The question Power off asks.
+/// The question Power off asks, or Return device to the pool.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DeviceConfirmView {
     /// "Shut down iPhone 17? Its open apps are closed."
@@ -508,6 +520,22 @@ pub struct DeviceTabView {
     pub selected: bool,
     /// Being started or connected to.
     pub connecting: bool,
+    /// "Close tab. The device keeps running."
+    pub close_tip: String,
+    /// "Return device to the pool", in the tab's menu, for one that is leased: sends
+    /// [`DevicesPaneInput::ReturnDevice`].
+    pub return_label: Option<String>,
+}
+
+/// That a device whose tab was closed stays leased from its pool.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeviceKeptView {
+    pub device_id: String,
+    pub message: String,
+    /// Sends [`DevicesPaneInput::ReturnDevice`]; none where that is not this client's to do.
+    pub return_label: Option<String>,
+    /// Sends [`DevicesPaneInput::DismissKept`].
+    pub dismiss_label: String,
 }
 
 /// A device in the list.
@@ -515,12 +543,12 @@ pub struct DeviceTabView {
 pub struct DeviceChoiceView {
     pub id: String,
     pub name: String,
-    /// "iOS 27.3", and the machine it is on when that is another one: "iOS 27.3 · studio".
+    /// "iOS 27.3", and the machine or the pool it is on when that is another one: "iOS 27.3 · studio".
     pub detail: String,
-    /// "Running", "Starting", "Off" or "Offline".
+    /// "Running", "Starting", "Off" or "Offline"; of a pool "Leased", "Leasing" or "Available".
     pub state_label: String,
     pub state_tone: Tone,
-    /// "Start", "Attach", or "Show" when it has a tab; empty when its machine is out of reach.
+    /// "Start", "Lease", "Attach", or "Show" when it has a tab; empty when its machine is out of reach.
     pub action_label: String,
     pub enabled: bool,
     /// Why it cannot be picked, or why its last start failed.
@@ -588,7 +616,9 @@ pub struct DevicesPaneView {
     pub agent: Option<DeviceAgentView>,
     /// The selected device is on another machine; until it is dismissed.
     pub notice: Option<DeviceNoticeView>,
-    /// Power off was pressed: the question to answer.
+    /// A tab was closed whose device stays leased.
+    pub kept: Option<DeviceKeptView>,
+    /// Power off was pressed, or Return device to the pool: the question to answer.
     pub confirm: Option<DeviceConfirmView>,
     /// The list, in place of the screen.
     pub picker: Option<DevicePickerView>,
@@ -649,8 +679,10 @@ pub struct DevicesPaneModel {
     starting: HashSet<String>,
     /// Being shut down from here.
     stopping: HashSet<String>,
-    /// Power off was pressed on this device and not answered yet.
+    /// Power off was pressed on this device, or its return asked for, and not answered yet.
     confirming: Option<String>,
+    /// A leased device whose tab was closed: its id and name.
+    kept: Option<(String, String)>,
     /// The devices in the 3D view.
     tilts: HashMap<String, DeviceTiltView>,
     /// Where the pointer that turns the 3D view was last, in the area's points.
@@ -760,8 +792,9 @@ impl DevicesPaneModel {
     pub fn update(&mut self, event: DevicesPaneEvent) -> Vec<DevicesPaneCommand> {
         let mut commands = self.take(event);
         let device = self.selected().map(str::to_owned);
-        // Over the chat there is no drawer to fill.
-        let in_pane = self.frame.is_some() && !self.floats();
+        // Over the chat there is no drawer to fill, nor for a device of a pool.
+        let pooled = device.as_deref().is_some_and(is_pooled);
+        let in_pane = self.frame.is_some() && !self.floats() && !pooled;
         let shows = self.stream.as_ref().filter(|_| in_pane);
         let shows = shows.map(|stream| stream.generation);
         commands.extend(self.drawer.sync(device.as_deref(), shows));
@@ -839,7 +872,13 @@ impl DevicesPaneModel {
                 }
                 // A list asked for while it was going down may say it runs.
                 self.list_again = self.listing;
-                self.list()
+                let mut commands = self.list();
+                if is_pooled(&device_id) {
+                    // Returned: what the tab showed is wiped.
+                    self.kept.take_if(|(kept, _)| *kept == device_id);
+                    commands.extend(self.close(device_id));
+                }
+                commands
             }
             DevicesPaneEvent::StopFailed { device_id, message } => {
                 self.stopping.remove(&device_id);
@@ -920,7 +959,18 @@ impl DevicesPaneModel {
                 commands.extend(self.sync());
                 commands
             }
-            DevicesPaneInput::CloseTab { device_id } => self.close(device_id),
+            DevicesPaneInput::CloseTab { device_id } => {
+                let tab = self.tab(&device_id).filter(|_| self.is_leased(&device_id));
+                let kept = tab.map(|tab| (device_id.clone(), tab.name.clone()));
+                let commands = self.close(device_id);
+                self.kept = kept;
+                commands
+            }
+            DevicesPaneInput::ReturnDevice { device_id } => self.give_back(device_id),
+            DevicesPaneInput::DismissKept => {
+                self.kept = None;
+                Vec::new()
+            }
             DevicesPaneInput::Connect => {
                 let Some(device_id) = self.selected().map(str::to_owned) else {
                     return Vec::new();
@@ -1157,6 +1207,34 @@ impl DevicesPaneModel {
         self.device(device_id).is_some_and(|device| device.offline)
     }
 
+    /// It is leased from a pool now, or about to be.
+    fn is_leased(&self, device_id: &str) -> bool {
+        let streams = self
+            .stream
+            .as_ref()
+            .is_some_and(|s| s.device_id == device_id);
+        let on = |device: &HostDevice| device.state != HostDeviceState::Shutdown;
+        is_pooled(device_id)
+            && !self.stopping.contains(device_id)
+            && (streams
+                || self.starting.contains(device_id)
+                || self.device(device_id).is_some_and(on))
+    }
+
+    /// Return a leased device to its pool. From its tab it is asked first; the word that its tab was
+    /// closed says already what is lost.
+    fn give_back(&mut self, device_id: String) -> Vec<DevicesPaneCommand> {
+        if !self.online || self.read_only || !self.is_leased(&device_id) {
+            return Vec::new();
+        }
+        if self.kept.take_if(|(kept, _)| *kept == device_id).is_some() {
+            self.stopping.insert(device_id.clone());
+            return vec![DevicesPaneCommand::Stop { device_id }];
+        }
+        self.confirming = self.tab(&device_id).is_some().then_some(device_id);
+        Vec::new()
+    }
+
     /// Take what the daemon says of a device now.
     fn note(&mut self, device: HostDevice) {
         let mut devices = self.devices.iter_mut().flatten();
@@ -1190,6 +1268,7 @@ impl DevicesPaneModel {
             return Vec::new();
         }
         self.picking = false;
+        self.kept.take_if(|(kept, _)| kept == device_id);
         self.forget_end(device_id);
         if !self.select(device_id) {
             self.tabs.push(HostDeviceTab {
@@ -1395,6 +1474,9 @@ impl DevicesPaneModel {
     /// Why a button of the toolbar cannot be used on this tab's device now, if it cannot: what the
     /// device never does first, then what it does not do at the moment.
     fn reason(&self, tab: &HostDeviceTab, tool: DeviceTool) -> Option<String> {
+        if is_pooled(&tab.device_id) {
+            return Some("Not for a device of a pool: only agents have its tools".to_owned());
+        }
         let ios = tab.kind == HostDeviceKind::IosSimulator;
         let foldable = self
             .device(&tab.device_id)
@@ -1589,9 +1671,15 @@ impl DevicesPaneModel {
             device.state
         };
         let stopping = self.stopping.contains(&device.id);
+        let pool = pool_of_device(&device.id);
+        let place = device.host.as_deref().or(pool);
         let (state_label, state_tone) = match state {
             _ if device.offline => ("Offline", Tone::Neutral),
+            _ if stopping && pool.is_some() => ("Returning", Tone::Active),
             _ if stopping => ("Shutting down", Tone::Active),
+            HostDeviceState::Shutdown if pool.is_some() => ("Available", Tone::Neutral),
+            HostDeviceState::Booting if pool.is_some() => ("Leasing", Tone::Active),
+            HostDeviceState::Booted if pool.is_some() => ("Leased", Tone::Success),
             HostDeviceState::Shutdown => ("Off", Tone::Neutral),
             HostDeviceState::Booting => ("Starting", Tone::Active),
             HostDeviceState::Booted => ("Running", Tone::Success),
@@ -1601,7 +1689,9 @@ impl DevicesPaneModel {
         let unusable = device.offline
             || device.kind == HostDeviceKind::AndroidPhysical && device.problem.is_some();
         let note = if off && self.read_only && !device.offline {
-            Some(if device.host.is_some() {
+            Some(if pool.is_some() {
+                "Only the computer OpenThrottle runs on can lease it".to_owned()
+            } else if device.host.is_some() {
                 "Only the computer OpenThrottle runs on can start it".to_owned()
             } else {
                 "Only the computer it is on can start it".to_owned()
@@ -1613,7 +1703,7 @@ impl DevicesPaneModel {
         DeviceChoiceView {
             id: device.id.clone(),
             name: device.name.clone(),
-            detail: match (&device.os_version, &device.host) {
+            detail: match (&device.os_version, place) {
                 (Some(version), Some(host)) => format!("{system} {version} · {host}"),
                 (Some(version), None) => format!("{system} {version}"),
                 (None, Some(host)) => format!("{system} · {host}"),
@@ -1623,6 +1713,8 @@ impl DevicesPaneModel {
             state_tone,
             action_label: if device.offline {
                 ""
+            } else if off && pool.is_some() {
+                "Lease"
             } else if off {
                 "Start"
             } else if has_tab {
@@ -1694,7 +1786,14 @@ impl DevicesPaneModel {
         let (id, name) = (&tab.device_id, &tab.name);
         let ended = self.ended.as_ref().filter(|(ended, _)| ended == id);
         let booting = |device: &HostDevice| device.state == HostDeviceState::Booting;
-        let (message, action) = if self.stopping.contains(id) {
+        let pool = pool_of_device(id);
+        let (message, action) = if let Some(pool) = pool.filter(|_| self.stopping.contains(id)) {
+            (format!("Returning {name} to {pool}…"), None)
+        } else if let Some(pool) = pool.filter(|_| self.starting.contains(id)) {
+            // A pool makes the device first, or has to wait for a free worker.
+            let message = format!("Leasing {name} from {pool}… This can take a few minutes.");
+            (message, None)
+        } else if self.stopping.contains(id) {
             (format!("Shutting down {name}…"), None)
         } else if self.starting.contains(id) {
             (format!("Starting {name}…"), None)
@@ -1707,10 +1806,13 @@ impl DevicesPaneModel {
             // Why its last start failed, if it did.
             let problem = self.device(id).and_then(|device| device.problem.as_ref());
             let message = match problem {
+                Some(problem) if pool.is_some() => format!("{name} was not leased: {problem}"),
+                None if pool.is_some() => format!("{name} is not leased"),
                 Some(problem) => format!("{name} did not start: {problem}"),
                 None => format!("{name} is off"),
             };
-            (message, (!self.read_only).then_some("Start"))
+            let start = if pool.is_some() { "Lease" } else { "Start" };
+            (message, (!self.read_only).then_some(start))
         } else if let Some((_, reason)) = ended {
             (format!("{name}: {reason}"), Some("Try again"))
         } else if self.device(id).is_some_and(booting) {
@@ -1758,6 +1860,19 @@ impl DevicesPaneModel {
         })
     }
 
+    fn kept(&self) -> Option<DeviceKeptView> {
+        let (device_id, name) = self.kept.as_ref()?;
+        let pool = pool_of_device(device_id)?;
+        Some(DeviceKeptView {
+            device_id: device_id.clone(),
+            message: format!(
+                "{name} stays leased from {pool}. Returning it wipes its apps and data."
+            ),
+            return_label: (!self.read_only).then(|| RETURN.to_owned()),
+            dismiss_label: "Dismiss".to_owned(),
+        })
+    }
+
     fn tab_views(&self) -> Vec<DeviceTabView> {
         let tabs = self.tabs.iter().map(|tab| {
             let id = &tab.device_id;
@@ -1767,6 +1882,14 @@ impl DevicesPaneModel {
                 title: title(tab),
                 selected: tab.selected && !self.picking,
                 connecting: self.starting.contains(id) || (streams && self.frame.is_none()),
+                close_tip: if is_pooled(id) {
+                    "Close tab. The device stays leased."
+                } else {
+                    "Close tab. The device keeps running."
+                }
+                .to_owned(),
+                return_label: (self.online && !self.read_only && self.is_leased(id))
+                    .then(|| RETURN.to_owned()),
             }
         });
         tabs.collect()
@@ -1790,7 +1913,8 @@ impl DevicesPaneModel {
                 .then(|| self.drawer.outline(place.width, place.height))
                 .flatten(),
         });
-        let drawer = self.toolbar_tab().and_then(|tab| {
+        let drawn = self.toolbar_tab().filter(|tab| !is_pooled(&tab.device_id));
+        let drawer = drawn.and_then(|tab| {
             let hidden = self.frame.is_none();
             let waiting = hidden.then(|| format!("The screen of {} is not on show", tab.name));
             self.drawer.view(waiting)
@@ -1801,10 +1925,26 @@ impl DevicesPaneModel {
             toolbar: self.toolbar(),
             agent: self.agent(),
             notice: self.notice(),
-            confirm: asked.map(|tab| DeviceConfirmView {
-                message: format!("Shut down {}? Its open apps are closed.", tab.name),
-                confirm_label: "Shut down".to_owned(),
-                cancel_label: "Cancel".to_owned(),
+            kept: self.kept(),
+            confirm: asked.map(|tab| {
+                let (message, confirm_label) = match pool_of_device(&tab.device_id) {
+                    Some(pool) => (
+                        format!(
+                            "Return {} to {pool}? The pool wipes its apps and data.",
+                            tab.name
+                        ),
+                        "Return",
+                    ),
+                    None => (
+                        format!("Shut down {}? Its open apps are closed.", tab.name),
+                        "Shut down",
+                    ),
+                };
+                DeviceConfirmView {
+                    message,
+                    confirm_label: confirm_label.to_owned(),
+                    cancel_label: "Cancel".to_owned(),
+                }
             }),
             tabs: self.tab_views(),
             new_label: "Open another device".to_owned(),
@@ -1820,10 +1960,18 @@ impl DevicesPaneModel {
     }
 }
 
-/// A device's name, with the machine it is on when that is another one.
+/// What the tab of a leased device offers.
+const RETURN: &str = "Return device to the pool";
+
+/// The device is leased from a Simlock pool.
+fn is_pooled(device_id: &str) -> bool {
+    pool_of_device(device_id).is_some()
+}
+
+/// A device's name, with the machine or the pool it is on when that is another one.
 fn title(tab: &HostDeviceTab) -> String {
-    match host_of_device(&tab.device_id) {
-        Some(host) => format!("{} · {host}", tab.name),
+    match host_of_device(&tab.device_id).or_else(|| pool_of_device(&tab.device_id)) {
+        Some(place) => format!("{} · {place}", tab.name),
         None => tab.name.clone(),
     }
 }

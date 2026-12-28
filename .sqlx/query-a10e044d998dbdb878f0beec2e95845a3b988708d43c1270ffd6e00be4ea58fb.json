@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO device_pools (address, created_at) VALUES (?1, ?2)\n             ON CONFLICT (address) DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "a10e044d998dbdb878f0beec2e95845a3b988708d43c1270ffd6e00be4ea58fb"
+}

@@ -47,6 +47,7 @@ mod chat_session;
 mod chats;
 mod composer_drafts;
 mod db;
+mod device_pools;
 mod device_sources;
 mod devices;
 mod error;

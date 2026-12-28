@@ -7,7 +7,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use ot_client::{
     HostDevice, HostDeviceAction, HostDeviceButton, HostDeviceOutcome, HostDeviceRotation,
-    HostDeviceState, OtApiClient as _,
+    HostDeviceState, OtApiClient as _, pool_of_device,
 };
 use rmcp::schemars::{self, JsonSchema};
 use serde::Deserialize;
@@ -22,7 +22,7 @@ pub(crate) fn tools() -> Vec<ToolDef> {
         tool::<NoArgs, _, _>(
             "device_list",
             "List the iOS Simulators, Android emulators and phones of this machine and of those \
-             the user added over SSH: id, name, version and state, which you have open and which the user \
+             the user added over SSH, and those a Simlock pool can lease: id, name, version and state, which you have open and which the user \
              has control of. No arguments.",
             list,
         ),
@@ -122,7 +122,7 @@ pub(crate) fn tools() -> Vec<ToolDef> {
         tool::<Close, _, _>(
             "device_close",
             "You are done with a device. It keeps running, for the user, unless shut_down; only a device \
-             this thread started can be shut down.",
+             this thread started can be shut down. shut_down returns a pool's device, which wipes it.",
             |shared, args: Close| {
                 let shut_down = args.shut_down.unwrap_or(false);
                 act(shared, args.device, HostDeviceAction::Close { shut_down })
@@ -263,8 +263,15 @@ async fn list(shared: Arc<Shared>, _: NoArgs) -> ToolResult {
         if let Some(host) = &device.host {
             line += &format!(", on {host}");
         }
+        let pool = pool_of_device(&device.id);
+        if let Some(pool) = pool {
+            line += &format!(", of the pool {pool}");
+        }
         line += match device.state {
             _ if device.offline => ", offline",
+            HostDeviceState::Shutdown if pool.is_some() => ", not leased",
+            HostDeviceState::Booting if pool.is_some() => ", being leased",
+            HostDeviceState::Booted if pool.is_some() => ", leased",
             HostDeviceState::Shutdown => ", shut down",
             HostDeviceState::Booting => ", starting",
             HostDeviceState::Booted => ", running",

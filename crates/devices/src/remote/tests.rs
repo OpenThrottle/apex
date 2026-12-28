@@ -628,6 +628,7 @@ async fn a_real_machine_over_ssh_works() {
             Some(PathBuf::from(var("OT_DEVICE_HELPER"))),
             "test".to_owned(),
         ),
+        pools: Arc::new(crate::simlock::connect),
     };
     let hosts = DeviceHosts::new(DeviceHost::system(), link);
     for check in hosts.check(&host).await.expect("has an ssh") {

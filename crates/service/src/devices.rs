@@ -1,5 +1,6 @@
 //! `devices.*` (plan 01a2a1bd): the iOS Simulators, Android emulators and phones of this machine and of
-//! those added over SSH ([`crate::device_sources`]), over [`ot_devices::DeviceHosts`]
+//! those added over SSH ([`crate::device_sources`]), and those leased from a Simlock pool
+//! ([`crate::device_pools`]), over [`ot_devices::DeviceHosts`]
 //! (docs/devices.md).
 //!
 //! A device sends frames only while some stream of it is open, at the largest of their sizes. Closing the
@@ -208,6 +209,7 @@ pub(crate) fn device_error(err: Error) -> ErrorObjectOwned {
         // What the user can do something about.
         Error::MissingTool(_)
         | Error::NotRunning(_)
+        | Error::NotLeased(_)
         | Error::Starting(_)
         | Error::Physical(_)
         | Error::NotReady(_)
@@ -217,10 +219,12 @@ pub(crate) fn device_error(err: Error) -> ErrorObjectOwned {
         | Error::Install(..)
         | Error::Launch(..)
         | Error::NoMachine(_)
+        | Error::NoPool(_)
         | Error::Offline(..)
         | Error::Refused(_) => ApiError::Invalid(said),
         Error::Boot(..)
         | Error::Shutdown(..)
+        | Error::Return(..)
         | Error::Screen(..)
         | Error::Screenshot(..)
         | Error::Input(..)

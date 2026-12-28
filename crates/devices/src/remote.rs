@@ -313,10 +313,11 @@ impl Finder for RemoteFinder {
     }
 }
 
-/// How the connection to a machine stands.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// How the connection to a machine or a pool stands.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum Reached {
     /// It was not tried yet.
+    #[default]
     Unknown,
     Yes,
     /// Why not.

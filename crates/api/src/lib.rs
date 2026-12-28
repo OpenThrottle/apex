@@ -162,11 +162,11 @@ pub use devices::{
     HostDeviceControls, HostDeviceElement, HostDeviceHelper, HostDeviceHelperState,
     HostDeviceHelperStatus, HostDeviceInput, HostDeviceInspection, HostDeviceKind,
     HostDeviceKindStatus, HostDeviceModifiers, HostDeviceOutcome, HostDevicePermission,
-    HostDeviceReply, HostDeviceRequirement, HostDeviceRotation, HostDeviceScreenshot,
-    HostDeviceSetting, HostDeviceSize, HostDeviceSource, HostDeviceSourceCheck,
-    HostDeviceSourceState, HostDeviceState, HostDeviceStream, HostDeviceTab, HostDeviceTabs,
-    HostDeviceTool, HostDeviceToolState, HostDeviceToolVersion, HostDeviceTouch,
-    HostDeviceVersions, HostDevicesStatus, host_of_device,
+    HostDevicePool, HostDevicePoolState, HostDeviceReply, HostDeviceRequirement,
+    HostDeviceRotation, HostDeviceScreenshot, HostDeviceSetting, HostDeviceSize, HostDeviceSource,
+    HostDeviceSourceCheck, HostDeviceSourceState, HostDeviceState, HostDeviceStream, HostDeviceTab,
+    HostDeviceTabs, HostDeviceTool, HostDeviceToolState, HostDeviceToolVersion, HostDeviceTouch,
+    HostDeviceVersions, HostDevicesStatus, host_of_device, pool_of_device,
 };
 pub use endpoints::{
     Endpoint, EndpointKind, Endpoints, TailscaleState, TailscaleStatus,
@@ -1034,6 +1034,24 @@ pub trait OtApi {
     /// Changes nothing there. Local clients only.
     #[method(name = "devices.sources.test", param_kind = map)]
     async fn devices_sources_test(&self, target: String) -> RpcResult<Vec<HostDeviceSourceCheck>>;
+
+    /// The Simlock pools whose devices are leased (alpha), in the order they were added. Asks each for
+    /// what it has, for a few seconds at most, unless `devices.simlockEnabled` is off.
+    #[method(name = "devices.pools.list", param_kind = map)]
+    async fn devices_pools_list(&self) -> RpcResult<Vec<HostDevicePool>>;
+
+    /// Lease devices from the Simlock gateway at `url`, which must be `https://<host>[:<port>]`, with an
+    /// agent `token` of it. The gateway has to answer and take the token. The token is kept in the
+    /// secret store and only ever sent to that gateway; no method answers it. Adding a pool again
+    /// replaces its token. Refused with `INVALID` while `devices.simlockEnabled` is off. Local clients
+    /// only.
+    #[method(name = "devices.pools.add", param_kind = map)]
+    async fn devices_pools_add(&self, url: String, token: String) -> RpcResult<HostDevicePool>;
+
+    /// Return what is leased from a pool, and forget it and its token. `NOT_FOUND` when there is none.
+    /// Local clients only.
+    #[method(name = "devices.pools.remove", param_kind = map)]
+    async fn devices_pools_remove(&self, url: String) -> RpcResult<()>;
 
     /// The versions of the platform tools and of otd's own helpers on every machine, `otd`'s first, with
     /// the version of each helper that this `otd` wants. Installs nothing.

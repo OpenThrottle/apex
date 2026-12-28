@@ -34,17 +34,18 @@ use ot_app_core::dev_servers::DevServerRowView;
 use ot_app_core::devices_pane::{
     DeviceAgentView, DeviceButtonView, DeviceChoiceView, DeviceConfirmView, DeviceControlGroupView,
     DeviceControlView, DeviceDrawerInput, DeviceDrawerView, DeviceElementView, DeviceFloatInput,
-    DeviceGroupView, DeviceInspectView, DeviceLocationView, DeviceNoticeView, DeviceOptionView,
-    DeviceOutlineView, DevicePermissionView, DevicePermissionsView, DevicePickerView,
-    DevicePushView, DeviceScreenView, DeviceStageView, DeviceTabView, DeviceTiltView, DeviceTool,
-    DeviceToolView, DevicesArea, DevicesPaneInput, DevicesPaneView, FloatingDeviceView,
-    HostDeviceAccess, HostDeviceModifiers, HostDeviceSetting, HostDeviceTouch,
+    DeviceGroupView, DeviceInspectView, DeviceKeptView, DeviceLocationView, DeviceNoticeView,
+    DeviceOptionView, DeviceOutlineView, DevicePermissionView, DevicePermissionsView,
+    DevicePickerView, DevicePushView, DeviceScreenView, DeviceStageView, DeviceTabView,
+    DeviceTiltView, DeviceTool, DeviceToolView, DevicesArea, DevicesPaneInput, DevicesPaneView,
+    FloatingDeviceView, HostDeviceAccess, HostDeviceModifiers, HostDeviceSetting, HostDeviceTouch,
 };
 use ot_app_core::devices_settings::{
-    DeviceHelperVersionView, DeviceKindRowView, DeviceMachineVersionsView, DeviceSourceCheckView,
-    DeviceSourceRowView, DeviceSourceTestView, DeviceSourcesInput, DeviceSourcesView,
-    DeviceToolVersionView, DeviceVersionsInput, DeviceVersionsView, DevicesSettingsInput,
-    DevicesSettingsView, DevicesSetupView,
+    DeviceHelperVersionView, DeviceKindRowView, DeviceMachineVersionsView, DevicePoolRowView,
+    DevicePoolToken, DevicePoolsInput, DevicePoolsView, DeviceSourceCheckView, DeviceSourceRowView,
+    DeviceSourceTestView, DeviceSourcesInput, DeviceSourcesView, DeviceToolVersionView,
+    DeviceVersionsInput, DeviceVersionsView, DevicesSettingsInput, DevicesSettingsView,
+    DevicesSetupView,
 };
 use ot_app_core::domain::{
     ChatAccess, ChatSort, Destination, DevicePreset, FeedbackKind, FindPieceKind, HideReason,
@@ -12180,6 +12181,7 @@ pub struct DevicesSettingsView {
     pub wireless_description: String,
     pub sources: DeviceSourcesView,
     pub versions: DeviceVersionsView,
+    pub pools: DevicePoolsView,
     pub setup: Option<DevicesSetupView>,
     pub error: Option<String>,
 }
@@ -12212,6 +12214,7 @@ pub enum DevicesSettingsInput {
     AgentsAllowedChanged { on: bool },
     Sources { input: DeviceSourcesInput },
     Versions { input: DeviceVersionsInput },
+    Pools { input: DevicePoolsInput },
 }
 
 /// The machines used over SSH: see `ot_app_core::devices_settings::DeviceSourcesView`.
@@ -12275,6 +12278,60 @@ pub enum DeviceSourcesInput {
     Remove { target: String },
 }
 
+/// The Simlock pools: see `ot_app_core::devices_settings::DevicePoolsView`.
+#[uniffi::remote(Record)]
+pub struct DevicePoolsView {
+    pub switch_heading: String,
+    pub switch_label: String,
+    pub switch_mark: String,
+    pub switch_description: String,
+    pub on: bool,
+    pub switch_enabled: bool,
+    pub heading: String,
+    pub description: String,
+    pub rows: Vec<DevicePoolRowView>,
+    pub empty_label: Option<String>,
+    pub remove_label: String,
+    pub form_label: String,
+    pub form_description: String,
+    pub url_label: String,
+    pub url_placeholder: String,
+    pub url: String,
+    pub token_label: String,
+    pub token_placeholder: String,
+    pub add_label: String,
+    pub can_manage: bool,
+    pub can_add: bool,
+    pub disabled_reason: Option<String>,
+    pub error: Option<String>,
+}
+
+/// One of them: see `ot_app_core::devices_settings::DevicePoolRowView`.
+#[uniffi::remote(Record)]
+pub struct DevicePoolRowView {
+    pub url: String,
+    pub name: String,
+    pub description: String,
+    pub status_label: String,
+    pub status_tone: Tone,
+    pub busy: bool,
+}
+
+/// An agent token as typed: see `ot_app_core::devices_settings::DevicePoolToken`.
+#[uniffi::remote(Record)]
+pub struct DevicePoolToken {
+    pub secret: String,
+}
+
+/// See `ot_app_core::devices_settings::DevicePoolsInput`.
+#[uniffi::remote(Enum)]
+pub enum DevicePoolsInput {
+    EnabledChanged { on: bool },
+    UrlChanged { text: String },
+    Add { token: DevicePoolToken },
+    Remove { url: String },
+}
+
 /// The versions of tools and helpers: see `ot_app_core::devices_settings::DeviceVersionsView`.
 #[uniffi::remote(Record)]
 pub struct DeviceVersionsView {
@@ -12323,6 +12380,15 @@ pub enum DeviceVersionsInput {
     Update { id: String },
 }
 
+/// See `ot_app_core::devices_pane::DeviceKeptView`.
+#[uniffi::remote(Record)]
+pub struct DeviceKeptView {
+    pub device_id: String,
+    pub message: String,
+    pub return_label: Option<String>,
+    pub dismiss_label: String,
+}
+
 /// See `ot_app_core::devices_pane::DeviceNoticeView`.
 #[uniffi::remote(Record)]
 pub struct DeviceNoticeView {
@@ -12347,6 +12413,7 @@ pub struct DevicesPaneView {
     pub toolbar: Vec<DeviceToolView>,
     pub agent: Option<DeviceAgentView>,
     pub notice: Option<DeviceNoticeView>,
+    pub kept: Option<DeviceKeptView>,
     pub confirm: Option<DeviceConfirmView>,
     pub picker: Option<DevicePickerView>,
     pub screen: Option<DeviceScreenView>,
@@ -12441,6 +12508,8 @@ pub struct DeviceTabView {
     pub title: String,
     pub selected: bool,
     pub connecting: bool,
+    pub close_tip: String,
+    pub return_label: Option<String>,
 }
 
 /// The devices to pick from: see `ot_app_core::devices_pane::DevicePickerView`.
@@ -12526,6 +12595,10 @@ pub enum DevicesPaneInput {
     CloseTab {
         device_id: String,
     },
+    ReturnDevice {
+        device_id: String,
+    },
+    DismissKept,
     Connect,
     TakeControl,
     HandBack,

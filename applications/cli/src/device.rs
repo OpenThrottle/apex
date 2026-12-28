@@ -12,7 +12,7 @@ use clap::{Args as ClapArgs, Subcommand, ValueEnum};
 use ot_client::domain::untrusted_device;
 use ot_client::{
     Client, ClientError, HostDeviceAction, HostDeviceButton, HostDeviceOutcome, HostDeviceRotation,
-    HostDeviceState, OtApiClient as _,
+    HostDeviceState, OtApiClient as _, pool_of_device,
 };
 
 use crate::RUN_ID_ENV;
@@ -102,7 +102,7 @@ enum Action {
     Install { device: String, path: PathBuf },
     /// Open an installed app by its bundle id or package name.
     Launch { device: String, app: String },
-    /// Done with a device. It keeps running unless --shut-down.
+    /// Done with a device. It keeps running unless --shut-down, which returns one of a Simlock pool.
     Close {
         device: String,
         /// Shut it down too. An agent may do so only with a device its thread started.
@@ -315,8 +315,12 @@ impl Shell {
             println!("No devices. Settings › Devices in the app says what is missing.");
         }
         for device in &list.devices {
+            let pooled = pool_of_device(&device.id).is_some();
             let state = match device.state {
                 _ if device.offline => "offline",
+                HostDeviceState::Shutdown if pooled => "not leased",
+                HostDeviceState::Booting if pooled => "being leased",
+                HostDeviceState::Booted if pooled => "leased",
                 HostDeviceState::Shutdown => "shut down",
                 HostDeviceState::Booting => "starting",
                 HostDeviceState::Booted => "running",

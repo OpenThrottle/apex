@@ -44,6 +44,87 @@ pub enum HostDeviceId {
     Avd(String),
     /// The `adb` serial of a phone, or of an emulator whose AVD is not known: `adb:<serial>`.
     Adb(String),
+    /// A device a Simlock pool makes on demand: `pool:<pool>/<ios|android>/<version>/<model>`.
+    Pool(PoolDevice),
+}
+
+/// A kind of device a pool leases. The pool picks which of its own it is each time.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct PoolDevice {
+    /// The pool as [`crate::PoolAddress::name`] writes it.
+    pub pool: String,
+    /// An iOS Simulator; otherwise an Android emulator.
+    pub ios: bool,
+    pub os: String,
+    pub model: String,
+}
+
+impl PoolDevice {
+    #[must_use]
+    pub fn kind(&self) -> DeviceKind {
+        if self.ios {
+            DeviceKind::IosSimulator
+        } else {
+            DeviceKind::AndroidEmulator
+        }
+    }
+
+    fn parse(text: &str) -> Option<Self> {
+        let mut parts = text.split('/');
+        let (pool, platform) = (parts.next()?, parts.next()?);
+        let (os, model) = (decoded(parts.next()?)?, decoded(parts.next()?)?);
+        let whole = parts.next().is_none() && !os.is_empty() && !model.is_empty();
+        let pool = crate::PoolAddress::parse(&format!("https://{pool}")).ok()?;
+        whole.then_some(())?;
+        Some(Self {
+            pool: pool.name().to_owned(),
+            ios: match platform {
+                "ios" => true,
+                "android" => false,
+                _ => return None,
+            },
+            os,
+            model,
+        })
+    }
+}
+
+impl fmt::Display for PoolDevice {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let platform = if self.ios { "ios" } else { "android" };
+        let (os, model) = (encoded(&self.os), encoded(&self.model));
+        write!(f, "{}/{platform}/{os}/{model}", self.pool)
+    }
+}
+
+/// As in a form: a space is `+`, and what is no letter, digit or `-._` is `%` and two digits.
+fn encoded(text: &str) -> String {
+    let mut out = String::new();
+    for byte in text.bytes() {
+        match byte {
+            b' ' => out.push('+'),
+            b'-' | b'.' | b'_' => out.push(char::from(byte)),
+            _ if byte.is_ascii_alphanumeric() => out.push(char::from(byte)),
+            _ => out += &format!("%{byte:02X}"),
+        }
+    }
+    out
+}
+
+fn decoded(text: &str) -> Option<String> {
+    let mut out = Vec::new();
+    let mut bytes = text.bytes();
+    while let Some(byte) = bytes.next() {
+        out.push(match byte {
+            b'+' => b' ',
+            b'%' => {
+                let digit = |byte: Option<u8>| char::from(byte?).to_digit(16);
+                u8::try_from(digit(bytes.next())? * 16 + digit(bytes.next())?).ok()?
+            }
+            byte => byte,
+        });
+    }
+    String::from_utf8(out).ok()
 }
 
 impl fmt::Display for HostDeviceId {
@@ -52,6 +133,7 @@ impl fmt::Display for HostDeviceId {
             Self::Simulator(udid) => write!(f, "ios:{udid}"),
             Self::Avd(name) => write!(f, "avd:{name}"),
             Self::Adb(serial) => write!(f, "adb:{serial}"),
+            Self::Pool(device) => write!(f, "pool:{device}"),
         }
     }
 }
@@ -70,6 +152,9 @@ impl FromStr for HostDeviceId {
             Some(("ios", udid)) => Ok(Self::Simulator(udid.to_owned())),
             Some(("avd", name)) => Ok(Self::Avd(name.to_owned())),
             Some(("adb", serial)) => Ok(Self::Adb(serial.to_owned())),
+            Some(("pool", device)) => PoolDevice::parse(device)
+                .map(Self::Pool)
+                .ok_or_else(|| InvalidId(text.to_owned())),
             Some(_) => Err(InvalidId(text.to_owned())),
         }
     }
@@ -196,10 +281,29 @@ mod tests {
             HostDeviceId::Simulator("CA9E02AB-8C52-4463-8481-9D644EE59071".to_owned()),
             HostDeviceId::Avd("Medium_Phone_API_36.0".to_owned()),
             HostDeviceId::Adb("192.168.1.20:5555".to_owned()),
+            HostDeviceId::Pool(PoolDevice {
+                pool: "pool.example.com:8443".to_owned(),
+                ios: true,
+                os: "26.4".to_owned(),
+                model: "iPad Pro 13-inch (M5) 50%/+é".to_owned(),
+            }),
         ] {
             assert_eq!(id.to_string().parse(), Ok(id));
         }
-        for bad in ["", "ios:", "Pixel", "web:1"] {
+        let id = "pool:pool.example.com/ios/26.4/iPhone+17+Pro";
+        assert_eq!(id.parse::<HostDeviceId>().expect("an id").to_string(), id);
+        for bad in [
+            "",
+            "ios:",
+            "Pixel",
+            "web:1",
+            "pool:pool.example.com/ios/26.4",
+            "pool:pool.example.com/ios/26.4/",
+            "pool:pool.example.com/web/26.4/iPhone",
+            "pool:pool.example.com/ios/26.4/iPhone/17",
+            "pool:pool.example.com/ios/26.4/iPhone%4",
+            "pool:me@pool.example.com/ios/26.4/iPhone",
+        ] {
             assert_eq!(bad.parse::<HostDeviceId>(), Err(InvalidId(bad.to_owned())));
         }
     }

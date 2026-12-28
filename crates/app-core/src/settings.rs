@@ -3927,6 +3927,7 @@ mod tests {
                 Effect::LoadDevicesStatus,
                 Effect::LoadAgentsUseDevices,
                 Effect::LoadDeviceSources,
+                Effect::LoadDevicePools,
                 Effect::LoadSshAliases
             ]
         );

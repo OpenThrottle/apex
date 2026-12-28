@@ -18,13 +18,14 @@ use crate::host::DeviceHost;
 use crate::machines::Link;
 use crate::remote::{HelperSource, PROBE_MARK};
 use crate::run::{BoxFuture, Connection, Invocation, Output, Runner, Started, SystemRunner};
+use crate::simlock::{PoolAddress, PoolToken};
 use crate::ssh::FOLDER;
 use crate::{server, wire};
 
 const IPHONE: &str = "FAKE-IPHONE-17";
-const IPHONE_PRO: &str = "FAKE-IPHONE-17-PRO";
+pub(crate) const IPHONE_PRO: &str = "FAKE-IPHONE-17-PRO";
 const AVD: &str = "Pixel_9";
-const AVD_SERIAL: &str = "emulator-5554";
+pub(crate) const AVD_SERIAL: &str = "emulator-5554";
 const AVD_CONFIG: &str =
     "avd.ini.displayname=Pixel 9 Pro Fold\ntarget=android-36\nhw.sensor.hinge=yes\n";
 const PHONE: &str = "FAKEPHONE";
@@ -104,12 +105,12 @@ const ELEMENTS: [(&str, &str, &str, [u32; 4]); 11] = [
 ];
 
 /// What every device shows, 390 × 844.
-const SCREEN: &[u8] = include_bytes!("fixtures/fake_screen.jpg");
-const SCREEN_SIZE: (u32, u32) = (390, 844);
-const SCREENSHOT: &[u8] = include_bytes!("fixtures/fake_screen.png");
+pub(crate) const SCREEN: &[u8] = include_bytes!("fixtures/fake_screen.jpg");
+pub(crate) const SCREEN_SIZE: (u32, u32) = (390, 844);
+pub(crate) const SCREENSHOT: &[u8] = include_bytes!("fixtures/fake_screen.png");
 /// The same on a device turned a quarter.
 const TURNED_SCREEN: &[u8] = include_bytes!("fixtures/fake_screen_turned.jpg");
-const FRAME_EVERY: Duration = Duration::from_millis(25);
+pub(crate) const FRAME_EVERY: Duration = Duration::from_millis(25);
 
 impl DeviceHost {
     /// Made-up devices. The iPhone 17 and the phone run; the iPhone 17 Pro and the foldable emulator
@@ -162,7 +163,7 @@ impl Finder for FakeFinder {
     }
 }
 
-struct Fake {
+pub(crate) struct Fake {
     /// The devices that run, by UDID or serial.
     on: Mutex<BTreeSet<&'static str>>,
     /// What was changed about a device: by its UDID or serial and the setting's name.
@@ -174,6 +175,20 @@ struct Fake {
 }
 
 impl Fake {
+    /// Another machine, or the machine of a pool's devices, with nothing that runs.
+    fn of(machine: &str, log: Option<PathBuf>) -> Self {
+        Self {
+            on: Mutex::default(),
+            set: Mutex::default(),
+            log: log.map(|path| (path, Mutex::new(()))),
+            machine: machine.to_owned(),
+        }
+    }
+
+    fn turn_quietly(&self, id: &'static str) {
+        self.on().insert(id);
+    }
+
     fn on(&self) -> MutexGuard<'_, BTreeSet<&'static str>> {
         self.on.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -344,7 +359,7 @@ impl Fake {
         String::new()
     }
 
-    fn note(&self, id: &str, what: &str) {
+    pub(crate) fn note(&self, id: &str, what: &str) {
         let Some((path, writing)) = &self.log else {
             return;
         };
@@ -362,7 +377,7 @@ impl Fake {
     }
 
     /// What a command prints.
-    fn answer(&self, args: &[&str]) -> std::io::Result<String> {
+    pub(crate) fn answer(&self, args: &[&str]) -> std::io::Result<String> {
         Ok(match args {
             ["simctl", "list", ..] => {
                 let state = |id| if self.is_on(id) { "Booted" } else { "Shutdown" };
@@ -603,6 +618,14 @@ pub(crate) fn link(log: Option<PathBuf>) -> Link {
         let _ = std::fs::write(&program, "made up");
         program
     });
+    let pools = {
+        let log = log.clone();
+        let gateways = crate::simlock::fake::Gateways::default();
+        Arc::new(move |address: &PoolAddress, token: &PoolToken| {
+            let fake = || Fake::of(address.name(), log.clone());
+            gateways.connect(address, token, fake)
+        })
+    };
     let runner = FakeSsh {
         log,
         homes,
@@ -612,6 +635,7 @@ pub(crate) fn link(log: Option<PathBuf>) -> Link {
         runner: Arc::new(runner),
         ssh: Arc::new(|| Ok(ot_ssh::Ssh::new("/fake").with_bin("ssh"))),
         source: HelperSource::made_up(program),
+        pools,
     }
 }
 
@@ -668,12 +692,9 @@ impl FakeSsh {
     fn machine(&self, name: &str) -> FakeRunner {
         let mut machines = self.machines.lock().unwrap_or_else(PoisonError::into_inner);
         let fake = machines.entry(name.to_owned()).or_insert_with(|| {
-            Arc::new(Fake {
-                on: Mutex::new([IPHONE].into()),
-                set: Mutex::default(),
-                log: self.log.clone().map(|path| (path, Mutex::new(()))),
-                machine: name.to_owned(),
-            })
+            let fake = Fake::of(name, self.log.clone());
+            fake.turn_quietly(IPHONE);
+            Arc::new(fake)
         });
         FakeRunner(Arc::clone(fake))
     }

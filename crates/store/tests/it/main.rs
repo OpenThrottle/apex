@@ -19,6 +19,7 @@ mod chat_snooze;
 mod chat_states;
 mod chats;
 mod checkouts;
+mod device_pools;
 mod device_sources;
 mod feed;
 mod ids;

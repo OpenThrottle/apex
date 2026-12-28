@@ -13,13 +13,22 @@ workspace = true
 [dependencies]
 base64.workspace = true
 futures-util.workspace = true
+image.workspace = true
+openh264.workspace = true
 ot-ssh.workspace = true
+reqwest.workspace = true
+rustls.workspace = true
+rustls-platform-verifier.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+tar.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["io-util", "macros", "process", "rt", "sync", "time"] }
+tokio = { workspace = true, features = ["io-util", "macros", "net", "process", "rt", "sync", "time"] }
+tokio-rustls.workspace = true
+tokio-tungstenite.workspace = true
+url.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 nix = { workspace = true, features = ["signal"] }
@@ -32,4 +41,5 @@ objc2 = { workspace = true, features = ["exception"] }
 objc2-foundation = { workspace = true, features = ["NSArray", "NSData", "NSDictionary", "NSObject", "NSUUID", "NSValue"] }
 
 [dev-dependencies]
+rcgen.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "test-util"] }

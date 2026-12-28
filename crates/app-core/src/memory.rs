@@ -3759,6 +3759,27 @@ impl AppClient for MemoryDaemon {
         self.reach()
     }
 
+    async fn device_pools(&self) -> Fallible<Vec<ot_client::HostDevicePool>> {
+        self.reach()?;
+        Ok(Vec::new())
+    }
+
+    async fn add_device_pool(
+        &self,
+        _url: String,
+        _token: crate::devices_settings::DevicePoolToken,
+    ) -> Fallible<ot_client::HostDevicePool> {
+        self.reach()?;
+        Err(ClientFailure::new(
+            FailureKind::Invalid,
+            "The demo reaches no pool",
+        ))
+    }
+
+    async fn remove_device_pool(&self, _url: String) -> Fallible<()> {
+        self.reach()
+    }
+
     async fn device_versions(&self) -> Fallible<Vec<ot_client::HostDeviceVersions>> {
         self.reach()?;
         Ok(Vec::new())

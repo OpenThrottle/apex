@@ -58,5 +58,8 @@ impl Service {
         if key == SettingKey::AgentsNiceness {
             self.refresh_agent_niceness().await;
         }
+        if key == SettingKey::DevicesSimlockEnabled {
+            self.refresh_device_pools().await;
+        }
     }
 }

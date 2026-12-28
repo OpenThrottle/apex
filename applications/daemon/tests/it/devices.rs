@@ -7,10 +7,11 @@ use std::time::Duration;
 use anyhow::{Context as _, bail, ensure};
 use ot_client::domain::{CheckoutKind, NewCheckout, NewRepository, SettingKey, SettingsScope};
 use ot_client::{
-    Client, HostDeviceAccess, HostDeviceButton, HostDeviceChange, HostDeviceControl,
-    HostDeviceControls, HostDeviceHelperState, HostDeviceInput, HostDeviceKind, HostDeviceRotation,
-    HostDeviceSetting, HostDeviceSize, HostDeviceSourceState, HostDeviceState, HostDeviceStream,
-    HostDeviceTabs, OtApiClient as _, Subscription, codes,
+    Client, HostDeviceAccess, HostDeviceAction, HostDeviceButton, HostDeviceChange,
+    HostDeviceControl, HostDeviceControls, HostDeviceHelperState, HostDeviceInput, HostDeviceKind,
+    HostDeviceOutcome, HostDevicePoolState, HostDeviceRotation, HostDeviceSetting, HostDeviceSize,
+    HostDeviceSourceState, HostDeviceState, HostDeviceStream, HostDeviceTabs, OtApiClient as _,
+    Subscription, codes,
 };
 
 use crate::common::{Daemon, PATIENCE, Timing, is_code};
@@ -499,6 +500,194 @@ async fn a_machine_over_ssh_lends_its_devices_and_is_kept() -> anyhow::Result<()
     assert!(left.iter().all(|device| device.host.is_none()), "{left:?}");
     let used = client.devices_screenshot(STUDIO_IPHONE.to_owned()).await;
     assert!(is_code(&used, codes::INVALID), "{used:?}");
+    Ok(())
+}
+
+/// A Simlock pool, one of its iPhones, and what the log calls the device it leases.
+const POOL: &str = "https://pool.example.com";
+const POOL_IPHONE: &str = "pool:pool.example.com/ios/26.4/iPhone+17+Pro";
+const LEASED: &str = "pool.example.com/FAKE-IPHONE-17-PRO";
+const POOL_TOKEN: &str = "slk_agent_7f3a";
+
+async fn switch_simlock(client: &Client, on: bool) -> anyhow::Result<()> {
+    let key = SettingKey::DevicesSimlockEnabled;
+    client
+        .settings_set(SettingsScope::Global, key, serde_json::Value::Bool(on))
+        .await?;
+    Ok(())
+}
+
+/// Every file under `dir` that has `text` in it.
+fn files_with(dir: &Path, text: &str) -> anyhow::Result<Vec<PathBuf>> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        if entry.file_type()?.is_dir() {
+            found.extend(files_with(&entry.path(), text)?);
+        } else if entry.file_type()?.is_file() {
+            let bytes = std::fs::read(entry.path())?;
+            if bytes.windows(text.len()).any(|at| at == text.as_bytes()) {
+                found.push(entry.path());
+            }
+        }
+    }
+    Ok(found)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pool_is_added_over_https_alone_and_its_token_is_told_to_nobody() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (daemon, _) = start(dir.path()).await?;
+    let client = daemon.unix().await?;
+    let add = async |url: &str, token: &str| {
+        let added = client.devices_pools_add(url.to_owned(), token.to_owned());
+        added.await
+    };
+
+    let off = add(POOL, POOL_TOKEN).await;
+    assert!(is_code(&off, codes::INVALID), "off by default: {off:?}");
+    switch_simlock(&client, true).await?;
+    for url in [
+        "http://pool.example.com",
+        "pool.example.com",
+        "wss://pool.example.com",
+    ] {
+        let refused = add(url, POOL_TOKEN).await;
+        assert!(is_code(&refused, codes::INVALID), "{url}: {refused:?}");
+    }
+    let refused = add(POOL, "slk_wrong").await;
+    assert!(is_code(&refused, codes::INVALID), "{refused:?}");
+    assert!(!format!("{refused:?}").contains("slk_wrong"));
+    assert!(client.devices_pools_list().await?.is_empty());
+
+    let added = add(POOL, POOL_TOKEN).await?;
+    assert_eq!(added.name, "pool.example.com");
+    assert_eq!(added.state, HostDevicePoolState::Connected);
+
+    // The user's own phone sees it, and can neither add, remove nor turn the switch.
+    let paired = daemon.tcp().await?;
+    assert_eq!(paired.devices_pools_list().await?.len(), 1);
+    let refused = [
+        paired
+            .devices_pools_add(POOL.to_owned(), POOL_TOKEN.to_owned())
+            .await
+            .map(|_| ()),
+        paired.devices_pools_remove(POOL.to_owned()).await,
+        paired
+            .settings_set(
+                SettingsScope::Global,
+                SettingKey::DevicesSimlockEnabled,
+                serde_json::Value::Bool(false),
+            )
+            .await
+            .map(|_| ()),
+        paired
+            .devices_start(POOL_IPHONE.to_owned())
+            .await
+            .map(|_| ()),
+        paired.devices_stop(POOL_IPHONE.to_owned()).await,
+    ];
+    for refused in refused {
+        assert!(is_code(&refused, codes::FORBIDDEN), "{refused:?}");
+    }
+
+    // Neither an answer nor a file has the token: it is in the secret store alone.
+    let answers = format!(
+        "{:?} {:?} {:?} {:?}",
+        client.devices_pools_list().await?,
+        client.devices_list().await?,
+        client.devices_status().await?,
+        client.devices_agent_list(None).await?,
+    );
+    assert!(!answers.contains(POOL_TOKEN), "{answers}");
+    drop((client, paired));
+    daemon.kill9().await?;
+    let told = files_with(dir.path(), POOL_TOKEN)?;
+    assert!(told.is_empty(), "{told:?}");
+
+    // This store forgets with the process, so the pool is kept and says what it lacks.
+    let (daemon, _) = start(dir.path()).await?;
+    let client = daemon.unix().await?;
+    let pools = client.devices_pools_list().await?;
+    assert_eq!(pools[0].state, HostDevicePoolState::Offline);
+    let problem = pools[0].problem.as_deref().unwrap_or_default();
+    assert!(problem.contains("token"), "{problem}");
+    client.devices_pools_remove(POOL.to_owned()).await?;
+    let gone = client.devices_pools_remove(POOL.to_owned()).await;
+    assert!(is_code(&gone, codes::NOT_FOUND), "{gone:?}");
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pool_device_is_leased_streamed_touched_and_returned() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (daemon, log) = start(dir.path()).await?;
+    let client = daemon.unix().await?;
+    switch_simlock(&client, true).await?;
+    client
+        .devices_pools_add(POOL.to_owned(), POOL_TOKEN.to_owned())
+        .await?;
+
+    // Beside this machine's devices, and off until it is leased.
+    let devices = client.devices_list().await?;
+    assert!(devices.iter().any(|device| device.id == IPHONE));
+    assert_eq!(
+        state_of(&client, POOL_IPHONE).await?,
+        HostDeviceState::Shutdown
+    );
+    client.devices_start(POOL_IPHONE.to_owned()).await?;
+    let (mut stream, _) = watch(&client, POOL_IPHONE, size(390, 844)).await?;
+    frame(&mut stream).await?;
+    let tap = HostDeviceInput::Tap { x: 0.5, y: 0.25 };
+    client.devices_input(POOL_IPHONE.to_owned(), tap).await?;
+    log.wait(LEASED, "input 03 {\"type\":\"end\",\"x\":0.5,\"y\":0.25}")
+        .await?;
+
+    // Closing the last view of it keeps the lease.
+    drop(stream);
+    log.wait(LEASED, "stream closed").await?;
+    let leased = client.devices_pools_list().await?.remove(0).leased;
+    assert_eq!(leased, ["iPhone 17 Pro"]);
+
+    // What the pane does not offer works for an agent.
+    let act = async |action| {
+        let reply = client.devices_agent_act(None, POOL_IPHONE.to_owned(), action);
+        reply.await
+    };
+    act(HostDeviceAction::Open).await?;
+    let shot = act(HostDeviceAction::Screenshot).await?.outcome;
+    let HostDeviceOutcome::Screenshot { mime, data } = &shot else {
+        bail!("no screenshot: {shot:?}");
+    };
+    assert!(mime.starts_with("image/") && !data.0.is_empty(), "{mime}");
+    act(HostDeviceAction::Rotate {
+        rotation: HostDeviceRotation::Left,
+    })
+    .await?;
+    log.wait(LEASED, "input 07 {\"orientation\":\"landscape_left\"}")
+        .await?;
+
+    client.devices_stop(POOL_IPHONE.to_owned()).await?;
+    let returned = log.told(LEASED);
+    assert!(returned.iter().any(|line| line == "return"), "{returned:?}");
+    assert!(client.devices_pools_list().await?[0].leased.is_empty());
+
+    // Removing a pool returns what is leased from it, and turned off it lends nothing.
+    client.devices_start(POOL_IPHONE.to_owned()).await?;
+    let (stream, _) = watch(&client, POOL_IPHONE, size(390, 844)).await?;
+    drop(stream);
+    client.devices_pools_remove(POOL.to_owned()).await?;
+    let returns = log.told(LEASED);
+    let returns = returns.iter().filter(|line| *line == "return").count();
+    assert_eq!(returns, 2);
+    client
+        .devices_pools_add(POOL.to_owned(), POOL_TOKEN.to_owned())
+        .await?;
+    switch_simlock(&client, false).await?;
+    let pools = client.devices_pools_list().await?;
+    assert_eq!(pools[0].state, HostDevicePoolState::Off);
+    let left = client.devices_list().await?;
+    assert!(left.iter().all(|device| device.id != POOL_IPHONE));
     Ok(())
 }
 

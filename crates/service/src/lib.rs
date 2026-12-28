@@ -33,6 +33,7 @@ mod composer_suggest;
 mod context_summary;
 mod cookie_import;
 mod create;
+mod device_pools;
 mod device_sources;
 mod device_tabs;
 mod device_versions;
@@ -709,6 +710,7 @@ impl Service {
         );
         let file_index = ot_file_index::IndexRegistry::new(config.file_index.clone());
         device_sources::restore(&store, &config.devices).await?;
+        device_pools::apply(&store, secrets.as_ref(), &config.devices).await?;
         Ok(Self {
             store,
             runs,

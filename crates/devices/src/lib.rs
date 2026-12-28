@@ -13,6 +13,9 @@
 //! SSH. The only difference is under them: the same commands go through `ssh` (`ssh.rs`), and one script
 //! looks for the tools there and says which of otd's helpers are missing (`remote.rs`).
 //!
+//! **Simlock pools.** [`DeviceHosts`] also has the devices of Simlock gateways, which lease them for a while
+//! (`simlock.rs`, alpha).
+//!
 //! **Helpers.** otd's own programs on devices and other machines have one pinned version each, and are
 //! updated before they are used (`helpers.rs`).
 //!
@@ -33,6 +36,7 @@ mod run;
 mod screen;
 mod server;
 mod simctl;
+mod simlock;
 mod simulator;
 mod ssh;
 mod wire;
@@ -40,7 +44,9 @@ mod wire;
 pub use controls::{
     Access, Change, Choice, Control, Controls, Element, Inspection, Permission, Setting, Value,
 };
-pub use device::{DeviceId, DeviceKind, DeviceState, HostDevice, HostDeviceId, InvalidId};
+pub use device::{
+    DeviceId, DeviceKind, DeviceState, HostDevice, HostDeviceId, InvalidId, PoolDevice,
+};
 pub use discover::{
     Environment, Finder, Helpers, Os, Requirement, SystemFinder, ToolState, ToolStatus, Tools,
 };
@@ -52,4 +58,5 @@ pub use ot_ssh::Target;
 pub use remote::{Check, Reached};
 pub use run::{BoxFuture, Connection, Invocation, Output, Runner, Started, SystemRunner, ToolFile};
 pub use screen::{Frame, FrameSize, Screen, Viewer};
+pub use simlock::{PoolAddress, PoolStatus, PoolToken};
 pub use simulator::{SIMULATOR_HELPER_ARG, simulator_helper};

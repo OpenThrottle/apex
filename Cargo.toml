@@ -159,6 +159,10 @@ tokio-tungstenite = { version = "0.28.0", default-features = false, features = [
 hayro = "0.10.0"
 flate2 = { version = "1.1.11", default-features = false, features = ["rust_backend"] }
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+# The screens of a Simlock pool come as H.264 (ot-devices, docs/devices.md): Cisco's decoder, built from source.
+openh264 = "0.9.10"
+# An iOS app is a folder, and a Simlock pool takes a folder as a tar (ot-devices).
+tar = { version = "0.4.46", default-features = false }
 tokio-rustls = { version = "0.26.4", default-features = false, features = ["ring"] }
 tokio-util = { version = "0.7", features = ["rt"] }
 tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "net", "sync", "time", "signal", "io-util", "process"] }

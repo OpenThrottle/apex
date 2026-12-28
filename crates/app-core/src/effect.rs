@@ -829,6 +829,22 @@ pub enum Effect {
     RemoveDeviceSource {
         target: String,
     },
+    /// Read `devices.simlockEnabled` (global) and `devices.pools.list`: answered, as the three after it
+    /// are, as `devices_settings::Event::Pools`.
+    LoadDevicePools,
+    /// Write `devices.simlockEnabled`, then read as `LoadDevicePools` does.
+    WriteSimlockEnabled {
+        on: bool,
+    },
+    /// `devices.pools.add`.
+    AddDevicePool {
+        url: String,
+        token: crate::devices_settings::DevicePoolToken,
+    },
+    /// `devices.pools.remove`.
+    RemoveDevicePool {
+        url: String,
+    },
     /// `devices.versions.check`: answered, as the next, as `devices_settings::Event::Versions`.
     CheckDeviceVersions,
     /// `devices.versions.update`.

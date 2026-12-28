@@ -56,6 +56,12 @@ pub enum Error {
     Boot(String, String),
     #[error("{0} did not shut down: {1}")]
     Shutdown(String, String),
+    /// A device of a pool that is not leased.
+    #[error("{0} is not leased: open it first")]
+    NotLeased(String),
+    /// The device, and why.
+    #[error("{0} was not returned to its pool: {1}")]
+    Return(String, String),
     /// The device, and why.
     #[error("the screen of {0} cannot be shown: {1}")]
     Screen(String, String),
@@ -94,6 +100,9 @@ pub enum Error {
     /// A device of a machine that was removed.
     #[error("{0} is not one of the machines in Settings › Devices")]
     NoMachine(String),
+    /// A device of a pool that was removed, or while pools are off.
+    #[error("{0} is not one of the Simlock pools in Settings › Devices, or they are off there")]
+    NoPool(String),
     /// The machine, and why.
     #[error("{0} cannot be reached: {1}")]
     Offline(String, String),
@@ -133,6 +142,8 @@ pub struct DeviceHost {
     servers: Progress<String>,
     /// Held while a device is given the server, by serial, so that two calls do not write one file.
     pushing: Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
+    /// The only device there is, always running: one leased from a pool. The runner is its helper too.
+    leased: Option<HostDevice>,
 }
 
 type OpenScreen = Arc<tokio::sync::Mutex<Weak<Screen>>>;
@@ -156,6 +167,26 @@ fn complaint(output: &Output) -> String {
         last_lines(&output.stdout, 3)
     } else {
         said
+    }
+}
+
+/// The names of the tools on a pool's machine, which finds them itself.
+struct PoolTools;
+
+impl Finder for PoolTools {
+    fn tools(&self) -> Tools {
+        Tools {
+            os: Os::MacOs,
+            xcode: Some(PathBuf::from("/simlock")),
+            adb: Some(PathBuf::from("adb")),
+            emulator: None,
+            gpu: false,
+            helpers: None,
+        }
+    }
+
+    fn avd_config(&self, _: &str) -> Option<String> {
+        None
     }
 }
 
@@ -183,6 +214,17 @@ impl DeviceHost {
             screens: Arc::default(),
             servers: Progress::default(),
             pushing: Arc::default(),
+            leased: None,
+        }
+    }
+
+    /// One device leased from a pool, by its simulator id or its `adb` serial, whose tools `runner`
+    /// runs on the pool's machine.
+    #[must_use]
+    pub(crate) fn leased(device: HostDevice, runner: Arc<dyn Runner>) -> Self {
+        Self {
+            leased: Some(device),
+            ..Self::new(Arc::new(PoolTools), runner)
         }
     }
 
@@ -209,7 +251,7 @@ impl DeviceHost {
     pub async fn boot(&self, id: &HostDeviceId) -> Result<HostDevice, Error> {
         let _starting = match id {
             HostDeviceId::Simulator(_) => None,
-            HostDeviceId::Avd(_) | HostDeviceId::Adb(_) => Some(self.starting.lock().await),
+            _ => Some(self.starting.lock().await),
         };
         let tools = self.finder.tools();
         let mut device = self.find(&tools, id).await?;
@@ -227,7 +269,9 @@ impl DeviceHost {
             }
             HostDeviceId::Avd(avd) => self.start_emulator(&tools, avd, &device.name)?,
             // Listed only while it is connected, so never shut down.
-            HostDeviceId::Adb(_) => return Err(Error::NotRunning(device.name)),
+            HostDeviceId::Adb(_) | HostDeviceId::Pool(_) => {
+                return Err(Error::NotRunning(device.name));
+            }
         }
         device.state = DeviceState::Booting;
         device.problem = None;
@@ -254,7 +298,9 @@ impl DeviceHost {
         loop {
             let device = self.running(id).await?;
             if device.state == DeviceState::Booted {
-                if let HostDeviceId::Simulator(udid) = id {
+                if let HostDeviceId::Simulator(udid) = id
+                    && self.leased.is_none()
+                {
                     // `simctl` calls it booted before its home screen is up.
                     let left = deadline.saturating_duration_since(Instant::now());
                     self.simctl(&self.finder.tools(), &["bootstatus", udid], left)
@@ -345,6 +391,7 @@ impl DeviceHost {
         let failed = |why: String| Error::Screen(device.name.clone(), why);
         let tools = self.finder.tools();
         let start = match (id, &device.serial) {
+            _ if self.leased.is_some() => Invocation::new(Path::new("simlock"), &[]),
             (HostDeviceId::Simulator(udid), _) => {
                 let xcode = tools
                     .xcode
@@ -447,9 +494,14 @@ impl DeviceHost {
 
     /// The device, looked up with its own platform's tools only.
     async fn find(&self, tools: &Tools, id: &HostDeviceId) -> Result<HostDevice, Error> {
+        if let Some(leased) = &self.leased {
+            let leased = Some(leased).filter(|device| device.id == *id);
+            return leased.cloned().ok_or_else(|| Error::NotFound(id.clone()));
+        }
         let listing = match id {
             HostDeviceId::Simulator(_) => self.list_ios(tools).await,
             HostDeviceId::Avd(_) | HostDeviceId::Adb(_) => self.list_android(tools).await,
+            HostDeviceId::Pool(_) => return Err(Error::NotFound(id.clone())),
         };
         if let Some(device) = listing.devices.into_iter().find(|device| device.id == *id) {
             return Ok(device);
@@ -459,6 +511,7 @@ impl DeviceHost {
             HostDeviceId::Simulator(_) => true,
             HostDeviceId::Avd(_) => status.requirement == Requirement::Emulator,
             HostDeviceId::Adb(_) => status.requirement == Requirement::PlatformTools,
+            HostDeviceId::Pool(_) => false,
         };
         Err(listing
             .tools

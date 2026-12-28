@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT address AS \"address!\" FROM device_pools ORDER BY rowid",
+  "describe": {
+    "columns": [
+      {
+        "name": "address!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "device_pools",
+            "name": "address"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "6b3fed8048f74a2cc97a6854c69aacbba9d85a703f393e491349209713e48202"
+}

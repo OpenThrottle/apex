@@ -740,6 +740,7 @@ impl SourceControl {
             | SettingKey::BrowserRecordingFrameRate
             | SettingKey::BrowserRecordingShowInput
             | SettingKey::DevicesAgentsAllowed
+            | SettingKey::DevicesSimlockEnabled
             | SettingKey::AttachmentsLocation
             | SettingKey::IssuesTracker
             | SettingKey::IssuesLinearTeam

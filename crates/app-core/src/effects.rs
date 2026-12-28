@@ -40,7 +40,7 @@ use crate::commander;
 use crate::composer;
 use crate::conversation;
 use crate::detail;
-use crate::devices_settings::{DeviceSourcesEvent, DeviceVersionsEvent};
+use crate::devices_settings::{DevicePoolsEvent, DeviceSourcesEvent, DeviceVersionsEvent};
 use crate::effect::Effect;
 use crate::forge_picker::{ForgeEvent, ForgeFlow};
 use crate::local_models_settings;
@@ -213,6 +213,11 @@ impl Out {
         self.send(Event::Settings(settings::Event::HostDevices(event)));
     }
 
+    fn device_pools(&self, event: DevicePoolsEvent) {
+        let event = crate::devices_settings::Event::Pools(event);
+        self.send(Event::Settings(settings::Event::HostDevices(event)));
+    }
+
     fn device_versions(&self, event: DeviceVersionsEvent) {
         let event = crate::devices_settings::Event::Versions(event);
         self.send(Event::Settings(settings::Event::HostDevices(event)));
@@ -226,6 +231,16 @@ impl Out {
             }));
         }
     }
+}
+
+/// The Simlock switch and the pools.
+async fn device_pools<C: AppClient>(client: &C) -> Result<DevicePoolsEvent, ClientFailure> {
+    let key = crate::devices_settings::pools::KEY;
+    let entry = client.get_setting(SettingsScope::Global, key).await?;
+    Ok(DevicePoolsEvent::Loaded {
+        on: entry.value.as_bool().unwrap_or(false),
+        pools: client.device_pools().await?,
+    })
 }
 
 /// Perform one effect that needs a client. `Persist`, `Reconnect`, `Debounce` and `Subscribe` are
@@ -2757,6 +2772,36 @@ pub(crate) async fn perform<C: AppClient>(
             let result = client.remove_device_source(target.clone()).await;
             let result = result.inspect_err(|failure| out.failed(failure));
             out.device_sources(DeviceSourcesEvent::Removed { target, result });
+        })
+        .await,
+        Effect::LoadDevicePools => Box::pin(async {
+            let result = device_pools(client).await;
+            let result = result.inspect_err(|failure| out.failed(failure));
+            out.device_pools(result.unwrap_or_else(DevicePoolsEvent::LoadFailed));
+        })
+        .await,
+        Effect::WriteSimlockEnabled { on } => Box::pin(async {
+            let key = crate::devices_settings::pools::KEY;
+            let value = serde_json::Value::Bool(on);
+            let written = client.set_setting(SettingsScope::Global, key, value).await;
+            let event = match written {
+                Ok(_) => device_pools(client).await,
+                Err(failure) => Err(failure),
+            };
+            let event = event.inspect_err(|failure| out.failed(failure));
+            out.device_pools(event.unwrap_or_else(DevicePoolsEvent::EnabledFailed));
+        })
+        .await,
+        Effect::AddDevicePool { url, token } => Box::pin(async {
+            let result = client.add_device_pool(url, token).await;
+            let result = result.inspect_err(|failure| out.failed(failure));
+            out.device_pools(DevicePoolsEvent::Added { result });
+        })
+        .await,
+        Effect::RemoveDevicePool { url } => Box::pin(async {
+            let result = client.remove_device_pool(url.clone()).await;
+            let result = result.inspect_err(|failure| out.failed(failure));
+            out.device_pools(DevicePoolsEvent::Removed { url, result });
         })
         .await,
         Effect::CheckDeviceVersions => Box::pin(async {

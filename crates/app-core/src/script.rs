@@ -146,9 +146,9 @@
 //! Tab). `settingspage:<n>` opens the nth page of Settings
 //! (8 is MCP & Skills, 17 Threads). `usagelimit:<resumenow|resumeat|snooze|cancel>` presses that
 //! button of the usage-limit card on screen, and `autoresume` the Settings › Threads switch.
-//! `agentsusedevices` presses Settings › Devices' Agents can use devices switch and `checkdevices` its Check again; `devicesource:<host>` writes in its Machine over SSH field, `devicesourcetest` and `devicesourceadd` press the buttons under it, and `devicesourceremove:<n>` the nth machine's Remove; `checkdeviceversions` presses its Check versions and `updatedevicehelper:<n>` the nth Update now or Install now.
+//! `agentsusedevices` presses Settings › Devices' Agents can use devices switch and `checkdevices` its Check again; `devicesource:<host>` writes in its Machine over SSH field, `devicesourcetest` and `devicesourceadd` press the buttons under it, and `devicesourceremove:<n>` the nth machine's Remove; `checkdeviceversions` presses its Check versions and `updatedevicehelper:<n>` the nth Update now or Install now. `simlock` presses its Simlock device hosts switch, `devicepoolurl:<url>` writes in Add source's Gateway URL field, `devicepooladd:<token>` adds the pool there with that agent token, and `devicepoolremove:<n>` presses the nth pool's Remove.
 //! `threaddevices` presses the message box's Devices switch.
-//! In a thread's Devices pane, `devicepick:<n>` presses the nth row of its list, `devicenew` the strip's +, `devicetab:<n>` and `deviceclose:<n>` its nth tab and that tab's cross, and `deviceconnect` the button beside its message;
+//! In a thread's Devices pane, `devicepick:<n>` presses the nth row of its list, `devicenew` the strip's +, `devicetab:<n>` and `deviceclose:<n>` its nth tab and that tab's cross, and `deviceconnect` the button beside its message; `devicetabmenu:<n>` right-clicks its nth tab, `devicereturn` presses that menu's Return device to the pool, and `devicekept:<return|dismiss>` answers the word that a closed tab's device stays leased;
 //! `devicedrag:<x>x<y>-<x>x<y>` drags across the area the screen is in, in percent of it, and `devicetype:<characters>` types that many characters on the device. `devicetool:<name>` presses a button of the device toolbar (`home`, `back`, `recents`, `rotateLeft`, `rotateRight`, `fold`, `unfold`, `threeD`, `tools`, `float`, `powerOff`) and `devicepoweroff:<yes|no>` answers the question Power off asks.
 //! `devicefloat:<dock|close|collapse|control|drag|corner:<corner>>` acts on the device floating over the chat (`control` presses Take control or Hand back, `drag` drags it across to the right), and `devicebutton` presses the button above a narrow window's composer.
 //! In its Tools drawer, `deviceswitch:<setting>` presses a setting's switch (`darkMode`, `increaseContrast`, `layoutBounds`, `showTouches`, `voiceOver`, `wifi`, `mobileData`, `airplaneMode`) and `devicechoose:<textSize|orientation>=<value>` picks from its list; `deviceinspect` presses Inspect app and `deviceelement:<n>` the nth row of the tree; `deviceplace:<n>` presses the nth place of Mock location, `devicepermission:<n>=<grant|revoke|reset>` a button of the nth app permission, and `devicepush` Send push.
@@ -695,6 +695,10 @@ enum Step {
     TestSshHost(String),
     /// Settings › Devices › Add source: this host in the Machine over SSH field.
     DeviceSource(String),
+    /// Settings › Devices › Add source: this address in the Simlock pool's Gateway URL field.
+    DevicePoolUrl(String),
+    /// Settings › Devices › Add source: Add, with this agent token.
+    DevicePoolAdd(String),
     /// Hand the open thread's first queued message to its running turn, as `chat.steer` does.
     SteerQueued,
     Task(usize),
@@ -2563,6 +2567,11 @@ fn expand(raw: &str, shot_dir: &std::path::Path) -> Result<Vec<(String, Step)>, 
                 Gesture::Click,
             ))
         }
+        "simlock" => one(Step::Gesture(
+            "[data-row=devices-simlock] .ws-switch".to_owned(),
+            1,
+            Gesture::Click,
+        )),
         "agentsusedevices" => one(Step::Gesture(
             "[data-row=devices-agents] .ws-switch".to_owned(),
             1,
@@ -2675,6 +2684,34 @@ fn expand(raw: &str, shot_dir: &std::path::Path) -> Result<Vec<(String, Step)>, 
         "devicesourcetest" | "devicesourceadd" => one(Step::Gesture(
             "[data-row=device-source-actions] button".to_owned(),
             if verb == "devicesourcetest" { 1 } else { 2 },
+            Gesture::Click,
+        )),
+        "devicepoolurl" if !arg.is_empty() => one(Step::DevicePoolUrl(arg.to_owned())),
+        "devicepooladd" if !arg.is_empty() => one(Step::DevicePoolAdd(arg.to_owned())),
+        "devicepoolremove" => match arg.parse::<usize>() {
+            Ok(n) if n > 0 => one(Step::Gesture(
+                "[data-setting=setting-simlock-pools] .ws-row button".to_owned(),
+                n,
+                Gesture::Click,
+            )),
+            _ => Err(format!("`{raw}`: give a number from 1")),
+        },
+        "devicetabmenu" => match arg.parse::<usize>() {
+            Ok(n) if n > 0 => one(Step::Gesture(
+                ".devices-pane .bp-tab".to_owned(),
+                n,
+                Gesture::RightClick,
+            )),
+            _ => Err(format!("`{raw}`: give a number from 1")),
+        },
+        "devicereturn" => one(Step::Gesture(
+            "[role=menuitem][data-item=return-device]".to_owned(),
+            1,
+            Gesture::Click,
+        )),
+        "devicekept" if matches!(arg, "return" | "dismiss") => one(Step::Gesture(
+            format!(".dp-kept [data-answer={arg}]"),
+            1,
             Gesture::Click,
         )),
         "devicesourceremove" => match arg.parse::<usize>() {
@@ -4780,6 +4817,32 @@ impl Step {
                     None,
                 )
             }
+            Self::DevicePoolUrl(_) | Self::DevicePoolAdd(_) => {
+                use crate::devices_settings::{
+                    DevicePoolToken, DevicePoolsInput, DevicesSettingsInput,
+                };
+                let ScreenView::Settings { view } = &view.screen else {
+                    return not_yet("Settings is not on screen");
+                };
+                let pools = &view.host_devices.pools;
+                let input = match self {
+                    Self::DevicePoolAdd(token) if pools.can_add => DevicePoolsInput::Add {
+                        token: DevicePoolToken {
+                            secret: token.clone(),
+                        },
+                    },
+                    Self::DevicePoolUrl(url) if pools.on && pools.can_manage => {
+                        DevicePoolsInput::UrlChanged { text: url.clone() }
+                    }
+                    _ => return not_yet("a pool cannot be added now"),
+                };
+                Act::Send(
+                    vec![Intent::DevicesSettings {
+                        input: DevicesSettingsInput::Pools { input },
+                    }],
+                    None,
+                )
+            }
             Self::UnlinkMachine(name) => {
                 let ScreenView::Settings { view } = &view.screen else {
                     return not_yet("Settings is not on screen");
@@ -5595,6 +5658,38 @@ mod tests {
             ]
         );
         for bad in ["devicesource", "devicesourceremove", "devicesourceremove:0"] {
+            assert!(Script::parse(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn device_pool_steps_turn_it_on_add_a_pool_and_return_a_device() {
+        let script = "simlock,devicepoolurl:https://pool.example.com,devicepooladd:slk_1,\
+                      devicepoolremove:1,devicetabmenu:2,devicereturn,devicekept:dismiss";
+        let script = Script::parse(script).unwrap_or_else(|err| panic!("{err}"));
+        let steps: Vec<Step> = script.steps.into_iter().map(|(_, step)| step).collect();
+        let press = |selector: &str, n, how| Step::Gesture(selector.to_owned(), n, how);
+        assert_eq!(
+            steps,
+            [
+                press("[data-row=devices-simlock] .ws-switch", 1, Gesture::Click),
+                Step::DevicePoolUrl("https://pool.example.com".to_owned()),
+                Step::DevicePoolAdd("slk_1".to_owned()),
+                press(
+                    "[data-setting=setting-simlock-pools] .ws-row button",
+                    1,
+                    Gesture::Click
+                ),
+                press(".devices-pane .bp-tab", 2, Gesture::RightClick),
+                press(
+                    "[role=menuitem][data-item=return-device]",
+                    1,
+                    Gesture::Click
+                ),
+                press(".dp-kept [data-answer=dismiss]", 1, Gesture::Click),
+            ]
+        );
+        for bad in ["devicepoolurl", "devicepooladd", "devicekept:maybe"] {
             assert!(Script::parse(bad).is_err(), "{bad}");
         }
     }

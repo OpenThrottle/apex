@@ -77,6 +77,38 @@ pub struct HostDeviceSource {
     pub updating: Option<String>,
 }
 
+/// How a Simlock pool stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum HostDevicePoolState {
+    /// The setting `devices.simlockEnabled` is off: it is not asked for anything.
+    Off,
+    /// It was not reached yet, and no attempt failed.
+    Connecting,
+    Connected,
+    Offline,
+}
+
+/// A Simlock pool whose devices `otd` leases (alpha). Its agent token is never told.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostDevicePool {
+    /// `https://<host>[:<port>]`
+    pub url: String,
+    /// `<host>[:<port>]`, as [`pool_of_device`] answers.
+    pub name: String,
+    pub state: HostDevicePoolState,
+    /// Why it cannot be reached.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem: Option<String>,
+    /// What the pool will not do, for the user: its screens or its input are off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    /// The names of the devices that are leased from it now.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub leased: Vec<String>,
+}
+
 /// One of otd's own programs that devices need.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -164,6 +196,12 @@ impl HostDevice {
     /// For an agent that just opened it: where its `localhost` is, when that is another machine.
     #[must_use]
     pub fn localhost_note(&self) -> Option<String> {
+        if let Some(pool) = pool_of_device(&self.id) {
+            return Some(format!(
+                "It is leased from the Simlock pool {pool}: localhost on it is a machine of that pool, \
+                 so a dev server that runs here cannot be reached from it."
+            ));
+        }
         let host = self.host.as_ref()?;
         Some(format!(
             "It is on {host}: localhost on it is that machine, not this one, so a dev server that runs \
@@ -177,6 +215,14 @@ impl HostDevice {
 pub fn host_of_device(device_id: &str) -> Option<&str> {
     let (host, _) = device_id.strip_prefix("ssh://")?.split_once('/')?;
     Some(host)
+}
+
+/// The Simlock pool ([`HostDevicePool::name`]) that leases the device a device id names; none for a device
+/// of a machine. Its state is `shutdown` until it is leased, and shutting it down returns it.
+#[must_use]
+pub fn pool_of_device(device_id: &str) -> Option<&str> {
+    let (pool, _) = device_id.strip_prefix("pool:")?.split_once('/')?;
+    Some(pool)
 }
 
 /// Something the devices of a kind need on `otd`'s machine.
@@ -785,6 +831,10 @@ mod tests {
 
     #[test]
     fn a_device_id_names_its_machine() {
+        let leased = "pool:pool.example.com:8443/ios/26.4/iPhone+17";
+        assert_eq!(pool_of_device(leased), Some("pool.example.com:8443"));
+        assert_eq!(host_of_device(leased), None);
+        assert_eq!(pool_of_device("ssh://studio/ios:A"), None);
         assert_eq!(host_of_device("ios:A"), None);
         assert_eq!(
             host_of_device("ssh://me@studio:22/adb:1:2"),
