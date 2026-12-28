@@ -387,12 +387,23 @@ Some of the scenarios (`cargo xtask verify-app list` prints all of them):
 - `opened-link-pr`: a pull request link of the fixture's repository handed over as macOS does (`openedlink`) on
   the fake forge: it opens the pull request's page, not a browser tab.
 - `opened-link-prompt`: a prompt link (`openthrottle://new?prompt=…`) handed over as macOS does (`openedlink`): a new draft holding the sample text, nothing sent.
-- `pull-requests`: the Pull requests page on the fake forge, over the fixture and a second
-  repository: both repositories' pull requests in one list with review and checks, narrowed
-  (`prmenu:<state|author|reviewer|repository|checks|sort|order>:<n>` picks the nth option), saved
+- `pull-requests`: the Pull requests page on the fake forge, over the fixture and four more
+  repositories: loading, three repositories failing in one notice (`prdetails` opens or folds its
+  details, `prdismiss`), Load more (`prmore`), a refresh no forge answers (`prrefresh`) with the
+  older list labelled, and `prretry`; then every repository's pull requests in one list with review and checks, narrowed
+  (`prmenu:<state|author|reviewer|repository|checks|sort>:<n>` picks the nth option), saved
   as a view (`prsave`, `prname:<text>`), a second view, the chosen view's menu
   (`prviewmenu:<n>`: Rename, Move earlier, Delete), a tab (`prtab:<n>`, 1 is the default view) and
   `prquery:<text>`; then the daemon restarted and the views read back with their filters.
+  The fake forge reads how its pages behave from the sandbox's `pull-requests.json` at each ask
+  (`OT_FAKE_PULL_REQUESTS` names it): `delayMs`, `extra` (older pull requests per repository),
+  `extraAuthor` (who opened those), `failures` (a reason by `owner/name`) and `outage`; a scenario changes it after a named shot
+  (`Sandbox::forge_after`).
+- `pull-request-filters`: that page's filters on one line in a 980 x 700 window, with a long author and
+  repository chosen, at normal text size and two sizes up (`textlarger` presses ⌘+ once; the size is
+  kept in the sandbox): the buttons and menus used as a hand does (`prfilter:<menu>`, or `more`, opens
+  one, `prfilterkey:<down|up|press|escape>` works its focused item), a filter inside More filters
+  opened, changed and cleared by keyboard, then in a 520 px and a phone-sized window.
 - `composer-pull-requests`: the composer's `#` menu on the fake forge: a pull request found by
   number and by title, its chip, a pasted URL (`pastepull:<n>`) making the same chip, the sent
   message and a heading. Run it with `OT_FAKE_ISSUES_UNREACHABLE=1` for the signed-out row.

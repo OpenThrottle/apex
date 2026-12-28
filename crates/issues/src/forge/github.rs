@@ -15,7 +15,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
-use super::cli::{Call, issue_number, parse_json, run};
+use super::cli::{Call, issue_number, parse_json, run, run_to_exit};
 use crate::{
     BoxFuture, IssueError, IssueTracker, all_capabilities, checked_assignees, checked_comment_edit,
     checked_issue_update, checked_labels, checked_new_issue, comment_body,
@@ -661,6 +661,37 @@ impl GhTracker {
         self.api(&["graphql"], Some(&body), cancel)
             .await
             .map(|_| ())
+    }
+
+    /// A GraphQL query over parts that may fail alone (a repository the account cannot see), its
+    /// variables as JSON on stdin so nothing a person wrote is an argument. `gh` exits non-zero
+    /// when any part failed; the answer, `errors` included, is still returned as long as it holds
+    /// some data.
+    pub(super) async fn graphql_partial(
+        &self,
+        query: &str,
+        variables: Value,
+        cancel: &CancellationToken,
+    ) -> Result<Value, IssueError> {
+        let host = self.gh_host();
+        let env: Vec<(&str, &str)> = host.map(|host| ("GH_HOST", host)).into_iter().collect();
+        let body = json!({ "query": query, "variables": variables }).to_string();
+        let call = Call {
+            program: &self.gh,
+            path: self.path.as_ref(),
+            dir: &self.dir,
+            args: &["api", "graphql", "--input", "-"],
+            env: &env,
+            stdin: Some(&body),
+        };
+        let ran = run_to_exit(&call, cancel).await?;
+        let Some(err) = ran.failed else {
+            return parse_json("gh", &ran.stdout);
+        };
+        serde_json::from_str::<Value>(&ran.stdout)
+            .ok()
+            .filter(|answer| answer.get("data").is_some_and(Value::is_object))
+            .ok_or(err)
     }
 
     /// The node id of issue `number`.

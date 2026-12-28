@@ -1324,13 +1324,16 @@ pub trait AppClient: Send + Sync + 'static {
         repository_id: RepositoryId,
         query: String,
     ) -> impl Future<Output = Fallible<Vec<RepositoryPullRequest>>> + Send;
-    /// Pull requests across every repository (`pullRequests.search`): filtered, ordered, and
-    /// with the repositories that could not be read named.
+    /// A page of the pull requests across every repository (`pullRequests.search`): filtered,
+    /// ordered, and with the repositories that could not be read named. `cursor` is the page
+    /// before's `next`; `refresh` asks the forges even when the daemon kept the page.
     fn pull_request_search(
         &self,
         filter: PullRequestFilter,
         sort: PullRequestSort,
         order: PullRequestSortOrder,
+        cursor: Option<String>,
+        refresh: bool,
     ) -> impl Future<Output = Fallible<PullRequestSearch>> + Send;
     /// One pull request in full (`pullRequests.get`).
     fn pull_request_detail(
@@ -4566,10 +4569,20 @@ impl AppClient for ot_client::Client {
         filter: PullRequestFilter,
         sort: PullRequestSort,
         order: PullRequestSortOrder,
+        cursor: Option<String>,
+        refresh: bool,
     ) -> Fallible<PullRequestSearch> {
-        OtApiClient::pull_requests_search(self, Some(filter), Some(sort), Some(order))
-            .await
-            .map_err(failure)
+        OtApiClient::pull_requests_search(
+            self,
+            Some(filter),
+            Some(sort),
+            Some(order),
+            None,
+            cursor,
+            refresh.then_some(true),
+        )
+        .await
+        .map_err(failure)
     }
 
     async fn pull_request_detail(

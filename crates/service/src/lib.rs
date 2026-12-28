@@ -72,6 +72,7 @@ mod preview_tunnel;
 mod project_context;
 mod publish;
 mod pull_request_agent;
+mod pull_request_search;
 mod pull_requests;
 mod relay;
 mod review_guide;
@@ -685,15 +686,20 @@ impl Service {
                 Arc::clone(&forges),
                 // `OT_FAKE_ISSUES_UNREACHABLE` makes every issue call fail as unavailable, so
                 // `cargo xtask verify-app` can draw the signed-out error state.
-                Arc::new(
-                    if std::env::var_os("OT_FAKE_ISSUES_UNREACHABLE").is_some() {
-                        ot_issues::FakeTracker::unreachable(
-                            ot_api::domain::IssueTrackerKind::GitHub,
-                        )
+                // `OT_FAKE_PULL_REQUESTS` names a JSON file that slows down or fails its pull
+                // request pages (`FakeTracker::with_pull_request_script`).
+                Arc::new({
+                    let github = ot_api::domain::IssueTrackerKind::GitHub;
+                    let fake = if std::env::var_os("OT_FAKE_ISSUES_UNREACHABLE").is_some() {
+                        ot_issues::FakeTracker::unreachable(github)
                     } else {
-                        ot_issues::FakeTracker::new(ot_api::domain::IssueTrackerKind::GitHub)
-                    },
-                ),
+                        ot_issues::FakeTracker::new(github)
+                    };
+                    match std::env::var_os("OT_FAKE_PULL_REQUESTS") {
+                        Some(path) => fake.with_pull_request_script(path),
+                        None => fake,
+                    }
+                }),
             ),
         });
         let worktree_defaults = config

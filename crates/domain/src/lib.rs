@@ -255,9 +255,10 @@ pub use pull_request::{
 };
 pub use pull_request_ci::{CiAction, CiJob, CiJobLog, CiJobStatus, CiOutcome, CiPipeline, CiStage};
 pub use pull_request_page::{
-    DraftReviewComment, NewDraftReviewComment, PullRequestFilter, PullRequestSearch,
-    PullRequestSearchFailure, PullRequestSort, PullRequestSortOrder, PullRequestStateFilter,
-    ReviewGuide, ReviewGuideStep, SavedPullRequestView, ViewedFile, apply_pull_request_filter,
+    DraftReviewComment, NewDraftReviewComment, PullRequestFailureKind, PullRequestFilter,
+    PullRequestSearch, PullRequestSearchFailure, PullRequestSort, PullRequestSortOrder,
+    PullRequestStateFilter, ReviewGuide, ReviewGuideStep, SavedPullRequestView, ViewedFile,
+    apply_pull_request_filter, compare_pull_requests,
 };
 pub use pull_request_stack::{
     PullRequestStack, StackActionResult, StackLayer, StackLayerResult, StackLayerStatus,

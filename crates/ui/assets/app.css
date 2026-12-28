@@ -4186,9 +4186,60 @@ button.skl-call:hover { background: var(--ot-color-surface-raised); }
 .source-overlay-bar { display: flex; justify-content: center; gap: var(--ot-space-md); }
 
 /* The Pull requests page (plan 01a2a1b0). */
-.prs-filters { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: var(--ot-space-sm); padding: var(--ot-space-sm) var(--ot-space-lg); border-bottom: 1px solid var(--ot-color-border); }
+/* One line at every width and text size: `pull_request_filters.rs` measures the probe (the same
+   buttons at their natural widths, drawn nowhere) and moves what does not fit into More filters.
+   Only State and Sort give way when even that is too wide. */
+.prs-filters { position: relative; flex: none; display: flex; flex-wrap: nowrap; align-items: center; gap: var(--ot-space-sm); padding: var(--ot-space-sm) var(--ot-space-lg); border-bottom: 1px solid var(--ot-color-border); }
+/* The count and the time take the room between the filter and Refresh, whether or not they say
+   anything, so neither moves while the list loads. */
+.prs-refresh { flex: none; margin-left: auto; }
+.prs-refresh[aria-busy="true"] { opacity: 1; }
+.prs-status { flex: 1 1 0; min-width: 0; display: flex; align-items: center; gap: var(--ot-space-md); overflow: hidden; }
+.prs-status > .issues-synced:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+@container ihead (min-width: 900.02px) { .prs .issues-head .plans-filter { flex: 0 1 calc(420px * var(--ot-text-scale)); } }
+@container ihead (max-width: 900px) { .prs-status { display: none; } }
+/* What could not be read: one quiet row in line with the list, its reasons folded under it. */
+.prs-notice { flex: none; margin: var(--ot-space-sm) var(--ot-space-lg); border: 1px solid var(--ot-color-border); border-radius: var(--ot-radius-sm); background: var(--ot-color-surface-raised); }
+.prs-notice-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--ot-space-sm); padding: var(--ot-space-sm) var(--ot-space-md); }
+.prs-notice-row > .icon { flex: none; width: calc(16px * var(--ot-text-scale)); height: calc(16px * var(--ot-text-scale)); color: var(--tone); }
+.prs-notice-text { flex: 1 1 calc(160px * var(--ot-text-scale)); min-width: 0; overflow-wrap: anywhere; -webkit-user-select: text; user-select: text; }
+.prs-notice-error { color: var(--ot-color-tone-danger); }
+.prs-notice-actions { flex: none; display: flex; align-items: center; gap: var(--ot-space-sm); }
+.prs-notice-row .btn { padding: var(--ot-space-xs) var(--ot-space-md); font-size: var(--ot-font-size-caption); }
+.prs-notice-row .btn.icon { padding: var(--ot-space-xs); border-color: transparent; background: none; }
+.prs-notice-row .btn.icon .icon { width: calc(16px * var(--ot-text-scale)); height: calc(16px * var(--ot-text-scale)); }
+.prs-notice-details { display: flex; flex-direction: column; gap: var(--ot-space-sm); max-height: calc(240px * var(--ot-text-scale)); overflow-y: auto; padding: var(--ot-space-sm) var(--ot-space-md); border-top: 1px solid var(--ot-color-border); overflow-wrap: anywhere; -webkit-user-select: text; user-select: text; }
+.prs-notice-details:focus-visible { outline: 2px solid var(--ot-color-tone-active); outline-offset: -2px; }
+.prs-notice-line pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--ot-font-mono); font-size: var(--ot-font-size-caption); color: var(--ot-color-text-muted); }
+.prs-stale { flex: none; padding: var(--ot-space-sm) var(--ot-space-lg); color: var(--ot-color-text-muted); }
+.prs > .issues-list:focus { outline: none; }
+.prs-loading { display: flex; align-items: center; gap: var(--ot-space-sm); padding: var(--ot-space-md) var(--ot-space-lg); border-bottom: 1px solid var(--ot-color-border); color: var(--ot-color-text-muted); }
+.prs-footer { flex-wrap: wrap; align-items: center; gap: var(--ot-space-md); padding-inline: var(--ot-space-lg); }
+.prs-more-error { min-width: 0; overflow-wrap: anywhere; color: var(--ot-color-tone-danger); }
 .prs-menu .plans-sort { position: relative; }
-.prs-menu.active .toolbar-btn { border-color: var(--ot-color-tone-active); }
+.prs-filter { position: relative; flex: none; min-width: 0; display: flex; }
+.prs-filter[data-menu="state"], .prs-filter[data-menu="sort"] { flex-shrink: 1; }
+.prs-filters .clear { flex: none; }
+.prs-filter-btn { min-width: 0; max-width: 100%; padding-inline: var(--ot-space-md); gap: var(--ot-space-xs); }
+.prs-filter-btn.active { border-color: var(--ot-color-tone-active); }
+.prs-filter-name { flex: none; }
+.prs-filter-name:not(:last-child) { color: var(--ot-color-text-muted); }
+.prs-filter[data-menu="state"] .prs-filter-name:last-child, .prs-filter[data-menu="sort"] .prs-filter-name:last-child { flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; }
+.prs-filter-value { min-width: 0; max-width: calc(140px * var(--ot-text-scale)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.prs-filter-count { flex: none; box-sizing: border-box; min-width: calc(18px * var(--ot-text-scale)); padding: 0 var(--ot-space-xs); border-radius: 999px; background: var(--ot-color-tone-active); color: var(--ot-color-on-accent); font-size: var(--ot-font-size-caption); font-variant-numeric: tabular-nums; text-align: center; }
+.prs-probe { position: absolute; inset: 0 0 auto; height: 0; overflow: hidden; visibility: hidden; pointer-events: none; display: flex; }
+.prs-probe > * { flex: none; max-width: none; }
+.menu.prs-pop { top: calc(100% + var(--ot-space-xs)); left: 0; right: auto; box-sizing: border-box; max-height: var(--popover-max-h, 60vh); overflow-y: auto; }
+.menu.prs-pop[data-side="top"] { top: auto; bottom: calc(100% + var(--ot-space-xs)); }
+.prs-pop > * { flex-shrink: 0; }
+.prs-pop button { align-items: center; }
+.prs-pop button:focus { outline: none; background: var(--ot-color-border); }
+.prs-pop .icon { color: var(--ot-color-text-muted); }
+.prs-pop [data-filter] .menu-label { flex: 1 0 auto; }
+.prs-pop .prs-pop-back { justify-content: flex-start; gap: var(--ot-space-sm); font-weight: 600; }
+.prs-pop-back .icon { transform: rotate(180deg); }
+.prs-pop-value { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--ot-color-text-muted); }
+.prs-pop-value.active { color: var(--ot-color-tone-active); }
 .prs-name { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: var(--ot-space-sm); padding: var(--ot-space-sm) var(--ot-space-lg); border-bottom: 1px solid var(--ot-color-border); }
 .prs-name-label { color: var(--ot-color-text-muted); font-size: var(--ot-font-size-caption); }
 .prs-name-input { flex: 1; min-width: calc(160px * var(--ot-text-scale)); max-width: calc(320px * var(--ot-text-scale)); height: calc(28px * var(--ot-text-scale)); box-sizing: border-box; padding: 0 var(--ot-space-md); border: 1px solid var(--ot-color-border); border-radius: var(--ot-radius-sm); background: var(--ot-color-surface); color: inherit; font: inherit; }
@@ -4196,6 +4247,10 @@ button.skl-call:hover { background: var(--ot-color-surface-raised); }
 .pr-li { position: relative; border-bottom: 1px solid var(--ot-color-border); }
 .pr-row { display: grid; grid-template-columns: calc(44px * var(--ot-text-scale)) calc(40px * var(--ot-text-scale)) minmax(calc(160px * var(--ot-text-scale)), 1fr) calc(64px * var(--ot-text-scale)) calc(52px * var(--ot-text-scale)) calc(104px * var(--ot-text-scale)) calc(96px * var(--ot-text-scale)) calc(64px * var(--ot-text-scale)); align-items: center; column-gap: var(--ot-space-md); width: 100%; min-height: calc(44px * var(--ot-text-scale)); box-sizing: border-box; padding: 0 var(--ot-space-lg); border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
 .pr-row:hover { background: var(--ot-color-surface-raised); }
+/* An empty row while the list loads: a bar in each cell of the real one's grid. */
+.pr-row.placeholder { background: none; cursor: default; -webkit-user-select: none; user-select: none; }
+.pr-row.placeholder > span { min-width: 0; background: linear-gradient(var(--ot-color-border), var(--ot-color-border)) center / 100% 0.8em no-repeat; }
+@media (prefers-reduced-motion: no-preference) { .pr-row.placeholder { animation: pulse 1.6s ease-in-out infinite; } }
 .pr-row:focus-visible { outline: 2px solid var(--ot-color-tone-active); outline-offset: -2px; }
 .pr-state { color: var(--tone); font-size: var(--ot-font-size-caption); font-weight: 600; }
 .pr-draft { flex: none; padding: 0 var(--ot-space-sm); border: 1px solid var(--ot-color-border); border-radius: var(--ot-radius-sm); color: var(--ot-color-text-muted); font-size: var(--ot-font-size-caption); }
@@ -4221,7 +4276,6 @@ button.skl-call:hover { background: var(--ot-color-surface-raised); }
    sideways and the file list stacks over the diff. */
 @media (max-width: 700px), (max-width: 1023px) and (pointer: coarse) {
   .prs .issues-head { flex-wrap: wrap; }
-  .prs .prs-filters { flex-wrap: nowrap; overflow-x: auto; }
   .pr-row {
     grid-template-columns: auto auto minmax(0, 1fr) auto;
     grid-template-areas: "state key . upd" "main main main main" "repo repo review checks";
@@ -4229,6 +4283,8 @@ button.skl-call:hover { background: var(--ot-color-surface-raised); }
     padding: var(--ot-space-md) var(--ot-space-lg);
     min-height: calc(64px * var(--ot-text-scale));
   }
+  .prs .prs-refresh { min-width: calc(44px * var(--ot-text-scale)); }
+  .pr-row.placeholder > span { min-width: calc(40px * var(--ot-text-scale)); }
   .pr-row > :nth-child(1) { grid-area: state; }
   .pr-row > :nth-child(2) { grid-area: key; }
   .pr-row > :nth-child(3) { grid-area: main; white-space: normal; overflow-wrap: anywhere; }
@@ -4251,7 +4307,7 @@ button.skl-call:hover { background: var(--ot-color-surface-raised); }
   .pr-page .pr-title-row .btn { flex: 1 1 auto; padding: var(--ot-space-xs) var(--ot-space-sm); font-size: var(--ot-font-size-caption); }
   .pr-page .issues-tabs { overflow-x: auto; }
   .pr-page .pr-body { padding: var(--ot-space-md); }
-  .pr-page .btn, .prs .btn { min-height: calc(44px * var(--ot-text-scale)); }
+  .pr-page .btn, .prs .btn, .prs-pop button, .prs-filters .clear { min-height: calc(44px * var(--ot-text-scale)); }
   .pr-overview > .pr-section, .pr-side { flex-basis: 100%; }
   .pr-files > .review-panes { flex-direction: column; }
   .pr-actions { flex-wrap: wrap; }

@@ -132,6 +132,18 @@ impl ForgejoTracker {
         parse_json("tea api", &out)
     }
 
+    /// GET `endpoint` with the count its `X-Total-Count` header gives, when the server sent one.
+    pub(super) async fn get_with_total(
+        &self,
+        login: &str,
+        endpoint: &str,
+        cancel: &CancellationToken,
+    ) -> Result<(Value, Option<u64>), IssueError> {
+        let args = ["api", "--login", login, "--include", endpoint];
+        let (out, headers) = cli::run_with_stderr(&self.call(&args, None), cancel).await?;
+        Ok((parse_json("tea api", &out)?, total_count(&headers)))
+    }
+
     /// `api`, with a not-found answer reported as issue `key`.
     async fn api_issue(
         &self,

@@ -1,10 +1,10 @@
 //! `pullRequests.*`: a repository's pull requests from its forge, kept briefly so typing in the
-//! composer's `#` menu does not run the forge's CLI at every keystroke (plan 01a29437); a search
-//! across every repository, one pull request in full and the writes to it (plan 01a2a1b0), and
-//! what the Pull requests page keeps in the store: saved views, draft review comments and viewed
-//! marks.
+//! composer's `#` menu does not run the forge's CLI at every keystroke (plan 01a29437); one pull
+//! request in full and the writes to it (plan 01a2a1b0), and what the Pull requests page keeps in
+//! the store: saved views, draft review comments and viewed marks. The search across every
+//! repository is in `pull_request_search`.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
@@ -13,38 +13,38 @@ use ot_api::ApiError;
 use ot_api::domain::{
     DraftReviewComment, DraftReviewCommentId, MergeMethod, MergeRequest, NewDraftReviewComment,
     PullRequestCapabilities, PullRequestDetail, PullRequestFilter, PullRequestMergeability,
-    PullRequestSearch, PullRequestSearchFailure, PullRequestSort, PullRequestSortOrder,
-    PullRequestStack, PullRequestViewId, PullRequestWrite, RepositoryId, RepositoryPullRequest,
-    RepositoryPullRequestState, ReviewLineComment, ReviewSubmission, ReviewVerdict,
-    SavedPullRequestView, StackActionResult, StackLayerResult, StackLayerStatus, UnixMillis,
-    ViewedFile, apply_pull_request_filter, propose_merge_message,
+    PullRequestSort, PullRequestSortOrder, PullRequestStack, PullRequestViewId, PullRequestWrite,
+    RepositoryId, RepositoryPullRequest, RepositoryPullRequestState, ReviewLineComment,
+    ReviewSubmission, ReviewVerdict, SavedPullRequestView, StackActionResult, StackLayerResult,
+    StackLayerStatus, UnixMillis, ViewedFile, propose_merge_message,
 };
 use ot_issues::{IssueError, PullRequestForge};
 use tokio_util::sync::CancellationToken;
 
 use crate::Service;
+use crate::pull_request_search::PullRequestPages;
 use crate::rpc::store_error;
 
-/// The listing of every pull request of a repository, whatever its state, under the listing
-/// cache: a query no one can type.
-const ALL_KEY: &str = "\0all";
-
 /// How long a listing is kept.
-const TTL_MS: i64 = 30_000;
+pub(crate) const TTL_MS: i64 = 30_000;
 /// The most listings kept at once.
-const KEPT: usize = 200;
+pub(crate) const KEPT: usize = 200;
 
 type Key = (RepositoryId, String);
 
-/// Listings by repository and query. A failure is never kept: signing in shows at once.
+/// Listings by repository and query, and the pages of a search. A failure is never kept: signing
+/// in shows at once.
 #[derive(Debug, Default)]
-pub(crate) struct PullRequestCache(Mutex<HashMap<Key, (UnixMillis, Vec<RepositoryPullRequest>)>>);
+pub(crate) struct PullRequestCache {
+    lists: Mutex<HashMap<Key, (UnixMillis, Vec<RepositoryPullRequest>)>>,
+    pub(crate) pages: PullRequestPages,
+}
 
 impl PullRequestCache {
     fn map(
         &self,
     ) -> std::sync::MutexGuard<'_, HashMap<Key, (UnixMillis, Vec<RepositoryPullRequest>)>> {
-        self.0
+        self.lists
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
@@ -65,9 +65,16 @@ impl PullRequestCache {
     }
 }
 
+/// A forge's own failure: `INVALID`, so a client shows it as it is, but not worded as the caller's
+/// mistake.
+fn forge_refusal(why: String) -> jsonrpsee::types::ErrorObjectOwned {
+    jsonrpsee::types::ErrorObjectOwned::owned(ot_api::codes::INVALID, why, None::<()>)
+}
+
 fn listing_error(err: IssueError) -> jsonrpsee::types::ErrorObjectOwned {
     match err {
-        IssueError::NotFound(what) => ApiError::Invalid(format!("Not found: {what}")).into(),
+        IssueError::NotFound(what) => forge_refusal(format!("Not found: {what}")),
+        IssueError::Unavailable(why) | IssueError::Failed(why) => forge_refusal(why),
         other => crate::issues::issue_error(other),
     }
 }
@@ -112,12 +119,14 @@ impl PullRequestCache {
     /// Forget what was listed for `repository`: a write changed what a listing would say.
     fn drop_repository(&self, repository: RepositoryId) {
         self.map().retain(|(id, _), _| *id != repository);
+        self.pages.drop_repository(repository);
     }
 }
 
 fn detail_error(err: IssueError) -> jsonrpsee::types::ErrorObjectOwned {
     match err {
         IssueError::NotFound(what) => ApiError::NotFound(what).into(),
+        IssueError::Unavailable(why) | IssueError::Failed(why) => forge_refusal(why),
         other => crate::issues::issue_error(other),
     }
 }
@@ -153,7 +162,7 @@ impl Service {
 
     /// The forge's adapter, or why it cannot be built (kept typed so a caller can tell "not
     /// signed in" from the rest).
-    async fn pull_request_forge_raw(
+    pub(crate) async fn pull_request_forge_raw(
         &self,
         repository_id: RepositoryId,
     ) -> RpcResult<Result<Arc<dyn PullRequestForge>, IssueError>> {
@@ -195,77 +204,6 @@ impl Service {
             .map_err(listing_error)?;
         self.pull_requests.keep(key, self.now(), &found);
         Ok(found)
-    }
-
-    /// Every pull request of a repository, whatever its state, marked with the repository.
-    async fn pull_requests_all(
-        &self,
-        repository_id: RepositoryId,
-    ) -> RpcResult<Vec<RepositoryPullRequest>> {
-        let key = (repository_id, ALL_KEY.to_owned());
-        let found = if let Some(kept) = self.pull_requests.fresh(&key, self.now()) {
-            kept
-        } else {
-            let source = self.pull_request_forge(repository_id).await?;
-            let found = source
-                .all_pull_requests(&CancellationToken::new())
-                .await
-                .map_err(listing_error)?;
-            self.pull_requests.keep(key, self.now(), &found);
-            found
-        };
-        Ok(found
-            .into_iter()
-            .map(|pull| RepositoryPullRequest {
-                repository_id: Some(repository_id),
-                ..pull
-            })
-            .collect())
-    }
-
-    pub(crate) async fn pull_requests_search(
-        &self,
-        filter: Option<PullRequestFilter>,
-        sort: Option<PullRequestSort>,
-        order: Option<PullRequestSortOrder>,
-    ) -> RpcResult<PullRequestSearch> {
-        let filter = filter.unwrap_or_default();
-        let repositories: Vec<_> = self
-            .store
-            .list_repositories(false)
-            .await
-            .map_err(store_error)?
-            .into_iter()
-            // A repository with no remote has no forge to ask.
-            .filter(|repository| repository.remote_url.is_some())
-            .filter(|repository| {
-                filter.repository_ids.is_empty() || filter.repository_ids.contains(&repository.id)
-            })
-            .collect();
-        let answers = futures_util::future::join_all(repositories.iter().map(|repository| async {
-            (repository.id, self.pull_requests_all(repository.id).await)
-        }))
-        .await;
-        let mut pulls = Vec::new();
-        let mut failures = Vec::new();
-        for (repository_id, answer) in answers {
-            match answer {
-                Ok(found) => pulls.extend(found),
-                Err(err) => failures.push(PullRequestSearchFailure {
-                    repository_id,
-                    reason: err.message().to_owned(),
-                }),
-            }
-        }
-        Ok(PullRequestSearch {
-            pull_requests: apply_pull_request_filter(
-                pulls,
-                &filter,
-                sort.unwrap_or_default(),
-                order.unwrap_or_default(),
-            ),
-            failures,
-        })
     }
 
     pub(crate) async fn pull_requests_get(
@@ -405,9 +343,10 @@ impl Service {
     }
 
     /// Link each thread to the open pull requests of the branches its checkouts are on (plan
-    /// 01a2a1b0): one listing per repository, then one link per thread, repository and branch.
-    /// An address the user unlinked is never linked again. A repository whose forge cannot be
-    /// read is skipped until the next cycle. Returns how many links it made.
+    /// 01a2a1b0): the open ones of each repository, read until every branch is found, then one
+    /// link per thread, repository and branch. An address the user unlinked is never linked
+    /// again. A repository whose forge cannot be read is skipped until the next cycle, and said
+    /// so in the log once. Returns how many links it made.
     pub(crate) async fn link_branch_pull_requests(&self) -> usize {
         let branches = match self.store.chat_branches().await {
             Ok(branches) => branches,
@@ -416,46 +355,72 @@ impl Service {
                 return 0;
             }
         };
-        let mut listings: HashMap<RepositoryId, Option<Vec<RepositoryPullRequest>>> =
-            HashMap::new();
-        let mut linked = 0;
+        let mut by_repository: BTreeMap<RepositoryId, Vec<_>> = BTreeMap::new();
         for entry in branches {
-            if let std::collections::hash_map::Entry::Vacant(slot) =
-                listings.entry(entry.repository_id)
-            {
-                let listing = match self.pull_requests_all(entry.repository_id).await {
-                    Ok(listing) => Some(listing),
-                    Err(err) => {
-                        tracing::debug!(repository = %entry.repository_id, reason = err.message(), "no pull requests to link");
-                        None
+            by_repository
+                .entry(entry.repository_id)
+                .or_default()
+                .push(entry);
+        }
+        let mut linked = 0;
+        for (repository_id, entries) in by_repository {
+            let repository = match self.store.get_repository(repository_id).await {
+                // One with no remote has no pull requests.
+                Ok(Some(repository)) if repository.remote_url.is_some() => repository,
+                Ok(_) => continue,
+                Err(err) => {
+                    tracing::warn!(%err, "could not read a thread's repository");
+                    continue;
+                }
+            };
+            let of_branch = |pulls: &[RepositoryPullRequest], branch: &str| {
+                pulls
+                    .iter()
+                    .position(|pull| !pull.from_fork && pull.branch == branch)
+            };
+            let listing = self
+                .open_pull_requests(&repository, |pulls| {
+                    entries
+                        .iter()
+                        .all(|entry| of_branch(pulls, &entry.branch).is_some())
+                })
+                .await;
+            let first = self
+                .pull_requests
+                .pages
+                .newly_failing(repository_id, listing.is_err());
+            let listing = match listing {
+                Ok(listing) => listing,
+                Err(trouble) => {
+                    let detail = trouble.detail.as_deref().unwrap_or_default();
+                    if first {
+                        tracing::warn!(repository = %repository.name, reason = trouble.reason, detail, "could not read the pull requests to link to threads");
+                    } else {
+                        tracing::debug!(repository = %repository.name, reason = trouble.reason, detail, "still no pull requests to link");
                     }
+                    continue;
+                }
+            };
+            for entry in entries {
+                let Some(found) = of_branch(&listing, &entry.branch).and_then(|at| listing.get(at))
+                else {
+                    continue;
                 };
-                slot.insert(listing);
-            }
-            let Some(Some(listing)) = listings.get(&entry.repository_id) else {
-                continue;
-            };
-            let Some(found) = listing.iter().find(|pull| {
-                pull.state == RepositoryPullRequestState::Open
-                    && !pull.from_fork
-                    && pull.branch == entry.branch
-            }) else {
-                continue;
-            };
-            match self
-                .store
-                .link_branch_pull_request(
-                    entry.chat_id,
-                    entry.repository_id,
-                    &entry.branch,
-                    &found.url,
-                    i64::try_from(found.number).ok(),
-                )
-                .await
-            {
-                Ok(true) => linked += 1,
-                Ok(false) => {}
-                Err(err) => tracing::warn!(%err, "could not link a pull request to its thread"),
+                match self
+                    .store
+                    .link_branch_pull_request(
+                        entry.chat_id,
+                        entry.repository_id,
+                        &entry.branch,
+                        &found.url,
+                        i64::try_from(found.number).ok(),
+                    )
+                    .await
+                {
+                    Ok(true) => linked += 1,
+                    Ok(false) => {}
+                    Err(err) => tracing::warn!(%err, "could not link a pull request to its thread"),
+                }
             }
         }
         linked
@@ -563,14 +528,24 @@ impl Service {
         done.map_err(detail_error)
     }
 
-    /// The stack `number` belongs to, or none when it stands alone.
+    /// The stack `number` belongs to, or none when it stands alone. Only open pull requests make
+    /// one, so every open one of the repository is read.
     pub(crate) async fn pull_requests_stack(
         &self,
         repository_id: RepositoryId,
         number: u64,
     ) -> RpcResult<Option<PullRequestStack>> {
-        let all = self.pull_requests_all(repository_id).await?;
-        Ok(PullRequestStack::build(&all, number))
+        let repository = self
+            .store
+            .get_repository(repository_id)
+            .await
+            .map_err(store_error)?
+            .ok_or_else(|| ApiError::NotFound(format!("repository {repository_id}")))?;
+        let open = self
+            .open_pull_requests(&repository, |_| false)
+            .await
+            .map_err(|trouble| forge_refusal(trouble.reason))?;
+        Ok(PullRequestStack::build(&open, number))
     }
 
     /// The stack `number` belongs to, read fresh from the forge (a stack action never trusts the

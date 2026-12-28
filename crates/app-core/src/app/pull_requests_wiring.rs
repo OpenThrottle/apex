@@ -34,16 +34,7 @@ impl App {
     /// The page as drawn: rows name their repository from the catalog, and each shows the threads
     /// whose pull request it is, from the chat list.
     pub(super) fn pull_requests_view(&self) -> PullRequestsView {
-        let repositories: Vec<RepositoryName> = self
-            .catalog
-            .repositories()
-            .iter()
-            .filter(|r| r.archived_at.is_none())
-            .map(|r| RepositoryName {
-                id: r.id,
-                name: r.name.clone(),
-            })
-            .collect();
+        let repositories = self.pull_request_repository_names();
         let threads: Vec<LinkedThread> = self
             .chat_list
             .rows()
@@ -81,7 +72,7 @@ impl App {
         self.enter()
     }
 
-    /// The repositories' names, for the palette's pull request rows.
+    /// The repositories' names, for the page and the palette's pull request rows.
     pub(super) fn pull_request_repository_names(&self) -> Vec<RepositoryName> {
         self.catalog
             .repositories()
@@ -90,6 +81,7 @@ impl App {
             .map(|r| RepositoryName {
                 id: r.id,
                 name: r.name.clone(),
+                remote: r.remote_url.is_some(),
             })
             .collect()
     }
@@ -207,6 +199,28 @@ mod link_tests {
                     if url == UNKNOWN
             )
         })
+    }
+
+    #[test]
+    fn the_toolbar_refresh_reaches_the_forges_and_reconnecting_does_not() {
+        let (mut app, _) = app();
+        app.update(Event::Intent(Intent::OpenTab {
+            tab: crate::app::Tab::PullRequests,
+        }));
+        let refreshes = |effects: Vec<Effect>| -> Vec<bool> {
+            effects
+                .into_iter()
+                .filter_map(|effect| match effect {
+                    Effect::LoadPullRequestsPage(ask) => Some(ask.refresh),
+                    _ => None,
+                })
+                .collect()
+        };
+        assert_eq!(
+            refreshes(app.update(Event::Intent(Intent::Refresh))),
+            [true]
+        );
+        assert_eq!(refreshes(app.update(Event::StatusSubscribed)), [false]);
     }
 
     #[test]

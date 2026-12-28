@@ -1688,20 +1688,43 @@ const SCENARIOS: &[Scenario] = &[
     },
     Scenario {
         name: "pull-requests",
-        about: "the Pull requests page on the fake forge (plan 01a2a1b0): the pull requests of two repositories in one list with review and checks, narrowed by repository and sorted by number, saved as a view, a second view moved earlier and renamed, then the daemon restarted and the views read back with their filters",
+        about: "the Pull requests page on the fake forge (plan 01a2a1b0): loading, three repositories that cannot be read in one notice, its details, dismissed, a second page, a refresh that no forge answers, then every repository's pull requests in one list with review and checks, narrowed by repository and sorted by number, saved as a view, a second view moved earlier and renamed, then the daemon restarted and the views read back with their filters",
         open_task: false,
         open_plan: false,
         window: Some("1280x760"),
         remote: false,
         bundled: false,
-        script: "tab:pullrequests,sleep:3000,shot:list,\
+        // The slow parts wait for otd's own second try of a forge that did not answer.
+        script: "tab:pullrequests,sleep:1000,shot:loading,sleep:7000,shot:failures,\
+                 prdetails,sleep:500,shot:failure-details,prdismiss,sleep:500,shot:dismissed,\
+                 reveal:.list-footer,sleep:500,shot:load-more,prmore,sleep:700,shot:loading-more,\
+                 sleep:7000,shot:second-page,prrefresh,sleep:1000,shot:refreshing,sleep:7000,shot:refresh-failed,\
+                 prretry,sleep:3000,shot:list,\
                  prmenu:checks:3,sleep:500,shot:failing-checks,prmenu:checks:1,sleep:300,\
-                 prmenu:repository:2,sleep:300,prmenu:sort:3,sleep:500,shot:narrowed,\
+                 prmenu:repository:2,sleep:300,prmenu:sort:5,sleep:500,shot:narrowed,\
                  prsave,sleep:500,shot:name-form,prname:Fixture by number,sleep:1200,shot:saved,\
                  prtab:1,sleep:500,prmenu:checks:3,sleep:300,prsave,sleep:300,prname:Failing checks,sleep:1200,shot:two-views,\
                  prviewmenu:2,sleep:800,shot:moved-earlier,prviewmenu:1,sleep:500,prname:Needs a fix,sleep:1200,shot:renamed,\
                  daemon:stop,connwait:offline,sleep:500,daemon:start,connwait:online,sleep:3500,\
                  prtab:2,sleep:800,shot:restored-after-restart,prtab:3,sleep:800,shot:restored-second",
+    },
+    Scenario {
+        name: "pull-request-filters",
+        about: "the Pull requests page's filters on one line in the default 980 x 700 window: nothing set, then a long author and repository chosen, at normal text size and two sizes up (`textlarger`); More filters opened, a filter inside it opened, changed and cleared by keyboard (`prfilter:<menu>`, `prfilterkey:<down|up|press|escape>`), then a 520 px and a phone-sized window with their menus",
+        open_task: false,
+        open_plan: false,
+        window: Some("980x700"),
+        remote: false,
+        bundled: false,
+        script: "tab:pullrequests,sleep:3000,shot:default,prmenu:author:2,sleep:1500,prmenu:repository:2,sleep:1500,shot:long-values,\
+                 prfilter:sort,sleep:500,shot:sort-menu,prfilterkey:escape,sleep:300,\
+                 textlarger,sleep:500,textlarger,sleep:800,shot:two-sizes-up,\
+                 prfilter:more,sleep:500,shot:more-open,prfilterkey:down,sleep:200,prfilterkey:down,sleep:200,prfilterkey:down,sleep:200,\
+                 prfilterkey:press,sleep:500,shot:checks-in-more,prfilterkey:down,sleep:200,prfilterkey:press,sleep:1500,shot:checks-set,\
+                 prfilter:more,sleep:500,prfilterkey:press,sleep:500,shot:author-in-more,prfilterkey:escape,sleep:500,\
+                 prfilterkey:press,sleep:500,prfilterkey:up,sleep:200,prfilterkey:press,sleep:1500,shot:author-cleared,\
+                 prmenu:author:2,sleep:1000,window:520x760,sleep:1000,shot:narrow,prfilter:more,sleep:500,shot:narrow-more,prfilterkey:escape,sleep:300,\
+                 window:390x844,sleep:1000,shot:phone,prfilter:sort,sleep:500,shot:phone-sort",
     },
     Scenario {
         name: "pull-request-review",
@@ -2886,6 +2909,53 @@ fn scripted_chat_in(
         .context("ot thread start printed no chatId")
 }
 
+/// Adds GitHub repositories of these names, never contacted, to the sandbox.
+fn add_repositories(root: &Path, sandbox: &Sandbox, names: &[&str]) -> anyhow::Result<()> {
+    let ot = verify_sandbox::binaries(root, false)?.ot;
+    for name in names {
+        let folder = sandbox.dir.join("repositories").join(name);
+        fs::create_dir_all(&folder)?;
+        let remote = format!("https://github.com/ot-verify/{name}.git");
+        for args in [
+            &["init", "--quiet", "--initial-branch", "main"][..],
+            &["remote", "add", "origin", &remote],
+        ] {
+            workspace::run(Command::new("git").current_dir(&folder).args(args))?;
+        }
+        workspace::run(
+            Command::new(&ot)
+                .args(["repo", "add"])
+                .arg(&folder)
+                .arg("--socket")
+                .arg(&sandbox.socket)
+                .stdout(Stdio::null()),
+        )?;
+    }
+    Ok(())
+}
+
+/// Three more GitHub repositories whose pull requests the fake forge cannot list, slow pages and
+/// enough pull requests for a second one; then, after the shots named, every forge down and every
+/// forge well again (the `pull-requests` scenario).
+fn failing_repositories(root: &Path, sandbox: &mut Sandbox) -> anyhow::Result<()> {
+    add_repositories(root, sandbox, &["monorepo", "native-apps", "nativeapps"])?;
+    sandbox.script_pull_requests(
+        r#"{"delayMs": 2000, "extra": 40, "failures": {
+            "ot-verify/monorepo": "HTTP 504: 504 Gateway Timeout (https://api.github.com/graphql)",
+            "ot-verify/native-apps": "HTTP 502: 502 Bad Gateway (https://api.github.com/graphql)",
+            "ot-verify/nativeapps": "HTTP 502: 502 Bad Gateway (https://api.github.com/graphql)"
+        }}"#,
+    )?;
+    sandbox.forge_after = vec![
+        (
+            "second-page",
+            r#"{"delayMs": 2000, "outage": "HTTP 502: 502 Bad Gateway (https://api.github.com/graphql)"}"#,
+        ),
+        ("refresh-failed", "{}"),
+    ];
+    Ok(())
+}
+
 /// A second `otd` on its own data, a thread on it that needs the user, and the app's token for it
 /// in `environments.json` beside the app's credentials (plan 01a2a1cb, R12): the token comes from
 /// the same request-and-approve a headless host uses, so the app holds exactly what
@@ -3411,6 +3481,15 @@ fn drive(
         sandbox.stop_daemon();
         sandbox.start_daemon()?;
     }
+    if scenario.name == "pull-requests" {
+        failing_repositories(root, sandbox)?;
+    }
+    if scenario.name == "pull-request-filters" {
+        add_repositories(root, sandbox, &["a-repository-with-quite-a-long-name"])?;
+        sandbox.script_pull_requests(
+            r#"{"extra": 5, "extraAuthor": "a-contributor-with-quite-a-long-login"}"#,
+        )?;
+    }
     if scenario.name == "pull-request-shared" {
         // This Mac loses its forge sign-in on the daemon's restart; `studio` keeps its own.
         sandbox.link_studio(&verify_sandbox::binaries(root, false)?)?;
@@ -3572,6 +3651,9 @@ fn watch(
                 && let Some(root) = sandbox.real_chat_from.clone()
             {
                 real_chat(&root, sandbox).context("starting the real agent's thread")?;
+            }
+            if let Some((_, script)) = sandbox.forge_after.iter().find(|(shot, _)| shot == name) {
+                sandbox.script_pull_requests(script)?;
             }
             fs::write(markers.join(format!("{name}.done")), "")?;
             shots.push(file);

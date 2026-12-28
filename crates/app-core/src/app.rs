@@ -9342,7 +9342,7 @@ impl App {
             Some(Route::Usage) => self.usage.update(usage::Event::Refresh),
             Some(Route::PullRequests) => self
                 .pull_requests
-                .update(pull_requests_page::Event::Refresh),
+                .update(pull_requests_page::Event::Input(PullRequestsInput::Refresh)),
             Some(Route::PullRequest { .. }) => {
                 self.pull_request_event(pull_request_detail::Event::Refresh)
             }

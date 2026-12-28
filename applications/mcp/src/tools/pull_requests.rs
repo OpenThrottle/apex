@@ -30,12 +30,15 @@ pub(crate) fn tools() -> Vec<ToolDef> {
         tool::<List, _, _>(
             "list_pull_requests",
             "List pull requests (merge requests) across the user's repositories, newest activity \
-             first, at most 100 per repository. Filter by `state` (open by default, merged, closed \
+             first, a page at a time: `limit` rows (50 by default, 100 at most), and when the \
+             result has a `next`, pass it as `cursor` with the same filters for the page after (a \
+             page may be short, or empty, and still have one). Filter by `state` (open by default, merged, closed \
              or all), `author`, `reviewRequested` (a login), `repositoryIds`, `labels` and `text` \
              (words in the title, or a number). Each has number, title, state, author, branch, \
-             base, url, review and checks state and its `repositoryId`; `failures` names a \
-             repository whose forge could not be read, with what to do. Read one with \
-             get_pull_request.",
+             base, url, review and checks state and its `repositoryId`; `total` counts them all \
+             when the forges say; `failures` names a repository whose forge could not be read, \
+             with its `kind` (temporary, signedOut, notFound or other) and what to do. Read one \
+             with get_pull_request.",
             list_pull_requests,
         ),
         tool::<Target, _, _>(
@@ -124,6 +127,12 @@ struct List {
     /// Words in the title, or a number.
     #[serde(default)]
     text: Option<String>,
+    /// At most this many, 1 to 100 (default 50).
+    #[serde(default)]
+    limit: Option<u32>,
+    /// The `next` of the page before, asked with the same filters.
+    #[serde(default)]
+    cursor: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -275,7 +284,14 @@ async fn list_pull_requests(shared: Arc<Shared>, args: List) -> ToolResult {
     let found = shared
         .client()
         .await?
-        .pull_requests_search(Some(filter), None, None)
+        .pull_requests_search(
+            Some(filter),
+            None,
+            None,
+            args.limit,
+            non_blank(args.cursor),
+            None,
+        )
         .await?;
     let mut lines: Vec<String> = found
         .pull_requests
@@ -292,7 +308,14 @@ async fn list_pull_requests(shared: Arc<Shared>, args: List) -> ToolResult {
         })
         .collect();
     if lines.is_empty() {
-        lines.push("No pull requests.".to_owned());
+        lines.push(if found.next.is_some() {
+            "No pull requests on this page.".to_owned()
+        } else {
+            "No pull requests.".to_owned()
+        });
+    }
+    if let Some(next) = &found.next {
+        lines.push(format!("More: pass cursor {next}"));
     }
     for failure in &found.failures {
         lines.push(format!("! {}", to_json(failure)?));

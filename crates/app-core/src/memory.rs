@@ -2436,6 +2436,8 @@ impl AppClient for MemoryDaemon {
         _filter: ot_client::domain::PullRequestFilter,
         _sort: ot_client::domain::PullRequestSort,
         _order: ot_client::domain::PullRequestSortOrder,
+        _cursor: Option<String>,
+        _refresh: bool,
     ) -> Fallible<ot_client::domain::PullRequestSearch> {
         self.reach()?;
         Ok(ot_client::domain::PullRequestSearch::default())

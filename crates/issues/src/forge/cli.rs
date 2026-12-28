@@ -50,6 +50,28 @@ pub(crate) async fn run_with_stderr(
     call: &Call<'_>,
     cancel: &CancellationToken,
 ) -> Result<(String, String), IssueError> {
+    let ran = run_to_exit(call, cancel).await?;
+    match ran.failed {
+        Some(err) => Err(err),
+        None => Ok((ran.stdout, ran.stderr)),
+    }
+}
+
+/// What a program that ran printed, and the failure its exit code means.
+#[derive(Debug)]
+pub(crate) struct Ran {
+    pub stdout: String,
+    pub stderr: String,
+    /// Set when it exited non-zero. `gh api graphql` does so when part of a request failed, with
+    /// the rest of the answer on stdout.
+    pub failed: Option<IssueError>,
+}
+
+/// [`run`], keeping what the program printed when it exits non-zero.
+pub(crate) async fn run_to_exit(
+    call: &Call<'_>,
+    cancel: &CancellationToken,
+) -> Result<Ran, IssueError> {
     if cancel.is_cancelled() {
         return Err(IssueError::Cancelled);
     }
@@ -95,14 +117,16 @@ pub(crate) async fn run_with_stderr(
         )))?,
         () = cancel.cancelled() => return Err(IssueError::Cancelled),
     };
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    let failed = (!output.status.success()).then(|| {
+        let stderr = stderr.trim();
         let lower = stderr.to_lowercase();
         if lower.contains("not found") || lower.contains("404") || lower.contains("does not exist")
         {
-            return Err(IssueError::NotFound(format!("{}: {stderr}", call.name())));
+            return IssueError::NotFound(format!("{}: {stderr}", call.name()));
         }
-        return Err(IssueError::Failed(format!(
+        IssueError::Failed(format!(
             "{} {} failed: {stderr}",
             call.name(),
             call.args
@@ -111,12 +135,13 @@ pub(crate) async fn run_with_stderr(
                 .copied()
                 .collect::<Vec<_>>()
                 .join(" "),
-        )));
-    }
-    Ok((
-        String::from_utf8_lossy(&output.stdout).into_owned(),
-        String::from_utf8_lossy(&output.stderr).into_owned(),
-    ))
+        ))
+    });
+    Ok(Ran {
+        stdout,
+        stderr,
+        failed,
+    })
 }
 
 /// Parse a CLI's JSON output, naming the CLI when it is not what was expected.

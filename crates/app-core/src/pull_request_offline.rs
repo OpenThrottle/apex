@@ -13,8 +13,8 @@ use std::io;
 use std::path::Path;
 
 use ot_client::domain::{
-    PullRequestCapabilities, PullRequestDetail, PullRequestSearchFailure, PullRequestWrite,
-    RepositoryId, RepositoryPullRequest, RepositoryPullRequestState, ReviewGuide, UnixMillis,
+    PullRequestCapabilities, PullRequestDetail, PullRequestWrite, RepositoryId,
+    RepositoryPullRequest, RepositoryPullRequestState, ReviewGuide, UnixMillis,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -34,12 +34,12 @@ pub const VERSION: u32 = 1;
 /// How many opened pull requests the device keeps, most recently opened first.
 pub const MAX_DETAILS: usize = 20;
 
-/// The list as it was last fetched.
+/// The list as it was last fetched. The repositories that could not be read are not part of it: a
+/// failure is only true of the moment it happened, so those an older file holds are ignored.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SavedList {
     pub pull_requests: Vec<RepositoryPullRequest>,
-    pub failures: Vec<PullRequestSearchFailure>,
     pub fetched_at: UnixMillis,
 }
 
@@ -318,6 +318,22 @@ mod tests {
             }),
             ..PullRequestDetail::default()
         }
+    }
+
+    #[test]
+    fn a_list_saved_with_failures_still_loads_without_them() -> Result<(), serde_json::Error> {
+        let old: SavedList = serde_json::from_value(serde_json::json!({
+            "pullRequests": [],
+            "failures": [{
+                "repositoryId": "00000000-0000-7000-8000-000000000000",
+                "reason": "HTTP 502",
+            }],
+            "fetchedAt": 1,
+        }))?;
+        assert_eq!(old.fetched_at, UnixMillis(1));
+        let written = serde_json::to_value(&old)?;
+        assert!(written.get("failures").is_none(), "{written}");
+        Ok(())
     }
 
     #[test]

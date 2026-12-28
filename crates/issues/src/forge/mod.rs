@@ -12,6 +12,8 @@ mod github;
 mod gitlab;
 mod pull_ci;
 mod pull_detail;
+mod pull_page;
+mod pull_search;
 mod pull_write;
 mod pulls;
 
@@ -21,6 +23,10 @@ pub use github::GhTracker;
 pub use gitlab::GlabTracker;
 pub use pull_ci::LOG_TAIL_BYTES;
 pub use pull_detail::{PullRequestDetailSource, unsupported_pull_request_detail};
+pub use pull_page::{
+    PULL_REQUEST_PAGE_SIZE, PullRequestAskPart, PullRequestPage, PullRequestPageAsk,
+    PullRequestPageFailure, PullRequestPageRow, PullRequestScope,
+};
 pub(crate) use pull_write::check_write;
 pub use pull_write::{PullRequestWriter, RemoteViewedFile, pull_request_capabilities};
 pub use pulls::PullRequestSource;

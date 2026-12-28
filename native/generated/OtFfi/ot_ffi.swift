@@ -40488,6 +40488,126 @@ public func FfiConverterTypePullRequestFactView_lift(_ buf: RustBuffer) throws -
 }
 
 
+public struct PullRequestFailureView: Equatable, Hashable {
+    public var repository: String
+    public var reason: String
+    public var detail: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(repository: String, reason: String, detail: String?) {
+        self.repository = repository
+        self.reason = reason
+        self.detail = detail
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension PullRequestFailureView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypePullRequestFailureView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> PullRequestFailureView {
+        return
+            try PullRequestFailureView(
+                repository: FfiConverterString.read(from: &buf), 
+                reason: FfiConverterString.read(from: &buf), 
+                detail: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: PullRequestFailureView, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.repository, into: &buf)
+        FfiConverterString.write(value.reason, into: &buf)
+        FfiConverterOptionString.write(value.detail, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePullRequestFailureView_lift(_ buf: RustBuffer) throws -> PullRequestFailureView {
+    return try FfiConverterTypePullRequestFailureView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypePullRequestFailureView_lower(_ value: PullRequestFailureView) -> RustBuffer {
+    return FfiConverterTypePullRequestFailureView.lower(value)
+}
+
+
+public struct PullRequestFailuresView: Equatable, Hashable {
+    public var summary: String
+    public var lines: [PullRequestFailureView]
+    public var retrying: Bool
+    public var error: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(summary: String, lines: [PullRequestFailureView], retrying: Bool, error: String?) {
+        self.summary = summary
+        self.lines = lines
+        self.retrying = retrying
+        self.error = error
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension PullRequestFailuresView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypePullRequestFailuresView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> PullRequestFailuresView {
+        return
+            try PullRequestFailuresView(
+                summary: FfiConverterString.read(from: &buf), 
+                lines: FfiConverterSequenceTypePullRequestFailureView.read(from: &buf), 
+                retrying: FfiConverterBool.read(from: &buf), 
+                error: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: PullRequestFailuresView, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.summary, into: &buf)
+        FfiConverterSequenceTypePullRequestFailureView.write(value.lines, into: &buf)
+        FfiConverterBool.write(value.retrying, into: &buf)
+        FfiConverterOptionString.write(value.error, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePullRequestFailuresView_lift(_ buf: RustBuffer) throws -> PullRequestFailuresView {
+    return try FfiConverterTypePullRequestFailuresView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypePullRequestFailuresView_lower(_ value: PullRequestFailuresView) -> RustBuffer {
+    return FfiConverterTypePullRequestFailuresView.lower(value)
+}
+
+
 public struct PullRequestFilesView: Equatable, Hashable {
     public var review: ChangesReviewView?
     public var message: String?
@@ -42013,10 +42133,13 @@ public func FfiConverterTypePullRequestView_lift(_ buf: RustBuffer) throws -> Pu
 
 
 public struct PullRequestsView: Equatable, Hashable {
-    public var loaded: Bool
-    public var loading: Bool
+    public var phase: PullRequestsPhase
+    public var loadingLabel: String?
     public var error: String?
-    public var failures: [String]
+    public var staleLabel: String?
+    public var failures: PullRequestFailuresView?
+    public var canLoadMore: Bool
+    public var moreError: String?
     public var tabs: [UnderlineTabView]
     public var tabPicks: [PullRequestsInput]
     public var menus: [PullRequestMenuView]
@@ -42034,11 +42157,14 @@ public struct PullRequestsView: Equatable, Hashable {
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(loaded: Bool, loading: Bool, error: String?, failures: [String], tabs: [UnderlineTabView], tabPicks: [PullRequestsInput], menus: [PullRequestMenuView], viewMenu: PullRequestMenuView?, query: String, rows: [PullRequestRowView], total: UInt32, countLabel: String, emptyMessage: String?, canClear: Bool, offline: Bool, fetchedLabel: String?, save: PullRequestSaveView?, nameForm: PullRequestNameFormView?) {
-        self.loaded = loaded
-        self.loading = loading
+    public init(phase: PullRequestsPhase, loadingLabel: String?, error: String?, staleLabel: String?, failures: PullRequestFailuresView?, canLoadMore: Bool, moreError: String?, tabs: [UnderlineTabView], tabPicks: [PullRequestsInput], menus: [PullRequestMenuView], viewMenu: PullRequestMenuView?, query: String, rows: [PullRequestRowView], total: UInt32, countLabel: String, emptyMessage: String?, canClear: Bool, offline: Bool, fetchedLabel: String?, save: PullRequestSaveView?, nameForm: PullRequestNameFormView?) {
+        self.phase = phase
+        self.loadingLabel = loadingLabel
         self.error = error
+        self.staleLabel = staleLabel
         self.failures = failures
+        self.canLoadMore = canLoadMore
+        self.moreError = moreError
         self.tabs = tabs
         self.tabPicks = tabPicks
         self.menus = menus
@@ -42071,10 +42197,13 @@ public struct FfiConverterTypePullRequestsView: FfiConverterRustBuffer {
     public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> PullRequestsView {
         return
             try PullRequestsView(
-                loaded: FfiConverterBool.read(from: &buf), 
-                loading: FfiConverterBool.read(from: &buf), 
+                phase: FfiConverterTypePullRequestsPhase.read(from: &buf), 
+                loadingLabel: FfiConverterOptionString.read(from: &buf), 
                 error: FfiConverterOptionString.read(from: &buf), 
-                failures: FfiConverterSequenceString.read(from: &buf), 
+                staleLabel: FfiConverterOptionString.read(from: &buf), 
+                failures: FfiConverterOptionTypePullRequestFailuresView.read(from: &buf), 
+                canLoadMore: FfiConverterBool.read(from: &buf), 
+                moreError: FfiConverterOptionString.read(from: &buf), 
                 tabs: FfiConverterSequenceTypeUnderlineTabView.read(from: &buf), 
                 tabPicks: FfiConverterSequenceTypePullRequestsInput.read(from: &buf), 
                 menus: FfiConverterSequenceTypePullRequestMenuView.read(from: &buf), 
@@ -42093,10 +42222,13 @@ public struct FfiConverterTypePullRequestsView: FfiConverterRustBuffer {
     }
 
     public static func write(_ value: PullRequestsView, into buf: inout [UInt8]) {
-        FfiConverterBool.write(value.loaded, into: &buf)
-        FfiConverterBool.write(value.loading, into: &buf)
+        FfiConverterTypePullRequestsPhase.write(value.phase, into: &buf)
+        FfiConverterOptionString.write(value.loadingLabel, into: &buf)
         FfiConverterOptionString.write(value.error, into: &buf)
-        FfiConverterSequenceString.write(value.failures, into: &buf)
+        FfiConverterOptionString.write(value.staleLabel, into: &buf)
+        FfiConverterOptionTypePullRequestFailuresView.write(value.failures, into: &buf)
+        FfiConverterBool.write(value.canLoadMore, into: &buf)
+        FfiConverterOptionString.write(value.moreError, into: &buf)
         FfiConverterSequenceTypeUnderlineTabView.write(value.tabs, into: &buf)
         FfiConverterSequenceTypePullRequestsInput.write(value.tabPicks, into: &buf)
         FfiConverterSequenceTypePullRequestMenuView.write(value.menus, into: &buf)
@@ -90618,6 +90750,9 @@ public func FfiConverterTypePullRequestTab_lift(_ buf: RustBuffer) throws -> Pul
 public enum PullRequestsInput: Equatable, Hashable {
     
     case refresh
+    case loadMore
+    case retryFailed
+    case dismissFailures
     case setState(state: PullRequestStateFilter
     )
     case setAuthor(login: String?
@@ -90629,9 +90764,7 @@ public enum PullRequestsInput: Equatable, Hashable {
     case clearRepositories
     case setChecks(checks: PullRequestChecksState?
     )
-    case setSort(sort: PullRequestSort
-    )
-    case setOrder(order: PullRequestSortOrder
+    case setSort(sort: PullRequestSort, order: PullRequestSortOrder
     )
     case queryCommitted(text: String
     )
@@ -90673,55 +90806,58 @@ public struct FfiConverterTypePullRequestsInput: FfiConverterRustBuffer {
         
         case 1: return .refresh
         
-        case 2: return .setState(state: try FfiConverterTypePullRequestStateFilter.read(from: &buf)
+        case 2: return .loadMore
+        
+        case 3: return .retryFailed
+        
+        case 4: return .dismissFailures
+        
+        case 5: return .setState(state: try FfiConverterTypePullRequestStateFilter.read(from: &buf)
         )
         
-        case 3: return .setAuthor(login: try FfiConverterOptionString.read(from: &buf)
+        case 6: return .setAuthor(login: try FfiConverterOptionString.read(from: &buf)
         )
         
-        case 4: return .setReviewRequested(login: try FfiConverterOptionString.read(from: &buf)
+        case 7: return .setReviewRequested(login: try FfiConverterOptionString.read(from: &buf)
         )
         
-        case 5: return .toggleRepository(repositoryId: try FfiConverterString.read(from: &buf)
+        case 8: return .toggleRepository(repositoryId: try FfiConverterString.read(from: &buf)
         )
         
-        case 6: return .clearRepositories
+        case 9: return .clearRepositories
         
-        case 7: return .setChecks(checks: try FfiConverterOptionTypePullRequestChecksState.read(from: &buf)
+        case 10: return .setChecks(checks: try FfiConverterOptionTypePullRequestChecksState.read(from: &buf)
         )
         
-        case 8: return .setSort(sort: try FfiConverterTypePullRequestSort.read(from: &buf)
+        case 11: return .setSort(sort: try FfiConverterTypePullRequestSort.read(from: &buf), order: try FfiConverterTypePullRequestSortOrder.read(from: &buf)
         )
         
-        case 9: return .setOrder(order: try FfiConverterTypePullRequestSortOrder.read(from: &buf)
+        case 12: return .queryCommitted(text: try FfiConverterString.read(from: &buf)
         )
         
-        case 10: return .queryCommitted(text: try FfiConverterString.read(from: &buf)
+        case 13: return .clearFilters
+        
+        case 14: return .pickView(id: try FfiConverterOptionString.read(from: &buf)
         )
         
-        case 11: return .clearFilters
+        case 15: return .startSave
         
-        case 12: return .pickView(id: try FfiConverterOptionString.read(from: &buf)
+        case 16: return .startRename(id: try FfiConverterString.read(from: &buf)
         )
         
-        case 13: return .startSave
-        
-        case 14: return .startRename(id: try FfiConverterString.read(from: &buf)
+        case 17: return .nameChanged(text: try FfiConverterString.read(from: &buf)
         )
         
-        case 15: return .nameChanged(text: try FfiConverterString.read(from: &buf)
+        case 18: return .commitName
+        
+        case 19: return .cancelName
+        
+        case 20: return .updateView
+        
+        case 21: return .deleteView(id: try FfiConverterString.read(from: &buf)
         )
         
-        case 16: return .commitName
-        
-        case 17: return .cancelName
-        
-        case 18: return .updateView
-        
-        case 19: return .deleteView(id: try FfiConverterString.read(from: &buf)
-        )
-        
-        case 20: return .moveView(id: try FfiConverterString.read(from: &buf), later: try FfiConverterBool.read(from: &buf)
+        case 22: return .moveView(id: try FfiConverterString.read(from: &buf), later: try FfiConverterBool.read(from: &buf)
         )
         
         default: throw UniffiInternalError.unexpectedEnumCase
@@ -90736,92 +90872,100 @@ public struct FfiConverterTypePullRequestsInput: FfiConverterRustBuffer {
             writeInt(&buf, Int32(1))
         
         
-        case let .setState(state):
+        case .loadMore:
             writeInt(&buf, Int32(2))
+        
+        
+        case .retryFailed:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .dismissFailures:
+            writeInt(&buf, Int32(4))
+        
+        
+        case let .setState(state):
+            writeInt(&buf, Int32(5))
             FfiConverterTypePullRequestStateFilter.write(state, into: &buf)
             
         
         case let .setAuthor(login):
-            writeInt(&buf, Int32(3))
+            writeInt(&buf, Int32(6))
             FfiConverterOptionString.write(login, into: &buf)
             
         
         case let .setReviewRequested(login):
-            writeInt(&buf, Int32(4))
+            writeInt(&buf, Int32(7))
             FfiConverterOptionString.write(login, into: &buf)
             
         
         case let .toggleRepository(repositoryId):
-            writeInt(&buf, Int32(5))
+            writeInt(&buf, Int32(8))
             FfiConverterString.write(repositoryId, into: &buf)
             
         
         case .clearRepositories:
-            writeInt(&buf, Int32(6))
+            writeInt(&buf, Int32(9))
         
         
         case let .setChecks(checks):
-            writeInt(&buf, Int32(7))
+            writeInt(&buf, Int32(10))
             FfiConverterOptionTypePullRequestChecksState.write(checks, into: &buf)
             
         
-        case let .setSort(sort):
-            writeInt(&buf, Int32(8))
+        case let .setSort(sort,order):
+            writeInt(&buf, Int32(11))
             FfiConverterTypePullRequestSort.write(sort, into: &buf)
-            
-        
-        case let .setOrder(order):
-            writeInt(&buf, Int32(9))
             FfiConverterTypePullRequestSortOrder.write(order, into: &buf)
             
         
         case let .queryCommitted(text):
-            writeInt(&buf, Int32(10))
+            writeInt(&buf, Int32(12))
             FfiConverterString.write(text, into: &buf)
             
         
         case .clearFilters:
-            writeInt(&buf, Int32(11))
+            writeInt(&buf, Int32(13))
         
         
         case let .pickView(id):
-            writeInt(&buf, Int32(12))
+            writeInt(&buf, Int32(14))
             FfiConverterOptionString.write(id, into: &buf)
             
         
         case .startSave:
-            writeInt(&buf, Int32(13))
+            writeInt(&buf, Int32(15))
         
         
         case let .startRename(id):
-            writeInt(&buf, Int32(14))
+            writeInt(&buf, Int32(16))
             FfiConverterString.write(id, into: &buf)
             
         
         case let .nameChanged(text):
-            writeInt(&buf, Int32(15))
+            writeInt(&buf, Int32(17))
             FfiConverterString.write(text, into: &buf)
             
         
         case .commitName:
-            writeInt(&buf, Int32(16))
-        
-        
-        case .cancelName:
-            writeInt(&buf, Int32(17))
-        
-        
-        case .updateView:
             writeInt(&buf, Int32(18))
         
         
-        case let .deleteView(id):
+        case .cancelName:
             writeInt(&buf, Int32(19))
+        
+        
+        case .updateView:
+            writeInt(&buf, Int32(20))
+        
+        
+        case let .deleteView(id):
+            writeInt(&buf, Int32(21))
             FfiConverterString.write(id, into: &buf)
             
         
         case let .moveView(id,later):
-            writeInt(&buf, Int32(20))
+            writeInt(&buf, Int32(22))
             FfiConverterString.write(id, into: &buf)
             FfiConverterBool.write(later, into: &buf)
             
@@ -90842,6 +90986,86 @@ public func FfiConverterTypePullRequestsInput_lift(_ buf: RustBuffer) throws -> 
 #endif
 @Sendable public func FfiConverterTypePullRequestsInput_lower(_ value: PullRequestsInput) -> RustBuffer {
     return FfiConverterTypePullRequestsInput.lower(value)
+}
+
+
+
+
+public enum PullRequestsPhase: Equatable, Hashable {
+    
+    case loading
+    case loadingMore
+    case ready
+    case failed
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension PullRequestsPhase: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypePullRequestsPhase: FfiConverterRustBuffer {
+    typealias SwiftType = PullRequestsPhase
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> PullRequestsPhase {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .loading
+        
+        case 2: return .loadingMore
+        
+        case 3: return .ready
+        
+        case 4: return .failed
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: PullRequestsPhase, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .loading:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .loadingMore:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .ready:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .failed:
+            writeInt(&buf, Int32(4))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePullRequestsPhase_lift(_ buf: RustBuffer) throws -> PullRequestsPhase {
+    return try FfiConverterTypePullRequestsPhase.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypePullRequestsPhase_lower(_ value: PullRequestsPhase) -> RustBuffer {
+    return FfiConverterTypePullRequestsPhase.lower(value)
 }
 
 
@@ -105274,6 +105498,30 @@ fileprivate struct FfiConverterOptionTypePullRequestCiView: FfiConverterRustBuff
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionTypePullRequestFailuresView: FfiConverterRustBuffer {
+    typealias SwiftType = PullRequestFailuresView?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypePullRequestFailuresView.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypePullRequestFailuresView.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionTypePullRequestLinkView: FfiConverterRustBuffer {
     typealias SwiftType = PullRequestLinkView?
 
@@ -113596,6 +113844,31 @@ fileprivate struct FfiConverterSequenceTypePullRequestFactView: FfiConverterRust
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypePullRequestFactView.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypePullRequestFailureView: FfiConverterRustBuffer {
+    typealias SwiftType = [PullRequestFailureView]
+
+    public static func write(_ value: [PullRequestFailureView], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypePullRequestFailureView.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [PullRequestFailureView] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [PullRequestFailureView]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypePullRequestFailureView.read(from: &buf))
         }
         return seq
     }

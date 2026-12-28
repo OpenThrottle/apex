@@ -78,20 +78,56 @@ pub enum PullRequestSortOrder {
     Ascending,
 }
 
+/// What kept a repository's pull requests from being listed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PullRequestFailureKind {
+    /// The forge did not answer (a 502, 503, 504, a timeout, no network): asking again may work.
+    Temporary,
+    /// Nobody is signed in to the forge.
+    SignedOut,
+    /// The forge has no such repository, or hides it from this account.
+    NotFound,
+    /// Anything else, and a kind a newer daemon names.
+    #[default]
+    #[serde(other)]
+    Other,
+}
+
 /// A repository whose pull requests could not be listed, and why.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PullRequestSearchFailure {
     pub repository_id: RepositoryId,
+    /// A sentence for people ("GitHub did not answer (502)").
     pub reason: String,
+    #[serde(default)]
+    pub kind: PullRequestFailureKind,
+    /// What the forge or its CLI said, when `reason` puts it another way.
+    #[serde(default)]
+    pub detail: Option<String>,
 }
 
-/// A search's answer: what the repositories that could be read hold, and those that could not.
+/// A page of a search: what the repositories that could be read hold, and those that could not.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PullRequestSearch {
     pub pull_requests: Vec<RepositoryPullRequest>,
     pub failures: Vec<PullRequestSearchFailure>,
+    /// The `cursor` that asks for the next page; none when this is the last. A page may be short,
+    /// or empty, and still have a next one.
+    #[serde(default)]
+    pub next: Option<String>,
+    /// How many the whole search finds, when every forge read gives a count.
+    #[serde(default)]
+    pub total: Option<u64>,
+    /// A forge cannot order by what was asked, so the order holds only among the rows loaded: a
+    /// later page may hold one that belongs before these.
+    #[serde(default)]
+    pub partial_sort: bool,
+    /// A forge serves no more results although it finds more (GitHub stops at 1000).
+    #[serde(default)]
+    pub capped: bool,
 }
 
 fn lower(text: &str) -> String {
@@ -146,21 +182,31 @@ pub fn apply_pull_request_filter(
                     .all(|w| hay.contains(w.trim_start_matches('#')))
             }
     });
-    let when = |p: &RepositoryPullRequest| p.updated_at.clone().or_else(|| p.created_at.clone());
-    pulls.sort_by(|a, b| {
-        let by = match sort {
-            PullRequestSort::Updated => when(a).cmp(&when(b)),
-            PullRequestSort::Created => a.created_at.cmp(&b.created_at),
-            PullRequestSort::Number => a.number.cmp(&b.number),
-            PullRequestSort::Title => a.title.to_lowercase().cmp(&b.title.to_lowercase()),
-        };
-        let by = by.then_with(|| (a.repository_id, a.number).cmp(&(b.repository_id, b.number)));
-        match order {
-            PullRequestSortOrder::Ascending => by,
-            PullRequestSortOrder::Descending => by.reverse(),
-        }
-    });
+    pulls.sort_by(|a, b| compare_pull_requests(a, b, sort, order));
     pulls
+}
+
+/// How `a` and `b` stand to each other in a listing ordered by `sort`. Ties break by repository
+/// then number so the order is stable.
+#[must_use]
+pub fn compare_pull_requests(
+    a: &RepositoryPullRequest,
+    b: &RepositoryPullRequest,
+    sort: PullRequestSort,
+    order: PullRequestSortOrder,
+) -> std::cmp::Ordering {
+    let when = |p: &RepositoryPullRequest| p.updated_at.clone().or_else(|| p.created_at.clone());
+    let by = match sort {
+        PullRequestSort::Updated => when(a).cmp(&when(b)),
+        PullRequestSort::Created => a.created_at.cmp(&b.created_at),
+        PullRequestSort::Number => a.number.cmp(&b.number),
+        PullRequestSort::Title => a.title.to_lowercase().cmp(&b.title.to_lowercase()),
+    };
+    let by = by.then_with(|| (a.repository_id, a.number).cmp(&(b.repository_id, b.number)));
+    match order {
+        PullRequestSortOrder::Ascending => by,
+        PullRequestSortOrder::Descending => by.reverse(),
+    }
 }
 
 /// A search the user kept under a name.
@@ -248,6 +294,25 @@ mod tests {
             created_at: Some(format!("2026-12-{number:02}T00:00:00Z")),
             ..RepositoryPullRequest::default()
         }
+    }
+
+    #[test]
+    fn an_answer_in_the_old_shape_and_a_newer_failure_kind_parse() -> Result<(), serde_json::Error>
+    {
+        let id = "00000000-0000-7000-8000-000000000000";
+        let old: PullRequestSearch = serde_json::from_value(serde_json::json!({
+            "pullRequests": [],
+            "failures": [{ "repositoryId": id, "reason": "HTTP 502" }],
+        }))?;
+        assert_eq!(old.failures[0].kind, PullRequestFailureKind::Other);
+        assert_eq!(old.failures[0].detail, None);
+        assert_eq!((old.next, old.total), (None, None));
+        assert!(!old.partial_sort && !old.capped);
+        let newer: PullRequestSearchFailure = serde_json::from_value(serde_json::json!({
+            "repositoryId": id, "reason": "x", "kind": "rateLimited",
+        }))?;
+        assert_eq!(newer.kind, PullRequestFailureKind::Other);
+        Ok(())
     }
 
     #[test]

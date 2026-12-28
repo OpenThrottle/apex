@@ -32,6 +32,8 @@ use crate::workspace;
 const SANDBOX: &str = "/tmp/ot-verify";
 /// The linked machine's sandbox, apart from [`SANDBOX`] (a socket path holds about 100 bytes).
 const STUDIO: &str = "/tmp/ot-verify-studio";
+/// The file the fake forge reads how its pull request pages behave from.
+const PULL_REQUESTS_SCRIPT: &str = "pull-requests.json";
 /// Where a commit of the fixture repository is dated, so its sha is the same on every run.
 const FIXTURE_DATE: &str = "2026-01-01T00:00:00+00:00";
 /// The fixture's remote: a host the forge table knows, never contacted (the forge is fake).
@@ -66,6 +68,9 @@ pub(crate) struct Sandbox {
     /// The worktree to start the `real-subagents` scenario's real-agent thread from, once the app
     /// takes its `shot:start` (None for every other scenario).
     pub(crate) real_chat_from: Option<PathBuf>,
+    /// What the fake forge's pull request pages do once a shot is taken: the shot's name and the
+    /// script [`Sandbox::script_pull_requests`] then writes.
+    pub(crate) forge_after: Vec<(&'static str, &'static str)>,
     /// A second daemon linked as the machine `studio`, with a sign-in.
     studio: Option<Child>,
 }
@@ -77,6 +82,13 @@ impl Sandbox {
         if let Some(mut studio) = self.studio.take() {
             crate::process_group::kill_group(&mut studio);
         }
+    }
+
+    /// Tell the running fake forge how its pull request pages behave from now on: JSON with
+    /// `delayMs`, `failures` (by `owner/name`), `outage` and `extra` (`FakePages` in `ot-issues`).
+    pub(crate) fn script_pull_requests(&self, script: &str) -> anyhow::Result<()> {
+        fs::write(self.dir.join(PULL_REQUESTS_SCRIPT), script)
+            .context("scripting the fake forge's pull requests")
     }
 
     /// Take the daemon away, as when it crashes: the app goes offline.
@@ -208,6 +220,7 @@ pub(crate) fn start(binaries: &Binaries, fresh: bool, queued: bool) -> anyhow::R
             stub_agents_on_restart: false,
             no_android_on_restart: false,
             real_chat_from: None,
+            forge_after: Vec::new(),
             studio: None,
         }),
         Err(err) => {
@@ -234,7 +247,9 @@ fn launch(
     let devices_log = dir.join("devices.log");
     let devices_log = devices_log.to_string_lossy();
     let path = format!("{}:/usr/bin:/bin", dir.join("agent-bin").display());
-    let mut env: Vec<(&str, &str)> = Vec::new();
+    let pull_requests = dir.join(PULL_REQUESTS_SCRIPT);
+    let pull_requests = pull_requests.to_string_lossy();
+    let mut env: Vec<(&str, &str)> = vec![("OT_FAKE_PULL_REQUESTS", &pull_requests)];
     // The fake forge answers every pull request call as "not signed in".
     if signed_out {
         env.push(("OT_FAKE_ISSUES_UNREACHABLE", "1"));
