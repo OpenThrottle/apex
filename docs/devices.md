@@ -1,11 +1,65 @@
 # Devices: iOS Simulators and Android
 
-How otd gets a device's screen and sends it input (plan `01a2a1bd`): which paths were chosen, what they
-measured and what was rejected. The code is `crates/devices`: `DeviceHost` finds, boots and shuts down devices,
-and `DeviceHost::open` gives a `Screen` with frames and input.
+A thread can show, drive and share the iOS Simulators, Android emulators and Android phones of otd's machine, and of
+other machines over SSH (plan `01a2a1bd`). This page says what there is, what it needs, where it stops, how the code does
+it, and which capture and input paths were chosen, measured and rejected.
+
+## What there is
+
+| Part | What it does | More |
+| --- | --- | --- |
+| Settings › Devices | What each kind of device needs, how to connect a phone, Agents can use devices, other machines, Check versions | [Through otd](#through-otd) |
+| Devices pane | In a thread's right panel, alone or beside the chat: a tab per device, its live screen, click, drag, scroll and type | [Through otd](#through-otd) |
+| Toolbar | Home, Back, Recents, rotate, fold and unfold, 3D view, Tools, Float over chat, Power off | [The toolbar](#the-toolbar) |
+| Tools drawer | The app in front and its accessibility tree, dark mode, text size, accessibility, location, permissions, push, orientation, network | [Settings, permissions and the app in front](#settings-permissions-and-the-app-in-front) |
+| Floating device | A device over the chat; in a narrow window, a button above the composer | [Through otd](#through-otd) |
+| Agents | `ot-mcp --devices` and `ot device`, behind two switches | [Agents](#agents) |
+| Remote viewers | A paired iPhone or a remote ot-app | [From a phone or another computer](#from-a-phone-or-another-computer) |
+| Other machines | A Mac or a Linux machine over SSH | [Another machine over SSH](#another-machine-over-ssh) |
+| Helper versions | otd's own helpers, kept at the version it wants | [Helper versions](#helper-versions) |
+| Simlock pools and enrolled phones | **Not built** | [Simlock pools: not built](#simlock-pools-not-built) |
+
+A request goes one way: the UI (`crates/ui`, logic in `crates/app-core`), `ot-mcp --devices` or `ot device` calls
+`devices.*` on otd (`crates/service`), which uses `ot-devices` (`crates/devices`), which runs `simctl`, `emulator` and
+`adb` here or through `ssh`. Nothing above `ot-devices` runs a platform tool.
+
+### What it needs
+
+| Device | otd's machine | Installed |
+| --- | --- | --- |
+| iOS Simulator | A Mac. On Linux and Windows only through a Mac over SSH | Xcode, opened once, and a simulator (Xcode › Settings › Components) |
+| Android emulator | macOS, Linux or Windows | Android SDK Platform-Tools, the Android Emulator and an AVD |
+| Android phone | macOS, Linux or Windows | Platform-Tools; USB debugging on, or Wireless debugging (Android 11 or later) paired with `adb pair` |
+| Any, on another machine | Any with `ssh` | The same tools on that machine, and a login that asks for nothing |
+
+Nothing needs ffmpeg, Node, a JDK or the Screen Recording grant. Xcode is looked for at `DEVELOPER_DIR`, where
+`xcode-select` points, then in `/Applications`; the Android SDK at `ANDROID_HOME`, `ANDROID_SDK_ROOT`, its usual folder for
+the system, then on `PATH`. A missing tool is a normal state: its devices are not listed, and the pane and Settings ›
+Devices say what to install.
+
+### Limits
+
+- **iPhones and iPads** are simulators only: a real one cannot be shown or driven. watchOS and tvOS simulators are not
+  listed, nor are simulators whose iOS version is not installed any more.
+- **iOS relies on private Apple frameworks**, so an Xcode update can break it. The fallback is an XCUITest runner
+  ([Rejected](#rejected)), which is not built.
+- **An Android phone** is only attached to: it is turned on, off and folded by hand, and has no mock location.
+- **Starting and shutting down** is for clients on otd's own machine, not paired ones. An agent may start a device too, and
+  shut down only one its thread started. Only a client on otd's own machine changes the machines and the agents' setting.
+- **Text without a key** on the device's keyboard is pasted, which replaces the device's clipboard.
+- **A thread** has one tab per device. An emulator otd started keeps running when otd stops.
+- **Loop runs** get no devices.
+- **No video codec.** Frames are JPEG, so a busy screen costs bandwidth.
+
+**Not tried on hardware or for real yet**, though the code is there: any Android phone; Android versions other than 16;
+a foldable while its picture changes shape; an iPad or an iPhone with a Home button; Intel Macs; otd on Linux or Windows; a
+second computer over SSH; a real iPhone, Wi-Fi or Tailscale as the viewer; a real agent's turn (scripted agents and `ot device`
+were). The iOS app crashes at launch on iOS 27 (its window library lacks the `UIScene` life cycle), so watching from an
+iPhone needs iOS 26 or older for now.
 
 ## How the code does it
 
+`DeviceHost` (`crates/devices`) finds, boots, attaches to and shuts down devices, and `DeviceHost::open` gives a `Screen`.
 `Screen::watch(size)` gives a `Viewer` with JPEG frames (base64, width, height, time) and `Screen::send` takes an
 `Input`. Both platforms work through a **helper**: a process that reads one command a line and writes messages,
 in the same protocol for both (`src/wire.rs`).
@@ -120,9 +174,6 @@ drawer uses. Everything here was tried on an iPhone 18 Pro with iOS 27.2 and an 
   per device, kept in `chat_device_tabs`. It streams the selected device only while the pane is on screen. Picking a
   device that is off starts it; a tab that comes back after a restart offers Start instead of starting its device.
   Closing a tab ends its stream and leaves the device running.
-- **The pane's toolbar** (`DeviceTool`) disables a button the device cannot do and gives the reason in its tooltip. Power
-  off asks first, then calls `devices.stop`. The 3D view only changes how the frame is drawn, and dragging turns it
-  instead of touching the device.
 - **Over the chat** (`crates/app-core/src/devices_pane/float.rs`, drawn by `crates/ui/src/devices_pane/float.rs` in the box
   of the agent's browser tab, `FloatingBox`). A device the thread's agent opens floats there, or opens the Devices pane when
   Settings › Browser's Agent tabs says so (`browser.agentTabsFloat`). Float over chat does it for a device the user opened,
@@ -136,6 +187,27 @@ drawer uses. Everything here was tried on an iPhone 18 Pro with iOS 27.2 and an 
 - `otd --devices fake-no-android` is the same without an Android SDK.
 - `otd --devices fake [--devices-log <file>]` has four made-up devices (`crates/devices/src/fake.rs`), for tests and
   `cargo xtask verify-app`. Only the tools under `Finder` and `Runner` are fake.
+
+### The toolbar
+
+A button the device cannot use is disabled, with the reason in its tooltip (`DeviceTool` and `reason` in
+`crates/app-core/src/devices_pane.rs`).
+
+| Button | iOS Simulator | Android emulator | Android phone |
+| --- | --- | --- | --- |
+| Home, Recents, Rotate left and right | yes; Recents is the app switcher | yes | yes |
+| Back | no | yes | yes |
+| Fold, Unfold | no | a foldable one | no: by hand |
+| 3D view, Tools | yes | yes | yes |
+| Float over chat | in a wide window | in a wide window | in a wide window |
+| Power off | on otd's own machine | on otd's own machine | no: by hand |
+
+- Power off asks first, then calls `devices.stop`.
+- Rotating turns the device; the picture turns only when the app in front does, so an iPhone's Home screen stays upright.
+  On Android it switches auto-rotate off and leaves it off.
+- Fold and Unfold are two buttons, because otd does not know whether a device is folded.
+- The 3D view only changes how the frame is drawn. Dragging there turns the picture instead of touching the device, and a
+  double-click sets it straight.
 
 ### Another machine over SSH
 
@@ -255,12 +327,57 @@ Tried with `ot device` on 2026-12-27: every verb but `type` on an iPhone 17 with
 Android 16 emulator. There `inspect` failed once just after the emulator started ("null root node returned"). No
 `.apk` was installed and no phone was connected.
 
-Try it by hand, on a device that runs:
+### Trying a device by hand
+
+On a device that runs:
 
 ```bash
 cargo run --example device_screen                                  # lists the devices
 cargo run --example device_screen -- <id> wait:1000 tap:0.5,0.5 button:Home fps:3 shot:/tmp/a.jpg
 ```
+
+### Simlock pools: not built
+
+Nothing in apex talks to [Callstack Simlock](https://incubator.callstack.com/simlock) yet, neither its device pools nor its
+enrolled phones. Its docs were read on 2026-12-27 (npm 0.12.0, repository commit `13da8bd`), and **the screen stream is not
+documented well enough to implement against**.
+
+**What is missing.** `GET /v1/leases/{id}/stream` is documented as "H.264 frames in Simlock's own framing, made for the
+console's player", with its headers (`simlock-stream-codec`, `-width`, `-height`, `-fps`). The guide, the HTTP reference and
+`llms-full.txt` do not give:
+
+- how a frame is delimited: the size of the header, the length's width and byte order, and what it counts;
+- the tags, except `0x07` (the lease ended). The meta frame a client is told to read has neither its tag nor its fields;
+- the form of the H.264 payload (Annex B or length-prefixed) and how the parameter sets arrive;
+- the body when the codec is `mjpeg`, or any promise that the framing stays the same.
+
+A smaller gap is input: the payload of `0x04` (button), `0x0b` (scroll) and `0x10` is not given. The page says they follow
+"expo serve-sim's format" without a link to a description of it.
+
+**What is documented well enough:**
+
+| Need | Simlock |
+| --- | --- |
+| Sign in | `Authorization: Bearer slk_…`, from `simlock --gateway token create --role agent` |
+| List | `GET /v1/status` (devices, capacity, own leases), `GET /v1/catalog` (what can be asked for) |
+| Lease | `POST /v1/lease-requests`, then `GET /v1/lease-requests/{id}?wait=60` until `granted` |
+| Keep and return | `POST /v1/leases/{id}/renew`, `DELETE /v1/leases/{id}` |
+| Touch, keys, rotate | `/v1/leases/{id}/input` (a WebSocket, but for the payloads above), `POST /v1/leases/{id}/rotate` |
+| Agent tools | `POST /v1/leases/{id}/exec` (`simctl`, `adb`), `/v1/leases/{id}/files` |
+
+**Decided on 2026-12-27 (user):** the framing is not taken from Simlock's source. The repository is MIT and the framing is
+short, but it is presented as made for Simlock's own console, so an update could break apex without notice. apex waits
+until Callstack documents the stream. Both parts, device pools and enrolled phones, are in plan
+`01a2ba6c-677c-75d1-957b-ec2d985fc580`, blocked until then. Read the docs again when it starts: the API may have moved on.
+
+**Open when that plan starts:**
+
+- **Where H.264 is decoded.** otd sends JPEG frames, so it would have to decode a pool's stream: VideoToolbox can on a Mac,
+  while Linux and Windows need a decoder such as `openh264`, which was turned down below because it adds C++ to every build.
+- **A lease is asked for by model, not by device.** The request takes a platform, a model or class and an OS, so a listed
+  device cannot be picked by its id: the pane has to offer kinds, not the pool's individual devices.
+- **One token holds one lease at a time** unless the operator raises `lease.maxPerRequester`.
+- **An agent token is shell access to the pool's workers**, in Simlock's own words, so it must stay in otd.
 
 ## The choice
 
