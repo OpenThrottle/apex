@@ -6680,8 +6680,12 @@ impl OtApiServer for Service {
         filter: Option<PullRequestFilter>,
         sort: Option<PullRequestSort>,
         order: Option<PullRequestSortOrder>,
+        limit: Option<u32>,
+        cursor: Option<String>,
+        refresh: Option<bool>,
     ) -> RpcResult<PullRequestSearch> {
-        Self::pull_requests_search(self, filter, sort, order).await
+        let refresh = refresh.unwrap_or_default();
+        Self::pull_requests_search(self, filter, sort, order, limit, cursor, refresh).await
     }
 
     async fn pull_requests_get(

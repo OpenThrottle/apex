@@ -17,7 +17,7 @@ use ot_store::domain::{
 use crate::forge::{AzureTracker, ForgejoTracker, GhTracker, GlabTracker};
 use crate::jira::JiraTracker;
 use crate::linear::{LINEAR_API_URL, LinearTracker};
-use crate::{FakeTracker, IssueError, IssueTracker, PullRequestForge};
+use crate::{FakeTracker, IssueError, IssueTracker, PullRequestForge, PullRequestScope};
 
 /// Chooses and builds the tracker for a repository.
 #[derive(Debug)]
@@ -191,6 +191,32 @@ impl TrackerRegistry {
                 forge.display_name()
             ))
         })
+    }
+
+    /// Where `repository`'s pull requests are, so those of one host can be asked for together
+    /// ([`PullRequestScope::searches_many`]). `None` for a repository whose remote names no
+    /// project: it is listed on its own.
+    ///
+    /// # Errors
+    /// As [`Self::pull_requests`].
+    pub async fn pull_request_scope(
+        &self,
+        repository: &Repository,
+    ) -> Result<Option<PullRequestScope>, IssueError> {
+        let kind = match &self.fake {
+            Some(fake) => fake.kind(),
+            None => self.forge_tracker_kind(repository).await?,
+        };
+        let remote = repository.remote_url.as_deref();
+        Ok(kind
+            .forge()
+            .zip(remote.and_then(clone_url_host))
+            .zip(remote.and_then(remote_project_path))
+            .map(|((forge, host), repository)| PullRequestScope {
+                forge,
+                host: host.to_lowercase(),
+                repository,
+            }))
     }
 
     /// The listing of `repository`'s pull requests, from its forge whatever `issues.tracker`
@@ -448,6 +474,33 @@ mod tests {
                 .await?;
             Ok(())
         }
+    }
+
+    #[tokio::test]
+    async fn a_scope_names_the_host_and_the_repository() -> anyhow::Result<()> {
+        let fx = Fixture::new().await?;
+        let registry = fx.registry();
+        let github = fx.repo(Some("git@github.com:acme/app.git")).await?;
+        let gitlab = fx.repo(Some("https://gitlab.com/acme/sub/app.git")).await?;
+        for (repository, forge, host, path) in [
+            (&github, ForgeKind::GitHub, "github.com", "acme/app"),
+            (&gitlab, ForgeKind::GitLab, "gitlab.com", "acme/sub/app"),
+        ] {
+            let scope = registry.pull_request_scope(repository).await?;
+            assert_eq!(
+                scope,
+                Some(PullRequestScope {
+                    forge,
+                    host: host.to_owned(),
+                    repository: path.to_owned(),
+                })
+            );
+            assert_eq!(
+                scope.is_some_and(|scope| scope.searches_many()),
+                forge == ForgeKind::GitHub
+            );
+        }
+        Ok(())
     }
 
     #[tokio::test]

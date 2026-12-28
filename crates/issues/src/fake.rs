@@ -2,8 +2,10 @@
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard};
+use std::time::Duration;
 
 use ot_store::domain::{
     CiJob, CiJobLog, CiJobStatus, CiPipeline, CiStage, HideReason, Issue, IssueActivity,
@@ -12,17 +14,20 @@ use ot_store::domain::{
     IssueStateCategory, IssueStateFilter, IssueStateReason, IssueSummary, IssueTrackerKind,
     IssueTransition, IssueType, IssueUser, MergeMethod, NewIssue, PullRequestCapabilities,
     PullRequestCheck, PullRequestCheckState, PullRequestComment, PullRequestCommit,
-    PullRequestDetail, PullRequestFile, PullRequestMergeability, PullRequestQuery, PullRequestRef,
-    PullRequestReviewState, PullRequestReviewThread, PullRequestReviewer, PullRequestWrite,
-    RepositoryPullRequest, RepositoryPullRequestState, pull_request_rank,
+    PullRequestDetail, PullRequestFile, PullRequestFilter, PullRequestMergeability,
+    PullRequestQuery, PullRequestRef, PullRequestReviewState, PullRequestReviewThread,
+    PullRequestReviewer, PullRequestWrite, RepositoryPullRequest, RepositoryPullRequestState,
+    apply_pull_request_filter, compare_pull_requests, pull_request_rank,
 };
+use serde::Deserialize;
 use tokio_util::sync::CancellationToken;
 
 use crate::forge::{check_write, listed, pull_request_capabilities};
 use crate::{
-    BoxFuture, IssueError, IssueTracker, PullRequestDetailSource, PullRequestSource,
-    PullRequestWriter, checked_assignees, checked_comment_edit, checked_issue_update,
-    checked_labels, checked_new_issue, comment_body, unsupported,
+    BoxFuture, IssueError, IssueTracker, PullRequestAskPart, PullRequestDetailSource,
+    PullRequestPage, PullRequestPageAsk, PullRequestPageFailure, PullRequestPageRow,
+    PullRequestSource, PullRequestWriter, checked_assignees, checked_comment_edit,
+    checked_issue_update, checked_labels, checked_new_issue, comment_body, unsupported,
 };
 
 /// The workflow a fake Linear or Jira tracker moves issues through. A transition's id is the
@@ -168,11 +173,71 @@ pub struct FakeTracker {
     issues: Mutex<BTreeMap<u64, Issue>>,
     calls: Mutex<Vec<FakeTrackerCall>>,
     pull_requests: Mutex<Vec<RepositoryPullRequest>>,
+    /// The pull requests of a repository that has its own, by its lower-case path.
+    repository_pull_requests: Mutex<BTreeMap<String, Vec<RepositoryPullRequest>>>,
+    /// Why every page fails as a whole.
+    pull_request_outage: Mutex<Option<String>>,
+    /// Pages leave the checks filter to the caller, as the real forges do.
+    checks_left: AtomicBool,
+    /// How many pages are being asked for, and the most there have been at once.
+    pages_running: AtomicUsize,
+    pages_peak: AtomicUsize,
+    /// Why a repository's pages fail, by its lower-case path.
+    pull_request_failures: Mutex<BTreeMap<String, String>>,
+    /// How long a page takes.
+    pull_request_delay: Mutex<Duration>,
+    /// A file that says how pages behave, read at each ask ([`FakePages`]).
+    pull_request_script: Option<PathBuf>,
+    pull_request_asks: Mutex<Vec<PullRequestPageAsk>>,
     /// What writes to pull requests added: conversation comments, and the state of auto-merge.
     pull_request_extras: Mutex<BTreeMap<u64, PullRequestExtras>>,
     pull_request_writes: Mutex<Vec<(u64, PullRequestWrite)>>,
     /// The CI jobs a retry restarted, by the id they had.
     ci_retried: Mutex<BTreeSet<u64>>,
+}
+
+/// How a scripted fake's pull request pages behave. No file means as usual.
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default, deny_unknown_fields)]
+struct FakePages {
+    delay_ms: u64,
+    /// Why every page fails as a whole.
+    outage: Option<String>,
+    /// Why a repository's pages fail, by its path (`owner/name`).
+    failures: BTreeMap<String, String>,
+    /// How many older open pull requests each repository has besides the fake's own.
+    extra: u64,
+    /// Who opened those, instead of `bob`.
+    extra_author: Option<String>,
+}
+
+impl FakePages {
+    fn read(path: Option<&Path>) -> Result<Self, IssueError> {
+        let Some(text) = path.and_then(|path| std::fs::read_to_string(path).ok()) else {
+            return Ok(Self::default());
+        };
+        serde_json::from_str(&text)
+            .map_err(|err| IssueError::Invalid(format!("the fake forge's script: {err}")))
+    }
+
+    fn extra_pulls(&self) -> impl Iterator<Item = RepositoryPullRequest> {
+        let author = self.extra_author.as_deref().unwrap_or("bob");
+        (0..self.extra).map(move |n| RepositoryPullRequest {
+            number: 1000 + n,
+            title: format!("Older change {}", n + 1),
+            state: RepositoryPullRequestState::Open,
+            author: Some(author.to_owned()),
+            branch: format!("older/{}", n + 1),
+            base: Some("main".to_owned()),
+            url: format!("https://github.com/acme/fixture/pull/{}", 1000 + n),
+            created_at: Some(format!(
+                "2026-10-{:02}T{:02}:00:00Z",
+                28 - (n / 24) % 28,
+                23 - n % 24
+            )),
+            ..RepositoryPullRequest::default()
+        })
+    }
 }
 
 /// What the writes to a fake pull request left on it.
@@ -214,6 +279,15 @@ impl FakeTracker {
             issues: Mutex::default(),
             calls: Mutex::default(),
             pull_requests: Mutex::new(seed_pull_requests()),
+            repository_pull_requests: Mutex::default(),
+            pull_request_outage: Mutex::default(),
+            checks_left: AtomicBool::new(false),
+            pages_running: AtomicUsize::new(0),
+            pages_peak: AtomicUsize::new(0),
+            pull_request_failures: Mutex::default(),
+            pull_request_delay: Mutex::default(),
+            pull_request_script: None,
+            pull_request_asks: Mutex::default(),
             pull_request_extras: Mutex::default(),
             pull_request_writes: Mutex::default(),
             ci_retried: Mutex::default(),
@@ -227,6 +301,14 @@ impl FakeTracker {
             unreachable: true,
             ..Self::new(kind)
         }
+    }
+
+    /// The same fake whose pull request pages follow the JSON file at `path` ([`FakePages`]), so
+    /// `cargo xtask verify-app` can slow them down or fail them while the daemon runs.
+    #[must_use]
+    pub fn with_pull_request_script(mut self, path: impl Into<PathBuf>) -> Self {
+        self.pull_request_script = Some(path.into());
+        self
     }
 
     /// The same fake reporting only `capabilities`. Operations whose capability is off refuse
@@ -1354,23 +1436,179 @@ impl PullRequestSource for FakeTracker {
         })
     }
 
-    fn all_pull_requests<'a>(
+    fn pull_request_page<'a>(
         &'a self,
-        _cancel: &'a CancellationToken,
-    ) -> BoxFuture<'a, Result<Vec<RepositoryPullRequest>, IssueError>> {
+        ask: &'a PullRequestPageAsk,
+        cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<PullRequestPage, IssueError>> {
         Box::pin(async move {
+            lock(&self.pull_request_asks).push(ask.clone());
+            let running = self.pages_running.fetch_add(1, Ordering::SeqCst) + 1;
+            self.pages_peak.fetch_max(running, Ordering::SeqCst);
+            let _done = Running(&self.pages_running);
+            let script = FakePages::read(self.pull_request_script.as_deref())?;
+            let delay = *lock(&self.pull_request_delay) + Duration::from_millis(script.delay_ms);
+            if !delay.is_zero() {
+                tokio::select! {
+                    () = tokio::time::sleep(delay) => {}
+                    () = cancel.cancelled() => return Err(IssueError::Cancelled),
+                }
+            }
             if self.unreachable {
                 return Err(IssueError::Unavailable(
                     "GitHub is not signed in: run `gh auth login`".to_owned(),
                 ));
             }
-            let found = lock(&self.pull_requests).clone();
-            Ok(listed(found, &PullRequestQuery::All, ""))
+            let outage = lock(&self.pull_request_outage).clone();
+            if let Some(why) = outage.or_else(|| script.outage.clone()) {
+                return Err(IssueError::Failed(why));
+            }
+            let from: usize = match &ask.position {
+                Some(position) => position
+                    .parse()
+                    .map_err(|_| IssueError::Invalid(format!("{position} is not a position")))?,
+                None => 0,
+            };
+            self.fake_page(ask, from, &script)
         })
     }
 }
 
+/// Counts a page as running until it is dropped.
+struct Running<'a>(&'a AtomicUsize);
+
+impl Drop for Running<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 impl FakeTracker {
+    /// The page of `ask` from the `from`th row on. Every repository asked for holds the fake's
+    /// pull requests, as one fake stands for them all, unless it was given its own.
+    fn fake_page(
+        &self,
+        ask: &PullRequestPageAsk,
+        from: usize,
+        script: &FakePages,
+    ) -> Result<PullRequestPage, IssueError> {
+        let checks_left = ask.filter.checks.is_some() && self.checks_left.load(Ordering::SeqCst);
+        let filter = PullRequestFilter {
+            repository_ids: Vec::new(),
+            checks: ask.filter.checks.filter(|_| !checks_left),
+            ..ask.filter.clone()
+        };
+        let kept = |repository: Option<&String>| {
+            let own = repository.and_then(|name| {
+                lock(&self.repository_pull_requests)
+                    .get(&name.to_lowercase())
+                    .cloned()
+            });
+            let mut pulls = own.unwrap_or_else(|| lock(&self.pull_requests).clone());
+            pulls.extend(script.extra_pulls());
+            apply_pull_request_filter(pulls, &filter, ask.sort, ask.order)
+        };
+        let mut failures = Vec::new();
+        let mut rows = Vec::new();
+        let named = ask.repositories.iter().map(|name| Some(name.clone()));
+        let repositories: Vec<_> = if ask.repositories.is_empty() {
+            vec![None]
+        } else {
+            named.collect()
+        };
+        for repository in repositories {
+            let failure = repository.as_ref().and_then(|name| {
+                lock(&self.pull_request_failures)
+                    .get(&name.to_lowercase())
+                    .or_else(|| script.failures.get(name))
+                    .cloned()
+            });
+            if let (Some(repository), Some(reason)) = (&repository, failure) {
+                failures.push(PullRequestPageFailure {
+                    repository: repository.clone(),
+                    reason,
+                });
+                continue;
+            }
+            rows.extend(
+                kept(repository.as_ref())
+                    .into_iter()
+                    .map(|pull| PullRequestPageRow {
+                        repository: repository.clone(),
+                        pull_request: pull,
+                    }),
+            );
+        }
+        rows.sort_by(|a, b| {
+            compare_pull_requests(&a.pull_request, &b.pull_request, ask.sort, ask.order)
+        });
+        let total = rows.len();
+        let end = from.saturating_add(ask.size());
+        Ok(PullRequestPage {
+            rows: rows.into_iter().skip(from).take(ask.size()).collect(),
+            next: (end < total).then(|| end.to_string()),
+            total: u64::try_from(total).ok().filter(|_| !checks_left),
+            unapplied: if checks_left {
+                vec![PullRequestAskPart::Checks]
+            } else {
+                Vec::new()
+            },
+            failures,
+            ..PullRequestPage::default()
+        })
+    }
+
+    /// Replace the pull requests every repository holds.
+    pub fn set_pull_requests(&self, pull_requests: Vec<RepositoryPullRequest>) {
+        *lock(&self.pull_requests) = pull_requests;
+    }
+
+    /// Give `repository` (`owner/name`) pull requests of its own in every page that names it.
+    pub fn set_repository_pull_requests(
+        &self,
+        repository: &str,
+        pull_requests: Vec<RepositoryPullRequest>,
+    ) {
+        lock(&self.repository_pull_requests).insert(repository.to_lowercase(), pull_requests);
+    }
+
+    /// Make every page fail as a whole with `reason`, or work again.
+    pub fn fail_pull_request_pages(&self, reason: Option<&str>) {
+        *lock(&self.pull_request_outage) = reason.map(str::to_owned);
+    }
+
+    /// Leave the checks filter to the caller, as the real forges do.
+    pub fn leave_checks_filter(&self) {
+        self.checks_left.store(true, Ordering::SeqCst);
+    }
+
+    /// The most pages that were being asked for at the same time.
+    #[must_use]
+    pub fn pull_request_pages_peak(&self) -> usize {
+        self.pages_peak.load(Ordering::SeqCst)
+    }
+
+    /// Make the pages of `repository` (`owner/name`) fail with `reason`, or work again. Only a
+    /// page names its repository, so the `#` menu's listing does not fail.
+    pub fn fail_pull_requests(&self, repository: &str, reason: Option<&str>) {
+        let mut failures = lock(&self.pull_request_failures);
+        match reason {
+            Some(reason) => failures.insert(repository.to_lowercase(), reason.to_owned()),
+            None => failures.remove(&repository.to_lowercase()),
+        };
+    }
+
+    /// Make every page take `delay`.
+    pub fn delay_pull_requests(&self, delay: Duration) {
+        *lock(&self.pull_request_delay) = delay;
+    }
+
+    /// The pages asked for, in order.
+    #[must_use]
+    pub fn pull_request_asks(&self) -> Vec<PullRequestPageAsk> {
+        lock(&self.pull_request_asks).clone()
+    }
+
     /// The writes made to pull requests, in order, by number.
     #[must_use]
     pub fn pull_request_writes(&self) -> Vec<(u64, PullRequestWrite)> {
@@ -1815,6 +2053,83 @@ mod tests {
             labels: labels.iter().map(|&l| l.to_owned()).collect(),
             ..NewIssue::default()
         }
+    }
+
+    #[tokio::test]
+    async fn pull_requests_page_with_an_old_open_one_fail_and_wait() -> Result<(), IssueError> {
+        let cancel = CancellationToken::new();
+        let fake = FakeTracker::new(IssueTrackerKind::GitHub);
+        // The oldest is open, under 150 newer ones of which every other is closed.
+        fake.set_pull_requests(
+            (1..=151)
+                .map(|number| RepositoryPullRequest {
+                    number,
+                    created_at: Some(format!(
+                        "2026-01-01T00:{:02}:{:02}Z",
+                        number / 60,
+                        number % 60
+                    )),
+                    state: if number % 2 == 1 {
+                        RepositoryPullRequestState::Open
+                    } else {
+                        RepositoryPullRequestState::Closed
+                    },
+                    ..RepositoryPullRequest::default()
+                })
+                .collect(),
+        );
+        fake.fail_pull_requests("Acme/Down", Some("HTTP 502"));
+        let mut ask = PullRequestPageAsk {
+            repositories: vec!["acme/up".to_owned(), "acme/down".to_owned()],
+            ..PullRequestPageAsk::default()
+        };
+        let first = fake.pull_request_page(&ask, &cancel).await?;
+        assert_eq!((first.rows.len(), first.total), (50, Some(76)));
+        assert_eq!(first.failures[0].repository, "acme/down");
+        assert_eq!(first.failures[0].reason, "HTTP 502");
+        ask.position = first.next;
+        let last = fake.pull_request_page(&ask, &cancel).await?;
+        assert_eq!((last.rows.len(), &last.next), (26, &None));
+        assert_eq!(last.rows[25].pull_request.number, 1);
+
+        fake.fail_pull_requests("acme/down", None);
+        let both = fake.pull_request_page(&ask, &cancel).await?;
+        assert_eq!((both.total, both.failures.len()), (Some(152), 0));
+        assert_eq!(fake.pull_request_asks().len(), 3);
+
+        fake.delay_pull_requests(Duration::from_secs(3600));
+        cancel.cancel();
+        let waiting = fake.pull_request_page(&ask, &cancel).await;
+        assert!(matches!(waiting, Err(IssueError::Cancelled)));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_script_fails_and_fills_the_pages_as_it_changes() -> Result<(), IssueError> {
+        let cancel = CancellationToken::new();
+        let dir = tempfile::tempdir().expect("a folder");
+        let file = dir.path().join("pages.json");
+        let fake = FakeTracker::new(IssueTrackerKind::GitHub).with_pull_request_script(&file);
+        let ask = PullRequestPageAsk {
+            repositories: vec!["acme/up".to_owned(), "acme/down".to_owned()],
+            ..PullRequestPageAsk::default()
+        };
+        let usual = fake.pull_request_page(&ask, &cancel).await?;
+        assert_eq!((usual.total, usual.failures.len()), (Some(6), 0));
+
+        std::fs::write(
+            &file,
+            r#"{"delayMs":1,"extra":60,"failures":{"acme/down":"HTTP 502"}}"#,
+        )
+        .expect("written");
+        let some = fake.pull_request_page(&ask, &cancel).await?;
+        assert_eq!((some.total, some.failures.len()), (Some(63), 1));
+        assert!(some.next.is_some());
+
+        std::fs::write(&file, r#"{"outage":"HTTP 504"}"#).expect("written");
+        let none = fake.pull_request_page(&ask, &cancel).await;
+        assert!(matches!(none, Err(IssueError::Failed(why)) if why == "HTTP 504"));
+        Ok(())
     }
 
     #[tokio::test]

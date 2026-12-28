@@ -88,8 +88,6 @@ pub struct RepositoryPullRequest {
 pub enum PullRequestQuery {
     /// The open ones.
     Open,
-    /// Every one, whatever its state, newest first.
-    All,
     /// The one with this number, whatever its state, and open ones whose number starts with it.
     Number(u64),
     /// Those whose title holds every word, whatever their state.
@@ -129,7 +127,6 @@ pub fn pull_request_rank(pull_request: &RepositoryPullRequest, query: &str) -> O
         PullRequestQuery::Open => {
             (pull_request.state == RepositoryPullRequestState::Open).then_some(0)
         }
-        PullRequestQuery::All => Some(0),
         PullRequestQuery::Number(number) => {
             let (own, wanted) = (pull_request.number.to_string(), number.to_string());
             if pull_request.number == number {

@@ -4134,18 +4134,24 @@ pub trait OtApi {
         query: Option<String>,
     ) -> RpcResult<Vec<RepositoryPullRequest>>;
 
-    /// Pull requests across every repository (plan 01a2a1b0), narrowed by `filter` (state, author,
-    /// review requested, repositories, labels, words) and ordered by `sort` and `order` (most
-    /// recently updated first by default), each one marked with its `repositoryId`. A repository
-    /// whose forge cannot be asked (CLI missing or signed out, no remote) is named under
-    /// `failures` with what to do; the others still answer. At most 100 per repository. A read, so
-    /// a phone may call it.
+    /// One page of the pull requests across every repository (plans 01a2a1b0, 01a2b0b6), narrowed
+    /// by `filter` (state, author, review requested, repositories, checks, labels, words) and
+    /// ordered by `sort` and `order` (most recently updated first by default) at the forges, each
+    /// one marked with its `repositoryId`. At most `limit` (50 by default, 100 at most) rows;
+    /// `next` in the answer is the `cursor` for the page after, asked with the same filter and
+    /// order. A cursor that does not fit them is `INVALID`. Pages are kept for 30 seconds;
+    /// `refresh` asks the forges again. A repository whose forge cannot be asked (CLI missing or
+    /// signed out) or did not answer is named under `failures` with its kind and what to do; the
+    /// others still answer. A read, so a phone may call it.
     #[method(name = "pullRequests.search", param_kind = map)]
     async fn pull_requests_search(
         &self,
         filter: Option<PullRequestFilter>,
         sort: Option<PullRequestSort>,
         order: Option<PullRequestSortOrder>,
+        limit: Option<u32>,
+        cursor: Option<String>,
+        refresh: Option<bool>,
     ) -> RpcResult<PullRequestSearch>;
 
     /// One pull request in full: branches, description, mergeability, reviewers, review threads,

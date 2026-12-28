@@ -397,8 +397,11 @@ fn cache_dir() -> PathBuf {
 }
 
 /// The per-device prefs file (the text size): in the app sandbox on iOS, next to the cache
-/// elsewhere.
+/// elsewhere, so a run with a cache of its own never changes the user's text size.
 fn prefs_path() -> PathBuf {
+    if std::env::var_os("OT_APP_CACHE_DIR").is_some_and(|dir| !dir.is_empty()) {
+        return cache_dir().with_file_name("app-prefs.json");
+    }
     if cfg!(target_os = "ios") {
         home().join("Library/Application Support/app-prefs.json")
     } else {

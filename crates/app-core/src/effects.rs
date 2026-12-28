@@ -901,35 +901,35 @@ pub(crate) async fn perform<C: AppClient>(
             .await;
         })
         .await,
-        Effect::LoadPullRequestsPage { generation } => Box::pin(async {
-            Box::pin(async {
-                let filter = ot_client::domain::PullRequestFilter {
-                    state: ot_client::domain::PullRequestStateFilter::All,
-                    ..ot_client::domain::PullRequestFilter::default()
-                };
-                let event = match client
-                    .pull_request_search(
-                        filter,
-                        ot_client::domain::PullRequestSort::default(),
-                        ot_client::domain::PullRequestSortOrder::default(),
-                    )
-                    .await
-                {
-                    Ok(search) => pull_requests_page::Event::Loaded {
+        Effect::LoadPullRequestsPage(ask) => Box::pin(async {
+            let pull_requests_page::PullRequestsAsk {
+                generation,
+                part,
+                filter,
+                sort,
+                order,
+                cursor,
+                refresh,
+            } = *ask;
+            let event = match client
+                .pull_request_search(filter, sort, order, cursor, refresh)
+                .await
+            {
+                Ok(search) => pull_requests_page::Event::Loaded {
+                    generation,
+                    part,
+                    search: Box::new(search),
+                },
+                Err(failure) => {
+                    out.failed(&failure);
+                    pull_requests_page::Event::LoadFailed {
                         generation,
-                        search: Box::new(search),
-                    },
-                    Err(failure) => {
-                        out.failed(&failure);
-                        pull_requests_page::Event::LoadFailed {
-                            generation,
-                            failure,
-                        }
+                        part,
+                        failure,
                     }
-                };
-                out.send(Event::PullRequests(event));
-            })
-            .await
+                }
+            };
+            out.send(Event::PullRequests(event));
         })
         .await,
         Effect::LoadPullRequestDetail {

@@ -272,6 +272,20 @@ async fn every_tool_reads_and_writes_through_otd() -> anyhow::Result<()> {
     )
     .await?;
     ensure!(numbers(&words) == [15], "{words}");
+    // One page after another, with `next` as the `cursor`.
+    let mut paged = Vec::new();
+    let mut args = json!({ "limit": 1 });
+    loop {
+        let page = ok(peer, "list_pull_requests", args.clone()).await?;
+        ensure!(numbers(&page).len() == 1, "{page}");
+        ensure!(page["total"] == 3, "{page}");
+        paged.extend(numbers(&page));
+        let Some(next) = page["next"].as_str() else {
+            break;
+        };
+        args["cursor"] = json!(next);
+    }
+    ensure!(paged == numbers(&open), "{paged:?}");
     ensure!(
         err(peer, "list_pull_requests", json!({ "state": "sideways" }))
             .await?

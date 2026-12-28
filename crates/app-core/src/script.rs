@@ -115,6 +115,10 @@
 //! `sessiontoggle:<n>`, `sessionmissing`, `sessionstart`, `sessioncancel`, `sessioncard` and
 //! `sessiondismiss` drive that page and its one-time card (plan 01a29eb2).
 //!
+//! `prfilter:<state|author|reviewer|repository|checks|sort|more>` clicks that button of the Pull
+//! requests page's filter row, and `prfilterkey:<down|up|press|escape>` works the item its open
+//! menu has focused. `textlarger` presses ⌘+ (Ctrl++): one text size up.
+//!
 //! Opening in a new tab (plan 01a2785b), as page events the UI's own listeners handle:
 //! `linkmenu:<n>` and `linkmenukey:<n>` open the text menu on the transcript's nth link
 //! (right-click; ⇧F10), `selectmenu:<n>` and `selectmenukey:<n>` on its nth sent message, selected
@@ -338,6 +342,9 @@ const MORE_MENU: &str = ".pane.focused button[aria-label='More actions'], \
 pub enum Gesture {
     /// A plain click.
     Click,
+    /// A click sent once the step has answered, for a button that draws itself anew at once: that
+    /// can end the page's script before its answer, and the step tried again would undo the click.
+    Toggle,
     /// ⌘-click on macOS, Ctrl-click elsewhere: open in a new tab.
     NewTabClick,
     /// ⇧⌘-click on macOS, Ctrl+Shift-click elsewhere: open in a new window.
@@ -352,6 +359,8 @@ pub enum Gesture {
     Escape,
     /// Tab in the element: takes the composer's suggested message.
     Tab,
+    /// ⌘+ (Ctrl++ off macOS) on the page (`textlarger`): one text size up.
+    TextLarger,
     /// ⌘S (Ctrl+S off macOS) in the element: the composer's stash key.
     Save,
     /// The field's own undo, as ⌘Z does (`fieldundo`).
@@ -2995,6 +3004,45 @@ fn expand(raw: &str, shot_dir: &std::path::Path) -> Result<Vec<(String, Step)>, 
                 text: arg.to_owned(),
             },
             crate::pull_requests_page::PullRequestsInput::CommitName,
+        ])),
+        "prmore" => one(Step::PullRequestsInputs(vec![
+            crate::pull_requests_page::PullRequestsInput::LoadMore,
+        ])),
+        "prretry" => one(Step::PullRequestsInputs(vec![
+            crate::pull_requests_page::PullRequestsInput::RetryFailed,
+        ])),
+        "prdetails" => one(Step::Gesture(
+            "[data-action=pr-failure-details]".to_owned(),
+            1,
+            Gesture::Toggle,
+        )),
+        // The filter row's own buttons and menus, as a hand uses them (`prmenu` picks without them).
+        "prfilter" if !arg.is_empty() => one(Step::Gesture(
+            format!(".prs-filters [data-menu={arg}] > button"),
+            1,
+            Gesture::Toggle,
+        )),
+        "prfilterkey" => {
+            let gesture = match arg {
+                "down" => Gesture::Arrow { up: false },
+                "up" => Gesture::Arrow { up: true },
+                "escape" => Gesture::Escape,
+                "press" => Gesture::Toggle,
+                _ => {
+                    return Err(format!(
+                        "`{raw}`: prfilterkey is down, up, press or escape"
+                    ));
+                }
+            };
+            one(Step::Gesture(
+                ".prs-pop [role^=menuitem]:focus".to_owned(),
+                1,
+                gesture,
+            ))
+        }
+        "textlarger" => one(Step::Gesture("body".to_owned(), 1, Gesture::TextLarger)),
+        "prdismiss" => one(Step::PullRequestsInputs(vec![
+            crate::pull_requests_page::PullRequestsInput::DismissFailures,
         ])),
         "prrefresh" => one(Step::PullRequestsInputs(vec![
             crate::pull_requests_page::PullRequestsInput::Refresh,
@@ -6055,6 +6103,28 @@ mod tests {
             ]
         );
         assert!(Script::parse("planwindow:0").is_err());
+    }
+
+    #[test]
+    fn the_filter_row_steps_work_its_buttons_and_the_focused_item() {
+        let script = Script::parse("prfilter:more,prfilterkey:down,prfilterkey:press,textlarger")
+            .unwrap_or_else(|err| panic!("{err}"));
+        let item = ".prs-pop [role^=menuitem]:focus".to_owned();
+        let steps: Vec<&Step> = script.steps.iter().map(|(_, step)| step).collect();
+        assert_eq!(
+            steps,
+            [
+                &Step::Gesture(
+                    ".prs-filters [data-menu=more] > button".to_owned(),
+                    1,
+                    Gesture::Toggle
+                ),
+                &Step::Gesture(item.clone(), 1, Gesture::Arrow { up: false }),
+                &Step::Gesture(item, 1, Gesture::Toggle),
+                &Step::Gesture("body".to_owned(), 1, Gesture::TextLarger),
+            ]
+        );
+        assert!(Script::parse("prfilterkey:left").is_err());
     }
 
     #[test]

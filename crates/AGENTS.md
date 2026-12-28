@@ -205,6 +205,15 @@ top-level `tests/*.rs` file: each of those is its own test binary (`cargo xtask 
 - `issues`: issue trackers (plan 01a2344c): one `IssueTracker` trait with an adapter per tracker, the
   forges' CLIs (gh, glab, az, tea) and Linear and Jira Cloud over HTTP, picked per repository by the
   `TrackerRegistry`. Logins live in the secret store, never SQLite. Used only by `service`.
+  Pull requests are listed by `PullRequestSource::pull_request_page` (plan 01a2b0b6): the forge pages,
+  filters and orders; what it cannot apply is in `PullRequestPage::unapplied`, and the caller narrows the
+  loaded rows with `leftover`. GitHub answers for every repository of a host in one search
+  (`TrackerRegistry::pull_request_scope` says which go together). A listing asks only for the rolled-up
+  check state, never every check: that made GitHub answer 502.
+  `pullRequests.search` (`crates/service/src/pull_request_search.rs`) merges those pages into one ordered
+  list: a source per GitHub host or other repository, each one's place in the cursor (otd keeps no session),
+  at most 4 forge requests at once, one retry when a forge did not answer, pages kept 30 s. Every listing of
+  a repository's pull requests goes through its `read_page`.
 - `chat`: chat turns (ADR-24): the `chat_turn` job over `store`, `jobs` and `agents`, a sibling of `loop`
   that never depends on it. Streams deltas live, stores complete events as `ChatAgentEvent`s.
 - `usage`: agent usage (plan ed3dae8b): a `TranscriptReader` per agent CLI (Claude Code, Codex) over its

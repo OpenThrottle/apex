@@ -315,9 +315,9 @@ use ot_app_core::{
     PopoverGroupView, PopoverItem, PopoverList, PopoverListView, PopoverRowView, step_tab,
 };
 use ot_app_core::{
-    PullRequestBadgeView, PullRequestMenuOption, PullRequestMenuView, PullRequestNameFormView,
-    PullRequestRowView, PullRequestSaveView, PullRequestThreadView, PullRequestsInput,
-    PullRequestsView,
+    PullRequestBadgeView, PullRequestFailureView, PullRequestFailuresView, PullRequestMenuOption,
+    PullRequestMenuView, PullRequestNameFormView, PullRequestRowView, PullRequestSaveView,
+    PullRequestThreadView, PullRequestsInput, PullRequestsPhase, PullRequestsView,
 };
 use ot_app_core::{ThreadDetail, ThreadDetailOptionView, ThreadDetailsMenuView};
 use ot_client::MarkColor;
@@ -9688,6 +9688,9 @@ pub enum PullRequestSortOrder {
 #[uniffi::remote(Enum)]
 pub enum PullRequestsInput {
     Refresh,
+    LoadMore,
+    RetryFailed,
+    DismissFailures,
     SetState {
         state: PullRequestStateFilter,
     },
@@ -9706,8 +9709,6 @@ pub enum PullRequestsInput {
     },
     SetSort {
         sort: PullRequestSort,
-    },
-    SetOrder {
         order: PullRequestSortOrder,
     },
     QueryCommitted {
@@ -9795,12 +9796,38 @@ pub struct PullRequestRowView {
     pub work: Option<Intent>,
 }
 
+#[uniffi::remote(Enum)]
+pub enum PullRequestsPhase {
+    Loading,
+    LoadingMore,
+    Ready,
+    Failed,
+}
+
+#[uniffi::remote(Record)]
+pub struct PullRequestFailureView {
+    pub repository: String,
+    pub reason: String,
+    pub detail: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct PullRequestFailuresView {
+    pub summary: String,
+    pub lines: Vec<PullRequestFailureView>,
+    pub retrying: bool,
+    pub error: Option<String>,
+}
+
 #[uniffi::remote(Record)]
 pub struct PullRequestsView {
-    pub loaded: bool,
-    pub loading: bool,
+    pub phase: PullRequestsPhase,
+    pub loading_label: Option<String>,
     pub error: Option<String>,
-    pub failures: Vec<String>,
+    pub stale_label: Option<String>,
+    pub failures: Option<PullRequestFailuresView>,
+    pub can_load_more: bool,
+    pub more_error: Option<String>,
     pub tabs: Vec<UnderlineTabView>,
     pub tab_picks: Vec<PullRequestsInput>,
     pub menus: Vec<PullRequestMenuView>,

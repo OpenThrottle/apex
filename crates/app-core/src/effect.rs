@@ -1273,11 +1273,9 @@ pub enum Effect {
         verdict: ot_client::domain::ReviewVerdict,
         body: Option<String>,
     },
-    /// `pullRequests.search` over every repository and state, answered as
-    /// `pull_requests_page::Event::Loaded`; `generation` is echoed back.
-    LoadPullRequestsPage {
-        generation: u64,
-    },
+    /// `pullRequests.search`: one page, answered as `pull_requests_page::Event::Loaded` or
+    /// `LoadFailed` with the ask's `generation` and `part`.
+    LoadPullRequestsPage(Box<crate::pull_requests_page::PullRequestsAsk>),
     /// Write the pull request writes that wait for the daemon to the queue file.
     SavePullRequestQueue(Vec<crate::pull_request_offline::QueuedWrite>),
     /// Send the pull request writes that waited. Each answer comes back as

@@ -373,6 +373,7 @@ fn page_code(step: &PageStep) -> String {
         } => {
             let act = match gesture {
                 Gesture::Click => "el.click();",
+                Gesture::Toggle => "setTimeout(() => el.click());",
                 Gesture::NewTabClick => {
                     "el.dispatchEvent(new MouseEvent('click', { ...at, button: 0, metaKey: mac, ctrlKey: !mac }));"
                 }
@@ -413,6 +414,9 @@ fn page_code(step: &PageStep) -> String {
                 }
                 Gesture::Tab => {
                     "el.focus(); el.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Tab', code: 'Tab' }));"
+                }
+                Gesture::TextLarger => {
+                    "el.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: '+', code: 'Equal', shiftKey: true, metaKey: mac, ctrlKey: !mac }));"
                 }
                 Gesture::Arrow { up: true } => {
                     "el.focus(); el.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'ArrowUp', code: 'ArrowUp' }));"
@@ -530,10 +534,15 @@ fn page_code(step: &PageStep) -> String {
                     "el.focus(); el.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Enter', code: 'Enter', metaKey: mac, ctrlKey: !mac }));"
                 }
             };
-            let selector = quote(selector);
+            // The focused element is asked for by hand: `:focus` matches nothing in a window that is
+            // not the front one.
+            let (selector, focused) = match selector.strip_suffix(":focus") {
+                Some(base) => (quote(base), true),
+                None => (quote(selector), false),
+            };
             format!(
                 "const mac = /Mac|iPhone|iPad/.test(navigator.platform);
-                 const el = document.querySelectorAll({selector})[{index}];
+                 const el = [...document.querySelectorAll({selector})].filter((el) => !{focused} || el === document.activeElement)[{index}];
                  if (!el) dioxus.send('no element {nth} of ' + {selector} + ' on the page');
                  else {{
                    const r = el.getBoundingClientRect();

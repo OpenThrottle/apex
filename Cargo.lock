@@ -5591,6 +5591,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "image",
+ "jiff",
  "jsonrpsee",
  "nix 0.31.4",
  "ot-agents",

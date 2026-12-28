@@ -509,9 +509,10 @@ pub use pull_request_detail::{
     PullRequestThreadItemView,
 };
 pub use pull_requests_page::{
-    LinkedThread, PullRequestBadgeView, PullRequestMenuOption, PullRequestMenuView,
-    PullRequestNameFormView, PullRequestRowView, PullRequestSaveView, PullRequestThreadView,
-    PullRequestsInput, PullRequestsPage, PullRequestsView, RepositoryName,
+    LinkedThread, PullRequestBadgeView, PullRequestFailureView, PullRequestFailuresView,
+    PullRequestMenuOption, PullRequestMenuView, PullRequestNameFormView, PullRequestRowView,
+    PullRequestSaveView, PullRequestThreadView, PullRequestsAsk, PullRequestsInput,
+    PullRequestsPage, PullRequestsPart, PullRequestsPhase, PullRequestsView, RepositoryName,
 };
 pub use race_view::{DriverStatView, RaceCandidateView, RaceView, RacesView};
 pub use rail::{RailGroupView, RailRowView, RailView};

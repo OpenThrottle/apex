@@ -120,6 +120,24 @@ impl GlabTracker {
             .await
     }
 
+    /// GET `endpoint` with the response's headers, which `glab api --include` prints before the
+    /// body: `(headers, body)`.
+    pub(super) async fn get_with_headers(
+        &self,
+        endpoint: &str,
+        cancel: &CancellationToken,
+    ) -> Result<(String, String), IssueError> {
+        let out = self
+            .glab(
+                &["api", "--method", "GET", "--include", endpoint],
+                None,
+                cancel,
+            )
+            .await?;
+        let (headers, body) = split_headers(&out);
+        Ok((headers.to_owned(), body.to_owned()))
+    }
+
     /// GET `endpoint` asking for the byte range `range` (`Range: bytes=-65536`), for a body that
     /// may be long.
     pub(super) async fn glab_range(
@@ -409,6 +427,19 @@ pub(super) fn encode(value: &str) -> String {
         }
     }
     out
+}
+
+/// A response `--include` printed, as its headers and its body; one with no status line is all
+/// body.
+fn split_headers(out: &str) -> (&str, &str) {
+    if !out.starts_with("HTTP/") {
+        return ("", out);
+    }
+    [out.split_once("\r\n\r\n"), out.split_once("\n\n")]
+        .into_iter()
+        .flatten()
+        .min_by_key(|(headers, _)| headers.len())
+        .unwrap_or((out, ""))
 }
 
 /// The listing endpoint for `filter`; `assignee` is the resolved username (never `@me`).

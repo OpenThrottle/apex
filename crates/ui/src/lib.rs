@@ -72,6 +72,7 @@ mod project_folders;
 mod projects;
 mod properties;
 mod pull_request;
+mod pull_request_filters;
 mod pull_requests;
 mod repositories;
 mod repository_browser;

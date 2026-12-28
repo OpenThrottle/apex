@@ -1,1 +1,96 @@
-{"author":{"id":"MDQ6VXNlcjU0NTgyOQ==","is_bot":false,"login":"visormatt","name":"Matt"},"createdAt":"2026-11-30T08:11:52Z","headRefName":"feat/apex-skeleton","isCrossRepository":false,"number":1,"state":"MERGED","title":"feat(repo): create the apex workspace skeleton with its guardrails","url":"https://github.com/OpenThrottle/apex/pull/1"}
+{
+ "data": {
+  "repository": {
+   "nameWithOwner": "OpenThrottle/apex",
+   "pullRequests": {
+    "nodes": [
+     {
+      "author": {
+       "__typename": "User",
+       "login": "visormatt"
+      },
+      "createdAt": "2026-12-21T11:09:01Z",
+      "headRefName": "ot/handoff-followups-pointer-subagent-docs-01a296c9",
+      "number": 293,
+      "state": "OPEN",
+      "title": "fix: point handoff at get_chat only with chats toolset",
+      "url": "https://github.com/OpenThrottle/apex/pull/293",
+      "isCrossRepository": false,
+      "commits": {
+       "nodes": [
+        {
+         "commit": {
+          "statusCheckRollup": {
+           "state": "ERROR"
+          }
+         }
+        }
+       ]
+      },
+      "reviewRequests": {
+       "nodes": [
+        {
+         "requestedReviewer": {
+          "login": "kai"
+         }
+        },
+        {
+         "requestedReviewer": {
+          "combinedSlug": "OpenThrottle/core"
+         }
+        },
+        {
+         "requestedReviewer": null
+        }
+       ]
+      },
+      "labels": {
+       "nodes": [
+        {
+         "name": "bug"
+        }
+       ]
+      },
+      "reviewDecision": "REVIEW_REQUIRED",
+      "isDraft": false
+     },
+     {
+      "author": {
+       "__typename": "User",
+       "login": "visormatt"
+      },
+      "createdAt": "2026-12-21T10:46:44Z",
+      "headRefName": "ot/activity-log-visibility-live-output-3c8a1173",
+      "isCrossRepository": true,
+      "number": 292,
+      "state": "OPEN",
+      "title": "feat: add activity log visibility modes, live output, and diff view",
+      "url": "https://github.com/OpenThrottle/apex/pull/292",
+      "commits": {
+       "nodes": [
+        {
+         "commit": {
+          "statusCheckRollup": null
+         }
+        }
+       ]
+      }
+     }
+    ]
+   },
+   "pullRequest": {
+    "author": {
+     "__typename": "User",
+     "login": "visormatt"
+    },
+    "createdAt": "2026-11-30T08:11:52Z",
+    "headRefName": "feat/apex-skeleton",
+    "isCrossRepository": false,
+    "number": 1,
+    "state": "MERGED",
+    "title": "feat(repo): create the apex workspace skeleton with its guardrails",
+    "url": "https://github.com/OpenThrottle/apex/pull/1"
+   }
+  }
+ }
+}

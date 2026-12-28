@@ -204,6 +204,8 @@ acts with the forge sign-in it holds: the agent never sees a token.
 - Reads are `pullRequests.search`, `get` and `capabilities` (`AGENT_READ`, every tier). `get_pull_request`
   leaves out patches and threads; `get_pull_request_diff` and `get_pull_request_threads` return them.
   `repositoryId` comes from `list_pull_requests` or `list_repositories`.
+- `list_pull_requests` answers a page at a time: `limit` rows (50 by default, 100 at most) and, when there
+  are more, a `next` to pass as `cursor` with the same filters.
 - `open_pull_request` is `chat.openPullRequest` on the agent's own thread (`OT_CHAT_ID`, or `chatId`), at the
   launch tier. A push that would run Git hooks below full access is not made; the result names them.
 - Comments, replies, resolving a thread and reviews are `pullRequests.agentWrite` (launch tier), which accepts
