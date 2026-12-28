@@ -110,8 +110,14 @@ top-level `tests/*.rs` file: each of those is its own test binary (`cargo xtask 
     steps still go to their subagent's thread, under no call, and the turn's end ends it.
   - `codex`: read from the child's rollout (`codex::children`, 0.177.3). `spawn_agent` names the child thread;
     its `$CODEX_HOME/sessions/YYYY/MM/DD/rollout-…-<id>.jsonl` holds its commands, MCP calls, text and
-    `task_complete`, after the parent history it copies in. Its prompt is encrypted, so the thread shows the task
-    name only (`codex/subagents.ndjson`).
+    `task_complete`, after the parent history it copies in. A running command shows from the rollout's
+    `custom_tool_call` (`exec`, a script), since its `CommandExecution` is written only once it is done and becomes the
+    call's result; the rollout is also polled while the stream is silent (`Decoder::idle`). Its own `spawn_agent`,
+    `wait_agent` and `send_message` calls are steps too, without their encrypted `message`. Nested
+    subagents are read from each child's rollout (its `SubAgentActivity` items of `kind: "started"`), to any depth,
+    each a thread under its parent's. Its prompt is encrypted, so the thread shows the task name only
+    (`codex/subagents.ndjson`, `codex/slow-subagent.ndjson`,
+    `codex/nested-subagents.ndjson`, `codex/subagent-message.ndjson`).
   - `opencode`: read with `opencode session export --standalone <id>` (`opencode::children`, 2.4.1), the id from
     the `subagent` call's `metadata.sessionID` and the `background_wait` jobs; only complete messages are read, and
     `info.outcome` ends it. A run that started a background subagent ends with its output, not at a `stop`: OpenCode

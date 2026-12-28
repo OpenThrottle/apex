@@ -16,7 +16,7 @@ use ot_agents::replay::Recording;
 use ot_agents::{
     AccountResolver, AgentDriver, AgentEvent, CommandSpec, Decoder, DriverCapabilities,
     DriverTraits, Drivers, Outcome, PermissionDecision, PermissionMode, RunRequest, Session,
-    SessionIds,
+    SessionIds, SubagentOutcome,
 };
 use ot_chat::{ChatConfig, ChatRunner, IssueReader};
 use ot_jobs::{Jobs, Worker, WorkerConfig};
@@ -318,6 +318,23 @@ impl Decoder for StubDecoder {
                 id: "t1".to_owned(),
                 name: rest.to_owned(),
                 input: serde_json::json!({}),
+            },
+            // `child <id> [<parent id>]` and `childend <id>`: a subagent of the CLI's own.
+            "child" => {
+                let (id, parent) = rest
+                    .split_once(' ')
+                    .map_or((rest, None), |(id, parent)| (id, Some(parent.to_owned())));
+                AgentEvent::SubagentStarted {
+                    id: id.to_owned(),
+                    parent,
+                    call_id: None,
+                    title: id.to_owned(),
+                    prompt: None,
+                }
+            }
+            "childend" => AgentEvent::SubagentEnded {
+                id: rest.to_owned(),
+                outcome: SubagentOutcome::Completed,
             },
             "overflow" => AgentEvent::Finished {
                 outcome: Outcome::ContextOverflow {
@@ -3194,6 +3211,49 @@ async fn two_subagents_run_in_read_only_threads_of_their_own() -> anyhow::Result
     for thread in native_threads(&h, chat.id).await? {
         assert!(thread.deleted_at.is_some());
     }
+    h.stop(worker).await
+}
+
+/// Plan 01a2a64a: a subagent's own subagent is a thread under the subagent's, with its card there,
+/// and the card says it ended even when its subagent was done before it.
+#[tokio::test]
+async fn a_nested_subagent_has_its_card_in_the_subagents_thread() -> anyhow::Result<()> {
+    let h = Harness::new(Vec::new(), Duration::from_secs(30)).await?;
+    h.stub
+        .then_print("session {session}\nchild outer\nchild inner outer\nchildend outer\ndone");
+    let worker = h.start_worker();
+    let chat = h.stub_chat().await?;
+    let turn = h.send(&chat, "go").await?;
+    h.wait_status(turn.id, TurnStatus::Completed).await?;
+
+    let outer = native_threads(&h, chat.id).await?;
+    assert_eq!(outer.len(), 1, "the grandchild is not the run's own");
+    let inner = native_threads(&h, outer[0].id).await?;
+    assert_eq!(inner.len(), 1);
+    assert_eq!(
+        (outer[0].title.as_str(), inner[0].title.as_str()),
+        ("outer", "inner")
+    );
+    let card_turn = h.store.list_chat_turns(outer[0].id).await?[0].id;
+    let cards: Vec<_> = h
+        .store
+        .chat_events_after(outer[0].id, 0, 1_000)
+        .await?
+        .into_iter()
+        .filter(|e| e.kind.starts_with("subagent"))
+        .map(|e| {
+            let child = e.payload["childChatId"].as_str().map(str::to_owned);
+            (e.kind, e.turn_id, child)
+        })
+        .collect();
+    let id = Some(inner[0].id.to_string());
+    assert_eq!(
+        cards,
+        [
+            ("subagentStarted".to_owned(), Some(card_turn), id.clone()),
+            ("subagentEnded".to_owned(), Some(card_turn), id),
+        ]
+    );
     h.stop(worker).await
 }
 

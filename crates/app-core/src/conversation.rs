@@ -5902,7 +5902,8 @@ fn tool_summary(category: ToolCategory, input: &Value) -> String {
         ToolCategory::Edit | ToolCategory::Read => field(&["file_path", "path", "notebook_path"]),
         ToolCategory::Search => field(&["pattern", "query", "path"]),
         ToolCategory::Web => field(&["url", "query"]),
-        ToolCategory::Other => None,
+        // Codex's `spawn_agent`: the subagent's name, not how much history it was given.
+        ToolCategory::Other => field(&["task_name"]),
     };
     let any = || {
         input
@@ -7494,6 +7495,12 @@ pub(crate) mod tests {
         ] {
             assert_eq!(ToolCategory::of_tool(name), want, "{name}");
         }
+    }
+
+    #[test]
+    fn a_spawned_subagent_is_summed_up_by_its_name() {
+        let input = json!({"fork_turns": "none", "task_name": "inner"});
+        assert_eq!(tool_summary(ToolCategory::Other, &input), "inner");
     }
 
     #[test]
