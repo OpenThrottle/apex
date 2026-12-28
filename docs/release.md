@@ -403,7 +403,9 @@ gh secret set OT_UPDATE_SIGNING_KEY < update.key && shred -u update.key   # rm -
 **Rotation:** an updater only trusts the key it was built with, so rotate in two releases. Release N
 ships the new public key in the app (still signed with the old key). Once the installs have updated to
 N, change the secret to the new key and commit the matching `update.pub`; releases signed with the new
-key then verify. If the key leaks, do the same at once and tell users to update by hand, since an
+key then verify. The key is a minisign 2 (SLH-DSA) key, which minisign before 2.0 cannot read
+(`Unsupported signature algorithm`), and Ubuntu packages 0.12: the `publish` job installs a pinned
+minisign 2 with `.github/scripts/install-minisign.sh`. If the key leaks, do the same at once and tell users to update by hand, since an
 attacker holding the old key can sign for installs that still trust it.
 
 ## One-line install
@@ -615,8 +617,8 @@ Rolling back is `wrangler rollback`; the devices fall back to their other routes
 - iOS `altool --upload-app` is the upload path; Apple has deprecated it in favour of `iTMSTransporter`,
   but it still accepts API keys.
 - The Intel DMG has not been installed and opened on an Intel Mac yet.
-- `homebrew.yml` reads only the arm64 DMG, so the cask is Apple silicon only until plan e3392854
-  covers Intel.
+- `homebrew.yml` reads only the arm64 DMG, so the cask is Apple silicon only until plan 01a291bc
+  adds Intel to it.
 - The release workflow's iOS and TestFlight step has never run: the iOS secrets are not set.
 - In-app updates are built for macOS DMG, Homebrew and script installs. Not yet run against a real
   Nightly-to-Nightly release; the Settings page for the track and the app's Update button are separate tasks.
