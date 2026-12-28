@@ -24,6 +24,8 @@ use crate::Service;
 const LATEST_TTL: Duration = Duration::from_secs(6 * 60 * 60);
 /// How long a failed read is not repeated.
 const FAILURE_TTL: Duration = Duration::from_secs(10 * 60);
+/// How long one read from the registry may take.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
 /// How long `agents.list` waits for the registry, in all.
 const LOOKUP_BUDGET: Duration = Duration::from_millis(2500);
 /// An update that takes longer than this is stopped.
@@ -42,11 +44,11 @@ pub(crate) struct AgentUpdates {
 impl AgentUpdates {
     fn http(&self) -> Option<&reqwest::Client> {
         self.http
+            // Never a bare `reqwest::Client::builder()`: with no process-wide TLS provider it
+            // panics, and `agents.list` then never answers.
             .get_or_init(|| {
-                reqwest::Client::builder()
-                    .timeout(Duration::from_secs(2))
-                    .user_agent("openthrottle-otd")
-                    .build()
+                ot_oauth::https_client(REQUEST_TIMEOUT)
+                    .inspect_err(|err| tracing::warn!(%err, "cannot read newest agent versions"))
                     .ok()
             })
             .as_ref()
@@ -263,4 +265,17 @@ where
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `otd` installs no process-wide TLS provider, and a client that needs one panics when it is
+    /// built. Nothing here may install one, or this proves nothing.
+    #[test]
+    fn the_registry_client_builds_without_a_process_wide_tls_provider() {
+        assert!(rustls::crypto::CryptoProvider::get_default().is_none());
+        assert!(AgentUpdates::default().http().is_some());
+    }
 }
