@@ -2,3 +2,5 @@ applications/app/assets/AppIcon.compiled/* binary
 # Hashed by a test (crates/devices/src/server.rs), so its line ends must not change.
 crates/devices/android/DeviceServer.java text eol=lf
 *.dex binary
+# Third-party sources, kept byte for byte: dioxus-desktop's build script hashes its TypeScript.
+vendor/*/** -text linguist-vendored

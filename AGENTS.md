@@ -59,6 +59,7 @@ How it works: [docs/browser.md](docs/browser.md).
 | `tests/` | Cross-crate integration tests |
 | `fixtures/replays/` | Recorded agent streams, the agent drivers' spec |
 | `xtask/` | Repo automation (`cargo xtask …`) |
+| `vendor/` | Two patched third-party crates, for iOS 27 only and to be dropped: [vendor/README.md](vendor/README.md) |
 | `skills/` | Agent skills authored or carried here; `ot-skill-sync` links them into `.agents/skills/`, `.claude/skills/` and `.cline/skills/` |
 | `docs/` | The closed set of ADRs (01–25) and other docs |
 

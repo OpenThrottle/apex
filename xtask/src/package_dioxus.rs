@@ -264,6 +264,7 @@ pub(crate) fn mobile(
     plist_delete(&plist, "UILaunchStoryboardName")?;
     plist_delete(&plist, "UILaunchScreen")?;
     plist_buddy(&plist, "Add :UILaunchScreen dict")?;
+    add_scene_manifest(&plist)?;
     // The SwiftUI app's icon, one source for both (native/README.md).
     let icon_keys = apple::compile_assets(root, platform, &app)?;
     let partial = out.join("assets-info.plist");
@@ -355,6 +356,18 @@ fn name_bundle(plist: &Path, release: &apple::Packaged) -> anyhow::Result<()> {
     plist_set(plist, "CFBundleDisplayName", NAME)?;
     plist_set(plist, "CFBundleShortVersionString", &release.version)?;
     plist_set(plist, "CFBundleVersion", &release.build)
+}
+
+/// Adopt the `UIScene` life cycle with one window: iOS 27 stops an app built with its SDK that has
+/// not. `dx` 0.7 does not write the key (DioxusLabs/dioxus#5893), and without it the vendored tao
+/// (`vendor/README.md`) makes its window before a scene is there, a third of the screen wide.
+fn add_scene_manifest(plist: &Path) -> anyhow::Result<()> {
+    plist_delete(plist, "UIApplicationSceneManifest")?;
+    plist_buddy(plist, "Add :UIApplicationSceneManifest dict")?;
+    plist_buddy(
+        plist,
+        "Add :UIApplicationSceneManifest:UIApplicationSupportsMultipleScenes bool false",
+    )
 }
 
 /// The macOS the binaries are built for. `dx` writes 10.13 whatever the deployment target, and then an
@@ -472,6 +485,33 @@ mod tests {
             plist_get(&plist, "LSMinimumSystemVersion").unwrap(),
             apple::MACOS_MIN
         );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_ios_bundle_declares_one_scene() {
+        let dir = tempfile::tempdir().unwrap();
+        let plist = dir.path().join("Info.plist");
+        // Without the key, as `dx` 0.7 leaves it, and with one a later `dx` wrote.
+        for written in [
+            "",
+            "<key>UIApplicationSceneManifest</key><dict><key>UIApplicationSupportsMultipleScenes</key><true/></dict>",
+        ] {
+            fs::write(
+                &plist,
+                format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\">\n<dict>{written}</dict>\n</plist>\n"),
+            )
+            .unwrap();
+            add_scene_manifest(&plist).unwrap();
+            assert_eq!(
+                plist_get(
+                    &plist,
+                    "UIApplicationSceneManifest:UIApplicationSupportsMultipleScenes"
+                )
+                .unwrap(),
+                "false"
+            );
+        }
     }
 
     #[cfg(target_os = "macos")]

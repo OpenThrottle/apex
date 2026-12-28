@@ -29,11 +29,12 @@ const GLOBAL_DIRS: &[&str] = &[".cargo/", ".github/workflows/"];
 /// Folders outside any crate that a crate compiles in: the migrations (`sqlx::migrate!`) and the
 /// offline query data (`sqlx::query!`) belong to `ot-store`, and so to everything that uses it. The
 /// project palette in `tokens.toml` is compiled into `ot-domain` (`project_color_for`). The install
-/// scripts are tested by `xtask`.
+/// scripts are tested by `xtask`. The patched Dioxus crates are outside the workspace, below `ot-ui`.
 const BORROWED_DIRS: &[(&str, &str)] = &[
     ("databases/", "ot-store"),
     (".sqlx/", "ot-store"),
     ("scripts/install/", "xtask"),
+    ("vendor/", "ot-ui"),
     ("crates/design-tokens/tokens.toml", "ot-domain"),
 ];
 

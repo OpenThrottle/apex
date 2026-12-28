@@ -54,8 +54,8 @@ Devices say what to install.
 **Not tried on hardware or for real yet**, though the code is there: any Android phone; Android versions other than 16;
 a foldable while its picture changes shape; an iPad or an iPhone with a Home button; Intel Macs; otd on Linux or Windows; a
 second computer over SSH; a real iPhone, Wi-Fi or Tailscale as the viewer; a real agent's turn (scripted agents and `ot device`
-were). The iOS app crashes at launch on iOS 27 (its window library lacks the `UIScene` life cycle), so watching from an
-iPhone needs iOS 26 or older for now.
+were). The iOS app also runs on iOS 27, checked only in a simulator (27.3, on 2026-12-28); watching a device from it was
+tried on iOS 26.4 only.
 
 ## How the code does it
 
