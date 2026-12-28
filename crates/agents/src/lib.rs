@@ -21,6 +21,7 @@ pub mod cline;
 pub mod codex;
 pub mod copilot;
 pub mod cursor;
+pub mod device_grant;
 mod driver;
 mod drivers;
 pub mod goose;

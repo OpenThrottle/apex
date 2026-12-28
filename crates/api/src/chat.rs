@@ -72,6 +72,11 @@ pub struct TurnSettings {
     /// and only the user sets it. `NOT_FOUND` for a profile that does not exist.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub browser_profile_id: Option<BrowserProfileId>,
+    /// Let a new chat's agent use devices (`chat.setDevices` does it for an existing one). Only
+    /// `chat.send` with no `chatId` reads it, and only the user sets it: an agent's send naming it
+    /// is refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub devices: Option<bool>,
     /// `/goal`: the prompt becomes the thread's goal, replacing any it has, and this turn is its
     /// first. Only `chat.send` reads it, and only the user sets it: an agent's send naming it is
     /// refused.

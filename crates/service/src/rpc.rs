@@ -2010,6 +2010,191 @@ impl OtApiServer for Service {
             .await
     }
 
+    async fn devices_status(&self) -> RpcResult<ot_api::HostDevicesStatus> {
+        Ok(self.devices_status_now().await)
+    }
+
+    async fn devices_list(&self) -> RpcResult<Vec<ot_api::HostDevice>> {
+        Ok(self.devices_list_now().await)
+    }
+
+    async fn devices_start(&self, device_id: String) -> RpcResult<ot_api::HostDevice> {
+        self.devices_start_now(&device_id).await
+    }
+
+    async fn devices_attach(&self, device_id: String) -> RpcResult<ot_api::HostDevice> {
+        self.devices_attach_now(&device_id).await
+    }
+
+    async fn devices_stop(&self, device_id: String) -> RpcResult<()> {
+        self.devices_stop_now(&device_id).await
+    }
+
+    async fn devices_sources_list(&self) -> RpcResult<Vec<ot_api::HostDeviceSource>> {
+        Ok(self.device_sources_now().await)
+    }
+
+    async fn devices_sources_add(&self, target: String) -> RpcResult<ot_api::HostDeviceSource> {
+        self.device_source_add_now(&target).await
+    }
+
+    async fn devices_sources_remove(&self, target: String) -> RpcResult<()> {
+        self.device_source_remove_now(&target).await
+    }
+
+    async fn devices_sources_test(
+        &self,
+        target: String,
+    ) -> RpcResult<Vec<ot_api::HostDeviceSourceCheck>> {
+        self.device_source_test_now(&target).await
+    }
+
+    async fn devices_versions_check(&self) -> RpcResult<Vec<ot_api::HostDeviceVersions>> {
+        Ok(self.device_versions_now().await)
+    }
+
+    async fn devices_versions_update(
+        &self,
+        host: Option<String>,
+        helper: ot_api::HostDeviceHelper,
+        device_id: Option<String>,
+    ) -> RpcResult<bool> {
+        self.device_helper_update_now(host, helper, device_id).await
+    }
+
+    async fn devices_input(
+        &self,
+        device_id: String,
+        input: ot_api::HostDeviceInput,
+    ) -> RpcResult<()> {
+        self.devices_input_now(&device_id, input).await
+    }
+
+    async fn devices_button(
+        &self,
+        device_id: String,
+        button: ot_api::HostDeviceButton,
+    ) -> RpcResult<()> {
+        self.devices_button_now(&device_id, button).await
+    }
+
+    async fn devices_rotate(
+        &self,
+        device_id: String,
+        rotation: ot_api::HostDeviceRotation,
+    ) -> RpcResult<()> {
+        self.devices_rotate_now(&device_id, rotation).await
+    }
+
+    async fn devices_fold(&self, device_id: String, folded: bool) -> RpcResult<()> {
+        self.devices_fold_now(&device_id, folded).await
+    }
+
+    async fn devices_controls(&self, device_id: String) -> RpcResult<ot_api::HostDeviceControls> {
+        self.devices_controls_now(&device_id).await
+    }
+
+    async fn devices_change(
+        &self,
+        device_id: String,
+        change: ot_api::HostDeviceChange,
+    ) -> RpcResult<()> {
+        self.devices_change_now(&device_id, change).await
+    }
+
+    async fn devices_inspect(&self, device_id: String) -> RpcResult<ot_api::HostDeviceInspection> {
+        self.devices_inspect_now(&device_id).await
+    }
+
+    async fn devices_screenshot(
+        &self,
+        device_id: String,
+    ) -> RpcResult<ot_api::HostDeviceScreenshot> {
+        self.devices_screenshot_now(&device_id).await
+    }
+
+    async fn devices_resize(&self, viewer: u64, size: ot_api::HostDeviceSize) -> RpcResult<()> {
+        self.devices_resize_now(viewer, size)
+    }
+
+    async fn devices_stream(
+        &self,
+        pending: PendingSubscriptionSink,
+        device_id: String,
+        size: ot_api::HostDeviceSize,
+    ) -> SubscriptionResult {
+        self.devices_stream_now(pending, &device_id, size).await
+    }
+
+    async fn devices_tabs_open(
+        &self,
+        chat_id: ChatId,
+        device_id: String,
+        name: String,
+        kind: ot_api::HostDeviceKind,
+    ) -> RpcResult<ot_api::HostDeviceTabs> {
+        self.devices_tabs_open_now(chat_id, &device_id, &name, kind)
+            .await
+    }
+
+    async fn devices_tabs_close(
+        &self,
+        chat_id: ChatId,
+        device_id: String,
+    ) -> RpcResult<ot_api::HostDeviceTabs> {
+        self.devices_tabs_close_now(chat_id, &device_id).await
+    }
+
+    async fn devices_tabs_select(
+        &self,
+        chat_id: ChatId,
+        device_id: String,
+    ) -> RpcResult<ot_api::HostDeviceTabs> {
+        self.devices_tabs_select_now(chat_id, &device_id).await
+    }
+
+    async fn devices_tabs_subscribe(
+        &self,
+        pending: PendingSubscriptionSink,
+        chat_id: ChatId,
+    ) -> SubscriptionResult {
+        self.devices_tabs_subscribe_now(pending, chat_id).await
+    }
+
+    async fn devices_agent_list(
+        &self,
+        grant: Option<String>,
+    ) -> RpcResult<ot_api::HostDeviceAgentList> {
+        self.devices_agent_list_now(grant.as_deref()).await
+    }
+
+    async fn devices_agent_act(
+        &self,
+        grant: Option<String>,
+        device_id: String,
+        action: ot_api::HostDeviceAction,
+    ) -> RpcResult<ot_api::HostDeviceReply> {
+        self.devices_agent_act_now(grant.as_deref(), &device_id, action)
+            .await
+    }
+
+    async fn devices_agent_take_control(
+        &self,
+        chat_id: ChatId,
+        device_id: String,
+    ) -> RpcResult<ot_api::HostDeviceTabs> {
+        self.devices_agent_take_control_now(chat_id, &device_id)
+            .await
+    }
+
+    async fn devices_agent_hand_back(
+        &self,
+        chat_id: ChatId,
+        device_id: String,
+    ) -> RpcResult<ot_api::HostDeviceTabs> {
+        self.devices_agent_hand_back_now(chat_id, &device_id).await
+    }
+
     async fn browser_agent_tabs_attach(
         &self,
         pending: PendingSubscriptionSink,
@@ -4437,6 +4622,7 @@ impl OtApiServer for Service {
             plan_id: None,
             browser: None,
             browser_profile_id: None,
+            devices: None,
             goal: None,
         };
         let settings = self.resolve_chat_settings(&caps, given, None).await?;
@@ -4547,6 +4733,8 @@ impl OtApiServer for Service {
         self.discard_chat_snapshots(id).await;
         self.forget_chat_sessions(id).await;
         self.close_chat_browser_tabs(id).await;
+        self.hand_back_chat_devices(id);
+        self.device_tabs.changed(id);
         Ok(chat)
     }
 
@@ -4563,6 +4751,8 @@ impl OtApiServer for Service {
         }
         let chat = self.store.archive_chat(id).await.map_err(store_error)?;
         self.close_chat_browser_tabs(id).await;
+        self.hand_back_chat_devices(id);
+        self.device_tabs.changed(id);
         Ok(chat)
     }
 
@@ -4716,6 +4906,13 @@ impl OtApiServer for Service {
     async fn chat_set_browser(&self, id: ChatId, browser: bool) -> RpcResult<Chat> {
         self.store
             .set_chat_browser(id, browser)
+            .await
+            .map_err(store_error)
+    }
+
+    async fn chat_set_devices(&self, id: ChatId, devices: bool) -> RpcResult<Chat> {
+        self.store
+            .set_chat_devices(id, devices)
             .await
             .map_err(store_error)
     }
@@ -5013,6 +5210,7 @@ impl OtApiServer for Service {
         };
         let explicit_access = given.access.is_some();
         let given_browser = given.browser;
+        let given_devices = given.devices;
         // A new chat's browser profile: checked here, before anything is written.
         let given_profile = given.browser_profile_id.filter(|_| existing.is_none());
         if let Some(profile) = given_profile {
@@ -5086,6 +5284,12 @@ impl OtApiServer for Service {
                 if given_browser == Some(true) {
                     self.store
                         .set_chat_browser(chat.id, true)
+                        .await
+                        .map_err(store_error)?;
+                }
+                if given_devices == Some(true) {
+                    self.store
+                        .set_chat_devices(chat.id, true)
                         .await
                         .map_err(store_error)?;
                 }
@@ -5232,9 +5436,10 @@ impl OtApiServer for Service {
             worktree,
             subject,
             plan_id: _,
-            // A delegated chat starts without the browser, whatever the caller named.
+            // A delegated chat starts without the browser and devices, whatever the caller named.
             browser: _,
             browser_profile_id: _,
+            devices: _,
             goal: _,
         } = settings.unwrap_or_default();
         // A child bound to an OT task is about that task, and named after it (plan 01a25266,
@@ -5391,6 +5596,7 @@ impl OtApiServer for Service {
             plan_id: None,
             browser: None,
             browser_profile_id: None,
+            devices: None,
             goal: None,
         };
         let settings = self.resolve_chat_settings(&caps, given, None).await?;
@@ -8166,6 +8372,7 @@ fn agent_send_allowed(
             || given.subject.is_some()
             || given.browser.is_some()
             || given.browser_profile_id.is_some()
+            || given.devices.is_some()
             || given.goal.is_some())
     {
         return invalid(
@@ -8215,6 +8422,14 @@ mod tests {
         assert!(
             agent_send_allowed(chat, None, Some(&browser)).is_err(),
             "only the user turns the browser on"
+        );
+        let devices = TurnSettings {
+            devices: Some(true),
+            ..TurnSettings::default()
+        };
+        assert!(
+            agent_send_allowed(chat, None, Some(&devices)).is_err(),
+            "only the user lets an agent use devices"
         );
         let raised = TurnSettings {
             access: Some(ChatAccess::FullAccess),

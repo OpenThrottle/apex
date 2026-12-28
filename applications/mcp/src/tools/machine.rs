@@ -194,6 +194,7 @@ pub(crate) async fn delegate(
         plan_id: None,
         browser: None,
         browser_profile_id: None,
+        devices: None,
         goal: None,
     };
     let sent = remote

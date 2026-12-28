@@ -1,1 +1,4 @@
 applications/app/assets/AppIcon.compiled/* binary
+# Hashed by a test (crates/devices/src/server.rs), so its line ends must not change.
+crates/devices/android/DeviceServer.java text eol=lf
+*.dex binary

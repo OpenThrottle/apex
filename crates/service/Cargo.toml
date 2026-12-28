@@ -34,6 +34,7 @@ ot-webhook-wire.workspace = true
 # Scaling a large attached image (plan 01a29437).
 ot-file-drop = { workspace = true, features = ["decode"] }
 ot-cookie-import.workspace = true
+ot-devices.workspace = true
 ot-file-index.workspace = true
 ot-git.workspace = true
 ot-issues.workspace = true

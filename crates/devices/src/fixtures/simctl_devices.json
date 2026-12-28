@@ -1,0 +1,93 @@
+{
+  "devices": {
+    "com.apple.CoreSimulator.SimRuntime.iOS-27-3": [
+      {
+        "dataPath": "/Users/u/Library/Developer/CoreSimulator/Devices/6E960ACC-05AC-44C3-91BA-3FD43531174A/data",
+        "dataPathSize": 18337792,
+        "logPath": "/Users/u/Library/Logs/CoreSimulator/6E960ACC-05AC-44C3-91BA-3FD43531174A",
+        "udid": "6E960ACC-05AC-44C3-91BA-3FD43531174A",
+        "lastUsedAt": "2026-12-27T05:03:04Z",
+        "isAvailable": true,
+        "deviceTypeIdentifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-18-Pro",
+        "state": "Shutdown",
+        "name": "iPhone 18 Pro"
+      },
+      {
+        "dataPath": "/Users/u/Library/Developer/CoreSimulator/Devices/0C2DADF1-9959-4E46-A9C3-D343A56D379D/data",
+        "dataPathSize": 18337792,
+        "logPath": "/Users/u/Library/Logs/CoreSimulator/0C2DADF1-9959-4E46-A9C3-D343A56D379D",
+        "udid": "0C2DADF1-9959-4E46-A9C3-D343A56D379D",
+        "isAvailable": true,
+        "deviceTypeIdentifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-Duo",
+        "state": "Shutdown",
+        "name": "iPhone Duo"
+      },
+      {
+        "dataPath": "/Users/u/Library/Developer/CoreSimulator/Devices/CA9E02AB-8C52-4463-8481-9D644EE59071/data",
+        "dataPathSize": 656199680,
+        "logPath": "/Users/u/Library/Logs/CoreSimulator/CA9E02AB-8C52-4463-8481-9D644EE59071",
+        "udid": "CA9E02AB-8C52-4463-8481-9D644EE59071",
+        "lastUsedAt": "2026-12-27T05:10:26Z",
+        "isAvailable": true,
+        "logPathSize": 114688,
+        "deviceTypeIdentifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-17",
+        "state": "Booted",
+        "name": "iPhone 17"
+      }
+    ],
+    "com.apple.CoreSimulator.SimRuntime.iOS-27-2-iPhone19-4": [
+      {
+        "dataPath": "/Users/u/Library/Developer/CoreSimulator/Devices/BD0B9822-65AF-4F67-90B9-E4A180DDD8B8/data",
+        "dataPathSize": 18337792,
+        "logPath": "/Users/u/Library/Logs/CoreSimulator/BD0B9822-65AF-4F67-90B9-E4A180DDD8B8",
+        "udid": "BD0B9822-65AF-4F67-90B9-E4A180DDD8B8",
+        "isAvailable": true,
+        "deviceTypeIdentifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-Duo",
+        "state": "Shutdown",
+        "name": "iPhone Duo"
+      }
+    ],
+    "com.apple.CoreSimulator.SimRuntime.iOS-18-6": [
+      {
+        "availabilityError": "runtime profile not found using “System” match policy",
+        "dataPath": "/Users/u/Library/Developer/CoreSimulator/Devices/D0F5EEBE-AE21-4477-9FF6-9B3A76005C4C/data",
+        "dataPathSize": 4428783616,
+        "logPath": "/Users/u/Library/Logs/CoreSimulator/D0F5EEBE-AE21-4477-9FF6-9B3A76005C4C",
+        "udid": "D0F5EEBE-AE21-4477-9FF6-9B3A76005C4C",
+        "lastUsedAt": "2025-12-03T06:30:30Z",
+        "isAvailable": false,
+        "logPathSize": 1228800,
+        "deviceTypeIdentifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-16-Pro",
+        "state": "Shutdown",
+        "name": "iPhone 16 Pro"
+      }
+    ],
+    "com.apple.CoreSimulator.SimRuntime.watchOS-8-5": [
+      {
+        "availabilityError": "runtime profile not found using “System” match policy",
+        "dataPath": "/Users/u/Library/Developer/CoreSimulator/Devices/17D2CB77-A6CC-4F52-AE89-59204CD39487/data",
+        "dataPathSize": 0,
+        "logPath": "/Users/u/Library/Logs/CoreSimulator/17D2CB77-A6CC-4F52-AE89-59204CD39487",
+        "udid": "17D2CB77-A6CC-4F52-AE89-59204CD39487",
+        "isAvailable": false,
+        "deviceTypeIdentifier": "com.apple.CoreSimulator.SimDeviceType.Apple-Watch-Series-7-45mm",
+        "state": "Shutdown",
+        "name": "Apple Watch Series 7 - 45mm"
+      }
+    ],
+    "com.apple.CoreSimulator.SimRuntime.iOS-18-1": [
+      {
+        "dataPath": "/Users/u/Library/Developer/CoreSimulator/Devices/E2B97020-DA36-4B4C-8F52-4BFB13FB72DC/data",
+        "dataPathSize": 9994309632,
+        "logPath": "/Users/u/Library/Logs/CoreSimulator/E2B97020-DA36-4B4C-8F52-4BFB13FB72DC",
+        "udid": "E2B97020-DA36-4B4C-8F52-4BFB13FB72DC",
+        "lastUsedAt": "2026-12-20T01:16:50Z",
+        "isAvailable": true,
+        "logPathSize": 1597440,
+        "deviceTypeIdentifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-16-Pro",
+        "state": "Shutdown",
+        "name": "iPhone 16 Pro"
+      }
+    ]
+  }
+}

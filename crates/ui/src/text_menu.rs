@@ -21,7 +21,7 @@ use crate::open_in_tab::{ContextMenu, return_focus};
 const TEXT_LISTENER: &str = r#"
 const AREA = '[data-text-menu]';
 const OVER = '[data-text-menu="over"]';
-const OWN = '[data-tab]:not([data-tab=""]), [data-tab-menu=own], .xterm, .bp-view, input, textarea, '
+const OWN = '[data-tab]:not([data-tab=""]), [data-tab-menu=own], .xterm, .bp-view, .dp-view, input, textarea, '
   + 'select, [contenteditable]:not([contenteditable=false]), .menu, .menu-backdrop';
 const element = (node) => node && (node.nodeType === 1 ? node : node.parentElement);
 const inArea = (el) => !!(el && el.closest(AREA) && !el.closest(OWN));

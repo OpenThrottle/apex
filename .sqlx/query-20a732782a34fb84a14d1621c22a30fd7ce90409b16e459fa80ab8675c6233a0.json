@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE device_sources SET seen = ?2 WHERE target = ?1 AND seen <> ?2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "20a732782a34fb84a14d1621c22a30fd7ce90409b16e459fa80ab8675c6233a0"
+}

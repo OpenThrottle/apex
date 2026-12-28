@@ -453,7 +453,7 @@ pub enum Effect {
         target: String,
         name: Option<String>,
     },
-    /// Try every address of the daemon once and report each stage (Settings › Devices).
+    /// Try every address of the daemon once and report each stage (Settings › Paired devices).
     TestConnection,
     /// Forward `port` on the daemon's machine to this one (plan 01a2a1cb, R14); `chat_id` is the
     /// thread whose dev server it is, if it is one.
@@ -805,6 +805,36 @@ pub enum Effect {
     CancelSessionImport,
     /// `sessionImport.dismissCard`: the one-time card never shows again.
     DismissSessionImportCard,
+    /// `devices.status`: answered as `devices_settings::Event::StatusLoaded` or `StatusFailed`.
+    LoadDevicesStatus,
+    /// Read `devices.agentsAllowed` (global): answered as `devices_settings::Event::AllowedLoaded`
+    /// or `AllowedLoadFailed`.
+    LoadAgentsUseDevices,
+    /// Write it, then read it back: answered as `devices_settings::Event::AllowedLoaded` or
+    /// `AllowedWriteFailed`.
+    WriteAgentsUseDevices {
+        on: bool,
+    },
+    /// `devices.sources.list`: answered, as the three after it are, as `devices_settings::Event::Sources`.
+    LoadDeviceSources,
+    /// `devices.sources.test`.
+    TestDeviceSource {
+        target: String,
+    },
+    /// `devices.sources.add`.
+    AddDeviceSource {
+        target: String,
+    },
+    /// `devices.sources.remove`.
+    RemoveDeviceSource {
+        target: String,
+    },
+    /// `devices.versions.check`: answered, as the next, as `devices_settings::Event::Versions`.
+    CheckDeviceVersions,
+    /// `devices.versions.update`.
+    UpdateDeviceHelper {
+        place: crate::devices_settings::DeviceHelperPlace,
+    },
     /// Read Settings > Threads' `chat.autoResume` and `chat.continueAfterRestart` (global): answered as
     /// `thread_settings::Event::Loaded`.
     LoadThreadSettings,
@@ -1440,6 +1470,12 @@ pub enum Effect {
     SetChatBrowser {
         chat_id: ChatId,
         browser: bool,
+    },
+    /// Let a thread's agent use devices or stop it (`chat.setDevices`): answered as
+    /// `composer::Event::DevicesSaved` or `DevicesSaveFailed`.
+    SetChatDevices {
+        chat_id: ChatId,
+        devices: bool,
     },
     /// Pick the browser profile a thread uses, `None` for the default (`chat.setBrowserProfile`):
     /// answered as `composer::Event::BrowserProfileSaved` or `BrowserProfileSaveFailed`.
@@ -2112,6 +2148,9 @@ pub enum Effect {
     /// The thread's Browser pane (plan 01a27bad): follow its tabs, stream one, change them or
     /// open the sign-in window. Answers come back as `Event::BrowserPane`.
     BrowserPane(crate::browser_pane::BrowserPaneCommand),
+    /// The thread's Devices pane (plan 01a2a1bd): follow its tabs, list, start and stream devices,
+    /// and send them input. Answers come back as `Event::DevicesPane`.
+    DevicesPane(crate::devices_pane::DevicesPaneCommand),
     /// Watch an agent's browser tabs (plan 01a27bad): follow a thread's or run's list, stream
     /// one. Answers come back as `Event::AgentTabs` for the same slot.
     AgentTabs {
@@ -2538,6 +2577,7 @@ impl Effect {
             Self::CancelChatResume { chat_id, .. } => Some(*chat_id),
             Self::SetAutoSettle { chat_id, .. } => Some(*chat_id),
             Self::SetChatBrowser { chat_id, .. } => Some(*chat_id),
+            Self::SetChatDevices { chat_id, .. } => Some(*chat_id),
             Self::SetChatBrowserProfile { chat_id, .. } => Some(*chat_id),
             Self::MarkChatRead { chat_id, .. } => Some(*chat_id),
             Self::MarkChatUnread { chat_id, .. } => Some(*chat_id),

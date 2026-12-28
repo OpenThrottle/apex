@@ -594,7 +594,7 @@ wrangler deploy                                # builds with worker-build, then 
 ```
 
 `wrangler.toml` binds the `ACCOUNT` Durable Object class (SQLite-backed, migration `v1`). Deploy
-prints the Worker's address; in the app, **Settings › Devices › Reach this Mac from anywhere**, set the
+prints the Worker's address; in the app, **Settings › Paired devices › Reach this Mac from anywhere**, set the
 relay address to `wss://<that host>` and turn it on. To check it from a shell:
 
 ```bash

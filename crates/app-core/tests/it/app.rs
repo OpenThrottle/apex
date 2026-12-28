@@ -847,7 +847,7 @@ async fn pairing_a_phone_from_settings_shows_a_code_until_the_phone_appears_then
     let daemon = MemoryDaemon::new(quick_demo());
     let (controller, frames) = start(&daemon, options(None));
     controller.intent(Intent::OpenSettingsPage {
-        page: SettingsPage::Devices,
+        page: SettingsPage::PairedDevices,
     });
     let view = frames
         .until("settings ready", |v| {
@@ -909,7 +909,7 @@ async fn pairing_needs_phone_access_and_settings_offers_the_switch() -> anyhow::
     daemon.set_pairing_on(false);
     let (controller, frames) = start(&daemon, options(None));
     controller.intent(Intent::OpenSettingsPage {
-        page: SettingsPage::Devices,
+        page: SettingsPage::PairedDevices,
     });
     let view = frames
         .until("phone access is known to be off", |v| {

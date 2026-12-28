@@ -118,6 +118,7 @@ struct ChatRow {
     auto_settle: bool,
     browser: bool,
     browser_profile_id: Option<String>,
+    devices: bool,
     unread: bool,
     forked_from_chat_id: Option<String>,
     parent_chat_id: Option<String>,
@@ -177,6 +178,7 @@ impl TryFrom<ChatRow> for Chat {
                 .map(|id| id.parse())
                 .transpose()
                 .map_err(StoreError::corrupt)?,
+            devices: row.devices,
             unread: row.unread,
             forked_from_chat_id: row
                 .forked_from_chat_id
@@ -404,7 +406,7 @@ pub(crate) async fn get_chat_in(
                           (SELECT s.session_id FROM chat_sessions s WHERE s.chat_id = chats.id AND s.driver = chats.driver
                            ORDER BY s.seq DESC LIMIT 1) AS "resume_session_id?: String",
                           schedule_id,
-                  deleted_at, archived_at, settled_at, settled_by, snoozed_at, snoozed_until, woke_at, resume_at, auto_settle AS "auto_settle!: bool", browser AS "browser!: bool", browser_profile_id, unread AS "unread!: bool", forked_from_chat_id, parent_chat_id, native_subagent AS "native_subagent!: bool", plan_id, group_id,
+                  deleted_at, archived_at, settled_at, settled_by, snoozed_at, snoozed_until, woke_at, resume_at, auto_settle AS "auto_settle!: bool", browser AS "browser!: bool", browser_profile_id, devices AS "devices!: bool", unread AS "unread!: bool", forked_from_chat_id, parent_chat_id, native_subagent AS "native_subagent!: bool", plan_id, group_id,
                   created_at AS "created_at!", updated_at AS "updated_at!"
            FROM chats WHERE id = ?1"#,
         id,
@@ -1172,7 +1174,7 @@ impl Store {
                           (SELECT s.session_id FROM chat_sessions s WHERE s.chat_id = chats.id AND s.driver = chats.driver
                            ORDER BY s.seq DESC LIMIT 1) AS "resume_session_id?: String",
                           schedule_id,
-                          deleted_at, archived_at, settled_at, settled_by, snoozed_at, snoozed_until, woke_at, resume_at, auto_settle AS "auto_settle!: bool", browser AS "browser!: bool", browser_profile_id, unread AS "unread!: bool", forked_from_chat_id, parent_chat_id, native_subagent AS "native_subagent!: bool", plan_id, group_id,
+                          deleted_at, archived_at, settled_at, settled_by, snoozed_at, snoozed_until, woke_at, resume_at, auto_settle AS "auto_settle!: bool", browser AS "browser!: bool", browser_profile_id, devices AS "devices!: bool", unread AS "unread!: bool", forked_from_chat_id, parent_chat_id, native_subagent AS "native_subagent!: bool", plan_id, group_id,
                           created_at AS "created_at!", updated_at AS "updated_at!"
                    FROM chats
                        WHERE deleted_at IS NULL AND native_subagent = 0
@@ -1228,7 +1230,7 @@ impl Store {
                           (SELECT s.session_id FROM chat_sessions s WHERE s.chat_id = chats.id AND s.driver = chats.driver
                            ORDER BY s.seq DESC LIMIT 1) AS "resume_session_id?: String",
                           schedule_id,
-                          deleted_at, archived_at, settled_at, settled_by, snoozed_at, snoozed_until, woke_at, resume_at, auto_settle AS "auto_settle!: bool", browser AS "browser!: bool", browser_profile_id, unread AS "unread!: bool", forked_from_chat_id, parent_chat_id, native_subagent AS "native_subagent!: bool", plan_id, group_id,
+                          deleted_at, archived_at, settled_at, settled_by, snoozed_at, snoozed_until, woke_at, resume_at, auto_settle AS "auto_settle!: bool", browser AS "browser!: bool", browser_profile_id, devices AS "devices!: bool", unread AS "unread!: bool", forked_from_chat_id, parent_chat_id, native_subagent AS "native_subagent!: bool", plan_id, group_id,
                           created_at AS "created_at!", updated_at AS "updated_at!"
                    FROM chats
                        WHERE deleted_at IS NULL AND native_subagent = 0
@@ -1276,7 +1278,7 @@ impl Store {
                           (SELECT s.session_id FROM chat_sessions s WHERE s.chat_id = chats.id AND s.driver = chats.driver
                            ORDER BY s.seq DESC LIMIT 1) AS "resume_session_id?: String",
                           schedule_id,
-                          deleted_at, archived_at, settled_at, settled_by, snoozed_at, snoozed_until, woke_at, resume_at, auto_settle AS "auto_settle!: bool", browser AS "browser!: bool", browser_profile_id, unread AS "unread!: bool", forked_from_chat_id, parent_chat_id, native_subagent AS "native_subagent!: bool", plan_id, group_id,
+                          deleted_at, archived_at, settled_at, settled_by, snoozed_at, snoozed_until, woke_at, resume_at, auto_settle AS "auto_settle!: bool", browser AS "browser!: bool", browser_profile_id, devices AS "devices!: bool", unread AS "unread!: bool", forked_from_chat_id, parent_chat_id, native_subagent AS "native_subagent!: bool", plan_id, group_id,
                           created_at AS "created_at!", updated_at AS "updated_at!"
                    FROM chats
                        WHERE deleted_at IS NULL AND native_subagent = 0
@@ -1988,6 +1990,20 @@ impl Store {
         let id = id.to_string();
         let mut conn = self.pool.acquire().await?;
         let changed = sqlx::query!("UPDATE chats SET browser = ?2 WHERE id = ?1", id, browser)
+            .execute(&mut *conn)
+            .await?
+            .rows_affected();
+        let chat = finish_chat_update(&mut conn, &id, changed).await?;
+        drop(conn);
+        self.publish_chat_changed(chat.id).await;
+        Ok(chat)
+    }
+
+    /// Let this chat's agent use devices, or stop it. Leaves `updated_at` alone.
+    pub async fn set_chat_devices(&self, id: ChatId, devices: bool) -> Result<Chat, StoreError> {
+        let id = id.to_string();
+        let mut conn = self.pool.acquire().await?;
+        let changed = sqlx::query!("UPDATE chats SET devices = ?2 WHERE id = ?1", id, devices)
             .execute(&mut *conn)
             .await?
             .rows_affected();

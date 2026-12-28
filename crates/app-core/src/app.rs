@@ -122,6 +122,7 @@ mod agent_tabs_wiring;
 mod browser_pane_wiring;
 mod browser_wiring;
 mod context_wiring;
+mod devices_pane_wiring;
 mod dock;
 mod issues_wiring;
 mod loop_wiring;
@@ -252,6 +253,11 @@ pub enum Intent {
     SessionImport {
         input: crate::session_import::SessionImportInput,
     },
+    /// Something in Settings › Devices, or a Devices pane's first-time setup (see
+    /// [`crate::devices_settings::DevicesSettingsInput`]).
+    DevicesSettings {
+        input: crate::devices_settings::DevicesSettingsInput,
+    },
     /// Something in Settings > Threads (see [`crate::thread_settings::ThreadSettingsInput`]).
     ThreadSettings {
         input: crate::thread_settings::ThreadSettingsInput,
@@ -368,7 +374,7 @@ pub enum Intent {
     Refresh,
     /// The connection banner's "Try again": try the daemon now, as a new start.
     RetryConnection,
-    /// Settings › Devices › Test connection: try every address once and show each stage.
+    /// Settings › Paired devices › Test connection: try every address once and show each stage.
     TestConnection,
     /// Forward a port of the host to this device (remote desktop, plan 01a2a1cb, R14). `port` is
     /// what was typed; `chat_id` is the thread whose dev server it is.
@@ -853,6 +859,11 @@ pub enum Intent {
     BrowserPane {
         chat_id: Option<String>,
         input: crate::browser_pane::BrowserPaneInput,
+    },
+    /// In a thread's Devices pane (plan 01a2a1bd). `chat_id` as for `BrowserPane`.
+    DevicesPane {
+        chat_id: Option<String>,
+        input: crate::devices_pane::DevicesPaneInput,
     },
     /// The agent's browser tabs (plan 01a27bad): the floating preview over a thread, or the
     /// docked one in its Browser pane (`Thread`, `owner_id` the chat's id), or the run page's
@@ -1527,6 +1538,10 @@ pub enum Intent {
     },
     /// The composer's Browser toggle: give the thread the browser toolset, or take it away.
     SetChatBrowser {
+        enabled: bool,
+    },
+    /// The composer's Devices switch: let the thread's agent use devices, or stop it.
+    SetChatDevices {
         enabled: bool,
     },
     /// The browser profile beside the composer's Browser toggle (`None`: the default one).
@@ -2303,6 +2318,8 @@ pub enum Event {
     RepositoryBrowser(repository_browser::Event),
     /// A thread's browser tabs, a tab's stream, or a change's answer (plan 01a27bad).
     BrowserPane(crate::browser_pane::BrowserPaneEvent),
+    /// A thread's device tabs, the devices, or a device's stream (plan 01a2a1bd).
+    DevicesPane(crate::devices_pane::DevicesPaneEvent),
     /// `Effect::CreateBrowserPage` answered: the new page's id, with the address to open in it.
     BrowserPageCreated {
         url: Option<String>,
@@ -3033,6 +3050,8 @@ pub struct App {
     thread_panes: std::collections::HashMap<ChatId, crate::chat_changes::ThreadPane>,
     /// The Browser pane of the thread it was last shown for (plan 01a27bad).
     browser_pane: crate::browser_pane::BrowserPaneModel,
+    /// The Devices pane of the thread it was last shown for (plan 01a2a1bd).
+    devices_pane: crate::devices_pane::DevicesPaneModel,
     /// Links macOS handed the app before otd answered (`Intent::OpenOpenedLink`), opened in order
     /// once it does.
     opened_links: Vec<String>,
@@ -3251,6 +3270,7 @@ impl App {
             composer_focus_epoch: 0,
             thread_panes: std::collections::HashMap::new(),
             browser_pane: crate::browser_pane::BrowserPaneModel::default(),
+            devices_pane: crate::devices_pane::DevicesPaneModel::default(),
             opened_links: Vec::new(),
             opened_links_await_pages: false,
             threads_elsewhere: std::collections::HashMap::new(),
@@ -3635,6 +3655,7 @@ impl App {
             Event::LoopValidation(event) => self.loop_validation_event(event),
             Event::RepositoryBrowser(event) => self.repository_browser_event(event),
             Event::BrowserPane(event) => self.browser_pane_event(event),
+            Event::DevicesPane(event) => self.devices_pane_event(event),
             Event::BrowserPageCreated { url, outcome } => self.browser_page_created(url, outcome),
             Event::AgentTabs { slot, event } => self.agent_tabs_event(slot, event),
             Event::Terminal(event) => {
@@ -3759,6 +3780,7 @@ impl App {
                     effects.extend(commands.into_iter().map(Effect::BrowserPane));
                     let float = defaults.agent_tabs_float;
                     effects.extend(self.agent_tabs_set_float(float));
+                    effects.extend(self.devices_pane_set_float(float));
                 }
                 // Opened links that waited for where they land go now, read or not.
                 if pages_answered {
@@ -4206,6 +4228,7 @@ impl App {
                 effects.extend(sent);
                 effects.push(Effect::Subscribe { since: self.cursor });
                 effects.push(Effect::SubscribeHostNotices);
+                effects.extend(self.devices_pane_online());
                 effects.extend(self.settings.import_card_check());
                 effects.extend(
                     self.settings
@@ -4506,6 +4529,8 @@ impl App {
     fn lost(&mut self, reason: String) -> Vec<Effect> {
         let effects = self.link.lost(reason);
         self.set_online(false);
+        // What it streamed went with the connection: nothing to ask for.
+        self.devices_pane.set_online(false);
         effects
     }
 
@@ -5903,6 +5928,9 @@ impl App {
             Intent::SessionImport { input } => self.settings.update(settings::Event::Import(
                 crate::session_import::Event::Input(input),
             )),
+            Intent::DevicesSettings { input } => self.settings.update(
+                settings::Event::HostDevices(crate::devices_settings::Event::Input(input)),
+            ),
             Intent::ThreadSettings { input } => self.settings.update(settings::Event::Threads(
                 crate::thread_settings::Event::Input(input),
             )),
@@ -7258,6 +7286,14 @@ impl App {
             Intent::SetChatBrowser { enabled } => self
                 .composer
                 .update(composer::Event::BrowserToggled(enabled)),
+            Intent::SetChatDevices { enabled } => {
+                // Letting go is always possible.
+                if enabled && self.settings.host_devices().agents_allowed() == Some(false) {
+                    return Vec::new();
+                }
+                self.composer
+                    .update(composer::Event::DevicesToggled(enabled))
+            }
             Intent::SetChatBrowserProfile { profile_id } => match profile_id
                 .map(|id| id.parse::<ot_client::domain::BrowserProfileId>())
                 .transpose()
@@ -7364,6 +7400,9 @@ impl App {
                 effects
             }
             Intent::BrowserPane { chat_id, input } => self.browser_pane_intent(chat_id, input),
+            Intent::DevicesPane { chat_id, input } => {
+                self.devices_pane_intent(chat_id.as_deref(), input)
+            }
             Intent::AgentTabs {
                 slot,
                 owner_id,
@@ -7657,6 +7696,7 @@ impl App {
             }
             Intent::SetWidthClass { width } => {
                 self.width = width;
+                self.devices_pane_width();
                 Vec::new()
             }
             Intent::SetInspectorFolded { folded } => {
@@ -8714,6 +8754,8 @@ impl App {
     fn composer_view(&self, busy: bool) -> crate::composer::ComposerView {
         let mut view = self.composer.view(busy);
         view.chat_refs = self.chat_list.chat_refs();
+        let allowed = self.settings.host_devices().agents_allowed();
+        view.devices = self.composer.devices_view(allowed);
         let fork = view
             .slash_commands
             .iter_mut()
@@ -8739,7 +8781,16 @@ impl App {
         view.can_cite = self.can_add_to_chat();
         view.session_actions = self.session_actions();
         view.browser = self.browser_pane_view(view.chat_id.as_deref());
+        view.devices = self.devices_pane_view(view.chat_id.as_deref());
         view.agent_tabs = self.agent_tabs_thread_view(view.chat_id.as_deref());
+        if view.changes.pane.shows_devices() {
+            view.devices.floating = None;
+        }
+        if let (Some(device), Some(tab)) = (&mut view.devices.floating, &view.agent_tabs.floating)
+            && device.corner == tab.corner
+        {
+            device.corner = tab.corner.beside();
+        }
         let actions = self.drawer_actions();
         if let Some(drawer) = &mut view.drawer {
             drawer.actions = actions;
@@ -10203,6 +10254,106 @@ mod tests {
         assert_eq!(view.changes.pane, crate::chat_changes::ThreadPane::Chat);
         assert!(view.changes.review.is_none());
         assert_ne!(view.focus_composer, 0);
+    }
+
+    #[test]
+    fn an_agents_device_floats_over_its_thread_and_docks_beside_it() {
+        use crate::chat_changes::{SidePane, ThreadPane};
+        use crate::devices_pane::{DeviceFloatInput, DevicesPaneEvent, DevicesPaneInput};
+        use ot_client::domain::ChatId;
+        use ot_client::{HostDeviceAgentUse, HostDeviceKind, HostDeviceTab, HostDeviceTabs};
+
+        let chat = |app: &App| match app.view().screen {
+            ScreenView::Chat { view, .. } => view,
+            _ => panic!("expected the chat screen"),
+        };
+        let mut app = app();
+        let chat_id = ChatId::new_v7();
+        let id = chat_id.to_string();
+        intent(
+            &mut app,
+            Intent::OpenChat {
+                chat_id: Some(id.clone()),
+            },
+        );
+        let float = |app: &mut App, input| {
+            let input = DevicesPaneInput::Float { input };
+            let chat_id = Some(id.clone());
+            intent(app, Intent::DevicesPane { chat_id, input });
+        };
+        float(&mut app, DeviceFloatInput::Watch);
+        let tabs = HostDeviceTabs {
+            chat_id,
+            tabs: vec![HostDeviceTab {
+                device_id: "ios:A".to_owned(),
+                name: "iPhone 17".to_owned(),
+                kind: HostDeviceKind::IosSimulator,
+                selected: true,
+                agent: Some(HostDeviceAgentUse { held: false }),
+            }],
+        };
+        let first = tabs.clone();
+        app.update(Event::DevicesPane(DevicesPaneEvent::Tabs(tabs.clone())));
+        let view = chat(&app);
+        assert_eq!(view.changes.pane, ThreadPane::Chat);
+        assert!(view.devices.floating.is_some());
+
+        float(&mut app, DeviceFloatInput::Dock);
+        let view = chat(&app);
+        assert_eq!(view.changes.pane, SidePane::Devices.split());
+        assert_eq!(view.devices.floating, None);
+
+        // Another thread, with the setting on the pane: it opens by itself.
+        let second = ChatId::new_v7();
+        app.devices_pane_set_float(false);
+        intent(
+            &mut app,
+            Intent::OpenChat {
+                chat_id: Some(second.to_string()),
+            },
+        );
+        let input = DevicesPaneInput::Float {
+            input: DeviceFloatInput::Watch,
+        };
+        let watching = Some(second.to_string());
+        intent(
+            &mut app,
+            Intent::DevicesPane {
+                chat_id: watching,
+                input,
+            },
+        );
+        let tabs = HostDeviceTabs {
+            chat_id: second,
+            tabs: tabs.tabs,
+        };
+        app.update(Event::DevicesPane(DevicesPaneEvent::Tabs(tabs)));
+        let view = chat(&app);
+        assert_eq!(view.changes.pane, SidePane::Devices.split());
+        assert_eq!(view.devices.floating, None);
+        app.devices_pane_set_float(true);
+        intent(
+            &mut app,
+            Intent::OpenChat {
+                chat_id: Some(id.clone()),
+            },
+        );
+        float(&mut app, DeviceFloatInput::Watch);
+        app.update(Event::DevicesPane(DevicesPaneEvent::Tabs(first.clone())));
+
+        // On a phone's layout the button takes over, and opens the pane at full width.
+        let set_pane = |app: &mut App, pane| {
+            let input = crate::chat_changes::ChangesInput::SetPane { pane };
+            intent(app, Intent::Changes { input });
+        };
+        set_pane(&mut app, ThreadPane::Chat);
+        assert_eq!(chat(&app).devices.button, None);
+        app.update(Event::Intent(Intent::SetWidthClass {
+            width: WidthClass::Narrow,
+        }));
+        assert!(chat(&app).devices.button.is_some());
+        float(&mut app, DeviceFloatInput::OpenPane);
+        assert_eq!(chat(&app).changes.pane, ThreadPane::Devices);
     }
 
     #[test]
@@ -14287,7 +14438,7 @@ mod tests {
         let mut app = app();
         intent(&mut app, Intent::OpenTab { tab: Tab::Usage });
         intent(&mut app, Intent::OpenTab { tab: Tab::Settings });
-        for page in [SettingsPage::Terminal, SettingsPage::Devices] {
+        for page in [SettingsPage::Terminal, SettingsPage::PairedDevices] {
             intent(&mut app, Intent::OpenSettingsPage { page });
         }
         intent(&mut app, Intent::LeaveSettings);
@@ -14389,7 +14540,7 @@ mod tests {
         for page in [
             SettingsPage::AgentClis,
             SettingsPage::Mcp,
-            SettingsPage::Devices,
+            SettingsPage::PairedDevices,
         ] {
             intent(&mut app, Intent::OpenSettingsPage { page });
         }
@@ -14397,7 +14548,7 @@ mod tests {
         assert_eq!(screen_name(&app), "usage");
         // Forward returns to the page the user left, not to each one in turn.
         intent(&mut app, Intent::HistoryForward);
-        assert_eq!(settings_view(&app).page, SettingsPage::Devices);
+        assert_eq!(settings_view(&app).page, SettingsPage::PairedDevices);
         assert!(!app.view().can_go_forward);
     }
 
@@ -14513,7 +14664,7 @@ mod tests {
         intent(
             &mut app,
             Intent::OpenSettingsPage {
-                page: SettingsPage::Devices,
+                page: SettingsPage::PairedDevices,
             },
         );
         intent(&mut app, Intent::OpenDictationSettings);
@@ -14531,7 +14682,7 @@ mod tests {
         intent(
             &mut app,
             Intent::OpenSettingsPage {
-                page: SettingsPage::Devices,
+                page: SettingsPage::PairedDevices,
             },
         );
         intent(&mut app, Intent::StartPairing);

@@ -52,6 +52,7 @@ const XTASK_EXEMPT: &[&str] = &[
     "xtask/src/apple.rs",
     "xtask/src/daemon_repro.rs",
     "xtask/src/dev_app.rs",
+    "xtask/src/device_server.rs",
     "xtask/src/local_signing.rs",
     "xtask/src/nightly.rs",
     "xtask/src/package.rs",

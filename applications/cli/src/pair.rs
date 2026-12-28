@@ -292,7 +292,7 @@ fn request_link(args: &PairArgs) -> anyhow::Result<()> {
         println!("Waiting to be linked to {host}.\n");
         println!("    code: {}\n", pending.code);
         println!(
-            "Approve it from a paired device (Settings › Devices), or on that computer: ot devices approve {}",
+            "Approve it from a paired device (Settings › Paired devices), or on that computer: ot devices approve {}",
             pending.code
         );
         println!("It expires in about {minutes} minutes.");
@@ -354,7 +354,7 @@ fn request(args: &PairArgs) -> anyhow::Result<()> {
         println!("Waiting to be let in by {host} as {name:?}.\n");
         println!("    code: {}\n", requested.ticket.code);
         println!(
-            "Approve it from a paired device (Settings › Devices), or on that computer: ot devices approve {}",
+            "Approve it from a paired device (Settings › Paired devices), or on that computer: ot devices approve {}",
             requested.ticket.code
         );
         println!("It expires in about {minutes} minutes.");

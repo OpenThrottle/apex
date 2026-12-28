@@ -335,6 +335,59 @@ const INDEX: &[Indexed] = &[
         "Clear profile",
         "Sign out of every site and delete the profile's data.",
     ),
+    // Devices
+    card(
+        P::Devices,
+        "Device tools",
+        "Whether iOS Simulators, Android emulators and phones can be used here, and what to install. Xcode, Android SDK, adb.",
+    ),
+    row(
+        P::Devices,
+        "Device tools",
+        "iOS Simulators",
+        "Whether Xcode and a simulator are installed.",
+    ),
+    row(
+        P::Devices,
+        "Device tools",
+        "Android emulators",
+        "Whether the Android SDK, the emulator and a virtual device (AVD) are installed.",
+    ),
+    row(
+        P::Devices,
+        "Device tools",
+        "Android devices",
+        "Whether adb is installed, for a phone or tablet over USB or Wi-Fi.",
+    ),
+    card(
+        P::Devices,
+        "Versions",
+        "Check versions of Xcode, simctl, adb, the emulator and OpenThrottle's device helpers, here and over SSH.",
+    ),
+    card(P::Devices, "Agents", "Whether agents may use your devices."),
+    row(
+        P::Devices,
+        "Agents",
+        "Agents can use devices",
+        "Let agents see and control simulators, emulators and phones.",
+    ),
+    card(
+        P::Devices,
+        "Connect an Android device",
+        "Plug in or pair a physical phone or tablet.",
+    ),
+    row(
+        P::Devices,
+        "Connect an Android device",
+        "Over USB",
+        "Turn on USB debugging in Developer options.",
+    ),
+    row(
+        P::Devices,
+        "Connect an Android device",
+        "Over Wi-Fi",
+        "Wireless debugging with adb pair and adb connect.",
+    ),
     // Connected agents
     card(
         P::ConnectedAgents,
@@ -590,54 +643,54 @@ const INDEX: &[Indexed] = &[
         "Resume threads automatically when a usage limit resets",
         "Carry on a stopped thread a minute after the limit resets, without asking.",
     ),
-    // Devices
+    // Paired devices
     card(
-        P::Devices,
+        P::PairedDevices,
         "Phone access",
         "Let phones on your network reach this Mac.",
     ),
     row(
-        P::Devices,
+        P::PairedDevices,
         "Phone access",
         "Let phones reach this Mac",
         "Turn phone access on or off.",
     ),
     row(
-        P::Devices,
+        P::PairedDevices,
         "Phone access",
         "A pairing code points at",
         "The address a phone is told to reach this Mac at.",
     ),
     row(
-        P::Devices,
+        P::PairedDevices,
         "Phone access",
         "Certificate",
         "The fingerprint phones check this Mac by.",
     ),
     card(
-        P::Devices,
+        P::PairedDevices,
         "Addresses",
         "The addresses phones reach this Mac on.",
     ),
     row(
-        P::Devices,
+        P::PairedDevices,
         "Addresses",
         "Listen on",
         "The addresses the daemon listens on for phones.",
     ),
     row(
-        P::Devices,
+        P::PairedDevices,
         "Addresses",
         "Tell phones to use",
         "The addresses a pairing code gives phones.",
     ),
     card(
-        P::Devices,
+        P::PairedDevices,
         "Paired devices",
         "The phones you have paired, and revoking one.",
     ),
     row(
-        P::Devices,
+        P::PairedDevices,
         "Paired devices",
         "Pair a phone",
         "Show a one-time code to pair a phone. QR code.",
@@ -851,7 +904,7 @@ mod tests {
         let hit = hits.first().expect("a hit");
         assert_eq!(
             (hit.page, hit.key.as_deref(), hit.location.as_str()),
-            (SettingsPage::Devices, None, "Access")
+            (SettingsPage::Devices, None, "Agents")
         );
     }
 

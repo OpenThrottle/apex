@@ -390,6 +390,7 @@ async fn send_validates_against_the_driver_and_the_registry() -> anyhow::Result<
                 plan_id: None,
                 browser: None,
                 browser_profile_id: None,
+                devices: None,
                 goal: None,
             }),
             None,
@@ -808,6 +809,7 @@ async fn real_chat_resumes(driver: &str, model: &str, effort: Option<&str>) -> a
             plan_id: None,
             browser: None,
             browser_profile_id: None,
+            devices: None,
             goal: None,
         })
     };

@@ -158,6 +158,10 @@ pub(crate) struct StartArgs {
     /// open` to sign in). Off by default.
     #[arg(long)]
     browser: bool,
+    /// Let the thread's agent use simulators, emulators and phones, if Settings › Devices › Agents can
+    /// use devices is on. Off by default.
+    #[arg(long)]
+    devices: bool,
     /// The folder to work in: the registered checkout that holds it. Default: the current folder.
     #[arg(long, value_name = "DIR", conflicts_with = "checkout")]
     path: Option<PathBuf>,
@@ -441,6 +445,7 @@ async fn start(args: StartArgs) -> anyhow::Result<u8> {
                 targets: Some(targets),
                 browser: args.browser.then_some(true),
                 browser_profile_id: None,
+                devices: args.devices.then_some(true),
                 ..TurnSettings::default()
             }),
             None,

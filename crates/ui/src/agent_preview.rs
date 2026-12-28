@@ -6,7 +6,8 @@
 //! **Placement.** The floating preview is placed inside the conversation's area, the part above
 //! the composer (`.thread-area`), so it never covers the composer and moves up as the composer
 //! grows. Its header is a drag handle: the page script ([`DRAG`]) moves it with the pointer and,
-//! where it is let go, says the point, which app-core turns into the nearest corner.
+//! where it is let go, says the point, which app-core turns into the nearest corner. That box
+//! ([`FloatingBox`]) also holds a device over the chat ([`crate::devices_pane`]).
 //!
 //! **Take control.** Both previews offer Take control on the watched tab, and Hand back once the
 //! user has it. While held, the page area takes the mouse, the wheel and the keys through the
@@ -23,10 +24,10 @@ use crate::common::Icon;
 const ICON_CLOSE: &str = "M7 7l10 10M17 7L7 17";
 const ICON_COLLAPSE: &str = "M6 15l6-6 6 6";
 const ICON_EXPAND: &str = "M6 9l6 6 6-6";
-const ICON_PANE: &str = "M4 5h16v14H4zM13 5v14";
+pub(crate) const ICON_PANE: &str = "M4 5h16v14H4zM13 5v14";
 const ICON_FLOAT: &str = "M4 5h16v14H4zM12 12h6v5h-6z";
-const ICON_TAKE: &str = "M9 11V5a1.5 1.5 0 0 1 3 0v5M12 10V4a1.5 1.5 0 0 1 3 0v6M15 10V6a1.5 1.5 0 0 1 3 0v7a6 6 0 0 1-6 6h-1a6 6 0 0 1-5-2.7L4 13.5a1.5 1.5 0 0 1 2.4-1.8L9 14";
-const ICON_HAND_BACK: &str = "M9 14l-4-4 4-4M5 10h9a5 5 0 0 1 0 10h-2";
+pub(crate) const ICON_TAKE: &str = "M9 11V5a1.5 1.5 0 0 1 3 0v5M12 10V4a1.5 1.5 0 0 1 3 0v6M15 10V6a1.5 1.5 0 0 1 3 0v7a6 6 0 0 1-6 6h-1a6 6 0 0 1-5-2.7L4 13.5a1.5 1.5 0 0 1 2.4-1.8L9 14";
+pub(crate) const ICON_HAND_BACK: &str = "M9 14l-4-4 4-4M5 10h9a5 5 0 0 1 0 10h-2";
 
 /// Drags the preview `__ID__` by its header within `.thread-area`, and says where it was let go:
 /// `{ x, y, width, height }`, its centre in the area's points and the area's size.
@@ -270,9 +271,19 @@ fn FrameArea(view: AgentPreviewView, class: String, id: Option<String>) -> Eleme
     }
 }
 
-/// The preview floating over a thread's conversation. Draw it inside `.thread-area`.
+/// A box floating over a thread's conversation, in a corner, dragged by its `.ap-head` to another:
+/// the agent's browser tab, or a device ([`crate::devices_pane`]). Draw it inside `.thread-area`.
 #[component]
-pub fn FloatingPreview(view: AgentPreviewView, chat_id: String) -> Element {
+pub(crate) fn FloatingBox(
+    label: String,
+    /// More classes, beside the corner's.
+    #[props(default)]
+    class: String,
+    corner: PreviewCorner,
+    collapsed: bool,
+    on_move: Callback<PreviewCorner>,
+    children: Element,
+) -> Element {
     let id = use_hook(|| {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         format!(
@@ -282,10 +293,8 @@ pub fn FloatingPreview(view: AgentPreviewView, chat_id: String) -> Element {
     });
     {
         let id = id.clone();
-        let chat_id = chat_id.clone();
         use_future(move || {
             let script = DRAG.replace("__ID__", &id);
-            let chat_id = chat_id.clone();
             async move {
                 let mut drops = document::eval(&script);
                 while let Ok(at) = drops.recv::<serde_json::Value>().await {
@@ -293,34 +302,71 @@ pub fn FloatingPreview(view: AgentPreviewView, chat_id: String) -> Element {
                     if let (Some(x), Some(y), Some(width), Some(height)) =
                         (number("x"), number("y"), number("width"), number("height"))
                     {
-                        let corner = PreviewCorner::nearest(x, y, width, height);
-                        send(
-                            AgentTabsSlot::Thread,
-                            &chat_id,
-                            AgentTabsInput::MoveTo { corner },
-                        );
+                        on_move.call(PreviewCorner::nearest(x, y, width, height));
                     }
                 }
             }
         });
     }
-    let slot = AgentTabsSlot::Thread;
-    let corner = view.corner.as_str();
-    let collapsed = view.collapsed;
-    let class = if collapsed {
-        format!("agent-preview {corner} collapsed")
-    } else {
-        format!("agent-preview {corner}")
-    };
-    let (toggle_label, toggle_icon) = if collapsed {
+    let corner = corner.as_str();
+    let state = if collapsed { "collapsed" } else { "" };
+    rsx! {
+        section {
+            id: "{id}",
+            class: "agent-preview {corner} {state} {class}",
+            role: "region",
+            aria_label: "{label}",
+            {children}
+        }
+    }
+}
+
+/// The header's Collapse and Close.
+#[component]
+pub(crate) fn FloatingButtons(
+    collapsed: bool,
+    close_tip: String,
+    on_toggle: Callback<()>,
+    on_close: Callback<()>,
+) -> Element {
+    let (label, icon) = if collapsed {
         ("Expand", ICON_EXPAND)
     } else {
         ("Collapse", ICON_COLLAPSE)
     };
-    let owner = chat_id.clone();
-    let on = move |input: AgentTabsInput| send(slot, &owner, input);
     rsx! {
-        section { id: "{id}", class: "{class}", role: "region", aria_label: "The agent\u{2019}s browser tab",
+        button {
+            class: "icon-btn ap-collapse",
+            aria_label: label,
+            "data-tip": label,
+            onclick: move |_| on_toggle.call(()),
+            Icon { d: icon }
+        }
+        button {
+            class: "icon-btn ap-close",
+            aria_label: "Close",
+            "data-tip": "{close_tip}",
+            onclick: move |_| on_close.call(()),
+            Icon { d: ICON_CLOSE }
+        }
+    }
+}
+
+/// The agent's browser tab floating over a thread's conversation.
+#[component]
+pub fn FloatingPreview(view: AgentPreviewView, chat_id: String) -> Element {
+    let slot = AgentTabsSlot::Thread;
+    let collapsed = view.collapsed;
+    let on = use_callback({
+        let chat_id = chat_id.clone();
+        move |input: AgentTabsInput| send(slot, &chat_id, input)
+    });
+    rsx! {
+        FloatingBox {
+            label: "The agent\u{2019}s browser tab",
+            corner: view.corner,
+            collapsed,
+            on_move: move |corner| on.call(AgentTabsInput::MoveTo { corner }),
             div { class: "ap-head", title: "{view.url}",
                 span { class: "ap-live", aria_hidden: "true" }
                 div { class: "ap-titles",
@@ -330,25 +376,11 @@ pub fn FloatingPreview(view: AgentPreviewView, chat_id: String) -> Element {
                 if collapsed && view.tabs.len() > 1 {
                     span { class: "ap-count", "{view.count_label}" }
                 }
-                button {
-                    class: "icon-btn",
-                    aria_label: toggle_label,
-                    "data-tip": toggle_label,
-                    onclick: {
-                        let on = on.clone();
-                        move |_| on(AgentTabsInput::ToggleCollapsed)
-                    },
-                    Icon { d: toggle_icon }
-                }
-                button {
-                    class: "icon-btn",
-                    aria_label: "Close",
-                    "data-tip": "Close until the agent opens another tab",
-                    onclick: {
-                        let on = on.clone();
-                        move |_| on(AgentTabsInput::Close)
-                    },
-                    Icon { d: ICON_CLOSE }
+                FloatingButtons {
+                    collapsed,
+                    close_tip: "Close until the agent opens another tab",
+                    on_toggle: move |()| on.call(AgentTabsInput::ToggleCollapsed),
+                    on_close: move |()| on.call(AgentTabsInput::Close),
                 }
             }
             if !collapsed {
@@ -359,10 +391,7 @@ pub fn FloatingPreview(view: AgentPreviewView, chat_id: String) -> Element {
                     ControlButton { view: view.clone(), slot, owner_id: chat_id.clone() }
                     button {
                         class: "btn",
-                        onclick: {
-                            let on = on.clone();
-                            move |_| on(AgentTabsInput::OpenInPane)
-                        },
+                        onclick: move |_| on.call(AgentTabsInput::OpenInPane),
                         Icon { d: ICON_PANE }
                         "Open in Browser pane"
                     }

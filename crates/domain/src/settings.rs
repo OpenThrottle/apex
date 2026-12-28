@@ -162,6 +162,9 @@ pub enum SettingKey {
     /// Whether a Browser pane recording draws the user's key presses and clicks into its frames
     /// (global only, plan 01a27bad).
     BrowserRecordingShowInput,
+    /// Whether agents may use this machine's simulators, emulators and phones, in a thread that turns
+    /// them on (global only, off by default, plan 01a2a1bd). Agents cannot write it.
+    DevicesAgentsAllowed,
     /// Where chat image attachments are stored (global only).
     AttachmentsLocation,
     /// Where a repository's issues live: `null` follows its forge, else a tracker kind.
@@ -231,7 +234,7 @@ pub enum SettingError {
 
 impl SettingKey {
     /// Every key, in a stable order.
-    pub const ALL: [Self; 39] = [
+    pub const ALL: [Self; 40] = [
         Self::ForgeGithubEnabled,
         Self::ForgeGitlabEnabled,
         Self::ForgeBitbucketEnabled,
@@ -253,6 +256,7 @@ impl SettingKey {
         Self::BrowserAgentTabsFloat,
         Self::BrowserRecordingFrameRate,
         Self::BrowserRecordingShowInput,
+        Self::DevicesAgentsAllowed,
         Self::AttachmentsLocation,
         Self::IssuesTracker,
         Self::IssuesLinearTeam,
@@ -298,6 +302,7 @@ impl SettingKey {
             Self::BrowserAgentTabsFloat => "browser.agentTabsFloat",
             Self::BrowserRecordingFrameRate => "browser.recordingFrameRate",
             Self::BrowserRecordingShowInput => "browser.recordingShowInput",
+            Self::DevicesAgentsAllowed => "devices.agentsAllowed",
             Self::AttachmentsLocation => "attachments.location",
             Self::IssuesTracker => "issues.tracker",
             Self::IssuesLinearTeam => "issues.linear.team",
@@ -339,6 +344,7 @@ impl SettingKey {
             | Self::SourceControlDraft
             | Self::BrowserAgentTabsFloat
             | Self::BrowserRecordingShowInput
+            | Self::DevicesAgentsAllowed
             | Self::ChatAutoResume
             | Self::ChatContinueAfterRestart
             | Self::UpdatesCheckAutomatically
@@ -395,6 +401,7 @@ impl SettingKey {
                 | Self::BrowserAgentTabsFloat
                 | Self::BrowserRecordingFrameRate
                 | Self::BrowserRecordingShowInput
+                | Self::DevicesAgentsAllowed
                 | Self::AttachmentsLocation
                 | Self::TerminalShell
                 | Self::TerminalShellArgs
@@ -414,8 +421,14 @@ impl SettingKey {
     #[must_use]
     pub fn default_value(self) -> Value {
         match self.value_type() {
-            // An unattended turn the user did not ask for: off until they turn it on.
-            SettingType::Bool if matches!(self, Self::ChatAutoResume | Self::AppWelcomeDone) => {
+            // An unattended turn the user did not ask for, or an agent on their devices: off until
+            // they turn it on.
+            SettingType::Bool
+                if matches!(
+                    self,
+                    Self::ChatAutoResume | Self::AppWelcomeDone | Self::DevicesAgentsAllowed
+                ) =>
+            {
                 Value::Bool(false)
             }
             SettingType::Bool => Value::Bool(true),

@@ -172,7 +172,8 @@ xcrun simctl install booted target.noindex/package/dioxus-ios-sim/OpenThrottle.a
 ```
 
 To see the pairing flow in the simulator, launch the app with `OT_SOURCE=remote`, which overrides the
-source baked into the build.
+source baked into the build. Use a simulator with iOS 26 or older: iOS 27 stops an app built with its SDK that
+has no `UIScene` life cycle, which the app's window library does not have yet.
 
 A device build needs a signing identity and a provisioning profile:
 

@@ -56,14 +56,17 @@ pub fn PaneSwitch(view: ChangesView, terminal_open: bool, terminal_running: u32)
     let on_changes = view.pane.shows_changes();
     let on_browser = view.pane.shows_browser();
     let on_files = view.pane.shows_files();
-    let on_chat = !on_changes && !on_browser && !on_files;
+    let on_devices = view.pane.shows_devices();
+    let on_chat = !on_changes && !on_browser && !on_files && !on_devices;
     let split = view.pane.is_split();
-    // The split button puts the pane on show beside the chat: the browser or the files when they
-    // show, else the changes.
+    // The split button puts the pane on show beside the chat: the browser, the devices or the
+    // files when they show, else the changes.
     let side = if on_browser {
         SidePane::Browser
     } else if on_files {
         SidePane::Files
+    } else if on_devices {
+        SidePane::Devices
     } else {
         SidePane::Changes
     };
@@ -71,9 +74,11 @@ pub fn PaneSwitch(view: ChangesView, terminal_open: bool, terminal_running: u32)
         (true, SidePane::Changes) => "Show changes beside the chat",
         (true, SidePane::Browser) => "Show the browser beside the chat",
         (true, SidePane::Files) => "Show files beside the chat",
+        (true, SidePane::Devices) => "Show devices beside the chat",
         (false, SidePane::Changes) => "Widen the window to show changes beside the chat",
         (false, SidePane::Browser) => "Widen the window to show the browser beside the chat",
         (false, SidePane::Files) => "Widen the window to show files beside the chat",
+        (false, SidePane::Devices) => "Widen the window to show devices beside the chat",
     };
     let has_stat = view.additions > 0 || view.deletions > 0;
     rsx! {
@@ -112,6 +117,13 @@ pub fn PaneSwitch(view: ChangesView, terminal_open: bool, terminal_running: u32)
                     "data-tip": "Pages beside this thread",
                     onclick: move |_| changes(ChangesInput::SetPane { pane: ThreadPane::Browser }),
                     "Browser"
+                }
+                button {
+                    class: if on_devices { "seg selected" } else { "seg" },
+                    aria_pressed: "{on_devices}",
+                    "data-tip": "Simulators, emulators and phones beside this thread",
+                    onclick: move |_| changes(ChangesInput::SetPane { pane: ThreadPane::Devices }),
+                    "Devices"
                 }
                 button {
                     class: if terminal_open { "seg pressed" } else { "seg" },

@@ -49,6 +49,8 @@ const fn page_icon(page: SettingsPage) -> &'static str {
         // A plug: servers and skills plugged into the agents.
         SettingsPage::Mcp => "M9 3v5M15 3v5M7 8h10v3a5 5 0 0 1-10 0zM12 16v5",
         SettingsPage::Browser => crate::browser_pane::ICON_GLOBE,
+        // A phone in front of a tablet.
+        SettingsPage::Devices => "M4 4h12v3M4 4v14h6M12 9h8v12h-8zM15 18h2",
         // Two links of a chain.
         SettingsPage::ConnectedAgents => {
             "M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"
@@ -61,7 +63,7 @@ const fn page_icon(page: SettingsPage) -> &'static str {
         SettingsPage::Permissions => "M12 3l8 3v6c0 5-3.500 8-8 9c-4.500-1-8-4-8-9V6z",
         SettingsPage::ScheduledRuns => tab_icon(Tab::Scheduled),
         // A phone.
-        SettingsPage::Devices => "M7 2h10v20H7zM11 18h2",
+        SettingsPage::PairedDevices => "M7 2h10v20H7zM11 18h2",
         // A laptop beside a screen: another computer.
         SettingsPage::Machines => "M3 5h12v9H3zM1 18h16M17 9h4v10h-4z",
         // A disk: a stack of three plates.

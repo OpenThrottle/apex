@@ -52,7 +52,7 @@ How it works: [docs/browser.md](docs/browser.md).
 | Folder | Holds |
 | --- | --- |
 | `applications/` | Binaries: `daemon` (`otd`), `app` (`ot-app`), `mcp` (`ot-mcp`), `cli` (`ot`); `relay` (`ot-relay`, the Cloudflare Worker: its own wasm32 workspace, outside the native gate) |
-| `crates/` | Libraries: `domain`, `markdown`, `commander`, `charts`, `toast`, `file-drop`, `preview`, `schedule`, `guard`, `api`, `store`, `jobs`, `search`, `file-index`, `git`, `import`, `session-import`, `agents`, `textgen`, `loop`, `issues`, `chat`, `usage`, `oauth`, `power`, `terminal`, `ssh`, `relay-wire`, `webhook-wire`, `webhook`, `browser`, `cookie-import`, `update`, `service`, `client`, `app-core`, `ui`, `design-tokens`, `ffi` |
+| `crates/` | Libraries: `domain`, `markdown`, `commander`, `charts`, `toast`, `file-drop`, `preview`, `schedule`, `guard`, `api`, `store`, `jobs`, `search`, `file-index`, `git`, `import`, `session-import`, `agents`, `textgen`, `loop`, `issues`, `chat`, `usage`, `oauth`, `power`, `terminal`, `ssh`, `relay-wire`, `webhook-wire`, `webhook`, `browser`, `cookie-import`, `devices`, `update`, `service`, `client`, `app-core`, `ui`, `design-tokens`, `ffi` |
 | `databases/openthrottle/migrations/` | `sqlx` migrations |
 | `.openthrottle/` | What OpenThrottle reads from this repository: `ot-loop.json` (a loop's commands) and `browser.json` (the sites a loop run's browser may open); each counts only once the user approves it |
 | `native/` | Swift: the generated UniFFI bindings (`native/generated/`) and native app projects |
@@ -86,11 +86,12 @@ power ← service                    (wake the Mac for a scheduled run, keep it 
 permissions ← {service, loop, cli, daemon} (Screen Recording status in otd, read by running otd again; its fix text shared by the loop and `ot doctor`, plans 01a272da, 01a26879, 01a2b345)
 browser ← service                  (the dedicated browser profile: find a Chromium-family browser, own its one process, plan 01a25310)
 cookie-import ← service            (a one-time copy of sign-ins from the user's own browsers, plan 01a27bad)
+devices ← service                  (iOS Simulators, Android emulators and phones over simctl, emulator and adb, here and over SSH, plan 01a2a1bd)
 terminal ← service                 (a PTY shell with bounded scrollback for project actions, plan 69db36ec)
 webhook-wire ← service          (otd's relay client: register, long-poll, ack, re-register; `webhookRelay.*` RPC, plan 01a2a1b8)
 domain ← webhook ← service       (a delivery's signature check and its safe prompt, pure functions, plan 01a2a1b8)
 relay-wire ← webhook-wire       (the webhook relay's wire types, signed requests, sealed box and mailbox logic; the Worker in `applications/relay` is outside the native gate, docs/relay.md, plan 01a2a1b8)
-ssh ← {client, service}            (SSH hosts: the system ssh, a ControlMaster, a managed otd and a forward; the `ssh` route kind, plan 01a2a1cb)
+ssh ← {client, devices, service}   (SSH hosts: the system ssh, a ControlMaster, a managed otd and a forward; the `ssh` route kind, plan 01a2a1cb)
 design-tokens ← app-core           (token CSS for the sandboxed HTML surface, plan 01a2344c)
 git ← textgen                      (background titles, branch names, commit and PR text, plan 01a23a7f)
 file-drop ← {app-core, ui, chat}    (a dropped file judged by its bytes; `decode` for ui and for chat, which scales a large attachment, plans 01a26736, 01a29437)
@@ -131,6 +132,7 @@ cargo xtask check-tests                  # no crate has more than one top-level 
 cargo xtask affected --base origin/main  # changed files → crates to check
 cargo xtask validate-task --base <sha>   # one change's check: fmt, clippy + nextest on affected crates, matching drift checks
 cargo xtask app-icon [--check]           # compile AppIcon.icon into the committed AppIcon.compiled/ (macOS 26+ Mac); rerun after editing the .icon
+cargo xtask device-server                # compile the Android device server (ot-devices) into its committed .dex; needs a JDK and an Android SDK
 cargo xtask codegen [--check]            # UniFFI Swift bindings into native/generated/
 cargo xtask sqlx-prepare [--check]       # offline sqlx query data into .sqlx/ (no DATABASE_URL needed)
 cargo xtask swift-smoke                  # macOS: compile and run Swift against the bindings

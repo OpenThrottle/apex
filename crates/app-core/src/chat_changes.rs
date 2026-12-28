@@ -87,8 +87,8 @@ impl ChangesBaseChoice {
     }
 }
 
-/// What a thread shows under its header: the switch's Chat, Changes and Browser, or the chat with
-/// Changes or Browser beside it.
+/// What a thread shows under its header: the switch's Chat, Changes, Files, Browser and
+/// Devices, or the chat with one of the others beside it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ThreadPane {
     /// The transcript and the composer.
@@ -101,6 +101,9 @@ pub enum ThreadPane {
     /// The checkouts' files on their own: the tree, the viewer and the editor
     /// ([`crate::chat_files`], plan 01a29eaa).
     Files,
+    /// The simulators, emulators and phones opened beside the thread, on their own (plan 01a2a1bd,
+    /// [`crate::devices_pane`]).
+    Devices,
     /// `side` beside the chat (a wide window only; a narrow one shows `side` alone).
     Split { side: SidePane },
 }
@@ -112,6 +115,7 @@ pub enum SidePane {
     Changes,
     Browser,
     Files,
+    Devices,
 }
 
 impl SidePane {
@@ -122,6 +126,7 @@ impl SidePane {
             Self::Changes => ThreadPane::Changes,
             Self::Browser => ThreadPane::Browser,
             Self::Files => ThreadPane::Files,
+            Self::Devices => ThreadPane::Devices,
         }
     }
 
@@ -141,6 +146,7 @@ impl ThreadPane {
             Self::Changes => Some(SidePane::Changes),
             Self::Browser => Some(SidePane::Browser),
             Self::Files => Some(SidePane::Files),
+            Self::Devices => Some(SidePane::Devices),
             Self::Split { side } => Some(side),
         }
     }
@@ -167,6 +173,12 @@ impl ThreadPane {
     #[must_use]
     pub const fn shows_files(self) -> bool {
         matches!(self.side(), Some(SidePane::Files))
+    }
+
+    /// The devices show, alone or beside the chat.
+    #[must_use]
+    pub const fn shows_devices(self) -> bool {
+        matches!(self.side(), Some(SidePane::Devices))
     }
 
     #[must_use]
@@ -1192,7 +1204,9 @@ impl ChatChangesModel {
     /// changes there instead.
     const fn show(&mut self) {
         self.pane = match self.pane {
-            ThreadPane::Chat | ThreadPane::Browser | ThreadPane::Files => ThreadPane::Changes,
+            ThreadPane::Chat | ThreadPane::Browser | ThreadPane::Files | ThreadPane::Devices => {
+                ThreadPane::Changes
+            }
             ThreadPane::Split { .. } => SidePane::Changes.split(),
             ThreadPane::Changes => ThreadPane::Changes,
         };
@@ -3979,6 +3993,14 @@ mod tests {
         assert!(model.pane().shows_browser() && model.pane().shows_chat());
         input(&mut model, ChangesInput::SetOpen { open: true });
         assert_eq!(model.pane(), SidePane::Changes.split());
+
+        // So is the Devices pane.
+        for pane in [ThreadPane::Devices, SidePane::Devices.split()] {
+            input(&mut model, ChangesInput::SetPane { pane });
+            assert!(model.pane().shows_devices() && !model.view().open);
+            assert_eq!(model.pane().shows_chat(), pane.is_split());
+            assert_eq!(model.pane().narrow(), ThreadPane::Devices);
+        }
 
         // A thread not started has only its chat.
         let mut new = ChatChangesModel::new(None);

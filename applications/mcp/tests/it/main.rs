@@ -3,6 +3,7 @@
 #[path = "../../../../tests/support/bins.rs"]
 mod bins;
 mod browser;
+mod devices;
 mod http;
 mod machine;
 mod pr_sharing;

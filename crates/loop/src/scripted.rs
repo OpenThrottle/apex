@@ -13,6 +13,10 @@
 //! and keeps the server, and so the tabs, open for [`BROWSE_HOLD_SECS`] before the turn ends. otd learns the tab as the agent's, so a
 //! sandbox has an agent tab to watch with no agent CLI.
 //!
+//! **A devices turn** (plan 01a2a1bd). The prompt `scripted-devices <id> [<id>…]` does the same with
+//! `ot-mcp --devices` and its `device_open`, on a thread that may use devices: a sandbox with devices
+//! its agent opened.
+//!
 //! **A visual turn.** The prompt `scripted-visual` ends the turn with a finished `show_visual`
 //! call drawing [`VISUAL_HTML`], so a thread has a visual to attach.
 //!
@@ -72,6 +76,9 @@ pub const FIX_LINE: &str = "scripted fix for review";
 
 /// What a browsing turn's prompt starts with, before the address.
 pub(crate) const BROWSE_PREFIX: &str = "scripted-browse ";
+
+/// What a devices turn's prompt starts with, before the devices' ids.
+pub(crate) const DEVICES_PREFIX: &str = "scripted-devices ";
 
 /// What a visual turn's prompt is: the agent draws [`VISUAL_HTML`] with `show_visual`.
 pub(crate) const VISUAL_PROMPT: &str = "scripted-visual";
@@ -219,9 +226,9 @@ fn quoted(text: &str) -> String {
     format!("'{}'", text.replace('\'', "'\\''"))
 }
 
-/// The shell words that start the browser server of `request`, with its environment: `None` when
+/// The shell words that start the `ot-mcp` server of `request` with `flag`, with its environment: `None` when
 /// the turn was not given one.
-fn browser_server(request: &RunRequest) -> Option<String> {
+fn ot_server(request: &RunRequest, flag: &str) -> Option<String> {
     let mcp = request.mcp.as_ref()?;
     mcp.included.iter().find_map(|spec| {
         let spec = serde_json::to_value(spec).ok()?;
@@ -235,7 +242,7 @@ fn browser_server(request: &RunRequest) -> Option<String> {
             .iter()
             .filter_map(serde_json::Value::as_str)
             .collect();
-        if !args.contains(&"--browser") {
+        if !args.contains(&flag) {
             return None;
         }
         let mut words = vec!["env".to_owned()];
@@ -262,9 +269,9 @@ fn browser_server(request: &RunRequest) -> Option<String> {
     })
 }
 
-/// The shell of a browsing turn: `open` each of `urls` with the browser server, hold the tabs,
-/// then end.
-fn browse(server: &str, urls: &[&str]) -> String {
+/// The shell of a turn that opens things over MCP: call `server`'s `tool` with each of `values` as its
+/// `argument`, hold what it opened, then end.
+fn open_each(server: &str, tool: &str, argument: &str, values: &[&str]) -> String {
     let message = |value: serde_json::Value| quoted(&value.to_string());
     let initialize = message(serde_json::json!({
         "jsonrpc": "2.0", "id": 1, "method": "initialize",
@@ -277,13 +284,13 @@ fn browse(server: &str, urls: &[&str]) -> String {
     let initialized = message(serde_json::json!({
         "jsonrpc": "2.0", "method": "notifications/initialized"
     }));
-    let open: Vec<String> = urls
+    let open: Vec<String> = values
         .iter()
         .zip(2_u32..)
-        .map(|(url, id)| {
+        .map(|(value, id)| {
             message(serde_json::json!({
                 "jsonrpc": "2.0", "id": id, "method": "tools/call",
-                "params": { "name": "open", "arguments": { "url": url } }
+                "params": { "name": tool, "arguments": { argument: value } }
             }))
         })
         .collect();
@@ -405,12 +412,26 @@ impl AgentDriver for ScriptedDriver {
             });
         }
         if let Some(urls) = request.prompt.trim().strip_prefix(BROWSE_PREFIX.trim_end()) {
-            let server = browser_server(request)
+            let server = ot_server(request, "--browser")
                 .ok_or("a scripted browsing turn needs the thread's browser on")?;
             let urls: Vec<&str> = urls.split_whitespace().collect();
             return Ok(CommandSpec {
                 program: "/bin/sh".into(),
-                args: vec!["-c".into(), browse(&server, &urls).into()],
+                args: vec!["-c".into(), open_each(&server, "open", "url", &urls).into()],
+                cwd: request.cwd.clone(),
+                env: Vec::new(),
+            });
+        }
+        if let Some(ids) = request.prompt.trim().strip_prefix(DEVICES_PREFIX) {
+            let server = ot_server(request, "--devices")
+                .ok_or("a scripted devices turn needs the thread's devices on")?;
+            let ids: Vec<&str> = ids.split_whitespace().collect();
+            return Ok(CommandSpec {
+                program: "/bin/sh".into(),
+                args: vec![
+                    "-c".into(),
+                    open_each(&server, "device_open", "device", &ids).into(),
+                ],
                 cwd: request.cwd.clone(),
                 env: Vec::new(),
             });

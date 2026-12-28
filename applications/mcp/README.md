@@ -151,6 +151,15 @@ with `BlockedByClient` when the host is not on the list, while subframes and all
 that tab says which host was refused. With an empty list no `Fetch` is enabled. A site entry allows the host and its
 subdomains.
 
+## The devices server (plan 01a2a1bd)
+
+`ot-mcp --devices` serves only the device tools: `device_list`, `device_open`, `device_screenshot`, `device_inspect`,
+`device_tap`, `device_swipe`, `device_type`, `device_press`, `device_rotate`, `device_install`, `device_launch` and
+`device_close`. Each is one call of `otd`'s `devices.agent.list` or `devices.agent.act`; it never runs `simctl` or `adb`. What a
+device shows is wrapped as untrusted, with a reminder that follows. `otd` offers it as the `devices` instance, with the turn's grant in
+`OT_DEVICES_GRANT`, while Settings › Devices › Agents can use devices and the thread's Devices switch are both on. A loop
+run never has it. `ot device` is the same for agents that take no MCP servers ([docs/devices.md](../../docs/devices.md)).
+
 ## Toolsets
 
 The tools are grouped into a core that is always on and nine optional toolsets (plan 01a28f12). Every

@@ -5,7 +5,11 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use ot_agents::Steer;
-use ot_agents::mcp::{BROWSER_SYSTEM_PROMPT, McpContext, PreparedMcp};
+use ot_agents::device_grant::DeviceGrant;
+use ot_agents::mcp::{
+    BROWSER_SYSTEM_PROMPT, DEVICES_MCP_NAME, DEVICES_SYSTEM_PROMPT, DevicesMcp, McpContext,
+    PreparedMcp,
+};
 use ot_agents::process::{self, Input, RunError};
 use ot_agents::{
     AccountResolver, AgentDriver, AgentEvent, Drivers, Outcome, PermissionDecision, PermissionMode,
@@ -539,9 +543,15 @@ impl ChatRunner {
         // The thread's browser grant, kept until the turn ends: it names the chat the browser
         // server's tabs are reported under (plan 01a27bad), and dropping it ends that.
         let mut browser_grant = None;
+        // What the agent reaches the machine's devices with, when the thread may and the setting
+        // allows it (plan 01a2a1bd). Dropping the grant at the turn's end ends that too.
+        let devices = self.devices(&started, &chat).await;
         let mcp = if driver.capabilities().mcp {
+            let extra = devices
+                .as_ref()
+                .map(|(devices, grant)| devices.instance_for(grant));
             let mcp = self
-                .mcp(&started, &chat, repository_id, &mut browser_grant)
+                .mcp(&started, &chat, repository_id, &mut browser_grant, extra)
                 .await;
             request.mcp = Some(mcp.resolution.clone());
             mcp
@@ -593,6 +603,21 @@ impl ChatRunner {
                 request.append_system_prompt.take(),
                 Some(BROWSER_SYSTEM_PROMPT.to_owned()),
             );
+        }
+        if let Some((devices, _)) = &devices {
+            let served = mcp
+                .resolution
+                .included
+                .iter()
+                .any(|server| server.name.as_str() == DEVICES_MCP_NAME);
+            // A driver that takes no MCP servers has the same in `ot device`.
+            let prompt = if served {
+                DEVICES_SYSTEM_PROMPT.to_owned()
+            } else {
+                devices.cli_system_prompt()
+            };
+            request.append_system_prompt =
+                join_system_prompts(request.append_system_prompt.take(), Some(prompt));
         }
         request.hidden_skills = self
             .hidden_skills(&started, repository_id, driver.capabilities())
@@ -710,6 +735,11 @@ impl ChatRunner {
                     crate::CHAT_TURN_ID_ENV.into(),
                     started.id.to_string().into(),
                 ));
+                // For `ot device`, which any agent may run in its shell.
+                if let Some((_, grant)) = &devices {
+                    spec.env
+                        .push((ot_api::DEVICES_GRANT_ENV.into(), grant.token().into()));
+                }
                 Ok(spec)
             });
             // Its files are removed when the attempt's run is over.
@@ -1422,10 +1452,30 @@ impl ChatRunner {
         }
     }
 
+    /// How this turn's agent reaches devices, and its grant: only when the user lets agents use them
+    /// at all, and this thread's.
+    async fn devices(&self, turn: &ChatTurn, chat: &Chat) -> Option<(&DevicesMcp, DeviceGrant)> {
+        if !chat.devices {
+            return None;
+        }
+        let allowed = self
+            .store
+            .get_setting(SettingsScope::Global, SettingKey::DevicesAgentsAllowed)
+            .await;
+        match allowed {
+            Ok(Some(serde_json::Value::Bool(true))) => self.config.mcp.devices_for_chat(chat.id),
+            Ok(_) => None,
+            Err(err) => {
+                tracing::warn!(%err, turn = %turn.id, "could not read whether agents may use devices");
+                None
+            }
+        }
+    }
+
     /// The MCP servers the turn gets (OT plan c95247a4): its first target's repository's set, or
     /// the global set when the target is not a registered repository's. A server that cannot be
     /// set up is left out with a warning in the chat; the turn goes on. The browser server is added
-    /// when the chat has the browser on, and only then.
+    /// when the chat has the browser on, and only then. `devices` is the devices server, when it may.
     ///
     /// The built-in `ot-mcp` serves the chat's toolsets (plan 01a28f12): every set in a thread or
     /// a scheduled run's chat, the core only in a delegated chat unless its parent gave it more.
@@ -1435,6 +1485,7 @@ impl ChatRunner {
         chat: &Chat,
         repository_id: Option<RepositoryId>,
         browser_grant: &mut Option<ot_agents::browser_grant::BrowserGrant>,
+        devices: Option<ot_api::domain::McpInstance>,
     ) -> PreparedMcp {
         let browser = chat.browser;
         let toolsets = self.mcp_toolsets(turn, chat).await;
@@ -1465,6 +1516,7 @@ impl ChatRunner {
                         None => instances.extend(self.config.mcp.browser_instance()),
                     }
                 }
+                instances.extend(devices);
                 instances
             }
             Err(err) => {

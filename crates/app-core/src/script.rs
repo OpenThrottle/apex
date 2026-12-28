@@ -45,8 +45,8 @@
 //! threads' messages from the Threads filter (its Messages mode); `searcharchived` the Search tab's Include archived switch and
 //! `searchunarchive:<n>` its nth Unarchive; `agent:<id>` picks that agent for the open thread's composer (a switch, on a started thread);
 //! `viewsheet` taps a narrow list toolbar's View button and `viewrow:<n>` its sheet's nth row;
-//! `pane:<chat|changes|browser|split|browsersplit>` shows that under the open thread's header (a
-//! split puts the changes, or the browser, beside the chat), and `browseropen:<url>` opens the
+//! `pane:<chat|changes|browser|devices|split|browsersplit|devicessplit>` shows that under the open thread's header (a
+//! split puts the changes, the browser or the devices beside the chat), and `browseropen:<url>` opens the
 //! address in a new tab of its Browser pane (plan 01a27bad; the address cannot hold a comma), or
 //! of the Browser page on screen. `browserpage` opens a new standalone Browser page in a window
 //! tab of its own (as ⌘K's New browser tab), and `browserpage:<url>` one with that address in it.
@@ -144,11 +144,17 @@
 //! `maximizekey` ⌥⌘E on the page, as the keys do (plan 01a29ab9). `browsertabmenu:<n>` right-clicks the nth tab of the
 //! Browser pane or page on screen, for its menu (Open in the other browser, Copy Address, Close
 //! Tab). `settingspage:<n>` opens the nth page of Settings
-//! (7 is MCP & Skills, 15 Threads). `usagelimit:<resumenow|resumeat|snooze|cancel>` presses that
+//! (8 is MCP & Skills, 17 Threads). `usagelimit:<resumenow|resumeat|snooze|cancel>` presses that
 //! button of the usage-limit card on screen, and `autoresume` the Settings › Threads switch.
+//! `agentsusedevices` presses Settings › Devices' Agents can use devices switch and `checkdevices` its Check again; `devicesource:<host>` writes in its Machine over SSH field, `devicesourcetest` and `devicesourceadd` press the buttons under it, and `devicesourceremove:<n>` the nth machine's Remove; `checkdeviceversions` presses its Check versions and `updatedevicehelper:<n>` the nth Update now or Install now.
+//! `threaddevices` presses the message box's Devices switch.
+//! In a thread's Devices pane, `devicepick:<n>` presses the nth row of its list, `devicenew` the strip's +, `devicetab:<n>` and `deviceclose:<n>` its nth tab and that tab's cross, and `deviceconnect` the button beside its message;
+//! `devicedrag:<x>x<y>-<x>x<y>` drags across the area the screen is in, in percent of it, and `devicetype:<characters>` types that many characters on the device. `devicetool:<name>` presses a button of the device toolbar (`home`, `back`, `recents`, `rotateLeft`, `rotateRight`, `fold`, `unfold`, `threeD`, `tools`, `float`, `powerOff`) and `devicepoweroff:<yes|no>` answers the question Power off asks.
+//! `devicefloat:<dock|close|collapse|control|drag|corner:<corner>>` acts on the device floating over the chat (`control` presses Take control or Hand back, `drag` drags it across to the right), and `devicebutton` presses the button above a narrow window's composer.
+//! In its Tools drawer, `deviceswitch:<setting>` presses a setting's switch (`darkMode`, `increaseContrast`, `layoutBounds`, `showTouches`, `voiceOver`, `wifi`, `mobileData`, `airplaneMode`) and `devicechoose:<textSize|orientation>=<value>` picks from its list; `deviceinspect` presses Inspect app and `deviceelement:<n>` the nth row of the tree; `deviceplace:<n>` presses the nth place of Mock location, `devicepermission:<n>=<grant|revoke|reset>` a button of the nth app permission, and `devicepush` Send push.
 //! `openrepo` opens the first listed repository's page and `newthreadin` starts a new thread in the repository on show (plan 01a2a1cb, R12); `pickhost:<n>` presses the nth entry of the new thread page's host picker (1 is Auto) and `hostweight:<up|down>:<n>` the nth Hosts row's + or −. `renameenvironment:<name>` renames the computer as the Name field does, and
-//! `favoriteenvironment` presses its Pin button. `environmentall`, `environmentpick:<n>` and `environmentstar:<n>` press the sidebar switcher's All, nth environment and nth star (plan 01a2a1cb, R12). `linkmachine:<name>=<pairing code>`, `renamemachine:<name>=<new>` and `unlinkmachine:<name>` do what Settings › Machines' Link, Name field and Remove do; `testssh:<host>` presses Add SSH host's Test connection. `pairaccess:<n>` picks the nth of Settings › Devices' New device access choices (1 Read-only,
-//! 2 Standard, 3 Full). `approverequest:<n>` presses Approve on the nth "wants access" card of Settings › Devices. `forwardport:<port>` forwards that port of the host to this device (Settings › Devices › Ports, a remote client), `forwardstop:<n>` stops the nth forward listed. `testconnection` presses Settings › Devices' Test connection (a remote client). `phoneaccess` presses the Phone access row's button (turn it on or off). `relay` presses the relay row's button in "Reach this Mac from anywhere".
+//! `favoriteenvironment` presses its Pin button. `environmentall`, `environmentpick:<n>` and `environmentstar:<n>` press the sidebar switcher's All, nth environment and nth star (plan 01a2a1cb, R12). `linkmachine:<name>=<pairing code>`, `renamemachine:<name>=<new>` and `unlinkmachine:<name>` do what Settings › Machines' Link, Name field and Remove do; `testssh:<host>` presses Add SSH host's Test connection. `pairaccess:<n>` picks the nth of Settings › Paired devices' New device access choices (1 Read-only,
+//! 2 Standard, 3 Full). `approverequest:<n>` presses Approve on the nth "wants access" card of Settings › Paired devices. `forwardport:<port>` forwards that port of the host to this device (Settings › Paired devices › Ports, a remote client), `forwardstop:<n>` stops the nth forward listed. `testconnection` presses Settings › Paired devices' Test connection (a remote client). `phoneaccess` presses the Phone access row's button (turn it on or off). `relay` presses the relay row's button in "Reach this Mac from anywhere".
 //!
 //! A review round trip on the task screen's Changes tab (plan 01a26736), with the same intents
 //! the buttons send: `comment:<file>:<line>:<text>` opens that file's diff, picks the line with
@@ -666,12 +672,12 @@ enum Step {
     PlanTab(PlanTab),
     /// Send this from the plan chat dock's composer, as Return there does.
     DockSend(String),
-    /// Settings › Devices: this name typed into This computer's Name and committed.
+    /// Settings › Paired devices: this name typed into This computer's Name and committed.
     RenameEnvironment(String),
-    /// Settings › Devices › Ports: forward this port of the host, as typing it and pressing
+    /// Settings › Paired devices › Ports: forward this port of the host, as typing it and pressing
     /// Forward does.
     ForwardPort(String),
-    /// Settings › Devices › Ports: press Stop on the nth forward listed.
+    /// Settings › Paired devices › Ports: press Stop on the nth forward listed.
     StopForward(usize),
     /// Settings › Machines: link a machine as `name` by this pairing code, as Link does.
     LinkMachine {
@@ -687,6 +693,8 @@ enum Step {
     UnlinkMachine(String),
     /// Settings › Machines › Add SSH host: Test connection on this host.
     TestSshHost(String),
+    /// Settings › Devices › Add source: this host in the Machine over SSH field.
+    DeviceSource(String),
     /// Hand the open thread's first queued message to its running turn, as `chat.steer` does.
     SteerQueued,
     Task(usize),
@@ -1165,14 +1173,186 @@ fn expand(raw: &str, shot_dir: &std::path::Path) -> Result<Vec<(String, Step)>, 
                 "browsersplit" => SidePane::Browser.split(),
                 "files" => ThreadPane::Files,
                 "filessplit" => SidePane::Files.split(),
+                "devices" => ThreadPane::Devices,
+                "devicessplit" => SidePane::Devices.split(),
                 _ => {
                     return Err(format!(
-                        "`{raw}`: show chat, changes, browser, split, browsersplit, files or filessplit"
+                        "`{raw}`: show chat, changes, browser, split, browsersplit, files, filessplit, devices or devicessplit"
                     ));
                 }
             };
             one(Step::Pane(pane))
         }
+        "devicepick" | "devicetab" | "deviceclose" => match arg.parse::<usize>() {
+            Ok(n) if n > 0 => {
+                let selector = match verb {
+                    "devicepick" => ".dp-row",
+                    "devicetab" => ".devices-pane .bp-tab",
+                    _ => ".devices-pane .bp-tab-close",
+                };
+                one(Step::Gesture(selector.to_owned(), n, Gesture::Click))
+            }
+            _ => Err(format!("`{raw}`: give a number from 1")),
+        },
+        "devicenew" => one(Step::Gesture(
+            ".devices-pane .bp-new".to_owned(),
+            1,
+            Gesture::Click,
+        )),
+        "deviceconnect" => one(Step::Gesture(
+            ".dp-stage .btn".to_owned(),
+            1,
+            Gesture::Click,
+        )),
+        "devicetool" => {
+            use crate::devices_pane::DeviceTool;
+            match DeviceTool::ALL.into_iter().find(|tool| tool.name() == arg) {
+                Some(tool) => one(Step::Gesture(
+                    format!(".dp-tool[data-tool={}]", tool.name()),
+                    1,
+                    Gesture::Click,
+                )),
+                None => Err(format!("`{raw}`: there is no such device button")),
+            }
+        }
+        "devicepoweroff" => match arg {
+            "yes" => one(Step::Gesture(
+                ".dp-confirm .danger".to_owned(),
+                1,
+                Gesture::Click,
+            )),
+            "no" => one(Step::Gesture(
+                ".dp-confirm .btn:not(.danger)".to_owned(),
+                1,
+                Gesture::Click,
+            )),
+            _ => Err(format!("`{raw}`: say yes or no")),
+        },
+        "deviceswitch" if !arg.is_empty() && arg.chars().all(|c| c.is_ascii_alphabetic()) => {
+            one(Step::Gesture(
+                format!(".dp-control[data-control={arg}] .ws-switch"),
+                1,
+                Gesture::Click,
+            ))
+        }
+        "devicefloat" => {
+            use crate::agent_preview::PreviewCorner;
+            use crate::devices_pane::{DeviceFloatInput, DevicesPaneInput};
+            let press = |class: &str| {
+                let selector = format!(".agent-preview.device {class}");
+                one(Step::Gesture(selector, 1, Gesture::Click))
+            };
+            match arg.split_once(':').unwrap_or((arg, "")) {
+                ("dock", "") => press(".ap-dock"),
+                ("close", "") => press(".ap-close"),
+                ("collapse", "") => press(".ap-collapse"),
+                ("control", "") => press(".ap-control"),
+                ("drag", "") => one(Step::Gesture(
+                    ".agent-preview.device .ap-titles".to_owned(),
+                    1,
+                    Gesture::MouseDrag {
+                        from: (20, 50),
+                        to: (250, 50),
+                    },
+                )),
+                ("corner", name) => {
+                    let mut corners = PreviewCorner::ALL.into_iter();
+                    let corner = corners
+                        .find(|corner| corner.as_str() == name)
+                        .ok_or_else(|| format!("`{raw}`: a corner such as top-left"))?;
+                    one(Step::Model(vec![crate::app::Intent::DevicesPane {
+                        chat_id: None,
+                        input: DevicesPaneInput::Float {
+                            input: DeviceFloatInput::MoveTo { corner },
+                        },
+                    }]))
+                }
+                _ => Err(format!(
+                    "`{raw}`: dock, close, collapse, control, drag or corner:<corner>"
+                )),
+            }
+        }
+        "devicebutton" => one(Step::Gesture(
+            ".device-button".to_owned(),
+            1,
+            Gesture::Click,
+        )),
+        // The model's step: a native list cannot be opened by a script.
+        "devicechoose" => {
+            use crate::devices_pane::{DeviceDrawerInput, DevicesPaneInput, HostDeviceSetting};
+            let (setting, choice) = match arg.split_once('=') {
+                Some(("textSize", choice)) => (HostDeviceSetting::TextSize, choice),
+                Some(("orientation", choice)) => (HostDeviceSetting::Orientation, choice),
+                _ => return Err(format!("`{raw}`: give textSize or orientation, = and a value")),
+            };
+            one(Step::Model(vec![crate::app::Intent::DevicesPane {
+                chat_id: None,
+                input: DevicesPaneInput::Drawer {
+                    input: DeviceDrawerInput::Choose {
+                        setting,
+                        choice: choice.to_owned(),
+                    },
+                },
+            }]))
+        }
+        "deviceinspect" => one(Step::Gesture(
+            ".dp-inspect".to_owned(),
+            1,
+            Gesture::Click,
+        )),
+        "devicepush" => one(Step::Gesture(
+            ".dp-push .btn".to_owned(),
+            1,
+            Gesture::Click,
+        )),
+        "deviceelement" | "deviceplace" => match arg.parse::<usize>() {
+            Ok(n) if n > 0 => {
+                let selector = if verb == "deviceelement" {
+                    ".dp-element"
+                } else {
+                    ".dp-preset"
+                };
+                one(Step::Gesture(selector.to_owned(), n, Gesture::Click))
+            }
+            _ => Err(format!("`{raw}`: give a number from 1")),
+        },
+        "devicepermission" => {
+            let (n, access) = arg.split_once('=').unwrap_or_default();
+            match n.parse::<usize>() {
+                Ok(n) if n > 0 && matches!(access, "grant" | "revoke" | "reset") => {
+                    one(Step::Gesture(
+                        format!(".dp-permission [data-access={access}]"),
+                        n,
+                        Gesture::Click,
+                    ))
+                }
+                _ => Err(format!("`{raw}`: give a number from 1, = and grant, revoke or reset")),
+            }
+        }
+        // `devicedrag:<x>x<y>-<x>x<y>`, in percent of the area the screen is drawn in, once it is.
+        "devicedrag" => {
+            let point = |part: &str| {
+                let (x, y) = part.split_once('x')?;
+                Some((x.parse::<u8>().ok()?, y.parse::<u8>().ok()?))
+            };
+            let (from, to) = arg
+                .split_once('-')
+                .and_then(|(from, to)| Some((point(from)?, point(to)?)))
+                .ok_or_else(|| format!("devicedrag wants <x>x<y>-<x>x<y>, not {arg:?}"))?;
+            one(Step::Gesture(
+                ".dp-view:has(.dp-screen)".to_owned(),
+                1,
+                Gesture::Drag { from, to },
+            ))
+        }
+        "devicetype" => match arg.parse::<u32>() {
+            Ok(chars) if chars > 0 => one(Step::Gesture(
+                ".dp-view:has(.dp-screen) .bp-keys".to_owned(),
+                1,
+                Gesture::Fill { chars },
+            )),
+            _ => Err(format!("`{raw}`: give a number from 1")),
+        },
         "browseropen" if !arg.is_empty() => one(Step::BrowserOpen(arg.to_owned())),
         "browserpage" => one(Step::BrowserPage((!arg.is_empty()).then(|| arg.to_owned()))),
         "openedlink" if !arg.is_empty() => one(Step::OpenedLink(arg.to_owned())),
@@ -2318,7 +2498,7 @@ fn expand(raw: &str, shot_dir: &std::path::Path) -> Result<Vec<(String, Step)>, 
                 Gesture::Click,
             )),
             _ => Err(format!(
-                "`{raw}`: press Approve on the nth \"wants access\" card in Settings › Devices"
+                "`{raw}`: press Approve on the nth \"wants access\" card in Settings › Paired devices"
             )),
         },
         "testconnection" => one(Step::Gesture(
@@ -2383,6 +2563,34 @@ fn expand(raw: &str, shot_dir: &std::path::Path) -> Result<Vec<(String, Step)>, 
                 Gesture::Click,
             ))
         }
+        "agentsusedevices" => one(Step::Gesture(
+            "[data-row=devices-agents] .ws-switch".to_owned(),
+            1,
+            Gesture::Click,
+        )),
+        "threaddevices" => one(Step::Gesture(
+            ".composer [data-switch=devices]".to_owned(),
+            1,
+            Gesture::Click,
+        )),
+        "checkdevices" => one(Step::Gesture(
+            "[data-setting=setting-device-tools] .ws-section-action button".to_owned(),
+            1,
+            Gesture::Click,
+        )),
+        "checkdeviceversions" => one(Step::Gesture(
+            "[data-setting=setting-versions] .ws-section-action button".to_owned(),
+            1,
+            Gesture::Click,
+        )),
+        "updatedevicehelper" => match arg.parse::<usize>() {
+            Ok(n) if n > 0 => one(Step::Gesture(
+                "[data-setting=setting-versions] [data-helper] button".to_owned(),
+                n,
+                Gesture::Click,
+            )),
+            _ => Err(format!("`{raw}`: give a number from 1")),
+        },
         "autoresume" => one(Step::Gesture(
             "[data-row=threads-auto-resume] .ws-switch".to_owned(),
             1,
@@ -2463,6 +2671,20 @@ fn expand(raw: &str, shot_dir: &std::path::Path) -> Result<Vec<(String, Step)>, 
             _ => Err(format!("`{raw}`: use renamemachine:<name>=<new name>")),
         },
         "unlinkmachine" if !arg.is_empty() => one(Step::UnlinkMachine(arg.to_owned())),
+        "devicesource" if !arg.is_empty() => one(Step::DeviceSource(arg.to_owned())),
+        "devicesourcetest" | "devicesourceadd" => one(Step::Gesture(
+            "[data-row=device-source-actions] button".to_owned(),
+            if verb == "devicesourcetest" { 1 } else { 2 },
+            Gesture::Click,
+        )),
+        "devicesourceremove" => match arg.parse::<usize>() {
+            Ok(n) if n > 0 => one(Step::Gesture(
+                "[data-setting=setting-other-machines] button:last-child".to_owned(),
+                n,
+                Gesture::Click,
+            )),
+            _ => Err(format!("`{raw}`: give a number from 1")),
+        },
         "testssh" if !arg.is_empty() => one(Step::TestSshHost(arg.to_owned())),
         "environmentall" => one(Step::Gesture(
             "[data-row=environment-all]".to_owned(),
@@ -2983,15 +3205,10 @@ fn agent_preview_step(raw: &str, arg: &str) -> Result<AgentPreviewStep, String> 
         ("take", "") => AgentPreviewStep::Take,
         ("handback", "") => AgentPreviewStep::HandBack,
         ("corner", corner) => AgentPreviewStep::Corner(
-            [
-                PreviewCorner::TopLeft,
-                PreviewCorner::TopRight,
-                PreviewCorner::BottomLeft,
-                PreviewCorner::BottomRight,
-            ]
-            .into_iter()
-            .find(|c| c.as_str() == corner)
-            .ok_or_else(|| format!("`{raw}`: a corner such as top-left"))?,
+            PreviewCorner::ALL
+                .into_iter()
+                .find(|c| c.as_str() == corner)
+                .ok_or_else(|| format!("`{raw}`: a corner such as top-left"))?,
         ),
         ("select", n) => match n.parse::<usize>() {
             Ok(n) if n > 0 => AgentPreviewStep::Select(n),
@@ -4545,6 +4762,24 @@ impl Step {
                     None,
                 )
             }
+            Self::DeviceSource(target) => {
+                use crate::devices_settings::{DeviceSourcesInput, DevicesSettingsInput};
+                let ScreenView::Settings { view } = &view.screen else {
+                    return not_yet("Settings is not on screen");
+                };
+                if !view.host_devices.sources.can_manage {
+                    return not_yet("Other machines cannot be changed");
+                }
+                let text = target.clone();
+                Act::Send(
+                    vec![Intent::DevicesSettings {
+                        input: DevicesSettingsInput::Sources {
+                            input: DeviceSourcesInput::TargetChanged { text },
+                        },
+                    }],
+                    None,
+                )
+            }
             Self::UnlinkMachine(name) => {
                 let ScreenView::Settings { view } = &view.screen else {
                     return not_yet("Settings is not on screen");
@@ -5340,6 +5575,148 @@ mod tests {
                 &Step::BrowserPage(Some("http://127.0.0.1:8000/".to_owned())),
             ]
         );
+    }
+
+    #[test]
+    fn device_source_steps_fill_and_press_the_form() {
+        let script =
+            "devicesource:me@studio:22,devicesourcetest,devicesourceadd,devicesourceremove:2";
+        let script = Script::parse(script).unwrap_or_else(|err| panic!("{err}"));
+        let click = |selector: &str, n| Step::Gesture(selector.to_owned(), n, Gesture::Click);
+        let steps: Vec<Step> = script.steps.into_iter().map(|(_, step)| step).collect();
+        let buttons = "[data-row=device-source-actions] button";
+        assert_eq!(
+            steps,
+            [
+                Step::DeviceSource("me@studio:22".to_owned()),
+                click(buttons, 1),
+                click(buttons, 2),
+                click("[data-setting=setting-other-machines] button:last-child", 2),
+            ]
+        );
+        for bad in ["devicesource", "devicesourceremove", "devicesourceremove:0"] {
+            assert!(Script::parse(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn device_version_steps_press_check_and_update() {
+        let script = Script::parse("checkdeviceversions,updatedevicehelper:2")
+            .unwrap_or_else(|err| panic!("{err}"));
+        let click = |selector: &str, n| Step::Gesture(selector.to_owned(), n, Gesture::Click);
+        let steps: Vec<Step> = script.steps.into_iter().map(|(_, step)| step).collect();
+        let section = "[data-setting=setting-versions]";
+        assert_eq!(
+            steps,
+            [
+                click(&format!("{section} .ws-section-action button"), 1),
+                click(&format!("{section} [data-helper] button"), 2),
+            ]
+        );
+        assert!(Script::parse("updatedevicehelper:0").is_err());
+    }
+
+    #[test]
+    fn device_toolbar_steps_press_its_buttons() {
+        let script = Script::parse("devicetool:rotateLeft,devicepoweroff:yes,devicepoweroff:no")
+            .unwrap_or_else(|err| panic!("{err}"));
+        let click = |selector: &str| Step::Gesture(selector.to_owned(), 1, Gesture::Click);
+        let steps: Vec<Step> = script.steps.into_iter().map(|(_, step)| step).collect();
+        assert_eq!(
+            steps,
+            [
+                click(".dp-tool[data-tool=rotateLeft]"),
+                click(".dp-confirm .danger"),
+                click(".dp-confirm .btn:not(.danger)"),
+            ]
+        );
+    }
+
+    #[test]
+    fn floating_device_steps_press_its_buttons() {
+        let script =
+            "devicefloat:dock,devicefloat:control,devicebutton,devicefloat:corner:top-left";
+        let script = Script::parse(script).unwrap_or_else(|err| panic!("{err}"));
+        let click = |selector: &str| Step::Gesture(selector.to_owned(), 1, Gesture::Click);
+        let steps: Vec<Step> = script.steps.into_iter().map(|(_, step)| step).collect();
+        assert_eq!(
+            steps[..3],
+            [
+                click(".agent-preview.device .ap-dock"),
+                click(".agent-preview.device .ap-control"),
+                click(".device-button"),
+            ]
+        );
+        assert!(matches!(steps[3], Step::Model(_)));
+        for bad in ["devicefloat", "devicefloat:up", "devicefloat:corner:middle"] {
+            assert!(Script::parse(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn device_drawer_steps_use_the_tools() {
+        let script = Script::parse(
+            "deviceswitch:darkMode,deviceinspect,deviceelement:4,deviceplace:2,\
+             devicepermission:3=revoke,devicepush",
+        )
+        .unwrap_or_else(|err| panic!("{err}"));
+        let click = |selector: &str, n| Step::Gesture(selector.to_owned(), n, Gesture::Click);
+        let steps: Vec<Step> = script.steps.into_iter().map(|(_, step)| step).collect();
+        assert_eq!(
+            steps,
+            [
+                click(".dp-control[data-control=darkMode] .ws-switch", 1),
+                click(".dp-inspect", 1),
+                click(".dp-element", 4),
+                click(".dp-preset", 2),
+                click(".dp-permission [data-access=revoke]", 3),
+                click(".dp-push .btn", 1),
+            ]
+        );
+        assert!(Script::parse("devicechoose:textSize=extra-large").is_ok());
+        for bad in [
+            "deviceswitch",
+            "deviceswitch:a]b",
+            "devicechoose:wifi=on",
+            "deviceelement:0",
+            "devicepermission:1=allow",
+        ] {
+            assert!(Script::parse(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn device_steps_drive_the_devices_pane() {
+        use crate::chat_changes::{SidePane, ThreadPane};
+        let script = Script::parse(
+            "pane:devices,pane:devicessplit,devicepick:2,devicedrag:50x70-50x30,devicetype:5",
+        )
+        .unwrap_or_else(|err| panic!("{err}"));
+        let steps: Vec<&Step> = script.steps.iter().map(|(_, step)| step).collect();
+        let screen = ".dp-view:has(.dp-screen)";
+        let drag = Gesture::Drag {
+            from: (50, 70),
+            to: (50, 30),
+        };
+        assert_eq!(
+            steps,
+            [
+                &Step::Pane(ThreadPane::Devices),
+                &Step::Pane(SidePane::Devices.split()),
+                &Step::Gesture(".dp-row".to_owned(), 2, Gesture::Click),
+                &Step::Gesture(screen.to_owned(), 1, drag),
+                &Step::Gesture(format!("{screen} .bp-keys"), 1, Gesture::Fill { chars: 5 }),
+            ]
+        );
+        for bad in [
+            "devicepick:0",
+            "devicedrag:1x1",
+            "devicetype",
+            "devicetool:siri",
+            "devicepoweroff",
+        ] {
+            assert!(Script::parse(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

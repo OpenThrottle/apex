@@ -112,6 +112,8 @@ pub mod conversation;
 pub mod default_browser;
 pub mod detail;
 pub mod dev_servers;
+pub mod devices_pane;
+pub mod devices_settings;
 pub mod dictation;
 pub mod dictation_model;
 pub mod dictation_settings;
@@ -318,11 +320,11 @@ pub use commander_prefs::CommanderPrefs;
 pub use common::{Clock, OFFLINE_REASON, Tone, conflict_message};
 pub use composer::{
     AccessChoiceView, AccessShieldView, BrowserProfileChoiceView, BrowserProfilePickerView,
-    BrowserToggleView, ChoiceView, ComposerStyle, ComposerView, FileMentionKind, FileMentionView,
-    LinkPullTone, LinkPullView, LinkedThreads, MarkColorView, MarkPointer, MarkTextView, MarkTool,
-    MarkupInput, MarkupView, MentionKey, MentionSection, MentionThread, ModelChipView,
-    PromptLengthView, RecallSource, RecalledPromptView, SkillInsertView, StashRowView,
-    TargetChoiceView, TargetGroupView, WorktreePickerView, WorktreeRepositoryView,
+    BrowserToggleView, ChoiceView, ComposerStyle, ComposerView, DevicesToggleView, FileMentionKind,
+    FileMentionView, LinkPullTone, LinkPullView, LinkedThreads, MarkColorView, MarkPointer,
+    MarkTextView, MarkTool, MarkupInput, MarkupView, MentionKey, MentionSection, MentionThread,
+    ModelChipView, PromptLengthView, RecallSource, RecalledPromptView, SkillInsertView,
+    StashRowView, TargetChoiceView, TargetGroupView, WorktreePickerView, WorktreeRepositoryView,
 };
 pub use composer_editor::{
     EditorEdit, EditorKey, EditorRun, EditorStyle, KeyOutcome, MentionToken, PasteAction,

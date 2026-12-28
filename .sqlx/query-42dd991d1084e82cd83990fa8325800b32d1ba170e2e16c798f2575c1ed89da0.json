@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO device_sources (target, created_at) VALUES (?1, ?2)\n             ON CONFLICT (target) DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "42dd991d1084e82cd83990fa8325800b32d1ba170e2e16c798f2575c1ed89da0"
+}

@@ -1,4 +1,4 @@
-//! Settings › Devices › "Which computer": switch an installed desktop app to another computer's
+//! Settings › Paired devices › "Which computer": switch an installed desktop app to another computer's
 //! otd and back, without a reinstall or an environment variable (plan 01a2a1cb, R15).
 //!
 //! The launcher registers a [`SourceHost`]; this view pairs with the other computer (the pairing

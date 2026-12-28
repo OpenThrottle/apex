@@ -77,6 +77,9 @@ pub(crate) const LAYERS: &[(&str, &[&str])] = &[
     // A one-time import of sign-ins (plan 01a27bad): reads the cookies of the user's own browsers,
     // only when asked and only for the sites asked for. A leaf; it never reads OT's own profiles.
     ("ot-cookie-import", &[]),
+    // iOS Simulators, Android emulators and phones (plan 01a2a1bd): drives `simctl`, `emulator` and `adb`.
+    // Every client reaches devices through `otd`. `ot-ssh` runs the tools of another machine.
+    ("ot-devices", &["ot-ssh"]),
     ("ot-api", &["ot-domain"]),
     // Host readings (plan 01a2a1c2): memory, CPU, load and disks on `sysinfo`; uses ot-api's types.
     ("ot-host", &["ot-api"]),
@@ -159,6 +162,7 @@ pub(crate) const LAYERS: &[(&str, &[&str])] = &[
             "ot-webhook",
             "ot-browser",
             "ot-cookie-import",
+            "ot-devices",
             "ot-issues",
             "ot-session-import",
             // Linking another machine: the pairing exchange and the route connector (plan 01a2a1cb, R11).

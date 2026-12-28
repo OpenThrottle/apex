@@ -8,6 +8,7 @@ mod action_suggestions;
 mod actions;
 mod agent;
 mod agent_clients;
+mod agent_devices;
 mod agent_models;
 mod agent_tabs;
 mod attachments;
@@ -32,6 +33,10 @@ mod composer_suggest;
 mod context_summary;
 mod cookie_import;
 mod create;
+mod device_sources;
+mod device_tabs;
+mod device_versions;
+mod devices;
 mod discovery;
 mod dispatch;
 mod endpoints;
@@ -108,6 +113,7 @@ use ot_api::domain::{
 };
 use ot_chat::apps::McpApps;
 use ot_chat::{CHAT_TURN_JOB, ChatConfig, ChatRunner};
+pub use ot_devices::{DeviceHosts, SIMULATOR_HELPER_ARG, simulator_helper};
 use ot_jobs::KindFilter;
 use ot_jobs::{Jobs, JobsError, Worker, WorkerConfig};
 use ot_loop::{
@@ -294,6 +300,9 @@ pub struct Config {
     /// Finds and starts the browser on the dedicated profile (plan 01a25310). Tests inject fakes, so
     /// none opens a browser.
     pub browser: ot_browser::BrowserHost,
+    /// Finds and runs the simulators, emulators and phones of `devices.*` (plan 01a2a1bd). Tests and
+    /// `otd --devices fake` use [`ot_devices::DeviceHosts::fake`].
+    pub devices: ot_devices::DeviceHosts,
     /// Where `browser.importSources` looks for the user's own browsers (plan 01a27bad-f70c): this
     /// machine's. `otd --cookie-import-home` and tests point it at a home of seeded ones.
     pub cookie_sources: ot_cookie_import::Environment,
@@ -406,6 +415,7 @@ impl Default for Config {
             power: ot_power::system(),
             permissions: ot_permissions::system(),
             browser: ot_browser::BrowserHost::system(),
+            devices: ot_devices::DeviceHosts::system(ot_api::version::version_str(), None),
             cookie_sources: ot_cookie_import::Environment::current(),
             file_index: ot_file_index::RegistryConfig::default(),
             textgen_default: ot_api::TextGenMode::Off,
@@ -579,6 +589,12 @@ pub struct Service {
     /// A thread's kept browser tabs that are open in that browser now, and who follows them
     /// (`browser.tabs.*`, plan 01a27bad).
     user_tabs: Arc<browser_tabs::UserTabs>,
+    /// The open device streams (`devices.*`, plan 01a2a1bd).
+    devices: Arc<devices::Devices>,
+    /// Tells `devices.tabs.subscribe` followers which thread's tabs changed.
+    device_tabs: Arc<device_tabs::TabFeed>,
+    /// The devices agents opened, and which the user holds (`devices.agent.*`), in memory only.
+    agent_devices: Arc<agent_devices::AgentDevices>,
     /// The tabs agents' browser servers report, by the chat or run their grant names (plan
     /// 01a27bad), in memory only.
     agent_tabs: Arc<agent_tabs::AgentTabs>,
@@ -633,6 +649,15 @@ impl Service {
                 }),
             oauth: Some(Arc::clone(&oauth) as Arc<dyn ot_agents::mcp::McpAuthRefresher>),
             browser_grants: ot_agents::browser_grant::BrowserGrants::default(),
+            devices: config
+                .builtin_mcp
+                .as_ref()
+                .map(|builtin| ot_agents::mcp::DevicesMcp {
+                    command: builtin.command.clone(),
+                    socket: builtin.socket.clone(),
+                    cli: config.hooks.as_ref().map(|hooks| hooks.ot_bin.clone()),
+                }),
+            device_grants: ot_agents::device_grant::DeviceGrants::default(),
         };
         let forge_probe = Arc::new(
             config
@@ -683,6 +708,7 @@ impl Service {
             ReaperConfig::new(worktree_defaults),
         );
         let file_index = ot_file_index::IndexRegistry::new(config.file_index.clone());
+        device_sources::restore(&store, &config.devices).await?;
         Ok(Self {
             store,
             runs,
@@ -760,6 +786,9 @@ impl Service {
             )),
             browsers: Arc::default(),
             user_tabs: Arc::default(),
+            devices: Arc::default(),
+            device_tabs: Arc::default(),
+            agent_devices: Arc::default(),
             agent_tabs: Arc::default(),
             recordings: Arc::default(),
             session_imports: Arc::new(session_import::SessionImports::load(

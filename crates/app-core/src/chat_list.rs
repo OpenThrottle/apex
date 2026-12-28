@@ -4810,6 +4810,7 @@ pub(crate) mod tests {
             auto_settle: true,
             browser: false,
             browser_profile_id: None,
+            devices: false,
             unread: false,
             forked_from_chat_id: None,
             parent_chat_id: None,

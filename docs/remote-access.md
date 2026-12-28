@@ -149,7 +149,7 @@ A phone's stored list is only where it started. On **every connect** the app ask
 (`remote.json`, or a linked machine's file under `~/.openthrottle/apex/machines/`), keeping the
 address that just worked last if the daemon does not list it. A phone paired at home therefore learns
 the Mac's Tailscale address the first time it connects, and uses it when it is away: no re-pairing.
-`phoneAccess.get` also returns the endpoints and Tailscale's state, and **Settings › Devices › Phone
+`phoneAccess.get` also returns the endpoints and Tailscale's state, and **Settings › Paired devices › Phone
 access** shows both: *Connected as mac.tailnet.ts.net*, or *Not installed*, *Signed out*, *Switched
 off* with what to do about it. Tailscale being absent is a normal state, not an error.
 
@@ -193,7 +193,7 @@ only). A client accepts a `ts.net` host in either of two ways, never any other:
   key") and the next route is tried. A certificate from an authority alone is never enough.
 
 Tailscale not installed, signed out, or HTTPS not enabled are normal states, not errors: nothing is
-held, every route keeps working on the pinned certificate, and **Settings › Devices › Phone access**
+held, every route keeps working on the pinned certificate, and **Settings › Paired devices › Phone access**
 shows a *Tailscale HTTPS* row: *On for mac.tailnet.ts.net*, or *Off* with the reason (HTTPS is not
 enabled for your tailnet, the `tailscale` command was not found, Tailscale is not connected, or what
 `tailscale cert` said). A renewal that fails keeps the certificate already held.
@@ -215,7 +215,7 @@ them tries addresses one by one any more.
   current route's handshake time (and always when the difference is under 50 ms) takes over: the
   driver replaces the connection and subscribes again, as after a reconnect, so open screens carry on.
 * **Shown.** The header's status reads *Connected · Tailscale*, Copy Diagnostics has a `Route:` line,
-  and **Settings › Devices › Connection** has a *Connected over* row. A daemon on this Mac has none.
+  and **Settings › Paired devices › Connection** has a *Connected over* row. A daemon on this Mac has none.
 * **Pairing.** The code's addresses race too; the secret is spent only on the winner.
 
 An `ssh` route dials through the host's forward and a `relay` route through the relay's WebSocket,
@@ -238,7 +238,7 @@ router port opened and no private network. It is **off by default**.
   file beside the database where there is none). `otd` proves it holds the key by signing a challenge
   the relay sends; the relay keeps the public key the first time and refuses any other for that
   account. Nothing else is stored there.
-* **Turn it on** in **Settings › Devices › Reach this Mac from anywhere**: the relay's address (the
+* **Turn it on** in **Settings › Paired devices › Reach this Mac from anywhere**: the relay's address (the
   `wss://` URL of the Worker you deployed, shared with webhook delivery) and the switch. From a shell,
   `relay.set` is a local-only RPC (`{"enabled": true, "url": "wss://…"}`); a paired device cannot
   change it. The setting is saved in `relay.json` beside the database. With it off, `otd` opens no
@@ -272,6 +272,18 @@ router port opened and no private network. It is **off by default**.
   device's end. The daemon tests run a real `otd` against an in-process stand-in built on the same hub.
 * **Deploying it** is a step of yours: see *Deploying the relay* in [release.md](release.md).
 
+## Simulators, emulators and phones from a paired device
+
+A paired iPhone or remote ot-app can watch and use the devices of the Mac it is paired with (**Devices** in a thread). The
+picture goes through `otd` over the same pinned TLS connection as everything else, on the local network or Tailscale; no
+other port is opened. Paired viewers get smaller and fewer frames than the Mac's own app: at most 1280 pixels at the
+longest side and 20 a second. Watching and screenshots need `read`, touching and typing `operate`; starting a device or
+shutting it down is left to the Mac.
+
+There is no hosted relay for this, so T3 Connect has no counterpart here (ADR-01). The only relay is the one you deploy
+yourself (above, off by default). A device's stream works through it as any call does, within its 2 GiB a day. More in
+[devices.md](devices.md#from-a-phone-or-another-computer).
+
 ## Connection diagnostics
 
 Every connect, to this Mac's socket or to another computer over the network, records each address it
@@ -290,7 +302,7 @@ this app*. A local daemon says only the version case this way; a refused socket 
 story. **Copy Diagnostics** lists every address tried with its stages and durations, then the first
 subscription, and nothing secret.
 
-**Settings › Devices › Connection › Test connection** (shown when this app reaches another computer)
+**Settings › Paired devices › Connection › Test connection** (shown when this app reaches another computer)
 tries every address once without keeping the connection, says the verdict, and lists the same stages.
 
 ## Names and favorites
@@ -303,7 +315,7 @@ it at once, with no restart. A remote desktop or phone shows it in front of the 
 the sidebar.
 
 A device can be renamed after pairing: `device.rename` lets a device rename itself and an `admin`
-device or a local client rename any. Settings › Devices has a Name field for "This computer" and
+device or a local client rename any. Settings › Paired devices has a Name field for "This computer" and
 one on each device row.
 
 Favorites are per client: this device's list of environment ids (a remote daemon's id is its pinned
@@ -319,7 +331,7 @@ who is already trusted to approve it (ADR-10, extended by plan 01a2a1cb R4).
    `host:port`, and read the 8-character code it shows (`ABCD-EFGH`). On a headless host run
    `ot pair --request --host <host:port>`: it prints the code, waits, and saves the credentials as a
    linked machine.
-2. On the Mac, Settings › Devices shows a **Kitchen iPad wants access** card with the code and the
+2. On the Mac, Settings › Paired devices shows a **Kitchen iPad wants access** card with the code and the
    start of the certificate it was shown (the new device shows the same). Pick Read-only, Standard
    or Full and press **Approve**, or **Deny**. A paired device with the `admin` scope sees the same
    card; any other device cannot see or approve requests. From a shell: `ot devices requests`,
@@ -396,7 +408,7 @@ of your user until it is spent; use it soon after `ot pair`. Remove the file or 
 
 ### Switching at run time (plan 01a2a1cb, R15)
 
-An installed desktop app does not need `OT_SOURCE` to change computers. Settings › Devices › Which
+An installed desktop app does not need `OT_SOURCE` to change computers. Settings › Paired devices › Which
 computer has **Use another computer**: it opens the pairing screen (a pairing URL, QR code or, with
 Request access, an R4 code), saves the credentials, writes `"source": "remote"` into the same
 `remote.json` and restarts the app on that computer. In remote mode **Use this Mac** writes
@@ -613,7 +625,7 @@ otd proxies it as HTTP to `127.0.0.1:<port>` with `Host: localhost:<port>`. It s
 is stopped or the app quits, and a forward survives a reconnect to the daemon.
 
 - **Where:** a thread's Running dev servers each have **Forward port** (then the local address
-  and **Stop forward**), and Settings › Devices › **Ports** has **Forward a port…** with a port
+  and **Stop forward**), and Settings › Paired devices › **Ports** has **Forward a port…** with a port
   field and, for each active forward, its local URL with Copy and Stop.
 - **What a device may forward** (the scopes of R5, checked by otd when the forward is opened, so a
   refusal is shown at once): a dev server the thread's running terminals printed needs `operate`

@@ -1,0 +1,62 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT device_id AS \"device_id!\", name AS \"name!\", kind AS \"kind!\",\n                  selected AS \"selected!\"\n           FROM chat_device_tabs WHERE chat_id = ?1 ORDER BY position, created_at, device_id",
+  "describe": {
+    "columns": [
+      {
+        "name": "device_id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chat_device_tabs",
+            "name": "device_id"
+          }
+        }
+      },
+      {
+        "name": "name!",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chat_device_tabs",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "name": "kind!",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chat_device_tabs",
+            "name": "kind"
+          }
+        }
+      },
+      {
+        "name": "selected!",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "chat_device_tabs",
+            "name": "selected"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "b4f3b2d579a635568973976ecec1534983e3a44354bf6e381d85fcbf3b6f7448"
+}

@@ -42,6 +42,7 @@ ot-usage = { path = "crates/usage" }
 ot-oauth = { path = "crates/oauth" }
 ot-browser = { path = "crates/browser" }
 ot-cookie-import = { path = "crates/cookie-import" }
+ot-devices = { path = "crates/devices" }
 ot-power = { path = "crates/power" }
 ot-host = { path = "crates/host" }
 ot-update = { path = "crates/update" }

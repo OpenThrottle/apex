@@ -10,6 +10,7 @@ mod chat;
 mod cli_tools;
 mod context;
 mod daemon;
+mod device;
 mod doctor;
 mod import_sessions;
 mod loop_cmd;
@@ -225,7 +226,10 @@ enum Command {
     /// Manage the MCP servers agents get in a run: the catalog, your servers, their secrets,
     /// allowed tools and where each is on (OT plan c95247a4).
     Mcp(mcp::Args),
-    /// List or revoke paired phones.
+    /// Start, look at and use an iOS Simulator, Android emulator or connected phone (OT plan
+    /// 01a2a1bd). For paired phones, see `ot devices`.
+    Device(device::Args),
+    /// List or revoke paired phones. For simulators and emulators, see `ot device`.
     Devices {
         #[command(subcommand)]
         action: pair::DevicesAction,
@@ -356,6 +360,7 @@ fn main() -> anyhow::Result<()> {
         Command::Daemon { action } => daemon::run(action),
         Command::Service { action } => service::run(action),
         Command::Pair(args) => pair::pair(&args),
+        Command::Device(args) => device::run(args),
         Command::Devices { action } => pair::devices(action),
         Command::PhoneAccess { action } => phone_access::run(action),
         Command::Path { action } => path::run(action),

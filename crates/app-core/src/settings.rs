@@ -13,7 +13,7 @@
 //! (`model.status`, see [`crate::model_fetch`]) and fill `SettingsView::model`; `search_mode` is still
 //! how the last search was answered.
 //!
-//! Settings is split into 14 pages in 5 groups (OT plans a276701b and 01a253e4), [`SettingsPage`]
+//! Settings is split into 21 pages in 6 groups (OT plans a276701b and 01a253e4), [`SettingsPage`]
 //! and [`SettingsGroup`]: App (General, Appearance, Terminal, Dictation), Agents (Agent CLIs,
 //! Models, MCP & Skills, Browser, Connected agents), Repositories (Worktrees, Source control,
 //! Issues), Automation (Scheduled runs) and Access (Devices). Identifiers from before the
@@ -39,6 +39,7 @@ use crate::agents::{self, AgentPathNoteView, AgentRowView};
 use crate::browser_settings::{self, BrowserSettings, BrowserSettingsView};
 use crate::client::ClientFailure;
 use crate::common::{OFFLINE_REASON, Tone};
+use crate::devices_settings::{self, DevicesSettings, DevicesSettingsInput, DevicesSettingsView};
 use crate::dictation_model::DictationModelView;
 use crate::dictation_settings::{self, DictationSettingsView};
 use crate::effect::Effect;
@@ -85,6 +86,8 @@ pub enum SettingsPage {
     Mcp,
     /// The dedicated browser profile agents sign in with. Was part of "Worktrees".
     Browser,
+    /// The simulators, emulators and phones agents and threads can use (plan 01a2a1bd).
+    Devices,
     /// The outside agents that use OpenThrottle through `ot-mcp`, and setting one up (plan
     /// 01a23a7f).
     ConnectedAgents,
@@ -101,8 +104,8 @@ pub enum SettingsPage {
     /// Waking the Mac, notifying about runs and the worktrees scheduled runs left behind. Was
     /// split over "General" and "Worktrees".
     ScheduledRuns,
-    /// Phone access, pairing and the paired devices.
-    Devices,
+    /// Phone access, pairing and the paired devices. Was "Devices".
+    PairedDevices,
     /// The other machines this one is linked to (plan 01a2a1cb, R11).
     Machines,
     /// What the database, snapshots, attachments and worktrees take, and Reclaim (plan
@@ -119,7 +122,8 @@ pub enum SettingsGroup {
     /// This app: General, Appearance, Terminal and Dictation.
     #[default]
     App,
-    /// What agents run with: their CLIs, models, MCP and skills, the browser, and outside agents.
+    /// What agents run with: their CLIs, models, MCP and skills, the browser, devices, and outside
+    /// agents.
     Agents,
     /// Per repository, with defaults: worktrees, source control and issues.
     Repositories,
@@ -167,7 +171,7 @@ impl SettingsGroup {
 
 impl SettingsPage {
     /// Every page, in the order they are listed: by group, in each group's order.
-    pub const ALL: [Self; 20] = [
+    pub const ALL: [Self; 21] = [
         Self::General,
         Self::Appearance,
         Self::Terminal,
@@ -177,6 +181,7 @@ impl SettingsPage {
         Self::Models,
         Self::Mcp,
         Self::Browser,
+        Self::Devices,
         Self::ConnectedAgents,
         Self::Worktrees,
         Self::SourceControl,
@@ -184,7 +189,7 @@ impl SettingsPage {
         Self::Permissions,
         Self::ScheduledRuns,
         Self::Threads,
-        Self::Devices,
+        Self::PairedDevices,
         Self::Machines,
         Self::Storage,
         Self::Updates,
@@ -197,14 +202,17 @@ impl SettingsPage {
             Self::General | Self::Appearance | Self::Terminal | Self::Dictation | Self::Import => {
                 SettingsGroup::App
             }
-            Self::AgentClis | Self::Models | Self::Mcp | Self::Browser | Self::ConnectedAgents => {
-                SettingsGroup::Agents
-            }
+            Self::AgentClis
+            | Self::Models
+            | Self::Mcp
+            | Self::Browser
+            | Self::Devices
+            | Self::ConnectedAgents => SettingsGroup::Agents,
             Self::Worktrees | Self::SourceControl | Self::Issues | Self::Permissions => {
                 SettingsGroup::Repositories
             }
             Self::ScheduledRuns | Self::Threads => SettingsGroup::Automation,
-            Self::Devices | Self::Machines => SettingsGroup::Access,
+            Self::PairedDevices | Self::Machines => SettingsGroup::Access,
             Self::Storage | Self::Updates => SettingsGroup::Data,
         }
     }
@@ -223,13 +231,14 @@ impl SettingsPage {
             Self::Models => "Models",
             Self::Mcp => "MCP & Skills",
             Self::Browser => "Browser",
+            Self::Devices => "Devices",
             Self::ConnectedAgents => "Connected agents",
             Self::Worktrees => "Worktrees",
             Self::SourceControl => "Source control",
             Self::Issues => "Issues",
             Self::Permissions => "Permissions",
             Self::ScheduledRuns => "Scheduled runs",
-            Self::Devices => "Devices",
+            Self::PairedDevices => "Paired devices",
             Self::Machines => "Machines",
             Self::Storage => "Storage",
             Self::Updates => "Updates",
@@ -258,6 +267,9 @@ impl SettingsPage {
             }
             Self::Mcp => "The MCP servers and skills agent runs can use.",
             Self::Browser => "The signed-in browser profile agents use, and the sites it may open.",
+            Self::Devices => {
+                "iOS Simulators, Android emulators and Android phones, and whether agents may use them."
+            }
             Self::ConnectedAgents => "Outside agents that use OpenThrottle through ot-mcp.",
             Self::Worktrees => {
                 "Where worktrees go, how their branches are named and when they are cleaned up."
@@ -268,7 +280,7 @@ impl SettingsPage {
             Self::ScheduledRuns => {
                 "Waking this Mac, notifications, and the worktrees scheduled runs leave behind."
             }
-            Self::Devices => "Phone access, pairing and the devices you have paired.",
+            Self::PairedDevices => "Phone access, pairing and the devices you have paired.",
             Self::Storage => "What the database and its files take on disk, and how to shrink it.",
             Self::Updates => "The version you run, the release track, and installing an update.",
             Self::Machines => {
@@ -300,13 +312,14 @@ impl SettingsPage {
             Self::Models => "models",
             Self::Mcp => "mcp",
             Self::Browser => "browser",
+            Self::Devices => "devices",
             Self::ConnectedAgents => "connected-agents",
             Self::Worktrees => "worktrees",
             Self::SourceControl => "source-control",
             Self::Issues => "issues",
             Self::Permissions => "permissions",
             Self::ScheduledRuns => "scheduled-runs",
-            Self::Devices => "devices",
+            Self::PairedDevices => "paired-devices",
             Self::Machines => "machines",
             Self::Storage => "storage",
             Self::Updates => "updates",
@@ -708,6 +721,8 @@ pub enum Event {
     TextGen(textgen_settings::Event),
     /// Something in the Worktrees page's browser profile section (plan 01a25310).
     Browser(browser_settings::Event),
+    /// Settings › Devices, and a Devices pane's first-time setup.
+    HostDevices(devices_settings::Event),
     /// Something in the Agents page's local models section (plan 22da6d99).
     LocalModels(local_models_settings::Event),
     AgentModels(agent_models_settings::Event),
@@ -1207,7 +1222,7 @@ fn tailscale_https_text(phone: &PhoneAccess) -> Option<(String, Tone, String)> {
     })
 }
 
-/// Settings › Devices › Test connection, for a remote source: what each address did.
+/// Settings › Paired devices › Test connection, for a remote source: what each address did.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ConnectionTestView {
     /// The kind of route the app is connected over now ("Tailscale"), once it is (plan 01a2a1cb,
@@ -1358,6 +1373,8 @@ pub struct SettingsView {
     pub agent_models: AgentModelsSettingsView,
     /// The browser profile: its folder, the sign-in window and clearing it (Browser page).
     pub browser: BrowserSettingsView,
+    /// Settings › Devices.
+    pub host_devices: DevicesSettingsView,
     /// The outside agents connected through `ot-mcp` (Connected agents page).
     pub agent_clients: AgentClientsSettingsView,
     /// Whether "Pair a phone" works now.
@@ -1535,6 +1552,7 @@ pub struct SettingsScreen {
     local_models: LocalModelsSettings,
     agent_models: AgentModelsSettings,
     browser: BrowserSettings,
+    host_devices: DevicesSettings,
     agent_clients: AgentClientsSettings,
     /// The devices there were when the code was made: a new one means the code was used.
     baseline: BTreeSet<DeviceId>,
@@ -1635,6 +1653,7 @@ impl SettingsScreen {
             local_models: LocalModelsSettings::new(),
             agent_models: AgentModelsSettings::default(),
             browser: BrowserSettings::new(),
+            host_devices: DevicesSettings::new(),
             agent_clients: AgentClientsSettings::new(),
             baseline: BTreeSet::new(),
             busy: false,
@@ -1720,6 +1739,11 @@ impl SettingsScreen {
         self.dictation_model = model;
     }
 
+    /// What a Devices pane shares with Settings › Devices.
+    pub(crate) const fn host_devices(&self) -> &DevicesSettings {
+        &self.host_devices
+    }
+
     /// This app cannot pair phones, for `reason`.
     pub(crate) fn set_pairing_unavailable(&mut self, reason: Option<String>) {
         self.mcp.set_read_only(reason.clone());
@@ -1727,6 +1751,7 @@ impl SettingsScreen {
         self.issues.set_read_only(reason.clone());
         self.thread_permissions.set_read_only(reason.is_some());
         self.threads.set_read_only(reason.is_some());
+        self.host_devices.set_read_only(reason.is_some());
         self.agent_clients.set_read_only(reason.clone());
         self.terminal.set_read_only(reason.clone());
         self.pairing_unavailable = reason;
@@ -1900,6 +1925,7 @@ impl SettingsScreen {
         self.local_models.set_online(online);
         self.agent_models.set_online(online);
         self.browser.set_online(online);
+        self.host_devices.set_online(online);
         self.agent_clients.set_online(online);
         self.mcp.set_online(online);
         self.online = online;
@@ -1923,7 +1949,7 @@ impl SettingsScreen {
     pub fn update(&mut self, event: Event) -> Vec<Effect> {
         match event {
             Event::Opened { page } => {
-                if page != SettingsPage::Devices {
+                if page != SettingsPage::PairedDevices {
                     // Off Devices nothing watches for a new device, so a running poll stops.
                     self.poll_generation += 1;
                     self.requests_generation += 1;
@@ -2875,6 +2901,7 @@ impl SettingsScreen {
                 effects
             }
             Event::Threads(event) => self.threads.update(event),
+            Event::HostDevices(event) => self.host_devices.update(event),
             Event::OverridesLoaded(overrides) => {
                 self.thread_permissions.set_overrides(&overrides);
                 self.worktrees.set_overrides(&overrides);
@@ -3090,7 +3117,7 @@ impl SettingsScreen {
 
     /// Devices is on screen, so the pairing poll may run.
     fn watching_devices(&self) -> bool {
-        self.showing && self.page == SettingsPage::Devices
+        self.showing && self.page == SettingsPage::PairedDevices
     }
 
     /// What the page on show needs from the daemon, and nothing it does not show.
@@ -3132,6 +3159,9 @@ impl SettingsScreen {
                 effects
             }
             SettingsPage::Browser => self.browser.update(browser_settings::Event::Shown),
+            SettingsPage::Devices => self
+                .host_devices
+                .update(devices_settings::Event::Input(DevicesSettingsInput::Open)),
             SettingsPage::Worktrees => with_overrides(
                 self.worktrees.update(worktree_settings::Event::Opened),
                 self.online,
@@ -3170,7 +3200,7 @@ impl SettingsScreen {
             SettingsPage::ConnectedAgents => self
                 .agent_clients
                 .update(agent_clients_settings::Event::Opened),
-            SettingsPage::Devices => {
+            SettingsPage::PairedDevices => {
                 // A code still on show from an earlier visit is watched again.
                 let generation = if self.pairing.is_some() {
                     self.poll_generation += 1;
@@ -3707,6 +3737,11 @@ impl SettingsScreen {
             issues: self.issues.view(),
             thread_permissions: self.thread_permissions.view(),
             threads: self.threads.view(),
+            host_devices: {
+                let mut view = self.host_devices.view();
+                view.sources.aliases.clone_from(&self.ssh_aliases);
+                view
+            },
             import: self.import.view(&self.capabilities),
             terminal: self.terminal.view(),
             scheduled_worktrees: self.scheduled_worktrees.view(),
@@ -3887,6 +3922,15 @@ mod tests {
             ]
         );
         assert_eq!(
+            open(&mut screen, SettingsPage::Devices),
+            [
+                Effect::LoadDevicesStatus,
+                Effect::LoadAgentsUseDevices,
+                Effect::LoadDeviceSources,
+                Effect::LoadSshAliases
+            ]
+        );
+        assert_eq!(
             open(&mut screen, SettingsPage::Worktrees),
             [
                 Effect::LoadWorktreeSettings {
@@ -3941,7 +3985,7 @@ mod tests {
                 generation: 0
             }]
         );
-        let opened = open(&mut screen, SettingsPage::Devices);
+        let opened = open(&mut screen, SettingsPage::PairedDevices);
         assert_eq!(
             opened[..3],
             [
@@ -4236,7 +4280,7 @@ mod tests {
     }
 
     #[test]
-    fn nineteen_pages_are_listed_in_six_groups_in_order() {
+    fn every_page_is_listed_in_six_groups_in_order() {
         let listed: Vec<(&str, Vec<&str>)> = SettingsGroup::ALL
             .into_iter()
             .map(|group| {
@@ -4260,6 +4304,7 @@ mod tests {
                         "Models",
                         "MCP & Skills",
                         "Browser",
+                        "Devices",
                         "Connected agents"
                     ]
                 ),
@@ -4268,7 +4313,7 @@ mod tests {
                     vec!["Worktrees", "Source control", "Issues", "Permissions"]
                 ),
                 ("Automation", vec!["Scheduled runs", "Threads"]),
-                ("Access", vec!["Devices", "Machines"]),
+                ("Access", vec!["Paired devices", "Machines"]),
                 ("Data", vec!["Storage", "Updates"]),
             ]
         );
@@ -4337,6 +4382,7 @@ mod tests {
             ("issues", SettingsPage::Issues),
             ("connected-agents", SettingsPage::ConnectedAgents),
             ("devices", SettingsPage::Devices),
+            ("paired-devices", SettingsPage::PairedDevices),
         ] {
             assert_eq!(SettingsPage::from_id(old), Some(page), "{old}");
         }
@@ -4385,7 +4431,7 @@ mod tests {
     #[test]
     fn the_pairing_poll_stops_off_devices_and_resumes_on_return() {
         let mut screen = online();
-        open(&mut screen, SettingsPage::Devices);
+        open(&mut screen, SettingsPage::PairedDevices);
         screen.update(Event::PairTapped);
         let effects = screen.update(Event::PairingStarted(invite()));
         let [Effect::LoadDevices { generation, .. }] = effects.as_slice() else {
@@ -4404,7 +4450,7 @@ mod tests {
         );
 
         // Back on Devices with the code still on show: a new chain starts.
-        let effects = open(&mut screen, SettingsPage::Devices);
+        let effects = open(&mut screen, SettingsPage::PairedDevices);
         let Some(Effect::LoadDevices { generation, .. }) = effects.first() else {
             panic!("expected a poll, got {effects:?}");
         };
@@ -4580,7 +4626,7 @@ mod tests {
             Some("Linked as mini.")
         );
         // Leaving the page stops a stale answer from starting another poll.
-        open(&mut screen, SettingsPage::Devices);
+        open(&mut screen, SettingsPage::PairedDevices);
         assert_eq!(
             screen.update(Event::MachinesLoaded {
                 generation,
@@ -4615,7 +4661,7 @@ mod tests {
     #[test]
     fn a_code_that_arrives_after_leaving_devices_is_not_polled() {
         let mut screen = online();
-        open(&mut screen, SettingsPage::Devices);
+        open(&mut screen, SettingsPage::PairedDevices);
         screen.update(Event::PairTapped);
         open(&mut screen, SettingsPage::AgentClis);
         assert_eq!(screen.update(Event::PairingStarted(invite())), []);
@@ -4781,7 +4827,7 @@ mod tests {
         screen.set_online(true);
         // Most tests are about Devices: pairing polls only while it shows.
         screen.update(Event::Opened {
-            page: SettingsPage::Devices,
+            page: SettingsPage::PairedDevices,
         });
         screen
     }
@@ -5089,7 +5135,7 @@ mod tests {
         assert!(view(&phone_app).phone_access.is_none());
         assert_eq!(
             phone_app.update(Event::Opened {
-                page: SettingsPage::Devices
+                page: SettingsPage::PairedDevices
             }),
             [
                 Effect::LoadDevices {
@@ -5123,7 +5169,7 @@ mod tests {
     fn a_device_that_asks_is_shown_with_its_code_and_approved_by_it() {
         let mut screen = online();
         let opened = screen.update(Event::Opened {
-            page: SettingsPage::Devices,
+            page: SettingsPage::PairedDevices,
         });
         let Some(Effect::LoadAccessRequests { generation, .. }) = opened.last().cloned() else {
             panic!("no watch started: {opened:?}");
@@ -5189,7 +5235,7 @@ mod tests {
     fn linked_machines_are_offered_ticked_and_answered_together() {
         let mut screen = online();
         let opened = screen.update(Event::Opened {
-            page: SettingsPage::Devices,
+            page: SettingsPage::PairedDevices,
         });
         assert!(opened.contains(&Effect::LoadOffers), "{opened:?}");
         let offer = |name: &str| ot_client::MachineOffer {
@@ -5230,7 +5276,7 @@ mod tests {
     fn a_device_without_admin_sees_no_requests_and_the_watch_ends() {
         let mut screen = online();
         let opened = screen.update(Event::Opened {
-            page: SettingsPage::Devices,
+            page: SettingsPage::PairedDevices,
         });
         let Some(Effect::LoadAccessRequests { generation, .. }) = opened.last().cloned() else {
             panic!("no watch started: {opened:?}");

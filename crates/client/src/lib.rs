@@ -117,6 +117,18 @@ pub use ot_api::{
 pub use ot_api::{
     ChatContinuation, ContinuationDirection, ContinueResult, ContinueTarget, ReceivedChat,
 };
+pub use ot_api::{
+    DEVICES_GRANT_ENV, HostDevice, HostDeviceAccess, HostDeviceAction, HostDeviceAgentList,
+    HostDeviceAgentUse, HostDeviceButton, HostDeviceChange, HostDeviceChoice, HostDeviceControl,
+    HostDeviceControls, HostDeviceElement, HostDeviceHelper, HostDeviceHelperState,
+    HostDeviceHelperStatus, HostDeviceInput, HostDeviceInspection, HostDeviceKind,
+    HostDeviceKindStatus, HostDeviceModifiers, HostDeviceOutcome, HostDevicePermission,
+    HostDeviceReply, HostDeviceRequirement, HostDeviceRotation, HostDeviceScreenshot,
+    HostDeviceSetting, HostDeviceSize, HostDeviceSource, HostDeviceSourceCheck,
+    HostDeviceSourceState, HostDeviceState, HostDeviceStream, HostDeviceTab, HostDeviceTabs,
+    HostDeviceTool, HostDeviceToolState, HostDeviceToolVersion, HostDeviceTouch,
+    HostDeviceVersions, HostDevicesStatus, host_of_device,
+};
 pub use ot_api::{Environment, SshStep, SshTest, clean_name};
 pub use ot_api::{
     LinkState, LinkedMachine, LocalToken, MachineCredentials, MachineGrant, MachineOffer,

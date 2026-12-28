@@ -1359,10 +1359,10 @@ impl BrowserSettings {
         let agent_tabs = row(
             BrowserPageRow::AgentTabs,
             "Agent tabs",
-            "Where a page the thread's agent opens shows while you watch it. A loop run's show on its run page.",
+            "Where a page or a device the thread's agent opens shows while you watch it. A loop run's pages show on its run page.",
             vec![
                 owned(AGENT_TABS_FLOAT, "Float over the chat"),
-                owned(AGENT_TABS_PANE, "Browser pane"),
+                owned(AGENT_TABS_PANE, "Browser or Devices pane"),
             ],
             if pages.agent_tabs_float {
                 AGENT_TABS_FLOAT

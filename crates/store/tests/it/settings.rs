@@ -263,3 +263,23 @@ async fn repository_overrides_lists_each_repository_that_stores_something() -> a
     assert_eq!(listed[0].repository_id, api.id);
     Ok(())
 }
+
+#[tokio::test]
+async fn agents_use_no_devices_until_allowed_and_the_answer_outlives_a_restart()
+-> anyhow::Result<()> {
+    const KEY: SettingKey = SettingKey::DevicesAgentsAllowed;
+    let (dir, store) = store().await?;
+    let entry = store.get_setting(SettingsScope::Global, KEY).await?;
+    assert_eq!(entry, None);
+    let r = store.resolve_setting(KEY, None).await?;
+    assert_eq!((r.value, r.source), (json!(false), SettingSource::Default));
+    store
+        .set_setting(SettingsScope::Global, KEY, &json!(true))
+        .await?;
+    drop(store);
+
+    let store = Store::open(&dir.path().join("otd.db")).await?;
+    let r = store.resolve_setting(KEY, None).await?;
+    assert_eq!((r.value, r.source), (json!(true), SettingSource::Global));
+    Ok(())
+}
