@@ -279,6 +279,7 @@ mod tests {
                         is_error: false,
                     },
                 ],
+                children: Vec::new(),
                 ended: None,
             })
         );

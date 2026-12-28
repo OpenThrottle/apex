@@ -10,11 +10,14 @@
 //! child's steps in order, each step whole and never changed once returned (a call and its
 //! result together, or a result only once it has come).
 //!
+//! A child's record may name subagents of its own ([`ChildLog::children`]): each is read the same
+//! way and reported under it, to any depth.
+//!
 //! A child is started only once its source can read it, so a CLI whose records are missing (a
 //! moved home, an old version) shows no empty thread. A child whose end is never recorded stays
 //! open, and the turn's end ends it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
 use crate::driver::{AgentEvent, SubagentOutcome};
@@ -28,8 +31,21 @@ pub struct ChildLog {
     pub prompt: Option<String>,
     /// Its steps so far, in order: text, thinking, tool calls and results only.
     pub steps: Vec<AgentEvent>,
+    /// The subagents it started itself, in order.
+    pub children: Vec<NestedChild>,
     /// How it ended, once it has.
     pub ended: Option<SubagentOutcome>,
+}
+
+/// A subagent that a child started, as the child's own record names it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NestedChild {
+    /// The id its own record is read by.
+    pub id: String,
+    /// The child's call that started it.
+    pub call_id: Option<String>,
+    /// A name for people, when the record has one.
+    pub title: Option<String>,
 }
 
 /// Where a CLI records its children's steps.
@@ -43,6 +59,8 @@ const POLL_EVERY: Duration = Duration::from_millis(750);
 
 #[derive(Debug)]
 struct Child {
+    /// The child that started it; `None` when the run itself did.
+    parent: Option<String>,
     call_id: Option<String>,
     title: Option<String>,
     prompt: Option<String>,
@@ -56,6 +74,8 @@ struct Child {
 #[derive(Debug, Default)]
 pub struct Children {
     source: Option<Box<dyn ChildSource>>,
+    /// The run's own id, which is no child's ([`Self::run_is`]).
+    run: Option<String>,
     /// In the order the stream named them.
     order: Vec<String>,
     children: BTreeMap<String, Child>,
@@ -79,6 +99,11 @@ impl Children {
     pub fn every(mut self, interval: Duration) -> Self {
         self.interval = Some(interval);
         self
+    }
+
+    /// The run itself is thread `id`: a record that names it as a child is not believed.
+    pub fn run_is(&mut self, id: &str) {
+        self.run = Some(id.to_owned());
     }
 
     /// Whether children are reported at all.
@@ -130,6 +155,7 @@ impl Children {
                 self.children.insert(
                     id.to_owned(),
                     Child {
+                        parent: None,
                         call_id,
                         title: clean(title),
                         prompt: clean(prompt),
@@ -154,49 +180,102 @@ impl Children {
     /// Read every open child and report what is new: its start the first time it can be read,
     /// its new steps, and its end once recorded.
     pub fn poll(&mut self, events: &mut Vec<AgentEvent>) {
-        let Some(source) = self.source.as_mut() else {
+        if self.source.is_none() {
             return;
-        };
+        }
         if !self.children.values().any(|c| !c.ended) {
             return;
         }
         self.last_poll = Some(Instant::now());
-        for id in &self.order {
-            let Some(child) = self.children.get_mut(id).filter(|c| !c.ended) else {
-                continue;
+        let mut visited = BTreeSet::new();
+        for id in self.order.clone() {
+            self.visit(&id, &mut visited, events);
+        }
+    }
+
+    /// Read child `id`, unless this poll already did, and the children its record names: each
+    /// right after the call that started it, and all before its own end.
+    fn visit(&mut self, id: &str, visited: &mut BTreeSet<String>, events: &mut Vec<AgentEvent>) {
+        if !visited.insert(id.to_owned()) {
+            return;
+        }
+        let (Some(source), Some(child)) = (
+            self.source.as_mut(),
+            self.children.get_mut(id).filter(|c| !c.ended),
+        ) else {
+            return;
+        };
+        let Some(log) = source.read(id) else {
+            return;
+        };
+        if !child.started {
+            child.started = true;
+            events.push(AgentEvent::SubagentStarted {
+                id: id.to_owned(),
+                parent: child.parent.clone(),
+                call_id: child.call_id.clone(),
+                title: child
+                    .title
+                    .clone()
+                    .or(log.title)
+                    .unwrap_or_else(|| "Subagent".to_owned()),
+                prompt: child.prompt.clone().or(log.prompt),
+            });
+        }
+        let reported = child.reported;
+        child.reported = reported.max(log.steps.len());
+        child.ended = log.ended.is_some();
+        let nested = self.adopt(id, log.children);
+        for step in log.steps.into_iter().skip(reported) {
+            let call = match &step {
+                AgentEvent::ToolCall { id, .. } => Some(id.clone()),
+                _ => None,
             };
-            let Some(log) = source.read(id) else {
-                continue;
-            };
-            if !child.started {
-                child.started = true;
-                events.push(AgentEvent::SubagentStarted {
-                    id: id.clone(),
-                    parent: None,
-                    call_id: child.call_id.clone(),
-                    title: child
-                        .title
-                        .clone()
-                        .or(log.title)
-                        .unwrap_or_else(|| "Subagent".to_owned()),
-                    prompt: child.prompt.clone().or(log.prompt),
-                });
-            }
-            for step in log.steps.into_iter().skip(child.reported) {
-                child.reported += 1;
-                events.push(AgentEvent::Subagent {
-                    id: id.clone(),
-                    event: Box::new(step),
-                });
-            }
-            if let Some(outcome) = log.ended {
-                child.ended = true;
-                events.push(AgentEvent::SubagentEnded {
-                    id: id.clone(),
-                    outcome,
-                });
+            events.push(AgentEvent::Subagent {
+                id: id.to_owned(),
+                event: Box::new(step),
+            });
+            if call.is_some() {
+                for (_, child) in nested.iter().filter(|(started_by, _)| *started_by == call) {
+                    self.visit(child, visited, events);
+                }
             }
         }
+        for (_, child) in &nested {
+            self.visit(child, visited, events);
+        }
+        if let Some(outcome) = log.ended {
+            events.push(AgentEvent::SubagentEnded {
+                id: id.to_owned(),
+                outcome,
+            });
+        }
+    }
+
+    /// Take the children that `parent`'s record names as its own, and give each with the call that
+    /// started it. The run and any child already named keep their place, so a record naming its
+    /// own thread or one above it adds nothing.
+    fn adopt(&mut self, parent: &str, named: Vec<NestedChild>) -> Vec<(Option<String>, String)> {
+        let mut own = Vec::new();
+        for nested in named {
+            if self.run.as_deref() == Some(nested.id.as_str()) {
+                continue;
+            }
+            if !self.knows(&nested.id) {
+                self.want(&nested.id, nested.call_id.clone(), nested.title, None);
+                if let Some(child) = self.children.get_mut(&nested.id) {
+                    child.parent = Some(parent.to_owned());
+                }
+            }
+            if self
+                .children
+                .get(&nested.id)
+                .is_some_and(|child| child.parent.as_deref() == Some(parent))
+            {
+                own.push((nested.call_id, nested.id));
+            }
+        }
+        own
     }
 }
 
@@ -289,6 +368,124 @@ mod tests {
             .collect();
         assert_eq!(kinds, ["start Subagent", "text 0", "text 1", "end"]);
         assert!(!children.any_open());
+    }
+
+    fn nested(id: &str, call: &str) -> NestedChild {
+        NestedChild {
+            id: id.to_owned(),
+            call_id: Some(call.to_owned()),
+            title: None,
+        }
+    }
+
+    fn call(id: &str) -> AgentEvent {
+        AgentEvent::ToolCall {
+            id: id.to_owned(),
+            name: "spawn_agent".to_owned(),
+            input: serde_json::json!({}),
+        }
+    }
+
+    /// Each event as `<subagent>: <what>`.
+    fn brief(events: &[AgentEvent]) -> Vec<String> {
+        events
+            .iter()
+            .map(|e| match e {
+                AgentEvent::SubagentStarted {
+                    id,
+                    parent,
+                    call_id,
+                    ..
+                } => format!("{id}: start under {parent:?} by {call_id:?}"),
+                AgentEvent::Subagent { id, event } => match &**event {
+                    AgentEvent::Text(t) => format!("{id}: text {t}"),
+                    AgentEvent::ToolCall { id: call, .. } => format!("{id}: call {call}"),
+                    other => format!("{id}: {other:?}"),
+                },
+                AgentEvent::SubagentEnded { id, .. } => format!("{id}: end"),
+                other => format!("{other:?}"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_child_a_childs_record_names_starts_under_it_at_any_depth() {
+        let done = Some(SubagentOutcome::Completed);
+        let log = |steps, children| ChildLog {
+            steps,
+            children,
+            ended: done.clone(),
+            ..ChildLog::default()
+        };
+        let fake = Fake(BTreeMap::from([
+            (
+                "a".to_owned(),
+                log(vec![call("c1"), text("a done")], vec![nested("b", "c1")]),
+            ),
+            (
+                "b".to_owned(),
+                log(vec![call("c2"), text("b done")], vec![nested("c", "c2")]),
+            ),
+            ("c".to_owned(), log(vec![text("c done")], Vec::new())),
+        ]));
+        let mut children = Children::new(Some(Box::new(fake)));
+        children.want("a", Some("item".to_owned()), None, None);
+        let mut events = Vec::new();
+        children.poll(&mut events);
+        children.poll(&mut events);
+        assert_eq!(
+            brief(&events),
+            [
+                r#"a: start under None by Some("item")"#,
+                "a: call c1",
+                r#"b: start under Some("a") by Some("c1")"#,
+                "b: call c2",
+                r#"c: start under Some("b") by Some("c2")"#,
+                "c: text c done",
+                "c: end",
+                "b: text b done",
+                "b: end",
+                "a: text a done",
+                "a: end",
+            ]
+        );
+        assert!(!children.any_open());
+    }
+
+    #[test]
+    fn a_record_naming_its_own_thread_or_one_above_it_adds_no_child() {
+        let log = |children| ChildLog {
+            children,
+            ..ChildLog::default()
+        };
+        let fake = Fake(BTreeMap::from([
+            ("run".to_owned(), log(Vec::new())),
+            (
+                "a".to_owned(),
+                log(vec![
+                    nested("a", "x"),
+                    nested("run", "x"),
+                    nested("b", "c1"),
+                ]),
+            ),
+            (
+                "b".to_owned(),
+                log(vec![nested("a", "x"), nested("b", "x")]),
+            ),
+        ]));
+        let mut children = Children::new(Some(Box::new(fake)));
+        children.run_is("run");
+        children.want("a", None, None, None);
+        let mut events = Vec::new();
+        children.poll(&mut events);
+        children.poll(&mut events);
+        assert_eq!(
+            brief(&events),
+            [
+                "a: start under None by None",
+                r#"b: start under Some("a") by Some("c1")"#,
+            ]
+        );
     }
 
     #[test]

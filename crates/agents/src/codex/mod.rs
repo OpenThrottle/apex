@@ -788,10 +788,13 @@ impl CodexDecoder {
 
     fn event(&mut self, event: ThreadEvent, raw: &Value) -> Vec<AgentEvent> {
         match event {
-            ThreadEvent::ThreadStarted { thread_id } => vec![AgentEvent::SessionStarted {
-                session_id: thread_id,
-                model: None,
-            }],
+            ThreadEvent::ThreadStarted { thread_id } => {
+                self.children.run_is(&thread_id);
+                vec![AgentEvent::SessionStarted {
+                    session_id: thread_id,
+                    model: None,
+                }]
+            }
             ThreadEvent::TurnStarted {} => vec![other("turn.started", raw)],
             // A running command's output so far. codex-cli 0.177.3 sends none (the
             // `slow-command` recording), so it is read for the versions that do.
@@ -844,6 +847,13 @@ impl CodexDecoder {
 }
 
 impl Decoder for CodexDecoder {
+    /// The stream is silent while the run waits on its children, which keep working.
+    fn idle(&mut self) -> Vec<AgentEvent> {
+        let mut events = Vec::new();
+        self.children.poll_due(&mut events);
+        events
+    }
+
     fn decode(&mut self, line: &str) -> Vec<AgentEvent> {
         let mut events = Vec::new();
         self.children.poll_due(&mut events);

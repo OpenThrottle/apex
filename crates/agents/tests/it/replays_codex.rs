@@ -125,6 +125,12 @@ fn argv_matches_every_recording() -> anyhow::Result<()> {
                 permission: PermissionMode::Bypass,
                 ..request(&prompt)
             },
+            "nested-subagents" | "slow-subagent" | "subagent-message" => RunRequest {
+                permission: PermissionMode::Bypass,
+                model: Some("gpt-6-luna".to_owned()),
+                effort: Some("medium".to_owned()),
+                ..request(&prompt)
+            },
             "multi-dir" => RunRequest {
                 add_dirs: vec![PathBuf::from("<EXTRA1>")],
                 ..request(&prompt)
@@ -540,6 +546,224 @@ fn a_run_keeps_each_subagents_steps_apart_and_its_own_cost() -> anyhow::Result<(
     assert_eq!(
         finished(&events).and_then(|f| f.1),
         Some("alpha-from-A\nbeta-from-B")
+    );
+    Ok(())
+}
+
+/// Plan 01a2a64a: a child's command is a running step before it ends. The child's rollout is
+/// read twice: cut before its `CommandExecution`, as it was for the 25 s the command ran and the
+/// run's stream was silent, then whole.
+#[test]
+fn a_childs_command_shows_while_it_runs() -> anyhow::Result<()> {
+    const BETA: &str = "01a2be43-8ee6-7ff0-88e4-4030a1eccdc5";
+    let day = "sessions/2026/12/28";
+    let name = format!("rollout-2026-12-28T12-07-08-{BETA}.jsonl");
+    let whole =
+        std::fs::read_to_string(fixtures().join("slow-subagent-home").join(day).join(&name))?;
+    let cut = whole
+        .find("\"type\":\"CommandExecution\"")
+        .and_then(|at| whole[..at].rfind('\n'))
+        .ok_or_else(|| anyhow::anyhow!("no CommandExecution line"))?;
+    let home = tempfile::tempdir()?;
+    std::fs::create_dir_all(home.path().join(day))?;
+    let rollout = home.path().join(day).join(&name);
+    std::fs::write(&rollout, &whole[..=cut])?;
+
+    let recording = recording("slow-subagent")?;
+    // The stream up to the `wait` it blocks in while beta's command runs.
+    let waits = recording
+        .stdout
+        .iter()
+        .enumerate()
+        .filter(|(_, line)| line.contains("item.started") && line.contains("\"tool\":\"wait\""))
+        .map(|(at, _)| at)
+        .next_back()
+        .ok_or_else(|| anyhow::anyhow!("no wait"))?;
+    let (before, after) = recording.stdout.split_at(waits + 1);
+    let mut decoder =
+        ot_agents::codex::CodexDecoder::with_children(Some(home.path().to_path_buf()));
+    let steps = |events: Vec<AgentEvent>| -> Vec<AgentEvent> {
+        events
+            .into_iter()
+            .filter_map(|e| match e {
+                AgentEvent::Subagent { id, event } if id == BETA => Some(*event),
+                _ => None,
+            })
+            .collect()
+    };
+    let call = AgentEvent::ToolCall {
+        id: "call_6e8bb894e10b448cabeaa8bff0360af1".to_owned(),
+        name: "command_execution".to_owned(),
+        input: serde_json::json!({ "command": "sleep 25; echo beta-done" }),
+    };
+    let running = steps(
+        before
+            .iter()
+            .flat_map(|line| ot_agents::Decoder::decode(&mut decoder, line))
+            .collect(),
+    );
+    assert_eq!(running.last(), Some(&call), "{running:?}");
+
+    std::fs::write(&rollout, &whole)?;
+    // With no line from the run, the idle poll alone brings the rest.
+    std::thread::sleep(std::time::Duration::from_millis(800));
+    let done = steps(ot_agents::Decoder::idle(&mut decoder));
+    assert_eq!(
+        done,
+        [
+            AgentEvent::ToolResult {
+                id: "call_6e8bb894e10b448cabeaa8bff0360af1".to_owned(),
+                output: "beta-done\n".to_owned(),
+                is_error: false,
+            },
+            AgentEvent::Text("beta-done".to_owned()),
+        ]
+    );
+    let rest = steps(
+        after
+            .iter()
+            .flat_map(|line| ot_agents::Decoder::decode(&mut decoder, line))
+            .collect(),
+    );
+    assert!(rest.is_empty(), "reported twice: {rest:?}");
+    Ok(())
+}
+
+/// The tool calls and results of child `id` when `name` is replayed over its own rollouts.
+fn child_tool_steps(name: &str, id: &str) -> anyhow::Result<Vec<AgentEvent>> {
+    let home = fixtures().join(format!("{name}-home"));
+    let mut decoder = ot_agents::codex::CodexDecoder::with_children(Some(home));
+    Ok(recording(name)?
+        .stdout
+        .iter()
+        .flat_map(|line| ot_agents::Decoder::decode(&mut decoder, line))
+        .filter_map(|e| match e {
+            AgentEvent::Subagent { id: child, event } if child == id => Some(*event),
+            _ => None,
+        })
+        .filter(|e| {
+            matches!(
+                e,
+                AgentEvent::ToolCall { .. } | AgentEvent::ToolResult { .. }
+            )
+        })
+        .collect())
+}
+
+/// Plan 01a2a64a: a child's own `spawn_agent`, `wait_agent` and `send_message` are steps, each
+/// followed by its result. The whole list is compared, so neither the parent's `spawn_agent` in
+/// the child's copied history (`call_a460…`) nor an encrypted `message` can be in it.
+#[test]
+fn a_childs_collaboration_calls_are_steps() -> anyhow::Result<()> {
+    let pair = |id: &str, name: &str, input: serde_json::Value, output: &str| {
+        [
+            AgentEvent::ToolCall {
+                id: id.to_owned(),
+                name: name.to_owned(),
+                input,
+            },
+            AgentEvent::ToolResult {
+                id: id.to_owned(),
+                output: output.to_owned(),
+                is_error: false,
+            },
+        ]
+    };
+    assert_eq!(
+        child_tool_steps("nested-subagents", "01a2be44-5713-71f0-b28c-4069e8a2b883")?,
+        [
+            pair(
+                "call_1a0bafd5815a49909445eef84a3d00ce",
+                "spawn_agent",
+                serde_json::json!({ "task_name": "inner", "fork_turns": "none" }),
+                r#"{"task_name":"/root/outer/inner"}"#,
+            ),
+            pair(
+                "call_dfe7079a0ed546a6956d17b97740b523",
+                "wait_agent",
+                serde_json::json!({ "timeout_ms": 30000 }),
+                r#"{"message":"Wait completed.","timed_out":false}"#,
+            ),
+        ]
+        .concat()
+    );
+    // The nested run's child sent no message; this one did.
+    assert_eq!(
+        child_tool_steps("subagent-message", "01a2be44-553a-7a70-8ccf-f23487db653d")?,
+        pair(
+            "call_c6e4fc180a0149819cca27a4f653e412",
+            "send_message",
+            serde_json::json!({ "target": "/root" }),
+            "",
+        )
+    );
+    Ok(())
+}
+
+/// Plan 01a2a64a: a subagent that a child started is read from the child's rollout and goes under
+/// it, on the `spawn_agent` call that started it.
+#[test]
+fn a_childs_own_subagent_goes_under_it() -> anyhow::Result<()> {
+    let home = fixtures().join("nested-subagents-home");
+    let mut decoder = ot_agents::codex::CodexDecoder::with_children(Some(home));
+    let events: Vec<AgentEvent> = recording("nested-subagents")?
+        .stdout
+        .iter()
+        .flat_map(|line| ot_agents::Decoder::decode(&mut decoder, line))
+        .collect();
+    let outer = "01a2be44-5713-71f0-b28c-4069e8a2b883";
+    let inner = "01a2be44-6598-7612-b50a-b8c58adfd306";
+    let spawn = "call_1a0bafd5815a49909445eef84a3d00ce";
+    let story: Vec<String> = events
+        .iter()
+        .filter_map(|e| {
+            let name = |id: &str| match id {
+                _ if id == outer => "outer".to_owned(),
+                _ if id == inner => "inner".to_owned(),
+                other => other.to_owned(),
+            };
+            Some(match e {
+                AgentEvent::SubagentStarted {
+                    id,
+                    parent,
+                    call_id,
+                    title,
+                    ..
+                } => format!(
+                    "{} starts under {} by {}, titled {title}",
+                    name(id),
+                    parent.as_deref().map_or("the run".to_owned(), name),
+                    call_id.as_deref().unwrap_or("nothing"),
+                ),
+                AgentEvent::Subagent { id, event } => match &**event {
+                    AgentEvent::ToolCall { name: tool, .. } => format!("{} calls {tool}", name(id)),
+                    AgentEvent::ToolResult { is_error, .. } => {
+                        format!("{} has a result, error: {is_error}", name(id))
+                    }
+                    AgentEvent::Text(text) => format!("{} says {text}", name(id)),
+                    other => format!("{} {other:?}", name(id)),
+                },
+                AgentEvent::SubagentEnded { id, outcome } => format!("{} {outcome:?}", name(id)),
+                _ => return None,
+            })
+        })
+        .collect();
+    assert_eq!(
+        story,
+        [
+            "outer starts under the run by item_0, titled outer".to_owned(),
+            "outer calls spawn_agent".to_owned(),
+            format!("inner starts under outer by {spawn}, titled inner"),
+            "inner calls command_execution".to_owned(),
+            "inner has a result, error: false".to_owned(),
+            "inner says nested-done".to_owned(),
+            "inner Completed".to_owned(),
+            "outer has a result, error: false".to_owned(),
+            "outer calls wait_agent".to_owned(),
+            "outer has a result, error: false".to_owned(),
+            "outer says The nested subagent returned `nested-done`, through two levels.".to_owned(),
+            "outer Completed".to_owned(),
+        ]
     );
     Ok(())
 }

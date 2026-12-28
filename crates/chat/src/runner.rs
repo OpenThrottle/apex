@@ -2089,9 +2089,17 @@ impl ChatRunner {
             let Some(card_chat) = chat.parent_chat_id else {
                 continue;
             };
-            let card_turn = match self.store.active_chat_turn(card_chat).await {
-                Ok(Some(card_turn)) => card_turn.id,
-                _ => turn.id,
+            let card_turn = if card_chat == turn.chat_id {
+                turn.id
+            } else {
+                // A subagent's thread has one turn, which may have ended before this one's.
+                match self.store.list_chat_turns(card_chat).await {
+                    Ok(turns) => turns.last().map_or(turn.id, |card| card.id),
+                    Err(err) => {
+                        tracing::warn!(%err, chat = %card_chat, "could not read a subagent's turn");
+                        turn.id
+                    }
+                }
             };
             let steps = self
                 .store

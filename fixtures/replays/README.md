@@ -315,6 +315,29 @@ runs over ACP, recorded with a small client of `opencode acp` and `agy acp` (its
 frames); the request ids were renumbered to the decoder's. Home paths are `<HOME>` and the parent session ids the usual
 `00000000-…-000000000001` where the tests need it.
 
+`codex/nested-subagents.ndjson`, `codex/slow-subagent.ndjson` and `codex/subagent-message.ndjson` (codex-cli 0.177.3,
+GPT-6-Luna at medium effort) were recorded by hand on 2026-12-28 for OT plan 01a2a64a, each in an empty folder with full
+access. They repeat the prompts of the dev-app runs of 2026-12-23 that found the plan's gaps: those left their rollouts
+(`01a2a643-db03…` nested, `01a2a632-ab1a…` slow), but their `--json` stream was not saved, so stream and rollouts here
+both come from the new runs. The stdout is as recorded; the argv frame has the driver's flag order.
+
+- `nested-subagents`: the parent starts `/root/outer` (`depth: 1`), which starts `/root/outer/inner` (`depth: 2`), which
+  runs `echo nested-done`. The grandchild is in no line of the stream, only in the child's rollout: the `spawn_agent`
+  `function_call`, and a `SubAgentActivity` item (`kind: started`) whose `id` is that call's `call_id` and whose
+  `agent_thread_id` is the grandchild. The child's rollout opens with the parent's history, its `spawn_agent` call
+  included, before `subagent_history_start_ordinal`; the grandchild's has no copied history and no such field.
+- `slow-subagent`: of two children, `/root/run_beta` runs `sleep 25; echo beta-done`. Its `custom_tool_call` (`exec`,
+  ordinal 15) is written 25 s before the `CommandExecution` item (ordinal 17). The two share no id: the call has a
+  `call_…` id, and its `input` is JavaScript that holds the command.
+- `subagent-message`: another try at the nested prompt, in which the child started no subagent and called `send_message`
+  to `/root` instead, a call the kept nested run does not make. Its `SubAgentActivity` (`kind: interacted`) names the
+  *parent's* thread, not a child. The child ends in `turn_aborted`, since the parent finished first.
+
+Beside each, `<name>-home/sessions/2026/12/28/` holds the rollouts, the parent's too, cut to `session_meta` (without the
+instructions, account and creator ids), turn starts and ends, tool calls with their outputs, and the completed
+`AgentMessage`, `CommandExecution`, `SubAgentActivity` and `CollabAgentToolCall` items. Ordinals, timestamps and thread ids
+are the real ones, the working folder is `<CWD>`, and an encrypted `message` argument is `<ENCRYPTED>`.
+
 `grok/subagents-background.ndjson` (grok 1.0.116) is the recorder's `subagents-background` scenario (2026-12-24, OT plan
 01a2a64a): one subagent started in the background while the parent runs a command and then waits for it. Beside it,
 `grok/subagents-background-home/sessions/%3CCWD%3E/…` holds the child's `updates.jsonl`, the parent's
