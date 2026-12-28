@@ -16,8 +16,7 @@ support are coming soon. Expect things to move.
 
 ## Install
 
-On an Apple silicon Mac with macOS 14 (Sonoma) or later, with [Homebrew](https://brew.sh) (the cask has no
-Intel build yet; on an Intel Mac use the DMG below):
+On a Mac (Apple silicon or Intel) with macOS 14 (Sonoma) or later, with [Homebrew](https://brew.sh):
 
 ```bash
 brew install --cask openthrottle/tap/openthrottle

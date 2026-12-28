@@ -27,6 +27,9 @@ pub(crate) const RELEASE_FOLLOW_TEST: &[&str] = &["bash", ".github/scripts/relea
 /// The release build's file-time script's test: python3 and git in a throwaway repository.
 pub(crate) const SOURCE_TIMES_TEST: &[&str] = &["python3", ".github/scripts/source-times.test.py"];
 
+/// The Homebrew cask bump's test: bash on a made-up cask.
+pub(crate) const BUMP_CASK_TEST: &[&str] = &["bash", ".github/scripts/bump-cask.test.sh"];
+
 /// A check that runs only when the changed files call for it. Declared in the order the gate runs
 /// them, which is the order they run here.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -41,6 +44,7 @@ enum Check {
     SkillLayout,
     ReleaseFollow,
     SourceTimes,
+    BumpCask,
     Deny,
 }
 
@@ -57,6 +61,7 @@ impl Check {
             Self::SkillLayout => "skill layout",
             Self::ReleaseFollow => "release-follow test",
             Self::SourceTimes => "source-times test",
+            Self::BumpCask => "bump-cask test",
             Self::Deny => "cargo-deny",
         }
     }
@@ -75,6 +80,7 @@ impl Check {
             }
             Self::ReleaseFollow => Step::Command(RELEASE_FOLLOW_TEST),
             Self::SourceTimes => Step::Command(SOURCE_TIMES_TEST),
+            Self::BumpCask => Step::Command(BUMP_CASK_TEST),
             Self::Deny => Step::Command(&["cargo", "deny", "--locked", "check"]),
         }
     }
@@ -118,6 +124,7 @@ fn checks_for(files: &[String], uses_sqlx_query: impl Fn(&str) -> bool) -> BTree
         {
             checks.insert(Check::ReleaseFollow);
             checks.insert(Check::SourceTimes);
+            checks.insert(Check::BumpCask);
         }
         if matches!(
             file,
@@ -219,7 +226,12 @@ mod tests {
         ] {
             assert_eq!(
                 checks(&[file]),
-                [Check::SkillLayout, Check::ReleaseFollow, Check::SourceTimes],
+                [
+                    Check::SkillLayout,
+                    Check::ReleaseFollow,
+                    Check::SourceTimes,
+                    Check::BumpCask
+                ],
                 "{file}"
             );
         }
