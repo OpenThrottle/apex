@@ -370,7 +370,7 @@ above it, on every release. `package-dioxus` fails when a packaged `otd`, `ot` o
 gh workflow run promote.yml -f tag=v0.1.7
 ```
 
-`promote.yml` checks the release is published and has its DMG, `release.json`, `SHA256SUMS` and
+`promote.yml` checks the release is published and has both DMGs, `release.json`, `SHA256SUMS` and
 `SHA256SUMS.sig`, clears the prerelease flag and marks it latest, then calls `homebrew.yml`, which bumps
 the cask (the cask only ever sees Stable releases: `homebrew.yml` skips prereleases). Promoting by hand
 on the Releases page also works: `homebrew.yml` runs on the `released` event.
@@ -471,17 +471,19 @@ a GitHub release updates the cask through `.github/workflows/homebrew.yml`. The 
 it as a reusable workflow (`workflow_call`, with the tag and `HOMEBREW_TAP_TOKEN`), because publishing
 with `GITHUB_TOKEN` does not fire `release: published`. It still runs on that event, for a release a
 person publishes by hand. The `cask` job runs on `ubuntu-latest`, so a macOS runner shortage cannot lose
-a cask update. It downloads the DMG, checks its SHA-256 against the `.sha256` asset, then pushes the new
-version and checksum to `Casks/openthrottle.rb`. It does not check notarization: the release workflow's
-`desktop` job ran `cargo xtask package-dioxus --require-notarized` before publishing, and the checksum pins
-the cask to that DMG. For a release a person publishes by hand (the `release: published` event) that
+a cask update. It downloads the arm64 and x86_64 DMGs, checks each SHA-256 against its `.sha256` asset, then
+pushes the new version and both checksums to `Casks/openthrottle.rb` (`.github/scripts/bump-cask.sh`). The cask
+picks the DMG for the Mac it runs on. It does not check notarization: the release workflow's
+`desktop` job ran `cargo xtask package-dioxus --require-notarized` before publishing, and the checksums pin
+the cask to those DMGs. For a release a person publishes by hand (the `release: published` event) that
 guarantee does not hold, so a `notarized` job on `macos-26` runs only for that event, checks the
-notarization ticket (`stapler validate`) and that Gatekeeper accepts the DMG (`spctl`), and `cask` waits
+notarization ticket (`stapler validate`) and that Gatekeeper accepts each DMG (`spctl`), and `cask` waits
 for it. Creating the draft does nothing, since a draft cannot be downloaded.
 
 - A release marked as a prerelease (every Nightly) is skipped until `promote.yml` promotes it. Any other tag must be exactly `v<major>.<minor>.<patch>`.
+- A release without both DMGs (before v0.1.21) fails here, and `promote.yml` refuses it.
 - A cask that already has a newer version is left alone, so an old release published late is harmless.
-- While the tap has no cask, the run ends with a warning that gives the version and checksum to add.
+- While the tap has no cask, the run ends with a warning that gives the version and checksums to add.
 - If the run fails, fix the cause and re-run it from the Actions tab; it is safe to repeat. To run it
   by hand for a tag, use `workflow_dispatch` with the tag (`gh workflow run homebrew.yml --ref main -f tag=vX.Y.Z`).
   A tag given this way is always processed, even if its release is marked as a prerelease.
@@ -617,8 +619,6 @@ Rolling back is `wrangler rollback`; the devices fall back to their other routes
 - iOS `altool --upload-app` is the upload path; Apple has deprecated it in favour of `iTMSTransporter`,
   but it still accepts API keys.
 - The Intel DMG has not been installed and opened on an Intel Mac yet.
-- `homebrew.yml` reads only the arm64 DMG, so the cask is Apple silicon only until plan 01a291bc
-  adds Intel to it.
 - The release workflow's iOS and TestFlight step has never run: the iOS secrets are not set.
 - In-app updates are built for macOS DMG, Homebrew and script installs. Not yet run against a real
   Nightly-to-Nightly release; the Settings page for the track and the app's Update button are separate tasks.

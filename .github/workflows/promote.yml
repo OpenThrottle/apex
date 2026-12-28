@@ -36,7 +36,8 @@ jobs:
           json="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft,assets)"
           [[ "$(jq -r .isDraft <<<"$json")" == "false" ]] || { echo "::error::$TAG is a draft"; exit 1; }
           version="${TAG#v}"
-          for name in "OpenThrottle-$version-macos-arm64.dmg" "OpenThrottle-$version-macos-arm64.dmg.sha256" release.json SHA256SUMS SHA256SUMS.sig install.sh install.ps1; do
+          # Both architectures: the Homebrew cask installs either.
+          for name in "OpenThrottle-$version-macos-"{arm64,x86_64}.dmg{,.sha256} release.json SHA256SUMS SHA256SUMS.sig install.sh install.ps1; do
             jq -e --arg n "$name" '.assets[] | select(.name == $n)' <<<"$json" >/dev/null \
               || { echo "::error::$name is missing from $TAG"; exit 1; }
           done
