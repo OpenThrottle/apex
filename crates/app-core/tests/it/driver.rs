@@ -355,3 +355,66 @@ async fn threads_of_two_environments_share_one_sidebar_and_each_streams_from_its
     assert!(!studio_choice.status.is_empty());
     Ok(())
 }
+
+/// Settings > Agents over a daemon that never answers `agents.list` (its handler died, say).
+async fn settings_with_stuck_agents(
+    ping: Option<ot_app_core::client::FailureKind>,
+    done: impl Fn(&ot_app_core::AppView) -> bool,
+) -> anyhow::Result<(std::sync::Arc<Frames>, driver::Controller)> {
+    use ot_app_core::{Intent, ScreenView, Tab};
+    let daemon = ot_app_core::memory::MemoryDaemon::new(Demo::default());
+    let frames = Frames::new();
+    let sink: std::sync::Arc<dyn driver::ViewSink> = frames.clone();
+    let controller = driver::spawn_with(
+        daemon.clone(),
+        ot_app_core::AppConfig::default(),
+        Options {
+            // Offline stays on screen for the test to see.
+            reconnect_delay: Duration::from_secs(60),
+            ..Options::default()
+        },
+        sink,
+        None,
+    );
+    controller.intent(Intent::OpenTab { tab: Tab::Settings });
+    frames
+        .until(
+            "the agents",
+            |v| matches!(&v.screen, ScreenView::Settings { view } if view.agents_loaded && view.latency_ms.is_some()),
+        )
+        .await?;
+    // Settings pings for its latency line; what comes after is the check.
+    let pings = daemon.pings();
+    daemon.set_agents_time_out(true);
+    daemon.set_ping_failure(ping);
+    controller.intent(Intent::RefreshAgents);
+    frames.until("the timeout", done).await?;
+    wait_for("the daemon to be asked", || daemon.pings() > pings).await?;
+    Ok((frames, controller))
+}
+
+#[tokio::test]
+async fn one_call_that_times_out_is_said_on_its_screen_and_the_app_stays_online()
+-> anyhow::Result<()> {
+    use ot_app_core::ScreenView;
+    let (frames, _controller) = settings_with_stuck_agents(
+        None,
+        |v| matches!(&v.screen, ScreenView::Settings { view } if view.agents_error.is_some()),
+    )
+    .await?;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let view = frames.last().ok_or_else(|| anyhow::anyhow!("no view"))?;
+    assert!(view.connection.online);
+    assert_eq!(view.connection.banner, None);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_call_that_times_out_on_a_silent_daemon_takes_the_app_offline() -> anyhow::Result<()> {
+    let silent = Some(ot_app_core::client::FailureKind::TimedOut);
+    settings_with_stuck_agents(silent, |v| {
+        !v.connection.online && v.connection.banner.is_some()
+    })
+    .await?;
+    Ok(())
+}

@@ -237,6 +237,11 @@ struct State {
 struct Inner {
     state: Mutex<State>,
     reachable: AtomicBool,
+    /// `agents.list` times out, as when the daemon never answers that one call.
+    agents_time_out: AtomicBool,
+    /// Pings asked for, and what the next ones fail with.
+    pings: AtomicUsize,
+    ping_failure: Mutex<Option<FailureKind>>,
     /// `plan.page` calls answered, for tests that count round trips.
     plan_pages: AtomicUsize,
     /// `item.resolve` calls answered, for the same reason.
@@ -559,6 +564,9 @@ impl MemoryDaemon {
                     usage_summaries: 0,
                 }),
                 reachable: AtomicBool::new(true),
+                agents_time_out: AtomicBool::new(false),
+                pings: AtomicUsize::new(0),
+                ping_failure: Mutex::new(None),
                 plan_pages: AtomicUsize::new(0),
                 resolves: AtomicUsize::new(0),
                 chat_step_ms: AtomicU64::new(40),
@@ -921,6 +929,34 @@ impl MemoryDaemon {
     #[must_use]
     pub fn usage_refreshes(&self) -> usize {
         self.state().usage_refreshes
+    }
+
+    /// Make `agents.list` and `agents.refresh` time out (or work again), and nothing else.
+    pub fn set_agents_time_out(&self, on: bool) {
+        self.inner.agents_time_out.store(on, Ordering::SeqCst);
+    }
+
+    /// Make every ping fail with `kind`; `None` answers them again.
+    pub fn set_ping_failure(&self, kind: Option<FailureKind>) {
+        *self
+            .inner
+            .ping_failure
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = kind;
+    }
+
+    /// How many pings were asked for.
+    #[must_use]
+    pub fn pings(&self) -> usize {
+        self.inner.pings.load(Ordering::SeqCst)
+    }
+
+    fn agents_answer(&self) -> Fallible<()> {
+        self.reach()?;
+        if self.inner.agents_time_out.load(Ordering::SeqCst) {
+            return Err(ClientFailure::new(FailureKind::TimedOut, "took too long"));
+        }
+        Ok(())
     }
 
     /// Make every call fail as unreachable (or work again), and end live event streams when
@@ -1662,7 +1698,14 @@ fn snippet(text: &str) -> String {
 
 impl AppClient for MemoryDaemon {
     async fn ping(&self) -> Fallible<()> {
-        self.reach()
+        self.inner.pings.fetch_add(1, Ordering::SeqCst);
+        self.reach()?;
+        let failure = *self
+            .inner
+            .ping_failure
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        failure.map_or(Ok(()), |kind| Err(ClientFailure::new(kind, "no ping")))
     }
 
     async fn model_status(&self) -> Fallible<ModelStatus> {
@@ -5194,12 +5237,12 @@ impl AppClient for MemoryDaemon {
     }
 
     async fn agents_list(&self) -> Fallible<Vec<AgentStatus>> {
-        self.reach()?;
+        self.agents_answer()?;
         Ok(self.agents_now())
     }
 
     async fn agents_refresh(&self) -> Fallible<Vec<AgentStatus>> {
-        self.reach()?;
+        self.agents_answer()?;
         Ok(self.agents_now())
     }
 

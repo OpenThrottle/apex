@@ -347,8 +347,8 @@ pub(crate) async fn send<C: AppClient>(
             };
             match answer {
                 Ok(chat) => RestOutcome::Done(Box::new(chat)),
-                Err(failure) if failure.is_unreachable() => {
-                    out.failed(&failure);
+                Err(failure) if failure.is_unanswered() => {
+                    out.unanswered(&failure);
                     lost = true;
                     break;
                 }

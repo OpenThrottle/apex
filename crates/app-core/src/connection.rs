@@ -38,6 +38,11 @@ pub enum ConnectionEvent {
     Lost {
         reason: String,
     },
+    /// A call got no answer in time. One stuck call is not an outage, so the daemon is asked
+    /// whether it still answers before this becomes `Lost`.
+    TimedOut {
+        reason: String,
+    },
 }
 
 /// What the host is doing about the daemon it manages (the macOS app registers `otd` as a login

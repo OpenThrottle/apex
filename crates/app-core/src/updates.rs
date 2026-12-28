@@ -384,7 +384,7 @@ impl Updates {
                 self.checking = false;
                 self.error = failure.display();
                 // otd going away is the install working.
-                if self.installing.is_some() && !failure.is_unreachable() {
+                if self.installing.is_some() && !failure.is_unanswered() {
                     self.installing = None;
                     self.set_row(THIS, RowState::Failed(failure.message));
                 }

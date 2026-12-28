@@ -76,6 +76,11 @@ pub const OUTPUT_PAGE: i64 = 1000;
 pub enum FailureKind {
     /// The daemon could not be reached or the connection broke: go offline and reconnect.
     Unreachable,
+    /// No answer to this call in time. The daemon may be fine and only this call stuck, or the
+    /// connection may have died without a word: [`Effect::CheckConnection`] finds out which.
+    ///
+    /// [`Effect::CheckConnection`]: crate::effect::Effect::CheckConnection
+    TimedOut,
     NotFound,
     /// The daemon knows who is asking and says they may not.
     Forbidden,
@@ -144,6 +149,13 @@ impl ClientFailure {
     #[must_use]
     pub fn is_unreachable(&self) -> bool {
         self.kind == FailureKind::Unreachable
+    }
+
+    /// The daemon never said whether it did the call: it is unreachable, or did not answer in
+    /// time. For what is only put right by connecting again: a stream, or a queue that resends.
+    #[must_use]
+    pub fn is_unanswered(&self) -> bool {
+        matches!(self.kind, FailureKind::Unreachable | FailureKind::TimedOut)
     }
 
     /// The message a screen should show, or `None` for an unreachable daemon: the app-level
@@ -3013,6 +3025,9 @@ pub(crate) fn cursor_too_old_failure() -> ClientFailure {
     failure_of(&ot_client::ClientError::Call(refusal.into()))
 }
 
+/// What a screen says of [`FailureKind::TimedOut`]. The call may have been carried out.
+const TIMED_OUT: &str = "OpenThrottle took too long to answer. It may still be working on it.";
+
 /// What a failed call means to a screen.
 pub(crate) fn failure_of(err: &ot_client::ClientError) -> ClientFailure {
     use ot_client::ClientError;
@@ -3035,6 +3050,7 @@ pub(crate) fn failure_of(err: &ot_client::ClientError) -> ClientFailure {
             ClientFailure::new(kind, message)
         }
         ClientError::ParseError(err) => ClientFailure::new(FailureKind::Other, err.to_string()),
+        ClientError::RequestTimeout => ClientFailure::new(FailureKind::TimedOut, TIMED_OUT),
         other => ClientFailure::unreachable(other.to_string()),
     }
 }
@@ -7511,6 +7527,11 @@ mod tests {
     #[test]
     fn only_an_event_cursor_error_is_a_stale_cursor() {
         assert_eq!(cursor_too_old_failure().kind, FailureKind::CursorTooOld);
+        // A stuck call is not a broken connection, and its screen says so.
+        let stuck = failure_of(&ot_client::ClientError::RequestTimeout);
+        assert_eq!(stuck.kind, FailureKind::TimedOut);
+        assert!(!stuck.is_unreachable() && stuck.is_unanswered());
+        assert_eq!(stuck.display().as_deref(), Some(TIMED_OUT));
         // The kind comes from the code, never the message text.
         assert_eq!(
             failure_of(&invalid("that event cursor is older than the daemon keeps")).kind,

@@ -165,7 +165,7 @@ where
     let failed = |failure: ClientFailure| {
         if too_old(&failure) {
             Failed(TOO_OLD.to_owned())
-        } else if failure.is_unreachable() {
+        } else if failure.is_unanswered() {
             Unreachable(failure.message)
         } else {
             Failed(failure.message)
@@ -271,7 +271,7 @@ where
                             }
                         }
                         // A long `brew upgrade` or a restart can cut the answer off: ask again.
-                        Err(failure) if failure.is_unreachable() => {}
+                        Err(failure) if failure.is_unanswered() => {}
                         Err(failure) => return Err(failure),
                     }
                     break version;

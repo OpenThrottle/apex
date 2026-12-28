@@ -4242,6 +4242,13 @@ impl App {
                 effects
             }
             Event::Connection(ConnectionEvent::Lost { reason }) => self.lost(reason),
+            Event::Connection(ConnectionEvent::TimedOut { reason }) => {
+                if self.online() {
+                    vec![Effect::CheckConnection { reason }]
+                } else {
+                    Vec::new()
+                }
+            }
             Event::Connection(ConnectionEvent::Route(route)) => {
                 self.link.set_route(route);
                 self.settings.set_route(route);
