@@ -1064,7 +1064,11 @@ async fn generated_text_names_the_branch_the_squash_and_the_pull_request() -> an
                 pr.request.body
             );
         }
-        assert!(pr.request.body.contains("Opened by the OT Loop"));
+        assert!(
+            pr.request
+                .body
+                .contains("Opened by [OpenThrottle](https://openthrottle.ai) - OT Loop")
+        );
     }
     Ok(())
 }
@@ -1274,7 +1278,10 @@ async fn land(commit: &'static str, pull_request: &'static str) -> anyhow::Resul
         message_body: message_body.to_owned(),
         title: pr.request.title.clone(),
         body: pr.request.body.clone(),
-        signature: format!("Opened by the OT Loop (run {}).", run.id),
+        signature: format!(
+            "Opened by [OpenThrottle](https://openthrottle.ai) - OT Loop (run {}).",
+            run.id
+        ),
     })
 }
 

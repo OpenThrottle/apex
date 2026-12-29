@@ -5584,7 +5584,10 @@ impl Inner {
             Some(note) => format!("{body}\n\n{note}"),
             None => body,
         };
-        let body = format!("{body}\n\nOpened by the OT Loop (run {}).", ctx.run.id);
+        let body = format!(
+            "{body}\n\nOpened by [OpenThrottle](https://openthrottle.ai) - OT Loop (run {}).",
+            ctx.run.id
+        );
         let resolved = &ws.forge;
         let request = PullRequestRequest {
             kind: resolved.kind,
