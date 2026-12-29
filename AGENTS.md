@@ -266,8 +266,10 @@ back, so no lock was added; a lock would give the last gate no earlier finish.
 A fresh worktree is the slow case: its first build compiles some 520 third-party crates before the
 workspace. On macOS the worktree setup list seeds a new worktree's `target.noindex/` with a copy-on-write
 clone of the primary checkout's (`.openthrottle/scripts/seed-target.sh`; `OT_SEED_TARGET=0` turns it
-off, and anything missing just means a build from scratch). Cargo reuses the third-party units and
-rebuilds the workspace crates. Measured on a 10-core Mac (OT plan 01a25cdf), a one-crate
+off, and anything missing just means a build from scratch). It clones only the dev profile's third-party
+units, which cargo reuses; the workspace crates are rebuilt with or without their old units and incremental
+state, so those are left out, as are release, iOS and packaging output (21,000 files instead of 65,000: 8 to 14 s of
+system CPU instead of 24 to 37 s). Measured on a 10-core Mac (OT plan 01a25cdf), a one-crate
 `cargo xtask validate-task` took 7 min 09 s in a fresh worktree and 4 min 55 s in a seeded one.
 
 sccache is optional. Switch it on per machine, in `~/.cargo/config.toml`

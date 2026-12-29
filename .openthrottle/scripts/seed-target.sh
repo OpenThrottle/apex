@@ -6,7 +6,11 @@
 # 4 min 55 s in a seeded one).
 #
 # macOS only: `cp -c` clones on APFS, in seconds and without using disk until the
-# two diverge. Never fatal and never over an existing target dir: anything missing
+# two diverge. It clones what a build at another path can reuse, the third-party
+# units of the dev profile, and leaves out what cargo never reuses there or a new
+# worktree seldom needs: the workspace crates' own units and their incremental
+# state (cargo keys both by the worktree's path), linked binaries, and the
+# release, iOS and packaging folders. Never fatal and never over an existing target dir: anything missing
 # means the worktree builds from scratch, as it always did. OT_SEED_TARGET=0
 # turns it off. Units the clone brings that this checkout cannot reuse are
 # removed by `cargo xtask sweep`.
@@ -32,11 +36,38 @@ from="$source/target.noindex"
 # The commit-msg hook builds xtask, so a target dir can already be here: leave it.
 [ ! -e "$worktree/target.noindex" ] || exit 0
 
-if cp -c -R -p "$from" "$worktree/target.noindex" 2>/dev/null; then
-  echo "seeded target.noindex/ from $from" >&2
+# Clone the dev profile of the target dir $1 into $2, without the parts above.
+seed() {
+  [ -d "$1/debug/build" ] || return 0
+  mkdir -p "$2/debug/build" || return 1
+  for file in .rustc_info.json CACHEDIR.TAG; do
+    [ ! -f "$1/$file" ] || cp -c -p "$1/$file" "$2/$file" || return 1
+  done
+  # One cp for all of them: a process each would cost more than the clones. In a
+  # subshell, whose argument list becomes the units to clone.
+  (
+    into="$2/debug/build/"
+    cd "$1/debug/build" || exit 1
+    set --
+    for unit in *; do
+      case "$unit" in
+        ot | otd | ot-* | xtask) ;;
+        *) set -- "$@" "$unit" ;;
+      esac
+    done
+    [ "$#" -eq 0 ] || cp -c -R -p "$@" "$into"
+  )
+}
+
+to="$worktree/target.noindex"
+if seed "$from" "$to" 2>/dev/null &&
+  # The gate's own target dirs hold a second set of third-party units.
+  { [ ! -d "$from/sqlx-prepare" ] || seed "$from/sqlx-prepare" "$to/sqlx-prepare" 2>/dev/null; } &&
+  { [ ! -d "$from/test-bins" ] || seed "$from/test-bins" "$to/test-bins" 2>/dev/null; }; then
+  echo "seeded target.noindex/ with the third-party units of $from" >&2
 else
   # Only what this script just made: target.noindex/ did not exist a moment ago.
-  rm -rf "$worktree/target.noindex"
+  rm -rf "$to"
   echo 'could not seed target.noindex/; the worktree builds from scratch' >&2
 fi
 exit 0
