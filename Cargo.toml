@@ -121,7 +121,7 @@ notify-rust = { version = "4.11.3", default-features = false, features = ["z"] }
 libc = "0.2"
 qrcode = { version = "0.14.1", default-features = false, features = ["svg"] }
 # A web page as readable text: the snapshots of URL context items (ot-service).
-html2text = "0.17.4"
+html2text = "0.17.5"
 rcgen = { version = "0.14.10", default-features = false, features = ["ring", "pem"] }
 regex = "1.13.2"
 rustc-demangle = "0.1"
