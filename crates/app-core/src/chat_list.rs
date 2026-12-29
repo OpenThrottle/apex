@@ -87,9 +87,10 @@ use crate::chat_ref::{self, ChatRefView, CopyActionView};
 use crate::client::ClientFailure;
 use crate::common::{Clock, OFFLINE_REASON, Tone};
 use crate::effect::Effect;
-use crate::needs_you::{self, NeedsYou, NeedsYouView};
+use crate::needs_you::{self, Candidate, NeedsYou, NeedsYouView};
 use crate::offline_queue::{QueueChange, QueuedAction, RestAction, RestOutcome};
 use crate::route_toolbar::UnderlineTabView;
+use crate::run_question::{OpenRunQuestion, needs_you_label};
 use crate::scheduled::relative_time;
 use crate::search::DEBOUNCE as FILTER_DEBOUNCE;
 use crate::snooze::{self, SnoozeDialogView, SnoozePreset, SnoozePresetView, is_snoozed};
@@ -1371,6 +1372,11 @@ pub struct ChatListScreen {
     agent_names: HashMap<String, String>,
     /// The Needs-you panel's model.
     needs_you: NeedsYou,
+    /// The threads that need the user wherever they are (the list's filters may leave some out),
+    /// those put to rest here, and the open questions of command runs ([`Self::set_needs_you`]).
+    live_needs_you: Vec<ChatListItem>,
+    needs_you_resting: Vec<ChatId>,
+    run_questions: Vec<OpenRunQuestion>,
     /// The conversation the user is looking at: it never shows unread.
     open_chat: Option<ChatId>,
     /// The open chat the user marked unread themselves: left unread until they look away.
@@ -1558,6 +1564,12 @@ pub fn row_state(item: &ChatListItem) -> ChatRowState {
     } else {
         ChatRowState::Idle
     }
+}
+
+/// Whether the lists leave the chat out: a command run's script started it, and it does not need
+/// the user (plan 735b50a9, C11). It shows under its run.
+fn is_hidden(item: &ChatListItem) -> bool {
+    item.chat.command_run_id.is_some() && row_state(item) != ChatRowState::NeedsYou
 }
 
 /// The lead word a tool at work is shown with ("Editing"), from its name.
@@ -1803,6 +1815,9 @@ impl ChatListScreen {
             fork_drivers: HashSet::new(),
             agent_names: HashMap::new(),
             needs_you: NeedsYou::default(),
+            live_needs_you: Vec::new(),
+            needs_you_resting: Vec::new(),
+            run_questions: Vec::new(),
             open_chat: None,
             manual_unread: None,
             reading: None,
@@ -2905,7 +2920,8 @@ impl ChatListScreen {
             return;
         }
         let chat = &item.chat;
-        let live = chat.deleted_at.is_none();
+        let hidden = is_hidden(&item);
+        let live = chat.deleted_at.is_none() && !hidden;
         let archived = chat.archived_at.is_some();
         let settled = !archived && chat.settled_at.is_some();
         let snoozed = is_snoozed(chat);
@@ -2935,7 +2951,10 @@ impl ChatListScreen {
         }
         if !in_main && !in_settled && !in_snoozed {
             // A settled or snoozed chat stays among the matches; a deleted or archived one leaves them.
-            self.drop_hit(id);
+            // One the lists leave out can still be searched for.
+            if !hidden {
+                self.drop_hit(id);
+            }
             return;
         }
         if in_settled {
@@ -3007,23 +3026,70 @@ impl ChatListScreen {
         self.needs_you.has_entry(id)
     }
 
-    /// Settle which thread the panel shows and read its request when it is not known.
+    /// What needs the user beyond the list's own rows: every thread the sidebar follows, those put
+    /// to rest here, and the questions of command runs.
+    pub(crate) fn set_needs_you(
+        &mut self,
+        live: &[ChatListItem],
+        resting: Vec<ChatId>,
+        questions: Vec<OpenRunQuestion>,
+    ) -> Vec<Effect> {
+        let live: Vec<ChatListItem> = live
+            .iter()
+            .filter(|item| needs_you::needs_user(item))
+            .cloned()
+            .collect();
+        if live == self.live_needs_you
+            && questions == self.run_questions
+            && resting == self.needs_you_resting
+        {
+            return Vec::new();
+        }
+        self.live_needs_you = live;
+        self.run_questions = questions;
+        self.needs_you_resting = resting;
+        self.sync_needs_you()
+    }
+
+    fn needs_you_candidates(&self) -> Vec<Candidate<'_>> {
+        needs_you::candidates(
+            &self.rows,
+            &self.live_needs_you,
+            &self.needs_you_resting,
+            &self.run_questions,
+        )
+    }
+
+    /// "2 need you" while anything does: the sidebar's Threads row and the tray say it, and the
+    /// panel's badge says the same.
+    pub(crate) fn needs_you_note(&self) -> Option<String> {
+        match self.needs_you_candidates().len() {
+            0 => None,
+            count => Some(needs_you_label(count)),
+        }
+    }
+
+    /// Settle what the panel shows and read its request when it is not known.
     fn sync_needs_you(&mut self) -> Vec<Effect> {
-        let candidates = if self.archived {
-            Vec::new()
+        let mut panel = std::mem::take(&mut self.needs_you);
+        let effects = if self.archived {
+            panel.sync(&[], self.online)
         } else {
-            needs_you::candidates(&self.rows)
+            panel.sync(&self.needs_you_candidates(), self.online)
         };
-        self.needs_you.sync(&candidates, self.online)
+        self.needs_you = panel;
+        effects
     }
 
     fn needs_you_event(&mut self, event: needs_you::Event) -> Vec<Effect> {
-        let candidates = if self.archived {
-            Vec::new()
+        let mut panel = std::mem::take(&mut self.needs_you);
+        let effects = if self.archived {
+            panel.event(event, &[], self.online)
         } else {
-            needs_you::candidates(&self.rows)
+            panel.event(event, &self.needs_you_candidates(), self.online)
         };
-        self.needs_you.event(event, &candidates, self.online)
+        self.needs_you = panel;
+        effects
     }
 
     /// Fetch the groups when a row names one that is not known, once per id until the next
@@ -3928,8 +3994,14 @@ impl ChatListScreen {
                 if item.running && self.manual_unread == Some(item.chat.id) {
                     self.manual_unread = None;
                 }
+                let hidden = is_hidden(&item);
+                if hidden && self.chat(item.chat.id).is_none() {
+                    self.upsert(item);
+                    return Vec::new();
+                }
                 let was_listed = self.rows.iter().any(|row| row.chat.id == item.chat.id);
-                let belongs = item.chat.deleted_at.is_none()
+                let belongs = !hidden
+                    && item.chat.deleted_at.is_none()
                     && item.chat.archived_at.is_none()
                     && item.chat.settled_at.is_none()
                     && item.chat.snoozed_at.is_none();
@@ -4740,14 +4812,13 @@ impl ChatListScreen {
         (self.grouping, collapsed)
     }
 
-    /// The Needs-you panel, when a loaded thread waits on the user.
+    /// The Needs-you panel, when anything waits on the user.
     fn needs_you_view(&self) -> Option<NeedsYouView> {
         if self.archived {
             return None;
         }
-        let candidates = needs_you::candidates(&self.rows);
         self.needs_you.view(
-            &candidates,
+            &self.needs_you_candidates(),
             &self.agent_names,
             self.clock.now_ms(),
             self.online,
@@ -4814,6 +4885,7 @@ pub(crate) mod tests {
             unread: false,
             forked_from_chat_id: None,
             parent_chat_id: None,
+            command_run_id: None,
             native_subagent: false,
             imported: None,
             plan_id: None,
@@ -6001,6 +6073,32 @@ pub(crate) mod tests {
             .into_iter()
             .filter(|effect| !matches!(effect, Effect::CountChats { .. }))
             .collect()
+    }
+
+    #[test]
+    fn a_scripts_thread_is_listed_only_while_it_needs_you() {
+        let mut screen = screen();
+        load(
+            &mut screen,
+            vec![item("mine", NOW - HOUR, false, false)],
+            None,
+        );
+        let mut thread = item("from a script", NOW, false, true);
+        thread.chat.command_run_id = Some(ot_client::domain::ScheduleRunId::new_v7());
+        let mut change = |item: &ChatListItem| {
+            let effects = screen.update(Event::Changed {
+                generation: screen.sub_generation,
+                item: item.clone(),
+            });
+            let held = screen.chat(item.chat.id).is_some();
+            (held, !effects.is_empty())
+        };
+        // Not listed, and nothing is counted again for it.
+        assert_eq!(change(&thread), (false, false));
+        thread.attention = ChatAttention::NeedsApproval;
+        assert_eq!(change(&thread), (true, true));
+        thread.attention = ChatAttention::Working;
+        assert_eq!(change(&thread), (false, true));
     }
 
     #[test]

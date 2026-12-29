@@ -18,8 +18,9 @@ pub use intake::{
     admit, condition_holds, effective_dedupe_key, relay_refusal, screen,
 };
 pub use render::{
-    MAX_TOTAL_CHARS, MAX_VALUE_CHARS, RenderInput, defang, header_value, nonce_from_bytes,
-    payload_value, preamble, redact_headers, redact_tokens, render_prompt, truncate,
+    MAX_TOTAL_CHARS, MAX_VALUE_CHARS, RenderInput, defang, event_headers, header_value,
+    nonce_from_bytes, payload_value, preamble, redact_headers, redact_tokens, render_prompt,
+    truncate,
 };
 pub use verify::{
     GENERIC_SIGNATURE_HEADER, GENERIC_TIMESTAMP_HEADER, GITHUB_SIGNATURE_HEADER, VerifyError,

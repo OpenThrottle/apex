@@ -191,6 +191,13 @@ uncommitted and untracked files. Two optional top-level keys bound a loop run: `
 `maxRunCostUsd` (the run's cost ceiling, none by default); a plan's run config may only lower either.
 What each does is in [crates/AGENTS.md](crates/AGENTS.md) (`loop`).
 
+### Schedules that run a command
+
+A schedule sends a prompt to an agent or runs one shell line (plan 735b50a9). How to write such a script,
+with `ot step`, `ot ask` and `OT_EVENT_FILE`, is in [docs/command-schedules.md](docs/command-schedules.md);
+the `ot-command-schedule` skill teaches it to an agent. An agent may propose one on a clock and never on a
+webhook. The nightly gate below is a prompt, because a red night needs an agent to file the plan.
+
 ### The nightly full gate
 
 The whole `cargo xtask ci` runs on `main` every night as an apex schedule (made in the app: an

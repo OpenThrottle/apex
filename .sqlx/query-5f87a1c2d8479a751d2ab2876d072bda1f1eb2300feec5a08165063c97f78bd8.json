@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE schedule_runs SET status = 'WAITING', waiting_since = ?2\n                   WHERE id = ?1 AND status = 'RUNNING' AND command IS NOT NULL\n                     AND outcome IS NULL\n                   RETURNING schedule_id AS \"schedule_id!\"",
+  "describe": {
+    "columns": [
+      {
+        "name": "schedule_id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "schedule_runs",
+            "name": "schedule_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "5f87a1c2d8479a751d2ab2876d072bda1f1eb2300feec5a08165063c97f78bd8"
+}

@@ -376,6 +376,7 @@ async fn delegate(shared: Arc<Shared>, args: Delegate, task: Option<TaskId>) -> 
                     args.prompt.clone(),
                     args.driver.clone(),
                     Some(TurnSettings {
+                        command_run_id: None,
                         subject: None,
                         model: args.model.clone(),
                         effort: args.effort.clone(),

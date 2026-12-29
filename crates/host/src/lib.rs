@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use ot_api::domain::UnixMillis;
 use ot_api::{HostCpu, HostDisk, HostMemory, HostRun, HostStats, MemoryPressure};
-use sysinfo::{Disks, Pid, ProcessesToUpdate, System};
+use sysinfo::{Disks, Pid, ProcessRefreshKind, ProcessesToUpdate, System};
 
 mod pressure;
 
@@ -22,6 +22,34 @@ pub struct RunToMeasure {
     pub pid: u32,
     pub program: String,
     pub cwd: Option<PathBuf>,
+}
+
+/// When the process `pid` started, to the second; `None` when there is none, or it is not ours to
+/// ask about. With the pid it names one process: pids are used again.
+#[must_use]
+pub fn process_started_at(pid: u32) -> Option<UnixMillis> {
+    let pid = Pid::from_u32(pid);
+    let mut system = System::new().ok()?;
+    system.refresh_processes_specifics(
+        ProcessesToUpdate::Some(&[pid]),
+        true,
+        ProcessRefreshKind::nothing(),
+    );
+    millis(system.process(pid)?.start_time())
+}
+
+/// When this machine started, to the second.
+#[must_use]
+pub fn booted_at() -> Option<UnixMillis> {
+    millis(System::boot_time().ok()?)
+}
+
+/// Unix seconds as `sysinfo` has them, where zero is unknown.
+fn millis(secs: u64) -> Option<UnixMillis> {
+    i64::try_from(secs)
+        .ok()
+        .filter(|secs| *secs > 0)
+        .map(|secs| UnixMillis(secs * 1000))
 }
 
 /// One process, as the tree walk sees it.

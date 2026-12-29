@@ -405,23 +405,25 @@ impl ChatRunner {
                 .await;
             }
         }
-        // A delegated chat never runs with more access than the chats above it allow now, even
-        // if a parent was lowered after this turn was sent (plan 01a2344c).
+        // A delegated chat never runs with more access than the chats above it allow now, nor a
+        // script's chat with more than its schedule allows, even if that was lowered after this
+        // turn was sent (plans 01a2344c and 735b50a9).
         let mut started = started;
-        if chat.parent_chat_id.is_some() {
+        if chat.parent_chat_id.is_some() || chat.command_run_id.is_some() {
             match self.store.access_ceiling(chat.id).await {
-                Ok(Some(ceiling)) if started.access.exceeds(ceiling) => {
+                Ok(Some(ceiling)) if started.access.exceeds(ceiling.access) => {
                     tracing::info!(
                         turn = %started.id,
                         from = started.access.as_str(),
-                        to = ceiling.as_str(),
-                        "lowering a delegated turn's access to its parent's"
+                        to = ceiling.access.as_str(),
+                        schedule = ceiling.schedule,
+                        "lowering a turn's access to its chat's ceiling"
                     );
-                    started.access = ceiling;
+                    started.access = ceiling.access;
                 }
                 Ok(_) => {}
                 Err(err) => {
-                    let message = format!("could not read the parent chat's access: {err}");
+                    let message = format!("could not read what limits the chat's access: {err}");
                     self.settle(&started, TurnStatus::Failed, Some(&message), None)
                         .await;
                     return Ok(());

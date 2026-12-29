@@ -163,6 +163,31 @@ async fn tool_names(running: &RunningService<RoleClient, ()>) -> anyhow::Result<
         .collect())
 }
 
+/// A repository with a checkout at `work`, made by the user.
+async fn register(
+    user: &impl OtApiClient,
+    work: &Path,
+) -> anyhow::Result<(RepositoryId, CheckoutId)> {
+    let repo = user
+        .repository_register(NewRepository {
+            name: "widgets".to_owned(),
+            ..NewRepository::default()
+        })
+        .await?;
+    let checkout = user
+        .checkout_register(NewCheckout {
+            repository_id: repo.id,
+            kind: CheckoutKind::Primary,
+            path: work.to_string_lossy().into_owned(),
+            branch: Some("main".to_owned()),
+            display_name: None,
+            foreign_skill_injection_enabled: false,
+            managed: false,
+        })
+        .await?;
+    Ok((repo.id, checkout.id))
+}
+
 #[tokio::test]
 async fn the_scheduling_toolset_is_on_by_default_and_can_be_turned_off() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
@@ -198,24 +223,7 @@ async fn an_agent_schedule_waits_for_the_user_and_the_agent_cannot_approve() -> 
 
     // The user's own connection: a repository, a checkout and a schedule of their own.
     let user = connect_unix(&daemon.socket).await?;
-    let repo = user
-        .repository_register(NewRepository {
-            name: "widgets".to_owned(),
-            ..NewRepository::default()
-        })
-        .await?;
-    let checkout = user
-        .checkout_register(NewCheckout {
-            repository_id: repo.id,
-            kind: CheckoutKind::Primary,
-            path: work.to_string_lossy().into_owned(),
-            branch: Some("main".to_owned()),
-            display_name: None,
-            foreign_skill_injection_enabled: false,
-            managed: false,
-        })
-        .await?;
-    let target = (repo.id, checkout.id);
+    let target = register(&user, &work).await?;
 
     let running = connect(&daemon.socket, &work, Some("scheduling")).await?;
     let agent = running.peer().clone();
@@ -336,5 +344,69 @@ async fn an_agent_schedule_waits_for_the_user_and_the_agent_cannot_approve() -> 
 
     // It may delete what it created.
     ok(&agent, "delete_scheduled_job", json!({ "id": job_id })).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_agent_proposes_a_command_that_waits_for_the_user() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let daemon = Daemon::start(&root).await?;
+    let work = root.join("work");
+    std::fs::create_dir_all(&work)?;
+    let user = connect_unix(&daemon.socket).await?;
+    let target = register(&user, &work).await?;
+    let running = connect(&daemon.socket, &work, Some("scheduling")).await?;
+    let agent = running.peer().clone();
+
+    let mut both = create_args("both", target);
+    both["command"] = json!("touch ran");
+    let message = err(&agent, "create_scheduled_job", both.clone()).await?;
+    assert!(message.contains("not both"), "{message}");
+    let mut command = both;
+    let args = command.as_object_mut().context("object")?;
+    args.remove("prompt");
+    args.remove("driver");
+    args.insert("idempotencyKey".to_owned(), json!("command"));
+
+    let mut webhook = command.clone();
+    webhook["spec"] = json!({ "kind": "webhook" });
+    let message = err(&agent, "create_scheduled_job", webhook).await?;
+    assert!(message.contains("webhook"), "{message}");
+
+    let made = ok(&agent, "create_scheduled_job", command).await?;
+    let action = json!({ "kind": "command", "command": "touch ran" });
+    assert_eq!(at(&made, "/job/schedule/action")?, &action);
+    assert_eq!(at(&made, "/job/schedule/approvalState")?, &json!("pending"));
+    assert_eq!(at(&made, "/job/schedule/enabled")?, &json!(false));
+    let id = at(&made, "/job/schedule/id")?.clone();
+    let message = err(&agent, "run_scheduled_job_now", json!({ "id": id })).await?;
+    assert!(message.contains("approval"), "{message}");
+    let change = json!({ "id": id, "spec": { "kind": "webhook" } });
+    let message = err(&agent, "update_scheduled_job", change).await?;
+    assert!(message.contains("webhook"), "{message}");
+
+    // Until then not even the user's own Run now starts it.
+    let schedule: ScheduleId = id.as_str().context("id")?.parse()?;
+    assert!(user.scheduling_run_now(schedule).await.is_err());
+    let runs = user.scheduling_runs(schedule, None, None).await?;
+    assert_eq!(runs.items.len(), 0);
+    assert!(!work.join("ran").exists());
+
+    // Approved, it runs; another command waits for the user again.
+    user.scheduling_approve(schedule).await?;
+    ok(&agent, "run_scheduled_job_now", json!({ "id": id })).await?;
+    let ran = async {
+        while !work.join("ran").exists() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(60), ran).await?;
+    let change = json!({ "id": id, "command": "touch other" });
+    let changed = ok(&agent, "update_scheduled_job", change).await?;
+    assert_eq!(
+        at(&changed, "/job/schedule/approvalState")?,
+        &json!("pending")
+    );
     Ok(())
 }

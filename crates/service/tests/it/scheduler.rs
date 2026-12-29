@@ -17,7 +17,7 @@ use ot_api::domain::{
 };
 use ot_api::{OtApiServer as _, ScheduleListItem, WakeSetting};
 use ot_power::FakePower;
-use ot_service::{Clock as _, Config, Drivers, ManualClock, Service, UsageSources};
+use ot_service::{Clock as _, Config, Drivers, ManualClock, Service, UpdatesConfig, UsageSources};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use tokio::sync::watch;
@@ -40,7 +40,7 @@ fn params(value: Value) -> anyhow::Result<ObjectParams> {
     Ok(object)
 }
 
-fn git(dir: &Path, args: &[&str]) -> anyhow::Result<()> {
+pub(crate) fn git(dir: &Path, args: &[&str]) -> anyhow::Result<()> {
     let out = Command::new("git")
         .arg("-C")
         .arg(dir)
@@ -79,24 +79,25 @@ fn at_time_spec(at: UnixMillis) -> Value {
            "weekdays": ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]})
 }
 
-fn once_spec(at: UnixMillis) -> Value {
+pub(crate) fn once_spec(at: UnixMillis) -> Value {
     let (year, month, day, hour, minute) = civil(at);
     json!({"kind": "once", "at": format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}")})
 }
 
-fn every_five_minutes() -> Value {
+pub(crate) fn every_five_minutes() -> Value {
     json!({"kind": "interval", "every": 5, "unit": "minutes"})
 }
 
-struct Rig {
-    dir: Arc<tempfile::TempDir>,
-    service: Service,
-    module: RpcModule<Service>,
-    clock: Arc<ManualClock>,
-    repository: RepositoryId,
-    checkout: CheckoutId,
-    shutdown: watch::Sender<bool>,
-    power: FakePower,
+pub(crate) struct Rig {
+    pub(crate) dir: Arc<tempfile::TempDir>,
+    pub(crate) service: Service,
+    pub(crate) module: RpcModule<Service>,
+    pub(crate) clock: Arc<ManualClock>,
+    pub(crate) repository: RepositoryId,
+    pub(crate) checkout: CheckoutId,
+    pub(crate) shutdown: watch::Sender<bool>,
+    pub(crate) power: FakePower,
+    updates: UpdatesConfig,
 }
 
 fn stand_in(dir: &Path) -> anyhow::Result<PathBuf> {
@@ -117,17 +118,18 @@ fn real_now() -> UnixMillis {
 }
 
 impl Rig {
-    async fn start(mode: &str) -> anyhow::Result<Self> {
+    pub(crate) async fn start(mode: &str) -> anyhow::Result<Self> {
         Self::start_with(mode, FakePower::default()).await
     }
 
-    async fn start_with(mode: &str, power: FakePower) -> anyhow::Result<Self> {
+    pub(crate) async fn start_with(mode: &str, power: FakePower) -> anyhow::Result<Self> {
         let dir = tempfile::tempdir()?;
         let base = dir.path().canonicalize()?;
         std::fs::create_dir_all(base.join("work"))?;
         std::fs::write(base.join("mode"), mode)?;
         let clock = Arc::new(ManualClock::new(real_now()));
-        let service = Self::open(&base, &clock, &power).await?;
+        let updates = UpdatesConfig::default();
+        let service = Self::open(&base, &clock, &power, &updates).await?;
         let module = service.clone().into_rpc();
         let repository = service
             .store()
@@ -159,6 +161,7 @@ impl Rig {
             checkout: checkout.id,
             shutdown: watch::channel(false).0,
             power,
+            updates,
         })
     }
 
@@ -167,6 +170,7 @@ impl Rig {
         base: &Path,
         clock: &Arc<ManualClock>,
         power: &FakePower,
+        updates: &UpdatesConfig,
     ) -> anyhow::Result<Service> {
         let program = stand_in(base)?;
         let config = Config {
@@ -181,6 +185,7 @@ impl Rig {
                 }),
             )),
             run_scheduler: false,
+            updates: updates.clone(),
             // Never this machine's own transcripts: scanning them holds up the test's one thread
             // long enough to interrupt runs.
             usage: UsageSources::Roots {
@@ -196,17 +201,31 @@ impl Rig {
         Ok(Service::open(&base.join("otd.db"), config).await?)
     }
 
-    fn base(&self) -> PathBuf {
+    /// Stop `otd` and start it again over the same data folder.
+    pub(crate) async fn restart(&mut self) -> anyhow::Result<()> {
+        self.service.stop_commands().await;
+        self.service = Self::open(&self.base(), &self.clock, &self.power, &self.updates).await?;
+        self.module = self.service.clone().into_rpc();
+        Ok(())
+    }
+
+    /// [`Rig::restart`] with a release feed.
+    pub(crate) async fn restart_with(&mut self, updates: UpdatesConfig) -> anyhow::Result<()> {
+        self.updates = updates;
+        self.restart().await
+    }
+
+    pub(crate) fn base(&self) -> PathBuf {
         self.dir.path().canonicalize().unwrap_or_default()
     }
 
     /// Run the job workers (and so the chat runner) in the background.
-    async fn start_workers(&self) -> anyhow::Result<()> {
+    pub(crate) async fn start_workers(&self) -> anyhow::Result<()> {
         self.service.spawn_worker(self.shutdown.subscribe()).await?;
         Ok(())
     }
 
-    async fn call<T: DeserializeOwned + Clone>(
+    pub(crate) async fn call<T: DeserializeOwned + Clone>(
         &self,
         method: &str,
         value: Value,
@@ -214,7 +233,7 @@ impl Rig {
         Ok(self.module.call(method, params(value)?).await?)
     }
 
-    fn draft(&self, name: &str, spec: Value) -> Value {
+    pub(crate) fn draft(&self, name: &str, spec: Value) -> Value {
         json!({
             "name": name,
             "prompt": "Triage the inbox",
@@ -229,12 +248,15 @@ impl Rig {
         })
     }
 
-    async fn create(&self, draft: Value) -> anyhow::Result<ScheduleListItem> {
+    pub(crate) async fn create(&self, draft: Value) -> anyhow::Result<ScheduleListItem> {
         self.call("scheduling.create", json!({"schedule": draft}))
             .await
     }
 
-    async fn schedule(&self, id: ScheduleId) -> anyhow::Result<ot_api::domain::Schedule> {
+    pub(crate) async fn schedule(
+        &self,
+        id: ScheduleId,
+    ) -> anyhow::Result<ot_api::domain::Schedule> {
         self.service
             .store()
             .get_schedule(id)
@@ -242,7 +264,7 @@ impl Rig {
             .ok_or_else(|| anyhow::anyhow!("no such schedule"))
     }
 
-    async fn runs(&self, id: ScheduleId) -> anyhow::Result<Vec<ScheduleRun>> {
+    pub(crate) async fn runs(&self, id: ScheduleId) -> anyhow::Result<Vec<ScheduleRun>> {
         Ok(self
             .service
             .store()
@@ -252,13 +274,13 @@ impl Rig {
     }
 
     /// Move the clock to `at` and tick there.
-    async fn tick_at(&self, at: UnixMillis) -> anyhow::Result<ot_service::TickReport> {
+    pub(crate) async fn tick_at(&self, at: UnixMillis) -> anyhow::Result<ot_service::TickReport> {
         self.clock.set(at);
         Ok(self.service.scheduler_tick(at).await?)
     }
 
     /// Wait for the run to reach `status`.
-    async fn wait_for(
+    pub(crate) async fn wait_for(
         &self,
         run: &ScheduleRun,
         status: ScheduleRunStatus,
@@ -383,7 +405,13 @@ async fn scheduler_runs_one_catch_up_after_a_restart_within_the_hour() -> anyhow
 
     // otd was off for 50 minutes: ten fires missed, one catch-up, never a burst.
     clock.set(UnixMillis(fire.0 + 50 * 60_000));
-    let service = Rig::open(&base, &clock, &FakePower::default()).await?;
+    let service = Rig::open(
+        &base,
+        &clock,
+        &FakePower::default(),
+        &UpdatesConfig::default(),
+    )
+    .await?;
     let report = service.scheduler_tick(clock.now()).await?;
     assert_eq!(report.fired.len(), 1);
     assert!(report.skipped.is_empty());

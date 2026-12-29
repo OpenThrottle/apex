@@ -19,6 +19,9 @@ mod chat_edit;
 mod chat_files;
 mod chat_rewind;
 mod cleanup;
+mod command_questions;
+mod command_runs;
+mod command_steps;
 mod composer_draft;
 mod devices;
 mod endpoints;
@@ -112,6 +115,7 @@ use ot_domain::{
     ViewedFile, WebhookConfig, WebhookDelivery, WorkArtifact, WorkSession, WorkStatus,
     WorkspaceImport, WorktreeCommandKind, WorktreeCommands, WorktreeSettingsPatch,
 };
+use ot_domain::{AnsweredBy, CommandQuestion};
 pub use visual::RecordedVisual;
 
 pub use actions::{
@@ -151,6 +155,13 @@ pub use chat_files::{
 };
 pub use chat_rewind::{RewindConfirm, RewindPreview, RewindRepo, RewindResult, RewoundRepo};
 pub use cleanup::{CleanupAction, CleanupPolicy, WorktreeCleanupEntry, WorktreeCleanupEvent};
+pub use command_questions::{CommandAsk, CommandAskState, OpenCommandQuestion};
+pub use command_runs::{
+    COMMAND_EVENT_MAX, COMMAND_LOG_PAGE_DEFAULT, COMMAND_LOG_PAGE_MAX, CommandLogEvent,
+    CommandLogPage, CommandRunDetail, CommandRunEvent, CommandStepItem, CommandStepOutput,
+    CommandStepState, command_log_page_limit,
+};
+pub use command_steps::{CommandStepCall, CommandStepEnd, CommandStepStart};
 pub use composer_draft::{
     ComposerDraft, ComposerDraftEntry, ComposerDraftItem, ComposerDraftTarget, ComposerStash,
     ComposerStashContent, DraftContext, DraftMarkup, DraftMarkupEntry, MAX_COMPOSER_STASHES,
@@ -245,8 +256,8 @@ pub use scheduled_worktrees::{
     summarize_scheduled_worktrees,
 };
 pub use scheduling::{
-    AllowedCommandGrant, SCHEDULE_RECENT_RUNS, SCHEDULE_RUNS_DEFAULT, SCHEDULE_RUNS_MAX,
-    ScheduleListChanged, ScheduleListItem, SchedulePreview, ScheduleRunStarted,
+    AllowedCommandGrant, SCHEDULE_OVERTAKEN_RUNS, SCHEDULE_RECENT_RUNS, SCHEDULE_RUNS_DEFAULT,
+    SCHEDULE_RUNS_MAX, ScheduleListChanged, ScheduleListItem, SchedulePreview, ScheduleRunStarted,
     WEBHOOK_DELIVERIES_DEFAULT, WebhookCreated, WebhookDeliveriesChanged, WebhookInfo,
     WebhookRotated, WebhookTestResult, schedule_runs_limit,
 };
@@ -589,8 +600,13 @@ pub trait OtApi {
     /// Install the downloaded update: `otd` stops taking new turns, a helper swaps the app and
     /// `otd` starts again as the new version. Local clients and devices with `admin`, which is
     /// how a linked machine is updated.
-    #[method(name = "updates.apply")]
-    async fn updates_apply(&self) -> RpcResult<UpdateStatus>;
+    ///
+    /// While a schedule's command runs (plan 735b50a9) it answers at once and installs when the last
+    /// one has ended; `waitingFor` names them, and no other command starts meanwhile. One that waits
+    /// on a question does not hold it up. `now` stops the commands instead, also when called again
+    /// on an update that is waiting.
+    #[method(name = "updates.apply", param_kind = map)]
+    async fn updates_apply(&self, now: Option<bool>) -> RpcResult<UpdateStatus>;
 
     /// Follow the updater: the first item is the status, then one per change.
     #[subscription(
@@ -2863,7 +2879,8 @@ pub trait OtApi {
     /// Create an empty chat. `driver` defaults to `claude`; `model`, `effort` and `access`
     /// default to the driver's defaults (`supervised`). Each is checked against the driver's
     /// capabilities, and every target must be a registered checkout. Without a `title` the chat
-    /// is called "New thread" until its first prompt names it.
+    /// is called "New thread" until its first prompt names it. `commandRunId` is the command run
+    /// whose script creates it, as [`TurnSettings::command_run_id`].
     #[method(name = "chat.create", param_kind = map)]
     async fn chat_create(
         &self,
@@ -2873,6 +2890,7 @@ pub trait OtApi {
         effort: Option<String>,
         access: Option<ChatAccess>,
         targets: Option<Vec<CheckoutId>>,
+        command_run_id: Option<ScheduleRunId>,
     ) -> RpcResult<Chat>;
 
     /// Rename a chat; the title is the user's from now on. Does not reorder the sidebar.
@@ -5000,15 +5018,31 @@ pub trait OtApi {
     #[method(name = "scheduling.delete", param_kind = map)]
     async fn scheduling_delete(&self, id: ScheduleId) -> RpcResult<ScheduleListItem>;
 
-    /// Fire a schedule now (trigger `runNow`), ignoring the overlap rule. A `chat` schedule whose
+    /// Fire a schedule now (trigger `runNow`), whatever else is running, unless the schedule queues
+    /// (`overlap` is `queue` or `parallel`): then it waits its turn as any fire does, and is refused
+    /// when the queue is full. A `chat` schedule whose
     /// chat is running a turn queues behind it. The schedule's clock is left alone.
     #[method(name = "scheduling.runNow", param_kind = map)]
     async fn scheduling_run_now(&self, id: ScheduleId) -> RpcResult<ScheduleRunStarted>;
 
     /// Stop a run: a running turn is flagged and the runner kills the agent; a queued one is
-    /// removed. A run that has settled is returned as it is.
+    /// removed; a command's whole process group is stopped, and the run settles once it has gone. A run that has settled is returned as it is.
     #[method(name = "scheduling.cancelRun", param_kind = map)]
     async fn scheduling_cancel_run(&self, run_id: ScheduleRunId) -> RpcResult<ScheduleRun>;
+
+    /// Run a command run that failed, timed out, was cancelled or was interrupted again (plan
+    /// 735b50a9, C7): the same run, from the top, in the folder it started in, with its event file
+    /// and the steps it finished. Its timeout counts anew. It waits its turn (`queuedReason`) while
+    /// another run of its schedule goes. Refused when the folder or a webhook's event file is gone,
+    /// and after a changed step. Refused to an agent.
+    #[method(name = "scheduling.resumeRun", param_kind = map)]
+    async fn scheduling_resume_run(&self, run_id: ScheduleRunId) -> RpcResult<ScheduleRun>;
+
+    /// Start such a run over: a new run of the schedule's command as it is now, in the same folder
+    /// and with the same event, with none of the steps. Refused as `scheduling.resumeRun` is, but
+    /// not after a changed step.
+    #[method(name = "scheduling.startRunOver", param_kind = map)]
+    async fn scheduling_start_run_over(&self, run_id: ScheduleRunId) -> RpcResult<ScheduleRun>;
 
     /// One page of a schedule's run history, newest first, each with its chat and turn ids. Keyset
     /// paging as `chat.list`: pass a page's `next` as `after`. `limit` defaults to
@@ -5135,8 +5169,8 @@ pub trait OtApi {
     async fn scheduling_rotate_webhook_secret(&self, id: ScheduleId) -> RpcResult<WebhookRotated>;
 
     /// One page of a webhook schedule's deliveries, newest first: at most the last 200 within 7
-    /// days (W10), headers with secrets redacted, payload, rendered prompt and run. Keyset paging
-    /// as `scheduling.runs`. Local clients only.
+    /// days (W10), headers with secrets redacted, payload, rendered prompt (none for a command: see
+    /// `runsCommand`) and run. Keyset paging as `scheduling.runs`. Local clients only.
     #[method(name = "scheduling.deliveries", param_kind = map)]
     async fn scheduling_deliveries(
         &self,
@@ -5157,7 +5191,8 @@ pub trait OtApi {
     ) -> RpcResult<WebhookTestResult>;
 
     /// Fire a webhook schedule from this machine (`ot schedule fire`, W11): the same templating
-    /// as a delivery, trigger `webhook`, no signature (the local API is already authenticated),
+    /// as a delivery (for a command, the same event file), trigger `webhook`, no signature (the
+    /// local API is already authenticated),
     /// no filters, dedupe or rate caps. `payload` is the JSON body as text; without it the body
     /// is `{}`. Refused to an agent.
     #[method(name = "scheduling.fireWebhook", param_kind = map)]
@@ -5166,6 +5201,100 @@ pub trait OtApi {
         id: ScheduleId,
         payload: Option<String>,
     ) -> RpcResult<ScheduleRunStarted>;
+
+    /// `ot step` is about to run a step of a command run (plan 735b50a9). A step the run has already
+    /// finished comes back as `finished` with what it printed. When it finished with another
+    /// command the whole run is stopped and settles `FAILED` (C15). Refused while the same name is
+    /// still running, and when the run is not running here. Local clients only.
+    #[method(name = "commandRuns.startStep", param_kind = map)]
+    async fn command_runs_start_step(&self, step: CommandStepCall) -> RpcResult<CommandStepStart>;
+
+    /// The step `commandRuns.startStep` answered `run` to has ended: a finished one is saved, a
+    /// failed one only recorded. Local clients only.
+    #[method(name = "commandRuns.endStep", param_kind = map)]
+    async fn command_runs_end_step(
+        &self,
+        step: CommandStepCall,
+        end: CommandStepEnd,
+    ) -> RpcResult<()>;
+
+    /// `ot ask`: ask a person a question in a command run (plan 735b50a9, C12), or go on waiting for
+    /// its answer. The first call records it and fixes its deadline; the run is `WAITING`, its
+    /// timeout paused, while any question is open. The call is held for some seconds and answers
+    /// `open` when there is still no answer: call again, also after `otd` restarted. The same name
+    /// with other choices stops the run (C15). Local clients only.
+    #[method(name = "commandRuns.ask", param_kind = map)]
+    async fn command_runs_ask(&self, ask: CommandAsk) -> RpcResult<CommandAskState>;
+
+    /// The chats a command run's script started, and those their agents delegated, oldest first
+    /// (plan 735b50a9, C11). `chat.list` leaves them out unless they need the user.
+    #[method(name = "commandRuns.chats", param_kind = map)]
+    async fn command_runs_chats(&self, run_id: ScheduleRunId) -> RpcResult<Vec<ChatListItem>>;
+
+    /// One command run with its steps, questions and threads. `NOT_FOUND` for a prompt's run. Read it
+    /// again when `scheduling.subscribeList` tells of its schedule: every step, question and
+    /// status change does. Refused to an agent, as is all of what a run printed.
+    #[method(name = "commandRuns.get", param_kind = map)]
+    async fn command_runs_get(&self, run_id: ScheduleRunId) -> RpcResult<CommandRunDetail>;
+
+    /// What a finished step printed on stdout, its first MiB. `NOT_FOUND` when the run has finished
+    /// no step of that name, or its output was deleted.
+    #[method(name = "commandRuns.stepOutput", param_kind = map)]
+    async fn command_runs_step_output(
+        &self,
+        run_id: ScheduleRunId,
+        name: String,
+    ) -> RpcResult<CommandStepOutput>;
+
+    /// What started a command run: the JSON its command reads from `OT_EVENT_FILE`, the first
+    /// [`COMMAND_EVENT_MAX`] bytes of it. Refused to an agent.
+    #[method(name = "commandRuns.event", param_kind = map)]
+    async fn command_runs_event(&self, run_id: ScheduleRunId) -> RpcResult<CommandRunEvent>;
+
+    /// One page of a command run's log, from its end backwards: pass a page's `start` as `before`
+    /// for the one before it. `limit` is in bytes, defaults to [`COMMAND_LOG_PAGE_DEFAULT`] and is
+    /// clamped to `1..=`[`COMMAND_LOG_PAGE_MAX`]. Empty before the run starts and once its log was
+    /// deleted (`run.command.cleanedAt`).
+    #[method(name = "commandRuns.log", param_kind = map)]
+    async fn command_runs_log(
+        &self,
+        run_id: ScheduleRunId,
+        before: Option<u64>,
+        limit: Option<u32>,
+    ) -> RpcResult<CommandLogPage>;
+
+    /// Follow a command run's log from the offset `from` (a page's `end`), or from its last page:
+    /// [`CommandLogEvent`]s until the run has ended. Any number of clients may, and a run that has
+    /// not started yet can be followed already.
+    #[subscription(
+        name = "commandRuns.subscribeLog" => "commandRuns.logEvent",
+        unsubscribe = "commandRuns.unsubscribeLog",
+        item = CommandLogEvent,
+        param_kind = map
+    )]
+    async fn command_runs_subscribe_log(
+        &self,
+        run_id: ScheduleRunId,
+        from: Option<u64>,
+    ) -> SubscriptionResult;
+
+    /// The questions that wait for a person, longest waiting first.
+    #[method(name = "commandRuns.openQuestions")]
+    async fn command_runs_open_questions(&self) -> RpcResult<Vec<OpenCommandQuestion>>;
+
+    /// Answer a run's question `name` with one of its choices. The first answer wins: a later one is
+    /// refused, saying what the first was, as is one after the deadline or once the run has ended.
+    /// `answered_by` tells `ot` from the app for a local caller; a paired device's is always
+    /// `phone`. Refused to an agent (C12).
+    #[method(name = "commandRuns.answer", param_kind = map)]
+    async fn command_runs_answer(
+        &self,
+        run_id: ScheduleRunId,
+        name: String,
+        choice: String,
+        note: Option<String>,
+        answered_by: Option<AnsweredBy>,
+    ) -> RpcResult<CommandQuestion>;
 
     /// Follow one webhook schedule's deliveries: a [`WebhookDeliveriesChanged`] each time one is
     /// recorded or its run changes. `since` replays from the event log as `scheduling.subscribeList`.

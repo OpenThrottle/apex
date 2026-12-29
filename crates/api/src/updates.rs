@@ -77,6 +77,10 @@ pub struct UpdateStatus {
     /// command that updates this install, when there is one.
     #[serde(default)]
     pub command: Option<String>,
+    /// While `Installing`: the schedules whose commands it waits for before it starts, by name.
+    /// Empty once it has started. `updates.apply` with `now` goes ahead without them.
+    #[serde(default)]
+    pub waiting_for: Vec<String>,
 }
 
 /// The track names `updates.check` and the `updates.track` setting accept.

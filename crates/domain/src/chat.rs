@@ -8,7 +8,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     AgentAccountRecord, Attachment, AttachmentId, BrowserProfileId, ChatGroupId, ChatId,
-    ChatTurnId, CheckoutId, JobId, PlanId, RepositoryId, ScheduleId, TaskId, UnixMillis,
+    ChatTurnId, CheckoutId, JobId, PlanId, RepositoryId, ScheduleId, ScheduleRunId, TaskId,
+    UnixMillis,
 };
 
 /// A stored chat value that is not one of the known names.
@@ -620,6 +621,11 @@ pub struct Chat {
     /// child is an ordinary chat otherwise: its own timeline, and the user can type into it.
     #[serde(default)]
     pub parent_chat_id: Option<ChatId>,
+    /// The command run whose script started this chat (plan 735b50a9, C11), or started the chat
+    /// that delegated it. Such a chat shows under its run, stays out of the thread list and its
+    /// counts unless it needs the user, and has the access its schedule allows at most.
+    #[serde(default)]
+    pub command_run_id: Option<ScheduleRunId>,
     /// Whether this chat is one of its parent's agent's own subagents (OT plan 95d8cd91, P8): a
     /// read-only thread of what the CLI ran inside the parent's turn, not a delegated chat.
     /// Nothing can be sent to it; it stays out of the thread list, the unread counts, the archive

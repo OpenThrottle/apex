@@ -1,0 +1,386 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT id AS \"id!\", schedule_id AS \"schedule_id!\", trigger AS \"trigger!\",\n                  status AS \"status!\", chat_id, turn_id, checkout_id, checkout_path,\n                  scheduled_for AS \"scheduled_for!\", outcome, usage_limit_window,\n                  usage_limit_resets_at, created_at AS \"created_at!\", started_at, finished_at,\n                  resume_of_run_id, held_reason,\n                  permission_denials AS \"permission_denials!\", quiet AS \"quiet!: bool\", queued_reason,\n                  command, pid, process_started_at, exit_code,\n                  resume_count AS \"resume_count!\", paused_ms AS \"paused_ms!\", waiting_since,\n                  log_path, changed_step, cleaned_at,\n                  (SELECT t.cost_usd FROM chat_turns t WHERE t.id = schedule_runs.turn_id)\n                      AS \"cost_usd: f64\"\n           FROM schedule_runs\n           WHERE (?1 IS NULL OR id = ?1)\n             AND (?2 IS NULL OR schedule_id = ?2)\n             AND (?3 IS NULL OR checkout_id = ?3)\n             AND (?4 IS NULL OR turn_id = ?4)\n             AND (?5 IS NULL OR schedule_id <> ?5)\n             AND (?6 = 0 OR status IN ('QUEUED', 'RUNNING', 'WAITING'))\n             AND (created_at, id) < (?7, ?8)\n             AND (?10 = 0 OR (status = 'USAGE_LIMITED' AND held_reason IS NULL\n                              AND NOT EXISTS (SELECT 1 FROM schedule_runs c\n                                              WHERE c.resume_of_run_id = schedule_runs.id)))\n           ORDER BY created_at DESC, id DESC\n           LIMIT ?9",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "schedule_runs",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "schedule_id!",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "schedule_runs",
+            "name": "schedule_id"
+          }
+        }
+      },
+      {
+        "name": "trigger!",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "schedule_runs",
+            "name": "trigger"
+          }
+        }
+      },
+      {
+        "name": "status!",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "schedule_runs",
+            "name": "status"
+          }
+        }
+      },
+      {
+        "name": "chat_id",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "schedule_runs",
+            "name": "chat_id"
+          }
+        }
+      },
+      {
+        "name": "turn_id",
+        "ordinal": 5,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "schedule_runs",
+            "name": "turn_id"
+          }
+        }
+      },
+      {
+        "name": "checkout_id",
+        "ordinal": 6,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "schedule_runs",
+            "name": "checkout_id"
+          }
+        }
+      },
+      {
+        "name": "checkout_path",
+        "ordinal": 7,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "schedule_runs",
+            "name": "checkout_path"
+          }
+        }
+      },
+      {
+        "name": "scheduled_for!",
+        "ordinal": 8,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "schedule_runs",
+            "name": "scheduled_for"
+          }
+        }
+      },
+      {
+        "name": "outcome",
+        "ordinal": 9,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "schedule_runs",
+            "name": "outcome"
+          }
+        }
+      },
+      {
+        "name": "usage_limit_window",
+        "ordinal": 10,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "schedule_runs",
+            "name": "usage_limit_window"
+          }
+        }
+      },
+      {
+        "name": "usage_limit_resets_at",
+        "ordinal": 11,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "schedule_runs",
+            "name": "usage_limit_resets_at"
+          }
+        }
+      },
+      {
+        "name": "created_at!",
+        "ordinal": 12,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "schedule_runs",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "name": "started_at",
+        "ordinal": 13,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "schedule_runs",
+            "name": "started_at"
+          }
+        }
+      },
+      {
+        "name": "finished_at",
+        "ordinal": 14,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "schedule_runs",
+            "name": "finished_at"
+          }
+        }
+      },
+      {
+        "name": "resume_of_run_id",
+        "ordinal": 15,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "schedule_runs",
+            "name": "resume_of_run_id"
+          }
+        }
+      },
+      {
+        "name": "held_reason",
+        "ordinal": 16,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "schedule_runs",
+            "name": "held_reason"
+          }
+        }
+      },
+      {
+        "name": "permission_denials!",
+        "ordinal": 17,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "schedule_runs",
+            "name": "permission_denials"
+          }
+        }
+      },
+      {
+        "name": "quiet!: bool",
+        "ordinal": 18,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "schedule_runs",
+            "name": "quiet"
+          }
+        }
+      },
+      {
+        "name": "queued_reason",
+        "ordinal": 19,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "schedule_runs",
+            "name": "queued_reason"
+          }
+        }
+      },
+      {
+        "name": "command",
+        "ordinal": 20,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "schedule_runs",
+            "name": "command"
+          }
+        }
+      },
+      {
+        "name": "pid",
+        "ordinal": 21,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "schedule_runs",
+            "name": "pid"
+          }
+        }
+      },
+      {
+        "name": "process_started_at",
+        "ordinal": 22,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "schedule_runs",
+            "name": "process_started_at"
+          }
+        }
+      },
+      {
+        "name": "exit_code",
+        "ordinal": 23,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "schedule_runs",
+            "name": "exit_code"
+          }
+        }
+      },
+      {
+        "name": "resume_count!",
+        "ordinal": 24,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "schedule_runs",
+            "name": "resume_count"
+          }
+        }
+      },
+      {
+        "name": "paused_ms!",
+        "ordinal": 25,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "schedule_runs",
+            "name": "paused_ms"
+          }
+        }
+      },
+      {
+        "name": "waiting_since",
+        "ordinal": 26,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "schedule_runs",
+            "name": "waiting_since"
+          }
+        }
+      },
+      {
+        "name": "log_path",
+        "ordinal": 27,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "schedule_runs",
+            "name": "log_path"
+          }
+        }
+      },
+      {
+        "name": "changed_step",
+        "ordinal": 28,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "schedule_runs",
+            "name": "changed_step"
+          }
+        }
+      },
+      {
+        "name": "cleaned_at",
+        "ordinal": 29,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "schedule_runs",
+            "name": "cleaned_at"
+          }
+        }
+      },
+      {
+        "name": "cost_usd: f64",
+        "ordinal": 30,
+        "type_info": "Float",
+        "origin": {
+          "Table": {
+            "table": "chat_turns",
+            "name": "cost_usd"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 10
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      true,
+      false,
+      true,
+      true,
+      true,
+      false,
+      true,
+      true,
+      true,
+      true,
+      false,
+      false,
+      true,
+      true,
+      true,
+      true,
+      true,
+      false,
+      false,
+      true,
+      true,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "149e7f6dd287f70699d6bcfb3105daa2c53a7252a112ee955c06c525d849fe29"
+}

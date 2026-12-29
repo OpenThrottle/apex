@@ -57,7 +57,7 @@ use crate::repositories::{self, RepositoryWrite};
 use crate::repository_skills;
 use crate::run_config;
 use crate::run_screen::{self, TaskSnapshot};
-use crate::schedule_detail;
+use crate::schedule_detail::{self, CommandRunUpdate, CommandRunWrite};
 use crate::schedule_editor::{self, ScheduleSave};
 use crate::scheduled::{self, ScheduleWrite, ScheduleWritten};
 use crate::scheduled_worktrees;
@@ -72,6 +72,7 @@ use crate::task_panel;
 use crate::textgen_settings;
 use crate::usage;
 use crate::worktree_settings::{self as worktrees, WorktreeField};
+use ot_client::domain::ScheduleRunId;
 
 /// An answer about scheduled-run worktrees, to the list that asked: Settings › Worktrees, or one
 /// schedule's Worktrees tab.
@@ -220,6 +221,10 @@ impl Out {
 
     /// An unreachable daemon is the connection's business, not the screen's. A call that timed
     /// out is both: the screen says so, and the connection is checked.
+    pub(crate) fn command_run(&self, run_id: ScheduleRunId, update: CommandRunUpdate) {
+        self.send(Event::CommandRun { run_id, update });
+    }
+
     pub(crate) fn failed(&self, failure: &ClientFailure) {
         let reason = failure.message.clone();
         match failure.kind {
@@ -2555,8 +2560,8 @@ pub(crate) async fn perform<C: AppClient>(
             out.send(Event::Settings(settings::Event::Updates(event)));
         })
         .await,
-        Effect::InstallUpdate => Box::pin(async {
-            let event = match client.updates_apply().await {
+        Effect::InstallUpdate { now } => Box::pin(async {
+            let event = match client.updates_apply(now).await {
                 Ok(status) => crate::updates::Event::Status(status),
                 Err(failure) => {
                     out.failed(&failure);
@@ -5114,6 +5119,70 @@ pub(crate) async fn perform<C: AppClient>(
             out.send(Event::ScheduleDetail(event));
         })
         .await,
+        Effect::LoadCommandRun { run_id } => Box::pin(async {
+            let outcome = client.command_run(run_id).await.map(Box::new);
+            if let Err(failure) = &outcome {
+                out.failed(failure);
+            }
+            out.command_run(run_id, CommandRunUpdate::Loaded(outcome));
+        })
+        .await,
+        Effect::LoadCommandRunEvent { run_id } => Box::pin(async {
+            let outcome = client.command_run_event(run_id).await;
+            out.command_run(run_id, CommandRunUpdate::EventLoaded(outcome));
+        })
+        .await,
+        Effect::LoadStepOutput { run_id, name } => Box::pin(async {
+            let outcome = client.command_step_output(run_id, name.clone()).await;
+            out.command_run(run_id, CommandRunUpdate::StepOutput { name, outcome });
+        })
+        .await,
+        Effect::LoadRunLogBefore { run_id, before } => Box::pin(async {
+            let outcome = client.command_run_log(run_id, before).await;
+            out.command_run(run_id, CommandRunUpdate::EarlierLog(outcome));
+        })
+        .await,
+        Effect::WriteCommandRun { run_id, write } => Box::pin(async {
+            let outcome = match write {
+                CommandRunWrite::Cancel => client.cancel_schedule_run(run_id).await,
+                CommandRunWrite::Resume => client.resume_command_run(run_id).await,
+                CommandRunWrite::StartOver => client.start_command_run_over(run_id).await,
+            }
+            .map(Box::new);
+            if let Err(failure) = &outcome {
+                out.failed(failure);
+            }
+            out.command_run(run_id, CommandRunUpdate::Wrote { write, outcome });
+        })
+        .await,
+        Effect::TickCommandRun {
+            run_id,
+            token,
+            delay,
+        } => Box::pin(async {
+            tokio::time::sleep(delay).await;
+            out.command_run(run_id, CommandRunUpdate::Ticked { token });
+        })
+        .await,
+        Effect::AnswerCommandQuestion {
+            run_id,
+            name,
+            choice,
+            note,
+        } => Box::pin(async {
+            let outcome = client
+                .answer_command_question(run_id, name.clone(), choice, note)
+                .await;
+            if let Err(failure) = &outcome {
+                out.failed(failure);
+            }
+            out.send(Event::RunQuestionAnswered {
+                run_id,
+                name,
+                outcome,
+            });
+        })
+        .await,
         Effect::LoadScheduleSetup => {
             let loaded = async {
                 let capabilities = client.chat_capabilities().await?;
@@ -5617,6 +5686,8 @@ pub(crate) async fn perform<C: AppClient>(
         | Effect::SubscribeChatList { .. }
         | Effect::SubscribeScheduleList { .. }
         | Effect::SubscribeDeliveries { .. }
+        | Effect::FollowRunLog { .. }
+        | Effect::UnfollowRunLog
         | Effect::SubscribeTerminals { .. }
         | Effect::SubscribeTerminalOutput { .. }
         | Effect::UnsubscribeTerminalOutput

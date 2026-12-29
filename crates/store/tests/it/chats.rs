@@ -476,12 +476,12 @@ async fn the_access_ceiling_is_the_lowest_mode_above_a_chat() -> anyhow::Result<
 
     assert_eq!(store.access_ceiling(top.id).await?, None);
     assert_eq!(
-        store.access_ceiling(mid.id).await?,
+        store.access_ceiling(mid.id).await?.map(|c| c.access),
         Some(ChatAccess::AutoAcceptEdits)
     );
     // The grandparent's mode binds even though the parent's allows more.
     assert_eq!(
-        store.access_ceiling(leaf.id).await?,
+        store.access_ceiling(leaf.id).await?.map(|c| c.access),
         Some(ChatAccess::AutoAcceptEdits)
     );
     Ok(())

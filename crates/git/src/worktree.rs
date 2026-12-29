@@ -2,8 +2,11 @@
 //! OT Loop and by chat turns that run in a new worktree. Every command is a typed argv through
 //! [`Git`].
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
 
+use tokio::sync::OwnedMutexGuard;
 use tokio_util::sync::CancellationToken;
 
 use crate::git::{Git, GitError};
@@ -282,6 +285,29 @@ pub struct Placement<'a> {
     pub base: &'a str,
 }
 
+/// Wait to be the only one making a worktree of the repository at `primary`, or deleting a branch
+/// there, until the guard is dropped. Both write the shared `.git/config` (the branch's upstream),
+/// and git does not wait for another git that holds its lock: it fails.
+///
+/// # Errors
+/// `Cancelled` when `cancel` fires first.
+pub async fn worktree_turn(
+    primary: &Path,
+    cancel: &CancellationToken,
+) -> Result<OwnedMutexGuard<()>, GitError> {
+    static TURNS: Mutex<Option<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>> = Mutex::new(None);
+    let turn = {
+        let mut turns = TURNS.lock().unwrap_or_else(PoisonError::into_inner);
+        let turns = turns.get_or_insert_default();
+        Arc::clone(turns.entry(primary.to_path_buf()).or_default())
+    };
+    tokio::select! {
+        biased;
+        () = cancel.cancelled() => Err(GitError::Cancelled),
+        guard = turn.lock_owned() => Ok(guard),
+    }
+}
+
 /// Reuse the run's worktree if it still exists on its branch, else create one under the root:
 /// a new branch from the base, or the existing branch when an earlier run left it. Returns the
 /// path and whether it was created.
@@ -315,6 +341,7 @@ pub async fn prepare(
     }
     std::fs::create_dir_all(root)
         .map_err(|err| GitError::Failed(format!("could not create {}: {err}", root.display())))?;
+    let _turn = worktree_turn(primary, cancel).await?;
     // A worktree folder deleted by hand is still registered until pruned.
     git.run(primary, &["worktree", "prune"], cancel).await?;
     let path_text = path.to_string_lossy().into_owned();
@@ -366,6 +393,7 @@ pub async fn delete_branch(
     if branch.is_empty() || branch.starts_with('-') {
         return Err(GitError::Failed(format!("{branch:?} is not a branch name")));
     }
+    let _turn = worktree_turn(primary, cancel).await?;
     let soft = match git
         .run(primary, &["branch", "-d", "--", branch], cancel)
         .await
@@ -413,6 +441,35 @@ mod tests {
         );
         assert_eq!(slug("--x--", 60), "x");
         assert_eq!(slug("abcdefghij", 4), "abcd");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn worktrees_made_at_the_same_time_do_not_fail_each_other() {
+        let dir = repo();
+        let root = tempfile::tempdir().expect("tempdir");
+        // A base with an upstream, which `worktree add` writes to the shared config.
+        sh(dir.path(), &["branch", "-f", "base"]);
+        sh(dir.path(), &["config", "branch.autoSetupMerge", "always"]);
+        let mut made = tokio::task::JoinSet::new();
+        for n in 0..12 {
+            let (primary, root) = (dir.path().to_path_buf(), root.path().to_path_buf());
+            made.spawn(async move {
+                let name = format!("side-{n}");
+                let placement = Placement {
+                    primary: &primary,
+                    root: &root,
+                    folder: &name,
+                    existing: None,
+                    branch: &name,
+                    base: "base",
+                };
+                prepare(&Git::new("git"), placement, &CancellationToken::new()).await
+            });
+        }
+        for result in made.join_all().await {
+            let (path, created) = result.expect("a worktree");
+            assert!(created && path.is_dir());
+        }
     }
 
     #[tokio::test]

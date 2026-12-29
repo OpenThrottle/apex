@@ -45,6 +45,9 @@ pub use chat_snapshots::TurnSnapshot;
 pub use pr_watch_events::BASELINE_KEY as PR_WATCH_BASELINE_KEY;
 mod chat_session;
 mod chats;
+mod command_cleanup;
+mod command_resume;
+mod command_runs;
 mod composer_drafts;
 mod db;
 mod device_sources;
@@ -74,6 +77,7 @@ mod pull_request_pages;
 mod repositories;
 mod run_target;
 mod runs;
+mod schedule_queue;
 mod schedule_runs;
 mod schedules;
 mod search;
@@ -111,9 +115,11 @@ pub use chat_hub::{
 };
 pub use chat_session::{ChatSessionRows, ChatToolCallRow, ChatUsageRow};
 pub use chats::{
-    CHAT_TURN_JOB, ChatPageKey, ChatPageQuery, ChatPageRows, ChatRest, ChatSettingsUpdate,
-    ChatThread, ChatTurnsPageRows, ThreadWorktreeSet,
+    AccessCeiling, CHAT_TURN_JOB, ChatPageKey, ChatPageQuery, ChatPageRows, ChatRest,
+    ChatSettingsUpdate, ChatThread, ChatTurnsPageRows, ThreadWorktreeSet,
 };
+pub use command_resume::ResumedBy;
+pub use command_runs::{CommandEnd, FiredCommand};
 pub use db::open_pool;
 pub use error::{ProjectActionRefusal, Refusal, ScheduleGuard, StoreError};
 pub use events::{EVENT_RETENTION_DAYS, FeedFilter, FeedRead};
@@ -132,6 +138,7 @@ pub use project_context::{CONTEXT_SUMMARY_JOB, ContextImage, TranscriptTurn};
 pub use projects::ProjectAvatar;
 pub use repositories::RemoteSet;
 pub use runs::{NewRun, RunSettle, StackedRunPullRequest, UnmergedRunPullRequest};
+pub use schedule_queue::{ScheduleLoad, WaitingFire};
 pub use schedule_runs::{FiredRun, LimitResolution, ScheduleRunPageKey, ScheduleRunsPage};
 pub use schedules::AGENT_SCHEDULE_CAP;
 pub use search::{DirtyEntity, SearchText};

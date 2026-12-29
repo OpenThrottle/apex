@@ -336,7 +336,10 @@ impl App {
             RetryTarget::Project(id) => matches!(top, Some(Route::Project(on)) if *on == id),
             RetryTarget::Schedule(id) => matches!(top, Some(Route::Schedule(on)) if *on == id),
             RetryTarget::ScheduledList => {
-                matches!(top, Some(Route::Scheduled | Route::Schedule(_)))
+                matches!(
+                    top,
+                    Some(Route::Scheduled | Route::Schedule(_) | Route::ScheduleRun { .. })
+                )
             }
             RetryTarget::ProjectEditor(token) => {
                 matches!(top, Some(Route::ProjectEditor))

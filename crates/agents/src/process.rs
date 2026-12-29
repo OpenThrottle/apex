@@ -549,6 +549,61 @@ pub async fn wait_all_stopped(limit: Duration) {
     .await;
 }
 
+/// Whether anything of the process group `pid` leads (or led) is still running.
+#[cfg(unix)]
+#[must_use]
+pub fn group_alive(pid: u32) -> bool {
+    i32::try_from(pid)
+        .is_ok_and(|pid| nix::sys::signal::killpg(nix::unistd::Pid::from_raw(pid), None).is_ok())
+}
+
+#[cfg(not(unix))]
+#[must_use]
+pub fn group_alive(_pid: u32) -> bool {
+    false
+}
+
+/// Stop the whole process group `child` leads (its pid is `pid`), and reap it: SIGTERM, then
+/// SIGKILL to whatever is left after [`STOP_GRACE`]. Unlike the stop of a dropped agent run, the
+/// grace is the whole group's, so a script under a shell that exits at once still gets to clean up.
+/// Also ends what a `child` that has exited left behind.
+pub async fn stop_group(pid: u32, child: &mut Child) {
+    signal_group(pid, Signal::Term);
+    let stopped = tokio::time::timeout(STOP_GRACE, async {
+        let _ = child.wait().await;
+        while group_alive(pid) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    if stopped.is_err() {
+        signal_group(pid, Signal::Kill);
+        let _ = child.wait().await;
+    }
+}
+
+/// [`stop_group`] for a group another process started, so that nobody here can reap its leader.
+/// `false` when something of it is still there after SIGKILL.
+pub async fn stop_orphan_group(pid: u32) -> bool {
+    for signal in [Signal::Term, Signal::Kill] {
+        signal_group(pid, signal);
+        let gone = tokio::time::timeout(STOP_GRACE, async {
+            while group_alive(pid) {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        });
+        if gone.await.is_ok() {
+            return true;
+        }
+    }
+    false
+}
+
+/// SIGKILL a process group at once, for a caller that cannot wait ([`stop_group`] otherwise).
+pub fn kill_group(pid: u32) {
+    signal_group(pid, Signal::Kill);
+}
+
 #[derive(Clone, Copy, Debug)]
 enum Signal {
     Term,
@@ -568,7 +623,7 @@ fn signal_group(pid: u32, signal: Signal) {
     if let Err(error) = killpg(Pid::from_raw(pid), signal)
         && error != nix::errno::Errno::ESRCH
     {
-        tracing::warn!(%error, pid, ?signal, "could not signal the agent's process group");
+        tracing::warn!(%error, pid, ?signal, "could not signal a process group");
     }
 }
 

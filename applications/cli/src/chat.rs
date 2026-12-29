@@ -17,11 +17,13 @@ use ot_client::domain::{
 };
 use ot_client::{
     CHAT_TURNS_MAX, ChatStreamEvent, ChatTurnEvents, Client, OtApiClient, Subscription,
+    TurnSettings,
 };
 use serde_json::{Value, json};
 
 use crate::daemon::{Where, connect};
 use crate::repo::rpc_error;
+use crate::step::current_run;
 use crate::thread::{chat_id, print_json, prompt};
 
 /// Printed by `ot chat --help`.
@@ -178,6 +180,7 @@ async fn create(args: CreateArgs) -> anyhow::Result<u8> {
             None,
             None,
             Some(vec![target]),
+            current_run()?,
         )
         .await
         .map_err(rpc_error)?;
@@ -212,11 +215,15 @@ async fn primary_checkout(
 
 async fn send(args: SendArgs) -> anyhow::Result<u8> {
     let chat = chat_id(&args.chat)?;
+    let settings = current_run()?.map(|run| TurnSettings {
+        command_run_id: Some(run),
+        ..TurnSettings::default()
+    });
     let text = prompt(args.text.unwrap_or_else(|| "-".to_owned()))?;
     let client = connect(&args.at.socket()?).await?;
     if args.no_wait {
         let sent = client
-            .chat_send(Some(chat), text, None, None, None)
+            .chat_send(Some(chat), text, None, settings, None)
             .await
             .map_err(rpc_error)?;
         if args.json {
@@ -232,7 +239,7 @@ async fn send(args: SendArgs) -> anyhow::Result<u8> {
     // Subscribe before sending, so the stream holds the turn from its first event.
     let stream = client.chat_subscribe(chat, None).await.map_err(rpc_error)?;
     let sent = client
-        .chat_send(Some(chat), text, None, None, None)
+        .chat_send(Some(chat), text, None, settings, None)
         .await
         .map_err(rpc_error)?;
     let deadline = args

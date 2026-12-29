@@ -15,19 +15,36 @@ use tokio::process::{Child, Command};
 use crate::bins;
 
 /// The longest a test waits on the daemon or on `ot`. A passing test never pays it.
-const PATIENCE: Duration = Duration::from_secs(60);
+pub(crate) const PATIENCE: Duration = Duration::from_secs(60);
 
 /// A running `otd` on a temporary data folder, killed when dropped.
-struct Daemon {
-    _child: Child,
-    socket: PathBuf,
+pub(crate) struct Daemon {
+    child: Child,
+    pub(crate) socket: PathBuf,
+    /// The line it said it was ready with.
+    ready: String,
 }
 
 impl Daemon {
     /// Start `otd` in `dir`, its stub runs pausing `step_ms` per task.
-    async fn start(dir: &Path, step_ms: u64) -> anyhow::Result<Self> {
+    pub(crate) async fn start(dir: &Path, step_ms: u64) -> anyhow::Result<Self> {
+        Self::start_with(dir, step_ms, &[]).await
+    }
+
+    /// [`Daemon::start`] with extra `otd` arguments.
+    pub(crate) async fn start_with(
+        dir: &Path,
+        step_ms: u64,
+        extra: &[&str],
+    ) -> anyhow::Result<Self> {
         let socket = dir.join("otd.sock");
-        let mut child = Command::new(bins::otd()?)
+        let mut command = Command::new(bins::otd()?);
+        // A test whose chats run writes this stand-in for the agent's CLI first.
+        let agent = dir.join("fake-claude");
+        if agent.exists() {
+            command.env("OT_CLAUDE_BIN", &agent);
+        }
+        let mut child = command
             // Never the real 7421: a test daemon serves no OAuth sign-in.
             .env("OTD_SIGN_IN", "off")
             .arg("--db")
@@ -38,6 +55,7 @@ impl Daemon {
             .arg("--model-dir")
             .arg(dir.join("no-model"))
             .args(["--secrets", "memory", "--textgen", "off"])
+            .args(extra)
             .env("RUST_LOG", "warn")
             .stdout(Stdio::piped())
             .kill_on_drop(true)
@@ -50,12 +68,37 @@ impl Daemon {
             .context("otd exited before it was ready")?;
         ensure!(ready.starts_with("otd ready"), "unexpected: {ready}");
         Ok(Self {
-            _child: child,
+            child,
             socket,
+            ready,
         })
     }
 
-    async fn client(&self) -> anyhow::Result<Client> {
+    /// A field of the ready line, such as `tcp`.
+    pub(crate) fn ready(&self, name: &str) -> Option<&str> {
+        self.ready
+            .split_whitespace()
+            .find_map(|field| field.strip_prefix(name)?.strip_prefix('='))
+    }
+
+    pub(crate) fn pid(&self) -> Option<u32> {
+        self.child.id()
+    }
+
+    /// SIGKILL it, as a crash would end it, and wait until it has gone.
+    pub(crate) async fn kill(&mut self) -> anyhow::Result<()> {
+        Ok(self.child.kill().await?)
+    }
+
+    /// Wait until something else has ended it.
+    pub(crate) async fn killed(&mut self) -> anyhow::Result<()> {
+        tokio::time::timeout(PATIENCE, self.child.wait())
+            .await
+            .context("otd is still there")??;
+        Ok(())
+    }
+
+    pub(crate) async fn client(&self) -> anyhow::Result<Client> {
         Ok(ot_client::connect_unix(&self.socket).await?)
     }
 

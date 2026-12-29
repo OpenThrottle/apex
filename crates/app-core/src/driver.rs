@@ -52,6 +52,7 @@ use crate::memory::MemoryDaemon;
 use crate::model_fetch;
 use crate::notifications::{self, LogNotifier, Notification, Notifier};
 use crate::offline_queue::{self, Outbox};
+use crate::schedule_detail::CommandRunUpdate;
 use crate::scheduled;
 use crate::search;
 use crate::terminal::{self, TerminalBuffers, TerminalBytes};
@@ -494,6 +495,8 @@ struct Shared<K: Connector> {
     schedule_list_stream: Mutex<Option<AbortHandle>>,
     /// The open webhook schedule's deliveries (plan 01a2a1b8).
     deliveries_stream: Mutex<Option<AbortHandle>>,
+    /// The log of the command run on screen (plan 735b50a9).
+    run_log_stream: Mutex<Option<AbortHandle>>,
     /// The terminal list's stream, and the focused terminal's output.
     terminal_list_stream: Mutex<Option<AbortHandle>>,
     terminal_output_stream: Mutex<Option<AbortHandle>>,
@@ -595,6 +598,7 @@ impl<K: Connector> Shared<K> {
             &self.chat_stream,
             &self.schedule_list_stream,
             &self.deliveries_stream,
+            &self.run_log_stream,
             &self.terminal_list_stream,
             &self.terminal_output_stream,
             &self.browser_tabs_stream,
@@ -1394,25 +1398,55 @@ impl<K: Connector> Shared<K> {
                     old.abort();
                 }
             }
+            Effect::FollowRunLog {
+                run_id,
+                from,
+                token,
+                delay,
+            } => {
+                let Some(client) = self.client() else { return };
+                let out = self.out.clone();
+                let handle = tokio::spawn(async move {
+                    tokio::time::sleep(delay).await;
+                    if let Ok(mut events) = client.follow_command_run_log(run_id, from).await {
+                        while let Some(event) = events.recv().await {
+                            let ended = event == ot_client::CommandLogEvent::Ended;
+                            out.command_run(run_id, CommandRunUpdate::Log { token, event });
+                            if ended {
+                                return;
+                            }
+                        }
+                    }
+                    out.command_run(run_id, CommandRunUpdate::LogCut { token });
+                });
+                if let Some(old) = lock(&self.run_log_stream).replace(handle.abort_handle()) {
+                    old.abort();
+                }
+            }
+            Effect::UnfollowRunLog => {
+                if let Some(handle) = lock(&self.run_log_stream).take() {
+                    handle.abort();
+                }
+            }
             Effect::UnsubscribeChat => {
                 if let Some(handle) = lock(&self.chat_stream).take() {
                     handle.abort();
                 }
             }
             Effect::Notify {
-                run_id,
+                id,
                 title,
                 body,
                 chat_id,
             } => {
                 // Every window's app sees the run settle: one posts it.
                 if let Some(seat) = &self.options.window
-                    && !seat.claim_notification(&run_id.to_string())
+                    && !seat.claim_notification(&id)
                 {
                     return;
                 }
                 let notification = Notification {
-                    id: run_id.to_string(),
+                    id,
                     title,
                     body,
                     chat_id: chat_id.map(|id| id.to_string()),
@@ -2884,6 +2918,7 @@ async fn run<K: Connector>(
         chat_stream: Mutex::new(None),
         schedule_list_stream: Mutex::new(None),
         deliveries_stream: Mutex::new(None),
+        run_log_stream: Mutex::new(None),
         terminal_list_stream: Mutex::new(None),
         terminal_output_stream: Mutex::new(None),
         clone_stream: Mutex::new(None),

@@ -658,6 +658,8 @@ async fn run(
     let _ = shutdown_tx.send(true);
     // Open terminals go with the daemon: nothing could reach them afterwards.
     terminals.stop_terminals().await;
+    // So do scheduled commands; the next start decides what becomes of their runs.
+    terminals.stop_commands().await;
     // A plan run can take hours: what does not finish in a moment is left to the next start.
     ot_service::stop_worker(worker)
         .await

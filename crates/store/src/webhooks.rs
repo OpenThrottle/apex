@@ -129,6 +129,7 @@ struct DeliveryRow {
     headers: String,
     body: Option<Vec<u8>>,
     rendered_prompt: Option<String>,
+    runs_command: bool,
     run_id: Option<String>,
 }
 
@@ -146,6 +147,7 @@ impl TryFrom<DeliveryRow> for WebhookDelivery {
             headers: serde_json::from_str(&row.headers).map_err(StoreError::corrupt)?,
             body: row.body,
             rendered_prompt: row.rendered_prompt,
+            runs_command: row.runs_command,
             run_id: row
                 .run_id
                 .map(|id| id.parse::<ScheduleRunId>())
@@ -353,7 +355,10 @@ impl Store {
             r#"SELECT id AS "id!", schedule_id AS "schedule_id!",
                       relay_delivery_id AS "relay_delivery_id!",
                       received_at AS "received_at!", outcome AS "outcome!", reason,
-                      headers AS "headers!", body, rendered_prompt, run_id
+                      headers AS "headers!", body, rendered_prompt, run_id,
+                      EXISTS (SELECT 1 FROM schedule_runs r
+                              WHERE r.id = run_id AND r.command IS NOT NULL)
+                          AS "runs_command!: bool"
                FROM webhook_deliveries
                WHERE schedule_id = ?1 AND received_at >= ?2
                ORDER BY received_at DESC, id DESC LIMIT ?3"#,
@@ -480,7 +485,10 @@ async fn get_delivery_in(
         r#"SELECT id AS "id!", schedule_id AS "schedule_id!",
                   relay_delivery_id AS "relay_delivery_id!",
                   received_at AS "received_at!", outcome AS "outcome!", reason,
-                  headers AS "headers!", body, rendered_prompt, run_id
+                  headers AS "headers!", body, rendered_prompt, run_id,
+                      EXISTS (SELECT 1 FROM schedule_runs r
+                              WHERE r.id = run_id AND r.command IS NOT NULL)
+                          AS "runs_command!: bool"
            FROM webhook_deliveries WHERE id = ?1"#,
         id,
     )

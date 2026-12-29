@@ -23,6 +23,23 @@ pub struct CheckoutUsage {
     pub active_turns: i64,
     /// The newest time a turn of a chat that targets it ended.
     pub last_turn_at: Option<UnixMillis>,
+    /// Scheduled command runs (plan 735b50a9) in it, or in a worktree on the same `schedule/`
+    /// branch (one run's worktrees of several repositories), that still count: not settled, or of
+    /// a schedule that is not deleted. They have no chat to show for it.
+    pub command_runs: i64,
+    /// Those that have not settled.
+    pub open_command_runs: i64,
+}
+
+impl CheckoutUsage {
+    /// Whether something still works in it or may come back to it.
+    #[must_use]
+    pub const fn in_use(&self) -> bool {
+        self.open_plan_runs > 0
+            || self.live_chats > 0
+            || self.active_turns > 0
+            || self.command_runs > 0
+    }
 }
 
 /// What a checkout's runs say about keeping it as a loop slot's warm worktree.
@@ -127,7 +144,20 @@ impl Store {
                    AS "active_turns!: i64",
                  (SELECT max(t.finished_at) FROM chat_turns t JOIN chats ch ON ch.id = t.chat_id
                    WHERE EXISTS (SELECT 1 FROM json_each(ch.targets) j WHERE j.value = c.id))
-                   AS "last_turn_at?: i64"
+                   AS "last_turn_at?: i64",
+                 (SELECT count(*) FROM schedule_runs r
+                   JOIN schedules s ON s.id = r.schedule_id
+                   JOIN repository_checkouts f ON f.id = r.checkout_id
+                   WHERE r.command IS NOT NULL
+                     AND (f.id = c.id OR (f.branch = c.branch AND c.branch LIKE 'schedule/%'))
+                     AND (s.deleted_at IS NULL OR r.status IN ('QUEUED', 'RUNNING', 'WAITING')))
+                   AS "command_runs!: i64",
+                 (SELECT count(*) FROM schedule_runs r
+                   JOIN repository_checkouts f ON f.id = r.checkout_id
+                   WHERE r.command IS NOT NULL
+                     AND (f.id = c.id OR (f.branch = c.branch AND c.branch LIKE 'schedule/%'))
+                     AND r.status IN ('QUEUED', 'RUNNING', 'WAITING'))
+                   AS "open_command_runs!: i64"
                FROM repository_checkouts c
                WHERE c.id = ?1"#,
             id,
@@ -144,6 +174,8 @@ impl Store {
             live_chats: row.live_chats,
             active_turns: row.active_turns,
             last_turn_at: row.last_turn_at.map(UnixMillis),
+            command_runs: row.command_runs,
+            open_command_runs: row.open_command_runs,
         })
     }
 

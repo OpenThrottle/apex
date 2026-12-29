@@ -3,7 +3,9 @@
 
 use std::time::{Duration, Instant};
 
-use ot_api::domain::{ChatAgentEvent, ChatAttention, ChatId, ChatTurn, ChatTurnId};
+use ot_api::domain::{
+    ChatAgentEvent, ChatAttention, ChatId, ChatTurn, ChatTurnId, RESTART_RESUME_PROMPT, TurnStatus,
+};
 use ot_api::{CHAT_TURNS_MAX, ChatTurnEvents, InputKind, OtApiClient};
 
 use crate::{Client, ClientError};
@@ -50,7 +52,8 @@ pub enum WaitError {
 /// Wait on `turn` of `chat`, or on its newest turn when `turn` is `None` (chosen once, at the
 /// start, so a message sent during the wait does not move the target). Looks every `poll` until
 /// the turn settles, a running turn of the chat needs input, or `timeout` passes. A zero timeout
-/// looks once.
+/// looks once. A turn that a restart of `otd` cut off, and that `otd` continues in a new one, goes
+/// on in that one.
 pub async fn wait_for_chat(
     client: &Client,
     chat: ChatId,
@@ -60,6 +63,8 @@ pub async fn wait_for_chat(
 ) -> Result<ChatWait, WaitError> {
     let deadline = Instant::now() + timeout;
     let mut target = turn;
+    // `otd` settles a cut-off turn just before it sends the one that continues it.
+    let mut looked_again = false;
     loop {
         let item = client
             .chat_get(chat)
@@ -79,6 +84,18 @@ pub async fn wait_for_chat(
             .iter()
             .find(|t| t.turn.id == wanted)
             .ok_or(WaitError::NoTurn(wanted))?;
+        if found.turn.status == TurnStatus::Interrupted {
+            if let Some(next) = continuation(&page.turns, &found.turn) {
+                target = Some(next);
+                continue;
+            }
+            if !looked_again && Instant::now() < deadline {
+                looked_again = true;
+                tokio::time::sleep(poll.min(deadline.saturating_duration_since(Instant::now())))
+                    .await;
+                continue;
+            }
+        }
         if found.turn.status.is_settled() {
             return Ok(ChatWait::Settled {
                 turn: found.turn.clone(),
@@ -107,6 +124,17 @@ pub async fn wait_for_chat(
         }
         tokio::time::sleep(poll.min(deadline.saturating_duration_since(Instant::now()))).await;
     }
+}
+
+/// The turn `otd` sent to go on with `cut`, which its restart interrupted: the first later one it
+/// sent with the restart's prompt, or with the same prompt again when the agent had no session yet.
+fn continuation(turns: &[ChatTurnEvents], cut: &ChatTurn) -> Option<ChatTurnId> {
+    turns
+        .iter()
+        .map(|t| &t.turn)
+        .filter(|turn| turn.seq > cut.seq && turn.app_sent)
+        .find(|turn| turn.prompt == RESTART_RESUME_PROMPT || turn.prompt == cut.prompt)
+        .map(|turn| turn.id)
 }
 
 /// A turn's reply: its last `text` event. The text events before it are the agent narrating
@@ -155,7 +183,7 @@ pub fn pending_input(turn: &ChatTurnEvents) -> Option<PendingInput> {
 mod tests {
     use super::*;
     use ot_api::domain::{
-        ChatAccess, ChatEvent, PermissionAnswer, PermissionResolvedBy, TurnStatus, UnixMillis,
+        ChatAccess, ChatEvent, PermissionAnswer, PermissionResolvedBy, UnixMillis,
     };
     use serde_json::json;
 
@@ -235,5 +263,29 @@ mod tests {
         ]);
         assert_eq!(reply_text(&narrated), "Done: fixed it.");
         assert_eq!(reply_text(&turn(Vec::new())), "");
+    }
+
+    #[test]
+    fn a_cut_off_turn_goes_on_in_the_one_otd_sent_for_it() {
+        let numbered = |seq: i64, prompt: &str, app_sent: bool| {
+            let mut made = turn(Vec::new());
+            made.turn.seq = seq;
+            made.turn.prompt = prompt.to_owned();
+            made.turn.app_sent = app_sent;
+            made
+        };
+        let cut = numbered(2, "go", false);
+        let earlier = numbered(1, "go", true);
+        let queued = numbered(3, "and then", false);
+        let same_words = numbered(4, "go", false);
+        let resumed = numbered(5, RESTART_RESUME_PROMPT, true);
+        let sent_again = numbered(5, "go", true);
+        let mut turns = vec![earlier, cut.clone(), queued, same_words];
+        assert_eq!(continuation(&turns, &cut.turn), None);
+        turns.push(resumed.clone());
+        assert_eq!(continuation(&turns, &cut.turn), Some(resumed.turn.id));
+        turns.pop();
+        turns.push(sent_again.clone());
+        assert_eq!(continuation(&turns, &cut.turn), Some(sent_again.turn.id));
     }
 }

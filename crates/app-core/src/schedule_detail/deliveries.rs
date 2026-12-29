@@ -6,9 +6,11 @@
 use ot_client::domain::{DeliveryOutcome, ScheduleSpec, WebhookDelivery, WebhookDeliveryId};
 
 use super::{ScheduleDetailScreen, relative_time};
+use crate::app::Intent;
 use crate::client::ClientFailure;
 use crate::common::Tone;
 use crate::effect::Effect;
+use crate::route_toolbar::ToolbarActionView;
 
 /// The tab's state.
 #[derive(Debug, Default)]
@@ -65,6 +67,9 @@ pub struct ScheduleDeliveryDetailView {
     pub prompt_note: Option<String>,
     /// The chat the run wrote; open it with `Intent::OpenChat`.
     pub chat_id: Option<String>,
+    /// "Open run", for one that started a command. Such a delivery has no prompt, so `prompt` and
+    /// `prompt_note` are both empty.
+    pub open_run: Option<ToolbarActionView>,
 }
 
 /// The Deliveries tab, ready to draw.
@@ -206,6 +211,12 @@ impl ScheduleDetailScreen {
                     ),
                 };
                 let (prompt, prompt_note) = match (&row.rendered_prompt, row.outcome) {
+                    // A command reads the delivery from its event file.
+                    _ if row.runs_command
+                        || (self.command().is_some() && row.rendered_prompt.is_none()) =>
+                    {
+                        (None, None)
+                    }
                     (Some(prompt), _) => (Some(prompt.clone()), None),
                     (None, DeliveryOutcome::Accepted) => (
                         None,
@@ -239,6 +250,15 @@ impl ScheduleDetailScreen {
                     prompt,
                     prompt_note,
                     chat_id,
+                    open_run: row.run_id.filter(|_| row.runs_command).map(|run_id| {
+                        ToolbarActionView::new(
+                            "Open run",
+                            Intent::OpenScheduleRun {
+                                schedule_id: row.schedule_id.to_string(),
+                                run_id: run_id.to_string(),
+                            },
+                        )
+                    }),
                 }
             });
         let empty_message = (d.loaded && d.rows.is_empty()).then(|| {

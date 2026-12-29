@@ -126,7 +126,7 @@ async fn a_phone_reaches_its_threads_dev_server_and_no_other_port() -> anyhow::R
         })
         .await?;
     let chat = local
-        .chat_create(None, None, None, None, None, Some(vec![checkout.id]))
+        .chat_create(None, None, None, None, None, Some(vec![checkout.id]), None)
         .await?;
     let tab = local
         .browser_tabs_open(chat.id, format!("http://localhost:{allowed}/"))

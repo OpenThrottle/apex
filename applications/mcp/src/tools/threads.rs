@@ -128,6 +128,7 @@ async fn send_chat_message(shared: Arc<Shared>, args: Send) -> ToolResult {
             args.prompt.clone(),
             None,
             Some(TurnSettings {
+                command_run_id: None,
                 subject: None,
                 model: args.model.clone(),
                 effort: args.effort.clone(),

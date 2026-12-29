@@ -724,6 +724,60 @@ async fn a_running_chat_turn_refuses_removal() -> anyhow::Result<()> {
 }
 
 #[tokio::test]
+async fn a_scheduled_commands_worktree_is_left_to_its_schedule() -> anyhow::Result<()> {
+    let fx = fixture().await?;
+    fx.settings(on(true, false, None)).await?;
+    let wt = fx.worktree("command", true).await?;
+    let new = serde_json::from_value(serde_json::json!({
+        "name": "Build",
+        "action": {"kind": "command", "command": "make"},
+        "workspace": {
+            "kind": "checkout", "repositoryId": fx.repository.id, "checkoutId": wt.id,
+        },
+        "spec": {"kind": "interval", "every": 30, "unit": "minutes"},
+        "timezone": "UTC",
+        "enabled": true,
+    }))?;
+    let now = UnixMillis::now();
+    let schedule = fx.store.create_schedule(new, now).await?;
+    let trigger = ot_store::domain::ScheduleRunTrigger::RunNow;
+    let run = fx
+        .store
+        .fire_command(
+            schedule.id,
+            ot_api::domain::ScheduleRunId::new_v7(),
+            trigger,
+            now,
+            now,
+        )
+        .await?
+        .run;
+    assert!(
+        fx.apply_at(30 * DAY).await?.is_empty(),
+        "no chat or plan run uses it, but a command does"
+    );
+    // By age it is picked, and refused while the command runs.
+    fx.settings(on(true, false, Some(1))).await?;
+    let entries = fx.apply_at(30 * DAY).await?;
+    let entry = only(&entries)?;
+    assert_eq!(entry.action, CleanupAction::Refused);
+    assert!(
+        entry.reason.contains("scheduled command"),
+        "{}",
+        entry.reason
+    );
+    let end = ot_store::CommandEnd {
+        status: ot_store::domain::ScheduleRunStatus::Completed,
+        exit_code: Some(0),
+        outcome: None,
+    };
+    fx.store.settle_command_run(run.id, &end, now).await?;
+    let entries = fx.apply_at(30 * DAY).await?;
+    assert_eq!(only(&entries)?.action, CleanupAction::Removed);
+    Ok(())
+}
+
+#[tokio::test]
 async fn dry_run_reports_and_removes_nothing() -> anyhow::Result<()> {
     let fx = fixture().await?;
     fx.settings(WorktreeSettingsPatch {

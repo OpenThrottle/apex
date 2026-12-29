@@ -1,9 +1,10 @@
 //! `ot`: the command-line tool.
 //!
 //! Agent hooks are subcommands of this one binary (ADR-05), so no hook needs Node or a script.
-//! `ot thread` drives chats from a shell (plan 01a23a7f); `ot chat create|send|show|cancel` creates a chat, streams a turn's reply, prints a transcript and stops a turn (follow-up of plan 01a23011); `ot loop start` starts a plan's loop (plan 01a25c4d); `ot run start|list|show|cancel` starts, lists, follows and cancels plan runs (follow-up of plan 01a23011). `ot model` fetches the embedding model. `ot settings` reads and changes the daemon's settings (plan 01a239ed). `ot doctor` reports health (ADR-21); `ot pair`, `ot devices` and `ot phone-access` pair and manage phones (ADR-10); `ot daemon start|stop|status` runs `otd` headless (ADR-12), and `ot service install|uninstall|status` under a service manager (OT plan 01a2a1c2). `ot import v1` copies v1's data in (ADR-18). `ot triage` drafts a bug report for review (plan 01a23a7f).
+//! `ot thread` drives chats from a shell (plan 01a23a7f); `ot chat create|send|show|cancel` creates a chat, streams a turn's reply, prints a transcript and stops a turn (follow-up of plan 01a23011); `ot loop start` starts a plan's loop (plan 01a25c4d); `ot run start|list|show|cancel` starts, lists, follows and cancels plan runs (follow-up of plan 01a23011). `ot model` fetches the embedding model. `ot settings` reads and changes the daemon's settings (plan 01a239ed). `ot doctor` reports health (ADR-21); `ot pair`, `ot devices` and `ot phone-access` pair and manage phones (ADR-10); `ot daemon start|stop|status` runs `otd` headless (ADR-12), and `ot service install|uninstall|status` under a service manager (OT plan 01a2a1c2). `ot import v1` copies v1's data in (ADR-18). `ot step` runs a step of a scheduled script once, and `ot ask` asks a person a question from one (plan 735b50a9). `ot triage` drafts a bug report for review (plan 01a23a7f).
 
 mod agents;
+mod ask;
 mod browser;
 mod chain;
 mod chat;
@@ -24,9 +25,11 @@ mod project;
 mod repo;
 mod run;
 mod schedule;
+mod schedule_runs;
 mod service;
 mod settings;
 mod skill_usage;
+mod step;
 mod storage;
 mod terminal;
 mod thread;
@@ -208,6 +211,9 @@ enum Command {
     /// Seed a sandbox daemon with known data for `cargo xtask verify-app`.
     #[command(hide = true)]
     VerifySeed(verify_seed::Args),
+    /// Schedule a command in the fixture's checkout, for `cargo xtask verify-app`.
+    #[command(name = "verify-command", hide = true)]
+    VerifyScheduled(verify_seed::CommandArgs),
     /// Link a sandbox daemon as a machine, for `cargo xtask verify-app`.
     #[command(hide = true)]
     VerifyLink(verify_seed::LinkArgs),
@@ -217,12 +223,20 @@ enum Command {
         #[command(subcommand)]
         action: browser::Action,
     },
-    /// Fire a webhook schedule from this machine with a JSON payload file, through the same
-    /// templating as a delivery from the relay, for scripts and tests (OT plan 01a2a1b8).
+    /// Fire a webhook schedule from this machine, as a delivery from the relay does (OT plan
+    /// 01a2a1b8), and list and answer the questions scheduled scripts ask (OT plan 735b50a9).
     Schedule {
         #[command(subcommand)]
         action: schedule::Action,
     },
+    /// Run one step of a script a schedule runs, and save that it finished: when the run is
+    /// resumed, its saved output is printed instead of running it again (OT plan 735b50a9).
+    #[command(after_long_help = step::HELP)]
+    Step(step::Args),
+    /// Ask a person a question from a script a schedule runs, wait for the answer and print it. The
+    /// question and its answer survive a restart (OT plan 735b50a9).
+    #[command(after_long_help = ask::HELP)]
+    Ask(ask::Args),
     /// Manage the MCP servers agents get in a run: the catalog, your servers, their secrets,
     /// allowed tools and where each is on (OT plan c95247a4).
     Mcp(mcp::Args),
@@ -394,9 +408,12 @@ fn main() -> anyhow::Result<()> {
         Command::Model { action } => model::run(action),
         Command::WorktreeDeregister(args) => worktree_deregister::run(&args),
         Command::VerifySeed(args) => verify_seed::run(&args),
+        Command::VerifyScheduled(args) => verify_seed::command(&args),
         Command::VerifyLink(args) => verify_seed::link(&args),
         Command::Browser { action } => browser::run(action),
         Command::Schedule { action } => schedule::run(action),
+        Command::Ask(args) => std::process::exit(ask::run(&args)),
+        Command::Step(args) => std::process::exit(step::run(&args)),
         Command::Mcp(args) => mcp::run(args),
         Command::Uninstall(args) => uninstall::run(&args),
         Command::SkillUsage { action } => {

@@ -4,6 +4,7 @@ use std::path::Path;
 
 use jsonrpsee::PendingSubscriptionSink;
 use jsonrpsee::core::{SubscriptionResult, async_trait};
+use ot_api::OpenCommandQuestion;
 use ot_api::domain::{
     AccessDefaults, Activity, AddedFolder, AgentClient, AgentClientId, AgentModels,
     AgentSessionEnd, AgentStatus, AgentTier, AgentUpdateResult, ArtifactId, ArtifactKind,
@@ -33,15 +34,15 @@ use ot_api::domain::{
     RepositoryPatch, RepositoryPullRequest, RepositoryRule, RepositoryRuleId, RepositoryScopes,
     ResolvedCheckout, ResolvedLoopCommands, ResolvedSetting, ReviewGuide, ReviewVerdict, RuleSpec,
     RunId, RunMcpServer, RunSkill, RunStatus, SavedPullRequestView, Schedule, ScheduleDraft,
-    ScheduleId, ScheduleRun, ScheduleRunId, ScheduleRunTrigger, ScheduleSpec, SearchResults,
-    SearchSource, SessionId, SettingKey, SettingsScope, SkillCallEntry, SkillCallPath, SkillName,
-    SkillScope, SkillUsageFilter, SkillUsageWindow, SkillVisibility, StackActionResult, Task,
-    TaskDraft, TaskId, TaskOutcomeSummary, TaskPatch, TurnEdit, TurnStatus, UnixMillis, UsageRange,
-    ViewedFile, WhenBusy, WorkArtifact, WorkSession, WorkStatus, WorkspaceImport,
-    WorktreeCommandKind, WorktreeCommands, WorktreeRequest, WorktreeSettingsPatch, activity_window,
-    derive_title, describe_in_zone, prompt_length_refusal,
+    ScheduleId, ScheduleRun, ScheduleRunId, ScheduleRunStatus, ScheduleRunTrigger, ScheduleSpec,
+    SearchResults, SearchSource, SessionId, SettingKey, SettingsScope, SkillCallEntry,
+    SkillCallPath, SkillName, SkillScope, SkillUsageFilter, SkillUsageWindow, SkillVisibility,
+    StackActionResult, Task, TaskDraft, TaskId, TaskOutcomeSummary, TaskPatch, TurnEdit,
+    TurnStatus, UnixMillis, UsageRange, ViewedFile, WhenBusy, WorkArtifact, WorkSession,
+    WorkStatus, WorkspaceImport, WorktreeCommandKind, WorktreeCommands, WorktreeRequest,
+    WorktreeSettingsPatch, activity_window, derive_title, describe_in_zone, prompt_length_refusal,
 };
-use ot_api::domain::{WebhookConfig, WebhookDelivery};
+use ot_api::domain::{AnsweredBy, CommandQuestion, WebhookConfig, WebhookDelivery};
 use ot_api::{
     AgentSessionChange, AgentWork, AllowedCommandGrant, ApiError, AttachmentData, Base64Bytes,
     BrowserAgentOwner, BrowserAgentTabReport, BrowserAgentTabs, BrowserEndpoint, BrowserFound,
@@ -49,12 +50,14 @@ use ot_api::{
     BrowserProfile, BrowserStatus, BrowserTab, BrowserTabs, BrowserViewport, CHILD_STARTED_EVENT,
     ChainDetail, ChainPlan, ChainSettingsPatch, Change, ChatAppCall, ChatAppResolution,
     ChatAppResource, ChatFindResult, ChatFindTurn, ChatSent, ChatSession, ChatStreamEvent,
-    ChatTurnEvents, ChatTurnsPage, CheckoutFiles, ChildStarted, Conflict, ContextImage,
-    ContextItemSummary, Cursor, DaemonInfo, DelegateTarget, DirectoryListing, Endpoints, FeedKind,
-    FeedPage, FileSearchParams, FileSearchResult, ForgeCredentialStatus, ForgeCredentialUpdate,
-    HostStats, IdMatch, IssueCredentialStatus, IssueCredentialUpdate, IssueList, IssuedAgentClient,
-    IssuesStatus, LocalEndpointConfig, LocalEndpointState, LocalEndpointUpdate, LocalModelsTest,
-    LoopChildren, LoopDelegated, LoopSettingsPatch, LoopStartOutcome, LoopStarted, LoopsOverview,
+    ChatTurnEvents, ChatTurnsPage, CheckoutFiles, ChildStarted, CommandAsk, CommandAskState,
+    CommandLogPage, CommandRunDetail, CommandRunEvent, CommandStepCall, CommandStepEnd,
+    CommandStepOutput, CommandStepStart, Conflict, ContextImage, ContextItemSummary, Cursor,
+    DaemonInfo, DelegateTarget, DirectoryListing, Endpoints, FeedKind, FeedPage, FileSearchParams,
+    FileSearchResult, ForgeCredentialStatus, ForgeCredentialUpdate, HostStats, IdMatch,
+    IssueCredentialStatus, IssueCredentialUpdate, IssueList, IssuedAgentClient, IssuesStatus,
+    LocalEndpointConfig, LocalEndpointState, LocalEndpointUpdate, LocalModelsTest, LoopChildren,
+    LoopDelegated, LoopSettingsPatch, LoopStartOutcome, LoopStarted, LoopsOverview,
     McpCatalogEntry, McpDuplicates, McpImportPick, McpImportScan, McpImported, McpInstancePatch,
     McpInstanceRef, McpInstanceState, McpOAuthStarted, McpResolved, McpSecretSaved, ModelCacheInfo,
     ModelFetchEvent, ModelFetchStart, ModelStatus, NewAgentClient, NewBrowserProfile,
@@ -88,12 +91,13 @@ use ot_chat::apps::{AppError, ServerSpec, server_spec};
 use ot_git::Git;
 use ot_loop::{LoopError, ReapError, ReapMode, SearchError};
 use ot_store::{
-    ChatPageKey, ChatPageQuery, ChatRest, ChatSettingsUpdate, ChatStreamItem, FeedFilter,
-    LiveOutput, NewChain, PlanKey, PlanPageQuery, ProjectActionRefusal, Refusal as StoreRefusal,
-    ScheduleGuard, StoreError,
+    AccessCeiling, ChatPageKey, ChatPageQuery, ChatRest, ChatSettingsUpdate, ChatStreamItem,
+    FeedFilter, LiveOutput, NewChain, PlanKey, PlanPageQuery, ProjectActionRefusal,
+    Refusal as StoreRefusal, ScheduleGuard, StoreError,
 };
 use tokio::sync::broadcast::error::RecvError;
 
+use crate::command_runs::{Fired, Stop};
 use crate::loops::{LoopRequest, check_request};
 use crate::pairing::{Refusal, new_token};
 use crate::project_context::summaries;
@@ -672,9 +676,9 @@ impl Service {
         Ok(())
     }
 
-    /// The permission ceiling of `chat` (plan 01a2344c): the lowest mode of the chats above it,
-    /// or none for a chat no chat delegated.
-    async fn access_ceiling(&self, chat: ChatId) -> RpcResult<Option<ChatAccess>> {
+    /// The permission ceiling of `chat`: the lowest mode of the chats above it (plan 01a2344c) and
+    /// of the schedules whose scripts started them (plan 735b50a9), or none.
+    async fn access_ceiling(&self, chat: ChatId) -> RpcResult<Option<AccessCeiling>> {
         self.store.access_ceiling(chat).await.map_err(store_error)
     }
 
@@ -682,16 +686,61 @@ impl Service {
     fn under_ceiling(
         access: ChatAccess,
         explicit: bool,
-        ceiling: Option<ChatAccess>,
+        ceiling: Option<&AccessCeiling>,
     ) -> RpcResult<ChatAccess> {
         match ceiling {
-            Some(ceiling) if explicit && access.exceeds(ceiling) => invalid(&format!(
-                "a delegated chat's access cannot exceed its parent's ({})",
-                ceiling.as_str()
-            )),
-            Some(ceiling) => Ok(access.capped_at(ceiling)),
+            Some(ceiling) if explicit && access.exceeds(ceiling.access) => {
+                let most = ceiling.access.as_str();
+                invalid(&match &ceiling.schedule {
+                    Some(name) => format!(
+                        "{} access is more than the schedule {name:?} allows the agents its script \
+                         starts ({most})",
+                        access.as_str()
+                    ),
+                    None => {
+                        format!("a delegated chat's access cannot exceed its parent's ({most})")
+                    }
+                })
+            }
+            Some(ceiling) => Ok(access.capped_at(ceiling.access)),
             None => Ok(access),
         }
+    }
+
+    /// `settings.access` under the ceiling, in a mode the driver offers when that lowers it.
+    fn hold_to_ceiling(
+        settings: &mut ChatSettings,
+        caps: &DriverCapabilities,
+        explicit: bool,
+        ceiling: Option<&AccessCeiling>,
+    ) -> RpcResult<()> {
+        let access = Self::under_ceiling(settings.access, explicit, ceiling)?;
+        if access != settings.access {
+            let Some(offered) = caps.access_for(access) else {
+                return invalid(&format!(
+                    "{} does not offer {} access or any mode below it, and this thread may not \
+                     have more",
+                    caps.name,
+                    access.as_str()
+                ));
+            };
+            settings.access = offered;
+        }
+        Ok(())
+    }
+
+    /// The ceiling a command run sets on what its script starts, when `run` is one that this local
+    /// caller's script runs in.
+    async fn script_ceiling(&self, run: Option<ScheduleRunId>) -> RpcResult<Option<AccessCeiling>> {
+        let Some(run) = run else {
+            return Ok(None);
+        };
+        self.local_only("start a thread for a command run")?;
+        self.commands.running(run).map_err(ApiError::Invalid)?;
+        self.store
+            .command_run_ceiling(run)
+            .await
+            .map_err(store_error)
     }
 
     /// A new-worktree request checked against the store: the repository is registered and has a
@@ -1389,6 +1438,16 @@ impl Service {
 }
 
 impl Service {
+    /// Refuse a paired device a change to a schedule that runs a command, before or after it (plan
+    /// 735b50a9, C17): `drafts` are the schedule as it is and as it would be. An agent may propose
+    /// one, which waits for approval, and is held to its own schedules by the store.
+    fn may_change_command(&self, drafts: &[&ScheduleDraft], verb: &str) -> RpcResult<()> {
+        if self.caller.is_agent() || drafts.iter().all(|draft| draft.command().is_none()) {
+            return Ok(());
+        }
+        self.local_only(&format!("{verb} a schedule that runs a command"))
+    }
+
     /// Who may write the setting `key`: a local client, and for the host weights of a repository
     /// (plan 01a2a1cb, R12) and the release track (plan 01a2a1c2, sent to linked machines) also a
     /// paired device, which holds `settings.set` only with `admin`.
@@ -1640,9 +1699,9 @@ impl OtApiServer for Service {
         Service::updates_check(self, track).await
     }
 
-    async fn updates_apply(&self) -> RpcResult<UpdateStatus> {
+    async fn updates_apply(&self, now: Option<bool>) -> RpcResult<UpdateStatus> {
         self.approver("install an update")?;
-        Service::updates_apply(self).await
+        Service::updates_apply(self, now.unwrap_or_default()).await
     }
 
     async fn updates_subscribe(&self, pending: PendingSubscriptionSink) -> SubscriptionResult {
@@ -1661,8 +1720,10 @@ impl OtApiServer for Service {
             tokio::select! {
                 state = changed.recv() => {
                     let mut status = Service::updates_status(self).await;
-                    if let Ok(state) = state {
+                    // A state passed by already waits for nothing.
+                    if let Ok(state) = state && state != status.state {
                         status.state = state;
+                        status.waiting_for = Vec::new();
                     }
                     sink.send(serde_json::value::to_raw_value(&status)?).await?;
                 }
@@ -4609,7 +4670,9 @@ impl OtApiServer for Service {
         effort: Option<String>,
         access: Option<ChatAccess>,
         targets: Option<Vec<CheckoutId>>,
+        command_run_id: Option<ScheduleRunId>,
     ) -> RpcResult<Chat> {
+        let ceiling = self.script_ceiling(command_run_id).await?;
         let driver = driver.unwrap_or_else(|| DEFAULT_CHAT_DRIVER.to_owned());
         let caps = self.driver_caps(&driver).await?;
         let given = TurnSettings {
@@ -4624,8 +4687,10 @@ impl OtApiServer for Service {
             browser_profile_id: None,
             devices: None,
             goal: None,
+            command_run_id: None,
         };
-        let settings = self.resolve_chat_settings(&caps, given, None).await?;
+        let mut settings = self.resolve_chat_settings(&caps, given, None).await?;
+        Self::hold_to_ceiling(&mut settings, &caps, access.is_some(), ceiling.as_ref())?;
         let title = title.map(|title| title.trim().to_owned());
         if title
             .as_deref()
@@ -4643,7 +4708,11 @@ impl OtApiServer for Service {
             access: settings.access,
             targets: settings.targets,
         };
-        self.store.create_chat(new).await.map_err(store_error)
+        match command_run_id {
+            Some(run) => self.store.create_command_run_chat(new, run).await,
+            None => self.store.create_chat(new).await,
+        }
+        .map_err(store_error)
     }
 
     async fn chat_rename(&self, id: ChatId, title: String) -> RpcResult<Chat> {
@@ -5143,6 +5212,8 @@ impl OtApiServer for Service {
             agent_send_allowed(chat_id, driver.as_deref(), settings.as_ref())?;
         }
         let given = settings.unwrap_or_default();
+        let run = given.command_run_id;
+        let run_ceiling = self.script_ceiling(run).await?;
         let goal = given
             .goal
             .map(|goal| goal.turn_limit.unwrap_or(DEFAULT_GOAL_TURNS));
@@ -5152,6 +5223,9 @@ impl OtApiServer for Service {
         let subject = given.subject;
         let new_chat_plan = given.plan_id.filter(|_| chat_id.is_none());
         if let Some(plan_id) = new_chat_plan {
+            if run.is_some() {
+                return invalid("a thread a command run starts cannot be a plan's thread");
+            }
             self.ensure_plan(plan_id).await?;
         }
         if let Some(subject) = subject {
@@ -5219,11 +5293,15 @@ impl OtApiServer for Service {
                 .await
                 .map_err(store_error)?;
         }
+        let ceiling = match &existing {
+            Some(chat) => AccessCeiling::lower(self.access_ceiling(chat.id).await?, run_ceiling),
+            None => run_ceiling,
+        };
         let mut lost = Vec::new();
         let mut settings = match existing.as_ref().filter(|_| switching) {
             Some(chat) => {
-                let ceiling = self.access_ceiling(chat.id).await?;
-                let (base, notes) = switch_base(chat, &caps, &given, ceiling)?;
+                let (base, notes) =
+                    switch_base(chat, &caps, &given, ceiling.as_ref().map(|c| c.access))?;
                 lost = notes;
                 self.resolve_chat_settings(&caps, given, Some(&base))
                     .await?
@@ -5233,16 +5311,7 @@ impl OtApiServer for Service {
                     .await?
             }
         };
-        if let Some(chat) = &existing {
-            let ceiling = self.access_ceiling(chat.id).await?;
-            settings.access = Self::under_ceiling(settings.access, explicit_access, ceiling)?;
-            if switching && !caps.access_modes.contains(&settings.access) {
-                return invalid(&format!(
-                    "{} cannot keep this delegated chat under its parent's access",
-                    caps.name
-                ));
-            }
-        }
+        Self::hold_to_ceiling(&mut settings, &caps, explicit_access, ceiling.as_ref())?;
         if existing
             .as_ref()
             .is_some_and(|chat| switching && chat.browser)
@@ -5259,6 +5328,19 @@ impl OtApiServer for Service {
         // transaction (below): the store refuses a switch while a turn is in flight before it
         // writes anything, and a send that fails leaves the chat as it was.
         let created = existing.is_none();
+        // A chat that a run started follows the run that uses it now. The user's own stays theirs:
+        // a message from a script must not take it out of their list.
+        let of_a_run = existing
+            .as_ref()
+            .map_or(run, |chat| chat.command_run_id.and(run));
+        if let (Some(chat), Some(run)) = (&existing, of_a_run)
+            && chat.command_run_id != Some(run)
+        {
+            self.store
+                .set_chat_command_run(chat.id, run)
+                .await
+                .map_err(store_error)?;
+        }
         let previous_driver = existing.as_ref().map(|chat| chat.driver.clone());
         let browser_off = existing
             .as_ref()
@@ -5276,9 +5358,10 @@ impl OtApiServer for Service {
                     access: settings.access,
                     targets: settings.targets.clone(),
                 };
-                let chat = match new_chat_plan {
-                    Some(plan) => self.store.create_plan_chat(new, plan).await,
-                    None => self.store.create_chat(new).await,
+                let chat = match (new_chat_plan, run) {
+                    (Some(plan), _) => self.store.create_plan_chat(new, plan).await,
+                    (None, Some(run)) => self.store.create_command_run_chat(new, run).await,
+                    (None, None) => self.store.create_chat(new).await,
                 }
                 .map_err(store_error)?;
                 if given_browser == Some(true) {
@@ -5379,6 +5462,13 @@ impl OtApiServer for Service {
                 return Err(store_error(err));
             }
         };
+        // Stopping the run stops the chats it has; it may have looked before this one was sent.
+        if let Some(run) = of_a_run
+            && let Err(why) = self.commands.running(run)
+        {
+            self.stop_chat_turns(chat_key).await.map_err(store_error)?;
+            return invalid(&why);
+        }
         if let Some((repository_id, number)) = pull_link {
             self.link_worktree_pull_request(chat_key, repository_id, number)
                 .await;
@@ -5441,6 +5531,7 @@ impl OtApiServer for Service {
             browser_profile_id: _,
             devices: _,
             goal: _,
+            command_run_id: _,
         } = settings.unwrap_or_default();
         // A child bound to an OT task is about that task, and named after it (plan 01a25266,
         // decision 7).
@@ -5563,13 +5654,19 @@ impl OtApiServer for Service {
             None => None,
         };
         // A child never allows more than its parent, nor than the parent's own ceiling.
-        let ceiling = match self.access_ceiling(parent.id).await? {
-            Some(above) => parent.access.capped_at(above),
-            None => parent.access,
-        };
+        let ceiling = AccessCeiling::lower(
+            Some(AccessCeiling {
+                access: parent.access,
+                schedule: None,
+            }),
+            self.access_ceiling(parent.id).await?,
+        );
         let explicit_access = access.is_some();
-        let access =
-            Self::under_ceiling(access.unwrap_or(ceiling), explicit_access, Some(ceiling))?;
+        let access = Self::under_ceiling(
+            access.unwrap_or(parent.access),
+            explicit_access,
+            ceiling.as_ref(),
+        )?;
         // A child that inherits its parent's mode on a driver without it takes the highest offered
         // below it, never a higher one (OT plan 01a29438, P1).
         let access = if explicit_access {
@@ -5598,6 +5695,7 @@ impl OtApiServer for Service {
             browser_profile_id: None,
             devices: None,
             goal: None,
+            command_run_id: None,
         };
         let settings = self.resolve_chat_settings(&caps, given, None).await?;
 
@@ -6121,7 +6219,7 @@ impl OtApiServer for Service {
         self.check_chat_settings(&caps, &merged).await?;
         if let Some(access) = edit.access {
             let ceiling = self.access_ceiling(chat.id).await?;
-            Self::under_ceiling(access, true, ceiling)?;
+            Self::under_ceiling(access, true, ceiling.as_ref())?;
         }
         let edited = self
             .store
@@ -7623,6 +7721,7 @@ impl OtApiServer for Service {
             // An agent may never make one (W8); a person makes one with its endpoint.
             return Err(webhook_spec_refusal(self.caller.is_agent(), "create"));
         }
+        self.may_change_command(&[&schedule.draft], "create")?;
         let now = self.now();
         self.validate_schedule(&schedule.draft, now).await?;
         let created = if self.caller.is_agent() {
@@ -7644,6 +7743,7 @@ impl OtApiServer for Service {
         if schedule.spec == ScheduleSpec::Webhook || current.draft.spec == ScheduleSpec::Webhook {
             return Err(webhook_spec_refusal(self.caller.is_agent(), "change"));
         }
+        self.may_change_command(&[&current.draft, &schedule], "change")?;
         let now = self.now();
         self.validate_schedule(&schedule, now).await?;
         let updated = if self.caller.is_agent() {
@@ -7727,6 +7827,96 @@ impl OtApiServer for Service {
         self.fire_webhook_locally(id, payload).await
     }
 
+    async fn command_runs_start_step(&self, step: CommandStepCall) -> RpcResult<CommandStepStart> {
+        self.local_only("run a step of a command")?;
+        Ok(self.start_step(&step).await.map_err(store_error)?)
+    }
+
+    async fn command_runs_end_step(
+        &self,
+        step: CommandStepCall,
+        end: CommandStepEnd,
+    ) -> RpcResult<()> {
+        self.local_only("end a step of a command")?;
+        Ok(self.end_step(step, end).await.map_err(store_error)?)
+    }
+
+    async fn command_runs_ask(&self, ask: CommandAsk) -> RpcResult<CommandAskState> {
+        self.local_only("ask a command's question")?;
+        Ok(self.ask(&ask).await.map_err(store_error)?)
+    }
+
+    async fn command_runs_chats(&self, run_id: ScheduleRunId) -> RpcResult<Vec<ChatListItem>> {
+        self.command_chats(run_id).await
+    }
+
+    async fn command_runs_get(&self, run_id: ScheduleRunId) -> RpcResult<CommandRunDetail> {
+        self.command_detail(run_id).await
+    }
+
+    async fn command_runs_step_output(
+        &self,
+        run_id: ScheduleRunId,
+        name: String,
+    ) -> RpcResult<CommandStepOutput> {
+        self.command_step_output(run_id, &name).await
+    }
+
+    async fn command_runs_event(&self, run_id: ScheduleRunId) -> RpcResult<CommandRunEvent> {
+        self.command_event_text(run_id).await
+    }
+
+    async fn command_runs_log(
+        &self,
+        run_id: ScheduleRunId,
+        before: Option<u64>,
+        limit: Option<u32>,
+    ) -> RpcResult<CommandLogPage> {
+        self.command_log_page(run_id, before, limit).await
+    }
+
+    async fn command_runs_subscribe_log(
+        &self,
+        pending: PendingSubscriptionSink,
+        run_id: ScheduleRunId,
+        from: Option<u64>,
+    ) -> SubscriptionResult {
+        self.follow_command_log(pending, run_id, from).await
+    }
+
+    async fn command_runs_open_questions(&self) -> RpcResult<Vec<OpenCommandQuestion>> {
+        Ok(self
+            .store
+            .open_command_questions(None, self.now())
+            .await
+            .map_err(store_error)?)
+    }
+
+    async fn command_runs_answer(
+        &self,
+        run_id: ScheduleRunId,
+        name: String,
+        choice: String,
+        note: Option<String>,
+        answered_by: Option<AnsweredBy>,
+    ) -> RpcResult<CommandQuestion> {
+        let by = match (&self.caller, answered_by) {
+            (Caller::Local, Some(AnsweredBy::Cli)) => AnsweredBy::Cli,
+            (Caller::Local, _) => AnsweredBy::App,
+            (Caller::Device(_), _) => AnsweredBy::Phone,
+            (Caller::Anonymous | Caller::Agent { .. }, _) => {
+                return Err(ApiError::Forbidden(
+                    "only a person may answer a command's question".to_owned(),
+                )
+                .into());
+            }
+        };
+        Ok(self
+            .answer_question(run_id, &name, choice, note, by)
+            .await
+            .map_err(store_error)?)
+    }
+
     async fn scheduling_subscribe_deliveries(
         &self,
         pending: PendingSubscriptionSink,
@@ -7794,6 +7984,8 @@ impl OtApiServer for Service {
             )
             .into());
         }
+        let current = require_schedule(&self.store, id).await?;
+        self.may_change_command(&[&current.draft], "change")?;
         let updated = self
             .store
             .add_schedule_allowed_command(id, &command, self.now(), |driver| {
@@ -7806,7 +7998,9 @@ impl OtApiServer for Service {
     }
 
     async fn scheduling_duplicate(&self, id: ScheduleId) -> RpcResult<ScheduleListItem> {
-        if require_schedule(&self.store, id).await?.draft.spec == ScheduleSpec::Webhook {
+        let source = require_schedule(&self.store, id).await?;
+        self.may_change_command(&[&source.draft], "duplicate")?;
+        if source.draft.spec == ScheduleSpec::Webhook {
             return Err(ApiError::Field(FieldError::new(
                 ScheduleField::Spec,
                 "a copy would share no URL or secret: make a new webhook schedule instead",
@@ -7831,6 +8025,8 @@ impl OtApiServer for Service {
         if enabled {
             // A checkout, branch or driver may have changed since it was saved.
             let current = require_schedule(&self.store, id).await?;
+            // Turning one off only stops it, as cancelling a run does.
+            self.may_change_command(&[&current.draft], "turn on")?;
             self.validate_schedule(&current.draft, now).await?;
             self.issue_imported_webhook(id, &current.draft.spec).await?;
         }
@@ -7853,6 +8049,7 @@ impl OtApiServer for Service {
         }
         let now = self.now();
         let current = require_schedule(&self.store, id).await?;
+        self.may_change_command(&[&current.draft], "approve")?;
         self.validate_schedule(&current.draft, now).await?;
         let approved = self
             .store
@@ -7864,18 +8061,28 @@ impl OtApiServer for Service {
     }
 
     async fn scheduling_delete(&self, id: ScheduleId) -> RpcResult<ScheduleListItem> {
+        let current = require_schedule(&self.store, id).await?;
+        self.may_change_command(&[&current.draft], "delete")?;
         let deleted = if self.caller.is_agent() {
             self.store.delete_schedule_as_agent(id, self.now()).await
         } else {
             self.store.delete_schedule(id, self.now()).await
         }
         .map_err(store_error)?;
+        // What its runs left goes with it. The scheduler's sweep does it later if this fails, and
+        // for a run that is still going.
+        if current.draft.command().is_some()
+            && let Err(err) = self.clean_command_runs(self.now()).await
+        {
+            tracing::warn!(%err, schedule = %id, "could not delete what a schedule's runs left");
+        }
         self.schedule_changed.notify_one();
         self.schedule_item(deleted).await
     }
 
     async fn scheduling_run_now(&self, id: ScheduleId) -> RpcResult<ScheduleRunStarted> {
-        if require_schedule(&self.store, id).await?.draft.spec == ScheduleSpec::Webhook {
+        let schedule = require_schedule(&self.store, id).await?;
+        if schedule.draft.spec == ScheduleSpec::Webhook {
             // Its prompt is a template: only a delivery (or `ot schedule fire`) fills it in.
             return Err(ApiError::Field(FieldError::new(
                 ScheduleField::Spec,
@@ -7884,43 +8091,60 @@ impl OtApiServer for Service {
             .into());
         }
         let now = self.now();
-        let fired = if self.caller.is_agent() {
-            // An agent runs only an approved schedule an agent made, never the user's own.
-            self.store
-                .fire_schedule_as_agent(id, ScheduleRunTrigger::RunNow, now, now)
-                .await
-        } else {
-            self.store
-                .fire_schedule(id, ScheduleRunTrigger::RunNow, now, now)
-                .await
+        // An agent runs only an approved schedule an agent made, never the user's own.
+        let as_agent = self.caller.is_agent();
+        let trigger = ScheduleRunTrigger::RunNow;
+        let starting = self.start_lock().await;
+        let fired = match self.wait_by_hand(&schedule).await? {
+            Some(why) => {
+                self.fire_later(&schedule, trigger, now, now, as_agent, &why)
+                    .await
+            }
+            None => self.fire(&schedule, trigger, now, now, as_agent).await,
         }
         .map_err(store_error)?;
-        if let Some(schedule) = self.store.get_schedule(id).await.map_err(store_error)? {
-            self.steer_fired_run(&schedule, &fired).await;
-        }
+        drop(starting);
+        let (run, chat, turn, waits) = match fired {
+            Fired::Prompt(fired) => (fired.run, Some(fired.chat), Some(fired.turn), false),
+            Fired::Command(run) => (*run, None, None, false),
+            Fired::Waiting(run) => (*run, None, None, true),
+        };
         let run = self
             .store
-            .get_schedule_run(fired.run.id)
+            .get_schedule_run(run.id)
             .await
             .map_err(store_error)?
-            .unwrap_or(fired.run);
+            .unwrap_or(run);
         self.schedule_changed.notify_one();
         Ok(ScheduleRunStarted {
-            queued: fired.turn.job_id.is_none(),
+            queued: waits || turn.as_ref().is_some_and(|turn| turn.job_id.is_none()),
             run,
-            chat: fired.chat,
-            turn: fired.turn,
+            chat,
+            turn,
         })
     }
 
     async fn scheduling_cancel_run(&self, run_id: ScheduleRunId) -> RpcResult<ScheduleRun> {
+        // One that waits its turn has nothing to stop. It may start until this line, not after.
+        let waited = self
+            .store
+            .settle_waiting_run(run_id, ScheduleRunStatus::Cancelled, None, self.now())
+            .await
+            .map_err(store_error)?;
+        if waited {
+            self.schedule_changed.notify_one();
+        }
         let run = self
             .store
             .get_schedule_run(run_id)
             .await
             .map_err(store_error)?
             .ok_or_else(|| ApiError::NotFound("schedule run".to_owned()))?;
-        if run.status.is_open()
+        if run.status.is_open() && run.command.is_some() {
+            self.stop_command(run_id, Stop::Cancelled)
+                .await
+                .map_err(store_error)?;
+        } else if run.status.is_open()
             && let (Some(turn_id), Some(chat_id)) = (run.turn_id, run.chat_id)
             && let Some(turn) = self
                 .store
@@ -7948,6 +8172,16 @@ impl OtApiServer for Service {
             .await
             .map_err(store_error)?
             .ok_or_else(|| ApiError::NotFound("schedule run".to_owned()).into())
+    }
+
+    async fn scheduling_resume_run(&self, run_id: ScheduleRunId) -> RpcResult<ScheduleRun> {
+        self.approver("resume a run")?;
+        Ok(self.resume_command(run_id).await.map_err(store_error)?)
+    }
+
+    async fn scheduling_start_run_over(&self, run_id: ScheduleRunId) -> RpcResult<ScheduleRun> {
+        self.approver("start a run over")?;
+        Ok(self.start_command_over(run_id).await.map_err(store_error)?)
     }
 
     async fn scheduling_runs(
@@ -8377,7 +8611,8 @@ fn agent_send_allowed(
             || given.browser.is_some()
             || given.browser_profile_id.is_some()
             || given.devices.is_some()
-            || given.goal.is_some())
+            || given.goal.is_some()
+            || given.command_run_id.is_some())
     {
         return invalid(
             "an agent may set only the model and effort of a message; access, targets, \

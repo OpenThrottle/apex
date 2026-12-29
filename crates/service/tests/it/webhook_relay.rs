@@ -5,6 +5,7 @@
 use std::collections::HashMap;
 use std::convert::Infallible;
 use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -17,8 +18,9 @@ use hyper_util::rt::TokioIo;
 use ot_api::OtApiServer as _;
 use ot_api::domain::{
     ChatAccess, CheckoutKind, DeliveryOutcome, Destination, NewCheckout, NewRepository,
-    NewSchedule, Schedule, ScheduleDraft, ScheduleRunTrigger, ScheduleSpec, TurnStatus, UnixMillis,
-    WebhookConfig, WebhookPreset, Workspace,
+    NewSchedule, Overlap, Schedule, ScheduleAction, ScheduleDraft, ScheduleRun, ScheduleRunStatus,
+    ScheduleRunTrigger, ScheduleSpec, TurnStatus, UnixMillis, WebhookConfig, WebhookPreset,
+    Workspace,
 };
 use ot_api::{WebhookRelayStatus, WebhookRelayUpdate};
 use ot_relay_wire::{account_id, from_hex};
@@ -195,7 +197,7 @@ impl TestRelay {
 }
 
 struct Rig {
-    _dir: tempfile::TempDir,
+    dir: tempfile::TempDir,
     service: Service,
     secrets: Arc<MemorySecretStore>,
     clock: Arc<ManualClock>,
@@ -236,7 +238,7 @@ impl Rig {
             })
             .await?;
         Ok(Self {
-            _dir: dir,
+            dir,
             service,
             secrets,
             clock,
@@ -291,6 +293,10 @@ impl Rig {
             spec: ScheduleSpec::Webhook,
             timezone: "UTC".to_owned(),
             misfire: Default::default(),
+            action: Default::default(),
+            overlap: Default::default(),
+            if_interrupted: Default::default(),
+            agent_access: Default::default(),
             timeout_minutes: 15,
             notify_on_success: false,
             allowed_commands: Vec::new(),
@@ -305,6 +311,56 @@ impl Rig {
             idempotency_key: None,
         };
         Ok(store.create_schedule(new, UnixMillis(now)).await?)
+    }
+
+    /// A webhook schedule that runs `line` in a folder of its own, which comes back with it.
+    async fn command(&self, line: &str) -> anyhow::Result<(Schedule, PathBuf)> {
+        let mut schedule = self.schedule("command").await?;
+        let store = self.service.store();
+        let folder = self.dir.path().canonicalize()?.join("work");
+        std::fs::create_dir_all(&folder)?;
+        let Workspace::Checkout {
+            repository_id,
+            checkout_id,
+        } = &mut schedule.draft.workspace
+        else {
+            anyhow::bail!("not a checkout");
+        };
+        *checkout_id = store
+            .register_checkout(NewCheckout {
+                repository_id: *repository_id,
+                kind: CheckoutKind::Worktree,
+                path: folder.display().to_string(),
+                branch: None,
+                display_name: None,
+                foreign_skill_injection_enabled: false,
+                managed: false,
+            })
+            .await?
+            .id;
+        schedule.draft.action = ScheduleAction::Command {
+            command: line.to_owned(),
+        };
+        let schedule = store
+            .update_schedule(schedule.id, schedule.draft, self.clock.now())
+            .await?;
+        Ok((schedule, folder))
+    }
+
+    /// The schedule's only run, once it has completed.
+    async fn completed(&self, schedule: &Schedule) -> anyhow::Result<ScheduleRun> {
+        let page = async || {
+            let store = self.service.store();
+            store.page_schedule_runs(schedule.id, None, 10).await
+        };
+        let run = until("the command ended", || async {
+            let runs = page().await?.items;
+            anyhow::ensure!(runs.len() <= 1, "{runs:?}");
+            Ok(runs.into_iter().find(|run| !run.status.is_open()))
+        })
+        .await?;
+        assert_eq!(run.status, ScheduleRunStatus::Completed, "{run:?}");
+        Ok(run)
     }
 
     async fn status(&self) -> anyhow::Result<WebhookRelayStatus> {
@@ -806,6 +862,63 @@ async fn a_delivery_while_the_previous_run_is_open_is_overlapping() -> anyhow::R
 }
 
 #[tokio::test]
+async fn deliveries_to_a_queueing_schedule_are_all_accepted_and_send_their_own_prompts()
+-> anyhow::Result<()> {
+    let rig = Rig::start().await?;
+    let mut schedule = rig.schedule("on push").await?;
+    schedule.draft.overlap = Overlap::Queue;
+    let store = rig.service.store();
+    let schedule = store
+        .update_schedule(schedule.id, schedule.draft, rig.clock.now())
+        .await?;
+    let client = rig.client();
+    rig.registered(&[&schedule]).await?;
+
+    for n in 1..=5 {
+        assert_eq!(
+            rig.post_signed(&schedule, &format!(r#"{{"ref":"r{n}"}}"#))?,
+            202
+        );
+        rig.deliveries(&schedule, n).await?;
+    }
+    let deliveries = rig.deliveries(&schedule, 5).await?;
+    assert!(
+        deliveries
+            .iter()
+            .all(|delivery| delivery.outcome == DeliveryOutcome::Accepted)
+    );
+    for n in 1..=5 {
+        let run = deliveries
+            .iter()
+            .find(|delivery| {
+                let prompt = delivery.rendered_prompt.as_deref();
+                prompt.is_some_and(|prompt| prompt.contains(&format!("r{n}")))
+            })
+            .and_then(|delivery| delivery.run_id)
+            .ok_or_else(|| anyhow::anyhow!("no run"))?;
+        let run = store
+            .get_schedule_run(run)
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("no run"))?;
+        let turn = run
+            .turn_id
+            .ok_or_else(|| anyhow::anyhow!("delivery {n} has not started: {run:?}"))?;
+        let turn = store
+            .get_chat_turn(turn)
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("no turn"))?;
+        assert!(turn.prompt.contains(&format!("r{n}")), "{}", turn.prompt);
+        assert_eq!(store.waiting_schedule_runs().await?.len(), 5 - n);
+        store
+            .finish_chat_turn(turn.id, TurnStatus::Completed, None, None)
+            .await?;
+        let report = rig.service.scheduler_tick(rig.clock.now()).await?;
+        assert_eq!(report.fired.len(), usize::from(n < 5));
+    }
+    client.stop().await
+}
+
+#[tokio::test]
 async fn a_body_over_the_relay_cap_is_recorded_as_metadata_only() -> anyhow::Result<()> {
     let rig = Rig::start().await?;
     let schedule = rig.schedule("on push").await?;
@@ -818,5 +931,158 @@ async fn a_body_over_the_relay_cap_is_recorded_as_metadata_only() -> anyhow::Res
     assert_eq!(deliveries[0].outcome, DeliveryOutcome::TooLarge);
     assert_eq!(deliveries[0].body, None);
     assert_eq!(rig.runs(&schedule).await?, 0);
+    client.stop().await
+}
+
+/// What a shell would run, were it ever read by one.
+const HOSTILE: &str = "$(touch pwned) `touch pwned2`; touch pwned3 \"'\n<b>@x";
+
+/// Copies the event file and the environment next to it.
+const COPY_EVENT: &str = "cat \"$OT_EVENT_FILE\" > event.json; env > env.txt";
+
+fn event_in(folder: &std::path::Path) -> anyhow::Result<serde_json::Value> {
+    let text = std::fs::read_to_string(folder.join("event.json"))?;
+    let mut names: Vec<_> = std::fs::read_dir(folder)?
+        .map(|entry| Ok(entry?.file_name()))
+        .collect::<std::io::Result<_>>()?;
+    names.sort();
+    assert_eq!(names, ["env.txt", "event.json"], "nothing in it was run");
+    let env = std::fs::read_to_string(folder.join("env.txt"))?;
+    assert!(
+        env.contains("OT_EVENT_FILE=") && !env.contains("pwned"),
+        "{env}"
+    );
+    Ok(serde_json::from_str(&text)?)
+}
+
+#[tokio::test]
+async fn a_signed_delivery_reaches_a_command_whole_and_none_of_it_is_run() -> anyhow::Result<()> {
+    let rig = Rig::start().await?;
+    let (schedule, folder) = rig.command(COPY_EVENT).await?;
+    let client = rig.client();
+    rig.registered(&[&schedule]).await?;
+
+    let long = "0123456789".repeat(ot_webhook::MAX_TOTAL_CHARS);
+    let sent = serde_json::json!({"title": HOSTILE, "long": long});
+    // As a sender may write it: the spaces are the sender's own.
+    let body = format!(" {}\n", serde_json::to_string_pretty(&sent)?);
+    let (secret, token) = (rig.secret(&schedule)?, rig.token(&schedule)?);
+    let at = rig.clock.now().0 / 1000;
+    let signature = ot_webhook::sign_generic(secret.as_bytes(), at, body.as_bytes());
+    let headers = vec![
+        ("X-OT-Timestamp".to_owned(), at.to_string()),
+        ("X-OT-Signature".to_owned(), signature.clone()),
+        ("X-Event".to_owned(), HOSTILE.replace('\n', " ")),
+        ("X-Echo".to_owned(), format!("key {secret}")),
+        ("X-Url".to_owned(), format!("/h/{token}")),
+    ];
+    assert_eq!(rig.relay.post_with(&token, headers, body.as_bytes()), 202);
+    let run = rig.completed(&schedule).await?;
+    assert_eq!(run.trigger, ScheduleRunTrigger::Webhook);
+    assert_eq!((run.chat_id, run.turn_id), (None, None));
+
+    let event = event_in(&folder)?;
+    assert_eq!(event["trigger"], "webhook");
+    assert_eq!(event["runId"], run.id.to_string());
+    assert_eq!(event["scheduleId"], schedule.id.to_string());
+    assert_eq!(event["scheduleName"], "command");
+    assert_eq!(event["method"], "POST");
+    assert_eq!(event["body"], body);
+    assert_eq!(event["payload"], sent);
+    assert_eq!(event["headers"]["x-event"], HOSTILE.replace('\n', " "));
+    assert_eq!(event["headers"]["x-ot-timestamp"], at.to_string());
+    let text = event.to_string();
+    for hidden in [&secret, &token, &signature] {
+        assert!(!text.contains(hidden.as_str()), "{hidden} is in the file");
+    }
+
+    let deliveries = rig.deliveries(&schedule, 1).await?;
+    assert_eq!(deliveries[0].outcome, DeliveryOutcome::Accepted);
+    assert_eq!(deliveries[0].run_id, Some(run.id));
+    assert_eq!(deliveries[0].rendered_prompt, None);
+    assert!(deliveries[0].runs_command);
+    client.stop().await
+}
+
+#[tokio::test]
+async fn a_command_starts_only_from_a_delivery_that_passes_every_check() -> anyhow::Result<()> {
+    let rig = Rig::start().await?;
+    let (schedule, folder) = rig.command("echo ran >> ran.txt").await?;
+    let client = rig.client();
+    rig.registered(&[&schedule]).await?;
+    rig.configure(&schedule, |config| config.rate_per_minute = 1)
+        .await?;
+
+    let forged = vec![
+        (
+            "x-ot-timestamp".to_owned(),
+            (rig.clock.now().0 / 1000).to_string(),
+        ),
+        (
+            "x-ot-signature".to_owned(),
+            format!("sha256={}", "0".repeat(64)),
+        ),
+    ];
+    assert_eq!(
+        rig.relay.post_with(&rig.token(&schedule)?, forged, b"{}"),
+        202
+    );
+    let refused = rig.deliveries(&schedule, 1).await?;
+    assert_eq!(refused[0].outcome, DeliveryOutcome::BadSignature);
+    assert!(!refused[0].runs_command);
+    assert_eq!(rig.runs(&schedule).await?, 0);
+    assert!(!folder.join("ran.txt").exists());
+    let events = rig.dir.path().join("command-events");
+    assert!(!events.exists(), "nor is an event file written");
+
+    assert_eq!(rig.post_signed(&schedule, "{}")?, 202);
+    rig.deliveries(&schedule, 2).await?;
+    rig.completed(&schedule).await?;
+    assert_eq!(rig.post_signed(&schedule, r#"{"n":2}"#)?, 202);
+    let deliveries = rig.deliveries(&schedule, 3).await?;
+    assert_eq!(
+        outcomes(&deliveries),
+        [
+            DeliveryOutcome::BadSignature,
+            DeliveryOutcome::Accepted,
+            DeliveryOutcome::RateLimited,
+        ]
+    );
+    assert_eq!(rig.runs(&schedule).await?, 1);
+    assert_eq!(std::fs::read_dir(events)?.count(), 1);
+    client.stop().await
+}
+
+#[tokio::test]
+async fn firing_a_command_by_hand_gives_it_the_payload_and_a_sample_says_it_has_no_prompt()
+-> anyhow::Result<()> {
+    let rig = Rig::start().await?;
+    let (schedule, folder) = rig.command(COPY_EVENT).await?;
+    let client = rig.client();
+    rig.registered(&[&schedule]).await?;
+
+    let sent = serde_json::json!({"title": HOSTILE});
+    let sample = rig
+        .service
+        .scheduling_test_delivery(schedule.id, Vec::new(), sent.to_string())
+        .await?;
+    assert_eq!(sample.outcome, DeliveryOutcome::Accepted);
+    assert_eq!((sample.prompt, sample.runs_command), (None, true));
+    assert_eq!(rig.runs(&schedule).await?, 0);
+
+    let started = rig
+        .service
+        .scheduling_fire_webhook(schedule.id, Some(sent.to_string()))
+        .await?;
+    assert!(started.chat.is_none() && started.turn.is_none() && !started.queued);
+    let run = rig.completed(&schedule).await?;
+    assert_eq!(
+        (run.id, run.trigger),
+        (started.run.id, ScheduleRunTrigger::Webhook)
+    );
+    let event = event_in(&folder)?;
+    assert_eq!(event["payload"], sent);
+    assert_eq!(event["body"], sent.to_string());
+    assert_eq!(event["method"], serde_json::Value::Null);
     client.stop().await
 }

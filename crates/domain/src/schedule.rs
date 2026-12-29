@@ -1,13 +1,13 @@
-//! Scheduled runs: a prompt an agent runs on a clock, with nobody watching.
+//! Scheduled runs: a prompt an agent runs, or a command, on a clock, with nobody watching.
 //!
 //! A schedule says what to run ([`ScheduleDraft`]) and when ([`ScheduleSpec`]); each fire is a
-//! [`ScheduleRun`] that wraps one chat turn. The types are plain data; computing the next fire
+//! [`ScheduleRun`] that wraps one chat turn or one command ([`CommandRun`]). The types are plain data; computing the next fire
 //! lives in `ot-schedule`, and the daemon alone does it, so clients never reason about time zones.
 
 use std::fmt;
 use std::str::FromStr;
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::{
     ChatAccess, ChatId, ChatTurnId, CheckoutId, CronFields, RepositoryId, ScheduleId,
@@ -286,8 +286,105 @@ pub enum MisfirePolicy {
 
 str_enum!(MisfirePolicy, "misfire policy", { RunOnce => "runOnce", Skip => "skip" });
 
-const fn default_timeout_minutes() -> u32 {
-    15
+/// What a fire does (plan 735b50a9, C1). Sent tagged by `kind`; a draft without one is a prompt, as
+/// every schedule was before commands.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum ScheduleAction {
+    /// Send [`ScheduleDraft::prompt`] to an agent.
+    #[default]
+    Prompt,
+    /// Run one shell line in the user's login shell.
+    Command { command: String },
+}
+
+impl ScheduleAction {
+    /// The stored name, without the command.
+    #[must_use]
+    pub const fn kind(&self) -> &'static str {
+        match self {
+            Self::Prompt => "prompt",
+            Self::Command { .. } => "command",
+        }
+    }
+
+    /// The timeout of a draft that names none: 15 minutes for a prompt, an hour for a command.
+    #[must_use]
+    pub const fn default_timeout_minutes(&self) -> u32 {
+        match self {
+            Self::Prompt => 15,
+            Self::Command { .. } => 60,
+        }
+    }
+}
+
+/// What a fire does while an earlier run of the schedule is still open (plan 735b50a9, C9).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum Overlap {
+    /// Record the fire as skipped. What a draft that does not say gets, webhook ones included:
+    /// it is what every schedule did before the setting existed.
+    #[default]
+    Skip,
+    /// Wait for the open run to end.
+    Queue,
+    /// Run up to `limit` at once, each in a new worktree of its own.
+    Parallel { limit: u32 },
+}
+
+impl Overlap {
+    /// What a new schedule starts with: a webhook queues, since a delivery is not repeated, and a
+    /// clock skips.
+    #[must_use]
+    pub const fn default_for(spec: &ScheduleSpec) -> Self {
+        match spec {
+            ScheduleSpec::Webhook => Self::Queue,
+            _ => Self::Skip,
+        }
+    }
+
+    /// The stored name, without the limit.
+    #[must_use]
+    pub const fn kind(self) -> &'static str {
+        match self {
+            Self::Skip => "skip",
+            Self::Queue => "queue",
+            Self::Parallel { .. } => "parallel",
+        }
+    }
+
+    /// How many runs may be open at once, for [`Overlap::Parallel`].
+    #[must_use]
+    pub const fn limit(self) -> Option<u32> {
+        match self {
+            Self::Parallel { limit } => Some(limit),
+            Self::Skip | Self::Queue => None,
+        }
+    }
+}
+
+/// What becomes of a command run that a restart of the Mac or of `otd` cut off (C14).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum IfInterrupted {
+    /// Mark it interrupted; the user may resume it.
+    #[default]
+    Fail,
+    /// Resume it, at most [`MAX_AUTO_RESUMES`] times.
+    Resume,
+}
+
+str_enum!(IfInterrupted, "if-interrupted setting", { Fail => "fail", Resume => "resume" });
+
+/// How many times an interrupted command run resumes by itself (C14).
+pub const MAX_AUTO_RESUMES: u32 = 3;
+
+/// Stands for "no timeout given" while a draft is read, until its action is known. Far past any
+/// timeout a draft may ask for.
+const TIMEOUT_NOT_GIVEN: u32 = u32::MAX;
+
+const fn timeout_not_given() -> u32 {
+    TIMEOUT_NOT_GIVEN
 }
 
 /// How many per-run worktrees a schedule keeps unless it says otherwise.
@@ -306,11 +403,21 @@ fn default_compact_between_runs() -> bool {
 }
 
 /// The editable part of a schedule: what `scheduling.create` takes and an edit replaces.
+///
+/// For a [`ScheduleAction::Command`] the fields of a prompt mean nothing and may be left out:
+/// `prompt`, `driver`, `model`, `effort`, `access`, `destination`, `whenBusy`,
+/// `compactBetweenRuns` and `allowedCommands`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+// `remote = "Self"` makes the derives inherent functions, which the trait impls below wrap: the
+// default timeout depends on the action.
+#[serde(rename_all = "camelCase", remote = "Self")]
 pub struct ScheduleDraft {
     pub name: String,
+    #[serde(default)]
+    pub action: ScheduleAction,
+    #[serde(default)]
     pub prompt: String,
+    #[serde(default)]
     pub driver: String,
     #[serde(default)]
     pub model: Option<String>,
@@ -333,8 +440,20 @@ pub struct ScheduleDraft {
     pub timezone: String,
     #[serde(default)]
     pub misfire: MisfirePolicy,
-    /// A run longer than this is cancelled (1 to 240).
-    #[serde(default = "default_timeout_minutes")]
+    /// What to do when it fires while already running.
+    #[serde(default)]
+    pub overlap: Overlap,
+    /// What to do with a command a restart cut off. Only with [`ScheduleAction::Command`].
+    #[serde(default)]
+    pub if_interrupted: IfInterrupted,
+    /// The most access an agent started by the command's script may have (C10). It prevents
+    /// accidents; the script itself has the user's own permissions. Only with
+    /// [`ScheduleAction::Command`]; a prompt's agent has `access`.
+    #[serde(default)]
+    pub agent_access: ChatAccess,
+    /// A run longer than this is cancelled: 1 to 240 for a prompt (15 when absent), 1 to 1440 for
+    /// a command (60 when absent), not counting time spent waiting on a question.
+    #[serde(default = "timeout_not_given")]
     pub timeout_minutes: u32,
     /// Notify when a run of it completes. Failures and usage limits notify without this (the apps'
     /// notification setting decides whether any do).
@@ -356,6 +475,46 @@ pub struct ScheduleDraft {
     /// (1 to 3650); none means no age limit.
     #[serde(default)]
     pub keep_days: Option<u32>,
+}
+
+impl Serialize for ScheduleDraft {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        // The derive's inherent function, not this one.
+        Self::serialize(self, serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for ScheduleDraft {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        // The derive's inherent function, not this one.
+        let mut draft = Self::deserialize(deserializer)?;
+        if draft.timeout_minutes == TIMEOUT_NOT_GIVEN {
+            draft.timeout_minutes = draft.action.default_timeout_minutes();
+        }
+        Ok(draft)
+    }
+}
+
+impl ScheduleDraft {
+    /// The shell line it runs; none for a prompt.
+    #[must_use]
+    pub fn command(&self) -> Option<&str> {
+        match &self.action {
+            ScheduleAction::Prompt => None,
+            ScheduleAction::Command { command } => Some(command),
+        }
+    }
+
+    /// Whether going from this draft to `new` changes what a person approved of a command (C5):
+    /// the command itself, what starts it, or where it runs.
+    #[must_use]
+    pub fn command_needs_approval_again(&self, new: &Self) -> bool {
+        (self.command().is_some() || new.command().is_some())
+            && (self.action != new.action
+                || self.spec != new.spec
+                || self.timezone != new.timezone
+                || self.workspace != new.workspace)
+    }
 }
 
 /// Who created a schedule.
@@ -458,12 +617,14 @@ str_enum!(ScheduleRunTrigger, "run trigger", {
     Webhook => "webhook",
 });
 
-/// Where a scheduled run is. `Queued` and `Running` are open; the rest are settled.
+/// Where a scheduled run is. `Queued`, `Running` and `Waiting` are open; the rest are settled.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum ScheduleRunStatus {
     Queued,
     Running,
+    /// A command waiting for a person to answer its question: its timeout is paused.
+    Waiting,
     Completed,
     Failed,
     Cancelled,
@@ -475,16 +636,16 @@ pub enum ScheduleRunStatus {
 }
 
 str_enum!(ScheduleRunStatus, "run status", {
-    Queued => "QUEUED", Running => "RUNNING", Completed => "COMPLETED", Failed => "FAILED",
-    Cancelled => "CANCELLED", Interrupted => "INTERRUPTED", UsageLimited => "USAGE_LIMITED",
+    Queued => "QUEUED", Running => "RUNNING", Waiting => "WAITING", Completed => "COMPLETED",
+    Failed => "FAILED", Cancelled => "CANCELLED", Interrupted => "INTERRUPTED", UsageLimited => "USAGE_LIMITED",
     Skipped => "SKIPPED",
 });
 
 impl ScheduleRunStatus {
-    /// Whether the run is still going: waiting for its turn, or running it.
+    /// Whether the run is still going: waiting for its turn, running, or waiting for an answer.
     #[must_use]
     pub const fn is_open(self) -> bool {
-        matches!(self, Self::Queued | Self::Running)
+        matches!(self, Self::Queued | Self::Running | Self::Waiting)
     }
 
     /// The run status mirroring a turn's.
@@ -545,10 +706,145 @@ pub struct ScheduleRun {
     /// was settled and nobody was notified.
     #[serde(default)]
     pub quiet: bool,
-    /// For a run of a Steer schedule that queued instead: why it could not join the running turn.
+    /// Why a `QUEUED` run waits: its schedule's earlier runs or its checkout have to be free first
+    /// ([`Overlap`]), or a Steer schedule's prompt could not join the running turn.
     #[serde(default)]
     pub queued_reason: Option<String>,
+    /// What a command run has that a prompt run does not; none for a prompt.
+    #[serde(default)]
+    pub command: Option<CommandRun>,
 }
+
+impl ScheduleRun {
+    /// How long it has run by `now`, in milliseconds, leaving out the time it waited on questions
+    /// (C8): what its timeout is compared with. `None` before it starts.
+    #[must_use]
+    pub fn running_ms(&self, now: UnixMillis) -> Option<i64> {
+        let until = self.finished_at.unwrap_or(now).0;
+        let total = until.saturating_sub(self.started_at?.0);
+        let paused = self.command.as_ref().map_or(0, |command| {
+            let open = command
+                .waiting_since
+                .map_or(0, |since| until.saturating_sub(since.0).max(0));
+            command.paused_ms.saturating_add(open)
+        });
+        Some(total.saturating_sub(paused))
+    }
+}
+
+/// The command half of a [`ScheduleRun`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommandRun {
+    /// The shell line, as the schedule had it when it fired.
+    pub command: String,
+    /// The process that leads its process group, once started.
+    pub pid: Option<u32>,
+    /// When that process started: tells it from a later one given the same pid.
+    pub process_started_at: Option<UnixMillis>,
+    pub exit_code: Option<i32>,
+    /// How many times it was resumed by itself after an interruption, at most [`MAX_AUTO_RESUMES`].
+    /// Resuming it by hand starts the count again.
+    pub resume_count: u32,
+    /// Milliseconds spent waiting on questions that are over.
+    pub paused_ms: i64,
+    /// Since when it waits on the question open now; set exactly while `WAITING`.
+    pub waiting_since: Option<UnixMillis>,
+    pub log_path: Option<String>,
+    /// The finished step whose name came back with another command, which stopped the run (C15).
+    /// Such a run cannot be resumed, only started over.
+    #[serde(default)]
+    pub changed_step: Option<String>,
+    /// When its log, steps and questions were deleted: 30 days after it ended, or with its
+    /// schedule. Such a run cannot be resumed, only started over.
+    #[serde(default)]
+    pub cleaned_at: Option<UnixMillis>,
+}
+
+/// How long the log, steps and questions of a command run stay after it ended (C13).
+pub const COMMAND_RUN_RETENTION_MILLIS: i64 = 30 * 24 * 60 * 60 * 1000;
+
+/// The most of a step's output that is saved (C13).
+pub const MAX_STEP_OUTPUT_BYTES: usize = 1024 * 1024;
+
+/// A finished step of a command run (`ot step`). A resumed run gets its output back instead of
+/// running it again.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommandStep {
+    pub run_id: ScheduleRunId,
+    /// Unique in the run.
+    pub name: String,
+    /// The command it ran. The same name with another command stops the run (C15).
+    pub command: String,
+    /// What it printed, at most [`MAX_STEP_OUTPUT_BYTES`]. Bytes: a command may print anything.
+    pub output: Vec<u8>,
+    /// Whether it printed more than was kept.
+    pub output_truncated: bool,
+    pub finished_at: UnixMillis,
+}
+
+/// The last failure of a step that has not finished (`ot step`): shown, never acted on.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommandStepFailure {
+    pub run_id: ScheduleRunId,
+    pub name: String,
+    pub command: String,
+    /// As a shell reports it: 128 + n when signal n ended it.
+    pub exit_code: i32,
+    pub failed_at: UnixMillis,
+}
+
+/// A question a command run asks a person (`ot ask`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NewCommandQuestion {
+    pub run_id: ScheduleRunId,
+    /// Unique in the run.
+    pub name: String,
+    pub title: String,
+    /// The answers to pick from, at least one.
+    pub choices: Vec<String>,
+    /// When it stops waiting; none waits for as long as it takes.
+    #[serde(default)]
+    pub deadline: Option<UnixMillis>,
+}
+
+/// A [`NewCommandQuestion`] as stored, with its answer once there is one.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommandQuestion {
+    #[serde(flatten)]
+    pub question: NewCommandQuestion,
+    pub asked_at: UnixMillis,
+    pub answer: Option<CommandAnswer>,
+}
+
+/// A person's answer to a [`CommandQuestion`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommandAnswer {
+    /// One of the question's choices.
+    pub choice: String,
+    pub note: Option<String>,
+    pub answered_at: UnixMillis,
+    pub answered_by: AnsweredBy,
+}
+
+/// Where a person answered a [`CommandQuestion`]. Agents cannot (C12).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AnsweredBy {
+    /// The app on the daemon's computer.
+    App,
+    /// A paired device.
+    Phone,
+    /// The `ot` command line.
+    Cli,
+}
+
+str_enum!(AnsweredBy, "answer source", { App => "app", Phone => "phone", Cli => "cli" });
 
 /// What a scheduled run's agent replies with when it has nothing to report.
 pub const QUIET_TOKEN: &str = "[[quiet]]";
@@ -824,6 +1120,94 @@ mod tests {
         Ok(())
     }
 
+    /// A draft as a client or a store wrote it before commands existed.
+    const OLD_DRAFT: &str = r#"{"name":"Triage","prompt":"Look","driver":"claude",
+        "workspace":{"kind":"newWorktree","repositoryId":"01a2785b-0000-7000-8000-0000000000a1",
+                     "baseBranch":null},
+        "spec":{"kind":"webhook"},"timezone":"UTC"}"#;
+
+    #[test]
+    fn a_draft_from_before_commands_is_a_prompt_that_skips() -> Result<(), serde_json::Error> {
+        let draft: ScheduleDraft = serde_json::from_str(OLD_DRAFT)?;
+        assert_eq!(draft.action, ScheduleAction::Prompt);
+        assert_eq!(draft.overlap, Overlap::Skip, "a webhook one included");
+        assert_eq!(draft.if_interrupted, IfInterrupted::Fail);
+        assert_eq!(draft.agent_access, ChatAccess::Supervised);
+        assert_eq!(draft.timeout_minutes, 15);
+        // Flattened into a new schedule, as it is sent, and back.
+        let new: NewSchedule = serde_json::from_str(OLD_DRAFT)?;
+        assert_eq!(new.draft, draft);
+        let again: NewSchedule = serde_json::from_str(&serde_json::to_string(&new)?)?;
+        assert_eq!(again, new);
+        Ok(())
+    }
+
+    #[test]
+    fn a_command_draft_needs_no_prompt_fields() -> Result<(), serde_json::Error> {
+        let json = r#"{"name":"Build","action":{"kind":"command","command":"make"},
+            "overlap":{"kind":"parallel","limit":3},"ifInterrupted":"resume",
+            "workspace":{"kind":"newWorktree","repositoryId":"01a2785b-0000-7000-8000-0000000000a1",
+                         "baseBranch":null},
+            "spec":{"kind":"cron","expression":"0 9 * * *"},"timezone":"UTC"}"#;
+        let draft: ScheduleDraft = serde_json::from_str(json)?;
+        assert_eq!(draft.command(), Some("make"));
+        assert_eq!(draft.overlap, Overlap::Parallel { limit: 3 });
+        assert_eq!(draft.if_interrupted, IfInterrupted::Resume);
+        assert_eq!(draft.timeout_minutes, 60, "an hour unless it says");
+        let again: ScheduleDraft = serde_json::from_str(&serde_json::to_string(&draft)?)?;
+        assert_eq!(again, draft);
+        assert_eq!(Overlap::default_for(&draft.spec), Overlap::Skip);
+        assert_eq!(Overlap::default_for(&ScheduleSpec::Webhook), Overlap::Queue);
+        Ok(())
+    }
+
+    #[test]
+    fn time_waiting_on_a_question_is_not_running_time() {
+        let mut run = ScheduleRun {
+            id: ScheduleRunId::new_v7(),
+            schedule_id: ScheduleId::new_v7(),
+            trigger: ScheduleRunTrigger::Schedule,
+            status: ScheduleRunStatus::Waiting,
+            chat_id: None,
+            turn_id: None,
+            checkout_id: None,
+            checkout_path: None,
+            scheduled_for: UnixMillis(0),
+            outcome: None,
+            usage_limit_window: None,
+            usage_limit_resets_at: None,
+            created_at: UnixMillis(0),
+            started_at: None,
+            finished_at: None,
+            resume_of: None,
+            held_reason: None,
+            permission_denials: 0,
+            cost_usd: None,
+            quiet: false,
+            queued_reason: None,
+            command: Some(CommandRun {
+                command: "make".to_owned(),
+                pid: None,
+                process_started_at: None,
+                exit_code: None,
+                resume_count: 0,
+                paused_ms: 200,
+                waiting_since: Some(UnixMillis(1_600)),
+                log_path: None,
+                changed_step: None,
+                cleaned_at: None,
+            }),
+        };
+        assert!(run.status.is_open());
+        assert_eq!(run.running_ms(UnixMillis(5_000)), None, "not started");
+        run.started_at = Some(UnixMillis(1_000));
+        // 600 ms before the open question, less 200 ms on an earlier one.
+        assert_eq!(run.running_ms(UnixMillis(5_000)), Some(400));
+        assert_eq!(run.running_ms(UnixMillis(9_000)), Some(400), "paused");
+        run.command = None;
+        assert_eq!(run.running_ms(UnixMillis(5_000)), Some(4_000));
+    }
+
     #[test]
     fn statuses_round_trip_as_text() -> Result<(), ScheduleParseError> {
         for status in ScheduleRunStatus::ALL {
@@ -1038,8 +1422,11 @@ pub struct WebhookDelivery {
     pub headers: Vec<(String, String)>,
     /// The payload; none once pruned (7 days) or for `tooLarge`.
     pub body: Option<Vec<u8>>,
-    /// The prompt the run got; none unless accepted, or once pruned.
+    /// The prompt the run got; none unless accepted, once pruned, or when `runs_command`.
     pub rendered_prompt: Option<String>,
+    /// The delivery started a command, which reads it from its event file and has no prompt.
+    #[serde(default)]
+    pub runs_command: bool,
     pub run_id: Option<ScheduleRunId>,
 }
 

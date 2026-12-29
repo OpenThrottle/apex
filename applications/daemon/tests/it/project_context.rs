@@ -192,7 +192,7 @@ async fn items_are_created_read_edited_reordered_and_deleted() -> anyhow::Result
         })
         .await?;
     let chat = client
-        .chat_create(None, None, None, None, None, Some(vec![checkout.id]))
+        .chat_create(None, None, None, None, None, Some(vec![checkout.id]), None)
         .await?;
     let thread = client
         .project_context_create(

@@ -6,12 +6,12 @@ use std::path::PathBuf;
 use jsonrpsee::types::ErrorObjectOwned;
 use ot_agents::AllowedCommandForm;
 use ot_api::domain::{
-    CheckoutKind, DriverCapabilities, PermissionRequest, RuleSpec, Schedule, ScheduleDraft,
-    UnixMillis, Workspace, describe_in_zone,
+    CheckoutKind, DriverCapabilities, PermissionRequest, RuleSpec, Schedule, ScheduleAction,
+    ScheduleDraft, UnixMillis, Workspace, describe_in_zone,
 };
 use ot_api::{
-    AllowedCommandGrant, ApiError, FieldError, RpcResult, SCHEDULE_RECENT_RUNS, ScheduleField,
-    ScheduleGrantOffer, ScheduleGrantScope, ScheduleListItem,
+    AllowedCommandGrant, ApiError, FieldError, RpcResult, SCHEDULE_OVERTAKEN_RUNS,
+    SCHEDULE_RECENT_RUNS, ScheduleField, ScheduleGrantOffer, ScheduleGrantScope, ScheduleListItem,
 };
 use ot_git::{Git, base_ref};
 use ot_schedule::ScheduleError;
@@ -43,6 +43,10 @@ pub(crate) fn schedule_error(err: ScheduleError) -> ApiError {
         | ScheduleError::OutOfRange => ScheduleField::Spec,
         ScheduleError::EmptyName => ScheduleField::Name,
         ScheduleError::EmptyPrompt => ScheduleField::Prompt,
+        ScheduleError::EmptyCommand | ScheduleError::CommandNotOneLine => ScheduleField::Command,
+        ScheduleError::BadOverlapLimit { .. }
+        | ScheduleError::ParallelNeedsNewWorktree
+        | ScheduleError::ParallelNeedsNewChat => ScheduleField::Overlap,
         ScheduleError::BadTimeout { .. } => ScheduleField::Timeout,
         ScheduleError::TooManyAllowedCommands { .. } | ScheduleError::BadAllowedCommand { .. } => {
             ScheduleField::AllowedCommands
@@ -100,6 +104,25 @@ impl Service {
             }
         }
 
+        // A command has no agent to check.
+        if draft.action == ScheduleAction::Prompt {
+            self.check_schedule_agent(draft).await?;
+        }
+
+        if let Workspace::NewWorktree { base_branch, .. } = &draft.workspace {
+            self.check_base_branch(
+                repository_id,
+                repository.default_branch.as_deref(),
+                base_branch.as_deref(),
+            )
+            .await?;
+        }
+        Ok(())
+    }
+
+    /// The part of [`Service::validate_schedule`] about the agent a prompt goes to: its driver
+    /// must exist and take the draft's model, effort, access and allowed commands.
+    async fn check_schedule_agent(&self, draft: &ScheduleDraft) -> RpcResult<()> {
         let caps = self.schedule_driver(&draft.driver).await?;
         if let Some(model) = &draft.model
             && !caps.models.iter().any(|option| &option.id == model)
@@ -146,15 +169,6 @@ impl Service {
                     field(ScheduleField::AllowedCommands, format!("{entry}: {reason}")).into(),
                 );
             }
-        }
-
-        if let Workspace::NewWorktree { base_branch, .. } = &draft.workspace {
-            self.check_base_branch(
-                repository_id,
-                repository.default_branch.as_deref(),
-                base_branch.as_deref(),
-            )
-            .await?;
         }
         Ok(())
     }
@@ -354,11 +368,30 @@ impl Service {
             .recent_schedule_run_statuses(schedule.id, SCHEDULE_RECENT_RUNS)
             .await
             .map_err(store_error)?;
+        let overtaken_runs = match &last_run {
+            Some(last) => self
+                .store
+                .overtaken_schedule_runs(last, SCHEDULE_OVERTAKEN_RUNS)
+                .await
+                .map_err(store_error)?,
+            None => Vec::new(),
+        };
+        // An agent is not told what waits for a person (C12).
+        let questions = if self.caller.is_agent() {
+            Vec::new()
+        } else {
+            self.store
+                .open_command_questions(Some(schedule.id), self.now())
+                .await
+                .map_err(store_error)?
+        };
         Ok(ScheduleListItem {
             description: describe_in_zone(&schedule.draft.spec, &schedule.draft.timezone),
             schedule,
             last_run,
             recent_runs,
+            overtaken_runs,
+            questions: questions.into_iter().map(|open| open.question).collect(),
         })
     }
 }

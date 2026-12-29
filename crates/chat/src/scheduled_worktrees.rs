@@ -115,8 +115,32 @@ fn needs_confirm_reason(inspection: Inspection) -> String {
 async fn thread_of(store: &Store, checkout: &Checkout) -> Result<Vec<Checkout>, StoreError> {
     Ok(match store.thread_worktrees(checkout.id).await? {
         Some(thread) if thread.checkouts.len() > 1 => thread.checkouts,
-        _ => vec![checkout.clone()],
+        _ => command_worktrees(store, checkout).await?,
     })
+}
+
+/// The worktrees made for one command run. It has no chat to list them, so they are told by how
+/// they are made: on one branch, in a folder of their own named after it. `checkout` comes first.
+async fn command_worktrees(
+    store: &Store,
+    checkout: &Checkout,
+) -> Result<Vec<Checkout>, StoreError> {
+    let mut members = vec![checkout.clone()];
+    let folder = Path::new(&checkout.path).parent();
+    let own_folder = checkout.branch.as_deref().is_some_and(|branch| {
+        folder
+            .and_then(Path::file_name)
+            .is_some_and(|name| name == ot_git::slug(branch, 80).as_str())
+    });
+    if is_per_run(checkout) && own_folder {
+        members.extend(store.list_checkouts(None).await?.into_iter().filter(|c| {
+            c.id != checkout.id
+                && c.kind == CheckoutKind::Worktree
+                && c.branch == checkout.branch
+                && Path::new(&c.path).parent() == folder
+        }));
+    }
+    Ok(members)
 }
 
 /// The inspection that needs more care: a thread is as dirty as its dirtiest worktree.
@@ -492,9 +516,13 @@ async fn remove_one(
     for (member, inspection) in members.iter().zip(inspections) {
         out.push(perform(store, git, member, schedule, inspection, cancel).await?);
     }
-    if several && let Some(thread) = store.thread_of_checkout(checkout.id).await? {
+    if several {
         // The folder goes when nothing else is in it.
-        let _ = std::fs::remove_dir(&thread.folder);
+        if let Some(thread) = store.thread_of_checkout(checkout.id).await? {
+            let _ = std::fs::remove_dir(&thread.folder);
+        } else if let Some(folder) = Path::new(&checkout.path).parent() {
+            let _ = std::fs::remove_dir(folder);
+        }
     }
     Ok(out)
 }

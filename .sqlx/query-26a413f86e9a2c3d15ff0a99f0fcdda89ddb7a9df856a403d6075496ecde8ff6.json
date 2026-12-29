@@ -1,0 +1,77 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT\n                 (SELECT count(*) FROM plan_runs r\n                   WHERE r.checkout_id = c.id OR r.checkout = c.path) AS \"plan_runs!: i64\",\n                 (SELECT count(*) FROM plan_runs r\n                   WHERE r.settled_at IS NULL AND (r.checkout_id = c.id OR r.checkout = c.path))\n                   AS \"open_plan_runs!: i64\",\n                 (SELECT max(max(r.updated_at, coalesce(r.settled_at, 0))) FROM plan_runs r\n                   WHERE r.checkout_id = c.id OR r.checkout = c.path) AS \"last_run_at?: i64\",\n                 (SELECT count(*) FROM chats ch\n                   WHERE EXISTS (SELECT 1 FROM json_each(ch.targets) j WHERE j.value = c.id))\n                   AS \"chats!: i64\",\n                 (SELECT count(*) FROM chats ch\n                   WHERE EXISTS (SELECT 1 FROM json_each(ch.targets) j WHERE j.value = c.id)\n                     AND (ch.deleted_at IS NULL OR ch.deleted_at > ?2)) AS \"live_chats!: i64\",\n                 (SELECT count(*) FROM chat_turns t JOIN chats ch ON ch.id = t.chat_id\n                   WHERE t.status IN ('QUEUED', 'RUNNING')\n                     AND (EXISTS (SELECT 1 FROM json_each(ch.targets) j WHERE j.value = c.id)\n                          OR EXISTS (SELECT 1 FROM json_each(t.targets) j WHERE j.value = c.id)))\n                   AS \"active_turns!: i64\",\n                 (SELECT max(t.finished_at) FROM chat_turns t JOIN chats ch ON ch.id = t.chat_id\n                   WHERE EXISTS (SELECT 1 FROM json_each(ch.targets) j WHERE j.value = c.id))\n                   AS \"last_turn_at?: i64\",\n                 (SELECT count(*) FROM schedule_runs r\n                   JOIN schedules s ON s.id = r.schedule_id\n                   JOIN repository_checkouts f ON f.id = r.checkout_id\n                   WHERE r.command IS NOT NULL\n                     AND (f.id = c.id OR (f.branch = c.branch AND c.branch LIKE 'schedule/%'))\n                     AND (s.deleted_at IS NULL OR r.status IN ('QUEUED', 'RUNNING', 'WAITING')))\n                   AS \"command_runs!: i64\",\n                 (SELECT count(*) FROM schedule_runs r\n                   JOIN repository_checkouts f ON f.id = r.checkout_id\n                   WHERE r.command IS NOT NULL\n                     AND (f.id = c.id OR (f.branch = c.branch AND c.branch LIKE 'schedule/%'))\n                     AND r.status IN ('QUEUED', 'RUNNING', 'WAITING'))\n                   AS \"open_command_runs!: i64\"\n               FROM repository_checkouts c\n               WHERE c.id = ?1",
+  "describe": {
+    "columns": [
+      {
+        "name": "plan_runs!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "open_plan_runs!: i64",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "last_run_at?: i64",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "name": "chats!: i64",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "live_chats!: i64",
+        "ordinal": 4,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "active_turns!: i64",
+        "ordinal": 5,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "last_turn_at?: i64",
+        "ordinal": 6,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "command_runs!: i64",
+        "ordinal": 7,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "open_command_runs!: i64",
+        "ordinal": 8,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      false
+    ]
+  },
+  "hash": "26a413f86e9a2c3d15ff0a99f0fcdda89ddb7a9df856a403d6075496ecde8ff6"
+}

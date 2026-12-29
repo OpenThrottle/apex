@@ -3,7 +3,7 @@
 use ot_domain::{
     AgentSession, BrowserProfileId, Chat, ChatAccess, ChatEvent, ChatGoal, ChatId, ChatRule,
     ChatSubject, ChatTurn, ChatTurnId, CheckoutId, CheckoutKind, GoalRequest, PlanId, RepositoryId,
-    RuleSpec, ScheduleId, TokenUsage, UnixMillis,
+    RuleSpec, ScheduleId, ScheduleRunId, TokenUsage, UnixMillis,
 };
 use serde::{Deserialize, Serialize};
 
@@ -82,6 +82,12 @@ pub struct TurnSettings {
     /// refused.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub goal: Option<GoalRequest>,
+    /// The command run whose script sends this (`ot` reads it from `OT_COMMAND_RUN_ID`, plan
+    /// 735b50a9): the turn's access is held to what the run's schedule allows, naming more is
+    /// refused, and a new chat, or one that a run started, belongs to the run from now on. Only
+    /// `chat.send` reads it, from a local client, while the run is running.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command_run_id: Option<ScheduleRunId>,
 }
 
 /// A new git worktree to start a chat in.

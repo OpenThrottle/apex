@@ -990,8 +990,10 @@ pub enum Effect {
     CheckUpdates {
         track: Option<String>,
     },
-    /// Install the downloaded update (`updates.apply`).
-    InstallUpdate,
+    /// Install the downloaded update (`updates.apply`); `now` does not wait for running commands.
+    InstallUpdate {
+        now: bool,
+    },
     /// Write a global updater setting (`updates.track`, `updates.checkAutomatically`).
     WriteUpdateSetting {
         key: ot_client::domain::SettingKey,
@@ -2019,11 +2021,11 @@ pub enum Effect {
         url: String,
     },
     // ----- scheduled runs (plan 9be2c046) -----
-    /// Tell the user a scheduled run settled: the shell posts a local notification (or the driver
-    /// logs it) and, when it is tapped, sends `Intent::OpenChat` with `chat_id`. `run_id` names
+    /// Tell the user a scheduled run settled or asks a question: the shell posts a local notification (or the driver
+    /// logs it) and, when it is tapped, sends `Intent::OpenChat` with `chat_id`. `id` names
     /// the notification, so posting it again replaces it.
     Notify {
-        run_id: ScheduleRunId,
+        id: String,
         title: String,
         body: String,
         chat_id: Option<ChatId>,
@@ -2068,6 +2070,51 @@ pub enum Effect {
         schedule_id: ScheduleId,
         after: Option<Cursor>,
         generation: u64,
+    },
+    /// One command run, whole (`commandRuns.get`, plan 735b50a9).
+    LoadCommandRun {
+        run_id: ScheduleRunId,
+    },
+    /// What started it (`commandRuns.event`).
+    LoadCommandRunEvent {
+        run_id: ScheduleRunId,
+    },
+    /// What its finished step `name` printed (`commandRuns.stepOutput`).
+    LoadStepOutput {
+        run_id: ScheduleRunId,
+        name: String,
+    },
+    /// The page of its log that ends at `before` (`commandRuns.log`).
+    LoadRunLogBefore {
+        run_id: ScheduleRunId,
+        before: u64,
+    },
+    /// After `delay`, follow its log from the offset `from` (`commandRuns.subscribeLog`),
+    /// replacing any earlier follow. `token` is echoed with every message.
+    FollowRunLog {
+        run_id: ScheduleRunId,
+        from: Option<u64>,
+        token: u64,
+        delay: Duration,
+    },
+    UnfollowRunLog,
+    /// Cancel it, resume it or start it over.
+    WriteCommandRun {
+        run_id: ScheduleRunId,
+        write: crate::schedule_detail::CommandRunWrite,
+    },
+    /// After `delay`, report that an open run's duration has moved.
+    TickCommandRun {
+        run_id: ScheduleRunId,
+        token: u64,
+        delay: Duration,
+    },
+    /// Answer a run's question (`commandRuns.answer`).
+    AnswerCommandQuestion {
+        run_id: ScheduleRunId,
+        name: String,
+        choice: String,
+        note: Option<String>,
     },
     /// The drivers' capabilities and every registered checkout, for the schedule screens.
     LoadScheduleSetup,

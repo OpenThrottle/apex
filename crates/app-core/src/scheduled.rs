@@ -10,8 +10,8 @@ use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use ot_client::domain::{
-    ApprovalState, Checkout, DriverCapabilities, ScheduleId, ScheduleRun, ScheduleRunId,
-    ScheduleRunStatus, ScheduleRunTrigger,
+    ApprovalState, Checkout, CommandQuestion, DriverCapabilities, ScheduleId, ScheduleRun,
+    ScheduleRunId, ScheduleRunStatus, ScheduleRunTrigger, UnixMillis,
 };
 use ot_client::{ScheduleListChanged, ScheduleListItem};
 
@@ -19,9 +19,10 @@ use crate::app::Intent;
 use crate::client::ClientFailure;
 use crate::common::{Clock, OFFLINE_REASON, Tone};
 use crate::effect::Effect;
-use crate::notifications::{self, NoticeTone, NotifyPrefs};
+use crate::notifications::{self, Notice, NoticeTone, NotifyPrefs};
 use crate::projects::ProjectKeyHintView;
 use crate::route_toolbar::{RouteToolbarView, ToolbarActionView, UnderlineTabView};
+use crate::run_question::{self, OpenRunQuestion};
 use crate::toasts::{RetryTarget, Toast, ToastLink};
 
 mod list;
@@ -252,6 +253,8 @@ pub struct ScheduledScreen {
     /// Followed for the tab's count whether or not it is on screen ([`Self::follow`]).
     counting: bool,
     online: bool,
+    /// This app is a paired device, which cannot change a command schedule.
+    remote: bool,
     error: Option<String>,
     /// The write in flight per schedule, from the toggle or a row's menu.
     writing: HashMap<ScheduleId, ScheduleWrite>,
@@ -263,11 +266,45 @@ pub struct ScheduledScreen {
     /// Whether the app tells the user when a run settles, and which runs (see
     /// [`crate::notifications`]); `None` when this app has no notifications.
     notify: Option<NotifyPrefs>,
-    /// The runs already seen settled, so each notifies once and none that settled before this
-    /// client was watching does.
-    seen: HashSet<ScheduleRunId>,
+    /// The runs already seen settled, with when, so each end notifies once and none from before
+    /// this client was watching does. One that is resumed ends again.
+    seen: HashSet<(ScheduleRunId, Option<UnixMillis>)>,
+    /// The questions already seen, by run and name.
+    asked: HashSet<(ScheduleRunId, String)>,
+    /// The answers on their way to the daemon, by run and question name.
+    answering: HashSet<(ScheduleRunId, String)>,
+    /// The questions answered from here. A row read before the answer landed still lists them.
+    answered: HashSet<(ScheduleRunId, String)>,
     /// The current load has arrived: until it has, a change is not known to be new.
     baselined: bool,
+}
+
+/// Tell the user `notice`: as a system notification, and as an in-app toast. A shell that is
+/// frontmost shows the toast and holds back the banner; one that is not shows the banner only.
+fn announce(notice: Notice) -> [Effect; 2] {
+    let toast = match notice.tone {
+        NoticeTone::Success => Toast::success(notice.title.clone()).with_body(&notice.body),
+        NoticeTone::Warning => Toast::warning(notice.title.clone()).with_body(&notice.body),
+        NoticeTone::Failure => Toast::error(notice.title.clone(), notice.body.clone()),
+    };
+    let toast = toast.with_key(format!("schedule-run-{}", notice.id));
+    let toast = match notice.chat_id {
+        Some(chat_id) => toast.with_link("Open chat", ToastLink::Chat(chat_id)),
+        None => toast,
+    };
+    [
+        Effect::Notify {
+            id: notice.id,
+            title: notice.title,
+            body: notice.body,
+            chat_id: notice.chat_id,
+        },
+        Effect::NewsToast(toast),
+    ]
+}
+
+fn key_of(question: &CommandQuestion) -> (ScheduleRunId, String) {
+    (question.question.run_id, question.question.name.clone())
 }
 
 fn sort_key(item: &ScheduleListItem) -> (Reverse<i64>, Reverse<ScheduleId>) {
@@ -278,6 +315,10 @@ fn sort_key(item: &ScheduleListItem) -> (Reverse<i64>, Reverse<ScheduleId>) {
 }
 
 impl ScheduledScreen {
+    pub(crate) fn set_remote(&mut self, remote: bool) {
+        self.remote = remote;
+    }
+
     #[must_use]
     pub fn new(clock: Clock) -> Self {
         Self {
@@ -290,6 +331,7 @@ impl ScheduledScreen {
             opened: false,
             counting: false,
             online: false,
+            remote: false,
             error: None,
             writing: HashMap::new(),
             list: ScheduledList::default(),
@@ -297,6 +339,9 @@ impl ScheduledScreen {
             clock,
             notify: None,
             seen: HashSet::new(),
+            asked: HashSet::new(),
+            answering: HashSet::new(),
+            answered: HashSet::new(),
             baselined: false,
         }
     }
@@ -336,44 +381,43 @@ impl ScheduledScreen {
             .flatten()
     }
 
-    /// The notification a change calls for, if any, and note that its run has been seen. The same
-    /// news is also an in-app toast (`Effect::NewsToast`): a shell that is frontmost shows that and
-    /// holds back the system banner, and a shell that is not shows the banner only.
+    /// The notifications a change calls for, and note that its runs and questions have been seen.
     fn observe(&mut self, item: &ScheduleListItem) -> Vec<Effect> {
-        let Some(notify) = self.notify else {
+        let Some(prefs) = self.notify else {
             return Vec::new();
         };
         if !self.baselined || item.schedule.deleted_at.is_some() {
             return Vec::new();
         }
-        let Some(run) = item.last_run.as_ref() else {
-            return Vec::new();
-        };
-        if !notifications::is_decided(run) || !self.seen.insert(run.id) {
-            return Vec::new();
+        let mut effects = Vec::new();
+        // In the order they ended.
+        for run in item.overtaken_runs.iter().rev().chain(&item.last_run) {
+            if notifications::is_decided(run)
+                && self.seen.insert((run.id, run.finished_at))
+                && let Some(notice) = notifications::notice(&prefs, &item.schedule, run)
+            {
+                effects.extend(announce(notice));
+            }
         }
-        let Some(notice) = notifications::notice(&notify, &item.schedule, run) else {
+        effects.extend(self.observe_questions(item));
+        effects
+    }
+
+    /// The notifications for the questions of `item` not seen before.
+    fn observe_questions(&mut self, item: &ScheduleListItem) -> Vec<Effect> {
+        let Some(prefs) = self.notify else {
             return Vec::new();
         };
-        let toast = match notice.tone {
-            NoticeTone::Success => Toast::success(notice.title.clone()).with_body(&notice.body),
-            NoticeTone::Warning => Toast::warning(notice.title.clone()).with_body(&notice.body),
-            NoticeTone::Failure => Toast::error(notice.title.clone(), notice.body.clone()),
-        };
-        let toast = toast.with_key(format!("schedule-run-{}", notice.run_id));
-        let toast = match notice.chat_id {
-            Some(chat_id) => toast.with_link("Open chat", ToastLink::Chat(chat_id)),
-            None => toast,
-        };
-        vec![
-            Effect::Notify {
-                run_id: notice.run_id,
-                title: notice.title,
-                body: notice.body,
-                chat_id: notice.chat_id,
-            },
-            Effect::NewsToast(toast),
-        ]
+        let mut effects = Vec::new();
+        for asked in &item.questions {
+            let key = (asked.question.run_id, asked.question.name.clone());
+            if self.asked.insert(key)
+                && let Some(notice) = notifications::question_notice(&prefs, &item.schedule, asked)
+            {
+                effects.extend(announce(notice));
+            }
+        }
+        effects
     }
 
     pub(crate) fn set_online(&mut self, online: bool) {
@@ -382,7 +426,81 @@ impl ScheduledScreen {
             self.loading = false;
             self.live = false;
             self.writing.clear();
+            self.answering.clear();
             self.confirming_delete = None;
+        }
+    }
+
+    /// The list has arrived, so a schedule it does not hold is gone.
+    pub(crate) const fn is_loaded(&self) -> bool {
+        self.loaded
+    }
+
+    /// The questions whose answers are on their way, by run and name.
+    pub(crate) const fn answering(&self) -> &HashSet<(ScheduleRunId, String)> {
+        &self.answering
+    }
+
+    /// The questions command runs wait on now, whatever the filters.
+    pub(crate) fn questions(&self) -> Vec<OpenRunQuestion> {
+        let now = self.clock.now_ms();
+        self.rows
+            .iter()
+            .flat_map(|row| row.questions.iter().map(move |question| (row, question)))
+            .filter(|(_, question)| run_question::is_waiting(question, now))
+            .map(|(row, question)| (row, question, key_of(question)))
+            .filter(|(_, _, key)| !self.answered.contains(key))
+            .map(|(row, question, key)| OpenRunQuestion {
+                schedule_id: row.schedule.id,
+                schedule_name: row.schedule.draft.name.clone(),
+                question: question.clone(),
+                sending: self.answering.contains(&key),
+            })
+            .collect()
+    }
+
+    /// Send `choice` as the answer to the question `name` of `run_id`, once.
+    pub(crate) fn answer(
+        &mut self,
+        run_id: ScheduleRunId,
+        name: String,
+        choice: String,
+        note: Option<String>,
+    ) -> Vec<Effect> {
+        let key = (run_id, name.clone());
+        if !self.online || self.answered.contains(&key) || !self.answering.insert(key) {
+            return Vec::new();
+        }
+        vec![Effect::AnswerCommandQuestion {
+            run_id,
+            name,
+            choice,
+            note: note
+                .map(|text| text.trim().to_owned())
+                .filter(|text| !text.is_empty()),
+        }]
+    }
+
+    /// The daemon took the answer, or refused it: someone else may have answered first, so the
+    /// list is read again.
+    pub(crate) fn answer_landed(
+        &mut self,
+        run_id: ScheduleRunId,
+        name: String,
+        outcome: Result<(), ClientFailure>,
+    ) -> Vec<Effect> {
+        let key = (run_id, name);
+        self.answering.remove(&key);
+        match outcome {
+            Ok(()) => {
+                self.answered.insert(key);
+                Vec::new()
+            }
+            Err(failure) => {
+                let mut effects = Toast::action_failed("Could not send the answer", &failure);
+                effects.extend(self.refresh(Duration::ZERO));
+                effects
+            }
         }
     }
 
@@ -460,7 +578,9 @@ impl ScheduledScreen {
                 self.refresh(Duration::ZERO)
             }
             Event::Loaded { generation, items } => {
+                let mut effects = Vec::new();
                 if generation == self.generation {
+                    let first = !self.loaded;
                     self.loading = false;
                     self.loaded = true;
                     self.error = None;
@@ -471,17 +591,25 @@ impl ScheduledScreen {
                     self.rows.sort_by_key(sort_key);
                     // What had settled by now is not news, whatever it was: no flood at launch or
                     // after a reconnect.
-                    let settled: Vec<ScheduleRunId> = self
+                    let settled = self
                         .rows
                         .iter()
-                        .filter_map(|row| row.last_run.as_ref())
+                        .flat_map(|row| row.overtaken_runs.iter().chain(&row.last_run))
                         .filter(|run| notifications::is_decided(run))
-                        .map(|run| run.id)
-                        .collect();
+                        .map(|run| (run.id, run.finished_at));
                     self.seen.extend(settled);
                     self.baselined = true;
+                    // A question asked while disconnected still waits for its answer.
+                    let rows = std::mem::take(&mut self.rows);
+                    for row in &rows {
+                        effects.extend(self.observe_questions(row));
+                    }
+                    self.rows = rows;
+                    if first {
+                        effects.clear();
+                    }
                 }
-                Vec::new()
+                effects
             }
             Event::LoadFailed {
                 generation,
@@ -660,6 +788,7 @@ impl ScheduledScreen {
                     online: self.online,
                     writing: write.is_some(),
                     toggling: matches!(write, Some(ScheduleWrite::SetEnabled(_))),
+                    remote: self.remote,
                 },
             )
         });
@@ -810,6 +939,7 @@ pub(crate) const fn run_status_label(status: ScheduleRunStatus) -> &'static str 
     match status {
         ScheduleRunStatus::Queued => "Queued",
         ScheduleRunStatus::Running => "Running",
+        ScheduleRunStatus::Waiting => "Needs an answer",
         ScheduleRunStatus::Completed => "Completed",
         ScheduleRunStatus::Failed => "Failed",
         ScheduleRunStatus::Cancelled => "Cancelled",
@@ -825,7 +955,8 @@ pub(crate) const fn run_status_tone(status: ScheduleRunStatus) -> Tone {
         ScheduleRunStatus::Running => Tone::Active,
         ScheduleRunStatus::Completed => Tone::Success,
         ScheduleRunStatus::Failed => Tone::Danger,
-        ScheduleRunStatus::Cancelled
+        ScheduleRunStatus::Waiting
+        | ScheduleRunStatus::Cancelled
         | ScheduleRunStatus::Interrupted
         | ScheduleRunStatus::UsageLimited => Tone::Warning,
     }
@@ -866,10 +997,9 @@ pub fn relative_time(now: i64, at: i64) -> String {
 pub(crate) mod tests {
     use ot_client::domain::{
         ApprovalState, ChatAccess, Destination, MisfirePolicy, NewSchedule, Schedule,
-        ScheduleCreatedVia, ScheduleDraft, ScheduleRunId, ScheduleSpec, UnixMillis, Weekday,
-        Workspace, describe,
+        ScheduleCreatedVia, ScheduleDraft, ScheduleSpec, Weekday, Workspace, describe,
     };
-    use ot_client::domain::{CheckoutId, RepositoryId};
+    use ot_client::domain::{CheckoutId, CommandQuestion, NewCommandQuestion, RepositoryId};
 
     use super::*;
     use crate::catalog::Catalog;
@@ -901,6 +1031,10 @@ pub(crate) mod tests {
             },
             timezone: "Europe/London".to_owned(),
             misfire: MisfirePolicy::RunOnce,
+            action: Default::default(),
+            overlap: Default::default(),
+            if_interrupted: Default::default(),
+            agent_access: Default::default(),
             timeout_minutes: 15,
             notify_on_success: false,
             allowed_commands: Vec::new(),
@@ -937,6 +1071,8 @@ pub(crate) mod tests {
             },
             last_run: None,
             recent_runs: Vec::new(),
+            overtaken_runs: Vec::new(),
+            questions: Vec::new(),
         }
     }
 
@@ -967,6 +1103,7 @@ pub(crate) mod tests {
             cost_usd: None,
             quiet: false,
             queued_reason: None,
+            command: None,
         }
     }
 
@@ -1329,7 +1466,7 @@ pub(crate) mod tests {
         assert_eq!(
             effects[0],
             Effect::Notify {
-                run_id,
+                id: run_id.to_string(),
                 title: "Nightly failed".to_owned(),
                 body: "exit code 2".to_owned(),
                 chat_id: Some(chat),
@@ -1373,6 +1510,94 @@ pub(crate) mod tests {
             items: vec![missed.clone()],
         });
         assert_eq!(changed(&mut screen, missed), []);
+    }
+
+    #[test]
+    fn a_run_behind_a_newer_one_notifies_and_again_when_it_was_resumed() {
+        let mut screen = watching();
+        screen.update(Event::Opened);
+        let row = item("Deploy", NOW - HOUR, true);
+        screen.update(Event::Loaded {
+            generation: 1,
+            items: vec![row.clone()],
+        });
+        let mut row = with_run(row, ScheduleRunStatus::Queued, None);
+        let failed = run(row.schedule.id, ScheduleRunStatus::Failed, Some("exit 1"));
+        row.overtaken_runs = vec![failed];
+        assert!(matches!(
+            changed(&mut screen, row.clone()).as_slice(),
+            [Effect::Notify { title, .. }, Effect::NewsToast(_)] if title == "Deploy failed"
+        ));
+        assert_eq!(changed(&mut screen, row.clone()), []);
+        row.overtaken_runs[0].finished_at = Some(UnixMillis(NOW));
+        row.overtaken_runs[0].status = ScheduleRunStatus::Interrupted;
+        assert!(matches!(
+            changed(&mut screen, row).as_slice(),
+            [Effect::Notify { title, .. }, Effect::NewsToast(_)]
+                if title == "Deploy was interrupted"
+        ));
+    }
+
+    #[test]
+    fn a_question_notifies_once_even_when_it_was_asked_while_disconnected() {
+        let asked = |row: &mut ScheduleListItem, name: &str| {
+            row.questions.push(CommandQuestion {
+                question: NewCommandQuestion {
+                    run_id: ScheduleRunId::new_v7(),
+                    name: name.to_owned(),
+                    title: format!("{name} it?"),
+                    choices: vec!["yes".to_owned(), "no".to_owned()],
+                    deadline: None,
+                },
+                asked_at: UnixMillis(NOW),
+                answer: None,
+            });
+        };
+        let mut screen = watching();
+        screen.update(Event::Opened);
+        let mut row = item("Deploy", NOW - HOUR, true);
+        asked(&mut row, "Build");
+        let load = |screen: &mut ScheduledScreen, generation, row: &ScheduleListItem| {
+            screen.update(Event::Loaded {
+                generation,
+                items: vec![row.clone()],
+            })
+        };
+        assert_eq!(
+            load(&mut screen, 1, &row),
+            [],
+            "open before this client was"
+        );
+        asked(&mut row, "Ship");
+        let effects = changed(&mut screen, row.clone());
+        assert!(
+            matches!(
+                effects.as_slice(),
+                [Effect::Notify { title, body, chat_id: None, .. }, Effect::NewsToast(_)]
+                    if title == "Deploy needs an answer" && body == "Ship it? (yes / no)"
+            ),
+            "{effects:?}"
+        );
+        assert_eq!(changed(&mut screen, row.clone()), []);
+
+        screen.set_online(false);
+        screen.set_online(true);
+        screen.update(Event::Refresh);
+        asked(&mut row, "Tag");
+        let effects = load(&mut screen, 2, &row);
+        assert!(
+            matches!(
+                effects.as_slice(),
+                [Effect::Notify { body, .. }, Effect::NewsToast(_)] if body.starts_with("Tag it?")
+            ),
+            "{effects:?}"
+        );
+        screen.set_notify(Some(NotifyPrefs {
+            enabled: false,
+            ..NotifyPrefs::default()
+        }));
+        asked(&mut row, "Tell");
+        assert_eq!(changed(&mut screen, row), []);
     }
 
     #[test]
@@ -1823,6 +2048,41 @@ pub(crate) mod tests {
         assert_eq!(filtered.filters[1].value.as_deref(), Some("codex"));
         send(&mut screen, ScheduledInput::SetAgent { driver: None });
         assert_eq!(view(&screen).rows.len(), 2);
+    }
+
+    #[test]
+    fn a_command_row_names_no_agent_and_is_read_only_on_a_paired_device() {
+        let mut one = item("Build", NOW - HOUR, true);
+        one.schedule.draft.action = ot_client::domain::ScheduleAction::Command {
+            command: "make release".to_owned(),
+        };
+        one.schedule.draft.driver = String::new();
+        let mut screen = ScheduledScreen::new(Clock::fixed(NOW));
+        screen.set_online(true);
+        screen.upsert(one);
+        let row = view(&screen).rows[0].clone();
+        assert_eq!(row.agent_label, "Command");
+        let enabled = |row: &ScheduleRowView| -> Vec<(String, bool)> {
+            row.menu
+                .iter()
+                .map(|a| (a.label.clone(), a.enabled()))
+                .collect()
+        };
+        assert!(enabled(&row).iter().all(|(_, on)| *on));
+
+        screen.set_remote(true);
+        let row = view(&screen).rows[0].clone();
+        assert_eq!(
+            enabled(&row),
+            [
+                ("Open".to_owned(), true),
+                ("Run now".to_owned(), true),
+                ("Edit".to_owned(), false),
+                ("Duplicate".to_owned(), false),
+                ("Delete".to_owned(), false),
+            ]
+        );
+        assert!(row.can_toggle && row.duplicate_key.is_none());
     }
 
     #[test]

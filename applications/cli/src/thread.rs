@@ -21,6 +21,7 @@ use ot_client::{
 use serde_json::{Value, json};
 
 use crate::daemon::{Where, connect};
+use crate::step::current_run;
 use crate::thread_changes::{self, ChangesArgs, RewindArgs};
 
 /// What a chat link starts with (`ot_app_core::chat_ref::CHAT_LINK_PREFIX`).
@@ -151,7 +152,8 @@ pub(crate) struct StartArgs {
     /// The driver's effort. Default: the driver's.
     #[arg(long)]
     effort: Option<String>,
-    /// What the agent may do without asking. Default: supervised.
+    /// What the agent may do without asking. Default: supervised. In a script a schedule runs, no
+    /// more than the schedule allows.
     #[arg(long, value_enum)]
     access: Option<Mode>,
     /// Give the thread's agent the browser: the dedicated profile's signed-in pages (`ot browser
@@ -442,6 +444,7 @@ async fn start(args: StartArgs) -> anyhow::Result<u8> {
                 model: args.model,
                 effort: args.effort,
                 access: args.access.map(ChatAccess::from),
+                command_run_id: current_run()?,
                 targets: Some(targets),
                 browser: args.browser.then_some(true),
                 browser_profile_id: None,
@@ -467,6 +470,7 @@ async fn send(args: SendArgs) -> anyhow::Result<u8> {
                 model: args.model,
                 effort: args.effort,
                 access: args.access.map(ChatAccess::from),
+                command_run_id: current_run()?,
                 ..TurnSettings::default()
             }),
             None,

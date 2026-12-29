@@ -28,6 +28,14 @@ mod chat_repositories;
 mod chat_resume;
 mod chat_rewind;
 mod clone;
+mod command_cleanup;
+mod command_events;
+mod command_log;
+mod command_questions;
+mod command_resume;
+mod command_runs;
+mod command_steps;
+mod command_view;
 mod composer_drafts;
 mod composer_suggest;
 mod context_summary;
@@ -79,6 +87,7 @@ mod relay;
 mod review_guide;
 mod review_watch;
 mod rpc;
+mod schedule_queue;
 mod scheduler;
 mod scheduling;
 mod screenshots;
@@ -595,6 +604,11 @@ pub struct Service {
     resume_changed: Arc<Notify>,
     /// What the scheduler remembers between ticks.
     scheduler: Arc<Mutex<SchedulerState>>,
+    /// Held from deciding whether a schedule's run may start until it is written, so two fires at
+    /// once never both take the last free place (`schedule_queue`).
+    schedule_starts: Arc<tokio::sync::Mutex<()>>,
+    /// The scheduled commands running now (plan 735b50a9).
+    commands: Arc<command_runs::CommandRuns>,
     /// The daemon-wide keep-awake hold while any loop is active or any chain runs (decision 6);
     /// its lock keeps the chain runner's steps from overlapping.
     loops_awake: Arc<tokio::sync::Mutex<Option<ot_power::Awake>>>,
@@ -810,6 +824,8 @@ impl Service {
             snooze_changed: Arc::new(Notify::new()),
             resume_changed: Arc::new(Notify::new()),
             scheduler: Arc::new(Mutex::new(SchedulerState::default())),
+            schedule_starts: Arc::default(),
+            commands: Arc::default(),
             loops_awake: Arc::default(),
             loop_slots: Arc::new(
                 watch::channel(ot_api::domain::loop_slots(&serde_json::Value::Null)).0,

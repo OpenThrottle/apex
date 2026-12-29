@@ -1,8 +1,8 @@
 //! Wire types of the `scheduling.*` methods (plan 9be2c046).
 
 use ot_domain::{
-    Chat, ChatTurn, DeliveryOutcome, Schedule, ScheduleId, ScheduleRun, ScheduleRunStatus,
-    UnixMillis, WebhookConfig,
+    Chat, ChatTurn, CommandQuestion, DeliveryOutcome, Schedule, ScheduleId, ScheduleRun,
+    ScheduleRunStatus, UnixMillis, WebhookConfig,
 };
 use serde::{Deserialize, Serialize};
 
@@ -13,6 +13,9 @@ pub const SCHEDULE_RUNS_MAX: u32 = 200;
 
 /// How many recent run statuses a [`ScheduleListItem`] carries.
 pub const SCHEDULE_RECENT_RUNS: u32 = 7;
+
+/// How many [`ScheduleListItem::overtaken_runs`] there are at most.
+pub const SCHEDULE_OVERTAKEN_RUNS: u32 = 20;
 
 /// The page size `scheduling.runs` uses for a requested `limit`.
 #[must_use]
@@ -35,6 +38,13 @@ pub struct ScheduleListItem {
     /// newest is last: the list row's history strip.
     #[serde(default)]
     pub recent_runs: Vec<ScheduleRunStatus>,
+    /// The runs that ended after `last_run` was made, so that a client following the list learns
+    /// how they ended too: at most [`SCHEDULE_OVERTAKEN_RUNS`], latest first. Mostly none.
+    #[serde(default)]
+    pub overtaken_runs: Vec<ScheduleRun>,
+    /// The questions its runs wait on that can be answered now. Always empty for an agent.
+    #[serde(default)]
+    pub questions: Vec<CommandQuestion>,
 }
 
 /// What `scheduling.preview` returns before a schedule is saved.
@@ -62,14 +72,18 @@ pub struct AllowedCommandGrant {
     pub refused: Option<String>,
 }
 
-/// What `scheduling.runNow` wrote: the run and the chat turn it wraps.
+/// What `scheduling.runNow` wrote: the run and the chat turn it wraps. A command run has neither
+/// chat nor turn, nor has a prompt's while it waits its turn.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScheduleRunStarted {
     pub run: ScheduleRun,
-    pub chat: Chat,
-    pub turn: ChatTurn,
-    /// The turn waits behind a running turn of the same chat instead of starting now.
+    #[serde(default)]
+    pub chat: Option<Chat>,
+    #[serde(default)]
+    pub turn: Option<ChatTurn>,
+    /// It does not start now: the turn waits behind a running turn of the same chat, or, with no
+    /// chat and turn yet, the run waits its turn (`run.queuedReason` says for what).
     pub queued: bool,
 }
 
@@ -136,8 +150,12 @@ pub struct WebhookTestResult {
     /// Why, when it is not accepted.
     #[serde(default)]
     pub reason: Option<String>,
-    /// The prompt a run would get. Rendered with a throwaway nonce.
-    pub prompt: String,
+    /// The prompt a run would get, rendered with a throwaway nonce. None when the sample is not
+    /// JSON, and when `runs_command`.
+    pub prompt: Option<String>,
+    /// The schedule runs a command, which gets the delivery as a file and no prompt.
+    #[serde(default)]
+    pub runs_command: bool,
 }
 
 /// The deliveries of a schedule changed: read `scheduling.deliveries` again. A ping rather than

@@ -295,6 +295,13 @@ impl Updates {
         }
     }
 
+    /// Whether the install waits for running commands.
+    fn waits(&self) -> bool {
+        self.status
+            .as_ref()
+            .is_some_and(|status| !status.waiting_for.is_empty())
+    }
+
     fn track(&self) -> String {
         self.status
             .as_ref()
@@ -361,11 +368,13 @@ impl Updates {
                     self.status.as_ref().map(|status| &status.state),
                     Some(UpdateState::Ready { .. })
                 );
-                if !self.online || !ready {
+                // Pressed on one that waits for commands: go ahead without them.
+                let now = self.waits();
+                if !self.online || !(ready || now) {
                     return Vec::new();
                 }
                 self.error = None;
-                vec![Effect::InstallUpdate]
+                vec![Effect::InstallUpdate { now }]
             }
             Event::CopyCommand => self
                 .status
@@ -594,7 +603,7 @@ impl Updates {
             }
             updates.installing = Some(version.to_owned());
             updates.set_row(THIS, Row::working(&format!("Installing {version}")));
-            vec![Effect::InstallUpdate]
+            vec![Effect::InstallUpdate { now: false }]
         };
         let state = match &status.state {
             UpdateState::UpToDate => match self.installing.take() {
@@ -687,7 +696,7 @@ impl Updates {
         );
         let disabled_reason = if !self.online {
             Some(OFFLINE_REASON.to_owned())
-        } else if installing {
+        } else if installing && !self.waits() {
             Some("An update is installing.".to_owned())
         } else {
             None
@@ -860,6 +869,15 @@ fn card(status: &UpdateStatus) -> Option<UpdateCardView> {
                     .to_owned(),
             );
         }
+        UpdateState::Installing { version, .. } if !status.waiting_for.is_empty() => {
+            view.headline = format!("Version {version} waits for running commands");
+            view.detail = Some(format!(
+                "Installs when these finish: {}. No other scheduled command starts until then. Installing now stops them.",
+                status.waiting_for.join(", ")
+            ));
+            view.can_install = true;
+            view.install_label = "Install now anyway".to_owned();
+        }
         UpdateState::Installing { version, message } => {
             view.headline = format!("Installing version {version}");
             view.detail = Some(if message.is_empty() {
@@ -903,6 +921,7 @@ mod tests {
             check_automatically: true,
             checked_at: None,
             command: None,
+            waiting_for: Vec::new(),
         }
     }
 
@@ -996,6 +1015,45 @@ mod tests {
         }));
     }
 
+    #[test]
+    fn an_update_that_waits_for_commands_names_them_and_can_go_ahead() {
+        let mut updates = online();
+        let version = "1.3.0".to_owned();
+        let ready = status(
+            UpdateState::Ready {
+                version: version.clone(),
+            },
+            "1.2.0",
+        );
+        updates.update(Event::Status(ready));
+        assert_eq!(
+            updates.update(Event::Install),
+            [Effect::InstallUpdate { now: false }]
+        );
+        let mut waits = status(
+            UpdateState::Installing {
+                version,
+                message: "Waiting for Build to finish".to_owned(),
+            },
+            "1.2.0",
+        );
+        waits.waiting_for = vec!["Build".to_owned()];
+        updates.update(Event::Status(waits.clone()));
+        let view = updates.view();
+        assert!(view.enabled && !view.can_update_everything);
+        let card = view.card.expect("a card");
+        assert!(card.can_install && card.detail.is_some_and(|text| text.contains("Build")));
+        assert_eq!(
+            updates.update(Event::Install),
+            [Effect::InstallUpdate { now: true }]
+        );
+        // Once it installs there is nothing left to press.
+        waits.waiting_for.clear();
+        updates.update(Event::Status(waits));
+        assert!(!updates.view().card.expect("a card").can_install);
+        assert!(updates.update(Event::Install).is_empty());
+    }
+
     fn everything() -> (Updates, Vec<Effect>) {
         let mut updates = online();
         updates.restore(&UpdatesPrefs::default());
@@ -1030,7 +1088,7 @@ mod tests {
             version: "1.3.0".to_owned(),
         };
         let effects = updates.update(Event::LocalChecked(Ok(status(ready, "1.2.0"))));
-        assert!(effects.contains(&Effect::InstallUpdate));
+        assert!(effects.contains(&Effect::InstallUpdate { now: false }));
 
         // What failed survives the restart the install causes, and can be retried.
         let saved = updates.prefs().expect("prefs");

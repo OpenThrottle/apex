@@ -315,7 +315,7 @@ pub struct WebhookTestView {
     /// "Accepted" or why the filters refuse the sample.
     pub verdict: Option<String>,
     pub verdict_tone: Tone,
-    /// The rendered prompt.
+    /// The rendered prompt; none for a command.
     pub prompt: Option<String>,
     pub error: Option<String>,
 }
@@ -675,6 +675,9 @@ impl ScheduleEditorScreen {
         let (verdict, verdict_tone, prompt, test_error) = match &draft.test {
             Some(Ok(result)) => (
                 Some(match (&result.outcome, &result.reason) {
+                    (DeliveryOutcome::Accepted, _) if result.runs_command => {
+                        "Accepted: this sample would start the command, which reads it from the file in OT_EVENT_FILE".to_owned()
+                    }
                     (DeliveryOutcome::Accepted, _) => {
                         "Accepted: this sample would start a run".to_owned()
                     }
@@ -686,7 +689,7 @@ impl ScheduleEditorScreen {
                 } else {
                     Tone::Neutral
                 },
-                Some(result.prompt.clone()),
+                result.prompt.clone(),
                 None,
             ),
             Some(Err(message)) => (None, Tone::Danger, None, Some(message.clone())),
@@ -695,7 +698,14 @@ impl ScheduleEditorScreen {
         let test_disabled_reason = if !self.online {
             Some(crate::common::OFFLINE_REASON.to_owned())
         } else if !saved {
-            Some("Save the schedule to preview its prompt".to_owned())
+            Some(
+                if self.is_command() {
+                    "Save the schedule to test a delivery"
+                } else {
+                    "Save the schedule to preview its prompt"
+                }
+                .to_owned(),
+            )
         } else {
             None
         };
@@ -745,7 +755,12 @@ impl ScheduleEditorScreen {
             per_minute: draft.per_minute.clone(),
             per_hour: draft.per_hour.clone(),
             config_error,
-            template_hint: "Put {{payload.path}} and {{headers.name}} in the prompt. Values are redacted, shortened and wrapped as untrusted data, behind a fixed preamble.".to_owned(),
+            template_hint: if self.is_command() {
+                "The command gets the whole delivery in OT_EVENT_FILE, unchanged. An outside sender wrote it: quote every value your script reads from it, and never run one."
+            } else {
+                "Put {{payload.path}} and {{headers.name}} in the prompt. Values are redacted, shortened and wrapped as untrusted data, behind a fixed preamble."
+            }
+            .to_owned(),
             endpoint_note: if saved {
                 "The URL and secret were shown when the schedule was made. Rotate to get new ones.".to_owned()
             } else {

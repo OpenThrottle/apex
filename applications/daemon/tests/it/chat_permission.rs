@@ -49,6 +49,7 @@ async fn checkout(client: &Client, path: &Path) -> anyhow::Result<CheckoutId> {
 
 fn supervised(target: CheckoutId) -> Option<TurnSettings> {
     Some(TurnSettings {
+        command_run_id: None,
         subject: None,
         model: Some("sonnet".to_owned()),
         effort: Some("low".to_owned()),

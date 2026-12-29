@@ -75,7 +75,7 @@ impl<T: AppClient> Daemon for T {
     }
 
     async fn apply(&self) -> Fallible<UpdateStatus> {
-        self.updates_apply().await
+        self.updates_apply(false).await
     }
 }
 
@@ -311,6 +311,13 @@ where
             Ok(status) if status.current_version == target => {
                 return Ok(format!("Updated to {target}"));
             }
+            // That may take hours; it goes on without anyone asking.
+            Ok(status) if !status.waiting_for.is_empty() => {
+                return Ok(format!(
+                    "Installs {target} by itself when these commands finish: {}",
+                    status.waiting_for.join(", ")
+                ));
+            }
             Ok(status) => match status.state {
                 UpdateState::Failed { reason } => return Err(refused(reason)),
                 UpdateState::Installing { message, .. } => {
@@ -405,6 +412,7 @@ mod tests {
             check_automatically: true,
             checked_at: None,
             command: None,
+            waiting_for: Vec::new(),
         })
     }
 
@@ -454,6 +462,32 @@ mod tests {
         assert_eq!(
             *calls.lock().expect("lock"),
             ["track nightly", "check", "apply"]
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_machine_that_waits_for_its_commands_is_left_to_it() {
+        let state = |state| status(state, "1.2.0");
+        let version = "1.3.0".to_owned();
+        let mut waits = state(UpdateState::Installing {
+            version: version.clone(),
+            message: "Waiting for Build to finish".to_owned(),
+        });
+        if let Some(waits) = &mut waits {
+            waits.waiting_for = vec!["Build".to_owned()];
+        }
+        let fake = Fake::default();
+        fake.statuses.lock().expect("lock").extend([
+            state(UpdateState::UpToDate),
+            state(UpdateState::Ready { version }),
+            waits.clone(),
+            waits,
+        ]);
+        assert_eq!(
+            reports(fake, true).await.last(),
+            Some(&MachineProgress::Done(
+                "Installs 1.3.0 by itself when these commands finish: Build".to_owned()
+            ))
         );
     }
 

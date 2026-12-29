@@ -1,4 +1,5 @@
-//! The Needs-you panel of the threads list: one thread that waits on the user at a time, with its
+//! The Needs-you panel of the threads list: one thread, or one command run's question, that waits
+//! on the user at a time, with its
 //! question and numbered options or its permission request, what the agent did before it asked,
 //! a free-text reply and Open thread. Which thread, every label, key and disabled reason come from
 //! the `NeedsYouView`; this file draws it and sends the intents. The number keys are the request
@@ -12,6 +13,7 @@ use ot_app_core::{
     NeedsYouRequestView, NeedsYouScheduleView, NeedsYouView, StepDirection,
 };
 
+use crate::command_run::RunQuestionCard;
 use crate::common::{Icon, send};
 use crate::open_in_tab::tab_attr;
 use crate::request_card::Ticked;
@@ -25,13 +27,18 @@ const ICON_CLOSE: &str = "M6 6l12 12M18 6L6 18";
 /// `onhide` collapses the column or closes the sheet.
 #[component]
 pub(crate) fn NeedsYouPanel(panel: NeedsYouView, sheet: bool, onhide: EventHandler<()>) -> Element {
-    // A delegated chat's request opens it beside its parent (plan 01a29ab9).
-    let open_thread = match panel.parent_chat_id.clone() {
-        Some(parent) => Intent::OpenChatBeside {
+    // A run's question opens the run; a delegated chat's request opens it beside its parent (plan
+    // 01a29ab9).
+    let open_thread = match (panel.run.clone(), panel.parent_chat_id.clone()) {
+        (Some(run), _) => Intent::OpenScheduleRun {
+            schedule_id: run.schedule_id,
+            run_id: run.run_id,
+        },
+        (None, Some(parent)) => Intent::OpenChatBeside {
             chat_id: panel.chat_id.clone(),
             parent_chat_id: Some(parent),
         },
-        None => Intent::OpenChat {
+        (None, None) => Intent::OpenChat {
             chat_id: Some(panel.chat_id.clone()),
         },
     };
@@ -41,7 +48,7 @@ pub(crate) fn NeedsYouPanel(panel: NeedsYouView, sheet: bool, onhide: EventHandl
             div { class: "ny-head",
                 h2 { class: "h2", "{panel.title}" }
                 span { class: "caption ny-position", aria_live: "polite", "{panel.position}" }
-                div { class: "ny-step", role: "group", aria_label: "Step through the threads that need you",
+                div { class: "ny-step", role: "group", aria_label: "Step through what needs you",
                     button {
                         class: "icon-btn",
                         disabled: !panel.can_step,
@@ -76,7 +83,7 @@ pub(crate) fn NeedsYouPanel(panel: NeedsYouView, sheet: bool, onhide: EventHandl
                 div { class: "ny-thread",
                     button {
                         class: "link ny-title",
-                        "data-tip": "Open this thread",
+                        "data-tip": "{panel.open_label}",
                         "data-tab": tab_attr(&open_title),
                         onclick: move |_| send(open_title.clone()),
                         "{panel.thread_title}"
@@ -103,6 +110,9 @@ pub(crate) fn NeedsYouPanel(panel: NeedsYouView, sheet: bool, onhide: EventHandl
                     },
                     NeedsYouRequestView::Permission { view } => rsx! {
                         PermissionRequest { key: "{view.request_id}", view: view.clone() }
+                    },
+                    NeedsYouRequestView::RunQuestion { view } => rsx! {
+                        RunQuestionCard { key: "{view.run_id}/{view.name}", view: view.clone() }
                     },
                     NeedsYouRequestView::OpenToAnswer { text, reason } => rsx! {
                         div { class: "ny-open",

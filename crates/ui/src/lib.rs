@@ -21,6 +21,7 @@ mod changes;
 mod chat;
 mod chat_list;
 mod cite;
+mod command_run;
 mod commander;
 mod common;
 mod composer;

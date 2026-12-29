@@ -1,13 +1,18 @@
 //! What becomes of a pulled delivery (plan 01a2a1b8, W8 to W10): verify → filter → dedupe →
-//! coalesce → rate cap → overlap → render → fire.
+//! coalesce → rate cap → overlap → render → fire, or wait its turn (`schedule_queue`). A command
+//! schedule has no prompt to render: its command gets the original request in its event file
+//! instead (plan 735b50a9, C4).
 //!
 //! The rules are pure functions in `ot-webhook`; this reads what they need from the store and the
 //! secret store, and writes exactly one outcome per delivery. Only `accepted` writes a run, in the
 //! same transaction as the delivery's row (`Store::fire_webhook_schedule`). A delivery nothing is
 //! left to decide for (its schedule was deleted, its token revoked) is marked handled and logged.
 
-use ot_api::domain::{DeliveryOutcome, NewWebhookDelivery, Schedule, UnixMillis, WebhookEndpoint};
-use ot_store::{InboxDelivery, StoreError};
+use ot_api::domain::{
+    DeliveryOutcome, NewWebhookDelivery, Schedule, ScheduleRun, ScheduleRunId, ScheduleRunTrigger,
+    UnixMillis, WebhookEndpoint,
+};
+use ot_store::{InboxDelivery, StoreError, WaitingFire};
 use ot_webhook::{
     DEDUPE_MEMORY_MILLIS, Facts, HOUR_MILLIS, MINUTE_MILLIS, RenderInput, Screened, admit,
     nonce_from_bytes, redact_headers, relay_refusal, render_prompt, screen,
@@ -15,6 +20,9 @@ use ot_webhook::{
 use ot_webhook_wire::SealedRequest;
 
 use crate::Service;
+use crate::command_events::WebhookCall;
+use crate::schedule_queue::Admission;
+use crate::webhook_relay::token_ref;
 
 impl Service {
     /// Decide every delivery in the inbox, oldest first. A store failure leaves the rest pending
@@ -123,8 +131,20 @@ impl Service {
         };
         record.dedupe_key.clone_from(&screened.key);
 
+        let _starting = self.start_lock().await;
+        let (overlap, wait) = match self.admission(&schedule).await? {
+            Admission::Start => (None, None),
+            Admission::Wait(why) => (None, Some(why)),
+            Admission::Skip(why) => (Some(why), None),
+        };
         let facts = self
-            .webhook_facts(&schedule, &endpoint, &screened, delivery.received_at)
+            .webhook_facts(
+                &schedule,
+                &endpoint,
+                &screened,
+                delivery.received_at,
+                overlap,
+            )
             .await?;
         if let Err(refusal) = admit(&endpoint.config, &screened, &facts, delivery.received_at.0) {
             return self
@@ -132,21 +152,48 @@ impl Service {
                 .await;
         }
 
-        let nonce = random_nonce();
-        let prompt = render_prompt(
-            &schedule.draft.prompt,
-            &RenderInput {
-                payload: &screened.payload,
-                headers: &request.headers,
-            },
-            &nonce,
-        );
-        match self
-            .store
-            .fire_webhook_schedule(schedule.id, &prompt, Some(&record), now)
-            .await
-        {
-            Ok(_) => Ok(Some(DeliveryOutcome::Accepted)),
+        let fired = if schedule.draft.command().is_some() {
+            let token = self.mcp.secrets.get(&token_ref(schedule.id)).ok().flatten();
+            let call = WebhookCall::new(
+                Some(&request.method),
+                &request.headers,
+                &[
+                    secret.expose(),
+                    token.as_ref().map_or("", |token| token.expose()),
+                ],
+                // JSON, or it would not have been screened, and so UTF-8.
+                std::str::from_utf8(&body).unwrap_or_default(),
+                Some(&screened.payload),
+            );
+            let fired = self
+                .fire_webhook_command(&schedule, call, Some(&record), wait.as_deref(), now)
+                .await;
+            // The scheduler keeps the Mac awake while it runs.
+            self.schedule_changed().notify_one();
+            fired.map(drop)
+        } else {
+            let prompt = render_prompt(
+                &schedule.draft.prompt,
+                &RenderInput {
+                    payload: &screened.payload,
+                    headers: &request.headers,
+                },
+                &random_nonce(),
+            );
+            match &wait {
+                Some(reason) => self
+                    .queue_webhook_prompt(&schedule, &prompt, Some(&record), reason, now)
+                    .await
+                    .map(drop),
+                None => self
+                    .store
+                    .fire_webhook_schedule(schedule.id, &prompt, Some(&record), now)
+                    .await
+                    .map(drop),
+            }
+        };
+        match fired {
+            Ok(()) => Ok(Some(DeliveryOutcome::Accepted)),
             // Recorded before (a crash between the fire and marking the inbox): decided.
             Err(StoreError::Invalid(message)) if message.contains("already recorded") => Ok(None),
             Err(StoreError::Invalid(message)) => {
@@ -158,12 +205,34 @@ impl Service {
         }
     }
 
+    /// Record a webhook run that waits its turn, with the prompt it will send.
+    pub(crate) async fn queue_webhook_prompt(
+        &self,
+        schedule: &Schedule,
+        prompt: &str,
+        delivery: Option<&NewWebhookDelivery>,
+        reason: &str,
+        now: UnixMillis,
+    ) -> Result<ScheduleRun, StoreError> {
+        let fire = WaitingFire {
+            run_id: ScheduleRunId::new_v7(),
+            trigger: ScheduleRunTrigger::Webhook,
+            scheduled_for: now,
+            prompt: Some(prompt),
+            delivery,
+            reason,
+            as_agent: false,
+        };
+        self.queue_run(schedule, fire, None, now).await
+    }
+
     async fn webhook_facts(
         &self,
         schedule: &Schedule,
         endpoint: &WebhookEndpoint,
         screened: &Screened,
         received: UnixMillis,
+        overlap: Option<String>,
     ) -> Result<Facts, StoreError> {
         let key_seen = match &screened.key {
             Some(key) => {
@@ -200,7 +269,7 @@ impl Service {
             accepted_last_minute: last_minute,
             accepted_last_hour: last_hour,
             last_accepted_at,
-            overlap: self.overlap(schedule).await?,
+            overlap,
         })
     }
 

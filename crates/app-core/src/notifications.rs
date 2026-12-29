@@ -16,15 +16,19 @@
 //!   resumes by itself does not: the resume run's own outcome notifies instead.
 //! - A run that **completed** notifies only when the schedule opted in (`notifyOnSuccess`) or the
 //!   user chose "every run" here.
+//! - A **question** a command's script asks (`ot ask`) notifies when it is asked: nothing goes on
+//!   until somebody answers. One already open when the client first loads the list does not; one
+//!   asked while it was disconnected does.
 //! - Cancelled and skipped runs never notify: the user cancelled them, or the scheduler chose not
 //!   to run them.
 //! - A run that had settled before the client started watching never notifies (no flood at
-//!   launch or after a reconnect), and a run notifies once.
+//!   launch or after a reconnect), and a run notifies once each
+//!   time it ends (one that is resumed can end again).
 
 use std::io;
 use std::path::Path;
 
-use ot_client::domain::{ChatId, Schedule, ScheduleRun, ScheduleRunId, ScheduleRunStatus};
+use ot_client::domain::{ChatId, CommandQuestion, Schedule, ScheduleRun, ScheduleRunStatus};
 
 use serde::{Deserialize, Serialize};
 
@@ -70,8 +74,8 @@ impl Default for NotifyPrefs {
 /// What a notification says and where a tap goes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Notice {
-    /// The run, so a platform can replace a notification it already shows for it.
-    pub run_id: ScheduleRunId,
+    /// The run's, or the question's, so a platform can replace a notification it already shows for it.
+    pub id: String,
     pub title: String,
     pub body: String,
     /// The run's chat; none once it was hard-deleted.
@@ -85,7 +89,7 @@ pub struct Notice {
 pub enum NoticeTone {
     /// The run completed.
     Success,
-    /// It completed but was blocked, or hit a usage limit it was not resumed from.
+    /// It completed but was blocked, hit a usage limit it was not resumed from, or asks something.
     Warning,
     /// It failed or was interrupted.
     Failure,
@@ -94,7 +98,7 @@ pub enum NoticeTone {
 /// What a shell posts: [`Notice`] with plain-string ids, the way the UIs carry them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Notification {
-    /// Stable per run: posting twice replaces rather than stacks.
+    /// Stable per run or question: posting twice replaces rather than stacks.
     pub id: String,
     pub title: String,
     pub body: String,
@@ -105,7 +109,7 @@ pub struct Notification {
 impl From<&Notice> for Notification {
     fn from(notice: &Notice) -> Self {
         Self {
-            id: notice.run_id.to_string(),
+            id: notice.id.clone(),
             title: notice.title.clone(),
             body: notice.body.clone(),
             chat_id: notice.chat_id.map(|id| id.to_string()),
@@ -156,7 +160,9 @@ impl Notifier for LogNotifier {
 #[must_use]
 pub fn is_decided(run: &ScheduleRun) -> bool {
     match run.status {
-        ScheduleRunStatus::Queued | ScheduleRunStatus::Running => false,
+        ScheduleRunStatus::Queued | ScheduleRunStatus::Running | ScheduleRunStatus::Waiting => {
+            false
+        }
         ScheduleRunStatus::UsageLimited => run.held_reason.is_some(),
         _ => true,
     }
@@ -168,12 +174,7 @@ pub fn notice(prefs: &NotifyPrefs, schedule: &Schedule, run: &ScheduleRun) -> Op
     if !prefs.enabled || !is_decided(run) || run.quiet {
         return None;
     }
-    let name = schedule.draft.name.trim();
-    let name = if name.is_empty() {
-        "Scheduled run"
-    } else {
-        name
-    };
+    let name = name_of(schedule);
     let line = run
         .outcome
         .as_deref()
@@ -221,15 +222,45 @@ pub fn notice(prefs: &NotifyPrefs, schedule: &Schedule, run: &ScheduleRun) -> Op
         ScheduleRunStatus::Cancelled
         | ScheduleRunStatus::Skipped
         | ScheduleRunStatus::Queued
-        | ScheduleRunStatus::Running => return None,
+        | ScheduleRunStatus::Running
+        | ScheduleRunStatus::Waiting => return None,
     };
     Some(Notice {
-        run_id: run.id,
+        id: run.id.to_string(),
         title,
         body: shorten(&body),
         chat_id: run.chat_id,
         tone,
     })
+}
+
+/// The notification for a question a run of `schedule` asks, or `None` when notifications are off.
+#[must_use]
+pub fn question_notice(
+    prefs: &NotifyPrefs,
+    schedule: &Schedule,
+    asked: &CommandQuestion,
+) -> Option<Notice> {
+    let question = &asked.question;
+    prefs.enabled.then(|| Notice {
+        // Not its name, which may hold anything.
+        id: format!("{}-question-{}", question.run_id, asked.asked_at.0),
+        title: format!("{} needs an answer", name_of(schedule)),
+        body: shorten(&format!(
+            "{} ({})",
+            question.title,
+            question.choices.join(" / ")
+        )),
+        chat_id: None,
+        tone: NoticeTone::Warning,
+    })
+}
+
+fn name_of(schedule: &Schedule) -> &str {
+    match schedule.draft.name.trim() {
+        "" => "Scheduled run",
+        name => name,
+    }
 }
 
 /// `text` on one line, cut at [`MAX_BODY_CHARS`] with an ellipsis.
@@ -311,7 +342,7 @@ mod tests {
         assert_eq!(notice.title, "Nightly report failed");
         assert_eq!(notice.body, "timed out after 15 minutes");
         assert_eq!(notice.chat_id, failed.chat_id);
-        assert_eq!(notice.run_id, failed.id);
+        assert_eq!(notice.id, failed.id.to_string());
     }
 
     #[test]

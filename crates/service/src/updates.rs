@@ -12,9 +12,10 @@ use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
 use jsonrpsee::core::RpcResult;
-use ot_api::domain::{SettingKey, SettingsScope, UnixMillis};
+use ot_api::domain::{ScheduleRunStatus, SettingKey, SettingsScope, UnixMillis};
 use ot_api::version::InstallMethod;
 use ot_api::{ApiError, UpdateState, UpdateStatus};
+use ot_store::StoreError;
 use ot_update::{AssetKind, Feed, Fetched, Platform, Release, Selection, Track, Version, select};
 use tokio::sync::{broadcast, watch};
 
@@ -22,6 +23,9 @@ use crate::Service;
 
 /// How often otd looks for an update by itself.
 pub(crate) const CHECK_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
+
+/// How often an install that waits for running commands looks at them again.
+const COMMANDS_POLL: Duration = Duration::from_millis(500);
 
 /// The release feed and where an update goes. The defaults are for real use; tests point the feed at
 /// a fake one.
@@ -79,6 +83,10 @@ struct Inner {
     releases: Vec<Release>,
     checked_at: Option<UnixMillis>,
     staged: Option<Staged>,
+    /// The schedules whose commands the install waits for.
+    waiting_for: Vec<String>,
+    /// The user would rather stop them.
+    go_ahead: bool,
 }
 
 pub(crate) struct UpdateRuntime {
@@ -86,6 +94,8 @@ pub(crate) struct UpdateRuntime {
     changed: broadcast::Sender<UpdateState>,
     /// Set once an update is being installed: no new turn or run starts.
     draining: AtomicBool,
+    /// Set earlier, once an install was asked for: no command starts.
+    holds_commands: AtomicBool,
 }
 
 impl Default for UpdateRuntime {
@@ -97,9 +107,12 @@ impl Default for UpdateRuntime {
                 releases: Vec::new(),
                 checked_at: None,
                 staged: None,
+                waiting_for: Vec::new(),
+                go_ahead: false,
             }),
             changed: broadcast::channel(64).0,
             draining: AtomicBool::new(false),
+            holds_commands: AtomicBool::new(false),
         }
     }
 }
@@ -118,12 +131,39 @@ impl UpdateRuntime {
     }
 
     fn set(&self, state: UpdateState) {
-        self.lock().state = state.clone();
+        {
+            let mut inner = self.lock();
+            inner.state = state.clone();
+            inner.waiting_for.clear();
+        }
+        let _ = self.changed.send(state);
+    }
+
+    /// The install waits for the commands of these schedules.
+    fn wait_for(&self, version: &str, schedules: Vec<String>) {
+        let state = UpdateState::Installing {
+            version: version.to_owned(),
+            message: format!("Waiting for {} to finish", in_words(&schedules)),
+        };
+        {
+            let mut inner = self.lock();
+            inner.state = state.clone();
+            inner.waiting_for = schedules;
+        }
         let _ = self.changed.send(state);
     }
 
     fn state(&self) -> UpdateState {
         self.lock().state.clone()
+    }
+}
+
+/// "Build", "Build and Deploy" or "Build, Deploy and Test".
+fn in_words(names: &[String]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => one.clone(),
+        [first @ .., last] => format!("{} and {last}", first.join(", ")),
     }
 }
 
@@ -216,6 +256,26 @@ impl Service {
         self.updates.draining.load(Ordering::SeqCst)
     }
 
+    /// Whether an update is waiting to be installed, or is being: a command must not start.
+    pub(crate) fn update_holds_commands(&self) -> bool {
+        self.updates.holds_commands.load(Ordering::SeqCst)
+    }
+
+    /// The schedules whose commands are working now, by name. One waiting on a question is not.
+    async fn commands_working(&self) -> Result<Vec<String>, StoreError> {
+        let mut names = Vec::new();
+        for run in self.store.open_schedule_runs().await? {
+            if run.status == ScheduleRunStatus::Waiting || !self.commands.is_live(run.id) {
+                continue;
+            }
+            let schedule = self.store.get_schedule(run.schedule_id).await?;
+            names.push(schedule.map_or_else(|| "a command".to_owned(), |s| s.draft.name));
+        }
+        names.sort_unstable();
+        names.dedup();
+        Ok(names)
+    }
+
     /// Refuse a new turn or run while an update is being installed.
     pub(crate) fn refuse_while_updating(&self) -> RpcResult<()> {
         if self.updating() {
@@ -230,9 +290,13 @@ impl Service {
 
     pub(crate) async fn updates_status(&self) -> UpdateStatus {
         let method = self.update_method();
-        let (state, checked_at) = {
+        let (state, checked_at, waiting_for) = {
             let inner = self.updates.lock();
-            (inner.state.clone(), inner.checked_at)
+            (
+                inner.state.clone(),
+                inner.checked_at,
+                inner.waiting_for.clone(),
+            )
         };
         UpdateStatus {
             command: manager_command(&method).map(|(_, command)| command),
@@ -242,6 +306,7 @@ impl Service {
             install_method: method,
             check_automatically: self.update_auto().await,
             checked_at,
+            waiting_for,
         }
     }
 
@@ -409,8 +474,9 @@ impl Service {
         }
     }
 
-    /// `updates.apply`.
-    pub(crate) async fn updates_apply(&self) -> RpcResult<UpdateStatus> {
+    /// `updates.apply`. While commands run it leaves the install to a task that waits for them,
+    /// unless `now`.
+    pub(crate) async fn updates_apply(&self, now: bool) -> RpcResult<UpdateStatus> {
         let method = self.update_method();
         let state = self.updates.state();
         if let Some((manager, command)) = manager_command(&method)
@@ -424,6 +490,9 @@ impl Service {
             (UpdateState::Ready { version }, _) => version.clone(),
             (UpdateState::Available { version, .. }, InstallMethod::Homebrew) => version.clone(),
             (UpdateState::Installing { .. }, _) => {
+                if now {
+                    self.updates.lock().go_ahead = true;
+                }
                 return Ok(self.updates_status().await);
             }
             _ => {
@@ -433,15 +502,59 @@ impl Service {
                 .into());
             }
         };
-        self.updates.draining.store(true, Ordering::SeqCst);
+        self.updates.lock().go_ahead = now;
         self.updates.set(UpdateState::Installing {
             version: version.clone(),
             message: String::new(),
         });
+        {
+            // Whoever is starting a run has started it once this is ours, so it is seen below.
+            let _starting = self.start_lock().await;
+            self.updates.holds_commands.store(true, Ordering::SeqCst);
+        }
+        if self.wait_for_commands(&version).await {
+            self.install_update(&version, &method).await;
+        } else {
+            let service = self.clone();
+            tokio::spawn(async move {
+                while !service.wait_for_commands(&version).await {
+                    tokio::time::sleep(COMMANDS_POLL).await;
+                }
+                service.install_update(&version, &method).await;
+            });
+        }
+        Ok(self.updates_status().await)
+    }
+
+    /// Whether the install may start; if not, say for what it waits.
+    async fn wait_for_commands(&self, version: &str) -> bool {
+        if self.updates.lock().go_ahead {
+            return true;
+        }
+        let working = match self.commands_working().await {
+            Ok(working) => working,
+            Err(err) => {
+                tracing::warn!(%err, "could not look for running commands before an update");
+                return false;
+            }
+        };
+        if !working.is_empty() && self.updates.lock().waiting_for != working {
+            tracing::info!(?working, "an update waits for running commands");
+            self.updates.wait_for(version, working.clone());
+        }
+        working.is_empty()
+    }
+
+    async fn install_update(&self, version: &str, method: &InstallMethod) {
+        self.updates.draining.store(true, Ordering::SeqCst);
+        self.updates.set(UpdateState::Installing {
+            version: version.to_owned(),
+            message: String::new(),
+        });
         let installed = match method {
-            InstallMethod::Homebrew => self.install_homebrew(&version).await,
-            InstallMethod::Dmg => self.install_dmg(&version).await,
-            InstallMethod::Script => self.install_script(&version).await,
+            InstallMethod::Homebrew => self.install_homebrew(version).await,
+            InstallMethod::Dmg => self.install_dmg(version).await,
+            InstallMethod::Script => self.install_script(version).await,
             InstallMethod::Source
             | InstallMethod::Unknown
             | InstallMethod::PackageManager { .. } => {
@@ -456,10 +569,12 @@ impl Service {
             }
             Err(reason) => {
                 self.updates.draining.store(false, Ordering::SeqCst);
+                self.updates.holds_commands.store(false, Ordering::SeqCst);
                 self.updates.set(UpdateState::Failed { reason });
+                // The commands it held back start now.
+                self.schedule_changed().notify_one();
             }
         }
-        Ok(self.updates_status().await)
     }
 
     fn finish_helper(&self) -> Result<PathBuf, String> {

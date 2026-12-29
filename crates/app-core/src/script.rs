@@ -14,6 +14,16 @@
 //! `planmodel:<id>`, `newschedule:new`, `schedagent:<driver>` and `schedmodel:<id>` pick in the
 //! composer, the plan's run settings and the schedule editor. `scheddest:<newchat|chat>` and
 //! `schedbusy:<queue|steer>` pick the editor's destination and its "When the chat is busy" choice.
+//! `schedaction:<prompt|command>`, `schedcommand:<line>`, `schedwhere:<worktree|checkout id>` and
+//! `schedoverlap:<skip|queue|parallel>` set what it does, the command, its workspace and "When
+//! already running"; `schedapprove:now` approves the open schedule and `schedtab:<runs|deliveries|prompt>` shows a tab of the detail.
+//!
+//! `cmdrun:<now|open>` runs the open command schedule and opens its newest run (plan 735b50a9);
+//! there `cmdrun:<asks|ended>` waits until it asks something or has ended, `cmdrun:step=<name>`
+//! shows what that step printed, and `cmdrun:<cancel|resume|startover>` press its buttons.
+//! `cmdrun:sheet` opens a narrow Threads list's Needs you, `cmdrun:note` writes a note on the
+//! question on screen and `cmdrun:pick` clicks its first answer. `numberkey:<k>` presses that number
+//! key on the page.
 //!
 //! Steps: `go:<path>` waits until that file exists (`profile-app` creates it once its recorder
 //! is attached, so the capture holds every step after it); `sleep:<ms>`;
@@ -422,6 +432,9 @@ pub enum Gesture {
     SelectMenuKey,
     /// ⇧-click: a range of the tab strip (`picktabrange:<n>`).
     ShiftClick,
+    /// This number key pressed on the page, outside any field (`numberkey:<k>`): what the page's
+    /// own listener does with it.
+    NumberKey(u8),
     /// ⌘W (Ctrl+W off macOS) on the page (`closekey`): the window's Close Tab.
     CloseKey,
     /// ⌥⌘E (Ctrl+Alt+E off macOS) on the page (`maximizekey`): maximize the beside pane.
@@ -456,8 +469,17 @@ pub enum ReviewState {
     Addressed,
 }
 
+/// What `cmdrun:` waits for or opens on a schedule's page (plan 735b50a9).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RunStep {
+    Open,
+    Asks,
+    Ended,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 enum Step {
+    CommandRun(RunStep),
     Go(std::path::PathBuf),
     Sleep(Duration),
     Tab(Tab),
@@ -1180,7 +1202,8 @@ fn expand(raw: &str, shot_dir: &std::path::Path) -> Result<Vec<(String, Step)>, 
         // Settings › Models › Agent models, and each place a model is picked.
         "modelagent" | "modeladd" | "modelrename" | "modelreset" | "choosemodel" | "planagent"
         | "planmodel" | "newschedule" | "schedagent" | "schedmodel" | "scheddest" | "schedbusy"
-        | "schedname" | "schedprompt" | "schedkind" | "schedsave" | "schedwebhook" | "schedtab"
+        | "schedname" | "schedprompt" | "schedaction" | "schedcommand" | "schedwhere"
+        | "schedoverlap" | "schedapprove" | "schedkind" | "schedsave" | "schedwebhook" | "schedtab"
             if !arg.is_empty() =>
         {
             one(Step::Model(model_intents(verb, arg)))
@@ -2084,6 +2107,47 @@ fn expand(raw: &str, shot_dir: &std::path::Path) -> Result<Vec<(String, Step)>, 
             }
             _ => Err(format!("`{raw}`: pick a tab by its position, from 1")),
         },
+        "numberkey" => match arg.parse::<u8>() {
+            Ok(key @ 1..=9) => one(Step::Gesture(
+                "body".to_owned(),
+                1,
+                Gesture::NumberKey(key),
+            )),
+            _ => Err(format!("`{raw}`: numberkey is 1 to 9")),
+        },
+        "cmdrun" => {
+            let write = |input| {
+                one(Step::Model(vec![crate::app::Intent::CommandRun { input }]))
+            };
+            match arg.split_once('=').unwrap_or((arg, "")) {
+                ("now", "") => one(Step::Model(vec![crate::app::Intent::RunScheduleNow])),
+                ("open", "") => one(Step::CommandRun(RunStep::Open)),
+                ("asks", "") => one(Step::CommandRun(RunStep::Asks)),
+                ("ended", "") => one(Step::CommandRun(RunStep::Ended)),
+                ("cancel", "") => write(crate::CommandRunInput::Cancel),
+                ("resume", "") => write(crate::CommandRunInput::Resume),
+                ("startover", "") => write(crate::CommandRunInput::StartOver),
+                ("step", name) if !name.is_empty() => write(crate::CommandRunInput::ToggleStep {
+                    name: name.to_owned(),
+                }),
+                ("sheet", "") => one(Step::Gesture(
+                    ".chat-toolbar [aria-haspopup=dialog][data-tip*='Needs you']".to_owned(),
+                    1,
+                    Gesture::Click,
+                )),
+                ("note", "") => one(Step::Gesture(
+                    ".perm-card .ny-reply-field".to_owned(),
+                    1,
+                    Gesture::Fill { chars: 14 },
+                )),
+                ("pick", "") => one(Step::Gesture(
+                    ".perm-card .ny-option".to_owned(),
+                    1,
+                    Gesture::Click,
+                )),
+                _ => Err(format!("`{raw}`: not something to do with a command run")),
+            }
+        }
         "closekey" => one(Step::Gesture("body".to_owned(), 1, Gesture::CloseKey)),
         "maximizekey" => one(Step::Gesture("body".to_owned(), 1, Gesture::MaximizeKey)),
         "tabsrow" | "tabsclose" => {
@@ -3207,10 +3271,31 @@ fn model_intents(step: &str, arg: &str) -> Vec<crate::app::Intent> {
         "schedprompt" => vec![Intent::SetSchedulePrompt {
             prompt: arg.to_owned(),
         }],
+        "schedaction" => vec![Intent::ScheduleCommand {
+            input: crate::ScheduleCommandInput::ActionSelected(if id == "command" {
+                crate::ScheduleActionKind::Command
+            } else {
+                crate::ScheduleActionKind::Prompt
+            }),
+        }],
+        "schedcommand" => vec![Intent::ScheduleCommand {
+            input: crate::ScheduleCommandInput::CommandChanged(arg.to_owned()),
+        }],
+        "schedwhere" => vec![Intent::SetScheduleWorkspace {
+            checkout_id: (id != "worktree").then_some(id),
+        }],
+        "schedoverlap" => vec![Intent::ScheduleCommand {
+            input: crate::ScheduleCommandInput::OverlapSelected(match id.as_str() {
+                "queue" => crate::ScheduleOverlapKind::Queue,
+                "parallel" => crate::ScheduleOverlapKind::Parallel,
+                _ => crate::ScheduleOverlapKind::Skip,
+            }),
+        }],
         "schedkind" => vec![Intent::SetScheduleKind {
             kind: crate::schedule_editor::ScheduleKind::Webhook,
         }],
         "schedsave" => vec![Intent::SaveSchedule],
+        "schedapprove" => vec![Intent::ApproveSchedule],
         "schedwebhook" => {
             use crate::schedule_editor::{WebhookInput, WebhookRotation};
             let input = match id.as_str() {
@@ -3227,10 +3312,10 @@ fn model_intents(step: &str, arg: &str) -> Vec<crate::app::Intent> {
         }
         "schedtab" => vec![Intent::ScheduleDetail {
             input: crate::schedule_detail::ScheduleDetailInput::SetTab {
-                tab: if id == "deliveries" {
-                    crate::schedule_detail::ScheduleDetailTab::Deliveries
-                } else {
-                    crate::schedule_detail::ScheduleDetailTab::Runs
+                tab: match id.as_str() {
+                    "deliveries" => crate::schedule_detail::ScheduleDetailTab::Deliveries,
+                    "prompt" => crate::schedule_detail::ScheduleDetailTab::Prompt,
+                    _ => crate::schedule_detail::ScheduleDetailTab::Runs,
                 },
             },
         }],
@@ -5025,6 +5110,29 @@ impl Step {
                 ),
                 _ => not_yet("Search is not on screen"),
             },
+            Self::CommandRun(step) => {
+                let ScreenView::ScheduleDetail { view: detail, .. } = &view.screen else {
+                    return not_yet("no schedule on screen");
+                };
+                match (step, &detail.run) {
+                    (RunStep::Open, _) => match detail.runs.iter().find(|run| run.can_open_run) {
+                        Some(run) => Act::Send(
+                            vec![Intent::OpenScheduleRun {
+                                schedule_id: detail.schedule_id.clone(),
+                                run_id: run.id.clone(),
+                            }],
+                            None,
+                        ),
+                        None => not_yet("the schedule has no command run"),
+                    },
+                    (RunStep::Asks, Some(run)) if run.questions.iter().any(|q| q.can_answer) => {
+                        Act::Done
+                    }
+                    (RunStep::Asks, _) => not_yet("the run asks nothing"),
+                    (RunStep::Ended, Some(run)) if !run.open && !run.loading => Act::Done,
+                    (RunStep::Ended, _) => not_yet("the run has not ended"),
+                }
+            }
             Self::Schedule => match &view.screen {
                 ScreenView::Scheduled { view: list } => match list.rows.first() {
                     Some(row) => Act::Send(

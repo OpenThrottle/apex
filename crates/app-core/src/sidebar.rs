@@ -455,17 +455,9 @@ impl LiveThreads {
         self.rows.iter().find(|r| r.chat.id == id)
     }
 
-    /// "N need you" while any thread does: it replaces the Threads row's count.
-    #[must_use]
-    pub fn needs_you_note(&self) -> Option<String> {
-        let n = self
-            .rows
-            .iter()
-            .filter(|r| {
-                live_state(r) == Some(ChatRowState::NeedsYou) && !self.resting.contains(&r.chat.id)
-            })
-            .count();
-        (n > 0).then(|| format!("{n} need you"))
+    /// Every live thread, for the Needs-you panel and the counts that go with it.
+    pub(crate) fn rows(&self) -> &[ChatListItem] {
+        &self.rows
     }
 
     /// The threads to list: those that need you first, then the working ones, each newest-updated
@@ -923,11 +915,10 @@ mod tests {
                 "newest first within a state, and idle threads are not live"
             );
             assert_eq!(view[1].detail, "Question: Which crate?");
-            assert_eq!(live.needs_you_note().as_deref(), Some("2 need you"));
         }
 
         #[test]
-        fn it_shows_a_handful_but_counts_everything_that_needs_you() {
+        fn it_shows_a_handful_with_what_needs_you_first() {
             let mut live = threads();
             let items = (0..8)
                 .map(|n| waiting(&format!("t{n}"), n, ChatAttention::NeedsApproval))
@@ -941,14 +932,12 @@ mod tests {
                 view.iter().all(|v| v.needs_you),
                 "working ones are cut first"
             );
-            assert_eq!(live.needs_you_note().as_deref(), Some("8 need you"));
         }
 
         #[test]
-        fn nothing_needing_you_has_no_label() {
+        fn a_thread_at_work_says_since_when() {
             let mut live = threads();
             load_threads(&mut live, vec![working("w", NOW - 5_000)]);
-            assert_eq!(live.needs_you_note(), None);
             assert_eq!(live.view(None)[0].note, "now");
         }
 

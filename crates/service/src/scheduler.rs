@@ -1,8 +1,9 @@
 //! The scheduler (plan 9be2c046, D7 to D11): the loop that fires schedules on time, and the
 //! `tick` step that does all the work due at one instant.
 //!
-//! [`Service::scheduler_tick`] is the whole policy: it times out runs that ran too long, resumes
-//! or holds usage-limited ones, fires each due schedule (on time, or as one catch-up, or recorded
+//! [`Service::scheduler_tick`] is the whole policy: it deals with the commands a restart cut off
+//! (`command_resume`, once), times out runs that ran too long, resumes
+//! or holds usage-limited ones, starts the runs whose turn has come (`schedule_queue`), fires each due schedule (on time, or as one catch-up, or recorded
 //! `SKIPPED`), cleans up the per-run worktrees of runs that settled, and brings the Mac's wake and
 //! hold in line (`power`). It takes the instant as an argument so tests drive it
 //! with an injected [`Clock`] and never wait. The loop around it only decides how long to sleep.
@@ -17,10 +18,12 @@ use ot_api::domain::{
 };
 use ot_chat::scheduled_worktrees::KeepPolicy;
 use ot_git::Git;
-use ot_store::{LimitResolution, StoreError};
-use tokio::sync::watch;
+use ot_store::{Change, EntityChanged, LimitResolution, StoreError};
+use tokio::sync::{broadcast, watch};
 
 use crate::Service;
+use crate::command_runs::{Fired, Stop};
+use crate::schedule_queue::Admission;
 
 /// The longest the loop sleeps, so a wall-clock jump (the Mac slept) is noticed within a minute.
 const MAX_SLEEP: Duration = Duration::from_secs(60);
@@ -78,11 +81,13 @@ impl Clock for ManualClock {
 /// What one scheduler tick did.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TickReport {
-    /// Runs started, on time (`schedule`) or as a catch-up (`catchUp`).
+    /// Runs started, on time (`schedule`), as a catch-up (`catchUp`) or once their turn came.
     pub fired: Vec<ScheduleRun>,
+    /// Fires recorded to wait their turn (`schedule_queue`).
+    pub queued: Vec<ScheduleRun>,
     /// Fires recorded `SKIPPED`: missed, overlapping, or refused.
     pub skipped: Vec<ScheduleRun>,
-    /// Runs whose turn was cancelled for running past its schedule's timeout.
+    /// Runs whose turn was cancelled, or command stopped, for running past its schedule's timeout.
     pub timed_out: Vec<ScheduleRunId>,
     /// Schedules whose per-run worktrees were cleaned up.
     pub cleaned: Vec<ScheduleId>,
@@ -101,6 +106,10 @@ pub(crate) struct SchedulerState {
     /// Whether the first tick has run: it cleans up every schedule, for runs that settled while
     /// `otd` was off.
     started: bool,
+    /// Whether the commands an earlier `otd` left open were dealt with (`command_resume`).
+    pub(crate) commands_recovered: bool,
+    /// When what old command runs left was last looked for (`command_cleanup`).
+    pub(crate) commands_swept: Option<UnixMillis>,
 }
 
 /// The least context, in tokens, worth compacting between runs: below it the next run's cold start
@@ -126,12 +135,27 @@ impl Service {
     /// the next tick; the store error that stops the whole tick is returned.
     pub async fn scheduler_tick(&self, now: UnixMillis) -> Result<TickReport, StoreError> {
         let mut report = TickReport::default();
+        // Before anything else looks at the open runs.
+        if let Err(err) = self.recover_commands(now).await {
+            tracing::warn!(%err, "could not deal with the commands an earlier otd left");
+        }
+        // Before the timeouts, which leave out a run that waits on a question.
+        if let Err(err) = self.sync_waiting_runs(now).await {
+            tracing::warn!(%err, "could not check the questions runs wait on");
+        }
         self.time_out_runs(now, &mut report).await?;
         self.resolve_limited_runs(now, &mut report).await?;
+        // Before what is due now, which fired later.
+        if let Err(err) = self.start_waiting_runs(now, &mut report).await {
+            tracing::warn!(%err, "could not start the runs that wait their turn");
+        }
         for schedule in self.store.due_schedules(now).await? {
             self.handle_due(&schedule, now, &mut report).await;
         }
         self.clean_up_settled(now, &mut report).await?;
+        if let Err(err) = self.sweep_command_runs(now).await {
+            tracing::warn!(%err, "could not delete what old command runs left");
+        }
         if let Err(err) = self.compact_settled_runs(now).await {
             tracing::warn!(%err, "could not check settled runs for compaction");
         }
@@ -225,17 +249,23 @@ impl Service {
         Ok(())
     }
 
-    /// D10: cancel the turn of a `RUNNING` run that has run past its schedule's timeout.
+    /// D10: cancel the turn, or stop the command, of a `RUNNING` run that has run past its
+    /// schedule's timeout.
     async fn time_out_runs(
         &self,
         now: UnixMillis,
         report: &mut TickReport,
     ) -> Result<(), StoreError> {
         for run in self.store.open_schedule_runs().await? {
-            let Some(started) = run.started_at else {
+            // Time spent waiting on a question does not count, and a `WAITING` run is not timed.
+            let Some(running) = run.running_ms(now) else {
                 continue;
             };
             if run.status != ScheduleRunStatus::Running || run.outcome.is_some() {
+                // A command whose timeout was written and whose otd then went away.
+                if run.command.is_some() && run.outcome.is_some() {
+                    self.stop_command(run.id, Stop::TimedOut).await?;
+                }
                 continue;
             }
             let minutes = self
@@ -243,12 +273,15 @@ impl Service {
                 .get_schedule(run.schedule_id)
                 .await?
                 .map_or(DEFAULT_TIMEOUT_MINUTES, |s| s.draft.timeout_minutes);
-            if now.0.saturating_sub(started.0) <= i64::from(minutes) * 60_000 {
+            if running <= i64::from(minutes) * 60_000 {
                 continue;
             }
             match self.store.time_out_schedule_run(run.id, minutes).await {
                 Ok(Some(_)) => {
                     tracing::warn!(run = %run.id, minutes, "cancelled a scheduled run that timed out");
+                    if run.command.is_some() {
+                        self.stop_command(run.id, Stop::TimedOut).await?;
+                    }
                     report.timed_out.push(run.id);
                 }
                 Ok(None) => {}
@@ -258,7 +291,8 @@ impl Service {
         Ok(())
     }
 
-    /// D7 to D9 for one due schedule: fire it, run it late once, or record it skipped.
+    /// D7 to D9 for one due schedule: fire it, run it late once, put it in line, or record it
+    /// skipped.
     async fn handle_due(&self, schedule: &Schedule, now: UnixMillis, report: &mut TickReport) {
         let Some(due) = schedule.next_fire_at else {
             return;
@@ -271,43 +305,21 @@ impl Service {
         } else {
             None
         };
-        let skip = match trigger {
-            None => Some("missed while the Mac slept or otd was off".to_owned()),
-            Some(_) => match self.overlap(schedule).await {
-                Ok(reason) => reason,
-                Err(err) => Some(format!("could not check for an overlapping run: {err}")),
+        let _starting = self.start_lock().await;
+        let reason = match trigger {
+            None => "missed while the Mac slept or otd was off".to_owned(),
+            Some(trigger) => match self.fire_or_skip(schedule, trigger, due, now).await {
+                Ok(Fired::Prompt(fired)) => return report.fired.push(fired.run),
+                Ok(Fired::Command(run)) => return report.fired.push(*run),
+                Ok(Fired::Waiting(run)) => return report.queued.push(*run),
+                Err(reason) => reason,
             },
         };
-        let result = match (skip, trigger) {
-            (None, Some(trigger)) => {
-                match self
-                    .store
-                    .fire_schedule(schedule.id, trigger, due, now)
-                    .await
-                {
-                    Ok(fired) => {
-                        self.steer_fired_run(schedule, &fired).await;
-                        report.fired.push(fired.run);
-                        return;
-                    }
-                    // D4's cap, or a checkout that is gone: nothing to run, so say why.
-                    Err(err) => {
-                        tracing::warn!(%err, schedule = %schedule.id, "could not fire a schedule");
-                        let reason = format!("could not start: {err}");
-                        self.store
-                            .record_skipped(schedule.id, due, &reason, now)
-                            .await
-                    }
-                }
-            }
-            (skip, _) => {
-                let reason = skip.unwrap_or_default();
-                self.store
-                    .record_skipped(schedule.id, due, &reason, now)
-                    .await
-            }
-        };
-        match result {
+        match self
+            .store
+            .record_skipped(schedule.id, due, &reason, now)
+            .await
+        {
             Ok(run) => report.skipped.push(run),
             Err(err) => {
                 tracing::warn!(%err, schedule = %schedule.id, "could not record a skipped run")
@@ -315,29 +327,31 @@ impl Service {
         }
     }
 
-    /// D9: why this fire must be skipped, if it must: its previous run is still open, or an
-    /// existing checkout it works in is in use by another schedule's open run.
-    pub(crate) async fn overlap(&self, schedule: &Schedule) -> Result<Option<String>, StoreError> {
-        if self.store.open_schedule_run(schedule.id).await?.is_some() {
-            return Ok(Some("the previous run was still running".to_owned()));
-        }
-        if let Workspace::Checkout { checkout_id, .. } = &schedule.draft.workspace {
-            let others = self
-                .store
-                .open_runs_on_checkout(*checkout_id, Some(schedule.id))
-                .await?;
-            if !others.is_empty() {
-                let name = match self.store.get_checkout(*checkout_id).await? {
-                    Some(checkout) if !checkout.display_name.is_empty() => checkout.display_name,
-                    Some(checkout) => checkout.path,
-                    None => checkout_id.to_string(),
-                };
-                return Ok(Some(format!(
-                    "the checkout {name} is in use by another schedule's run"
-                )));
+    /// Start one due fire or put it in line, or say why it is skipped.
+    async fn fire_or_skip(
+        &self,
+        schedule: &Schedule,
+        trigger: ScheduleRunTrigger,
+        due: UnixMillis,
+        now: UnixMillis,
+    ) -> Result<Fired, String> {
+        let admission = self
+            .admission(schedule)
+            .await
+            .map_err(|err| format!("could not check for an overlapping run: {err}"))?;
+        let fired = match admission {
+            Admission::Start => self.fire(schedule, trigger, due, now, false).await,
+            Admission::Wait(why) => {
+                self.fire_later(schedule, trigger, due, now, false, &why)
+                    .await
             }
-        }
-        Ok(None)
+            Admission::Skip(why) => return Err(why),
+        };
+        // D4's cap, or a checkout that is gone: nothing to run, so say why.
+        fired.map_err(|err| {
+            tracing::warn!(%err, schedule = %schedule.id, "could not fire a schedule");
+            format!("could not start: {err}")
+        })
     }
 
     /// D5: after a run settles, keep the newest per-run worktrees of its schedule (its
@@ -423,10 +437,11 @@ impl Service {
         until.clamp(MIN_SLEEP, MAX_SLEEP)
     }
 
-    /// The scheduler loop: tick, sleep until the next fire (at most a minute) or until a schedule
-    /// changes, repeat until `shutdown`.
+    /// The scheduler loop: tick, sleep until the next fire (at most a minute), until a schedule
+    /// changes or until a run does while others wait their turn, repeat until `shutdown`.
     pub(crate) async fn scheduler_loop(&self, mut shutdown: watch::Receiver<bool>) {
         let changed = self.schedule_changed();
+        let mut runs = self.store.subscribe_changes();
         tracing::info!("scheduler started");
         while !*shutdown.borrow() {
             let now = self.now();
@@ -437,7 +452,35 @@ impl Service {
             tokio::select! {
                 () = tokio::time::sleep(sleep) => {}
                 () = changed.notified() => {}
+                () = self.run_changed_with_others_waiting(&mut runs) => {}
                 _ = shutdown.changed() => {}
+            }
+        }
+    }
+
+    /// Return once a scheduled run has changed while any run waits its turn: it may have settled.
+    async fn run_changed_with_others_waiting(
+        &self,
+        changes: &mut broadcast::Receiver<EntityChanged>,
+    ) {
+        loop {
+            match changes.recv().await {
+                Ok(EntityChanged {
+                    change: Change::ScheduleRunChanged(_),
+                    ..
+                })
+                | Err(broadcast::error::RecvError::Lagged(_)) => {}
+                Ok(_) => continue,
+                // Never: the store this service holds is the sender.
+                Err(broadcast::error::RecvError::Closed) => return std::future::pending().await,
+            }
+            if self
+                .store
+                .waiting_schedule_runs()
+                .await
+                .is_ok_and(|waiting| !waiting.is_empty())
+            {
+                return;
             }
         }
     }

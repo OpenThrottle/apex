@@ -285,6 +285,11 @@ pub use run::{
     RunStatus, TaskCheck, TaskCheckOutcome,
 };
 pub use schedule::{
+    AnsweredBy, COMMAND_RUN_RETENTION_MILLIS, CommandAnswer, CommandQuestion, CommandRun,
+    CommandStep, CommandStepFailure, IfInterrupted, MAX_AUTO_RESUMES, MAX_STEP_OUTPUT_BYTES,
+    NewCommandQuestion, Overlap, ScheduleAction,
+};
+pub use schedule::{
     ApprovalState, DEFAULT_KEEP_WORKTREES, Destination, IntervalUnit, MAX_KEEP_DAYS,
     MAX_KEEP_WORKTREES, MisfirePolicy, NewSchedule, QUIET_PREAMBLE, QUIET_TOKEN, Schedule,
     ScheduleCreatedVia, ScheduleDraft, ScheduleParseError, ScheduleRun, ScheduleRunStatus,

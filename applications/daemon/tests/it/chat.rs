@@ -153,7 +153,7 @@ async fn a_new_chat_takes_the_default_access_and_existing_ones_keep_theirs() -> 
         .await?;
     assert_eq!(second.chat.access, ChatAccess::AutoAcceptEdits);
     let third = client
-        .chat_create(None, None, None, None, None, Some(vec![target]))
+        .chat_create(None, None, None, None, None, Some(vec![target]), None)
         .await?;
     assert_eq!(third.access, ChatAccess::FullAccess);
     Ok(())
@@ -381,6 +381,7 @@ async fn send_validates_against_the_driver_and_the_registry() -> anyhow::Result<
             "hi".to_owned(),
             None,
             Some(TurnSettings {
+                command_run_id: None,
                 subject: None,
                 model: model.map(str::to_owned),
                 effort: effort.map(str::to_owned),
@@ -575,15 +576,16 @@ async fn rename_pin_delete_restore_and_the_sidebar_stream() -> anyhow::Result<()
             None,
             None,
             Some(vec![target]),
+            None,
         )
         .await?;
     let b = client
-        .chat_create(None, None, None, None, None, Some(vec![target]))
+        .chat_create(None, None, None, None, None, Some(vec![target]), None)
         .await?;
     assert!(a.title_set_by_user && !b.title_set_by_user && b.title == "New thread");
     assert!(is_code(
         &client
-            .chat_create(None, Some("codex".to_owned()), None, None, None, None)
+            .chat_create(None, Some("codex".to_owned()), None, None, None, None, None)
             .await,
         codes::INVALID
     ));
@@ -798,6 +800,7 @@ async fn real_chat_resumes(driver: &str, model: &str, effort: Option<&str>) -> a
     std::fs::create_dir(&work)?;
     let settings = |target| {
         Some(TurnSettings {
+            command_run_id: None,
             subject: None,
             model: Some(model.to_owned()),
             effort: effort.map(str::to_owned),
@@ -962,6 +965,7 @@ async fn new_chat(
             None,
             None,
             Some(vec![target]),
+            None,
         )
         .await?)
 }

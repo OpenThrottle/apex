@@ -175,6 +175,10 @@ fn encode(target: &TabTarget) -> String {
             parts
         }
         TabTarget::Schedule { schedule_id } => vec!["schedule", schedule_id],
+        TabTarget::ScheduleRun {
+            schedule_id,
+            run_id,
+        } => vec!["schedule-run", schedule_id, run_id],
         TabTarget::Loop { stack_id } => vec!["loop", stack_id],
         TabTarget::Project { project_id } => vec!["project", project_id],
         TabTarget::Repository { repository_id } => vec!["repository", repository_id],
@@ -217,6 +221,10 @@ fn decode(text: &str) -> Option<TabTarget> {
         "schedule" => TabTarget::Schedule {
             schedule_id: next()?,
         },
+        "schedule-run" => TabTarget::ScheduleRun {
+            schedule_id: next()?,
+            run_id: next()?,
+        },
         "loop" => TabTarget::Loop { stack_id: next()? },
         "project" => TabTarget::Project {
             project_id: next()?,
@@ -251,6 +259,13 @@ fn open_here(target: &TabTarget) -> Option<Intent> {
         TabTarget::Run { plan_id, run_id } => Intent::OpenRun { plan_id, run_id },
         TabTarget::Thread { chat_id } => Intent::OpenChat { chat_id },
         TabTarget::Schedule { schedule_id } => Intent::OpenSchedule { schedule_id },
+        TabTarget::ScheduleRun {
+            schedule_id,
+            run_id,
+        } => Intent::OpenScheduleRun {
+            schedule_id,
+            run_id,
+        },
         TabTarget::Loop { stack_id } => Intent::Loops {
             input: LoopsInput::SelectStack { stack_id },
         },

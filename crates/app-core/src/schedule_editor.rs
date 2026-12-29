@@ -35,8 +35,16 @@ use crate::projects::RepositoryChoiceView;
 use crate::scheduled::{ScheduleSetup, relative_time};
 use crate::toasts::{RetryTarget, Toast};
 
+mod command;
 mod webhook;
 
+use command::CommandDraft;
+pub(crate) use command::{EDITED_ON_THE_COMPUTER, if_interrupted_label, overlap_label};
+pub use command::{
+    ScheduleActionChoiceView, ScheduleActionKind, ScheduleCommandInput, ScheduleCommandView,
+    ScheduleInterruptedChoiceView, ScheduleOverlapChoiceView, ScheduleOverlapKind,
+    ScheduleTimeoutUnit, ScheduleTimeoutUnitChoiceView,
+};
 use webhook::WebhookDraft;
 pub use webhook::{
     WebhookConditionView, WebhookEditorView, WebhookEvent, WebhookInput, WebhookRevealView,
@@ -265,6 +273,8 @@ pub enum Event {
     },
     /// The webhook fields and actions.
     Webhook(Box<WebhookEvent>),
+    /// The action, the command's fields and "When already running".
+    Command(ScheduleCommandInput),
     SaveFailed {
         failure: ClientFailure,
     },
@@ -396,6 +406,14 @@ pub struct ScheduleEditorView {
     pub is_new: bool,
     pub name: String,
     pub name_error: Option<String>,
+    /// Send a prompt or Run a command. Only the prompt on a paired device, with `action_note`.
+    pub action_choices: Vec<ScheduleActionChoiceView>,
+    pub action_note: Option<String>,
+    /// Set while it runs a command: the prompt, destination and agent fields are then hidden, and
+    /// keep their values.
+    pub command: Option<ScheduleCommandView>,
+    /// Why nothing here can be changed: a command schedule on a paired device.
+    pub read_only_reason: Option<String>,
     pub prompt: String,
     pub prompt_error: Option<String>,
 
@@ -463,7 +481,12 @@ pub struct ScheduleEditorView {
     pub preview_loading: bool,
 
     pub misfire_choices: Vec<MisfireChoiceView>,
-    /// Minutes, as typed.
+    /// "When already running".
+    pub overlap_choices: Vec<ScheduleOverlapChoiceView>,
+    /// How many at once, as typed; `None` unless "Run several at once" is picked.
+    pub overlap_limit: Option<String>,
+    pub overlap_error: Option<String>,
+    /// As typed: minutes, or for a command its selected `timeout_units` one.
     pub timeout: String,
     pub timeout_error: Option<String>,
     /// Notify when a run of this schedule completes. Failures notify whatever this says.
@@ -532,6 +555,12 @@ pub struct ScheduleEditorScreen {
     when_busy: WhenBusy,
     compact_between_runs: bool,
     webhook: WebhookDraft,
+    command: CommandDraft,
+    /// "When already running", once picked or loaded; until then the trigger's default.
+    overlap: Option<ScheduleOverlapKind>,
+    overlap_limit: String,
+    /// This app is a paired device, which cannot change a command.
+    remote: bool,
     project: Option<ProjectId>,
     repository: Option<RepositoryId>,
     /// More repositories of a new worktree, in the order picked, each with its own base.
@@ -549,6 +578,7 @@ pub struct ScheduleEditorScreen {
     timezone: String,
     misfire: MisfirePolicy,
     timeout: String,
+    timeout_unit: ScheduleTimeoutUnit,
     notify_on_success: bool,
     allowed_commands: String,
     keep_worktrees: String,
@@ -658,6 +688,7 @@ impl ScheduleEditorScreen {
     #[must_use]
     pub fn create(clock: Clock, timezone: String) -> Self {
         let tomorrow = tomorrow(clock.now_ms());
+        let prompt = command::ActionSide::new(ScheduleActionKind::Prompt);
         Self {
             schedule_id: None,
             original: None,
@@ -671,10 +702,14 @@ impl ScheduleEditorScreen {
             when_busy: WhenBusy::Queue,
             compact_between_runs: true,
             webhook: WebhookDraft::default(),
+            command: CommandDraft::default(),
+            overlap: None,
+            overlap_limit: prompt.limit,
+            remote: false,
             project: None,
             repository: None,
             additional: Vec::new(),
-            workspace: WorkspaceDraft::Unset,
+            workspace: prompt.workspace,
             base_branch: String::new(),
             kind: ScheduleKind::AtTime,
             time: DEFAULT_TIME.to_owned(),
@@ -686,7 +721,8 @@ impl ScheduleEditorScreen {
             cron: DEFAULT_CRON.to_owned(),
             timezone,
             misfire: MisfirePolicy::RunOnce,
-            timeout: DEFAULT_TIMEOUT.to_owned(),
+            timeout: prompt.timeout,
+            timeout_unit: prompt.unit,
             notify_on_success: false,
             allowed_commands: String::new(),
             keep_worktrees: DEFAULT_KEEP_WORKTREES_TEXT.to_owned(),
@@ -745,14 +781,19 @@ impl ScheduleEditorScreen {
     fn load(&mut self, item: &ScheduleListItem) {
         let draft = &item.schedule.draft;
         self.name.clone_from(&draft.name);
-        self.prompt.clone_from(&draft.prompt);
-        self.driver.clone_from(&draft.driver);
-        self.model.clone_from(&draft.model);
-        self.effort.clone_from(&draft.effort);
-        self.access = draft.access;
-        self.destination = draft.destination;
-        self.when_busy = draft.when_busy;
-        self.compact_between_runs = draft.compact_between_runs;
+        self.load_command(draft);
+        // A command made as one has no agent of its own: the prompt's fields keep their defaults.
+        if draft.command().is_none() || !draft.driver.is_empty() {
+            self.prompt.clone_from(&draft.prompt);
+            self.driver.clone_from(&draft.driver);
+            self.model.clone_from(&draft.model);
+            self.effort.clone_from(&draft.effort);
+            self.access = draft.access;
+            self.destination = draft.destination;
+            self.when_busy = draft.when_busy;
+            self.compact_between_runs = draft.compact_between_runs;
+            self.allowed_commands = draft.allowed_commands.join("\n");
+        }
         self.repository = Some(draft.workspace.repository_id());
         self.project = self
             .catalog
@@ -778,9 +819,7 @@ impl ScheduleEditorScreen {
         self.set_spec(&draft.spec);
         self.timezone.clone_from(&draft.timezone);
         self.misfire = draft.misfire;
-        self.timeout = draft.timeout_minutes.to_string();
         self.notify_on_success = draft.notify_on_success;
-        self.allowed_commands = draft.allowed_commands.join("\n");
         self.keep_worktrees = draft.keep_worktrees.to_string();
         self.keep_days = draft.keep_days.map_or_else(String::new, |d| d.to_string());
         self.enabled = item.schedule.enabled;
@@ -967,6 +1006,11 @@ impl ScheduleEditorScreen {
         checkouts
     }
 
+    /// Whether each run may make a new worktree: not when it continues one thread.
+    fn worktree_allowed(&self) -> bool {
+        self.is_command() || self.destination == Destination::NewChat
+    }
+
     /// Make every choice one that is allowed, filling in defaults. Idempotent.
     fn normalize(&mut self) {
         // The repository follows the project filter.
@@ -995,16 +1039,22 @@ impl ScheduleEditorScreen {
         {
             self.workspace = WorkspaceDraft::Unset;
         }
-        if self.destination == Destination::Chat && self.workspace == WorkspaceDraft::NewWorktree {
+        if !self.worktree_allowed() && self.workspace == WorkspaceDraft::NewWorktree {
             self.workspace = WorkspaceDraft::Unset;
         }
         if self.repository.is_some() && self.workspace == WorkspaceDraft::Unset {
-            self.workspace = match (self.destination, checkouts.first()) {
-                (Destination::NewChat, _) => WorkspaceDraft::NewWorktree,
-                (Destination::Chat, Some(first)) => WorkspaceDraft::Checkout(*first),
-                (Destination::Chat, None) => WorkspaceDraft::Unset,
+            let first = checkouts.first().copied();
+            self.workspace = match (self.is_command(), self.destination, first) {
+                // A command works in an existing checkout unless there is none (C2).
+                (true, _, Some(first)) | (false, Destination::Chat, Some(first)) => {
+                    WorkspaceDraft::Checkout(first)
+                }
+                (true, _, None) if loaded => WorkspaceDraft::NewWorktree,
+                (true, _, None) | (false, Destination::Chat, None) => WorkspaceDraft::Unset,
+                (false, Destination::NewChat, _) => WorkspaceDraft::NewWorktree,
             };
         }
+        self.normalize_command();
         // The driver's offer.
         if let Some(caps) = self.caps().cloned() {
             self.driver = caps.id.clone();
@@ -1028,8 +1078,12 @@ impl ScheduleEditorScreen {
                     .unwrap_or_else(|| caps.least_access());
             }
         }
-        // D4: full access only with a new worktree per run.
-        if self.access == ChatAccess::FullAccess && self.workspace != WorkspaceDraft::NewWorktree {
+        // D4: full access only with a new worktree per run. The workspace on show is a command's
+        // while one is picked, which says nothing about the prompt's access.
+        if !self.is_command()
+            && self.access == ChatAccess::FullAccess
+            && self.workspace != WorkspaceDraft::NewWorktree
+        {
             let capped = ChatAccess::AutoAcceptEdits;
             self.access = if self.caps().is_none_or(|c| c.access_modes.contains(&capped)) {
                 capped
@@ -1221,9 +1275,7 @@ impl ScheduleEditorScreen {
                     Some(id) if self.checkouts().iter().any(|c| c.id == id) => {
                         self.workspace = WorkspaceDraft::Checkout(id);
                     }
-                    None if self.destination == Destination::NewChat
-                        && self.repository.is_some() =>
-                    {
+                    None if self.worktree_allowed() && self.repository.is_some() => {
                         self.workspace = WorkspaceDraft::NewWorktree;
                     }
                     _ => {}
@@ -1384,6 +1436,7 @@ impl ScheduleEditorScreen {
                 return Vec::new();
             }
             Event::Webhook(event) => return self.webhook_update(*event),
+            Event::Command(input) => self.command_input(input),
             Event::WebhookCreated { item, url, secret } => {
                 return self.webhook_created(&item, url, secret);
             }
@@ -1444,9 +1497,8 @@ impl ScheduleEditorScreen {
         if self.name.trim().is_empty() {
             return Err("Give the schedule a name".to_owned());
         }
-        if self.prompt.trim().is_empty() {
-            return Err("Write the prompt it runs".to_owned());
-        }
+        let saved = self.original.as_ref().map(|item| &item.schedule.draft);
+        let action = self.action_value()?;
         if self.repository.is_none() {
             return Err("Choose a repository".to_owned());
         }
@@ -1462,9 +1514,8 @@ impl ScheduleEditorScreen {
         if self.timezone.trim().is_empty() {
             return Err("Choose a time zone".to_owned());
         }
-        let Ok(timeout_minutes) = self.timeout.trim().parse::<u32>() else {
-            return Err("Enter the timeout in minutes".to_owned());
-        };
+        let timeout_minutes = self.timeout_value()?;
+        let overlap = self.overlap_value()?;
         let Ok(keep_worktrees) = self.keep_worktrees.trim().parse::<u32>() else {
             return Err("Enter how many worktrees to keep, 1 to 50".to_owned());
         };
@@ -1475,15 +1526,17 @@ impl ScheduleEditorScreen {
                 Err(_) => return Err("Enter the age limit in days, or leave it empty".to_owned()),
             },
         };
-        if let Some(refused) = self
-            .allowed_commands_list()
-            .iter()
-            .find(|command| self.form_of(command).is_some_and(|f| f.refused.is_some()))
+        if !self.is_command()
+            && let Some(refused) = self
+                .allowed_commands_list()
+                .iter()
+                .find(|command| self.form_of(command).is_some_and(|f| f.refused.is_some()))
         {
             return Err(format!("Remove {refused} from the allowed commands"));
         }
-        Ok(ScheduleDraft {
+        let mut draft = ScheduleDraft {
             name: self.name.trim().to_owned(),
+            action,
             prompt: self.prompt.trim().to_owned(),
             driver: self.driver.clone(),
             model: self.model.clone(),
@@ -1498,15 +1551,33 @@ impl ScheduleEditorScreen {
             },
             compact_between_runs: self.compact_between_runs,
             workspace,
-            spec,
             timezone: self.timezone.trim().to_owned(),
             misfire: self.misfire,
+            overlap,
+            spec,
+            if_interrupted: self.command.if_interrupted,
+            agent_access: self.command.agent_access,
             timeout_minutes,
             notify_on_success: self.notify_on_success,
             allowed_commands: self.allowed_commands_list(),
             keep_worktrees,
             keep_days,
-        })
+        };
+        if self.is_command() {
+            // A prompt's fields mean nothing to a command: they stay as saved, or empty.
+            draft.prompt = saved.map(|d| d.prompt.clone()).unwrap_or_default();
+            draft.driver = saved.map(|d| d.driver.clone()).unwrap_or_default();
+            draft.model = saved.and_then(|d| d.model.clone());
+            draft.effort = saved.and_then(|d| d.effort.clone());
+            draft.access = saved.map(|d| d.access).unwrap_or_default();
+            draft.destination = saved.map(|d| d.destination).unwrap_or_default();
+            draft.when_busy = saved.map(|d| d.when_busy).unwrap_or_default();
+            draft.compact_between_runs = saved.is_none_or(|d| d.compact_between_runs);
+            draft.allowed_commands = saved
+                .map(|d| d.allowed_commands.clone())
+                .unwrap_or_default();
+        }
+        Ok(draft)
     }
 
     /// Whether the chosen agent can take allowed commands.
@@ -1541,6 +1612,9 @@ impl ScheduleEditorScreen {
     fn plan(&self) -> Result<ScheduleSave, String> {
         if !self.online {
             return Err(OFFLINE_REASON.to_owned());
+        }
+        if let Some(reason) = self.read_only_reason() {
+            return Err(reason.to_owned());
         }
         if self.saving {
             return Err("Saving…".to_owned());
@@ -1657,7 +1731,7 @@ impl ScheduleEditorScreen {
         {
             return Vec::new();
         }
-        let worktree_ok = self.destination == Destination::NewChat;
+        let worktree_ok = self.worktree_allowed();
         let mut choices = vec![ScheduleWorkspaceChoiceView {
             checkout_id: None,
             label: "New worktree".to_owned(),
@@ -1751,6 +1825,10 @@ impl ScheduleEditorScreen {
             is_new: self.schedule_id.is_none(),
             name: self.name.clone(),
             name_error: self.error_of(ScheduleField::Name),
+            action_choices: self.action_choices(),
+            action_note: self.action_note(),
+            command: self.command_view(),
+            read_only_reason: self.read_only_reason().map(str::to_owned),
             prompt: self.prompt.clone(),
             prompt_error: self.error_of(ScheduleField::Prompt),
             destination_choices: [
@@ -1951,6 +2029,9 @@ impl ScheduleEditorScreen {
                 selected: self.misfire == policy,
             })
             .collect(),
+            overlap_choices: self.overlap_choices(),
+            overlap_limit: self.overlap_limit_view(),
+            overlap_error: self.error_of(ScheduleField::Overlap),
             timeout: self.timeout.clone(),
             timeout_error: self.error_of(ScheduleField::Timeout),
             notify_on_success: self.notify_on_success,
@@ -1998,6 +2079,8 @@ mod tests {
         Checkout, ModelOption, Project, Repository, UnixMillis, project_color_for,
     };
     use ot_client::{ProjectSummary, SchedulePreview};
+
+    use ot_client::domain::Overlap;
 
     use super::*;
     use crate::catalog::Event as CatalogEvent;
@@ -2226,6 +2309,311 @@ mod tests {
         assert!(v.workspace_error.is_none());
         assert!(v.workspaces.iter().all(|w| w.label != "Missing checkout"));
         assert!(v.can_save);
+    }
+
+    #[test]
+    fn editing_a_command_schedule_keeps_its_command_and_settings() {
+        let mut rig = rig();
+        let mut existing = item("Build", NOW - 3_600_000, true);
+        let draft = &mut existing.schedule.draft;
+        draft.action = ot_client::domain::ScheduleAction::Command {
+            command: "make".to_owned(),
+        };
+        draft.prompt = String::new();
+        draft.driver = String::new();
+        draft.model = None;
+        draft.effort = None;
+        draft.overlap = Overlap::Queue;
+        draft.if_interrupted = ot_client::domain::IfInterrupted::Resume;
+        draft.agent_access = ChatAccess::AutoAcceptEdits;
+        draft.timeout_minutes = 600;
+        draft.workspace = Workspace::Checkout {
+            repository_id: rig.apex.id,
+            checkout_id: rig.primary.id,
+        };
+        rig.screen.schedule_id = Some(existing.schedule.id);
+        rig.screen.schedule_loaded(&existing);
+        assert_eq!(
+            rig.screen.view().save_disabled_reason.as_deref(),
+            Some("No changes to save")
+        );
+        rig.screen
+            .update(Event::NameChanged("Nightly build".to_owned()));
+        let mut want = existing.schedule.draft.clone();
+        want.name = "Nightly build".to_owned();
+        assert_eq!(rig.screen.build(), Ok(want));
+    }
+
+    fn command(input: ScheduleCommandInput) -> Event {
+        Event::Command(input)
+    }
+
+    fn pick(action: ScheduleActionKind) -> Event {
+        command(ScheduleCommandInput::ActionSelected(action))
+    }
+
+    /// The label of the workspace, overlap and timeout on show.
+    fn shown(v: &ScheduleEditorView) -> (Option<String>, ScheduleOverlapKind, String) {
+        let workspace = v.workspaces.iter().find(|w| w.selected);
+        let overlap = v.overlap_choices.iter().find(|c| c.selected);
+        (
+            workspace.and_then(|w| w.checkout_id.clone()),
+            overlap.expect("one is selected").overlap,
+            v.timeout.clone(),
+        )
+    }
+
+    #[test]
+    fn switching_to_a_command_and_back_keeps_what_was_typed_in_both() {
+        let mut rig = rig();
+        for event in [
+            Event::NameChanged("Triage".to_owned()),
+            Event::PromptChanged("Read the new issues".to_owned()),
+            Event::AccessSelected(ChatAccess::FullAccess),
+            Event::ModelSelected("sonnet".to_owned()),
+            Event::AllowedCommandsChanged("git log *".to_owned()),
+            Event::TimeoutChanged("45".to_owned()),
+            command(ScheduleCommandInput::OverlapSelected(
+                ScheduleOverlapKind::Parallel,
+            )),
+            command(ScheduleCommandInput::OverlapLimitChanged("3".to_owned())),
+        ] {
+            rig.screen.update(event);
+        }
+        let prompt = rig.screen.build().expect("a whole prompt schedule");
+        assert_eq!(prompt.overlap, Overlap::Parallel { limit: 3 });
+        assert!(rig.screen.view().command.is_none());
+
+        // A command starts on the existing checkout, with an hour, skipping what overlaps.
+        rig.screen.update(pick(ScheduleActionKind::Command));
+        let v = rig.screen.view();
+        let checkout = Some(rig.primary.id.to_string());
+        assert_eq!(
+            shown(&v),
+            (checkout.clone(), ScheduleOverlapKind::Skip, "1".to_owned())
+        );
+        assert_eq!(
+            v.save_disabled_reason.as_deref(),
+            Some("Write the command it runs")
+        );
+        for event in [
+            command(ScheduleCommandInput::CommandChanged(
+                " make triage && ot step x -- ./go ".to_owned(),
+            )),
+            Event::TimeoutChanged("6".to_owned()),
+            command(ScheduleCommandInput::OverlapSelected(
+                ScheduleOverlapKind::Queue,
+            )),
+            command(ScheduleCommandInput::IfInterruptedSelected(
+                ot_client::domain::IfInterrupted::Resume,
+            )),
+            command(ScheduleCommandInput::AgentAccessSelected(
+                ChatAccess::AutoAcceptEdits,
+            )),
+        ] {
+            rig.screen.update(event);
+        }
+        let draft = rig.screen.build().expect("a whole command schedule");
+        assert_eq!(draft.command(), Some("make triage && ot step x -- ./go"));
+        assert_eq!(draft.timeout_minutes, 360);
+        assert_eq!(draft.overlap, Overlap::Queue);
+        assert_eq!(draft.agent_access, ChatAccess::AutoAcceptEdits);
+        assert_eq!(
+            draft.if_interrupted,
+            ot_client::domain::IfInterrupted::Resume
+        );
+        // It carries nothing of the prompt that is hidden.
+        assert_eq!((draft.prompt.as_str(), draft.driver.as_str()), ("", ""));
+        assert_eq!(draft.access, ChatAccess::Supervised);
+        assert!(draft.allowed_commands.is_empty());
+
+        // Back: every prompt field is as it was left, the shared-looking ones too.
+        rig.screen.update(pick(ScheduleActionKind::Prompt));
+        assert_eq!(
+            rig.screen.build().map(|draft| ScheduleDraft {
+                // Only a command has these two; a prompt schedule ignores them.
+                if_interrupted: prompt.if_interrupted,
+                agent_access: prompt.agent_access,
+                ..draft
+            }),
+            Ok(prompt)
+        );
+        rig.screen.update(pick(ScheduleActionKind::Command));
+        assert_eq!(rig.screen.build(), Ok(draft));
+        assert_eq!(
+            shown(&rig.screen.view()),
+            (checkout, ScheduleOverlapKind::Queue, "6".to_owned())
+        );
+    }
+
+    #[test]
+    fn several_at_once_needs_a_new_worktree_and_says_why() {
+        let mut rig = rig();
+        rig.screen.update(pick(ScheduleActionKind::Command));
+        let parallel = |v: &ScheduleEditorView| {
+            v.overlap_choices
+                .iter()
+                .find(|c| c.overlap == ScheduleOverlapKind::Parallel)
+                .cloned()
+                .expect("offered")
+        };
+        let choose = || {
+            command(ScheduleCommandInput::OverlapSelected(
+                ScheduleOverlapKind::Parallel,
+            ))
+        };
+        let choice = parallel(&rig.screen.view());
+        assert!(!choice.can_select && !choice.selected);
+        assert!(
+            choice
+                .disabled_reason
+                .is_some_and(|reason| reason.contains("needs a new worktree"))
+        );
+        rig.screen.update(choose());
+        assert!(
+            !parallel(&rig.screen.view()).selected,
+            "a disabled choice is ignored"
+        );
+
+        rig.screen.update(Event::WorkspaceSelected(None));
+        rig.screen.update(choose());
+        let v = rig.screen.view();
+        assert!(parallel(&v).selected && parallel(&v).can_select);
+        assert_eq!(v.overlap_limit.as_deref(), Some("2"));
+        rig.screen
+            .update(command(ScheduleCommandInput::OverlapLimitChanged(
+                "11".to_owned(),
+            )));
+        assert_eq!(
+            rig.screen.overlap_value(),
+            Err("Enter how many may run at once, 1 to 10".to_owned())
+        );
+        // Going back to the checkout waits in line instead: no run is lost.
+        rig.screen
+            .update(Event::WorkspaceSelected(Some(rig.primary.id)));
+        let v = rig.screen.view();
+        assert!(!parallel(&v).selected && v.overlap_limit.is_none());
+        assert_eq!(rig.screen.overlap_value(), Ok(Overlap::Queue));
+
+        // A prompt that continues one thread names that reason instead.
+        rig.screen.update(pick(ScheduleActionKind::Prompt));
+        rig.screen
+            .update(Event::DestinationSelected(Destination::Chat));
+        assert!(
+            parallel(&rig.screen.view())
+                .disabled_reason
+                .is_some_and(|reason| reason.contains("one turn at a time"))
+        );
+        // Which does not stop a command from making a worktree per run.
+        rig.screen.update(pick(ScheduleActionKind::Command));
+        rig.screen.update(Event::WorkspaceSelected(None));
+        assert!(rig.screen.view().workspaces[0].selected);
+    }
+
+    #[test]
+    fn a_command_is_one_line_with_a_timeout_in_minutes_or_hours_up_to_a_day() {
+        let mut rig = rig();
+        rig.screen.update(Event::NameChanged("Build".to_owned()));
+        rig.screen.update(pick(ScheduleActionKind::Command));
+        rig.screen
+            .update(command(ScheduleCommandInput::CommandChanged(
+                "make\nrm -rf out".to_owned(),
+            )));
+        let v = rig.screen.view();
+        assert!(v.command.is_some_and(|c| c.command_error.is_some()));
+        assert!(!v.can_save);
+        // A line break at the end is only how it was pasted.
+        rig.screen
+            .update(command(ScheduleCommandInput::CommandChanged(
+                "make\n".to_owned(),
+            )));
+        assert!(rig.screen.view().can_save);
+
+        let unit = |unit| command(ScheduleCommandInput::TimeoutUnitSelected(unit));
+        rig.screen.update(Event::TimeoutChanged("2".to_owned()));
+        rig.screen.update(unit(ScheduleTimeoutUnit::Minutes));
+        assert_eq!(rig.screen.view().timeout, "120");
+        rig.screen.update(unit(ScheduleTimeoutUnit::Hours));
+        assert_eq!(rig.screen.view().timeout, "2");
+        assert_eq!(rig.screen.timeout_value(), Ok(120));
+        for wrong in ["25", "0", "", "1.5"] {
+            rig.screen.update(Event::TimeoutChanged(wrong.to_owned()));
+            assert_eq!(
+                rig.screen.timeout_value(),
+                Err("Enter a timeout of up to 24 hours".to_owned()),
+                "{wrong}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_webhook_command_queues_and_caps_what_its_agents_may_do() {
+        let mut rig = rig();
+        rig.screen.update(pick(ScheduleActionKind::Command));
+        let full = || {
+            command(ScheduleCommandInput::AgentAccessSelected(
+                ChatAccess::FullAccess,
+            ))
+        };
+        let agents = |v: &ScheduleEditorView| {
+            v.command
+                .as_ref()
+                .and_then(|c| c.agent_access_choices.iter().find(|a| a.selected))
+                .map(|a| a.access)
+        };
+        assert_eq!(agents(&rig.screen.view()), Some(ChatAccess::Supervised));
+        rig.screen.update(full());
+        assert_eq!(agents(&rig.screen.view()), Some(ChatAccess::FullAccess));
+        // A sender outside this computer: full access needs a new worktree (C10).
+        rig.screen
+            .update(Event::KindSelected(ScheduleKind::Webhook));
+        let v = rig.screen.view();
+        assert_eq!(agents(&v), Some(ChatAccess::AutoAcceptEdits));
+        assert_eq!(
+            shown(&v).1,
+            ScheduleOverlapKind::Queue,
+            "the webhook default"
+        );
+        assert!(
+            v.command
+                .is_some_and(|c| c.event_example.contains(".payload."))
+        );
+        rig.screen.update(Event::WorkspaceSelected(None));
+        rig.screen.update(full());
+        assert_eq!(agents(&rig.screen.view()), Some(ChatAccess::FullAccess));
+        // The default follows the trigger until one is picked.
+        rig.screen.update(Event::KindSelected(ScheduleKind::AtTime));
+        assert_eq!(shown(&rig.screen.view()).1, ScheduleOverlapKind::Skip);
+    }
+
+    #[test]
+    fn a_paired_device_cannot_make_or_change_a_command_schedule() {
+        let mut rig = rig();
+        rig.screen.set_remote(true);
+        rig.screen.user_update(pick(ScheduleActionKind::Command));
+        let v = rig.screen.view();
+        assert!(v.command.is_none());
+        assert_eq!(v.action_choices.len(), 1);
+        assert!(v.action_note.is_some_and(|note| note.contains("computer")));
+
+        let mut existing = item("Build", NOW - 3_600_000, true);
+        existing.schedule.draft.action = ot_client::domain::ScheduleAction::Command {
+            command: "make".to_owned(),
+        };
+        rig.screen.schedule_id = Some(existing.schedule.id);
+        rig.screen.schedule_loaded(&existing);
+        rig.screen
+            .user_update(Event::NameChanged("Something else".to_owned()));
+        let v = rig.screen.view();
+        assert_eq!(v.name, "Build");
+        assert!(!v.can_save);
+        assert!(
+            v.read_only_reason
+                .is_some_and(|reason| reason.contains("on the computer it runs on"))
+        );
+        // A prompt schedule is still edited there.
+        rig.screen.set_remote(false);
+        assert_eq!(rig.screen.view().read_only_reason, None);
     }
 
     #[test]
