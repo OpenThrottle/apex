@@ -18,7 +18,6 @@
 //! No secret is read: not a Keychain value, an MCP token nor a tracker key.
 
 use std::collections::HashMap;
-use std::ffi::OsStr;
 use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -574,7 +573,7 @@ impl Service {
                     .map_err(|err| ApiError::Invalid(git_message(err)))?;
                     manifest.bundle_bytes = file_len(&bundle);
                 }
-                self.write_patch(&git, path, &patch, work, &cancel).await?;
+                self.write_patch(&git, path, &patch, &cancel).await?;
                 manifest.patch_bytes = file_len(&patch);
                 manifest.head = Some(head);
                 manifest.merge_base = Some(merge_base);
@@ -642,35 +641,23 @@ impl Service {
     }
 
     /// The thread's staged, unstaged and untracked changes (not the ignored ones) against HEAD, as
-    /// one binary patch. A temporary index holds them, so the thread's own index is not touched.
+    /// one binary patch. The thread's own index is not touched.
     async fn write_patch(
         &self,
         git: &Git,
         path: &Path,
         patch: &Path,
-        work: &Path,
         cancel: &CancellationToken,
     ) -> RpcResult<()> {
-        let index = work.join("index");
-        let env: [(&str, &OsStr); 1] = [("GIT_INDEX_FILE", index.as_os_str())];
-        let run = |args: Vec<String>| async move {
-            let args: Vec<&str> = args.iter().map(String::as_str).collect();
-            git.run_env(path, &args, &env, cancel)
-                .await
-                .map_err(|err| ApiError::Invalid(git_message(err)))
-        };
-        run(vec!["read-tree".into(), "HEAD".into()]).await?;
-        run(vec!["add".into(), "-A".into()]).await?;
-        run(vec![
-            "diff".into(),
-            "--cached".into(),
-            "--binary".into(),
-            "--full-index".into(),
-            format!("--output={}", patch.to_string_lossy()),
-            "HEAD".into(),
-        ])
-        .await?;
-        let _ = std::fs::remove_file(&index);
+        let failed = |err| ApiError::Invalid(git_message(err));
+        // From the thread's own index, not HEAD's: that one knows which files a sparse worktree
+        // leaves out, and would call them deleted.
+        let tree = ot_git::capture_tree(git, path, cancel)
+            .await
+            .map_err(failed)?;
+        let output = format!("--output={}", patch.to_string_lossy());
+        let args = ["diff", "--binary", "--full-index", &output, "HEAD", &tree];
+        git.run(path, &args, cancel).await.map_err(failed)?;
         Ok(())
     }
 
@@ -1031,7 +1018,16 @@ impl Service {
                     "{}-{short}",
                     ot_git::slug(&format!("{}-{branch}", repository.name), 60)
                 );
-                let (path, _) = ot_git::prepare(
+                let settings = self
+                    .store
+                    .resolve_worktree_settings(Some(repository.id), &self.worktree_defaults())
+                    .await
+                    .map_err(store_error)?
+                    .settings;
+                let locked = ot_git::lock_repository(&primary, cancel)
+                    .await
+                    .map_err(|err| ApiError::Invalid(git_message(err)))?;
+                let path = ot_git::prepare(
                     git,
                     ot_git::Placement {
                         primary: &primary,
@@ -1040,11 +1036,16 @@ impl Service {
                         existing: None,
                         branch: &branch,
                         base: &start,
+                        // The other machine's changes may touch any file.
+                        sparse: ot_git::Sparse::Off,
+                        fast_clone: settings.fast_clone.then_some(repository.id),
                     },
                     cancel,
                 )
                 .await
-                .map_err(|err| ApiError::Invalid(git_message(err)))?;
+                .map_err(|err| ApiError::Invalid(git_message(err)))?
+                .path;
+                drop(locked);
                 made.worktree = Some((primary.clone(), path.clone(), branch.clone()));
                 if let Some((_, reference)) = made.temp_ref.take() {
                     let _ = git
@@ -1073,6 +1074,10 @@ impl Service {
                         ));
                     }
                 }
+                // Logged when it fails: the thread can go on without them.
+                ot_git::init_submodules(git, &path, settings.submodules, cancel)
+                    .await
+                    .map_err(|err| ApiError::Invalid(git_message(err)))?;
                 let checkout = self
                     .store
                     .register_checkout(NewCheckout {

@@ -26,7 +26,8 @@ use std::collections::BTreeSet;
 use std::time::Duration;
 
 use ot_client::domain::{
-    AgentStatus, Device, DeviceId, DevicePreset, DriverCapabilities, RepositoryId, SearchMode,
+    AgentStatus, Device, DeviceId, DevicePreset, DriverCapabilities, RepositoryId, ScopedSetting,
+    SearchMode, SettingKey, SettingsScope,
 };
 use ot_client::{
     EndpointKind, PairingInvite, PathInfo, Permission, PermissionState, PermissionStatus,
@@ -35,6 +36,9 @@ use ot_client::{
 
 use crate::agent_clients_settings::{self, AgentClientsSettings, AgentClientsSettingsView};
 use crate::agent_models_settings::{self, AgentModelsSettings, AgentModelsSettingsView};
+use crate::agent_switch_settings::{
+    self, AgentSwitchInput, AgentSwitchSettings, AgentSwitchesView,
+};
 use crate::agents::{self, AgentPathNoteView, AgentRowView};
 use crate::browser_settings::{self, BrowserSettings, BrowserSettingsView};
 use crate::client::ClientFailure;
@@ -54,6 +58,8 @@ use crate::permission_settings::{
 };
 use crate::scheduled_worktrees::{self, ScheduledWorktrees, ScheduledWorktreesView};
 use crate::session_import::{self, SessionImport, SessionImportInput, SessionImportView};
+use crate::setting_inspector::{self, SettingInspector, SettingInspectorView};
+use crate::settings_environments::{self, SettingsEnvironments, SettingsEnvironmentsView};
 use crate::source_control::{self, SourceControl, SourceControlInput, SourceControlView};
 use crate::terminal_settings::{self, TerminalSettings, TerminalSettingsView};
 use crate::textgen_settings::{self, TextGenSettings, TextGenSettingsView};
@@ -250,9 +256,7 @@ impl SettingsPage {
     pub const fn description(self) -> &'static str {
         match self {
             Self::General => "The daemon connection, search, the offline cache and the composer.",
-            Self::Threads => {
-                "What threads do on their own, such as carrying on after a usage limit."
-            }
+            Self::Threads => "The agent new threads start on, and what threads do on their own.",
             Self::Appearance => {
                 "Colour scheme, palette, accent, fonts, text size and accessibility."
             }
@@ -421,6 +425,15 @@ pub struct SettingsGroupEntry {
 /// What can happen to the settings screen.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
+    /// The environments the scoped pages edit: the picker's choice, and the linked machines.
+    Environments(settings_environments::Event),
+    /// The values for all repositories arrived, to compare the machines by.
+    GlobalSettingsLoaded(Vec<settings_environments::GlobalSetting>),
+    /// "Apply to all" reached this machine.
+    GlobalSettingWritten {
+        setting: ScopedSetting,
+        result: Result<(), ClientFailure>,
+    },
     /// `page` came on screen: load what it shows.
     Opened {
         page: SettingsPage,
@@ -731,13 +744,17 @@ pub enum Event {
     /// Something in the Source control section.
     SourceControl(source_control::Event),
     /// Which repositories have settings of their own arrived (`Effect::LoadSettingsOverrides`).
-    OverridesLoaded(Vec<ot_client::RepositoryOverrides>),
+    OverridesLoaded(ot_client::SettingsOverrides),
     /// Something in the Issues section.
     Issues(issue_settings::Event),
     /// Something on the Permissions page (plan 01a29438).
     Permissions(permission_settings::Event),
+    /// Something in the inheritance inspector (OT plan 01a2bf4f).
+    Inspector(setting_inspector::Event),
     /// Something on the Threads page (plan 01a29ab9).
     Threads(thread_settings::Event),
+    /// Something with the Agents page's switches (OT plan 01a2bf4f).
+    AgentSwitches(agent_switch_settings::Event),
     /// Something on the Import page, or the card that offers it (plan 01a29eb2).
     Import(session_import::Event),
     /// Something in the shell rows (General page).
@@ -1400,6 +1417,12 @@ pub struct SettingsView {
     pub thread_permissions: PermissionSettingsView,
     /// Settings › Threads: automatic resume after a usage limit.
     pub threads: ThreadSettingsView,
+    /// Settings › Agents: which agents may run, and its scope bar.
+    pub agent_switches: AgentSwitchesView,
+    /// The open inheritance inspector, on whichever scoped page's row.
+    pub inspector: Option<SettingInspectorView>,
+    /// The environment choice in front of the scope bar; none with no linked machine.
+    pub environments: Option<SettingsEnvironmentsView>,
     /// Settings › Import: the picker, its progress (plan 01a29eb2).
     pub import: SessionImportView,
     /// The shell terminals run and its arguments (Terminal page). The terminal's font, size and
@@ -1469,6 +1492,8 @@ fn split_addresses(text: &str) -> Vec<String> {
 
 #[derive(Debug)]
 pub struct SettingsScreen {
+    /// The scope the scoped pages show: chosen on one, kept for the next.
+    scope: SettingsScope,
     socket_path: String,
     cache_path: Option<String>,
     cache_saved_at: Option<i64>,
@@ -1542,6 +1567,14 @@ pub struct SettingsScreen {
     issues: IssueSettings,
     thread_permissions: PermissionSettings,
     threads: ThreadSettings,
+    agent_switches: AgentSwitchSettings,
+    inspector: SettingInspector,
+    /// The linked machines, and which of them the scoped pages edit.
+    pub(crate) environments: SettingsEnvironments,
+    /// This daemon's values for all repositories, as last read to compare the machines.
+    globals: Vec<settings_environments::GlobalSetting>,
+    /// To name projects and repositories in the inspector.
+    catalog: crate::catalog::Catalog,
     import: SessionImport,
     terminal: TerminalSettings,
     scheduled_worktrees: ScheduledWorktrees,
@@ -1643,6 +1676,11 @@ impl SettingsScreen {
             issues: IssueSettings::new(),
             thread_permissions: PermissionSettings::new(),
             threads: ThreadSettings::new(),
+            agent_switches: AgentSwitchSettings::new(),
+            inspector: SettingInspector::default(),
+            environments: SettingsEnvironments::default(),
+            globals: Vec::new(),
+            catalog: crate::catalog::Catalog::default(),
             import: SessionImport::new(),
             terminal: TerminalSettings::new(),
             scheduled_worktrees: ScheduledWorktrees::new(),
@@ -1673,6 +1711,7 @@ impl SettingsScreen {
             dictation_usage: None,
             reveal: None,
             reveal_token: 0,
+            scope: SettingsScope::Global,
             page: SettingsPage::General,
             showing: false,
         }
@@ -1751,6 +1790,7 @@ impl SettingsScreen {
         self.issues.set_read_only(reason.clone());
         self.thread_permissions.set_read_only(reason.is_some());
         self.threads.set_read_only(reason.is_some());
+        self.agent_switches.set_read_only(reason.is_some());
         self.host_devices.set_read_only(reason.is_some());
         self.agent_clients.set_read_only(reason.clone());
         self.terminal.set_read_only(reason.clone());
@@ -1773,10 +1813,12 @@ impl SettingsScreen {
     /// The zone Settings words dates in.
     pub(crate) fn set_utc_offset(&mut self, seconds: i32) {
         self.thread_permissions.set_utc_offset(seconds);
+        self.set_environments_utc_offset(seconds);
     }
 
     pub(crate) fn set_worktrees_clock(&mut self, clock: crate::common::Clock) {
         self.agent_clients.set_clock(clock.clone());
+        self.set_environments_clock(clock.clone());
         self.thread_permissions.set_clock(clock.clone());
         self.worktrees.set_clock(clock);
     }
@@ -1816,11 +1858,17 @@ impl SettingsScreen {
 
     pub(crate) fn set_catalog(&mut self, catalog: &crate::catalog::Catalog) -> Vec<Effect> {
         self.environment = catalog.environment().cloned();
+        self.catalog = catalog.clone();
         self.mcp.set_catalog(catalog);
         let mut effects = self.source_control.set_catalog(catalog);
         effects.extend(self.issues.set_catalog(catalog));
         effects.extend(self.thread_permissions.set_catalog(catalog));
+        effects.extend(self.threads.set_catalog(catalog));
+        effects.extend(self.agent_switches.set_catalog(catalog));
         effects.extend(self.worktrees.set_catalog(catalog));
+        if crate::settings_scope::is_gone(catalog, self.scope) {
+            self.scope = SettingsScope::Global;
+        }
         effects
     }
 
@@ -1834,9 +1882,91 @@ impl SettingsScreen {
         self.worktrees.repositories_root()
     }
 
-    /// Settings > Issues will show `scope` when it next opens (the Issues screen's banner).
-    pub(crate) fn show_issue_scope(&mut self, scope: ot_client::domain::SettingsScope) {
-        self.issues.show_scope(scope);
+    /// The scoped pages will show `scope` when one next opens (the Issues screen's banner, a
+    /// project's Settings link).
+    pub(crate) const fn show_scope_here(&mut self, scope: SettingsScope) {
+        self.scope = scope;
+    }
+
+    /// What the agents offer, to name a default agent: whichever page read it.
+    fn capabilities_known(&self) -> &[ot_client::domain::DriverCapabilities] {
+        if self.capabilities.is_empty() {
+            self.threads.capabilities()
+        } else {
+            &self.capabilities
+        }
+    }
+
+    /// The inspector's reads and Reset all, which the page on show then reads again.
+    fn inspector_event(&mut self, event: setting_inspector::Event) -> Vec<Effect> {
+        let cleared = match &event {
+            setting_inspector::Event::Cleared { setting } => Some(setting.clone()),
+            _ => None,
+        };
+        let scope = self.page_scope();
+        let can_write = !self.is_remote();
+        let mut effects = self.inspector.update(event, scope, self.online, can_write);
+        if let Some(setting) = cleared {
+            if self.showing {
+                effects.extend(self.load_page());
+            }
+            effects.extend(new_thread_defaults(&setting));
+        }
+        effects
+    }
+
+    /// The scope bar's choice on the page on show, by its option's key: an override's row in the
+    /// inspector sends it too, which closes it.
+    pub(crate) fn choose_scope_here(&mut self, key: &str) -> Vec<Effect> {
+        self.inspector.close();
+        let Some(scope) = crate::settings_scope::parse_scope(key) else {
+            return Vec::new();
+        };
+        let effects = match self.page {
+            SettingsPage::Worktrees => self.worktrees.choose_scope(scope),
+            SettingsPage::SourceControl => self.source_control.choose_scope(scope),
+            SettingsPage::Issues => self.issues.choose_scope(scope),
+            SettingsPage::Permissions => self.thread_permissions.choose_scope(scope),
+            SettingsPage::Threads => self.threads.choose_scope(scope),
+            SettingsPage::AgentClis => self.agent_switches.choose_scope(scope),
+            _ => return Vec::new(),
+        };
+        self.keep_scope();
+        effects
+    }
+
+    /// The scope the page on show is on; none on a page without a scope bar.
+    const fn page_scope(&self) -> Option<SettingsScope> {
+        match self.page {
+            SettingsPage::Worktrees => Some(self.worktrees.scope()),
+            SettingsPage::SourceControl => Some(self.source_control.scope()),
+            SettingsPage::Issues => Some(self.issues.scope()),
+            SettingsPage::Permissions => Some(self.thread_permissions.scope()),
+            SettingsPage::Threads => Some(self.threads.scope()),
+            SettingsPage::AgentClis => Some(self.agent_switches.scope()),
+            _ => None,
+        }
+    }
+
+    /// The page on show may have changed its scope (a choice, or what it showed was deleted): the
+    /// next scoped page shows the same one.
+    const fn keep_scope(&mut self) {
+        if let Some(scope) = self.page_scope() {
+            self.scope = scope;
+        }
+    }
+
+    /// The scoped page that opens shows the chosen scope, whichever page it was chosen on.
+    fn open_on_scope(&mut self) {
+        match self.page {
+            SettingsPage::Worktrees => self.worktrees.show_scope(self.scope),
+            SettingsPage::SourceControl => self.source_control.show_scope(self.scope),
+            SettingsPage::Issues => self.issues.show_scope(self.scope),
+            SettingsPage::Permissions => self.thread_permissions.show_scope(self.scope),
+            SettingsPage::Threads => self.threads.show_scope(self.scope),
+            SettingsPage::AgentClis => self.agent_switches.show_scope(self.scope),
+            _ => {}
+        }
     }
 
     /// A repository's screen opened: it shows its MCP servers, so read them.
@@ -1916,6 +2046,7 @@ impl SettingsScreen {
         self.issues.set_online(online);
         self.thread_permissions.set_online(online);
         self.threads.set_online(online);
+        self.agent_switches.set_online(online);
         self.import.set_online(online);
         self.terminal.set_online(online);
         self.scheduled_worktrees.set_online(online);
@@ -1946,8 +2077,27 @@ impl SettingsScreen {
         Effect::LoadDevices { delay, generation }
     }
 
-    pub fn update(&mut self, event: Event) -> Vec<Effect> {
+    /// [`Self::update`] for this screen's own daemon, whichever environment is chosen.
+    pub(crate) fn update_here(&mut self, event: Event) -> Vec<Effect> {
         match event {
+            // The environments' own ([`Self::update`]).
+            Event::Environments(_) => Vec::new(),
+            Event::GlobalSettingsLoaded(read) => {
+                self.globals
+                    .retain(|held| !read.iter().any(|new| new.setting == held.setting));
+                self.globals.extend(read);
+                Vec::new()
+            }
+            Event::GlobalSettingWritten { setting, result } => {
+                let mut effects = Vec::new();
+                if result.is_ok() {
+                    if self.showing {
+                        effects.extend(self.load_page());
+                    }
+                    effects.extend(new_thread_defaults(&setting));
+                }
+                effects
+            }
             Event::Opened { page } => {
                 if page != SettingsPage::PairedDevices {
                     // Off Devices nothing watches for a new device, so a running poll stops.
@@ -1964,6 +2114,8 @@ impl SettingsScreen {
                 }
                 self.page = page;
                 self.showing = true;
+                self.inspector.close();
+                self.open_on_scope();
                 self.load_page()
             }
             Event::Left => {
@@ -2881,29 +3033,61 @@ impl SettingsScreen {
             }
             Event::Worktrees(event) => {
                 let saved = matches!(event, worktree_settings::Event::Saved { .. });
-                with_overrides(self.worktrees.update(event), saved)
+                let effects = self.worktrees.update(event);
+                self.keep_scope();
+                with_overrides(effects, saved)
             }
             Event::SourceControl(event) => {
                 let written = matches!(event, source_control::Event::Written { .. });
-                with_overrides(self.source_control.update(event), written)
+                let effects = self.source_control.update(event);
+                self.keep_scope();
+                with_overrides(effects, written)
             }
             Event::Issues(event) => {
                 let written = matches!(event, issue_settings::Event::Written { .. });
-                with_overrides(self.issues.update(event), written)
+                let effects = self.issues.update(event);
+                self.keep_scope();
+                with_overrides(effects, written)
             }
             Event::Permissions(event) => {
                 let written = matches!(event, permission_settings::Event::Written { .. });
-                let mut effects = with_overrides(self.thread_permissions.update(event), written);
+                let effects = self.thread_permissions.update(event);
+                self.keep_scope();
+                let mut effects = with_overrides(effects, written);
                 // The composer previews the default, so it reads it again.
                 if written {
-                    effects.push(Effect::LoadAccessDefaults);
+                    effects.push(Effect::LoadNewThreadDefaults);
                 }
                 effects
             }
-            Event::Threads(event) => self.threads.update(event),
+            Event::Threads(event) => {
+                let written = matches!(event, thread_settings::Event::Written { .. });
+                let effects = self.threads.update(event);
+                self.keep_scope();
+                let mut effects = with_overrides(effects, written);
+                // The composer starts new threads on the default agent, so it reads it again.
+                if written {
+                    effects.push(Effect::LoadNewThreadDefaults);
+                }
+                effects
+            }
+            Event::AgentSwitches(event) => {
+                let written = matches!(event, agent_switch_settings::Event::Written { .. });
+                let effects = self.agent_switches.update(event);
+                self.keep_scope();
+                let mut effects = with_overrides(effects, written);
+                // The pickers leave out agents that are off, so they read it again.
+                if written {
+                    effects.push(Effect::LoadNewThreadDefaults);
+                }
+                effects
+            }
+            Event::Inspector(event) => self.inspector_event(event),
             Event::HostDevices(event) => self.host_devices.update(event),
             Event::OverridesLoaded(overrides) => {
                 self.thread_permissions.set_overrides(&overrides);
+                self.threads.set_overrides(&overrides);
+                self.agent_switches.set_overrides(&overrides);
                 self.worktrees.set_overrides(&overrides);
                 self.source_control.set_overrides(&overrides);
                 self.issues.set_overrides(&overrides);
@@ -2928,6 +3112,8 @@ impl SettingsScreen {
                 Vec::new()
             }
             Event::AgentsLoaded(agents) => {
+                self.threads.set_agents(&agents);
+                self.agent_switches.set_agents(&agents);
                 self.agents = Some(agents);
                 self.agents_refreshing = false;
                 self.agents_error = None;
@@ -3133,9 +3319,16 @@ impl SettingsScreen {
                 }
                 effects
             }
-            SettingsPage::Threads => self
-                .threads
-                .update(thread_settings::Event::Input(ThreadSettingsInput::Open)),
+            SettingsPage::Threads => {
+                let mut effects = with_overrides(
+                    self.threads
+                        .update(thread_settings::Event::Input(ThreadSettingsInput::Open)),
+                    self.online,
+                );
+                // Which agents can run, for the default agent's picker.
+                effects.push(Effect::LoadAgents);
+                effects
+            }
             SettingsPage::Import => self
                 .import
                 .update(session_import::Event::Input(SessionImportInput::Open), true),
@@ -3145,7 +3338,15 @@ impl SettingsScreen {
             SettingsPage::Terminal => self.terminal.update(terminal_settings::Event::Opened),
             // The speech model's state is the app's (`dictation_model`), checked as it opens.
             SettingsPage::Dictation => Vec::new(),
-            SettingsPage::AgentClis => vec![Effect::LoadAgents],
+            SettingsPage::AgentClis => {
+                let mut effects = vec![Effect::LoadAgents];
+                effects.extend(with_overrides(
+                    self.agent_switches
+                        .update(agent_switch_settings::Event::Input(AgentSwitchInput::Open)),
+                    self.online,
+                ));
+                effects
+            }
             SettingsPage::Models => {
                 let mut effects = self.textgen.update(textgen_settings::Event::Opened);
                 effects.extend(
@@ -3601,7 +3802,8 @@ impl SettingsScreen {
             }
         };
         let can_revoke = self.online && self.pairing_unavailable.is_none();
-        SettingsView {
+        let mut view = SettingsView {
+            environments: None,
             page: self.page,
             pages: SettingsPage::entries(self.page),
             groups: SettingsPage::groups(self.page),
@@ -3737,6 +3939,13 @@ impl SettingsScreen {
             issues: self.issues.view(),
             thread_permissions: self.thread_permissions.view(),
             threads: self.threads.view(),
+            agent_switches: self.agent_switches.view(),
+            inspector: self.inspector.view(
+                &self.catalog,
+                self.capabilities_known(),
+                self.online,
+                !self.is_remote(),
+            ),
             host_devices: {
                 let mut view = self.host_devices.view();
                 view.sources.aliases.clone_from(&self.ssh_aliases);
@@ -3745,7 +3954,7 @@ impl SettingsScreen {
             import: self.import.view(&self.capabilities),
             terminal: self.terminal.view(),
             scheduled_worktrees: self.scheduled_worktrees.view(),
-            storage: self.storage.view(),
+            storage: self.storage.view(!self.is_remote()),
             updates: self.updates.view(),
             mcp: self.mcp.view(),
             dictation: dictation_settings::view(
@@ -3776,11 +3985,93 @@ impl SettingsScreen {
                 other. An agent that cannot be steered queues both. ⇧⌘S steers the oldest queued \
                 message and ⇧⌘E edits the latest."
                 .to_owned(),
-        }
+        };
+        self.show_environments(&mut view);
+        view
+    }
+
+    // What the environments read of a screen (`settings_environments`).
+
+    pub(crate) const fn is_online(&self) -> bool {
+        self.online
+    }
+
+    pub(crate) const fn is_showing(&self) -> bool {
+        self.showing
+    }
+
+    pub(crate) fn read_only_reason(&self) -> Option<String> {
+        self.pairing_unavailable.clone()
+    }
+
+    pub(crate) fn environment_name(&self) -> Option<&str> {
+        self.environment.as_ref().map(|env| env.name.as_str())
+    }
+
+    pub(crate) fn global(
+        &self,
+        setting: &ScopedSetting,
+    ) -> Option<settings_environments::GlobalSetting> {
+        let ScopedSetting::Agent(driver) = setting else {
+            return self.globals.iter().find(|g| g.setting == *setting).cloned();
+        };
+        // One agent's switch is read with all of them.
+        let all = ScopedSetting::Key(SettingKey::AgentsEnabled);
+        let held = self.globals.iter().find(|held| held.setting == all)?;
+        Some(settings_environments::GlobalSetting {
+            setting: setting.clone(),
+            value: held
+                .value
+                .as_ref()
+                .map_err(Clone::clone)
+                .map(|(stored, _)| {
+                    let own = stored.as_ref();
+                    let own = own.and_then(|value| ScopedSetting::agent_in(driver, value));
+                    (own, serde_json::Value::Bool(true))
+                }),
+        })
+    }
+
+    pub(crate) fn worktree_days(&self) -> u32 {
+        self.worktrees.view().inactive.days
+    }
+
+    pub(crate) fn worktrees_view(&self) -> WorktreeSettingsView {
+        self.worktrees.view()
+    }
+
+    pub(crate) fn source_control_view(&self) -> SourceControlView {
+        self.source_control.view()
+    }
+
+    pub(crate) fn issues_view(&self) -> IssueSettingsView {
+        self.issues.view()
+    }
+
+    pub(crate) fn permissions_page_view(&self) -> PermissionSettingsView {
+        self.thread_permissions.view()
+    }
+
+    pub(crate) fn agent_switches_view(&self) -> AgentSwitchesView {
+        self.agent_switches.view()
+    }
+
+    pub(crate) fn threads_view(&self) -> ThreadSettingsView {
+        self.threads.view()
     }
 }
 
-/// `effects`, plus a fresh read of which repositories have their own settings when `reload`:
+/// The composer starts new threads on these, so it reads them again.
+fn new_thread_defaults(setting: &ScopedSetting) -> Option<Effect> {
+    matches!(
+        setting,
+        ScopedSetting::Key(SettingKey::ChatDefaultAccess | SettingKey::ChatDefaultAgent)
+            | ScopedSetting::Agent(_)
+    )
+    .then_some(Effect::LoadNewThreadDefaults)
+}
+
+/// `effects`, plus a fresh read of who has settings of their own when `reload`:
 /// a per-repository page opened, or saved something.
 fn with_overrides(mut effects: Vec<Effect>, reload: bool) -> Vec<Effect> {
     if reload {
@@ -3847,21 +4138,24 @@ mod tests {
         );
         let one = ot_client::domain::RepositoryId::new_v7();
         let two = ot_client::domain::RepositoryId::new_v7();
-        screen.update(Event::OverridesLoaded(vec![
-            ot_client::RepositoryOverrides {
-                repository_id: one,
-                keys: vec![
-                    ot_client::domain::SettingKey::SourceControlDraft,
-                    ot_client::domain::SettingKey::IssuesTracker,
-                ],
-                worktrees: true,
-            },
-            ot_client::RepositoryOverrides {
-                repository_id: two,
-                keys: vec![ot_client::domain::SettingKey::ForgeKind],
-                worktrees: false,
-            },
-        ]));
+        screen.update(Event::OverridesLoaded(ot_client::SettingsOverrides {
+            projects: Vec::new(),
+            repositories: vec![
+                ot_client::RepositoryOverrides {
+                    repository_id: one,
+                    keys: vec![
+                        ot_client::domain::SettingKey::SourceControlDraft,
+                        ot_client::domain::SettingKey::IssuesTracker,
+                    ],
+                    worktrees: true,
+                },
+                ot_client::RepositoryOverrides {
+                    repository_id: two,
+                    keys: vec![ot_client::domain::SettingKey::ForgeKind],
+                    worktrees: false,
+                },
+            ],
+        }));
         assert_eq!(
             status(&screen),
             (
@@ -3903,7 +4197,14 @@ mod tests {
         assert_eq!(open(&mut screen, SettingsPage::Dictation), []);
         assert_eq!(
             open(&mut screen, SettingsPage::AgentClis),
-            [Effect::LoadAgents]
+            [
+                Effect::LoadAgents,
+                Effect::LoadAgentSwitches {
+                    scope: SettingsScope::Global
+                },
+                Effect::LoadSettingsOverrides,
+                Effect::ConnectSettingsEnvironments,
+            ]
         );
         assert_eq!(
             open(&mut screen, SettingsPage::Models),
@@ -3942,6 +4243,7 @@ mod tests {
                     after: None,
                 },
                 Effect::LoadSettingsOverrides,
+                Effect::ConnectSettingsEnvironments,
             ]
         );
         assert_eq!(
@@ -3963,6 +4265,7 @@ mod tests {
                     refresh: false
                 },
                 Effect::LoadSettingsOverrides,
+                Effect::ConnectSettingsEnvironments,
             ]
         );
         assert_eq!(
@@ -3972,6 +4275,7 @@ mod tests {
                     scope: ot_client::domain::SettingsScope::Global
                 },
                 Effect::LoadSettingsOverrides,
+                Effect::ConnectSettingsEnvironments,
             ]
         );
         assert_eq!(
@@ -4338,6 +4642,73 @@ mod tests {
             );
             assert!(ids.insert(page.id()), "{page:?} repeats an id");
             assert_eq!(SettingsPage::from_id(page.id()), Some(page));
+        }
+    }
+
+    #[test]
+    fn the_scope_chosen_on_one_page_is_shown_on_the_next_until_it_is_deleted() {
+        let project = ot_client::ProjectSummary {
+            project: ot_client::domain::Project {
+                id: ot_client::domain::ProjectId::new_v7(),
+                name: "Apex".to_owned(),
+                description: None,
+                abbreviation: None,
+                color: ot_client::domain::project_color_for("Apex"),
+                avatar_version: None,
+                title_style: None,
+                commit_instructions: None,
+                created_at: ot_client::domain::UnixMillis(1),
+                updated_at: ot_client::domain::UnixMillis(1),
+                pinned_at: None,
+                archived_at: None,
+            },
+            repository_ids: Vec::new(),
+            plan_count: 0,
+            activity: ot_client::PlanActivity::default(),
+        };
+        let scope = SettingsScope::Project(project.project.id);
+        let key = crate::settings_scope::scope_key(scope);
+        let loaded = |projects| {
+            let mut catalog = crate::catalog::Catalog::default();
+            catalog.update(crate::catalog::Event::Loaded {
+                projects,
+                repositories: Vec::new(),
+            });
+            catalog
+        };
+        let mut screen = SettingsScreen::new("/tmp/otd.sock".to_owned(), None);
+        screen.set_online(true);
+        screen.set_catalog(&loaded(vec![project]));
+        open(&mut screen, SettingsPage::Issues);
+        assert_eq!(
+            screen.choose_scope(&key),
+            [Effect::LoadIssueSettings { scope }]
+        );
+        assert_eq!(screen.choose_scope("junk"), []);
+        // Through a page with no scope bar, to each of the others.
+        open(&mut screen, SettingsPage::General);
+        assert_eq!(screen.choose_scope("all"), [], "no scope bar here");
+        for page in [
+            SettingsPage::Worktrees,
+            SettingsPage::SourceControl,
+            SettingsPage::Permissions,
+            SettingsPage::Issues,
+        ] {
+            open(&mut screen, page);
+            assert_eq!(screen.page_scope(), Some(scope), "{page:?}");
+        }
+        assert_eq!(
+            screen
+                .view(("", Tone::Neutral, None))
+                .issues
+                .scope_selected_label,
+            "Apex"
+        );
+        // Deleted while on show: every page goes back to All repositories.
+        screen.set_catalog(&loaded(Vec::new()));
+        for page in [SettingsPage::Issues, SettingsPage::Worktrees] {
+            open(&mut screen, page);
+            assert_eq!(screen.page_scope(), Some(SettingsScope::Global), "{page:?}");
         }
     }
 

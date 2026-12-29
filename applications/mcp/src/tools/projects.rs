@@ -56,9 +56,11 @@ pub(crate) fn tools() -> Vec<ToolDef> {
         ),
         tool::<ListProjects, _, _>(
             "list_projects",
-            "List projects, newest first. Optional name filters by case-insensitive substring. \
-             Each has id, name, description, abbreviation (the effective one), color, \
-             avatarVersion, planCount and repositories (id, name, normalizedRemoteUrl). Resolve a \
+            "List projects, pinned ones first, then newest first. Optional name filters by \
+             case-insensitive substring. Archived projects are left out unless includeArchived is \
+             true; look there too before you create a project that may already exist. Each has id, name, description, abbreviation (the effective one), color, \
+             avatarVersion, planCount, pinnedAt and archivedAt (null when it is not) and \
+             repositories (id, name, normalizedRemoteUrl). Resolve a \
              project by name, then pass its id as projectId to create_plan, update_plan or \
              add_plan_to_project.",
             list_projects,
@@ -73,8 +75,11 @@ pub(crate) fn tools() -> Vec<ToolDef> {
             "update_project",
             "Update a project by id. Pass id and any of: name, description (null clears it), \
              abbreviation (1-3 uppercase letters or digits; null un-pins it so it is derived from \
-             the name again), color (#RRGGBB). Omitted fields are left unchanged. Errors when the \
-             project does not exist. Avatars are set in the app, not here.",
+             the name again), color (#RRGGBB), pinned (true puts it first in every list and \
+             picker, false unpins it), archived (true hides it from lists and pickers, false \
+             brings it back; its plans, threads, settings and repositories stay and its schedules \
+             keep running). Omitted fields are left unchanged. Errors when the project does not \
+             exist. Avatars are set in the app, not here.",
             update_project,
         ),
     ]
@@ -110,6 +115,8 @@ fn project_json(
                 "normalizedRemoteUrl": repository.remote_url,
             }))
             .collect::<Vec<_>>(),
+        "pinnedAt": to_json(&project.pinned_at)?,
+        "archivedAt": to_json(&project.archived_at)?,
         "createdAt": to_json(&project.created_at)?,
         "updatedAt": to_json(&project.updated_at)?,
     }))
@@ -132,24 +139,32 @@ fn summary_json_with(known: &[Repository], summary: &ProjectSummary) -> Result<V
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ListProjects {
     /// Case-insensitive substring of the project name.
     #[serde(default)]
     name: Option<String>,
+    /// List archived projects too (default false).
+    #[serde(default)]
+    include_archived: Option<bool>,
 }
 
 async fn list_projects(shared: Arc<Shared>, args: ListProjects) -> ToolResult {
     let client = shared.client().await?;
     let needle = non_blank(args.name).map(|name| name.trim().to_lowercase());
-    let mut summaries = client.project_list().await?;
+    let mut summaries = client.project_list(args.include_archived).await?;
     summaries.retain(|summary| {
         needle
             .as_ref()
             .is_none_or(|needle| summary.project.name.to_lowercase().contains(needle))
     });
-    // Newest first, as v1 lists them (ties keep the daemon's order).
-    summaries.sort_by_key(|summary| std::cmp::Reverse(summary.project.created_at));
+    // Pinned first, then newest first, as v1 lists them (ties keep the daemon's order).
+    summaries.sort_by_key(|summary| {
+        (
+            summary.project.pinned_at.is_none(),
+            std::cmp::Reverse(summary.project.created_at),
+        )
+    });
     let known = client.repository_list(Some(true)).await?;
     let projects = summaries
         .iter()
@@ -259,6 +274,12 @@ struct UpdateProject {
     abbreviation: Field<String>,
     #[serde(default)]
     color: Option<String>,
+    /// Pin the project, or unpin it.
+    #[serde(default)]
+    pinned: Option<bool>,
+    /// Archive the project, or bring it back.
+    #[serde(default)]
+    archived: Option<bool>,
 }
 
 async fn update_project(shared: Arc<Shared>, args: UpdateProject) -> ToolResult {
@@ -278,7 +299,22 @@ async fn update_project(shared: Arc<Shared>, args: UpdateProject) -> ToolResult 
         ..ProjectPatch::default()
     };
     let client = shared.client().await?;
-    let summary = client.project_update(project_id, patch).await?;
+    // A call that only pins or archives leaves the rest of the project as it is.
+    let mut summary = if patch == ProjectPatch::default() {
+        found(&client, project_id).await?
+    } else {
+        client.project_update(project_id, patch).await?
+    };
+    match args.pinned {
+        Some(true) => summary = client.project_pin(project_id).await?,
+        Some(false) => summary = client.project_unpin(project_id).await?,
+        None => {}
+    }
+    match args.archived {
+        Some(true) => summary = client.project_archive(project_id).await?,
+        Some(false) => summary = client.project_unarchive(project_id).await?,
+        None => {}
+    }
     let project = summary_json(&client, &summary).await?;
     Ok(Outcome::new(
         format!(

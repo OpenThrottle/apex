@@ -102,9 +102,10 @@ struct Args {
     /// `~/.openthrottle/apex/logs` (ADR-21). Logs always also go to stderr.
     #[arg(long, env = "OTD_LOG_DIR")]
     log_dir: Option<PathBuf>,
-    /// How many daily log files to keep.
-    #[arg(long, default_value_t = 7)]
-    log_files: usize,
+    /// Keep this many daily log files, whatever the `logs.retentionDays` setting says (Settings ›
+    /// Storage). Without it the setting decides: 7 days unless changed.
+    #[arg(long)]
+    log_files: Option<usize>,
     /// Where finished runs open their pull requests: `gh` (GitHub) or `fake` (nowhere; for tests
     /// and local checks).
     #[arg(long, default_value = "gh", value_parser = ["gh", "fake"])]
@@ -286,12 +287,20 @@ fn shell_quote(path: &Path) -> String {
     }
 }
 
+/// The most log files the appender keeps when `--log-files` is not given: every day of the longest
+/// `logs.retentionDays`. The appender is made before the database can be read, so it must not
+/// delete a file the setting keeps; `Service::sweep_logs` deletes by the setting.
+const MOST_LOG_FILES: usize = ot_api::domain::MAX_LOG_RETENTION_DAYS as usize;
+
 /// Log to stderr (for development and `launchd`'s capture) and to a daily-rotating file in
-/// `dir` that keeps `keep` files. No telemetry is sent anywhere: the OpenTelemetry exporter is off
+/// `dir` that keeps `keep` files, or [`MOST_LOG_FILES`] when the setting decides. No telemetry is sent anywhere: the OpenTelemetry exporter is off
 /// by default and this build has none (ADR-21). If the file cannot be opened, stderr still works.
 ///
 /// Hold the returned guard until exit: dropping it flushes the file.
-fn init_logging(dir: &Path, keep: usize) -> Option<tracing_appender::non_blocking::WorkerGuard> {
+fn init_logging(
+    dir: &Path,
+    keep: Option<usize>,
+) -> Option<tracing_appender::non_blocking::WorkerGuard> {
     use tracing_subscriber::Layer as _;
     use tracing_subscriber::layer::SubscriberExt as _;
     use tracing_subscriber::util::SubscriberInitExt as _;
@@ -305,7 +314,7 @@ fn init_logging(dir: &Path, keep: usize) -> Option<tracing_appender::non_blockin
         .rotation(tracing_appender::rolling::Rotation::DAILY)
         .filename_prefix("otd")
         .filename_suffix("log")
-        .max_log_files(keep.max(1))
+        .max_log_files(keep.unwrap_or(MOST_LOG_FILES).max(1))
         .build(dir);
     match appender {
         Ok(appender) => {
@@ -517,6 +526,7 @@ async fn run(
         },
         embedder_idle: Duration::from_millis(args.embedder_idle_ms),
         log_dir: Some(log_dir),
+        log_files: args.log_files,
         tls_dir: args.tls_dir,
         pairing_ttl: Duration::from_millis(args.pairing_ttl_ms),
         builtin_mcp: Some(BuiltinMcp {
@@ -584,6 +594,10 @@ async fn run(
         .await
         .with_context(|| format!("opening {}", db.display()))?;
     let open_ms = millis(opening);
+    // Here as well as in the periodic cleanup, so an otd that never runs for long prunes too.
+    if let Err(error) = service.sweep_logs().await {
+        tracing::warn!(%error, "could not delete old log files");
+    }
     let starting_worker = Instant::now();
     let shutdown_requested = service.shutdown_requested();
     let (shutdown_tx, shutdown) = watch::channel(false);
@@ -677,7 +691,7 @@ mod tests {
     #[test]
     fn a_panic_is_written_to_the_log_file_with_where_it_happened() -> anyhow::Result<()> {
         let dir = tempfile::tempdir()?;
-        let guard = init_logging(dir.path(), 1).context("the log file opens")?;
+        let guard = init_logging(dir.path(), Some(1)).context("the log file opens")?;
         log_panics();
         let task = std::thread::Builder::new()
             .name("a-request".to_owned())

@@ -58,5 +58,10 @@ impl Service {
         if key == SettingKey::AgentsNiceness {
             self.refresh_agent_niceness().await;
         }
+        if key == SettingKey::SourceControlAutoPull {
+            self.auto_pull_changed().await;
+        }
+        // Nothing for any other key.
+        self.apply_retention(key).await;
     }
 }

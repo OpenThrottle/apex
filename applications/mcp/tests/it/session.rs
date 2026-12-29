@@ -2311,6 +2311,35 @@ async fn every_tool() -> anyhow::Result<()> {
     );
     assert_eq!(str_at(&unpinned, "/project/name")?, "Apex", "untouched");
 
+    // Pin and archive: pinned ones first, archived ones only when asked for.
+    let pinned = s
+        .ok("update_project", json!({ "id": apex_id, "pinned": true }))
+        .await?;
+    assert!(pinned["project"]["pinnedAt"].is_number());
+    let all = s.ok("list_projects", json!({})).await?;
+    assert_eq!(str_at(&array_at(&all, "/projects")?[0], "/id")?, apex_id);
+    let archived = s
+        .ok(
+            "update_project",
+            json!({ "id": apex_id, "pinned": false, "archived": true }),
+        )
+        .await?;
+    assert!(archived["project"]["pinnedAt"].is_null());
+    assert!(archived["project"]["archivedAt"].is_number());
+    let active = s.ok("list_projects", json!({})).await?;
+    assert_eq!(array_at(&active, "/projects")?.len(), 1);
+    let every = s
+        .ok("list_projects", json!({ "includeArchived": true }))
+        .await?;
+    assert_eq!(array_at(&every, "/projects")?.len(), 2);
+    s.ok(
+        "update_project",
+        json!({ "id": apex_id, "archived": false }),
+    )
+    .await?;
+    let back = s.ok("list_projects", json!({})).await?;
+    assert_eq!(array_at(&back, "/projects")?.len(), 2);
+
     // Add, list and remove a plan.
     let added = s
         .ok(

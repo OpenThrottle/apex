@@ -128,6 +128,14 @@ impl Drivers {
             .collect()
     }
 
+    /// What people call the driver named `id`: its id when no driver has it.
+    #[must_use]
+    pub fn name_of(&self, id: &str) -> String {
+        self.drivers
+            .get(id)
+            .map_or_else(|| id.to_owned(), |entry| entry.driver.capabilities().name)
+    }
+
     /// [`Self::capabilities`] of the driver named `id`.
     #[must_use]
     pub fn capabilities_of(&self, id: &str) -> Option<DriverCapabilities> {

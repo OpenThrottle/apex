@@ -1,8 +1,10 @@
 //! What worktree cleanup (OT plan 4ae66d2c) reads and writes: how a managed checkout is used, and the
 //! `worktree.*` decision events.
 
-use ot_api::domain::{CheckoutId, PlanId, RepositoryId, UnixMillis, WorkStatus};
-use ot_api::{WorktreeCleanupEntry, WorktreeCleanupEvent};
+use ot_api::domain::{
+    ChatId, ChatTurnId, CheckoutId, PlanId, RepositoryId, UnixMillis, WorkStatus,
+};
+use ot_api::{CleanupAction, WorktreeCleanupEntry, WorktreeCleanupEvent};
 
 use crate::{Store, StoreError};
 
@@ -179,9 +181,41 @@ impl Store {
         })
     }
 
-    /// Record a cleanup decision as a `worktree.removed`, `worktree.refused` or
-    /// `worktree.wouldRemove` event on the checkout. A decision identical to the checkout's
-    /// previous one (an hourly pass refusing the same dirty worktree) is not recorded again.
+    /// The threads that work in `id` and are not deleted, each with its latest turn that began: where
+    /// a notice about the worktree goes.
+    pub async fn chats_on_checkout(
+        &self,
+        id: CheckoutId,
+    ) -> Result<Vec<(ChatId, Option<ChatTurnId>)>, StoreError> {
+        let id = id.to_string();
+        sqlx::query!(
+            r#"SELECT ch.id AS "chat!",
+                      (SELECT t.id FROM chat_turns t
+                        WHERE t.chat_id = ch.id AND t.status <> 'QUEUED' AND t.rewound_by IS NULL
+                        ORDER BY t.seq DESC LIMIT 1) AS "turn?: String"
+               FROM chats ch
+               WHERE ch.deleted_at IS NULL
+                 AND EXISTS (SELECT 1 FROM json_each(ch.targets) j WHERE j.value = ?1)
+               ORDER BY ch.id"#,
+            id,
+        )
+        .fetch_all(&self.pool)
+        .await?
+        .into_iter()
+        .map(|row| {
+            let turn = row
+                .turn
+                .map(|turn| turn.parse().map_err(StoreError::corrupt))
+                .transpose()?;
+            Ok((row.chat.parse().map_err(StoreError::corrupt)?, turn))
+        })
+        .collect()
+    }
+
+    /// Record a cleanup decision as its [`CleanupAction::event_kind`] event on the checkout. A
+    /// decision identical to the previous one of its sort, removing or freeing (an hourly pass
+    /// refusing the same dirty worktree), is not recorded again; a pass can make one of each. What
+    /// was really freed always is: a reinstalled folder can be the same size again.
     /// Returns whether a row was written.
     pub async fn record_worktree_decision(
         &self,
@@ -189,6 +223,10 @@ impl Store {
         at: UnixMillis,
     ) -> Result<bool, StoreError> {
         let kind = entry.action.event_kind();
+        let freeing = matches!(
+            entry.action,
+            CleanupAction::WouldFree | CleanupAction::Freed
+        );
         let id = entry.checkout_id.to_string();
         let payload = serde_json::to_string(entry).map_err(StoreError::corrupt)?;
         let at = at.0;
@@ -196,12 +234,16 @@ impl Store {
         let previous = sqlx::query!(
             r#"SELECT kind AS "kind!", payload AS "payload!" FROM events
                WHERE entity_id = ?1 AND kind LIKE 'worktree.%'
+                 AND (kind IN ('worktree.wouldFree', 'worktree.freed')) = ?2
                ORDER BY id DESC LIMIT 1"#,
             id,
+            freeing,
         )
         .fetch_optional(&mut *tx)
         .await?;
-        if previous.is_some_and(|p| p.kind == kind && p.payload == payload) {
+        if entry.action != CleanupAction::Freed
+            && previous.is_some_and(|p| p.kind == kind && p.payload == payload)
+        {
             return Ok(false);
         }
         sqlx::query!(
@@ -221,18 +263,22 @@ impl Store {
     /// only events with a smaller id, the keyset for the next page.
     pub async fn worktree_decisions(
         &self,
-        repository_id: Option<RepositoryId>,
+        repositories: Option<&[RepositoryId]>,
         before: Option<i64>,
         limit: i64,
     ) -> Result<Vec<WorktreeCleanupEvent>, StoreError> {
-        let repository_id = repository_id.map(|id| id.to_string());
+        let repositories = repositories
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(StoreError::corrupt)?;
         sqlx::query!(
             r#"SELECT id AS "id!", payload AS "payload!", at AS "at!" FROM events
                WHERE kind LIKE 'worktree.%'
-                 AND (?1 IS NULL OR json_extract(payload, '$.repositoryId') = ?1)
+                 AND (?1 IS NULL OR json_extract(payload, '$.repositoryId')
+                      IN (SELECT value FROM json_each(?1)))
                  AND (?2 IS NULL OR id < ?2)
                ORDER BY id DESC LIMIT ?3"#,
-            repository_id,
+            repositories,
             before,
             limit,
         )

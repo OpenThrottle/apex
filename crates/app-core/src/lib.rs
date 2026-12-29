@@ -74,6 +74,7 @@ pub mod add_to_chat;
 pub mod agent_clients_settings;
 pub mod agent_models_settings;
 pub mod agent_preview;
+pub mod agent_switch_settings;
 pub mod agents;
 pub mod app;
 pub mod appearance;
@@ -83,6 +84,7 @@ pub mod attachment_preview;
 pub mod attachments;
 pub mod avatars;
 pub mod badge;
+mod branch_examples;
 pub mod browser_engine;
 pub mod browser_pages;
 pub mod browser_pane;
@@ -185,6 +187,7 @@ pub mod rail;
 mod remote;
 pub mod repositories;
 pub mod repository_browser;
+pub mod repository_pull;
 pub mod repository_skills;
 pub mod rewind;
 pub mod route_toolbar;
@@ -203,7 +206,9 @@ pub mod script;
 pub mod search;
 pub mod session_commands;
 pub mod session_import;
+pub mod setting_inspector;
 pub mod settings;
+pub mod settings_environments;
 mod settings_scope;
 pub mod settings_search;
 pub mod side_chat;
@@ -283,6 +288,7 @@ pub use attachments::{
 };
 pub use avatars::{AvatarCache, AvatarImage};
 pub use badge::{AvatarRef, ProjectBadge, ProjectRefView};
+pub use branch_examples::WorktreeBranchExampleView;
 pub use browser_engine::{BrowserEngine, EngineHost};
 pub use browser_settings::{
     BrowserChoiceRowView, BrowserChoiceView, BrowserConfirmView, BrowserCustomSearchView,
@@ -350,10 +356,10 @@ pub use conversation::{
     HistoryOnlyBarView, LinkedIssueChipView, McpSkippedLineView, McpSkippedServerView,
     NativeSubagentBarView, OpenLinkView, PermissionCardView, PermissionOutcome, QuestionCardView,
     QuestionOptionView, QuestionOutcome, QuestionReply, QuestionView, QueueHeaderView,
-    QueuedTurnView, REPOSITORY_KEY, RuleScopeView, SCHEDULE_KEY, ScheduleChoiceView,
-    ScheduleGrantedView, ScheduleScopeView, StatusStripView, SteeredView, StepFileView, StripState,
-    ThreadFindView, ToolCallView, ToolCategory, TurnChangesLinkView, TurnItemView, TurnView,
-    UsageView, WorktreePromptView, app_ask_card, permission_card,
+    QueuedTurnView, REMOVED_CAPTURE_LABEL, REPOSITORY_KEY, RuleScopeView, SCHEDULE_KEY,
+    ScheduleChoiceView, ScheduleGrantedView, ScheduleScopeView, StatusStripView, SteeredView,
+    StepFileView, StripState, ThreadFindView, ToolCallView, ToolCategory, TurnChangesLinkView,
+    TurnItemView, TurnView, UsageView, WorktreePromptView, app_ask_card, permission_card,
 };
 pub use detail::{
     PlanDetailView, PlanIssueView, PlanProjectEditView, PlanTaskRowView, ProjectChoiceView,
@@ -484,17 +490,17 @@ pub use project_folders::{
     ProjectFoldersView,
 };
 pub use project_picker::{
-    ALL_PROJECTS_ID, NO_PROJECT_FOOTER, NO_PROJECT_LABEL, ProjectChoice, project_choices,
-    project_items,
+    ALL_PROJECTS_ID, NO_PROJECT_FOOTER, NO_PROJECT_LABEL, PINNED_GROUP, ProjectChoice,
+    project_choices, project_items,
 };
 pub use projects::{
-    ProjectColumnsView, ProjectCompactRowView, ProjectDeleteConfirmView, ProjectDetailInput,
-    ProjectDetailView, ProjectGroupView, ProjectKeyHintView, ProjectMissingFolderView,
-    ProjectOpenWorkView, ProjectPlanGroupView, ProjectPlanProgressView, ProjectPlanRowView,
-    ProjectRepositoryRowView, ProjectRowView, ProjectSetupStepKind, ProjectSetupStepView,
-    ProjectSetupView, ProjectTab, ProjectsGroupBy, ProjectsGroupChoiceView, ProjectsInput,
-    ProjectsSort, ProjectsSortChoiceView, ProjectsTab, ProjectsTabView, ProjectsView,
-    RepositoryChoiceView,
+    ProjectArchiveConfirmView, ProjectColumnsView, ProjectCompactRowView, ProjectDeleteConfirmView,
+    ProjectDetailInput, ProjectDetailView, ProjectGroupView, ProjectKeyHintView,
+    ProjectMissingFolderView, ProjectOpenWorkView, ProjectPlanGroupView, ProjectPlanProgressView,
+    ProjectPlanRowView, ProjectRepositoryRowView, ProjectRowView, ProjectSettingView,
+    ProjectSettingsView, ProjectSetupStepKind, ProjectSetupStepView, ProjectSetupView, ProjectTab,
+    ProjectsGroupBy, ProjectsGroupChoiceView, ProjectsInput, ProjectsSort, ProjectsSortChoiceView,
+    ProjectsTab, ProjectsTabView, ProjectsView, RepositoryChoiceView,
 };
 pub use properties::{PropertyPickerView, PropertyRowView};
 pub use publish::{PublishIncompleteView, PublishInput, PublishView};
@@ -530,6 +536,7 @@ pub use repository_browser::{
     RepositoryBrowserInput, RepositoryBrowserListView, RepositoryBrowserSiteView,
     RepositoryBrowserView,
 };
+pub use repository_pull::RepositoryPullView;
 pub use repository_skills::{
     RepositorySkillDetailView, RepositorySkillsInput, RepositorySkillsView, SkillChoiceBlockView,
     SkillContentKind, SkillContentView, SkillFieldView, SkillFileRowView, SkillGroupKind,
@@ -641,7 +648,9 @@ pub use source_control::{
     VcsRowView,
 };
 pub use stepper::{StepDirection, StepperView};
-pub use storage::{StorageRowView, StorageView};
+pub use storage::{
+    RetentionConfirmView, RetentionKind, RetentionRowView, StorageRowView, StorageView,
+};
 pub use task::{TaskDetailView, TaskRefView};
 pub use task_changes::{TaskChangesInput, TaskChangesView, TaskCommitView, TaskReviewBarView};
 pub use task_panel::{

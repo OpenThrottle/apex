@@ -555,6 +555,8 @@ struct Shared<K: Connector> {
     port_forwards: Mutex<HashMap<u16, ot_client::PreviewTunnel>>,
     /// The linked environments, each with its own connection (plan 01a2a1cb, R12).
     linked: Vec<LinkedRuntime<K>>,
+    /// The machines this app's own daemon is linked to, connected for Settings' environment choice.
+    settings_machines: Mutex<HashMap<String, Arc<K::Client>>>,
     /// Which linked environment listed each thread it holds: every call for the thread goes
     /// there. A thread not in it lives on this app's own daemon.
     chat_environment: Mutex<HashMap<ChatId, String>>,
@@ -1079,6 +1081,50 @@ impl<K: Connector> Shared<K> {
                     out.send(Event::Composer(composer::Event::DraftDebounceElapsed {
                         token,
                     }));
+                });
+            }
+            Effect::PrepareDebounce { token, delay } => {
+                let out = self.out.clone();
+                tokio::spawn(async move {
+                    tokio::time::sleep(delay).await;
+                    out.send(Event::Composer(composer::Event::PrepareDebounceElapsed {
+                        token,
+                    }));
+                });
+            }
+            Effect::PrepareWorktree {
+                draft,
+                worktree,
+                environment: Some(environment),
+            } => {
+                let client = self
+                    .linked
+                    .iter()
+                    .find(|env| env.id == environment)
+                    .and_then(|env| lock(&env.client).clone());
+                let out = self.out.clone();
+                tokio::spawn(async move {
+                    match client {
+                        Some(client) => {
+                            effects::prepare_worktree(
+                                &*client,
+                                draft,
+                                worktree,
+                                Some(environment),
+                                &out,
+                            )
+                            .await;
+                        }
+                        // The composer waits for an answer to what it asked for.
+                        None if worktree.is_some() => {
+                            out.send(Event::Composer(composer::Event::WorktreePrepared {
+                                draft,
+                                token: None,
+                                environment: Some(environment),
+                            }));
+                        }
+                        None => {}
+                    }
                 });
             }
             Effect::LoadDraft { .. } | Effect::SaveDraft { .. } => {
@@ -1722,6 +1768,12 @@ impl<K: Connector> Shared<K> {
                     }
                     out.send(Event::ChatSendFinished { token, result });
                 });
+            }
+            Effect::ConnectSettingsEnvironments => {
+                tokio::spawn(connect_settings_machines(Arc::clone(self)));
+            }
+            Effect::OnEnvironment { id, effect } => {
+                tokio::spawn(perform_on_environment(Arc::clone(self), id, *effect));
             }
             Effect::RouteChat {
                 chat_id,
@@ -2500,6 +2552,102 @@ async fn follow_environment<K: Connector>(shared: Weak<Shared<K>>, at: usize) {
     }
 }
 
+/// List the machines this app's own daemon is linked to, and connect to each that is not (OT plan
+/// 01a2bf4f). One that does not answer is offline until Settings asks again.
+async fn connect_settings_machines<K: Connector>(shared: Arc<Shared<K>>) {
+    use crate::settings_environments::Event as EnvEvent;
+    let Some(local) = shared.client() else { return };
+    // An older daemon has no list: no machines to choose.
+    let Ok(machines) = local.machines().await else {
+        return;
+    };
+    let machines: Vec<(String, String)> = machines
+        .into_iter()
+        .map(|machine| (format!("machine:{}", machine.name), machine.name))
+        .collect();
+    let send = |event| {
+        shared
+            .out
+            .send(Event::Settings(crate::settings::Event::Environments(event)));
+    };
+    send(EnvEvent::Listed(machines.clone()));
+    futures_util::future::join_all(machines.into_iter().map(|(id, name)| {
+        let (shared, local) = (&shared, &local);
+        async move {
+            let held = lock(&shared.settings_machines).get(&id).cloned();
+            let answers = match held {
+                Some(client) => still_answers(&*client, PING_TIMEOUT).await,
+                None => false,
+            };
+            let state = if answers {
+                crate::environment_set::State::Online
+            } else {
+                match local.connect_machine(name).await {
+                    Ok(client) => {
+                        lock(&shared.settings_machines).insert(id.clone(), client);
+                        crate::environment_set::State::Online
+                    }
+                    Err(failure) => {
+                        lock(&shared.settings_machines).remove(&id);
+                        crate::environment_set::State::Offline(failure.message)
+                    }
+                }
+            };
+            send(EnvEvent::State { id, state });
+        }
+    }))
+    .await;
+}
+
+/// Perform a settings effect against the linked machine `id`, and hand back what its otd answered
+/// as that machine's. A lost connection there never takes this app offline.
+async fn perform_on_environment<K: Connector>(shared: Arc<Shared<K>>, id: String, effect: Effect) {
+    use crate::settings_environments::Event as EnvEvent;
+    let send = |event| {
+        shared
+            .out
+            .send(Event::Settings(crate::settings::Event::Environments(event)));
+    };
+    let followed = shared.linked.iter().find(|env| env.id == id);
+    let client = match followed {
+        Some(env) => lock(&env.client).clone(),
+        None => lock(&shared.settings_machines).get(&id).cloned(),
+    };
+    let offline = |reason: String| EnvEvent::State {
+        id: id.clone(),
+        state: crate::environment_set::State::Offline(reason),
+    };
+    let Some(client) = client else {
+        send(offline("it does not answer".to_owned()));
+        return;
+    };
+    let (tx, mut answers) = mpsc::unbounded_channel();
+    // Its avatars and pictures are not this daemon's: they stay out of the shared caches.
+    let (avatars, images) = (AvatarCache::default(), AttachmentImages::default());
+    effects::perform(&*client, effect, &Out(tx), &avatars, &images).await;
+    while let Ok(event) = answers.try_recv() {
+        match event {
+            Event::Settings(event) => send(EnvEvent::Of {
+                id: id.clone(),
+                event: Box::new(event),
+            }),
+            Event::Catalog(event) => send(EnvEvent::Catalog {
+                id: id.clone(),
+                event: Box::new(event),
+            }),
+            // A followed environment's own connection says when it is lost and back.
+            Event::Connection(ConnectionEvent::Lost { reason }) if followed.is_none() => {
+                let mut held = lock(&shared.settings_machines);
+                if held.get(&id).is_some_and(|now| Arc::ptr_eq(now, &client)) {
+                    held.remove(&id);
+                    send(offline(reason));
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 /// Follow the readings of the machine that holds `chat` until aborted. A machine that does not
 /// answer, or whose stream ends, is asked again: its readings are cleared meanwhile.
 async fn follow_host<K: Connector>(
@@ -2957,6 +3105,7 @@ async fn run<K: Connector>(
                 client: Mutex::new(None),
             })
             .collect(),
+        settings_machines: Mutex::default(),
         chat_environment: Mutex::default(),
     });
     for at in 0..shared.linked.len() {

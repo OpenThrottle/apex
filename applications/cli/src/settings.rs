@@ -1,8 +1,8 @@
 //! `ot settings get|set|clear|list`: read and change the daemon's scoped settings from a shell
 //! (OT plan 01a239ed), so a headless install can be scripted without a hand-written RPC client.
 //!
-//! Thin clients over `settings.get`, `.set`, `.clear` and `.resolve`. No `--repository` means the
-//! global scope. The daemon validates every value and its refusals are printed as they come.
+//! Thin clients over `settings.get`, `.set`, `.clear` and `.resolve`. No `--project` or
+//! `--repository` means the global scope. The daemon validates every value and its refusals are printed as they come.
 
 use anyhow::Context as _;
 use clap::{Args as ClapArgs, Subcommand};
@@ -22,8 +22,8 @@ pub(crate) enum Action {
     /// `{"git.acme.dev":"gitlab"}`), otherwise as a plain string (`~/code`).
     Set(SetArgs),
     /// Remove a scope's override so the key inherits again.
-    Clear(GetArgs),
-    /// Every key's effective value and where it came from (repository, global or default).
+    Clear(ClearArgs),
+    /// Every key's effective value and where it came from (repository, project, global or default).
     List(ListArgs),
 }
 
@@ -31,6 +31,10 @@ pub(crate) enum Action {
 pub(crate) struct Scope {
     #[command(flatten)]
     at: Where,
+    /// A project (its id or name): the values of its repositories that have none of their own. A
+    /// repository in several projects follows the first by name.
+    #[arg(long, value_name = "NAME|ID", conflicts_with = "repository")]
+    project: Option<String>,
     /// A repository (its id or a path inside one). Default: the global scope.
     #[arg(long, value_name = "PATH|ID")]
     repository: Option<String>,
@@ -58,6 +62,23 @@ pub(crate) struct SetArgs {
     /// The value: JSON when it parses, otherwise a string.
     #[arg(allow_hyphen_values = true)]
     value: String,
+    /// Delete the log files or recordings a shorter `logs.retentionDays` or
+    /// `captures.retentionDays` no longer keeps; without it such a change only says how much it would
+    /// delete.
+    #[arg(long)]
+    yes: bool,
+}
+
+#[derive(Debug, ClapArgs)]
+pub(crate) struct ClearArgs {
+    #[command(flatten)]
+    scope: Scope,
+    /// The setting, spelled as the daemon stores it (`repositories.location`).
+    #[arg(value_parser = parse_key)]
+    key: SettingKey,
+    /// As for `set`: accept what the default no longer keeps being deleted.
+    #[arg(long)]
+    yes: bool,
 }
 
 #[derive(Debug, ClapArgs)]
@@ -91,6 +112,7 @@ const fn source_name(source: SettingSource) -> &'static str {
     match source {
         SettingSource::Default => "default",
         SettingSource::Global => "global",
+        SettingSource::Project => "project",
         SettingSource::Repository => "repository",
     }
 }
@@ -118,14 +140,21 @@ async fn dispatch(action: Action) -> anyhow::Result<()> {
         }
         Action::Set(args) => {
             let (client, scope) = open(&args.scope).await?;
+            let value = parse_value(&args.value);
+            if !args.yes {
+                refuse_deleting(&client, args.key, &value).await?;
+            }
             let entry = client
-                .settings_set(scope, args.key, parse_value(&args.value))
+                .settings_set(scope, args.key, value)
                 .await
                 .map_err(rpc_error)?;
             print_entry(&args.scope, &entry)
         }
         Action::Clear(args) => {
             let (client, scope) = open(&args.scope).await?;
+            if !args.yes {
+                refuse_deleting(&client, args.key, &args.key.default_value()).await?;
+            }
             let entry = client
                 .settings_clear(scope, args.key)
                 .await
@@ -136,11 +165,45 @@ async fn dispatch(action: Action) -> anyhow::Result<()> {
     }
 }
 
+/// Fail, with the amount, when `value` would delete files now: only the retention settings do.
+async fn refuse_deleting(
+    client: &ot_client::Client,
+    key: SettingKey,
+    value: &Value,
+) -> anyhow::Result<()> {
+    if !matches!(
+        key,
+        SettingKey::LogsRetentionDays | SettingKey::CapturesRetentionDays
+    ) {
+        return Ok(());
+    }
+    let preview = client
+        .storage_retention_preview(key, value.clone())
+        .await
+        .map_err(rpc_error)?;
+    anyhow::ensure!(
+        preview.files == 0,
+        "{} = {} deletes {} now ({}); nothing was changed. Run it again with --yes to go ahead",
+        key.as_str(),
+        display(value),
+        if preview.files == 1 {
+            "1 file".to_owned()
+        } else {
+            format!("{} files", preview.files)
+        },
+        crate::doctor::bytes(preview.bytes)
+    );
+    Ok(())
+}
+
 async fn open(scope: &Scope) -> anyhow::Result<(ot_client::Client, SettingsScope)> {
     let client = connect(&scope.at.socket()?).await?;
-    let resolved = match &scope.repository {
-        Some(repo) => SettingsScope::Repository(repository_id(&client, repo).await?),
-        None => SettingsScope::Global,
+    let resolved = match (&scope.repository, &scope.project) {
+        (Some(repo), _) => SettingsScope::Repository(repository_id(&client, repo).await?),
+        (None, Some(project)) => {
+            SettingsScope::Project(crate::project::resolve(&client, project).await?)
+        }
+        (None, None) => SettingsScope::Global,
     };
     Ok((client, resolved))
 }
@@ -152,6 +215,7 @@ fn print_entry(scope: &Scope, entry: &SettingEntry) -> anyhow::Result<()> {
     }
     let whose = match entry.scope {
         SettingsScope::Global => "globally".to_owned(),
+        SettingsScope::Project(id) => format!("for project {id}"),
         SettingsScope::Repository(id) => format!("for repository {id}"),
     };
     let origin = if entry.is_set {
@@ -168,16 +232,17 @@ fn print_entry(scope: &Scope, entry: &SettingEntry) -> anyhow::Result<()> {
 }
 
 async fn list(scope: &Scope) -> anyhow::Result<()> {
-    let client = connect(&scope.at.socket()?).await?;
-    let repository = match &scope.repository {
-        Some(repo) => Some(repository_id(&client, repo).await?),
-        None => None,
+    let (client, at) = open(scope).await?;
+    let (repository, project) = match at {
+        SettingsScope::Global => (None, None),
+        SettingsScope::Project(id) => (None, Some(id)),
+        SettingsScope::Repository(id) => (Some(id), None),
     };
     let mut resolved: Vec<ResolvedSetting> = Vec::with_capacity(SettingKey::ALL.len());
     for key in SettingKey::ALL {
         resolved.push(
             client
-                .settings_resolve(key, repository)
+                .settings_resolve(key, repository, project)
                 .await
                 .map_err(rpc_error)?,
         );

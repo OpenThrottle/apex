@@ -2,9 +2,10 @@
 //! job's lease is lost.
 
 use std::ffi::{OsStr, OsString};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
+use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 use tokio_util::sync::CancellationToken;
 
@@ -60,17 +61,58 @@ pub struct GitOutput {
     pub combined: String,
 }
 
+/// The stdout of a command that succeeded, else [`GitError::Failed`] naming it.
+fn succeeded(args: &[&str], output: GitOutput) -> Result<String, GitError> {
+    if output.success {
+        return Ok(output.stdout);
+    }
+    Err(GitError::Failed(format!(
+        "git {} failed: {}",
+        args.iter()
+            .find(|a| !a.starts_with('-'))
+            .copied()
+            .unwrap_or(""),
+        output.combined.trim()
+    )))
+}
+
 /// The git program to run.
 #[derive(Clone, Debug)]
 pub struct Git {
     program: OsString,
+    worktree_caches: Option<PathBuf>,
+    hooks_off: bool,
 }
 
 impl Git {
     pub fn new(program: impl Into<OsString>) -> Self {
         Self {
             program: program.into(),
+            worktree_caches: None,
+            hooks_off: false,
         }
+    }
+
+    /// The same git, running none of a repository's hooks and no file system monitor: for work
+    /// the user has not asked for yet.
+    #[must_use]
+    pub fn without_hooks(&self) -> Self {
+        Self {
+            hooks_off: true,
+            ..self.clone()
+        }
+    }
+
+    /// Where the pristine checkouts new worktrees are cloned from live, one folder per repository
+    /// (`fast_clone`). Without it every worktree is checked out normally.
+    #[must_use]
+    pub fn with_worktree_caches(mut self, folder: Option<PathBuf>) -> Self {
+        self.worktree_caches = folder;
+        self
+    }
+
+    pub(crate) fn worktree_caches(&self) -> Option<&Path> {
+        self.worktree_caches.as_deref()
     }
 
     /// The git program this runs.
@@ -107,18 +149,7 @@ impl Git {
         env: &[(&str, &OsStr)],
         cancel: &CancellationToken,
     ) -> Result<String, GitError> {
-        let output = self.output_env(dir, args, env, cancel).await?;
-        if !output.success {
-            return Err(GitError::Failed(format!(
-                "git {} failed: {}",
-                args.iter()
-                    .find(|a| !a.starts_with('-'))
-                    .copied()
-                    .unwrap_or(""),
-                output.combined.trim()
-            )));
-        }
-        Ok(output.stdout)
+        succeeded(args, self.output_env(dir, args, env, cancel).await?)
     }
 
     /// [`Self::output`] with extra environment variables.
@@ -129,7 +160,52 @@ impl Git {
         env: &[(&str, &OsStr)],
         cancel: &CancellationToken,
     ) -> Result<GitOutput, GitError> {
+        self.output_with(dir, args, env, None, cancel).await
+    }
+
+    /// [`Self::run`] with `input` on git's stdin.
+    pub async fn run_with_input(
+        &self,
+        dir: &Path,
+        args: &[&str],
+        input: &[u8],
+        cancel: &CancellationToken,
+    ) -> Result<String, GitError> {
+        self.run_env_with_input(dir, args, &[], input, cancel).await
+    }
+
+    /// [`Self::run_with_input`] with extra environment variables.
+    pub(crate) async fn run_env_with_input(
+        &self,
+        dir: &Path,
+        args: &[&str],
+        env: &[(&str, &OsStr)],
+        input: &[u8],
+        cancel: &CancellationToken,
+    ) -> Result<String, GitError> {
+        let output = self
+            .output_with(dir, args, env, Some(input), cancel)
+            .await?;
+        succeeded(args, output)
+    }
+
+    async fn output_with(
+        &self,
+        dir: &Path,
+        args: &[&str],
+        env: &[(&str, &OsStr)],
+        input: Option<&[u8]>,
+        cancel: &CancellationToken,
+    ) -> Result<GitOutput, GitError> {
         let mut command = Command::new(&self.program);
+        if self.hooks_off {
+            command.args([
+                "-c",
+                "core.hooksPath=/dev/null",
+                "-c",
+                "core.fsmonitor=false",
+            ]);
+        }
         command
             .arg("-C")
             .arg(dir)
@@ -140,10 +216,28 @@ impl Git {
             // a status otd runs on a loop's worktree made that loop's own `git add` fail with
             // "index.lock: File exists" (OT plan 01a28c49). Required locks are still taken.
             .env("GIT_OPTIONAL_LOCKS", "0")
-            .stdin(Stdio::null())
+            .stdin(if input.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
             .kill_on_drop(true);
+        let finished = async {
+            let mut child = command.spawn()?;
+            let stdin = child.stdin.take();
+            let write = async {
+                if let (Some(mut stdin), Some(input)) = (stdin, input) {
+                    // A git that stops reading early says why itself.
+                    let _ = stdin.write_all(input).await;
+                }
+            };
+            let ((), output) = tokio::join!(write, child.wait_with_output());
+            output
+        };
         let output = tokio::select! {
-            output = command.output() => output.map_err(|source| GitError::Spawn {
+            output = finished => output.map_err(|source| GitError::Spawn {
                 program: self.program.to_string_lossy().into_owned(),
                 source,
             })?,

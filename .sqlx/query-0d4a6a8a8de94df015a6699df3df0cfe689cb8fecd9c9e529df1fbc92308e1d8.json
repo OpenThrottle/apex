@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT repository_id, project_id FROM worktree_settings\n             WHERE (repository_id IS NOT NULL OR project_id IS NOT NULL)\n               AND (location IS NOT NULL OR start_from_remote IS NOT NULL\n                    OR submodules IS NOT NULL OR sparse_patterns_path IS NOT NULL\n                    OR fast_clone IS NOT NULL OR prepare_while_typing IS NOT NULL\n                    OR branch_naming IS NOT NULL\n                    OR branch_prefix IS NOT NULL OR branch_instructions IS NOT NULL\n                    OR delete_with_deleted IS NOT NULL\n                    OR delete_merged IS NOT NULL OR inactive_days IS NOT NULL\n                    OR delete_merged_branches IS NOT NULL OR dry_run IS NOT NULL)",
+  "describe": {
+    "columns": [
+      {
+        "name": "repository_id",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "worktree_settings",
+            "name": "repository_id"
+          }
+        }
+      },
+      {
+        "name": "project_id",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "worktree_settings",
+            "name": "project_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      true,
+      true
+    ]
+  },
+  "hash": "0d4a6a8a8de94df015a6699df3df0cfe689cb8fecd9c9e529df1fbc92308e1d8"
+}

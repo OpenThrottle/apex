@@ -105,7 +105,7 @@ impl App {
                     .issues
                     .repository_id()
                     .map_or(SettingsScope::Global, SettingsScope::Repository);
-                self.settings.show_issue_scope(scope);
+                self.settings.show_scope(scope);
                 self.open_settings_page(SettingsPage::Issues)
             }
             IssuesInput::OpenRepository => {

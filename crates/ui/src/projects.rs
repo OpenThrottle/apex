@@ -5,14 +5,15 @@ use dioxus::prelude::*;
 use ot_app_core::{
     AddAction, AddRepositoryInput, AvatarState, Intent, LoopsInput, ProjectDetailInput,
     ProjectDetailView, ProjectEditorView, ProjectGroupView, ProjectOpenWorkView,
-    ProjectPlanGroupView, ProjectPlanRowView, ProjectRowView, ProjectSetupStepKind,
-    ProjectSetupStepView, ProjectSetupView, ProjectTab, ProjectsInput, ProjectsTab, ProjectsView,
-    StepDirection, UnderlineTabView,
+    ProjectPlanGroupView, ProjectPlanRowView, ProjectRowView, ProjectSettingsView,
+    ProjectSetupStepKind, ProjectSetupStepView, ProjectSetupView, ProjectTab, ProjectsInput,
+    ProjectsTab, ProjectsView, StepDirection, UnderlineTabView,
 };
 
 use crate::avatar;
 use crate::badge::{Badge, BadgeSize};
-use crate::chat_list::{ChoiceButton, ScopedChatList};
+use crate::chat_list::{ChoiceButton, ICON_PIN, ScopedChatList};
+use crate::commander::platform_keys;
 use crate::common::{
     ActionButton, Dot, Empty, Icon, KeyHints, Modal, Progress, now_ms, relative_time, seed, send,
     tone,
@@ -148,7 +149,7 @@ pub fn ProjectsScreen(view: ProjectsView) -> Element {
                 }
             }
             KeyHints {
-                hints: view.key_hints.iter().map(|h| (h.keys.clone(), h.label.clone())).collect::<Vec<_>>(),
+                hints: view.key_hints.iter().map(|h| (platform_keys(&h.keys), h.label.clone())).collect::<Vec<_>>(),
                 end: None,
             }
             if let Some(add) = &view.add {
@@ -199,10 +200,19 @@ fn ProjectRow(row: ProjectRowView, open_work: bool, updated: bool) -> Element {
             r#type: "button",
             class: "{class}",
             "data-tab": tab_attr(&Intent::OpenProject { project_id: id.clone() }),
+            // ⇧⌘P pins the row with the keyboard or the pointer on it (`shortcuts.rs`).
+            "data-project": row.archived_label.is_none().then(|| row.id.clone()),
             onclick: move |_| send(Intent::OpenProject { project_id: id.clone() }),
             Badge { badge: row.badge.clone(), size: BadgeSize::Medium }
             span { class: "pg-row-main",
                 span { class: "pg-row-name", "{row.name}" }
+                if row.pinned {
+                    Icon { d: ICON_PIN, class: "project-pin", filled: true }
+                    span { class: "visually-hidden", "Pinned" }
+                }
+                if let Some(archived) = &row.archived_label {
+                    span { class: "tag", "{archived}" }
+                }
                 if let Some(description) = &row.description {
                     span { class: "proj-row-desc", "{description}" }
                 }
@@ -269,6 +279,13 @@ pub fn ProjectDetailScreen(view: ProjectDetailView) -> Element {
                         div { class: "pg-hero-text",
                             div { class: "pg-title-row",
                                 h2 { class: "h2", "{view.name}" }
+                                if view.pinned {
+                                    Icon { d: ICON_PIN, class: "project-pin", filled: true }
+                                    span { class: "visually-hidden", "Pinned" }
+                                }
+                                if let Some(archived) = &view.archived_label {
+                                    span { class: "tag", "{archived}" }
+                                }
                                 if let Some(setup) = &view.setup {
                                     span { class: "pg-chip", "{setup.label}" }
                                 }
@@ -348,11 +365,33 @@ pub fn ProjectDetailScreen(view: ProjectDetailView) -> Element {
                 ProjectRail { view: view.clone() }
             }
             KeyHints {
-                hints: view.key_hints.iter().map(|h| (h.keys.clone(), h.label.clone())).collect::<Vec<_>>(),
+                hints: view.key_hints.iter().map(|h| (platform_keys(&h.keys), h.label.clone())).collect::<Vec<_>>(),
                 end: None,
             }
             if let Some(context) = &view.context {
                 ContextDialogs { view: context.clone() }
+            }
+            if let Some(confirm) = &view.archive_confirm {
+                Modal {
+                    title: confirm.title.clone(),
+                    small: true,
+                    onclose: move |()| page_input(ProjectDetailInput::CancelArchive),
+                    footer: rsx! {
+                        span { class: "spacer" }
+                        button {
+                            class: "btn",
+                            onclick: move |_| page_input(ProjectDetailInput::CancelArchive),
+                            "Cancel"
+                        }
+                        button {
+                            class: "btn primary project-archive",
+                            onclick: move |_| page_input(ProjectDetailInput::Archive),
+                            "{confirm.confirm_label}"
+                        }
+                    },
+                    p { class: "para", "{confirm.message}" }
+                    p { class: "para", "{confirm.schedules}" }
+                }
             }
             if let Some(confirm) = &view.delete_confirm {
                 Modal {
@@ -626,7 +665,33 @@ fn SetupStep(at: usize, step: ProjectSetupStepView, view: ProjectDetailView) -> 
     }
 }
 
-/// The right rail: Repositories, Folders and Properties.
+/// The rail's Settings block: the settings held on the project (Edit changes them), and the link
+/// to the Settings pages on this project.
+#[component]
+fn ProjectSettings(project_id: String, view: ProjectSettingsView) -> Element {
+    rsx! {
+        section { class: "pg-rail-sec", aria_label: "{view.heading}",
+            div { class: "pg-rail-head",
+                h2 { "{view.heading}" }
+                button {
+                    r#type: "button",
+                    class: "link pg-rail-settings",
+                    "data-tip": "{view.note}",
+                    onclick: move |_| send(Intent::OpenProjectSettings { project_id: project_id.clone() }),
+                    "{view.link_label}"
+                }
+            }
+            for setting in [&view.title_style, &view.commit_instructions] {
+                div { key: "{setting.label}",
+                    div { "{setting.label}" }
+                    div { class: if setting.is_set { "pg-rail-sub" } else { "pg-muted pg-rail-sub" }, "{setting.value}" }
+                }
+            }
+        }
+    }
+}
+
+/// The right rail: Repositories, Folders, Settings and Properties.
 #[component]
 fn ProjectRail(view: ProjectDetailView) -> Element {
     let mut link_choice = use_signal(String::new);
@@ -718,6 +783,9 @@ fn ProjectRail(view: ProjectDetailView) -> Element {
                 }
             }
             ProjectFolders { view: view.folders.clone() }
+            if let Some(settings) = &view.settings {
+                ProjectSettings { project_id: view.project_id.clone(), view: settings.clone() }
+            }
             Properties { title: "Properties", rows: view.properties.clone() }
         }
     }

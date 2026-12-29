@@ -7,12 +7,14 @@
 use dioxus::prelude::*;
 use ot_app_core::{
     ForgeChoiceView, ForgeCredentialView, ForgeKindView, ForgeRowView, HostMappingsView, Intent,
-    SourceControlCredential, SourceControlInput, SourceControlRowInfo, SourceControlSourceKind,
-    SourceControlTextView, SourceControlToggleView, SourceControlView, Tone, VcsRowView,
+    SourceControlCredential, SourceControlInput, SourceControlRowInfo, SourceControlTextView,
+    SourceControlToggleView, SourceControlView, Tone, VcsRowView,
 };
 
 use crate::common::{Banner, Dot, Pill, send};
-use crate::settings_rows::{Chevron, RowButton, ScopeBar, SettingsSection};
+use crate::scope_bar::{ScopeBar, mixed};
+use crate::setting_layers::LayersButton;
+use crate::settings_rows::{Chevron, RowButton, SettingsSection, click_mixed};
 
 fn input(input: SourceControlInput) {
     send(Intent::SourceControl { input });
@@ -34,8 +36,8 @@ pub fn SourceControlSection(view: SourceControlView) -> Element {
                 enabled: view.scope_enabled,
                 status: view.scope_status.clone(),
                 reset_label: view.scope_reset_label.clone(),
+                reset_note: view.scope_reset_note.clone(),
                 can_reset: view.scope_can_reset,
-                onchange: |repository_id| input(SourceControlInput::ScopeChanged { repository_id }),
                 onreset: |()| input(SourceControlInput::ResetScope),
             }
             if let Some(reason) = &view.disabled_reason {
@@ -93,6 +95,13 @@ pub fn SourceControlSection(view: SourceControlView) -> Element {
                         ForgeKindRow { view: kind.clone(), locked }
                     }
                 }
+                SettingsSection { title: view.default_branch_heading.clone(),
+                    ToggleRow {
+                        view: view.auto_pull.clone(),
+                        locked,
+                        onchange: |on| input(SourceControlInput::AutoPullToggled { on }),
+                    }
+                }
                 HostMappingsCard { view: view.host_mappings.clone(), locked }
             }
         }
@@ -114,7 +123,10 @@ pub(crate) fn Row(
     rsx! {
         div { class: "{class}", "data-key": "{info.key}",
             div { class: "ws-row-text",
-                div { class: "ws-row-title", "{info.label}" }
+                div { class: "ws-title-line",
+                    div { class: "ws-row-title", "{info.label}" }
+                    LayersButton { setting: info.key.clone(), label: info.label.clone() }
+                }
                 if !info.description.is_empty() {
                     div { class: "ws-row-desc", "{info.description}" }
                 }
@@ -128,14 +140,14 @@ pub(crate) fn Row(
     }
 }
 
-/// "Inherited from All repositories" and its Reset button.
+/// "From project Apex", or "Set for this project" with its Inherit button.
 #[component]
 fn SourceLine(
     info: SourceControlRowInfo,
     locked: bool,
     #[props(default)] onreset: Option<EventHandler<()>>,
 ) -> Element {
-    let shown = info.source != SourceControlSourceKind::Default || info.can_reset;
+    let shown = !info.source_label.is_empty() || info.can_reset;
     let key = info.key.clone();
     rsx! {
         if shown {
@@ -163,15 +175,22 @@ fn SourceLine(
 #[component]
 fn ToggleRow(view: SourceControlToggleView, locked: bool, onchange: EventHandler<bool>) -> Element {
     let off = locked || !view.info.enabled;
+    let mixed = mixed(&view.info.key).is_some();
     rsx! {
         Row { info: view.info.clone(), locked,
             input {
                 r#type: "checkbox",
                 role: "switch",
-                class: "ws-switch",
-                checked: view.on,
+                class: if mixed { "ws-switch mixed" } else { "ws-switch" },
+                checked: view.on && !mixed,
+                aria_checked: if mixed { "mixed" } else if view.on { "true" } else { "false" },
                 aria_label: "{view.info.label}",
                 disabled: off,
+                onclick: move |event| {
+                    if click_mixed(&event, mixed) {
+                        onchange.call(true);
+                    }
+                },
                 onchange: move |event| onchange.call(event.checked()),
             }
         }
@@ -186,10 +205,14 @@ pub(crate) fn TextRow(
     locked: bool,
     oncommit: EventHandler<String>,
 ) -> Element {
-    let shown = view
-        .rejected_value
-        .clone()
-        .unwrap_or_else(|| view.value.clone());
+    let mixed = mixed(&view.info.key);
+    let is_mixed = mixed.is_some();
+    let shown = match (&view.rejected_value, &mixed) {
+        (Some(rejected), _) => rejected.clone(),
+        (None, Some(_)) => String::new(),
+        (None, None) => view.value.clone(),
+    };
+    let placeholder = mixed.unwrap_or_else(|| view.placeholder.clone());
     let mut draft = use_signal(|| shown.clone());
     let mut base = use_signal(|| shown.clone());
     use_effect(use_reactive!(|shown| {
@@ -201,6 +224,11 @@ pub(crate) fn TextRow(
         if text != *base.peek() {
             base.set(text.clone());
             oncommit.call(text);
+            if is_mixed {
+                // Mixed until every machine has answered.
+                draft.set(String::new());
+                base.set(String::new());
+            }
         }
     };
     rsx! {
@@ -209,7 +237,7 @@ pub(crate) fn TextRow(
                 r#type: "text",
                 class: "field ws-input",
                 value: "{draft}",
-                placeholder: "{view.placeholder}",
+                placeholder: "{placeholder}",
                 spellcheck: false,
                 autocomplete: "off",
                 aria_label: "{view.info.label}",
@@ -336,6 +364,8 @@ fn ForgeRow(forge: ForgeRowView, locked: bool) -> Element {
     let name = forge.forge.clone();
     let toggle_off = locked || !forge.enabled.info.enabled;
     let info = &forge.enabled.info;
+    let mixed = mixed(&info.key).is_some();
+    let clicked = forge.forge.clone();
     rsx! {
         div { class: "sc-forge",
             div { class: "ws-row sc-forge-head",
@@ -354,6 +384,7 @@ fn ForgeRow(forge: ForgeRowView, locked: bool) -> Element {
                         if let Some(cli) = &forge.cli_label {
                             span { class: "mono muted", "{cli}" }
                         }
+                        LayersButton { setting: info.key.clone(), label: forge.name.clone() }
                     }
                     div { class: "sc-status-line",
                         Dot { tone: forge.tone, active: false }
@@ -364,10 +395,19 @@ fn ForgeRow(forge: ForgeRowView, locked: bool) -> Element {
                     input {
                         r#type: "checkbox",
                         role: "switch",
-                        class: "ws-switch",
-                        checked: forge.enabled.on,
+                        class: if mixed { "ws-switch mixed" } else { "ws-switch" },
+                        checked: forge.enabled.on && !mixed,
+                        aria_checked: if mixed { "mixed" } else if forge.enabled.on { "true" } else { "false" },
                         aria_label: "{forge.name}",
                         disabled: toggle_off,
+                        onclick: move |event| {
+                            if click_mixed(&event, mixed) {
+                                input(SourceControlInput::ForgeToggled {
+                                    forge: clicked.clone(),
+                                    on: true,
+                                });
+                            }
+                        },
                         onchange: move |event| {
                             input(SourceControlInput::ForgeToggled {
                                 forge: name.clone(),
@@ -485,7 +525,11 @@ fn HostMappingsCard(view: HostMappingsView, locked: bool) -> Element {
     let trimmed = host().trim().to_owned();
     let can_add = !off && !trimmed.is_empty() && !forge().is_empty();
     rsx! {
-        SettingsSection { title: view.info.label.clone(),
+        SettingsSection {
+            title: view.info.label.clone(),
+            action: rsx! {
+                LayersButton { setting: view.info.key.clone(), label: view.info.label.clone() }
+            },
             if view.rows.is_empty() {
                 div { class: "ws-note", "{view.empty_message}" }
             }
@@ -613,6 +657,9 @@ fn ReadOnlyList(view: SourceControlView) -> Element {
                         .map_or_else(|| kind.detect_label.clone(), |option| option.label.clone()),
                 }
             }
+        }
+        SettingsSection { title: view.default_branch_heading.clone(),
+            Line { title: view.auto_pull.info.label.clone(), value: on_off(view.auto_pull.on).to_owned() }
         }
         SettingsSection { title: view.host_mappings.info.label.clone(),
             if view.host_mappings.rows.is_empty() {

@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT id AS \"id!\", payload AS \"payload!\", at AS \"at!\" FROM events\n               WHERE kind LIKE 'worktree.%'\n                 AND (?1 IS NULL OR json_extract(payload, '$.repositoryId') = ?1)\n                 AND (?2 IS NULL OR id < ?2)\n               ORDER BY id DESC LIMIT ?3",
+  "query": "SELECT id AS \"id!\", payload AS \"payload!\", at AS \"at!\" FROM events\n               WHERE kind LIKE 'worktree.%'\n                 AND (?1 IS NULL OR json_extract(payload, '$.repositoryId')\n                      IN (SELECT value FROM json_each(?1)))\n                 AND (?2 IS NULL OR id < ?2)\n               ORDER BY id DESC LIMIT ?3",
   "describe": {
     "columns": [
       {
@@ -46,5 +46,5 @@
       false
     ]
   },
-  "hash": "cf8b5ddaf045b60df609a624d05a8fe44217b3b8342dc03f40ca3e9de9adb988"
+  "hash": "550ed8e20590856094cb3abf2ce9ae01353cd62bb59f96e1b8c4f2a07d7e9360"
 }

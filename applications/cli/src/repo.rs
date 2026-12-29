@@ -543,7 +543,9 @@ fn repositories_folder_line(resolved: &ResolvedSetting) -> String {
     let folder = resolved.value.as_str().unwrap_or("(unreadable)");
     let whence = match resolved.source {
         SettingSource::Default => "the default",
-        SettingSource::Global | SettingSource::Repository => "from your settings",
+        SettingSource::Global | SettingSource::Project | SettingSource::Repository => {
+            "from your settings"
+        }
     };
     format!(
         "Repositories folder: {folder} ({whence}; change it with `ot settings set {} <dir>`)",
@@ -559,7 +561,7 @@ async fn announce_repositories_folder(client: &Client, quiet: bool) -> Option<St
         return None;
     }
     let resolved = client
-        .settings_resolve(SettingKey::RepositoriesLocation, None)
+        .settings_resolve(SettingKey::RepositoriesLocation, None, None)
         .await
         .ok()?;
     eprintln!("{}", repositories_folder_line(&resolved));
@@ -936,6 +938,7 @@ mod tests {
             key: SettingKey::RepositoriesLocation,
             value: serde_json::json!("~/.openthrottle/repositories"),
             source: SettingSource::Default,
+            project_id: None,
         };
         assert_eq!(
             repositories_folder_line(&default),
@@ -945,6 +948,7 @@ mod tests {
         let set = ResolvedSetting {
             value: serde_json::json!("~/code"),
             source: SettingSource::Global,
+            project_id: None,
             ..default
         };
         assert!(

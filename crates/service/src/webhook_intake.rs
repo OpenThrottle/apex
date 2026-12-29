@@ -152,6 +152,12 @@ impl Service {
                 .await;
         }
 
+        if let Some(why) = self.schedule_agent_refusal(&schedule).await? {
+            return self
+                .refuse_delivery(&schedule, record, DeliveryOutcome::Filtered, why)
+                .await;
+        }
+
         let fired = if schedule.draft.command().is_some() {
             let token = self.mcp.secrets.get(&token_ref(schedule.id)).ok().flatten();
             let call = WebhookCall::new(

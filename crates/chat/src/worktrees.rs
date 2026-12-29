@@ -4,7 +4,7 @@
 //!
 //! A turn that carries a worktree request (`chat_turns.worktree`) gets a new git worktree per
 //! selected repository when it starts, before the agent runs: from `origin/<default branch>`
-//! after a fetch, from a named branch of `origin` (`origin/<branch>`, also fetched first: a
+//! after a fetch (or the local default branch, while Start from remote is off), from a named branch of `origin` (`origin/<branch>`, also fetched first: a
 //! prompt link's pull request, plan 01a29e9e), or from a named local branch. Each is registered as a `worktree` checkout and
 //! written into the turn's (and its chat's) targets, in selection order.
 //!
@@ -13,8 +13,9 @@
 //! one thread folder, `<root>/<thread slug>/<repo name>/`, recorded on the chat and used as the
 //! agent's working directory:
 //!
-//! - The branch is the request's branch, named once (the first selected repository's settings do
-//!   not change it; chats name branches in the service, not from `worktree_settings`). If any
+//! - The branch is the request's branch, named once: what the user typed, else what the first
+//!   selected repository's branch naming settings give (the static name in the service, a
+//!   generated one in the runner). If any
 //!   selected repository already has it, as a local branch or checked out in a worktree, the
 //!   whole set moves to the first `-2`, `-3`... free in every repository.
 //! - The root is the first selected repository's effective worktree location (the runner's root
@@ -38,6 +39,9 @@
 //! ([`set_up_reused_worktrees`]). Without approval the worktree is kept and the turn gets a
 //! notice. A command that fails is the error, with its output; a worktree this call made is
 //! rolled back, one that was already there stays.
+//!
+//! **Prepared worktrees** (OT plan 01a2bf4f, decision 13): one made while the message was typed
+//! ([`crate::prepared`]) is moved into place instead, and registered before its setup runs.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -50,15 +54,17 @@ use ot_git::custom_worktree::{
     remove_with_custom, tear_down, verify_worktree,
 };
 use ot_git::{
-    Git, GitError, Placement, base_ref, delete_branch, prepare, resolves, slug, submodule_paths,
-    valid_branch, worktree_turn,
+    Git, GitError, Placement, Sparse, base_ref, delete_branch, init_submodules, lock_repository,
+    prepare, resolves, slug, submodule_paths, valid_branch, worktree_turn,
 };
 use ot_store::domain::{
     ChatTurnId, Checkout, CheckoutId, CheckoutKind, NewCheckout, Repository, RepositoryId,
-    ScheduleRunId, WorktreeCommandKind, WorktreeRequest,
+    ScheduleRunId, WorktreeCommandKind, WorktreeRepository, WorktreeRequest,
 };
 use ot_store::{Store, StoreError};
 use tokio_util::sync::CancellationToken;
+
+use crate::prepared::{PreparedRepo, Recipe};
 
 /// The remote a new worktree's base comes from.
 const REMOTE: &str = "origin";
@@ -155,9 +161,12 @@ pub struct ThreadWorktrees {
 #[derive(Clone, Copy, Debug)]
 pub struct RepoWorktree<'a> {
     pub repository: &'a Repository,
+    /// The built-in worktree settings the repository's own resolve against.
+    pub defaults: &'a WorktreeSettings,
     /// The repository's primary checkout, where `git worktree add` runs.
     pub primary: &'a Path,
-    /// The branch or ref to start from; `None` is `origin/<default branch>`, fetched first.
+    /// The branch or ref to start from; `None` is the default branch: `origin/<default branch>`,
+    /// fetched first, or the local one while Start from remote is off.
     pub base: Option<&'a str>,
     /// The new branch; the caller has made sure no selected repository has it.
     pub branch: &'a str,
@@ -165,6 +174,9 @@ pub struct RepoWorktree<'a> {
     pub root: &'a Path,
     /// The worktree's folder name under `root`.
     pub folder: &'a str,
+    /// One made for this repository while the message was typed, to take over if it still is
+    /// what would be made here.
+    pub prepared: Option<&'a PreparedRepo>,
 }
 
 /// A worktree [`create_repo_worktree`] made.
@@ -184,8 +196,9 @@ pub struct MadeWorktree {
 /// Make one repository's worktree and register it as a managed `worktree` checkout.
 ///
 /// The base is the given branch or ref (a local branch, or its `origin/` copy), or with none the
-/// repository's default branch from `origin`, fetched first: a failed fetch is logged and the
-/// last-fetched ref is used. Nothing is written to a turn or chat here. On a failure after the
+/// repository's default branch: from `origin`, fetched first (a failed fetch is logged and the
+/// last-fetched ref is used), or the local one while Start from remote is off. The worktree holds
+/// what the sparse checkout setting says and gets its submodules as set, before the setup list. Nothing is written to a turn or chat here. On a failure after the
 /// worktree was made, it is removed again (and the branch, if this call created it).
 ///
 /// The repository's own approved `create` command, if it has one, makes the worktree instead of
@@ -210,28 +223,30 @@ pub async fn create_repo_worktree_with(
 ) -> Result<MadeWorktree, WorktreeError> {
     let RepoWorktree {
         repository,
+        defaults,
         primary,
         base,
         branch,
         root,
         folder,
+        prepared,
     } = spec;
     if !valid_branch(git, primary, branch, cancel).await? {
         return Err(WorktreeError::Failed(format!(
             "{branch:?} is not a valid branch name"
         )));
     }
-    let base = resolve_base(git, repository, primary, base, cancel).await?;
+    let settings = store
+        .resolve_worktree_settings(Some(repository.id), defaults)
+        .await?
+        .settings;
     let existed = resolves(git, primary, &format!("refs/heads/{branch}"), cancel).await;
 
     // The file is read from the primary checkout now, and a command runs only when an approval
     // holds the hash of exactly the text just read.
     let config = read_config(primary);
-    let mut notices: Vec<Notice> = config
-        .warnings
-        .iter()
-        .map(|warning| Notice::text(format!("{}: {warning}", repository.name)))
-        .collect();
+    let named = |line: &String| Notice::text(format!("{}: {line}", repository.name));
+    let mut notices: Vec<Notice> = config.warnings.iter().map(named).collect();
     let approved = store
         .worktree_command_approved_hash(repository.id, WorktreeCommandKind::Create)
         .await?;
@@ -250,8 +265,37 @@ pub async fn create_repo_worktree_with(
         Decision::Absent => None,
     };
 
-    let (path, created, custom_made) = match custom {
-        Some(command) => {
+    let taken = match prepared {
+        // The repository's own command makes its worktrees, approved since this one was made.
+        Some(ready) if custom.is_none() && !existed => {
+            let now = Recipe::new(repository, primary, base, &settings);
+            ready
+                .take_over(store, git, &now, (&root.join(folder), branch), cancel)
+                .await?
+        }
+        _ => None,
+    };
+    let base = match &taken {
+        Some(_) => String::new(),
+        None => {
+            resolve_base(
+                git,
+                repository,
+                primary,
+                base,
+                settings.start_from_remote,
+                cancel,
+            )
+            .await?
+        }
+    };
+
+    let (path, created, custom_made) = match (taken, custom) {
+        (Some(taken), _) => {
+            notices.extend(taken.iter().map(named));
+            (root.join(folder), true, false)
+        }
+        (None, Some(command)) => {
             let (path, created) = custom_create(
                 git,
                 runner,
@@ -263,6 +307,9 @@ pub async fn create_repo_worktree_with(
                     existing: None,
                     branch,
                     base: &base,
+                    // The repository's own command decides what its worktrees hold.
+                    sparse: Sparse::Off,
+                    fast_clone: None,
                 },
                 existed,
                 cancel,
@@ -270,8 +317,11 @@ pub async fn create_repo_worktree_with(
             .await?;
             (path, created, true)
         }
-        None => {
-            let (path, created) = prepare(
+        (None, None) => {
+            // Two threads starting at once, or a loop beside one, take turns at the repository's
+            // configuration.
+            let _locked = lock_repository(primary, cancel).await?;
+            let made = prepare(
                 git,
                 Placement {
                     primary,
@@ -280,40 +330,34 @@ pub async fn create_repo_worktree_with(
                     existing: None,
                     branch,
                     base: &base,
+                    sparse: sparse_of(&settings),
+                    fast_clone: settings.fast_clone.then_some(repository.id),
                 },
                 cancel,
             )
             .await?;
-            (path, created, false)
+            notices.extend(made.notices.iter().map(named));
+            (made.path, made.created, false)
         }
     };
     let branch_created = created && !existed;
-    match run_setup(store, runner, repository, primary, &path, branch, cancel).await {
-        Ok(more) => {
-            // A file that cannot be read at all warns the same from both checkouts.
-            for notice in more {
-                if !notices.contains(&notice) {
-                    notices.push(notice);
-                }
-            }
+    let undo = async || {
+        if created {
+            undo_made(
+                store,
+                git,
+                runner,
+                repository.id,
+                &path,
+                primary,
+                branch,
+                branch_created,
+            )
+            .await;
         }
-        Err(err) => {
-            if created {
-                undo_made(
-                    store,
-                    git,
-                    runner,
-                    repository.id,
-                    &path,
-                    primary,
-                    branch,
-                    branch_created,
-                )
-                .await;
-            }
-            return Err(err);
-        }
-    }
+    };
+    // Before the setup list, which can take minutes: an otd that stops meanwhile still knows the
+    // worktree is its own.
     let registered = store
         .register_checkout(NewCheckout {
             repository_id: repository.id,
@@ -326,34 +370,51 @@ pub async fn create_repo_worktree_with(
             managed: true,
         })
         .await;
-    match registered {
-        Ok(checkout) => Ok(MadeWorktree {
-            checkout,
-            primary: primary.to_path_buf(),
-            branch_created,
-            custom: custom_made,
-            notices,
-        }),
+    let checkout = match registered {
+        Ok(checkout) => checkout,
         Err(err) => {
-            if created {
-                undo_made(
-                    store,
-                    git,
-                    runner,
-                    repository.id,
-                    &path,
-                    primary,
-                    branch,
-                    branch_created,
-                )
-                .await;
+            undo().await;
+            return Err(err.into());
+        }
+    };
+    let set_up = async {
+        // A folder that was already a worktree on the branch keeps what it has.
+        let submodules = if created {
+            init_submodules(git, &path, settings.submodules, cancel).await?
+        } else {
+            None
+        };
+        let more = run_setup(store, runner, repository, primary, &path, branch, cancel).await?;
+        Ok::<_, WorktreeError>((submodules, more))
+    };
+    match set_up.await {
+        Ok((submodules, more)) => {
+            notices.extend(submodules.iter().map(named));
+            // A file that cannot be read at all warns the same from both checkouts.
+            for notice in more {
+                if !notices.contains(&notice) {
+                    notices.push(notice);
+                }
             }
-            Err(err.into())
+        }
+        Err(err) => {
+            undo().await;
+            if created && let Err(err) = store.deregister_checkout(&checkout.path).await {
+                tracing::warn!(%err, path = %checkout.path, "could not deregister a checkout while rolling back");
+            }
+            return Err(err);
         }
     }
+    Ok(MadeWorktree {
+        checkout,
+        primary: primary.to_path_buf(),
+        branch_created,
+        custom: custom_made,
+        notices,
+    })
 }
 
-/// [`undo_git`] for a worktree that has no checkout row yet.
+/// [`undo_git`] for a worktree [`create_repo_worktree`] is still making.
 #[allow(clippy::too_many_arguments)]
 async fn undo_made(
     store: &Store,
@@ -546,12 +607,21 @@ async fn take_back_failed_create(
     }
 }
 
+/// Which files the settings say a new worktree holds.
+pub(crate) fn sparse_of(settings: &WorktreeSettings) -> Sparse<'_> {
+    match settings.sparse_patterns_path.as_str() {
+        "" => Sparse::Off,
+        file => Sparse::File(file),
+    }
+}
+
 /// The ref a new worktree starts from.
-async fn resolve_base(
+pub(crate) async fn resolve_base(
     git: &Git,
     repository: &Repository,
     primary: &Path,
     base: Option<&str>,
+    start_from_remote: bool,
     cancel: &CancellationToken,
 ) -> Result<String, WorktreeError> {
     if let Some(named) = base.map(str::trim).filter(|b| !b.is_empty()) {
@@ -583,6 +653,9 @@ async fn resolve_base(
         return Err(WorktreeError::Failed(format!(
             "{default:?} is not a branch name"
         )));
+    }
+    if !start_from_remote {
+        return Ok(base_ref(git, primary, Some(&default), REMOTE, false, cancel).await?);
     }
     fetch_remote_branch(git, repository, primary, &default, cancel).await?;
     let remote_ref = format!("{REMOTE}/{default}");
@@ -759,20 +832,20 @@ async fn roll_back(
 }
 
 /// A repository of the request, found in the store.
-struct Selected {
-    repository: Repository,
-    primary: PathBuf,
-    base: Option<String>,
+pub(crate) struct Selected {
+    pub(crate) repository: Repository,
+    pub(crate) primary: PathBuf,
+    pub(crate) base: Option<String>,
 }
 
-async fn select(
+pub(crate) async fn select(
     store: &Store,
     git: &Git,
-    request: &WorktreeRequest,
+    wanted: Vec<WorktreeRepository>,
     cancel: &CancellationToken,
 ) -> Result<Vec<Selected>, WorktreeError> {
     let mut selected = Vec::new();
-    for wanted in request.repositories() {
+    for wanted in wanted {
         let repository = store
             .get_repository(wanted.repository_id)
             .await?
@@ -912,7 +985,7 @@ pub(crate) fn folder_name(name: &str) -> String {
 }
 
 /// One folder name per repository, equal names told apart with `-2`, `-3`...
-fn repo_folders(selected: &[Selected]) -> Vec<String> {
+pub(crate) fn repo_folders(selected: &[Selected]) -> Vec<String> {
     let mut used: Vec<String> = Vec::new();
     selected
         .iter()
@@ -947,8 +1020,8 @@ enum Owner {
 
 /// Create the worktrees `request` asks for under `root`, register them, and record them as the
 /// turn's targets (and its chat's, with the thread folder, and on the turn's schedule run).
-/// See the module docs for the rules. `defaults` are the built-in worktree settings the first
-/// repository's location resolves against.
+/// See the module docs for the rules. `defaults` are the built-in worktree settings each
+/// repository's own resolve against.
 pub async fn create_turn_worktrees(
     store: &Store,
     git: &Git,
@@ -959,7 +1032,24 @@ pub async fn create_turn_worktrees(
     cancel: &CancellationToken,
 ) -> Result<ThreadWorktrees, WorktreeError> {
     let owner = Owner::Turn(turn_id);
-    create_worktrees(store, git, root, defaults, owner, request, cancel).await
+    create_worktrees(store, git, root, defaults, owner, request, &[], cancel).await
+}
+
+/// [`create_turn_worktrees`], taking over those of `prepared` that are still what the request
+/// asks for (OT plan 01a2bf4f, decision 13) instead of making them.
+#[allow(clippy::too_many_arguments)]
+pub async fn create_turn_worktrees_from(
+    store: &Store,
+    git: &Git,
+    root: &Path,
+    defaults: &WorktreeSettings,
+    turn_id: ChatTurnId,
+    request: &WorktreeRequest,
+    prepared: &[PreparedRepo],
+    cancel: &CancellationToken,
+) -> Result<ThreadWorktrees, WorktreeError> {
+    let owner = Owner::Turn(turn_id);
+    create_worktrees(store, git, root, defaults, owner, request, prepared, cancel).await
 }
 
 /// [`create_turn_worktrees`] for a scheduled command run, which has no turn: the first worktree is
@@ -974,9 +1064,10 @@ pub async fn create_command_worktrees(
     cancel: &CancellationToken,
 ) -> Result<ThreadWorktrees, WorktreeError> {
     let owner = Owner::Command(run_id);
-    create_worktrees(store, git, root, defaults, owner, request, cancel).await
+    create_worktrees(store, git, root, defaults, owner, request, &[], cancel).await
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn create_worktrees(
     store: &Store,
     git: &Git,
@@ -984,9 +1075,10 @@ async fn create_worktrees(
     defaults: &WorktreeSettings,
     owner: Owner,
     request: &WorktreeRequest,
+    prepared: &[PreparedRepo],
     cancel: &CancellationToken,
 ) -> Result<ThreadWorktrees, WorktreeError> {
-    let selected = select(store, git, request, cancel).await?;
+    let selected = select(store, git, request.repositories(), cancel).await?;
     let Some(first) = selected.first() else {
         return Err(WorktreeError::Failed(
             "the request names no repository".to_owned(),
@@ -1027,11 +1119,15 @@ async fn create_worktrees(
             &runner,
             RepoWorktree {
                 repository: &one.repository,
+                defaults,
                 primary: &one.primary,
                 base: one.base.as_deref(),
                 branch: &branch,
                 root: &spec_root,
                 folder: &folder,
+                prepared: prepared
+                    .iter()
+                    .find(|ready| ready.repository_id() == one.repository.id),
             },
             cancel,
         )
@@ -1096,7 +1192,7 @@ fn name_repository(err: WorktreeError, several: bool, repository: &str) -> Workt
 
 /// The root a thread folder goes under: the first repository's effective worktree location, or
 /// the runner's root when it has none.
-async fn thread_root(
+pub(crate) async fn thread_root(
     store: &Store,
     first: RepositoryId,
     fallback: &Path,

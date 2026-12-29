@@ -392,6 +392,10 @@ pub enum LoopRefusal {
         repository_id: RepositoryId,
         reason: String,
     },
+    /// The run's agent is switched off where the plan runs (`agents.enabled`); `reason` names the
+    /// agent and the scope that switched it off.
+    #[error("{reason}")]
+    AgentOff { plan_id: PlanId, reason: String },
 }
 
 #[cfg(test)]

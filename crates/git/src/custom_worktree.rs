@@ -476,7 +476,7 @@ async fn drain<R: tokio::io::AsyncRead + Unpin>(mut reader: R, tail: Arc<Mutex<T
 }
 
 #[cfg(unix)]
-fn kill_group(pid: Option<u32>) {
+pub(crate) fn kill_group(pid: Option<u32>) {
     use nix::sys::signal::{Signal, killpg};
     use nix::unistd::Pid;
     if let Some(pid) = pid.and_then(|pid| i32::try_from(pid).ok()) {
@@ -486,7 +486,7 @@ fn kill_group(pid: Option<u32>) {
 }
 
 #[cfg(not(unix))]
-fn kill_group(_pid: Option<u32>) {}
+pub(crate) fn kill_group(_pid: Option<u32>) {}
 
 /// Check that `path` is a git working tree on `branch`: the folder exists, `git rev-parse
 /// --show-toplevel` there is the folder itself and `--abbrev-ref HEAD` is `branch`.

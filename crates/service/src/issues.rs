@@ -142,7 +142,8 @@ impl Service {
     }
 
     /// A saved setting that decides which tracker a repository's issues live in changed: what was
-    /// kept for it (or, for the global row, for every repository) is the old tracker's.
+    /// kept for it (or, for a project or the global row, for every repository) is the old
+    /// tracker's.
     pub(crate) fn drop_issue_candidates_for(&self, scope: SettingsScope, key: SettingKey) {
         if matches!(
             key,
@@ -152,7 +153,7 @@ impl Service {
                 | SettingKey::IssuesJiraProject
         ) {
             self.issue_candidates.drop_repository(match scope {
-                SettingsScope::Global => None,
+                SettingsScope::Global | SettingsScope::Project(_) => None,
                 SettingsScope::Repository(id) => Some(id),
             });
         }
@@ -223,32 +224,23 @@ impl Service {
         })
     }
 
-    pub(crate) async fn issues_status(
-        &self,
-        repository_id: Option<RepositoryId>,
-    ) -> RpcResult<IssuesStatus> {
-        self.ensure_repository(repository_id).await?;
-        let scope = repository_id.map_or(SettingsScope::Global, SettingsScope::Repository);
-        let tracker = self
-            .store
-            .resolve_setting(SettingKey::IssuesTracker, repository_id)
-            .await
-            .map_err(store_error)?;
-        let linear_team = self
-            .store
-            .resolve_setting(SettingKey::IssuesLinearTeam, repository_id)
-            .await
-            .map_err(store_error)?;
-        let jira_site = self
-            .store
-            .resolve_setting(SettingKey::IssuesJiraSite, repository_id)
-            .await
-            .map_err(store_error)?;
-        let jira_project = self
-            .store
-            .resolve_setting(SettingKey::IssuesJiraProject, repository_id)
-            .await
-            .map_err(store_error)?;
+    /// `issues.status` for a scope the caller has checked. A project has no login of its own: it
+    /// shows the account's.
+    pub(crate) async fn issues_status(&self, scope: SettingsScope) -> RpcResult<IssuesStatus> {
+        let repository_id = match scope {
+            SettingsScope::Global | SettingsScope::Project(_) => None,
+            SettingsScope::Repository(id) => Some(id),
+        };
+        let resolve = |key: SettingKey| async move {
+            self.store
+                .resolve_setting_at(scope, key)
+                .await
+                .map_err(store_error)
+        };
+        let tracker = resolve(SettingKey::IssuesTracker).await?;
+        let linear_team = resolve(SettingKey::IssuesLinearTeam).await?;
+        let jira_site = resolve(SettingKey::IssuesJiraSite).await?;
+        let jira_project = resolve(SettingKey::IssuesJiraProject).await?;
         let site = jira_site.value.as_str().and_then(jira_site_host);
         let (mut resolved_kind, mut reason) = (None, None);
         if let Some(id) = repository_id
@@ -932,12 +924,15 @@ impl Service {
 
     pub(crate) async fn issues_jira_projects(
         &self,
-        repository_id: Option<RepositoryId>,
+        scope: SettingsScope,
     ) -> RpcResult<Vec<JiraProject>> {
-        self.ensure_repository(repository_id).await?;
+        let repository_id = match scope {
+            SettingsScope::Global | SettingsScope::Project(_) => None,
+            SettingsScope::Repository(id) => Some(id),
+        };
         let site = self
             .store
-            .resolve_setting(SettingKey::IssuesJiraSite, repository_id)
+            .resolve_setting_at(scope, SettingKey::IssuesJiraSite)
             .await
             .map_err(store_error)?
             .value;
@@ -1025,6 +1020,26 @@ mod tests {
         let status = call(&module, "issues.status", json!({ "repositoryId": id })).await?;
         assert_eq!(status["resolvedKind"], json!("github"));
         assert_eq!(status["reason"], Value::Null);
+
+        let project = call(
+            &module,
+            "project.create",
+            json!({ "project": { "name": "Apex" } }),
+        )
+        .await?["project"]["id"]
+            .clone();
+        call(
+            &module,
+            "settings.set",
+            json!({ "scope": { "kind": "project", "id": project }, "key": "issues.jira.site",
+                    "value": "acme.atlassian.net" }),
+        )
+        .await?;
+        let own = call(&module, "issues.status", json!({ "projectId": project })).await?;
+        assert_eq!(own["scope"], json!({ "kind": "project", "id": project }));
+        assert_eq!(own["jiraSite"]["source"], json!("project"));
+        assert_eq!(own["resolvedKind"], Value::Null);
+        assert_eq!(own["jiraCredential"]["isSet"], json!(false));
 
         call(
             &module,

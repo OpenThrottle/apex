@@ -89,4 +89,14 @@ pub struct SourceControlStatus {
     pub draft: Resolved<bool>,
     /// `sourceControl.baseBranch`; `None` is the repository's default branch.
     pub base_branch: Resolved<Option<String>>,
+    /// `sourceControl.autoPull`. An older daemon does not send it, and does not pull.
+    #[serde(default = "auto_pull_off")]
+    pub auto_pull: Resolved<bool>,
+}
+
+fn auto_pull_off() -> Resolved<bool> {
+    Resolved {
+        value: false,
+        source: SettingSource::Default,
+    }
 }

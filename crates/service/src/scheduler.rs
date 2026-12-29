@@ -335,6 +335,13 @@ impl Service {
         due: UnixMillis,
         now: UnixMillis,
     ) -> Result<Fired, String> {
+        match self.schedule_agent_refusal(schedule).await {
+            Ok(None) => {}
+            Ok(Some(why)) => return Err(why),
+            Err(err) => {
+                return Err(format!("could not read which agents are turned on: {err}"));
+            }
+        }
         let admission = self
             .admission(schedule)
             .await

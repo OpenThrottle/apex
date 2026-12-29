@@ -100,7 +100,8 @@ pub struct ModelPickerView {
 /// What the picker is built from.
 pub(crate) struct Inputs<'a> {
     pub state: &'a ModelPickerState,
-    pub capabilities: &'a [DriverCapabilities],
+    /// The agents that can be picked here: one that is switched off is left out.
+    pub capabilities: &'a [&'a DriverCapabilities],
     pub agents: &'a [AgentStatus],
     /// The composer's agent, as registered; none before the setup loads.
     pub caps: Option<&'a DriverCapabilities>,
@@ -138,14 +139,16 @@ pub(crate) fn stepped(from: Option<usize>, by: i32, stops: usize) -> Option<usiz
 pub(crate) fn view(inputs: &Inputs<'_>) -> ModelPickerView {
     let current = inputs.caps.map(|c| c.id.as_str());
     let set_up = |id: &str| agents::unusable_reason(inputs.agents, id).is_none();
-    let mut ordered: Vec<&DriverCapabilities> = inputs.capabilities.iter().collect();
+    let mut ordered: Vec<&DriverCapabilities> = inputs.capabilities.to_vec();
     ordered.sort_by_key(|c| !set_up(&c.id));
     let browsing = inputs
         .state
         .browsing
         .as_deref()
+        .or(current)
         .filter(|id| inputs.capabilities.iter().any(|c| c.id == *id))
-        .or(current);
+        // The thread's own agent may be switched off: start on one that can run.
+        .or_else(|| ordered.first().map(|c| c.id.as_str()));
     let agents: Vec<ModelPickerAgentView> = ordered
         .iter()
         .map(|c| {

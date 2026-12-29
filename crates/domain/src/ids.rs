@@ -136,6 +136,10 @@ id_type!(
     ChatTurnId
 );
 id_type!(
+    /// A worktree prepared for a message not sent yet: what the message carries to take it over.
+    PreparedWorktreeId
+);
+id_type!(
     /// An "always allow in this thread" rule's id: a row of `chat_rules`.
     ChatRuleId
 );

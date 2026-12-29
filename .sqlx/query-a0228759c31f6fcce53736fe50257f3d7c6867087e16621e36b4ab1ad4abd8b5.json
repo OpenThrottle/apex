@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO prepared_worktrees (path, primary_path, branch, created_at)\n             VALUES (?1, ?2, ?3, ?4)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "a0228759c31f6fcce53736fe50257f3d7c6867087e16621e36b4ab1ad4abd8b5"
+}

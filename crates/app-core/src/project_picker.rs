@@ -1,5 +1,5 @@
-//! The project picker's rows (plan on the plans UX round): "All projects" first, a Recent group,
-//! then the projects under their repository's owner, each with its repository beside the name so
+//! The project picker's rows (plan on the plans UX round): "All projects" first, a Pinned group, a
+//! Recent group, then the projects under their repository's owner, each with its repository beside the name so
 //! two near-duplicates ("OpenThrottle Apex" and "OpenThrottle/apex") can be told apart. This
 //! builds the [`PopoverItem`]s the searchable popover draws; the projects come from the catalog
 //! and the recents from `CommanderPrefs::recent_projects`.
@@ -21,6 +21,9 @@ pub const NO_PROJECT_FOOTER: &str = "Plans with no project";
 /// The group of projects whose repository has no owner (or that have no repository).
 pub const OTHER_GROUP: &str = "Other";
 
+/// The group of the pinned projects, before every other (plan 01a2bf4f).
+pub const PINNED_GROUP: &str = "Pinned";
+
 /// The group of the last-used projects.
 pub const RECENT_GROUP: &str = "Recent";
 
@@ -36,6 +39,8 @@ pub struct ProjectChoice {
     pub repository: Option<String>,
     /// Position among the recently used projects (0 is the latest); `None` when not recent.
     pub recent: Option<u32>,
+    /// Pinned projects come first, in a group of their own.
+    pub pinned: bool,
 }
 
 /// The owner and `owner/name` of a normalized remote (`https://host/owner/name`), when it has an
@@ -89,13 +94,15 @@ pub fn project_choices(catalog: &Catalog, recent: &[String]) -> Vec<ProjectChoic
                 owner,
                 repository,
                 recent,
+                pinned: summary.project.pinned_at.is_some(),
             }
         })
         .collect()
 }
 
-/// The popover's items: "All projects", Recent (latest first), then every project under its
-/// owner (owners by name, "Other" last, projects by name within one).
+/// The popover's items: "All projects", Pinned (by name), Recent (latest first, those not pinned),
+/// then every project under its owner (owners by name, "Other" last, the pinned ones first within
+/// one).
 #[must_use]
 pub fn project_items(choices: &[ProjectChoice]) -> Vec<PopoverItem> {
     let item = |choice: &ProjectChoice, group: &str| {
@@ -104,7 +111,16 @@ pub fn project_items(choices: &[ProjectChoice]) -> Vec<PopoverItem> {
             .group(group)
     };
     let mut items = vec![PopoverItem::new(ALL_PROJECTS_ID, "All projects")];
-    let mut recent: Vec<&ProjectChoice> = choices.iter().filter(|c| c.recent.is_some()).collect();
+    items.extend(
+        choices
+            .iter()
+            .filter(|c| c.pinned)
+            .map(|c| item(c, PINNED_GROUP)),
+    );
+    let mut recent: Vec<&ProjectChoice> = choices
+        .iter()
+        .filter(|c| c.recent.is_some() && !c.pinned)
+        .collect();
     recent.sort_by_key(|c| c.recent);
     items.extend(recent.into_iter().map(|c| item(c, RECENT_GROUP)));
     let mut owners: Vec<&str> = choices.iter().filter_map(|c| c.owner.as_deref()).collect();
@@ -161,6 +177,8 @@ mod tests {
                 commit_instructions: None,
                 created_at: UnixMillis(1),
                 updated_at: UnixMillis(1),
+                pinned_at: None,
+                archived_at: None,
             },
             repository_ids: repositories.iter().map(|r| r.id).collect(),
             plan_count: 0,
@@ -247,6 +265,44 @@ mod tests {
             "a recent project repeats under its owner"
         );
         assert_eq!(items[2].detail.as_deref(), Some("OpenThrottle/apex"));
+    }
+
+    #[test]
+    fn a_pinned_project_leads_and_an_archived_one_is_left_out() {
+        let (mut catalog, ids) = catalog();
+        for (name, pin) in [("Site", true), ("Scratch", false)] {
+            let mut summary = catalog
+                .all_projects()
+                .iter()
+                .find(|p| p.project.name == name)
+                .expect("project")
+                .clone();
+            if pin {
+                summary.project.pinned_at = Some(UnixMillis(3));
+            } else {
+                summary.project.archived_at = Some(UnixMillis(3));
+            }
+            catalog.put_project(summary);
+        }
+        let recent = vec![ids[1].clone(), ids[2].clone(), ids[0].clone()];
+        let items = project_items(&project_choices(&catalog, &recent));
+        let shape: Vec<(Option<&str>, &str)> = items
+            .iter()
+            .map(|i| (i.group.as_deref(), i.title.as_str()))
+            .collect();
+        assert_eq!(
+            shape,
+            [
+                (None, "All projects"),
+                (Some("Pinned"), "Site"),
+                (Some("Recent"), "OpenThrottle Apex"),
+                (Some("acme"), "Site"),
+                (Some("OpenThrottle"), "OpenThrottle Apex"),
+                (Some("Other"), "Empty"),
+            ]
+        );
+        // A lookup by id still finds the archived one, so its plans keep its name.
+        assert!(catalog.project(ids[2].parse().expect("id")).is_some());
     }
 
     #[test]

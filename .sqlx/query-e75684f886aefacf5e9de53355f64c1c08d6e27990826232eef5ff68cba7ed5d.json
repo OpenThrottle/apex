@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO removed_captures (path, chat_id, removed_at)\n                 SELECT ?1, id, ?3 FROM chats WHERE id = ?2\n                 ON CONFLICT (path) DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "e75684f886aefacf5e9de53355f64c1c08d6e27990826232eef5ff68cba7ed5d"
+}

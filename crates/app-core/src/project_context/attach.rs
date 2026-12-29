@@ -66,7 +66,7 @@ impl ContextAttach {
     fn project(&self, catalog: &Catalog) -> Option<ProjectId> {
         match self.project_id {
             Some(id) => catalog.project(id).map(|s| s.project.id),
-            None => match catalog.projects() {
+            None => match catalog.projects().as_slice() {
                 [only] => Some(only.project.id),
                 _ => None,
             },

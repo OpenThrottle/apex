@@ -137,8 +137,8 @@ impl StackFilter {
 /// The projects and repositories a stack can be filtered by, by name.
 #[derive(Debug, Default)]
 pub(super) struct Scopes {
+    /// Archived ones left out of both; pinned projects first.
     projects: Vec<(ProjectId, String, Vec<RepositoryId>)>,
-    /// Archived ones left out.
     repositories: Vec<(RepositoryId, String)>,
 }
 

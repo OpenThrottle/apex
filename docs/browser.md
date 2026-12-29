@@ -524,6 +524,11 @@ does not fill memory.
 images only, so the saved file goes in as a path, the way an `@` folder mention does, and the agent
 opens it with its own tools.
 
+Recordings are kept forever unless **Settings › Storage › Kept files** says how many days
+(`captures.retentionDays`). Past that `otd` deletes them, with any `.tmp-recording-` file a crash left, and
+a thread that links to one says it was removed by the retention setting. A sent attachment is not a
+recording and stays.
+
 ### Picked content is untrusted
 
 What a page says is the page's, not yours, even when you picked it. On send, each page element and

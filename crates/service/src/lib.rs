@@ -10,6 +10,7 @@ mod agent;
 mod agent_clients;
 mod agent_devices;
 mod agent_models;
+mod agent_switches;
 mod agent_tabs;
 mod attachments;
 mod auto_settle;
@@ -84,6 +85,8 @@ mod pull_request_agent;
 mod pull_request_search;
 mod pull_requests;
 mod relay;
+mod repository_pull;
+mod retention;
 mod review_guide;
 mod review_watch;
 mod rpc;
@@ -123,6 +126,7 @@ use ot_api::domain::{
     AgentClientId, AgentTier, DeviceId, DeviceScopes, RepositoryId, WorktreeSettings,
 };
 use ot_chat::apps::McpApps;
+use ot_chat::prepared::PreparedWorktrees;
 use ot_chat::{CHAT_TURN_JOB, ChatConfig, ChatRunner};
 pub use ot_devices::{DeviceHosts, SIMULATOR_HELPER_ARG, simulator_helper};
 use ot_jobs::KindFilter;
@@ -157,6 +161,7 @@ pub use ot_agents::secrets::{MemorySecretStore, SecretStore};
 pub use ot_api::TextGenMode;
 pub use ot_loop::{Drivers, HookConfig, ScriptedDriver};
 pub use publish::PublishRequest;
+pub use repository_pull::REPOSITORY_PULL;
 pub use scheduler::{Clock, ManualClock, SystemClock, TickReport};
 pub use serve::{
     Listeners, OwnedSocket, ServeError, Serving, TcpListen, clear_stale_socket, serve,
@@ -239,6 +244,9 @@ pub enum OpenError {
     Search(#[from] SearchError),
 }
 
+/// The folder beside the database with the checkouts new worktrees are cloned from.
+const WORKTREE_CACHES: &str = "worktree-cache";
+
 /// A chat idle this long is settled by the auto-settle sweep (7 days).
 pub const AUTO_SETTLE_IDLE_AFTER: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 /// How often the idle auto-settle check runs.
@@ -270,6 +278,13 @@ pub struct Config {
     pub reap_first: Duration,
     /// How often a worktree cleanup pass is queued after that.
     pub reap_every: Duration,
+    /// How long after startup the first pass that pulls default branches is queued, for the
+    /// repositories `sourceControl.autoPull` is on for.
+    pub pull_first: Duration,
+    /// How often such a pass is queued after that.
+    pub pull_every: Duration,
+    /// How long one repository's fetch may take.
+    pub pull_fetch_timeout: Duration,
     /// How often unsent chat attachments are cleaned up, besides once at startup (plan b8f7f54e).
     pub attachment_sweep_every: Duration,
     /// How old an attachment no turn references gets before that cleanup deletes it.
@@ -296,6 +311,9 @@ pub struct Config {
     /// Where the daemon writes its rotating logs, reported by `system.info`; `None` when it logs
     /// to stderr only.
     pub log_dir: Option<PathBuf>,
+    /// How many daily log files `otd --log-files` keeps, when it was given: `logs.retentionDays` then
+    /// deletes nothing.
+    pub log_files: Option<usize>,
     /// Where the TLS certificate and key live. Default: `tls` beside the database.
     pub tls_dir: Option<PathBuf>,
     /// How long a pairing secret works (ADR-10).
@@ -428,6 +446,9 @@ impl Default for Config {
             auto_settle_pr_every: AUTO_SETTLE_PR_EVERY,
             reap_first: Duration::from_secs(5 * 60),
             reap_every: Duration::from_secs(60 * 60),
+            pull_first: Duration::from_secs(10),
+            pull_every: Duration::from_secs(15 * 60),
+            pull_fetch_timeout: Duration::from_secs(2 * 60),
             attachment_sweep_every: Duration::from_secs(6 * 60 * 60),
             attachment_max_age: Duration::from_secs(
                 u64::from(ot_api::domain::ATTACHMENT_MAX_AGE_DAYS) * 24 * 60 * 60,
@@ -441,6 +462,7 @@ impl Default for Config {
             model_source: ModelSource::default(),
             embedder_idle: Duration::from_secs(10 * 60),
             log_dir: None,
+            log_files: None,
             tls_dir: None,
             pairing_ttl: Duration::from_secs(5 * 60),
             clock: Arc::new(SystemClock),
@@ -546,6 +568,8 @@ pub struct Service {
     pull_requests: Arc<pull_requests::PullRequestCache>,
     pull_request_details: Arc<pull_requests::PullRequestDetailCache>,
     /// Worktree cleanup (OT plan 4ae66d2c): the `worktree_reap` job's handler, and `worktrees.cleanup*`.
+    /// The worktrees made while first messages are typed.
+    prepared: PreparedWorktrees,
     reaper: Reaper,
     config: Config,
     db_path: PathBuf,
@@ -622,6 +646,8 @@ pub struct Service {
     oauth: Arc<oauth::McpOAuthFlows>,
     /// The `repository_clone` jobs' progress and results, by job id.
     clones: clone::Clones,
+    /// The default-branch pulls under way.
+    pulls: repository_pull::Pulls,
     /// The embedding model's download: its progress, and the stream of changes to it.
     model_fetches: model_fetch::ModelFetches,
     /// One lazily built, idle-evicted index per folder, behind `files.search`.
@@ -759,7 +785,17 @@ impl Service {
         let reaper = Reaper::new(
             store.clone(),
             Arc::clone(&forges),
-            ReaperConfig::new(worktree_defaults),
+            ReaperConfig {
+                worktree_caches: Some(path.with_file_name(WORKTREE_CACHES)),
+                ..ReaperConfig::new(worktree_defaults.clone())
+            },
+        );
+        let prepared = PreparedWorktrees::new(
+            store.clone(),
+            &ot_git::Git::new("git")
+                .with_worktree_caches(Some(path.with_file_name(WORKTREE_CACHES))),
+            config.worktrees_root.clone(),
+            worktree_defaults.clone(),
         );
         let file_index = ot_file_index::IndexRegistry::new(config.file_index.clone());
         device_sources::restore(&store, &config.devices).await?;
@@ -779,6 +815,7 @@ impl Service {
             pull_requests: Arc::default(),
             pull_request_details: Arc::default(),
             reaper,
+            prepared,
             usage,
             usage_queue,
             config,
@@ -833,6 +870,7 @@ impl Service {
             mcp,
             oauth,
             clones: clone::Clones::default(),
+            pulls: repository_pull::Pulls::default(),
             model_fetches: model_fetch::ModelFetches::default(),
             file_index,
             terminals: actions::Terminals::default(),
@@ -888,8 +926,14 @@ impl Service {
             })
     }
 
-    /// The settings that apply to a repository: its overrides, then the global row, then the
-    /// built-in defaults (OT plan 4ae66d2c). Everything that creates or cleans worktrees asks this.
+    /// Where the checkouts new worktrees are cloned from live, one per repository (the `fast_clone`
+    /// worktree setting).
+    pub(crate) fn worktree_caches(&self) -> PathBuf {
+        self.db_path.with_file_name(WORKTREE_CACHES)
+    }
+
+    /// The settings that apply to a repository: its overrides, then its project's, then the global row,
+    /// then the built-in defaults (OT plan 4ae66d2c). Everything that creates or cleans worktrees asks this.
     pub async fn effective_worktree_settings(
         &self,
         repository_id: RepositoryId,
@@ -1122,6 +1166,10 @@ impl Service {
         &self,
         shutdown: watch::Receiver<bool>,
     ) -> Result<tokio::task::JoinHandle<()>, JobsError> {
+        // Worktrees prepared for messages the last otd never got.
+        if let Err(err) = self.prepared.clear_leftovers().await {
+            tracing::warn!(%err, "could not read the prepared worktrees left behind");
+        }
         // Probing the agent CLIs takes a moment: text generation comes on in the background, and
         // until then every generation keeps today's text.
         let service = self.clone();
@@ -1153,6 +1201,7 @@ impl Service {
             worktree_defaults: self.worktree_defaults(),
             textgen: self.textgen(),
             runs_folder: self.runs_folder(),
+            worktree_caches: Some(self.worktree_caches()),
             ..RunnerConfig::new(self.config.worktrees_root.clone())
         };
         let runner_config = RunnerConfig {
@@ -1188,6 +1237,8 @@ impl Service {
                 ChatConfig {
                     worktrees_root: self.config.worktrees_root.clone(),
                     worktree_defaults: self.worktree_defaults(),
+                    worktree_caches: Some(self.worktree_caches()),
+                    prepared: Some(self.prepared.clone()),
                     mcp,
                     textgen: self.textgen(),
                     ..ChatConfig::default()
@@ -1226,6 +1277,10 @@ impl Service {
                 search: self.search.clone(),
                 queue: self.search_queue.clone(),
             },
+            repository_pulls: repository_pull::RepositoryPulls {
+                service: self.clone(),
+                stop: usage_stop.clone(),
+            },
             context_summaries: context_summary::ContextSummaries {
                 store: self.store.clone(),
                 service: self.clone(),
@@ -1245,6 +1300,7 @@ impl Service {
                 REPOSITORY_CLONE.to_owned(),
                 MODEL_FETCH.to_owned(),
                 CONTEXT_SUMMARY_JOB.to_owned(),
+                REPOSITORY_PULL.to_owned(),
             ]));
         // Plan runs get one lane per loop slot; `loops.maxConcurrent` decides how many claim, and
         // the claim order (the job's priority) puts a user's loop before an agent's.
@@ -1278,6 +1334,9 @@ impl Service {
         let summary_worker =
             Worker::new(self.jobs.clone(), Arc::clone(&handler), self.config.worker)
                 .with_kinds(KindFilter::Only(vec![CONTEXT_SUMMARY_JOB.to_owned()]));
+        // And default-branch pulls: they wait on the network, and cleanup must not wait for them.
+        let pull_worker = Worker::new(self.jobs.clone(), Arc::clone(&handler), self.config.worker)
+            .with_kinds(KindFilter::Only(vec![REPOSITORY_PULL.to_owned()]));
         // Usage scans get a lane of their own too, so `usage.refresh` never waits behind a run.
         let usage_worker = Worker::new(self.jobs.clone(), Arc::clone(&handler), self.config.worker)
             .with_kinds(KindFilter::Only(vec![USAGE_SCAN.to_owned()]));
@@ -1342,6 +1401,9 @@ impl Service {
         let clone_shutdown = shutdown.clone();
         let model_shutdown = shutdown.clone();
         let summary_shutdown = shutdown.clone();
+        let pull_shutdown = shutdown.clone();
+        let pull_schedule_shutdown = shutdown.clone();
+        let pull_service = self.clone();
         let usage_shutdown = shutdown.clone();
         let usage_tick_shutdown = shutdown.clone();
         let usage_service = self.clone();
@@ -1362,6 +1424,8 @@ impl Service {
         let chain_service = self.clone();
         let attachment_shutdown = shutdown.clone();
         let attachment_service = self.clone();
+        let retention_shutdown = shutdown.clone();
+        let retention_service = self.clone();
         let due_jobs = self.jobs.clone();
         let due_shutdown = shutdown.clone();
         Ok(tokio::spawn(async move {
@@ -1373,6 +1437,8 @@ impl Service {
                 run_lanes(clone_workers, clone_shutdown),
                 model_worker.run(model_shutdown),
                 summary_worker.run(summary_shutdown),
+                pull_worker.run(pull_shutdown),
+                pull_service.repository_pull_loop(pull_schedule_shutdown),
                 usage_worker.run(usage_shutdown),
                 usage_service.usage_scan_loop(usage_tick_shutdown),
                 pr_watch_service.pr_watch_loop(pr_watch_shutdown),
@@ -1400,6 +1466,7 @@ impl Service {
                 checkpoint_service.wal_checkpoint_loop(checkpoint_shutdown),
                 chain_service.chain_loop(chain_shutdown),
                 attachment_service.attachment_sweep_loop(attachment_shutdown),
+                retention_service.retention_loop(retention_shutdown),
                 webhook_relay_service.webhook_relay_loop(webhook_relay_shutdown),
                 async move {
                     if scheduler_service.config.run_scheduler {

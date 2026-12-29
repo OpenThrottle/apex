@@ -3,7 +3,10 @@
 //! screens, the pickers) reads them from here, so a rename shows up everywhere at once.
 //!
 //! Archived repositories are loaded too (`repository.list(include_archived)`): the repositories
-//! list hides them behind a toggle, and a plan that ran in one still names it.
+//! list hides them behind a toggle, and a plan that ran in one still names it. Archived projects
+//! are loaded the same way: every list and picker reads [`Catalog::projects`], which leaves them
+//! out, and a lookup by id ([`Catalog::project`]) still finds one, so its threads and plans keep
+//! its name.
 
 use ot_client::domain::{Project, ProjectId, Repository, RepositoryId};
 use ot_client::{ProjectSummary, RepositoryActivity};
@@ -27,7 +30,7 @@ pub struct CatalogSnapshot {
 }
 
 /// What can happen to the catalog.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
     Loaded {
         projects: Vec<ProjectSummary>,
@@ -106,7 +109,33 @@ impl Catalog {
         self.data.environment.as_ref()
     }
 
-    pub(crate) fn projects(&self) -> &[ProjectSummary] {
+    /// The projects to list and pick from: pinned ones first, each part by name. Archived ones
+    /// are left out.
+    pub(crate) fn projects(&self) -> Vec<&ProjectSummary> {
+        let mut projects: Vec<&ProjectSummary> = self
+            .data
+            .projects
+            .iter()
+            .filter(|p| p.project.archived_at.is_none())
+            .collect();
+        projects.sort_by_key(|p| p.project.pinned_at.is_none());
+        projects
+    }
+
+    /// [`Self::projects`] for a picker that already holds `current`: that one stays in it even
+    /// when it is archived, so the choice does not read as none.
+    pub(crate) fn projects_and(&self, current: Option<ProjectId>) -> Vec<&ProjectSummary> {
+        let mut projects = self.projects();
+        projects.extend(
+            current
+                .and_then(|id| self.project(id))
+                .filter(|p| p.project.archived_at.is_some()),
+        );
+        projects
+    }
+
+    /// Every project by name, archived ones included.
+    pub(crate) fn all_projects(&self) -> &[ProjectSummary] {
         &self.data.projects
     }
 
@@ -152,6 +181,14 @@ impl Catalog {
             .filter(|p| p.repository_ids.contains(&repository))
             .map(|p| &p.project)
             .collect()
+    }
+
+    /// The project a repository follows for settings: the first by name, ignoring case, then by
+    /// id, that holds it, as the store decides it (`project_followed_by`).
+    pub(crate) fn project_followed_by(&self, repository: RepositoryId) -> Option<&Project> {
+        self.projects_of(repository)
+            .into_iter()
+            .min_by_key(|p| (p.name.to_ascii_lowercase(), p.id))
     }
 
     /// Replace one project in place (a write answered with the project), keeping the order.

@@ -17,7 +17,7 @@
 use std::collections::HashMap;
 
 use ot_client::domain::{
-    ApprovalState, ChatAccess, CheckoutId, CheckoutKind, CronFields, Destination,
+    AgentsOff, ApprovalState, ChatAccess, CheckoutId, CheckoutKind, CronFields, Destination,
     DriverCapabilities, IntervalUnit, MisfirePolicy, NewSchedule, ProjectId, RepositoryId,
     ScheduleDraft, ScheduleId, ScheduleSpec, Weekday, WhenBusy, Workspace, WorktreeRepository,
 };
@@ -33,6 +33,7 @@ use crate::detail::ProjectChoiceView;
 use crate::effect::Effect;
 use crate::projects::RepositoryChoiceView;
 use crate::scheduled::{ScheduleSetup, relative_time};
+use crate::session_commands::driver_label;
 use crate::toasts::{RetryTarget, Toast};
 
 mod command;
@@ -585,6 +586,8 @@ pub struct ScheduleEditorScreen {
     keep_days: String,
     enabled: bool,
     setup: Option<ScheduleSetup>,
+    /// The agents switched off, and where.
+    agents_off: AgentsOff,
     catalog: Catalog,
     preview: Option<SchedulePreview>,
     preview_generation: u64,
@@ -729,6 +732,7 @@ impl ScheduleEditorScreen {
             keep_days: String::new(),
             enabled: true,
             setup: None,
+            agents_off: AgentsOff::default(),
             catalog: Catalog::default(),
             preview: None,
             preview_generation: 0,
@@ -891,6 +895,25 @@ impl ScheduleEditorScreen {
         self.setup = Some(setup.clone());
         self.normalize();
         self.forms_effects()
+    }
+
+    pub(crate) fn set_agents_off(&mut self, off: &AgentsOff) {
+        self.agents_off = off.clone();
+    }
+
+    /// Why a run cannot use `driver`: it is switched off in a repository the schedule works in.
+    fn driver_off(&self, driver: &str) -> Option<String> {
+        let mut repositories: Vec<RepositoryId> = self.repository.into_iter().collect();
+        if self.workspace == WorkspaceDraft::NewWorktree {
+            repositories.extend(self.additional.iter().map(|more| more.repository_id));
+        }
+        let capabilities = self.setup.iter().flat_map(|s| &s.capabilities);
+        let name = capabilities
+            .filter(|c| c.id == driver)
+            .map(|c| c.name.as_str())
+            .next();
+        let off = self.agents_off.of(&repositories, driver)?;
+        Some(off.refusal(name.unwrap_or_else(|| driver_label(driver))))
     }
 
     pub(crate) fn set_catalog(&mut self, catalog: &Catalog) {
@@ -1291,6 +1314,7 @@ impl ScheduleEditorScreen {
                     .setup
                     .as_ref()
                     .is_some_and(|s| s.capabilities.iter().any(|c| c.id == driver))
+                    && self.driver_off(&driver).is_none()
                 {
                     self.driver = driver;
                     self.model = None;
@@ -1884,10 +1908,11 @@ impl ScheduleEditorScreen {
             },
             projects: self
                 .catalog
-                .projects()
+                .projects_and(self.project)
                 .iter()
                 .map(|p| ProjectChoiceView {
                     project: ProjectRefView::of(&p.project),
+                    pinned: p.project.pinned_at.is_some(),
                     selected: self.project == Some(p.project.id),
                 })
                 .collect(),
@@ -1919,9 +1944,12 @@ impl ScheduleEditorScreen {
                 .setup
                 .iter()
                 .flat_map(|s| &s.capabilities)
+                .filter(|c| c.id == self.driver || self.driver_off(&c.id).is_none())
                 .map(|c| choice(&c.id, &c.name, c.id == self.driver))
                 .collect(),
-            driver_error: self.error_of(ScheduleField::Driver),
+            driver_error: self
+                .error_of(ScheduleField::Driver)
+                .or_else(|| self.driver_off(&self.driver)),
             models: caps
                 .iter()
                 .flat_map(|c| &c.models)
@@ -2175,6 +2203,8 @@ mod tests {
                 commit_instructions: None,
                 created_at: UnixMillis(1),
                 updated_at: UnixMillis(1),
+                pinned_at: None,
+                archived_at: None,
             },
             repository_ids: vec![apex.id],
             plan_count: 0,
@@ -2205,6 +2235,44 @@ mod tests {
             next_fires: times.iter().map(|t| UnixMillis(*t)).collect(),
             description: "Weekdays at 09:00 (Europe/London)".to_owned(),
         }
+    }
+
+    #[test]
+    fn an_agent_that_is_off_where_the_schedule_works_is_left_out() {
+        use ot_client::domain::{AgentOff, RepositoryAgentsOff, SettingSource};
+        let mut rig = rig();
+        let mut codex = capabilities();
+        codex.id = "codex".to_owned();
+        codex.name = "Codex".to_owned();
+        rig.screen.set_setup(&ScheduleSetup {
+            capabilities: vec![capabilities(), codex],
+            checkouts: vec![rig.primary.clone()],
+        });
+        let off = |driver: &str| AgentsOff {
+            global: Vec::new(),
+            repositories: vec![RepositoryAgentsOff {
+                repository_id: rig.apex.id,
+                off: vec![AgentOff {
+                    driver: driver.to_owned(),
+                    source: SettingSource::Project,
+                    scope_name: Some("Apex".to_owned()),
+                }],
+            }],
+        };
+        let ids = |screen: &ScheduleEditorScreen| -> Vec<String> {
+            let drivers = screen.view().drivers;
+            drivers.into_iter().map(|driver| driver.id).collect()
+        };
+        assert_eq!(ids(&rig.screen), ["claude", "codex"]);
+        rig.screen.set_agents_off(&off("codex"));
+        assert_eq!(ids(&rig.screen), ["claude"]);
+        rig.screen.update(Event::DriverSelected("codex".to_owned()));
+        assert_eq!(rig.screen.view().driver_error, None);
+        // The schedule's own stays, saying why its runs would be skipped.
+        rig.screen.set_agents_off(&off("claude"));
+        assert_eq!(ids(&rig.screen), ["claude", "codex"]);
+        let why = rig.screen.view().driver_error.unwrap_or_default();
+        assert!(why.starts_with("Claude Code is turned off for the project Apex"));
     }
 
     #[test]

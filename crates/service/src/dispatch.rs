@@ -3,6 +3,7 @@
 use crate::clone::{CloneRunner, REPOSITORY_CLONE};
 use crate::context_summary::ContextSummaries;
 use crate::model_fetch::{MODEL_FETCH, ModelFetchRunner};
+use crate::repository_pull::{REPOSITORY_PULL, RepositoryPulls};
 use ot_chat::{CHAT_TURN_JOB, ChatRunner};
 use ot_jobs::{Handler, HandlerError, Job};
 use ot_loop::{
@@ -26,6 +27,7 @@ pub(crate) struct Dispatch {
     pub(crate) clones: CloneRunner,
     pub(crate) model_fetches: ModelFetchRunner,
     pub(crate) context_summaries: ContextSummaries,
+    pub(crate) repository_pulls: RepositoryPulls,
 }
 
 impl Handler for Dispatch {
@@ -41,6 +43,7 @@ impl Handler for Dispatch {
             REPOSITORY_CLONE => self.clones.handle(job, cancel).await,
             MODEL_FETCH => self.model_fetches.handle(job, cancel).await,
             CONTEXT_SUMMARY_JOB => self.context_summaries.handle(job, cancel).await,
+            REPOSITORY_PULL => self.repository_pulls.handle(job, cancel).await,
             other => Err(HandlerError::fatal(format!("unknown job kind {other:?}"))),
         }
     }

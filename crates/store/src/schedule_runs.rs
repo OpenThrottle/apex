@@ -781,6 +781,7 @@ impl Store {
                     base: base_branch.clone(),
                     branch: worktree_branch(&draft.name, &draft.timezone, now)?,
                     additional_repositories: additional_repositories.clone(),
+                    prepared: None,
                 };
                 let json = serde_json::to_string(&request).map_err(StoreError::corrupt)?;
                 (Vec::new(), None, Some(json))

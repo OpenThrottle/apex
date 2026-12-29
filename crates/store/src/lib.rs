@@ -69,12 +69,15 @@ mod oauth_clients;
 mod output;
 mod plan_issue_links;
 mod plans;
+mod prepared_worktrees;
 mod project_actions;
 mod project_context;
 mod project_folders;
 mod projects;
 mod pull_request_pages;
+mod removed_captures;
 mod repositories;
+mod repository_pulls;
 mod run_target;
 mod runs;
 mod schedule_queue;
@@ -82,6 +85,7 @@ mod schedule_runs;
 mod schedules;
 mod search;
 mod sessions;
+mod setting_inspection;
 mod settings;
 mod skill_usage;
 mod skills;
@@ -130,13 +134,15 @@ pub use mcp::{
 pub use oauth_clients::OauthClient;
 pub use ot_api::domain;
 pub use ot_api::{
-    Change, CleanupAction, CleanupPolicy, EntityChanged, ProjectSummary, RunTarget,
+    Change, CleanupAction, CleanupPolicy, EntityChanged, FreedFolder, ProjectSummary, RunTarget,
     RunTargetSource, WorktreeCleanupEntry, WorktreeCleanupEvent,
 };
 pub use plans::{PlanKey, PlanPageQuery, PlanPageRows};
+pub use prepared_worktrees::PreparedWorktreeRow;
 pub use project_context::{CONTEXT_SUMMARY_JOB, ContextImage, TranscriptTurn};
 pub use projects::ProjectAvatar;
 pub use repositories::RemoteSet;
+pub use repository_pulls::RepositoryPull;
 pub use runs::{NewRun, RunSettle, StackedRunPullRequest, UnmergedRunPullRequest};
 pub use schedule_queue::{ScheduleLoad, WaitingFire};
 pub use schedule_runs::{FiredRun, LimitResolution, ScheduleRunPageKey, ScheduleRunsPage};

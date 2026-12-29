@@ -412,6 +412,7 @@ impl App {
         if let Some(setup) = &self.schedule_setup {
             editor.set_setup(setup);
         }
+        editor.set_agents_off(&self.agents_off);
         self.schedule_editor = Some(editor);
         self.tab.stack.push(Route::ScheduleEditor);
         self.enter()

@@ -589,7 +589,7 @@ impl Board {
 
 /// A setting's text as `repository` resolves it.
 fn text(state: &State, key: SettingKey, repository: RepositoryId) -> Option<String> {
-    let (value, _) = state.source_control.resolve(key, Some(repository));
+    let (value, _) = super::source_control::resolved(state, key, Some(repository));
     value
         .as_str()
         .map(str::trim)
@@ -648,9 +648,11 @@ fn kind_of(state: &State, repository: &Repository) -> Fallible<IssueTrackerKind>
     let forced = text(state, SettingKey::ForgeKind, repository.id)
         .and_then(|kind| kind.parse::<ForgeKind>().ok());
     let forge = forced.or_else(|| {
-        let (hosts, _) = state
-            .source_control
-            .resolve(SettingKey::ForgeHostMappings, Some(repository.id));
+        let (hosts, _) = super::source_control::resolved(
+            state,
+            SettingKey::ForgeHostMappings,
+            Some(repository.id),
+        );
         let host = repository.remote_url.as_deref().and_then(clone_url_host)?;
         forge_kind_for_host(&host, &host_mappings(&hosts))
     });
@@ -775,6 +777,14 @@ fn links_of(state: &State, chat_id: ChatId) -> Vec<ChatIssueLink> {
         .filter(|(chat, _)| *chat == chat_id)
         .map(|(_, link)| link.clone())
         .collect()
+}
+
+/// The repository a scope names: a project's logins are the account's.
+const fn repository_in(scope: SettingsScope) -> Option<RepositoryId> {
+    match scope {
+        SettingsScope::Global | SettingsScope::Project(_) => None,
+        SettingsScope::Repository(id) => Some(id),
+    }
 }
 
 impl MemoryDaemon {
@@ -1799,13 +1809,13 @@ impl MemoryDaemon {
     ///
     /// # Errors
     ///
-    /// `NotFound` for an unknown repository.
-    pub fn issues_status_now(&self, repository_id: Option<RepositoryId>) -> Fallible<IssuesStatus> {
+    /// `NotFound` for an unknown project or repository.
+    pub fn issues_status_now(&self, scope: SettingsScope) -> Fallible<IssuesStatus> {
         let state = self.state();
-        check_repository(&state, repository_id)?;
-        let scope = repository_id.map_or(SettingsScope::Global, SettingsScope::Repository);
+        super::source_control::check_scope(&state, scope)?;
+        let repository_id = repository_in(scope);
         let resolved = |key: SettingKey| {
-            let (value, source) = state.source_control.resolve(key, repository_id);
+            let (value, source) = super::source_control::resolved_at(&state, key, scope);
             Resolved {
                 value: value.as_str().map(str::to_owned),
                 source,
@@ -1954,15 +1964,12 @@ impl MemoryDaemon {
     /// # Errors
     ///
     /// `Invalid` while no site is set, or no login is saved for it.
-    pub fn issues_jira_projects_now(
-        &self,
-        repository_id: Option<RepositoryId>,
-    ) -> Fallible<Vec<JiraProject>> {
+    pub fn issues_jira_projects_now(&self, scope: SettingsScope) -> Fallible<Vec<JiraProject>> {
         let state = self.state();
-        check_repository(&state, repository_id)?;
-        let (site, _) = state
-            .source_control
-            .resolve(SettingKey::IssuesJiraSite, repository_id);
+        super::source_control::check_scope(&state, scope)?;
+        let repository_id = repository_in(scope);
+        let (site, _) =
+            super::source_control::resolved_at(&state, SettingKey::IssuesJiraSite, scope);
         let Some(site) = site.as_str().and_then(jira_site_host) else {
             return Err(invalid("Set the Jira site in Issues settings first"));
         };
@@ -2082,7 +2089,7 @@ mod tests {
             Some("Choose the Linear team for apex in Issues settings")
         );
         daemon.set_setting_now(scope, SettingKey::IssuesLinearTeam, &json!("ENG"))?;
-        let status = daemon.issues_status_now(Some(id))?;
+        let status = daemon.issues_status_now(SettingsScope::Repository(id))?;
         assert_eq!(status.resolved_kind, Some(IssueTrackerKind::Linear));
         assert!(
             status

@@ -277,6 +277,7 @@ impl Store {
                     base: base_branch.clone(),
                     branch: worktree_branch(&draft.name, &draft.timezone, now)?,
                     additional_repositories: additional_repositories.clone(),
+                    prepared: None,
                 };
                 (None, Some(request))
             }

@@ -26,13 +26,14 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use ot_api::domain::{BranchNaming, WorktreeSettings};
 use serde::{Deserialize, Serialize};
 
 pub use cli::CliGenerator;
 pub use http::{HttpGenerator, Provider, key_ref};
 pub use kind::{
-    MAX_BRANCH, MAX_HEADER, MAX_SUGGESTION, MAX_TITLE, Prompt, PullRequestText, TextContext,
-    TextKind, clean, clean_styled,
+    BranchStyle, MAX_BRANCH, MAX_CUSTOM_BRANCH, MAX_HEADER, MAX_SUGGESTION, MAX_TITLE, Prompt,
+    PullRequestText, TextContext, TextKind, clean, clean_branch, clean_styled,
 };
 
 /// How long one generation may take before it is given up on.
@@ -216,8 +217,40 @@ impl TextGen {
             .await
     }
 
-    /// A branch slug about `context` (no prefix), within [`BRANCH_NAME_TIMEOUT`] or the service's
-    /// own timeout, whichever is shorter; `None` as for [`Self::generate`].
+    /// The whole name of a new branch about `context`, as `settings` asks for it (OT plan
+    /// 01a2bf4f): `<prefix><slug>-<id>` for generated names, `fix/<slug>-<id>` for semantic ones,
+    /// and just what the user's instructions gave for custom ones. `id` is the start of the plan's
+    /// or chat's id. `None`, with the model not asked, when the settings name it statically, and
+    /// when no usable name came back: the caller then takes its static name.
+    pub async fn branch_name(
+        &self,
+        context: TextContext,
+        settings: &WorktreeSettings,
+        prefix: &str,
+        id: &str,
+    ) -> Option<String> {
+        if !settings.asks_for_branch_name() {
+            return None;
+        }
+        let style = match settings.branch_naming {
+            BranchNaming::StaticPrefix => return None,
+            BranchNaming::Generated => BranchStyle::Slug,
+            BranchNaming::Semantic => BranchStyle::Semantic,
+            BranchNaming::Custom => BranchStyle::Custom(settings.branch_instructions.clone()),
+        };
+        let name = self
+            .generate_branch_name(&context.with_branch_style(style))
+            .await?;
+        Some(match settings.branch_naming {
+            BranchNaming::Custom => name,
+            BranchNaming::Semantic => format!("{name}-{id}"),
+            _ => format!("{prefix}{name}-{id}"),
+        })
+    }
+
+    /// The model's part of a branch name about `context`, in its style, within
+    /// [`BRANCH_NAME_TIMEOUT`] or the service's own timeout, whichever is shorter; `None` as for
+    /// [`Self::generate`].
     pub async fn generate_branch_name(&self, context: &TextContext) -> Option<String> {
         let limit = BRANCH_NAME_TIMEOUT.min(self.inner.timeout);
         self.generate_within(TextKind::BranchName, context, limit)
@@ -274,7 +307,11 @@ impl TextGen {
         let prompt = Prompt::new(kind, context);
         let started = Instant::now();
         let result = match tokio::time::timeout(limit, generator.complete(&prompt)).await {
-            Ok(Ok(raw)) => clean_styled(kind, &raw, context.free_form).ok_or(GenError::Unusable),
+            Ok(Ok(raw)) => match kind {
+                TextKind::BranchName => clean_branch(&raw, &context.branch),
+                _ => clean_styled(kind, &raw, context.free_form),
+            }
+            .ok_or(GenError::Unusable),
             Ok(Err(error)) => Err(error),
             Err(_) => Err(GenError::TimedOut(limit)),
         };
@@ -497,6 +534,33 @@ mod tests {
                 .as_deref()
                 .is_some_and(|e| e.starts_with("timed out"))
         );
+    }
+
+    #[tokio::test]
+    async fn each_naming_mode_shapes_the_whole_name() {
+        let name = |naming, instructions: &str, answer: &str| {
+            let settings = WorktreeSettings {
+                branch_naming: naming,
+                branch_instructions: instructions.to_owned(),
+                ..WorktreeSettings::default()
+            };
+            let fake = Arc::new(FakeGenerator::answering(answer));
+            async move {
+                let textgen = TextGen::new(fake.clone());
+                let context = TextContext::new("x");
+                let name = textgen.branch_name(context, &settings, "ot/", "01a2").await;
+                (name, fake.prompts().len())
+            }
+        };
+        use BranchNaming::{Custom, Generated, Semantic, StaticPrefix};
+        let some = |name: &str| (Some(name.to_owned()), 1);
+        assert_eq!(name(Generated, "", "fix/a b").await, some("ot/a-b-01a2"));
+        assert_eq!(name(Semantic, "", "fix/a b").await, some("fix/a-b-01a2"));
+        assert_eq!(name(Semantic, "", "bug/a b").await, (None, 1));
+        assert_eq!(name(Custom, "mine", "me/a b").await, some("me/a-b"));
+        assert_eq!(name(Custom, "mine", "?").await, (None, 1));
+        assert_eq!(name(Custom, " ", "me/a b").await, (None, 0));
+        assert_eq!(name(StaticPrefix, "mine", "me/a b").await, (None, 0));
     }
 
     #[tokio::test]

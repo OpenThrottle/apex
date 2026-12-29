@@ -2,7 +2,8 @@
 //!
 //! The `ot-worktree` skill's scripts call it, so worktrees they create land where the daemon's
 //! would and take the same branch prefix. The folder resolves to its registered checkout's
-//! repository; a folder no checkout contains gets the settings for all repositories.
+//! repository; a folder no checkout contains gets the settings for all repositories. `--project` asks
+//! for a project's settings instead.
 
 use std::path::PathBuf;
 
@@ -20,6 +21,9 @@ pub(crate) struct Args {
     /// The folder to resolve. Default: the current directory.
     #[arg(long, value_name = "DIR")]
     path: Option<PathBuf>,
+    /// A project (its id or name) instead of a folder.
+    #[arg(long, value_name = "NAME|ID", conflicts_with = "path")]
+    project: Option<String>,
     /// Print one value alone, for scripts.
     #[arg(long, value_enum, conflicts_with = "json")]
     field: Option<Field>,
@@ -49,12 +53,16 @@ pub(crate) fn run(args: &Args) -> anyhow::Result<()> {
     let state = runtime.block_on(async {
         tokio::time::timeout(call_timeout(), async {
             let client = connect(&socket).await?;
-            let scope = match client
-                .checkout_resolve(path.to_string_lossy().into_owned())
-                .await?
-            {
-                Some(resolved) => SettingsScope::Repository(resolved.repository.id),
-                None => SettingsScope::Global,
+            let scope = if let Some(project) = &args.project {
+                SettingsScope::Project(crate::project::resolve(&client, project).await?)
+            } else {
+                match client
+                    .checkout_resolve(path.to_string_lossy().into_owned())
+                    .await?
+                {
+                    Some(resolved) => SettingsScope::Repository(resolved.repository.id),
+                    None => SettingsScope::Global,
+                }
             };
             anyhow::Ok(client.settings_worktrees_get(scope).await?)
         })
@@ -75,6 +83,7 @@ pub(crate) fn run(args: &Args) -> anyhow::Result<()> {
         None => {
             let scope = match state.scope {
                 SettingsScope::Global => "all repositories".to_owned(),
+                SettingsScope::Project(id) => format!("project {id}"),
                 SettingsScope::Repository(id) => format!("repository {id}"),
             };
             println!("Scope:          {scope}");

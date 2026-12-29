@@ -72,6 +72,15 @@ const fn outcome_mark(outcome: PermissionOutcome) -> (&'static str, &'static str
 pub fn ChatScreen(view: ChatView, online: bool) -> Element {
     // Paths in replies open in the Files view.
     use_context_provider(|| crate::markdown::FileLinks);
+    let removed_captures = view.removed_captures.clone();
+    let mut removed = use_context_provider(|| {
+        crate::markdown::RemovedCaptures(Signal::new(removed_captures.clone()))
+    });
+    use_effect(use_reactive!(|removed_captures| {
+        if *removed.0.peek() != removed_captures {
+            removed.0.set(removed_captures);
+        }
+    }));
     let key = view.chat_id.clone().unwrap_or_else(|| "new".to_owned());
     // A link a sandboxed surface asked to open (app-core checked it is http, https or mailto),
     // once per token: one asked for before this screen appeared is not opened again.
@@ -659,6 +668,12 @@ pub(crate) fn PromptText(
                             span { key: "{n}", "{url}" }
                         }
                     }
+                }
+                PromptSegment::FileMention { path, .. }
+                    if openable && crate::markdown::capture_removed(&path) =>
+                {
+                    let written = mention_text(&path);
+                    crate::markdown::removed_capture(&path, written.trim_end())
                 }
                 PromptSegment::FileMention { path, label, icon } => {
                     let written = mention_text(&path);

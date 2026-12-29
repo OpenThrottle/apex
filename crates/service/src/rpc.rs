@@ -6,14 +6,14 @@ use jsonrpsee::PendingSubscriptionSink;
 use jsonrpsee::core::{SubscriptionResult, async_trait};
 use ot_api::OpenCommandQuestion;
 use ot_api::domain::{
-    AccessDefaults, Activity, AddedFolder, AgentClient, AgentClientId, AgentModels,
-    AgentSessionEnd, AgentStatus, AgentTier, AgentUpdateResult, ArtifactId, ArtifactKind,
-    Attachment, AttachmentId, BrowserProfileId, BrowserSites, BrowserTabId, ChainId, ChainSettings,
-    Chat, ChatAccess, ChatAgentEvent, ChatBulkAction, ChatBulkFailure, ChatBulkResult, ChatChild,
-    ChatCounts, ChatGoal, ChatGroup, ChatGroupId, ChatId, ChatIssueLink, ChatListItem,
-    ChatListView, ChatRule, ChatRuleId, ChatSettledBy, ChatSort, ChatState, ChatSubject, ChatTurn,
-    ChatTurnId, Checkout, CheckoutId, CheckoutKind, CloneEvent, CloneStart, CloneStatus,
-    ContextCreator, ContextItem, ContextItemId, ContextItemPatch, ContextOverrideMode,
+    AccessDefaults, Activity, AddedFolder, AgentClient, AgentClientId, AgentDefaults, AgentModels,
+    AgentSessionEnd, AgentStatus, AgentTier, AgentUpdateResult, AgentsOff, ArtifactId,
+    ArtifactKind, Attachment, AttachmentId, BrowserProfileId, BrowserSites, BrowserTabId, ChainId,
+    ChainSettings, Chat, ChatAccess, ChatAgentEvent, ChatBulkAction, ChatBulkFailure,
+    ChatBulkResult, ChatChild, ChatCounts, ChatGoal, ChatGroup, ChatGroupId, ChatId, ChatIssueLink,
+    ChatListItem, ChatListView, ChatRule, ChatRuleId, ChatSettledBy, ChatSort, ChatState,
+    ChatSubject, ChatTurn, ChatTurnId, Checkout, CheckoutId, CheckoutKind, CloneEvent, CloneStart,
+    CloneStatus, ContextCreator, ContextItem, ContextItemId, ContextItemPatch, ContextOverrideMode,
     CreatedRepository, DEFAULT_GOAL_TURNS, Destination, Device, DeviceId, DeviceScope,
     DeviceScopes, DiscoveryReport, DraftReviewComment, DraftReviewCommentId, DriverCapabilities,
     FiledFeedback, ForgeKind, GoalAction, HideReason, IdQuery, Issue, IssueComment, IssueCounts,
@@ -35,14 +35,17 @@ use ot_api::domain::{
     ResolvedCheckout, ResolvedLoopCommands, ResolvedSetting, ReviewGuide, ReviewVerdict, RuleSpec,
     RunId, RunMcpServer, RunSkill, RunStatus, SavedPullRequestView, Schedule, ScheduleDraft,
     ScheduleId, ScheduleRun, ScheduleRunId, ScheduleRunStatus, ScheduleRunTrigger, ScheduleSpec,
-    SearchResults, SearchSource, SessionId, SettingKey, SettingsScope, SkillCallEntry,
-    SkillCallPath, SkillName, SkillScope, SkillUsageFilter, SkillUsageWindow, SkillVisibility,
-    StackActionResult, Task, TaskDraft, TaskId, TaskOutcomeSummary, TaskPatch, TurnEdit,
-    TurnStatus, UnixMillis, UsageRange, ViewedFile, WhenBusy, WorkArtifact, WorkSession,
-    WorkStatus, WorkspaceImport, WorktreeCommandKind, WorktreeCommands, WorktreeRequest,
-    WorktreeSettingsPatch, activity_window, derive_title, describe_in_zone, prompt_length_refusal,
+    ScopedSetting, SearchResults, SearchSource, SessionId, SettingInspection, SettingKey,
+    SettingsScope, SkillCallEntry, SkillCallPath, SkillName, SkillScope, SkillUsageFilter,
+    SkillUsageWindow, SkillVisibility, StackActionResult, Task, TaskDraft, TaskId,
+    TaskOutcomeSummary, TaskPatch, TurnEdit, TurnStatus, UnixMillis, UsageRange, ViewedFile,
+    WhenBusy, WorkArtifact, WorkSession, WorkStatus, WorkspaceImport, WorktreeCommandKind,
+    WorktreeCommands, WorktreeRequest, WorktreeSettingsPatch, activity_window, derive_title,
+    describe_in_zone, prompt_length_refusal,
 };
-use ot_api::domain::{AnsweredBy, CommandQuestion, WebhookConfig, WebhookDelivery};
+use ot_api::domain::{
+    AnsweredBy, CommandQuestion, ResolvedWorktreeSettings, WebhookConfig, WebhookDelivery,
+};
 use ot_api::{
     AgentSessionChange, AgentWork, AllowedCommandGrant, ApiError, AttachmentData, Base64Bytes,
     BrowserAgentOwner, BrowserAgentTabReport, BrowserAgentTabs, BrowserEndpoint, BrowserFound,
@@ -65,19 +68,20 @@ use ot_api::{
     PairingInvite, PathInfo, PathUpdate, Permission, PermissionStatus, PhoneAccess,
     PhoneAccessUpdate, PlanContext, PlanPage, ProjectAvatar, ProjectSummary, PrunedBranch,
     PushConfirmation, RecordedVisual, RelayAccess, RelayUpdate, RepositoryActivity,
-    RepositoryGrantOffer, RepositoryOverrides, RepositorySkills, ResolvedItem, RpcResult,
-    RunSettled, RunTarget, SKILL_USAGE_MAX_DAYS, ScheduleGrantOffer, ScheduleListChanged,
-    ScheduleListItem, SchedulePreview, ScheduleRunStarted, ScheduledWorktree,
+    RepositoryGrantOffer, RepositoryPullStatus, RepositorySkills, ResolvedItem, RetentionPreview,
+    RpcResult, RunSettled, RunTarget, SKILL_USAGE_MAX_DAYS, ScheduleGrantOffer,
+    ScheduleListChanged, ScheduleListItem, SchedulePreview, ScheduleRunStarted, ScheduledWorktree,
     ScheduledWorktreeSize, ScreenshotData, SessionActivity, SessionContext, SessionCost,
     SessionImportProgress, SessionImportRequest, SessionImportScan, SessionSettings, SessionTarget,
-    SessionToolCall, SettingEntry, SkillCatalog, SkillFileComparison, SkillFolder,
-    SkillUsageDetail, SkillUsageSummary, SourceControlStatus, StorageReclaimed, StorageUsage,
-    TerminalForeground, TerminalId, TerminalScreenText, TerminalSearchResult, TerminalSummary,
-    TextGenConfig, TextGenState, TextGenTest, TextGenUpdate, TurnSettings, UpdateStatus,
-    UsageSummary, Uuid, WakeSetting, WakeSettingUpdate, WebhookRelayStatus, WebhookRelayUpdate,
-    WorktreeCleanupEntry, WorktreeCleanupEvent, WorktreeRemoval, WorktreeSettingsState,
-    chat_page_limit, chat_turns_limit, cleanup_log_limit, feed_page_limit, id_resolve_limit,
-    item_resolve_ids, plan_page_limit, schedule_runs_limit, skill_calls_limit,
+    SessionToolCall, SettingEntry, SettingsOverrides, SkillCatalog, SkillFileComparison,
+    SkillFolder, SkillUsageDetail, SkillUsageSummary, SourceControlStatus, StorageReclaimed,
+    StorageUsage, TerminalForeground, TerminalId, TerminalScreenText, TerminalSearchResult,
+    TerminalSummary, TextGenConfig, TextGenState, TextGenTest, TextGenUpdate, TurnSettings,
+    UpdateStatus, UsageSummary, Uuid, WakeSetting, WakeSettingUpdate, WebhookRelayStatus,
+    WebhookRelayUpdate, WorktreeCleanupEntry, WorktreeCleanupEvent, WorktreePrepared,
+    WorktreeRemoval, WorktreeSettingsState, chat_page_limit, chat_turns_limit, cleanup_log_limit,
+    feed_page_limit, id_resolve_limit, item_resolve_ids, plan_page_limit, schedule_runs_limit,
+    skill_calls_limit,
 };
 use ot_api::{ChatContinuation, ContinueManifest, ContinueResult, ContinueTarget, ReceivedChat};
 use ot_api::{
@@ -97,6 +101,7 @@ use ot_store::{
 };
 use tokio::sync::broadcast::error::RecvError;
 
+use crate::agent_switches::schedule_repositories;
 use crate::command_runs::{Fired, Stop};
 use crate::loops::{LoopRequest, check_request};
 use crate::pairing::{Refusal, new_token};
@@ -346,13 +351,9 @@ impl Service {
         scope: SettingsScope,
         mode: ReapMode,
     ) -> RpcResult<Vec<WorktreeCleanupEntry>> {
-        let repository_id = match scope {
-            SettingsScope::Global => None,
-            SettingsScope::Repository(id) => Some(id),
-        };
         self.reaper
             .reap(
-                repository_id,
+                scope,
                 mode,
                 UnixMillis::now(),
                 &tokio_util::sync::CancellationToken::new(),
@@ -378,22 +379,57 @@ impl Service {
         Ok(ot_api::Environment { name, host_name })
     }
 
+    /// The scope a call's optional ids name, which must exist.
+    async fn settings_scope(
+        &self,
+        repository_id: Option<RepositoryId>,
+        project_id: Option<ProjectId>,
+    ) -> RpcResult<SettingsScope> {
+        let scope = match (repository_id, project_id) {
+            (Some(_), Some(_)) => return invalid("give repositoryId or projectId, not both"),
+            (Some(id), None) => SettingsScope::Repository(id),
+            (None, Some(id)) => SettingsScope::Project(id),
+            (None, None) => SettingsScope::Global,
+        };
+        self.ensure_settings_scope(scope).await?;
+        Ok(scope)
+    }
+
+    /// `NOT_FOUND` for a scope whose project or repository does not exist.
+    async fn ensure_settings_scope(&self, scope: SettingsScope) -> RpcResult<()> {
+        let (what, found) = match scope {
+            SettingsScope::Global => return Ok(()),
+            SettingsScope::Project(id) => (
+                "project",
+                self.store
+                    .get_project(id)
+                    .await
+                    .map_err(store_error)?
+                    .is_some(),
+            ),
+            SettingsScope::Repository(id) => (
+                "repository",
+                self.store
+                    .get_repository(id)
+                    .await
+                    .map_err(store_error)?
+                    .is_some(),
+            ),
+        };
+        if found {
+            Ok(())
+        } else {
+            Err(ApiError::NotFound(what.to_owned()).into())
+        }
+    }
+
     /// A scoped setting as the API shows it.
     async fn setting_entry(
         &self,
         scope: SettingsScope,
         key: SettingKey,
     ) -> RpcResult<SettingEntry> {
-        if let SettingsScope::Repository(id) = scope
-            && self
-                .store
-                .get_repository(id)
-                .await
-                .map_err(store_error)?
-                .is_none()
-        {
-            return Err(ApiError::NotFound("repository".to_owned()).into());
-        }
+        self.ensure_settings_scope(scope).await?;
         let stored = self
             .store
             .get_setting(scope, key)
@@ -418,24 +454,10 @@ impl Service {
             .worktree_overrides(scope)
             .await
             .map_err(store_error)?;
-        let repository_id = match scope {
-            SettingsScope::Global => None,
-            SettingsScope::Repository(id) => {
-                if self
-                    .store
-                    .get_repository(id)
-                    .await
-                    .map_err(store_error)?
-                    .is_none()
-                {
-                    return Err(ApiError::NotFound("repository".to_owned()).into());
-                }
-                Some(id)
-            }
-        };
+        self.ensure_settings_scope(scope).await?;
         let resolved = self
             .store
-            .resolve_worktree_settings(repository_id, &defaults)
+            .resolve_worktree_settings_at(scope, &defaults)
             .await
             .map_err(store_error)?;
         let repositories_location = self
@@ -457,6 +479,9 @@ const DEFAULT_CHAT_DRIVER: &str = "claude";
 /// The longest chat title a user may set, in characters.
 const CHAT_TITLE_MAX: usize = 200;
 
+/// The longest id a client may give an unsent message (`chat.worktree.prepare`).
+const PREPARE_DRAFT_MAX: usize = 200;
+
 /// The title of a chat created before its first prompt.
 const NEW_CHAT_TITLE: &str = "New thread";
 
@@ -475,25 +500,33 @@ struct ChatSettings {
 
 /// A checked new-worktree request whose branch may still be the chat's default.
 struct PendingWorktree {
+    /// The first repository's settings, which name the default branch.
+    settings: ResolvedWorktreeSettings,
     repository_id: RepositoryId,
     base: Option<String>,
     branch: Option<String>,
     /// The rest of a multi-repository set, checked the same way.
     additional: Vec<ot_api::domain::WorktreeRepository>,
+    prepared: Option<ot_api::domain::PreparedWorktreeId>,
 }
 
 impl PendingWorktree {
-    /// The request the runner gets, with the default branch `chat/<first 8 of the chat id>`.
+    fn repositories(&self) -> impl Iterator<Item = RepositoryId> + '_ {
+        let more = self.additional.iter().map(|more| more.repository_id);
+        std::iter::once(self.repository_id).chain(more)
+    }
+
+    /// The request the runner gets, with the thread's static branch name when none was asked for.
     fn for_chat(self, chat: ChatId) -> WorktreeRequest {
-        let branch = self.branch.unwrap_or_else(|| {
-            let id = chat.to_string();
-            format!("chat/{}", id.get(..8).unwrap_or(&id))
-        });
+        let branch = self
+            .branch
+            .unwrap_or_else(|| self.settings.thread_branch(chat));
         WorktreeRequest {
             repository_id: self.repository_id,
             base: self.base,
             branch,
             additional_repositories: self.additional,
+            prepared: self.prepared,
         }
     }
 }
@@ -790,11 +823,18 @@ impl Service {
             None => None,
         };
         let first = checked.remove(0);
+        let settings = self
+            .store
+            .resolve_worktree_settings(Some(first.repository_id), &self.worktree_defaults())
+            .await
+            .map_err(store_error)?;
         Ok(PendingWorktree {
+            settings,
             repository_id: first.repository_id,
             base: first.base,
             branch,
             additional: checked,
+            prepared: wanted.prepared,
         })
     }
 
@@ -818,17 +858,9 @@ impl Service {
                 );
             }
             None => {
-                for target in given.targets.iter().flatten() {
-                    // An unknown checkout is refused by the check that follows.
-                    if let Some(checkout) = self
-                        .store
-                        .get_checkout(*target)
-                        .await
-                        .map_err(store_error)?
-                    {
-                        repositories.push(checkout.repository_id);
-                    }
-                }
+                // An unknown checkout is refused by the check that follows.
+                let targets = given.targets.as_deref().unwrap_or_default();
+                repositories = self.repositories_of(targets).await?;
             }
         }
         let defaults = self.store.access_defaults().await.map_err(store_error)?;
@@ -1103,6 +1135,8 @@ impl Service {
             return Err(ApiError::Conflict(Conflict::ChatArchived { chat_id }).into());
         }
         let caps = self.chat_driver_caps(&chat).await?;
+        let repositories = self.repositories_of(&chat.targets).await?;
+        self.refuse_agent_off(&chat.driver, &repositories).await?;
         let prompt = if caps.native_compact {
             "/compact"
         } else {
@@ -1448,14 +1482,12 @@ impl Service {
         self.local_only(&format!("{verb} a schedule that runs a command"))
     }
 
-    /// Who may write the setting `key`: a local client, and for the host weights of a repository
-    /// (plan 01a2a1cb, R12) and the release track (plan 01a2a1c2, sent to linked machines) also a
-    /// paired device, which holds `settings.set` only with `admin`.
+    /// Who may write the setting `key`: a local client, and for the keys
+    /// [`SettingKey::admin_device_may_write`] names (the scoped Settings pages edited from a linked
+    /// machine, plan 01a2bf4f) also a paired device, which holds `settings.set` only with `admin`.
     fn settings_writer(&self, key: SettingKey, what: &str) -> RpcResult<()> {
-        match (key, &self.caller) {
-            (SettingKey::ProjectHostWeights | SettingKey::UpdatesTrack, Caller::Device(_)) => {
-                Ok(())
-            }
+        match &self.caller {
+            Caller::Device(_) if key.admin_device_may_write() => Ok(()),
             _ => self.local_only(what),
         }
     }
@@ -1742,6 +1774,15 @@ impl OtApiServer for Service {
     async fn storage_reclaim(&self) -> RpcResult<StorageReclaimed> {
         self.local_only("reclaim storage")?;
         Service::storage_reclaim(self).await
+    }
+
+    async fn storage_retention_preview(
+        &self,
+        key: SettingKey,
+        value: serde_json::Value,
+    ) -> RpcResult<RetentionPreview> {
+        self.local_only("change how long files are kept")?;
+        Service::storage_retention_preview(self, key, &value).await
     }
 
     async fn wake_get(&self) -> RpcResult<WakeSetting> {
@@ -3764,6 +3805,20 @@ impl OtApiServer for Service {
         self.store.repository_activity().await.map_err(store_error)
     }
 
+    async fn repository_pull_status(
+        &self,
+        repository_id: RepositoryId,
+    ) -> RpcResult<RepositoryPullStatus> {
+        Self::repository_pull_status(self, repository_id).await
+    }
+
+    async fn repository_pull_now(
+        &self,
+        repository_id: RepositoryId,
+    ) -> RpcResult<RepositoryPullStatus> {
+        Self::repository_pull_now(self, repository_id).await
+    }
+
     async fn repository_skills(&self, repository_id: RepositoryId) -> RpcResult<RepositorySkills> {
         Self::repository_skills(self, repository_id).await
     }
@@ -3814,8 +3869,27 @@ impl OtApiServer for Service {
         self.store.get_project(id).await.map_err(store_error)
     }
 
-    async fn project_list(&self) -> RpcResult<Vec<ProjectSummary>> {
-        self.store.list_projects().await.map_err(store_error)
+    async fn project_list(&self, include_archived: Option<bool>) -> RpcResult<Vec<ProjectSummary>> {
+        self.store
+            .list_projects(include_archived.unwrap_or(false))
+            .await
+            .map_err(store_error)
+    }
+
+    async fn project_pin(&self, id: ProjectId) -> RpcResult<ProjectSummary> {
+        self.store.pin_project(id).await.map_err(store_error)
+    }
+
+    async fn project_unpin(&self, id: ProjectId) -> RpcResult<ProjectSummary> {
+        self.store.unpin_project(id).await.map_err(store_error)
+    }
+
+    async fn project_archive(&self, id: ProjectId) -> RpcResult<ProjectSummary> {
+        self.store.archive_project(id).await.map_err(store_error)
+    }
+
+    async fn project_unarchive(&self, id: ProjectId) -> RpcResult<ProjectSummary> {
+        self.store.unarchive_project(id).await.map_err(store_error)
     }
 
     async fn project_update(
@@ -4662,6 +4736,47 @@ impl OtApiServer for Service {
         self.store.access_defaults().await.map_err(store_error)
     }
 
+    async fn chat_agent_defaults(&self) -> RpcResult<AgentDefaults> {
+        self.store.agent_defaults().await.map_err(store_error)
+    }
+
+    async fn chat_agents_off(&self) -> RpcResult<AgentsOff> {
+        self.store.agents_off().await.map_err(store_error)
+    }
+
+    async fn chat_worktree_prepare(
+        &self,
+        draft: String,
+        worktree: Option<NewWorktree>,
+    ) -> RpcResult<WorktreePrepared> {
+        if draft.is_empty() || draft.len() > PREPARE_DRAFT_MAX {
+            return invalid("a draft id has 1 to 200 characters");
+        }
+        let Some(wanted) = worktree else {
+            self.prepared.discard(&draft);
+            return Ok(WorktreePrepared::default());
+        };
+        let request = self.check_new_worktree(&wanted).await?;
+        let mut repositories = vec![ot_api::domain::WorktreeRepository {
+            repository_id: request.repository_id,
+            base: request.base,
+        }];
+        for more in request.additional {
+            if !repositories
+                .iter()
+                .any(|one| one.repository_id == more.repository_id)
+            {
+                repositories.push(more);
+            }
+        }
+        let token = self
+            .prepared
+            .prepare(&draft, repositories)
+            .await
+            .map_err(store_error)?;
+        Ok(WorktreePrepared { token })
+    }
+
     async fn chat_create(
         &self,
         title: Option<String>,
@@ -5323,6 +5438,15 @@ impl OtApiServer for Service {
             ));
         }
 
+        let mut repositories = self.repositories_of(&settings.targets).await?;
+        repositories.extend(worktree.iter().flat_map(PendingWorktree::repositories));
+        if let Some(chat) = &existing {
+            let joining = self.store.chat_pending_repositories(chat.id).await;
+            let joining = joining.map_err(store_error)?;
+            repositories.extend(joining.iter().map(|more| more.repository_id));
+        }
+        self.refuse_agent_off(&driver, &repositories).await?;
+
         // Validated: now write. A chat made for this send is dropped again if the send fails. An
         // existing chat's settings, and a switch of its agent, are written with the send in one
         // transaction (below): the store refuses a switch while a turn is in flight before it
@@ -5637,6 +5761,7 @@ impl OtApiServer for Service {
                     base: base.clone(),
                     branch: branch.clone(),
                     additional_repositories: Vec::new(),
+                    prepared: None,
                 };
                 (Vec::new(), Some(wanted))
             }
@@ -5698,6 +5823,9 @@ impl OtApiServer for Service {
             command_run_id: None,
         };
         let settings = self.resolve_chat_settings(&caps, given, None).await?;
+        let mut repositories = self.repositories_of(&settings.targets).await?;
+        repositories.extend(pending.iter().flat_map(PendingWorktree::repositories));
+        self.refuse_agent_off(&driver, &repositories).await?;
 
         let child = self
             .store
@@ -6255,6 +6383,13 @@ impl OtApiServer for Service {
         Self::chat_unlink_issue(self, chat_id, repository_id, &key).await
     }
 
+    async fn chat_removed_captures(&self, chat_id: ChatId) -> RpcResult<Vec<String>> {
+        self.store
+            .removed_captures(chat_id)
+            .await
+            .map_err(store_error)
+    }
+
     async fn chat_issue_links(&self, chat_id: ChatId) -> RpcResult<Vec<ChatIssueLink>> {
         Self::chat_issue_links(self, chat_id).await
     }
@@ -6468,6 +6603,12 @@ impl OtApiServer for Service {
 
     async fn chat_queue_send_now(&self, turn_id: ChatTurnId) -> RpcResult<ChatTurn> {
         let turn = self.editable_turn(turn_id, "sent now").await?;
+        // Before anything is stopped for it.
+        let driver = self.require_chat(turn.chat_id).await?.driver;
+        let off = self.store.turn_agent_off(&turn, &driver).await;
+        if let Some(off) = off.map_err(store_error)? {
+            return invalid(&off.refusal(&self.drivers.name_of(&driver)));
+        }
         // Stop what is in flight, then give this turn its job: it is the chat's next turn. The
         // runner runs one turn per chat at a time, so it waits for the stopped one to settle.
         self.store
@@ -7200,8 +7341,13 @@ impl OtApiServer for Service {
         Self::feedback_file(self, feedback).await
     }
 
-    async fn issues_status(&self, repository_id: Option<RepositoryId>) -> RpcResult<IssuesStatus> {
-        Self::issues_status(self, repository_id).await
+    async fn issues_status(
+        &self,
+        repository_id: Option<RepositoryId>,
+        project_id: Option<ProjectId>,
+    ) -> RpcResult<IssuesStatus> {
+        let scope = self.settings_scope(repository_id, project_id).await?;
+        Self::issues_status(self, scope).await
     }
 
     async fn issues_set_credential(
@@ -7223,8 +7369,10 @@ impl OtApiServer for Service {
     async fn issues_jira_projects(
         &self,
         repository_id: Option<RepositoryId>,
+        project_id: Option<ProjectId>,
     ) -> RpcResult<Vec<JiraProject>> {
-        Self::issues_jira_projects(self, repository_id).await
+        let scope = self.settings_scope(repository_id, project_id).await?;
+        Self::issues_jira_projects(self, scope).await
     }
 
     async fn issues_linear_teams(
@@ -7254,9 +7402,11 @@ impl OtApiServer for Service {
     async fn source_control_status(
         &self,
         repository_id: Option<RepositoryId>,
+        project_id: Option<ProjectId>,
         refresh: Option<bool>,
     ) -> RpcResult<SourceControlStatus> {
-        Self::source_control_status(self, repository_id, refresh.unwrap_or(false)).await
+        let scope = self.settings_scope(repository_id, project_id).await?;
+        Self::source_control_status(self, scope, refresh.unwrap_or(false)).await
     }
 
     async fn source_control_list_remote_repositories(
@@ -7284,29 +7434,53 @@ impl OtApiServer for Service {
         Self::list_remote_owners(self, kind, host.as_deref()).await
     }
 
-    async fn settings_overrides(&self) -> RpcResult<Vec<RepositoryOverrides>> {
-        self.store.repository_overrides().await.map_err(store_error)
+    async fn settings_overrides(&self) -> RpcResult<SettingsOverrides> {
+        self.store.settings_overrides().await.map_err(store_error)
     }
 
     async fn settings_resolve(
         &self,
         key: SettingKey,
         repository_id: Option<RepositoryId>,
+        project_id: Option<ProjectId>,
     ) -> RpcResult<ResolvedSetting> {
-        if let Some(id) = repository_id
-            && self
-                .store
-                .get_repository(id)
-                .await
-                .map_err(store_error)?
-                .is_none()
-        {
-            return Err(ApiError::NotFound("repository".to_owned()).into());
-        }
+        let scope = self.settings_scope(repository_id, project_id).await?;
         self.store
-            .resolve_setting(key, repository_id)
+            .resolve_setting_at(scope, key)
             .await
             .map_err(store_error)
+    }
+
+    async fn settings_inspect(
+        &self,
+        setting: ScopedSetting,
+        scope: SettingsScope,
+    ) -> RpcResult<SettingInspection> {
+        self.store
+            .inspect_setting(scope, setting, &self.worktree_defaults())
+            .await
+            .map_err(store_error)
+    }
+
+    async fn settings_clear_overrides(&self, setting: ScopedSetting) -> RpcResult<u32> {
+        self.local_only("reset a setting everywhere")?;
+        let key = match &setting {
+            ScopedSetting::Key(key) => Some(*key),
+            ScopedSetting::Agent(_) => Some(SettingKey::AgentsEnabled),
+            ScopedSetting::Worktree(_) => None,
+        };
+        let cleared = self
+            .store
+            .clear_setting_overrides(setting)
+            .await
+            .map_err(store_error)?;
+        if let Some(key) = key {
+            for scope in &cleared {
+                self.drop_issue_candidates_for(*scope, key);
+            }
+            self.on_setting_changed(key).await;
+        }
+        Ok(u32::try_from(cleared.len()).unwrap_or(u32::MAX))
     }
 
     async fn settings_worktrees_get(
@@ -7452,20 +7626,16 @@ impl OtApiServer for Service {
         after: Option<Cursor>,
         limit: Option<u32>,
     ) -> RpcResult<Page<WorktreeCleanupEvent>> {
-        let repository_id = match scope {
+        self.ensure_settings_scope(scope).await?;
+        let repositories = match scope {
             SettingsScope::Global => None,
-            SettingsScope::Repository(id) => {
-                if self
-                    .store
-                    .get_repository(id)
+            SettingsScope::Project(id) => Some(
+                self.store
+                    .repositories_following(id)
                     .await
-                    .map_err(store_error)?
-                    .is_none()
-                {
-                    return Err(ApiError::NotFound("repository".to_owned()).into());
-                }
-                Some(id)
-            }
+                    .map_err(store_error)?,
+            ),
+            SettingsScope::Repository(id) => Some(vec![id]),
         };
         let before = after
             .map(|cursor| cursor.decode::<i64>().map(|(_, id)| id))
@@ -7474,7 +7644,7 @@ impl OtApiServer for Service {
         let mut items = self
             .store
             .worktree_decisions(
-                repository_id,
+                repositories.as_deref(),
                 before,
                 i64::try_from(limit + 1).unwrap_or(i64::MAX),
             )
@@ -8082,6 +8252,11 @@ impl OtApiServer for Service {
 
     async fn scheduling_run_now(&self, id: ScheduleId) -> RpcResult<ScheduleRunStarted> {
         let schedule = require_schedule(&self.store, id).await?;
+        self.refuse_agent_off(
+            &schedule.draft.driver,
+            &schedule_repositories(&schedule.draft),
+        )
+        .await?;
         if schedule.draft.spec == ScheduleSpec::Webhook {
             // Its prompt is a template: only a delivery (or `ot schedule fire`) fills it in.
             return Err(ApiError::Field(FieldError::new(

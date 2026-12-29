@@ -34,7 +34,7 @@ impl Store {
     }
 
     /// The database, its WAL, its free pages, the snapshot rows and the attachments' files. The
-    /// worktrees' size is the service's to measure; it is 0 here.
+    /// sizes of the worktrees, logs and captures are the service's to measure; they are 0 here.
     pub async fn storage_usage(&self) -> Result<StorageUsage, StoreError> {
         let page_size = self.pragma_u64("PRAGMA page_size").await?;
         let free_pages = self.pragma_u64("PRAGMA freelist_count").await?;
@@ -70,6 +70,10 @@ impl Store {
             attachment_bytes: u64::try_from(attachment_bytes).unwrap_or(0),
             worktree_bytes: 0,
             worktrees_capped: false,
+            worktree_cache_bytes: 0,
+            log_bytes: 0,
+            capture_bytes: 0,
+            retention: None,
         })
     }
 

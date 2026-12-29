@@ -24,6 +24,7 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
+use ot_api::domain::WorktreeSettings;
 use ot_git::{Git, slug};
 use ot_store::domain::{Chat, ChatTurn, Checkout, CheckoutId, CheckoutKind, RepositoryId};
 use ot_store::{PendingRepository, Store};
@@ -111,10 +112,11 @@ fn layout_of(chat: &Chat, current: &[Checkout]) -> Layout {
 /// Take the chat's queued repositories for the turn that is starting: make their worktrees (or
 /// take their primary checkouts), then write the grown targets to the turn and the chat and clear
 /// the queue. `Err` is only for the lease being lost, or the store failing; a repository that
-/// cannot be added is in [`PendingApplied::failures`].
+/// cannot be added is in [`PendingApplied::failures`]. `defaults` are the built-in worktree settings.
 pub async fn apply_pending_repositories(
     store: &Store,
     git: &Git,
+    defaults: &WorktreeSettings,
     chat: &Chat,
     turn: &ChatTurn,
     cancel: &CancellationToken,
@@ -151,7 +153,7 @@ pub async fn apply_pending_repositories(
             handled.push(one.repository_id);
             continue;
         }
-        match add_one(store, git, &layout, one, &mut used, cancel).await {
+        match add_one(store, git, defaults, &layout, one, &mut used, cancel).await {
             Ok((checkout, name, notices)) => {
                 outcome.notices.extend(notices);
                 in_thread.insert(one.repository_id);
@@ -205,6 +207,7 @@ pub async fn apply_pending_repositories(
 async fn add_one(
     store: &Store,
     git: &Git,
+    defaults: &WorktreeSettings,
     layout: &Layout,
     one: &PendingRepository,
     used: &mut Vec<String>,
@@ -249,11 +252,13 @@ async fn add_one(
         git,
         RepoWorktree {
             repository: &repository,
+            defaults,
             primary: &primary_path,
             base: one.base.as_deref(),
             branch,
             root: &root,
             folder: &folder,
+            prepared: None,
         },
         cancel,
     )

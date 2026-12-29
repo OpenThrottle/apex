@@ -153,7 +153,7 @@ pub(crate) async fn resolve(client: &ot_client::Client, arg: &str) -> anyhow::Re
     if let Ok(id) = arg.parse::<ProjectId>() {
         return Ok(id);
     }
-    let projects = client.project_list().await?;
+    let projects = client.project_list(Some(true)).await?;
     let named: Vec<_> = projects
         .iter()
         .filter(|summary| summary.project.name.eq_ignore_ascii_case(arg))

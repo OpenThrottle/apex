@@ -21,6 +21,7 @@
 //! scrolls to it and highlights it (`SettingsScreen`).
 
 use dioxus::prelude::*;
+use ot_app_core::setting_inspector::worktree_setting_key;
 use ot_app_core::{
     Tone, WorktreeAdvancedView, WorktreeChoiceView, WorktreeField, WorktreeFieldInfo,
     WorktreeGroup, WorktreeInactiveView, WorktreeScopeGroupView, WorktreeTextView,
@@ -28,6 +29,8 @@ use ot_app_core::{
 };
 
 use crate::common::{Pill, Segmented};
+use crate::scope_bar::{is_everywhere, mixed};
+use crate::setting_layers::LayersButton;
 
 /// A settings page: the centred 680px column, its title (h1) and one-line description, then the
 /// page's sections.
@@ -104,6 +107,39 @@ pub(crate) fn Chevron(down: bool) -> Element {
     }
 }
 
+/// The option a select shows while the machines disagree; picking any other sets them all.
+pub(crate) const MIXED_OPTION: &str = "__mixed";
+
+/// Keep a select on "Mixed" after a pick, until every machine has answered: the browser has already
+/// moved it, and a refusal leaves the machines apart. `id` is the select's.
+pub(crate) fn hold_mixed(id: &str) {
+    let id = serde_json::to_string(id).unwrap_or_default();
+    document::eval(&format!(
+        "const e = document.getElementById({id}); if (e) e.value = '{MIXED_OPTION}';"
+    ));
+}
+
+/// A click on a switch: one whose machines disagree turns them all on, and shows that only once
+/// they have answered. `true` when the click was that.
+pub(crate) fn click_mixed(event: &MouseEvent, mixed: bool) -> bool {
+    if mixed {
+        event.prevent_default();
+    }
+    mixed
+}
+
+/// The key a worktree row's layers button opens with. The repositories folder has one only where
+/// machines are compared: it has no layers.
+fn row_setting_key(field: WorktreeField) -> Option<String> {
+    let repositories = field == WorktreeField::RepositoriesLocation && is_everywhere();
+    worktree_setting_key(field).or_else(|| repositories.then(|| "repositories.location".to_owned()))
+}
+
+/// "Mixed", when the machines disagree on the row's setting.
+fn row_mixed(field: WorktreeField) -> Option<String> {
+    mixed(&row_setting_key(field)?)
+}
+
 fn dom_id(field: WorktreeField, part: &str) -> String {
     format!("ws-{field:?}-{part}")
 }
@@ -113,22 +149,31 @@ fn dom_id(field: WorktreeField, part: &str) -> String {
 fn RowFrame(
     info: WorktreeFieldInfo,
     onreset: EventHandler<WorktreeField>,
+    /// The control goes under the text, as wide as the row.
+    #[props(default)]
+    stack: bool,
     children: Element,
 ) -> Element {
     let title_id = dom_id(info.field, "title");
     let desc_id = dom_id(info.field, "desc");
     let error_id = dom_id(info.field, "error");
-    let class = if info.enabled {
-        "ws-row"
-    } else {
-        "ws-row disabled"
+    let class = match (info.enabled, stack) {
+        (true, false) => "ws-row",
+        (false, false) => "ws-row disabled",
+        (true, true) => "ws-row ws-row-stack",
+        (false, true) => "ws-row ws-row-stack disabled",
     };
     let field = info.field;
     let key = setting_key(&info.label);
     rsx! {
         div { class: "{class}", "data-field": "{field:?}", "data-setting": "{key}",
             div { class: "ws-row-text",
-                div { id: "{title_id}", class: "ws-row-title", "{info.label}" }
+                div { class: "ws-title-line",
+                    div { id: "{title_id}", class: "ws-row-title", "{info.label}" }
+                    if let Some(setting) = row_setting_key(field) {
+                        LayersButton { setting, label: info.label.clone() }
+                    }
+                }
                 div { id: "{desc_id}", class: "ws-row-desc", "{info.description}" }
                 if !info.source_label.is_empty() || info.can_reset {
                 div { class: "ws-row-meta",
@@ -171,17 +216,23 @@ fn described_by(info: &WorktreeFieldInfo) -> String {
 fn Switch(info: WorktreeFieldInfo, on: bool, onchange: EventHandler<bool>) -> Element {
     let title_id = dom_id(info.field, "title");
     let described = described_by(&info);
+    let mixed = row_mixed(info.field).is_some();
     rsx! {
         input {
             r#type: "checkbox",
             role: "switch",
-            class: "ws-switch",
-            checked: on,
-            aria_checked: if on { "true" } else { "false" },
+            class: if mixed { "ws-switch mixed" } else { "ws-switch" },
+            checked: on && !mixed,
+            aria_checked: if mixed { "mixed" } else if on { "true" } else { "false" },
             aria_labelledby: "{title_id}",
             aria_describedby: "{described}",
             aria_invalid: info.error.is_some(),
             disabled: !info.enabled,
+            onclick: move |event| {
+                if click_mixed(&event, mixed) {
+                    onchange.call(true);
+                }
+            },
             onchange: move |event| onchange.call(event.checked()),
         }
     }
@@ -436,17 +487,23 @@ pub fn ToggleRow(
     }
 }
 
-/// A row with a text box that commits on blur or Enter.
+/// A row with a text box that commits on blur or Enter. With `area` it is a few lines tall, under
+/// the row's text, holds at most `area` characters and commits on blur only: Enter is a new line.
 #[component]
 pub fn TextRow(
     view: WorktreeTextView,
+    #[props(default)] area: Option<u32>,
     oncommit: EventHandler<String>,
     onreset: EventHandler<WorktreeField>,
 ) -> Element {
-    let shown = view
-        .rejected_value
-        .clone()
-        .unwrap_or_else(|| view.value.clone());
+    let mixed = row_mixed(view.info.field);
+    let is_mixed = mixed.is_some();
+    let shown = match (&view.rejected_value, &mixed) {
+        (Some(rejected), _) => rejected.clone(),
+        (None, Some(_)) => String::new(),
+        (None, None) => view.value.clone(),
+    };
+    let placeholder = mixed.unwrap_or_else(|| view.placeholder.clone());
     let mut draft = use_signal(|| shown.clone());
     // What the box held when it was last committed or filled from the view.
     let mut base = use_signal(|| shown.clone());
@@ -459,18 +516,42 @@ pub fn TextRow(
         if text != *base.peek() {
             base.set(text.clone());
             oncommit.call(text);
+            if is_mixed {
+                // Mixed until every machine has answered.
+                draft.set(String::new());
+                base.set(String::new());
+            }
         }
     };
     let info = &view.info;
     let title_id = dom_id(info.field, "title");
     let described = described_by(info);
+    if let Some(max) = area {
+        return rsx! {
+            RowFrame { info: info.clone(), onreset, stack: true,
+                textarea {
+                    class: "field area ws-input ws-area",
+                    rows: "3",
+                    maxlength: "{max}",
+                    value: "{draft}",
+                    placeholder: "{placeholder}",
+                    aria_labelledby: "{title_id}",
+                    aria_describedby: "{described}",
+                    aria_invalid: info.error.is_some(),
+                    disabled: !info.enabled,
+                    oninput: move |event| draft.set(event.value()),
+                    onblur: move |_| commit(),
+                }
+            }
+        };
+    }
     rsx! {
         RowFrame { info: info.clone(), onreset,
             input {
                 r#type: "text",
                 class: "field ws-input",
                 value: "{draft}",
-                placeholder: "{view.placeholder}",
+                placeholder: "{placeholder}",
                 spellcheck: false,
                 autocomplete: "off",
                 aria_labelledby: "{title_id}",
@@ -500,6 +581,10 @@ pub fn ChoiceRow(
     let info = &view.info;
     let title_id = dom_id(info.field, "title");
     let described = described_by(info);
+    let mixed = row_mixed(info.field);
+    let is_mixed = mixed.is_some();
+    let select_id = dom_id(info.field, "select");
+    let held = select_id.clone();
     rsx! {
         RowFrame { info: info.clone(), onreset,
             span { class: "ws-select",
@@ -508,12 +593,21 @@ pub fn ChoiceRow(
                     aria_describedby: "{described}",
                     aria_invalid: info.error.is_some(),
                     disabled: !info.enabled,
-                    onchange: move |event| onchange.call(event.value()),
+                    id: "{select_id}",
+                    onchange: move |event| {
+                        onchange.call(event.value());
+                        if is_mixed {
+                            hold_mixed(&held);
+                        }
+                    },
+                    if let Some(mixed) = &mixed {
+                        option { value: MIXED_OPTION, selected: true, disabled: true, "{mixed}" }
+                    }
                     for option in view.options.iter() {
                         option {
                             key: "{option.id}",
                             value: "{option.id}",
-                            selected: option.id == view.selected,
+                            selected: mixed.is_none() && option.id == view.selected,
                             "{option.label}"
                         }
                     }
@@ -557,10 +651,13 @@ pub fn InactiveRow(
     let info = &view.info;
     let title_id = dom_id(info.field, "title");
     let described = described_by(info);
+    let mixed = row_mixed(info.field);
     rsx! {
         RowFrame { info: info.clone(), onreset,
             div { class: "ws-inline",
-                if view.on {
+                if let Some(mixed) = &mixed {
+                    span { class: "ws-unit", "{mixed}" }
+                } else if view.on {
                     input {
                         r#type: "text",
                         inputmode: "numeric",
@@ -613,37 +710,7 @@ pub fn AdvancedRow(
     }
 }
 
-/// The bar under a per-repository page's header (Worktrees, Source control, Issues; option A of
-/// the canvas's "ScopeOptions"): "Settings for", the repository picker, whose values show and how
-/// many repositories have their own, then "Reset to defaults", enabled only while a repository
-/// with settings of its own is shown.
-#[component]
-pub fn ScopeBar(
-    label: String,
-    groups: Vec<WorktreeScopeGroupView>,
-    selected_label: String,
-    enabled: bool,
-    status: String,
-    reset_label: String,
-    can_reset: bool,
-    onchange: EventHandler<Option<String>>,
-    onreset: EventHandler<()>,
-) -> Element {
-    rsx! {
-        div { class: "ws-scope-bar",
-            ScopePicker { label, groups, selected_label, enabled, onchange }
-            span { class: "ws-scope-status", role: "status", "{status}" }
-            RowButton {
-                label: reset_label,
-                enabled: can_reset,
-                reason: Some("Pick a repository that has settings of its own".to_owned()),
-                onclick: move |()| onreset.call(()),
-            }
-        }
-    }
-}
-
-/// A label and the repository picker. `onchange` gets the repository id, or `None` for All
+/// A label and the Issues screen's repository picker. `onchange` gets the repository id, or `None` for All
 /// repositories. The first group has no heading; the rest become `<optgroup>`s.
 #[component]
 pub fn ScopePicker(
@@ -811,17 +878,6 @@ mod tests {
                         }
                         MoreRow { id: "more", label: "More".to_owned(), value: "3".to_owned(), onclick: |()| {} }
                     }
-                }
-                ScopeBar {
-                    label: "Settings for".to_owned(),
-                    groups: Vec::new(),
-                    selected_label: "All repositories".to_owned(),
-                    enabled: true,
-                    status: "The defaults · 2 repositories have their own".to_owned(),
-                    reset_label: "Reset to defaults".to_owned(),
-                    can_reset: false,
-                    onchange: |_| {},
-                    onreset: |()| {},
                 }
             }
         }

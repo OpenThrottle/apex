@@ -25,7 +25,7 @@ use ot_api::{
 };
 use std::sync::Arc;
 
-use ot_loop::{PlanRunner, RunConfig, RunnerConfig, StartOptions};
+use ot_loop::{PlanRunner, PreparedRun, RunConfig, RunnerConfig, StartOptions};
 use ot_store::{NewChain, NewLoop};
 
 use crate::Service;
@@ -378,6 +378,35 @@ impl Service {
         }
     }
 
+    /// A runner that only answers what a run's claim would refuse.
+    fn run_checker(&self) -> PlanRunner {
+        PlanRunner::new(
+            self.store.clone(),
+            RunnerConfig {
+                worktree_defaults: self.worktree_defaults(),
+                textgen: self.textgen(),
+                ..RunnerConfig::new(self.config.worktrees_root.clone())
+            },
+            self.drivers.clone(),
+            Arc::clone(&self.forges),
+        )
+    }
+
+    /// [`ot_loop::PlanRuns::prepare`] for a chain's entry, or why its run cannot start: its agent
+    /// may be switched off where the plan runs.
+    pub(crate) async fn prepare_entry(
+        &self,
+        plan_id: PlanId,
+        options: StartOptions,
+    ) -> Result<PreparedRun, String> {
+        let driver = options.driver.as_deref();
+        if let Some(why) = self.run_checker().agent_refusal(plan_id, driver).await {
+            return Err(why);
+        }
+        let prepared = self.runs.prepare(plan_id, options).await;
+        prepared.map_err(|err| err.to_string())
+    }
+
     /// Queue the attempt of `waiting`, a loop that is `WAITING`, and mark it running with it, in
     /// one transaction. When the attempt cannot be queued the loop stops with the reason (and a
     /// loop created for this call is deleted, leaving nothing behind); when the loop moved
@@ -390,32 +419,25 @@ impl Service {
     ) -> Result<LoopStarted, ErrorObjectOwned> {
         let id = waiting.id;
         let settings = &waiting.settings;
-        // The read-only part of the claim's checks (browser sites, worktree), so the user hears
+        // The read-only part of the claim's checks (agent, browser sites, worktree), so the user hears
         // a refusal now and not after the run waited for a slot. The claim checks again.
-        let checker = PlanRunner::new(
-            self.store.clone(),
-            RunnerConfig {
-                worktree_defaults: self.worktree_defaults(),
-                textgen: self.textgen(),
-                ..RunnerConfig::new(self.config.worktrees_root.clone())
-            },
-            self.drivers.clone(),
-            Arc::clone(&self.forges),
-        );
+        let checker = self.run_checker();
         let plan_id = waiting.plan_id;
-        let refusal = match checker
-            .browser_refusal(plan_id, settings.driver.as_deref())
-            .await
+        let driver = settings.driver.as_deref();
+        let refusal = if let Some(reason) = checker.agent_refusal(plan_id, driver).await {
+            Some(LoopRefusal::AgentOff { plan_id, reason })
+        } else if let Some((repository_id, reason)) = checker.browser_refusal(plan_id, driver).await
         {
-            Some((repository_id, reason)) => Some(LoopRefusal::BrowserSitesRefused {
+            Some(LoopRefusal::BrowserSitesRefused {
                 plan_id,
                 repository_id,
                 reason,
-            }),
-            None => checker
+            })
+        } else {
+            checker
                 .worktree_refusal(plan_id, branch.as_deref())
                 .await
-                .map(|reason| LoopRefusal::WorktreeRefused { plan_id, reason }),
+                .map(|reason| LoopRefusal::WorktreeRefused { plan_id, reason })
         };
         if let Some(refusal) = refusal {
             let reason = refusal.to_string();

@@ -10,8 +10,8 @@ use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use ot_client::domain::{
-    ApprovalState, Checkout, CommandQuestion, DriverCapabilities, ScheduleId, ScheduleRun,
-    ScheduleRunId, ScheduleRunStatus, ScheduleRunTrigger, UnixMillis,
+    ApprovalState, Checkout, CommandQuestion, DriverCapabilities, RepositoryId, ScheduleId,
+    ScheduleRun, ScheduleRunId, ScheduleRunStatus, ScheduleRunTrigger, UnixMillis,
 };
 use ot_client::{ScheduleListChanged, ScheduleListItem};
 
@@ -378,6 +378,20 @@ impl ScheduledScreen {
     pub(crate) fn count(&self) -> Option<u32> {
         self.loaded
             .then(|| u32::try_from(self.rows.len()).ok())
+            .flatten()
+    }
+
+    /// How many enabled schedules run in a repository `wanted` picks; `None` until loaded.
+    pub(crate) fn enabled_where(&self, wanted: impl Fn(RepositoryId) -> bool) -> Option<u32> {
+        self.loaded
+            .then(|| {
+                let enabled = self
+                    .rows
+                    .iter()
+                    .map(|row| &row.schedule)
+                    .filter(|s| s.enabled && wanted(s.draft.workspace.repository_id()));
+                u32::try_from(enabled.count()).ok()
+            })
             .flatten()
     }
 
@@ -1723,6 +1737,22 @@ pub(crate) mod tests {
     }
 
     // ----- the list's tabs, filters, groups, sort and row menu -----
+
+    #[test]
+    fn only_enabled_schedules_of_the_wanted_repositories_count() {
+        let (on, off, elsewhere) = (
+            item("on", 1, true),
+            item("off", 2, false),
+            item("x", 3, true),
+        );
+        let mine = [
+            on.schedule.draft.workspace.repository_id(),
+            off.schedule.draft.workspace.repository_id(),
+        ];
+        assert_eq!(screen().enabled_where(|_| true), None, "not loaded yet");
+        let screen = loaded(vec![on, off, elsewhere]);
+        assert_eq!(screen.enabled_where(|id| mine.contains(&id)), Some(1));
+    }
 
     fn loaded(items: Vec<ScheduleListItem>) -> ScheduledScreen {
         let mut screen = screen();

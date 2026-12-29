@@ -357,6 +357,7 @@ fn ProjectFilter(
                     placeholder: "Search projects or repositories",
                     items,
                     selected: selected_id,
+                    pin_prefix: "",
                     on_select: move |id: String| {
                         open.set(false);
                         send(Intent::SetPlanProjectFilter {

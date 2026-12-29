@@ -651,6 +651,45 @@ async fn a_raced_task_commits_the_winner_and_cleans_up_the_losers() -> anyhow::R
     Ok(())
 }
 
+/// A candidate's worktree holds the files the run's does (OT plan 01a2bf4f, decision 12).
+#[tokio::test]
+async fn a_raced_candidate_is_as_sparse_as_the_run() -> anyhow::Result<()> {
+    let rig = race_rig(json!({
+        "validationCommands": ["test -e kept.txt && test ! -e left-out.txt"]
+    }))
+    .await?;
+    let repo = rig.fx.root.join("repo");
+    for (name, text) in [
+        ("kept.txt", "k"),
+        ("left-out.txt", "l"),
+        (".sparse", "/kept.txt\n"),
+    ] {
+        std::fs::write(repo.join(name), text)?;
+    }
+    git_out(&repo, &["add", "-A"])?;
+    let identity = ["-c", "user.name=t", "-c", "user.email=t@example.com"];
+    let commit = ["commit", "-q", "-m", "chore: files"];
+    git_out(&repo, &[&identity[..], &commit[..]].concat())?;
+    rig.fx
+        .store
+        .set_worktree_settings(
+            ot_store::domain::SettingsScope::Global,
+            ot_store::domain::WorktreeSettingsPatch {
+                sparse_patterns_path: ot_store::domain::Patch::Set(".sparse".to_owned()),
+                ..Default::default()
+            },
+        )
+        .await?;
+    let live = rig.start().await?;
+    assert_eq!(rig.end(live).await?, RunStatus::Completed);
+    let commits = rig.fx.store.task_commits(rig.task().await?.id).await?;
+    assert_eq!(commits.len(), 1);
+    let show = ["show", "--name-status", "--format=", &commits[0].sha];
+    let files = git_out(&repo, &show)?;
+    assert!(!files.contains("D\t"), "{files}");
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_raced_candidates_commit_carries_what_its_validation_changed() -> anyhow::Result<()> {
     let rig = race_rig(json!({ "validationCommands": ["echo formatted > formatted.txt"] })).await?;

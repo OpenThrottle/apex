@@ -1,7 +1,7 @@
 //! Typed, scoped settings: a closed set of keys, each with a value type and a built-in default.
 //!
-//! A setting has up to three layers: a repository's override, the global value, and the built-in
-//! default ([`SettingKey::default_value`]). No row means "inherit"; a row is an override even when
+//! A setting has up to four layers: a repository's override, its project's, the global value, and
+//! the built-in default ([`SettingKey::default_value`]). No row means "inherit"; a row is an override even when
 //! it equals the default. Adding a setting is one [`SettingKey`] variant, its entry in
 //! [`SettingKey::ALL`], and the three match arms ([`SettingKey::as_str`],
 //! [`SettingKey::value_type`], [`SettingKey::default_value`]).
@@ -17,9 +17,9 @@ use crate::browser_pages::{
     check_search_template,
 };
 use crate::{
-    ChatAccess, DEFAULT_ATTACHMENTS_ROOT, DEFAULT_BROWSER_ROOT, DEFAULT_MAX_CONCURRENT_LOOPS,
-    DEFAULT_REPOSITORIES_ROOT, ForgeKind, IssueTrackerKind, MAX_LOOP_SLOTS, SettingSource,
-    check_location,
+    AgentSwitches, ChatAccess, DEFAULT_ATTACHMENTS_ROOT, DEFAULT_BROWSER_ROOT,
+    DEFAULT_MAX_CONCURRENT_LOOPS, DEFAULT_REPOSITORIES_ROOT, DefaultAgent, ForgeKind,
+    IssueTrackerKind, MAX_LOOP_SLOTS, ProjectId, SettingSource, SettingsScope, check_location,
 };
 
 /// The string forms of the forge kinds a host mapping or `forge.kind` may name: the strings of
@@ -79,6 +79,14 @@ pub enum SettingType {
     HostThresholds,
     /// A niceness to add to agent processes, 0 (off) to 19.
     Niceness,
+    /// `null` for "each device's own choice", or a [`DefaultAgent`] object.
+    OptionalAgent,
+    /// An object of driver id to true or false ([`AgentSwitches`]).
+    AgentSwitches,
+    /// A whole number of days, 1 to [`MAX_LOG_RETENTION_DAYS`].
+    LogDays,
+    /// `null` for "forever", or a whole number of days, 1 to [`MAX_CAPTURE_RETENTION_DAYS`].
+    OptionalCaptureDays,
 }
 
 /// When `otd` warns that its machine is in trouble (`host.noticeThresholds`, plan 01a2a1c2).
@@ -112,6 +120,13 @@ impl Default for HostThresholds {
     }
 }
 
+/// How many days of daily log files `otd` keeps when `logs.retentionDays` is unset.
+pub const DEFAULT_LOG_RETENTION_DAYS: u32 = 7;
+/// The longest `logs.retentionDays`.
+pub const MAX_LOG_RETENTION_DAYS: u32 = 365;
+/// The longest `captures.retentionDays`; `null` keeps them forever.
+pub const MAX_CAPTURE_RETENTION_DAYS: u32 = 3_650;
+
 /// How much nicer than `otd` agent processes run when `agents.niceness` is unset.
 pub const DEFAULT_AGENT_NICENESS: u8 = 5;
 /// The largest niceness a Unix process has.
@@ -137,6 +152,10 @@ pub enum SettingKey {
     SourceControlRemote,
     SourceControlDraft,
     SourceControlBaseBranch,
+    /// Whether otd keeps a repository's primary checkout up to date while it is on its default
+    /// branch: a fetch and a fast-forward, never anything else (off by default, OT plan 01a2bf4f,
+    /// decision 15). Agents cannot write it.
+    SourceControlAutoPull,
     /// Where cloned repositories and new projects go (global only).
     RepositoriesLocation,
     /// Where the dedicated browser profile lives (global only).
@@ -185,11 +204,14 @@ pub enum SettingKey {
     /// The permission mode a new thread starts in; `null` sets none, so the app's remembered one
     /// stands (plan 01a29438). Agents cannot write it.
     ChatDefaultAccess,
+    /// The agent, model and effort a new thread starts on, for a project or repository (never
+    /// global, OT plan 01a2bf4f); `null` leaves it to the device. Agents cannot write it.
+    ChatDefaultAgent,
     /// Whether a thread whose turn hit a usage limit resumes by itself a minute after the reset
-    /// (global only, off by default, plan 01a29ab9). Agents cannot write it.
+    /// (off by default, plan 01a29ab9), by the thread's first repository. Agents cannot write it.
     ChatAutoResume,
     /// Whether a turn cut off by a daemon stop, crash or update is continued in its session when
-    /// otd starts (global only, on by default). Agents cannot write it.
+    /// otd starts (on by default), by the thread's first repository. Agents cannot write it.
     ChatContinueAfterRestart,
     /// The name this daemon is shown under on every device (OT plan 01a2a1cb, R10); unset, the
     /// host's name. Global only; `environment.rename` writes it.
@@ -213,6 +235,16 @@ pub enum SettingKey {
     /// on Linux whether the OOM killer takes them first. 0 turns both off (global only, plan
     /// 01a2a1c2). Agents cannot write it.
     AgentsNiceness,
+    /// Which agents may run, driver by driver ([`AgentSwitches`], OT plan 01a2bf4f): a scope's value
+    /// holds only the agents it switches, and the rest follow the wider one. Read it with
+    /// [`AgentsOff`](crate::AgentsOff), not as one resolved value. Agents cannot write it.
+    AgentsEnabled,
+    /// How many days of its own log files `otd` keeps, today's among them (global only, plan
+    /// 01a2bf4f, decision 16). `otd --log-files` wins over it.
+    LogsRetentionDays,
+    /// How many days a capture `otd` saved by itself (a Browser pane recording) is kept; `null`,
+    /// the default, keeps them forever (global only, plan 01a2bf4f, decision 16).
+    CapturesRetentionDays,
 }
 
 /// The arguments an interactive terminal shell starts with when `terminal.shellArgs` is unset:
@@ -226,15 +258,17 @@ pub enum SettingError {
     UnknownKey(String),
     #[error("{key} {why}")]
     BadValue { key: &'static str, why: String },
-    #[error("{0} can only be set for a repository, not globally")]
+    #[error("{0} can only be set for a repository, not globally or for a project")]
     RepositoryOnly(&'static str),
-    #[error("{0} applies to all repositories and cannot be set for one")]
+    #[error("{0} applies to all repositories and cannot be set for one or for a project")]
     GlobalOnly(&'static str),
+    #[error("{0} is set for a project or a repository, not for all repositories")]
+    NotGlobal(&'static str),
 }
 
 impl SettingKey {
     /// Every key, in a stable order.
-    pub const ALL: [Self; 40] = [
+    pub const ALL: [Self; 45] = [
         Self::ForgeGithubEnabled,
         Self::ForgeGitlabEnabled,
         Self::ForgeBitbucketEnabled,
@@ -245,6 +279,7 @@ impl SettingKey {
         Self::SourceControlRemote,
         Self::SourceControlDraft,
         Self::SourceControlBaseBranch,
+        Self::SourceControlAutoPull,
         Self::RepositoriesLocation,
         Self::BrowserLocation,
         Self::BrowserAllowedSites,
@@ -266,6 +301,7 @@ impl SettingKey {
         Self::TerminalShellArgs,
         Self::LoopsMaxConcurrent,
         Self::ChatDefaultAccess,
+        Self::ChatDefaultAgent,
         Self::ChatAutoResume,
         Self::ChatContinueAfterRestart,
         Self::EnvironmentName,
@@ -275,6 +311,9 @@ impl SettingKey {
         Self::AppWelcomeDone,
         Self::HostNoticeThresholds,
         Self::AgentsNiceness,
+        Self::AgentsEnabled,
+        Self::LogsRetentionDays,
+        Self::CapturesRetentionDays,
     ];
 
     /// The stored and wire name.
@@ -291,6 +330,7 @@ impl SettingKey {
             Self::SourceControlRemote => "sourceControl.remote",
             Self::SourceControlDraft => "sourceControl.draft",
             Self::SourceControlBaseBranch => "sourceControl.baseBranch",
+            Self::SourceControlAutoPull => "sourceControl.autoPull",
             Self::RepositoriesLocation => "repositories.location",
             Self::BrowserLocation => "browser.location",
             Self::BrowserAllowedSites => "browser.allowedSites",
@@ -312,6 +352,7 @@ impl SettingKey {
             Self::TerminalShellArgs => "terminal.shellArgs",
             Self::LoopsMaxConcurrent => "loops.maxConcurrent",
             Self::ChatDefaultAccess => "chat.defaultAccess",
+            Self::ChatDefaultAgent => "chat.defaultAgent",
             Self::ChatAutoResume => "chat.autoResume",
             Self::ChatContinueAfterRestart => "chat.continueAfterRestart",
             Self::EnvironmentName => "environment.name",
@@ -321,6 +362,9 @@ impl SettingKey {
             Self::AppWelcomeDone => "app.welcomeDone",
             Self::HostNoticeThresholds => "host.noticeThresholds",
             Self::AgentsNiceness => "agents.niceness",
+            Self::AgentsEnabled => "agents.enabled",
+            Self::LogsRetentionDays => "logs.retentionDays",
+            Self::CapturesRetentionDays => "captures.retentionDays",
         }
     }
 
@@ -342,6 +386,7 @@ impl SettingKey {
             | Self::ForgeForgejoEnabled
             | Self::ForgeAzureDevOpsEnabled
             | Self::SourceControlDraft
+            | Self::SourceControlAutoPull
             | Self::BrowserAgentTabsFloat
             | Self::BrowserRecordingShowInput
             | Self::DevicesAgentsAllowed
@@ -372,10 +417,14 @@ impl SettingKey {
             Self::TerminalShellArgs => SettingType::OptionalArguments,
             Self::LoopsMaxConcurrent => SettingType::LoopSlots,
             Self::ChatDefaultAccess => SettingType::OptionalChatAccess,
+            Self::ChatDefaultAgent => SettingType::OptionalAgent,
             Self::ProjectHostWeights => SettingType::HostWeights,
             Self::UpdatesTrack => SettingType::UpdateTrack,
             Self::HostNoticeThresholds => SettingType::HostThresholds,
             Self::AgentsNiceness => SettingType::Niceness,
+            Self::AgentsEnabled => SettingType::AgentSwitches,
+            Self::LogsRetentionDays => SettingType::LogDays,
+            Self::CapturesRetentionDays => SettingType::OptionalCaptureDays,
         }
     }
 
@@ -385,7 +434,13 @@ impl SettingKey {
         matches!(self, Self::ForgeKind | Self::ProjectHostWeights)
     }
 
-    /// Whether the key may only be set globally: no repository overrides it.
+    /// Whether the key is set for a project or a repository only: there is no global value.
+    #[must_use]
+    pub const fn never_global(self) -> bool {
+        matches!(self, Self::ChatDefaultAgent)
+    }
+
+    /// Whether the key may only be set globally: no project or repository overrides it.
     #[must_use]
     pub const fn global_only(self) -> bool {
         matches!(
@@ -406,14 +461,47 @@ impl SettingKey {
                 | Self::TerminalShell
                 | Self::TerminalShellArgs
                 | Self::LoopsMaxConcurrent
-                | Self::ChatAutoResume
-                | Self::ChatContinueAfterRestart
                 | Self::EnvironmentName
                 | Self::UpdatesTrack
                 | Self::UpdatesCheckAutomatically
                 | Self::AppWelcomeDone
                 | Self::HostNoticeThresholds
                 | Self::AgentsNiceness
+                | Self::LogsRetentionDays
+                | Self::CapturesRetentionDays
+        )
+    }
+
+    /// Whether a paired device that holds `admin` may write the key, as a linked machine's app does
+    /// (OT plan 01a2bf4f): what the scoped Settings pages show, the host weights and the release
+    /// track. Every other key takes a client on the daemon's own machine.
+    #[must_use]
+    pub const fn admin_device_may_write(self) -> bool {
+        matches!(
+            self,
+            Self::ProjectHostWeights
+                | Self::UpdatesTrack
+                | Self::RepositoriesLocation
+                | Self::ForgeGithubEnabled
+                | Self::ForgeGitlabEnabled
+                | Self::ForgeBitbucketEnabled
+                | Self::ForgeForgejoEnabled
+                | Self::ForgeAzureDevOpsEnabled
+                | Self::ForgeHostMappings
+                | Self::ForgeKind
+                | Self::SourceControlRemote
+                | Self::SourceControlDraft
+                | Self::SourceControlBaseBranch
+                | Self::SourceControlAutoPull
+                | Self::IssuesTracker
+                | Self::IssuesLinearTeam
+                | Self::IssuesJiraSite
+                | Self::IssuesJiraProject
+                | Self::ChatDefaultAccess
+                | Self::ChatDefaultAgent
+                | Self::ChatAutoResume
+                | Self::ChatContinueAfterRestart
+                | Self::AgentsEnabled
         )
     }
 
@@ -421,12 +509,15 @@ impl SettingKey {
     #[must_use]
     pub fn default_value(self) -> Value {
         match self.value_type() {
-            // An unattended turn the user did not ask for, or an agent on their devices: off until
-            // they turn it on.
+            // An unattended turn the user did not ask for, a change to their own checkout, or an
+            // agent on their devices: off until they turn it on.
             SettingType::Bool
                 if matches!(
                     self,
-                    Self::ChatAutoResume | Self::AppWelcomeDone | Self::DevicesAgentsAllowed
+                    Self::ChatAutoResume
+                        | Self::SourceControlAutoPull
+                        | Self::AppWelcomeDone
+                        | Self::DevicesAgentsAllowed
                 ) =>
             {
                 Value::Bool(false)
@@ -438,10 +529,13 @@ impl SettingKey {
             | SettingType::OptionalChatAccess
             | SettingType::OptionalIssueTracker
             | SettingType::OptionalExecutable
-            | SettingType::OptionalArguments => Value::Null,
-            SettingType::HostMappings | SettingType::HostWeights | SettingType::HostThresholds => {
-                Value::Object(serde_json::Map::new())
-            }
+            | SettingType::OptionalAgent
+            | SettingType::OptionalArguments
+            | SettingType::OptionalCaptureDays => Value::Null,
+            SettingType::HostMappings
+            | SettingType::HostWeights
+            | SettingType::HostThresholds
+            | SettingType::AgentSwitches => Value::Object(serde_json::Map::new()),
             SettingType::SiteList => Value::Array(Vec::new()),
             SettingType::Location => Value::String(
                 match self {
@@ -466,6 +560,7 @@ impl SettingKey {
             SettingType::RecordingFrameRate => Value::from(DEFAULT_RECORDING_FRAME_RATE),
             SettingType::UpdateTrack => Value::String("stable".to_owned()),
             SettingType::Niceness => Value::from(DEFAULT_AGENT_NICENESS),
+            SettingType::LogDays => Value::from(DEFAULT_LOG_RETENTION_DAYS),
         }
     }
 
@@ -488,7 +583,27 @@ impl SettingKey {
             s.parse::<ForgeKind>()
                 .map_err(|_| bad(&format!("must be one of {}", FORGE_KINDS.join(", "))))
         };
+        let days = |max: u32| {
+            value
+                .as_u64()
+                .filter(|n| (1..=u64::from(max)).contains(n))
+                .map(Value::from)
+        };
         match self.value_type() {
+            SettingType::LogDays => days(MAX_LOG_RETENTION_DAYS).ok_or_else(|| {
+                bad(&format!(
+                    "must be a whole number of days from 1 to {MAX_LOG_RETENTION_DAYS}"
+                ))
+            }),
+            SettingType::OptionalCaptureDays => match value {
+                Value::Null => Ok(Value::Null),
+                _ => days(MAX_CAPTURE_RETENTION_DAYS).ok_or_else(|| {
+                    bad(&format!(
+                        "must be a whole number of days from 1 to {MAX_CAPTURE_RETENTION_DAYS}, \
+                         or null to keep them forever"
+                    ))
+                }),
+            },
             SettingType::Bool => value
                 .is_boolean()
                 .then(|| value.clone())
@@ -515,6 +630,17 @@ impl SettingKey {
                     Ok(Value::String(access.as_str().to_owned()))
                 }
             },
+            SettingType::OptionalAgent => match value {
+                Value::Null => Ok(Value::Null),
+                other => {
+                    let agent = DefaultAgent::normalized(other).map_err(bad)?;
+                    serde_json::to_value(agent).map_err(|err| bad(&err.to_string()))
+                }
+            },
+            SettingType::AgentSwitches => {
+                let switches = AgentSwitches::normalized(value).map_err(bad)?;
+                serde_json::to_value(switches).map_err(|err| bad(&err.to_string()))
+            }
             SettingType::OptionalIssueTracker => match value {
                 Value::Null => Ok(Value::Null),
                 other => {
@@ -702,12 +828,17 @@ impl SettingKey {
         }
     }
 
-    /// [`Self::validate`], plus the scope rule: a repository-only key is refused at global scope.
-    pub fn validate_for(self, value: &Value, global: bool) -> Result<Value, SettingError> {
-        if global && self.repository_only() {
+    /// [`Self::validate`], plus the scope rule: a repository-only key is refused at global and
+    /// project scope, a global-only one at project and repository scope, a never-global one at
+    /// global scope.
+    pub fn validate_for(self, value: &Value, scope: SettingsScope) -> Result<Value, SettingError> {
+        if self.repository_only() && !matches!(scope, SettingsScope::Repository(_)) {
             return Err(SettingError::RepositoryOnly(self.as_str()));
         }
-        if !global && self.global_only() {
+        if self.never_global() && scope == SettingsScope::Global {
+            return Err(SettingError::NotGlobal(self.as_str()));
+        }
+        if self.global_only() && scope != SettingsScope::Global {
             return Err(SettingError::GlobalOnly(self.as_str()));
         }
         self.validate(value)
@@ -862,21 +993,35 @@ pub struct ResolvedSetting {
     pub key: SettingKey,
     pub value: Value,
     pub source: SettingSource,
+    /// The project the repository follows, whether or not it sets the key. `None` outside a
+    /// repository's view, and for one in no project.
+    #[serde(default)]
+    pub project_id: Option<ProjectId>,
 }
 
-/// Pick the effective value: the repository's override, else the global one, else the default.
+/// Pick the effective value: the repository's override, else its project's, else the global one,
+/// else the default.
 #[must_use]
 pub fn resolve_setting(
     key: SettingKey,
     repository: Option<Value>,
+    project: Option<Value>,
     global: Option<Value>,
 ) -> ResolvedSetting {
-    let (value, source) = match (repository, global) {
-        (Some(value), _) => (value, SettingSource::Repository),
-        (None, Some(value)) => (value, SettingSource::Global),
-        (None, None) => (key.default_value(), SettingSource::Default),
-    };
-    ResolvedSetting { key, value, source }
+    let (value, source) = [
+        (repository, SettingSource::Repository),
+        (project, SettingSource::Project),
+        (global, SettingSource::Global),
+    ]
+    .into_iter()
+    .find_map(|(value, source)| Some((value?, source)))
+    .unwrap_or_else(|| (key.default_value(), SettingSource::Default));
+    ResolvedSetting {
+        key,
+        value,
+        source,
+        project_id: None,
+    }
 }
 
 #[cfg(test)]
@@ -884,6 +1029,11 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::RepositoryId;
+
+    fn repository() -> SettingsScope {
+        SettingsScope::Repository(RepositoryId::new_v7())
+    }
 
     #[test]
     fn host_weights_are_a_repository_object_of_whole_numbers_to_one_hundred() {
@@ -891,10 +1041,10 @@ mod tests {
         assert_eq!(key.as_str(), "project.hostWeights");
         assert_eq!(key.default_value(), json!({}));
         assert_eq!(
-            key.validate_for(&json!({"self": 0, " ab12 ": 100}), false),
+            key.validate_for(&json!({"self": 0, " ab12 ": 100}), repository()),
             Ok(json!({"self": 0, "ab12": 100}))
         );
-        assert!(key.validate_for(&json!({}), true).is_err());
+        assert!(key.validate_for(&json!({}), SettingsScope::Global).is_err());
         for bad in [
             json!({"a": 101}),
             json!({"a": -1}),
@@ -902,7 +1052,7 @@ mod tests {
             json!({"": 5}),
             json!([1]),
         ] {
-            assert!(key.validate_for(&bad, false).is_err(), "{bad}");
+            assert!(key.validate_for(&bad, repository()).is_err(), "{bad}");
         }
     }
 
@@ -911,9 +1061,12 @@ mod tests {
         let key = SettingKey::LoopsMaxConcurrent;
         assert_eq!(key.as_str(), "loops.maxConcurrent");
         assert_eq!(key.default_value(), json!(DEFAULT_MAX_CONCURRENT_LOOPS));
-        assert_eq!(key.validate_for(&json!(5), true), Ok(json!(5)));
         assert_eq!(
-            key.validate_for(&json!(MAX_LOOP_SLOTS), true),
+            key.validate_for(&json!(5), SettingsScope::Global),
+            Ok(json!(5))
+        );
+        assert_eq!(
+            key.validate_for(&json!(MAX_LOOP_SLOTS), SettingsScope::Global),
             Ok(json!(MAX_LOOP_SLOTS))
         );
         for bad in [
@@ -926,7 +1079,7 @@ mod tests {
             assert!(key.validate(&bad).is_err(), "{bad} is refused");
         }
         assert_eq!(
-            key.validate_for(&json!(2), false),
+            key.validate_for(&json!(2), repository()),
             Err(SettingError::GlobalOnly("loops.maxConcurrent"))
         );
         assert_eq!(loop_slots(&json!(4)), 4);
@@ -1008,12 +1161,12 @@ mod tests {
     fn forge_kind_is_repository_only() {
         assert!(
             SettingKey::ForgeKind
-                .validate_for(&json!("github"), true)
+                .validate_for(&json!("github"), SettingsScope::Global)
                 .is_err()
         );
         assert!(
             SettingKey::ForgeKind
-                .validate_for(&json!("github"), false)
+                .validate_for(&json!("github"), repository())
                 .is_ok()
         );
     }
@@ -1025,9 +1178,12 @@ mod tests {
         assert_eq!(key.validate(&json!(" ~/code "))?, json!("~/code"));
         assert!(key.validate(&json!("relative/dir")).is_err());
         assert!(key.validate(&json!("")).is_err());
-        assert!(key.validate_for(&json!("/srv/r"), true).is_ok());
+        assert!(
+            key.validate_for(&json!("/srv/r"), SettingsScope::Global)
+                .is_ok()
+        );
         assert_eq!(
-            key.validate_for(&json!("/srv/r"), false),
+            key.validate_for(&json!("/srv/r"), repository()),
             Err(SettingError::GlobalOnly("repositories.location"))
         );
         Ok(())
@@ -1052,7 +1208,7 @@ mod tests {
         assert!(key.validate(&json!(["bad host"])).is_err());
         assert!(key.validate(&json!(["a..b"])).is_err());
         assert!(key.validate(&json!("claude.ai")).is_err());
-        assert!(key.validate_for(&json!([]), false).is_err());
+        assert!(key.validate_for(&json!([]), repository()).is_err());
         assert!(site_allowed(&[], "anything.example"));
         let sites = vec!["claude.ai".to_owned()];
         assert!(site_allowed(&sites, "claude.ai"));
@@ -1104,7 +1260,8 @@ mod tests {
         for key in [zoom, scheme, target, opened, search, rate, show_input] {
             assert!(key.global_only(), "{}", key.as_str());
             assert!(
-                key.validate_for(&key.default_value(), false).is_err(),
+                key.validate_for(&key.default_value(), repository())
+                    .is_err(),
                 "{}",
                 key.as_str()
             );
@@ -1120,7 +1277,7 @@ mod tests {
         assert_eq!(key.validate(&json!(" ~/profile "))?, json!("~/profile"));
         assert!(key.validate(&json!("relative/dir")).is_err());
         assert_eq!(
-            key.validate_for(&json!("/srv/b"), false),
+            key.validate_for(&json!("/srv/b"), repository()),
             Err(SettingError::GlobalOnly("browser.location"))
         );
         Ok(())
@@ -1134,7 +1291,7 @@ mod tests {
         assert_eq!(key.validate(&json!(" ~/pics "))?, json!("~/pics"));
         assert!(key.validate(&json!("relative/dir")).is_err());
         assert_eq!(
-            key.validate_for(&json!("/srv/a"), false),
+            key.validate_for(&json!("/srv/a"), repository()),
             Err(SettingError::GlobalOnly("attachments.location"))
         );
         Ok(())
@@ -1148,7 +1305,10 @@ mod tests {
         assert_eq!(key.validate(&json!("azureDevOps"))?, json!("azureDevOps"));
         assert!(key.validate(&json!("bitbucket")).is_err());
         assert!(key.validate(&json!("trello")).is_err());
-        assert!(key.validate_for(&json!("jira"), true).is_ok());
+        assert!(
+            key.validate_for(&json!("jira"), SettingsScope::Global)
+                .is_ok()
+        );
         assert_eq!(
             SettingKey::IssuesLinearTeam.validate(&json!(" ENG "))?,
             json!("ENG")
@@ -1167,7 +1327,7 @@ mod tests {
         assert!(key.validate(&json!("/etc/hosts")).is_err());
         assert!(key.validate(&json!("")).is_err());
         assert_eq!(
-            key.validate_for(&json!("/bin/sh"), false),
+            key.validate_for(&json!("/bin/sh"), repository()),
             Err(SettingError::GlobalOnly("terminal.shell"))
         );
         Ok(())
@@ -1182,7 +1342,7 @@ mod tests {
         assert!(key.validate(&json!(["-l", ""])).is_err());
         assert!(key.validate(&json!("-l -i")).is_err());
         assert!(key.validate(&json!([1])).is_err());
-        assert!(key.validate_for(&json!(["-i"]), false).is_err());
+        assert!(key.validate_for(&json!(["-i"]), repository()).is_err());
         assert_eq!(shell_args(&Value::Null), ["-l", "-i"]);
         assert_eq!(shell_args(&json!(["--norc"])), ["--norc"]);
         assert!(shell_args(&json!([])).is_empty());
@@ -1190,16 +1350,117 @@ mod tests {
     }
 
     #[test]
+    fn the_default_agent_is_never_global_and_checked() -> Result<(), SettingError> {
+        let key = SettingKey::ChatDefaultAgent;
+        let codex = json!({ "driver": " codex ", "model": "gpt-6", "effort": null });
+        assert_eq!(
+            key.validate_for(&codex, SettingsScope::Global),
+            Err(SettingError::NotGlobal("chat.defaultAgent"))
+        );
+        for scope in [repository(), SettingsScope::Project(ProjectId::new_v7())] {
+            assert_eq!(
+                key.validate_for(&codex, scope)?,
+                json!({ "driver": "codex", "model": "gpt-6" })
+            );
+            assert_eq!(key.validate_for(&Value::Null, scope)?, Value::Null);
+        }
+        for bad in [
+            json!("codex"),
+            json!({}),
+            json!({ "driver": "" }),
+            json!({ "driver": "codex", "model": " " }),
+            json!({ "driver": "codex", "access": "fullAccess" }),
+        ] {
+            assert!(key.validate(&bad).is_err(), "{bad}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn the_retention_settings_are_global_only_days_and_captures_default_to_forever()
+    -> Result<(), SettingError> {
+        let (logs, captures) = (
+            SettingKey::LogsRetentionDays,
+            SettingKey::CapturesRetentionDays,
+        );
+        assert_eq!(logs.default_value(), json!(7));
+        assert_eq!(captures.default_value(), json!(null));
+        assert_eq!(logs.validate(&json!(365))?, json!(365));
+        assert_eq!(captures.validate(&json!(3650))?, json!(3650));
+        assert_eq!(captures.validate(&json!(null))?, json!(null));
+        for bad in [json!(0), json!(366), json!(null), json!(1.5), json!("7")] {
+            assert!(logs.validate(&bad).is_err(), "{bad}");
+        }
+        for bad in [json!(0), json!(3651), json!(-1), json!("30")] {
+            assert!(captures.validate(&bad).is_err(), "{bad}");
+        }
+        for key in [logs, captures] {
+            assert!(key.global_only() && !key.admin_device_may_write());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_project_takes_every_key_a_repository_can_but_the_repository_only_ones() {
+        let project = SettingsScope::Project(ProjectId::new_v7());
+        for key in SettingKey::ALL {
+            let refused = key.validate_for(&key.default_value(), project).err();
+            let expected = if key.global_only() {
+                Some(SettingError::GlobalOnly(key.as_str()))
+            } else if key.repository_only() {
+                Some(SettingError::RepositoryOnly(key.as_str()))
+            } else {
+                None
+            };
+            assert_eq!(refused, expected, "{}", key.as_str());
+            if let Some(err) = refused {
+                assert!(err.to_string().contains(key.as_str()), "{err}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_linked_machine_may_write_the_scoped_pages_and_no_program_or_folder_of_agents() {
+        // Every key a project or repository can have is on a scoped page.
+        for key in SettingKey::ALL {
+            if !key.global_only() {
+                assert!(key.admin_device_may_write(), "{}", key.as_str());
+            }
+        }
+        for key in [
+            SettingKey::TerminalShell,
+            SettingKey::TerminalShellArgs,
+            SettingKey::BrowserLocation,
+            SettingKey::BrowserAllowedSites,
+            SettingKey::AttachmentsLocation,
+            SettingKey::DevicesAgentsAllowed,
+        ] {
+            assert!(!key.admin_device_may_write(), "{}", key.as_str());
+        }
+    }
+
+    #[test]
     fn resolution_order() {
         let key = SettingKey::SourceControlRemote;
-        let both = resolve_setting(key, Some(json!("up")), Some(json!("fork")));
+        let (repository, project, global) = (json!("up"), json!("team"), json!("fork"));
+        let all = resolve_setting(
+            key,
+            Some(repository),
+            Some(project.clone()),
+            Some(global.clone()),
+        );
         assert_eq!(
-            (both.value, both.source),
+            (all.value, all.source),
             (json!("up"), SettingSource::Repository)
         );
-        let global = resolve_setting(key, None, Some(json!("fork")));
+        let inherited = resolve_setting(key, None, Some(project), Some(global.clone()));
+        assert_eq!(
+            (inherited.value, inherited.source),
+            (json!("team"), SettingSource::Project)
+        );
+        let global = resolve_setting(key, None, None, Some(global));
         assert_eq!(global.source, SettingSource::Global);
-        let default = resolve_setting(key, None, None);
+        let default = resolve_setting(key, None, None, None);
         assert_eq!(
             (default.value, default.source),
             (json!("origin"), SettingSource::Default)

@@ -28,7 +28,7 @@ use ot_client::domain::{
     ScheduleRun, ScheduleRunId, ScheduleSpec, SearchHit, SearchMode, SearchResults, SearchSource,
     SettingsScope, Task, TaskId, TaskReviewComment, TaskReviewCommentId, TaskReviewRound, TurnEdit,
     UnixMillis, UsageEntry, UsageRange, WorkStatus, WorkspaceImport, WorktreeCommandKind,
-    WorktreeCommands, WorktreeOverrides, WorktreeSettings, WorktreeSettingsPatch,
+    WorktreeCommands, WorktreeLayers, WorktreeOverrides, WorktreeSettings, WorktreeSettingsPatch,
     project_color_for, resolve_worktree_settings,
 };
 use ot_client::domain::{ArtifactId, WorkArtifact};
@@ -183,6 +183,8 @@ struct State {
     /// Devices waiting to be let in, for the access-request tests.
     access_requests: Vec<ot_client::AccessRequest>,
     machines: Vec<ot_client::LinkedMachine>,
+    /// Why changes of settings are refused, when they are.
+    setting_refusal: Option<String>,
     /// Where each moved chat went, and what the machines answer to the picker's check.
     continuations: Vec<ot_client::ChatContinuation>,
     continue_blockers: Vec<(String, String)>,
@@ -191,6 +193,7 @@ struct State {
     /// The global worktree settings row, and each repository's overrides (OT plan 4ae66d2c).
     worktree_global: WorktreeOverrides,
     worktree_repositories: Vec<(RepositoryId, WorktreeOverrides)>,
+    worktree_projects: Vec<(ProjectId, WorktreeOverrides)>,
     /// What a cleanup preview returns.
     cleanup_preview: Vec<WorktreeCleanupEntry>,
     /// What "Clean up now" returns; each entry is also recorded in `cleanup_log`.
@@ -259,6 +262,8 @@ struct Inner {
     file_bytes: Mutex<HashMap<(CheckoutId, String), Vec<u8>>>,
     /// What `linked_threads` answers.
     linked_threads: Mutex<Vec<crate::composer::LinkedThreads>>,
+    /// The daemons behind its linked machines, by name (`link_daemon`).
+    linked_daemons: Mutex<HashMap<String, MemoryDaemon>>,
     /// Every `files.search` answered: the checkouts and the query.
     file_searches: Mutex<Vec<(Vec<CheckoutId>, String)>>,
     /// The commands `commands.available` serves, for any checkouts and driver.
@@ -550,11 +555,13 @@ impl MemoryDaemon {
                     pairing_codes: 0,
                     access_requests: Vec::new(),
                     machines: Vec::new(),
+                    setting_refusal: None,
                     continuations: Vec::new(),
                     continue_blockers: Vec::new(),
                     offers: Vec::new(),
                     worktree_global: WorktreeOverrides::default(),
                     worktree_repositories: Vec::new(),
+                    worktree_projects: Vec::new(),
                     cleanup_preview: Vec::new(),
                     cleanup_result: Vec::new(),
                     cleanup_log: Vec::new(),
@@ -589,6 +596,7 @@ impl MemoryDaemon {
                 files: Mutex::new(HashMap::new()),
                 file_bytes: Mutex::new(HashMap::new()),
                 linked_threads: Mutex::new(Vec::new()),
+                linked_daemons: Mutex::default(),
                 file_searches: Mutex::new(Vec::new()),
                 skills: Mutex::new(Vec::new()),
                 skill_lookups: Mutex::new(Vec::new()),
@@ -973,6 +981,35 @@ impl MemoryDaemon {
         Ok(())
     }
 
+    /// Link this daemon to `there` as the machine `name`, as Settings › Machines does.
+    pub fn link_daemon(&self, name: &str, there: &Self) {
+        self.state().machines.push(ot_client::LinkedMachine {
+            name: name.to_owned(),
+            addresses: Vec::new(),
+            route: ot_client::EndpointKind::Lan,
+            scopes: None,
+            linked_at: UnixMillis::now(),
+            last_seen_at: None,
+        });
+        let linked = self.inner.linked_daemons.lock();
+        linked
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(name.to_owned(), there.clone());
+    }
+
+    /// Refuse every change of a setting for `reason`, as an otd does to a device it does not let
+    /// write; `None` allows them again.
+    pub fn refuse_setting_writes(&self, reason: Option<String>) {
+        self.state().setting_refusal = reason;
+    }
+
+    fn may_write_settings(&self) -> Fallible<()> {
+        match self.state().setting_refusal.clone() {
+            Some(reason) => Err(ClientFailure::new(FailureKind::Forbidden, reason)),
+            None => Ok(()),
+        }
+    }
+
     /// Make every call fail as unreachable (or work again), and end live event streams when
     /// turning it off.
     pub fn set_reachable(&self, reachable: bool) {
@@ -1264,7 +1301,10 @@ impl MemoryDaemon {
         worktree_state(&state, scope)?;
         match scope {
             SettingsScope::Global => state.worktree_global.apply(&patch),
-            SettingsScope::Repository(id) => worktree_row(&mut state, id).apply(&patch),
+            SettingsScope::Project(id) => own_row(&mut state.worktree_projects, id).apply(&patch),
+            SettingsScope::Repository(id) => {
+                own_row(&mut state.worktree_repositories, id).apply(&patch);
+            }
         }
         state.worktree_writes += 1;
         Self::publish(&mut state, Change::WorktreeSettingsChanged(scope));
@@ -1281,8 +1321,9 @@ impl MemoryDaemon {
         worktree_state(&state, scope)?;
         match scope {
             SettingsScope::Global => state.worktree_global = WorktreeOverrides::default(),
+            SettingsScope::Project(id) => state.worktree_projects.retain(|(p, _)| *p != id),
             SettingsScope::Repository(id) => {
-                *worktree_row(&mut state, id) = WorktreeOverrides::default()
+                state.worktree_repositories.retain(|(r, _)| *r != id);
             }
         }
         state.worktree_writes += 1;
@@ -1315,7 +1356,7 @@ impl MemoryDaemon {
         let entries: Vec<WorktreeCleanupEntry> = state
             .cleanup_result
             .iter()
-            .filter(|entry| in_scope(scope, entry))
+            .filter(|entry| in_scope(&state, scope, entry))
             .cloned()
             .collect();
         for entry in &entries {
@@ -1348,7 +1389,7 @@ impl MemoryDaemon {
             .cleanup_log
             .iter()
             .rev()
-            .filter(|event| in_scope(scope, &event.entry))
+            .filter(|event| in_scope(&state, scope, &event.entry))
             .filter(|event| before.is_none_or(|id| event.event_id < id))
             .take(limit + 1)
             .cloned()
@@ -1712,6 +1753,32 @@ fn snippet(text: &str) -> String {
 
 fn no_command_run() -> ClientFailure {
     ClientFailure::new(FailureKind::NotFound, "command run not found")
+}
+
+impl MemoryDaemon {
+    /// Pin or archive a project through `mark`, and answer with it as the daemon does.
+    fn mark_project(
+        &self,
+        id: ProjectId,
+        mark: impl FnOnce(&mut Project),
+    ) -> Fallible<ProjectSummary> {
+        self.reach()?;
+        let mut state = self.state();
+        let project = state
+            .projects
+            .iter_mut()
+            .find(|p| p.id == id)
+            .ok_or_else(|| not_found("project"))?;
+        mark(project);
+        Self::publish(&mut state, Change::ProjectChanged(id));
+        let state = &*state;
+        state
+            .projects
+            .iter()
+            .find(|p| p.id == id)
+            .and_then(|p| summarize(state, p))
+            .ok_or_else(|| not_found("project"))
+    }
 }
 
 impl AppClient for MemoryDaemon {
@@ -2950,12 +3017,9 @@ impl AppClient for MemoryDaemon {
         self.issues_create_now(repository_id, issue)
     }
 
-    async fn issues_status(
-        &self,
-        repository_id: Option<RepositoryId>,
-    ) -> Fallible<ot_client::IssuesStatus> {
+    async fn issues_status(&self, scope: SettingsScope) -> Fallible<ot_client::IssuesStatus> {
         self.reach()?;
-        self.issues_status_now(repository_id)
+        self.issues_status_now(scope)
     }
 
     async fn issues_set_credential(
@@ -2986,24 +3050,50 @@ impl AppClient for MemoryDaemon {
 
     async fn issues_jira_projects(
         &self,
-        repository_id: Option<RepositoryId>,
+        scope: SettingsScope,
     ) -> Fallible<Vec<ot_client::domain::JiraProject>> {
         self.reach()?;
-        self.issues_jira_projects_now(repository_id)
+        self.issues_jira_projects_now(scope)
     }
 
     async fn source_control_status(
         &self,
-        repository_id: Option<RepositoryId>,
+        scope: SettingsScope,
         refresh: bool,
     ) -> Fallible<ot_client::SourceControlStatus> {
         self.reach()?;
-        self.source_control_status_now(repository_id, refresh)
+        self.source_control_status_now(scope, refresh)
     }
 
-    async fn repository_overrides(&self) -> Fallible<Vec<ot_client::RepositoryOverrides>> {
+    async fn settings_overrides(&self) -> Fallible<ot_client::SettingsOverrides> {
         self.reach()?;
-        Ok(self.repository_overrides_now())
+        Ok(self.settings_overrides_now())
+    }
+
+    async fn inspect_setting(
+        &self,
+        setting: ot_client::domain::ScopedSetting,
+        scope: SettingsScope,
+    ) -> Fallible<ot_client::domain::SettingInspection> {
+        self.reach()?;
+        self.inspect_setting_now(setting, scope)
+    }
+
+    async fn clear_setting_overrides(
+        &self,
+        setting: ot_client::domain::ScopedSetting,
+    ) -> Fallible<u32> {
+        self.reach()?;
+        Ok(self.clear_setting_overrides_now(setting))
+    }
+
+    async fn resolve_repository_setting(
+        &self,
+        repository_id: RepositoryId,
+        key: ot_client::domain::SettingKey,
+    ) -> Fallible<ot_client::domain::ResolvedSetting> {
+        self.reach()?;
+        self.resolve_repository_setting_now(repository_id, key)
     }
 
     async fn get_setting(
@@ -3027,6 +3117,7 @@ impl AppClient for MemoryDaemon {
         value: serde_json::Value,
     ) -> Fallible<ot_client::SettingEntry> {
         self.reach()?;
+        self.may_write_settings()?;
         self.set_setting_now(scope, key, &value)
     }
 
@@ -3068,6 +3159,10 @@ impl AppClient for MemoryDaemon {
             attachment_bytes: 9_437_184,
             worktree_bytes: 734_003_200,
             worktrees_capped: false,
+            worktree_cache_bytes: 0,
+            log_bytes: 2_202_010,
+            capture_bytes: 41_943_040,
+            retention: Some(self.retention_now()),
         })
     }
 
@@ -3080,6 +3175,17 @@ impl AppClient for MemoryDaemon {
         report(crate::update_everything::MachineProgress::Done(
             "Up to date".to_owned(),
         ));
+    }
+
+    async fn connect_machine(&self, machine: String) -> Fallible<Arc<Self>> {
+        self.reach()?;
+        let linked = self.inner.linked_daemons.lock();
+        let linked = linked.unwrap_or_else(PoisonError::into_inner);
+        let there = linked.get(&machine).cloned();
+        let there = there.filter(|daemon| daemon.reach().is_ok());
+        there
+            .map(Arc::new)
+            .ok_or_else(|| ClientFailure::unreachable(format!("{machine} did not answer")))
     }
 
     async fn push_update_track(&self, _machine: String, _track: String) -> Fallible<()> {
@@ -3148,6 +3254,20 @@ impl AppClient for MemoryDaemon {
         // Held open, as the daemon's stream is.
         std::mem::forget(tx);
         Ok(rx)
+    }
+
+    async fn storage_retention_preview(
+        &self,
+        _key: ot_client::domain::SettingKey,
+        value: serde_json::Value,
+    ) -> Fallible<ot_client::RetentionPreview> {
+        self.reach()?;
+        // The demo's three recordings are 40 days old.
+        let old = value.as_u64().is_some_and(|days| days < 40);
+        Ok(ot_client::RetentionPreview {
+            files: if old { 3 } else { 0 },
+            bytes: if old { 41_943_040 } else { 0 },
+        })
     }
 
     async fn storage_reclaim(&self) -> Fallible<ot_client::StorageReclaimed> {
@@ -4527,14 +4647,31 @@ impl AppClient for MemoryDaemon {
         Ok(plan)
     }
 
-    async fn project_list(&self) -> Fallible<Vec<ProjectSummary>> {
+    async fn project_list(&self, include_archived: bool) -> Fallible<Vec<ProjectSummary>> {
         self.reach()?;
         let state = self.state();
         Ok(state
             .projects
             .iter()
+            .filter(|p| include_archived || p.archived_at.is_none())
             .filter_map(|p| summarize(&state, p))
             .collect())
+    }
+
+    async fn project_set_pinned(&self, id: ProjectId, pinned: bool) -> Fallible<ProjectSummary> {
+        self.mark_project(id, |project| {
+            project.pinned_at = marked(project.pinned_at, pinned);
+        })
+    }
+
+    async fn project_set_archived(
+        &self,
+        id: ProjectId,
+        archived: bool,
+    ) -> Fallible<ProjectSummary> {
+        self.mark_project(id, |project| {
+            project.archived_at = marked(project.archived_at, archived);
+        })
     }
 
     async fn project_create(&self, project: NewProject) -> Fallible<ProjectSummary> {
@@ -4767,6 +4904,22 @@ impl AppClient for MemoryDaemon {
     ) -> Fallible<ot_client::SkillFolder> {
         self.reach()?;
         self.read_skill_now(repository_id, &skill_path, file.as_deref())
+    }
+
+    async fn repository_pull_status(
+        &self,
+        repository_id: RepositoryId,
+    ) -> Fallible<ot_client::RepositoryPullStatus> {
+        self.reach()?;
+        self.pull_status_now(repository_id)
+    }
+
+    async fn repository_pull_now(
+        &self,
+        repository_id: RepositoryId,
+    ) -> Fallible<ot_client::RepositoryPullStatus> {
+        self.reach()?;
+        self.pull_now(repository_id)
     }
 
     async fn repository_activity(&self) -> Fallible<Vec<ot_client::RepositoryActivity>> {
@@ -5256,6 +5409,26 @@ impl AppClient for MemoryDaemon {
         Ok(self.access_defaults_now())
     }
 
+    async fn chat_agent_defaults(&self) -> Fallible<ot_client::domain::AgentDefaults> {
+        self.reach()?;
+        Ok(self.agent_defaults_now())
+    }
+
+    async fn chat_agents_off(&self) -> Fallible<ot_client::domain::AgentsOff> {
+        self.reach()?;
+        Ok(self.agents_off_now())
+    }
+
+    async fn chat_worktree_prepare(
+        &self,
+        _draft: String,
+        _worktree: Option<ot_client::NewWorktree>,
+    ) -> Fallible<Option<ot_client::domain::PreparedWorktreeId>> {
+        self.reach()?;
+        // As with the setting off.
+        Ok(None)
+    }
+
     async fn agents_list(&self) -> Fallible<Vec<AgentStatus>> {
         self.agents_answer()?;
         Ok(self.agents_now())
@@ -5534,6 +5707,11 @@ impl AppClient for MemoryDaemon {
     ) -> Fallible<Vec<ot_client::domain::ChatIssueLink>> {
         self.reach()?;
         self.chat_unlink_issue_now(chat_id, repository_id, &key)
+    }
+
+    async fn chat_removed_captures(&self, _chat_id: ChatId) -> Fallible<Vec<String>> {
+        self.reach()?;
+        Ok(Vec::new())
     }
 
     async fn chat_issue_links(
@@ -7206,6 +7384,11 @@ fn conflict(conflict: &Conflict) -> ClientFailure {
     ClientFailure::conflict(conflict.clone())
 }
 
+/// When a mark (a pin, an archive) was set: the first time stays.
+fn marked(at: Option<UnixMillis>, on: bool) -> Option<UnixMillis> {
+    on.then(|| at.unwrap_or_else(UnixMillis::now))
+}
+
 /// The project `project.create` makes: a palette color seeded by its id unless one is given.
 fn new_project(new: NewProject, id: ProjectId) -> Project {
     let now = UnixMillis::now();
@@ -7222,6 +7405,8 @@ fn new_project(new: NewProject, id: ProjectId) -> Project {
         commit_instructions: None,
         created_at: now,
         updated_at: now,
+        pinned_at: None,
+        archived_at: None,
     }
 }
 
@@ -7323,40 +7508,72 @@ impl Connector for MemoryDaemon {
     }
 }
 
-/// A scope's worktree settings as the daemon resolves them.
 /// Whether a cleanup decision belongs to `scope`.
-fn in_scope(scope: SettingsScope, entry: &WorktreeCleanupEntry) -> bool {
+fn in_scope(state: &State, scope: SettingsScope, entry: &WorktreeCleanupEntry) -> bool {
     match scope {
         SettingsScope::Global => true,
+        SettingsScope::Project(id) => followed_project(state, entry.repository_id) == Some(id),
         SettingsScope::Repository(id) => entry.repository_id == id,
     }
 }
 
+/// The projects that hold a repository, by name: the first is the one it follows.
+fn projects_holding(state: &State, repository: RepositoryId) -> Vec<ProjectId> {
+    let mut holding: Vec<_> = state
+        .projects
+        .iter()
+        .filter(|project| state.links.contains(&(project.id, repository)))
+        .collect();
+    holding.sort_by_key(|project| (project.name.to_ascii_lowercase(), project.id));
+    holding.into_iter().map(|project| project.id).collect()
+}
+
+/// The project a repository follows, by the daemon's rule: the first by name that holds it.
+fn followed_project(state: &State, repository: RepositoryId) -> Option<ProjectId> {
+    projects_holding(state, repository).first().copied()
+}
+
+/// The row of `id`, if it has one.
+fn row_of<K: PartialEq, R>(rows: &[(K, R)], id: K) -> Option<&R> {
+    rows.iter().find(|(key, _)| *key == id).map(|(_, row)| row)
+}
+
+/// The row of `id`, made when missing.
+fn own_row<K: PartialEq + Copy, R: Default>(rows: &mut Vec<(K, R)>, id: K) -> &mut R {
+    let at = match rows.iter().position(|(key, _)| *key == id) {
+        Some(at) => at,
+        None => {
+            rows.push((id, R::default()));
+            rows.len() - 1
+        }
+    };
+    &mut rows[at].1
+}
+
+/// A scope's worktree settings as the daemon resolves them.
 fn worktree_state(state: &State, scope: SettingsScope) -> Fallible<WorktreeSettingsState> {
+    source_control::check_scope(state, scope)?;
     let defaults = WorktreeSettings::default();
+    let (repository, project) = match scope {
+        SettingsScope::Global => (None, None),
+        SettingsScope::Project(id) => (None, Some(id)),
+        SettingsScope::Repository(id) => (Some(id), followed_project(state, id)),
+    };
+    let repository = repository.and_then(|id| row_of(&state.worktree_repositories, id));
+    let project = project.and_then(|id| row_of(&state.worktree_projects, id));
     let stored = match scope {
-        SettingsScope::Global => state.worktree_global.clone(),
-        SettingsScope::Repository(id) => {
-            if !state.repositories.iter().any(|r| r.id == id) {
-                return Err(ClientFailure::new(
-                    FailureKind::NotFound,
-                    format!("no repository {id}"),
-                ));
-            }
-            state
-                .worktree_repositories
-                .iter()
-                .find(|(repository, _)| *repository == id)
-                .map(|(_, row)| row.clone())
-                .unwrap_or_default()
-        }
+        SettingsScope::Global => Some(&state.worktree_global),
+        SettingsScope::Project(_) => project,
+        SettingsScope::Repository(_) => repository,
+    }
+    .cloned()
+    .unwrap_or_default();
+    let layers = WorktreeLayers {
+        repository,
+        project,
+        global: &state.worktree_global,
     };
-    let resolved = match scope {
-        SettingsScope::Global => resolve_worktree_settings(&stored, None, &defaults),
-        SettingsScope::Repository(_) => {
-            resolve_worktree_settings(&state.worktree_global, Some(&stored), &defaults)
-        }
-    };
+    let resolved = resolve_worktree_settings(layers, &defaults);
     let repositories_location = state
         .source_control
         .global_value(ot_client::domain::SettingKey::RepositoriesLocation)
@@ -7365,24 +7582,6 @@ fn worktree_state(state: &State, scope: SettingsScope) -> Fallible<WorktreeSetti
         WorktreeSettingsState::new(scope, stored, resolved, defaults)
             .with_repositories_location(repositories_location),
     )
-}
-
-/// A repository's override row, made when missing.
-fn worktree_row(state: &mut State, id: RepositoryId) -> &mut WorktreeOverrides {
-    let at = match state
-        .worktree_repositories
-        .iter()
-        .position(|(repository, _)| *repository == id)
-    {
-        Some(at) => at,
-        None => {
-            state
-                .worktree_repositories
-                .push((id, WorktreeOverrides::default()));
-            state.worktree_repositories.len() - 1
-        }
-    };
-    &mut state.worktree_repositories[at].1
 }
 
 /// The demo plays canned replies: it has no agent to compact.

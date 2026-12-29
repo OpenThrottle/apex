@@ -19,6 +19,7 @@ use ot_app_core::OpenLinksIn;
 use ot_app_core::agent_preview::{
     AgentPreviewView, AgentTabChoice, AgentTabsInput, AgentTabsSlot, AgentTabsView, PreviewCorner,
 };
+use ot_app_core::agent_switch_settings::{AgentSwitchInput, AgentSwitchRowView, AgentSwitchesView};
 use ot_app_core::browser_pane::{
     BotCheckView, BrowserAnnotationNoteView, BrowserAnnotatorView, BrowserDeviceView,
     BrowserFindView, BrowserFrame, BrowserNativeAction, BrowserNativeRequest, BrowserPaneInput,
@@ -63,7 +64,12 @@ use ot_app_core::markdown::{
 use ot_app_core::missing_thread::MissingThreadView;
 use ot_app_core::pairing::{self, PairScreen};
 use ot_app_core::plan_context::PlanContextActionView;
-use ot_app_core::thread_settings::{ThreadSettingsInput, ThreadSettingsView};
+use ot_app_core::setting_inspector::{
+    SettingInspectorConfirmView, SettingInspectorInput, SettingInspectorView, SettingLayerView,
+    SettingMachinesView, SettingOverrideView,
+};
+use ot_app_core::settings_environments::{SettingsEnvironmentOptionView, SettingsEnvironmentsView};
+use ot_app_core::thread_settings::{ThreadOptionView, ThreadSettingsInput, ThreadSettingsView};
 use ot_app_core::{
     AccessChoiceView, AccessRequestView, AccessShieldView, ActionFormView, ActionRunNoteView,
     ActionRunRowView, ActionRunState, ActionSettingsRowView, ActionSuggestionRowView,
@@ -115,11 +121,12 @@ use ot_app_core::{
     PermissionRowView, PermissionsView, PhoneAccessView, PickMode, PlanDetailView, PlanFilter,
     PlanGroup, PlanGroupView, PlanIssueView, PlanProjectEditView, PlanRowActionKind,
     PlanRowActionView, PlanRowView, PlanSelectionView, PlanState, PlanStateKind, PlanTab,
-    PlanTaskRowView, PlansView, PreviewFireView, PrimaryActionView, ProjectBadge, ProjectChoice,
-    ProjectChoiceView, ProjectColumnsView, ProjectCompactRowView, ProjectDeleteConfirmView,
-    ProjectDetailInput, ProjectDetailView, ProjectEditorView, ProjectGroupView, ProjectKeyHintView,
-    ProjectMissingFolderView, ProjectOpenWorkView, ProjectPlanGroupView, ProjectPlanProgressView,
-    ProjectPlanRowView, ProjectRefView, ProjectRepositoryRowView, ProjectRowView,
+    PlanTaskRowView, PlansView, PreviewFireView, PrimaryActionView, ProjectArchiveConfirmView,
+    ProjectBadge, ProjectChoice, ProjectChoiceView, ProjectColumnsView, ProjectCompactRowView,
+    ProjectDeleteConfirmView, ProjectDetailInput, ProjectDetailView, ProjectEditorView,
+    ProjectGroupView, ProjectKeyHintView, ProjectMissingFolderView, ProjectOpenWorkView,
+    ProjectPlanGroupView, ProjectPlanProgressView, ProjectPlanRowView, ProjectRefView,
+    ProjectRepositoryRowView, ProjectRowView, ProjectSettingView, ProjectSettingsView,
     ProjectSetupStepKind, ProjectSetupStepView, ProjectSetupView, ProjectTab, ProjectsGroupBy,
     ProjectsGroupChoiceView, ProjectsInput, ProjectsSort, ProjectsSortChoiceView, ProjectsTab,
     ProjectsTabView, ProjectsView, PromptLengthView, PropertyRowView, PublishIncompleteView,
@@ -134,8 +141,9 @@ use ot_app_core::{
     RepositoryDeleteConfirmView, RepositoryDetailInput, RepositoryDetailLabelsView,
     RepositoryDetailView, RepositoryGroupView, RepositoryHostsView, RepositoryKeyHintView,
     RepositoryMetaItemView, RepositoryOpenWorkView, RepositoryProjectChoiceView,
-    RepositoryPropertiesView, RepositoryRowView, RepositorySkillDetailView, RepositorySkillsInput,
-    RepositorySkillsView, RepositoryTab, RepositoryTabView, RouteToolbarView, RowAction,
+    RepositoryPropertiesView, RepositoryPullView, RepositoryRowView, RepositorySkillDetailView,
+    RepositorySkillsInput, RepositorySkillsView, RepositoryTab, RepositoryTabView,
+    RetentionConfirmView, RetentionKind, RetentionRowView, RouteToolbarView, RowAction,
     RowActionView, RowDetail, RowDetailOptionView, RowDetailsView, RuleScopeView, RunBannerView,
     RunConfigView, RunRowView, RunView, ScheduleAccessChoiceView, ScheduleActionChoiceView,
     ScheduleActionKind, ScheduleAdditionalRepositoryView, ScheduleChoiceView, ScheduleCommandInput,
@@ -191,11 +199,12 @@ use ot_app_core::{
     WaitingView, WakeView, WebhookConditionView, WebhookEditorView, WebhookInput, WebhookRelayView,
     WebhookRevealView, WebhookRotateConfirmView, WebhookRotation, WebhookSenderNoticeView,
     WebhookTestView, WeekdayChipView, WelcomeInput, WelcomeStep, WelcomeStepView, WelcomeToolsView,
-    WelcomeView, WidthClass, WindowTabInput, WorktreeAdvancedView, WorktreeChoiceOptionView,
-    WorktreeChoiceView, WorktreeCleanNowView, WorktreeCleanupLogRowView, WorktreeCleanupLogView,
-    WorktreeField, WorktreeFieldInfo, WorktreeGroup, WorktreeInactiveView, WorktreeInput,
-    WorktreePreviewRowView, WorktreePreviewView, WorktreeScopeGroupView, WorktreeScopeOptionView,
-    WorktreeSettingsView, WorktreeSourceKind, WorktreeTextView, WorktreeToggleView,
+    WelcomeView, WidthClass, WindowTabInput, WorktreeAdvancedView, WorktreeBranchExampleView,
+    WorktreeChoiceOptionView, WorktreeChoiceView, WorktreeCleanNowView, WorktreeCleanupLogRowView,
+    WorktreeCleanupLogView, WorktreeField, WorktreeFieldInfo, WorktreeGroup, WorktreeInactiveView,
+    WorktreeInput, WorktreePreviewRowView, WorktreePreviewView, WorktreeScopeGroupView,
+    WorktreeScopeOptionView, WorktreeSettingsView, WorktreeSourceKind, WorktreeTextView,
+    WorktreeToggleView,
 };
 use ot_app_core::{
     AllowedRuleView, BranchRowView, ChangedFileRowView, ThreadPropertiesView, ThreadStatusView,
@@ -1916,8 +1925,14 @@ pub enum Intent {
     DevicesSettings {
         input: DevicesSettingsInput,
     },
+    AgentSwitches {
+        input: AgentSwitchInput,
+    },
     ThreadSettings {
         input: ThreadSettingsInput,
+    },
+    SettingInspector {
+        input: SettingInspectorInput,
     },
     LinkPastedIssue {
         url: String,
@@ -2012,6 +2027,18 @@ pub enum Intent {
         plan_id: String,
     },
     OpenProject {
+        project_id: String,
+    },
+    ToggleProjectPin {
+        project_id: String,
+    },
+    ChooseSettingsEnvironment {
+        key: String,
+    },
+    ChooseSettingsScope {
+        key: String,
+    },
+    OpenProjectSettings {
         project_id: String,
     },
     OpenProjectEditor {
@@ -2279,6 +2306,12 @@ pub enum Intent {
     },
     RefreshStorage,
     ReclaimStorage,
+    SetRetention {
+        kind: RetentionKind,
+        days: Option<u32>,
+    },
+    ConfirmRetention,
+    CancelRetention,
     AskStopHeaviest {
         pid: u32,
     },
@@ -4319,6 +4352,8 @@ pub struct ChatListView {
     pub sort_active: bool,
     pub title_filter: String,
     pub project_filter: Option<String>,
+    pub project_filter_name: Option<String>,
+    pub project_choices: Vec<ProjectChoice>,
     pub grouping: ChatGrouping,
     pub grouping_options: Vec<ChatGroupingOptionView>,
     pub grouping_active: bool,
@@ -5419,9 +5454,12 @@ pub struct ComposerView {
     pub can_pick_driver: bool,
     pub driver_disabled_reason: Option<String>,
     pub switch_notice: Option<String>,
+    pub agent_note: Option<String>,
+    pub agent_fallback: Option<String>,
     pub access_pick_needed: bool,
     pub new_thread: bool,
     pub driver_warning: Option<String>,
+    pub agent_off_action: Option<String>,
     pub draft: String,
     pub models: Vec<ChoiceView>,
     pub efforts: Vec<ChoiceView>,
@@ -5537,6 +5575,7 @@ pub struct ChatView {
     pub open_link: Option<OpenLinkView>,
     pub linked_issues: Vec<LinkedIssueChipView>,
     pub linked_issues_hint: Option<String>,
+    pub removed_captures: Vec<String>,
     pub status: Option<ThreadStatusView>,
     pub toolbar: RouteToolbarView,
     pub strip_visible: bool,
@@ -6484,6 +6523,7 @@ pub struct ProjectChoice {
     pub owner: Option<String>,
     pub repository: Option<String>,
     pub recent: Option<u32>,
+    pub pinned: bool,
 }
 
 #[uniffi::remote(Record)]
@@ -7015,6 +7055,7 @@ pub struct StepperView {
 pub struct ProjectChoiceView {
     pub project: ProjectRefView,
     pub selected: bool,
+    pub pinned: bool,
 }
 
 #[uniffi::remote(Record)]
@@ -7042,6 +7083,7 @@ pub enum ProjectsTab {
     All,
     WithOpenPlans,
     NeedsSetup,
+    Archived,
 }
 
 #[uniffi::remote(Enum)]
@@ -7072,6 +7114,11 @@ pub enum ProjectDetailInput {
     CancelDelete,
     SetTab { tab: ProjectTab },
     ShowMoreThreads,
+    TogglePin,
+    AskArchive,
+    CancelArchive,
+    Archive,
+    Unarchive,
 }
 
 #[uniffi::remote(Enum)]
@@ -7092,6 +7139,14 @@ pub struct ScopedChatsView {
     pub error: Option<String>,
     pub stale: bool,
     pub offline_label: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct ProjectArchiveConfirmView {
+    pub title: String,
+    pub message: String,
+    pub schedules: String,
+    pub confirm_label: String,
 }
 
 #[uniffi::remote(Record)]
@@ -7153,6 +7208,8 @@ pub struct ProjectRowView {
     pub plans_label: String,
     pub plan_count: u32,
     pub needs_setup: bool,
+    pub pinned: bool,
+    pub archived_label: Option<String>,
     pub open_work: Option<ProjectOpenWorkView>,
     pub repository_label: Option<String>,
     pub updated_label: Option<String>,
@@ -7554,6 +7611,22 @@ pub struct ContextAttachView {
 }
 
 #[uniffi::remote(Record)]
+pub struct ProjectSettingView {
+    pub label: String,
+    pub value: String,
+    pub is_set: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct ProjectSettingsView {
+    pub heading: String,
+    pub note: String,
+    pub link_label: String,
+    pub title_style: ProjectSettingView,
+    pub commit_instructions: ProjectSettingView,
+}
+
+#[uniffi::remote(Record)]
 pub struct ProjectDetailView {
     pub folders: ProjectFoldersView,
     pub project_id: String,
@@ -7568,6 +7641,7 @@ pub struct ProjectDetailView {
     pub plans: Vec<PlanRowView>,
     pub plan_groups: Vec<ProjectPlanGroupView>,
     pub completed_expanded: bool,
+    pub settings: Option<ProjectSettingsView>,
     pub properties: Vec<PropertyRowView>,
     pub stepper: Option<StepperView>,
     pub toolbar_stepper: Option<ToolbarStepperView>,
@@ -7580,6 +7654,9 @@ pub struct ProjectDetailView {
     pub context: Option<ProjectContextView>,
     pub toolbar: RouteToolbarView,
     pub delete_confirm: Option<ProjectDeleteConfirmView>,
+    pub archive_confirm: Option<ProjectArchiveConfirmView>,
+    pub pinned: bool,
+    pub archived_label: Option<String>,
     pub can_new_plan: bool,
     pub new_plan_disabled_reason: Option<String>,
     pub plans_label: String,
@@ -7695,6 +7772,7 @@ pub enum RepositoryDetailInput {
     AskDelete,
     CancelDelete,
     ShowMoreThreads,
+    PullNow,
 }
 
 #[uniffi::remote(Record)]
@@ -8735,6 +8813,18 @@ pub struct CheckoutRowView {
 }
 
 #[uniffi::remote(Record)]
+pub struct RepositoryPullView {
+    pub title: String,
+    pub result: String,
+    pub tone: Tone,
+    pub note: Option<String>,
+    pub automatic_label: String,
+    pub pull_label: String,
+    pub can_pull: bool,
+    pub disabled_reason: Option<String>,
+}
+
+#[uniffi::remote(Record)]
 pub struct RepositoryDetailView {
     pub repository_id: String,
     pub name: String,
@@ -8764,6 +8854,7 @@ pub struct RepositoryDetailView {
     pub loop_validation: LoopValidationView,
     pub browser_sites: RepositoryBrowserView,
     pub hosts: Option<RepositoryHostsView>,
+    pub pull: Option<RepositoryPullView>,
     pub publish: Option<PublishView>,
     pub tab: RepositoryTab,
     pub tabs: Vec<RepositoryTabView>,
@@ -11043,6 +11134,38 @@ pub struct StorageRowView {
     pub size: String,
 }
 
+/// What a retention row keeps: see `ot_app_core::RetentionKind`.
+#[uniffi::remote(Enum)]
+pub enum RetentionKind {
+    Logs,
+    Captures,
+}
+
+/// How long one kind of file is kept: see `ot_app_core::RetentionRowView`.
+#[uniffi::remote(Record)]
+pub struct RetentionRowView {
+    pub kind: RetentionKind,
+    pub label: String,
+    pub detail: String,
+    pub on: bool,
+    pub can_be_off: bool,
+    pub days: u32,
+    pub max_days: u32,
+    pub unit_label: String,
+    pub off_label: String,
+    pub enabled: bool,
+    pub disabled_reason: Option<String>,
+}
+
+/// The dialog before files are kept for less long: see `ot_app_core::RetentionConfirmView`.
+#[uniffi::remote(Record)]
+pub struct RetentionConfirmView {
+    pub title: String,
+    pub message: String,
+    pub confirm_label: String,
+    pub cancel_label: String,
+}
+
 /// One track of Settings › Updates: see `ot_app_core::TrackView`.
 #[uniffi::remote(Record)]
 pub struct TrackView {
@@ -11110,6 +11233,8 @@ pub struct StorageView {
     pub notice: Option<String>,
     pub can_reclaim: bool,
     pub last_result: Option<String>,
+    pub retention: Vec<RetentionRowView>,
+    pub confirm: Option<RetentionConfirmView>,
 }
 
 /// One page of Settings: see `ot_app_core::SettingsPage`.
@@ -11226,6 +11351,9 @@ pub struct SettingsView {
     pub issues: IssueSettingsView,
     pub thread_permissions: PermissionSettingsView,
     pub threads: ThreadSettingsView,
+    pub agent_switches: AgentSwitchesView,
+    pub inspector: Option<SettingInspectorView>,
+    pub environments: Option<SettingsEnvironmentsView>,
     pub import: SessionImportView,
     pub terminal: TerminalSettingsView,
     pub scheduled_worktrees: ScheduledWorktreesView,
@@ -11268,6 +11396,7 @@ pub enum SourceControlInput {
     ForgeToggled { forge: String, on: bool },
     RemoteCommitted { text: String },
     DraftToggled { on: bool },
+    AutoPullToggled { on: bool },
     BaseBranchCommitted { text: String },
     ForgeKindChosen { forge: Option<String> },
     HostMappingAdded { host: String, forge: String },
@@ -11378,10 +11507,12 @@ pub struct SourceControlView {
     pub scope_label: String,
     pub scope_groups: Vec<WorktreeScopeGroupView>,
     pub scope_selected_label: String,
+    pub scope_project_id: Option<String>,
     pub scope_repository_id: Option<String>,
     pub scope_status: String,
     pub scope_reset_label: String,
     pub scope_can_reset: bool,
+    pub scope_reset_note: String,
     pub scope_enabled: bool,
     pub loaded: bool,
     pub stale: bool,
@@ -11404,6 +11535,8 @@ pub struct SourceControlView {
     pub remote: SourceControlTextView,
     pub draft: SourceControlToggleView,
     pub base_branch: SourceControlTextView,
+    pub default_branch_heading: String,
+    pub auto_pull: SourceControlToggleView,
 }
 
 // ----- Issues (OT plan 01a2344c): the browser and Settings > Issues -----
@@ -13002,16 +13135,164 @@ pub struct HostDeviceModifiers {
     pub meta: bool,
 }
 
+/// See `ot_app_core::setting_inspector::SettingInspectorInput`.
+#[uniffi::remote(Enum)]
+pub enum SettingInspectorInput {
+    Open { key: String, label: String },
+    Close,
+    ResetAll,
+    CancelReset,
+    ConfirmReset,
+    ApplyToAll { environment: String },
+}
+
+#[uniffi::remote(Record)]
+pub struct SettingMachinesView {
+    pub environment: String,
+    pub value: String,
+    pub names: String,
+    pub can_apply: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct SettingsEnvironmentOptionView {
+    pub key: String,
+    pub label: String,
+    pub detail: Option<String>,
+    pub selected: bool,
+}
+
+/// See `ot_app_core::settings_environments::SettingsEnvironmentsView`.
+#[uniffi::remote(Record)]
+pub struct SettingsEnvironmentsView {
+    pub label: String,
+    pub options: Vec<SettingsEnvironmentOptionView>,
+    pub selected_label: String,
+    pub all: bool,
+    pub scope_note: Option<String>,
+    pub action_note: Option<String>,
+    pub notices: Vec<String>,
+    pub mixed: Vec<String>,
+    pub mixed_label: String,
+}
+
+#[uniffi::remote(Record)]
+pub struct SettingLayerView {
+    pub label: String,
+    pub name: Option<String>,
+    pub value: String,
+    pub is_set: bool,
+    pub in_effect: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct SettingOverrideView {
+    pub key: String,
+    pub kind: String,
+    pub name: String,
+    pub value: String,
+    pub current: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct SettingInspectorConfirmView {
+    pub message: String,
+    pub confirm_label: String,
+    pub cancel_label: String,
+}
+
+/// See `ot_app_core::setting_inspector::SettingInspectorView`.
+#[uniffi::remote(Record)]
+pub struct SettingInspectorView {
+    pub key: String,
+    pub title: String,
+    pub layers: Vec<SettingLayerView>,
+    pub in_effect_label: String,
+    pub project_note: Option<String>,
+    pub loading: bool,
+    pub overrides_heading: String,
+    pub overrides: Vec<SettingOverrideView>,
+    pub reset_label: String,
+    pub can_reset: bool,
+    pub reset_disabled_reason: Option<String>,
+    pub confirm: Option<SettingInspectorConfirmView>,
+    pub error: Option<String>,
+    pub machines: Vec<SettingMachinesView>,
+    pub skipped: Vec<String>,
+    pub apply_label: String,
+}
+
+/// Settings › Agents' switches: see `ot_app_core::agent_switch_settings::AgentSwitchesView`.
+#[uniffi::remote(Record)]
+pub struct AgentSwitchesView {
+    pub scope_label: String,
+    pub scope_groups: Vec<WorktreeScopeGroupView>,
+    pub scope_selected_label: String,
+    pub scope_project_id: Option<String>,
+    pub scope_repository_id: Option<String>,
+    pub scope_status: String,
+    pub scope_reset_label: String,
+    pub scope_can_reset: bool,
+    pub scope_reset_note: String,
+    pub scope_enabled: bool,
+    pub heading: String,
+    pub description: String,
+    pub rows: Vec<AgentSwitchRowView>,
+    pub empty_label: Option<String>,
+    pub show_machine_cards: bool,
+    pub enabled: bool,
+    pub disabled_reason: Option<String>,
+    pub error: Option<String>,
+}
+
+/// See `ot_app_core::agent_switch_settings::AgentSwitchRowView`.
+#[uniffi::remote(Record)]
+pub struct AgentSwitchRowView {
+    pub driver: String,
+    pub info: SourceControlRowInfo,
+    pub on: bool,
+}
+
+/// See `ot_app_core::agent_switch_settings::AgentSwitchInput`.
+#[uniffi::remote(Enum)]
+pub enum AgentSwitchInput {
+    Open,
+    ResetScope,
+    Switched { driver: String, on: bool },
+    Reset { driver: String },
+}
+
 /// Settings › Threads: see `ot_app_core::thread_settings::ThreadSettingsView`.
 #[uniffi::remote(Record)]
 pub struct ThreadSettingsView {
+    pub scope_label: String,
+    pub scope_groups: Vec<WorktreeScopeGroupView>,
+    pub scope_selected_label: String,
+    pub scope_project_id: Option<String>,
+    pub scope_repository_id: Option<String>,
+    pub scope_status: String,
+    pub scope_reset_label: String,
+    pub scope_can_reset: bool,
+    pub scope_reset_note: String,
+    pub scope_enabled: bool,
+    pub agent_heading: String,
+    pub default_agent: SourceControlRowInfo,
+    pub agent_options: Vec<ThreadOptionView>,
+    pub agent_selected: String,
+    pub agent_value: String,
+    pub model_label: String,
+    pub model_options: Vec<ThreadOptionView>,
+    pub model_selected: String,
+    pub effort_label: String,
+    pub effort_options: Vec<ThreadOptionView>,
+    pub effort_selected: String,
     pub heading: String,
-    pub auto_resume_label: String,
-    pub auto_resume_description: String,
+    pub auto_resume_info: SourceControlRowInfo,
     pub auto_resume: bool,
-    pub continue_label: String,
-    pub continue_description: String,
+    pub continue_info: SourceControlRowInfo,
     pub continue_after_restart: bool,
+    pub show_device_rows: bool,
+    pub device_heading: String,
     pub auto_open_changes_label: String,
     pub auto_open_changes_description: String,
     pub auto_open_changes: bool,
@@ -13023,10 +13304,23 @@ pub struct ThreadSettingsView {
     pub error: Option<String>,
 }
 
+/// See `ot_app_core::thread_settings::ThreadOptionView`.
+#[uniffi::remote(Record)]
+pub struct ThreadOptionView {
+    pub id: String,
+    pub label: String,
+    pub can_select: bool,
+}
+
 /// What the user does on Settings › Threads: see `ot_app_core::thread_settings::ThreadSettingsInput`.
 #[uniffi::remote(Enum)]
 pub enum ThreadSettingsInput {
     Open,
+    ResetScope,
+    Reset { key: String },
+    DefaultAgentChosen { id: String },
+    DefaultModelChosen { id: String },
+    DefaultEffortChosen { id: String },
     AutoResumeChanged { on: bool },
     ContinueAfterRestartChanged { on: bool },
 }
@@ -13059,10 +13353,12 @@ pub struct PermissionSettingsView {
     pub scope_label: String,
     pub scope_groups: Vec<WorktreeScopeGroupView>,
     pub scope_selected_label: String,
+    pub scope_project_id: Option<String>,
     pub scope_repository_id: Option<String>,
     pub scope_status: String,
     pub scope_reset_label: String,
     pub scope_can_reset: bool,
+    pub scope_reset_note: String,
     pub scope_enabled: bool,
     pub read_only: bool,
     pub disabled_reason: Option<String>,
@@ -13071,6 +13367,7 @@ pub struct PermissionSettingsView {
     pub default_access: SourceControlRowInfo,
     pub options: Vec<PermissionModeOptionView>,
     pub selected: String,
+    pub show_rules: bool,
     pub rules_heading: String,
     pub rules_note: String,
     pub rules: Vec<RepositoryRuleView>,
@@ -13115,10 +13412,12 @@ pub struct IssueSettingsView {
     pub scope_label: String,
     pub scope_groups: Vec<WorktreeScopeGroupView>,
     pub scope_selected_label: String,
+    pub scope_project_id: Option<String>,
     pub scope_repository_id: Option<String>,
     pub scope_status: String,
     pub scope_reset_label: String,
     pub scope_can_reset: bool,
+    pub scope_reset_note: String,
     pub scope_enabled: bool,
     pub loaded: bool,
     pub stale: bool,
@@ -13144,8 +13443,12 @@ pub enum WorktreeField {
     Location,
     StartFromRemote,
     Submodules,
+    SparsePatternsPath,
+    FastClone,
+    PrepareWhileTyping,
     BranchNaming,
     BranchPrefix,
+    BranchInstructions,
     DeleteWithDeleted,
     DeleteMerged,
     InactiveDays,
@@ -13177,8 +13480,12 @@ pub enum WorktreeInput {
     RepositoriesLocationCommitted { text: String },
     StartFromRemoteToggled { on: bool },
     SubmodulesChosen { value: String },
+    SparsePatternsPathCommitted { text: String },
+    FastCloneToggled { on: bool },
+    PrepareWhileTypingToggled { on: bool },
     BranchNamingChosen { value: String },
     BranchPrefixCommitted { text: String },
+    BranchInstructionsCommitted { text: String },
     DeleteWithDeletedToggled { on: bool },
     DeleteMergedToggled { on: bool },
     InactiveToggled { on: bool },
@@ -13232,6 +13539,13 @@ pub struct WorktreeChoiceView {
     pub info: WorktreeFieldInfo,
     pub options: Vec<WorktreeChoiceOptionView>,
     pub selected: String,
+}
+
+#[uniffi::remote(Record)]
+pub struct WorktreeBranchExampleView {
+    pub label: String,
+    pub name: String,
+    pub note: String,
 }
 
 #[uniffi::remote(Record)]
@@ -14301,6 +14615,8 @@ pub struct WorktreeScopeOptionView {
     pub key: String,
     pub repository_id: Option<String>,
     pub label: String,
+    #[uniffi(default = None)]
+    pub detail: Option<String>,
     pub selected: bool,
 }
 
@@ -14336,6 +14652,7 @@ pub struct WorktreeCleanNowView {
     pub can_run: bool,
     pub running: bool,
     pub summary: Option<String>,
+    pub rows: Vec<WorktreePreviewRowView>,
     pub error: Option<String>,
 }
 
@@ -14367,11 +14684,13 @@ pub struct WorktreeSettingsView {
     pub scope_label: String,
     pub scope_groups: Vec<WorktreeScopeGroupView>,
     pub scope_selected_label: String,
+    pub scope_project_id: Option<String>,
     pub scope_repository_id: Option<String>,
     pub scope_enabled: bool,
     pub scope_status: String,
     pub scope_reset_label: String,
     pub scope_can_reset: bool,
+    pub scope_reset_note: String,
     pub loaded: bool,
     pub stale: bool,
     pub can_change: bool,
@@ -14385,8 +14704,14 @@ pub struct WorktreeSettingsView {
     pub start_from_remote: WorktreeToggleView,
     pub creation_advanced: WorktreeAdvancedView,
     pub submodules: WorktreeChoiceView,
+    pub sparse_patterns_path: WorktreeTextView,
+    pub fast_clone: WorktreeToggleView,
+    pub prepare_while_typing: WorktreeToggleView,
     pub branches_heading: String,
     pub branch_naming: WorktreeChoiceView,
+    pub branch_examples: Vec<WorktreeBranchExampleView>,
+    pub branch_instructions: Option<WorktreeTextView>,
+    pub branch_instructions_max: u32,
     pub branch_prefix: WorktreeTextView,
     pub cleanup_heading: String,
     pub cleanup_note: String,

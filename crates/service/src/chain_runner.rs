@@ -584,10 +584,10 @@ impl Service {
             access_cap: chain.chain.access_cap,
             critical_path_ms: ranking.map(|(_, path)| path),
         };
-        let prepared = match self.runs.prepare(plan_id, options).await {
+        let prepared = match self.prepare_entry(plan_id, options).await {
             Ok(prepared) => prepared,
-            Err(err) => {
-                let reason = format!("its run could not start: {err}");
+            Err(why) => {
+                let reason = format!("its run could not start: {why}");
                 tracing::warn!(chain_id = %id, %plan_id, %reason, "passing over a chain entry");
                 let after = self
                     .store

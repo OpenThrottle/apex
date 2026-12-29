@@ -5448,10 +5448,12 @@ name = "ot-git"
 version = "0.0.0"
 dependencies = [
  "anyhow",
+ "libc",
  "nix 0.31.4",
  "ot-domain",
  "ot-schedule",
  "serde_json",
+ "sha1 0.10.7",
  "sha2 0.10.9",
  "tempfile",
  "thiserror 2.0.21",

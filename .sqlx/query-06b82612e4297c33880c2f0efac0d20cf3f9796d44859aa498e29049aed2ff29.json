@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT location, start_from_remote AS \"start_from_remote: bool\", submodules,\n                  branch_naming, branch_prefix,\n                  delete_with_deleted AS \"delete_with_deleted: bool\",\n                  delete_merged AS \"delete_merged: bool\", inactive_days,\n                  delete_merged_branches AS \"delete_merged_branches: bool\",\n                  dry_run AS \"dry_run: bool\"\n           FROM worktree_settings WHERE repository_id IS ?1",
+  "query": "SELECT location, start_from_remote AS \"start_from_remote: bool\", submodules,\n                  sparse_patterns_path, fast_clone AS \"fast_clone: bool\",\n                  prepare_while_typing AS \"prepare_while_typing: bool\",\n                  branch_naming, branch_prefix, branch_instructions,\n                  delete_with_deleted AS \"delete_with_deleted: bool\",\n                  delete_merged AS \"delete_merged: bool\", inactive_days,\n                  delete_merged_branches AS \"delete_merged_branches: bool\",\n                  dry_run AS \"dry_run: bool\"\n           FROM worktree_settings WHERE repository_id IS ?1 AND project_id IS ?2",
   "describe": {
     "columns": [
       {
@@ -37,8 +37,41 @@
         }
       },
       {
-        "name": "branch_naming",
+        "name": "sparse_patterns_path",
         "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "worktree_settings",
+            "name": "sparse_patterns_path"
+          }
+        }
+      },
+      {
+        "name": "fast_clone: bool",
+        "ordinal": 4,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "worktree_settings",
+            "name": "fast_clone"
+          }
+        }
+      },
+      {
+        "name": "prepare_while_typing: bool",
+        "ordinal": 5,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "worktree_settings",
+            "name": "prepare_while_typing"
+          }
+        }
+      },
+      {
+        "name": "branch_naming",
+        "ordinal": 6,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -49,7 +82,7 @@
       },
       {
         "name": "branch_prefix",
-        "ordinal": 4,
+        "ordinal": 7,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -59,8 +92,19 @@
         }
       },
       {
+        "name": "branch_instructions",
+        "ordinal": 8,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "worktree_settings",
+            "name": "branch_instructions"
+          }
+        }
+      },
+      {
         "name": "delete_with_deleted: bool",
-        "ordinal": 5,
+        "ordinal": 9,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -71,7 +115,7 @@
       },
       {
         "name": "delete_merged: bool",
-        "ordinal": 6,
+        "ordinal": 10,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -82,7 +126,7 @@
       },
       {
         "name": "inactive_days",
-        "ordinal": 7,
+        "ordinal": 11,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -93,7 +137,7 @@
       },
       {
         "name": "delete_merged_branches: bool",
-        "ordinal": 8,
+        "ordinal": 12,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -104,7 +148,7 @@
       },
       {
         "name": "dry_run: bool",
-        "ordinal": 9,
+        "ordinal": 13,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -115,9 +159,13 @@
       }
     ],
     "parameters": {
-      "Right": 1
+      "Right": 2
     },
     "nullable": [
+      true,
+      true,
+      true,
+      true,
       true,
       true,
       true,
@@ -130,5 +178,5 @@
       true
     ]
   },
-  "hash": "6f14890a92d21966088ac5f001b97f07256f698cbe44e22909898ba0ec008abd"
+  "hash": "06b82612e4297c33880c2f0efac0d20cf3f9796d44859aa498e29049aed2ff29"
 }

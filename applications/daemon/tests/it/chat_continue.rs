@@ -150,6 +150,8 @@ fn repos(a: &Path, b: &Path) -> Repos {
     git(&primary_a, &["init", "-q", "-b", "main"]);
     std::fs::write(primary_a.join(".gitignore"), "target/\n").expect("write");
     std::fs::write(primary_a.join("a.txt"), "one\ntwo\n").expect("write");
+    std::fs::create_dir_all(primary_a.join("left-out")).expect("mkdir");
+    std::fs::write(primary_a.join("left-out/d.txt"), "kept\n").expect("write");
     git(&primary_a, &["add", "."]);
     git(&primary_a, &["commit", "-q", "-m", "base"]);
     git(&primary_a, &["remote", "add", "origin", REMOTE]);
@@ -191,6 +193,12 @@ fn repos(a: &Path, b: &Path) -> Repos {
             "main",
         ],
     );
+    // A sparse one: what it leaves out is not a deletion to carry.
+    git(
+        &worktree,
+        &["sparse-checkout", "set", "--no-cone", "/*", "!/left-out/"],
+    );
+    assert!(!worktree.join("left-out").exists());
     std::fs::write(worktree.join("b.txt"), "second file\n").expect("write");
     git(&worktree, &["add", "."]);
     git(&worktree, &["commit", "-q", "-m", "add b"]);
@@ -366,6 +374,8 @@ async fn a_thread_with_commits_and_uncommitted_edits_continues_on_another_machin
     );
     let want = full_diff(&r.worktree, "main");
     assert!(want.contains("new.txt") && want.contains("bin.dat") && want.contains("c.txt"));
+    assert!(!want.contains("left-out"), "{want}");
+    assert!(there.join("left-out/d.txt").is_file());
     assert_eq!(full_diff(&there, "main"), want);
     Ok(())
 }

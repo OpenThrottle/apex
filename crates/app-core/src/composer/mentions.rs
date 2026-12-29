@@ -10,7 +10,6 @@
 use ot_client::domain::{ChatId, CheckoutId};
 use ot_client::{FileKind, FileMatch, FileSearchResult};
 
-use crate::agents;
 use crate::chat_ref::{self, linked_chip_markdown, model_chip_markdown};
 use crate::client::{ClientFailure, Fallible};
 use crate::composer_editor::{self, MentionToken};
@@ -368,7 +367,7 @@ impl ComposerScreen {
         let all = self
             .capabilities
             .iter()
-            .filter(|c| agents::unusable_reason(&self.agents, &c.id).is_none())
+            .filter(|c| self.driver_block(&c.id).is_none())
             .flat_map(|c| c.models.iter().filter(|m| !m.removed).map(move |m| (c, m)));
         if query.is_empty() {
             let recent = self

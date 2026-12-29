@@ -397,9 +397,263 @@ const SCENARIOS: &[Scenario] = &[
         remote: false,
         bundled: false,
         script: "tab:settings,sleep:800,permissions,sleep:1200,shot:permissions-global,\
-                 permissionscope:1,sleep:800,defaultaccess:auto,sleep:1200,\
+                 permissionscope:2,sleep:800,defaultaccess:auto,sleep:1200,\
                  shot:permissions-repository,tab:chats,sleep:1000,newthread,sleep:1500,accessmenu,sleep:800,\
                  shot:new-thread-access",
+    },
+    Scenario {
+        name: "thread-defaults",
+        about: "Settings › Threads at All repositories with this device's rows, then a project given \
+                a default agent, model and effort and automatic resume, its repository inheriting \
+                them, a new thread there starting on that agent, and one whose default agent \
+                this computer does not have saying it starts on the device's choice",
+        open_task: false,
+        open_plan: false,
+        window: None,
+        remote: false,
+        bundled: false,
+        script: "tab:settings,sleep:800,settingspage:17,sleep:1500,shot:threads-global,scopepicker,sleep:500,scoperow:2,sleep:1500,\
+                 defaultagent:codex,sleep:1000,defaulteffort:high,sleep:1000,settingsswitch:1,\
+                 sleep:1200,shot:threads-project,scopepicker,sleep:500,scoperow:4,sleep:1500,\
+                 shot:threads-repository,scopepicker,sleep:500,scoperow:2,sleep:1200,\
+                 defaultagent:gone,sleep:1200,shot:threads-missing-agent,tab:repositories,\
+                 sleep:1000,openrepo:fixture,sleep:1000,newthreadin,sleep:2000,shot:new-thread-fallback,\
+                 tab:settings,sleep:800,settingspage:17,sleep:1500,defaultagent:codex,sleep:1000,\
+                 defaulteffort:high,sleep:1200,tab:repositories,sleep:1000,openrepo:fixture,sleep:1000,\
+                 newthreadin,sleep:2000,modelpicker,sleep:800,shot:new-thread-default-agent",
+    },
+    Scenario {
+        name: "agent-switches",
+        about: "Settings › Agents at All repositories, then Claude Code turned off for a \
+                project: its switch there and on the project's repository, a thread on it in that \
+                repository saying why it cannot send, and the model picker without it",
+        open_task: false,
+        open_plan: false,
+        window: None,
+        remote: false,
+        bundled: false,
+        script: "tab:settings,sleep:800,settingspage:6,sleep:3500,shot:agents-global,scopepicker,\
+                 sleep:500,scoperow:2,sleep:1500,settingsswitch:2,sleep:1500,shot:agents-project,\
+                 scopepicker,sleep:500,scoperow:4,sleep:1500,shot:agents-repository,tab:chats,\
+                 sleep:1500,chat:Fixture thread,sleep:2500,shot:thread-refused,modelpicker,\
+                 sleep:1000,shot:picker-without-it",
+    },
+    Scenario {
+        name: "project-settings",
+        about: "a project's Settings link opening the scoped pages on it: the scope bar's popover, \
+                a worktree setting and a default permission mode of its own, both shown on its \
+                repository as coming from the project, and the project's reset",
+        open_task: false,
+        open_plan: false,
+        window: None,
+        remote: false,
+        bundled: false,
+        script: "tab:projects,sleep:1000,ctxopen:Verification,sleep:800,shot:project-page,\
+                 projectsettings,sleep:1500,scopepicker,sleep:800,shot:scope-picker,scoperow:2,\
+                 sleep:800,settingsswitch:1,sleep:1500,shot:project-worktrees,\
+                 permissions,sleep:1200,defaultaccess:supervised,sleep:1200,\
+                 shot:project-permissions,settingspage:13,sleep:1500,settingsswitch:6,\
+                 sleep:1200,scopepicker,sleep:500,scoperow:4,sleep:1500,\
+                 shot:repository-source-control,permissions,sleep:1500,\
+                 shot:repository-permissions,settingspage:12,sleep:1500,\
+                 shot:repository-worktrees,settingspage:14,sleep:1500,\
+                 shot:repository-issues,settingspage:12,sleep:1000,scopepicker,sleep:500,\
+                 scoperow:2,sleep:1200,scopereset,sleep:1500,shot:project-reset",
+    },
+    Scenario {
+        name: "project-pin-archive",
+        about: "a second project pinned with \u{21e7}\u{2318}P in the Plans project filter and shown first there, in \
+                the Projects list, \u{2318}K, the Threads filter and sections and the schedule editor; the \
+                fixture project archived with an enabled schedule (the dialog counts it), gone from \
+                those, its thread still open, then the Archived tab and Unarchive",
+        open_task: false,
+        open_plan: false,
+        window: Some("1100x800"),
+        remote: false,
+        bundled: false,
+        script: "tab:projects,sleep:1000,newproject:Zebra notes,sleep:2000,\
+                 tab:scheduled,sleep:1500,newschedule:new,sleep:2500,schedname:Morning triage,\
+                 schedprompt:Read the open issues,schedrepo:fixture,sleep:1000,schedsave:now,sleep:2500,\
+                 tab:plans,sleep:1500,projectfilter,sleep:800,shot:picker-unpinned,\
+                 poparrow:2,sleep:400,pinkey,sleep:1200,shot:picker-pinned,poppick:1,sleep:600,\
+                 projectfilter,sleep:800,shot:picker-reopened,poppick:1,sleep:600,\
+                 tab:projects,sleep:1200,shot:list-pinned,pinkey:2,sleep:1200,shot:list-both-pinned,\
+                 openpalette,sleep:1000,shot:palette,palettekey:escape,sleep:500,\
+                 tab:chats,sleep:1500,grouping:project,sleep:800,shot:threads-sections,\
+                 projectfilter,sleep:800,shot:threads-filter,poppick:1,sleep:600,\
+                 tab:scheduled,sleep:1200,newschedule:new,sleep:2000,shot:schedule-editor,\
+                 tab:projects,sleep:1000,ctxopen:Verification,sleep:1000,moremenu,sleep:500,shot:more-menu,\
+                 moreitem:2,sleep:800,shot:archive-dialog,archiveproject,sleep:1500,shot:archived-page,\
+                 tab:projects,sleep:1200,shot:list-after,projectstab:4,sleep:800,shot:archived-tab,\
+                 tab:chats,sleep:1500,shot:threads-after,projectfilter,sleep:800,shot:filter-after,poppick:1,\
+                 sleep:600,chat:Fixture thread,sleep:2500,shot:thread-after,\
+                 tab:projects,sleep:1000,projectstab:4,sleep:800,ctxopen:Verification,sleep:1000,\
+                 unarchiveproject,sleep:1500,shot:unarchived",
+    },
+    Scenario {
+        name: "setting-layers",
+        about: "the inheritance inspector: a setting set at All repositories, a project and a \
+                repository with every layer shown, a click that moves the scope to the project, \
+                Reset all asking with the count and done, then a worktree setting's layers",
+        open_task: false,
+        open_plan: false,
+        window: None,
+        remote: false,
+        bundled: false,
+        script: "tab:settings,sleep:800,settingspage:13,sleep:1500,settingsswitch:6,sleep:1200,\
+                 scopepicker,sleep:500,scoperow:2,sleep:1500,settingsswitch:6,sleep:1200,\
+                 scopepicker,sleep:500,scoperow:4,sleep:1500,settingsswitch:6,sleep:1200,\
+                 layers:sourceControl.draft,sleep:1000,shot:layers-repository,layersoverride:1,\
+                 sleep:1500,shot:layers-scope-moved,layers:sourceControl.draft,sleep:1000,\
+                 layersreset,sleep:800,shot:layers-reset-confirm,layersreset,sleep:1500,\
+                 shot:layers-reset-done,layersescape,sleep:500,settingspage:12,sleep:1500,\
+                 settingsswitch:2,sleep:1200,layers:worktrees.deleteWithDeleted,sleep:1000,\
+                 shot:layers-worktree,layersescape,sleep:500,settingspage:17,sleep:1500,\
+                 layers:chat.defaultAgent,sleep:1000,shot:layers-threads",
+    },
+    Scenario {
+        name: "branch-naming",
+        about: "Settings › Worktrees' branch naming: the example names under Generated, Semantic and \
+                Custom (whose instructions field shows only then), a branch prefix of the user's own \
+                changing them, then a thread started in a new worktree under Semantic, with the \
+                scripted driver as the text model: its details show its fix/ branch",
+        open_task: false,
+        open_plan: false,
+        window: Some("1280x860"),
+        remote: false,
+        bundled: false,
+        script: "tab:settings,sleep:800,settingspage:12,sleep:1500,\
+                 reveal:[data-setting=\"setting-branches\"],sleep:500,shot:generated,\
+                 branchprefix:team,sleep:1200,shot:generated-own-prefix,\
+                 branchnaming:custom,sleep:1200,shot:custom-empty,\
+                 branchinstructions:Start with my initials ms and the area it touches,sleep:1200,\
+                 shot:custom,branchnaming:semantic,sleep:1200,shot:semantic,\
+                 tab:repositories,sleep:1000,openrepo:fixture,sleep:1000,newthreadin,sleep:2500,\
+                 agent:scripted,sleep:800,worktreemenu,sleep:800,targetpick:1,sleep:800,\
+                 shot:new-thread-worktree,worktreemenu,sleep:500,\
+                 send:scripted-reply parser,sleep:9000,shot:thread-branch",
+    },
+    Scenario {
+        name: "sparse-checkout",
+        about: "Settings › Worktrees' Sparse checkout: a path outside the repository refused, then \
+                the fixture's own pattern file, a thread in a new worktree whose Files view holds \
+                only what it matches, and a file that is not in the commit: a full worktree and \
+                the notice why",
+        open_task: false,
+        open_plan: false,
+        window: Some("1280x860"),
+        remote: false,
+        bundled: false,
+        script: "tab:settings,sleep:800,settingspage:12,sleep:1500,worktreesadvanced,sleep:500,\
+                 startfromremote:off,sleep:800,sparsepatterns:../patterns,sleep:1200,\
+                 reveal:.ws-layers-btn[data-setting-key=\"worktrees.sparsePatternsPath\"],sleep:500,shot:refused,\
+                 sparsepatterns:.sparse-checkout,sleep:1200,shot:set,\
+                 tab:repositories,sleep:1000,openrepo:fixture,sleep:1000,newthreadin,sleep:2500,\
+                 agent:scripted,sleep:800,worktreemenu,sleep:800,targetpick:1,sleep:800,\
+                 worktreemenu,sleep:500,send:scripted-reply parser,sleep:9000,\
+                 pane:filessplit,sleep:2500,shot:sparse-thread,\
+                 tab:settings,sleep:800,settingspage:12,sleep:1500,sparsepatterns:config/gone,sleep:1200,\
+                 tab:repositories,sleep:1000,openrepo:fixture,sleep:1000,newthreadin,sleep:2500,\
+                 agent:scripted,sleep:800,worktreemenu,sleep:800,targetpick:1,sleep:800,\
+                 worktreemenu,sleep:500,send:scripted-reply parser,sleep:9000,\
+                 pane:filessplit,sleep:2500,shot:full-thread-notice",
+    },
+    Scenario {
+        name: "fast-clone",
+        about: "Settings › Worktrees' Fast worktree clone turned on, a thread in a new worktree made \
+                that way with all its files, and Settings › Storage counting the cache",
+        open_task: false,
+        open_plan: false,
+        window: Some("1280x860"),
+        remote: false,
+        bundled: false,
+        script: "tab:settings,sleep:800,settingspage:12,sleep:1500,worktreesadvanced,sleep:500,\
+                 startfromremote:off,sleep:800,fastclone:on,sleep:1200,\
+                 reveal:.ws-layers-btn[data-setting-key=\"worktrees.fastClone\"],sleep:500,shot:on,\
+                 tab:repositories,sleep:1000,openrepo:fixture,sleep:1000,newthreadin,sleep:2500,\
+                 agent:scripted,sleep:800,worktreemenu,sleep:800,targetpick:1,sleep:800,\
+                 worktreemenu,sleep:500,send:scripted-reply parser,sleep:9000,\
+                 pane:filessplit,sleep:2500,shot:cloned-thread,\
+                 tab:settings,sleep:800,settingspage:20,sleep:2000,shot:storage",
+    },
+    Scenario {
+        name: "prepare-worktree",
+        about: "Settings › Worktrees' Prepare worktrees while you type turned on, a first message \
+                typed for a new worktree and left for a moment, then sent: its thread in that \
+                worktree, on the branch it would have had without",
+        open_task: false,
+        open_plan: false,
+        window: Some("1280x860"),
+        remote: false,
+        bundled: false,
+        script: "tab:settings,sleep:800,settingspage:12,sleep:1500,worktreesadvanced,sleep:500,\
+                 startfromremote:off,sleep:800,preparetyping:on,sleep:1200,\
+                 reveal:.ws-layers-btn[data-setting-key=\"worktrees.prepareWhileTyping\"],sleep:500,shot:on,\
+                 tab:repositories,sleep:1000,openrepo:fixture,sleep:1000,newthreadin,sleep:2500,\
+                 agent:scripted,sleep:800,worktreemenu,sleep:800,targetpick:1,sleep:800,\
+                 worktreemenu,sleep:500,type:scripted-reply parser,sleep:4000,shot:typed,\
+                 sendtap,sleep:7000,shot:thread",
+    },
+    Scenario {
+        name: "auto-pull",
+        about: "a repository three commits behind its upstream: its page before, Settings › Source \
+                control's Automatically pull the default branch turned on, the page after with the \
+                commits it got, then Pull now with a file git does not know in the checkout",
+        open_task: false,
+        open_plan: false,
+        window: Some("1280x860"),
+        remote: false,
+        bundled: false,
+        script: "tab:repositories,sleep:1000,openrepo:fixture,sleep:2000,\
+                 reveal:[data-section=\"default-branch\"],sleep:500,shot:before,\
+                 tab:settings,sleep:800,settingspage:13,sleep:1500,autopull:on,sleep:3000,\
+                 reveal:.ws-layers-btn[data-setting-key=\"sourceControl.autoPull\"],sleep:500,shot:setting,\
+                 tab:repositories,sleep:1000,openrepo:fixture,sleep:2000,\
+                 reveal:[data-section=\"default-branch\"],sleep:500,shot:updated,\
+                 pullnow,sleep:3000,shot:skipped",
+    },
+    Scenario {
+        name: "slim-worktree",
+        about: "a thread's worktree with an edit, unused for days: Preview cleanup listing it as kept \
+                with the packages and caches it would free, Clean up now freeing them beside the \
+                refusal, the cleanup log, and the thread's notice to install packages again",
+        open_task: false,
+        open_plan: false,
+        window: Some("1280x860"),
+        remote: false,
+        bundled: false,
+        script: "tab:settings,sleep:800,settingspage:12,sleep:1500,startfromremote:off,sleep:800,\
+                 inactivedays:2,sleep:1000,\
+                 tab:repositories,sleep:1000,openrepo:fixture,sleep:1000,newthreadin,sleep:2500,\
+                 agent:scripted,sleep:800,worktreemenu,sleep:800,targetpick:1,sleep:800,\
+                 worktreemenu,sleep:500,send:scripted-reply parser,sleep:9000,shot:thread-before,\
+                 tab:settings,sleep:800,settingspage:12,sleep:1500,cleanup:preview,sleep:2500,\
+                 reveal:.ws-preview-summary,sleep:500,shot:preview,\
+                 cleanup:now,sleep:3000,reveal:.ws-preview-summary,sleep:500,shot:cleaned,\
+                 tab:chats,sleep:1000,chat:scripted-reply,sleep:2500,shot:thread-notice",
+    },
+    Scenario {
+        name: "settings-environments",
+        about: "the environment choice in front of the scope bar, with a linked machine (`studio`) \
+                and one nothing answers on (`attic`): the choice, `studio`'s own repositories and a \
+                switch set there, then All environments with the skipped machine named, the switch \
+                Mixed, its machines by value and Apply to all",
+        open_task: false,
+        open_plan: false,
+        window: None,
+        remote: false,
+        bundled: false,
+        script: "tab:settings,sleep:800,settingspage:13,sleep:4000,envpicker,sleep:600,\
+                 shot:environment-picker,envrow:3,sleep:2000,scopepicker,sleep:600,\
+                 shot:studio-repositories,scopepicker,sleep:400,settingsswitch:6,sleep:1500,\
+                 reveal:[data-key=\"sourceControl.draft\"],sleep:500,shot:studio-switch,envpicker,sleep:500,envrow:4,sleep:3000,\
+                 reveal:.ws-scope-bar,sleep:400,scopepicker,sleep:600,shot:all-environments,\
+                 scopepicker,sleep:400,\
+                 reveal:[data-key=\"sourceControl.draft\"],sleep:500,shot:all-mixed-switch,\
+                 layers:sourceControl.draft,sleep:1200,shot:machines-by-value,applytoall:1,\
+                 sleep:2500,shot:applied-to-all,layersescape,sleep:500,settingspage:17,sleep:2500,\
+                 layers:chat.defaultAgent,sleep:1200,\
+                 shot:all-threads,layersescape,sleep:400,settingspage:12,sleep:2500,shot:all-worktrees",
     },
     Scenario {
         name: "repository-rules",
@@ -413,7 +667,7 @@ const SCENARIOS: &[Scenario] = &[
         script: "tab:chats,sleep:1500,chat:{askchat},sleep:3000,shot:permission-card,\
                  permissionrow:3,sleep:800,shot:repository-scopes,permissionkey:5,sleep:35000,\
                  shot:allowed-by-repository-rule,tab:settings,sleep:800,permissions,sleep:1200,\
-                 permissionscope:1,sleep:1500,shot:repository-rules",
+                 permissionscope:2,sleep:1500,shot:repository-rules",
     },
     Scenario {
         name: "push-hooks",
@@ -646,6 +900,22 @@ const SCENARIOS: &[Scenario] = &[
         remote: false,
         bundled: false,
         script: "tab:settings,sleep:1500,settingspage:20,sleep:1500,shot:storage,reclaimstorage,sleep:2000,shot:storage-reclaimed",
+    },
+    Scenario {
+        name: "retention",
+        about: "a thread that names two recordings, one 40 days old: Settings › Storage with the \
+                sizes of logs and recordings, recordings then kept 30 days and logs 2, each asking \
+                first with what it deletes, and the thread saying the old recording was removed",
+        open_task: false,
+        open_plan: false,
+        window: Some("1280x1000"),
+        remote: false,
+        bundled: false,
+        script: "tab:chats,sleep:1500,chat:{recordingchat},sleep:3000,shot:thread-before,\
+                 tab:settings,sleep:800,settingspage:20,sleep:2000,shot:storage,\
+                 keeprecordings:30,sleep:1200,shot:recordings-confirm,keepconfirm,sleep:2500,\
+                 keeplogs:2,sleep:1200,shot:logs-confirm,keepconfirm,sleep:2500,shot:kept,\
+                 tab:chats,sleep:1000,chat:{recordingchat},sleep:3000,shot:thread-after",
     },
     Scenario {
         name: "host-notice",
@@ -2815,6 +3085,98 @@ fn visual_chat(root: &Path, sandbox: &Sandbox) -> anyhow::Result<String> {
     scripted_chat(root, sandbox, false, "scripted-visual")
 }
 
+/// Give the fixture's `main` an upstream in the sandbox that is three commits ahead of it (the
+/// `auto-pull` scenario). Its `origin` stays the address that is never contacted.
+fn put_fixture_behind(sandbox: &Path) -> anyhow::Result<()> {
+    let repo = sandbox.join("fixture/repo");
+    let upstream = sandbox.join("fixture/upstream.git");
+    let ahead = sandbox.join("fixture/ahead");
+    let git = |dir: &Path, args: &[&str]| {
+        workspace::run(
+            Command::new("git")
+                .current_dir(dir)
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .args(args),
+        )
+    };
+    let upstream = upstream.display().to_string();
+    git(&repo, &["clone", "--quiet", "--bare", ".", &upstream])?;
+    git(&repo, &["remote", "add", "upstream", &upstream])?;
+    git(&repo, &["fetch", "--quiet", "upstream"])?;
+    git(
+        &repo,
+        &["branch", "--quiet", "--set-upstream-to=upstream/main"],
+    )?;
+    git(
+        &repo,
+        &["clone", "--quiet", &upstream, &ahead.display().to_string()],
+    )?;
+    for n in 1..=3 {
+        fs::write(ahead.join(format!("note-{n}.md")), format!("note {n}\n"))?;
+        git(&ahead, &["add", "."])?;
+        git(
+            &ahead,
+            &[
+                "-c",
+                "user.name=OT Verify",
+                "-c",
+                "user.email=verify@example.invalid",
+                "commit",
+                "--quiet",
+                "-m",
+                &format!("docs: note {n}"),
+            ],
+        )?;
+    }
+    git(&ahead, &["push", "--quiet", "origin", "main"])
+}
+
+/// The newest worktree otd made, as one left days ago with an edit, packages and a build in it
+/// (the `slim-worktree` scenario).
+fn fill_and_age_worktree(sandbox: &Path) -> anyhow::Result<()> {
+    let database = sandbox.join("data/otd.db");
+    let sql = |text: &str| -> anyhow::Result<String> {
+        let output = Command::new("sqlite3")
+            .args(["-cmd", ".timeout 5000"])
+            .arg(&database)
+            .arg(text)
+            .output()
+            .context("running sqlite3")?;
+        if !output.status.success() {
+            bail!(
+                "sqlite3: {}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            );
+        }
+        Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+    };
+    let newest = "(SELECT id FROM repository_checkouts WHERE kind = 'worktree' AND managed = 1 \
+                   ORDER BY created_at DESC LIMIT 1)";
+    let path = PathBuf::from(sql(&format!(
+        "SELECT path FROM repository_checkouts WHERE id = {newest}"
+    ))?);
+    anyhow::ensure!(path.is_dir(), "no worktree at {}", path.display());
+    let days = 5 * 24 * 60 * 60 * 1000_i64;
+    sql(&format!(
+        "UPDATE chat_turns SET finished_at = finished_at - {days} WHERE chat_id IN \
+           (SELECT ch.id FROM chats ch, json_each(ch.targets) j WHERE j.value = {newest}); \
+         UPDATE repository_checkouts SET created_at = created_at - {days} WHERE id = {newest};"
+    ))?;
+    fs::write(path.join(".gitignore"), "node_modules/\ntarget/\n.env\n")?;
+    fs::write(path.join(".env"), "TOKEN=kept\n")?;
+    fs::create_dir_all(path.join("node_modules/left-pad"))?;
+    fs::create_dir_all(path.join("target/debug"))?;
+    fs::write(
+        path.join("target/CACHEDIR.TAG"),
+        "Signature: 8a477f597d28d172789f06886806bc55\n",
+    )?;
+    // Sparse files: the size without the disk space.
+    fs::File::create(path.join("node_modules/left-pad/index.js"))?.set_len(312 << 20)?;
+    fs::File::create(path.join("target/debug/app"))?.set_len(1480 << 20)?;
+    Ok(())
+}
+
 /// `{threads}`: more threads than the seed has, for a list long enough to drag over. Their turns
 /// end at once; the placeholder itself becomes nothing.
 fn more_threads(root: &Path, sandbox: &Sandbox) -> anyhow::Result<()> {
@@ -2920,6 +3282,46 @@ const FIND_BRANCH: &str = "feat/quasar-filter";
 /// The pull request `{findchat}`'s reply names.
 const FIND_PULL: &str = "https://github.com/acme/fixture/pull/42";
 
+/// A thread that names two recordings, one 40 days old and one new, and four days of otd's logs (the
+/// `retention` scenario); its id.
+fn recording_chat(root: &Path, sandbox: &Sandbox) -> anyhow::Result<String> {
+    let day = Duration::from_secs(24 * 60 * 60);
+    let data = sandbox.dir.join("data");
+    // Any thread's folder will do: a message that names a recording is what links to it.
+    let owner = scripted_chat(root, sandbox, false, "scripted-reply lexer")?;
+    let folder = data.join("chats").join(owner.trim()).join("recordings");
+    fs::create_dir_all(&folder)?;
+    let old = folder.join("recording-20261119-101500.gif");
+    let new = folder.join("recording-20261228-164200.gif");
+    fs::write(&old, vec![0; 6_000_000])?;
+    fs::write(&new, vec![0; 2_000_000])?;
+    let file = fs::File::options().write(true).open(&old)?;
+    file.set_modified(std::time::SystemTime::now() - day * 40)?;
+    for back in 1..=4_u32 {
+        let at = std::time::SystemTime::now() - day * back;
+        let at = at
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_secs()
+            .to_string();
+        let out = Command::new("date")
+            .args(["-u", "-r", &at, "+otd.%Y-%m-%d.log"])
+            .output()?;
+        let name = String::from_utf8(out.stdout)?;
+        fs::write(data.join("logs").join(name.trim()), vec![b'.'; 700_000])?;
+    }
+    scripted_chat(
+        root,
+        sandbox,
+        false,
+        &format!(
+            "scripted-reply `{}` next to @{} and @{}",
+            old.display(),
+            old.display(),
+            new.display()
+        ),
+    )
+}
+
 /// Start a thread on the scripted driver in the fixture repository with `prompt`; its id.
 fn scripted_chat(
     root: &Path,
@@ -3019,27 +3421,31 @@ fn scripted_chat_in(
 
 /// Adds GitHub repositories of these names, never contacted, to the sandbox.
 fn add_repositories(root: &Path, sandbox: &Sandbox, names: &[&str]) -> anyhow::Result<()> {
-    let ot = verify_sandbox::binaries(root, false)?.ot;
     for name in names {
-        let folder = sandbox.dir.join("repositories").join(name);
-        fs::create_dir_all(&folder)?;
-        let remote = format!("https://github.com/ot-verify/{name}.git");
-        for args in [
-            &["init", "--quiet", "--initial-branch", "main"][..],
-            &["remote", "add", "origin", &remote],
-        ] {
-            workspace::run(Command::new("git").current_dir(&folder).args(args))?;
-        }
-        workspace::run(
-            Command::new(&ot)
-                .args(["repo", "add"])
-                .arg(&folder)
-                .arg("--socket")
-                .arg(&sandbox.socket)
-                .stdout(Stdio::null()),
-        )?;
+        add_repository_at(root, &sandbox.dir, &sandbox.socket, name)?;
     }
     Ok(())
+}
+
+/// Make the repository `name` under `dir` and register it with the daemon at `socket`.
+fn add_repository_at(root: &Path, dir: &Path, socket: &Path, name: &str) -> anyhow::Result<()> {
+    let folder = dir.join("repositories").join(name);
+    fs::create_dir_all(&folder)?;
+    let remote = format!("https://github.com/ot-verify/{name}.git");
+    for args in [
+        &["init", "--quiet", "--initial-branch", "main"][..],
+        &["remote", "add", "origin", &remote],
+    ] {
+        workspace::run(Command::new("git").current_dir(&folder).args(args))?;
+    }
+    workspace::run(
+        Command::new(verify_sandbox::binaries(root, false)?.ot)
+            .args(["repo", "add"])
+            .arg(&folder)
+            .arg("--socket")
+            .arg(socket)
+            .stdout(Stdio::null()),
+    )
 }
 
 /// Three more GitHub repositories whose pull requests the fake forge cannot list, slow pages and
@@ -3692,6 +4098,10 @@ fn drive(
         scripted_chat(root, sandbox, false, "scripted-reply lexer")?;
         script = script.replace("{archivedchat}", "");
     }
+    if script.contains("{recordingchat}") {
+        let chat = recording_chat(root, sandbox)?;
+        script = script.replace("{recordingchat}", &chat);
+    }
     if script.contains("{prchat}") {
         // Its reply names pull request 15 of the fake forge, which otd records as its pull request.
         let chat = scripted_chat(
@@ -3748,7 +4158,7 @@ fn drive(
     }
     if matches!(
         scenario.name,
-        "composer-suggest" | "pull-request-guide" | "pull-request-offline"
+        "branch-naming" | "composer-suggest" | "pull-request-guide" | "pull-request-offline"
     ) {
         // Background text from the scripted driver: the sandbox starts with it off.
         fs::write(
@@ -3757,6 +4167,23 @@ fn drive(
         )?;
         sandbox.stop_daemon();
         sandbox.start_daemon()?;
+    }
+    if scenario.name == "slim-worktree" {
+        sandbox.fill_worktree_after = Some("thread-before");
+    }
+    if scenario.name == "auto-pull" {
+        put_fixture_behind(&sandbox.dir)?;
+        sandbox.untracked_file_after = Some("updated");
+    }
+    if scenario.name == "sparse-checkout" {
+        let repo = sandbox.dir.join("fixture/repo");
+        fs::write(repo.join(".sparse-checkout"), "# the sources only\n/src/\n")?;
+        for args in [
+            &["add", ".sparse-checkout"][..],
+            &["commit", "--quiet", "-m", "chore: sparse patterns"],
+        ] {
+            workspace::run(Command::new("git").current_dir(&repo).args(args))?;
+        }
     }
     if matches!(scenario.name, "devices-settings" | "devices-pane") {
         sandbox.no_android_on_restart = true;
@@ -3786,6 +4213,13 @@ fn drive(
         // This Mac loses its forge sign-in on the daemon's restart; `studio` keeps its own.
         sandbox.link_studio(&verify_sandbox::binaries(root, false)?)?;
         sandbox.signed_out_on_restart = true;
+    }
+    if scenario.name == "settings-environments" {
+        sandbox.link_studio(&verify_sandbox::binaries(root, false)?)?;
+        let studio = Path::new(verify_sandbox::STUDIO);
+        // One the app's own daemon does not have.
+        add_repository_at(root, studio, &studio.join("data/otd.sock"), "studio-notes")?;
+        unreachable_machine(&sandbox.dir.join("machines"))?;
     }
     if scenario.name == "update-everything" {
         // Stub agents only, on both daemons: the button must never update the user's own CLIs.
@@ -3956,6 +4390,15 @@ fn watch(
                 && let Some(root) = sandbox.real_chat_from.clone()
             {
                 real_chat(&root, sandbox).context("starting the real agent's thread")?;
+            }
+            if sandbox.fill_worktree_after == Some(*name) {
+                fill_and_age_worktree(&sandbox.dir).context("filling the thread's worktree")?;
+            }
+            if sandbox.untracked_file_after == Some(*name) {
+                fs::write(
+                    sandbox.dir.join("fixture/repo/notes.txt"),
+                    "not committed\n",
+                )?;
             }
             if let Some((_, script)) = sandbox.forge_after.iter().find(|(shot, _)| shot == name) {
                 sandbox.script_pull_requests(script)?;

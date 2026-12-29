@@ -1110,6 +1110,48 @@ async fn pending_requests_are_limited_and_wrong_codes_lock_approval() -> anyhow:
     Ok(())
 }
 
+/// Settings edited from another machine (plan 01a2bf4f, decision 8): a device with `admin` writes
+/// what the scoped pages show; other keys, and clearing every override, take the machine itself.
+#[tokio::test]
+async fn an_admin_device_writes_the_scoped_settings_and_no_others() -> anyhow::Result<()> {
+    use ot_client::domain::{DevicePreset, ScopedSetting, SettingKey, SettingsScope};
+    const METHOD_NOT_FOUND: i32 = -32601;
+    const GLOBAL: SettingsScope = SettingsScope::Global;
+    let dir = tempfile::tempdir()?;
+    let daemon = Daemon::start(dir.path(), TIMING).await?;
+    let local = daemon.unix().await?;
+    let pair = async |scopes, name: &str| {
+        let invite = local.pairing_begin(Some(scopes)).await?;
+        let device = daemon.complete(&invite.payload, name).await?;
+        daemon.tcp_as(&device.token).await
+    };
+    let admin = pair(DevicePreset::Full.scopes(), "studio").await?;
+    let phone = pair(DevicePreset::Standard.scopes(), "phone").await?;
+
+    let remote = SettingKey::SourceControlRemote;
+    let value = serde_json::json!("upstream");
+    admin.settings_set(GLOBAL, remote, value.clone()).await?;
+    assert_eq!(local.settings_get(GLOBAL, remote).await?.value, value);
+    admin.settings_clear(GLOBAL, remote).await?;
+    assert_ne!(local.settings_get(GLOBAL, remote).await?.value, value);
+
+    let shell = admin
+        .settings_set(
+            GLOBAL,
+            SettingKey::TerminalShell,
+            serde_json::json!("/bin/sh"),
+        )
+        .await;
+    assert!(is_code(&shell, codes::FORBIDDEN), "{shell:?}");
+    let cleared = admin
+        .settings_clear_overrides(ScopedSetting::Key(remote))
+        .await;
+    assert!(cleared.is_err(), "{cleared:?}");
+    let refused = phone.settings_set(GLOBAL, remote, value).await;
+    assert!(is_code(&refused, METHOD_NOT_FOUND), "{refused:?}");
+    Ok(())
+}
+
 /// Account-wide connect (plan 01a2a1cb, R3): a phone paired with Mac A, which is linked to Mac B,
 /// is offered B, and once it accepts it holds a token on B with the scopes of its token on A.
 #[tokio::test]

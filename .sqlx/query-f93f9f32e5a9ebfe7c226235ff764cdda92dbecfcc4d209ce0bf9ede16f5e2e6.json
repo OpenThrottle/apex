@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT c.path FROM removed_captures c\n             WHERE c.chat_id = ?1\n                OR EXISTS (SELECT 1 FROM chat_turns t\n                           WHERE t.chat_id = ?1 AND instr(t.prompt, c.path) > 0)\n             ORDER BY c.removed_at, c.path",
+  "describe": {
+    "columns": [
+      {
+        "name": "path",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "removed_captures",
+            "name": "path"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "f93f9f32e5a9ebfe7c226235ff764cdda92dbecfcc4d209ce0bf9ede16f5e2e6"
+}

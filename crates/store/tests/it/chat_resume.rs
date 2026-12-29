@@ -2,8 +2,9 @@
 //! archive or a cancel, and set by itself with `chat.autoResume` on.
 
 use ot_api::domain::{
-    ChatAccess, ChatId, ChatRunOutcome, ChatTurn, CheckoutId, NewChat, NewChatTurn,
-    RESUME_DELAY_MS, SettingKey, SettingsScope, TurnStatus, UnixMillis,
+    ChatAccess, ChatId, ChatRunOutcome, ChatTurn, CheckoutId, CheckoutKind, NewChat, NewChatTurn,
+    NewCheckout, NewProject, NewRepository, RESUME_DELAY_MS, SettingKey, SettingsScope, TurnStatus,
+    UnixMillis,
 };
 use ot_store::{Store, StoreError};
 
@@ -16,6 +17,10 @@ async fn store() -> anyhow::Result<(tempfile::TempDir, Store)> {
 }
 
 async fn chat(store: &Store) -> anyhow::Result<ChatId> {
+    chat_on(store, CheckoutId::new_v7()).await
+}
+
+async fn chat_on(store: &Store, target: CheckoutId) -> anyhow::Result<ChatId> {
     Ok(store
         .create_chat(NewChat {
             id: None,
@@ -25,7 +30,7 @@ async fn chat(store: &Store) -> anyhow::Result<ChatId> {
             model: None,
             effort: None,
             access: ChatAccess::Supervised,
-            targets: vec![CheckoutId::new_v7()],
+            targets: vec![target],
         })
         .await?
         .id)
@@ -211,5 +216,66 @@ async fn auto_resume_sets_it_without_asking() -> anyhow::Result<()> {
     let unknown = chat(&store).await?;
     limited(&store, unknown, None).await?;
     assert_eq!(resume_at(&store, unknown).await?, None);
+    Ok(())
+}
+
+/// OT plan 01a2bf4f: the setting of the thread's first repository decides, its project's when it
+/// has none of its own.
+#[tokio::test]
+async fn auto_resume_off_for_a_project_leaves_only_its_threads_waiting() -> anyhow::Result<()> {
+    let (_dir, store) = store().await?;
+    let mut checkouts = Vec::new();
+    for name in ["quiet", "loud"] {
+        let repository = store
+            .register_repository(NewRepository {
+                name: name.to_owned(),
+                ..NewRepository::default()
+            })
+            .await?;
+        let checkout = store
+            .register_checkout(NewCheckout {
+                repository_id: repository.id,
+                kind: CheckoutKind::Primary,
+                path: format!("/work/{name}"),
+                branch: None,
+                display_name: None,
+                foreign_skill_injection_enabled: false,
+                managed: false,
+            })
+            .await?;
+        checkouts.push((repository.id, checkout.id));
+    }
+    let project = store
+        .create_project(NewProject {
+            name: "Quiet".to_owned(),
+            ..NewProject::default()
+        })
+        .await?
+        .project
+        .id;
+    store.link_repository(project, checkouts[0].0).await?;
+    let key = SettingKey::ChatAutoResume;
+    for (scope, on) in [
+        (SettingsScope::Global, true),
+        (SettingsScope::Project(project), false),
+    ] {
+        store.set_setting(scope, key, &on.into()).await?;
+    }
+
+    let reset = in_secs(2 * HOUR_SECS);
+    let quiet = chat_on(&store, checkouts[0].1).await?;
+    limited(&store, quiet, Some(reset)).await?;
+    assert_eq!(resume_at(&store, quiet).await?, None);
+    let loud = chat_on(&store, checkouts[1].1).await?;
+    limited(&store, loud, Some(reset)).await?;
+    assert!(resume_at(&store, loud).await?.is_some());
+
+    // The repository's own value wins over its project's.
+    store
+        .set_setting(SettingsScope::Repository(checkouts[0].0), key, &true.into())
+        .await?;
+    let again = chat_on(&store, checkouts[0].1).await?;
+    limited(&store, again, Some(reset)).await?;
+    assert!(resume_at(&store, again).await?.is_some());
     Ok(())
 }

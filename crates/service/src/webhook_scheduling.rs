@@ -18,6 +18,7 @@ use ot_webhook::{RenderInput, condition_holds, render_prompt};
 use serde_json::Value;
 
 use crate::Service;
+use crate::agent_switches::schedule_repositories;
 use crate::command_events::WebhookCall;
 use crate::rpc::store_error;
 use crate::webhook_intake::random_nonce;
@@ -335,6 +336,11 @@ impl Service {
         if schedule.draft.spec != ScheduleSpec::Webhook {
             return Err(spec_error("only a webhook schedule is fired this way").into());
         }
+        self.refuse_agent_off(
+            &schedule.draft.driver,
+            &schedule_repositories(&schedule.draft),
+        )
+        .await?;
         let text = payload.unwrap_or_else(|| "{}".to_owned());
         if text.len() > MAX_PAYLOAD_BYTES {
             return Err(ApiError::Invalid("the payload is over 1 MiB".to_owned()).into());

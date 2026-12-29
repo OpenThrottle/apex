@@ -563,6 +563,8 @@ mod tests {
             commit_instructions: None,
             created_at: UnixMillis(1),
             updated_at: UnixMillis(1),
+            pinned_at: None,
+            archived_at: None,
         }
     }
 

@@ -223,6 +223,11 @@ const INDEX: &[Indexed] = &[
     // Agent CLIs
     card(
         P::AgentClis,
+        "Turned on",
+        "Turn an agent on or off for all repositories, a project or a repository. Disable, enable Claude Code, Codex.",
+    ),
+    card(
+        P::AgentClis,
         "Installed",
         "The agent CLIs on this Mac: versions, logins and the account each one bills. Claude Code, Codex.",
     ),
@@ -441,12 +446,30 @@ const INDEX: &[Indexed] = &[
         "Submodules",
         "How new worktrees populate git submodules.",
     ),
+    row(
+        P::Worktrees,
+        "Creation",
+        "Sparse checkout",
+        "Give new worktrees only the files a pattern file in the repository matches.",
+    ),
+    row(
+        P::Worktrees,
+        "Creation",
+        "Fast worktree clone (beta)",
+        "Fill new worktrees with a copy-on-write clone of a cached checkout. macOS only.",
+    ),
+    row(
+        P::Worktrees,
+        "Creation",
+        "Prepare worktrees while you type (beta)",
+        "Start making a new thread's worktree before its first message is sent.",
+    ),
     card(P::Worktrees, "Branches", "How worktree branches are named."),
     row(
         P::Worktrees,
         "Branches",
         "Worktree branch naming",
-        "Generate branch names from the first message, or use a static prefix.",
+        "Generate branch names from the first message, with a semantic prefix (feat, fix) or by your own custom instructions, or use a static prefix.",
     ),
     row(
         P::Worktrees,
@@ -547,6 +570,17 @@ const INDEX: &[Indexed] = &[
     ),
     card(
         P::SourceControl,
+        "Default branch",
+        "Keep the checkouts on this machine up to date. Fetch, fast-forward.",
+    ),
+    row(
+        P::SourceControl,
+        "Default branch",
+        "Automatically pull the default branch",
+        "Fetch and fast-forward a clean checkout every 15 minutes.",
+    ),
+    card(
+        P::SourceControl,
         "Host mappings",
         "Which forge a self-hosted remote's host belongs to.",
     ),
@@ -634,6 +668,17 @@ const INDEX: &[Indexed] = &[
     // Threads
     card(
         P::Threads,
+        "New threads",
+        "The agent, model and effort new threads start on.",
+    ),
+    row(
+        P::Threads,
+        "New threads",
+        "Default agent",
+        "The agent a new thread starts on, for a project or a repository.",
+    ),
+    card(
+        P::Threads,
         "Usage limits",
         "What a thread does after an agent's usage limit stops it.",
     ),
@@ -642,6 +687,12 @@ const INDEX: &[Indexed] = &[
         "Usage limits",
         "Resume threads automatically when a usage limit resets",
         "Carry on a stopped thread a minute after the limit resets, without asking.",
+    ),
+    row(
+        P::Threads,
+        "Usage limits",
+        "Continue threads after a restart",
+        "Carry on a turn that was cut off when otd stopped, crashed or updated.",
     ),
     // Paired devices
     card(
@@ -722,7 +773,24 @@ const INDEX: &[Indexed] = &[
     card(
         P::Storage,
         "Storage",
-        "How much disk the database, snapshots, attachments and scheduled-run worktrees take.",
+        "How much disk the database, snapshots, attachments, logs, recordings and scheduled-run worktrees take.",
+    ),
+    card(
+        P::Storage,
+        "Kept files",
+        "How long daemon logs and Browser pane recordings are kept before they are deleted.",
+    ),
+    row(
+        P::Storage,
+        "Kept files",
+        "Keep logs for",
+        "How many days of daemon log files are kept. Retention.",
+    ),
+    row(
+        P::Storage,
+        "Kept files",
+        "Delete old recordings",
+        "How many days screen recordings are kept, or forever. Captures, retention.",
     ),
     card(
         P::Storage,

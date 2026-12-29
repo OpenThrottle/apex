@@ -6,10 +6,10 @@
 //! With a repository shown, the page also lists what is always allowed there
 //! (`repository.rules.list`), each with when it was made and Revoke.
 
-use std::collections::BTreeSet;
-
-use ot_client::domain::{ChatAccess, RepositoryId, RepositoryRule, SettingKey, SettingsScope};
-use ot_client::{RepositoryOverrides, SettingEntry};
+use ot_client::domain::{
+    ChatAccess, RepositoryId, RepositoryRule, SettingKey, SettingSource, SettingsScope,
+};
+use ot_client::{SettingEntry, SettingsOverrides};
 use serde_json::{Value, json};
 
 use crate::catalog::Catalog;
@@ -17,9 +17,12 @@ use crate::client::{ClientFailure, FailureKind};
 use crate::common::{Clock, OFFLINE_REASON, when_label};
 use crate::composer::access_text;
 use crate::effect::Effect;
-use crate::settings_scope::{RESET_TO_DEFAULTS, SCOPE_LABEL, ScopedPage, scope_status};
+use crate::settings_scope::{
+    Overriding, RESET_TO_DEFAULTS, SCOPE_LABEL, ScopeBar, ScopedPage, inherited_label, is_gone,
+    is_known, layer_name, own_label, reset_label,
+};
 use crate::source_control::{SourceControlRowInfo, SourceControlSourceKind};
-use crate::worktree_settings::{WorktreeScopeGroupView, scope_picker};
+use crate::worktree_settings::WorktreeScopeGroupView;
 
 const KEY: SettingKey = SettingKey::ChatDefaultAccess;
 /// The option that stores nothing in the shown scope.
@@ -49,10 +52,11 @@ pub enum PermissionSettingsInput {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
     Input(PermissionSettingsInput),
-    /// The shown scope's own entry and the global one.
+    /// The shown scope's own entry and the one it inherits: its project's when that is set, else
+    /// the global one. The same entry twice at All repositories.
     Loaded {
         own: SettingEntry,
-        global: SettingEntry,
+        inherited: SettingEntry,
     },
     LoadFailed {
         scope: SettingsScope,
@@ -96,10 +100,15 @@ pub struct PermissionSettingsView {
     pub scope_label: String,
     pub scope_groups: Vec<WorktreeScopeGroupView>,
     pub scope_selected_label: String,
+    /// The project on show; at most one of the two ids is set.
+    pub scope_project_id: Option<String>,
     pub scope_repository_id: Option<String>,
     pub scope_status: String,
     pub scope_reset_label: String,
     pub scope_can_reset: bool,
+    /// What a reset falls back to, "Resetting goes back to project Apex"; empty at All
+    /// repositories, which has no reset here.
+    pub scope_reset_note: String,
     pub scope_enabled: bool,
     pub read_only: bool,
     pub disabled_reason: Option<String>,
@@ -110,6 +119,8 @@ pub struct PermissionSettingsView {
     pub options: Vec<PermissionModeOptionView>,
     /// The selected option's id.
     pub selected: String,
+    /// The rules card is drawn: not for a project, since a rule belongs to one repository.
+    pub show_rules: bool,
     /// "Always allowed".
     pub rules_heading: String,
     /// Under the heading: what the list is, that it is empty, or to pick a repository.
@@ -131,7 +142,7 @@ pub struct PermissionSettings {
     /// The shown scope's entry and the global one.
     loaded: Option<(SettingEntry, SettingEntry)>,
     error: Option<String>,
-    overriding: Option<BTreeSet<RepositoryId>>,
+    overriding: Option<Overriding>,
     /// The shown repository's rules, once read.
     rules: Option<(RepositoryId, Vec<RepositoryRule>)>,
     clock: Clock,
@@ -174,7 +185,7 @@ impl PermissionSettings {
         self.utc_offset_secs = seconds;
     }
 
-    pub(crate) fn set_overrides(&mut self, overrides: &[RepositoryOverrides]) {
+    pub(crate) fn set_overrides(&mut self, overrides: &SettingsOverrides) {
         self.overriding = Some(ScopedPage::Permissions.overriding(overrides));
     }
 
@@ -189,10 +200,7 @@ impl PermissionSettings {
     /// A shown repository that no longer exists gives way to All repositories.
     pub(crate) fn set_catalog(&mut self, catalog: &Catalog) -> Vec<Effect> {
         self.catalog = catalog.clone();
-        if let SettingsScope::Repository(id) = self.scope
-            && !catalog.is_stale()
-            && catalog.repository(id).is_none()
-        {
+        if is_gone(catalog, self.scope) {
             return self.switch_scope(SettingsScope::Global);
         }
         Vec::new()
@@ -201,10 +209,10 @@ impl PermissionSettings {
     pub fn update(&mut self, event: Event) -> Vec<Effect> {
         match event {
             Event::Input(input) => self.input(input),
-            Event::Loaded { own, global } => {
+            Event::Loaded { own, inherited } => {
                 if own.scope == self.scope {
                     self.error = None;
-                    self.loaded = Some((own, global));
+                    self.loaded = Some((own, inherited));
                 }
                 Vec::new()
             }
@@ -212,9 +220,7 @@ impl PermissionSettings {
                 if scope != self.scope {
                     return Vec::new();
                 }
-                if failure.kind == FailureKind::NotFound
-                    && matches!(scope, SettingsScope::Repository(_))
-                {
+                if failure.kind == FailureKind::NotFound && scope != SettingsScope::Global {
                     return self.switch_scope(SettingsScope::Global);
                 }
                 self.error = failure.display();
@@ -250,22 +256,11 @@ impl PermissionSettings {
         match input {
             PermissionSettingsInput::Open => self.load(),
             PermissionSettingsInput::ScopeChanged { repository_id } => {
-                if !self.online {
-                    return Vec::new();
+                match repository_id.as_deref().map(str::parse) {
+                    None => self.choose_scope(SettingsScope::Global),
+                    Some(Ok(id)) => self.choose_scope(SettingsScope::Repository(id)),
+                    Some(Err(_)) => Vec::new(),
                 }
-                let scope = match repository_id.as_deref() {
-                    None => SettingsScope::Global,
-                    Some(text) => match text.parse::<RepositoryId>() {
-                        Ok(id) if self.catalog.repository(id).is_some() => {
-                            SettingsScope::Repository(id)
-                        }
-                        _ => return Vec::new(),
-                    },
-                };
-                if scope == self.scope {
-                    return Vec::new();
-                }
-                self.switch_scope(scope)
             }
             PermissionSettingsInput::DefaultAccessChosen { id } => {
                 if !self.can_edit() || id == self.selected() {
@@ -303,11 +298,31 @@ impl PermissionSettings {
         }
     }
 
+    /// The scope on show.
+    pub(crate) const fn scope(&self) -> SettingsScope {
+        self.scope
+    }
+
+    /// The scope picker's choice: a project or repository the catalog has, or all of them.
+    pub(crate) fn choose_scope(&mut self, scope: SettingsScope) -> Vec<Effect> {
+        if !self.online || scope == self.scope || !is_known(&self.catalog, scope) {
+            return Vec::new();
+        }
+        self.switch_scope(scope)
+    }
+
+    /// Show the scope chosen on another page; the open that follows reads it.
+    pub(crate) fn show_scope(&mut self, scope: SettingsScope) {
+        if self.scope != scope {
+            self.scope = scope;
+            self.loaded = None;
+            self.rules = None;
+            self.error = None;
+        }
+    }
+
     fn switch_scope(&mut self, scope: SettingsScope) -> Vec<Effect> {
-        self.scope = scope;
-        self.loaded = None;
-        self.rules = None;
-        self.error = None;
+        self.show_scope(scope);
         self.load()
     }
 
@@ -365,7 +380,7 @@ impl PermissionSettings {
         match self.current() {
             Some((own, _)) if own.is_set => match own.value.as_str() {
                 Some(mode) => mode.to_owned(),
-                None if matches!(self.scope, SettingsScope::Repository(_)) => NONE.to_owned(),
+                None if self.scope != SettingsScope::Global => NONE.to_owned(),
                 None => UNSET.to_owned(),
             },
             _ => UNSET.to_owned(),
@@ -375,15 +390,26 @@ impl PermissionSettings {
     #[must_use]
     pub fn view(&self) -> PermissionSettingsView {
         let repository = matches!(self.scope, SettingsScope::Repository(_));
-        let (scope_groups, scope_selected_label) = scope_picker(&self.catalog, self.scope);
+        let scoped = self.scope != SettingsScope::Global;
         let own = self.is_own();
+        let bar = ScopeBar::new(&self.catalog, self.scope, own, self.overriding.as_ref());
         let selected = self.selected();
-        let global = self.current().filter(|(_, global)| global.is_set);
-        let unset_label = if repository {
-            let inherited = global
-                .and_then(|(_, global)| mode_label(&global.value))
+        let inherited = self
+            .current()
+            .map(|(_, inherited)| inherited)
+            .filter(|entry| entry.is_set);
+        let layer = match inherited.map(|entry| entry.scope) {
+            Some(SettingsScope::Project(_)) => SettingSource::Project,
+            Some(_) => SettingSource::Global,
+            None => SettingSource::Default,
+        };
+        let unset_label = if scoped {
+            let mode = inherited
+                .and_then(|entry| mode_label(&entry.value))
                 .unwrap_or("no default");
-            format!("Same as All repositories ({inherited})")
+            // "Inherit from project Apex (Supervised)": the choice that clears the override.
+            let from = layer_name(&self.catalog, self.scope, layer);
+            format!("Inherit from {from} ({mode})")
         } else {
             "No default: the one last used for the agent".to_owned()
         };
@@ -407,7 +433,7 @@ impl PermissionSettings {
         );
         let source = if own {
             SourceControlSourceKind::Own
-        } else if repository && global.is_some() {
+        } else if scoped && inherited.is_some() {
             SourceControlSourceKind::Inherited
         } else {
             SourceControlSourceKind::Default
@@ -415,15 +441,14 @@ impl PermissionSettings {
         let can_change = self.can_edit();
         PermissionSettingsView {
             scope_label: SCOPE_LABEL.to_owned(),
-            scope_groups,
-            scope_selected_label,
-            scope_repository_id: match self.scope {
-                SettingsScope::Global => None,
-                SettingsScope::Repository(id) => Some(id.to_string()),
-            },
-            scope_status: scope_status(self.scope, own, self.overriding.as_ref()),
+            scope_groups: bar.groups,
+            scope_selected_label: bar.selected_label,
+            scope_project_id: bar.project_id,
+            scope_repository_id: bar.repository_id,
+            scope_status: bar.status,
             scope_reset_label: RESET_TO_DEFAULTS.to_owned(),
-            scope_can_reset: repository && own && can_change,
+            scope_reset_note: bar.reset_note,
+            scope_can_reset: scoped && own && can_change,
             scope_enabled: self.online,
             read_only: self.read_only,
             disabled_reason: if self.read_only {
@@ -443,25 +468,20 @@ impl PermissionSettings {
                               threads, schedules and loop runs keep their own."
                     .to_owned(),
                 source,
-                source_label: match source {
-                    SourceControlSourceKind::Default => "",
-                    SourceControlSourceKind::Inherited => "Inherited from All repositories",
-                    SourceControlSourceKind::Own if repository => "Overridden for this repository",
-                    SourceControlSourceKind::Own => "Changed from the default",
-                }
-                .to_owned(),
-                can_reset: can_change && own,
-                reset_label: if repository {
-                    "Reset to inherited"
+                source_label: if own {
+                    own_label(self.scope).to_owned()
                 } else {
-                    "Reset to default"
-                }
-                .to_owned(),
+                    inherited_label(&self.catalog, self.scope, layer)
+                },
+                can_reset: can_change && own,
+                reset_label: reset_label(self.scope).to_owned(),
                 enabled: can_change,
                 error: None,
             },
             options,
             selected,
+            // Rules belong to a repository, so a project's page leaves them out.
+            show_rules: !matches!(self.scope, SettingsScope::Project(_)),
             rules_heading: "Always allowed".to_owned(),
             rules_note: if !repository {
                 "Choose a repository above to see what is always allowed in it."
@@ -521,7 +541,7 @@ mod tests {
         );
         page.update(Event::Loaded {
             own: entry(global, None),
-            global: entry(global, None),
+            inherited: entry(global, None),
         });
         assert_eq!(page.view().selected, "");
         assert_eq!(
@@ -537,7 +557,7 @@ mod tests {
         );
         page.update(Event::Loaded {
             own: entry(global, Some("auto")),
-            global: entry(global, Some("auto")),
+            inherited: entry(global, Some("auto")),
         });
         let view = page.view();
         assert_eq!(view.selected, "auto");
@@ -551,6 +571,26 @@ mod tests {
         );
         page.set_read_only(true);
         assert_eq!(page.update(choose("supervised")), []);
+    }
+
+    #[test]
+    fn a_repository_says_when_its_project_sets_the_mode() {
+        let mut page = PermissionSettings::new();
+        page.set_online(true);
+        let scope = SettingsScope::Repository(RepositoryId::new_v7());
+        page.scope = scope;
+        let project = SettingsScope::Project(ot_client::domain::ProjectId::new_v7());
+        page.update(Event::Loaded {
+            own: entry(scope, None),
+            inherited: entry(project, Some("supervised")),
+        });
+        let view = page.view();
+        assert_eq!(
+            view.options[0].label,
+            "Inherit from its project (Supervised)"
+        );
+        assert_eq!(view.default_access.source_label, "From its project");
+        assert!(!view.default_access.can_reset);
     }
 
     #[test]

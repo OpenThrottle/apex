@@ -28,12 +28,12 @@ use crate::toasts::{RetryTarget, Toast};
 mod list;
 mod page;
 
+pub(crate) use list::{PIN_PROJECT_KEYS, list_view, needs_setup_note, ordered_ids};
 pub use list::{
     ProjectColumnsView, ProjectCompactRowView, ProjectGroupView, ProjectKeyHintView,
     ProjectOpenWorkView, ProjectRowView, ProjectsGroupBy, ProjectsGroupChoiceView, ProjectsInput,
     ProjectsList, ProjectsSort, ProjectsSortChoiceView, ProjectsTab, ProjectsTabView, ProjectsView,
 };
-pub(crate) use list::{list_view, needs_setup_note, ordered_ids};
 pub use page::{
     ProjectDetailInput, ProjectMissingFolderView, ProjectPlanGroupView, ProjectPlanProgressView,
     ProjectPlanRowView, ProjectSetupStepKind, ProjectSetupStepView, ProjectSetupView, ProjectTab,
@@ -45,9 +45,13 @@ pub enum ProjectWrite {
     Link(RepositoryId),
     Unlink(RepositoryId),
     Delete,
+    SetPinned(bool),
+    SetArchived(bool),
 }
 
 /// What can happen to a project's detail.
+// Moved into the update once, never stored: boxing the big variant would buy nothing.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
     Opened,
@@ -71,6 +75,15 @@ pub enum Event {
     AskDelete,
     /// Close the delete confirmation without deleting.
     CancelDelete,
+    /// Pin the project (`true`) or unpin it.
+    PinTapped(bool),
+    /// Ask before archiving. `schedules`: how many enabled ones keep running, when known.
+    AskArchive {
+        schedules: Option<u32>,
+    },
+    CancelArchive,
+    ArchiveTapped,
+    UnarchiveTapped,
     WriteFailed {
         failure: ClientFailure,
     },
@@ -156,6 +169,9 @@ pub struct ProjectDetailView {
     pub plan_groups: Vec<ProjectPlanGroupView>,
     /// The completed plans are expanded.
     pub completed_expanded: bool,
+    /// The Settings block: the settings held on the project itself, and the link to the rest
+    /// (`Intent::OpenProjectSettings`). `None` until the project has loaded.
+    pub settings: Option<ProjectSettingsView>,
     /// The properties block: created, updated, plans, repositories, folders, badge.
     pub properties: Vec<PropertyRowView>,
     /// Where the project sits in the list's current order; `None` when the list does not show it.
@@ -184,6 +200,12 @@ pub struct ProjectDetailView {
     pub toolbar: RouteToolbarView,
     /// The delete confirmation, while it is open.
     pub delete_confirm: Option<ProjectDeleteConfirmView>,
+    /// The archive dialog, while it is open.
+    pub archive_confirm: Option<ProjectArchiveConfirmView>,
+    /// The project is pinned: a pin beside its name.
+    pub pinned: bool,
+    /// "Archived", the pill by the name of an archived project.
+    pub archived_label: Option<String>,
     /// The header's New plan.
     pub can_new_plan: bool,
     pub new_plan_disabled_reason: Option<String>,
@@ -200,12 +222,72 @@ pub struct ProjectDetailView {
     pub banner_tone: Tone,
 }
 
+/// A project's Settings block (OT plan 01a2bf4f): title style and commit instructions, which its
+/// editor changes, next to the link that opens the scoped Settings pages on the project.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProjectSettingsView {
+    pub heading: String,
+    /// What the link opens.
+    pub note: String,
+    pub link_label: String,
+    pub title_style: ProjectSettingView,
+    pub commit_instructions: ProjectSettingView,
+}
+
+/// One setting held on the project.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProjectSettingView {
+    pub label: String,
+    /// Its text, or "Not set".
+    pub value: String,
+    pub is_set: bool,
+}
+
+impl ProjectSettingView {
+    fn new(label: &str, value: Option<&str>) -> Self {
+        Self {
+            label: label.to_owned(),
+            value: value.unwrap_or("Not set").to_owned(),
+            is_set: value.is_some(),
+        }
+    }
+}
+
 /// The question Delete project asks before it deletes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProjectDeleteConfirmView {
     pub title: String,
     pub message: String,
     pub confirm_label: String,
+}
+
+/// The dialog Archive project opens: what leaves, what stays, what keeps running.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProjectArchiveConfirmView {
+    pub title: String,
+    pub message: String,
+    /// "2 enabled schedules keep running."
+    pub schedules: String,
+    pub confirm_label: String,
+}
+
+impl ProjectArchiveConfirmView {
+    fn new(schedules: Option<u32>) -> Self {
+        Self {
+            title: "Archive this project?".to_owned(),
+            message: "It leaves the project lists, pickers, filters and \u{2318}K. Its threads, \
+                      plans, settings, context and repositories stay, and its settings still \
+                      apply to its repositories. The Archived tab brings it back."
+                .to_owned(),
+            schedules: match schedules {
+                None => "Its enabled schedules keep running.".to_owned(),
+                Some(0) => "It has no enabled schedule.".to_owned(),
+                Some(1) => "1 enabled schedule keeps running.".to_owned(),
+                Some(n) => format!("{n} enabled schedules keep running."),
+            },
+            confirm_label: "Archive project".to_owned(),
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -220,6 +302,8 @@ pub struct ProjectDetailScreen {
     folders: ProjectFolders,
     completed_open: bool,
     confirming_delete: bool,
+    /// The archive dialog, while it is open.
+    archive_confirm: Option<ProjectArchiveConfirmView>,
     tab: ProjectTab,
     /// The project's threads, for the Threads tab and its count.
     threads: ScopedChats,
@@ -240,6 +324,7 @@ impl ProjectDetailScreen {
             folders: ProjectFolders::new(project_id),
             completed_open: false,
             confirming_delete: false,
+            archive_confirm: None,
             tab: ProjectTab::Plans,
             threads: ScopedChats::new(ChatScope::Project(project_id)),
             context: ProjectContext::new(project_id),
@@ -254,6 +339,11 @@ impl ProjectDetailScreen {
     #[must_use]
     pub const fn project_id(&self) -> ProjectId {
         self.project_id
+    }
+
+    /// A write of this page's is on its way, and its answer belongs here.
+    pub(crate) const fn is_writing(&self) -> bool {
+        self.writing.is_some()
     }
 
     pub(crate) fn set_online(&mut self, online: bool) {
@@ -398,6 +488,30 @@ impl ProjectDetailScreen {
                 self.confirming_delete = false;
                 Vec::new()
             }
+            Event::AskArchive { schedules } => {
+                self.archive_confirm = self
+                    .write_block(exists)
+                    .is_none()
+                    .then(|| ProjectArchiveConfirmView::new(schedules));
+                Vec::new()
+            }
+            Event::CancelArchive => {
+                self.archive_confirm = None;
+                Vec::new()
+            }
+            Event::PinTapped(_) | Event::ArchiveTapped | Event::UnarchiveTapped => {
+                self.archive_confirm = None;
+                if self.write_block(exists).is_some() {
+                    return Vec::new();
+                }
+                write(
+                    self,
+                    match event {
+                        Event::PinTapped(pinned) => ProjectWrite::SetPinned(pinned),
+                        event => ProjectWrite::SetArchived(matches!(event, Event::ArchiveTapped)),
+                    },
+                )
+            }
             Event::WriteFailed { failure } => {
                 let Some(write) = self.writing.take() else {
                     return Vec::new();
@@ -416,6 +530,10 @@ impl ProjectDetailScreen {
                         }),
                     ),
                     ProjectWrite::Delete => ("Could not delete the project", None),
+                    ProjectWrite::SetPinned(true) => ("Could not pin the project", None),
+                    ProjectWrite::SetPinned(false) => ("Could not unpin the project", None),
+                    ProjectWrite::SetArchived(true) => ("Could not archive the project", None),
+                    ProjectWrite::SetArchived(false) => ("Could not unarchive the project", None),
                 };
                 match retry {
                     Some(intent) => Toast::action_failed_retry(
@@ -538,6 +656,18 @@ impl ProjectDetailScreen {
                 input: ProjectDetailInput::Step { direction },
             })
         });
+        let settings = summary.map(|s| ProjectSettingsView {
+            heading: "Settings".to_owned(),
+            note: "Worktrees, source control, issues and permissions for this project's \
+                   repositories."
+                .to_owned(),
+            link_label: "Open settings".to_owned(),
+            title_style: ProjectSettingView::new("Title style", s.project.title_style.as_deref()),
+            commit_instructions: ProjectSettingView::new(
+                "Commit instructions",
+                s.project.commit_instructions.as_deref(),
+            ),
+        });
         let properties = summary.map_or_else(Vec::new, |s| {
             let badge = badge_of(&s.project);
             let mut rows = vec![
@@ -557,7 +687,16 @@ impl ProjectDetailScreen {
             rows
         });
         let project_name = summary.map_or_else(|| "Project".to_owned(), |s| s.project.name.clone());
+        let pinned = summary.is_some_and(|s| s.project.pinned_at.is_some());
+        let archived = summary.is_some_and(|s| s.project.archived_at.is_some());
         let toolbar = {
+            let page_action = |label: &str, input: ProjectDetailInput| {
+                let action = ToolbarActionView::new(label, Intent::ProjectDetail { input });
+                match &block {
+                    Some(reason) => action.disabled(reason.clone()),
+                    None => action,
+                }
+            };
             let mut delete = ToolbarActionView::new(
                 "Delete project",
                 Intent::ProjectDetail {
@@ -596,17 +735,32 @@ impl ProjectDetailScreen {
                     project_name,
                 )),
                 stepper: toolbar_stepper.clone(),
-                secondary: vec![
-                    ToolbarActionView::new(
+                secondary: archived
+                    .then(|| page_action("Unarchive", ProjectDetailInput::Unarchive))
+                    .into_iter()
+                    .chain([ToolbarActionView::new(
                         "Copy id",
                         Intent::CopyText {
                             text: self.project_id.to_string(),
                             label: "project id".to_owned(),
                         },
-                    ),
-                    edit,
-                ],
-                more: vec![delete],
+                    )])
+                    .chain([edit])
+                    .collect(),
+                more: if archived {
+                    vec![delete]
+                } else {
+                    let pin = if pinned {
+                        "Unpin project"
+                    } else {
+                        "Pin project"
+                    };
+                    vec![
+                        page_action(pin, ProjectDetailInput::TogglePin),
+                        page_action("Archive project", ProjectDetailInput::AskArchive),
+                        delete,
+                    ]
+                },
                 primary: Some(PrimaryActionView::new(new_plan)),
                 ..RouteToolbarView::default()
             }
@@ -662,6 +816,7 @@ impl ProjectDetailScreen {
                 page::plan_groups(&plan_rows, self.completed_open)
             },
             completed_expanded: self.completed_open,
+            settings,
             properties,
             stepper,
             toolbar_stepper,
@@ -684,6 +839,9 @@ impl ProjectDetailScreen {
             threads,
             toolbar,
             delete_confirm,
+            archive_confirm: self.archive_confirm.clone(),
+            pinned: pinned && !archived,
+            archived_label: archived.then(|| "Archived".to_owned()),
             can_new_plan: new_plan_block.is_none(),
             new_plan_disabled_reason: new_plan_block,
             plans: plan_rows,
@@ -742,6 +900,8 @@ mod tests {
                 commit_instructions: None,
                 created_at: UnixMillis(1),
                 updated_at: UnixMillis(1),
+                pinned_at: None,
+                archived_at: None,
             },
             repository_ids: repositories.iter().map(|r| r.id).collect(),
             plan_count: plans,

@@ -778,6 +778,32 @@ fn RepositoryRail(view: RepositoryDetailView) -> Element {
                     }
                 }
             }
+            if let Some(pull) = &view.pull {
+                section { class: "pg-rail-sec", "data-section": "default-branch",
+                    div { class: "pg-rail-head",
+                        h2 { "{pull.title}" }
+                    }
+                    // Changes by itself when a pull ends.
+                    div {
+                        class: if pull.tone == Tone::Warning { "pg-rail-card warn" } else { "pg-rail-card" },
+                        role: "status",
+                        span { "{pull.result}" }
+                        if let Some(note) = &pull.note {
+                            span { class: "pg-muted", "{note}" }
+                        }
+                    }
+                    span { class: "pg-muted", "{pull.automatic_label}" }
+                    button {
+                        r#type: "button",
+                        class: "btn",
+                        "data-action": "pull-now",
+                        disabled: !pull.can_pull,
+                        title: pull.disabled_reason.clone(),
+                        onclick: |_| page_input(RepositoryDetailInput::PullNow),
+                        "{pull.pull_label}"
+                    }
+                }
+            }
             section { class: "pg-rail-actions",
                 if let Some(publish) = &view.publish {
                     PublishButton { view: publish.clone() }

@@ -7,10 +7,10 @@ use std::collections::{HashMap, HashSet};
 
 use ot_client::domain::GoalRequest;
 use ot_client::domain::{
-    AccessDefaultSource, AccessDefaults, AgentCommand, AgentStatus, Attachment, BrowserProfileId,
-    Chat, ChatAccess, ChatId, ChatSubject, ChatTurnId, Checkout, CheckoutId, CheckoutKind,
-    DriverCapabilities, MAX_TURN_ATTACHMENTS, PlanId, ProjectActionId, Repository, RepositoryId,
-    RepositoryPullRequest, WorktreeRepository,
+    AccessDefaultSource, AccessDefaults, AgentCommand, AgentDefaults, AgentStatus, AgentsOff,
+    Attachment, BrowserProfileId, Chat, ChatAccess, ChatId, ChatSubject, ChatTurnId, Checkout,
+    CheckoutId, CheckoutKind, DriverCapabilities, MAX_TURN_ATTACHMENTS, PlanId, ProjectActionId,
+    Repository, RepositoryAgentDefault, RepositoryId, RepositoryPullRequest, WorktreeRepository,
 };
 use ot_client::{
     BrowserProfile, BrowserStatus, ComposerDraft, ComposerDraftItem, ComposerDraftTarget,
@@ -54,6 +54,7 @@ use stash::Stashes;
 mod add_to_chat;
 mod answer_files;
 mod context;
+mod default_agent;
 mod drafts;
 mod edit;
 mod follow_ups;
@@ -61,6 +62,7 @@ pub(crate) mod goal;
 mod long_prompt;
 pub(crate) mod markup;
 mod mentions;
+mod prepare;
 mod prompt_link;
 mod pull_requests;
 mod recall;
@@ -99,6 +101,10 @@ pub enum Event {
     ReloadSetup,
     /// The default permission modes of new threads (`chat.accessDefaults`).
     AccessDefaultsLoaded(AccessDefaults),
+    /// The default agents of new threads (`chat.agentDefaults`).
+    AgentDefaultsLoaded(AgentDefaults),
+    /// The agents that are switched off, and where (`chat.agentsOff`).
+    AgentsOffLoaded(AgentsOff),
     SetupLoaded {
         capabilities: Vec<DriverCapabilities>,
         checkouts: Vec<Checkout>,
@@ -416,6 +422,16 @@ pub enum Event {
     DraftDebounceElapsed {
         token: u64,
     },
+    /// Typing paused (see [`Effect::PrepareDebounce`]).
+    PrepareDebounceElapsed {
+        token: u64,
+    },
+    /// `chat.worktree.prepare` answered for the unsent message `draft`.
+    WorktreePrepared {
+        draft: String,
+        token: Option<ot_client::domain::PreparedWorktreeId>,
+        environment: Option<String>,
+    },
     /// `composer.draft.get` answered (see [`Effect::LoadDraft`]).
     DraftLoaded {
         target: ComposerDraftTarget,
@@ -694,6 +710,11 @@ pub struct ComposerView {
     /// What changing this thread's agent will do, shown beside the picker: the session ends,
     /// the new agent starts from the thread's history, and what it cannot carry over.
     pub switch_notice: Option<String>,
+    /// Where a new thread's agent came from, when its repository or project has a default one
+    /// ("Default for this repository's project"); none once the user picks.
+    pub agent_note: Option<String>,
+    /// That default cannot be used here: why, and what the thread starts on instead.
+    pub agent_fallback: Option<String>,
     /// The new agent offers no access at or below the thread's: pick one of `access_modes` to
     /// send. Sending is blocked until then.
     pub access_pick_needed: bool,
@@ -701,6 +722,9 @@ pub struct ComposerView {
     pub new_thread: bool,
     /// The chat's driver cannot run now, with the fix (also why send is disabled).
     pub driver_warning: Option<String>,
+    /// The agent is switched off here: the label of a button under the warning that opens the
+    /// model picker (`Intent::OpenModelPicker`) on the other agents.
+    pub agent_off_action: Option<String>,
     pub draft: String,
     pub models: Vec<ChoiceView>,
     pub efforts: Vec<ChoiceView>,
@@ -1144,6 +1168,18 @@ pub struct ComposerScreen {
     /// A new thread's wanted mode that the agent offers neither itself nor anything below: the
     /// user must pick before sending.
     access_unmet: Option<ChatAccess>,
+    /// The default agents of new threads, as `chat.agentDefaults` last said.
+    agent_defaults: AgentDefaults,
+    /// The agents switched off, and where.
+    agents_off: AgentsOff,
+    /// The agent the user picked for a thread not started yet, kept like `new_drafts`.
+    new_agent: HashMap<NewSlot, ModelChoice>,
+    /// The setting that chose a new thread's agent; `None` when the user or the device did.
+    agent_from: Option<RepositoryAgentDefault>,
+    /// The driver whose remembered folders the new thread started in ([`Self::folders_driver`]).
+    folders_of: String,
+    /// Why the default agent was passed over, and what the thread starts on instead.
+    agent_fallback: Option<String>,
     /// The thread has the browser toolset. Never remembered: a new thread starts with it off.
     browser: bool,
     /// The thread's agent may use devices.
@@ -1256,6 +1292,8 @@ pub struct ComposerScreen {
     model_picker: ModelPickerState,
     /// What `otd` holds of the drafts, and what is still to be saved.
     draft_sync: DraftSync,
+    /// The worktree `otd` makes while the first message is typed.
+    preparing: prepare::Preparing,
     stashes: Stashes,
     recall: Recall,
     pasted: Option<long_prompt::PastedText>,
@@ -1395,6 +1433,12 @@ impl ComposerScreen {
             new_access: HashMap::new(),
             access_from: None,
             access_unmet: None,
+            agent_defaults: AgentDefaults::default(),
+            agents_off: AgentsOff::default(),
+            new_agent: HashMap::new(),
+            agent_from: None,
+            folders_of: String::new(),
+            agent_fallback: None,
             browser: false,
             devices: false,
             browser_status: None,
@@ -1459,6 +1503,7 @@ impl ComposerScreen {
             pasted: None,
             quote_focus: None,
             draft_sync: DraftSync::default(),
+            preparing: prepare::Preparing::default(),
         };
         screen.apply_prefs();
         screen
@@ -1767,10 +1812,43 @@ impl ComposerScreen {
         }
     }
 
-    /// Why the composer's driver cannot run now (its CLI is missing or logged out), with the fix.
+    /// Why the composer's driver cannot run now (it is switched off here, or its CLI is missing or
+    /// logged out), with the fix.
     fn driver_warning(&self) -> Option<String> {
         let id = self.caps().map_or(self.driver.as_str(), |c| c.id.as_str());
-        agents::unusable_reason(&self.agents, id)
+        self.driver_block(id)
+    }
+
+    /// Why this thread cannot run on the agent `id`.
+    fn driver_block(&self, id: &str) -> Option<String> {
+        agents::blocked_reason(
+            &self.agents,
+            &self.agents_off,
+            &self.thread_repositories(),
+            &self.capabilities,
+            id,
+        )
+    }
+
+    /// The agents that are switched off where this thread works.
+    fn is_off(&self, id: &str) -> bool {
+        self.agents_off
+            .of(&self.thread_repositories(), id)
+            .is_some()
+    }
+
+    /// The button under the reason that the thread's agent is switched off: it opens the model
+    /// picker, whose pick hands the thread over.
+    fn off_action(&self) -> Option<String> {
+        let id = self.caps().map_or(self.driver.as_str(), |c| c.id.as_str());
+        self.is_off(id).then(|| {
+            if self.chat_id.is_some() {
+                "Continue with another agent"
+            } else {
+                "Choose another agent"
+            }
+            .to_owned()
+        })
     }
 
     /// The chat's driver is not registered in this daemon (a still-deferred one such as cursor,
@@ -1797,23 +1875,18 @@ impl ComposerScreen {
     fn apply_prefs(&mut self) {
         let prefs = self.prefs.driver(&self.driver).cloned();
         let prefs = prefs.unwrap_or_else(|| DriverPrefs::new(&self.driver));
-        self.model = prefs.model;
-        self.effort = prefs.effort;
-        // "Use this for new threads" wins over the driver's last model and effort.
-        if self.chat_id.is_none()
-            && let Some(default) = self
-                .prefs
-                .new_thread_default
-                .as_ref()
-                .filter(|d| d.driver == self.driver)
-        {
-            self.model.clone_from(&default.model);
-            self.effort.clone_from(&default.effort);
-        }
+        // A default agent applies again from here (`resolve_default_targets`).
+        self.agent_from = None;
+        (self.model, self.effort) = if self.chat_id.is_none() {
+            self.device_model(&self.driver)
+        } else {
+            (prefs.model, prefs.effort)
+        };
         self.access = prefs.access;
         self.targets = prefs.targets;
         self.remember = prefs.remember_access;
         self.normalize();
+        self.folders_of.clone_from(&self.driver);
         self.targets_default = self.chat_id.is_none().then_some(TargetDefault::Remembered);
         self.resolve_default_targets();
     }
@@ -1845,7 +1918,7 @@ impl ComposerScreen {
         }
         let mut remembered: Vec<CheckoutId> = self
             .prefs
-            .driver(&self.driver)
+            .driver(self.folders_driver())
             .map(|p| p.targets.clone())
             .unwrap_or_default();
         remembered.retain(|id| self.usable(*id));
@@ -1883,6 +1956,7 @@ impl ComposerScreen {
         let (from, targets) = self.default_targets();
         self.targets = targets;
         self.targets_default = Some(from);
+        self.sync_agent();
         self.sync_access();
     }
 
@@ -1945,6 +2019,10 @@ impl ComposerScreen {
                     "Lowest default of these repositories"
                 }
                 AccessDefaultSource::Repository => "Default for this repository",
+                AccessDefaultSource::Project if self.thread_repositories().len() > 1 => {
+                    "Lowest default of these repositories"
+                }
+                AccessDefaultSource::Project => "Default for this repository's project",
                 AccessDefaultSource::Global => "Default for all repositories",
             }
             .to_owned()
@@ -2117,22 +2195,29 @@ impl ComposerScreen {
         } else {
             self.access
         };
-        let targets = if self.targets_default.is_some() {
-            self.prefs
-                .driver(&self.driver)
-                .map(|p| p.targets.clone())
-                .unwrap_or_default()
-        } else {
-            self.targets.clone()
-        };
-        self.prefs.set(DriverPrefs {
-            driver: self.driver.clone(),
-            model: self.model.clone(),
-            effort: self.effort.clone(),
-            access,
-            targets,
-            remember_access: self.remember,
-        });
+        let mut own = self
+            .prefs
+            .driver(&self.driver)
+            .cloned()
+            .unwrap_or_else(|| DriverPrefs::new(&self.driver));
+        own.access = access;
+        own.remember_access = self.remember;
+        // Nor is a default agent: its model and effort stay as remembered.
+        if self.agent_from.is_none() {
+            own.model.clone_from(&self.model);
+            own.effort.clone_from(&self.effort);
+        }
+        self.prefs.set(own);
+        if self.targets_default.is_none() {
+            let driver = self.folders_driver();
+            let mut folders = self
+                .prefs
+                .driver(driver)
+                .cloned()
+                .unwrap_or_else(|| DriverPrefs::new(driver));
+            folders.targets.clone_from(&self.targets);
+            self.prefs.set(folders);
+        }
         vec![Effect::SaveChatPrefs {
             prefs: self.prefs.clone(),
         }]
@@ -2260,6 +2345,7 @@ impl ComposerScreen {
 
     pub fn update(&mut self, event: Event) -> Vec<Effect> {
         let mut effects = self.apply(event);
+        self.sync_agent();
         self.sync_access();
         effects.extend(self.sync_slash());
         effects.extend(self.sync_skill_text());
@@ -2654,6 +2740,16 @@ impl ComposerScreen {
                 self.access_defaults = defaults;
                 Vec::new()
             }
+            Event::AgentDefaultsLoaded(defaults) => {
+                self.agent_defaults = defaults;
+                Vec::new()
+            }
+            Event::AgentsOffLoaded(off) => {
+                self.agents_off = off;
+                // A default agent that is off here gives way to the device's choice.
+                self.sync_agent();
+                Vec::new()
+            }
             Event::SetupFailed { failure } => {
                 self.setup_loading = false;
                 self.setup_error = failure.display();
@@ -2670,7 +2766,7 @@ impl ComposerScreen {
                     && self.online
                     && offered
                     && !self.read_only()
-                    && agents::unusable_reason(&self.agents, &id).is_none()
+                    && self.driver_block(&id).is_none()
                 {
                     // An existing thread moves to another agent on its next send.
                     if self.driver != id {
@@ -2682,11 +2778,14 @@ impl ComposerScreen {
                     && self.sending.is_none()
                     && self.online
                     && offered
-                    && agents::unusable_reason(&self.agents, &id).is_none()
+                    && self.driver_block(&id).is_none()
                 {
-                    if self.driver != id {
-                        self.driver.clone_from(&id);
+                    let changed = self.driver != id;
+                    self.driver.clone_from(&id);
+                    self.note_agent_pick();
+                    if changed {
                         self.apply_prefs();
+                        self.note_agent_pick();
                         // A driver that cannot use the browser takes it off the new thread.
                         if self.browser_unsupported() {
                             self.browser = false;
@@ -2715,6 +2814,8 @@ impl ComposerScreen {
                 self.draft_sync.opened = true;
                 self.keep_link_choice();
                 self.store_draft();
+                self.agent_from = None;
+                self.agent_fallback = None;
                 if self.chat_id != chat_id {
                     self.worktree_repositories.clear();
                 }
@@ -2751,6 +2852,9 @@ impl ComposerScreen {
                         self.driver = self.default_driver();
                         self.apply_prefs();
                         self.apply_link_choice();
+                        if chat_id.is_none() && self.link.is_none() {
+                            self.restore_agent_pick();
+                        }
                         self.synced = chat_id.is_none();
                         // Never remembered: each new thread starts without the browser or devices, on
                         // the default profile.
@@ -2760,7 +2864,7 @@ impl ComposerScreen {
                         self.browser_profile_saved = None;
                         // A default may have been set since the last new thread.
                         if chat_id.is_none() && self.setup_loaded && self.online {
-                            effects.push(Effect::LoadAccessDefaults);
+                            effects.push(Effect::LoadNewThreadDefaults);
                         }
                     }
                 }
@@ -2804,6 +2908,8 @@ impl ComposerScreen {
                 {
                     self.prefs.note_recent_model(&driver, &id);
                     self.model = Some(id);
+                    self.agent_from = None;
+                    self.note_agent_pick();
                     return self.remember_choices();
                 }
                 Vec::new()
@@ -2879,6 +2985,8 @@ impl ComposerScreen {
                 let offered = self.caps().is_some_and(|c| c.efforts.contains(&effort));
                 if offered && self.online {
                     self.effort = Some(effort);
+                    self.agent_from = None;
+                    self.note_agent_pick();
                     return self.remember_choices();
                 }
                 Vec::new()
@@ -3127,7 +3235,7 @@ impl ComposerScreen {
                         devices: (self.chat_id.is_none() && self.devices).then_some(true),
                         targets: Some(self.send_targets())
                             .filter(|t| !t.is_empty() && self.new_worktree().is_none()),
-                        worktree: self.new_worktree(),
+                        worktree: self.worktree_to_send(),
                         plan_id: self.plan_id.filter(|_| self.chat_id.is_none()),
                         goal,
                     },
@@ -3152,6 +3260,7 @@ impl ComposerScreen {
                     let slot = self.new_slot();
                     self.new_drafts.remove(&slot);
                     self.new_access.remove(&slot);
+                    self.new_agent.remove(&slot);
                     self.drafts.remove(&chat.id);
                     self.attachments.clear();
                     self.new_attachments.remove(&slot);
@@ -3350,6 +3459,12 @@ impl ComposerScreen {
             }
             Event::StashDeleteFailed(failure) => self.stash_delete_failed(failure),
             Event::DraftDebounceElapsed { token } => self.save_drafts_due(token),
+            Event::PrepareDebounceElapsed { token } => self.prepare_due(token),
+            Event::WorktreePrepared {
+                draft,
+                token,
+                environment,
+            } => self.worktree_prepared(draft, token, environment),
             Event::DraftLoaded { target, result } => {
                 self.draft_loaded(target, result.ok());
                 Vec::new()
@@ -3793,6 +3908,11 @@ impl ComposerScreen {
     }
 
     /// The files a send carries, in the order attached, page chips' crops among them.
+    /// Whether the draft holds anything attached.
+    pub(crate) fn has_attachments(&self) -> bool {
+        !self.attachments.is_empty()
+    }
+
     fn send_attachments(&self) -> Vec<ot_client::domain::AttachmentId> {
         self.attachments
             .iter()
@@ -4011,6 +4131,11 @@ impl ComposerScreen {
                 })
                 .collect()
         });
+        let offered: Vec<_> = self
+            .capabilities
+            .iter()
+            .filter(|c| !self.is_off(&c.id))
+            .collect();
         let warning = self.warning();
         let follow_up = self.follow_up(busy);
         ComposerView {
@@ -4018,6 +4143,8 @@ impl ComposerScreen {
             drivers: agents::driver_choices(
                 &self.capabilities,
                 &self.agents,
+                &self.agents_off,
+                &self.thread_repositories(),
                 caps.map_or(self.driver.as_str(), |c| c.id.as_str()),
             ),
             can_pick_driver: self.online
@@ -4033,9 +4160,12 @@ impl ComposerScreen {
                 None
             },
             switch_notice: self.switch_notice(),
+            agent_note: self.agent_note(),
+            agent_fallback: self.agent_fallback.clone(),
             access_pick_needed: self.access_pick.is_some(),
             new_thread: new_chat,
             driver_warning: self.driver_warning(),
+            agent_off_action: self.off_action(),
             driver_name: driver_name.clone(),
             draft: self.draft.clone(),
             models: models.clone(),
@@ -4095,7 +4225,7 @@ impl ComposerScreen {
             ),
             model_picker: model_picker::view(&model_picker::Inputs {
                 state: &self.model_picker,
-                capabilities: &self.capabilities,
+                capabilities: &offered,
                 agents: &self.agents,
                 caps,
                 model: self.model.as_deref(),
@@ -4356,6 +4486,7 @@ impl ComposerScreen {
                     base: None,
                 })
                 .collect(),
+            prepared: None,
         })
     }
 
@@ -4644,7 +4775,7 @@ mod tests {
         }
     }
 
-    fn repository(name: &str, remote: Option<&str>, archived: bool) -> Repository {
+    pub(super) fn repository(name: &str, remote: Option<&str>, archived: bool) -> Repository {
         Repository {
             id: RepositoryId::new_v7(),
             name: name.to_owned(),
@@ -4660,7 +4791,11 @@ mod tests {
         checkout_in(RepositoryId::new_v7(), name, kind)
     }
 
-    fn checkout_in(repository_id: RepositoryId, name: &str, kind: CheckoutKind) -> Checkout {
+    pub(super) fn checkout_in(
+        repository_id: RepositoryId,
+        name: &str,
+        kind: CheckoutKind,
+    ) -> Checkout {
         Checkout {
             id: CheckoutId::new_v7(),
             repository_id,
@@ -4762,7 +4897,7 @@ mod tests {
     /// Three repositories, one archived, plus a checkout of an unknown repository:
     /// `zeta` (worktree `shared`, primary `zeta`), `alpha` (primary `alpha`, worktrees `shared`
     /// and `a-wt`), `old` (archived, primary `old`) and a stray `lost`.
-    fn picker() -> (ComposerScreen, Vec<Checkout>) {
+    pub(super) fn picker() -> (ComposerScreen, Vec<Checkout>) {
         let mut screen = ComposerScreen::new(ChatPrefs::default());
         screen.set_online(true);
         let zeta = repository("zeta", None, false);
@@ -4789,7 +4924,7 @@ mod tests {
         (screen, checkouts)
     }
 
-    fn id_of(checkouts: &[Checkout], name: &str) -> CheckoutId {
+    pub(super) fn id_of(checkouts: &[Checkout], name: &str) -> CheckoutId {
         checkouts
             .iter()
             .find(|c| c.display_name == name)
@@ -4949,7 +5084,7 @@ mod tests {
                 chat: None,
                 plan_id: None,
             }),
-            [Effect::LoadAccessDefaults]
+            [Effect::LoadNewThreadDefaults]
         );
     }
 
@@ -5917,6 +6052,7 @@ mod tests {
             repositories: vec![RepositoryAccessDefault {
                 repository_id: checkouts[1].repository_id,
                 access: Some(ChatAccess::Auto),
+                from_project: false,
             }],
         }));
         screen.update(Event::TargetToggled(main));
@@ -7945,6 +8081,7 @@ mod tests {
                     repository_id: zeta,
                     base: None
                 }],
+                prepared: None,
             })
         );
         let _ = checkouts;

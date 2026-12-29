@@ -19,6 +19,7 @@ use ot_store::StoreError;
 use tokio_util::sync::CancellationToken;
 
 use crate::Service;
+use crate::agent_switches::schedule_repositories;
 use crate::rpc::store_error;
 
 /// The remote a new worktree's base comes from, as the chat runner uses it.
@@ -124,6 +125,13 @@ impl Service {
     /// must exist and take the draft's model, effort, access and allowed commands.
     async fn check_schedule_agent(&self, draft: &ScheduleDraft) -> RpcResult<()> {
         let caps = self.schedule_driver(&draft.driver).await?;
+        if let Some(why) = self
+            .agent_refusal(&draft.driver, &schedule_repositories(draft))
+            .await
+            .map_err(store_error)?
+        {
+            return Err(field(ScheduleField::Driver, why).into());
+        }
         if let Some(model) = &draft.model
             && !caps.models.iter().any(|option| &option.id == model)
         {

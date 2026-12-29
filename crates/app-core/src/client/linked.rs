@@ -62,7 +62,7 @@ async fn ask(local: &Client, name: &str) -> Result<Vec<MentionThread>, String> {
         .collect())
 }
 
-async fn connect(local: &Client, name: &str) -> Fallible<Client> {
+pub(super) async fn connect(local: &Client, name: &str) -> Fallible<Client> {
     let reach = async {
         let machine = machines::load(local, name).await?;
         machines::connect(local, &machine).await

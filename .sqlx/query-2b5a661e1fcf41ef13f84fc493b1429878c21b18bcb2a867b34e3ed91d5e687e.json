@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT kind AS \"kind!\", payload AS \"payload!\" FROM events\n               WHERE entity_id = ?1 AND kind LIKE 'worktree.%'\n               ORDER BY id DESC LIMIT 1",
+  "query": "SELECT kind AS \"kind!\", payload AS \"payload!\" FROM events\n               WHERE entity_id = ?1 AND kind LIKE 'worktree.%'\n                 AND (kind IN ('worktree.wouldFree', 'worktree.freed')) = ?2\n               ORDER BY id DESC LIMIT 1",
   "describe": {
     "columns": [
       {
@@ -27,12 +27,12 @@
       }
     ],
     "parameters": {
-      "Right": 1
+      "Right": 2
     },
     "nullable": [
       false,
       false
     ]
   },
-  "hash": "2ea82b82cde26772f05750eff8876ac27752dceb3af19dbee2c73ac1f867c349"
+  "hash": "2b5a661e1fcf41ef13f84fc493b1429878c21b18bcb2a867b34e3ed91d5e687e"
 }
