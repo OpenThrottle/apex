@@ -380,6 +380,10 @@ impl Conflict {
 pub enum ScheduleField {
     Name,
     Prompt,
+    /// The shell line a schedule runs instead of a prompt.
+    Command,
+    /// What it does when it fires while already running.
+    Overlap,
     /// The timing: the time of day, weekdays, date or interval.
     Spec,
     Timezone,
@@ -406,6 +410,8 @@ impl ScheduleField {
         match self {
             Self::Name => "name",
             Self::Prompt => "prompt",
+            Self::Command => "command",
+            Self::Overlap => "overlap",
             Self::Spec => "spec",
             Self::Timezone => "timezone",
             Self::Workspace => "workspace",

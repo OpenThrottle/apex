@@ -59,6 +59,9 @@ struct ApplyArgs {
     /// Check this track first, instead of the setting.
     #[arg(long, value_enum)]
     track: Option<Track>,
+    /// Do not wait for the commands of schedules that are running: they are stopped.
+    #[arg(long)]
+    now: bool,
     /// The result as JSON.
     #[arg(long)]
     json: bool,
@@ -160,14 +163,21 @@ pub(crate) fn run(args: Args) -> anyhow::Result<()> {
                         break;
                     }
                 }
-                if !matches!(status.state, UpdateState::Ready { .. }) && status.command.is_none() {
+                let go_ahead = args.now && !status.waiting_for.is_empty();
+                if !go_ahead
+                    && !matches!(status.state, UpdateState::Ready { .. })
+                    && status.command.is_none()
+                {
                     show(&status, args.json)?;
                     if matches!(status.state, UpdateState::Failed { .. }) {
                         bail!("not updated");
                     }
                     return Ok(());
                 }
-                let status = client.updates_apply().await.map_err(rpc_error)?;
+                let status = client
+                    .updates_apply(Some(args.now))
+                    .await
+                    .map_err(rpc_error)?;
                 show(&status, args.json)
             }
             Action::Finish(args) => finish(&args).await,
@@ -198,6 +208,10 @@ fn show(status: &ot_client::UpdateStatus, json: bool) -> anyhow::Result<()> {
             total_bytes,
         } => println!("downloading {version}: {received_bytes} of {total_bytes} bytes"),
         UpdateState::Ready { version } => println!("ready: {version}; run `ot update apply`"),
+        UpdateState::Installing { version, .. } if !status.waiting_for.is_empty() => println!(
+            "{version} installs when these commands finish: {}; `ot update apply --now` stops them",
+            status.waiting_for.join(", ")
+        ),
         UpdateState::Installing { version, .. } => println!("installing {version}; otd restarts"),
         UpdateState::Failed { reason } => println!("failed: {reason}"),
     }

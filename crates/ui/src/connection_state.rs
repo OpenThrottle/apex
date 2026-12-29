@@ -9,7 +9,7 @@ use std::sync::{Mutex, OnceLock};
 
 use dioxus::prelude::*;
 use ot_app_core::driver::Controller;
-use ot_app_core::{AppView, ConnectionStatus, DaemonLifecycle, Event, Intent};
+use ot_app_core::{AppView, ConnectionStatus, DaemonLifecycle, Event, Intent, Tab};
 
 /// The connection, from the latest view.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -24,6 +24,9 @@ pub struct ConnectionState {
     pub update_available: Option<String>,
     /// The worst host health notice, for the status item's line.
     pub host_warning: Option<String>,
+    /// "2 need you" while anything does: the same words, from the same count, as the sidebar's
+    /// Threads row and the Needs you panel.
+    pub needs_you: Option<String>,
 }
 
 impl Default for ConnectionState {
@@ -34,6 +37,7 @@ impl Default for ConnectionState {
             label: String::new(),
             update_available: None,
             host_warning: None,
+            needs_you: None,
         }
     }
 }
@@ -46,6 +50,11 @@ impl ConnectionState {
             label: view.connection.label.clone(),
             update_available: view.update_available.clone(),
             host_warning: view.host_warning.clone(),
+            needs_you: view
+                .tabs
+                .iter()
+                .find(|entry| entry.tab == Tab::Chats)
+                .and_then(|entry| entry.alert.clone()),
         }
     }
 }

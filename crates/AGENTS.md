@@ -372,6 +372,55 @@ top-level `tests/*.rs` file: each of those is its own test binary (`cargo xtask 
 - `schedule`: scheduled runs' rules (plan 9be2c046): `next_fire` (a schedule spec's next instant in its IANA time
   zone, with `jiff`), `validate` and `validate_draft` (the save-time checks), and the run title and worktree
   branch names. Pure and synchronous; depends on `domain` only, and `store` uses it to advance `next_fire_at`.
+  A schedule's action is a prompt or one shell line (`ScheduleAction`, plan 735b50a9). A command ignores the
+  prompt-only fields of its draft, may run for 1440 minutes, and its run (`ScheduleRun::command`) keeps its
+  steps, questions and the chats its script started in `store`'s `command_runs.rs`. `Store::fire_command`
+  writes its run (`fire_schedule` refuses it) and `service`'s `command_runs.rs` runs it: no chat, turn or job,
+  the line in the login shell (`-l -c`) in a process group of its own, an allowlisted environment with
+  `OT_COMMAND_RUN_ID` and `OT_EVENT_FILE` (what started it, as JSON: `command_events.rs`, 0600, deleted after
+  7 days; the only way event data reaches a command), output in `<data dir>/command-runs/<run id>.log` (0600, the last 10 MB). Cancel, timeout
+  and shutdown stop the whole group. Its worktree has no chat, so whatever asks if a worktree is in use must
+  count command runs too (`CheckoutUsage::in_use`).
+  A script's `ot step <name> -- <command>` (`applications/cli/src/step.rs`) runs its command itself and asks `otd`
+  (`commandRuns.startStep` / `endStep`, local callers only, `service`'s `command_steps.rs`) whether the run has finished it:
+  then the saved stdout comes back. Only a run this process has may use a step. Another command under a finished
+  name stops the run, `FAILED` with `CommandRun::changed_step` set: such a run may only be started over.
+  `ot ask <name> <title> --choices a,b` (`ask.rs` there) puts a question to a person: it calls `commandRuns.ask`
+  (local callers only, `service`'s `command_questions.rs`) over and over, each call held up to 20 s, which is also how it
+  outlives an `otd` restart. The run is `WAITING`, its timeout paused, while a living `ot ask` waits on an open question.
+  `commandRuns.answer` is for local callers and devices with `operate`, never an agent; `ot schedule questions` and
+  `ot schedule answer` are its shell form. Other choices under a known name are a changed step.
+  `ot thread start|send` and `ot chat create|send` in a script pass the run's id (`TurnSettings::command_run_id`), which
+  makes a chat they start the run's (`Chat::command_run_id`, and so of what its agent delegates; `commandRuns.chats`
+  lists them). `Store::access_ceiling` holds it to the schedule's `agent_access`, a webhook's run through
+  `effective_access`. It is in no thread list or count while it does not need the user (`Store::query_chats`,
+  `is_hidden` in `app-core`'s `chat_list`), and a stop of the run stops its turns. A script's message in a chat of the
+  user's own is held to the ceiling too, but the chat stays theirs.
+  A command run left `RUNNING` or `WAITING` by an earlier `otd` is dealt with in the scheduler's first tick (`service`'s
+  `command_resume.rs`): what is left of its process group (pid and start time) is stopped, then it settles
+  `INTERRUPTED` or resumes, as its schedule's `if_interrupted` says, at most `MAX_AUTO_RESUMES` times, a restart while it
+  only waited on a question not counted. `scheduling.resumeRun` (same run, saved steps) and `scheduling.startRunOver`
+  (new run, same event and folder) are a person's. All of them put the run in line with the folder it goes back to, so a
+  waiting run with a `checkout_path` runs its own line there (`Store::start_kept_command`). `updates.apply` waits for running
+  commands and holds new ones back (`Service::update_holds_commands`).
+  `commandRuns.get` is a run with its steps, questions and chats, `.stepOutput` one step's output, `.log` a page of the
+  log and `.subscribeLog` the log as it grows (`command_view.rs`, `command_log.rs`). Log offsets count from the first byte
+  the run ever printed; `<run id>.start` beside the log holds how many were dropped from its front. 30 days after a run
+  ended, or with its schedule, its log, steps and questions go (`command_cleanup.rs`, `Store::clean_command_runs`); its row
+  stays with `cleaned_at` set and can only be started over. An open run is never cleaned.
+  Who may do what: only a local caller makes, changes, turns on, approves, duplicates or deletes a command schedule
+  (`Service::may_change_command`, checked against the draft before and after). An agent may propose one on a clock,
+  which waits for approval, and none on a webhook. A paired device reads runs, answers with `operate`, and runs now,
+  cancels and resumes with `admin`. An agent reads no log, step output or question.
+  `ScheduleListItem` carries what `app-core`'s `scheduled.rs` notifies about: the last run, `overtaken_runs` (older ones
+  that ended after it was made) and `questions`. `ot schedule list|run|runs|show|log|cancel|resume|start-over` is the
+  shell form of all this. For whoever writes such a script it is in [docs/command-schedules.md](../docs/command-schedules.md),
+  whose examples run as written in `ot`'s `command_schedules` tests: change one there and the copy in
+  `skills/ot-command-schedule` with it. Those tests, `step` and `ask` beside them run the real `ot` under a real `otd`.
+  A fire while the schedule is already running is `service`'s `schedule_queue.rs` to decide (`Overlap`: skip,
+  queue, or parallel up to a limit then queue), under one lock held until the run is written. A run that waits is
+  a `QUEUED` row with `waits_turn` set and no chat, turn, checkout or process (`store`'s `schedule_queue.rs`), so
+  it outlives `otd`; each tick starts those whose turn has come, with the schedule's settings as they are then.
   It owns OT's allowed-command format (plan 01a2804e): literal words, optionally a last word `*` that also
   matches the bare command (`git log *`), checked by `check_allowed_commands`; `command_matches` (`command.rs`)
   matches a command against a list at word boundaries, each part of a compound command on its own, never a

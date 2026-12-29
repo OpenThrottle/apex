@@ -3111,6 +3111,7 @@ impl ComposerScreen {
                                 .map(|_| self.driver.clone())
                         }),
                     settings: TurnSettings {
+                        command_run_id: None,
                         subject: self.subject,
                         model: self.model.clone(),
                         effort: self.effort.clone(),
@@ -5270,6 +5271,7 @@ mod tests {
                 prompt: "fix it".to_owned(),
                 driver: Some("claude".to_owned()),
                 settings: TurnSettings {
+                    command_run_id: None,
                     subject: None,
                     model: Some("sonnet".to_owned()),
                     effort: Some("high".to_owned()),

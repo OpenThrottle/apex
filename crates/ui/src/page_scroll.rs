@@ -5,7 +5,8 @@
 //!
 //! "The page" is its main scroll column: the largest element of the content area that scrolls
 //! vertically, since each screen brings its own (the plans list, a detail's main column, the
-//! content area itself). A chat's thread is left out: it keeps itself at the newest message.
+//! content area itself). A chat's thread and a command run's log are left out: each keeps itself at
+//! its newest line.
 
 use dioxus::prelude::*;
 use ot_app_core::{Intent, PageScrollView};
@@ -28,7 +29,7 @@ const scrollerOf = () => {
     if (el.scrollHeight <= el.clientHeight + 1) continue;
     const overflow = getComputedStyle(el).overflowY;
     if (overflow !== 'auto' && overflow !== 'scroll' && overflow !== 'overlay') continue;
-    if (el.closest('.thread')) continue;
+    if (el.closest('.thread, .crun-log')) continue;
     const size = el.clientWidth * el.clientHeight;
     if (size > area) { best = el; area = size; }
   }
@@ -115,8 +116,8 @@ mod tests {
         assert!(SCRIPT.contains("setTimeout(report, 150)"));
         assert!(SCRIPT.contains("addEventListener('pointerdown', flush, true)"));
         assert!(SCRIPT.contains("addEventListener('keydown', flush, true)"));
-        // A chat's thread keeps its own position.
-        assert!(SCRIPT.contains("el.closest('.thread')"));
+        // A chat's thread and a run's log keep their own position.
+        assert!(SCRIPT.contains("el.closest('.thread, .crun-log')"));
         // Late content: it keeps trying, and the user's own scrolling wins.
         assert!(SCRIPT.contains("performance.now() > deadline"));
         assert!(SCRIPT.contains("addEventListener('touchstart', stop"));

@@ -161,6 +161,8 @@ impl ScheduleState {
             schedule: schedule.clone(),
             last_run,
             recent_runs,
+            overtaken_runs: Vec::new(),
+            questions: Vec::new(),
         })
     }
 }
@@ -366,6 +368,10 @@ impl MemoryDaemon {
             spec,
             timezone: timezone.to_owned(),
             misfire: MisfirePolicy::RunOnce,
+            action: Default::default(),
+            overlap: Default::default(),
+            if_interrupted: Default::default(),
+            agent_access: Default::default(),
             timeout_minutes: 15,
             notify_on_success: false,
             allowed_commands: Vec::new(),
@@ -569,6 +575,7 @@ impl MemoryDaemon {
                         cost_usd: None,
                         quiet: false,
                         queued_reason: None,
+                        command: None,
                     }
                 };
                 runs.push(run(
@@ -638,6 +645,7 @@ impl MemoryDaemon {
                 cost_usd: None,
                 quiet: false,
                 queued_reason: None,
+                command: None,
             });
             let release = schedule.id;
             state.chat.mark_scheduled(&[chat_id], release);
@@ -878,13 +886,20 @@ impl MemoryDaemon {
         if draft.name.trim().is_empty() {
             return Err(field(ScheduleField::Name, "give the schedule a name"));
         }
-        if draft.prompt.trim().is_empty() {
-            return Err(field(ScheduleField::Prompt, "write the prompt it runs"));
-        }
-        if !(1..=240).contains(&draft.timeout_minutes) {
+        let longest = match draft.command() {
+            Some(command) if command.trim().is_empty() => {
+                return Err(field(ScheduleField::Command, "write the command it runs"));
+            }
+            Some(_) => 1440,
+            None if draft.prompt.trim().is_empty() => {
+                return Err(field(ScheduleField::Prompt, "write the prompt it runs"));
+            }
+            None => 240,
+        };
+        if !(1..=longest).contains(&draft.timeout_minutes) {
             return Err(field(
                 ScheduleField::Timeout,
-                "the timeout is 1 to 240 minutes",
+                &format!("the timeout is 1 to {longest} minutes"),
             ));
         }
         check_spec(&draft.spec, &draft.timezone, now)?;
@@ -1137,6 +1152,7 @@ impl MemoryDaemon {
                 cost_usd: None,
                 quiet: false,
                 queued_reason: None,
+                command: None,
             });
             Self::schedule_changed(&mut state, id);
             Self::publish(&mut state, Change::ScheduleRunChanged(id));
@@ -1171,8 +1187,8 @@ impl MemoryDaemon {
             .ok_or_else(not_found)?;
         Ok(ScheduleRunStarted {
             run,
-            chat,
-            turn,
+            chat: Some(chat),
+            turn: Some(turn),
             queued: false,
         })
     }

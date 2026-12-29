@@ -170,6 +170,29 @@ pub fn redact_headers(headers: &[(String, String)]) -> Vec<(String, String)> {
         .collect()
 }
 
+/// The headers as a command gets them (plan 735b50a9, C4): as they were sent, except that a
+/// credential header, and any value holding one of `secrets`, is replaced. A name sent twice stays
+/// twice.
+#[must_use]
+pub fn event_headers(headers: &[(String, String)], secrets: &[&str]) -> Vec<(String, String)> {
+    let holds_secret = |value: &str| {
+        secrets
+            .iter()
+            .any(|secret| !secret.is_empty() && value.contains(secret))
+    };
+    headers
+        .iter()
+        .map(|(name, value)| {
+            let value = if is_secret_header(name) || holds_secret(value) {
+                REDACTED.to_owned()
+            } else {
+                value.clone()
+            };
+            (name.clone(), value)
+        })
+        .collect()
+}
+
 /// Cuts `text` to `max` characters, marking the cut. Whole characters only.
 #[must_use]
 pub fn truncate(text: &str, max: usize) -> String {
@@ -412,6 +435,27 @@ mod tests {
         ]);
         assert_eq!(shown[0].1, REDACTED);
         assert_eq!(shown[1].1, "push");
+    }
+
+    #[test]
+    fn a_commands_headers_lose_only_their_credentials() {
+        let long = format!("{}Aa1", "x".repeat(5_000));
+        let pair = |name: &str, value: &str| (name.to_owned(), value.to_owned());
+        let sent = [
+            pair("X-Hub-Signature-256", "sha256=abc"),
+            pair("Authorization", "Bearer b"),
+            pair("X-Custom", "key=s3cret!"),
+            pair("X-Long", &long),
+        ];
+        assert_eq!(
+            event_headers(&sent, &["s3cret", ""]),
+            [
+                pair("X-Hub-Signature-256", REDACTED),
+                pair("Authorization", REDACTED),
+                pair("X-Custom", REDACTED),
+                pair("X-Long", &long),
+            ]
+        );
     }
 
     #[test]

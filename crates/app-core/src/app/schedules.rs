@@ -4,13 +4,16 @@
 //! [`crate::schedule_detail`] and [`crate::schedule_editor`].
 
 use ot_client::ScheduleListItem;
-use ot_client::domain::{PlanId, ProjectId, ScheduleId};
+use ot_client::domain::{PlanId, ProjectId, ScheduleId, ScheduleRunId};
 
 use super::{App, Intent, Route};
 use crate::chat_list::{ChatListView, ChatRowView, RowDetails};
 use crate::client::ClientFailure;
 use crate::effect::Effect;
-use crate::schedule_detail::{self, ScheduleDetailScreen, ScheduleDetailView};
+use crate::schedule_detail::{
+    self, CommandRunInput, CommandRunScreen, CommandRunUpdate, CommandRunWrite, RunContext,
+    ScheduleDetailScreen, ScheduleDetailView,
+};
 use crate::schedule_editor::{self, ScheduleEditorScreen};
 use crate::scheduled::{self, ScheduleWritten, ScheduledView};
 
@@ -79,6 +82,134 @@ impl App {
         };
         view.inspector_open = self.composer.inspector_open(self.inspector_width());
         view
+    }
+
+    /// A command run as drawn: over its schedule's detail, whose list stays beside it.
+    pub(super) fn schedule_run_view(
+        &self,
+        id: ScheduleId,
+        run_id: ScheduleRunId,
+    ) -> ScheduleDetailView {
+        let cx = self.run_context(id);
+        let run = match self.schedule_run.as_ref().filter(|r| r.run_id() == run_id) {
+            Some(screen) => screen.view(&cx),
+            None => CommandRunScreen::new(id, run_id, self.online()).view(&cx),
+        };
+        let mut view = self.schedule_detail_view(id);
+        view.name.clone_from(&run.schedule_name);
+        view.toolbar = run.toolbar.clone();
+        view.run = Some(run);
+        view
+    }
+
+    fn run_context(&self, id: ScheduleId) -> RunContext<'_> {
+        RunContext {
+            schedule: self.scheduled.item(id),
+            schedules_loaded: self.scheduled.is_loaded(),
+            sending: self.scheduled.answering(),
+            now: self.config.clock.now_ms(),
+        }
+    }
+
+    /// The run on top was opened, or shown again.
+    pub(super) fn enter_schedule_run(
+        &mut self,
+        schedule_id: ScheduleId,
+        run_id: ScheduleRunId,
+    ) -> Vec<Effect> {
+        // The list is drawn beside the run on a wide layout.
+        let mut effects = self.scheduled.update(scheduled::Event::Opened);
+        effects.extend(self.load_catalog());
+        if self.schedule_run.as_ref().map(CommandRunScreen::run_id) != Some(run_id) {
+            self.schedule_run = Some(CommandRunScreen::new(schedule_id, run_id, self.online()));
+        }
+        effects.extend(self.refresh_schedule_run());
+        effects
+    }
+
+    pub(super) fn refresh_schedule_run(&mut self) -> Vec<Effect> {
+        self.schedule_run
+            .as_mut()
+            .map_or_else(Vec::new, CommandRunScreen::refresh)
+    }
+
+    /// Whether the open run's page is anywhere in the tab on show.
+    pub(super) fn schedule_run_in_stack(&self) -> bool {
+        self.schedule_run.as_ref().is_some_and(|screen| {
+            self.tab.stack.iter().any(|route| {
+                matches!(route, Route::ScheduleRun { run_id, .. } if *run_id == screen.run_id())
+            })
+        })
+    }
+
+    /// Nothing shows the open run any more: forget it and stop following its log.
+    pub(super) fn drop_closed_run(&mut self) -> Option<Effect> {
+        if self.schedule_run.is_none() || self.schedule_run_in_stack() {
+            return None;
+        }
+        self.schedule_run = None;
+        Some(Effect::UnfollowRunLog)
+    }
+
+    fn command_run_input(&mut self, input: CommandRunInput) -> Vec<Effect> {
+        let Some(mut screen) = self.schedule_run.take() else {
+            return Vec::new();
+        };
+        let on_top = matches!(
+            self.tab.stack.last(),
+            Some(Route::ScheduleRun { run_id, .. }) if *run_id == screen.run_id()
+        );
+        let effects = if on_top {
+            screen.input(input, &self.run_context(screen.schedule_id()))
+        } else {
+            Vec::new()
+        };
+        self.schedule_run = Some(screen);
+        effects
+    }
+
+    /// Something arrived for the run `run_id`. Starting it over opens the new run in its place.
+    pub(super) fn command_run_updated(
+        &mut self,
+        run_id: ScheduleRunId,
+        update: CommandRunUpdate,
+    ) -> Vec<Effect> {
+        let started = match &update {
+            CommandRunUpdate::Wrote {
+                write: CommandRunWrite::StartOver,
+                outcome: Ok(run),
+            } => Some((run.schedule_id, run.id)),
+            _ => None,
+        };
+        let Some(screen) = self.schedule_run.as_mut().filter(|r| r.run_id() == run_id) else {
+            return Vec::new();
+        };
+        let effects = screen.update(update);
+        if let Some((schedule_id, new_id)) = started
+            && let Some(top) = self.tab.stack.last_mut()
+            && matches!(top, Route::ScheduleRun { run_id: on, .. } if *on == run_id)
+        {
+            *top = Route::ScheduleRun {
+                schedule_id,
+                run_id: new_id,
+            };
+            return self.enter();
+        }
+        effects
+    }
+
+    /// The daemon answered an answer: the question leaves, and an open run shows how it ended.
+    pub(super) fn run_question_answered(
+        &mut self,
+        run_id: ScheduleRunId,
+        name: String,
+        outcome: Result<(), ClientFailure>,
+    ) -> Vec<Effect> {
+        let mut effects = self.scheduled.answer_landed(run_id, name, outcome);
+        if self.schedule_run.as_ref().map(CommandRunScreen::run_id) == Some(run_id) {
+            effects.extend(self.refresh_schedule_run());
+        }
+        effects
     }
 
     /// The editor's events; a clean save leaves it: a new schedule opens on its own detail (with
@@ -275,6 +406,7 @@ impl App {
     /// Push `editor` over the current route, told the connection, catalog and agent setup.
     fn push_schedule_editor(&mut self, mut editor: ScheduleEditorScreen) -> Vec<Effect> {
         editor.set_online(self.online());
+        editor.set_remote(self.settings.is_remote());
         editor.set_catalog(&self.catalog);
         // Entering refreshes the editor, which asks what its allowed commands grant.
         if let Some(setup) = &self.schedule_setup {
@@ -288,7 +420,7 @@ impl App {
     /// An event for the editor, when it is on top.
     fn schedule_editor_intent(&mut self, event: schedule_editor::Event) -> Vec<Effect> {
         match (self.tab.stack.last(), self.schedule_editor.as_mut()) {
-            (Some(Route::ScheduleEditor), Some(editor)) => editor.update(event),
+            (Some(Route::ScheduleEditor), Some(editor)) => editor.user_update(event),
             _ => Vec::new(),
         }
     }
@@ -309,6 +441,14 @@ impl App {
         match intent {
             Intent::OpenSchedule { schedule_id } => match schedule_id.parse() {
                 Ok(id) => {
+                    // From one of its runs, back to the schedule it was opened from.
+                    if let [.., Route::Schedule(below), Route::ScheduleRun { .. }] =
+                        self.tab.stack.as_slice()
+                        && *below == id
+                    {
+                        self.tab.stack.pop();
+                        return self.enter();
+                    }
                     self.tab.stack.push(Route::Schedule(id));
                     self.enter()
                 }
@@ -323,9 +463,32 @@ impl App {
                 );
                 self.push_schedule_editor(editor)
             }
+            Intent::OpenScheduleRun {
+                schedule_id,
+                run_id,
+            } => match (schedule_id.parse(), run_id.parse()) {
+                (Ok(schedule_id), Ok(run_id)) => {
+                    self.tab.stack.push(Route::ScheduleRun {
+                        schedule_id,
+                        run_id,
+                    });
+                    self.enter()
+                }
+                _ => Vec::new(),
+            },
+            Intent::CommandRun { input } => self.command_run_input(input),
+            Intent::AnswerRunQuestion {
+                run_id,
+                name,
+                choice,
+                note,
+            } => match run_id.parse() {
+                Ok(run_id) => self.scheduled.answer(run_id, name, choice, note),
+                Err(_) => Vec::new(),
+            },
             // The list is on top, or beside an open detail.
             Intent::Scheduled { input } => match self.tab.stack.last() {
-                Some(Route::Scheduled | Route::Schedule(_)) => {
+                Some(Route::Scheduled | Route::Schedule(_) | Route::ScheduleRun { .. }) => {
                     self.scheduled.update(scheduled::Event::Input(input))
                 }
                 _ => Vec::new(),
@@ -341,7 +504,7 @@ impl App {
                     Some(Route::Schedule(on)) if *on == id => self
                         .schedule_detail_intent(schedule_detail::Event::EnabledTapped { enabled }),
                     // The list beside an open detail toggles the other rows.
-                    Some(Route::Scheduled | Route::Schedule(_)) => {
+                    Some(Route::Scheduled | Route::Schedule(_) | Route::ScheduleRun { .. }) => {
                         self.scheduled.update(scheduled::Event::ToggleTapped {
                             schedule_id: id,
                             enabled,
@@ -405,6 +568,7 @@ impl App {
             Intent::ScheduleWebhook { input } => self.schedule_editor_intent(E::Webhook(Box::new(
                 schedule_editor::WebhookEvent::Input(input),
             ))),
+            Intent::ScheduleCommand { input } => self.schedule_editor_intent(E::Command(input)),
             Intent::SetScheduleWhenBusy { when_busy } => {
                 self.schedule_editor_intent(E::WhenBusySelected(when_busy))
             }
@@ -502,3 +666,6 @@ impl App {
         }
     }
 }
+
+#[cfg(test)]
+mod command_run_tests;

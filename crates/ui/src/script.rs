@@ -404,6 +404,9 @@ fn page_code(step: &PageStep) -> String {
                 Gesture::Escape => {
                     "(document.activeElement || el).dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Escape', code: 'Escape' }));"
                 }
+                Gesture::NumberKey(key) => &format!(
+                    "document.body.dispatchEvent(new KeyboardEvent('keydown', {{ bubbles: true, cancelable: true, key: '{key}', code: 'Digit{key}' }}));"
+                ),
                 Gesture::QueueKey { edit } => &format!(
                     "const code = {edit} ? 'KeyE' : 'KeyS'; \
                      el.focus(); el.dispatchEvent(new KeyboardEvent('keydown', {{ bubbles: true, cancelable: true, key: code.slice(3), code, shiftKey: true, metaKey: mac, ctrlKey: !mac }}));"

@@ -8,10 +8,11 @@
 //! policy about misfires or overlap: it writes what the scheduler decides and answers its queries.
 
 use ot_api::domain::{
-    ApprovalState, Chat, ChatRunOutcome, ChatTurn, ChatTurnId, CheckoutId, DeliveryOutcome,
-    Destination, NewChat, NewChatTurn, NewWebhookDelivery, QUIET_PREAMBLE, RESUME_PROMPT, Schedule,
-    ScheduleId, ScheduleRun, ScheduleRunId, ScheduleRunStatus, ScheduleRunTrigger, ScheduleSpec,
-    TurnStatus, UnixMillis, Workspace, WorktreeRequest, reply_is_quiet, with_preamble,
+    ApprovalState, Chat, ChatRunOutcome, ChatTurn, ChatTurnId, CheckoutId, CommandRun,
+    DeliveryOutcome, Destination, NewChat, NewChatTurn, NewWebhookDelivery, QUIET_PREAMBLE,
+    RESUME_PROMPT, Schedule, ScheduleId, ScheduleRun, ScheduleRunId, ScheduleRunStatus,
+    ScheduleRunTrigger, ScheduleSpec, TurnStatus, UnixMillis, Workspace, WorktreeRequest,
+    reply_is_quiet, with_preamble,
 };
 use ot_schedule::{
     ChatState, Decision, Limited, ScheduleError, ScheduleState, check_access, decide,
@@ -25,6 +26,7 @@ use crate::chats::{
     insert_chat_in, mark_app_sent_in, turn_event_in,
 };
 use crate::events::record_change;
+use crate::schedule_queue::{check_trigger_kept, fill_waiting_in, waiting_in};
 use crate::schedules::{
     Writer, check_agent_owned, get_schedule_in, live_schedule_in, next_fire_for,
     set_schedule_chat_in,
@@ -57,6 +59,14 @@ pub enum LimitResolution {
 struct WebhookFire<'a> {
     prompt: &'a str,
     delivery: Option<&'a NewWebhookDelivery>,
+}
+
+/// What [`Store::fire_schedule_for`] is asked to do.
+struct PromptFire<'a> {
+    trigger: ScheduleRunTrigger,
+    scheduled_for: UnixMillis,
+    writer: Writer,
+    webhook: Option<WebhookFire<'a>>,
 }
 
 /// How far back a chain of continuations is followed; far past the policy's limit.
@@ -94,12 +104,45 @@ struct RunRow {
     cost_usd: Option<f64>,
     quiet: bool,
     queued_reason: Option<String>,
+    command: Option<String>,
+    pid: Option<i64>,
+    process_started_at: Option<i64>,
+    exit_code: Option<i64>,
+    resume_count: i64,
+    paused_ms: i64,
+    waiting_since: Option<i64>,
+    log_path: Option<String>,
+    changed_step: Option<String>,
+    cleaned_at: Option<i64>,
 }
 
 impl TryFrom<RunRow> for ScheduleRun {
     type Error = StoreError;
 
     fn try_from(row: RunRow) -> Result<Self, StoreError> {
+        let command = match row.command {
+            Some(command) => Some(CommandRun {
+                command,
+                pid: row
+                    .pid
+                    .map(u32::try_from)
+                    .transpose()
+                    .map_err(StoreError::corrupt)?,
+                process_started_at: row.process_started_at.map(UnixMillis),
+                exit_code: row
+                    .exit_code
+                    .map(i32::try_from)
+                    .transpose()
+                    .map_err(StoreError::corrupt)?,
+                resume_count: u32::try_from(row.resume_count).map_err(StoreError::corrupt)?,
+                paused_ms: row.paused_ms,
+                waiting_since: row.waiting_since.map(UnixMillis),
+                log_path: row.log_path,
+                changed_step: row.changed_step,
+                cleaned_at: row.cleaned_at.map(UnixMillis),
+            }),
+            None => None,
+        };
         Ok(Self {
             id: row.id.parse().map_err(StoreError::corrupt)?,
             schedule_id: row.schedule_id.parse().map_err(StoreError::corrupt)?,
@@ -138,6 +181,7 @@ impl TryFrom<RunRow> for ScheduleRun {
             cost_usd: row.cost_usd,
             quiet: row.quiet,
             queued_reason: row.queued_reason,
+            command,
         })
     }
 }
@@ -151,7 +195,7 @@ struct RunFilter<'a> {
     turn: Option<&'a str>,
     /// Leave out this schedule's runs.
     except_schedule: Option<&'a str>,
-    /// Only `QUEUED` and `RUNNING` ones.
+    /// Only `QUEUED`, `RUNNING` and `WAITING` ones.
     open_only: bool,
     /// Only `USAGE_LIMITED` runs nothing has decided on yet: not held, and not continued.
     undecided_limited: bool,
@@ -178,6 +222,9 @@ async fn runs_in(
                   usage_limit_resets_at, created_at AS "created_at!", started_at, finished_at,
                   resume_of_run_id, held_reason,
                   permission_denials AS "permission_denials!", quiet AS "quiet!: bool", queued_reason,
+                  command, pid, process_started_at, exit_code,
+                  resume_count AS "resume_count!", paused_ms AS "paused_ms!", waiting_since,
+                  log_path, changed_step, cleaned_at,
                   (SELECT t.cost_usd FROM chat_turns t WHERE t.id = schedule_runs.turn_id)
                       AS "cost_usd: f64"
            FROM schedule_runs
@@ -186,7 +233,7 @@ async fn runs_in(
              AND (?3 IS NULL OR checkout_id = ?3)
              AND (?4 IS NULL OR turn_id = ?4)
              AND (?5 IS NULL OR schedule_id <> ?5)
-             AND (?6 = 0 OR status IN ('QUEUED', 'RUNNING'))
+             AND (?6 = 0 OR status IN ('QUEUED', 'RUNNING', 'WAITING'))
              AND (created_at, id) < (?7, ?8)
              AND (?10 = 0 OR (status = 'USAGE_LIMITED' AND held_reason IS NULL
                               AND NOT EXISTS (SELECT 1 FROM schedule_runs c
@@ -211,7 +258,7 @@ async fn runs_in(
     .collect()
 }
 
-async fn get_run_in(
+pub(crate) async fn get_run_in(
     conn: &mut SqliteConnection,
     id: &str,
 ) -> Result<Option<ScheduleRun>, StoreError> {
@@ -223,26 +270,30 @@ async fn get_run_in(
 }
 
 /// What a run row is created with.
-struct RunInsert<'a> {
-    schedule_id: &'a str,
-    trigger: ScheduleRunTrigger,
-    status: ScheduleRunStatus,
-    chat_id: Option<&'a str>,
-    turn_id: Option<&'a str>,
-    checkout_id: Option<&'a str>,
-    checkout_path: Option<&'a str>,
-    scheduled_for: UnixMillis,
-    outcome: Option<&'a str>,
+pub(crate) struct RunInsert<'a> {
+    /// Chosen by the caller when something outside the database is named after it.
+    pub(crate) id: Option<ScheduleRunId>,
+    pub(crate) schedule_id: &'a str,
+    pub(crate) trigger: ScheduleRunTrigger,
+    pub(crate) status: ScheduleRunStatus,
+    pub(crate) chat_id: Option<&'a str>,
+    pub(crate) turn_id: Option<&'a str>,
+    pub(crate) checkout_id: Option<&'a str>,
+    pub(crate) checkout_path: Option<&'a str>,
+    pub(crate) scheduled_for: UnixMillis,
+    pub(crate) outcome: Option<&'a str>,
     /// The usage-limited run a `resume` run continues.
-    resume_of: Option<&'a str>,
-    now: UnixMillis,
+    pub(crate) resume_of: Option<&'a str>,
+    /// The shell line of a command run; none for a prompt's.
+    pub(crate) command: Option<&'a str>,
+    pub(crate) now: UnixMillis,
 }
 
-async fn insert_run_in(
+pub(crate) async fn insert_run_in(
     conn: &mut SqliteConnection,
     run: RunInsert<'_>,
 ) -> Result<ScheduleRun, StoreError> {
-    let id = ScheduleRunId::new_v7().to_string();
+    let id = run.id.unwrap_or_else(ScheduleRunId::new_v7).to_string();
     let trigger = run.trigger.as_str();
     let status = run.status.as_str();
     let scheduled_for = run.scheduled_for.0;
@@ -252,8 +303,8 @@ async fn insert_run_in(
     sqlx::query!(
         "INSERT INTO schedule_runs (id, schedule_id, trigger, status, chat_id, turn_id,
                                     checkout_id, checkout_path, scheduled_for, outcome,
-                                    created_at, finished_at, resume_of_run_id)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                                    created_at, finished_at, resume_of_run_id, command)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
         id,
         run.schedule_id,
         trigger,
@@ -267,6 +318,7 @@ async fn insert_run_in(
         now,
         finished_at,
         run.resume_of,
+        run.command,
     )
     .execute(&mut *conn)
     .await?;
@@ -278,7 +330,7 @@ async fn insert_run_in(
 /// Move the schedule on after a fire (or a skipped fire): `last_fired_at` when it ran, and a new
 /// `next_fire_at` after `after`. A schedule with no next fire (a `once` that has fired) disables
 /// itself. A run-now leaves the clock alone, since it did not consume the scheduled fire.
-async fn advance_in(
+pub(crate) async fn advance_in(
     conn: &mut SqliteConnection,
     schedule: &Schedule,
     now: UnixMillis,
@@ -314,8 +366,25 @@ async fn advance_in(
     Ok(())
 }
 
+/// The schedule about to fire for `writer`. An agent fires only schedules agents made, and nobody
+/// fires one that waits for approval, by the clock or by "run now".
+pub(crate) async fn fireable_in(
+    conn: &mut SqliteConnection,
+    id: &str,
+    writer: Writer,
+) -> Result<Schedule, StoreError> {
+    let schedule = live_schedule_in(conn, id).await?;
+    if writer == Writer::Agent {
+        check_agent_owned(&schedule)?;
+    }
+    if schedule.approval_state == ApprovalState::Pending {
+        return Err(crate::error::ScheduleGuard::ApprovalPending.into());
+    }
+    Ok(schedule)
+}
+
 /// The path of a registered checkout.
-async fn checkout_path_in(
+pub(crate) async fn checkout_path_in(
     conn: &mut SqliteConnection,
     id: CheckoutId,
 ) -> Result<String, StoreError> {
@@ -479,7 +548,7 @@ pub(crate) async fn settle_run_in(
 }
 
 /// Record a `schedule.runChanged` event for the schedule a run update touched, if it touched one.
-async fn changed_in(
+pub(crate) async fn changed_in(
     conn: &mut SqliteConnection,
     schedule: Option<String>,
     at: UnixMillis,
@@ -553,8 +622,13 @@ impl Store {
         scheduled_for: UnixMillis,
         now: UnixMillis,
     ) -> Result<FiredRun, StoreError> {
-        self.fire_schedule_for(schedule_id, trigger, scheduled_for, now, Writer::User, None)
-            .await
+        let fire = PromptFire {
+            trigger,
+            scheduled_for,
+            writer: Writer::User,
+            webhook: None,
+        };
+        self.fire_schedule_for(schedule_id, fire, now).await
     }
 
     /// Fire a webhook schedule with a prompt the caller rendered from a delivery (trigger
@@ -573,19 +647,16 @@ impl Store {
         delivery: Option<&NewWebhookDelivery>,
         now: UnixMillis,
     ) -> Result<FiredRun, StoreError> {
-        let webhook = WebhookFire {
-            prompt: rendered_prompt,
-            delivery,
+        let fire = PromptFire {
+            trigger: ScheduleRunTrigger::Webhook,
+            scheduled_for: now,
+            writer: Writer::User,
+            webhook: Some(WebhookFire {
+                prompt: rendered_prompt,
+                delivery,
+            }),
         };
-        self.fire_schedule_for(
-            schedule_id,
-            ScheduleRunTrigger::Webhook,
-            now,
-            now,
-            Writer::User,
-            Some(webhook),
-        )
-        .await
+        self.fire_schedule_for(schedule_id, fire, now).await
     }
 
     /// [`Store::fire_schedule`] for an agent ("run now" through `ot-mcp`): only a schedule agents
@@ -597,38 +668,84 @@ impl Store {
         scheduled_for: UnixMillis,
         now: UnixMillis,
     ) -> Result<FiredRun, StoreError> {
-        self.fire_schedule_for(
-            schedule_id,
+        let fire = PromptFire {
             trigger,
             scheduled_for,
-            now,
-            Writer::Agent,
-            None,
-        )
-        .await
+            writer: Writer::Agent,
+            webhook: None,
+        };
+        self.fire_schedule_for(schedule_id, fire, now).await
+    }
+
+    /// Start a prompt run that waited its turn ([`Store::queue_schedule_run`]): as
+    /// [`Store::fire_schedule`], on the row it already has, and without moving the clock again.
+    /// `None` when it no longer waits (cancelled first).
+    ///
+    /// # Errors
+    /// `Invalid` when the schedule sends no prompt or has another kind of trigger by now, and whatever a fire is refused for.
+    pub async fn start_waiting_run(
+        &self,
+        run_id: ScheduleRunId,
+        now: UnixMillis,
+    ) -> Result<Option<FiredRun>, StoreError> {
+        let mut tx = self.begin().await?;
+        let Some(waiting) = waiting_in(&mut tx, run_id).await? else {
+            return Ok(None);
+        };
+        let run = &waiting.run;
+        let fire = PromptFire {
+            trigger: run.trigger,
+            scheduled_for: run.scheduled_for,
+            writer: Writer::User,
+            webhook: waiting.prompt.as_deref().map(|prompt| WebhookFire {
+                prompt,
+                delivery: None,
+            }),
+        };
+        self.fire_prompt_in(tx, run.schedule_id, fire, Some(run_id), now)
+            .await
+            .map(Some)
     }
 
     async fn fire_schedule_for(
         &self,
         schedule_id: ScheduleId,
-        trigger: ScheduleRunTrigger,
-        scheduled_for: UnixMillis,
+        fire: PromptFire<'_>,
         now: UnixMillis,
-        writer: Writer,
-        webhook: Option<WebhookFire<'_>>,
     ) -> Result<FiredRun, StoreError> {
+        let tx = self.begin().await?;
+        self.fire_prompt_in(tx, schedule_id, fire, None, now).await
+    }
+
+    /// Write a fire in `tx` and commit it: a new run, or the one that waited (`waiting`).
+    async fn fire_prompt_in(
+        &self,
+        mut tx: sqlx::Transaction<'static, sqlx::Sqlite>,
+        schedule_id: ScheduleId,
+        fire: PromptFire<'_>,
+        waiting: Option<ScheduleRunId>,
+        now: UnixMillis,
+    ) -> Result<FiredRun, StoreError> {
+        let PromptFire {
+            trigger,
+            scheduled_for,
+            writer,
+            webhook,
+        } = fire;
         let id = schedule_id.to_string();
-        let mut tx = self.begin().await?;
-        let schedule = live_schedule_in(&mut tx, &id).await?;
-        if writer == Writer::Agent {
-            check_agent_owned(&schedule)?;
-        }
-        // An agent's schedule never runs, by the clock or by "run now", before a person approves it.
-        if schedule.approval_state == ApprovalState::Pending {
-            return Err(crate::error::ScheduleGuard::ApprovalPending.into());
-        }
+        let schedule = fireable_in(&mut tx, &id, writer).await?;
         let draft = &schedule.draft;
-        if webhook.is_some() {
+        // Everything below starts an agent on a prompt, which a command does not have: that is
+        // [`Store::fire_command`]'s to start.
+        if draft.command().is_some() {
+            return Err(StoreError::Invalid(
+                "the schedule runs a command, which this cannot start".to_owned(),
+            ));
+        }
+        if waiting.is_some() {
+            // Not `enabled`: a `once` schedule turned itself off when it was queued.
+            check_trigger_kept(&schedule, trigger)?;
+        } else if webhook.is_some() {
             if draft.spec != ScheduleSpec::Webhook {
                 return Err(StoreError::Invalid(
                     "the schedule is not a webhook schedule".to_owned(),
@@ -729,23 +846,25 @@ impl Store {
         let turn_id = turn.id.to_string();
         let checkout_id = checkout.as_ref().map(|(id, _)| id.to_string());
         let checkout_path = checkout.as_ref().map(|(_, path)| path.as_str());
-        let run = insert_run_in(
-            &mut tx,
-            RunInsert {
-                schedule_id: &id,
-                trigger,
-                status: ScheduleRunStatus::from_turn(turn.status),
-                chat_id: Some(&chat_id),
-                turn_id: Some(&turn_id),
-                checkout_id: checkout_id.as_deref(),
-                checkout_path,
-                scheduled_for,
-                outcome: None,
-                resume_of: None,
-                now,
-            },
-        )
-        .await?;
+        let row = RunInsert {
+            id: None,
+            schedule_id: &id,
+            trigger,
+            status: ScheduleRunStatus::from_turn(turn.status),
+            chat_id: Some(&chat_id),
+            turn_id: Some(&turn_id),
+            checkout_id: checkout_id.as_deref(),
+            checkout_path,
+            scheduled_for,
+            outcome: None,
+            resume_of: None,
+            command: None,
+            now,
+        };
+        let run = match waiting {
+            Some(run_id) => fill_waiting_in(&mut tx, run_id, &row).await?,
+            None => insert_run_in(&mut tx, row).await?,
+        };
 
         if let Some(delivery) = webhook.as_ref().and_then(|w| w.delivery) {
             let record = DeliveryInsert {
@@ -756,8 +875,10 @@ impl Store {
             insert_delivery_in(&mut tx, &id, delivery, record, now).await?;
         }
 
-        let after = (trigger != ScheduleRunTrigger::RunNow).then(|| now.max(scheduled_for));
-        advance_in(&mut tx, &schedule, now, true, after).await?;
+        if waiting.is_none() {
+            let after = (trigger != ScheduleRunTrigger::RunNow).then(|| now.max(scheduled_for));
+            advance_in(&mut tx, &schedule, now, true, after).await?;
+        }
         let changes = [
             record_change(&mut tx, Change::ScheduleChanged(schedule.id), now).await?,
             record_change(&mut tx, Change::ScheduleRunChanged(schedule.id), now).await?,
@@ -923,6 +1044,7 @@ impl Store {
         let continuation = insert_run_in(
             &mut tx,
             RunInsert {
+                id: None,
                 schedule_id: &schedule_id,
                 trigger: ScheduleRunTrigger::Resume,
                 status: ScheduleRunStatus::from_turn(turn.status),
@@ -933,6 +1055,7 @@ impl Store {
                 scheduled_for: at,
                 outcome: None,
                 resume_of: Some(&id),
+                command: None,
                 now,
             },
         )
@@ -962,6 +1085,7 @@ impl Store {
         let run = insert_run_in(
             &mut tx,
             RunInsert {
+                id: None,
                 schedule_id: &id,
                 trigger: ScheduleRunTrigger::Schedule,
                 status: ScheduleRunStatus::Skipped,
@@ -972,6 +1096,7 @@ impl Store {
                 scheduled_for,
                 outcome: Some(reason),
                 resume_of: None,
+                command: None,
                 now,
             },
         )
@@ -989,7 +1114,8 @@ impl Store {
     /// D10: a `RUNNING` run has run past its schedule's timeout. Writes "timed out after N
     /// minutes" as its outcome, then asks its chat's turn to stop; the runner kills the agent and
     /// settles the turn `CANCELLED`, and the run settles `FAILED` with that line (see
-    /// `settle_run_in`). Returns the run, or `None` when it is not `RUNNING` or was already timed
+    /// `settle_run_in`). A command run has no chat: its caller stops the process and settles it.
+    /// Returns the run, or `None` when it is not `RUNNING` or was already timed
     /// out.
     pub async fn time_out_schedule_run(
         &self,
@@ -1172,7 +1298,40 @@ impl Store {
             .collect()
     }
 
-    /// The schedule's run that is still going (`QUEUED` or `RUNNING`), newest first if somehow
+    /// The runs of `last`'s schedule that ended around or after `last`, its newest run, was made:
+    /// what became of them is not in `last`. Latest end first, without the skipped and cancelled.
+    pub async fn overtaken_schedule_runs(
+        &self,
+        last: &ScheduleRun,
+        limit: u32,
+    ) -> Result<Vec<ScheduleRun>, StoreError> {
+        // A run made as this one ended may be told of in the same change.
+        const SLACK_MS: i64 = 60_000;
+        let schedule = last.schedule_id.to_string();
+        let id = last.id.to_string();
+        let since = last.created_at.0 - SLACK_MS;
+        let mut conn = self.pool.acquire().await?;
+        let ids = sqlx::query_scalar!(
+            r#"SELECT id AS "id!" FROM schedule_runs
+               WHERE schedule_id = ?1 AND id <> ?2 AND finished_at >= ?3
+                 AND status IN ('COMPLETED', 'FAILED', 'INTERRUPTED', 'USAGE_LIMITED')
+               ORDER BY finished_at DESC, id DESC
+               LIMIT ?4"#,
+            schedule,
+            id,
+            since,
+            limit,
+        )
+        .fetch_all(&mut *conn)
+        .await?;
+        let mut runs = Vec::with_capacity(ids.len());
+        for id in ids {
+            runs.extend(get_run_in(&mut conn, &id).await?);
+        }
+        Ok(runs)
+    }
+
+    /// The schedule's run that is still going (`QUEUED`, `RUNNING` or `WAITING`), newest first if somehow
     /// several (a run-now overlaps on purpose). The overlap check of D9.
     pub async fn open_schedule_run(
         &self,

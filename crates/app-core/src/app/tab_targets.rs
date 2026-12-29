@@ -45,6 +45,11 @@ pub enum TabTarget {
     Schedule {
         schedule_id: String,
     },
+    /// A command run of a schedule.
+    ScheduleRun {
+        schedule_id: String,
+        run_id: String,
+    },
     /// A loop or a chain of the Loops view, by its stack id.
     Loop {
         stack_id: String,
@@ -120,6 +125,13 @@ impl Intent {
             }
             Self::OpenSchedule { schedule_id } => TabTarget::Schedule {
                 schedule_id: schedule_id.clone(),
+            },
+            Self::OpenScheduleRun {
+                schedule_id,
+                run_id,
+            } => TabTarget::ScheduleRun {
+                schedule_id: schedule_id.clone(),
+                run_id: run_id.clone(),
             },
             Self::OpenProject { project_id } => TabTarget::Project {
                 project_id: project_id.clone(),
@@ -224,6 +236,20 @@ impl App {
             TabTarget::Schedule { schedule_id } => {
                 let id: ScheduleId = parse(schedule_id)?;
                 Place::on(vec![Route::Scheduled, Route::Schedule(id)])
+            }
+            TabTarget::ScheduleRun {
+                schedule_id,
+                run_id,
+            } => {
+                let schedule_id: ScheduleId = parse(schedule_id)?;
+                Place::on(vec![
+                    Route::Scheduled,
+                    Route::Schedule(schedule_id),
+                    Route::ScheduleRun {
+                        schedule_id,
+                        run_id: parse(run_id)?,
+                    },
+                ])
             }
             TabTarget::Loop { stack_id } => {
                 let key = StackKey::parse(stack_id).filter(|key| self.loops.stack_exists(*key))?;

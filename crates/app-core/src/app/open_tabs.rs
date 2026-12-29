@@ -268,7 +268,10 @@ impl App {
                 _ => Subject::Page(Route::Chats),
             },
             Route::LoopDetail(key) => Subject::Loop(key),
-            Route::Schedule(id) => Subject::Schedule(id),
+            Route::Schedule(id)
+            | Route::ScheduleRun {
+                schedule_id: id, ..
+            } => Subject::Schedule(id),
             Route::Browser(id) => Subject::Browser(id),
             route => Subject::Page(route),
         }
@@ -344,6 +347,7 @@ impl App {
                 let item = self.scheduled.item(*id)?;
                 Some(match item.last_run.as_ref().map(|run| run.status) {
                     Some(ScheduleRunStatus::Queued | ScheduleRunStatus::Running) => Live::Running,
+                    Some(ScheduleRunStatus::Waiting) => Live::NeedsYou,
                     Some(ScheduleRunStatus::Failed | ScheduleRunStatus::Interrupted) => {
                         Live::Failed
                     }

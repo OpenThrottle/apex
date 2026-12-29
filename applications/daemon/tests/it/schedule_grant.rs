@@ -24,6 +24,15 @@ const FAST: Timing = Timing {
 /// The recorded command, replaced by each run's own.
 const RECORDED: &str = "echo hello > out.txt";
 
+/// The chat and turn a prompt schedule's run started.
+fn chat_turn(started: ot_client::ScheduleRunStarted) -> anyhow::Result<(ChatId, ChatTurnId)> {
+    let (chat, turn) = started
+        .chat
+        .zip(started.turn)
+        .ok_or_else(|| anyhow::anyhow!("the run started no chat turn"))?;
+    Ok((chat.id, turn.id))
+}
+
 struct Rig {
     dir: tempfile::TempDir,
     _otd: Daemon,
@@ -180,7 +189,7 @@ impl Rig {
     async fn run_now(&self, command: &str) -> anyhow::Result<(ChatId, ChatTurnId)> {
         script_run(self.dir.path(), command)?;
         let started = self.client.scheduling_run_now(self.schedule).await?;
-        Ok((started.chat.id, started.turn.id))
+        chat_turn(started)
     }
 
     fn answers(&self) -> Vec<serde_json::Value> {
@@ -402,6 +411,7 @@ async fn the_choice_is_refused_withheld_or_disabled_when_it_cannot_apply() -> an
             "and the last three commits".to_owned(),
             None,
             Some(TurnSettings {
+                command_run_id: None,
                 subject: None,
                 model: None,
                 effort: None,
@@ -560,7 +570,7 @@ async fn real_run(driver: &str, model: &str, asks: bool) -> anyhow::Result<()> {
     }))?;
     let schedule = client.scheduling_create(schedule).await?.schedule.id;
     let started = client.scheduling_run_now(schedule).await?;
-    let (chat, turn) = (started.chat.id, started.turn.id);
+    let (chat, turn) = chat_turn(started)?;
 
     let deadline = tokio::time::Instant::now() + Duration::from_secs(600);
     let done = loop {
@@ -798,7 +808,7 @@ async fn real_grant_run(driver: &str, model: &str) -> anyhow::Result<()> {
     // 1 and 2. The first run asks; the card offers the schedule choice and picking it lets the
     // command run.
     let started = client.scheduling_run_now(schedule).await?;
-    let (chat, turn) = (started.chat.id, started.turn.id);
+    let (chat, turn) = chat_turn(started)?;
     let mut granted = None;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(600);
     let first = loop {
@@ -876,7 +886,7 @@ async fn real_grant_run(driver: &str, model: &str) -> anyhow::Result<()> {
     // 3 and 8. The next run's request is answered by the schedule: no card.
     std::fs::remove_file(work.join("granted.txt"))?;
     let started = client.scheduling_run_now(schedule).await?;
-    let (chat2, turn2) = (started.chat.id, started.turn.id);
+    let (chat2, turn2) = chat_turn(started)?;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(600);
     let second = loop {
         if let Some(found) = client

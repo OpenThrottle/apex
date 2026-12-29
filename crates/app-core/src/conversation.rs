@@ -3613,6 +3613,7 @@ impl ConversationScreen {
                     prompt: turn.prompt.clone(),
                     driver: None,
                     settings: TurnSettings {
+                        command_run_id: None,
                         // A retry keeps what the turn was about.
                         subject: turn.subject,
                         model: turn.model.clone(),
@@ -4382,6 +4383,7 @@ impl ConversationScreen {
                     prompt: usage_limit::resume_prompt().to_owned(),
                     driver: None,
                     settings: TurnSettings {
+                        command_run_id: None,
                         subject: turn.subject,
                         model: turn.model.clone(),
                         effort: turn.effort.clone(),
@@ -7549,6 +7551,7 @@ pub(crate) mod tests {
                 prompt: "second".to_owned(),
                 driver: None,
                 settings: TurnSettings {
+                    command_run_id: None,
                     subject: None,
                     model: Some("opus".to_owned()),
                     effort: Some("high".to_owned()),

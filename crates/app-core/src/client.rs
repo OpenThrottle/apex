@@ -36,8 +36,8 @@ use ot_client::domain::{
     OutputChunk, PermissionChoice, Plan, PlanId, PlanIssueLink, PlanMessage, PlanPatch, PlanRun,
     PlanSort, ProjectId, ProjectPatch, QuestionAnswers, QuestionAttachments, Repository,
     RepositoryId, RepositoryPatch, RepositoryRule, RepositoryRuleId, RuleSpec, RunId, RunStatus,
-    ScheduleDraft, ScheduleId, ScheduleRun, ScheduleSpec, SearchResults, Task, TaskId, TaskPatch,
-    TurnEdit, UsageRange, WorkStatus,
+    ScheduleDraft, ScheduleId, ScheduleRun, ScheduleRunId, ScheduleSpec, SearchResults, Task,
+    TaskId, TaskPatch, TurnEdit, UsageRange, WorkStatus,
 };
 use ot_client::domain::{ArtifactId, ArtifactKind, WorkArtifact};
 use ot_client::domain::{
@@ -230,6 +230,9 @@ pub type ModelFetchStream = mpsc::UnboundedReceiver<ModelFetchEvent>;
 pub type ChatListStream = mpsc::UnboundedReceiver<ChatListItem>;
 /// The schedules list's live changes. The channel closing means the stream ended.
 pub type ScheduleListStream = mpsc::UnboundedReceiver<ScheduleListChanged>;
+/// A command run's log as it is written (`commandRuns.subscribeLog`). The channel closing without
+/// a [`CommandLogEvent::Ended`](ot_client::CommandLogEvent::Ended) means the stream was cut.
+pub type RunLogStream = mpsc::UnboundedReceiver<ot_client::CommandLogEvent>;
 /// Project and repository changes, as they arrive; ends like [`StatusStream`].
 pub type EntityStream = mpsc::UnboundedReceiver<EntityChanged>;
 
@@ -1736,7 +1739,12 @@ pub trait AppClient: Send + Sync + 'static {
         track: Option<String>,
     ) -> impl Future<Output = Fallible<ot_client::UpdateStatus>> + Send;
     /// Install the downloaded update (`updates.apply`).
-    fn updates_apply(&self) -> impl Future<Output = Fallible<ot_client::UpdateStatus>> + Send;
+    ///
+    /// `now` stops the commands it would wait for.
+    fn updates_apply(
+        &self,
+        now: bool,
+    ) -> impl Future<Output = Fallible<ot_client::UpdateStatus>> + Send;
     /// Follow the updater (`updates.subscribe`): the status now, then on every change.
     fn subscribe_updates(&self) -> impl Future<Output = Fallible<UpdatesStream>> + Send;
     /// Follow the machine's readings (`host.subscribe`).
@@ -2508,6 +2516,57 @@ pub trait AppClient: Send + Sync + 'static {
     ) -> impl Future<Output = Fallible<Vec<AllowedCommandGrant>>> + Send;
     /// Follow the schedules list (`scheduling.subscribeList`).
     fn subscribe_schedule_list(&self) -> impl Future<Output = Fallible<ScheduleListStream>> + Send;
+
+    // ----- a schedule's command runs (plan 735b50a9) -----
+
+    /// One command run with its steps, questions and threads (`commandRuns.get`).
+    fn command_run(
+        &self,
+        run_id: ScheduleRunId,
+    ) -> impl Future<Output = Fallible<ot_client::CommandRunDetail>> + Send;
+    /// What started it (`commandRuns.event`).
+    fn command_run_event(
+        &self,
+        run_id: ScheduleRunId,
+    ) -> impl Future<Output = Fallible<ot_client::CommandRunEvent>> + Send;
+    fn command_step_output(
+        &self,
+        run_id: ScheduleRunId,
+        name: String,
+    ) -> impl Future<Output = Fallible<ot_client::CommandStepOutput>> + Send;
+    /// The page of its log that ends at the offset `before`.
+    fn command_run_log(
+        &self,
+        run_id: ScheduleRunId,
+        before: u64,
+    ) -> impl Future<Output = Fallible<ot_client::CommandLogPage>> + Send;
+    /// Follow its log from the offset `from`, or from its last page.
+    fn follow_command_run_log(
+        &self,
+        run_id: ScheduleRunId,
+        from: Option<u64>,
+    ) -> impl Future<Output = Fallible<RunLogStream>> + Send;
+    fn cancel_schedule_run(
+        &self,
+        run_id: ScheduleRunId,
+    ) -> impl Future<Output = Fallible<ScheduleRun>> + Send;
+    fn resume_command_run(
+        &self,
+        run_id: ScheduleRunId,
+    ) -> impl Future<Output = Fallible<ScheduleRun>> + Send;
+    /// Start a run over: answers with the new run.
+    fn start_command_run_over(
+        &self,
+        run_id: ScheduleRunId,
+    ) -> impl Future<Output = Fallible<ScheduleRun>> + Send;
+    /// Answer a run's question with one of its choices (`commandRuns.answer`).
+    fn answer_command_question(
+        &self,
+        run_id: ScheduleRunId,
+        name: String,
+        choice: String,
+        note: Option<String>,
+    ) -> impl Future<Output = Fallible<()>> + Send;
 
     // ----- webhook schedules (plan 01a2a1b8) -----
 
@@ -5220,8 +5279,10 @@ impl AppClient for ot_client::Client {
             .map_err(failure)
     }
 
-    async fn updates_apply(&self) -> Fallible<ot_client::UpdateStatus> {
-        OtApiClient::updates_apply(self).await.map_err(failure)
+    async fn updates_apply(&self, now: bool) -> Fallible<ot_client::UpdateStatus> {
+        OtApiClient::updates_apply(self, Some(now))
+            .await
+            .map_err(failure)
     }
 
     async fn subscribe_host(&self) -> Fallible<HostStream> {
@@ -5754,7 +5815,7 @@ impl AppClient for ot_client::Client {
     }
 
     async fn chat_create(&self, title: Option<String>, targets: Vec<CheckoutId>) -> Fallible<Chat> {
-        OtApiClient::chat_create(self, title, None, None, None, None, Some(targets))
+        OtApiClient::chat_create(self, title, None, None, None, None, Some(targets), None)
             .await
             .map_err(failure)
     }
@@ -6544,6 +6605,84 @@ impl AppClient for ot_client::Client {
     ) -> Fallible<ot_client::WebhookTestResult> {
         OtApiClient::scheduling_test_delivery(self, schedule_id, headers, payload)
             .await
+            .map_err(failure)
+    }
+
+    async fn command_run(&self, run_id: ScheduleRunId) -> Fallible<ot_client::CommandRunDetail> {
+        self.command_runs_get(run_id).await.map_err(failure)
+    }
+
+    async fn command_run_event(
+        &self,
+        run_id: ScheduleRunId,
+    ) -> Fallible<ot_client::CommandRunEvent> {
+        self.command_runs_event(run_id).await.map_err(failure)
+    }
+
+    async fn command_step_output(
+        &self,
+        run_id: ScheduleRunId,
+        name: String,
+    ) -> Fallible<ot_client::CommandStepOutput> {
+        self.command_runs_step_output(run_id, name)
+            .await
+            .map_err(failure)
+    }
+
+    async fn command_run_log(
+        &self,
+        run_id: ScheduleRunId,
+        before: u64,
+    ) -> Fallible<ot_client::CommandLogPage> {
+        self.command_runs_log(run_id, Some(before), None)
+            .await
+            .map_err(failure)
+    }
+
+    async fn follow_command_run_log(
+        &self,
+        run_id: ScheduleRunId,
+        from: Option<u64>,
+    ) -> Fallible<RunLogStream> {
+        let mut events = self
+            .command_runs_subscribe_log(run_id, from)
+            .await
+            .map_err(failure)?;
+        let (tx, rx) = mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            while let Some(Ok(event)) = events.next().await {
+                if tx.send(event).is_err() {
+                    break;
+                }
+            }
+        });
+        Ok(rx)
+    }
+
+    async fn cancel_schedule_run(&self, run_id: ScheduleRunId) -> Fallible<ScheduleRun> {
+        self.scheduling_cancel_run(run_id).await.map_err(failure)
+    }
+
+    async fn resume_command_run(&self, run_id: ScheduleRunId) -> Fallible<ScheduleRun> {
+        self.scheduling_resume_run(run_id).await.map_err(failure)
+    }
+
+    async fn start_command_run_over(&self, run_id: ScheduleRunId) -> Fallible<ScheduleRun> {
+        self.scheduling_start_run_over(run_id)
+            .await
+            .map_err(failure)
+    }
+
+    async fn answer_command_question(
+        &self,
+        run_id: ScheduleRunId,
+        name: String,
+        choice: String,
+        note: Option<String>,
+    ) -> Fallible<()> {
+        self.command_runs_answer(run_id, name, choice, note, None)
+            .await
+            .map(|_| ())
             .map_err(failure)
     }
 

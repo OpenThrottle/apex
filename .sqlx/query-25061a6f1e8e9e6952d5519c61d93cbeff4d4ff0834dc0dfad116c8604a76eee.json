@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO schedule_run_open_steps (run_id, name, started_at) VALUES (?1, ?2, ?3)\n             ON CONFLICT (run_id, name) DO UPDATE SET started_at = excluded.started_at",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "25061a6f1e8e9e6952d5519c61d93cbeff4d4ff0834dc0dfad116c8604a76eee"
+}

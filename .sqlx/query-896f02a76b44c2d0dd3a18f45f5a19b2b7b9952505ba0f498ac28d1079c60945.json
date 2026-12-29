@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT EXISTS (\n                   SELECT 1 FROM schedule_runs r\n                   WHERE r.id = ?1 AND r.status = 'WAITING'\n                     AND NOT EXISTS (SELECT 1 FROM schedule_run_open_steps o WHERE o.run_id = r.id)\n                     AND NOT EXISTS (SELECT 1 FROM schedule_run_steps s\n                                     WHERE s.run_id = r.id AND s.finished_at > r.waiting_since)\n                     AND NOT EXISTS (SELECT 1 FROM schedule_run_step_failures f\n                                     WHERE f.run_id = r.id AND f.failed_at > r.waiting_since)\n               ) AS \"only!: bool\"",
+  "describe": {
+    "columns": [
+      {
+        "name": "only!: bool",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "896f02a76b44c2d0dd3a18f45f5a19b2b7b9952505ba0f498ac28d1079c60945"
+}

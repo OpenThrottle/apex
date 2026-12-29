@@ -288,7 +288,7 @@ fn random<const N: usize>() -> Result<[u8; N], String> {
     Ok(bytes)
 }
 
-fn token_ref(schedule_id: ScheduleId) -> String {
+pub(crate) fn token_ref(schedule_id: ScheduleId) -> String {
     format!("webhook/{schedule_id}/token")
 }
 

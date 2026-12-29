@@ -533,6 +533,7 @@ fn chat_item(id: ChatId, pr_url: Option<&str>) -> ChatListItem {
     ChatListItem {
         detail: Default::default(),
         chat: Chat {
+            command_run_id: None,
             id,
             title: "Fix it".to_owned(),
             title_set_by_user: false,

@@ -1,10 +1,12 @@
-//! The Needs-you panel of the threads list (OT plan "threads UX round"): one thread that waits on
-//! the user at a time, with its pending question or permission request, so it can be answered
-//! without opening the thread.
+//! The Needs-you panel of the threads list (OT plan "threads UX round"): one thing that waits on
+//! the user at a time, so it can be answered where it is shown. It is a thread with its pending
+//! question or permission request, or a question a command run asks (`ot ask`, plan 735b50a9).
 //!
-//! Which threads need the user is the list's own knowledge: the loaded rows whose
-//! [`ChatAttention`] says a turn waits on a question or a tool prompt, oldest first (the longest
-//! wait leads, and the order does not move while the list is re-sorted). What the request says
+//! What needs the user is [`candidates`], and the panel's count, the sidebar's Threads row and the
+//! tray all count that one list, so they cannot disagree: every thread [`needs_user`] says, whether
+//! the list's filters show it or not, and every open run question, the longest wait first (the
+//! order does not move while the list is re-sorted). A run's question arrives whole with the
+//! schedules list and is answered through it ([`crate::run_question`]). What a thread's request says
 //! is not on a row (a row has one line), so the panel reads the thread's newest turn with
 //! `chat.turns` (a window of one) and finds the request its events leave unanswered. Nothing new
 //! is asked of the daemon.
@@ -31,11 +33,12 @@ use std::collections::{HashMap, HashSet};
 
 use ot_client::domain::{
     ChatActivity, ChatAgentEvent, ChatAttention, ChatEvent, ChatId, ChatListItem, ChatTurnId,
-    PermissionChoice, Question, QuestionAnswers, QuestionAttachments, TurnStatus,
+    PermissionChoice, Question, QuestionAnswers, QuestionAttachments, ScheduleRunId, TurnStatus,
 };
 use ot_client::{ChatTurnsPage, PushConfirmation, RepositoryGrantOffer, ScheduleGrantOffer};
 use serde_json::Value;
 
+use crate::chat_list::{ChatRowState, row_state};
 use crate::common::OFFLINE_REASON;
 use crate::conversation::{
     PermissionCardView, QuestionCardView, REPOSITORY_KEY, SCHEDULE_KEY, asks_to_push, option_key,
@@ -43,9 +46,10 @@ use crate::conversation::{
     schedule_default_scope,
 };
 use crate::effect::Effect;
+use crate::run_question::{self, CommandQuestionView, OpenRunQuestion, needs_you_label};
 use crate::stepper::StepDirection;
 
-/// The key that steps to the next thread that needs you.
+/// The key that steps to the next one that needs you.
 pub const NEXT_KEY: &str = "N";
 
 /// What a panel with nothing to answer says it is for.
@@ -54,7 +58,7 @@ const TITLE: &str = "Needs you";
 /// What the panel can do, from the model's side: events its owner (the list) forwards.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
-    /// Show the previous or next thread that needs you; it wraps.
+    /// Show the previous or next one that needs you; it wraps.
     Step(StepDirection),
     /// The newest turn of `chat_id` arrived; `token` echoes [`Effect::LoadNeedsYou`].
     Loaded {
@@ -171,54 +175,116 @@ struct Entry {
     load: Load,
 }
 
-/// The panel's model: which thread it shows and what it knows of each candidate's request.
+/// One thing that needs the user.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Candidate<'a> {
+    Thread(&'a ChatListItem),
+    Question(&'a OpenRunQuestion),
+}
+
+/// Names a [`Candidate`] across changes.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Key {
+    Thread(ChatId),
+    Question(ScheduleRunId, String),
+}
+
+impl<'a> Candidate<'a> {
+    fn key(&self) -> Key {
+        match self {
+            Self::Thread(item) => Key::Thread(item.chat.id),
+            Self::Question(q) => Key::Question(q.run_id(), q.name().to_owned()),
+        }
+    }
+
+    /// Since when it waits, in Unix milliseconds.
+    const fn since(&self) -> i64 {
+        match self {
+            Self::Thread(item) => item.chat.updated_at.0,
+            Self::Question(q) => q.question.asked_at.0,
+        }
+    }
+
+    const fn thread(&self) -> Option<&'a ChatListItem> {
+        match self {
+            Self::Thread(item) => Some(item),
+            Self::Question(_) => None,
+        }
+    }
+}
+
+/// Whether a thread needs the user: a request is open, or its last turn failed and has not been
+/// looked at. One put to rest does not.
+pub(crate) fn needs_user(item: &ChatListItem) -> bool {
+    let chat = &item.chat;
+    chat.deleted_at.is_none()
+        && chat.settled_at.is_none()
+        && chat.snoozed_at.is_none()
+        && row_state(item) == ChatRowState::NeedsYou
+}
+
+/// The panel's model: what it shows and what it knows of each thread's request.
 #[derive(Debug, Default)]
 pub(crate) struct NeedsYou {
-    current: Option<ChatId>,
-    /// Where the shown thread sat in the order, so a thread that leaves is followed by the one
+    current: Option<Key>,
+    /// Where the shown one sat in the order, so a thread that leaves is followed by the one
     /// that took its place.
     position: usize,
     entries: HashMap<ChatId, Entry>,
     token: u64,
 }
 
-/// The threads that need the user among `rows`, longest wait first.
-pub(crate) fn candidates(rows: &[ChatListItem]) -> Vec<&ChatListItem> {
-    let mut found: Vec<&ChatListItem> = rows
+/// Everything that needs the user, longest wait first: the threads among `rows` (the list's,
+/// which are the freshest), those of `live` the list does not hold (its filters leave them out),
+/// and the runs' `questions`. `resting`: put to rest here, before the daemon heard of it.
+pub(crate) fn candidates<'a>(
+    rows: &'a [ChatListItem],
+    live: &'a [ChatListItem],
+    resting: &[ChatId],
+    questions: &'a [OpenRunQuestion],
+) -> Vec<Candidate<'a>> {
+    let listed: HashSet<ChatId> = rows.iter().map(|item| item.chat.id).collect();
+    let mut found: Vec<Candidate<'a>> = rows
         .iter()
-        .filter(|item| item.chat.archived_at.is_none() && item.attention.is_waiting())
+        .chain(live.iter().filter(|item| !listed.contains(&item.chat.id)))
+        .filter(|item| needs_user(item) && !resting.contains(&item.chat.id))
+        .map(Candidate::Thread)
+        .chain(questions.iter().map(Candidate::Question))
         .collect();
-    found.sort_by_key(|item| (item.chat.updated_at.0, item.chat.id));
+    found.sort_by_key(|candidate| (candidate.since(), candidate.key()));
     found
 }
 
+fn find<'a>(candidates: &[Candidate<'a>], id: ChatId) -> Option<&'a ChatListItem> {
+    candidates
+        .iter()
+        .filter_map(Candidate::thread)
+        .find(|item| item.chat.id == id)
+}
+
 impl NeedsYou {
-    /// Settle which thread is shown after anything changed, forget what is no longer a
-    /// candidate or changed under the read, and ask for the request of the one shown.
-    pub(crate) fn sync(&mut self, candidates: &[&ChatListItem], online: bool) -> Vec<Effect> {
-        let ids: Vec<ChatId> = candidates.iter().map(|item| item.chat.id).collect();
+    /// Settle what is shown after anything changed, forget what is no longer a candidate or
+    /// changed under the read, and ask for the request of the thread shown.
+    pub(crate) fn sync(&mut self, candidates: &[Candidate<'_>], online: bool) -> Vec<Effect> {
         self.entries.retain(|id, entry| {
-            candidates
-                .iter()
-                .find(|item| item.chat.id == *id)
-                .is_some_and(|item| entry.signature == Signature::of(item))
+            find(candidates, *id).is_some_and(|item| entry.signature == Signature::of(item))
         });
-        self.current = self.shown(&ids);
-        if let Some(index) = self
-            .current
-            .and_then(|id| ids.iter().position(|i| *i == id))
-        {
-            self.position = index;
+        let shown = self.shown(candidates);
+        self.current = shown.map(|at| candidates[at].key());
+        if let Some(at) = shown {
+            self.position = at;
         }
-        let Some(chat_id) = self.current.filter(|_| online) else {
+        let Some(item) = shown
+            .filter(|_| online)
+            .and_then(|at| candidates[at].thread())
+        else {
             return Vec::new();
         };
-        if self.entries.contains_key(&chat_id) {
+        let chat_id = item.chat.id;
+        // A thread whose turn failed asks nothing: there is no request to read.
+        if !item.attention.is_waiting() || self.entries.contains_key(&chat_id) {
             return Vec::new();
         }
-        let Some(item) = candidates.iter().find(|item| item.chat.id == chat_id) else {
-            return Vec::new();
-        };
         self.token += 1;
         self.entries.insert(
             chat_id,
@@ -233,13 +299,18 @@ impl NeedsYou {
         }]
     }
 
-    /// The thread to show: the one shown while it still needs the user, else the one that took
-    /// its place in the order.
-    fn shown(&self, ids: &[ChatId]) -> Option<ChatId> {
-        self.current.filter(|id| ids.contains(id)).or_else(|| {
-            ids.get(self.position.min(ids.len().saturating_sub(1)))
-                .copied()
-        })
+    /// Where the one to show is: the one shown while it still needs the user, else the one that
+    /// took its place in the order.
+    fn shown(&self, candidates: &[Candidate<'_>]) -> Option<usize> {
+        self.current
+            .as_ref()
+            .and_then(|key| candidates.iter().position(|c| c.key() == *key))
+            .or_else(|| {
+                candidates
+                    .len()
+                    .checked_sub(1)
+                    .map(|last| self.position.min(last))
+            })
     }
 
     /// A chat was published again: a request sent from here is no longer in flight to the thread's
@@ -258,7 +329,7 @@ impl NeedsYou {
     pub(crate) fn event(
         &mut self,
         event: Event,
-        candidates: &[&ChatListItem],
+        candidates: &[Candidate<'_>],
         online: bool,
     ) -> Vec<Effect> {
         match event {
@@ -278,9 +349,8 @@ impl NeedsYou {
                     let pending = pending_of(&page);
                     // In a thread a schedule made, a shell prompt may be allowed on every run: the
                     // daemon says whether this turn is the schedule's own.
-                    let scheduled = candidates
-                        .iter()
-                        .any(|item| item.chat.id == chat_id && item.chat.schedule_id.is_some());
+                    let scheduled =
+                        find(candidates, chat_id).is_some_and(|i| i.chat.schedule_id.is_some());
                     if let (
                         true,
                         Some(turn_id),
@@ -501,7 +571,15 @@ impl NeedsYou {
         online: bool,
         build: impl FnOnce(ChatId, &Pending, &Request) -> Option<Effect>,
     ) -> Vec<Effect> {
-        let Some(chat_id) = self.current.filter(|_| online) else {
+        let Some(chat_id) = self
+            .current
+            .as_ref()
+            .filter(|_| online)
+            .and_then(|key| match key {
+                Key::Thread(id) => Some(*id),
+                Key::Question(..) => None,
+            })
+        else {
             return Vec::new();
         };
         let Some(Entry {
@@ -521,36 +599,48 @@ impl NeedsYou {
         vec![effect]
     }
 
-    fn step(&mut self, candidates: &[&ChatListItem], direction: StepDirection) {
+    fn step(&mut self, candidates: &[Candidate<'_>], direction: StepDirection) {
         let count = candidates.len();
         if count < 2 {
             return;
         }
-        let at = self
-            .current
-            .and_then(|id| candidates.iter().position(|item| item.chat.id == id))
-            .unwrap_or(0);
+        let at = self.shown(candidates).unwrap_or(0);
         let to = match direction {
             StepDirection::Next => (at + 1) % count,
             StepDirection::Previous => (at + count - 1) % count,
         };
-        self.current = Some(candidates[to].chat.id);
+        self.current = Some(candidates[to].key());
         self.position = to;
     }
 
     /// The panel as drawn, or `None` when nothing needs the user.
     pub(crate) fn view(
         &self,
-        candidates: &[&ChatListItem],
+        candidates: &[Candidate<'_>],
         agent_names: &HashMap<String, String>,
         now_ms: i64,
         online: bool,
     ) -> Option<NeedsYouView> {
-        let ids: Vec<ChatId> = candidates.iter().map(|item| item.chat.id).collect();
-        let shown = self.shown(&ids)?;
-        let at = ids.iter().position(|id| *id == shown)?;
-        let item = candidates[at];
-        let count = u32::try_from(candidates.len()).unwrap_or(u32::MAX);
+        let at = self.shown(candidates)?;
+        let count = candidates.len();
+        let mut view = match candidates[at] {
+            Candidate::Thread(item) => self.thread_view(item, agent_names, now_ms, online),
+            Candidate::Question(question) => question_view(question, now_ms, online),
+        };
+        view.count = u32::try_from(count).unwrap_or(u32::MAX);
+        view.position = format!("{} of {count}", at + 1);
+        view.can_step = count > 1;
+        view.badge_label = needs_you_label(count);
+        Some(view)
+    }
+
+    fn thread_view(
+        &self,
+        item: &ChatListItem,
+        agent_names: &HashMap<String, String>,
+        now_ms: i64,
+        online: bool,
+    ) -> NeedsYouView {
         let (project, branch) = item
             .detail
             .place
@@ -569,6 +659,13 @@ impl NeedsYou {
             Some(Load::Ready(_) | Load::Failed)
         );
         let (request, reply) = match pending {
+            _ if !item.attention.is_waiting() => (
+                NeedsYouRequestView::OpenToAnswer {
+                    text: row_line(item),
+                    reason: "Its last turn did not finish. Open the thread to see why.".to_owned(),
+                },
+                None,
+            ),
             Some(pending) => request_view(pending, now_ms, online),
             None if loading => (NeedsYouRequestView::Loading, None),
             None => (
@@ -579,19 +676,7 @@ impl NeedsYou {
                 None,
             ),
         };
-        Some(NeedsYouView {
-            title: TITLE.to_owned(),
-            count,
-            position: format!("{} of {count}", at + 1),
-            can_step: count > 1,
-            previous_label: "Previous thread that needs you".to_owned(),
-            next_label: "Next thread that needs you".to_owned(),
-            next_key: NEXT_KEY.to_owned(),
-            badge_label: if count == 1 {
-                "1 needs you".to_owned()
-            } else {
-                format!("{count} need you")
-            },
+        NeedsYouView {
             chat_id: item.chat.id.to_string(),
             parent_chat_id: item.chat.parent_chat_id.map(|id| id.to_string()),
             thread_title: if item.chat.title.trim().is_empty() {
@@ -602,11 +687,58 @@ impl NeedsYou {
             project,
             agent,
             branch,
-            request,
             before: pending.and_then(|p| p.before.clone()),
             reply,
-            open_label: "Open thread".to_owned(),
-        })
+            ..NeedsYouView::of(request, "Open thread")
+        }
+    }
+}
+
+/// A run's question as the panel shows it: the schedule's name over the question and its choices.
+fn question_view(question: &OpenRunQuestion, now_ms: i64, online: bool) -> NeedsYouView {
+    let view = run_question::view(
+        &question.question,
+        &question.schedule_name,
+        true,
+        question.sending,
+        online,
+        now_ms,
+    );
+    NeedsYouView {
+        run: Some(NeedsYouRunView {
+            schedule_id: question.schedule_id.to_string(),
+            run_id: question.run_id().to_string(),
+        }),
+        thread_title: question.schedule_name.clone(),
+        agent: "Scheduled command".to_owned(),
+        ..NeedsYouView::of(NeedsYouRequestView::RunQuestion { view }, "Open run")
+    }
+}
+
+impl NeedsYouView {
+    /// A panel around `request`, for its caller to say whose it is and where it sits.
+    fn of(request: NeedsYouRequestView, open_label: &str) -> Self {
+        Self {
+            title: TITLE.to_owned(),
+            count: 0,
+            position: String::new(),
+            can_step: false,
+            previous_label: "Previous that needs you".to_owned(),
+            next_label: "Next that needs you".to_owned(),
+            next_key: NEXT_KEY.to_owned(),
+            badge_label: String::new(),
+            chat_id: String::new(),
+            parent_chat_id: None,
+            run: None,
+            thread_title: String::new(),
+            project: None,
+            agent: String::new(),
+            branch: None,
+            request,
+            before: None,
+            reply: None,
+            open_label: open_label.to_owned(),
+        }
     }
 }
 
@@ -965,14 +1097,17 @@ pub struct NeedsYouView {
     pub next_key: String,
     /// The label of the button that opens the panel as a sheet on a narrow window: "2 need you".
     pub badge_label: String,
-    /// The thread shown; `Intent::OpenChat` opens it.
+    /// The thread shown; `Intent::OpenChat` opens it. Empty for a run's question.
     pub chat_id: String,
     /// The chat that delegated this one, when an agent did (plan 01a29ab9): its Open thread
     /// shows it beside that parent (`Intent::OpenChatBeside`) instead.
     pub parent_chat_id: Option<String>,
+    /// The command run that asks, in place of a thread; `Intent::OpenScheduleRun` opens it.
+    pub run: Option<NeedsYouRunView>,
+    /// The thread's title, or the name of the run's schedule.
     pub thread_title: String,
     pub project: Option<String>,
-    /// The agent's name ("Claude Code").
+    /// The agent's name ("Claude Code"); "Scheduled command" for a run.
     pub agent: String,
     pub branch: Option<String>,
     pub request: NeedsYouRequestView,
@@ -980,8 +1115,15 @@ pub struct NeedsYouView {
     pub before: Option<String>,
     /// The free-text reply; none when the request cannot be answered here.
     pub reply: Option<NeedsYouReplyView>,
-    /// "Open thread".
+    /// "Open thread" or "Open run".
     pub open_label: String,
+}
+
+/// The command run a question of the panel belongs to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NeedsYouRunView {
+    pub schedule_id: String,
+    pub run_id: String,
 }
 
 /// What the thread is waiting on.
@@ -996,6 +1138,10 @@ pub enum NeedsYouRequestView {
     },
     Permission {
         view: NeedsYouPermissionView,
+    },
+    /// A command run asks. Answered with `Intent::AnswerRunQuestion`.
+    RunQuestion {
+        view: CommandQuestionView,
     },
     /// The request cannot be answered faithfully here: `text` is what the row says, `reason`
     /// why. Only Open thread is offered.

@@ -74,6 +74,13 @@ fn save_route(route: &Route) -> Option<SavedRoute> {
         Route::Schedule(id) => SavedRoute::Schedule {
             schedule_id: id.to_string(),
         },
+        Route::ScheduleRun {
+            schedule_id,
+            run_id,
+        } => SavedRoute::ScheduleRun {
+            schedule_id: schedule_id.to_string(),
+            run_id: run_id.to_string(),
+        },
         Route::Browser(id) => SavedRoute::Browser {
             page_id: id.to_string(),
         },
@@ -141,6 +148,13 @@ fn load_route(saved: &SavedRoute) -> Option<Route> {
         SavedRoute::Thread => Route::Chat,
         SavedRoute::Scheduled => Route::Scheduled,
         SavedRoute::Schedule { schedule_id } => Route::Schedule(parse(schedule_id)?),
+        SavedRoute::ScheduleRun {
+            schedule_id,
+            run_id,
+        } => Route::ScheduleRun {
+            schedule_id: parse(schedule_id)?,
+            run_id: parse(run_id)?,
+        },
         SavedRoute::Browser { page_id } => Route::Browser(parse(page_id)?),
     })
 }
@@ -423,6 +437,10 @@ impl App {
                 .schedule
                 .as_ref()
                 .is_some_and(|s| s.schedule_id() == *id && s.is_not_found()),
+            Route::ScheduleRun { run_id, .. } => self
+                .schedule_run
+                .as_ref()
+                .is_some_and(|r| r.run_id() == *run_id && r.is_not_found()),
             _ => false,
         }
     }

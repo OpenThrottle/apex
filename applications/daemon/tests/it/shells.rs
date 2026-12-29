@@ -775,6 +775,7 @@ async fn a_full_device_uses_a_shell_from_open_to_dismiss() -> anyhow::Result<()>
             None,
             Some(ChatAccess::FullAccess),
             Some(vec![checkout.id]),
+            None,
         )
         .await?;
     assert_eq!(chat.access, ChatAccess::FullAccess);

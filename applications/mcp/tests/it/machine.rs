@@ -161,6 +161,7 @@ async fn delegate_chat_starts_a_child_on_a_linked_machine() -> anyhow::Result<()
             None,
             Some(ChatAccess::AutoAcceptEdits),
             Some(vec![local_checkout]),
+            None,
         )
         .await?;
 

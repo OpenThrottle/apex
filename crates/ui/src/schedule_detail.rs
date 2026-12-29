@@ -12,16 +12,21 @@ use ot_app_core::{
 
 use crate::chat::PromptText;
 use crate::chat_list::open_chat;
+use crate::command_run::CommandRunScreen;
 use crate::common::{Dot, Empty, Modal, Pill, Switch, send, tone};
 use crate::file_icon::FileIcon;
 use crate::inspector::DetailLayout;
+use crate::open_in_tab::tab_attr;
 use crate::popover_list::UnderlineTabs;
-use crate::properties::Properties;
+use crate::properties::{Properties, PropertyRows};
 use crate::scheduled::{EmptyState, ICON_CLOCK, RowMenu};
 use crate::shell::ScreenBanner;
 
 #[component]
 pub fn ScheduleDetailScreen(view: ScheduleDetailView) -> Element {
+    if let Some(run) = view.run.clone() {
+        return rsx! { CommandRunScreen { key: "{run.run_id}", view: run } };
+    }
     if view.not_found {
         return rsx! { Empty { text: "This schedule no longer exists." } };
     }
@@ -41,10 +46,9 @@ pub fn ScheduleDetailScreen(view: ScheduleDetailView) -> Element {
                     tabs: view.tabs.clone(),
                     onpick: move |index: usize| {
                         // The tabs shown are a subset of ALL (Deliveries is a webhook's only).
-                        let label = tab_labels.get(index).cloned();
-                        if let Some(tab) = ScheduleDetailTab::ALL
-                            .into_iter()
-                            .find(|t| Some(t.label()) == label.as_deref())
+                        if let Some(tab) = tab_labels
+                            .get(index)
+                            .and_then(|label| ScheduleDetailTab::of_label(label))
                         {
                             send(Intent::ScheduleDetail {
                                 input: ScheduleDetailInput::SetTab { tab },
@@ -107,6 +111,9 @@ fn Header(view: ScheduleDetailView) -> Element {
             if let Some(banner) = view.approval_banner.clone() {
                 RunsWarning { warning: banner }
             }
+            if let Some(note) = &view.read_only_note {
+                ScreenBanner { banner: Some(note.clone()), tone: Tone::Neutral }
+            }
             if let Some(note) = &view.imported_note {
                 ScreenBanner { banner: Some(note.clone()), tone: ot_app_core::Tone::Warning }
             }
@@ -148,7 +155,11 @@ fn RunsTab(view: ScheduleDetailView) -> Element {
                     span { class: "num", role: "columnheader", "Cost" }
                 }
                 for run in view.runs.iter() {
-                    RunRow { key: "{run.id}", run: run.clone() }
+                    RunRow {
+                        key: "{run.id}",
+                        schedule_id: view.schedule_id.clone(),
+                        run: run.clone(),
+                    }
                 }
             }
         }
@@ -171,10 +182,21 @@ fn RunsTab(view: ScheduleDetailView) -> Element {
 #[component]
 fn RunsWarning(warning: ScheduleRunsWarningView) -> Element {
     rsx! {
-        div { class: "sched-warning {tone(warning.tone)}", role: "status",
+        div {
+            class: if warning.command.is_some() { "sched-warning full {tone(warning.tone)}" } else { "sched-warning {tone(warning.tone)}" },
+            role: "status",
             div { class: "sched-warning-text",
                 div { class: "sched-warning-title", "{warning.title}" }
                 div { class: "caption", "{warning.message}" }
+                if let Some(command) = &warning.command {
+                    pre { class: "sched-command selectable", "{command}" }
+                }
+                if !warning.rows.is_empty() {
+                    PropertyRows { label: "What it runs", rows: warning.rows.clone() }
+                }
+                if let Some(note) = &warning.note {
+                    div { class: "caption", "{note}" }
+                }
             }
             div { class: "sched-warning-actions",
                 for (at , action) in warning.actions.iter().enumerate() {
@@ -201,9 +223,9 @@ fn RunsWarning(warning: ScheduleRunsWarningView) -> Element {
 #[component]
 fn PromptTab(tab: SchedulePromptView) -> Element {
     rsx! {
-        section { class: "sched-prompt", aria_label: "Prompt",
+        section { class: "sched-prompt", aria_label: "{tab.title}",
             div { class: "sched-prompt-head",
-                span { class: "sched-prompt-title", "Prompt" }
+                span { class: "sched-prompt-title", "{tab.title}" }
                 div { class: "sched-prompt-actions",
                     TabAction { action: tab.copy.clone() }
                     TabAction { action: tab.edit.clone() }
@@ -211,6 +233,8 @@ fn PromptTab(tab: SchedulePromptView) -> Element {
             }
             if let Some(message) = &tab.empty_message {
                 div { class: "sched-prompt-body muted", "{message}" }
+            } else if let Some(command) = &tab.command {
+                div { class: "sched-prompt-body mono selectable", "{command}" }
             } else {
                 div { class: "sched-prompt-body selectable",
                     PromptText { segments: tab.segments.clone() }
@@ -375,7 +399,7 @@ fn TabAction(action: ToolbarActionView) -> Element {
 
 /// One run: when, the outcome and its reason, the trigger, how long and what it cost.
 #[component]
-fn RunRow(run: ScheduleRunRowView) -> Element {
+fn RunRow(schedule_id: String, run: ScheduleRunRowView) -> Element {
     let cells = rsx! {
         span { role: "cell", Dot { tone: run.tone, active: run.open } }
         span { class: "sched-run-when", role: "cell", "{run.when_label}" }
@@ -389,6 +413,22 @@ fn RunRow(run: ScheduleRunRowView) -> Element {
         span { class: "num", role: "cell", {run.duration_label.clone().unwrap_or_else(|| "—".to_owned())} }
         span { class: "num", role: "cell", {run.cost_label.clone().unwrap_or_else(|| "—".to_owned())} }
     };
+    if run.can_open_run {
+        let open = Intent::OpenScheduleRun {
+            schedule_id,
+            run_id: run.id.clone(),
+        };
+        return rsx! {
+            button {
+                class: "sched-run open",
+                role: "row",
+                "data-tip": "Open the run",
+                "data-tab": tab_attr(&open),
+                onclick: move |_| send(open.clone()),
+                {cells}
+            }
+        };
+    }
     match (run.can_open_chat, run.chat_id.clone()) {
         (true, Some(chat_id)) => rsx! {
             button {

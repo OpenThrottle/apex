@@ -1,8 +1,8 @@
 //! Validation at save (D13): a schedule that cannot work fails when it is saved, not at 9am.
 
 use ot_domain::{
-    ChatAccess, CronFields, Destination, MAX_KEEP_DAYS, MAX_KEEP_WORKTREES, ScheduleDraft,
-    ScheduleSpec, UnixMillis, WhenBusy, Workspace,
+    ChatAccess, CronFields, Destination, MAX_KEEP_DAYS, MAX_KEEP_WORKTREES, Overlap,
+    ScheduleAction, ScheduleDraft, ScheduleSpec, UnixMillis, WhenBusy, Workspace,
 };
 
 use crate::ScheduleError;
@@ -12,8 +12,13 @@ use crate::next::{next_fire, parse_date_time, parse_time, timestamp, zone};
 pub const MIN_INTERVAL_MINUTES: i64 = 5;
 /// The longest interval, in minutes: seven days.
 pub const MAX_INTERVAL_MINUTES: i64 = 7 * 24 * 60;
-/// The longest a run may take before it is cancelled, in minutes.
+/// The longest a prompt's run may take before it is cancelled, in minutes.
 pub const MAX_TIMEOUT_MINUTES: u32 = 240;
+/// The longest a command may run, in minutes: a day, not counting time waiting on a question
+/// (plan 735b50a9, C8).
+pub const MAX_COMMAND_TIMEOUT_MINUTES: u32 = 24 * 60;
+/// The most runs of one schedule at once.
+pub const MAX_PARALLEL_RUNS: u32 = 10;
 
 /// Whether `spec` can fire in `tz`: a known zone, a well-formed time or date, at least one weekday,
 /// a `once` still ahead of `now`, an interval of 5 minutes to 7 days, and a cron expression that
@@ -327,30 +332,47 @@ fn check_allowed_command(command: &str) -> Result<(), &'static str> {
     Ok(())
 }
 
-/// Every check that needs no database: the name and prompt, the timeout, the spec, the access
-/// cap, and that continuing one chat uses an existing checkout. The repository and checkout being
+/// Every check that needs no database: the name, the prompt or command, the timeout, the spec, the
+/// overlap, the access cap, and that continuing one chat uses an existing checkout. A command's
+/// prompt-only fields are ignored. The repository and checkout being
 /// registered is for the store to check. The driver, model and effort are checked against
 /// `chat.capabilities` by the service.
 pub fn validate_draft(draft: &ScheduleDraft, now: UnixMillis) -> Result<(), ScheduleError> {
     if draft.name.trim().is_empty() {
         return Err(ScheduleError::EmptyName);
     }
-    if draft.prompt.trim().is_empty() {
-        return Err(ScheduleError::EmptyPrompt);
-    }
-    if !(1..=MAX_TIMEOUT_MINUTES).contains(&draft.timeout_minutes) {
+    let max_timeout = match &draft.action {
+        ScheduleAction::Prompt => {
+            if draft.prompt.trim().is_empty() {
+                return Err(ScheduleError::EmptyPrompt);
+            }
+            MAX_TIMEOUT_MINUTES
+        }
+        ScheduleAction::Command { command } => {
+            if command.trim().is_empty() {
+                return Err(ScheduleError::EmptyCommand);
+            }
+            if command.chars().any(|c| c.is_control() && c != '\t') {
+                return Err(ScheduleError::CommandNotOneLine);
+            }
+            MAX_COMMAND_TIMEOUT_MINUTES
+        }
+    };
+    if !(1..=max_timeout).contains(&draft.timeout_minutes) {
         return Err(ScheduleError::BadTimeout {
             got: draft.timeout_minutes,
-            max: MAX_TIMEOUT_MINUTES,
+            max: max_timeout,
         });
     }
-    if draft.destination == Destination::Chat
-        && matches!(draft.workspace, Workspace::NewWorktree { .. })
-    {
-        return Err(ScheduleError::ChatNeedsCheckout);
-    }
-    if draft.when_busy == WhenBusy::Steer && draft.destination != Destination::Chat {
-        return Err(ScheduleError::SteerNeedsChat);
+    check_overlap(draft)?;
+    match &draft.action {
+        ScheduleAction::Prompt => check_prompt_settings(draft)?,
+        // A webhook's sender is a stranger, so its script's agents keep the cap a prompt's have
+        // (C10). By the clock the ceiling is the user's to raise.
+        ScheduleAction::Command { .. } if draft.spec == ScheduleSpec::Webhook => {
+            check_access(&draft.workspace, draft.agent_access)?;
+        }
+        ScheduleAction::Command { .. } => {}
     }
     if !(1..=MAX_KEEP_WORKTREES).contains(&draft.keep_worktrees) {
         return Err(ScheduleError::BadKeepWorktrees {
@@ -366,9 +388,42 @@ pub fn validate_draft(draft: &ScheduleDraft, now: UnixMillis) -> Result<(), Sche
             max: MAX_KEEP_DAYS,
         });
     }
-    check_access(&draft.workspace, draft.access)?;
-    check_allowed_commands(&draft.allowed_commands)?;
     validate(&draft.spec, &draft.timezone, now)
+}
+
+/// Several runs at once each need a worktree of their own, and one chat takes one turn at a time
+/// (plan 735b50a9, C9).
+fn check_overlap(draft: &ScheduleDraft) -> Result<(), ScheduleError> {
+    let Overlap::Parallel { limit } = draft.overlap else {
+        return Ok(());
+    };
+    if !(1..=MAX_PARALLEL_RUNS).contains(&limit) {
+        return Err(ScheduleError::BadOverlapLimit {
+            got: limit,
+            max: MAX_PARALLEL_RUNS,
+        });
+    }
+    if draft.action == ScheduleAction::Prompt && draft.destination == Destination::Chat {
+        return Err(ScheduleError::ParallelNeedsNewChat);
+    }
+    if !matches!(draft.workspace, Workspace::NewWorktree { .. }) {
+        return Err(ScheduleError::ParallelNeedsNewWorktree);
+    }
+    Ok(())
+}
+
+/// The settings only a prompt has.
+fn check_prompt_settings(draft: &ScheduleDraft) -> Result<(), ScheduleError> {
+    if draft.destination == Destination::Chat
+        && matches!(draft.workspace, Workspace::NewWorktree { .. })
+    {
+        return Err(ScheduleError::ChatNeedsCheckout);
+    }
+    if draft.when_busy == WhenBusy::Steer && draft.destination != Destination::Chat {
+        return Err(ScheduleError::SteerNeedsChat);
+    }
+    check_access(&draft.workspace, draft.access)?;
+    check_allowed_commands(&draft.allowed_commands)
 }
 
 #[cfg(test)]
@@ -511,6 +566,10 @@ mod tests {
             spec: interval(30, IntervalUnit::Minutes),
             timezone: "UTC".to_owned(),
             misfire: MisfirePolicy::RunOnce,
+            action: Default::default(),
+            overlap: Default::default(),
+            if_interrupted: Default::default(),
+            agent_access: Default::default(),
             timeout_minutes: 15,
             notify_on_success: false,
             allowed_commands: Vec::new(),
@@ -586,6 +645,98 @@ mod tests {
             validate_draft(&chat, now),
             Err(ScheduleError::ChatNeedsCheckout)
         );
+    }
+
+    fn command(line: &str, workspace: Workspace) -> ScheduleDraft {
+        ScheduleDraft {
+            action: ScheduleAction::Command {
+                command: line.to_owned(),
+            },
+            prompt: String::new(),
+            driver: String::new(),
+            timeout_minutes: 60,
+            ..draft(workspace)
+        }
+    }
+
+    /// The draft is refused, and the message names the field.
+    fn refused(draft: &ScheduleDraft, want: ScheduleError, names: &str) {
+        let got = validate_draft(draft, UnixMillis(0));
+        assert_eq!(got, Err(want.clone()));
+        assert!(want.to_string().contains(names), "{want}");
+    }
+
+    #[test]
+    fn a_command_is_one_line_of_at_most_a_day() {
+        let now = UnixMillis(0);
+        assert_eq!(validate_draft(&command("make", checkout()), now), Ok(()));
+        for blank in ["", " \t "] {
+            let blank = command(blank, checkout());
+            refused(&blank, ScheduleError::EmptyCommand, "command");
+        }
+        for lines in ["make\nrm -rf x", "make\r", "make\0"] {
+            let lines = command(lines, checkout());
+            refused(&lines, ScheduleError::CommandNotOneLine, "command");
+        }
+        for (got, ok) in [(0, false), (1, true), (1440, true), (1441, false)] {
+            let mut timed = command("make", checkout());
+            timed.timeout_minutes = got;
+            if ok {
+                assert_eq!(validate_draft(&timed, now), Ok(()), "{got}");
+            } else {
+                let want = ScheduleError::BadTimeout { got, max: 1440 };
+                refused(&timed, want, "timeout");
+            }
+        }
+        // What only a prompt has is not looked at.
+        let mut leftovers = command("make", worktree());
+        leftovers.destination = Destination::Chat;
+        leftovers.access = ChatAccess::FullAccess;
+        leftovers.allowed_commands = vec!["*".to_owned()];
+        assert_eq!(validate_draft(&leftovers, now), Ok(()));
+    }
+
+    #[test]
+    fn several_at_once_need_a_worktree_each_and_no_single_chat() {
+        let now = UnixMillis(0);
+        let parallel = |mut draft: ScheduleDraft, limit| {
+            draft.overlap = Overlap::Parallel { limit };
+            draft
+        };
+        for ok in [command("make", worktree()), draft(worktree())] {
+            assert_eq!(validate_draft(&parallel(ok, 10), now), Ok(()));
+        }
+        for bad in [command("make", checkout()), draft(checkout())] {
+            let want = ScheduleError::ParallelNeedsNewWorktree;
+            refused(&parallel(bad, 2), want, "overlap");
+        }
+        for got in [0, 11] {
+            let want = ScheduleError::BadOverlapLimit { got, max: 10 };
+            refused(&parallel(command("make", worktree()), got), want, "overlap");
+        }
+        for workspace in [checkout(), worktree()] {
+            let mut chat = parallel(draft(workspace), 2);
+            chat.destination = Destination::Chat;
+            refused(&chat, ScheduleError::ParallelNeedsNewChat, "overlap");
+        }
+        let mut queued = command("make", checkout());
+        queued.overlap = Overlap::Queue;
+        assert_eq!(validate_draft(&queued, now), Ok(()));
+    }
+
+    #[test]
+    fn a_webhook_command_gives_agents_full_access_only_in_a_new_worktree() {
+        let now = UnixMillis(0);
+        let mut full = command("make", checkout());
+        full.agent_access = ChatAccess::FullAccess;
+        assert_eq!(validate_draft(&full, now), Ok(()), "by the clock");
+        full.spec = ScheduleSpec::Webhook;
+        assert_eq!(
+            validate_draft(&full, now),
+            Err(ScheduleError::FullAccessNeedsNewWorktree)
+        );
+        full.workspace = worktree();
+        assert_eq!(validate_draft(&full, now), Ok(()));
     }
 
     #[test]

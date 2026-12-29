@@ -91,6 +91,9 @@ Some of the scenarios (`cargo xtask verify-app list` prints all of them):
   (`shot:updates`), Nightly picked (`updatetrack:nightly`, which writes `updates.track` and re-checks), then Check now
   (`checkupdates`). The sandbox's otd is an unstamped dev build, so its feed is never reached: the card shows the
   failure a check gets, not a release.
+- `updates-waiting`: the same page while an update waits for the commands of schedules that are running: the card names
+  them and offers Install now anyway. It shows the app's demo data (`OT_DEMO_UPDATE=waiting`), as installing needs a
+  signed release.
 - `welcome`: the Welcome page on a data folder that has not dealt with it: the agents, projects with past sessions, the command-line tools linked into the sandbox (`welcomeinstall`; `OT_APP_CLI_DIR` keeps the real PATH and agent configs untouched), the pairing code (`welcomepair`), then Finish (`welcomenext`, `welcomeclose` skips). The daemon sees only a stub `cline` and no sign-ins, so the agents step shows installed and missing ones.
 - `update-everything`: Settings › Updates with a linked machine (`studio`) and one nothing answers
   on (`attic`): Nightly picked and sent to them, then Update everything (`updateeverything`) with a
@@ -449,6 +452,22 @@ Some of the scenarios (`cargo xtask verify-app list` prints all of them):
 - `schedule-when-busy`: the schedule editor (`newschedule:new`): no "When the chat is busy" row for a
   new thread each run, then Continue one thread (`scheddest:chat`) shows it at Queue, and Steer
   picked (`schedbusy:steer`). Continue one thread also shows the "Compact between runs" switch, on.
+- `schedule-command`: the editor's Run a command ([command-schedules.md](command-schedules.md); `schedaction:<prompt|command>`, `schedcommand:<line>`): its folder,
+  timeout, When already running (`schedoverlap:<skip|queue|parallel>`), where Run several at once is off on an
+  existing checkout and says why, then on in a new worktree (`schedwhere:<worktree|checkout id>`), If interrupted and
+  Agents it starts may use; then the prompt again, as it was typed, and the command on a webhook.
+- `schedule-command-approval`: a command schedule an agent made (`{agentschedule}` makes it through `ot-mcp`): its page
+  with the whole command, the folder, the trigger and what approving does not cover, its Command tab
+  (`schedtab:prompt`), then approved (`schedapprove:now`).
+- `schedule-command-phone`: the same schedule in a paired client at 390 × 844: read-only, saying where it is edited,
+  and a new schedule that offers only a prompt.
+- `schedule-run`: one command run (`{commandrun}` writes `nightly.sh` in the fixture and schedules it with
+  `ot verify-command`), run by hand (`cmdrun:now`) and opened (`cmdrun:open`): the log at two moments
+  while it grows, a step's output (`cmdrun:step=<name>`), its question in the run and in Needs you,
+  answered with a real number key (`numberkey:<k>`) and gone, the failed run with Resume and Start over,
+  the resume that a changed step stops (only Start over, naming the step), and a new run cancelled.
+- `schedule-run-phone`: the same run in a paired client at 390 × 844: its page, its question there and in
+  the Needs you sheet (`cmdrun:sheet`), answered with a note, then the failed run.
 - `schedule-webhook`: the schedule editor's On webhook kind (`schedkind:webhook`) with a name and a prompt
   template (`schedname:`, `schedprompt:`), the GitHub preset (`schedwebhook:github`;
   `condition`, `rotate-token`, `rotate-secret`, `confirm`, `cancel` and `done` are the other

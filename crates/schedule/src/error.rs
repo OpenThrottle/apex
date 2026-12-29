@@ -30,6 +30,16 @@ pub enum ScheduleError {
     EmptyName,
     #[error("a schedule needs a prompt")]
     EmptyPrompt,
+    #[error("a schedule that runs a command needs the command")]
+    EmptyCommand,
+    #[error("the command must be one line, with no line break or other control character")]
+    CommandNotOneLine,
+    #[error("the overlap limit must be 1 to {max} runs at once, not {got}")]
+    BadOverlapLimit { got: u32, max: u32 },
+    #[error("overlap: running several at once needs a new worktree per run")]
+    ParallelNeedsNewWorktree,
+    #[error("overlap: a schedule that continues one chat cannot run several at once")]
+    ParallelNeedsNewChat,
     #[error("the timeout must be 1 to {max} minutes, not {got}")]
     BadTimeout { got: u32, max: u32 },
     #[error("keep between 1 and {max} worktrees, not {got}")]

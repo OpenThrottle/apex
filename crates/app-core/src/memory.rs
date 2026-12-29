@@ -25,11 +25,11 @@ use ot_client::domain::{
     ProjectFolder, ProjectFolderId, ProjectId, ProjectPatch, PublishedRepository, QuestionAnswers,
     QuestionAttachments, RemoteOwner, RemoteRepository, Repository, RepositoryId, RepositoryPatch,
     RepositoryRule, RepositoryRuleId, RuleSpec, RunId, RunStatus, ScheduleDraft, ScheduleId,
-    ScheduleRun, ScheduleSpec, SearchHit, SearchMode, SearchResults, SearchSource, SettingsScope,
-    Task, TaskId, TaskReviewComment, TaskReviewCommentId, TaskReviewRound, TurnEdit, UnixMillis,
-    UsageEntry, UsageRange, WorkStatus, WorkspaceImport, WorktreeCommandKind, WorktreeCommands,
-    WorktreeOverrides, WorktreeSettings, WorktreeSettingsPatch, project_color_for,
-    resolve_worktree_settings,
+    ScheduleRun, ScheduleRunId, ScheduleSpec, SearchHit, SearchMode, SearchResults, SearchSource,
+    SettingsScope, Task, TaskId, TaskReviewComment, TaskReviewCommentId, TaskReviewRound, TurnEdit,
+    UnixMillis, UsageEntry, UsageRange, WorkStatus, WorkspaceImport, WorktreeCommandKind,
+    WorktreeCommands, WorktreeOverrides, WorktreeSettings, WorktreeSettingsPatch,
+    project_color_for, resolve_worktree_settings,
 };
 use ot_client::domain::{ArtifactId, WorkArtifact};
 use ot_client::{
@@ -278,14 +278,28 @@ pub struct MemoryDaemon {
 
 /// The updater status the demo daemon answers: up to date.
 fn fixture_update_status() -> ot_client::UpdateStatus {
+    // Staged for a screenshot: a real one needs a signed release to install.
+    let waits = std::env::var("OT_DEMO_UPDATE").is_ok_and(|stage| stage == "waiting");
     ot_client::UpdateStatus {
-        state: ot_client::UpdateState::UpToDate,
+        state: if waits {
+            ot_client::UpdateState::Installing {
+                version: "1.1.0".to_owned(),
+                message: "Waiting for Nightly build and Sync mirrors to finish".to_owned(),
+            }
+        } else {
+            ot_client::UpdateState::UpToDate
+        },
         current_version: "1.0.0".to_owned(),
         track: "stable".to_owned(),
         install_method: ot_client::version::InstallMethod::Dmg,
         check_automatically: true,
         checked_at: None,
         command: None,
+        waiting_for: if waits {
+            vec!["Nightly build".to_owned(), "Sync mirrors".to_owned()]
+        } else {
+            Vec::new()
+        },
     }
 }
 
@@ -1696,6 +1710,10 @@ fn snippet(text: &str) -> String {
         .collect()
 }
 
+fn no_command_run() -> ClientFailure {
+    ClientFailure::new(FailureKind::NotFound, "command run not found")
+}
+
 impl AppClient for MemoryDaemon {
     async fn ping(&self) -> Fallible<()> {
         self.inner.pings.fetch_add(1, Ordering::SeqCst);
@@ -3078,7 +3096,7 @@ impl AppClient for MemoryDaemon {
         Ok(fixture_update_status())
     }
 
-    async fn updates_apply(&self) -> Fallible<ot_client::UpdateStatus> {
+    async fn updates_apply(&self, _now: bool) -> Fallible<ot_client::UpdateStatus> {
         self.reach()?;
         Ok(fixture_update_status())
     }
@@ -6253,8 +6271,76 @@ impl AppClient for MemoryDaemon {
         Ok(ot_client::WebhookTestResult {
             outcome: ot_client::domain::DeliveryOutcome::Accepted,
             reason: None,
-            prompt: payload,
+            prompt: Some(payload),
+            runs_command: false,
         })
+    }
+
+    // The demo's schedules send prompts, so it has no command run to read.
+    async fn command_run(&self, _run_id: ScheduleRunId) -> Fallible<ot_client::CommandRunDetail> {
+        self.reach()?;
+        Err(no_command_run())
+    }
+
+    async fn command_run_event(
+        &self,
+        _run_id: ScheduleRunId,
+    ) -> Fallible<ot_client::CommandRunEvent> {
+        self.reach()?;
+        Err(no_command_run())
+    }
+
+    async fn command_step_output(
+        &self,
+        _run_id: ScheduleRunId,
+        _name: String,
+    ) -> Fallible<ot_client::CommandStepOutput> {
+        self.reach()?;
+        Err(no_command_run())
+    }
+
+    async fn command_run_log(
+        &self,
+        _run_id: ScheduleRunId,
+        _before: u64,
+    ) -> Fallible<ot_client::CommandLogPage> {
+        self.reach()?;
+        Err(no_command_run())
+    }
+
+    async fn follow_command_run_log(
+        &self,
+        _run_id: ScheduleRunId,
+        _from: Option<u64>,
+    ) -> Fallible<crate::client::RunLogStream> {
+        self.reach()?;
+        Err(no_command_run())
+    }
+
+    async fn cancel_schedule_run(&self, _run_id: ScheduleRunId) -> Fallible<ScheduleRun> {
+        self.reach()?;
+        Err(no_command_run())
+    }
+
+    async fn resume_command_run(&self, _run_id: ScheduleRunId) -> Fallible<ScheduleRun> {
+        self.reach()?;
+        Err(no_command_run())
+    }
+
+    async fn start_command_run_over(&self, _run_id: ScheduleRunId) -> Fallible<ScheduleRun> {
+        self.reach()?;
+        Err(no_command_run())
+    }
+
+    async fn answer_command_question(
+        &self,
+        _run_id: ScheduleRunId,
+        _name: String,
+        _choice: String,
+        _note: Option<String>,
+    ) -> Fallible<()> {
+        self.reach()?;
+        Err(no_command_run())
     }
 
     async fn subscribe_deliveries(

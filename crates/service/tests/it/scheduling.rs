@@ -255,6 +255,32 @@ async fn a_wrong_field_is_refused_by_name() -> anyhow::Result<()> {
         rig.bad_field(json!({"prompt": ""})).await?,
         ScheduleField::Prompt
     );
+    // A command names its own fields, and no driver or prompt is asked of it.
+    let command = |line: &str| json!({"kind": "command", "command": line});
+    assert_eq!(
+        rig.bad_field(json!({"action": command(" ")})).await?,
+        ScheduleField::Command
+    );
+    assert_eq!(
+        rig.bad_field(json!({"action": command("make"), "timeoutMinutes": 1441}))
+            .await?,
+        ScheduleField::Timeout
+    );
+    assert_eq!(
+        rig.bad_field(json!({
+            "action": command("make"),
+            "overlap": {"kind": "parallel", "limit": 2},
+        }))
+        .await?,
+        ScheduleField::Overlap
+    );
+    let made = rig
+        .create(
+            json!({"action": command("make"), "prompt": "", "driver": "", "model": null,
+                       "effort": null, "timeoutMinutes": 1440}),
+        )
+        .await?;
+    assert_eq!(made.schedule.draft.command(), Some("make"));
     assert_eq!(
         rig.bad_field(json!({"timezone": "Mars/Base"})).await?,
         ScheduleField::Timezone
@@ -356,9 +382,10 @@ async fn a_wrong_field_is_refused_by_name() -> anyhow::Result<()> {
         edit["access"] = json!("fullAccess");
         rig.create(edit).await?;
     }
-    // Nothing was saved by the refusals: the two worktree schedules and the one with commands.
+    // Nothing was saved by the refusals: the two worktree schedules, the one
+    // with allowed commands and the command one.
     let listed: Vec<ScheduleListItem> = rig.call("scheduling.list", json!({})).await?;
-    assert_eq!(listed.len(), 3);
+    assert_eq!(listed.len(), 4);
     Ok(())
 }
 
@@ -553,7 +580,9 @@ async fn a_steer_schedule_on_a_driver_that_cannot_steer_queues_and_says_why() ->
     let store = rig.service.store();
 
     let first: ScheduleRunStarted = rig.call("scheduling.runNow", json!({"id": id})).await?;
-    store.start_chat_turn(first.turn.id).await?;
+    store
+        .start_chat_turn(first.turn.expect("a turn").id)
+        .await?;
     let second: ScheduleRunStarted = rig.call("scheduling.runNow", json!({"id": id})).await?;
     assert!(second.queued);
 
@@ -582,10 +611,12 @@ async fn run_now_writes_a_run_that_can_be_cancelled_and_listed() -> anyhow::Resu
     let started: ScheduleRunStarted = rig.call("scheduling.runNow", json!({"id": id})).await?;
     assert_eq!(started.run.trigger.as_str(), "runNow");
     assert_eq!(started.run.status.as_str(), "QUEUED");
-    assert_eq!(started.run.turn_id, Some(started.turn.id));
-    assert_eq!(started.run.chat_id, Some(started.chat.id));
+    assert!(started.run.turn_id.is_some());
+    assert_eq!(started.run.turn_id, started.turn.map(|turn| turn.id));
+    let chat = started.chat.expect("a chat");
+    assert_eq!(started.run.chat_id, Some(chat.id));
     assert!(!started.queued);
-    assert_eq!(started.chat.schedule_id, Some(id));
+    assert_eq!(chat.schedule_id, Some(id));
 
     // A second run now overlaps the first on purpose.
     let second: ScheduleRunStarted = rig.call("scheduling.runNow", json!({"id": id})).await?;
@@ -852,8 +883,12 @@ async fn started_run(
     id: ot_api::domain::ScheduleId,
 ) -> anyhow::Result<(ot_api::domain::ChatId, ot_api::domain::ChatTurnId)> {
     let started: ScheduleRunStarted = rig.call("scheduling.runNow", json!({"id": id})).await?;
-    rig.service.store().start_chat_turn(started.turn.id).await?;
-    Ok((started.chat.id, started.turn.id))
+    let (chat, turn) = started
+        .chat
+        .zip(started.turn)
+        .ok_or_else(|| anyhow::anyhow!("no chat turn"))?;
+    rig.service.store().start_chat_turn(turn.id).await?;
+    Ok((chat.id, turn.id))
 }
 
 /// The turn asks to run `command` as request `request`: the stored request.
@@ -999,11 +1034,12 @@ async fn allow_on_schedule_is_refused_on_the_user_s_own_follow_up() -> anyhow::R
     let _: ot_api::domain::ScheduleRun = rig
         .call("scheduling.cancelRun", json!({"runId": started.run.id}))
         .await?;
+    let chat = started.chat.expect("a chat");
     // The user writes in the thread the schedule made: that turn is theirs, not the schedule's.
     let store = rig.service.store();
     let follow_up = store
         .append_turn(ot_api::domain::NewChatTurn {
-            chat_id: started.chat.id,
+            chat_id: chat.id,
             prompt: "and post it".to_owned(),
             model: None,
             effort: None,
@@ -1019,13 +1055,13 @@ async fn allow_on_schedule_is_refused_on_the_user_s_own_follow_up() -> anyhow::R
     let err = rig
         .refused(
             "chat.permission.respond",
-            on_schedule(started.chat.id, follow_up.id, "r1", None),
+            on_schedule(chat.id, follow_up.id, "r1", None),
         )
         .await?;
     assert_eq!(err.code(), codes::INVALID);
     assert!(still_waiting(&rig, follow_up.id, "r1").await?);
     assert!(allowed_of(&rig, id).await?.is_empty());
-    assert!(store.list_chat_rules(started.chat.id).await?.is_empty());
+    assert!(store.list_chat_rules(chat.id).await?.is_empty());
     Ok(())
 }
 

@@ -12,8 +12,8 @@ use ot_client::domain::GoalAction;
 use ot_client::domain::{
     AgentStatus, ChatAccess, ChatAttention, ChatId, ChatTurnId, Checkout, CheckoutId, Destination,
     DriverCapabilities, IntervalUnit, MisfirePolicy, PermissionChoice, PlanId, PlanRun, PlanSort,
-    ProjectId, Repository, RepositoryId, RunId, ScheduleId, TaskId, UsageRange, Weekday, WhenBusy,
-    WorkStatus,
+    ProjectId, Repository, RepositoryId, RunId, ScheduleId, ScheduleRunId, TaskId, UsageRange,
+    Weekday, WhenBusy, WorkStatus,
 };
 use ot_client::{
     Change, ChatSent, EntityChanged, ProjectSummary, ScheduleListItem, TaskStatusChanged,
@@ -2001,6 +2001,24 @@ pub enum Intent {
     OpenSchedule {
         schedule_id: String,
     },
+    /// Push one command run of a schedule (plan 735b50a9).
+    OpenScheduleRun {
+        schedule_id: String,
+        run_id: String,
+    },
+    /// Something on the open command run: Cancel, Resume, Start over, a step's output, or earlier
+    /// output of its log.
+    CommandRun {
+        input: schedule_detail::CommandRunInput,
+    },
+    /// Answer a command run's question, from its own view or the Needs-you panel: `choice` is one
+    /// of its options' labels, `note` what the user added.
+    AnswerRunQuestion {
+        run_id: String,
+        name: String,
+        choice: String,
+        note: Option<String>,
+    },
     /// Push the schedule editor (a sheet): `schedule_id` edits that schedule, `None` creates one.
     OpenScheduleEditor {
         schedule_id: Option<String>,
@@ -2090,6 +2108,11 @@ pub enum Intent {
     ScheduleWebhook {
         input: crate::schedule_editor::WebhookInput,
     },
+    /// The editor's action (send a prompt or run a command), the command's fields and "When
+    /// already running" (plan 735b50a9).
+    ScheduleCommand {
+        input: crate::schedule_editor::ScheduleCommandInput,
+    },
     /// At a time: `HH:MM`.
     SetScheduleTime {
         time: String,
@@ -2121,7 +2144,7 @@ pub enum Intent {
     SetScheduleMisfire {
         policy: MisfirePolicy,
     },
-    /// Minutes, as typed.
+    /// As typed: minutes, or for a command the unit picked beside it.
     SetScheduleTimeout {
         minutes: String,
     },
@@ -2294,6 +2317,17 @@ pub enum Event {
     Scheduled(scheduled::Event),
     ScheduleDetail(schedule_detail::Event),
     ScheduleEditor(schedule_editor::Event),
+    /// Something arrived for the command run `run_id`; dropped unless it is the open one.
+    CommandRun {
+        run_id: ScheduleRunId,
+        update: schedule_detail::CommandRunUpdate,
+    },
+    /// `commandRuns.answer` answered.
+    RunQuestionAnswered {
+        run_id: ScheduleRunId,
+        name: String,
+        outcome: Result<(), ClientFailure>,
+    },
     /// `scheduling.get` answered for a detail or an editor.
     ScheduleLoaded {
         schedule_id: ScheduleId,
@@ -2603,6 +2637,11 @@ enum Route {
     Chat,
     Scheduled,
     Schedule(ScheduleId),
+    /// One command run (`ScheduleDetailView::run`).
+    ScheduleRun {
+        schedule_id: ScheduleId,
+        run_id: ScheduleRunId,
+    },
     ScheduleEditor,
     /// A standalone Browser page (plan 01a27bad): a window tab's browser outside any thread, by
     /// its page id (minted by otd as a thread's is, see `browser.pages.create`).
@@ -2631,7 +2670,10 @@ impl Route {
             Self::Loops | Self::LoopDetail(_) => Tab::Loops,
             Self::Settings(_) => Tab::Settings,
             Self::Chats | Self::Chat => Tab::Chats,
-            Self::Scheduled | Self::Schedule(_) | Self::ScheduleEditor => Tab::Scheduled,
+            Self::Scheduled
+            | Self::Schedule(_)
+            | Self::ScheduleRun { .. }
+            | Self::ScheduleEditor => Tab::Scheduled,
             // The in-app browser sits with the threads: a page gone falls back to their list.
             Self::Browser(_) => Tab::Chats,
         }
@@ -3027,6 +3069,8 @@ pub struct App {
     /// share (the drivers' capabilities and the checkouts).
     scheduled: ScheduledScreen,
     schedule: Option<ScheduleDetailScreen>,
+    /// The command run on screen (plan 735b50a9); dropped once no page of the tab shows it.
+    schedule_run: Option<schedule_detail::CommandRunScreen>,
     schedule_editor: Option<ScheduleEditorScreen>,
     schedule_setup: Option<ScheduleSetup>,
     /// The device's time zone, the default of a new schedule.
@@ -3257,9 +3301,11 @@ impl App {
                         .notifications_available
                         .then_some(config.notify_prefs),
                 );
+                scheduled.set_remote(config.pairing_unavailable.is_some());
                 scheduled
             },
             schedule: None,
+            schedule_run: None,
             schedule_editor: None,
             schedule_setup: None,
             timezone: config.timezone.clone(),
@@ -3436,6 +3482,9 @@ impl App {
             editor.set_online(online);
         }
         self.scheduled.set_online(online);
+        if let Some(run) = &mut self.schedule_run {
+            run.set_online(online);
+        }
         if let Some(schedule) = &mut self.schedule {
             schedule.set_online(online);
         }
@@ -3926,6 +3975,11 @@ impl App {
                     }
                     _ => Vec::new(),
                 };
+                if let (chat_list::Event::Changed { item, .. }, Some(run)) =
+                    (&event, &mut self.schedule_run)
+                {
+                    run.chat_changed(item);
+                }
                 // So does an open project page's Threads tab.
                 let project = self.project.as_mut().filter(|p| {
                     in_stack(
@@ -4063,6 +4117,12 @@ impl App {
                 .as_mut()
                 .map_or_else(Vec::new, |d| d.update(event)),
             Event::ScheduleEditor(event) => self.schedule_editor_event(event),
+            Event::CommandRun { run_id, update } => self.command_run_updated(run_id, update),
+            Event::RunQuestionAnswered {
+                run_id,
+                name,
+                outcome,
+            } => self.run_question_answered(run_id, name, outcome),
             Event::ScheduleLoaded {
                 schedule_id,
                 outcome,
@@ -4293,6 +4353,12 @@ impl App {
         self.resolve_reload_plans(&mut effects);
         effects.extend(self.chat_list.set_open_chat(self.open_chat_id()));
         self.live_threads.set_resting(self.chat_list.resting());
+        effects.extend(self.chat_list.set_needs_you(
+            self.live_threads.rows(),
+            self.chat_list.resting(),
+            self.scheduled.questions(),
+        ));
+        effects.extend(self.drop_closed_run());
         self.add.set_root(self.settings.repositories_root());
         if self.add.wants_root() {
             effects.push(Effect::LoadWorktreeSettings {
@@ -4622,6 +4688,9 @@ impl App {
             )
         }) {
             effects.extend(schedule.update(schedule_detail::Event::Refresh));
+        }
+        if self.schedule_run_in_stack() {
+            effects.extend(self.refresh_schedule_run());
         }
         if self.tab.stack.last() == Some(&Route::ScheduleEditor)
             && let Some(editor) = self.schedule_editor.as_mut()
@@ -5336,6 +5405,13 @@ impl App {
                         && in_stack(&self.tab.stack, |r| *r == Route::Schedule(id))
                 }) {
                     effects.extend(screen.update(schedule_detail::Event::Refresh));
+                }
+                if self
+                    .schedule_run
+                    .as_ref()
+                    .is_some_and(|run| run.schedule_id() == id)
+                {
+                    effects.extend(self.refresh_schedule_run());
                 }
                 (None, None)
             }
@@ -8646,6 +8722,7 @@ impl App {
                     let mut screen =
                         ScheduleDetailScreen::new(id, self.scheduled.item(id).cloned());
                     screen.set_online(self.online());
+                    screen.set_remote(self.settings.is_remote());
                     self.schedule = Some(screen);
                 }
                 effects.extend(self.load_catalog());
@@ -8659,6 +8736,10 @@ impl App {
                 );
                 effects
             }
+            Some(Route::ScheduleRun {
+                schedule_id,
+                run_id,
+            }) => self.enter_schedule_run(schedule_id, run_id),
             Some(Route::ScheduleEditor) => {
                 let mut effects = self.load_catalog();
                 if self.online() {
@@ -9365,6 +9446,7 @@ impl App {
                 .schedule
                 .as_mut()
                 .map_or_else(Vec::new, |s| s.update(schedule_detail::Event::Refresh)),
+            Some(Route::ScheduleRun { .. }) => self.refresh_schedule_run(),
             Some(Route::ScheduleEditor) => {
                 let mut effects = self.load_catalog();
                 if self.online() {
@@ -9457,7 +9539,7 @@ impl App {
                     tab,
                     count: self.tab_count(tab),
                     alert: match tab {
-                        Tab::Chats => self.live_threads.needs_you_note(),
+                        Tab::Chats => self.chat_list.needs_you_note(),
                         Tab::Projects => crate::projects::needs_setup_note(self.catalog.projects()),
                         Tab::Skills => self.skill_library.badge(),
                         _ => None,
@@ -9599,6 +9681,10 @@ impl App {
                 .filter(|d| d.plan_id() == *plan_id)
                 .map(|d| task::toolbar(d, *task_id)),
             Some(Route::Schedule(id)) => Some(self.schedule_detail_view(*id).toolbar),
+            Some(Route::ScheduleRun {
+                schedule_id,
+                run_id,
+            }) => Some(self.schedule_run_view(*schedule_id, *run_id).toolbar),
             _ => None,
         }
     }
@@ -9845,6 +9931,15 @@ impl App {
             ),
             Route::Schedule(id) => {
                 let view = self.schedule_detail_view(*id);
+                let title = view.name.clone();
+                let list = self.scheduled_view();
+                (ScreenView::ScheduleDetail { view, list }, title)
+            }
+            Route::ScheduleRun {
+                schedule_id,
+                run_id,
+            } => {
+                let view = self.schedule_run_view(*schedule_id, *run_id);
                 let title = view.name.clone();
                 let list = self.scheduled_view();
                 (ScreenView::ScheduleDetail { view, list }, title)
@@ -12010,7 +12105,10 @@ mod tests {
         assert_eq!(view.live_threads.len(), 1);
         assert_eq!(view.live_threads[0].note, "Approve");
         let threads = view.tabs.iter().find(|e| e.tab == Tab::Chats);
-        assert_eq!(threads.and_then(|e| e.alert.as_deref()), Some("1 need you"));
+        assert_eq!(
+            threads.and_then(|e| e.alert.as_deref()),
+            Some("1 needs you")
+        );
     }
 
     #[test]

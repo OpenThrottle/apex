@@ -14,6 +14,7 @@
 //!
 //! Lid-closed and battery behaviour is documented on `ot-power`.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -137,6 +138,13 @@ impl Service {
         } else {
             None
         };
+        let waiting: HashSet<_> = self
+            .store
+            .waiting_schedule_runs()
+            .await?
+            .into_iter()
+            .map(|run| run.id)
+            .collect();
         let running = self
             .store
             .open_schedule_runs()
@@ -145,7 +153,12 @@ impl Service {
             .any(|run| match run.status {
                 ScheduleRunStatus::Running => true,
                 // A resume run waits queued, possibly for hours, for the limit to lift.
-                ScheduleRunStatus::Queued => run.trigger != ScheduleRunTrigger::Resume,
+                // One that waits its turn holds nothing: the run it waits for does, or is itself
+                // waiting for a person.
+                ScheduleRunStatus::Queued => {
+                    run.trigger != ScheduleRunTrigger::Resume && !waiting.contains(&run.id)
+                }
+                // `WAITING` waits for a person, possibly for days: let the Mac sleep.
                 _ => false,
             });
         let lead_in = target.is_some_and(|at| at - now.0 <= HOLD_WINDOW_MS);

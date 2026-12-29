@@ -80,6 +80,10 @@ impl Rig {
             spec,
             timezone: "UTC".to_owned(),
             misfire: Default::default(),
+            action: Default::default(),
+            overlap: Default::default(),
+            if_interrupted: Default::default(),
+            agent_access: Default::default(),
             timeout_minutes: 15,
             notify_on_success: false,
             allowed_commands: Vec::new(),
@@ -357,7 +361,9 @@ async fn a_sample_renders_without_firing_and_shows_a_filter_refusing_it() -> any
         )
         .await?;
     assert_eq!(ok.outcome, DeliveryOutcome::Accepted);
-    assert!(ok.prompt.contains("refs/heads/main"), "{}", ok.prompt);
+    let prompt = ok.prompt.unwrap_or_default();
+    assert!(prompt.contains("refs/heads/main"), "{prompt}");
+    assert!(!ok.runs_command);
     let no = rig
         .service
         .scheduling_test_delivery(id, Vec::new(), r#"{"ref":"x"}"#.to_owned())
@@ -390,7 +396,7 @@ async fn firing_by_hand_renders_the_payload_into_a_webhook_run() -> anyhow::Resu
         .scheduling_fire_webhook(id, Some(r#"{"ref":"refs/heads/topic"}"#.to_owned()))
         .await?;
     assert_eq!(started.run.trigger, ScheduleRunTrigger::Webhook);
-    let prompt = started.turn.prompt.clone();
+    let prompt = started.turn.expect("a turn").prompt;
     assert!(prompt.contains("refs/heads/topic"), "{prompt}");
     assert!(prompt.contains("webhook-data-"), "{prompt}");
     // A payload that is not JSON starts nothing.

@@ -6,24 +6,28 @@
 //! fire is computed against the clock the scheduler is using and tests need no real time.
 
 use ot_api::domain::{
-    ApprovalState, ChatAccess, ChatId, NewSchedule, Schedule, ScheduleCreatedVia, ScheduleDraft,
-    ScheduleId, ScheduleSpec, UnixMillis, Workspace,
+    ApprovalState, ChatAccess, ChatId, NewSchedule, Overlap, Schedule, ScheduleAction,
+    ScheduleCreatedVia, ScheduleDraft, ScheduleId, ScheduleSpec, UnixMillis, Workspace,
 };
 use ot_schedule::{ScheduleError, next_fire, validate, validate_draft};
 use sqlx::SqliteConnection;
 
 use crate::error::ScheduleGuard;
 use crate::events::record_change;
+use crate::schedule_queue::cancel_waiting_in;
 use crate::{Change, Store, StoreError};
 
 struct ScheduleRow {
     id: String,
     name: String,
+    action: String,
+    command: Option<String>,
     prompt: String,
     driver: String,
     model: Option<String>,
     effort: Option<String>,
     access: String,
+    agent_access: String,
     destination: String,
     when_busy: String,
     compact_between_runs: bool,
@@ -37,6 +41,9 @@ struct ScheduleRow {
     timezone: String,
     anchor_at: i64,
     misfire: String,
+    overlap: String,
+    overlap_limit: Option<i64>,
+    if_interrupted: String,
     timeout_minutes: i64,
     notify_on_success: bool,
     allowed_commands: String,
@@ -114,10 +121,24 @@ impl TryFrom<ScheduleRow> for Schedule {
             },
             (false, None) => return Err(StoreError::corrupt("schedule has no workspace")),
         };
+        let action = match (row.action.as_str(), row.command) {
+            ("prompt", None) => ScheduleAction::Prompt,
+            ("command", Some(command)) => ScheduleAction::Command { command },
+            (other, _) => return Err(StoreError::corrupt(format!("schedule action {other:?}"))),
+        };
+        let overlap = match (row.overlap.as_str(), row.overlap_limit) {
+            ("skip", None) => Overlap::Skip,
+            ("queue", None) => Overlap::Queue,
+            ("parallel", Some(limit)) => Overlap::Parallel {
+                limit: u32::try_from(limit).map_err(StoreError::corrupt)?,
+            },
+            (other, _) => return Err(StoreError::corrupt(format!("schedule overlap {other:?}"))),
+        };
         Ok(Self {
             id: row.id.parse().map_err(StoreError::corrupt)?,
             draft: ScheduleDraft {
                 name: row.name,
+                action,
                 prompt: row.prompt,
                 driver: row.driver,
                 model: row.model,
@@ -130,6 +151,9 @@ impl TryFrom<ScheduleRow> for Schedule {
                 spec: serde_json::from_str(&row.spec).map_err(StoreError::corrupt)?,
                 timezone: row.timezone,
                 misfire: row.misfire.parse().map_err(StoreError::corrupt)?,
+                overlap,
+                if_interrupted: row.if_interrupted.parse().map_err(StoreError::corrupt)?,
+                agent_access: row.agent_access.parse().map_err(StoreError::corrupt)?,
                 timeout_minutes: u32::try_from(row.timeout_minutes).map_err(StoreError::corrupt)?,
                 notify_on_success: row.notify_on_success,
                 allowed_commands: serde_json::from_str(&row.allowed_commands)
@@ -170,13 +194,14 @@ async fn schedules_in(
 ) -> Result<Vec<Schedule>, StoreError> {
     sqlx::query_as!(
         ScheduleRow,
-        r#"SELECT id AS "id!", name AS "name!", prompt AS "prompt!", driver AS "driver!", model,
-                  effort, access AS "access!", destination AS "destination!", when_busy AS "when_busy!",
+        r#"SELECT id AS "id!", name AS "name!", action AS "action!", command, prompt AS "prompt!", driver AS "driver!", model,
+                  effort, access AS "access!", agent_access AS "agent_access!", destination AS "destination!", when_busy AS "when_busy!",
                   compact_between_runs AS "compact_between_runs!: bool", chat_id,
                   repository_id AS "repository_id!", checkout_id,
                   new_worktree AS "new_worktree!: bool", base_branch,
                   additional_repositories AS "additional_repositories!", spec AS "spec!",
                   timezone AS "timezone!", anchor_at AS "anchor_at!", misfire AS "misfire!",
+                  overlap AS "overlap!", overlap_limit, if_interrupted AS "if_interrupted!",
                   timeout_minutes AS "timeout_minutes!",
                   notify_on_success AS "notify_on_success!: bool",
                   allowed_commands AS "allowed_commands!",
@@ -295,12 +320,15 @@ pub(crate) fn next_fire_for(
     Ok(next_fire(spec, timezone, anchor, after)?)
 }
 
-/// Agents may not make a schedule that runs with full access or in Auto.
-fn check_agent_access(access: ChatAccess) -> Result<(), StoreError> {
-    match access {
-        ChatAccess::FullAccess => return Err(ScheduleGuard::FullAccess.into()),
-        ChatAccess::Auto => return Err(ScheduleGuard::Auto.into()),
-        ChatAccess::Supervised | ChatAccess::AutoAcceptEdits => {}
+/// Agents may not make a schedule that runs, or lets a command's agents run, with full access or in
+/// Auto.
+fn check_agent_access(draft: &ScheduleDraft) -> Result<(), StoreError> {
+    for access in [draft.access, draft.agent_access] {
+        match access {
+            ChatAccess::FullAccess => return Err(ScheduleGuard::FullAccess.into()),
+            ChatAccess::Auto => return Err(ScheduleGuard::Auto.into()),
+            ChatAccess::Supervised | ChatAccess::AutoAcceptEdits => {}
+        }
     }
     Ok(())
 }
@@ -319,7 +347,7 @@ pub(crate) fn check_agent_owned(schedule: &Schedule) -> Result<(), StoreError> {
 fn check_agent_spec(spec: &ScheduleSpec) -> Result<(), StoreError> {
     if *spec == ScheduleSpec::Webhook {
         return Err(StoreError::Invalid(
-            "an agent may not create or change a webhook schedule".to_owned(),
+            "an agent may not create, change or delete a webhook schedule".to_owned(),
         ));
     }
     Ok(())
@@ -371,7 +399,7 @@ impl Store {
             .filter(|key| !key.is_empty())
             .ok_or(ScheduleGuard::KeyRequired)?
             .to_owned();
-        check_agent_access(new.draft.access)?;
+        check_agent_access(&new.draft)?;
         check_agent_spec(&new.draft.spec)?;
         validate_draft(&new.draft, now)?;
         let new = NewSchedule {
@@ -417,6 +445,10 @@ impl Store {
         let when_busy = draft.when_busy.as_str();
         let compact_between_runs = draft.compact_between_runs;
         let misfire = draft.misfire.as_str();
+        let (action, command) = (draft.action.kind(), draft.command());
+        let (overlap, overlap_limit) = (draft.overlap.kind(), draft.overlap.limit());
+        let if_interrupted = draft.if_interrupted.as_str();
+        let agent_access = draft.agent_access.as_str();
         let spec = spec_json(&draft.spec)?;
         let allowed_commands =
             serde_json::to_string(&draft.allowed_commands).map_err(StoreError::corrupt)?;
@@ -456,9 +488,12 @@ impl Store {
                                     next_fire_at, imported_cron, created_via, approval_state,
                                     idempotency_key, notify_on_success, allowed_commands,
                                     keep_worktrees, keep_days, additional_repositories,
-                                    when_busy, compact_between_runs, created_at, updated_at)
+                                    when_busy, compact_between_runs, created_at, updated_at,
+                                    action, command, overlap, overlap_limit, if_interrupted,
+                                    agent_access)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
-                     ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?15, ?15)",
+                     ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?15, ?15,
+                     ?31, ?32, ?33, ?34, ?35, ?36)",
             id,
             draft.name,
             draft.prompt,
@@ -489,6 +524,12 @@ impl Store {
             additional_repositories,
             when_busy,
             compact_between_runs,
+            action,
+            command,
+            overlap,
+            overlap_limit,
+            if_interrupted,
+            agent_access,
         )
         .execute(&mut *tx)
         .await?;
@@ -501,7 +542,9 @@ impl Store {
 
     /// Replace a schedule's editable fields. It is re-checked as on create, its anchor moves to
     /// `now` and, when enabled, its next fire is recomputed from `now` (D12). Its own chat and
-    /// its history stay.
+    /// its history stay. A change to what an agent-made command runs, what starts it or where puts
+    /// it back to disabled and `pending`
+    /// ([`ScheduleDraft::command_needs_approval_again`](ot_api::domain::ScheduleDraft)).
     pub async fn update_schedule(
         &self,
         id: ScheduleId,
@@ -520,7 +563,7 @@ impl Store {
         draft: ScheduleDraft,
         now: UnixMillis,
     ) -> Result<Schedule, StoreError> {
-        check_agent_access(draft.access)?;
+        check_agent_access(&draft)?;
         check_agent_spec(&draft.spec)?;
         self.update_schedule_for(id, draft, now, Writer::Agent)
             .await
@@ -542,6 +585,10 @@ impl Store {
         let when_busy = draft.when_busy.as_str();
         let compact_between_runs = draft.compact_between_runs;
         let misfire = draft.misfire.as_str();
+        let (action, command) = (draft.action.kind(), draft.command());
+        let (overlap, overlap_limit) = (draft.overlap.kind(), draft.overlap.limit());
+        let if_interrupted = draft.if_interrupted.as_str();
+        let agent_access = draft.agent_access.as_str();
         let spec = spec_json(&draft.spec)?;
         let allowed_commands =
             serde_json::to_string(&draft.allowed_commands).map_err(StoreError::corrupt)?;
@@ -551,10 +598,15 @@ impl Store {
         let agent = writer == Writer::Agent;
         if agent {
             check_agent_owned(&current)?;
+            // The user may have made it a webhook's since.
+            check_agent_spec(&current.draft.spec)?;
         }
         check_workspace_in(&mut tx, &draft.workspace).await?;
-        // An agent's edit takes the schedule back to waiting for approval.
-        let (enabled, approval) = if agent {
+        // An agent's edit takes the schedule back to waiting for approval. So does anyone's edit of
+        // the command, trigger or workspace of a command an agent proposed (plan 735b50a9, C5).
+        let again = current.created_via == ScheduleCreatedVia::Mcp
+            && current.draft.command_needs_approval_again(&draft);
+        let (enabled, approval) = if agent || again {
             (false, ApprovalState::Pending.as_str())
         } else {
             (current.enabled, current.approval_state.as_str())
@@ -572,7 +624,9 @@ impl Store {
                  timeout_minutes = ?16, anchor_at = ?17, next_fire_at = ?18, updated_at = ?17,
                  enabled = ?19, approval_state = ?20, notify_on_success = ?21,
                  allowed_commands = ?22, keep_worktrees = ?23, keep_days = ?24,
-                 additional_repositories = ?25, when_busy = ?26, compact_between_runs = ?27
+                 additional_repositories = ?25, when_busy = ?26, compact_between_runs = ?27,
+                 action = ?28, command = ?29, overlap = ?30, overlap_limit = ?31,
+                 if_interrupted = ?32, agent_access = ?33
              WHERE id = ?1",
             id,
             draft.name,
@@ -601,13 +655,30 @@ impl Store {
             additional_repositories,
             when_busy,
             compact_between_runs,
+            action,
+            command,
+            overlap,
+            overlap_limit,
+            if_interrupted,
+            agent_access,
         )
         .execute(&mut *tx)
         .await?;
+        let cancelled = if agent || again {
+            cancel_waiting_in(
+                &mut tx,
+                &id,
+                "the schedule changed and needs approval again",
+                now,
+            )
+            .await?
+        } else {
+            None
+        };
         let schedule = live_schedule_in(&mut tx, &id).await?;
         let change = record_change(&mut tx, Change::ScheduleChanged(schedule.id), now).await?;
         tx.commit().await?;
-        self.publish_changes([change]);
+        self.publish_changes(cancelled.into_iter().chain([change]));
         Ok(schedule)
     }
 
@@ -663,7 +734,7 @@ impl Store {
 
     /// Enable or disable a schedule. Enabling resets the anchor and computes the next fire from
     /// `now`, and is refused for a spec that can no longer fire (a `once` that has passed).
-    /// Disabling clears `next_fire_at`.
+    /// Disabling clears `next_fire_at` and cancels the runs that wait their turn.
     pub async fn set_schedule_enabled(
         &self,
         id: ScheduleId,
@@ -696,10 +767,15 @@ impl Store {
         )
         .execute(&mut *tx)
         .await?;
+        let cancelled = if !enabled {
+            cancel_waiting_in(&mut tx, &id, "the schedule was turned off", now).await?
+        } else {
+            None
+        };
         let schedule = live_schedule_in(&mut tx, &id).await?;
         let change = record_change(&mut tx, Change::ScheduleChanged(schedule.id), now).await?;
         tx.commit().await?;
-        self.publish_changes([change]);
+        self.publish_changes(cancelled.into_iter().chain([change]));
         Ok(schedule)
     }
 
@@ -722,11 +798,14 @@ impl Store {
                                     timezone, anchor_at, misfire, timeout_minutes, enabled,
                                     imported_cron, notify_on_success, allowed_commands,
                                     keep_worktrees, keep_days, additional_repositories,
-                                    when_busy, compact_between_runs, created_at, updated_at)
+                                    when_busy, compact_between_runs, action, command, overlap,
+                                    overlap_limit, if_interrupted, agent_access, created_at,
+                                    updated_at)
              SELECT ?2, name || ' (copy)', prompt, driver, model, effort, access, destination,
                     repository_id, checkout_id, new_worktree, base_branch, spec, timezone, ?3,
                     misfire, timeout_minutes, 0, imported_cron, notify_on_success, allowed_commands,
-                    keep_worktrees, keep_days, additional_repositories, when_busy, compact_between_runs, ?3, ?3
+                    keep_worktrees, keep_days, additional_repositories, when_busy, compact_between_runs,
+                    action, command, overlap, overlap_limit, if_interrupted, agent_access, ?3, ?3
              FROM schedules WHERE id = ?1",
             source,
             new_id,
@@ -750,7 +829,8 @@ impl Store {
         self.delete_schedule_for(id, now, Writer::User).await
     }
 
-    /// [`Store::delete_schedule`] for an agent: only a schedule agents created.
+    /// [`Store::delete_schedule`] for an agent: only a schedule agents created, and
+    /// that is not a webhook's by now.
     pub async fn delete_schedule_as_agent(
         &self,
         id: ScheduleId,
@@ -771,6 +851,7 @@ impl Store {
         let current = live_schedule_in(&mut tx, &id).await?;
         if writer == Writer::Agent {
             check_agent_owned(&current)?;
+            check_agent_spec(&current.draft.spec)?;
         }
         sqlx::query!(
             "UPDATE schedules SET deleted_at = ?2, enabled = 0, next_fire_at = NULL, updated_at = ?2
@@ -780,6 +861,7 @@ impl Store {
         )
         .execute(&mut *tx)
         .await?;
+        let cancelled = cancel_waiting_in(&mut tx, &id, "the schedule was deleted", now).await?;
         // Its endpoint and deliveries go with it, and its relay token is queued for revoking.
         crate::webhooks::remove_webhook_in(&mut tx, &id, now).await?;
         let schedule = get_schedule_in(&mut tx, &id)
@@ -787,7 +869,7 @@ impl Store {
             .ok_or(StoreError::NotFound("schedule"))?;
         let change = record_change(&mut tx, Change::ScheduleDeleted(schedule.id), now).await?;
         tx.commit().await?;
-        self.publish_changes([change]);
+        self.publish_changes(cancelled.into_iter().chain([change]));
         Ok(schedule)
     }
 

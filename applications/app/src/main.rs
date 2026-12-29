@@ -86,6 +86,7 @@
 //! - `OT_DEMO_MODEL=missing|downloading|failed` stages the embedding model's download in the demo: search
 //!   answers keyword-only, and the palette notice and Settings › General › Search offer the download
 //!   (screenshots).
+//! - `OT_DEMO_UPDATE=waiting` shows an update that waits for running commands in Settings › Updates.
 //! - `OT_DEMO_AUTOSTART`, `OT_DEMO_LINES_PER_SECOND`, `OT_DEMO_START_ON_RUN` shape the demo.
 //! - `OT_APP_SCRIPT=<step>,<step>…` drives the app step by step once it starts (profiling:
 //!   `cargo xtask profile-app`; the steps are in `ot_app_core::script`). Each finished step is

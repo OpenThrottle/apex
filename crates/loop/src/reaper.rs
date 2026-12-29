@@ -395,7 +395,7 @@ impl Reaper {
             Err(StoreError::NotFound(_)) => return Ok(false),
             Err(err) => return Err(err.into()),
         };
-        if usage.open_plan_runs > 0 || usage.live_chats > 0 || usage.active_turns > 0 {
+        if usage.in_use() {
             return Ok(false);
         }
         match self.store.checkout_slot_state(checkout.id).await {
@@ -438,7 +438,7 @@ impl Reaper {
                 Err(StoreError::NotFound(_)) => continue,
                 Err(err) => return Err(err.into()),
             };
-            if usage.open_plan_runs > 0 || usage.live_chats > 0 || usage.active_turns > 0 {
+            if usage.in_use() {
                 continue;
             }
             let state = match self.store.checkout_slot_state(checkout.id).await {
@@ -472,7 +472,11 @@ impl Reaper {
         now: UnixMillis,
         cancel: &CancellationToken,
     ) -> Result<Option<Pick>, ReapError> {
-        if settings.delete_with_deleted && usage.plan_runs == 0 && usage.live_chats == 0 {
+        if settings.delete_with_deleted
+            && usage.plan_runs == 0
+            && usage.live_chats == 0
+            && usage.command_runs == 0
+        {
             let grace = i64::try_from(self.config.unreferenced_grace.as_millis()).unwrap_or(0);
             // Nothing references it. With chats on record they were all deleted over a day ago.
             // Otherwise the plan runs that made it are gone (deleting a plan deletes its runs),
@@ -723,6 +727,9 @@ impl Reaper {
             return Ok(Err(
                 "a chat turn is running or queued in a chat that uses it".to_owned(),
             ));
+        }
+        if usage.open_command_runs > 0 {
+            return Ok(Err("a scheduled command is running in it".to_owned()));
         }
         let folder = PathBuf::from(&checkout.path);
         let folder_exists = folder.is_dir();

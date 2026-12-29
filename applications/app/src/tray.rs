@@ -9,7 +9,8 @@
 //! (`with_tray_icon_show_window_on_click(false)`), since a click opens the menu here.
 //!
 //! The menu: the health line (disabled, `daemon_health`), the registration error under it when
-//! registering the login item failed, New Thread, New Repository ▸ Add Folder… / Clone… / New
+//! registering the login item failed, what needs you (only while something does; it opens Threads,
+//! whose panel answers it), New Thread, New Repository ▸ Add Folder… / Clone… / New
 //! Project…, New Scheduled Run…, Open Login Items Settings… (only while the login item waits for
 //! approval), Claude Code not found (only while the bundled `ot doctor` says the daemon cannot find
 //! it: `claude_code`), Open OpenThrottle, Restart Daemon (only in the packaged macOS app, which runs the
@@ -47,6 +48,7 @@ const LOGIN_ITEMS: &str = "ot-tray-login-items";
 const RESTART: &str = "ot-tray-restart-daemon";
 const CLAUDE_CODE: &str = "ot-tray-claude-code";
 const UPDATE: &str = "ot-tray-update";
+const NEEDS_YOU: &str = "ot-tray-needs-you";
 
 /// Where the error line goes: under the health line.
 const ERROR_AT: usize = 1;
@@ -59,6 +61,8 @@ const CLAUDE_CODE_AT: usize = LOGIN_ITEMS_AT;
 
 /// Where Update available goes: under the health line, and under the error line when it shows.
 const UPDATE_AT: usize = 1;
+/// Where "2 need you" goes: as Update available, and above it.
+const NEEDS_YOU_AT: usize = 1;
 
 /// The macOS menu bar glyph: the SwiftUI app's `MenuBarIcon.svg` drawn black on clear at 2x the
 /// 18 pt the status item is drawn at. It is a template image, so macOS tints it for light and dark
@@ -83,6 +87,8 @@ pub(crate) struct StatusItem {
     claude_code: MenuItem,
     /// "Update available"; in the menu only while otd has one to offer. Opens Settings › Updates.
     update: MenuItem,
+    /// "2 need you"; in the menu only while something waits on the user. Opens Threads.
+    needs_you: MenuItem,
     /// Which of the entries that come and go are in the menu now.
     shown: std::rc::Rc<std::cell::Cell<Shown>>,
 }
@@ -94,6 +100,7 @@ struct Shown {
     login_items: bool,
     claude_code: bool,
     update: bool,
+    needs_you: bool,
 }
 
 impl StatusItem {
@@ -119,12 +126,16 @@ impl StatusItem {
             login_items: health == Health::NeedsApproval,
             claude_code: matches!(claude, ClaudeCode::Missing { .. }),
             update: connection.update_available.is_some(),
+            needs_you: connection.needs_you.is_some(),
         };
         let mut now = self.shown.get();
         if want.error != now.error && self.toggle(&self.error, want.error, ERROR_AT) {
             now.error = want.error;
         }
-        let login_items_at = LOGIN_ITEMS_AT + usize::from(now.error) + usize::from(now.update);
+        let login_items_at = LOGIN_ITEMS_AT
+            + usize::from(now.error)
+            + usize::from(now.update)
+            + usize::from(now.needs_you);
         if want.login_items != now.login_items
             && self.toggle(&self.login_items, want.login_items, login_items_at)
         {
@@ -133,13 +144,25 @@ impl StatusItem {
         let claude_code_at = CLAUDE_CODE_AT
             + usize::from(now.error)
             + usize::from(now.update)
+            + usize::from(now.needs_you)
             + usize::from(now.login_items);
         if want.claude_code != now.claude_code
             && self.toggle(&self.claude_code, want.claude_code, claude_code_at)
         {
             now.claude_code = want.claude_code;
         }
-        // Last, so it sits above the other optional entries: right under the health line.
+        if let Some(label) = &connection.needs_you {
+            self.needs_you.set_text(label);
+        }
+        if want.needs_you != now.needs_you
+            && self.toggle(
+                &self.needs_you,
+                want.needs_you,
+                NEEDS_YOU_AT + usize::from(now.error),
+            )
+        {
+            now.needs_you = want.needs_you;
+        }
         let want_update = want.update;
         if let Some(version) = &connection.update_available {
             self.update.set_text(format!("Update available: {version}"));
@@ -148,7 +171,7 @@ impl StatusItem {
             && self.toggle(
                 &self.update,
                 want_update,
-                UPDATE_AT + usize::from(now.error),
+                UPDATE_AT + usize::from(now.error) + usize::from(now.needs_you),
             )
         {
             now.update = want_update;
@@ -221,6 +244,7 @@ fn build(app_icon: &[u8], restart: bool) -> Result<StatusItem, BuildError> {
     let login_items = item(LOGIN_ITEMS, "Open Login Items Settings…", None);
     let claude_code = item(CLAUDE_CODE, "Claude Code not found", None);
     let update = item(UPDATE, "Update available", None);
+    let needs_you = item(NEEDS_YOU, "", None);
     let new_repository = SubmenuBuilder::new()
         .text("New Repository")
         .items(&[
@@ -265,6 +289,7 @@ fn build(app_icon: &[u8], restart: bool) -> Result<StatusItem, BuildError> {
         login_items,
         claude_code,
         update,
+        needs_you,
         shown: std::rc::Rc::default(),
     })
 }
@@ -302,6 +327,7 @@ fn intents_for(id: &str) -> Option<Vec<Intent>> {
             Intent::OpenScheduleEditor { schedule_id: None },
         ],
         OPEN => Vec::new(),
+        NEEDS_YOU => vec![Intent::OpenTab { tab: Tab::Chats }],
         UPDATE => vec![Intent::OpenSettingsPage {
             page: SettingsPage::Updates,
         }],
@@ -505,6 +531,10 @@ mod tests {
             ])
         );
         assert_eq!(intents_for(OPEN), Some(Vec::new()));
+        assert_eq!(
+            intents_for(NEEDS_YOU),
+            Some(vec![Intent::OpenTab { tab: Tab::Chats }])
+        );
         // The app menu's ids are not ours, and the daemon's entries send none.
         assert_eq!(intents_for("ot-text-increase"), None);
         assert_eq!(intents_for(RESTART), None);

@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT COUNT(*) AS \"count!: i64\" FROM chats\n               WHERE deleted_at IS NULL AND archived_at IS NULL AND native_subagent = 0\n                 AND (command_run_id IS NULL OR id IN (SELECT chat_id FROM chat_states WHERE state = 'needs_you'))",
+  "describe": {
+    "columns": [
+      {
+        "name": "count!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "49123832630641aff1043f447ae7787553fcdf7bac7c3fdb7aff8879ed52e77a"
+}

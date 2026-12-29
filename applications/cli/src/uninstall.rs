@@ -495,12 +495,7 @@ async fn live_counts(socket: &Path) -> Option<(u64, u64)> {
         let jobs = schedules.iter().filter(|s| s.schedule.enabled).count() as u64;
         runs += schedules
             .iter()
-            .filter(|s| {
-                s.last_run.as_ref().is_some_and(|r| {
-                    use ot_client::domain::ScheduleRunStatus::{Queued, Running};
-                    matches!(r.status, Queued | Running)
-                })
-            })
+            .filter(|s| s.last_run.as_ref().is_some_and(|r| r.status.is_open()))
             .count() as u64;
         Some((runs, jobs))
     };

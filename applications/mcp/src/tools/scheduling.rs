@@ -11,8 +11,8 @@ use std::sync::Arc;
 use ot_client::OtApiClient;
 use ot_client::ScheduleListItem;
 use ot_client::domain::{
-    ChatAccess, Destination, MisfirePolicy, NewSchedule, ScheduleDraft, ScheduleId, ScheduleSpec,
-    WhenBusy, Workspace,
+    ChatAccess, Destination, IfInterrupted, MisfirePolicy, NewSchedule, Overlap, ScheduleAction,
+    ScheduleDraft, ScheduleId, ScheduleSpec, WhenBusy, Workspace,
 };
 use rmcp::schemars::{self, JsonSchema};
 use serde::Deserialize;
@@ -35,19 +35,28 @@ const SHAPES: &str = "`workspace` is {\"kind\":\"checkout\",\"repositoryId\":...
     without asking, each a pattern such as \"pnpm run social:x-post *\" (literal words, then \
     optionally a last word `*` for any arguments or none; at most 20, one line each, no commas, \
     no `;` `&` `|` backticks or `$(`, no curly quotes, a literal command name first, never a \
-    shell); the user reviews them when approving, and only drivers that support it (claude) accept them.";
+    shell); the user reviews them when approving, and only drivers that support it (claude) accept them. \
+    `overlap`, what a fire does while a run is still going, is {\"kind\":\"skip\"} (default), \
+    {\"kind\":\"queue\"} or {\"kind\":\"parallel\",\"limit\":3} (each run needs a new worktree).";
+
+const COMMAND: &str = "Instead of a prompt a schedule can run a `command`: one line in the user's \
+    login shell, with no agent (driver, model, effort, access, destination, whenBusy, \
+    compactBetweenRuns and allowedCommands do not apply). The user approves the line, so keep \
+    what it does visible in it or in a script in the repository. In a script `ot step <name> -- \
+    <command>` saves a finished step, which a resumed run skips, and `ot ask <name> <question> \
+    --choices yes,no` asks the user; OT_EVENT_FILE names a JSON file about what started the run.";
 
 pub(crate) fn tools() -> Vec<ToolDef> {
     vec![
         tool::<Create, _, _>(
             "create_scheduled_job",
             format!(
-                "Schedule a prompt to run on a clock with nobody watching. Requires idempotencyKey: \
+                "Schedule a prompt or a command to run on a clock with nobody watching. Requires idempotencyKey: \
                  retrying with the same key returns the schedule the first call made. The schedule \
                  is created DISABLED with approvalState \"pending\": the user must approve it in the \
                  OpenThrottle app before it can run, and you cannot approve it yourself. Access is \
                  \"supervised\" (default) or \"autoAcceptEdits\"; auto and fullAccess are refused. At most 10 \
-                 schedules may be agent-made at once. {SHAPES}"
+                 schedules may be agent-made at once. {COMMAND} {SHAPES}"
             ),
             create,
         ),
@@ -63,7 +72,8 @@ pub(crate) fn tools() -> Vec<ToolDef> {
                 "Change a schedule an agent created (createdVia \"mcp\"); the user's own schedules \
                  cannot be changed here. Pass id and any fields to change. A change takes the \
                  schedule back to disabled and approvalState \"pending\" until the user approves it \
-                 again. {SHAPES}"
+                 again. Passing `command` makes a prompt schedule run that command instead, and passing \
+                 `prompt` (with `driver`) the reverse. {SHAPES}"
             ),
             update,
         ),
@@ -99,10 +109,15 @@ struct Create {
     /// A key you choose and reuse when retrying this call.
     idempotency_key: String,
     name: String,
-    /// What the agent is asked on every run.
-    prompt: String,
+    /// What the agent is asked on every run. Give either this and `driver`, or `command`.
+    #[serde(default)]
+    prompt: Option<String>,
     /// The agent driver's id, such as "claude".
-    driver: String,
+    #[serde(default)]
+    driver: Option<String>,
+    /// One shell line to run instead of a prompt.
+    #[serde(default)]
+    command: Option<String>,
     #[serde(default)]
     model: Option<String>,
     #[serde(default)]
@@ -129,7 +144,18 @@ struct Create {
     /// "runOnce" (default) or "skip": what to do about a missed fire.
     #[serde(default)]
     misfire: Option<String>,
-    /// 1 to 240; default 15.
+    /// What a fire does while a run is still going; see the tool description.
+    #[serde(default)]
+    overlap: Option<Value>,
+    /// Only with `command`, when a restart cuts it off: "fail" (default) or "resume", which runs it
+    /// again without its finished steps.
+    #[serde(default)]
+    if_interrupted: Option<String>,
+    /// Only with `command`, the most access an agent its script starts may have: "supervised"
+    /// (default) or "autoAcceptEdits".
+    #[serde(default)]
+    agent_access: Option<String>,
+    /// 1 to 240, default 15; for a command 1 to 1440, default 60.
     #[serde(default)]
     timeout_minutes: Option<u32>,
     /// Shell commands the run may use without asking, such as "pnpm run social:x-post *"; see the
@@ -148,6 +174,9 @@ struct Update {
     prompt: Option<String>,
     #[serde(default)]
     driver: Option<String>,
+    /// One shell line to run instead of a prompt.
+    #[serde(default)]
+    command: Option<String>,
     /// null clears it.
     #[serde(default)]
     model: Field<String>,
@@ -170,6 +199,12 @@ struct Update {
     timezone: Option<String>,
     #[serde(default)]
     misfire: Option<String>,
+    #[serde(default)]
+    overlap: Option<Value>,
+    #[serde(default)]
+    if_interrupted: Option<String>,
+    #[serde(default)]
+    agent_access: Option<String>,
     #[serde(default)]
     timeout_minutes: Option<u32>,
     /// Replaces the whole list; [] clears it.
@@ -220,6 +255,25 @@ fn misfire(value: &str) -> Result<MisfirePolicy, ToolError> {
     parse("misfire", value, "runOnce, skip")
 }
 
+fn if_interrupted(value: &str) -> Result<IfInterrupted, ToolError> {
+    parse("ifInterrupted", value, "fail, resume")
+}
+
+/// What `prompt` or `command` make the schedule do; `None` when neither is given.
+fn action(
+    prompt: Option<&str>,
+    command: Option<String>,
+) -> Result<Option<ScheduleAction>, ToolError> {
+    match (prompt, command) {
+        (Some(_), Some(_)) => Err(ToolError::new(
+            "give either a prompt or a command, not both",
+        )),
+        (Some(_), None) => Ok(Some(ScheduleAction::Prompt)),
+        (None, Some(command)) => Ok(Some(ScheduleAction::Command { command })),
+        (None, None) => Ok(None),
+    }
+}
+
 fn summary(item: &ScheduleListItem) -> String {
     let schedule = &item.schedule;
     format!(
@@ -237,10 +291,18 @@ fn summary(item: &ScheduleListItem) -> String {
 }
 
 async fn create(shared: Arc<Shared>, args: Create) -> ToolResult {
+    let action = action(args.prompt.as_deref(), args.command)?
+        .ok_or_else(|| ToolError::new("a schedule needs a prompt or a command"))?;
+    if action == ScheduleAction::Prompt && args.driver.is_none() {
+        return Err(ToolError::new("a prompt needs a driver"));
+    }
+    let timeout_minutes = args
+        .timeout_minutes
+        .unwrap_or_else(|| action.default_timeout_minutes());
     let draft = ScheduleDraft {
         name: args.name,
-        prompt: args.prompt,
-        driver: args.driver,
+        prompt: args.prompt.unwrap_or_default(),
+        driver: args.driver.unwrap_or_default(),
         model: non_blank(args.model),
         effort: non_blank(args.effort),
         access: args
@@ -271,7 +333,25 @@ async fn create(shared: Arc<Shared>, args: Create) -> ToolResult {
             .map(misfire)
             .transpose()?
             .unwrap_or_default(),
-        timeout_minutes: args.timeout_minutes.unwrap_or(15),
+        action,
+        overlap: args
+            .overlap
+            .map(|value| json_arg::<Overlap>("overlap", value))
+            .transpose()?
+            .unwrap_or_default(),
+        if_interrupted: args
+            .if_interrupted
+            .as_deref()
+            .map(if_interrupted)
+            .transpose()?
+            .unwrap_or_default(),
+        agent_access: args
+            .agent_access
+            .as_deref()
+            .map(access)
+            .transpose()?
+            .unwrap_or_default(),
+        timeout_minutes,
         notify_on_success: false,
         allowed_commands: args.allowed_commands.unwrap_or_default(),
         // An agent leaves worktree retention to the user: the default, editable in the apps.
@@ -322,6 +402,13 @@ async fn update(shared: Arc<Shared>, args: Update) -> ToolResult {
     if let Some(name) = args.name {
         draft.name = name;
     }
+    if let Some(action) = action(args.prompt.as_deref(), args.command)? {
+        // One kind's timeout means little for the other, which allows less or needs more.
+        if action.kind() != draft.action.kind() {
+            draft.timeout_minutes = action.default_timeout_minutes();
+        }
+        draft.action = action;
+    }
     if let Some(prompt) = args.prompt {
         draft.prompt = prompt;
     }
@@ -362,6 +449,15 @@ async fn update(shared: Arc<Shared>, args: Update) -> ToolResult {
     if let Some(value) = args.misfire.as_deref() {
         draft.misfire = misfire(value)?;
     }
+    if let Some(value) = args.overlap {
+        draft.overlap = json_arg("overlap", value)?;
+    }
+    if let Some(value) = args.if_interrupted.as_deref() {
+        draft.if_interrupted = if_interrupted(value)?;
+    }
+    if let Some(value) = args.agent_access.as_deref() {
+        draft.agent_access = access(value)?;
+    }
     if let Some(minutes) = args.timeout_minutes {
         draft.timeout_minutes = minutes;
     }
@@ -398,20 +494,22 @@ async fn run_now(shared: Arc<Shared>, args: IdArgs) -> ToolResult {
         .await?
         .scheduling_run_now(schedule_id)
         .await?;
+    // A command run has no chat.
+    let chat_id = started.chat.map(|chat| chat.id);
     Ok(Outcome::new(
         format!(
-            "Started a run of schedule {schedule_id} (run {}, chat {}){}",
+            "Started a run of schedule {schedule_id} (run {}{}){}",
             started.run.id,
-            started.chat.id,
-            if started.queued {
-                "; it waits behind a running turn of the same chat"
-            } else {
-                ""
+            chat_id.map_or_else(String::new, |id| format!(", chat {id}")),
+            match (started.queued, chat_id) {
+                (true, Some(_)) => "; it waits behind a running turn of the same chat",
+                (true, None) => "; it waits its turn behind the schedule's earlier runs",
+                (false, _) => "",
             }
         ),
         json!({
             "run": started.run,
-            "chatId": started.chat.id,
+            "chatId": chat_id,
             "queued": started.queued,
         }),
     ))

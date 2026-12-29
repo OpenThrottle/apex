@@ -234,6 +234,11 @@ pub enum SavedRoute {
     Schedule {
         schedule_id: String,
     },
+    /// A command run of a schedule.
+    ScheduleRun {
+        schedule_id: String,
+        run_id: String,
+    },
     /// A standalone Browser page (plan 01a27bad), by its page id: its browser tabs are otd's.
     Browser {
         page_id: String,

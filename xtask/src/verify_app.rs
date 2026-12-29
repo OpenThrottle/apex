@@ -548,6 +548,72 @@ const SCENARIOS: &[Scenario] = &[
                  scheddest:chat,sleep:1500,shot:continue-queue,schedbusy:steer,sleep:1500,shot:continue-steer",
     },
     Scenario {
+        name: "schedule-command",
+        about: "The schedule editor's Run a command: the prompt, then the command with its folder, timeout, When already running (several at once off on an existing checkout, with why, then on in a new worktree), If interrupted and Agents it starts may use; the prompt back as it was typed, and the command again, on a webhook",
+        open_task: false,
+        open_plan: false,
+        window: Some("1100x1100"),
+        remote: false,
+        bundled: false,
+        script: "sleep:2000,tab:scheduled,sleep:1500,newschedule:new,sleep:2500,schedname:Triage new issues,\
+                 schedprompt:Read the new issues and label each one,schedrepo:fixture,sleep:1000,shot:prompt,\
+                 schedcommand:python3 scripts/triage.py --since yesterday --label needs-triage && ot step report -- ./scripts/report.sh --channel triage,\
+                 schedaction:command,sleep:1500,shot:command,schedoverlap:parallel,sleep:500,\
+                 reveal:.se-side .se-section:last-child,sleep:800,shot:command-options,\
+                 schedwhere:worktree,sleep:500,schedoverlap:parallel,sleep:1000,shot:several-at-once,\
+                 schedaction:prompt,sleep:1500,shot:prompt-again,\
+                 schedaction:command,schedkind:webhook,sleep:1500,shot:webhook-command",
+    },
+    Scenario {
+        name: "schedule-command-approval",
+        about: "A command schedule an agent made through ot-mcp, waiting for approval: its page with the whole command, the folder, the trigger and what approving does not cover, its Command tab, then approved",
+        open_task: false,
+        open_plan: false,
+        window: Some("1100x900"),
+        remote: false,
+        bundled: false,
+        script: "{agentschedule}sleep:2000,tab:scheduled,sleep:2000,shot:list,sched,sleep:2500,shot:approval,\
+                 schedtab:prompt,sleep:1000,shot:command-tab,schedapprove:now,sleep:2500,shot:approved",
+    },
+    Scenario {
+        name: "schedule-command-phone",
+        about: "The same schedule in a paired client of the daemon at phone width, as on a phone: its page is read-only and says where it is edited, as do its editor and a new schedule's, which offers only a prompt",
+        open_task: false,
+        open_plan: false,
+        window: Some("390x844"),
+        remote: true,
+        bundled: false,
+        script: "{agentschedule}sleep:2500,tab:scheduled,sleep:2000,sched,sleep:2500,shot:detail,\
+                 schedit,sleep:2000,shot:editor,newschedule:new,sleep:2000,shot:new-schedule",
+    },
+    Scenario {
+        name: "schedule-run",
+        about: "A schedule's command run: its steps and its log as it grows, its question answered from Needs you with a number key and gone, the failed run with Resume and Start over, the resume stopped by a changed step with only Start over, then a new run cancelled",
+        open_task: false,
+        open_plan: false,
+        window: Some("1200x900"),
+        remote: false,
+        bundled: false,
+        script: "{commandrun}sleep:2000,tab:scheduled,sleep:1500,sched,sleep:1500,cmdrun:now,sleep:1500,cmdrun:open,\
+                 sleep:2000,shot:log-early,sleep:4000,shot:log-later,cmdrun:step=build,sleep:1000,shot:step-output,\
+                 cmdrun:asks,shot:question-in-run,tab:chats,sleep:1500,shot:needs-you,numberkey:1,sleep:2500,shot:answered,\
+                 tab:scheduled,sleep:1500,sched,sleep:1500,cmdrun:open,cmdrun:ended,sleep:1500,shot:failed,cmdrun:resume,sleep:1500,cmdrun:ended,\
+                 sleep:1500,shot:changed-step,cmdrun:startover,sleep:3000,cmdrun:cancel,cmdrun:ended,sleep:1000,shot:cancelled,\
+                 paneback,sleep:500,paneback,sleep:1500,shot:runs",
+    },
+    Scenario {
+        name: "schedule-run-phone",
+        about: "The same run in a paired client of the daemon at phone width: its page while it runs, its question in the page and in the Needs you sheet, answered there with a note, then the failed run",
+        open_task: false,
+        open_plan: false,
+        window: Some("390x844"),
+        remote: true,
+        bundled: false,
+        script: "{commandrun}sleep:2500,tab:scheduled,sleep:1500,sched,sleep:1500,cmdrun:now,sleep:1500,cmdrun:open,\
+                 sleep:3000,shot:running,cmdrun:asks,shot:question,tab:chats,sleep:1500,cmdrun:sheet,sleep:1000,cmdrun:note,sleep:500,shot:needs-you,\
+                 cmdrun:pick,sleep:2500,shot:answered,tab:scheduled,sleep:1500,sched,sleep:1500,cmdrun:open,cmdrun:ended,sleep:1500,shot:failed",
+    },
+    Scenario {
         name: "schedule-webhook",
         about: "The schedule editor's On webhook kind: its fields, a webhook schedule created with its URL and secret shown once, rotate behind a confirm and the new secret revealed, the detail's Deliveries tab, and Settings \u{203a} Scheduled runs' relay",
         open_task: false,
@@ -753,6 +819,16 @@ const SCENARIOS: &[Scenario] = &[
         remote: false,
         bundled: false,
         script: "tab:settings,sleep:1500,settingspage:21,sleep:1500,shot:updates,updatetrack:nightly,sleep:2500,shot:updates-nightly,checkupdates,sleep:2500,shot:updates-checked",
+    },
+    Scenario {
+        name: "updates-waiting",
+        about: "Settings › Updates while an update waits for running commands: the card names their schedules and offers Install now anyway (the app's demo data)",
+        open_task: false,
+        open_plan: false,
+        window: None,
+        remote: false,
+        bundled: false,
+        script: "tab:settings,sleep:1500,settingspage:21,sleep:1500,reveal:[data-row=update-check],sleep:500,shot:updates-waiting",
     },
     Scenario {
         name: "update-everything",
@@ -3118,6 +3194,11 @@ fn mcp_import_repository(root: &Path, sandbox: &Sandbox) -> anyhow::Result<Strin
             r#"{{"servers": {{{shared}, "expo": {{"command": "npx", "args": ["expo-mcp"]}}}}}}"#
         ),
     )?;
+    listed_repository(root, sandbox, None)
+}
+
+/// The id of the sandbox's repository of this name, or of the first one listed.
+fn listed_repository(root: &Path, sandbox: &Sandbox, name: Option<&str>) -> anyhow::Result<String> {
     let binaries = verify_sandbox::binaries(root, false)?;
     let output = Command::new(&binaries.ot)
         .args(["repo", "list", "--json", "--socket"])
@@ -3127,11 +3208,145 @@ fn mcp_import_repository(root: &Path, sandbox: &Sandbox) -> anyhow::Result<Strin
     let list: serde_json::Value =
         serde_json::from_slice(&output.stdout).context("ot repo list did not print JSON")?;
     list.as_array()
-        .and_then(|all| all.first())
+        .and_then(|all| {
+            all.iter()
+                .find(|repository| name.is_none_or(|name| repository["name"] == name))
+        })
         .and_then(|first| first.get("id"))
         .and_then(serde_json::Value::as_str)
         .map(str::to_owned)
         .context("ot repo list printed no repository id")
+}
+
+/// `{agentschedule}`: a schedule that runs a long command, made as an agent makes one: through
+/// `ot-mcp`'s `create_scheduled_job`, over stdio. It waits for the user's approval (plan 735b50a9).
+fn agent_command_schedule(root: &Path, sandbox: &Sandbox, no_build: bool) -> anyhow::Result<()> {
+    if !no_build {
+        workspace::run(workspace::cargo().current_dir(root).args([
+            "build",
+            "--package",
+            "ot-mcp",
+        ]))?;
+    }
+    let binary = target_dir(root)?
+        .join(BuildProfile::Dev.target_subdir())
+        .join("ot-mcp");
+    let repository = listed_repository(root, sandbox, Some("fixture"))?;
+    let mut server = Command::new(&binary)
+        .arg("--socket")
+        .arg(&sandbox.socket)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .with_context(|| format!("starting {}", binary.display()))?;
+    let answer = ask_ot_mcp(
+        &mut server,
+        "create_scheduled_job",
+        &serde_json::json!({
+            "idempotencyKey": "verify-agent-command",
+            "name": "Triage new issues",
+            "command": AGENT_COMMAND,
+            "workspace": { "kind": "newWorktree", "repositoryId": repository },
+            "spec": { "kind": "atTime", "time": "07:30", "weekdays": ["mon", "wed", "fri"] },
+            "timezone": "Europe/London",
+        }),
+    );
+    let _ = server.kill();
+    let _ = server.wait();
+    let answer = answer?;
+    if answer["result"]["isError"] == true || !answer["error"].is_null() {
+        bail!("create_scheduled_job failed: {answer}");
+    }
+    Ok(())
+}
+
+/// `{commandrun}`: a schedule named Nightly build that runs `nightly.sh` in the fixture's checkout
+/// (plan 735b50a9). The script asks one question, fails its `test` step, and the next time around
+/// has another command for its `build` step, so a resume is stopped by it.
+fn command_run_schedule(root: &Path, sandbox: &Sandbox) -> anyhow::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let repo = sandbox.dir.join("fixture/repo");
+    let _ = fs::remove_file(repo.join(".build-flags"));
+    let script = repo.join("nightly.sh");
+    let binaries = verify_sandbox::binaries(root, false)?;
+    // An older `ot` installed on this machine comes before the daemon's own on a command's PATH.
+    let folder = binaries.ot.parent().context("ot's folder")?;
+    let body = NIGHTLY.replace("{ot}", &folder.display().to_string());
+    fs::write(&script, body)?;
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755))?;
+    let output = Command::new(&binaries.ot)
+        .args(["verify-command", "--socket"])
+        .arg(&sandbox.socket)
+        .args(["Nightly build", "./nightly.sh"])
+        .output()
+        .context("running ot verify-command")?;
+    if !output.status.success() {
+        bail!(
+            "ot verify-command failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+    }
+    Ok(())
+}
+
+/// The script [`command_run_schedule`] schedules, with `{ot}` for the folder of the `ot` to use.
+const NIGHTLY: &str = r#"#!/bin/sh
+set -e
+PATH="{ot}:$PATH"
+flags=$(cat .build-flags 2>/dev/null || echo --debug)
+ot step fetch -- echo "Fetched 3 branches"
+ot step build -- sh -c "echo Built 4 crates $1" build "$flags"
+i=1
+while [ $i -le 60 ]; do
+  echo "Packing file $i of 60"
+  i=$((i + 1))
+  sleep 0.2
+done
+answer=$(ot ask ship "Ship this build to staging?" --choices "Ship it,Not tonight")
+echo "Answer: $answer"
+echo "--release" > .build-flags
+ot step test -- sh -c 'echo "2 tests failed" >&2; exit 2'
+"#;
+
+/// The command [`agent_command_schedule`] proposes: long enough to wrap over several lines.
+const AGENT_COMMAND: &str = "python3 scripts/triage.py --since yesterday --label needs-triage --label customer --skip-drafts --max 50 && ot step report -- ./scripts/report.sh --channel triage --format markdown && ot step close -- gh issue list --state open --label stale --json number --jq '.[].number'";
+
+/// Call one tool of a running `ot-mcp` over stdio, and give its whole JSON-RPC answer.
+fn ask_ot_mcp(
+    server: &mut Child,
+    tool: &str,
+    arguments: &serde_json::Value,
+) -> anyhow::Result<serde_json::Value> {
+    use std::io::{BufRead, BufReader, Write};
+
+    let mut stdin = server.stdin.take().context("ot-mcp's stdin")?;
+    let stdout = BufReader::new(server.stdout.take().context("ot-mcp's stdout")?);
+    for message in [
+        serde_json::json!({
+            "jsonrpc": "2.0", "id": 1, "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-06-18", "capabilities": {},
+                "clientInfo": { "name": "verify-app", "version": "0" },
+            },
+        }),
+        serde_json::json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }),
+        serde_json::json!({
+            "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+            "params": { "name": tool, "arguments": arguments },
+        }),
+    ] {
+        writeln!(stdin, "{message}")?;
+    }
+    stdin.flush()?;
+    for line in stdout.lines() {
+        let answer: serde_json::Value = serde_json::from_str(&line?)?;
+        if answer["id"] == 2 {
+            return Ok(answer);
+        }
+    }
+    bail!("ot-mcp ended without answering {tool}")
 }
 
 /// Copies of one MCP server, as earlier imports left them, through `ot mcp`: `datadog`,
@@ -3439,6 +3654,14 @@ fn drive(
         let chat = scripted_chat(root, sandbox, false, "scripted-subagents")?;
         script = script.replace("{subagentchat}", &chat);
     }
+    if script.contains("{agentschedule}") {
+        agent_command_schedule(root, sandbox, options.no_build)?;
+        script = script.replace("{agentschedule}", "");
+    }
+    if script.contains("{commandrun}") {
+        command_run_schedule(root, sandbox)?;
+        script = script.replace("{commandrun}", "");
+    }
     if script.contains("{stepschat}") {
         let chat = scripted_chat(root, sandbox, false, "scripted-steps")?;
         script = script.replace("{stepschat}", &chat);
@@ -3626,6 +3849,12 @@ fn drive(
     if scenario.name == "welcome" {
         // Never the user's own PATH folders or agent configuration.
         launch.env("OT_APP_CLI_DIR", sandbox.dir.join("cli-bin"));
+    }
+    if scenario.name == "updates-waiting" {
+        // The app's demo: the sandbox's otd has no release to install.
+        launch
+            .env("OT_SOURCE", "demo")
+            .env("OT_DEMO_UPDATE", "waiting");
     }
     if let Some(size) = scenario.window {
         launch.env("OT_APP_WINDOW_SIZE", size);

@@ -48,8 +48,8 @@ use ot_app_core::devices_settings::{
 };
 use ot_app_core::domain::{
     ChatAccess, ChatSort, Destination, DevicePreset, FeedbackKind, FindPieceKind, HideReason,
-    IntervalUnit, IssuePriorityRank, IssueSort, IssueStateFilter, MisfirePolicy, PermissionChoice,
-    PlanSort, PullRequestChecksState, PullRequestSort, PullRequestSortOrder,
+    IfInterrupted, IntervalUnit, IssuePriorityRank, IssueSort, IssueStateFilter, MisfirePolicy,
+    PermissionChoice, PlanSort, PullRequestChecksState, PullRequestSort, PullRequestSortOrder,
     PullRequestStateFilter, UsageRange, WebhookOperator, WebhookPreset, WebhookSource, Weekday,
     WhenBusy,
 };
@@ -137,31 +137,34 @@ use ot_app_core::{
     RepositoryPropertiesView, RepositoryRowView, RepositorySkillDetailView, RepositorySkillsInput,
     RepositorySkillsView, RepositoryTab, RepositoryTabView, RouteToolbarView, RowAction,
     RowActionView, RowDetail, RowDetailOptionView, RowDetailsView, RuleScopeView, RunBannerView,
-    RunConfigView, RunRowView, RunView, ScheduleAccessChoiceView, ScheduleAdditionalRepositoryView,
-    ScheduleChoiceView, ScheduleDeleteConfirmView, ScheduleDeliveriesTabView,
+    RunConfigView, RunRowView, RunView, ScheduleAccessChoiceView, ScheduleActionChoiceView,
+    ScheduleActionKind, ScheduleAdditionalRepositoryView, ScheduleChoiceView, ScheduleCommandInput,
+    ScheduleCommandView, ScheduleDeleteConfirmView, ScheduleDeliveriesTabView,
     ScheduleDeliveryDetailView, ScheduleDeliveryHeaderView, ScheduleDeliveryRowView,
     ScheduleDestinationChoiceView, ScheduleDetailInput, ScheduleDetailTab, ScheduleDetailView,
     ScheduleEditorView, ScheduleExample, ScheduleExampleView, ScheduleGrantedView,
-    ScheduleGroupView, ScheduleHistoryCellView, ScheduleInspectorSectionView, ScheduleKind,
-    ScheduleKindChoiceView, ScheduleMentionedFileView, ScheduleNoteView, SchedulePromptView,
+    ScheduleGroupView, ScheduleHistoryCellView, ScheduleInspectorSectionView,
+    ScheduleInterruptedChoiceView, ScheduleKind, ScheduleKindChoiceView, ScheduleMentionedFileView,
+    ScheduleNoteView, ScheduleOverlapChoiceView, ScheduleOverlapKind, SchedulePromptView,
     ScheduleRowView, ScheduleRunRowView, ScheduleRunsEmptyView, ScheduleRunsWarningView,
-    ScheduleScopeView, ScheduleWhenBusyChoiceView, ScheduleWorkspaceChoiceView,
-    ScheduleWorktreeConfirmView, ScheduleWorktreeRowView, ScheduleWorktreesTabView,
-    ScheduledEmptyKind, ScheduledEmptyView, ScheduledFilterChoiceView, ScheduledFilterKind,
-    ScheduledFilterView, ScheduledGroup, ScheduledGroupBy, ScheduledGroupChoiceView,
-    ScheduledInput, ScheduledSort, ScheduledSortChoiceView, ScheduledTab, ScheduledView,
-    ScheduledWorktreeGroupView, ScheduledWorktreeInput, ScheduledWorktreeRowView,
-    ScheduledWorktreesView, ScopedChatsView, ScreenProblem, ScreenView, SearchGroupView,
-    SearchHitView, SearchView, SegmentView, SessionActionView, SessionCommand, SessionDividerKind,
-    SessionDividerView, SessionView, SettingsGroup, SettingsGroupEntry, SettingsPage,
-    SettingsPageEntry, SettingsReveal, SettingsView, SetupCell, SetupCellView, SideChatOfView,
-    SkillActivityView, SkillAgentBadgeView, SkillAgentCountView, SkillAgentUsageView,
-    SkillAttentionView, SkillCallRowView, SkillCallsTabView, SkillCallsView, SkillChartView,
-    SkillChip, SkillChipChoiceView, SkillChipView, SkillChoiceBlockView, SkillCompareView,
-    SkillComparedFileView, SkillContentKind, SkillContentView, SkillCopyDifferenceView,
-    SkillCountView, SkillDayBarView, SkillDaySegmentView, SkillFieldView, SkillFileRowView,
-    SkillFileView, SkillFlagView, SkillGroupKind, SkillGroupView, SkillInsertView, SkillLegendView,
-    SkillLibraryGroupBy, SkillLibraryGroupChoiceView, SkillLibraryGroupView, SkillLibraryInput,
+    ScheduleScopeView, ScheduleTimeoutUnit, ScheduleTimeoutUnitChoiceView,
+    ScheduleWhenBusyChoiceView, ScheduleWorkspaceChoiceView, ScheduleWorktreeConfirmView,
+    ScheduleWorktreeRowView, ScheduleWorktreesTabView, ScheduledEmptyKind, ScheduledEmptyView,
+    ScheduledFilterChoiceView, ScheduledFilterKind, ScheduledFilterView, ScheduledGroup,
+    ScheduledGroupBy, ScheduledGroupChoiceView, ScheduledInput, ScheduledSort,
+    ScheduledSortChoiceView, ScheduledTab, ScheduledView, ScheduledWorktreeGroupView,
+    ScheduledWorktreeInput, ScheduledWorktreeRowView, ScheduledWorktreesView, ScopedChatsView,
+    ScreenProblem, ScreenView, SearchGroupView, SearchHitView, SearchView, SegmentView,
+    SessionActionView, SessionCommand, SessionDividerKind, SessionDividerView, SessionView,
+    SettingsGroup, SettingsGroupEntry, SettingsPage, SettingsPageEntry, SettingsReveal,
+    SettingsView, SetupCell, SetupCellView, SideChatOfView, SkillActivityView, SkillAgentBadgeView,
+    SkillAgentCountView, SkillAgentUsageView, SkillAttentionView, SkillCallRowView,
+    SkillCallsTabView, SkillCallsView, SkillChartView, SkillChip, SkillChipChoiceView,
+    SkillChipView, SkillChoiceBlockView, SkillCompareView, SkillComparedFileView, SkillContentKind,
+    SkillContentView, SkillCopyDifferenceView, SkillCountView, SkillDayBarView,
+    SkillDaySegmentView, SkillFieldView, SkillFileRowView, SkillFileView, SkillFlagView,
+    SkillGroupKind, SkillGroupView, SkillInsertView, SkillLegendView, SkillLibraryGroupBy,
+    SkillLibraryGroupChoiceView, SkillLibraryGroupView, SkillLibraryInput,
     SkillLibraryInspectorView, SkillLibraryRowView, SkillLibrarySort, SkillLibrarySortChoiceView,
     SkillLibraryTab, SkillLibraryTabView, SkillLibraryView, SkillLocationView, SkillModeChoiceView,
     SkillOutcomeRowView, SkillPageInspectorView, SkillPageMetaView, SkillPageTab, SkillPageTabView,
@@ -249,6 +252,10 @@ use ot_app_core::{
 use ot_app_core::{
     ChatRefView, CopyActionView, EditorEdit, EditorKey, EditorRun, EditorStyle, KeyOutcome,
     LinkChatChoiceView, LinkedIssueChipView,
+};
+use ot_app_core::{
+    CommandQuestionView, CommandRunInput, CommandRunNoticeView, CommandRunThreadView,
+    CommandRunView, CommandStepView, NeedsYouRunView,
 };
 use ot_app_core::{
     ContextAttachInput, ContextAttachProjectView, ContextAttachView, ContextBadgeView,
@@ -2942,6 +2949,19 @@ pub enum Intent {
     OpenSchedule {
         schedule_id: String,
     },
+    OpenScheduleRun {
+        schedule_id: String,
+        run_id: String,
+    },
+    CommandRun {
+        input: CommandRunInput,
+    },
+    AnswerRunQuestion {
+        run_id: String,
+        name: String,
+        choice: String,
+        note: Option<String>,
+    },
     OpenScheduleEditor {
         schedule_id: Option<String>,
     },
@@ -3009,6 +3029,9 @@ pub enum Intent {
     },
     ScheduleWebhook {
         input: WebhookInput,
+    },
+    ScheduleCommand {
+        input: ScheduleCommandInput,
     },
     SetWebhookRelayUrl {
         url: String,
@@ -3095,6 +3118,42 @@ pub enum Destination {
 pub enum WhenBusy {
     Queue,
     Steer,
+}
+
+#[uniffi::remote(Enum)]
+pub enum IfInterrupted {
+    Fail,
+    Resume,
+}
+
+#[uniffi::remote(Enum)]
+pub enum ScheduleActionKind {
+    Prompt,
+    Command,
+}
+
+#[uniffi::remote(Enum)]
+pub enum ScheduleOverlapKind {
+    Skip,
+    Queue,
+    Parallel,
+}
+
+#[uniffi::remote(Enum)]
+pub enum ScheduleTimeoutUnit {
+    Minutes,
+    Hours,
+}
+
+#[uniffi::remote(Enum)]
+pub enum ScheduleCommandInput {
+    ActionSelected(ScheduleActionKind),
+    CommandChanged(String),
+    TimeoutUnitSelected(ScheduleTimeoutUnit),
+    OverlapSelected(ScheduleOverlapKind),
+    OverlapLimitChanged(String),
+    IfInterruptedSelected(IfInterrupted),
+    AgentAccessSelected(ChatAccess),
 }
 
 #[uniffi::remote(Enum)]
@@ -3381,6 +3440,9 @@ pub struct ScheduleRunsWarningView {
     pub title: String,
     pub message: String,
     pub tone: Tone,
+    pub command: Option<String>,
+    pub rows: Vec<PropertyRowView>,
+    pub note: Option<String>,
     pub actions: Vec<ToolbarActionView>,
 }
 
@@ -3393,6 +3455,8 @@ pub struct ScheduleRunsEmptyView {
 
 #[uniffi::remote(Record)]
 pub struct SchedulePromptView {
+    pub title: String,
+    pub command: Option<String>,
     pub segments: Vec<PromptSegment>,
     pub empty_message: Option<String>,
     pub copy: ToolbarActionView,
@@ -3429,11 +3493,104 @@ pub struct ScheduleRunRowView {
     pub checkout_path: Option<String>,
     pub chat_id: Option<String>,
     pub can_open_chat: bool,
+    pub can_open_run: bool,
+}
+
+#[uniffi::remote(Enum)]
+pub enum CommandRunInput {
+    Cancel,
+    Resume,
+    StartOver,
+    ToggleStep { name: String },
+    LoadEarlierLog,
+}
+
+#[uniffi::remote(Record)]
+pub struct CommandQuestionView {
+    pub run_id: String,
+    pub name: String,
+    pub heading: String,
+    pub question: String,
+    pub waiting_label: String,
+    pub deadline_label: Option<String>,
+    pub options: Vec<NeedsYouOptionView>,
+    pub key_hint: String,
+    pub open: bool,
+    pub can_answer: bool,
+    pub disabled_reason: Option<String>,
+    pub note_label: String,
+    pub note_placeholder: String,
+    pub outcome: Option<String>,
+    pub answer_note: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct CommandStepView {
+    pub name: String,
+    pub state_label: String,
+    pub tone: Tone,
+    pub running: bool,
+    pub command: Option<String>,
+    pub when_label: String,
+    pub can_open: bool,
+    pub open: bool,
+    pub output: Option<String>,
+    pub output_note: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct CommandRunThreadView {
+    pub chat_id: String,
+    pub title: String,
+    pub state_label: String,
+    pub tone: Tone,
+    pub when_label: String,
+}
+
+#[uniffi::remote(Record)]
+pub struct CommandRunNoticeView {
+    pub title: String,
+    pub message: String,
+    pub tone: Tone,
+}
+
+#[uniffi::remote(Record)]
+pub struct CommandRunView {
+    pub schedule_id: String,
+    pub run_id: String,
+    pub schedule_name: String,
+    pub toolbar: RouteToolbarView,
+    pub status_label: String,
+    pub tone: Tone,
+    pub open: bool,
+    pub trigger_label: String,
+    pub trigger_tone: Tone,
+    pub when_label: String,
+    pub duration_label: Option<String>,
+    pub exit_label: Option<String>,
+    pub command: String,
+    pub checkout_path: Option<String>,
+    pub notice: Option<CommandRunNoticeView>,
+    pub blocked_note: Option<String>,
+    pub questions: Vec<CommandQuestionView>,
+    pub steps: Vec<CommandStepView>,
+    pub steps_note: Option<String>,
+    pub log: String,
+    pub log_live: bool,
+    pub log_note: Option<String>,
+    pub can_load_earlier_log: bool,
+    pub threads: Vec<CommandRunThreadView>,
+    pub event: Option<String>,
+    pub event_note: Option<String>,
+    pub loading: bool,
+    pub not_found: bool,
+    pub banner: Option<String>,
 }
 
 #[uniffi::remote(Record)]
 pub struct ScheduleDetailView {
     pub schedule_id: String,
+    pub run: Option<CommandRunView>,
     pub toolbar: RouteToolbarView,
     pub name: String,
     pub next_run_pill: ScheduleNoteView,
@@ -3441,6 +3598,7 @@ pub struct ScheduleDetailView {
     pub tabs: Vec<UnderlineTabView>,
     pub tab: ScheduleDetailTab,
     pub runs_warning: Option<ScheduleRunsWarningView>,
+    pub read_only_note: Option<String>,
     pub prompt_tab: SchedulePromptView,
     pub worktrees_tab: ScheduleWorktreesTabView,
     pub deliveries_tab: Option<ScheduleDeliveriesTabView>,
@@ -3587,11 +3745,61 @@ pub struct PreviewFireView {
 }
 
 #[uniffi::remote(Record)]
+pub struct ScheduleActionChoiceView {
+    pub action: ScheduleActionKind,
+    pub label: String,
+    pub selected: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct ScheduleOverlapChoiceView {
+    pub overlap: ScheduleOverlapKind,
+    pub label: String,
+    pub description: String,
+    pub selected: bool,
+    pub can_select: bool,
+    pub disabled_reason: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct ScheduleInterruptedChoiceView {
+    pub if_interrupted: IfInterrupted,
+    pub label: String,
+    pub description: String,
+    pub selected: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct ScheduleTimeoutUnitChoiceView {
+    pub unit: ScheduleTimeoutUnit,
+    pub label: String,
+    pub selected: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct ScheduleCommandView {
+    pub command: String,
+    pub command_error: Option<String>,
+    pub permissions_note: String,
+    pub event_note: String,
+    pub event_example: String,
+    pub timeout_units: Vec<ScheduleTimeoutUnitChoiceView>,
+    pub if_interrupted_choices: Vec<ScheduleInterruptedChoiceView>,
+    pub agent_access_choices: Vec<ScheduleAccessChoiceView>,
+    pub agent_access_note: String,
+    pub agent_access_error: Option<String>,
+}
+
+#[uniffi::remote(Record)]
 pub struct ScheduleEditorView {
     pub schedule_id: Option<String>,
     pub is_new: bool,
     pub name: String,
     pub name_error: Option<String>,
+    pub action_choices: Vec<ScheduleActionChoiceView>,
+    pub action_note: Option<String>,
+    pub command: Option<ScheduleCommandView>,
+    pub read_only_reason: Option<String>,
     pub prompt: String,
     pub prompt_error: Option<String>,
     pub destination_choices: Vec<ScheduleDestinationChoiceView>,
@@ -3636,6 +3844,9 @@ pub struct ScheduleEditorView {
     pub preview_description: Option<String>,
     pub preview_loading: bool,
     pub misfire_choices: Vec<MisfireChoiceView>,
+    pub overlap_choices: Vec<ScheduleOverlapChoiceView>,
+    pub overlap_limit: Option<String>,
+    pub overlap_error: Option<String>,
     pub timeout: String,
     pub timeout_error: Option<String>,
     pub notify_on_success: bool,
@@ -4132,6 +4343,7 @@ pub struct NeedsYouView {
     pub badge_label: String,
     pub chat_id: String,
     pub parent_chat_id: Option<String>,
+    pub run: Option<NeedsYouRunView>,
     pub thread_title: String,
     pub project: Option<String>,
     pub agent: String,
@@ -4142,11 +4354,18 @@ pub struct NeedsYouView {
     pub open_label: String,
 }
 
+#[uniffi::remote(Record)]
+pub struct NeedsYouRunView {
+    pub schedule_id: String,
+    pub run_id: String,
+}
+
 #[uniffi::remote(Enum)]
 pub enum NeedsYouRequestView {
     Loading,
     Question { view: NeedsYouQuestionView },
     Permission { view: NeedsYouPermissionView },
+    RunQuestion { view: CommandQuestionView },
     OpenToAnswer { text: String, reason: String },
 }
 
@@ -7731,6 +7950,10 @@ pub enum TabTarget {
     Schedule {
         schedule_id: String,
     },
+    ScheduleRun {
+        schedule_id: String,
+        run_id: String,
+    },
     Loop {
         stack_id: String,
     },
@@ -10722,6 +10945,7 @@ pub struct ScheduleDeliveryDetailView {
     pub prompt: Option<String>,
     pub prompt_note: Option<String>,
     pub chat_id: Option<String>,
+    pub open_run: Option<ToolbarActionView>,
 }
 
 #[uniffi::remote(Record)]

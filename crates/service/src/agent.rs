@@ -621,6 +621,21 @@ pub(crate) const AGENT_DENIED: &[&str] = &[
     "run.requestCancel",
     "run.skills",
     "run.start",
+    // A command run's steps and questions are its own script's, through `ot step` and `ot ask`, and
+    // only a person answers one (plan 735b50a9, C12).
+    "commandRuns.answer",
+    "commandRuns.ask",
+    "commandRuns.chats",
+    "commandRuns.openQuestions",
+    "commandRuns.endStep",
+    "commandRuns.startStep",
+    // What a run printed is the user's: it may hold anything their own shell can read.
+    "commandRuns.event",
+    "commandRuns.get",
+    "commandRuns.log",
+    "commandRuns.stepOutput",
+    "commandRuns.subscribeLog",
+    "commandRuns.unsubscribeLog",
     // A webhook trigger is the user's to make, read and rotate (plan 01a2a1b8, W8): an agent could
     // otherwise point an outside sender at its own prompt.
     "scheduling.createWebhook",
@@ -637,6 +652,8 @@ pub(crate) const AGENT_DENIED: &[&str] = &[
     "scheduling.allowedCommandForms",
     "scheduling.approve",
     "scheduling.cancelRun",
+    "scheduling.resumeRun",
+    "scheduling.startRunOver",
     "scheduling.duplicate",
     "scheduling.preview",
     "scheduling.pruneBranches",
@@ -931,6 +948,14 @@ pub(crate) const DEVICE_READ: &[&str] = &[
     "repository.subscribeClone",
     "run.get",
     "run.list",
+    "commandRuns.chats",
+    "commandRuns.event",
+    "commandRuns.get",
+    "commandRuns.log",
+    "commandRuns.openQuestions",
+    "commandRuns.stepOutput",
+    "commandRuns.subscribeLog",
+    "commandRuns.unsubscribeLog",
     "scheduling.allowedCommandForms",
     "scheduling.get",
     "scheduling.list",
@@ -1082,6 +1107,8 @@ pub(crate) const DEVICE_OPERATE: &[&str] = &[
     "chat.markRead",
     "chat.markUnread",
     "chat.openPullRequest",
+    // A command's question (plan 735b50a9, C17), as a chat's.
+    "commandRuns.answer",
     "chat.permission.respond",
     "chat.pin",
     "chat.pinReorder",
@@ -1343,6 +1370,9 @@ pub(crate) const DEVICE_ADMIN: &[&str] = &[
     "run.setCheckout",
     "run.settle",
     "run.skills",
+    "commandRuns.ask",
+    "commandRuns.endStep",
+    "commandRuns.startStep",
     "scheduling.createWebhook",
     "scheduling.deliveries",
     "scheduling.fireWebhook",
@@ -1356,6 +1386,8 @@ pub(crate) const DEVICE_ADMIN: &[&str] = &[
     "scheduling.addAllowedCommand",
     "scheduling.approve",
     "scheduling.cancelRun",
+    "scheduling.resumeRun",
+    "scheduling.startRunOver",
     "scheduling.create",
     "scheduling.delete",
     "scheduling.duplicate",
@@ -1574,6 +1606,34 @@ mod tests {
         let full = service.methods_for_device(DeviceId::new_v7(), DevicePreset::Full.scopes());
         let local = service.methods_for(Caller::Local)?;
         anyhow::ensure!(full.method_names().count() == local.method_names().count());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_command_runs_steps_are_refused_to_every_device() -> anyhow::Result<()> {
+        use ot_api::domain::{DeviceId, DevicePreset, ScheduleRunId};
+        let (_dir, service) = service().await?;
+        let full = service.methods_for_device(DeviceId::new_v7(), DevicePreset::Full.scopes());
+        let step = serde_json::json!({
+            "runId": ScheduleRunId::new_v7(), "name": "a", "command": "b", "pid": 1,
+        });
+        let end = serde_json::json!({"kind": "failed", "exitCode": 1});
+        for (method, params) in [
+            ("commandRuns.startStep", serde_json::json!({"step": step})),
+            (
+                "commandRuns.endStep",
+                serde_json::json!({"step": step, "end": end}),
+            ),
+        ] {
+            let request = serde_json::json!({
+                "jsonrpc": "2.0", "id": 1, "method": method, "params": params,
+            });
+            let (reply, _) = full.raw_json_request(&request.to_string(), 1).await?;
+            anyhow::ensure!(
+                reply.get().contains("only a local client may"),
+                "{method}: {reply}"
+            );
+        }
         Ok(())
     }
 

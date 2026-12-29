@@ -1,0 +1,62 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT name, command, exit_code, failed_at\n             FROM schedule_run_step_failures WHERE run_id = ?1",
+  "describe": {
+    "columns": [
+      {
+        "name": "name",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "schedule_run_step_failures",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "name": "command",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "schedule_run_step_failures",
+            "name": "command"
+          }
+        }
+      },
+      {
+        "name": "exit_code",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "schedule_run_step_failures",
+            "name": "exit_code"
+          }
+        }
+      },
+      {
+        "name": "failed_at",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "schedule_run_step_failures",
+            "name": "failed_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "858d3691d4ad2c5cb6b2606d4c6d08a62f88c5a21f3b03932cddcda5cd1ee29c"
+}

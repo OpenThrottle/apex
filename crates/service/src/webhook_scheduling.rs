@@ -18,6 +18,7 @@ use ot_webhook::{RenderInput, condition_holds, render_prompt};
 use serde_json::Value;
 
 use crate::Service;
+use crate::command_events::WebhookCall;
 use crate::rpc::store_error;
 use crate::webhook_intake::random_nonce;
 
@@ -273,13 +274,15 @@ impl Service {
         if payload.len() > MAX_PAYLOAD_BYTES {
             return Err(ApiError::Invalid("the sample is over 1 MiB".to_owned()).into());
         }
+        let runs_command = schedule.draft.command().is_some();
         let parsed: Value = match serde_json::from_str(payload) {
             Ok(parsed) => parsed,
             Err(err) => {
                 return Ok(WebhookTestResult {
                     outcome: DeliveryOutcome::InvalidJson,
                     reason: Some(format!("the body is not JSON: {err}")),
-                    prompt: String::new(),
+                    prompt: None,
+                    runs_command,
                 });
             }
         };
@@ -293,14 +296,16 @@ impl Service {
                     condition.source, condition.path, condition.operator
                 )
             });
-        let prompt = render_prompt(
-            &schedule.draft.prompt,
-            &RenderInput {
-                payload: &parsed,
-                headers: &headers,
-            },
-            &random_nonce(),
-        );
+        let prompt = (!runs_command).then(|| {
+            render_prompt(
+                &schedule.draft.prompt,
+                &RenderInput {
+                    payload: &parsed,
+                    headers: &headers,
+                },
+                &random_nonce(),
+            )
+        });
         Ok(WebhookTestResult {
             outcome: if refused.is_some() {
                 DeliveryOutcome::Filtered
@@ -309,10 +314,12 @@ impl Service {
             },
             reason: refused,
             prompt,
+            runs_command,
         })
     }
 
-    /// `ot schedule fire`: the same templating as a delivery, trigger `webhook`, no signature.
+    /// `ot schedule fire`: the same templating as a delivery, or for a command the same event file;
+    /// trigger `webhook`, no signature. It waits its turn on a schedule that queues.
     pub(crate) async fn fire_webhook_locally(
         &self,
         id: ScheduleId,
@@ -334,6 +341,22 @@ impl Service {
         }
         let parsed: Value = serde_json::from_str(&text)
             .map_err(|err| ApiError::Invalid(format!("the payload is not JSON: {err}")))?;
+        let _starting = self.start_lock().await;
+        let wait = self.wait_by_hand(&schedule).await?;
+        if schedule.draft.command().is_some() {
+            let call = WebhookCall::new(None, &[], &[], &text, Some(&parsed));
+            let run = self
+                .fire_webhook_command(&schedule, call, None, wait.as_deref(), self.now())
+                .await
+                .map_err(store_error)?;
+            self.schedule_changed.notify_one();
+            return Ok(ScheduleRunStarted {
+                run,
+                chat: None,
+                turn: None,
+                queued: wait.is_some(),
+            });
+        }
         let prompt = render_prompt(
             &schedule.draft.prompt,
             &RenderInput {
@@ -343,6 +366,18 @@ impl Service {
             &random_nonce(),
         );
         let now: UnixMillis = self.now();
+        if let Some(reason) = &wait {
+            let run = self
+                .queue_webhook_prompt(&schedule, &prompt, None, reason, now)
+                .await
+                .map_err(store_error)?;
+            return Ok(ScheduleRunStarted {
+                run,
+                chat: None,
+                turn: None,
+                queued: true,
+            });
+        }
         let fired = self
             .store
             .fire_webhook_schedule(id, &prompt, None, now)
@@ -359,8 +394,8 @@ impl Service {
         Ok(ScheduleRunStarted {
             queued: fired.turn.job_id.is_none(),
             run,
-            chat: fired.chat,
-            turn: fired.turn,
+            chat: Some(fired.chat),
+            turn: Some(fired.turn),
         })
     }
 }

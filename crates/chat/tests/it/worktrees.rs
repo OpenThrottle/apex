@@ -11,17 +11,18 @@ use anyhow::{Context, ensure};
 use ot_agents::claude::ClaudeDecoder;
 use ot_agents::{AgentDriver, CommandSpec, Decoder, DriverCapabilities, Drivers, RunRequest};
 use ot_chat::scheduled_worktrees::{self, KeepPolicy, cleanup_schedule};
-use ot_chat::worktrees::create_turn_worktrees;
+use ot_chat::worktrees::{create_command_worktrees, create_turn_worktrees};
 use ot_chat::{ChatConfig, ChatRunner};
 use ot_git::Git;
 use ot_jobs::{Jobs, Worker, WorkerConfig};
-use ot_store::Store;
 use ot_store::domain::{
     BranchNaming, ChatAccess, ChatTurn, CheckoutId, CheckoutKind, Destination, MisfirePolicy,
-    NewCheckout, NewRepository, NewSchedule, Patch, RepositoryId, Schedule, ScheduleDraft,
-    ScheduleRunTrigger, ScheduleSpec, SettingsScope, TurnStatus, UnixMillis, Weekday, Workspace,
-    WorktreeRequest, WorktreeSettings, WorktreeSettingsPatch,
+    NewCheckout, NewRepository, NewSchedule, Patch, RepositoryId, Schedule, ScheduleAction,
+    ScheduleDraft, ScheduleRunStatus, ScheduleRunTrigger, ScheduleSpec, SettingsScope, TurnStatus,
+    UnixMillis, Weekday, Workspace, WorktreeRepository, WorktreeRequest, WorktreeSettings,
+    WorktreeSettingsPatch,
 };
+use ot_store::{CommandEnd, Store};
 use ot_textgen::{FakeGenerator, TextGen, TextKind};
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
@@ -145,6 +146,10 @@ impl World {
                         },
                         timezone: "UTC".to_owned(),
                         misfire: MisfirePolicy::RunOnce,
+                        action: Default::default(),
+                        overlap: Default::default(),
+                        if_interrupted: Default::default(),
+                        agent_access: Default::default(),
                         timeout_minutes: 15,
                         notify_on_success: false,
                         allowed_commands: Vec::new(),
@@ -2652,5 +2657,89 @@ async fn cleaning_up_a_thread_deletes_its_snapshot_refs_and_rows() -> anyhow::Re
     assert!(w.store.turn_snapshots(turn.id).await?.is_empty());
     assert!(snapshot_refs(&w.primary)?.is_empty());
     assert!(snapshot_refs(&b_primary)?.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_commands_worktrees_of_two_repositories_have_no_chat_and_are_cleaned_as_one()
+-> anyhow::Result<()> {
+    let w = World::new(true).await?;
+    let (other, _) = w.add_repo("web").await?;
+    let made = w.schedule(None).await?;
+    let mut draft = made.draft.clone();
+    draft.action = ScheduleAction::Command {
+        command: "make".to_owned(),
+    };
+    draft.workspace = Workspace::NewWorktree {
+        repository_id: w.repository,
+        base_branch: None,
+        additional_repositories: vec![WorktreeRepository {
+            repository_id: other,
+            base: None,
+        }],
+    };
+    let at = UnixMillis(NOW);
+    let schedule = w.store.update_schedule(made.id, draft, at).await?;
+    let fired = w
+        .store
+        .fire_command(
+            schedule.id,
+            ot_api::domain::ScheduleRunId::new_v7(),
+            ScheduleRunTrigger::RunNow,
+            at,
+            at,
+        )
+        .await?;
+    let request = fired.worktree.context("a worktree request")?;
+    let set = create_command_worktrees(
+        &w.store,
+        &w.git,
+        &w.root,
+        &WorktreeSettings::built_in(w.root.to_string_lossy()),
+        fired.run.id,
+        &request,
+        &CancellationToken::new(),
+    )
+    .await?;
+    let [first, second] = set.checkouts.as_slice() else {
+        anyhow::bail!("expected two worktrees");
+    };
+    let run = w.store.get_schedule_run(fired.run.id).await?;
+    let run = run.context("the run")?;
+    assert_eq!(run.checkout_path.as_deref(), Some(first.path.as_str()));
+    assert_eq!((run.chat_id, run.turn_id), (None, None));
+    // Both count as in use, though the run names only the first.
+    for checkout in [first, second] {
+        let usage = w.store.checkout_usage(checkout.id, at).await?;
+        assert_eq!(usage.open_command_runs, 1, "{}", checkout.path);
+    }
+
+    let policy = KeepPolicy {
+        keep: 0,
+        keep_days: None,
+        now: at,
+    };
+    let kept = cleanup_schedule(&w.store, &w.git, schedule.id, policy).await?;
+    assert!(kept.is_empty(), "never while the run is unfinished");
+    let end = CommandEnd {
+        status: ScheduleRunStatus::Completed,
+        exit_code: Some(0),
+        outcome: None,
+    };
+    w.store.settle_command_run(run.id, &end, at).await?;
+
+    // Work in the second repository keeps both.
+    let wip = Path::new(&second.path).join("wip.txt");
+    std::fs::write(&wip, "wip")?;
+    let kept = cleanup_schedule(&w.store, &w.git, schedule.id, policy).await?;
+    assert!(kept.is_empty(), "one is dirty");
+    std::fs::remove_file(&wip)?;
+    cleanup_schedule(&w.store, &w.git, schedule.id, policy).await?;
+    for checkout in [first, second] {
+        assert!(!Path::new(&checkout.path).exists());
+        assert!(w.store.get_checkout(checkout.id).await?.is_none());
+    }
+    let folder = Path::new(&first.path).parent().context("a folder")?;
+    assert!(!folder.exists(), "the empty folder goes too");
     Ok(())
 }

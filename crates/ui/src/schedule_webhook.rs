@@ -12,6 +12,7 @@ use ot_app_core::{
 
 use crate::chat_list::open_chat;
 use crate::common::{Banner, Empty, Modal, Pill, Segmented, copy, send, tone};
+use crate::open_in_tab::tab_attr;
 use crate::schedule_editor::{FieldError, Prop};
 
 fn input(input: WebhookInput) {
@@ -416,6 +417,14 @@ fn DeliveryDetail(detail: ScheduleDeliveryDetailView) -> Element {
                         "Open the run's thread"
                     }
                 }
+                if let Some(open) = detail.open_run.clone() {
+                    button {
+                        class: "btn",
+                        "data-tab": tab_attr(&open.intent),
+                        onclick: move |_| send(open.intent.clone()),
+                        "{open.label}"
+                    }
+                }
             }
             if let Some(reason) = &detail.reason {
                 span { class: "caption", "{reason}" }
@@ -437,10 +446,12 @@ fn DeliveryDetail(detail: ScheduleDeliveryDetailView) -> Element {
             } else if let Some(note) = &detail.payload_note {
                 span { class: "caption", "{note}" }
             }
-            h4 { class: "se-section-title", "Prompt" }
+            // A command has neither: it reads the delivery itself.
             if let Some(prompt) = &detail.prompt {
+                h4 { class: "se-section-title", "Prompt" }
                 pre { class: "wh-prompt", "{prompt}" }
             } else if let Some(note) = &detail.prompt_note {
+                h4 { class: "se-section-title", "Prompt" }
                 span { class: "caption", "{note}" }
             }
         }

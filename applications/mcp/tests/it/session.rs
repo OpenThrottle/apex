@@ -376,7 +376,7 @@ async fn project_context(
         .await?;
     assert!(text_of(&page).contains("could not be read"), "{page:?}");
     let talk = direct
-        .chat_create(None, None, None, None, None, Some(vec![checkout]))
+        .chat_create(None, None, None, None, None, Some(vec![checkout]), None)
         .await?;
     let thread = s
         .ok(
@@ -520,7 +520,7 @@ async fn plan_owned_context(
     );
     // A tool call that is no visual names the chat and the call.
     let talk = direct
-        .chat_create(None, None, None, None, None, Some(vec![checkout]))
+        .chat_create(None, None, None, None, None, Some(vec![checkout]), None)
         .await?;
     let lost = s
         .err(
@@ -1769,6 +1769,7 @@ async fn every_tool() -> anyhow::Result<()> {
             None,
             None,
             Some(vec![checkout.id]),
+            None,
         )
         .await?;
     let by_link = s
@@ -1802,6 +1803,7 @@ async fn every_tool() -> anyhow::Result<()> {
             None,
             None,
             Some(vec![checkout.id]),
+            None,
         )
         .await?;
     let listed = s.ok("list_chats", json!({})).await?;

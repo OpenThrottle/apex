@@ -13,8 +13,9 @@
 //! runs come from `scheduling.preview`, asked again whenever the timing or its zone changes.
 
 use ot_client::domain::{
-    ApprovalState, Destination, MisfirePolicy, ScheduleCreatedVia, ScheduleId, ScheduleRun,
-    ScheduleRunTrigger, ScheduleSpec, Workspace, describe,
+    ApprovalState, Destination, MisfirePolicy, ScheduleCreatedVia, ScheduleDraft, ScheduleId,
+    ScheduleRun, ScheduleRunStatus, ScheduleRunTrigger, ScheduleSpec, UnixMillis, Workspace,
+    describe,
 };
 use ot_client::{Cursor, Page, ScheduleListItem};
 
@@ -32,6 +33,7 @@ use crate::route_toolbar::{
     BreadcrumbView, CrumbView, PrimaryActionView, RouteToolbarView, ToolbarActionView,
     UnderlineTabView,
 };
+use crate::schedule_editor::{EDITED_ON_THE_COMPUTER, if_interrupted_label, overlap_label};
 use crate::scheduled::{
     APPROVE_FIRST, AWAITING_APPROVAL, ScheduleNoteView, ScheduleSetup, ScheduleWrite,
     last_run_view, next_run_label, relative_time, run_reason, run_tone, trigger_label,
@@ -40,6 +42,8 @@ use crate::scheduled_worktrees::{self, ScheduledWorktreeInput, ScheduledWorktree
 use crate::toasts::{RetryTarget, Toast};
 
 mod deliveries;
+mod run;
+mod run_log;
 mod worktrees;
 
 pub use deliveries::{
@@ -47,6 +51,11 @@ pub use deliveries::{
     ScheduleDeliveryRowView,
 };
 
+pub use run::{
+    CommandRunInput, CommandRunNoticeView, CommandRunThreadView, CommandRunUpdate, CommandRunView,
+    CommandRunWrite, CommandStepView,
+};
+pub(crate) use run::{CommandRunScreen, RunContext};
 pub use worktrees::{
     ScheduleWorktreeConfirmView, ScheduleWorktreeRowView, ScheduleWorktreesTabView,
 };
@@ -54,13 +63,19 @@ pub use worktrees::{
 /// How many upcoming runs the inspector lists.
 pub const NEXT_RUNS_SHOWN: usize = 3;
 
+/// The Prompt tab's label for a schedule that runs a command.
+const COMMAND_TAB: &str = "Command";
+
+/// What approving a command does and does not cover (plan 735b50a9, C5).
+const APPROVAL_COVERS: &str = "Approving covers this command line, the folder and the trigger; changing one of them asks you again. It does not cover the contents of a script the command calls: later edits to that script run without asking.";
+
 /// The detail's tabs.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum ScheduleDetailTab {
     /// The run history.
     #[default]
     Runs,
-    /// The prompt, read-only, and the files it mentions.
+    /// The prompt, read-only, and the files it mentions; or the command.
     Prompt,
     /// The worktrees its runs left behind.
     Worktrees,
@@ -79,6 +94,15 @@ impl ScheduleDetailTab {
             Self::Worktrees => "Worktrees",
             Self::Deliveries => "Deliveries",
         }
+    }
+
+    /// The tab drawn with `label`: [`Self::Prompt`] reads "Command" for a schedule that runs one.
+    #[must_use]
+    pub fn of_label(label: &str) -> Option<Self> {
+        if label == COMMAND_TAB {
+            return Some(Self::Prompt);
+        }
+        Self::ALL.into_iter().find(|tab| tab.label() == label)
     }
 }
 
@@ -190,8 +214,14 @@ pub struct ScheduleRunsWarningView {
     pub title: String,
     pub message: String,
     pub tone: Tone,
+    /// The whole command an approval is for, in code type.
+    pub command: Option<String>,
+    /// What else that approval covers: the folder, the trigger and what its agents may do.
+    pub rows: Vec<PropertyRowView>,
+    /// Under them: what approving does not cover.
+    pub note: Option<String>,
     /// Blocked calls: Open thread (when the run has one), then Edit allowed commands. Approval:
-    /// Read the prompt, Approve (primary) and Delete.
+    /// Read the prompt (not for a command, which the banner shows), Approve (primary) and Delete.
     pub actions: Vec<ToolbarActionView>,
 }
 
@@ -211,6 +241,10 @@ pub struct ScheduleRunsEmptyView {
 /// Edit prompt, and the files it mentions.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SchedulePromptView {
+    /// "Prompt", or "Command" for a schedule that runs one.
+    pub title: String,
+    /// The shell line, in code type, in place of `segments`.
+    pub command: Option<String>,
     /// The prompt cut into text and mentions; the pieces concatenate back to the prompt.
     pub segments: Vec<PromptSegment>,
     /// Shown instead of the prompt while there is none ("Loading…").
@@ -266,12 +300,16 @@ pub struct ScheduleRunRowView {
     /// The chat the run wrote; open it with `Intent::OpenChat`.
     pub chat_id: Option<String>,
     pub can_open_chat: bool,
+    /// A command run, which has a view of its own (`Intent::OpenScheduleRun`).
+    pub can_open_run: bool,
 }
 
 /// A schedule's detail, ready to draw. Edit it with `Intent::OpenScheduleEditor`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ScheduleDetailView {
     pub schedule_id: String,
+    /// The command run open over it, which is drawn in its place.
+    pub run: Option<CommandRunView>,
     /// Scheduled / name; Edit and Duplicate; the ⋯ menu holding Delete; and the primary action:
     /// Run now, or Approve while an agent's schedule waits for approval.
     pub toolbar: RouteToolbarView,
@@ -287,6 +325,8 @@ pub struct ScheduleDetailView {
     pub tab: ScheduleDetailTab,
     /// Over the runs: the newest run was refused tool calls.
     pub runs_warning: Option<ScheduleRunsWarningView>,
+    /// Why a command schedule cannot be changed here, and where to: on a paired device.
+    pub read_only_note: Option<String>,
     /// The Prompt tab.
     pub prompt_tab: SchedulePromptView,
     /// The Worktrees tab.
@@ -393,6 +433,8 @@ pub struct ScheduleDetailScreen {
     working: Option<ScheduleWrite>,
     confirming_delete: bool,
     online: bool,
+    /// This app is a paired device, which cannot change a command.
+    remote: bool,
     error: Option<String>,
     tab: ScheduleDetailTab,
     /// The timing the next runs were asked for, and their answer (`None` until it comes).
@@ -429,6 +471,7 @@ impl ScheduleDetailScreen {
             working: None,
             confirming_delete: false,
             online: false,
+            remote: false,
             error: None,
             tab: ScheduleDetailTab::default(),
             preview_for: None,
@@ -461,6 +504,21 @@ impl ScheduleDetailScreen {
             self.runs_loading = false;
             self.working = None;
         }
+    }
+
+    /// This app is a paired device: it may run, stop and turn off a command schedule, never change
+    /// or approve one (C17).
+    pub(crate) fn set_remote(&mut self, remote: bool) {
+        self.remote = remote;
+    }
+
+    fn command(&self) -> Option<&str> {
+        self.item.as_ref()?.schedule.draft.command()
+    }
+
+    /// Why this app cannot change the schedule, however things stand.
+    fn read_only(&self) -> Option<&'static str> {
+        (self.remote && self.command().is_some()).then_some(EDITED_ON_THE_COMPUTER)
     }
 
     fn load(&mut self) -> Vec<Effect> {
@@ -618,6 +676,15 @@ impl ScheduleDetailScreen {
                 }
                 _ => Vec::new(),
             },
+            Event::EnabledTapped { enabled: true }
+            | Event::ApproveTapped
+            | Event::DuplicateTapped
+            | Event::DeleteTapped
+            | Event::DeleteConfirmed
+                if self.read_only().is_some() =>
+            {
+                Vec::new()
+            }
             // A schedule an agent made does neither until it is approved.
             Event::RunNowTapped | Event::EnabledTapped { enabled: true } if self.is_pending() => {
                 Vec::new()
@@ -764,6 +831,12 @@ impl ScheduleDetailScreen {
     pub(crate) fn view(&self, cx: &Context<'_>) -> ScheduleDetailView {
         let now = cx.clock.now_ms();
         let block = self.write_block();
+        // What a change needs, over what a run needs.
+        let change = self
+            .read_only()
+            .map(str::to_owned)
+            .or_else(|| block.clone());
+        let runs_command = self.command().is_some();
         let item = self.item.as_ref();
         let schedule = item.map(|i| &i.schedule);
         let draft = schedule.map(|s| &s.draft);
@@ -780,6 +853,13 @@ impl ScheduleDetailScreen {
         let imported_cron = schedule.and_then(|s| s.imported_cron.clone());
         let pending = self.is_pending();
         let by_agent = schedule.is_some_and(|s| s.created_via == ScheduleCreatedVia::Mcp);
+        // A paired device may turn a command off, not on.
+        let toggle_block = if schedule.is_some_and(|s| s.enabled) {
+            block.clone()
+        } else {
+            change.clone()
+        }
+        .or_else(|| pending.then(|| APPROVE_FIRST.to_owned()));
         let name = draft.map_or_else(
             || {
                 if self.not_found {
@@ -792,13 +872,15 @@ impl ScheduleDetailScreen {
         );
         ScheduleDetailView {
             schedule_id: self.schedule_id.to_string(),
-            toolbar: self.toolbar(&name, block.as_deref(), pending),
+            run: None,
+            toolbar: self.toolbar(&name, block.as_deref(), change.as_deref(), pending),
             next_run_pill: self.next_run_pill(now),
             meta: self.meta(cx, now),
             tabs: self.tabs(),
             tab: self.tab,
             runs_warning: self.runs_warning(block.as_deref()),
-            prompt_tab: self.prompt_tab(block.as_deref()),
+            read_only_note: self.read_only().map(|reason| format!("{reason}.")),
+            prompt_tab: self.prompt_tab(change.as_deref()),
             worktrees_tab: worktrees::tab_view(&self.worktrees, draft, self.online, now),
             deliveries_tab: self.deliveries_tab(now),
             inspector: self.inspector(cx, now),
@@ -821,15 +903,20 @@ impl ScheduleDetailScreen {
             created_by_label: by_agent.then(|| "Created by an agent".to_owned()),
             approval_pending: pending,
             approval_note: pending.then(|| {
-                "An agent made this schedule. It stays off and cannot run, not even with Run now, \
-                 until you approve it. Read the prompt and the access first."
-                    .to_owned()
+                if runs_command {
+                    "An agent made this schedule. It stays off and cannot run, not even with Run \
+                     now, until you approve it. Read the command first."
+                } else {
+                    "An agent made this schedule. It stays off and cannot run, not even with Run \
+                     now, until you approve it. Read the prompt and the access first."
+                }
+                .to_owned()
             }),
-            approval_banner: pending.then(|| self.approval_banner(block.as_deref())),
+            approval_banner: pending.then(|| self.approval_banner(cx, change.as_deref())),
             runs_empty: (runs.is_empty() && !self.runs_loading && self.loaded_once)
                 .then(|| self.runs_empty(block.as_deref(), now)),
-            can_approve: pending && block.is_none(),
-            approve_disabled_reason: if pending { block.clone() } else { None },
+            can_approve: pending && change.is_none(),
+            approve_disabled_reason: if pending { change.clone() } else { None },
             next_run_ms: schedule
                 .filter(|s| s.enabled)
                 .and_then(|s| s.next_fire_at)
@@ -888,16 +975,14 @@ impl ScheduleDetailScreen {
             run_now_disabled_reason: block
                 .clone()
                 .or_else(|| pending.then(|| APPROVE_FIRST.to_owned())),
-            can_edit: block.is_none(),
-            edit_disabled_reason: block.clone(),
-            can_toggle: block.is_none() && !pending,
-            toggle_disabled_reason: block
-                .clone()
-                .or_else(|| pending.then(|| APPROVE_FIRST.to_owned())),
-            can_duplicate: block.is_none(),
-            duplicate_disabled_reason: block.clone(),
-            can_delete: block.is_none(),
-            delete_disabled_reason: block,
+            can_edit: change.is_none(),
+            edit_disabled_reason: change.clone(),
+            can_toggle: toggle_block.is_none(),
+            toggle_disabled_reason: toggle_block,
+            can_duplicate: change.is_none(),
+            duplicate_disabled_reason: change.clone(),
+            can_delete: change.is_none(),
+            delete_disabled_reason: change,
             working: self.working.is_some(),
             loading: self.loading,
             not_found: self.not_found,
@@ -915,7 +1000,14 @@ impl ScheduleDetailScreen {
         }
     }
 
-    fn toolbar(&self, name: &str, block: Option<&str>, pending: bool) -> RouteToolbarView {
+    /// `block` stops everything; `change` also stops what alters the schedule.
+    fn toolbar(
+        &self,
+        name: &str,
+        block: Option<&str>,
+        change: Option<&str>,
+        pending: bool,
+    ) -> RouteToolbarView {
         let id = self.schedule_id.to_string();
         let gate = |action: ToolbarActionView, reason: Option<&str>| match reason {
             Some(reason) => action.disabled(reason),
@@ -924,7 +1016,7 @@ impl ScheduleDetailScreen {
         let primary = if pending {
             gate(
                 ToolbarActionView::new("Approve", Intent::ApproveSchedule),
-                block,
+                change,
             )
         } else {
             gate(
@@ -950,16 +1042,16 @@ impl ScheduleDetailScreen {
                             schedule_id: Some(id),
                         },
                     ),
-                    block,
+                    change,
                 ),
                 gate(
                     ToolbarActionView::new("Duplicate", Intent::DuplicateSchedule),
-                    block,
+                    change,
                 ),
             ],
             more: vec![gate(
                 ToolbarActionView::new("Delete", Intent::DeleteSchedule),
-                block,
+                change,
             )],
             primary: Some(PrimaryActionView::new(primary)),
             ..RouteToolbarView::default()
@@ -1008,14 +1100,18 @@ impl ScheduleDetailScreen {
             meta.push(draft.timezone.clone());
         }
         meta.push(repository_name(cx, &draft.workspace));
-        let agent = agent_text(cx, draft.driver.as_str(), draft.model.as_deref());
-        meta.push(
-            [Some(agent.0), agent.1, draft.effort.clone()]
-                .into_iter()
-                .flatten()
-                .collect::<Vec<_>>()
-                .join(" \u{b7} "),
-        );
+        if draft.command().is_some() {
+            meta.push("Runs a command".to_owned());
+        } else {
+            let agent = agent_text(cx, draft.driver.as_str(), draft.model.as_deref());
+            meta.push(
+                [Some(agent.0), agent.1, draft.effort.clone()]
+                    .into_iter()
+                    .flatten()
+                    .collect::<Vec<_>>()
+                    .join(" \u{b7} "),
+            );
+        }
         meta.push(item.last_run.as_ref().map_or_else(
             || "Never run".to_owned(),
             |run| format!("Last ran {}", last_run_view(run, now).when_label),
@@ -1054,6 +1150,9 @@ impl ScheduleDetailScreen {
                             .then(|| u32::try_from(self.deliveries.rows.len()).unwrap_or(u32::MAX)),
                         selected,
                     ),
+                    ScheduleDetailTab::Prompt if self.command().is_some() => {
+                        UnderlineTabView::new(COMMAND_TAB, None, selected)
+                    }
                     ScheduleDetailTab::Prompt => UnderlineTabView::new(tab.label(), None, selected),
                 }
             })
@@ -1063,12 +1162,26 @@ impl ScheduleDetailScreen {
     /// The Prompt tab. Whether a mentioned file exists is not shown: the file index covers a
     /// checkout's working tree, not the base branch a new worktree starts from.
     fn prompt_tab(&self, block: Option<&str>) -> SchedulePromptView {
-        let prompt = self
-            .item
-            .as_ref()
-            .map_or("", |i| i.schedule.draft.prompt.as_str());
+        let command = self.command();
+        let prompt = command.unwrap_or_else(|| {
+            self.item
+                .as_ref()
+                .map_or("", |i| i.schedule.draft.prompt.as_str())
+        });
+        let title = if command.is_some() {
+            COMMAND_TAB
+        } else {
+            ScheduleDetailTab::Prompt.label()
+        };
+        let noun = title.to_lowercase();
         let mut files: Vec<ScheduleMentionedFileView> = Vec::new();
-        for mention in mentions(prompt, false) {
+        // An `@` in a shell line is not a mention.
+        let mentioned = if command.is_some() {
+            Vec::new()
+        } else {
+            mentions(prompt, false)
+        };
+        for mention in mentioned {
             if !files.iter().any(|f| f.path == mention.path) {
                 files.push(ScheduleMentionedFileView {
                     icon: file_icon(&mention.path),
@@ -1087,17 +1200,23 @@ impl ScheduleDetailScreen {
             "Copy",
             Intent::CopyText {
                 text: prompt.to_owned(),
-                label: "prompt".to_owned(),
+                label: noun.clone(),
             },
         );
         let edit = ToolbarActionView::new(
-            "Edit prompt",
+            format!("Edit {noun}"),
             Intent::OpenScheduleEditor {
                 schedule_id: Some(self.schedule_id.to_string()),
             },
         );
         SchedulePromptView {
-            segments: prompt_segments(prompt),
+            title: title.to_owned(),
+            command: command.map(str::to_owned),
+            segments: if command.is_some() {
+                Vec::new()
+            } else {
+                prompt_segments(prompt)
+            },
             copy: if empty_message.is_some() {
                 copy.disabled("There is no prompt to copy.")
             } else {
@@ -1114,14 +1233,39 @@ impl ScheduleDetailScreen {
         }
     }
 
-    /// The warning when the schedule's newest run settled with tool calls refused.
-    /// The banner while an agent-made schedule waits for approval.
-    fn approval_banner(&self, block: Option<&str>) -> ScheduleRunsWarningView {
+    /// The banner while an agent-made schedule waits for approval. A command's shows everything
+    /// the approval covers, and says what it does not (plan 735b50a9, C5).
+    fn approval_banner(&self, cx: &Context<'_>, block: Option<&str>) -> ScheduleRunsWarningView {
         let gate = |action: ToolbarActionView| match block {
             Some(reason) => action.disabled(reason),
             None => action,
         };
+        let approve = gate(ToolbarActionView::new("Approve", Intent::ApproveSchedule));
+        let delete = gate(ToolbarActionView::new("Delete", Intent::DeleteSchedule));
+        let draft = self.item.as_ref().map(|item| &item.schedule.draft);
+        if let Some(draft) = draft
+            && let Some(command) = draft.command()
+        {
+            return ScheduleRunsWarningView {
+                title: "An agent made this schedule, which runs a command".to_owned(),
+                message: "It stays off and cannot run, not even with Run now, until you approve \
+                          it. The command runs with your full permissions."
+                    .to_owned(),
+                tone: Tone::Warning,
+                command: Some(command.to_owned()),
+                rows: vec![
+                    PropertyRowView::new("Folder", folder_text(cx, &draft.workspace)),
+                    PropertyRowView::new("Trigger", trigger_text(draft)),
+                    PropertyRowView::new("Agents it starts", access_text(draft.agent_access).0),
+                ],
+                note: Some(APPROVAL_COVERS.to_owned()),
+                actions: vec![approve, delete],
+            };
+        }
         ScheduleRunsWarningView {
+            command: None,
+            rows: Vec::new(),
+            note: None,
             title: "An agent made this schedule".to_owned(),
             message: "It stays off and cannot run, not even with Run now, until you approve it. \
                       Read the prompt and check where it runs and what it may do first."
@@ -1136,8 +1280,8 @@ impl ScheduleDetailScreen {
                         },
                     },
                 ),
-                gate(ToolbarActionView::new("Approve", Intent::ApproveSchedule)),
-                gate(ToolbarActionView::new("Delete", Intent::DeleteSchedule)),
+                approve,
+                delete,
             ],
         }
     }
@@ -1175,6 +1319,7 @@ impl ScheduleDetailScreen {
         }
     }
 
+    /// The warning when the schedule's newest run settled with tool calls refused.
     fn runs_warning(&self, block: Option<&str>) -> Option<ScheduleRunsWarningView> {
         let last = self.item.as_ref()?.last_run.as_ref()?;
         if last.permission_denials == 0 || last.status.is_open() {
@@ -1204,6 +1349,9 @@ impl ScheduleDetailScreen {
             None => edit,
         });
         Some(ScheduleRunsWarningView {
+            command: None,
+            rows: Vec::new(),
+            note: None,
             title: format!("The last run had {calls} blocked"),
             message: "The agent was refused permission, so part of the work did not happen, \
                       whatever the run reported. Open the thread to see which command, then add \
@@ -1250,15 +1398,18 @@ impl ScheduleDetailScreen {
             repository_name(cx, &draft.workspace),
         )];
         place.extend(workspace_rows(cx, &draft.workspace));
-        let mut thread = PropertyRowView::new("Thread", destination_label(draft.destination));
-        if draft.destination == Destination::Chat
-            && let Some(chat_id) = schedule.chat_id
-        {
-            thread = thread.with_link(Intent::OpenChat {
-                chat_id: Some(chat_id.to_string()),
-            });
+        let runs_command = draft.command().is_some();
+        if !runs_command {
+            let mut thread = PropertyRowView::new("Thread", destination_label(draft.destination));
+            if draft.destination == Destination::Chat
+                && let Some(chat_id) = schedule.chat_id
+            {
+                thread = thread.with_link(Intent::OpenChat {
+                    chat_id: Some(chat_id.to_string()),
+                });
+            }
+            place.push(thread);
         }
-        place.push(thread);
 
         let (driver, model) = agent_text(cx, &draft.driver, draft.model.as_deref());
         let agent = vec![
@@ -1272,8 +1423,14 @@ impl ScheduleDetailScreen {
             PropertyRowView::or_none("Allowed commands", Some(&draft.allowed_commands.join("\n"))),
         ];
 
+        let command = vec![
+            PropertyRowView::new("If interrupted", if_interrupted_label(draft.if_interrupted)),
+            PropertyRowView::new("Agents it starts", access_text(draft.agent_access).0),
+        ];
+
         let mut options = vec![
             PropertyRowView::new("Missed run", misfire_label(draft.misfire)),
+            PropertyRowView::new("Already running", overlap_label(draft.overlap)),
             PropertyRowView::new("Timeout", timeout_label(draft.timeout_minutes)),
             PropertyRowView::new(
                 "Notify",
@@ -1296,18 +1453,22 @@ impl ScheduleDetailScreen {
         vec![
             section("Next runs", next_runs),
             section("Where it runs", place),
-            section("Agent", agent),
+            if runs_command {
+                section("Command", command)
+            } else {
+                section("Agent", agent)
+            },
             section("Options", options),
         ]
     }
 
     fn run_row(&self, run: &ScheduleRun, now: i64) -> ScheduleRunRowView {
         let when = run.started_at.unwrap_or(run.created_at).0;
-        let duration_label = match (run.started_at, run.finished_at) {
-            (Some(start), Some(end)) => Some(elapsed(end.0 - start.0)),
-            (Some(start), None) if run.status.is_open() => Some(elapsed(now - start.0)),
-            _ => None,
-        };
+        // A question's wait does not count, as in the run's own view.
+        let duration_label = run
+            .running_ms(UnixMillis(now))
+            .filter(|_| run.finished_at.is_some() || run.status.is_open())
+            .map(elapsed);
         ScheduleRunRowView {
             id: run.id.to_string(),
             status_label: crate::scheduled::run_label(run).to_owned(),
@@ -1323,8 +1484,14 @@ impl ScheduleDetailScreen {
             checkout_path: run.checkout_path.clone(),
             chat_id: run.chat_id.map(|id| id.to_string()),
             can_open_chat: run.chat_id.is_some(),
+            can_open_run: opens_run(run),
         }
     }
+}
+
+/// Whether `run` has a view of its own: a command run that was not skipped.
+fn opens_run(run: &ScheduleRun) -> bool {
+    run.command.is_some() && run.status != ScheduleRunStatus::Skipped
 }
 
 fn cost_label(usd: f64) -> String {
@@ -1409,6 +1576,28 @@ fn workspace_rows(cx: &Context<'_>, workspace: &Workspace) -> Vec<PropertyRowVie
         PropertyRowView::new("Workspace", label),
         PropertyRowView::or_none(detail_label, detail.as_deref()),
     ]
+}
+
+/// Where a run works, in full: "/dev/apex", or "A new worktree of apex each run, from origin/main
+/// (latest)".
+fn folder_text(cx: &Context<'_>, workspace: &Workspace) -> String {
+    let (repository, label, detail) = workspace_text(cx, workspace);
+    match (workspace, detail) {
+        (Workspace::NewWorktree { .. }, Some(from)) => {
+            format!("A new worktree of {repository} each run, {from}")
+        }
+        (_, Some(path)) => path,
+        (_, None) => format!("{label} of {repository}"),
+    }
+}
+
+/// What starts it, with its zone: "Weekdays at 09:00 (Europe/London)".
+fn trigger_text(draft: &ScheduleDraft) -> String {
+    let when = describe(&draft.spec);
+    match draft.spec {
+        ScheduleSpec::Interval { .. } | ScheduleSpec::Webhook => when,
+        _ => format!("{when} ({})", draft.timezone),
+    }
 }
 
 /// The repository's name, the workspace in words, and its detail line.
@@ -1638,6 +1827,120 @@ mod tests {
         // An approved schedule has no banner.
         let approved = screen_with_runs(item("Mine", NOW - HOUR, true), Vec::new());
         assert_eq!(view(&approved).approval_banner, None);
+    }
+
+    fn command_item(line: &str) -> ScheduleListItem {
+        let mut item = item("Agent's", NOW - HOUR, false);
+        item.schedule.created_via = ScheduleCreatedVia::Mcp;
+        item.schedule.approval_state = ApprovalState::Pending;
+        item.schedule.draft.action = ot_client::domain::ScheduleAction::Command {
+            command: line.to_owned(),
+        };
+        item.schedule.draft.prompt = String::new();
+        item.schedule.draft.driver = String::new();
+        item
+    }
+
+    #[test]
+    fn approving_a_command_shows_all_of_it_where_and_when_and_what_is_not_covered() {
+        let line = format!(
+            "python3 scripts/triage.py {}",
+            "--label needs-triage ".repeat(40)
+        );
+        let waiting = command_item(&line);
+        let checkout = waiting
+            .schedule
+            .draft
+            .workspace
+            .checkout_id()
+            .expect("a checkout");
+        let screen = screen(Some(waiting.clone()));
+        let setup = ScheduleSetup {
+            capabilities: Vec::new(),
+            checkouts: vec![Checkout {
+                id: checkout,
+                repository_id: waiting.schedule.draft.workspace.repository_id(),
+                kind: CheckoutKind::Primary,
+                path: "/dev/apex".to_owned(),
+                branch: Some("main".to_owned()),
+                display_name: "apex".to_owned(),
+                foreign_skill_injection_enabled: false,
+                busy: false,
+                missing_since: None,
+                managed: false,
+                created_at: UnixMillis(1),
+                updated_at: UnixMillis(1),
+            }],
+        };
+        let v = screen.view(&Context {
+            catalog: &Catalog::default(),
+            setup: Some(&setup),
+            clock: &Clock::fixed(NOW),
+        });
+        let banner = v.approval_banner.expect("the approval banner");
+        assert_eq!(banner.command.as_deref(), Some(line.as_str()), "never cut");
+        let rows: Vec<_> = banner
+            .rows
+            .iter()
+            .map(|row| (row.label.as_str(), row.value.as_str()))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                ("Folder", "/dev/apex"),
+                ("Trigger", "Weekdays at 09:00 (Europe/London)"),
+                ("Agents it starts", "Supervised"),
+            ]
+        );
+        assert!(
+            banner
+                .note
+                .is_some_and(|note| note.contains("later edits to that script"))
+        );
+        assert!(banner.actions.iter().all(ToolbarActionView::enabled));
+
+        // The tab, the meta line and the inspector speak of a command, not of an agent.
+        assert!(v.tabs.iter().any(|tab| tab.label == "Command"));
+        assert_eq!(
+            ScheduleDetailTab::of_label("Command"),
+            Some(ScheduleDetailTab::Prompt)
+        );
+        assert_eq!(v.prompt_tab.command.as_deref(), Some(line.as_str()));
+        assert_eq!(v.prompt_tab.edit.label, "Edit command");
+        assert!(v.meta.contains(&"Runs a command".to_owned()));
+        assert!(v.inspector.iter().all(|section| section.title != "Agent"));
+        assert_eq!(v.read_only_note, None);
+    }
+
+    #[test]
+    fn a_paired_device_reads_a_command_schedule_and_is_told_where_to_edit_it() {
+        let mut item = command_item("make");
+        let mut screen = screen(Some(item.clone()));
+        screen.set_remote(true);
+        let v = view(&screen);
+        assert!(!v.can_edit && !v.can_duplicate && !v.can_delete && !v.can_approve);
+        assert!(
+            v.read_only_note
+                .is_some_and(|note| note.contains("on the computer it runs on"))
+        );
+        assert!(!v.prompt_tab.edit.enabled());
+        assert_eq!(screen.update(Event::ApproveTapped), []);
+        assert_eq!(screen.update(Event::DuplicateTapped), []);
+        screen.update(Event::DeleteTapped);
+        assert!(!view(&screen).confirming_delete);
+
+        // Approved and on: it can be run and turned off there, not turned back on.
+        item.schedule.approval_state = ApprovalState::Approved;
+        item.schedule.enabled = true;
+        screen.update(Event::Loaded {
+            item: Some(item.clone()),
+        });
+        let v = view(&screen);
+        assert!(v.can_run_now && v.can_toggle && !v.can_edit);
+        item.schedule.enabled = false;
+        screen.update(Event::Loaded { item: Some(item) });
+        assert!(!view(&screen).can_toggle);
+        assert_eq!(screen.update(Event::EnabledTapped { enabled: true }), []);
     }
 
     fn screen_with_runs(known: ScheduleListItem, runs: Vec<ScheduleRun>) -> ScheduleDetailScreen {
@@ -2276,7 +2579,13 @@ mod tests {
         let options = section(&v, "Options");
         assert_eq!(
             labels(options),
-            ["Missed run", "Timeout", "Notify", "Runs on"]
+            [
+                "Missed run",
+                "Already running",
+                "Timeout",
+                "Notify",
+                "Runs on"
+            ]
         );
         assert_eq!(value(options, "Timeout").value, "15 min");
         assert_eq!(value(options, "Notify").value, "Every run");

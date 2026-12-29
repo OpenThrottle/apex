@@ -23,7 +23,7 @@ fn fixture(name: &str) -> Vec<u8> {
 }
 
 /// A tiny HTTP server: the release list at `/repos/o/r/releases`, each fixture at `/dl/<name>`.
-async fn feed() -> anyhow::Result<String> {
+pub(crate) async fn feed() -> anyhow::Result<String> {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let base = format!("http://{}", listener.local_addr()?);
     let mut files: HashMap<String, Vec<u8>> = HashMap::new();
@@ -91,6 +91,24 @@ async fn feed() -> anyhow::Result<String> {
     Ok(base)
 }
 
+/// Version 1.3.0 on this feed, installed by `method`.
+pub(crate) fn updates_config(
+    dir: &std::path::Path,
+    base: &str,
+    method: InstallMethod,
+) -> anyhow::Result<UpdatesConfig> {
+    Ok(UpdatesConfig {
+        repo: "o/r".to_owned(),
+        api_base: Some(base.to_owned()),
+        public_key: Some(String::from_utf8(fixture("test.pub"))?),
+        dir: Some(dir.join("updates")),
+        current_version: Some("1.3.0".to_owned()),
+        install_method: Some(method),
+        platform: Some(Platform::new("macos", "arm64")),
+        ..UpdatesConfig::default()
+    })
+}
+
 async fn open(
     dir: &std::path::Path,
     base: &str,
@@ -98,16 +116,7 @@ async fn open(
 ) -> anyhow::Result<RpcModule<Service>> {
     let config = Config {
         model_dir: dir.join("no-model"),
-        updates: UpdatesConfig {
-            repo: "o/r".to_owned(),
-            api_base: Some(base.to_owned()),
-            public_key: Some(String::from_utf8(fixture("test.pub"))?),
-            dir: Some(dir.join("updates")),
-            current_version: Some("1.3.0".to_owned()),
-            install_method: Some(method),
-            platform: Some(Platform::new("macos", "arm64")),
-            ..UpdatesConfig::default()
-        },
+        updates: updates_config(dir, base, method)?,
         ..Config::default()
     };
     let service = Service::open(&dir.join("otd.db"), config).await?;

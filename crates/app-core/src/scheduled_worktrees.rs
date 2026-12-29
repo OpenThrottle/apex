@@ -546,7 +546,9 @@ impl ScheduledWorktrees {
             run_tone: match row.run_status {
                 ScheduleRunStatus::Completed => Tone::Success,
                 ScheduleRunStatus::Failed => Tone::Danger,
-                ScheduleRunStatus::Running | ScheduleRunStatus::Queued => Tone::Active,
+                ScheduleRunStatus::Running
+                | ScheduleRunStatus::Queued
+                | ScheduleRunStatus::Waiting => Tone::Active,
                 _ => Tone::Neutral,
             },
             chat_id: row.chat_id.map(|id| id.to_string()),

@@ -2559,7 +2559,7 @@ impl Inner {
                 Err(ot_store::StoreError::NotFound(_)) => continue,
                 Err(err) => return Err(err.into()),
             };
-            if usage.open_plan_runs > 0 || usage.live_chats > 0 || usage.active_turns > 0 {
+            if usage.in_use() {
                 continue;
             }
             let unsettled: Vec<String> = self

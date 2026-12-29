@@ -24,7 +24,7 @@ use crate::route_toolbar::{
     BreadcrumbView, PrimaryActionView, RouteToolbarView, ToolbarActionView, ToolbarMenuView,
     UnderlineTabView,
 };
-use crate::schedule_editor::ScheduleExample;
+use crate::schedule_editor::{EDITED_ON_THE_COMPUTER, ScheduleExample};
 use crate::settings::SettingsPage;
 
 /// How many cells a row's history strip has: one per run carried on the list item.
@@ -85,7 +85,7 @@ impl ScheduledTab {
 /// The section a row sits in when grouped by status, in drawing order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum ScheduledGroup {
-    /// Waiting for approval, or the last run failed or had tool calls blocked.
+    /// Waiting for approval, or the last run failed, had tool calls blocked or waits for an answer.
     NeedsYou,
     /// The last run is queued or running.
     Running,
@@ -122,7 +122,8 @@ impl ScheduledGroup {
         let last = item.last_run.as_ref();
         let failed = last.is_some_and(|run| run.status == ScheduleRunStatus::Failed);
         let blocked = last.is_some_and(|run| run_warning(run).is_some());
-        if schedule.approval_state == ApprovalState::Pending || failed || blocked {
+        let asking = last.is_some_and(|run| run.status == ScheduleRunStatus::Waiting);
+        if schedule.approval_state == ApprovalState::Pending || failed || blocked || asking {
             Self::NeedsYou
         } else if last.is_some_and(|run| {
             matches!(
@@ -406,6 +407,8 @@ pub(super) struct RowState {
     pub writing: bool,
     /// The in-flight write is the toggle.
     pub toggling: bool,
+    /// This app is a paired device, which cannot change a command schedule.
+    pub remote: bool,
 }
 
 pub(super) struct Entry<'a> {
@@ -422,7 +425,11 @@ impl<'a> Entry<'a> {
             item,
             group: ScheduledGroup::of(item),
             repository: cx.repository_name(draft.workspace.repository_id()),
-            agent: cx.agent_name(&draft.driver),
+            agent: if draft.command().is_some() {
+                "Command".to_owned()
+            } else {
+                cx.agent_name(&draft.driver)
+            },
         }
     }
 
@@ -439,7 +446,10 @@ impl<'a> Entry<'a> {
         if list
             .repository
             .is_some_and(|id| draft.workspace.repository_id() != id)
-            || list.agent.as_ref().is_some_and(|d| *d != draft.driver)
+            || list
+                .agent
+                .as_ref()
+                .is_some_and(|d| *d != draft.driver || draft.command().is_some())
             || (list.made_by_agent && !self.by_agent())
         {
             return false;
@@ -451,6 +461,7 @@ impl<'a> Entry<'a> {
                 self.item.description.as_str(),
                 self.repository.as_str(),
                 self.agent.as_str(),
+                draft.command().unwrap_or_default(),
             ]
             .iter()
             .any(|text| text.to_lowercase().contains(&needle))
@@ -509,9 +520,17 @@ impl<'a> Entry<'a> {
         } else {
             None
         };
-        let toggle_block = block
-            .clone()
-            .or_else(|| pending.then(|| APPROVE_FIRST.to_owned()));
+        // What a change needs, over what a run needs (plan 735b50a9, C17).
+        let change = (state.remote && schedule.draft.command().is_some())
+            .then(|| EDITED_ON_THE_COMPUTER.to_owned())
+            .or_else(|| block.clone());
+        // A paired device may turn a command off, not on.
+        let toggle_block = if schedule.enabled {
+            block.clone()
+        } else {
+            change.clone()
+        }
+        .or_else(|| pending.then(|| APPROVE_FIRST.to_owned()));
         let schedule_label = describe(&schedule.draft.spec);
         let can_toggle = toggle_block.is_none();
         ScheduleRowView {
@@ -559,12 +578,12 @@ impl<'a> Entry<'a> {
                     schedule_id: id.clone(),
                 },
             }),
-            duplicate_key: block.is_none().then(|| Intent::Scheduled {
+            duplicate_key: change.is_none().then(|| Intent::Scheduled {
                 input: ScheduledInput::Duplicate {
                     schedule_id: id.clone(),
                 },
             }),
-            menu: self.menu(&id, block.as_deref(), state.online),
+            menu: self.menu(&id, block.as_deref(), change.as_deref(), state),
         }
     }
 
@@ -605,6 +624,7 @@ impl<'a> Entry<'a> {
         let text = match run.status {
             ScheduleRunStatus::Running => "Running now".to_owned(),
             ScheduleRunStatus::Queued => "Queued".to_owned(),
+            ScheduleRunStatus::Waiting => "Needs an answer".to_owned(),
             ScheduleRunStatus::Completed if run.permission_denials > 0 => {
                 let calls = match run.permission_denials {
                     1 => "1 tool call".to_owned(),
@@ -648,7 +668,14 @@ impl<'a> Entry<'a> {
     }
 
     /// The row's ⋯ menu: the action for its state first, then Run now, Edit, Duplicate, Delete.
-    fn menu(&self, id: &str, block: Option<&str>, online: bool) -> Vec<ToolbarActionView> {
+    /// `block` stops a write; `change` also stops what alters the schedule.
+    fn menu(
+        &self,
+        id: &str,
+        block: Option<&str>,
+        change: Option<&str>,
+        state: &RowState,
+    ) -> Vec<ToolbarActionView> {
         let open = Intent::OpenSchedule {
             schedule_id: id.to_owned(),
         };
@@ -656,13 +683,22 @@ impl<'a> Entry<'a> {
             .item
             .last_run
             .as_ref()
-            .and_then(|run| run.chat_id)
-            .map(|chat_id| Intent::OpenChat {
-                chat_id: Some(chat_id.to_string()),
+            .and_then(|run| match (&run.command, run.chat_id) {
+                (Some(_), _) => Some(Intent::OpenScheduleRun {
+                    schedule_id: id.to_owned(),
+                    run_id: run.id.to_string(),
+                }),
+                (None, chat_id) => chat_id.map(|chat_id| Intent::OpenChat {
+                    chat_id: Some(chat_id.to_string()),
+                }),
             });
+        let runs_command = self.item.schedule.draft.command().is_some();
         let first = match (self.group, chat) {
             _ if self.pending() => ToolbarActionView::new("Review and approve", open),
             (ScheduledGroup::Running, Some(chat)) => ToolbarActionView::new("Open run", chat),
+            (ScheduledGroup::NeedsYou, Some(run)) if runs_command => {
+                ToolbarActionView::new("Open run", run)
+            }
             (ScheduledGroup::NeedsYou, Some(chat)) => ToolbarActionView::new("Open thread", chat),
             _ => ToolbarActionView::new("Open", open),
         };
@@ -690,7 +726,11 @@ impl<'a> Entry<'a> {
                         schedule_id: Some(id.to_owned()),
                     },
                 ),
-                (!online).then_some(OFFLINE_REASON),
+                if state.remote && self.item.schedule.draft.command().is_some() {
+                    change
+                } else {
+                    (!state.online).then_some(OFFLINE_REASON)
+                },
             ),
             blocked(
                 ToolbarActionView::new(
@@ -699,7 +739,7 @@ impl<'a> Entry<'a> {
                         schedule_id: id.to_owned(),
                     }),
                 ),
-                block,
+                change,
             ),
             blocked(
                 ToolbarActionView::new(
@@ -708,7 +748,7 @@ impl<'a> Entry<'a> {
                         schedule_id: id.to_owned(),
                     }),
                 ),
-                block,
+                change,
             ),
         ]
     }
@@ -798,6 +838,7 @@ pub(super) fn filter_views(
     repositories.dedup_by_key(|(_, id)| *id);
     let mut agents: Vec<(String, String)> = entries
         .iter()
+        .filter(|e| e.item.schedule.draft.command().is_none())
         .map(|e| (e.agent.clone(), e.item.schedule.draft.driver.clone()))
         .collect();
     agents.sort_by_key(|(name, driver)| (name.to_lowercase(), driver.clone()));

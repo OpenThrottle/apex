@@ -4036,7 +4036,7 @@ async fn a_worktree_a_chat_uses_is_not_taken() -> anyhow::Result<()> {
     let was = on_branch(&old)?;
     let target = first.checkout_id.context("not registered")?;
     client
-        .chat_create(None, None, None, None, None, Some(vec![target]))
+        .chat_create(None, None, None, None, None, Some(vec![target]), None)
         .await?;
 
     let (plan, _) = loop_plan_titled("Slot two", &client, &repository, &["Second"], None).await?;

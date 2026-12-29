@@ -39,7 +39,9 @@
 //! notice. A command that fails is the error, with its output; a worktree this call made is
 //! rolled back, one that was already there stays.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 
 use ot_api::domain::{WorktreeSettings, expand_home};
 use ot_git::custom_worktree::{
@@ -49,11 +51,11 @@ use ot_git::custom_worktree::{
 };
 use ot_git::{
     Git, GitError, Placement, base_ref, delete_branch, prepare, resolves, slug, submodule_paths,
-    valid_branch,
+    valid_branch, worktree_turn,
 };
 use ot_store::domain::{
     ChatTurnId, Checkout, CheckoutId, CheckoutKind, NewCheckout, Repository, RepositoryId,
-    WorktreeCommandKind, WorktreeRequest,
+    ScheduleRunId, WorktreeCommandKind, WorktreeRequest,
 };
 use ot_store::{Store, StoreError};
 use tokio_util::sync::CancellationToken;
@@ -495,7 +497,10 @@ async fn custom_create(
         branch,
         base_ref: base,
     };
-    let output = match runner.run(command, ctx, cancel).await {
+    let turn = worktree_turn(primary, cancel).await?;
+    let ran = runner.run(command, ctx, cancel).await;
+    drop(turn);
+    let output = match ran {
         Ok(output) => output,
         Err(err) => {
             take_back_failed_create(git, primary, &path, branch, branch_existed).await;
@@ -933,6 +938,13 @@ enum Layout {
     Thread { folder: PathBuf, repos: Vec<String> },
 }
 
+/// Who a set of worktrees is made for, and so where it is recorded.
+#[derive(Clone, Copy, Debug)]
+enum Owner {
+    Turn(ChatTurnId),
+    Command(ScheduleRunId),
+}
+
 /// Create the worktrees `request` asks for under `root`, register them, and record them as the
 /// turn's targets (and its chat's, with the thread folder, and on the turn's schedule run).
 /// See the module docs for the rules. `defaults` are the built-in worktree settings the first
@@ -943,6 +955,34 @@ pub async fn create_turn_worktrees(
     root: &Path,
     defaults: &WorktreeSettings,
     turn_id: ChatTurnId,
+    request: &WorktreeRequest,
+    cancel: &CancellationToken,
+) -> Result<ThreadWorktrees, WorktreeError> {
+    let owner = Owner::Turn(turn_id);
+    create_worktrees(store, git, root, defaults, owner, request, cancel).await
+}
+
+/// [`create_turn_worktrees`] for a scheduled command run, which has no turn: the first worktree is
+/// recorded on the run.
+pub async fn create_command_worktrees(
+    store: &Store,
+    git: &Git,
+    root: &Path,
+    defaults: &WorktreeSettings,
+    run_id: ScheduleRunId,
+    request: &WorktreeRequest,
+    cancel: &CancellationToken,
+) -> Result<ThreadWorktrees, WorktreeError> {
+    let owner = Owner::Command(run_id);
+    create_worktrees(store, git, root, defaults, owner, request, cancel).await
+}
+
+async fn create_worktrees(
+    store: &Store,
+    git: &Git,
+    root: &Path,
+    defaults: &WorktreeSettings,
+    owner: Owner,
     request: &WorktreeRequest,
     cancel: &CancellationToken,
 ) -> Result<ThreadWorktrees, WorktreeError> {
@@ -966,7 +1006,8 @@ pub async fn create_turn_worktrees(
     };
     let names = repo_folders(&selected);
 
-    let (branch, layout) =
+    // The name is held until the worktrees are there.
+    let (branch, layout, _reserved) =
         choose_branch(git, &selected, &names, &root, &request.branch, cancel).await?;
     let thread_folder = match &layout {
         Layout::Thread { folder, .. } => Some(folder.clone()),
@@ -1010,12 +1051,21 @@ pub async fn create_turn_worktrees(
         .as_deref()
         .map(|folder| folder.to_string_lossy().into_owned());
     let recorded = async {
-        store
-            .set_turn_targets_in_folder(turn_id, &ids, folder_text.as_deref())
-            .await?;
-        if let Some(run) = store.schedule_run_for_turn(turn_id).await? {
+        let run = match owner {
+            Owner::Turn(turn_id) => {
+                store
+                    .set_turn_targets_in_folder(turn_id, &ids, folder_text.as_deref())
+                    .await?;
+                store
+                    .schedule_run_for_turn(turn_id)
+                    .await?
+                    .map(|run| run.id)
+            }
+            Owner::Command(run_id) => Some(run_id),
+        };
+        if let Some(run) = run {
             store
-                .set_schedule_run_checkout(run.id, checkouts[0].id, &checkouts[0].path)
+                .set_schedule_run_checkout(run, checkouts[0].id, &checkouts[0].path)
                 .await?;
         }
         Ok::<(), StoreError>(())
@@ -1065,6 +1115,39 @@ async fn thread_root(
 
 /// The first of `branch`, `branch-2`... that is free in every selected repository and whose
 /// folder is free on disk, with the layout it gets.
+/// The branch names being made worktrees of right now, by repository: git knows a branch only once
+/// it is there, so two made at once could otherwise both pick the same one.
+static TAKING: Mutex<BTreeSet<(RepositoryId, String)>> = Mutex::new(BTreeSet::new());
+
+/// Holds a branch name in every selected repository until dropped.
+#[derive(Debug)]
+struct Reserved(Vec<(RepositoryId, String)>);
+
+impl Reserved {
+    /// `None` when another worktree with that branch is being made in one of the repositories.
+    fn take(selected: &[Selected], branch: &str) -> Option<Self> {
+        let names: Vec<_> = selected
+            .iter()
+            .map(|one| (one.repository.id, branch.to_owned()))
+            .collect();
+        let mut taking = TAKING.lock().unwrap_or_else(PoisonError::into_inner);
+        if names.iter().any(|name| taking.contains(name)) {
+            return None;
+        }
+        taking.extend(names.iter().cloned());
+        Some(Self(names))
+    }
+}
+
+impl Drop for Reserved {
+    fn drop(&mut self) {
+        let mut taking = TAKING.lock().unwrap_or_else(PoisonError::into_inner);
+        for name in &self.0 {
+            taking.remove(name);
+        }
+    }
+}
+
 async fn choose_branch(
     git: &Git,
     selected: &[Selected],
@@ -1072,12 +1155,15 @@ async fn choose_branch(
     root: &Path,
     branch: &str,
     cancel: &CancellationToken,
-) -> Result<(String, Layout), WorktreeError> {
+) -> Result<(String, Layout, Reserved), WorktreeError> {
     'attempts: for attempt in 1..=MAX_COLLISIONS {
         let candidate = if attempt == 1 {
             branch.to_owned()
         } else {
             format!("{branch}-{attempt}")
+        };
+        let Some(reserved) = Reserved::take(selected, &candidate) else {
+            continue;
         };
         for one in selected {
             if branch_taken(git, &one.primary, &candidate, cancel).await? {
@@ -1109,7 +1195,7 @@ async fn choose_branch(
         if path.exists() {
             continue;
         }
-        return Ok((candidate, layout));
+        return Ok((candidate, layout, reserved));
     }
     Err(WorktreeError::BranchesTaken {
         branch: branch.to_owned(),

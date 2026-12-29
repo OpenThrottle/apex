@@ -196,7 +196,7 @@ async fn a_threads_device_tabs_survive_a_restart_and_leave_devices_running() -> 
         .await?;
     let targets = Some(vec![checkout.id]);
     let chat = client
-        .chat_create(None, None, None, None, None, targets)
+        .chat_create(None, None, None, None, None, targets, None)
         .await?
         .id;
     let open = |id: &str, name: &str, kind| {

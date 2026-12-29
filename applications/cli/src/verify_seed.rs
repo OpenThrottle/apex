@@ -56,6 +56,59 @@ pub(crate) struct Args {
     queued: bool,
 }
 
+#[derive(Debug, ClapArgs)]
+pub(crate) struct CommandArgs {
+    #[command(flatten)]
+    at: Where,
+    /// The schedule's name.
+    name: String,
+    /// The shell line it runs, in the fixture repository's checkout.
+    command: String,
+}
+
+/// `ot verify-command`: an approved schedule that runs a command, as the user makes one in the app.
+/// A paired client cannot make one, so the phone scenario needs it made here. It fires at 03:00;
+/// a scenario runs it by hand.
+pub(crate) fn command(args: &CommandArgs) -> anyhow::Result<()> {
+    let socket = args.at.socket()?;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    runtime.block_on(async {
+        let client = connect(&socket).await?;
+        let repository_id = REPOSITORY.parse()?;
+        let checkout_id = client
+            .checkout_list(Some(repository_id))
+            .await?
+            .first()
+            .context("the fixture repository has no checkout")?
+            .id;
+        // The rest of a draft has defaults on the wire.
+        let new = serde_json::from_value(json!({
+            "name": args.name,
+            "prompt": "",
+            "action": { "kind": "command", "command": args.command },
+            "driver": "scripted",
+            "access": "supervised",
+            "destination": "newChat",
+            "workspace": {
+                "kind": "checkout", "repositoryId": repository_id, "checkoutId": checkout_id,
+            },
+            "spec": { "kind": "atTime", "time": "03:00", "weekdays": ["mon", "thu"] },
+            "timezone": "Europe/London",
+            "misfire": "skip",
+            "timeoutMinutes": 15,
+            "enabled": true,
+        }))
+        .context("the schedule's draft")?;
+        client
+            .scheduling_create(new)
+            .await
+            .context("creating the schedule")?;
+        Ok(())
+    })
+}
+
 pub(crate) fn run(args: &Args) -> anyhow::Result<()> {
     let socket = args.at.socket()?;
     let repo = std::path::absolute(&args.repo)?;
@@ -432,6 +485,7 @@ async fn seed_context(
                 None,
                 None,
                 Some(vec![checkout]),
+                None,
             )
             .await
             .context("creating a thread to pin")?;
@@ -445,6 +499,7 @@ async fn seed_context(
             None,
             None,
             Some(vec![checkout]),
+            None,
         )
         .await
         .context("creating the thread to attach")?;

@@ -7,7 +7,8 @@
 
 use dioxus::prelude::*;
 use ot_app_core::{
-    Intent, PreviewFireView, PromptSegment, ScheduleEditorView, ScheduleKind, prompt_segments,
+    Intent, PreviewFireView, PromptSegment, ScheduleCommandInput, ScheduleCommandView,
+    ScheduleEditorView, ScheduleKind, prompt_segments,
 };
 
 use crate::common::{Banner, Modal, Segmented, Switch, date_time, send};
@@ -21,6 +22,10 @@ pub(crate) type Option4 = (String, String, bool, bool);
 const NEW_WORKTREE: &str = "\u{0}new-worktree";
 
 const OFFLINE: &str = "Schedules can only be edited while the daemon is reachable.";
+
+fn command_input(input: ScheduleCommandInput) {
+    send(Intent::ScheduleCommand { input });
+}
 
 #[component]
 pub fn ScheduleEditorModal(view: ScheduleEditorView, online: bool) -> Element {
@@ -43,11 +48,13 @@ pub fn ScheduleEditorModal(view: ScheduleEditorView, online: bool) -> Element {
     };
     let can_save = view.can_save && online && !view.saving;
     let reason = if online {
-        view.save_disabled_reason.clone().filter(|_| !view.can_save)
+        view.save_disabled_reason
+            .clone()
+            .filter(|_| !view.can_save && view.read_only_reason.is_none())
     } else {
         Some(OFFLINE.to_owned())
     };
-    let locked = !online || view.saving;
+    let locked = !online || view.saving || view.read_only_reason.is_some();
     rsx! {
         Modal {
             key: "{view.schedule_id.clone().unwrap_or_default()}",
@@ -92,7 +99,7 @@ pub fn ScheduleEditorModal(view: ScheduleEditorView, online: bool) -> Element {
 
 #[component]
 fn EditorForm(view: ScheduleEditorView, online: bool) -> Element {
-    let locked = !online || view.saving;
+    let locked = !online || view.saving || view.read_only_reason.is_some();
     rsx! {
         fieldset { class: "form editor se-form", disabled: locked,
             if let Some(banner) = &view.banner {
@@ -100,6 +107,9 @@ fn EditorForm(view: ScheduleEditorView, online: bool) -> Element {
             }
             if !online {
                 Banner { text: OFFLINE.to_owned(), tone: ot_app_core::Tone::Warning }
+            }
+            if let Some(reason) = &view.read_only_reason {
+                Banner { text: "{reason}.", tone: ot_app_core::Tone::Warning }
             }
             div { class: "se-cols",
                 div { class: "se-main",
@@ -112,14 +122,18 @@ fn EditorForm(view: ScheduleEditorView, online: bool) -> Element {
                 div { class: "se-side",
                     section { class: "se-section", aria_label: "Where it runs",
                         h3 { class: "se-section-title", "Where it runs" }
-                        Destination { view: view.clone() }
-                        WhenBusy { view: view.clone() }
-                        CompactBetweenRuns { view: view.clone() }
+                        if view.command.is_none() {
+                            Destination { view: view.clone() }
+                            WhenBusy { view: view.clone() }
+                            CompactBetweenRuns { view: view.clone() }
+                        }
                         Workspace { view: view.clone() }
                     }
-                    section { class: "se-section", aria_label: "Agent",
-                        h3 { class: "se-section-title", "Agent" }
-                        Agent { view: view.clone() }
+                    if view.command.is_none() {
+                        section { class: "se-section", aria_label: "Agent",
+                            h3 { class: "se-section-title", "Agent" }
+                            Agent { view: view.clone() }
+                        }
                     }
                     section { class: "se-section", aria_label: "Options",
                         h3 { class: "se-section-title", "Options" }
@@ -209,6 +223,7 @@ fn Basics(view: ScheduleEditorView) -> Element {
         }
     }
     rsx! {
+        ActionChoice { view: view.clone() }
         label { class: "form-field",
             span { class: "se-label", "Name" }
             input {
@@ -221,29 +236,89 @@ fn Basics(view: ScheduleEditorView) -> Element {
             }
             FieldError { text: view.name_error.clone() }
         }
-        div { class: "form-field",
-            label { class: "se-label", r#for: "schedule-prompt", "Prompt" }
-            textarea {
-                id: "schedule-prompt",
-                class: "field area se-prompt",
-                rows: "7",
-                placeholder: "What should the agent do each time? Mention a file with @path.",
-                initial_value: "{view.prompt}",
-                oninput: move |e| send(Intent::SetSchedulePrompt { prompt: e.value() }),
-            }
-            if files.is_empty() {
-                span { class: "caption", "Type @ and a path to point the agent at a file." }
-            } else {
-                ul { class: "se-mentions", aria_label: "Files it mentions",
-                    for (path, label, icon) in files {
-                        li { key: "{path}", class: "se-mention", title: "{path}",
-                            FileIcon { kind: icon }
-                            span { class: "mono", "{label}" }
+        if let Some(command) = view.command.clone() {
+            CommandField { command }
+        } else {
+            div { class: "form-field",
+                label { class: "se-label", r#for: "schedule-prompt", "Prompt" }
+                textarea {
+                    id: "schedule-prompt",
+                    class: "field area se-prompt",
+                    rows: "7",
+                    placeholder: "What should the agent do each time? Mention a file with @path.",
+                    initial_value: "{view.prompt}",
+                    oninput: move |e| send(Intent::SetSchedulePrompt { prompt: e.value() }),
+                }
+                if files.is_empty() {
+                    span { class: "caption", "Type @ and a path to point the agent at a file." }
+                } else {
+                    ul { class: "se-mentions", aria_label: "Files it mentions",
+                        for (path, label, icon) in files {
+                            li { key: "{path}", class: "se-mention", title: "{path}",
+                                FileIcon { kind: icon }
+                                span { class: "mono", "{label}" }
+                            }
                         }
                     }
                 }
+                FieldError { text: view.prompt_error.clone() }
             }
-            FieldError { text: view.prompt_error.clone() }
+        }
+    }
+}
+
+/// Send a prompt or Run a command. Where a command cannot be made, one line says so instead.
+#[component]
+fn ActionChoice(view: ScheduleEditorView) -> Element {
+    let actions: Vec<_> = view.action_choices.iter().map(|c| c.action).collect();
+    rsx! {
+        if actions.len() > 1 {
+            div { class: "form-field",
+                span { class: "se-label", "What it does" }
+                Segmented {
+                    label: "What it does",
+                    items: view.action_choices.iter().map(|c| (c.label.clone(), c.selected)).collect::<Vec<_>>(),
+                    onpick: move |index: usize| {
+                        if let Some(action) = actions.get(index) {
+                            command_input(ScheduleCommandInput::ActionSelected(*action));
+                        }
+                    },
+                }
+            }
+        }
+        if let Some(note) = &view.action_note {
+            span { class: "caption", "{note}" }
+        }
+    }
+}
+
+/// The shell line, with what it may do and where its event arrives. It is one line however long,
+/// so Return does nothing; a pasted line break is kept and said to be wrong.
+#[component]
+fn CommandField(command: ScheduleCommandView) -> Element {
+    rsx! {
+        div { class: "form-field",
+            label { class: "se-label", r#for: "schedule-command", "Command" }
+            textarea {
+                id: "schedule-command",
+                class: "field area code se-command",
+                rows: "4",
+                placeholder: "python3 scripts/triage.py",
+                spellcheck: "false",
+                autocapitalize: "off",
+                autocomplete: "off",
+                initial_value: "{command.command}",
+                onkeydown: move |e| {
+                    if e.key() == Key::Enter {
+                        e.prevent_default();
+                    }
+                },
+                oninput: move |e| command_input(ScheduleCommandInput::CommandChanged(e.value())),
+            }
+            FieldError { text: command.command_error.clone() }
+            span { class: "caption warn", "{command.permissions_note}" }
+            span { class: "caption", "{command.event_note}" }
+            code { class: "se-grant-entry se-event-example", "{command.event_example}" }
         }
     }
 }
@@ -821,16 +896,21 @@ fn Options(view: ScheduleEditorView) -> Element {
                 },
             }
         }
-        Prop { label: "Timeout", error: view.timeout_error.clone(),
-            div { class: "se-unit-field",
-                input {
-                    class: "field se-input",
-                    inputmode: "numeric",
-                    aria_label: "Timeout in minutes",
-                    initial_value: "{view.timeout}",
-                    oninput: move |e| send(Intent::SetScheduleTimeout { minutes: e.value() }),
+        Overlap { view: view.clone() }
+        if let Some(command) = view.command.clone() {
+            CommandOptions { view: view.clone(), command }
+        } else {
+            Prop { label: "Timeout", error: view.timeout_error.clone(),
+                div { class: "se-unit-field",
+                    input {
+                        class: "field se-input",
+                        inputmode: "numeric",
+                        aria_label: "Timeout in minutes",
+                        initial_value: "{view.timeout}",
+                        oninput: move |e| send(Intent::SetScheduleTimeout { minutes: e.value() }),
+                    }
+                    span { class: "se-unit-suffix caption", "min" }
                 }
-                span { class: "se-unit-suffix caption", "min" }
             }
         }
         Prop { label: "Notify", note: view.notify_on_success_description.clone(),
@@ -882,4 +962,175 @@ fn Options(view: ScheduleEditorView) -> Element {
             span { class: "se-static", "{view.runs_on}" }
         }
     }
+}
+
+/// "When already running", with how many at once under it when that is the choice.
+#[component]
+fn Overlap(view: ScheduleEditorView) -> Element {
+    let kinds: Vec<_> = view.overlap_choices.iter().map(|c| c.overlap).collect();
+    let options = indexed(
+        view.overlap_choices
+            .iter()
+            .map(|c| (c.label.as_str(), c.selected, c.can_select)),
+    );
+    let note = with_reasons(
+        view.overlap_choices
+            .iter()
+            .find(|c| c.selected)
+            .map(|c| c.description.as_str()),
+        view.overlap_choices
+            .iter()
+            .map(|c| (c.label.as_str(), c.disabled_reason.as_deref())),
+    );
+    rsx! {
+        Prop { label: "When already running", note, error: view.overlap_error.clone(),
+            Pick {
+                label: "When already running",
+                options,
+                onpick: move |value: String| {
+                    if let Some(kind) = value.parse::<usize>().ok().and_then(|i| kinds.get(i)) {
+                        command_input(ScheduleCommandInput::OverlapSelected(*kind));
+                    }
+                },
+            }
+            if let Some(limit) = &view.overlap_limit {
+                div { class: "se-unit-field",
+                    input {
+                        class: "field se-input",
+                        inputmode: "numeric",
+                        aria_label: "Runs at once",
+                        initial_value: "{limit}",
+                        oninput: move |e| command_input(ScheduleCommandInput::OverlapLimitChanged(e.value())),
+                    }
+                    span { class: "se-unit-suffix caption", "at once" }
+                }
+            }
+        }
+    }
+}
+
+/// A command's own options: its timeout in minutes or hours, "If interrupted" and what the agents
+/// its script starts may use.
+#[component]
+fn CommandOptions(view: ScheduleEditorView, command: ScheduleCommandView) -> Element {
+    let units: Vec<_> = command.timeout_units.iter().map(|u| u.unit).collect();
+    let unit_options = indexed(
+        command
+            .timeout_units
+            .iter()
+            .map(|u| (u.label.as_str(), u.selected, true)),
+    );
+    // The model converts the number with the unit, so the box is made again for each unit.
+    let unit = command
+        .timeout_units
+        .iter()
+        .find(|u| u.selected)
+        .map(|u| u.label.clone())
+        .unwrap_or_default();
+    let settings: Vec<_> = command
+        .if_interrupted_choices
+        .iter()
+        .map(|c| c.if_interrupted)
+        .collect();
+    let interrupted_options = indexed(
+        command
+            .if_interrupted_choices
+            .iter()
+            .map(|c| (c.label.as_str(), c.selected, true)),
+    );
+    let interrupted_note = command
+        .if_interrupted_choices
+        .iter()
+        .find(|c| c.selected)
+        .map(|c| c.description.clone());
+    let access: Vec<_> = command
+        .agent_access_choices
+        .iter()
+        .map(|c| c.access)
+        .collect();
+    let access_options = indexed(
+        command
+            .agent_access_choices
+            .iter()
+            .map(|c| (c.label.as_str(), c.selected, c.can_select)),
+    );
+    let access_note = with_reasons(
+        Some(command.agent_access_note.as_str()),
+        command
+            .agent_access_choices
+            .iter()
+            .map(|c| (c.label.as_str(), c.disabled_reason.as_deref())),
+    );
+    rsx! {
+        Prop {
+            label: "Timeout",
+            note: "Up to 24 hours. Time spent waiting on a question does not count.".to_owned(),
+            error: view.timeout_error.clone(),
+            div { class: "se-inline",
+                for unit in [unit] {
+                    input {
+                        key: "{unit}",
+                        class: "field number",
+                        inputmode: "numeric",
+                        aria_label: "Timeout",
+                        initial_value: "{view.timeout}",
+                        oninput: move |e| send(Intent::SetScheduleTimeout { minutes: e.value() }),
+                    }
+                }
+                select {
+                    class: "field se-select se-unit",
+                    aria_label: "Timeout unit",
+                    onchange: move |event| {
+                        if let Some(unit) = event.value().parse::<usize>().ok().and_then(|i| units.get(i)) {
+                            command_input(ScheduleCommandInput::TimeoutUnitSelected(*unit));
+                        }
+                    },
+                    for (value, text, selected, _) in unit_options {
+                        option { key: "{value}", value: "{value}", selected, "{text}" }
+                    }
+                }
+            }
+        }
+        Prop { label: "If interrupted", note: interrupted_note,
+            Pick {
+                label: "If interrupted",
+                options: interrupted_options,
+                onpick: move |value: String| {
+                    if let Some(setting) = value.parse::<usize>().ok().and_then(|i| settings.get(i)) {
+                        command_input(ScheduleCommandInput::IfInterruptedSelected(*setting));
+                    }
+                },
+            }
+        }
+        Prop {
+            label: "Agents it starts may use",
+            note: access_note,
+            error: command.agent_access_error.clone(),
+            Pick {
+                label: "Agents it starts may use",
+                options: access_options,
+                onpick: move |value: String| {
+                    if let Some(access) = value.parse::<usize>().ok().and_then(|i| access.get(i)) {
+                        command_input(ScheduleCommandInput::AgentAccessSelected(*access));
+                    }
+                },
+            }
+        }
+    }
+}
+
+/// `note`, then "Label: reason" for each choice that cannot be picked.
+fn with_reasons<'a>(
+    note: Option<&'a str>,
+    choices: impl Iterator<Item = (&'a str, Option<&'a str>)>,
+) -> String {
+    let reasons = choices.filter_map(|(label, reason)| Some(format!("{label}: {}", reason?)));
+    let mut out = note.map(str::to_owned).unwrap_or_default();
+    for reason in reasons {
+        if !out.is_empty() {
+            out.push_str(if out.ends_with('.') { " " } else { ". " });
+        }
+        out.push_str(&reason);
+    }
+    out
 }

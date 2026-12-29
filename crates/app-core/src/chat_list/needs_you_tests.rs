@@ -342,6 +342,7 @@ impl Read {
             NeedsYouRequestView::Loading => "loading",
             NeedsYouRequestView::Question { .. } => "question",
             NeedsYouRequestView::Permission { .. } => "permission",
+            NeedsYouRequestView::RunQuestion { .. } => "run question",
             NeedsYouRequestView::OpenToAnswer { .. } => "elsewhere",
         }
     }

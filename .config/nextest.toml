@@ -55,7 +55,7 @@ filter = """
     (package(otd) & kind(test)
         & (test(/^loop_runs::/) | test(/^lifecycle::/) | test(/^cli_mcp::/) | test(/^cli_repo::/)))
     | (package(ot-mcp) & kind(test))
-    | (package(ot) & kind(test) & test(/^(loop_cmd|browser|device)::/))
+    | (package(ot) & kind(test) & test(/^(loop_cmd|browser|device|step|ask|schedule_runs|command_schedules)::/))
     | (package(ot-loop) & test(/^forge::forgejo::/))
 """
 test-group = "heavy"

@@ -58,6 +58,25 @@ pub struct ChatPageQuery {
     pub sort: ChatSort,
 }
 
+/// The most access a chat may have, and whose limit that is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AccessCeiling {
+    pub access: ChatAccess,
+    /// The name of the schedule that sets it; `None` when it is the access of a chat above.
+    pub schedule: Option<String>,
+}
+
+impl AccessCeiling {
+    /// The lower of two; the first when they are the same.
+    #[must_use]
+    pub fn lower(one: Option<Self>, other: Option<Self>) -> Option<Self> {
+        match (one, other) {
+            (Some(one), Some(other)) if one.access.exceeds(other.access) => Some(other),
+            (one, other) => one.or(other),
+        }
+    }
+}
+
 /// One page of the chat list, from [`Store::page_chats`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ChatPageRows {
@@ -122,6 +141,7 @@ struct ChatRow {
     unread: bool,
     forked_from_chat_id: Option<String>,
     parent_chat_id: Option<String>,
+    command_run_id: Option<String>,
     native_subagent: bool,
     plan_id: Option<String>,
     group_id: Option<String>,
@@ -187,6 +207,11 @@ impl TryFrom<ChatRow> for Chat {
                 .map_err(StoreError::corrupt)?,
             parent_chat_id: row
                 .parent_chat_id
+                .map(|id| id.parse())
+                .transpose()
+                .map_err(StoreError::corrupt)?,
+            command_run_id: row
+                .command_run_id
                 .map(|id| id.parse())
                 .transpose()
                 .map_err(StoreError::corrupt)?,
@@ -406,7 +431,7 @@ pub(crate) async fn get_chat_in(
                           (SELECT s.session_id FROM chat_sessions s WHERE s.chat_id = chats.id AND s.driver = chats.driver
                            ORDER BY s.seq DESC LIMIT 1) AS "resume_session_id?: String",
                           schedule_id,
-                  deleted_at, archived_at, settled_at, settled_by, snoozed_at, snoozed_until, woke_at, resume_at, auto_settle AS "auto_settle!: bool", browser AS "browser!: bool", browser_profile_id, devices AS "devices!: bool", unread AS "unread!: bool", forked_from_chat_id, parent_chat_id, native_subagent AS "native_subagent!: bool", plan_id, group_id,
+                  deleted_at, archived_at, settled_at, settled_by, snoozed_at, snoozed_until, woke_at, resume_at, auto_settle AS "auto_settle!: bool", browser AS "browser!: bool", browser_profile_id, devices AS "devices!: bool", unread AS "unread!: bool", forked_from_chat_id, parent_chat_id, command_run_id, native_subagent AS "native_subagent!: bool", plan_id, group_id,
                   created_at AS "created_at!", updated_at AS "updated_at!"
            FROM chats WHERE id = ?1"#,
         id,
@@ -882,6 +907,17 @@ impl Store {
             return Err(StoreError::Invalid("the parent chat is deleted".to_owned()));
         }
         let chat = insert_chat_in(&mut tx, &new, None, Some(&parent_key), None).await?;
+        // What a script's agent delegates belongs to the script's run too.
+        let chat = match parent_chat.command_run_id {
+            Some(run) => {
+                let child_key = chat.id.to_string();
+                crate::command_runs::link_chat_in(&mut tx, &child_key, &run.to_string()).await?;
+                get_chat_in(&mut tx, &child_key)
+                    .await?
+                    .ok_or(StoreError::NotFound("chat"))?
+            }
+            None => chat,
+        };
         // The child starts in its parent's group, once (a pinned or ungrouped parent gives none;
         // moving the parent later leaves the child where it is).
         let chat = match parent_chat.group_id.filter(|_| !parent_chat.pinned) {
@@ -983,26 +1019,37 @@ impl Store {
         Ok(running)
     }
 
-    /// The most a delegated chat may allow (plan 01a2344c): the lowest access of its ancestors,
-    /// parent up. None for a chat no chat delegated. A cycle or a very deep chain stops the walk.
-    pub async fn access_ceiling(&self, chat: ChatId) -> Result<Option<ChatAccess>, StoreError> {
+    /// The most `chat` may allow: the lowest access of the chats above it (plan 01a2344c), and of
+    /// what the schedules allow whose command runs started it or one of those (C10 of plan
+    /// 735b50a9). None when neither limits it. A cycle or a very deep chain stops the walk.
+    pub async fn access_ceiling(&self, chat: ChatId) -> Result<Option<AccessCeiling>, StoreError> {
         const MAX_DEPTH: usize = 32;
         let mut conn = self.pool.acquire().await?;
-        let mut ceiling: Option<ChatAccess> = None;
-        let mut next = get_chat_in(&mut conn, &chat.to_string())
-            .await?
-            .and_then(|chat| chat.parent_chat_id);
-        let mut seen = vec![chat];
+        let mut ceiling: Option<AccessCeiling> = None;
+        let mut next = Some(chat);
+        let mut seen = Vec::new();
         while let Some(id) = next {
             if seen.contains(&id) || seen.len() > MAX_DEPTH {
                 break;
             }
-            seen.push(id);
-            let Some(parent) = get_chat_in(&mut conn, &id.to_string()).await? else {
+            let Some(found) = get_chat_in(&mut conn, &id.to_string()).await? else {
                 break;
             };
-            ceiling = Some(ceiling.map_or(parent.access, |c| c.capped_at(parent.access)));
-            next = parent.parent_chat_id;
+            if !seen.is_empty() {
+                ceiling = AccessCeiling::lower(
+                    ceiling,
+                    Some(AccessCeiling {
+                        access: found.access,
+                        schedule: None,
+                    }),
+                );
+            }
+            if let Some(run) = found.command_run_id {
+                let of_run = crate::command_runs::run_ceiling_in(&mut conn, run).await?;
+                ceiling = AccessCeiling::lower(ceiling, of_run);
+            }
+            seen.push(id);
+            next = found.parent_chat_id;
         }
         Ok(ceiling)
     }
@@ -1070,7 +1117,8 @@ impl Store {
     pub async fn count_chats(&self) -> Result<u32, StoreError> {
         let count = sqlx::query_scalar!(
             r#"SELECT COUNT(*) AS "count!: i64" FROM chats
-               WHERE deleted_at IS NULL AND archived_at IS NULL AND native_subagent = 0"#
+               WHERE deleted_at IS NULL AND archived_at IS NULL AND native_subagent = 0
+                 AND (command_run_id IS NULL OR id IN (SELECT chat_id FROM chat_states WHERE state = 'needs_you'))"#
         )
         .fetch_one(&self.pool)
         .await?;
@@ -1104,6 +1152,9 @@ impl Store {
     ///   last), then id; pin ignored.
     /// - `Settled`: by the sort (`updated` means `settled_at`), then id; pin ignored.
     /// - `Archived`: by the sort, then id; pin ignored.
+    ///
+    /// A chat a command run's script started (C11 of plan 735b50a9) is in no view unless it needs
+    /// the user; `chat_list`'s `is_hidden` in `app-core` says the same of a live change.
     ///
     /// `state` keeps the chats in that derived state (the `chat_states` view), `title` those it is
     /// part of (case-insensitive for ASCII): the title, or a branch, pull request or project name
@@ -1174,10 +1225,11 @@ impl Store {
                           (SELECT s.session_id FROM chat_sessions s WHERE s.chat_id = chats.id AND s.driver = chats.driver
                            ORDER BY s.seq DESC LIMIT 1) AS "resume_session_id?: String",
                           schedule_id,
-                          deleted_at, archived_at, settled_at, settled_by, snoozed_at, snoozed_until, woke_at, resume_at, auto_settle AS "auto_settle!: bool", browser AS "browser!: bool", browser_profile_id, devices AS "devices!: bool", unread AS "unread!: bool", forked_from_chat_id, parent_chat_id, native_subagent AS "native_subagent!: bool", plan_id, group_id,
+                          deleted_at, archived_at, settled_at, settled_by, snoozed_at, snoozed_until, woke_at, resume_at, auto_settle AS "auto_settle!: bool", browser AS "browser!: bool", browser_profile_id, devices AS "devices!: bool", unread AS "unread!: bool", forked_from_chat_id, parent_chat_id, command_run_id, native_subagent AS "native_subagent!: bool", plan_id, group_id,
                           created_at AS "created_at!", updated_at AS "updated_at!"
                    FROM chats
                        WHERE deleted_at IS NULL AND native_subagent = 0
+                         AND (command_run_id IS NULL OR id IN (SELECT chat_id FROM chat_states WHERE state = 'needs_you'))
                          AND (CASE ?5
                                 WHEN 'archived' THEN archived_at IS NOT NULL
                                 WHEN 'settled' THEN archived_at IS NULL AND settled_at IS NOT NULL
@@ -1230,10 +1282,11 @@ impl Store {
                           (SELECT s.session_id FROM chat_sessions s WHERE s.chat_id = chats.id AND s.driver = chats.driver
                            ORDER BY s.seq DESC LIMIT 1) AS "resume_session_id?: String",
                           schedule_id,
-                          deleted_at, archived_at, settled_at, settled_by, snoozed_at, snoozed_until, woke_at, resume_at, auto_settle AS "auto_settle!: bool", browser AS "browser!: bool", browser_profile_id, devices AS "devices!: bool", unread AS "unread!: bool", forked_from_chat_id, parent_chat_id, native_subagent AS "native_subagent!: bool", plan_id, group_id,
+                          deleted_at, archived_at, settled_at, settled_by, snoozed_at, snoozed_until, woke_at, resume_at, auto_settle AS "auto_settle!: bool", browser AS "browser!: bool", browser_profile_id, devices AS "devices!: bool", unread AS "unread!: bool", forked_from_chat_id, parent_chat_id, command_run_id, native_subagent AS "native_subagent!: bool", plan_id, group_id,
                           created_at AS "created_at!", updated_at AS "updated_at!"
                    FROM chats
                        WHERE deleted_at IS NULL AND native_subagent = 0
+                         AND (command_run_id IS NULL OR id IN (SELECT chat_id FROM chat_states WHERE state = 'needs_you'))
                          AND (CASE ?5
                                 WHEN 'archived' THEN archived_at IS NOT NULL
                                 WHEN 'settled' THEN archived_at IS NULL AND settled_at IS NOT NULL
@@ -1278,10 +1331,11 @@ impl Store {
                           (SELECT s.session_id FROM chat_sessions s WHERE s.chat_id = chats.id AND s.driver = chats.driver
                            ORDER BY s.seq DESC LIMIT 1) AS "resume_session_id?: String",
                           schedule_id,
-                          deleted_at, archived_at, settled_at, settled_by, snoozed_at, snoozed_until, woke_at, resume_at, auto_settle AS "auto_settle!: bool", browser AS "browser!: bool", browser_profile_id, devices AS "devices!: bool", unread AS "unread!: bool", forked_from_chat_id, parent_chat_id, native_subagent AS "native_subagent!: bool", plan_id, group_id,
+                          deleted_at, archived_at, settled_at, settled_by, snoozed_at, snoozed_until, woke_at, resume_at, auto_settle AS "auto_settle!: bool", browser AS "browser!: bool", browser_profile_id, devices AS "devices!: bool", unread AS "unread!: bool", forked_from_chat_id, parent_chat_id, command_run_id, native_subagent AS "native_subagent!: bool", plan_id, group_id,
                           created_at AS "created_at!", updated_at AS "updated_at!"
                    FROM chats
                        WHERE deleted_at IS NULL AND native_subagent = 0
+                         AND (command_run_id IS NULL OR id IN (SELECT chat_id FROM chat_states WHERE state = 'needs_you'))
                          AND (CASE ?5
                                 WHEN 'archived' THEN archived_at IS NOT NULL
                                 WHEN 'settled' THEN archived_at IS NULL AND settled_at IS NOT NULL
@@ -1372,6 +1426,7 @@ impl Store {
                FROM chats c
                JOIN chat_states s ON s.chat_id = c.id
                WHERE c.deleted_at IS NULL AND c.native_subagent = 0
+                 AND (c.command_run_id IS NULL OR s.state = 'needs_you')
                  AND (?1 IS NULL OR c.title LIKE ?1 ESCAPE '\' OR EXISTS (
                        SELECT 1 FROM chat_find_terms f
                        WHERE f.chat_id = c.id AND f.term LIKE ?1 ESCAPE '\'))

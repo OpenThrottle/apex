@@ -179,6 +179,7 @@ pub(crate) async fn delegate(
         .map_or_else(|| parent.driver.clone(), str::to_owned);
     let same_driver = driver == parent.driver;
     let settings = TurnSettings {
+        command_run_id: None,
         subject: None,
         model: child
             .model

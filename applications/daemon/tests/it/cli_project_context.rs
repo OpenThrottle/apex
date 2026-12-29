@@ -217,7 +217,7 @@ async fn items_are_added_listed_shown_and_removed() -> anyhow::Result<()> {
         .await?;
     let chat = s
         .client
-        .chat_create(None, None, None, None, None, Some(vec![checkout.id]))
+        .chat_create(None, None, None, None, None, Some(vec![checkout.id]), None)
         .await?
         .id;
     let link = format!("openthrottle://chat/{chat}");
