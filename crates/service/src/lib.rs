@@ -175,6 +175,39 @@ async fn run_lanes<H: ot_jobs::Handler>(workers: Vec<Worker<H>>, shutdown: watch
     while lanes.join_next().await.is_some() {}
 }
 
+/// How long the jobs under way at a shutdown get to finish. A plan run or a chat turn can take
+/// hours, so it is a chance for the quick ones, not a wait for all of them.
+const JOB_GRACE: Duration = Duration::from_secs(2);
+
+/// Wait for the worker [`Service::spawn_worker`] started to end, once its `shutdown` is `true`.
+///
+/// Jobs still running after [`JOB_GRACE`] are dropped where they are, which stops their agents.
+/// Their rows stay `RUNNING`, as after a crash, so the next start resumes each plan run and
+/// continues each chat turn.
+///
+/// # Errors
+///
+/// When the worker panicked.
+pub async fn stop_worker(
+    mut worker: tokio::task::JoinHandle<()>,
+) -> Result<(), tokio::task::JoinError> {
+    if let Ok(ended) = tokio::time::timeout(JOB_GRACE, &mut worker).await {
+        return ended;
+    }
+    tracing::info!("jobs are still running; leaving them to the next start");
+    worker.abort();
+    let ended = worker.await;
+    // A little past the grace, so an agent that ignores SIGTERM is seen to be killed.
+    ot_agents::process::wait_all_stopped(
+        ot_agents::process::STOP_GRACE + Duration::from_millis(500),
+    )
+    .await;
+    match ended {
+        Err(err) if err.is_cancelled() => Ok(()),
+        ended => ended,
+    }
+}
+
 /// How finished runs' branches reach a forge.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum ForgeChoice {
@@ -1063,7 +1096,7 @@ impl Service {
     }
 
     /// Start the job worker and the stale-run sweep. Both stop, the worker after finishing any
-    /// job in hand, once `shutdown` is `true`.
+    /// job in hand, once `shutdown` is `true`: [`stop_worker`] bounds that wait.
     ///
     /// First releases every run another (dead) worker left `RUNNING`, so a crash is recovered at
     /// once rather than after its lease. The caller must hold the data-folder lock: that is what

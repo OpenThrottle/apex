@@ -4,7 +4,7 @@
 use std::time::{Duration, Instant};
 
 use ot_agents::process::RunOwner;
-use ot_api::domain::{ChatAccess, ChatId, NewChat, NewChatTurn, UnixMillis};
+use ot_api::domain::{ChatAccess, ChatId, HostThresholds, NewChat, NewChatTurn, UnixMillis};
 use ot_api::{HostCpu, HostMemory, HostNoticeKind, HostRun, HostStats, MemoryPressure};
 use ot_service::{Config, Service};
 use ot_store::Store;
@@ -96,6 +96,28 @@ async fn critical_memory_raises_one_notice_keeps_the_cooldown_and_clears() -> an
     assert!(service.host_notices().is_empty(), "within the cooldown");
     service.observe_host(&critical, &[], at(30 + 30 * 60)).await;
     assert_eq!(service.host_notices().len(), 1, "raised again after it");
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_load_notice_explains_the_load_in_plain_words() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let service = service(dir.path()).await?;
+    let mut stats = reading(MemoryPressure::Normal, Vec::new());
+    stats.cpu.load1 = 58.6;
+    stats.cpu.cores = 10;
+    let hold = Duration::from_secs(HostThresholds::default().load_seconds);
+    let start = Instant::now();
+    service.observe_host(&stats, &[], start).await;
+    service.observe_host(&stats, &[], start + hold).await;
+    let notices = service.host_notices();
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0].kind, HostNoticeKind::Load);
+    assert_eq!(notices[0].title, "This machine is overloaded");
+    assert_eq!(
+        notices[0].text,
+        "About 59 threads are competing for 10 cores, so builds and agents will run slower."
+    );
     Ok(())
 }
 

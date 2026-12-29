@@ -4668,12 +4668,13 @@ impl App {
             effects.extend(self.issues.reconnected());
         }
         let issue_open = matches!(self.tab.stack.last(), Some(Route::Issue { .. }));
-        if chats_open || dock.drives_conversation || issue_open {
+        let thread_held = self.conversation.is_some();
+        if chats_open || thread_held || dock.drives_conversation || issue_open {
             effects.extend(self.composer.update(composer::Event::ReloadSetup));
         }
-        if (chats_open || dock.drives_conversation)
-            && let Some(conversation) = &mut self.conversation
-        {
+        // On screen or not, and however it was opened (a link never opens the Threads list):
+        // its stream went with the connection, and coming back to it does not read it again.
+        if let Some(conversation) = &mut self.conversation {
             effects.extend(conversation.update(conversation::Event::Refresh));
         }
         effects.extend(dock.effects);

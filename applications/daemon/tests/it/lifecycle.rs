@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use crate::common::{Daemon, Timing};
 use anyhow::{Context, ensure};
+use ot_client::domain::{RunStatus, WorkStatus};
 use ot_client::{Base64Bytes, OtApiClient, TerminalStatus};
 use serde_json::Value;
 
@@ -342,6 +343,71 @@ async fn sigterm_stops_it_and_its_open_shell() -> anyhow::Result<()> {
         .status()?;
     assert!(!alive.success(), "the shell is stopped with the daemon");
     Ok(())
+}
+
+/// A plan run under way (it can take hours) and a paired phone that follows it must not hold the
+/// daemon up: a process left behind keeps `otd.lock`, so the next otd refuses to start. The run is
+/// left as a crash leaves it, and the next start claims it again.
+#[tokio::test]
+async fn sigterm_stops_it_mid_run_with_a_subscribed_phone_connected() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let timing = Timing {
+        stub_step_ms: 600_000,
+        ..TIMING
+    };
+    let mut daemon = Daemon::start(dir.path(), timing).await?;
+    let phone = daemon.tcp().await?;
+    // What the app follows from the moment it connects.
+    let mut tasks = phone.task_subscribe_status(None, None).await?;
+    let _entities = phone.entity_subscribe_changes(None).await?;
+    let _chats = phone.chat_subscribe_list(None).await?;
+    let _terminals = phone.terminals_subscribe().await?;
+    let _notices = phone.host_subscribe_notices().await?;
+    let _host = phone.host_subscribe().await?;
+
+    let local = daemon.unix().await?;
+    let (plan, _) = common::plan_with_tasks(&local, 1).await?;
+    let run = local
+        .run_start(plan.id, None, None, Some("stub".to_owned()))
+        .await?;
+    tokio::time::timeout(common::PATIENCE, async {
+        loop {
+            let event = tasks.next().await.context("the task stream ended")??;
+            if event.status == WorkStatus::InProgress {
+                return anyhow::Ok(());
+            }
+        }
+    })
+    .await
+    .context("the run never started its task")??;
+
+    let pid = daemon.child.id().context("no pid")?;
+    let sent = Command::new("kill")
+        .args(["-TERM", &pid.to_string()])
+        .status()?;
+    ensure!(sent.success(), "kill failed");
+    let status = tokio::time::timeout(Duration::from_secs(15), daemon.child.wait())
+        .await
+        .context("otd did not exit within 15 s of SIGTERM during a run")??;
+    assert!(status.success(), "SIGTERM exits 0, not by signal: {status}");
+    assert!(!daemon.socket.exists());
+
+    // The lock is free, and the run goes on where it was.
+    let next = Daemon::start(dir.path(), timing).await?;
+    let client = next.unix().await?;
+    tokio::time::timeout(common::PATIENCE, async {
+        loop {
+            let run = client.run_get(run.id).await?.context("run gone")?;
+            ensure!(run.status == RunStatus::InProgress, "settled: {run:?}");
+            if run.attempts == 2 {
+                return Ok(());
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .context("the next start never claimed the run")??;
+    next.kill9().await
 }
 
 #[tokio::test]

@@ -173,6 +173,37 @@ mod tests {
         );
     }
 
+    /// The Threads list was never opened here, so the thread cannot count on its reload.
+    #[test]
+    fn a_reconnect_reloads_a_thread_opened_from_a_link() {
+        let mut app = app();
+        opened(&mut app, &thread_link());
+        let reconnect = |app: &mut App| {
+            app.update(Event::Connection(ConnectionEvent::Lost {
+                reason: "gone".to_owned(),
+            }));
+            app.update(Event::Connection(ConnectionEvent::Connected));
+            app.update(Event::StatusSubscribed)
+        };
+        let reads_thread = |effects: &[Effect]| {
+            effects.iter().any(|effect| {
+                matches!(effect, Effect::LoadConversation { chat_id, before: None, .. }
+                    if chat_id.to_string() == CHAT)
+            })
+        };
+        let effects = reconnect(&mut app);
+        assert!(reads_thread(&effects), "{effects:?}");
+        assert!(effects.contains(&Effect::LoadChatSetup), "{effects:?}");
+
+        // Behind another tab too: coming back to it does not read it again.
+        app.update(Event::Intent(Intent::WindowTab {
+            input: WindowTabInput::SelectAt { position: 1 },
+        }));
+        assert_ne!(shown_chat(&app).as_deref(), Some(CHAT));
+        let effects = reconnect(&mut app);
+        assert!(reads_thread(&effects), "{effects:?}");
+    }
+
     #[test]
     fn a_link_to_a_thread_already_in_a_tab_brings_that_tab_forward() {
         let mut app = app();

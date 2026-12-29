@@ -131,7 +131,12 @@ impl Board {
                 HostNoticeKind::Load,
                 raised,
                 "This machine is overloaded",
-                format!("Load {:.1} on {} cores.", stats.cpu.load1, stats.cpu.cores),
+                format!(
+                    "About {:.0} threads are competing for {} {}, so builds and agents will run slower.",
+                    stats.cpu.load1,
+                    stats.cpu.cores,
+                    if stats.cpu.cores == 1 { "core" } else { "cores" }
+                ),
             ));
         }
         notices

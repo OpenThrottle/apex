@@ -30,6 +30,9 @@ pub(crate) const SOURCE_TIMES_TEST: &[&str] = &["python3", ".github/scripts/sour
 /// The Homebrew cask bump's test: bash on a made-up cask.
 pub(crate) const BUMP_CASK_TEST: &[&str] = &["bash", ".github/scripts/bump-cask.test.sh"];
 
+/// The release job's `gh release` wrapper's test: bash and git against a fake `gh`.
+pub(crate) const RELEASE_WRITE_TEST: &[&str] = &["bash", ".github/scripts/release-write.test.sh"];
+
 /// A check that runs only when the changed files call for it. Declared in the order the gate runs
 /// them, which is the order they run here.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -45,6 +48,7 @@ enum Check {
     ReleaseFollow,
     SourceTimes,
     BumpCask,
+    ReleaseWrite,
     Deny,
 }
 
@@ -62,6 +66,7 @@ impl Check {
             Self::ReleaseFollow => "release-follow test",
             Self::SourceTimes => "source-times test",
             Self::BumpCask => "bump-cask test",
+            Self::ReleaseWrite => "release-write test",
             Self::Deny => "cargo-deny",
         }
     }
@@ -81,6 +86,7 @@ impl Check {
             Self::ReleaseFollow => Step::Command(RELEASE_FOLLOW_TEST),
             Self::SourceTimes => Step::Command(SOURCE_TIMES_TEST),
             Self::BumpCask => Step::Command(BUMP_CASK_TEST),
+            Self::ReleaseWrite => Step::Command(RELEASE_WRITE_TEST),
             Self::Deny => Step::Command(&["cargo", "deny", "--locked", "check"]),
         }
     }
@@ -125,6 +131,7 @@ fn checks_for(files: &[String], uses_sqlx_query: impl Fn(&str) -> bool) -> BTree
             checks.insert(Check::ReleaseFollow);
             checks.insert(Check::SourceTimes);
             checks.insert(Check::BumpCask);
+            checks.insert(Check::ReleaseWrite);
         }
         if matches!(
             file,
@@ -221,6 +228,7 @@ mod tests {
         for file in [
             ".github/scripts/release-follow.sh",
             ".github/scripts/source-times.py",
+            ".github/scripts/release-write.sh",
             ".github/workflows/release-retry.yml",
             ".github/workflows/release.yml",
         ] {
@@ -230,7 +238,8 @@ mod tests {
                     Check::SkillLayout,
                     Check::ReleaseFollow,
                     Check::SourceTimes,
-                    Check::BumpCask
+                    Check::BumpCask,
+                    Check::ReleaseWrite
                 ],
                 "{file}"
             );
