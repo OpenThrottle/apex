@@ -1,4 +1,4 @@
-//! `cargo xtask ci`: the local gate, in the order CI runs it, stopping at the first failure.
+//! `cargo xtask ci`: the local gate, cheapest checks first, stopping at the first failure.
 //!
 //! While CI is paused (see the header of `.github/workflows/ci.yml`) this is the only gate. With
 //! no argument it checks the whole workspace: every crate's clippy and tests, every drift check,
@@ -123,34 +123,17 @@ pub(crate) fn run_command(root: &Path, program: &str, args: &[&str]) -> anyhow::
     workspace::run(command.current_dir(root).args(args))
 }
 
+/// The whole gate's steps, cheapest first. A gate stops at its first failure, so a check that takes
+/// seconds must not wait behind the test run: 7 of 49 red loop gates in December 2026 failed on a
+/// drift check after every test had passed, 5 to 16 minutes in. fmt and the checks that only read
+/// files come first, then clippy, then the two drift checks that compile, then the tests.
 fn steps() -> Vec<(&'static str, Step)> {
     let mut steps = vec![
         ("fmt", Step::Command(&["cargo", "fmt", "--all", "--check"])),
-        (
-            "clippy",
-            Step::Command(&[
-                "cargo",
-                "clippy",
-                "--workspace",
-                "--all-targets",
-                "--locked",
-                "--",
-                "-D",
-                "warnings",
-            ]),
-        ),
-        (
-            "nextest",
-            Step::Command(&["cargo", "nextest", "run", "--workspace", "--locked"]),
-        ),
         ("check-boundaries", Step::Xtask(boundaries::run)),
         (
             "agent-config --check",
             Step::Xtask(|root| agent_config::run(root, Mode::Check)),
-        ),
-        (
-            "codegen --check",
-            Step::Xtask(|root| codegen::run(root, Mode::Check)),
         ),
         (
             "tokens --check",
@@ -162,10 +145,6 @@ fn steps() -> Vec<(&'static str, Step)> {
         ),
         ("check-spacing", Step::Xtask(spacing::run)),
         ("check-tests", Step::Xtask(test_layout::run)),
-        (
-            "sqlx-prepare --check",
-            Step::Xtask(|root| sqlx_prepare::run(root, Mode::Check)),
-        ),
         (
             "skill layout",
             Step::Command(&["bash", "skills/ot-skill-sync/scripts/sync.sh", "--check"]),
@@ -189,6 +168,31 @@ fn steps() -> Vec<(&'static str, Step)> {
         (
             "cargo-deny",
             Step::Command(&["cargo", "deny", "--locked", "check"]),
+        ),
+        (
+            "clippy",
+            Step::Command(&[
+                "cargo",
+                "clippy",
+                "--workspace",
+                "--all-targets",
+                "--locked",
+                "--",
+                "-D",
+                "warnings",
+            ]),
+        ),
+        (
+            "codegen --check",
+            Step::Xtask(|root| codegen::run(root, Mode::Check)),
+        ),
+        (
+            "sqlx-prepare --check",
+            Step::Xtask(|root| sqlx_prepare::run(root, Mode::Check)),
+        ),
+        (
+            "nextest",
+            Step::Command(&["cargo", "nextest", "run", "--workspace", "--locked"]),
         ),
     ];
     if cfg!(target_os = "macos") {
@@ -264,6 +268,24 @@ mod tests {
 
     fn files(names: &[&str]) -> Vec<String> {
         names.iter().map(|name| (*name).to_owned()).collect()
+    }
+
+    #[test]
+    fn what_only_reads_files_runs_before_what_compiles_and_the_tests_come_last() {
+        let names: Vec<&str> = steps().iter().map(|(name, _)| *name).collect();
+        let at = |name: &str| names.iter().position(|step| *step == name);
+        assert_eq!(at("fmt"), Some(0));
+        for cheap in [
+            "check-boundaries",
+            "check-spacing",
+            "skill layout",
+            "cargo-deny",
+        ] {
+            assert!(at(cheap) < at("clippy"), "{cheap}");
+        }
+        for compiles in ["clippy", "codegen --check", "sqlx-prepare --check"] {
+            assert!(at(compiles) < at("nextest"), "{compiles}");
+        }
     }
 
     #[test]
