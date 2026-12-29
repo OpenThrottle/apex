@@ -8,6 +8,7 @@ mod agent;
 mod agent_client;
 mod agent_command;
 mod agent_models;
+mod agent_switches;
 mod attachment;
 mod browser_pages;
 mod browser_sites;
@@ -18,6 +19,7 @@ mod chat_rule;
 mod clone;
 mod cron;
 mod data_dir;
+mod default_agent;
 mod device;
 mod feedback;
 mod forge;
@@ -63,6 +65,7 @@ mod run;
 mod schedule;
 mod search;
 mod session;
+mod setting_inspection;
 mod settings;
 mod skill;
 mod skill_usage;
@@ -96,6 +99,7 @@ pub use agent_models::{
     AgentModel, AgentModels, MAX_MODEL_ID, MAX_MODEL_NAME, ModelOverride, ModelOverrides,
     RemovedModel, check_model_id,
 };
+pub use agent_switches::{AgentOff, AgentSwitches, AgentsOff, RepositoryAgentsOff, agents_off_in};
 pub use attachment::{
     ATTACHMENT_CHUNK_BYTES, ATTACHMENT_MAX_AGE_DAYS, Attachment, AttachmentMime,
     AttachmentMimeError, DEFAULT_ATTACHMENTS_ROOT, DRIVER_IMAGE_MAX_BYTES, DRIVER_IMAGE_MAX_SIDE,
@@ -139,6 +143,7 @@ pub use clone::{
 };
 pub use cron::{CronError, CronFields};
 pub use data_dir::{DATA_DIR_RELATIVE, data_dir};
+pub use default_agent::{AgentDefaults, DefaultAgent, RepositoryAgentDefault};
 pub use device::{Device, DevicePreset, DeviceScope, DeviceScopes};
 pub use feedback::{FEEDBACK_REPO, FeedbackKind, FiledFeedback, NewFeedback};
 pub use forge::{ForgeKind, ForgeKindParseError, forge_kind_for_host};
@@ -151,9 +156,9 @@ pub use ids::{
     AgentAccountId, AgentClientId, ArtifactId, AttachmentId, BrowserProfileId, BrowserTabId,
     ChainId, ChatGroupId, ChatId, ChatRuleId, ChatTurnId, CheckoutId, ComposerStashId,
     ContextItemId, DeviceId, DraftReviewCommentId, IdParseError, JobId, LoopId, McpInstanceId,
-    MessageId, NoteId, PlanId, ProjectActionId, ProjectFolderId, ProjectId, PullRequestViewId,
-    RepositoryId, RepositoryRuleId, RunId, ScheduleId, ScheduleRunId, SessionId, TaskCommitId,
-    TaskId, TaskReviewCommentId, TaskReviewId, WebhookDeliveryId,
+    MessageId, NoteId, PlanId, PreparedWorktreeId, ProjectActionId, ProjectFolderId, ProjectId,
+    PullRequestViewId, RepositoryId, RepositoryRuleId, RunId, ScheduleId, ScheduleRunId, SessionId,
+    TaskCommitId, TaskId, TaskReviewCommentId, TaskReviewId, WebhookDeliveryId,
 };
 pub use issue::{
     ChatIssueLink, HideReason, ISSUE_LIST_LIMIT_DEFAULT, ISSUE_LIST_LIMIT_MAX, Issue,
@@ -305,9 +310,13 @@ pub use schedule::{
 };
 pub use search::{SearchHit, SearchMode, SearchResults, SearchSource, SearchSourceParseError};
 pub use session::WorkSession;
+pub use setting_inspection::{
+    ScopedSetting, SettingInspection, SettingLayer, SettingOverride, WorktreeSettingField,
+};
 pub use settings::{
-    DEFAULT_AGENT_NICENESS, DEFAULT_HOST_WEIGHT, DEFAULT_SHELL_ARGS, FORGE_KINDS, HOST_WEIGHT_SELF,
-    HostThresholds, MAX_AGENT_NICENESS, MAX_HOST_WEIGHT, ResolvedSetting, SettingError, SettingKey,
+    DEFAULT_AGENT_NICENESS, DEFAULT_HOST_WEIGHT, DEFAULT_LOG_RETENTION_DAYS, DEFAULT_SHELL_ARGS,
+    FORGE_KINDS, HOST_WEIGHT_SELF, HostThresholds, MAX_AGENT_NICENESS, MAX_CAPTURE_RETENTION_DAYS,
+    MAX_HOST_WEIGHT, MAX_LOG_RETENTION_DAYS, ResolvedSetting, SettingError, SettingKey,
     SettingType, allowed_sites, host_mappings, loop_slots, normalize_site, resolve_setting,
     shell_args, site_allowed,
 };
@@ -354,9 +363,11 @@ pub use worktree_command::{
     WorktreeCommand, WorktreeCommandApproval, WorktreeCommandKind, WorktreeCommands,
 };
 pub use worktree_settings::{
-    BranchNaming, DEFAULT_BRANCH_PREFIX, DEFAULT_BROWSER_PROFILES_ROOT, DEFAULT_BROWSER_ROOT,
-    DEFAULT_REPOSITORIES_ROOT, DEFAULT_WORKTREE_ROOT, InactiveDays, ResolvedWorktreeSettings,
-    SettingSource, SettingsScope, Submodules, WorktreeOverrides, WorktreeSettingSources,
-    WorktreeSettings, WorktreeSettingsError, WorktreeSettingsPatch, check_branch_prefix,
-    check_location, normalize_branch_prefix, resolve_worktree_settings,
+    BRANCH_INSTRUCTIONS_MAX, BranchNaming, DEFAULT_BRANCH_PREFIX, DEFAULT_BROWSER_PROFILES_ROOT,
+    DEFAULT_BROWSER_ROOT, DEFAULT_REPOSITORIES_ROOT, DEFAULT_THREAD_BRANCH_PREFIX,
+    DEFAULT_WORKTREE_ROOT, InactiveDays, ResolvedWorktreeSettings, SEMANTIC_BRANCH_PREFIXES,
+    SettingSource, SettingsScope, Submodules, WorktreeLayers, WorktreeOverrides,
+    WorktreeSettingSources, WorktreeSettings, WorktreeSettingsError, WorktreeSettingsPatch,
+    check_branch_prefix, check_location, check_sparse_patterns_path, normalize_branch_prefix,
+    resolve_worktree_settings,
 };

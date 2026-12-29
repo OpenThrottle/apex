@@ -24,6 +24,38 @@ pub struct StorageUsage {
     /// The walk of the worktrees stopped early or missed one.
     #[serde(default)]
     pub worktrees_capped: bool,
+    /// The cached checkouts new worktrees are cloned from (the `fast_clone` worktree setting).
+    #[serde(default)]
+    pub worktree_cache_bytes: u64,
+    /// `otd`'s own daily log files.
+    #[serde(default)]
+    pub log_bytes: u64,
+    /// The captures `otd` saved by itself: the Browser pane's recordings.
+    #[serde(default)]
+    pub capture_bytes: u64,
+    /// How long logs and captures are kept; `None` from a daemon that has no such settings.
+    #[serde(default)]
+    pub retention: Option<StorageRetention>,
+}
+
+/// How long logs and captures are kept (`logs.retentionDays`, `captures.retentionDays`, plan
+/// 01a2bf4f).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StorageRetention {
+    pub log_days: u32,
+    /// How many log files `otd --log-files` keeps, when it was given: it wins over `log_days`.
+    pub log_files: Option<u32>,
+    /// `None` keeps captures forever.
+    pub capture_days: Option<u32>,
+}
+
+/// `storage.retentionPreview`: what a value would delete now.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RetentionPreview {
+    pub files: u64,
+    pub bytes: u64,
 }
 
 impl StorageUsage {

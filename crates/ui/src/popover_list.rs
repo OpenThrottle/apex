@@ -8,7 +8,7 @@
 use dioxus::prelude::*;
 use ot_app_core::{PopoverItem, PopoverList, PopoverRowView, UnderlineTabView, step_tab};
 
-use crate::commander::Highlighted;
+use crate::commander::{Highlighted, platform_keys};
 use crate::common::{Icon, tone};
 use crate::composer::ICON_TRASH;
 use crate::picker::PickerShell;
@@ -38,8 +38,20 @@ pub(crate) fn SearchPopover(
     footer: Option<Element>,
     /// Given, each row has a delete button that calls it with the row's id.
     on_delete: Option<EventHandler<String>>,
+    /// Given, the rows are projects that ⇧⌘P pins (`shortcuts.rs`): a row's id is this prefix and the
+    /// project's id. A row without the prefix, or with nothing after it, is not a project.
+    pin_prefix: Option<&'static str>,
 ) -> Element {
     let mut list = use_signal(PopoverList::new);
+    // Pinning a project moves its row while the popover is open; the highlight goes with it.
+    let mut drawn = use_signal(|| items.clone());
+    use_effect(use_reactive!(|items| {
+        if *drawn.peek() != items {
+            list.write().follow(&drawn.peek(), &items);
+            drawn.set(items);
+            document::eval(SCROLL_HIGHLIGHTED);
+        }
+    }));
     let view = list.read().view(&items, selected.as_deref());
     let move_items = items.clone();
     let choose_items = items.clone();
@@ -48,7 +60,9 @@ pub(crate) fn SearchPopover(
             label,
             class: "popover-list",
             heading,
-            caption: None,
+            caption: pin_prefix.map(|_| {
+                format!("{} pins the highlighted project", platform_keys("\u{21e7}\u{2318}P"))
+            }),
             query: view.query.clone(),
             placeholder,
             on_close,
@@ -80,7 +94,7 @@ pub(crate) fn SearchPopover(
                         for row in group.rows.iter() {
                             if let Some(on_delete) = on_delete {
                                 div { key: "{row.id}", class: "popover-row-line",
-                                    PopoverRow { row: row.clone(), on_select }
+                                    PopoverRow { row: row.clone(), on_select, pin_prefix }
                                     button {
                                         class: "icon-btn popover-delete",
                                         aria_label: "Delete {row.title}",
@@ -99,7 +113,7 @@ pub(crate) fn SearchPopover(
                                     }
                                 }
                             } else {
-                                PopoverRow { row: row.clone(), on_select }
+                                PopoverRow { row: row.clone(), on_select, pin_prefix }
                             }
                         }
                     }
@@ -117,7 +131,15 @@ pub(crate) fn SearchPopover(
 
 /// One row: the check column, the title, the detail beside it.
 #[component]
-fn PopoverRow(row: PopoverRowView, on_select: EventHandler<String>) -> Element {
+fn PopoverRow(
+    row: PopoverRowView,
+    on_select: EventHandler<String>,
+    pin_prefix: Option<&'static str>,
+) -> Element {
+    let project = pin_prefix
+        .and_then(|prefix| row.id.strip_prefix(prefix))
+        .filter(|id| !id.is_empty())
+        .map(str::to_owned);
     let disabled = row.disabled_reason.is_some();
     let class = match (row.highlighted, row.selected) {
         (true, true) => "popover-row highlighted selected",
@@ -133,6 +155,7 @@ fn PopoverRow(row: PopoverRowView, on_select: EventHandler<String>) -> Element {
             // Focus stays in the search field; the arrows move the highlight, not the focus.
             tabindex: "-1",
             aria_selected: "{row.selected}",
+            "data-project": project,
             disabled,
             "data-tip": row.disabled_reason.clone().unwrap_or_default(),
             onclick: move |_| on_select.call(id.clone()),

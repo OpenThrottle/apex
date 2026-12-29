@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT commit_instructions FROM projects WHERE id = ?1",
+  "describe": {
+    "columns": [
+      {
+        "name": "commit_instructions",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "projects",
+            "name": "commit_instructions"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "7fccef440a964cd7df0b902e776b8e8c644074a3ccd51c5de34c28918251dcd7"
+}

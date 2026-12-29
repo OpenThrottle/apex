@@ -168,6 +168,14 @@ pub fn new_window_hint() -> CommanderHintView {
     }
 }
 
+/// The hint shown while the selected row opens a project: ⇧⌘P pins it, or unpins it.
+fn pin_hint() -> CommanderHintView {
+    CommanderHintView {
+        keys: crate::projects::PIN_PROJECT_KEYS.to_owned(),
+        label: "Pin".to_owned(),
+    }
+}
+
 /// The footer's key hints.
 fn footer_hints() -> Vec<CommanderHintView> {
     [("↵", "Open here"), ("⌘↵", "New tab")]
@@ -577,6 +585,10 @@ impl CommanderScreen {
     ) -> CommanderView {
         let groups = self.groups(commands);
         let selected = self.effective_selection(&groups);
+        let mut hints = footer_hints();
+        if selected.as_deref().and_then(project_of_row).is_some() {
+            hints.push(pin_hint());
+        }
         let search_mode_note = self
             .search
             .as_ref()
@@ -605,7 +617,7 @@ impl CommanderScreen {
             search_mode_note,
             model_download: None,
             stale: !self.online,
-            hints: footer_hints(),
+            hints,
         }
     }
 
@@ -942,6 +954,32 @@ pub(crate) struct Context<'a> {
     pub actions: Vec<ActionCommand>,
     /// The pull requests the Pull requests page has listed: each opens its page.
     pub pull_requests: Vec<PullRequestCommand>,
+    /// The projects that are not archived, pinned ones first: each opens its page.
+    pub projects: Vec<ProjectCommand>,
+}
+
+/// A project ⌘K can open (plan 01a2bf4f).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProjectCommand {
+    pub project_id: String,
+    pub name: String,
+    /// Listed in the Pinned projects group, before everything else.
+    pub pinned: bool,
+}
+
+/// The id prefix of a project's command: `open-project:<project id>`.
+const OPEN_PROJECT_PREFIX: &str = "open-project:";
+
+/// The project inside a project command's id; `None` for any other command.
+pub(crate) fn project_command(command_id: &str) -> Option<&str> {
+    command_id.strip_prefix(OPEN_PROJECT_PREFIX)
+}
+
+/// The project a palette row opens, from the row's id: what ⇧⌘P pins while it is selected.
+#[must_use]
+pub fn project_of_row(row_id: &str) -> Option<&str> {
+    let command = row_id.strip_prefix("recent:").unwrap_or(row_id);
+    project_command(command.strip_prefix("cmd:")?)
 }
 
 /// A pull request ⌘K can open (plan 01a2a1b0).
@@ -1312,6 +1350,20 @@ pub(crate) fn catalogue(ctx: &Context<'_>) -> Vec<Command> {
             enabled: action.enabled.clone(),
         });
     }
+    for project in &ctx.projects {
+        out.push(Command {
+            id: CommandId(format!("{OPEN_PROJECT_PREFIX}{}", project.project_id)),
+            title: format!("Open project {}", project.name),
+            keywords: vec!["project".to_owned()],
+            section: if project.pinned {
+                Section::PinnedProjects
+            } else {
+                Section::Projects
+            },
+            shortcut: None,
+            enabled: Ok(()),
+        });
+    }
     for pull in &ctx.pull_requests {
         out.push(Command {
             id: CommandId(format!(
@@ -1464,7 +1516,48 @@ mod tests {
             visibility: ActivityVisibility::default(),
             actions: Vec::new(),
             pull_requests: Vec::new(),
+            projects: Vec::new(),
         })
+    }
+
+    #[test]
+    fn a_pinned_project_leads_the_palette_and_a_row_names_its_project() {
+        let project = |id: &str, name: &str, pinned: bool| ProjectCommand {
+            project_id: id.to_owned(),
+            name: name.to_owned(),
+            pinned,
+        };
+        let cmds = catalogue(&Context {
+            screen: &plans_screen(),
+            can_go_back: false,
+            can_go_forward: false,
+            online: true,
+            terminal: Ok(()),
+            pair: Ok(()),
+            wide: true,
+            welcome: false,
+            sidebar_hidden: false,
+            visibility: ActivityVisibility::default(),
+            actions: Vec::new(),
+            pull_requests: Vec::new(),
+            projects: vec![project("p1", "Site", true), project("p2", "Apex", false)],
+        });
+        let mut screen = CommanderScreen::new(DEBOUNCE, CommanderPrefs::default());
+        screen.record_command("open-project:p1");
+        screen.record_command("open-project:p2");
+        screen.update(Event::Opened, &cmds);
+        let view = screen.view(&cmds);
+        let titles: Vec<&str> = view.groups.iter().map(|g| g.title.as_str()).collect();
+        assert_eq!(titles[..2], ["Pinned projects", "Recent"]);
+        assert_eq!(titles.last(), Some(&"Projects"));
+        assert_eq!(view.groups[0].rows[0].title, "Open project Site");
+        // Pinned, it is not repeated under Recent.
+        let recent: Vec<_> = view.groups[1].rows.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(recent, ["recent:cmd:open-project:p2"]);
+        assert_eq!(view.hints.last().map(|h| h.label.as_str()), Some("Pin"));
+        assert_eq!(project_of_row(recent[0]), Some("p2"));
+        assert_eq!(project_of_row(&view.groups[0].rows[0].id), Some("p1"));
+        assert_eq!(project_of_row("cmd:go-plans"), None);
     }
 
     /// The navigation rows with their shortcut hints, given what the history allows.
@@ -1482,6 +1575,7 @@ mod tests {
             visibility: ActivityVisibility::default(),
             actions: Vec::new(),
             pull_requests: Vec::new(),
+            projects: Vec::new(),
         })
         .into_iter()
         .filter(|c| matches!(c.id.0.as_str(), "back" | "forward"))
@@ -1898,6 +1992,7 @@ mod tests {
             visibility: ActivityVisibility::default(),
             actions: Vec::new(),
             pull_requests: Vec::new(),
+            projects: Vec::new(),
         });
         let mut screen = CommanderScreen::new(DEBOUNCE, CommanderPrefs::default());
         screen.set_online(true);
@@ -1983,6 +2078,7 @@ mod tests {
                 visibility: ActivityVisibility::default(),
                 actions: Vec::new(),
                 pull_requests: Vec::new(),
+                projects: Vec::new(),
             })
             .into_iter()
             .find(|c| c.id.0 == "toggle-sidebar")

@@ -41,6 +41,7 @@ pub fn WorktreePicker(
         div { class: "targets",
             button {
                 class: "select targets-btn",
+                aria_label: "Worktree: {shown}",
                 disabled: !picker.can_edit,
                 "data-tip": "{tip}",
                 aria_haspopup: "dialog",

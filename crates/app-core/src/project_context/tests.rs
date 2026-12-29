@@ -61,6 +61,8 @@ fn world() -> World {
                 commit_instructions: None,
                 created_at: UnixMillis(1),
                 updated_at: UnixMillis(1),
+                pinned_at: None,
+                archived_at: None,
             },
             repository_ids: vec![repository_id],
             plan_count: 0,

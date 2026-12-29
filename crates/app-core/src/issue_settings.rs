@@ -18,7 +18,7 @@
 //! **Read-only.** A phone never changes the daemon's configuration: on iOS every write input is
 //! ignored and every control is disabled with a reason, as in Source control.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fmt;
 
 use ot_client::domain::{
@@ -26,7 +26,7 @@ use ot_client::domain::{
     SettingsScope,
 };
 use ot_client::{
-    IssueCredentialStatus, IssueCredentialUpdate, IssuesStatus, RepositoryOverrides, Resolved,
+    IssueCredentialStatus, IssueCredentialUpdate, IssuesStatus, Resolved, SettingsOverrides,
 };
 use serde_json::{Value, json};
 
@@ -34,11 +34,14 @@ use crate::catalog::Catalog;
 use crate::client::{ClientFailure, FailureKind};
 use crate::common::{OFFLINE_REASON, Tone};
 use crate::effect::Effect;
-use crate::settings_scope::{RESET_TO_DEFAULTS, SCOPE_LABEL, ScopedPage, scope_status};
+use crate::settings_scope::{
+    Overriding, RESET_TO_DEFAULTS, SCOPE_LABEL, ScopeBar, ScopedPage, inherited_label, is_gone,
+    is_known, own_label, reset_label,
+};
 use crate::source_control::{
     SourceControlRowInfo, SourceControlSourceKind, SourceControlTextView, source_kind,
 };
-use crate::worktree_settings::{WorktreeScopeGroupView, scope_picker};
+use crate::worktree_settings::WorktreeScopeGroupView;
 
 /// The demo repository the dev switch `OT_APP_ISSUES_TRACKER` binds to a tracker.
 const DEMO_REPOSITORY_ID: &str = "00000000-0000-7000-8000-000000001389";
@@ -119,7 +122,7 @@ pub enum IssueSettingsInput {
     /// "Refresh": read the scope, the teams and the projects again.
     Refresh,
     /// "Reset to defaults" in the scope bar: every setting of this page the shown repository
-    /// stores inherits again. Only for a repository.
+    /// stores inherits again. Only for a project or repository.
     ResetScope,
     /// The scope picker: a repository id, or `None` for All repositories.
     ScopeChanged { repository_id: Option<String> },
@@ -282,14 +285,19 @@ pub struct IssueSettingsView {
     pub scope_label: String,
     pub scope_groups: Vec<WorktreeScopeGroupView>,
     pub scope_selected_label: String,
+    /// The project on show; at most one of the two ids is set.
+    pub scope_project_id: Option<String>,
     pub scope_repository_id: Option<String>,
-    /// After the picker: whose values show and how many repositories have their own, "The
-    /// defaults · 2 repositories have their own".
+    /// After the picker: whose values show and who has their own, "The defaults · 1
+    /// project and 2 repositories have their own".
     pub scope_status: String,
     /// "Reset to defaults".
     pub scope_reset_label: String,
-    /// The shown repository has settings of its own, so "Reset to defaults" (`ResetScope`) works.
+    /// The shown project or repository has settings of its own, so "Reset to defaults" (`ResetScope`) works.
     pub scope_can_reset: bool,
+    /// What a reset falls back to, "Resetting goes back to project Apex"; empty at All
+    /// repositories, which has no reset here.
+    pub scope_reset_note: String,
     pub scope_enabled: bool,
     pub loaded: bool,
     pub stale: bool,
@@ -335,8 +343,8 @@ pub struct IssueSettings {
     projects: Option<Result<Vec<JiraProject>, String>>,
     projects_loading: bool,
     error: Option<String>,
-    /// The repositories with settings of their own on this page; none until the list arrives.
-    overriding: Option<BTreeSet<RepositoryId>>,
+    /// Who has settings of their own on this page; none until the list arrives.
+    overriding: Option<Overriding>,
 }
 
 impl Default for IssueSettings {
@@ -384,8 +392,8 @@ impl IssueSettings {
         }
     }
 
-    /// Which repositories have settings of their own arrived (`settings.overrides`).
-    pub(crate) fn set_overrides(&mut self, overrides: &[RepositoryOverrides]) {
+    /// Which projects and repositories have settings of their own arrived (`settings.overrides`).
+    pub(crate) fn set_overrides(&mut self, overrides: &SettingsOverrides) {
         self.overriding = Some(ScopedPage::Issues.overriding(overrides));
     }
 
@@ -417,20 +425,30 @@ impl IssueSettings {
         }
     }
 
-    /// The projects and repositories changed. A shown repository that no longer exists gives way
-    /// to All repositories.
+    /// The projects and repositories changed. A shown project or repository that no longer
+    /// exists gives way to All repositories.
     pub(crate) fn set_catalog(&mut self, catalog: &Catalog) -> Vec<Effect> {
         self.catalog = catalog.clone();
-        if let SettingsScope::Repository(id) = self.scope
-            && !catalog.is_stale()
-            && catalog.repository(id).is_none()
-        {
+        if is_gone(catalog, self.scope) {
             return self.switch_scope(SettingsScope::Global);
         }
         Vec::new()
     }
 
-    /// Show a scope directly (Issues settings opened for one repository).
+    /// The scope on show.
+    pub(crate) const fn scope(&self) -> SettingsScope {
+        self.scope
+    }
+
+    /// The scope picker's choice: a project or repository the catalog has, or all of them.
+    pub(crate) fn choose_scope(&mut self, scope: SettingsScope) -> Vec<Effect> {
+        if !self.online || scope == self.scope || !is_known(&self.catalog, scope) {
+            return Vec::new();
+        }
+        self.switch_scope(scope)
+    }
+
+    /// Show the scope chosen on another page; the open that follows reads it.
     pub(crate) fn show_scope(&mut self, scope: SettingsScope) {
         if self.scope != scope {
             self.scope = scope;
@@ -455,9 +473,7 @@ impl IssueSettings {
                     return Vec::new();
                 }
                 self.loading = false;
-                if failure.kind == FailureKind::NotFound
-                    && matches!(scope, SettingsScope::Repository(_))
-                {
+                if failure.kind == FailureKind::NotFound && scope != SettingsScope::Global {
                     return self.switch_scope(SettingsScope::Global);
                 }
                 self.error = failure.display();
@@ -571,9 +587,14 @@ impl IssueSettings {
 
     const fn repository_id(&self) -> Option<RepositoryId> {
         match self.scope {
-            SettingsScope::Global => None,
+            SettingsScope::Global | SettingsScope::Project(_) => None,
             SettingsScope::Repository(id) => Some(id),
         }
+    }
+
+    /// A project is on show: it has no logins of its own.
+    const fn is_project(&self) -> bool {
+        matches!(self.scope, SettingsScope::Project(_))
     }
 
     fn load(&mut self) -> Vec<Effect> {
@@ -622,8 +643,7 @@ impl IssueSettings {
     }
 
     fn switch_scope(&mut self, scope: SettingsScope) -> Vec<Effect> {
-        self.scope = scope;
-        self.forget_scope();
+        self.show_scope(scope);
         self.load()
     }
 
@@ -725,7 +745,7 @@ impl IssueSettings {
                 _ => Vec::new(),
             },
             IssueSettingsInput::ResetScope => {
-                if self.repository_id().is_none() {
+                if self.scope == SettingsScope::Global {
                     return Vec::new();
                 }
                 self.own_keys()
@@ -740,20 +760,11 @@ impl IssueSettings {
     }
 
     fn scope_changed(&mut self, repository_id: Option<&str>) -> Vec<Effect> {
-        if !self.online {
-            return Vec::new();
+        match repository_id.map(str::parse) {
+            None => self.choose_scope(SettingsScope::Global),
+            Some(Ok(id)) => self.choose_scope(SettingsScope::Repository(id)),
+            Some(Err(_)) => Vec::new(),
         }
-        let scope = match repository_id {
-            None => SettingsScope::Global,
-            Some(text) => match text.parse::<RepositoryId>() {
-                Ok(id) if self.catalog.repository(id).is_some() => SettingsScope::Repository(id),
-                _ => return Vec::new(),
-            },
-        };
-        if scope == self.scope {
-            return Vec::new();
-        }
-        self.switch_scope(scope)
     }
 
     fn tracker_chosen(&mut self, tracker: &str) -> Vec<Effect> {
@@ -811,7 +822,7 @@ impl IssueSettings {
         let Some(kind) = tracker_kind(tracker) else {
             return Vec::new();
         };
-        if self.credential_busy.contains(&kind) {
+        if self.credential_busy.contains(&kind) || self.is_project() {
             return Vec::new();
         }
         let IssueCredentialInput { username, secret } = credential;
@@ -857,7 +868,7 @@ impl IssueSettings {
         let Some(kind) = tracker_kind(tracker) else {
             return Vec::new();
         };
-        if self.credential_busy.contains(&kind) {
+        if self.credential_busy.contains(&kind) || self.is_project() {
             return Vec::new();
         }
         let status = self.current();
@@ -897,26 +908,18 @@ impl IssueSettings {
         can_change: bool,
     ) -> SourceControlRowInfo {
         let kind = source_kind(source, self.scope);
-        let repository = matches!(self.scope, SettingsScope::Repository(_));
         SourceControlRowInfo {
             key: key.as_str().to_owned(),
             label: label.to_owned(),
             description: description.to_owned(),
             source: kind,
-            source_label: match (kind, repository) {
-                (SourceControlSourceKind::Default, _) => "",
-                (SourceControlSourceKind::Inherited, _) => "Inherited from All repositories",
-                (SourceControlSourceKind::Own, true) => "Overridden for this repository",
-                (SourceControlSourceKind::Own, false) => "Changed from the default",
-            }
-            .to_owned(),
-            can_reset: can_change && kind == SourceControlSourceKind::Own,
-            reset_label: if repository {
-                "Reset to inherited"
+            source_label: if kind == SourceControlSourceKind::Own {
+                own_label(self.scope).to_owned()
             } else {
-                "Reset to default"
-            }
-            .to_owned(),
+                inherited_label(&self.catalog, self.scope, source)
+            },
+            can_reset: can_change && kind == SourceControlSourceKind::Own,
+            reset_label: reset_label(self.scope).to_owned(),
             enabled: can_change,
             error: self.field_errors.get(key.as_str()).cloned(),
         }
@@ -959,9 +962,20 @@ impl IssueSettings {
                     "key"
                 }
             )
+        } else if self.is_project() {
+            format!(
+                "The {} saved for all repositories. One is saved there or for a single \
+                 repository, not for a project.",
+                if kind == IssueTrackerKind::Jira {
+                    "login"
+                } else {
+                    "key"
+                }
+            )
         } else {
             help.to_owned()
         };
+        let editable = can_change && !busy && !self.is_project();
         IssueCredentialView {
             tracker: kind.as_str().to_owned(),
             title: title.to_owned(),
@@ -981,8 +995,8 @@ impl IssueSettings {
             }
             .to_owned(),
             status_tone: if is_set { Tone::Success } else { Tone::Neutral },
-            can_edit: can_change && !busy,
-            can_clear: can_change && !busy && is_set,
+            can_edit: editable,
+            can_clear: editable && is_set,
             busy,
             error: self.credential_errors.get(&kind).cloned(),
         }
@@ -1030,7 +1044,12 @@ impl IssueSettings {
         let status = self.current();
         let loaded = status.is_some();
         let can_change = self.can_edit();
-        let (scope_groups, scope_selected_label) = scope_picker(&self.catalog, self.scope);
+        let bar = ScopeBar::new(
+            &self.catalog,
+            self.scope,
+            self.stores_any(),
+            self.overriding.as_ref(),
+        );
         let repository = matches!(self.scope, SettingsScope::Repository(_));
         let none = Resolved {
             value: None,
@@ -1146,12 +1165,14 @@ impl IssueSettings {
         let status_reason = status.and_then(|s| s.reason.clone());
         IssueSettingsView {
             scope_label: SCOPE_LABEL.to_owned(),
-            scope_status: scope_status(self.scope, self.stores_any(), self.overriding.as_ref()),
+            scope_status: bar.status,
             scope_reset_label: RESET_TO_DEFAULTS.to_owned(),
-            scope_can_reset: self.repository_id().is_some() && can_change && self.stores_any(),
-            scope_groups,
-            scope_selected_label,
-            scope_repository_id: self.repository_id().map(|id| id.to_string()),
+            scope_reset_note: bar.reset_note,
+            scope_can_reset: self.scope != SettingsScope::Global && can_change && self.stores_any(),
+            scope_groups: bar.groups,
+            scope_selected_label: bar.selected_label,
+            scope_project_id: bar.project_id,
+            scope_repository_id: bar.repository_id,
             scope_enabled: self.online,
             loaded,
             stale: !self.online,
@@ -1253,7 +1274,7 @@ mod tests {
 
         fn run(&mut self, effects: Vec<Effect>) {
             let repository = |scope| match scope {
-                SettingsScope::Global => None,
+                SettingsScope::Global | SettingsScope::Project(_) => None,
                 SettingsScope::Repository(id) => Some(id),
             };
             let mut queue = VecDeque::from(effects);
@@ -1261,14 +1282,12 @@ mod tests {
                 self.asked.push(effect.clone());
                 let d = &self.daemon;
                 let event = match effect {
-                    Effect::LoadIssueSettings { scope } => {
-                        match d.issues_status_now(repository(scope)) {
-                            Ok(status) => Event::Loaded {
-                                status: Box::new(status),
-                            },
-                            Err(failure) => Event::LoadFailed { scope, failure },
-                        }
-                    }
+                    Effect::LoadIssueSettings { scope } => match d.issues_status_now(scope) {
+                        Ok(status) => Event::Loaded {
+                            status: Box::new(status),
+                        },
+                        Err(failure) => Event::LoadFailed { scope, failure },
+                    },
                     Effect::WriteIssueSetting { scope, key, value } => {
                         let result = match value {
                             Some(value) => d.set_setting_now(scope, key, &value),
@@ -1315,7 +1334,7 @@ mod tests {
                     },
                     Effect::LoadJiraProjects { scope } => Event::ProjectsLoaded {
                         scope,
-                        result: d.issues_jira_projects_now(repository(scope)),
+                        result: d.issues_jira_projects_now(scope),
                     },
                     other => panic!("unexpected effect {other:?}"),
                 };
@@ -1380,10 +1399,7 @@ mod tests {
         );
         let view = rig.model.view();
         assert_eq!(view.tracker.selected, "linear");
-        assert_eq!(
-            view.tracker.info.source_label,
-            "Overridden for this repository"
-        );
+        assert_eq!(view.tracker.info.source_label, "Set for this repository");
         assert_eq!(
             view.resolved_label.as_deref(),
             Some("Issues come from Linear")
@@ -1621,10 +1637,7 @@ mod tests {
         rig.show_apex();
         let view = rig.model.view();
         assert_eq!(view.tracker.selected, "linear");
-        assert_eq!(
-            view.tracker.info.source_label,
-            "Inherited from All repositories"
-        );
+        assert_eq!(view.tracker.info.source_label, "From All repositories");
         assert!(!view.tracker.info.can_reset);
         // Following the forge here overrides the inherited choice.
         rig.asked.clear();
@@ -1655,7 +1668,7 @@ mod tests {
         assert_eq!(rig.writes(), vec![(SettingKey::IssuesTracker, None)]);
         let view = rig.model.view();
         assert!(!view.scope_can_reset);
-        assert!(view.scope_status.starts_with("Uses the defaults"));
+        assert!(view.scope_status.starts_with("Same as All repositories"));
         assert_eq!(view.tracker.selected, FOLLOW_FORGE);
     }
 

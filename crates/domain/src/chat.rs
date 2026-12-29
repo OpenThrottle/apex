@@ -337,34 +337,40 @@ impl TokenUsage {
 }
 
 /// The default permission modes new threads start in (plan 01a29438): the global
-/// `chat.defaultAccess` and each repository's own. The one place the rule lives, so otd and the
+/// `chat.defaultAccess` and each repository's own or its project's. The one place the rule lives, so otd and the
 /// composer's preview of it cannot disagree.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AccessDefaults {
     pub global: Option<ChatAccess>,
-    /// Only the repositories that override the global value.
+    /// Only the repositories that override the global value, themselves or through their project.
     pub repositories: Vec<RepositoryAccessDefault>,
 }
 
-/// A repository's own default; `None` sets none there, whatever the global one is.
+/// A repository's default, its own or its project's; `None` sets none there, whatever the global
+/// one is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RepositoryAccessDefault {
     pub repository_id: RepositoryId,
     pub access: Option<ChatAccess>,
+    /// The repository stores none itself: this is the value of the project it follows.
+    #[serde(default)]
+    pub from_project: bool,
 }
 
 /// Which setting a new thread's default came from.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// The most specific first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum AccessDefaultSource {
     Repository,
+    Project,
     Global,
 }
 
 impl AccessDefaults {
-    /// The default for a new thread in `repositories`: each one's own, else the global one, and
-    /// the lowest of those. `None` when nothing is set.
+    /// The default for a new thread in `repositories`: each one's own, else its
+    /// project's, else the global one, and the lowest of those. `None` when nothing is set.
     #[must_use]
     pub fn resolve(
         &self,
@@ -380,16 +386,19 @@ impl AccessDefaults {
             .iter()
             .filter_map(|id| {
                 match self.repositories.iter().find(|r| r.repository_id == *id) {
-                    Some(own) => own
-                        .access
-                        .map(|access| (access, AccessDefaultSource::Repository)),
+                    Some(own) => own.access.map(|access| {
+                        let source = if own.from_project {
+                            AccessDefaultSource::Project
+                        } else {
+                            AccessDefaultSource::Repository
+                        };
+                        (access, source)
+                    }),
                     None => global,
                 }
             })
-            // On a tie the repository's is named: it is the more specific reason.
-            .min_by_key(|(access, source)| {
-                (access.rank(), *source != AccessDefaultSource::Repository)
-            })
+            // On a tie the more specific reason is named: the repository's, then the project's.
+            .min_by_key(|(access, source)| (access.rank(), *source))
     }
 }
 
@@ -1954,6 +1963,7 @@ mod tests {
         defaults.repositories = vec![RepositoryAccessDefault {
             repository_id: a,
             access: Some(ChatAccess::FullAccess),
+            from_project: false,
         }];
         let own = Some((ChatAccess::FullAccess, AccessDefaultSource::Repository));
         assert_eq!(defaults.resolve(&[a]), own);
@@ -1964,6 +1974,9 @@ mod tests {
         assert_eq!(defaults.resolve(&[a]), own);
         assert_eq!(defaults.resolve(&[a, b]), global);
         assert_eq!(defaults.resolve(&[]), global);
+        defaults.repositories[0].from_project = true;
+        let project = Some((ChatAccess::FullAccess, AccessDefaultSource::Project));
+        assert_eq!(defaults.resolve(&[a]), project);
         defaults.repositories[0].access = None;
         assert_eq!(defaults.resolve(&[a]), None);
     }

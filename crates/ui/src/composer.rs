@@ -1201,7 +1201,25 @@ pub fn Composer(
                 }
             }
             if let Some(warning) = &composer.driver_warning {
-                div { class: "composer-error", "{warning}" }
+                div { class: "composer-error agent-warning",
+                    "{warning}"
+                    if let Some(action) = &composer.agent_off_action {
+                        button {
+                            class: "link",
+                            r#type: "button",
+                            disabled: !composer.can_pick_driver,
+                            title: composer.driver_disabled_reason.clone(),
+                            onclick: |_| send(Intent::OpenModelPicker),
+                            "{action}"
+                        }
+                    }
+                }
+            }
+            if let Some(line) = &composer.agent_fallback {
+                div { class: "composer-warning agent-fallback", role: "status",
+                    Icon { d: ICON_WARN }
+                    "{line}"
+                }
             }
             if let Some(notice) = &composer.switch_notice {
                 div { class: "composer-warning switch-notice",
@@ -1579,7 +1597,7 @@ fn ModelChip(composer: ComposerView, disabled: bool) -> Element {
             }
             if open {
                 div { class: "menu-backdrop", onclick: move |_| send(Intent::CloseModelPicker) }
-                ModelPopover { picker: composer.model_picker.clone() }
+                ModelPopover { picker: composer.model_picker.clone(), note: composer.agent_note.clone() }
             }
         }
     }
@@ -2108,7 +2126,11 @@ fn insert_trigger_at(trigger: char) {
 /// this for new threads". Its size is fixed; the rail and the list scroll on their own, and the
 /// search and the effort stay pinned. Its state is app-core's (`ComposerView::model_picker`).
 #[component]
-fn ModelPopover(picker: ModelPickerView) -> Element {
+fn ModelPopover(
+    picker: ModelPickerView,
+    /// Where a new thread's agent came from, when a default chose it.
+    note: Option<String>,
+) -> Element {
     rsx! {
         div {
             class: "popover model-popover",
@@ -2165,6 +2187,9 @@ fn ModelPopover(picker: ModelPickerView) -> Element {
             }
             if let Some(effort) = picker.effort.clone() {
                 EffortSlider { effort }
+            }
+            if let Some(note) = &note {
+                div { class: "model-count agent-note", "{note}" }
             }
             label {
                 class: if picker.can_use_for_new_threads { "ot-check-row model-default" } else { "ot-check-row model-default disabled" },

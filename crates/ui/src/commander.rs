@@ -69,7 +69,7 @@ fn wants_new_window(modifiers: Modifiers) -> bool {
 }
 
 /// A footer hint's keys as this platform writes them: Ctrl+ for ⌘ off macOS, Ctrl+Shift+ for ⇧⌘.
-fn platform_keys(keys: &str) -> String {
+pub(crate) fn platform_keys(keys: &str) -> String {
     if cfg!(any(target_os = "macos", target_os = "ios")) {
         keys.to_owned()
     } else {
@@ -178,6 +178,7 @@ const fn icon_path(kind: CommanderRowKind) -> &'static str {
 #[component]
 fn Row(row: CommanderRowView, selected: bool) -> Element {
     let id = row.id.clone();
+    let project = ot_app_core::commander::project_of_row(&row.id).map(str::to_owned);
     let mut class = String::from("cmd-row");
     if selected {
         class.push_str(" selected");
@@ -197,6 +198,8 @@ fn Row(row: CommanderRowView, selected: bool) -> Element {
                 role: "option",
                 aria_selected: "{selected}",
                 aria_disabled: "{!row.enabled}",
+                // ⇧⌘P pins the selected row's project (`shortcuts.rs`).
+                "data-project": project,
                 onclick: {
                     let id = id.clone();
                     move |event: MouseEvent| {

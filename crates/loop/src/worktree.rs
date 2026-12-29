@@ -4,7 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
-use ot_store::domain::{Submodules, TaskId, TaskReviewId, parse_commit_footers};
+use ot_store::domain::{RepositoryId, Submodules, TaskId, TaskReviewId, parse_commit_footers};
 use tokio_util::sync::CancellationToken;
 
 use crate::forge::ResolvedForge;
@@ -15,7 +15,8 @@ use ot_git::custom_worktree::{
     CommandContext, CommandError, CommandRunner, clean_failed_create, verify_worktree,
 };
 use ot_git::{
-    Git, GitError, branch_of, delete_branch, is_ancestor, lock_repository, resolves, slug,
+    Git, GitError, NewWorktree, Prepared, Sparse, add_worktree, branch_of, delete_branch,
+    init_submodules, is_ancestor, lock_repository, resolves, slug, stage_all,
 };
 
 /// Separates a commit's fields in `git log` output, and its records.
@@ -290,6 +291,10 @@ pub(crate) struct Placement<'a> {
     pub(crate) branch: &'a str,
     pub(crate) base: &'a str,
     pub(crate) submodules: Submodules,
+    /// Which files a worktree made here holds; a reused one stays as it is.
+    pub(crate) sparse: Sparse<'a>,
+    /// Fill a worktree made here from this repository's cache (the `fast_clone` setting).
+    pub(crate) fast_clone: Option<RepositoryId>,
 }
 
 /// Reuse the run's worktree if it still exists on its branch, else create one at the path: a new
@@ -308,7 +313,8 @@ pub(crate) async fn prepare(
     if let Some(own) = own(git, &placement, cancel).await? {
         return Ok((own, false));
     }
-    create(git, placement, cancel).await
+    let made = create(git, placement, cancel).await?;
+    Ok((made.path, made.created))
 }
 
 /// The first of the placement's `existing` worktrees, or the one at its path, that is still on
@@ -415,7 +421,7 @@ pub(crate) async fn sync_open_branch(
 }
 
 /// Add a worktree for the placement's branch: the existing branch when an earlier run left one,
-/// else a new one from the base. Returns the path and `true`. The caller holds the repository's
+/// else a new one from the base, holding the files and submodules the settings say. The caller holds the repository's
 /// lock.
 ///
 /// A folder at the placement's path that is a worktree on another branch (a kept loop slot that
@@ -425,13 +431,15 @@ pub(crate) async fn create(
     git: &Git,
     placement: Placement<'_>,
     cancel: &CancellationToken,
-) -> Result<(PathBuf, bool), GitError> {
+) -> Result<Prepared, GitError> {
     let Placement {
         primary,
         path,
         branch,
         base,
         submodules,
+        sparse,
+        fast_clone,
         ..
     } = placement;
     let mut target = path.to_path_buf();
@@ -454,25 +462,25 @@ pub(crate) async fn create(
     }
     // A worktree folder deleted by hand is still registered until pruned.
     git.run(primary, &["worktree", "prune"], cancel).await?;
-    let path_text = path.to_string_lossy().into_owned();
-    let local = format!("refs/heads/{branch}");
-    if resolves(git, primary, &local, cancel).await {
-        git.run(primary, &["worktree", "add", &path_text, branch], cancel)
-            .await?;
-    } else {
-        git.run(
-            primary,
-            &["worktree", "add", "-b", branch, &path_text, base],
-            cancel,
-        )
-        .await?;
-    }
-    init_submodules(git, path, submodules, cancel).await?;
-    Ok((path.to_path_buf(), true))
+    let new = NewWorktree {
+        primary,
+        path,
+        branch,
+        base,
+        sparse,
+        fast_clone,
+    };
+    let mut notices = add_worktree(git, new, cancel).await?;
+    notices.extend(init_submodules(git, path, submodules, cancel).await?);
+    Ok(Prepared {
+        path: path.to_path_buf(),
+        created: true,
+        notices,
+    })
 }
 
 /// Make the worktree with the repository's approved `create` command instead of `git worktree
-/// add`, as a chat thread does. Returns the path and `true`, or `None` when the placement's path
+/// add`, as a chat thread does. What it holds is the command's to say. `None` when the placement's path
 /// already exists, which [`create`] handles (a kept slot on another branch, or a stray folder).
 /// A command that fails, times out, or leaves anything but a git working tree on the branch at the
 /// path fails with its output, after taking back what it left. The caller holds the repository's
@@ -483,7 +491,7 @@ pub(crate) async fn create_custom(
     command: &str,
     placement: &Placement<'_>,
     cancel: &CancellationToken,
-) -> Result<Option<(PathBuf, bool)>, GitError> {
+) -> Result<Option<Prepared>, GitError> {
     let Placement {
         primary,
         path,
@@ -538,8 +546,12 @@ pub(crate) async fn create_custom(
         }
         return Err(err);
     }
-    init_submodules(git, path, submodules, cancel).await?;
-    Ok(Some((path.to_path_buf(), true)))
+    let notices = init_submodules(git, path, submodules, cancel).await?;
+    Ok(Some(Prepared {
+        path: path.to_path_buf(),
+        created: true,
+        notices: notices.into_iter().collect(),
+    }))
 }
 
 /// `<path>-2`, `<path>-3`, ...: the first that does not exist.
@@ -805,29 +817,6 @@ fn short_sha(sha: &str) -> &str {
     sha.get(..12).unwrap_or(sha)
 }
 
-/// Initialise the submodules of a new worktree as the setting says. A failure is a warning: the
-/// run can still work without them.
-async fn init_submodules(
-    git: &Git,
-    path: &Path,
-    submodules: Submodules,
-    cancel: &CancellationToken,
-) -> Result<(), GitError> {
-    let args: &[&str] = match submodules {
-        Submodules::None => return Ok(()),
-        Submodules::Top => &["submodule", "update", "--init"],
-        Submodules::Recursive => &["submodule", "update", "--init", "--recursive"],
-    };
-    match git.run(path, args, cancel).await {
-        Ok(_) => Ok(()),
-        Err(GitError::Cancelled) => Err(GitError::Cancelled),
-        Err(err) => {
-            tracing::warn!(path = %path.display(), %err, "could not initialise the submodules");
-            Ok(())
-        }
-    }
-}
-
 impl Workspace {
     /// `args`, then `--` and the pathspecs that keep the runner's own files out.
     fn scoped<'a>(&self, args: &[&'a str]) -> Vec<&'a str> {
@@ -902,8 +891,8 @@ impl Workspace {
         if !self.dirty(git, cancel).await? {
             return Ok(Committed::Nothing);
         }
-        let args = self.scoped(&["add", "-A"]);
-        git.run(&self.path, &args, cancel).await?;
+        let rest = self.scoped(&[]);
+        stage_all(git, &self.path, &rest, &[], cancel).await?;
         let before = self.head(git, cancel).await?;
         let out = git
             .output(&self.path, &["commit", "-m", message], cancel)
@@ -1633,6 +1622,8 @@ mod tests {
             branch: "ot/custom",
             base: "main",
             submodules: Submodules::None,
+            sparse: Sparse::Off,
+            fast_clone: None,
         };
         let command = r#"git worktree add -b "$OT_BRANCH" "$OT_WORKTREE_PATH" "$OT_BASE_REF" && touch "$OT_WORKTREE_PATH/made-by-stub""#;
         let made = create_custom(
@@ -1643,7 +1634,14 @@ mod tests {
             &CancellationToken::new(),
         )
         .await?;
-        assert_eq!(made, Some((path.clone(), true)));
+        assert_eq!(
+            made,
+            Some(Prepared {
+                path: path.clone(),
+                created: true,
+                notices: Vec::new(),
+            })
+        );
         assert!(path.join("made-by-stub").exists());
 
         // A path that exists is left to the built-in create.
@@ -1706,6 +1704,8 @@ mod tests {
                 branch: "ot/x",
                 base: &base_on,
                 submodules: Submodules::None,
+                sparse: Sparse::Off,
+                fast_clone: None,
             },
             &CancellationToken::new(),
         )
@@ -1798,6 +1798,8 @@ mod tests {
                 branch: name,
                 base: "main",
                 submodules,
+                sparse: Sparse::Off,
+                fast_clone: None,
             },
             &CancellationToken::new(),
         )
@@ -1907,6 +1909,8 @@ mod tests {
                 branch: "ot/x",
                 base: "main",
                 submodules: Submodules::None,
+                sparse: Sparse::Off,
+                fast_clone: None,
             },
             &CancellationToken::new(),
         )
@@ -1932,6 +1936,8 @@ mod tests {
                 branch,
                 base: "main",
                 submodules: Submodules::None,
+                sparse: Sparse::Off,
+                fast_clone: None,
             },
             &CancellationToken::new(),
         )
@@ -1970,6 +1976,8 @@ mod tests {
                 branch: "ot/pr",
                 base: "main",
                 submodules: Submodules::None,
+                sparse: Sparse::Off,
+                fast_clone: None,
             },
             "origin",
             &CancellationToken::new(),
@@ -2524,6 +2532,43 @@ mod tests {
         Ok(())
     }
 
+    /// A worktree taken over keeps the sparse state it was made with, whichever that is.
+    #[tokio::test]
+    async fn a_taken_over_worktree_stays_as_sparse_as_it_was() -> anyhow::Result<()> {
+        let f = fixture()?;
+        commit(&f.repo, "left-out.txt", "left out")?;
+        commit(&f.repo, "patterns", "/a.txt\n/work.txt\n")?;
+        sh(&f.repo, &["push", "-q", "origin", "main"])?;
+        let path = f.root.join("sparse");
+        let placement = Placement {
+            primary: &f.repo,
+            path: &path,
+            existing: &[],
+            branch: "ot/done",
+            base: "main",
+            submodules: Submodules::None,
+            sparse: Sparse::File("patterns"),
+            fast_clone: None,
+        };
+        let cancel = CancellationToken::new();
+        let git = Git::new("git");
+        prepare(&git, placement, &cancel).await?;
+        // A reused one too, though it is asked for in full this time.
+        let again = Placement {
+            sparse: Sparse::Off,
+            ..placement
+        };
+        assert_eq!(prepare(&git, again, &cancel).await?, (path.clone(), false));
+        assert!(!path.join("left-out.txt").exists());
+        commit(&path, "work.txt", "work")?;
+        sh(&path, &["push", "-q", "origin", "ot/done"])?;
+        take(&f, &path, None).await?.map_err(anyhow::Error::msg)?;
+        assert!(path.join("a.txt").exists() && !path.join("left-out.txt").exists());
+        assert_eq!(sh(&path, &["status", "--porcelain"])?, "");
+        assert!(f.repo.join("left-out.txt").exists());
+        Ok(())
+    }
+
     #[tokio::test]
     async fn an_existing_run_branch_is_checked_out_not_reset() -> anyhow::Result<()> {
         let f = fixture()?;
@@ -2632,6 +2677,8 @@ mod tests {
                 branch,
                 base: "main",
                 submodules: Submodules::None,
+                sparse: Sparse::Off,
+                fast_clone: None,
             },
             &CancellationToken::new(),
         )

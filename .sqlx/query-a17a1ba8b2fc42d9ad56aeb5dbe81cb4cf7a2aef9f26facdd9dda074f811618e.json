@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT ch.id AS \"chat!\",\n                      (SELECT t.id FROM chat_turns t\n                        WHERE t.chat_id = ch.id AND t.status <> 'QUEUED' AND t.rewound_by IS NULL\n                        ORDER BY t.seq DESC LIMIT 1) AS \"turn?: String\"\n               FROM chats ch\n               WHERE ch.deleted_at IS NULL\n                 AND EXISTS (SELECT 1 FROM json_each(ch.targets) j WHERE j.value = ?1)\n               ORDER BY ch.id",
+  "describe": {
+    "columns": [
+      {
+        "name": "chat!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chats",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "turn?: String",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chat_turns",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      true
+    ]
+  },
+  "hash": "a17a1ba8b2fc42d9ad56aeb5dbe81cb4cf7a2aef9f26facdd9dda074f811618e"
+}

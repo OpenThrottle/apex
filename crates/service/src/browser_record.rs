@@ -64,7 +64,11 @@ const GIF_SPEED: i32 = 10;
 const PRESSES_KEPT: Duration = Duration::from_secs(10);
 
 /// The folder under otd's data folder that holds each thread's files.
-const CHATS_FOLDER: &str = "chats";
+pub(crate) const CHATS_FOLDER: &str = "chats";
+
+/// The folder in a thread's that holds its recordings. `captures.retentionDays` says how long they
+/// are kept ([`crate::retention`]).
+pub(crate) const RECORDINGS_FOLDER: &str = "recordings";
 
 /// The tabs being recorded.
 #[derive(Debug, Default)]
@@ -164,7 +168,7 @@ impl Service {
         self.db_path
             .with_file_name(CHATS_FOLDER)
             .join(chat_id.to_string())
-            .join("recordings")
+            .join(RECORDINGS_FOLDER)
     }
 
     pub(crate) async fn browser_tabs_record_start_now(

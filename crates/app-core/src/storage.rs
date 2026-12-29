@@ -1,7 +1,14 @@
 //! Settings › Storage (OT plan 01a2a1c2): what the database, snapshots, attachments and
 //! scheduled-run worktrees take, and Reclaim, which prunes, checkpoints and vacuums the database.
 //!
+//! [`retention`] holds how long logs and recordings are kept.
+//!
 //! The daemon refuses Reclaim while a turn or run is active; its reason is shown as it comes.
+
+mod retention;
+
+pub use retention::Event as RetentionEvent;
+pub use retention::{RetentionConfirmView, RetentionKind, RetentionRowView};
 
 use ot_client::{StorageReclaimed, StorageUsage};
 
@@ -24,6 +31,8 @@ pub enum Event {
     LoadFailed(ClientFailure),
     Reclaimed(StorageReclaimed),
     ReclaimFailed(ClientFailure),
+    /// How long logs and recordings are kept.
+    Retention(retention::Event),
 }
 
 /// One line of the sizes table.
@@ -48,6 +57,10 @@ pub struct StorageView {
     pub can_reclaim: bool,
     /// "Last Reclaim freed 12.4 MB".
     pub last_result: Option<String>,
+    /// How long logs and recordings are kept; empty until the sizes are read, and on an older otd.
+    pub retention: Vec<RetentionRowView>,
+    /// The dialog before something is kept for less long.
+    pub confirm: Option<RetentionConfirmView>,
 }
 
 #[derive(Debug, Default)]
@@ -58,6 +71,7 @@ pub struct Storage {
     error: Option<String>,
     last: Option<StorageReclaimed>,
     online: bool,
+    retention: retention::Retention,
 }
 
 impl Storage {
@@ -72,6 +86,10 @@ impl Storage {
 
     pub fn update(&mut self, event: Event) -> Vec<Effect> {
         match event {
+            Event::Retention(event) => {
+                let current = self.usage.and_then(|usage| usage.retention);
+                self.retention.update(event, current, self.online)
+            }
             Event::Opened | Event::Refresh => {
                 if !self.online {
                     return Vec::new();
@@ -121,8 +139,10 @@ impl Storage {
         }
     }
 
+    /// The page. `local`: the app runs on the daemon's own machine, which is where how long files
+    /// are kept can be changed.
     #[must_use]
-    pub fn view(&self) -> StorageView {
+    pub fn view(&self, local: bool) -> StorageView {
         let usage = self.usage.unwrap_or_default();
         let worktrees = if usage.worktrees_capped {
             format!("at least {}", format_bytes(usage.worktree_bytes))
@@ -156,9 +176,26 @@ impl Storage {
                     size: format_bytes(usage.attachment_bytes),
                 },
                 StorageRowView {
+                    label: "Logs".to_owned(),
+                    detail: "The daemon's own log files.".to_owned(),
+                    size: format_bytes(usage.log_bytes),
+                },
+                StorageRowView {
+                    label: "Recordings".to_owned(),
+                    detail: "Screen recordings made in the Browser pane.".to_owned(),
+                    size: format_bytes(usage.capture_bytes),
+                },
+                StorageRowView {
                     label: "Scheduled-run worktrees".to_owned(),
                     detail: "Remove them in Settings › Scheduled runs.".to_owned(),
                     size: worktrees,
+                },
+                StorageRowView {
+                    label: "Fast worktree clone cache".to_owned(),
+                    detail:
+                        "Checkouts new worktrees are cloned from. Removed after 30 days unused."
+                            .to_owned(),
+                    size: format_bytes(usage.worktree_cache_bytes),
                 },
             ]
         } else {
@@ -170,6 +207,12 @@ impl Storage {
             self.error.clone()
         };
         StorageView {
+            retention: self.retention.rows(
+                self.usage.and_then(|usage| usage.retention),
+                self.online,
+                local,
+            ),
+            confirm: self.retention.confirm(),
             rows,
             loading: self.loading,
             reclaim_label: if self.reclaiming {
@@ -197,7 +240,7 @@ mod tests {
         page.set_online(true);
         assert_eq!(page.update(Event::Reclaim), [Effect::ReclaimStorage]);
         assert!(page.update(Event::Reclaim).is_empty());
-        assert!(page.view().reclaiming);
+        assert!(page.view(true).reclaiming);
         let done = StorageReclaimed {
             bytes_before: 3_000_000,
             bytes_after: 1_000_000,
@@ -207,15 +250,46 @@ mod tests {
         assert_eq!(effects.len(), 2);
         assert_eq!(effects[1], Effect::LoadStorage);
         assert_eq!(
-            page.view().last_result.as_deref(),
+            page.view(true).last_result.as_deref(),
             Some("Last Reclaim freed 1.9 MB.")
         );
+    }
+
+    #[test]
+    fn the_clone_cache_has_its_own_line() {
+        let mut page = Storage::new();
+        page.update(Event::Loaded(StorageUsage {
+            worktree_cache_bytes: 1_000_000,
+            ..StorageUsage::default()
+        }));
+        let rows = page.view(true).rows;
+        let row = rows.last().expect("a row");
+        assert_eq!(row.label, "Fast worktree clone cache");
+        assert_eq!(row.size, format_bytes(1_000_000));
+    }
+
+    #[test]
+    fn logs_and_recordings_have_a_line_each() {
+        let mut page = Storage::new();
+        page.update(Event::Loaded(StorageUsage {
+            log_bytes: 2_000_000,
+            capture_bytes: 3_000_000,
+            ..StorageUsage::default()
+        }));
+        let rows = page.view(true).rows;
+        let size = |label: &str| {
+            rows.iter()
+                .find(|r| r.label == label)
+                .map(|r| r.size.clone())
+        };
+        assert_eq!(size("Logs"), Some(format_bytes(2_000_000)));
+        assert_eq!(size("Recordings"), Some(format_bytes(3_000_000)));
     }
 
     #[test]
     fn offline_nothing_is_asked() {
         let mut page = Storage::new();
         assert!(page.update(Event::Opened).is_empty());
-        assert!(!page.view().can_reclaim);
+        assert!(!page.view(true).can_reclaim);
     }
 }

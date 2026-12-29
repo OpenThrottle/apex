@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT p.id AS \"id!\"\n           FROM project_repositories pr JOIN projects p ON p.id = pr.project_id\n           WHERE pr.repository_id = ?1\n           ORDER BY p.name COLLATE NOCASE, p.id",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "projects",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "afb8c83b5d1f269c96cb0a3794935886c2962afb6ee93aa5a67f62808bb08ba8"
+}

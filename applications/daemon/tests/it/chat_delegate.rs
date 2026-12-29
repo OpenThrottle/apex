@@ -283,6 +283,7 @@ async fn a_new_chat_or_a_child_can_start_in_a_new_worktree() -> anyhow::Result<(
                 base: None,
                 branch: branch.map(str::to_owned),
                 additional_repositories: Vec::new(),
+                prepared: None,
             }),
             ..TurnSettings::default()
         })
@@ -626,4 +627,80 @@ async fn delegate_with_reply(
         .expect("the task exists");
     let summary = task.summary.clone().unwrap_or_default();
     Ok((task, summary))
+}
+
+#[tokio::test]
+async fn an_agent_that_is_off_is_refused_where_the_turn_is_asked_for() -> anyhow::Result<()> {
+    use ot_client::domain::{SettingKey, SettingsScope};
+
+    let dir = tempfile::tempdir()?;
+    let otd = start(dir.path()).await?;
+    let client = otd.unix().await?;
+    let (repository, target) = checkout(&client, dir.path()).await?;
+    let parent = client
+        .chat_send(
+            None,
+            "Coordinate".to_owned(),
+            None,
+            settings(None, Some(vec![target])),
+            None,
+        )
+        .await?;
+    wait_running(&client, parent.chat.id).await?;
+    let scope = SettingsScope::Repository(repository);
+    let off = serde_json::json!({ "claude": false });
+    client
+        .settings_set(scope, SettingKey::AgentsEnabled, off)
+        .await?;
+
+    let delegate = || {
+        client.chat_delegate(
+            parent.chat.id,
+            "Write the changelog".to_owned(),
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+    };
+    let refused = delegate().await;
+    assert!(is_code(&refused, codes::INVALID), "{refused:?}");
+    let said = format!("{refused:?}");
+    assert!(
+        said.contains("is turned off for the repository app"),
+        "{said}"
+    );
+    let refused = client
+        .chat_send(Some(parent.chat.id), "more".to_owned(), None, None, None)
+        .await;
+    assert!(is_code(&refused, codes::INVALID), "{refused:?}");
+    assert!(client.chat_children(parent.chat.id).await?.is_empty());
+    // The turn that was running goes on.
+    let turns = client.chat_turns(parent.chat.id, None, None).await?.turns;
+    assert_eq!(turns.len(), 1);
+    assert_eq!(turns[0].turn.status, TurnStatus::Running);
+
+    // In another repository it still starts.
+    let elsewhere = dir.path().join("elsewhere");
+    std::fs::create_dir_all(&elsewhere)?;
+    let (_, other) = checkout(&client, &elsewhere).await?;
+    client
+        .chat_send(
+            None,
+            "Elsewhere".to_owned(),
+            None,
+            settings(None, Some(vec![other])),
+            None,
+        )
+        .await?;
+    let known = client.chat_agents_off().await?;
+    assert!(known.global.is_empty());
+    assert_eq!(known.repositories[0].off[0].driver, "claude");
+
+    client
+        .settings_clear(scope, SettingKey::AgentsEnabled)
+        .await?;
+    delegate().await?;
+    Ok(())
 }

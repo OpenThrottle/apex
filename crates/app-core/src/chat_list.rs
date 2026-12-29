@@ -64,7 +64,8 @@ use ot_client::domain::{
     CHAT_GROUP_NAME_MAX, Chat, ChatActivityKind, ChatAttention, ChatBulkAction, ChatBulkResult,
     ChatCounts, ChatGroup, ChatGroupId, ChatId, ChatListFilter, ChatListItem,
     ChatListView as ListKind, ChatRowDetail, ChatSettledBy, ChatSort, ChatState as ChatStateKind,
-    DriverCapabilities, ProjectId, SearchHit, SearchResults, SearchSource, TurnStatus, UnixMillis,
+    DriverCapabilities, Project, ProjectId, SearchHit, SearchResults, SearchSource, TurnStatus,
+    UnixMillis,
 };
 use ot_client::{Cursor, Page};
 use serde::{Deserialize, Serialize};
@@ -83,12 +84,14 @@ pub use range::{ChatRangeInput, ChatRangeView, RowQuickActionView};
 
 use crate::app::Intent;
 use crate::badge::ProjectBadge;
+use crate::catalog::Catalog;
 use crate::chat_ref::{self, ChatRefView, CopyActionView};
 use crate::client::ClientFailure;
 use crate::common::{Clock, OFFLINE_REASON, Tone};
 use crate::effect::Effect;
 use crate::needs_you::{self, Candidate, NeedsYou, NeedsYouView};
 use crate::offline_queue::{QueueChange, QueuedAction, RestAction, RestOutcome};
+use crate::project_picker::{ProjectChoice, project_choices};
 use crate::route_toolbar::UnderlineTabView;
 use crate::run_question::{OpenRunQuestion, needs_you_label};
 use crate::scheduled::relative_time;
@@ -1029,6 +1032,18 @@ pub struct ChatRowView {
     pub delete_disabled_reason: Option<String>,
 }
 
+/// The Project grouping's last section: threads whose project is archived, each naming it.
+const ARCHIVED_PROJECTS_TITLE: &str = "In archived projects";
+
+/// What the thread list knows of the projects ([`ChatListScreen::set_catalog`]).
+#[derive(Debug, Default)]
+struct KnownProjects {
+    pinned: HashSet<ProjectId>,
+    archived: HashSet<ProjectId>,
+    names: HashMap<ProjectId, String>,
+    choices: Vec<ProjectChoice>,
+}
+
 /// A titled run of rows.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ChatSectionView {
@@ -1043,7 +1058,7 @@ pub struct ChatSectionView {
     pub project_id: Option<String>,
     /// The project's badge, filled in by the app, which knows the projects.
     pub badge: Option<ProjectBadge>,
-    /// The group is pinned: it sits before the others and shows the pin.
+    /// The group or the project is pinned: it sits before the others and shows the pin.
     pub pinned: bool,
     /// What the group's menu offers on every thread showing in it.
     pub actions: Option<GroupActionsView>,
@@ -1142,6 +1157,11 @@ pub struct ChatListView {
     pub title_filter: String,
     /// The project the list is limited to, when it is.
     pub project_filter: Option<String>,
+    /// That project's name, archived or not; `None` without a filter.
+    pub project_filter_name: Option<String>,
+    /// The projects the list can be limited to, pinned ones first and archived ones left out
+    /// (`project_items` makes the popover's rows of them).
+    pub project_choices: Vec<ProjectChoice>,
     pub grouping: ChatGrouping,
     pub grouping_options: Vec<ChatGroupingOptionView>,
     /// The grouping is not the default (your groups): its toolbar button shows it is set.
@@ -1392,6 +1412,8 @@ pub struct ChatListScreen {
     collapsed: HashSet<ChatGroupId>,
     /// The projects whose section is collapsed under the Project grouping.
     collapsed_projects: HashSet<ProjectId>,
+    /// What the catalog says of the projects: which lead, which are archived, what to pick from.
+    projects: KnownProjects,
     renaming_group: Option<ChatGroupId>,
     /// Archive all of this group is asking first.
     group_confirm: Option<ChatGroupId>,
@@ -1826,6 +1848,7 @@ impl ChatListScreen {
             asked_groups: HashSet::new(),
             collapsed: HashSet::new(),
             collapsed_projects: HashSet::new(),
+            projects: KnownProjects::default(),
             renaming_group: None,
             group_confirm: None,
             new_group: None,
@@ -4720,6 +4743,10 @@ impl ChatListScreen {
             sort_active: self.sort != ChatSort::default(),
             title_filter: self.title_filter.clone(),
             project_filter: self.project.map(|id| id.to_string()),
+            project_filter_name: self
+                .project
+                .and_then(|id| self.projects.names.get(&id).cloned()),
+            project_choices: self.projects.choices.clone(),
             grouping: self.grouping,
             grouping_options: ChatGrouping::ALL
                 .iter()
@@ -4745,18 +4772,45 @@ impl ChatListScreen {
         view
     }
 
-    /// The Project grouping's sections: one per project, by name (then id, so two projects with
-    /// one name stay two sections), then No project. The loaded unpinned threads, in the sort's
-    /// order.
+    /// The catalog changed: pins order the Project grouping, and archived projects leave it and
+    /// the project filter's choices.
+    pub(crate) fn set_catalog(&mut self, catalog: &Catalog) {
+        let every = catalog.all_projects();
+        let marked = |mark: fn(&Project) -> bool| -> HashSet<ProjectId> {
+            every
+                .iter()
+                .filter(|p| mark(&p.project))
+                .map(|p| p.project.id)
+                .collect()
+        };
+        self.projects = KnownProjects {
+            pinned: marked(|p| p.pinned_at.is_some()),
+            archived: marked(|p| p.archived_at.is_some()),
+            names: every
+                .iter()
+                .map(|p| (p.project.id, p.project.name.clone()))
+                .collect(),
+            choices: project_choices(catalog, &[]),
+        };
+    }
+
+    /// The Project grouping's sections: one per project, the pinned ones first, by name (then id,
+    /// so two projects with one name stay two sections), then No project, then the threads of
+    /// archived projects together, which have no section of their own. The loaded unpinned
+    /// threads, in the sort's order.
     fn project_sections(
         &self,
         row_view: &dyn Fn(&ChatListItem) -> ChatRowView,
     ) -> Vec<ChatSectionView> {
         let mut projects: Vec<(ProjectId, String, Vec<ChatRowView>)> = Vec::new();
         let mut loose: Vec<ChatRowView> = Vec::new();
+        let mut archived: Vec<ChatRowView> = Vec::new();
         for item in self.rows.iter().filter(|item| !item.chat.pinned) {
             let place = item.detail.place.as_ref();
             match place.and_then(|p| p.project_id.map(|id| (id, p))) {
+                Some((id, _)) if self.projects.archived.contains(&id) => {
+                    archived.push(row_view(item));
+                }
                 Some((id, place)) => {
                     let row = row_view(item);
                     match projects.iter_mut().find(|(known, _, _)| *known == id) {
@@ -4771,9 +4825,11 @@ impl ChatListScreen {
                 None => loose.push(row_view(item)),
             }
         }
+        let unpinned = |id: &ProjectId| !self.projects.pinned.contains(id);
         projects.sort_by(|a, b| {
-            a.1.to_lowercase()
-                .cmp(&b.1.to_lowercase())
+            unpinned(&a.0)
+                .cmp(&unpinned(&b.0))
+                .then_with(|| a.1.to_lowercase().cmp(&b.1.to_lowercase()))
                 .then_with(|| a.0.to_string().cmp(&b.0.to_string()))
         });
         let mut sections: Vec<ChatSectionView> = projects
@@ -4782,12 +4838,20 @@ impl ChatListScreen {
                 let mut section = ChatSectionView::new(ChatSectionKind::Project, name, rows);
                 section.project_id = Some(id.to_string());
                 section.collapsed = self.collapsed_projects.contains(&id);
+                section.pinned = self.projects.pinned.contains(&id);
                 section
             })
             .collect();
         if !loose.is_empty() {
             let kind = ChatSectionKind::NoProject;
             sections.push(ChatSectionView::new(kind, kind.title().to_owned(), loose));
+        }
+        if !archived.is_empty() {
+            sections.push(ChatSectionView::new(
+                ChatSectionKind::NoProject,
+                ARCHIVED_PROJECTS_TITLE.to_owned(),
+                archived,
+            ));
         }
         sections
     }
@@ -6721,6 +6785,93 @@ pub(crate) mod tests {
         assert_eq!(ids.len(), 3);
         assert_eq!(ids.iter().collect::<HashSet<_>>().len(), 3);
         assert_eq!(view.sections[1].rows[0].title, "one");
+    }
+
+    #[test]
+    fn a_pinned_projects_section_leads_and_archived_projects_share_the_last() {
+        let mut screen = screen();
+        let summary = |name: &str, pinned: bool, archived: bool| {
+            let id = ProjectId::new_v7();
+            ot_client::ProjectSummary {
+                project: Project {
+                    id,
+                    name: name.to_owned(),
+                    description: None,
+                    abbreviation: None,
+                    color: ot_client::domain::project_color_for(name),
+                    avatar_version: None,
+                    title_style: None,
+                    commit_instructions: None,
+                    created_at: UnixMillis(1),
+                    updated_at: UnixMillis(1),
+                    pinned_at: pinned.then_some(UnixMillis(2)),
+                    archived_at: archived.then_some(UnixMillis(2)),
+                },
+                repository_ids: Vec::new(),
+                plan_count: 0,
+                activity: ot_client::PlanActivity::default(),
+            }
+        };
+        let projects = vec![
+            summary("Apex", false, false),
+            summary("Old", false, true),
+            summary("Zed", true, false),
+        ];
+        let id = |n: usize| projects[n].project.id;
+        load(
+            &mut screen,
+            vec![
+                in_project("one", NOW - 1000, Some((id(0), "Apex"))),
+                in_project("two", NOW - 2000, Some((id(1), "Old"))),
+                in_project("three", NOW - 3000, Some((id(2), "Zed"))),
+                in_project("loose", NOW - 4000, None),
+            ],
+            None,
+        );
+        let old = id(1);
+        let mut catalog = Catalog::default();
+        catalog.update(crate::catalog::Event::Loaded {
+            projects,
+            repositories: Vec::new(),
+        });
+        screen.set_catalog(&catalog);
+        screen.update(Event::GroupingChanged(ChatGrouping::Project));
+        let view = screen.view(None);
+        let sections: Vec<(&str, bool, &str)> = view
+            .sections
+            .iter()
+            .filter(|s| !s.rows.is_empty())
+            .map(|s| (s.title.as_str(), s.pinned, s.rows[0].title.as_str()))
+            .collect();
+        assert_eq!(
+            sections,
+            [
+                ("Zed", true, "three"),
+                ("Apex", false, "one"),
+                ("No project", false, "loose"),
+                ("In archived projects", false, "two"),
+            ]
+        );
+        // The archived project's thread still names it, and only the filter's choices drop it.
+        assert_eq!(
+            view.sections
+                .iter()
+                .flat_map(|s| &s.rows)
+                .find(|r| r.title == "two")
+                .and_then(|r| r.project.as_deref()),
+            Some("Old")
+        );
+        let choices: Vec<&str> = view
+            .project_choices
+            .iter()
+            .map(|c| c.name.as_str())
+            .collect();
+        assert_eq!(choices, ["Zed", "Apex"]);
+        screen.update(Event::ProjectFilterChanged(Some(old)));
+        assert_eq!(
+            screen.view(None).project_filter_name.as_deref(),
+            Some("Old")
+        );
     }
 
     #[test]

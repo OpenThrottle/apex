@@ -2,8 +2,8 @@
 
 use ot_domain::{
     AgentSession, BrowserProfileId, Chat, ChatAccess, ChatEvent, ChatGoal, ChatId, ChatRule,
-    ChatSubject, ChatTurn, ChatTurnId, CheckoutId, CheckoutKind, GoalRequest, PlanId, RepositoryId,
-    RuleSpec, ScheduleId, ScheduleRunId, TokenUsage, UnixMillis,
+    ChatSubject, ChatTurn, ChatTurnId, CheckoutId, CheckoutKind, GoalRequest, PlanId,
+    PreparedWorktreeId, RepositoryId, RuleSpec, ScheduleId, ScheduleRunId, TokenUsage, UnixMillis,
 };
 use serde::{Deserialize, Serialize};
 
@@ -99,8 +99,9 @@ pub struct NewWorktree {
     /// branch of the remote, `origin/<branch>`, is fetched first too.
     #[serde(default)]
     pub base: Option<String>,
-    /// The new branch's name; absent is `chat/<first 8 characters of the chat id>`. A taken name
-    /// gets `-2`, `-3`... appended.
+    /// The new branch's name, used as it is. Absent is named by the repository's branch naming
+    /// setting, else `chat/<first 8 characters of the chat id>` (the branch prefix in place of
+    /// `chat/` once one is set). A taken name gets `-2`, `-3`... appended.
     #[serde(default)]
     pub branch: Option<String>,
     /// More repositories that get a worktree on the same branch, in one thread folder (OT plan
@@ -108,6 +109,19 @@ pub struct NewWorktree {
     /// of another in the set is covered by its parent and dropped.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub additional_repositories: Vec<ot_domain::WorktreeRepository>,
+    /// What `chat.worktree.prepare` answered for this same worktree. One that is not ready, is
+    /// gone or no longer matches is ignored, and the worktree is made as usual.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prepared: Option<PreparedWorktreeId>,
+}
+
+/// What `chat.worktree.prepare` answers.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorktreePrepared {
+    /// Send it as [`NewWorktree::prepared`]. None when nothing is prepared: the setting is off, a
+    /// repository has a `create` command of its own, or preparing it failed.
+    pub token: Option<PreparedWorktreeId>,
 }
 
 /// What "Allow on every run of <schedule>" offers on one pending permission request
@@ -282,7 +296,7 @@ pub enum DelegateTarget {
         /// The branch or ref to start from; absent is `origin/<default branch>`.
         #[serde(default)]
         base: Option<String>,
-        /// The new branch; absent is `chat/<first 8 characters of the child's id>`.
+        /// The new branch; absent is named as [`NewWorktree::branch`] is.
         #[serde(default)]
         branch: Option<String>,
     },

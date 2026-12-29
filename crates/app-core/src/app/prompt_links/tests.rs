@@ -646,6 +646,7 @@ fn sending_a_pr_draft_starts_the_thread_in_a_worktree_on_its_head_branch() {
             base: Some("refs/pull/15/head".to_owned()),
             branch: Some("fix/launch-crash".to_owned()),
             additional_repositories: Vec::new(),
+            prepared: None,
         })
     );
     assert_eq!(settings.targets, None, "the worktree is the target");
@@ -671,6 +672,7 @@ fn a_fork_pr_starts_on_the_forges_pull_ref_without_a_remote_of_its_own() {
             base: Some("refs/pull/11/head".to_owned()),
             branch: Some("pr-11".to_owned()),
             additional_repositories: Vec::new(),
+            prepared: None,
         })
     );
 }

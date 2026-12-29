@@ -91,6 +91,14 @@ pub enum Effect {
         repository_id: RepositoryId,
         write: RepositoryWrite,
     },
+    /// What the last pull of the repository's default branch did (`repository.pullStatus`).
+    LoadRepositoryPull {
+        repository_id: RepositoryId,
+    },
+    /// Pull it now (`repository.pullNow`).
+    PullRepositoryNow {
+        repository_id: RepositoryId,
+    },
     /// The skills on disk a run in the repository could load (`repository.skills`).
     LoadRepositorySkills {
         repository_id: RepositoryId,
@@ -835,14 +843,60 @@ pub enum Effect {
     UpdateDeviceHelper {
         place: crate::devices_settings::DeviceHelperPlace,
     },
-    /// Read Settings > Threads' `chat.autoResume` and `chat.continueAfterRestart` (global): answered as
-    /// `thread_settings::Event::Loaded`.
-    LoadThreadSettings,
-    /// Write one of the Threads switches (`chat.autoResume`, `chat.continueAfterRestart`; global),
-    /// then read it back as `LoadThreadSettings` does.
+    /// Read where a setting's value at a scope comes from (`settings.inspect`).
+    InspectSetting {
+        setting: ot_client::domain::ScopedSetting,
+        scope: SettingsScope,
+    },
+    /// Ask this app's own daemon which machines it is linked to and connect to each, for Settings'
+    /// environment choice. The driver's own.
+    ConnectSettingsEnvironments,
+    /// Perform `effect` against the linked machine `id`, not this app's own daemon; its answers
+    /// come back as `settings_environments::Event::Of`. The driver's own.
+    OnEnvironment {
+        id: String,
+        effect: Box<Effect>,
+    },
+    /// Read settings' values for all repositories, to compare the machines by.
+    LoadGlobalSettings {
+        settings: Vec<ot_client::domain::ScopedSetting>,
+    },
+    /// Set (`Some`) or clear (`None`) one setting for all repositories: "Apply to all".
+    WriteGlobalSetting {
+        setting: ot_client::domain::ScopedSetting,
+        value: Option<serde_json::Value>,
+    },
+    /// Clear a setting in every project and repository (`settings.clearOverrides`).
+    ClearSettingOverrides {
+        setting: ot_client::domain::ScopedSetting,
+    },
+    /// Read which agents each layer of a scope turns on or off, and the agents of the machine.
+    LoadAgentSwitches {
+        scope: SettingsScope,
+    },
+    /// Turn an agent on or off at a scope, or make it inherit (`None`).
+    WriteAgentSwitch {
+        scope: SettingsScope,
+        driver: String,
+        on: Option<bool>,
+    },
+    /// Clear every agent switch the scope stores.
+    ResetAgentSwitches {
+        scope: SettingsScope,
+    },
+    /// Read what Settings > Threads shows for a scope, and what the agents offer.
+    LoadThreadSettings {
+        scope: SettingsScope,
+    },
+    /// Override (`Some`) or clear (`None`) one setting of Settings > Threads at a scope.
     WriteThreadSetting {
+        scope: SettingsScope,
         key: ot_client::domain::SettingKey,
-        on: bool,
+        value: Option<serde_json::Value>,
+    },
+    /// Clear every setting of Settings > Threads the scope stores.
+    ResetThreadSettings {
+        scope: SettingsScope,
     },
     /// Read what Settings > Permissions shows for a scope.
     LoadPermissionSettings {
@@ -853,8 +907,9 @@ pub enum Effect {
         scope: SettingsScope,
         value: Option<serde_json::Value>,
     },
-    /// Read the default permission modes again for the composer (`chat.accessDefaults`).
-    LoadAccessDefaults,
+    /// Read the defaults of new threads again for the composer (`chat.accessDefaults`,
+    /// `chat.agentDefaults`).
+    LoadNewThreadDefaults,
     /// Read what Settings > Issues shows for a scope (`issues.status`).
     LoadIssueSettings {
         scope: SettingsScope,
@@ -878,6 +933,10 @@ pub enum Effect {
     },
     /// Read a chat's linked issues (`chat.issueLinks`).
     LoadChatIssueLinks {
+        chat_id: ChatId,
+    },
+    /// Read which recordings the retention setting removed (`chat.removedCaptures`).
+    LoadRemovedCaptures {
         chat_id: ChatId,
     },
     /// Link an issue to the chat on screen by URL or key (`chat.linkIssue`): a pasted issue URL.
@@ -936,6 +995,16 @@ pub enum Effect {
     LoadStorage,
     /// Reclaim space: prune, checkpoint and vacuum the database (`storage.reclaim`).
     ReclaimStorage,
+    /// What keeping logs or recordings for `days` would delete (`storage.retentionPreview`).
+    PreviewRetention {
+        kind: crate::storage::RetentionKind,
+        days: Option<u32>,
+    },
+    /// Keep them for `days`; otd deletes what is older at once.
+    SaveRetention {
+        kind: crate::storage::RetentionKind,
+        days: Option<u32>,
+    },
     /// "Update everything": read this daemon's agents and linked machines
     /// (`updates::Event::Planned`).
     PlanUpdateEverything,
@@ -1862,6 +1931,19 @@ pub enum Effect {
         token: u64,
         delay: Duration,
     },
+    /// Send `composer::Event::PrepareDebounceElapsed` after `delay`.
+    PrepareDebounce {
+        token: u64,
+        delay: Duration,
+    },
+    /// `chat.worktree.prepare` for the unsent message `draft`: make this worktree, or with none
+    /// delete the one it has. The first reports `composer::Event::WorktreePrepared`. On the linked
+    /// `environment`, as [`Self::SendChat`].
+    PrepareWorktree {
+        draft: String,
+        worktree: Option<ot_client::NewWorktree>,
+        environment: Option<String>,
+    },
     /// Read a composer's saved draft (`composer.draft.get`), its images into the image cache:
     /// reports `composer::Event::DraftLoaded`. Performed in order with [`Effect::SaveDraft`].
     LoadDraft {
@@ -2606,6 +2688,7 @@ impl Effect {
     pub(crate) fn chat_id(&self) -> Option<ChatId> {
         match self {
             Self::LoadChatIssueLinks { chat_id, .. } => Some(*chat_id),
+            Self::LoadRemovedCaptures { chat_id, .. } => Some(*chat_id),
             Self::LinkChatIssue { chat_id, .. } => Some(*chat_id),
             Self::UnlinkChatIssue { chat_id, .. } => Some(*chat_id),
             Self::LinkIssueToChat { chat_id, .. } => Some(*chat_id),

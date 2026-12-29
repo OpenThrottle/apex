@@ -43,7 +43,7 @@ pub async fn commit(
         return Err(GitError::EmptyCommitMessage);
     }
     if request.all {
-        git.run(dir, &["add", "-A"], cancel).await?;
+        crate::sparse::stage_all(git, dir, &[], &[], cancel).await?;
     }
     // Exit 1 means something is staged; 0 means nothing is.
     let staged = git

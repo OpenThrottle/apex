@@ -18,6 +18,11 @@
 //! nothing queued the keys pass through. In the composer Cmd+Enter does what Enter does not while
 //! a turn runs (queue or steer, Settings > Composer).
 //!
+//! Shift+Cmd+P pins a project, or unpins it (plan 01a2bf4f): the selected one in the commander, the
+//! highlighted one in an open project picker, else the row of the Projects list with the keyboard
+//! or the pointer on it. An element says which project it is with `data-project`; with none to pin
+//! the key passes through, so an action can still have the chord.
+//!
 //! E (no modifier) opens or folds every activity group in the thread; it stays out of text fields,
 //! the terminal, permission and question cards and the chat list.
 //!
@@ -102,6 +107,25 @@ const activeFindScope = () => {
   if (focused) return focused;
   const idle = !active || active === document.body || active === document.documentElement;
   return idle && pressedScope && pressedScope.isConnected ? pressedScope : null;
+};
+// The project Cmd+Shift+P pins. An open commander or popover has the keyboard, so nothing behind it
+// is looked at.
+const projectToPin = () => {
+  if (document.querySelector('.cmd-panel')) return document.querySelector('.cmd-row.selected[data-project]');
+  if (document.querySelector('.popover-list')) return document.querySelector('.popover-row.highlighted[data-project]');
+  if (document.querySelector('.modal-overlay')) return null;
+  const active = document.activeElement;
+  const focused = active && active.closest && active.closest('.pg-row[data-project]');
+  return focused || document.querySelector('.pg-row[data-project]:hover');
+};
+// A pinned row moves to another group, which draws it anew: give the new row the focus.
+const keepFocusOn = (row, id, tries = 40) => {
+  if (row.isConnected) {
+    if (tries > 0) setTimeout(() => keepFocusOn(row, id, tries - 1), 50);
+    return;
+  }
+  const moved = document.querySelector(`.pg-row[data-project='${id}']`);
+  if (moved && document.activeElement === document.body) moved.focus();
 };
 window.addEventListener('keydown', (event) => {
   const cmd = mac ? event.metaKey : (event.ctrlKey && !event.metaKey);
@@ -203,6 +227,17 @@ window.addEventListener('keydown', (event) => {
       if (!event.repeat) button.click();
     }
     return;
+  }
+  // Cmd+Shift+P pins the highlighted project: in the commander, in a picker, else in the list.
+  if (cmd && !ctrl && !event.altKey && event.shiftKey && event.code === 'KeyP' && !within('.term-host')) {
+    const row = projectToPin();
+    if (row) {
+      const id = row.getAttribute('data-project');
+      if (event.repeat) event.preventDefault();
+      else claim(event, 'pin-project:' + id);
+      if (!event.repeat && row === document.activeElement) keepFocusOn(row, id);
+      return;
+    }
   }
   // Cmd+Shift+C picks an element of the Browser pane's page while the keyboard is in the pane,
   // as a browser's inspector does (plan 01a27bad).
@@ -627,6 +662,10 @@ pub(crate) fn ShortcutKeys(chords: Vec<String>) -> Element {
                         .and_then(|digit| digit.parse::<u32>().ok())
                     {
                         select_window_tab_at(position);
+                    } else if let Some(project_id) = key.strip_prefix("pin-project:") {
+                        send_outside(Intent::ToggleProjectPin {
+                            project_id: project_id.to_owned(),
+                        });
                     } else if let Some(chord) = key.strip_prefix("chord:") {
                         send_outside(Intent::RunActionShortcut {
                             chord: chord.to_owned(),

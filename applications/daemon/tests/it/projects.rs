@@ -129,7 +129,7 @@ async fn projects_are_created_updated_linked_listed_and_deleted() -> anyhow::Res
         .await?;
     assert_eq!(none.page.items.len(), 1);
     assert_eq!(none.page.items[0].plan.id, outside.id);
-    assert_eq!(client.project_list().await?[0].plan_count, 1);
+    assert_eq!(client.project_list(Some(true)).await?[0].plan_count, 1);
 
     // plan.update moves a plan between projects, and a repository must belong to its project.
     let moved = client

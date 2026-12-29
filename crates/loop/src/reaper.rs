@@ -17,12 +17,17 @@
 //! Build output is the one thing freed without removing a worktree: see
 //! [`Reaper::free_build_output`], which runs in the same pass whatever the three policies say.
 //!
+//! A worktree a policy picked and only local changes kept is slimmed ([`slim`]): the folders that
+//! can be installed or built again go, everything else stays.
+//!
 //! A loop slot's warm worktree is kept (see [`Reaper::kept_slots`]): the runner takes it over for
 //! the next plan, so removing it would throw away the `target/` it exists to keep.
 //!
 //! Everything external is a typed argv: `git` through [`Git`], the forge through [`Forge`].
 //! Nothing is ever forced: `git worktree remove` runs without `--force`, so git itself declines a
 //! worktree with changes the status check missed (a locked one, one with submodules).
+
+mod slim;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -31,8 +36,8 @@ use std::time::{Duration, Instant};
 
 use ot_jobs::{Handler, HandlerError, Job};
 use ot_store::domain::{
-    Checkout, CheckoutId, CheckoutKind, Repository, RepositoryId, TaskId, UnixMillis,
-    WorktreeCommandKind, WorktreeSettings, is_commit_sha,
+    Checkout, CheckoutId, CheckoutKind, Repository, RepositoryId, SettingsScope, TaskId,
+    UnixMillis, WorktreeCommandKind, WorktreeSettings, is_commit_sha,
 };
 use ot_store::{
     CheckoutUsage, CleanupAction, CleanupPolicy, Store, StoreError, WorktreeCleanupEntry,
@@ -65,6 +70,8 @@ pub struct ReaperConfig {
     /// or chats" policy treats that as "its plan was deleted", not "its run has not linked it
     /// yet". The runner registers a worktree a moment before it links the run to it.
     pub unreferenced_grace: Duration,
+    /// Where the checkouts new worktrees are cloned from live (the `fast_clone` setting).
+    pub worktree_caches: Option<PathBuf>,
 }
 
 impl ReaperConfig {
@@ -74,6 +81,7 @@ impl ReaperConfig {
             worktree_defaults,
             remote: "origin".to_owned(),
             unreferenced_grace: Duration::from_secs(60 * 60),
+            worktree_caches: None,
         }
     }
 }
@@ -163,26 +171,33 @@ impl Reaper {
         }
     }
 
-    /// Apply the policies to `scope` (one repository, or every repository when `None`), each with
+    /// Apply the policies to `scope` (one repository, those that follow a project, or every
+    /// repository), each with
     /// its effective settings. `now` is the clock the ages are measured against.
     ///
     /// Returns one entry per worktree a policy picked. In [`ReapMode::Apply`] each is recorded as
     /// an event too; in [`ReapMode::Preview`] nothing is written or removed.
     pub async fn reap(
         &self,
-        scope: Option<RepositoryId>,
+        scope: SettingsScope,
         mode: ReapMode,
         now: UnixMillis,
         cancel: &CancellationToken,
     ) -> Result<Vec<WorktreeCleanupEntry>, ReapError> {
         let repositories = match scope {
-            Some(id) => vec![
+            SettingsScope::Repository(id) => vec![
                 self.store
                     .get_repository(id)
                     .await?
                     .ok_or(StoreError::NotFound("repository"))?,
             ],
-            None => self.store.list_repositories(true).await?,
+            SettingsScope::Project(id) => {
+                let following = self.store.repositories_following(id).await?;
+                let mut all = self.store.list_repositories(true).await?;
+                all.retain(|repository| following.contains(&repository.id));
+                all
+            }
+            SettingsScope::Global => self.store.list_repositories(true).await?,
         };
         let mut entries = Vec::new();
         // A thread's worktrees are one unit: the first one a policy picks decides for all of them,
@@ -194,7 +209,47 @@ impl Reaper {
                     .await?,
             );
         }
+        if scope == SettingsScope::Global && mode == ReapMode::Apply {
+            self.remove_unused_caches(&repositories, now, cancel)
+                .await?;
+        }
         Ok(entries)
+    }
+
+    /// Remove the clone caches of repositories that are gone and those no worktree was made from
+    /// for [`ot_git::WORKTREE_CACHE_UNUSED`]. Like build output they are always regenerable, so
+    /// this has no setting; they are not worktrees, so it is logged and not recorded as a decision.
+    async fn remove_unused_caches(
+        &self,
+        repositories: &[Repository],
+        now: UnixMillis,
+        cancel: &CancellationToken,
+    ) -> Result<(), ReapError> {
+        let Some(root) = &self.config.worktree_caches else {
+            return Ok(());
+        };
+        let known: HashSet<RepositoryId> = repositories.iter().map(|r| r.id).collect();
+        let at = std::time::UNIX_EPOCH + Duration::from_millis(now.0.try_into().unwrap_or(0));
+        for (id, _) in ot_git::unused_worktree_caches(root, &known, at) {
+            // A worktree being made holds the lock while it uses the cache.
+            let _locked = match self.primary(id).await? {
+                Some(primary) => Some(ot_git::lock_repository(&primary, cancel).await?),
+                None => None,
+            };
+            let unused = ot_git::unused_worktree_caches(root, &known, at);
+            let Some((_, doomed)) = unused.into_iter().find(|(unused, _)| *unused == id) else {
+                continue;
+            };
+            let path = doomed.display().to_string();
+            match tokio::task::spawn_blocking(move || std::fs::remove_dir_all(doomed)).await {
+                Ok(Ok(())) => tracing::info!(path, "removed an unused worktree clone cache"),
+                Ok(Err(err)) => {
+                    tracing::warn!(path, %err, "could not remove an unused worktree clone cache");
+                }
+                Err(err) => return Err(StoreError::Invalid(err.to_string()).into()),
+            }
+        }
+        Ok(())
     }
 
     async fn reap_repository(
@@ -238,14 +293,16 @@ impl Reaper {
             else {
                 continue;
             };
-            let entry = self
+            let decided = self
                 .remove_checkout(checkout.id, pick, mode, now, cancel)
                 .await?;
-            handled.extend(entry.thread_checkout_ids.iter().copied());
-            entries.push(entry);
+            for entry in decided {
+                handled.extend(entry.thread_checkout_ids.iter().copied());
+                entries.push(entry);
+            }
         }
-        // Whatever a policy decided about a worktree (removed, would remove, refused) stands for
-        // it: its build output is not looked at separately.
+        // Whatever a policy decided about a worktree (removed, would remove, refused, slimmed)
+        // stands for it: its build output is not looked at separately.
         let decided: HashSet<CheckoutId> = entries
             .iter()
             .flat_map(|e| {
@@ -328,6 +385,7 @@ impl Reaper {
             action,
             reason,
             thread_checkout_ids: Vec::new(),
+            freed: Vec::new(),
         };
         let seen = "its latest run completed and nothing uses it";
         let result = if mode == ReapMode::Preview || settings.dry_run {
@@ -550,6 +608,9 @@ impl Reaper {
     /// or found here when the caller has none.
     ///
     /// A folder already gone is just deregistered and pruned.
+    ///
+    /// Returns the decision and, when only local changes refused the removal and something could
+    /// be freed all the same ([`Self::slim`]), a second entry that says what.
     pub async fn remove_checkout(
         &self,
         id: CheckoutId,
@@ -557,7 +618,7 @@ impl Reaper {
         mode: ReapMode,
         now: UnixMillis,
         cancel: &CancellationToken,
-    ) -> Result<WorktreeCleanupEntry, ReapError> {
+    ) -> Result<Vec<WorktreeCleanupEntry>, ReapError> {
         let checkout = self
             .store
             .get_checkout(id)
@@ -626,29 +687,62 @@ impl Reaper {
             } else {
                 Vec::new()
             },
+            freed: Vec::new(),
         };
         let outcome = self
             .decide(&settings, &members, &picks, mode, now, cancel)
             .await?;
-        let result = match outcome {
-            Outcome::Refused(why) => {
+        let mut slimmed = slim::Slimmed::default();
+        let mut dry = false;
+        let decision = match outcome {
+            Outcome::Refused(refusal) => {
+                if refusal.local_changes {
+                    dry = mode == ReapMode::Preview || self.is_dry(&settings, &members).await?;
+                    slimmed = self.slim(&members, dry, now, cancel).await?;
+                }
+                let mut why = refusal.why;
+                for failure in &slimmed.failures {
+                    why.push_str("; ");
+                    why.push_str(failure);
+                }
                 entry(CleanupAction::Refused, format!("{reason}; refused: {why}"))
             }
-            Outcome::WouldRemove => entry(CleanupAction::WouldRemove, reason),
+            Outcome::WouldRemove => entry(CleanupAction::WouldRemove, reason.clone()),
             Outcome::Removed(note) => entry(CleanupAction::Removed, format!("{reason}; {note}")),
         };
-        if mode == ReapMode::Apply {
-            self.store.record_worktree_decision(&result, now).await?;
+        let freed = slimmed.entry(&decision, &reason, dry);
+        let mut results = vec![decision];
+        results.extend(freed);
+        for result in &results {
+            if mode == ReapMode::Apply {
+                self.store.record_worktree_decision(result, now).await?;
+            }
+            tracing::info!(
+                checkout_id = %result.checkout_id,
+                path = %result.path,
+                policy = result.policy.as_str(),
+                action = ?result.action,
+                reason = %result.reason,
+                "worktree cleanup decision"
+            );
         }
-        tracing::info!(
-            checkout_id = %result.checkout_id,
-            path = %result.path,
-            policy = result.policy.as_str(),
-            action = ?result.action,
-            reason = %result.reason,
-            "worktree cleanup decision"
-        );
-        Ok(result)
+        match slimmed.stopped {
+            Some(err) => Err(err),
+            None => Ok(results),
+        }
+    }
+
+    /// Whether the dry run of any of `members`' repositories is on; `settings` is one's.
+    async fn is_dry(
+        &self,
+        settings: &WorktreeSettings,
+        members: &[(Checkout, Repository)],
+    ) -> Result<bool, ReapError> {
+        let mut dry = settings.dry_run;
+        for (_, repository) in members {
+            dry |= self.settings(repository.id).await?.dry_run;
+        }
+        Ok(dry)
     }
 
     /// Whether `member`'s own repository's policies pick it, as they would in a pass of its own.
@@ -705,31 +799,33 @@ impl Reaper {
         checkout: &Checkout,
         now: UnixMillis,
         cancel: &CancellationToken,
-    ) -> Result<Result<Guarded, String>, ReapError> {
+    ) -> Result<Result<Guarded, Refusal>, ReapError> {
         match checkout.kind {
             CheckoutKind::Worktree => {}
             CheckoutKind::Primary => {
-                return Ok(Err("a primary checkout is never removed".to_owned()));
+                return Ok(Err(Refusal::new("a primary checkout is never removed")));
             }
-            CheckoutKind::Clone => return Ok(Err("a clone is never removed".to_owned())),
+            CheckoutKind::Clone => return Ok(Err(Refusal::new("a clone is never removed"))),
         }
         if !checkout.managed {
-            return Ok(Err("the daemon did not create this worktree".to_owned()));
+            return Ok(Err(Refusal::new("the daemon did not create this worktree")));
         }
         let usage = self
             .store
             .checkout_usage(checkout.id, now.plus_millis(-CHAT_UNDO_MILLIS))
             .await?;
         if usage.open_plan_runs > 0 {
-            return Ok(Err("a plan run that has not settled is using it".to_owned()));
+            return Ok(Err(Refusal::new(
+                "a plan run that has not settled is using it",
+            )));
         }
         if usage.active_turns > 0 {
-            return Ok(Err(
-                "a chat turn is running or queued in a chat that uses it".to_owned(),
-            ));
+            return Ok(Err(Refusal::new(
+                "a chat turn is running or queued in a chat that uses it",
+            )));
         }
         if usage.open_command_runs > 0 {
-            return Ok(Err("a scheduled command is running in it".to_owned()));
+            return Ok(Err(Refusal::new("a scheduled command is running in it")));
         }
         let folder = PathBuf::from(&checkout.path);
         let folder_exists = folder.is_dir();
@@ -738,9 +834,9 @@ impl Reaper {
         }
         let primary = self.primary(checkout.repository_id).await?;
         if folder_exists && primary.is_none() {
-            return Ok(Err(
-                "the repository has no primary checkout to remove it from".to_owned(),
-            ));
+            return Ok(Err(Refusal::new(
+                "the repository has no primary checkout to remove it from",
+            )));
         }
         Ok(Ok(Guarded {
             folder_exists,
@@ -776,11 +872,7 @@ impl Reaper {
             Ok(guarded) => guarded,
             Err(why) => return Ok(Outcome::Refused(why)),
         };
-        let mut dry = settings.dry_run;
-        for (_, member_repository) in members {
-            dry |= self.settings(member_repository.id).await?.dry_run;
-        }
-        if mode == ReapMode::Preview || dry {
+        if mode == ReapMode::Preview || self.is_dry(settings, members).await? {
             return Ok(Outcome::WouldRemove);
         }
 
@@ -790,7 +882,12 @@ impl Reaper {
         for ((member, member_repository), found) in members.iter().zip(&guarded) {
             match self.tear_down_member(member, found, cancel).await? {
                 Ok(ran) => torn_down |= ran,
-                Err(why) => return Ok(Outcome::Refused(named(why, member_repository))),
+                Err(why) => {
+                    return Ok(Outcome::Refused(Refusal::new(named(
+                        why,
+                        member_repository,
+                    ))));
+                }
             }
         }
         // Anything may have happened while they ran, new commits included: look again, and
@@ -801,7 +898,8 @@ impl Reaper {
                 .await?
             {
                 Ok(guarded) => guarded,
-                Err(why) => return Ok(Outcome::Refused(why)),
+                // The next pass meets the same changes before any teardown, and slims it then.
+                Err(refusal) => return Ok(Outcome::Refused(Refusal::new(refusal.why))),
             };
         }
 
@@ -832,7 +930,12 @@ impl Reaper {
                 } else {
                     note
                 }),
-                Err(why) => return Ok(Outcome::Refused(named(why, member_repository))),
+                Err(why) => {
+                    return Ok(Outcome::Refused(Refusal::new(named(
+                        why,
+                        member_repository,
+                    ))));
+                }
             }
         }
         // Its worktrees are gone; the thread folder goes too when nothing else is in it.
@@ -852,7 +955,7 @@ impl Reaper {
         proven: bool,
         now: UnixMillis,
         cancel: &CancellationToken,
-    ) -> Result<Result<Vec<Guarded>, String>, ReapError> {
+    ) -> Result<Result<Vec<Guarded>, Refusal>, ReapError> {
         let named = |why: String, repository: &Repository| {
             if members.len() > 1 {
                 format!("{}: {why}", repository.name)
@@ -864,7 +967,12 @@ impl Reaper {
         for ((member, member_repository), policy) in members.iter().zip(policies) {
             match self.guard(member, now, cancel).await? {
                 Ok(found) => guarded.push(found),
-                Err(why) => return Ok(Err(named(why, member_repository))),
+                Err(refusal) => {
+                    return Ok(Err(Refusal {
+                        why: named(refusal.why, member_repository),
+                        ..refusal
+                    }));
+                }
             }
             if *policy == CleanupPolicy::Merged
                 && !proven
@@ -874,10 +982,10 @@ impl Reaper {
                     .await?
                     .is_none()
             {
-                return Ok(Err(named(
+                return Ok(Err(Refusal::new(named(
                     format!("{branch} is not merged"),
                     member_repository,
-                )));
+                ))));
             }
         }
         Ok(Ok(guarded))
@@ -950,9 +1058,9 @@ impl Reaper {
             None => None,
         };
         if let Some(now) = recheck
-            && let Err(why) = self.guard(checkout, now, cancel).await?
+            && let Err(refusal) = self.guard(checkout, now, cancel).await?
         {
-            return Ok(Err(why));
+            return Ok(Err(refusal.why));
         }
         if *folder_exists && let Some(primary) = primary {
             // The repository's own approved `remove` command runs in place of git when it has
@@ -1143,19 +1251,28 @@ impl Reaper {
         &self,
         folder: &Path,
         cancel: &CancellationToken,
-    ) -> Result<Option<String>, ReapError> {
+    ) -> Result<Option<Refusal>, ReapError> {
         let ignored = worktree::managed_ignored(&self.git, folder, cancel).await;
         let ignored = match ignored {
             Ok(ignored) => ignored,
             Err(GitError::Cancelled) => return Err(ReapError::Cancelled),
-            Err(err) => return Ok(Some(format!("could not read its git status: {err}"))),
+            Err(err) => {
+                return Ok(Some(Refusal::new(format!(
+                    "could not read its git status: {err}"
+                ))));
+            }
         };
         let exclude = ignored.excludes();
         match is_dirty(&self.git, folder, &exclude, cancel).await {
             Ok(false) => Ok(None),
-            Ok(true) => Ok(Some("it has uncommitted changes".to_owned())),
+            Ok(true) => Ok(Some(Refusal {
+                why: "it has uncommitted changes".to_owned(),
+                local_changes: true,
+            })),
             Err(GitError::Cancelled) => Err(ReapError::Cancelled),
-            Err(err) => Ok(Some(format!("could not read its git status: {err}"))),
+            Err(err) => Ok(Some(Refusal::new(format!(
+                "could not read its git status: {err}"
+            )))),
         }
     }
 
@@ -1356,14 +1473,14 @@ async fn measure(dir: &Path) -> (u64, bool) {
     .unwrap_or((0, false))
 }
 
-/// "28.1 GB", or "at least 4.0 GB" when the walk stopped early.
+/// Counted in 1024s, as the app's own sizes are. "28.1 GB", or "at least 4.0 GB" when the walk stopped early.
 fn describe_size(bytes: u64, complete: bool) -> String {
     const UNITS: [&str; 4] = ["B", "KB", "MB", "GB"];
     #[allow(clippy::cast_precision_loss)]
     let mut value = bytes as f64;
     let mut unit = 0;
-    while value >= 1000.0 && unit + 1 < UNITS.len() {
-        value /= 1000.0;
+    while value >= 1024.0 && unit + 1 < UNITS.len() {
+        value /= 1024.0;
         unit += 1;
     }
     let text = if unit == 0 {
@@ -1384,9 +1501,25 @@ struct Guarded {
     primary: Option<PathBuf>,
 }
 
+/// Why a worktree is kept.
+struct Refusal {
+    why: String,
+    /// It has uncommitted changes, and no guard before that one objected.
+    local_changes: bool,
+}
+
+impl Refusal {
+    fn new(why: impl Into<String>) -> Self {
+        Self {
+            why: why.into(),
+            local_changes: false,
+        }
+    }
+}
+
 /// What the guards and git decided.
 enum Outcome {
-    Refused(String),
+    Refused(Refusal),
     WouldRemove,
     /// Removed and deregistered; what became of the branch.
     Removed(String),
@@ -1401,7 +1534,12 @@ impl Handler for Reaper {
             )));
         }
         match self
-            .reap(None, ReapMode::Apply, UnixMillis::now(), &cancel)
+            .reap(
+                SettingsScope::Global,
+                ReapMode::Apply,
+                UnixMillis::now(),
+                &cancel,
+            )
             .await
         {
             Ok(entries) => {

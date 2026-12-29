@@ -479,7 +479,7 @@ async fn a_remote_desktop_pairs_from_a_payload_then_connects_from_its_credential
 }
 
 #[tokio::test]
-async fn a_phone_can_read_settings_but_not_change_them() -> anyhow::Result<()> {
+async fn a_phone_can_read_settings_but_not_change_what_runs_here() -> anyhow::Result<()> {
     use ot_client::domain::{SettingKey, SettingsScope};
     use serde_json::json;
 
@@ -488,15 +488,16 @@ async fn a_phone_can_read_settings_but_not_change_them() -> anyhow::Result<()> {
     let local = otd.unix().await?;
     let up = local.phone_access_set(on("127.0.0.1:0")).await?;
     let (_, phone) = phone(&local, &up).await?;
-    let key = SettingKey::SourceControlRemote;
+    // The scoped pages' keys are open to an admin device (`pairing.rs`); this one is not.
+    let key = SettingKey::TerminalShell;
 
     assert!(!phone.settings_get(SettingsScope::Global, key).await?.is_set);
     let set = phone
-        .settings_set(SettingsScope::Global, key, json!("evil"))
+        .settings_set(SettingsScope::Global, key, json!("/bin/evil"))
         .await;
     assert!(is_code(&set, codes::FORBIDDEN), "{set:?}");
     local
-        .settings_set(SettingsScope::Global, key, json!("fork"))
+        .settings_set(SettingsScope::Global, key, json!("/bin/sh"))
         .await?;
     let clear = phone.settings_clear(SettingsScope::Global, key).await;
     assert!(is_code(&clear, codes::FORBIDDEN), "{clear:?}");

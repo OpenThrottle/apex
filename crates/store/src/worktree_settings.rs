@@ -2,12 +2,13 @@
 
 use ot_api::domain::{
     BranchNaming, InactiveDays, RepositoryId, ResolvedWorktreeSettings, SettingsScope, Submodules,
-    UnixMillis, WorktreeOverrides, WorktreeSettings, WorktreeSettingsPatch,
-    resolve_worktree_settings,
+    UnixMillis, WorktreeLayers, WorktreeOverrides, WorktreeSettingField, WorktreeSettings,
+    WorktreeSettingsPatch, resolve_worktree_settings,
 };
 use sqlx::SqliteConnection;
 
 use crate::events::{Change, record_change};
+use crate::settings::{ensure_scope, layers_of};
 use crate::{Store, StoreError};
 
 /// A `worktree_settings` row as SQLite returns it.
@@ -15,8 +16,12 @@ struct SettingsRow {
     location: Option<String>,
     start_from_remote: Option<bool>,
     submodules: Option<String>,
+    sparse_patterns_path: Option<String>,
+    fast_clone: Option<bool>,
+    prepare_while_typing: Option<bool>,
     branch_naming: Option<String>,
     branch_prefix: Option<String>,
+    branch_instructions: Option<String>,
     delete_with_deleted: Option<bool>,
     delete_merged: Option<bool>,
     inactive_days: Option<i64>,
@@ -38,6 +43,9 @@ impl TryFrom<SettingsRow> for WorktreeOverrides {
                         .ok_or_else(|| StoreError::corrupt(format!("submodules {text:?}")))
                 })
                 .transpose()?,
+            sparse_patterns_path: row.sparse_patterns_path,
+            fast_clone: row.fast_clone,
+            prepare_while_typing: row.prepare_while_typing,
             branch_naming: row
                 .branch_naming
                 .map(|text| {
@@ -46,6 +54,7 @@ impl TryFrom<SettingsRow> for WorktreeOverrides {
                 })
                 .transpose()?,
             branch_prefix: row.branch_prefix,
+            branch_instructions: row.branch_instructions,
             delete_with_deleted: row.delete_with_deleted,
             delete_merged: row.delete_merged,
             inactive_days: row
@@ -63,29 +72,13 @@ impl TryFrom<SettingsRow> for WorktreeOverrides {
     }
 }
 
-fn scope_key(scope: SettingsScope) -> Option<String> {
+/// A scope as its row's `(repository_id, project_id)`; both NULL is the global row.
+fn scope_ids(scope: SettingsScope) -> (Option<String>, Option<String>) {
     match scope {
-        SettingsScope::Global => None,
-        SettingsScope::Repository(id) => Some(id.to_string()),
+        SettingsScope::Global => (None, None),
+        SettingsScope::Project(id) => (None, Some(id.to_string())),
+        SettingsScope::Repository(id) => (Some(id.to_string()), None),
     }
-}
-
-async fn ensure_repository(
-    conn: &mut SqliteConnection,
-    scope: SettingsScope,
-) -> Result<(), StoreError> {
-    if let Some(id) = scope_key(scope) {
-        let found = sqlx::query_scalar!(
-            r#"SELECT count(*) AS "n!: i64" FROM repositories WHERE id = ?1"#,
-            id
-        )
-        .fetch_one(conn)
-        .await?;
-        if found == 0 {
-            return Err(StoreError::NotFound("repository"));
-        }
-    }
-    Ok(())
 }
 
 /// A scope's stored overrides; every field `None` when it has no row.
@@ -93,17 +86,20 @@ async fn overrides_in(
     conn: &mut SqliteConnection,
     scope: SettingsScope,
 ) -> Result<WorktreeOverrides, StoreError> {
-    let key = scope_key(scope);
+    let (repository, project) = scope_ids(scope);
     sqlx::query_as!(
         SettingsRow,
         r#"SELECT location, start_from_remote AS "start_from_remote: bool", submodules,
-                  branch_naming, branch_prefix,
+                  sparse_patterns_path, fast_clone AS "fast_clone: bool",
+                  prepare_while_typing AS "prepare_while_typing: bool",
+                  branch_naming, branch_prefix, branch_instructions,
                   delete_with_deleted AS "delete_with_deleted: bool",
                   delete_merged AS "delete_merged: bool", inactive_days,
                   delete_merged_branches AS "delete_merged_branches: bool",
                   dry_run AS "dry_run: bool"
-           FROM worktree_settings WHERE repository_id IS ?1"#,
-        key,
+           FROM worktree_settings WHERE repository_id IS ?1 AND project_id IS ?2"#,
+        repository,
+        project,
     )
     .fetch_optional(conn)
     .await?
@@ -112,10 +108,117 @@ async fn overrides_in(
     .map(Option::unwrap_or_default)
 }
 
+/// Write a scope's whole row, made when missing.
+async fn write_overrides(
+    conn: &mut SqliteConnection,
+    scope: SettingsScope,
+    row: &WorktreeOverrides,
+    now: UnixMillis,
+) -> Result<(), StoreError> {
+    let (repository, project) = scope_ids(scope);
+    let submodules = row.submodules.map(Submodules::as_str);
+    let branch_naming = row.branch_naming.map(BranchNaming::as_str);
+    let inactive_days = row.inactive_days.map(|days| match days {
+        InactiveDays::Off => 0,
+        InactiveDays::Days(days) => i64::from(days),
+    });
+    let updated = sqlx::query!(
+        "UPDATE worktree_settings SET
+             location = ?2, start_from_remote = ?3, submodules = ?4, branch_naming = ?5,
+             branch_prefix = ?6, delete_with_deleted = ?7, delete_merged = ?8,
+             inactive_days = ?9, delete_merged_branches = ?10, dry_run = ?11, updated_at = ?12,
+             branch_instructions = ?14, sparse_patterns_path = ?15, fast_clone = ?16,
+             prepare_while_typing = ?17
+         WHERE repository_id IS ?1 AND project_id IS ?13",
+        repository,
+        row.location,
+        row.start_from_remote,
+        submodules,
+        branch_naming,
+        row.branch_prefix,
+        row.delete_with_deleted,
+        row.delete_merged,
+        inactive_days,
+        row.delete_merged_branches,
+        row.dry_run,
+        now.0,
+        project,
+        row.branch_instructions,
+        row.sparse_patterns_path,
+        row.fast_clone,
+        row.prepare_while_typing,
+    )
+    .execute(&mut *conn)
+    .await?;
+    if updated.rows_affected() == 0 {
+        sqlx::query!(
+            "INSERT INTO worktree_settings
+                 (repository_id, location, start_from_remote, submodules, branch_naming,
+                  branch_prefix, delete_with_deleted, delete_merged, inactive_days,
+                  delete_merged_branches, dry_run, updated_at, project_id, branch_instructions,
+                  sparse_patterns_path, fast_clone, prepare_while_typing)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16,
+                     ?17)",
+            repository,
+            row.location,
+            row.start_from_remote,
+            submodules,
+            branch_naming,
+            row.branch_prefix,
+            row.delete_with_deleted,
+            row.delete_merged,
+            inactive_days,
+            row.delete_merged_branches,
+            row.dry_run,
+            now.0,
+            project,
+            row.branch_instructions,
+            row.sparse_patterns_path,
+            row.fast_clone,
+            row.prepare_while_typing,
+        )
+        .execute(&mut *conn)
+        .await?;
+    }
+    Ok(())
+}
+
+/// Every scope with a row, the global one included, and what it stores.
+pub(crate) async fn all_overrides_in(
+    conn: &mut SqliteConnection,
+) -> Result<Vec<(SettingsScope, WorktreeOverrides)>, StoreError> {
+    let scopes = sqlx::query!("SELECT repository_id, project_id FROM worktree_settings")
+        .fetch_all(&mut *conn)
+        .await?;
+    let mut rows = Vec::with_capacity(scopes.len());
+    for ids in scopes {
+        let scope = match (ids.repository_id, ids.project_id) {
+            (Some(id), _) => SettingsScope::Repository(id.parse().map_err(StoreError::corrupt)?),
+            (None, Some(id)) => SettingsScope::Project(id.parse().map_err(StoreError::corrupt)?),
+            (None, None) => SettingsScope::Global,
+        };
+        rows.push((scope, overrides_in(conn, scope).await?));
+    }
+    Ok(rows)
+}
+
+/// Make one field of a scope inherit and record the change.
+pub(crate) async fn clear_field_in(
+    conn: &mut SqliteConnection,
+    scope: SettingsScope,
+    field: WorktreeSettingField,
+) -> Result<ot_api::EntityChanged, StoreError> {
+    let now = UnixMillis::now();
+    let mut row = overrides_in(conn, scope).await?;
+    row.apply(&field.clearing());
+    write_overrides(conn, scope, &row, now).await?;
+    record_change(conn, Change::WorktreeSettingsChanged(scope), now).await
+}
+
 impl Store {
     /// What a scope stores: a field is `None` when it inherits. A scope with no row, or one
     /// that does not exist, has every field `None` (use [`Self::set_worktree_settings`] to learn
-    /// that a repository is missing).
+    /// that a project or repository is missing).
     pub async fn worktree_overrides(
         &self,
         scope: SettingsScope,
@@ -124,25 +227,42 @@ impl Store {
         overrides_in(&mut conn, scope).await
     }
 
-    /// The effective settings of a scope and where each value came from, resolved against the
-    /// built-in `default`: `None` is the global scope, `Some(id)` a repository (which inherits the
-    /// global row). The runner and the reaper call this per repository.
+    /// The effective settings of a repository and where each value came from, resolved against the
+    /// built-in `default`: its own row, that of the project it follows, then the global one.
+    /// `None` is the global scope. The runner and the reaper call this per repository.
     pub async fn resolve_worktree_settings(
         &self,
         repository_id: Option<RepositoryId>,
         default: &WorktreeSettings,
     ) -> Result<ResolvedWorktreeSettings, StoreError> {
+        let scope = repository_id.map_or(SettingsScope::Global, SettingsScope::Repository);
+        self.resolve_worktree_settings_at(scope, default).await
+    }
+
+    /// The effective settings of any scope ([`Self::resolve_worktree_settings`]): a project's are
+    /// its own row over the global one.
+    pub async fn resolve_worktree_settings_at(
+        &self,
+        scope: SettingsScope,
+        default: &WorktreeSettings,
+    ) -> Result<ResolvedWorktreeSettings, StoreError> {
         let mut conn = self.pool.acquire().await?;
-        let global = overrides_in(&mut conn, SettingsScope::Global).await?;
-        let repository = match repository_id {
-            Some(id) => Some(overrides_in(&mut conn, SettingsScope::Repository(id)).await?),
-            None => None,
+        let (mut repository, mut project) = (None, None);
+        let mut global = WorktreeOverrides::default();
+        for layer in layers_of(&mut conn, scope).await? {
+            let row = overrides_in(&mut conn, layer).await?;
+            match layer {
+                SettingsScope::Repository(_) => repository = Some(row),
+                SettingsScope::Project(_) => project = Some(row),
+                SettingsScope::Global => global = row,
+            }
+        }
+        let layers = WorktreeLayers {
+            repository: repository.as_ref(),
+            project: project.as_ref(),
+            global: &global,
         };
-        Ok(resolve_worktree_settings(
-            &global,
-            repository.as_ref(),
-            default,
-        ))
+        Ok(resolve_worktree_settings(layers, default))
     }
 
     /// Save a patch to a scope's row, creating it if need be, and record a change event. The patch
@@ -158,76 +278,27 @@ impl Store {
             .map_err(|err| StoreError::Invalid(err.to_string()))?;
         let now = UnixMillis::now();
         let mut tx = self.begin().await?;
-        ensure_repository(&mut tx, scope).await?;
+        ensure_scope(&mut tx, scope).await?;
         let mut row = overrides_in(&mut tx, scope).await?;
         row.apply(&patch);
-        let key = scope_key(scope);
-        let submodules = row.submodules.map(Submodules::as_str);
-        let branch_naming = row.branch_naming.map(BranchNaming::as_str);
-        let inactive_days = row.inactive_days.map(|days| match days {
-            InactiveDays::Off => 0,
-            InactiveDays::Days(days) => i64::from(days),
-        });
-        let updated = sqlx::query!(
-            "UPDATE worktree_settings SET
-                 location = ?2, start_from_remote = ?3, submodules = ?4, branch_naming = ?5,
-                 branch_prefix = ?6, delete_with_deleted = ?7, delete_merged = ?8,
-                 inactive_days = ?9, delete_merged_branches = ?10, dry_run = ?11, updated_at = ?12
-             WHERE repository_id IS ?1",
-            key,
-            row.location,
-            row.start_from_remote,
-            submodules,
-            branch_naming,
-            row.branch_prefix,
-            row.delete_with_deleted,
-            row.delete_merged,
-            inactive_days,
-            row.delete_merged_branches,
-            row.dry_run,
-            now.0,
-        )
-        .execute(&mut *tx)
-        .await?;
-        if updated.rows_affected() == 0 {
-            sqlx::query!(
-                "INSERT INTO worktree_settings
-                     (repository_id, location, start_from_remote, submodules, branch_naming,
-                      branch_prefix, delete_with_deleted, delete_merged, inactive_days,
-                      delete_merged_branches, dry_run, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
-                key,
-                row.location,
-                row.start_from_remote,
-                submodules,
-                branch_naming,
-                row.branch_prefix,
-                row.delete_with_deleted,
-                row.delete_merged,
-                inactive_days,
-                row.delete_merged_branches,
-                row.dry_run,
-                now.0,
-            )
-            .execute(&mut *tx)
-            .await?;
-        }
+        write_overrides(&mut tx, scope, &row, now).await?;
         let event = record_change(&mut tx, Change::WorktreeSettingsChanged(scope), now).await?;
         tx.commit().await?;
         self.publish_changes([event]);
         Ok(row)
     }
 
-    /// Delete a scope's row, so every field inherits again: a repository goes back to the global
-    /// values, and the global scope back to the built-in defaults. Records a change event.
+    /// Delete a scope's row, so every field inherits again: a repository goes back to its
+    /// project's or the global values, a project to the global ones, and the global scope back to the built-in defaults. Records a change event.
     pub async fn reset_worktree_settings(&self, scope: SettingsScope) -> Result<(), StoreError> {
-        let key = scope_key(scope);
+        let (repository, project) = scope_ids(scope);
         let now = UnixMillis::now();
         let mut tx = self.begin().await?;
-        ensure_repository(&mut tx, scope).await?;
+        ensure_scope(&mut tx, scope).await?;
         sqlx::query!(
-            "DELETE FROM worktree_settings WHERE repository_id IS ?1",
-            key
+            "DELETE FROM worktree_settings WHERE repository_id IS ?1 AND project_id IS ?2",
+            repository,
+            project,
         )
         .execute(&mut *tx)
         .await?;
@@ -239,19 +310,29 @@ impl Store {
 }
 
 impl Store {
-    /// The ids of the repositories whose worktree row sets at least one field.
-    pub(crate) async fn worktree_override_repositories(&self) -> Result<Vec<String>, StoreError> {
-        Ok(sqlx::query_scalar!(
-            r#"SELECT repository_id AS "repository_id!" FROM worktree_settings
-               WHERE repository_id IS NOT NULL
-                 AND (location IS NOT NULL OR start_from_remote IS NOT NULL
-                      OR submodules IS NOT NULL OR branch_naming IS NOT NULL
-                      OR branch_prefix IS NOT NULL OR delete_with_deleted IS NOT NULL
-                      OR delete_merged IS NOT NULL OR inactive_days IS NOT NULL
-                      OR delete_merged_branches IS NOT NULL OR dry_run IS NOT NULL)
-               ORDER BY repository_id"#
+    /// The projects and repositories whose worktree row sets at least one field.
+    pub(crate) async fn worktree_override_scopes(&self) -> Result<Vec<SettingsScope>, StoreError> {
+        sqlx::query!(
+            "SELECT repository_id, project_id FROM worktree_settings
+             WHERE (repository_id IS NOT NULL OR project_id IS NOT NULL)
+               AND (location IS NOT NULL OR start_from_remote IS NOT NULL
+                    OR submodules IS NOT NULL OR sparse_patterns_path IS NOT NULL
+                    OR fast_clone IS NOT NULL OR prepare_while_typing IS NOT NULL
+                    OR branch_naming IS NOT NULL
+                    OR branch_prefix IS NOT NULL OR branch_instructions IS NOT NULL
+                    OR delete_with_deleted IS NOT NULL
+                    OR delete_merged IS NOT NULL OR inactive_days IS NOT NULL
+                    OR delete_merged_branches IS NOT NULL OR dry_run IS NOT NULL)"
         )
         .fetch_all(&self.pool)
-        .await?)
+        .await?
+        .into_iter()
+        .filter_map(|row| match (row.repository_id, row.project_id) {
+            (Some(id), _) => Some(id.parse().map(SettingsScope::Repository)),
+            (None, Some(id)) => Some(id.parse().map(SettingsScope::Project)),
+            (None, None) => None,
+        })
+        .map(|scope| scope.map_err(StoreError::corrupt))
+        .collect()
     }
 }

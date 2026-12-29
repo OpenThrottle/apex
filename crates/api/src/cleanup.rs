@@ -39,11 +39,11 @@ pub enum CleanupAction {
     Removed,
     /// A policy picked it, but a guard (or git) refused.
     Refused,
-    /// Build output only (policy `buildOutput`): the worktree's `target/` would be deleted; a
-    /// preview or a dry run stops here.
+    /// The worktree stays but folders in it would be deleted; a preview or a dry run stops here.
+    /// Under policy `buildOutput` that is a finished run's `target/`; under another one, the
+    /// packages and caches of a worktree kept for its local changes.
     WouldFree,
-    /// Build output only (policy `buildOutput`): the worktree's `target/` was deleted. The
-    /// worktree, its files and its branch are untouched.
+    /// Those folders were deleted. The worktree, its other files and its branch are untouched.
     Freed,
 }
 
@@ -80,6 +80,22 @@ pub struct WorktreeCleanupEntry {
     /// worktree that is not part of a thread; absent in events recorded before threads existed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub thread_checkout_ids: Vec<CheckoutId>,
+    /// The packages and caches deleted, or to be deleted, from a worktree kept for its local
+    /// changes. Empty for every other decision, build output included.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub freed: Vec<FreedFolder>,
+}
+
+/// A folder cleanup deleted, or would delete, from a worktree it keeps.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FreedFolder {
+    /// The worktree it is in: a thread's decision covers several.
+    pub checkout_id: CheckoutId,
+    /// Below the worktree: `packages/web/node_modules`.
+    pub path: String,
+    /// What deleting it frees. A file also linked from elsewhere counts for nothing.
+    pub bytes: u64,
 }
 
 /// A [`WorktreeCleanupEntry`] as recorded in the `events` table.

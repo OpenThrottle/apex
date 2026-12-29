@@ -15,7 +15,9 @@ const RECLAIM_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 
 #[derive(Debug, Subcommand)]
 pub(crate) enum Action {
-    /// The database, its WAL, the turn snapshots, the attachments and the scheduled worktrees.
+    /// The database, its WAL, the turn snapshots, the attachments, the logs, the Browser pane's
+    /// recordings, the scheduled worktrees and the fast worktree clone cache. How long logs and
+    /// recordings are kept is `ot settings set logs.retentionDays` and `captures.retentionDays`.
     Usage(Args),
     /// Prune old events and unsent attachments, then checkpoint the WAL and VACUUM the database
     /// so the file shrinks. Refused while a chat turn or plan run is active.
@@ -59,7 +61,25 @@ async fn dispatch(action: Action) -> anyhow::Result<()> {
                     bytes(usage.snapshot_bytes)
                 );
                 println!("attachments:  {}", bytes(usage.attachment_bytes));
+                let kept = usage.retention;
+                println!(
+                    "logs:         {}{}",
+                    bytes(usage.log_bytes),
+                    kept.map_or_else(String::new, |kept| match kept.log_files {
+                        Some(files) => format!(", newest {files} files kept"),
+                        None => format!(", kept {} days", kept.log_days),
+                    })
+                );
+                println!(
+                    "recordings:   {}{}",
+                    bytes(usage.capture_bytes),
+                    kept.map_or_else(String::new, |kept| match kept.capture_days {
+                        Some(days) => format!(", kept {days} days"),
+                        None => ", kept forever".to_owned(),
+                    })
+                );
                 println!("worktrees:    {}", bytes(usage.worktree_bytes));
+                println!("clone cache:  {}", bytes(usage.worktree_cache_bytes));
             }
         }
         Action::Reclaim(args) => {

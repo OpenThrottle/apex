@@ -30,6 +30,7 @@ pub async fn list_files(
             dir,
             &[
                 "ls-files",
+                "-t",
                 "--cached",
                 "--others",
                 "--exclude-standard",
@@ -38,7 +39,14 @@ pub async fn list_files(
             cancel,
         )
         .await?;
-    Ok(parse(&out, limit))
+    // `<tag> <path>`; `S` is a file a sparse checkout leaves out, unless it is there after all.
+    let paths = out
+        .split('\0')
+        .filter_map(|entry| entry.split_once(' '))
+        .filter(|(tag, path)| *tag != "S" || dir.join(path).symlink_metadata().is_ok())
+        .map(|(_, path)| path.to_owned())
+        .collect();
+    Ok(cap(paths, limit))
 }
 
 /// The untracked paths git ignores in the checkout at `dir`, relative to it: an ignored folder is
@@ -69,12 +77,7 @@ pub async fn ignored_paths(
         .collect())
 }
 
-fn parse(out: &str, limit: usize) -> FileList {
-    let mut paths: Vec<String> = out
-        .split('\0')
-        .filter(|p| !p.is_empty())
-        .map(str::to_owned)
-        .collect();
+fn cap(mut paths: Vec<String>, limit: usize) -> FileList {
     // A conflicted path is listed once per stage.
     paths.sort_unstable();
     paths.dedup();
@@ -87,14 +90,18 @@ fn parse(out: &str, limit: usize) -> FileList {
 mod tests {
     use super::*;
 
+    fn names(paths: &[&str]) -> Vec<String> {
+        paths.iter().map(|&path| path.to_owned()).collect()
+    }
+
     #[test]
     fn sorts_dedups_and_caps() {
-        let list = parse("b.rs\0a/x.rs\0b.rs\0c d.rs\0", 10);
+        let list = cap(names(&["b.rs", "a/x.rs", "b.rs", "c d.rs"]), 10);
         assert_eq!(list.paths, ["a/x.rs", "b.rs", "c d.rs"]);
         assert!(!list.truncated);
-        let capped = parse("b\0a\0c\0", 2);
+        let capped = cap(names(&["b", "a", "c"]), 2);
         assert_eq!(capped.paths, ["a", "b"]);
         assert!(capped.truncated);
-        assert_eq!(parse("", 5), FileList::default());
+        assert_eq!(cap(Vec::new(), 5), FileList::default());
     }
 }

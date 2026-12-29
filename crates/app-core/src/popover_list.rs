@@ -163,6 +163,28 @@ impl PopoverList {
         self.highlighted = usize::try_from((at + i64::from(delta)).rem_euclid(len)).unwrap_or(0);
     }
 
+    /// The items changed under the open popover from `before` to `after` (a project was pinned): the
+    /// highlight stays on its row, in the same group when the row is still there, else wherever
+    /// its id is first drawn.
+    pub fn follow(&mut self, before: &[PopoverItem], after: &[PopoverItem]) {
+        let order = self.order(before);
+        let Some(held) = order
+            .get(self.clamped(order.len()))
+            .map(|(at, ..)| &before[*at])
+        else {
+            return;
+        };
+        let order = self.order(after);
+        let same = |in_group: bool| {
+            order.iter().position(|(at, ..)| {
+                after[*at].id == held.id && (!in_group || after[*at].group == held.group)
+            })
+        };
+        if let Some(at) = same(true).or_else(|| same(false)) {
+            self.highlighted = at;
+        }
+    }
+
     /// The highlighted row's id.
     #[must_use]
     pub fn highlighted(&self, items: &[PopoverItem]) -> Option<String> {
@@ -314,6 +336,27 @@ mod tests {
             .flat_map(|g| g.rows.iter().map(|r| r.selected))
             .collect();
         assert_eq!(checked, vec![true, false, true, false, false]);
+    }
+
+    #[test]
+    fn the_highlight_follows_its_row_when_the_items_change() {
+        let before = items();
+        let mut after = items();
+        after.insert(0, PopoverItem::new("m", "monorepo").group("Pinned"));
+        let mut list = PopoverList::new();
+        // On monorepo under its owner: a Pinned copy above it moves the row, not the highlight.
+        list.move_highlight(&before, 3);
+        list.follow(&before, &after);
+        let view = list.view(&after, None);
+        assert!(view.groups[2].rows[1].highlighted);
+        // On the Pinned copy when it goes: the row under the owner takes it.
+        let mut list = PopoverList::new();
+        list.follow(&after, &before);
+        assert_eq!(list.highlighted(&before).as_deref(), Some("m"));
+        // A row that is gone leaves the position alone.
+        let mut list = PopoverList::new();
+        list.follow(&before, &before[3..]);
+        assert_eq!(list.highlighted(&before[3..]).as_deref(), Some("m"));
     }
 
     #[test]

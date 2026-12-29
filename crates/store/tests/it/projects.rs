@@ -117,7 +117,7 @@ async fn list_is_by_name_with_repository_ids_and_plan_counts() -> anyhow::Result
         .await?;
     store.create_plan(new_plan(None, None)).await?;
 
-    let listed = store.list_projects().await?;
+    let listed = store.list_projects(false).await?;
     let names: Vec<_> = listed.iter().map(|s| s.project.name.as_str()).collect();
     assert_eq!(names, ["Alpha", "beta", "zed"], "by name, ignoring case");
     assert_eq!(
@@ -656,6 +656,100 @@ async fn repositories_update_archive_and_list() -> anyhow::Result<()> {
 }
 
 #[tokio::test]
+async fn pinned_projects_come_first_and_archived_ones_are_left_out() -> anyhow::Result<()> {
+    let (_dir, store) = store().await?;
+    let alpha = project(&store, "Alpha").await?;
+    let beta = project(&store, "beta").await?;
+    let zed = project(&store, "zed").await?;
+    let ids = |list: Vec<ot_api::ProjectSummary>| -> Vec<ProjectId> {
+        list.into_iter().map(|s| s.project.id).collect()
+    };
+
+    let at = store.pin_project(zed.id).await?.project.pinned_at;
+    assert!(at.is_some());
+    assert_eq!(
+        store.pin_project(zed.id).await?.project.pinned_at,
+        at,
+        "pinning again keeps the first time"
+    );
+    store.pin_project(beta.id).await?;
+    assert_eq!(
+        ids(store.list_projects(false).await?),
+        [beta.id, zed.id, alpha.id],
+        "the pinned ones by name, then the rest"
+    );
+    let unpinned = store.unpin_project(beta.id).await?.project;
+    assert_eq!(unpinned.pinned_at, None);
+    assert_eq!(unpinned.updated_at, beta.updated_at, "a pin is no edit");
+
+    let at = store.archive_project(alpha.id).await?.project.archived_at;
+    assert!(at.is_some());
+    assert_eq!(
+        store.archive_project(alpha.id).await?.project.archived_at,
+        at,
+        "archiving again keeps the first time"
+    );
+    assert_eq!(ids(store.list_projects(false).await?), [zed.id, beta.id]);
+    assert_eq!(
+        ids(store.list_projects(true).await?),
+        [zed.id, alpha.id, beta.id]
+    );
+    assert!(
+        store.get_project(alpha.id).await?.is_some(),
+        "get still finds it"
+    );
+    for missing in [
+        store.pin_project(ProjectId::new_v7()).await,
+        store.unpin_project(ProjectId::new_v7()).await,
+        store.archive_project(ProjectId::new_v7()).await,
+        store.unarchive_project(ProjectId::new_v7()).await,
+    ] {
+        assert!(matches!(missing, Err(StoreError::NotFound("project"))));
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_archived_project_keeps_its_settings_repositories_and_plans() -> anyhow::Result<()> {
+    use ot_api::domain::{SettingSource, SettingsScope, WorktreeSettings, WorktreeSettingsPatch};
+    let (_dir, store) = store().await?;
+    let repo = repository(&store, "api").await?;
+    let shelved = project(&store, "Shelved").await?;
+    store.link_repository(shelved.id, repo.id).await?;
+    store
+        .set_worktree_settings(
+            SettingsScope::Project(shelved.id),
+            WorktreeSettingsPatch {
+                branch_prefix: Patch::Set("team/".to_owned()),
+                ..WorktreeSettingsPatch::default()
+            },
+        )
+        .await?;
+    let plan = store
+        .create_plan(new_plan(Some(shelved.id), Some(&repo)))
+        .await?;
+
+    let archived = store.archive_project(shelved.id).await?;
+    assert_eq!(archived.repository_ids, [repo.id]);
+    let settings = store
+        .resolve_worktree_settings(Some(repo.id), &WorktreeSettings::default())
+        .await?;
+    assert_eq!(settings.settings.branch_prefix, "team/", "still applies");
+    assert!(matches!(
+        settings.sources.branch_prefix,
+        SettingSource::Project
+    ));
+
+    let back = store.unarchive_project(shelved.id).await?;
+    assert_eq!(back.project.archived_at, None);
+    assert_eq!(back.repository_ids, [repo.id]);
+    assert_eq!(back.plan_count, 1);
+    let kept = store.get_plan(plan.id).await?.expect("the plan");
+    assert_eq!(kept.project_id, Some(shelved.id));
+    Ok(())
+}
+
+#[tokio::test]
 async fn deleting_a_repository_cascades_links_and_nulls_plans() -> anyhow::Result<()> {
     let (_dir, store) = store().await?;
     let p = project(&store, "p").await?;
@@ -843,7 +937,7 @@ async fn lists_carry_open_plan_activity_and_checkout_counts() -> anyhow::Result<
     }
     let newest = statuses.iter().map(|p| p.updated_at).max();
 
-    let listed = store.list_projects().await?;
+    let listed = store.list_projects(false).await?;
     let alpha_row = listed
         .iter()
         .find(|p| p.project.id == alpha.id)

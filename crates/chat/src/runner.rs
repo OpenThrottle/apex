@@ -1,7 +1,7 @@
 //! The `chat_turn` job handler.
 
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use ot_agents::Steer;
@@ -19,13 +19,13 @@ use ot_api::domain::with_preamble;
 use ot_git::Git;
 use ot_jobs::{Handler, HandlerError, Job};
 use ot_store::domain::{
-    AttachmentMime, BUILTIN_MCP_NAME, BranchNaming, CONTEXT_TEXT_MAX_BYTES, Chat, ChatAccess,
-    ChatAgentEvent, ChatId, ChatRunOutcome, ChatTurn, ChatTurnId, ChildState, DriverCapabilities,
-    McpToolset, McpToolsets, NewChatTurn, PermissionAnswer, PermissionResolvedBy, PlanId,
-    QuestionAnswers, QuestionFiles, RESTART_RESUME_PROMPT, RESTART_RESUME_WINDOW_MS, RepositoryId,
+    AttachmentMime, BUILTIN_MCP_NAME, CONTEXT_TEXT_MAX_BYTES, Chat, ChatAccess, ChatAgentEvent,
+    ChatId, ChatRunOutcome, ChatTurn, ChatTurnId, ChildState, DriverCapabilities, McpToolset,
+    McpToolsets, NewChatTurn, PermissionAnswer, PermissionResolvedBy, PlanId, QuestionAnswers,
+    QuestionFiles, RESTART_RESUME_PROMPT, RESTART_RESUME_WINDOW_MS, RepositoryId,
     SUBAGENT_ENDED_EVENT, SUBAGENT_STARTED_EVENT, SettingKey, SettingsScope, SubagentEnded,
-    SubagentStarted, TaskId, TurnPrUrl, TurnStatus, WorktreeSettings, goal_instruction,
-    unhideable_skills_warning,
+    SubagentStarted, TaskId, TurnPrUrl, TurnStatus, WorktreeRequest, WorktreeSettings,
+    goal_instruction, unhideable_skills_warning,
 };
 use ot_store::{
     CHAT_TURN_JOB, LiveOutput, Refusal, Store, StoreError, StoredAttachment, TurnReport,
@@ -34,9 +34,12 @@ use ot_textgen::{TextContext, TextGen, TextKind};
 
 use crate::added_repositories::apply_pending_repositories;
 use crate::linked_issues::{IssueReader, linked_issue_block, with_linked_issues};
+use crate::prepared::PreparedWorktrees;
 use crate::text_attachments::{text_attachment_block, with_text_attachments};
 use crate::turn_files;
-use crate::worktrees::{WorktreeError, create_turn_worktrees, set_up_reused_worktrees};
+use crate::worktrees::{
+    WorktreeError, create_turn_worktrees_from, primary_checkout, set_up_reused_worktrees,
+};
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -61,8 +64,14 @@ pub struct ChatConfig {
     /// The built-in worktree settings: where the first repository's location setting resolves
     /// against for a thread of several repositories (OT plan a2a61f62).
     pub worktree_defaults: WorktreeSettings,
+    /// The worktrees made while a first message is typed (OT plan 01a2bf4f), for its turn to take
+    /// over; `None` prepares none.
+    pub prepared: Option<PreparedWorktrees>,
     /// The git program.
     pub git: OsString,
+    /// Where the checkouts new worktrees are cloned from live (the `fast_clone` setting); `None`
+    /// makes every worktree with a normal checkout.
+    pub worktree_caches: Option<PathBuf>,
     /// Where the MCP servers' secrets come from (OT plan c95247a4).
     pub mcp: McpContext,
     /// Writes a chat's title after its first turn (plan 01a23a7f); disabled by default, which
@@ -81,7 +90,9 @@ impl Default for ChatConfig {
             worktree_defaults: WorktreeSettings::built_in(
                 std::env::temp_dir().join("ot-worktrees").to_string_lossy(),
             ),
+            prepared: None,
             git: "git".into(),
+            worktree_caches: None,
             mcp: McpContext::default(),
             textgen: TextGen::disabled(),
             snapshot_turns_kept: crate::snapshots::SNAPSHOT_TURNS_KEPT,
@@ -201,7 +212,7 @@ impl ChatRunner {
         Self {
             store,
             drivers,
-            git: Git::new(config.git.clone()),
+            git: Git::new(config.git.clone()).with_worktree_caches(config.worktree_caches.clone()),
             config,
             accounts,
             issues: IssueReader::default(),
@@ -307,6 +318,17 @@ impl ChatRunner {
                 .await;
             return Ok(());
         };
+        // Switched off here (`agents.enabled`), perhaps while the turn waited: before a worktree is
+        // made for it. A turn that is already running is never asked again.
+        let refused = match self.store.turn_agent_off(&started, &chat.driver).await {
+            Ok(off) => off.map(|off| off.refusal(&self.drivers.name_of(&chat.driver))),
+            Err(err) => Some(format!("could not read which agents are turned on: {err}")),
+        };
+        if let Some(message) = refused {
+            self.settle(&started, TurnStatus::Failed, Some(&message), None)
+                .await;
+            return Ok(());
+        }
         let started = match self.ensure_worktree(&started, cancel).await {
             Ok(turn) => turn,
             Err(WorktreeError::Cancelled) => {
@@ -337,48 +359,55 @@ impl ChatRunner {
         };
         // Repositories added to the thread since its last turn join it now (OT plan a2a61f62,
         // decision 11). One that cannot be added is a warning; it never fails the turn.
-        let (started, chat, added) =
-            match apply_pending_repositories(&self.store, &self.git, &chat, &started, cancel).await
-            {
-                Ok(applied) if applied.is_empty() => (started, chat, applied),
-                Ok(applied) => {
-                    for failure in &applied.failures {
-                        self.warn(&started, failure).await;
-                    }
-                    for notice in &applied.notices {
-                        self.warn_notice(&started, notice).await;
-                    }
-                    let turn = self
-                        .store
-                        .get_chat_turn(started.id)
-                        .await
-                        .map_err(retryable)?
-                        .unwrap_or(started);
-                    let chat = self
-                        .store
-                        .get_chat(turn.chat_id)
-                        .await
-                        .map_err(retryable)?
-                        .unwrap_or(chat);
-                    (turn, chat, applied)
+        let applied = apply_pending_repositories(
+            &self.store,
+            &self.git,
+            &self.config.worktree_defaults,
+            &chat,
+            &started,
+            cancel,
+        )
+        .await;
+        let (started, chat, added) = match applied {
+            Ok(applied) if applied.is_empty() => (started, chat, applied),
+            Ok(applied) => {
+                for failure in &applied.failures {
+                    self.warn(&started, failure).await;
                 }
-                Err(WorktreeError::Cancelled) => {
-                    self.settle(
-                        &started,
-                        TurnStatus::Interrupted,
-                        Some("the job's lease was lost while this turn was starting"),
-                        None,
-                    )
+                for notice in &applied.notices {
+                    self.warn_notice(&started, notice).await;
+                }
+                let turn = self
+                    .store
+                    .get_chat_turn(started.id)
+                    .await
+                    .map_err(retryable)?
+                    .unwrap_or(started);
+                let chat = self
+                    .store
+                    .get_chat(turn.chat_id)
+                    .await
+                    .map_err(retryable)?
+                    .unwrap_or(chat);
+                (turn, chat, applied)
+            }
+            Err(WorktreeError::Cancelled) => {
+                self.settle(
+                    &started,
+                    TurnStatus::Interrupted,
+                    Some("the job's lease was lost while this turn was starting"),
+                    None,
+                )
+                .await;
+                return Ok(());
+            }
+            Err(err) => {
+                let message = format!("could not add the thread's new repositories: {err}");
+                self.settle(&started, TurnStatus::Failed, Some(&message), None)
                     .await;
-                    return Ok(());
-                }
-                Err(err) => {
-                    let message = format!("could not add the thread's new repositories: {err}");
-                    self.settle(&started, TurnStatus::Failed, Some(&message), None)
-                        .await;
-                    return Ok(());
-                }
-            };
+                return Ok(());
+            }
+        };
         // Every target repository is snapshotted before the agent touches it (decision 16). A
         // repository that cannot be is a warning; the turn goes on without its snapshot.
         match crate::snapshots::snapshot_turn(
@@ -972,42 +1001,56 @@ impl ChatRunner {
         Ok(())
     }
 
-    /// A branch named for the turn's prompt, `chat/<generated slug>-<first 8 of the chat id>`,
-    /// when the request carries the default `chat/<first 8 of the chat id>` and the repository's
-    /// branch naming is `generated` (OT plan f2995bf7); `None` when the branch was chosen (by the
-    /// user or a schedule), the naming is `staticPrefix`, or nothing was generated in time.
+    /// A branch named for the turn's prompt, as the first repository's branch naming setting asks
+    /// for it (OT plans f2995bf7, 01a2bf4f), when the request carries the thread's own static name
+    /// ([`ResolvedWorktreeSettings::thread_branch`]). `None` when the branch was chosen (by the user
+    /// or a schedule), the naming is static, or nothing usable was generated in time.
+    ///
+    /// [`ResolvedWorktreeSettings::thread_branch`]: ot_store::domain::ResolvedWorktreeSettings::thread_branch
     async fn generated_branch(
         &self,
         turn: &ChatTurn,
-        repository_id: RepositoryId,
-        branch: &str,
-    ) -> Option<String> {
-        let id = turn.chat_id.to_string();
-        let id8 = id.get(..8).unwrap_or(&id);
-        if branch != format!("chat/{id8}") {
-            return None;
-        }
-        // Only the mode is read here, so the built-in defaults stand in for the daemon's.
-        let naming = match self
+        request: &WorktreeRequest,
+        cancel: &CancellationToken,
+    ) -> Result<Option<String>, WorktreeError> {
+        let resolved = match self
             .store
-            .resolve_worktree_settings(Some(repository_id), &WorktreeSettings::default())
+            .resolve_worktree_settings(Some(request.repository_id), &self.config.worktree_defaults)
             .await
         {
-            Ok(resolved) => resolved.settings.branch_naming,
+            Ok(resolved) => resolved,
             Err(err) => {
                 tracing::warn!(%err, "could not read the worktree settings; naming the branch statically");
-                BranchNaming::StaticPrefix
+                return Ok(None);
             }
         };
-        if naming == BranchNaming::StaticPrefix {
-            return None;
+        if request.branch != resolved.thread_branch(turn.chat_id) {
+            return Ok(None);
         }
-        let slug = self
+        let id = turn.chat_id.to_string();
+        let Some(name) = self
             .config
             .textgen
-            .generate_branch_name(&TextContext::new(turn.prompt.clone()))
-            .await?;
-        Some(format!("chat/{slug}-{id8}"))
+            .branch_name(
+                TextContext::new(turn.prompt.clone()),
+                &resolved.settings,
+                resolved.thread_branch_prefix(),
+                id.get(..8).unwrap_or(&id),
+            )
+            .await
+        else {
+            return Ok(None);
+        };
+        // Every repository of the thread gets the branch, so the name has to fit them all.
+        for one in request.repositories() {
+            if let Some(primary) = primary_checkout(&self.store, one.repository_id).await?
+                && !ot_git::branch_name_fits(&self.git, Path::new(&primary.path), &name, cancel)
+                    .await?
+            {
+                return Ok(None);
+            }
+        }
+        Ok(Some(name))
     }
 
     /// Name the chat from its first exchange, in the background: the turn is already settled, and
@@ -1098,22 +1141,32 @@ impl ChatRunner {
                 return Ok(turn.clone());
             }
         };
-        if let Some(branch) = self
-            .generated_branch(turn, request.repository_id, &request.branch)
+        // Before the branch is named, which can take a while: it no longer runs out.
+        let ready = match (&self.config.prepared, request.prepared) {
+            (Some(prepared), Some(token)) => prepared.take(token),
+            _ => Vec::new(),
+        };
+        let made = async {
+            if let Some(branch) = self.generated_branch(turn, &request, cancel).await? {
+                request.branch = branch;
+            }
+            create_turn_worktrees_from(
+                &self.store,
+                &self.git,
+                &self.config.worktrees_root,
+                &self.config.worktree_defaults,
+                turn.id,
+                &request,
+                &ready,
+                cancel,
+            )
             .await
-        {
-            request.branch = branch;
         }
-        let made = create_turn_worktrees(
-            &self.store,
-            &self.git,
-            &self.config.worktrees_root,
-            &self.config.worktree_defaults,
-            turn.id,
-            &request,
-            cancel,
-        )
-        .await?;
+        .await;
+        if let Some(prepared) = &self.config.prepared {
+            prepared.finish(ready);
+        }
+        let made = made?;
         for notice in &made.notices {
             self.warn_notice(turn, notice).await;
         }
@@ -2328,7 +2381,7 @@ impl ChatRunner {
     /// new turn, sent by otd, in the chat's same agent session. Never for a turn the user stopped
     /// (`cancel_requested_at`), one cut off over a day ago, one that is itself such a
     /// continuation (at most one automatic resume per turn), or with `chat.continueAfterRestart`
-    /// off. A chat with no session yet (the agent never reported one) gets the original message
+    /// off for the chat's first repository. A chat with no session yet (the agent never reported one) gets the original message
     /// again instead, unless that message was not the user's. Any failure is logged: the turn stays
     /// interrupted, as it was before this existed.
     async fn continue_after_restart(&self, turn: &ChatTurn) {
@@ -2353,9 +2406,8 @@ impl ChatRunner {
         let key = SettingKey::ChatContinueAfterRestart;
         let on = self
             .store
-            .get_setting(SettingsScope::Global, key)
+            .chat_setting(turn.chat_id, key)
             .await?
-            .unwrap_or_else(|| key.default_value())
             .as_bool()
             .unwrap_or(true);
         if !on {

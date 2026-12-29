@@ -441,11 +441,11 @@ struct ForgeReport {
 async fn forges(socket: &Path) -> Vec<ForgeReport> {
     let call = async {
         let client = ot_client::connect_unix(socket).await.ok()?;
-        let status = client.source_control_status(None, None).await.ok()?;
+        let status = client.source_control_status(None, None, None).await.ok()?;
         let mut counts: BTreeMap<ForgeKind, usize> = BTreeMap::new();
         for repository in client.repository_list(None).await.ok()? {
             let one = client
-                .source_control_status(Some(repository.id), None)
+                .source_control_status(Some(repository.id), None, None)
                 .await
                 .ok()?;
             if let Some(kind) = one.detected_kind {

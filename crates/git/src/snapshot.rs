@@ -49,6 +49,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::git::{Git, GitError};
 use crate::inspect::{current_branch, remote_tracking_copies};
+use crate::sparse::{is_sparse, stage_all};
 use crate::worktree::resolves;
 
 /// The line in a snapshot commit's message that says otd made it.
@@ -137,7 +138,7 @@ pub async fn capture_tree(
         })?;
     }
     let env: [(&str, &std::ffi::OsStr); 1] = [("GIT_INDEX_FILE", temp.0.as_os_str())];
-    git.run_env(dir, &["add", "-A"], &env, cancel).await?;
+    stage_all(git, dir, &[], &env, cancel).await?;
     let tree = git.run_env(dir, &["write-tree"], &env, cancel).await?;
     Ok(tree.trim().to_owned())
 }
@@ -268,6 +269,9 @@ pub async fn restore(
     git.run(dir, &["read-tree", "--reset", "-u", &snap.commit], cancel)
         .await?;
     git.run(dir, &["clean", "-fdq"], cancel).await?;
+    if is_sparse(git, dir, cancel).await? {
+        restore_outside_patterns(git, dir, snap, cancel).await?;
+    }
     match &snap.head {
         Some(head) => {
             git.run(dir, &["reset", "-q", "--mixed", head, "--"], cancel)
@@ -276,6 +280,49 @@ pub async fn restore(
         None => {
             git.run(dir, &["read-tree", "--empty"], cancel).await?;
         }
+    }
+    Ok(())
+}
+
+/// In a sparse working tree `read-tree` leaves out what the patterns do, and with it any change the
+/// snapshot holds there. Put the files that differ from the snapshot's `head` on disk after all.
+async fn restore_outside_patterns(
+    git: &Git,
+    dir: &Path,
+    snap: &Snapshot,
+    cancel: &CancellationToken,
+) -> Result<(), GitError> {
+    let mut args = vec![
+        "diff-tree",
+        "-r",
+        "--root",
+        "--no-commit-id",
+        "--name-only",
+        "--no-renames",
+        "--diff-filter=d",
+        "-z",
+    ];
+    if let Some(head) = &snap.head {
+        args.push(head);
+    }
+    args.push(&snap.commit);
+    let changed = git.run(dir, &args, cancel).await?;
+    let paths: Vec<&str> = changed
+        .split('\0')
+        .filter(|path| !path.is_empty())
+        .collect();
+    let literal: [(&str, &std::ffi::OsStr); 1] = [("GIT_LITERAL_PATHSPECS", "1".as_ref())];
+    // In batches, so a large change does not outgrow the command line.
+    for batch in paths.chunks(200) {
+        let mut args = vec![
+            "checkout",
+            "--quiet",
+            "--ignore-skip-worktree-bits",
+            &snap.commit,
+            "--",
+        ];
+        args.extend_from_slice(batch);
+        git.run_env(dir, &args, &literal, cancel).await?;
     }
     Ok(())
 }

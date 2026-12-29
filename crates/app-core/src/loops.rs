@@ -18,9 +18,9 @@
 use std::collections::{HashMap, HashSet};
 
 use ot_client::domain::{
-    AgentStatus, ChainEntryState, ChainId, ChainState, DriverCapabilities, LoopId, LoopOrigin,
-    LoopState, MAX_CHILDREN_PER_LOOP, MAX_LOOP_DEPTH, MAX_LOOP_SLOTS, OnFailure, Patch, PlanId,
-    RepositoryId,
+    AgentStatus, AgentsOff, ChainEntryState, ChainId, ChainState, DriverCapabilities, LoopId,
+    LoopOrigin, LoopState, MAX_CHILDREN_PER_LOOP, MAX_LOOP_DEPTH, MAX_LOOP_SLOTS, OnFailure, Patch,
+    PlanId, RepositoryId,
 };
 use ot_client::{
     ChainDetail, ChainItem, ChainSettingsPatch, LoopItem, LoopSettingsPatch, LoopsOverview,
@@ -932,6 +932,8 @@ pub struct LoopsModel {
     /// The add slot "+" opened.
     add_slot: Option<stacks::AddSlot>,
     agents: Vec<AgentStatus>,
+    /// The agents switched off, and where.
+    agents_off: AgentsOff,
     capabilities: Vec<DriverCapabilities>,
     agents_loaded: bool,
     /// Each repository's remote, to build the address of a pull request that came without one.
@@ -963,6 +965,16 @@ impl LoopsModel {
         self.agents = agents.to_vec();
         self.capabilities = capabilities.to_vec();
         self.agents_loaded = true;
+    }
+
+    pub(crate) fn set_agents_off(&mut self, off: &AgentsOff) {
+        self.agents_off = off.clone();
+    }
+
+    /// The repositories a chain's plans work in: its agent has to be on in each.
+    fn chain_repositories(chain: &ChainDetail) -> Vec<RepositoryId> {
+        let entries = chain.entries.iter();
+        entries.filter_map(|item| item.repository_id).collect()
     }
 
     pub(crate) fn set_catalog(&mut self, catalog: &Catalog) {
@@ -1483,7 +1495,14 @@ impl LoopsModel {
             ChainInput::SetDriver { driver } => {
                 let driver = (!driver.is_empty()).then_some(driver);
                 if let Some(id) = &driver
-                    && (agents::unusable_reason(&self.agents, id).is_some()
+                    && (agents::blocked_reason(
+                        &self.agents,
+                        &self.agents_off,
+                        &Self::chain_repositories(&chain),
+                        &self.capabilities,
+                        id,
+                    )
+                    .is_some()
                         || !self.capabilities.iter().any(|c| &c.id == id))
                 {
                     return Vec::new();
@@ -2014,6 +2033,8 @@ impl LoopsModel {
         drivers.extend(agents::driver_choices(
             &self.capabilities,
             &self.agents,
+            &self.agents_off,
+            &Self::chain_repositories(chain),
             selected,
         ));
         let editable = !working && self.online && self.agents_loaded;

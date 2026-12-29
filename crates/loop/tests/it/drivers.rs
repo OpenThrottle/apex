@@ -746,6 +746,94 @@ async fn an_unavailable_driver_fails_the_run_before_any_worktree_is_made() -> an
     Ok(())
 }
 
+/// Switch `codex` for all repositories.
+async fn switch_codex(store: &Store, on: bool) -> anyhow::Result<()> {
+    use ot_store::domain::{SettingKey, SettingsScope};
+    let value = serde_json::json!({ "codex": on });
+    store
+        .set_setting(SettingsScope::Global, SettingKey::AgentsEnabled, &value)
+        .await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_agent_that_is_off_fails_the_run_before_any_worktree_is_made() -> anyhow::Result<()> {
+    let fx = Fixture::new().await?;
+    switch_codex(&fx.store, false).await?;
+    let plan = fx.plan("chore", None).await?;
+    let fake = Fake::new("codex", None);
+    let (run, result) = fx.run(plan, "codex", fake.clone(), None).await?;
+    assert!(result.is_err());
+    assert_eq!(run.status, RunStatus::Failed);
+    let why = run.settled_reason.unwrap_or_default();
+    assert!(why.contains("is turned off for all repositories"), "{why}");
+    assert!(fake.requests().is_empty(), "the agent never ran");
+    assert!(!fx.worktrees().exists(), "no worktree folder was made");
+    Ok(())
+}
+
+/// Switches itself off while its first turn runs.
+#[derive(Debug)]
+struct SwitchedOff {
+    inner: Arc<Fake>,
+    store: Store,
+}
+
+impl AgentDriver for SwitchedOff {
+    fn id(&self) -> &'static str {
+        self.inner.id()
+    }
+
+    fn capabilities(&self) -> DriverCapabilities {
+        self.inner.capabilities()
+    }
+
+    fn command(&self, request: &RunRequest) -> Result<CommandSpec, String> {
+        let (store, handle) = (self.store.clone(), tokio::runtime::Handle::current());
+        // Done before the turn starts running: this call is sync.
+        std::thread::spawn(move || handle.block_on(switch_codex(&store, false)))
+            .join()
+            .map_err(|_| "the switch panicked".to_owned())?
+            .map_err(|err| err.to_string())?;
+        self.inner.command(request)
+    }
+
+    fn decoder(&self) -> Box<dyn Decoder> {
+        self.inner.decoder()
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_switched_off_mid_run_finishes_its_turn_and_starts_no_other() -> anyhow::Result<()>
+{
+    let fx = Fixture::new().await?;
+    let plan = fx.plan("chore", None).await?;
+    let mut second = NewTask::new(plan, "Then this");
+    second.category = Some("chore".to_owned());
+    fx.store.create_task(second).await?;
+    let fake = Fake::new("codex", None);
+    let driver = Arc::new(SwitchedOff {
+        inner: fake.clone(),
+        store: fx.store.clone(),
+    });
+    let (run, _) = fx.run(plan, "codex", driver, None).await?;
+    assert_eq!(fake.requests().len(), 1, "{run:?}");
+    let tasks = fx.store.list_tasks(plan).await?;
+    let statuses: Vec<_> = tasks.iter().map(|task| task.status).collect();
+    assert_eq!(
+        statuses[0],
+        WorkStatus::Completed,
+        "the running turn finished"
+    );
+    assert_ne!(statuses[1], WorkStatus::Completed, "{statuses:?}");
+    let said = fx.output_text(plan).await?;
+    assert!(
+        said.contains("is turned off for all repositories"),
+        "{said}"
+    );
+    Ok(())
+}
+
 /// Room on disk for the first `room` asks, then none.
 #[derive(Debug)]
 struct Disk {
@@ -1543,6 +1631,8 @@ async fn a_task_appended_during_the_last_open_task_is_worked_before_the_run_fini
 struct Namer {
     slug: &'static str,
     asked: Mutex<Vec<TextKind>>,
+    /// The system prompt of the last branch name asked for.
+    system: Mutex<String>,
 }
 
 impl Namer {
@@ -1550,6 +1640,7 @@ impl Namer {
         Arc::new(Self {
             slug,
             asked: Mutex::new(Vec::new()),
+            system: Mutex::new(String::new()),
         })
     }
 
@@ -1568,6 +1659,11 @@ impl Generator for Namer {
     fn complete<'a>(&'a self, prompt: &'a Prompt) -> GenFuture<'a> {
         if let Ok(mut asked) = self.asked.lock() {
             asked.push(prompt.kind);
+        }
+        if prompt.kind == TextKind::BranchName
+            && let Ok(mut system) = self.system.lock()
+        {
+            system.clone_from(&prompt.system);
         }
         let answer = match prompt.kind {
             TextKind::BranchName => Ok(self.slug.to_owned()),
@@ -1593,6 +1689,7 @@ fn naming_runner(fx: &Fixture, namer: Arc<Namer>, forge: Arc<FakeForge>) -> Plan
         fx.store.clone(),
         RunnerConfig {
             textgen: TextGen::new(namer),
+            worktree_caches: Some(fx.root.join("caches")),
             ..RunnerConfig::new(fx.worktrees())
         },
         Drivers::default().with("codex", Fake::new("codex", None)),
@@ -1626,6 +1723,133 @@ async fn run_named(
         .handle(lease.job, CancellationToken::new())
         .await;
     fx.store.get_run(run.id).await?.context("run gone")
+}
+
+/// The semantic and custom branch naming (OT plan 01a2bf4f): the prefix or the whole name is the
+/// model's, a reply that is no name leaves the static one, and a branch the run was started with
+/// is never renamed.
+#[tokio::test]
+async fn a_runs_branch_follows_the_naming_mode() -> anyhow::Result<()> {
+    use BranchNaming::{Custom, Semantic};
+    for (mode, answer, typed, expected) in [
+        (Semantic, "fix/Flaky Route", None, "fix/flaky-route-{id}"),
+        (Semantic, "bug/flaky route", None, "ot/route-{id}"),
+        (Custom, "matt/Flaky Route", None, "matt/flaky-route"),
+        (Custom, "?!", None, "ot/route-{id}"),
+        // `main` is a branch, so `main/...` cannot be made.
+        (Custom, "main/route", None, "ot/route-{id}"),
+        (Semantic, "fix/flaky", Some("mine/typed"), "mine/typed"),
+    ] {
+        let fx = Fixture::new().await?;
+        fx.store
+            .set_worktree_settings(
+                SettingsScope::Global,
+                WorktreeSettingsPatch {
+                    branch_naming: Patch::Set(mode),
+                    branch_instructions: Patch::Set("start with matt/".to_owned()),
+                    ..WorktreeSettingsPatch::default()
+                },
+            )
+            .await?;
+        let plan = fx.plan("chore", None).await?;
+        let options = StartOptions {
+            branch: typed.map(str::to_owned),
+            ..StartOptions::default()
+        };
+        let namer = Namer::new(answer);
+        let forge = Arc::new(FakeForge::new(None));
+        let run = run_named(&fx, plan, options, namer.clone(), forge).await?;
+        let expected = expected.replace("{id}", &plan.to_string()[..8]);
+        assert_eq!(run.branch, Some(expected), "{mode:?} {answer:?}");
+        assert_eq!(namer.named_a_branch(), typed.is_none());
+        let system = namer.system.lock().map(|s| s.clone()).unwrap_or_default();
+        assert_eq!(system.ends_with("start with matt/"), mode == Custom);
+    }
+    Ok(())
+}
+
+/// A run's new worktree holds what the pattern file matches, and the runner commits work outside it
+/// all the same; without the file the worktree is a full one and the output says why.
+#[tokio::test]
+async fn a_runs_worktree_is_as_sparse_as_the_setting_says() -> anyhow::Result<()> {
+    for (file, sparse) in [(".sparse", true), ("gone", false)] {
+        let fx = Fixture::new().await?;
+        let repo = fx.root.join("repo");
+        std::fs::write(repo.join("kept.txt"), "kept")?;
+        std::fs::write(repo.join("left-out.txt"), "left out")?;
+        std::fs::write(repo.join(".sparse"), "/kept.txt\n")?;
+        git(&repo, &["add", "-A"])?;
+        git(&repo, &["commit", "-q", "-m", "chore: files"])?;
+        fx.store
+            .set_worktree_settings(
+                SettingsScope::Global,
+                WorktreeSettingsPatch {
+                    sparse_patterns_path: Patch::Set(file.to_owned()),
+                    ..WorktreeSettingsPatch::default()
+                },
+            )
+            .await?;
+        let plan = fx.plan("chore", None).await?;
+        let forge = Arc::new(FakeForge::new(None));
+        let run = run_named(
+            &fx,
+            plan,
+            StartOptions::default(),
+            Namer::new("sparse"),
+            forge,
+        )
+        .await?;
+        let path = PathBuf::from(run.checkout.context("no worktree")?);
+        assert!(path.join("kept.txt").is_file());
+        assert_eq!(path.join("left-out.txt").exists(), !sparse);
+        assert_eq!(git_out(&path, &["status", "--porcelain"])?, "");
+        assert!(repo.join("left-out.txt").is_file());
+        // The agent's file is outside the patterns; the ones left out are not deleted by a commit.
+        let changed = git_out(&path, &["diff", "--name-status", "main", "HEAD"])?;
+        assert!(changed.starts_with("A\t"), "{changed}");
+        assert!(!changed.contains("left-out.txt"), "{changed}");
+        let output = fx.store.list_output(plan, 0, None, 5_000).await?;
+        let said = output
+            .iter()
+            .any(|line| line.content.contains("the pattern file gone is not in"));
+        assert_eq!(said, !sparse);
+    }
+    Ok(())
+}
+
+/// With `fast_clone` on, a run works in a cloned worktree as in any other.
+#[tokio::test]
+async fn a_run_works_in_a_cloned_worktree() -> anyhow::Result<()> {
+    let fx = Fixture::new().await?;
+    let repo = fx.root.join("repo");
+    std::fs::write(repo.join("kept.txt"), "kept")?;
+    git(&repo, &["add", "-A"])?;
+    git(&repo, &["commit", "-q", "-m", "chore: files"])?;
+    std::fs::write(repo.join("kept.txt"), "not committed")?;
+    let patch = WorktreeSettingsPatch {
+        fast_clone: Patch::Set(true),
+        ..WorktreeSettingsPatch::default()
+    };
+    fx.store
+        .set_worktree_settings(SettingsScope::Global, patch)
+        .await?;
+    let plan = fx.plan("chore", None).await?;
+    let run = run_named(
+        &fx,
+        plan,
+        StartOptions::default(),
+        Namer::new("cloned"),
+        Arc::new(FakeForge::new(None)),
+    )
+    .await?;
+    let path = PathBuf::from(run.checkout.context("no worktree")?);
+    assert_eq!(std::fs::read_to_string(path.join("kept.txt"))?, "kept");
+    assert_eq!(git_out(&path, &["status", "--porcelain"])?, "");
+    let changed = git_out(&path, &["diff", "--name-status", "main", "HEAD"])?;
+    assert!(changed.starts_with("A\t"), "{changed}");
+    let caches = std::fs::read_dir(fx.root.join("caches")).map_or(0, Iterator::count);
+    assert_eq!(caches, usize::from(cfg!(target_os = "macos")));
+    Ok(())
 }
 
 /// A run that commits its task and then fails at the squash, whose message (unlike a task

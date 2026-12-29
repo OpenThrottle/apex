@@ -54,7 +54,7 @@ fn worktree(event: worktrees::Event) -> Event {
 
 /// How many repositories `project_id` holds now, when the list can be read.
 async fn repository_count<C: AppClient>(client: &C, project_id: ProjectId) -> Option<u32> {
-    let projects = client.project_list().await.ok()?;
+    let projects = client.project_list(true).await.ok()?;
     projects
         .iter()
         .find(|p| p.project.id == project_id)

@@ -146,25 +146,20 @@ impl Service {
     }
 
     /// `sourceControl.status`: the version control rows, each forge's probe and resolved
-    /// `enabled`, and the scope's other source control settings.
+    /// `enabled`, and the scope's other source control settings. The caller has checked that the
+    /// scope exists.
     pub(crate) async fn source_control_status(
         &self,
-        repository_id: Option<RepositoryId>,
+        scope: SettingsScope,
         refresh: bool,
     ) -> RpcResult<SourceControlStatus> {
-        if let Some(id) = repository_id
-            && self
-                .store
-                .get_repository(id)
-                .await
-                .map_err(store_error)?
-                .is_none()
-        {
-            return Err(ApiError::NotFound(format!("repository {id}")).into());
-        }
+        let repository_id = match scope {
+            SettingsScope::Global | SettingsScope::Project(_) => None,
+            SettingsScope::Repository(id) => Some(id),
+        };
         let resolve = |key: SettingKey| async move {
             self.store
-                .resolve_setting(key, repository_id)
+                .resolve_setting_at(scope, key)
                 .await
                 .map_err(store_error)
         };
@@ -203,9 +198,10 @@ impl Service {
         let remote = resolve(SettingKey::SourceControlRemote).await?;
         let draft = resolve(SettingKey::SourceControlDraft).await?;
         let base = resolve(SettingKey::SourceControlBaseBranch).await?;
+        let auto_pull = resolve(SettingKey::SourceControlAutoPull).await?;
         let text = |value: &serde_json::Value| value.as_str().map(str::to_owned);
         Ok(SourceControlStatus {
-            scope: repository_id.map_or(SettingsScope::Global, SettingsScope::Repository),
+            scope,
             version_control: vec![
                 VcsRow {
                     name: "Git".to_owned(),
@@ -245,6 +241,10 @@ impl Service {
             base_branch: Resolved {
                 value: text(&base.value),
                 source: base.source,
+            },
+            auto_pull: Resolved {
+                value: auto_pull.value.as_bool().unwrap_or(false),
+                source: auto_pull.source,
             },
         })
     }
@@ -482,6 +482,53 @@ mod tests {
             overridden["forges"][0]["enabled"],
             json!({ "value": true, "source": "repository" })
         );
+
+        // A project's own view, and what a repository in it inherits.
+        let project = call(
+            &module,
+            "project.create",
+            json!({ "project": { "name": "Apex" } }),
+        )
+        .await?["project"]["id"]
+            .clone();
+        call(
+            &module,
+            "project.linkRepository",
+            json!({ "projectId": project, "repositoryId": id }),
+        )
+        .await?;
+        let scope = json!({ "kind": "project", "id": project });
+        call(
+            &module,
+            "settings.set",
+            json!({ "scope": scope, "key": "sourceControl.remote", "value": "upstream" }),
+        )
+        .await?;
+        let upstream = json!({ "value": "upstream", "source": "project" });
+        let own = call(
+            &module,
+            "sourceControl.status",
+            json!({ "projectId": project }),
+        )
+        .await?;
+        assert_eq!((&own["scope"], &own["remote"]), (&scope, &upstream));
+        assert_eq!(
+            own["forges"][0]["enabled"],
+            json!({ "value": false, "source": "global" })
+        );
+        let follows = call(
+            &module,
+            "sourceControl.status",
+            json!({ "repositoryId": id }),
+        )
+        .await?;
+        assert_eq!(follows["remote"], upstream);
+        for params in [
+            json!({ "repositoryId": id, "projectId": project }),
+            json!({ "projectId": "018f0000-0000-7000-8000-000000000000" }),
+        ] {
+            assert!(call(&module, "sourceControl.status", params).await.is_err());
+        }
         Ok(())
     }
 
@@ -497,10 +544,10 @@ mod tests {
         let write = call(
             &module,
             "settings.set",
-            json!({ "scope": { "kind": "global" }, "key": "forge.github.enabled", "value": false }),
+            json!({ "scope": { "kind": "global" }, "key": "terminal.shell", "value": "/bin/sh" }),
         )
         .await;
-        assert!(write.is_err(), "a phone must not write settings");
+        assert!(write.is_err(), "a phone must not choose a program");
         let missing = call(
             &service.into_rpc(),
             "sourceControl.status",

@@ -17,8 +17,8 @@ use dioxus::prelude::*;
 use ot_app_core::{
     BulkAction, ChatBulkView, ChatDropTarget, ChatGrouping, ChatListView, ChatRowState,
     ChatRowView, ChatSectionKind, ChatSectionView, GroupBulkAction, GroupTargetKind,
-    GroupTargetView, Intent, PickMode, SnoozeDialogView, SnoozeInput, SnoozePreset,
-    SnoozePresetView, Tone, UndoView,
+    GroupTargetView, Intent, PINNED_GROUP, PickMode, ProjectChoice, SnoozeDialogView, SnoozeInput,
+    SnoozePreset, SnoozePresetView, Tone, UndoView, project_items,
 };
 use ot_app_core::{CopyActionView, RowAction, RowActionView};
 
@@ -28,7 +28,7 @@ use crate::drop_zone::{attach_to_chat, use_drop_zone};
 use crate::list_toolbar::{ListToolbar, ViewSetting, ViewSheet, changed_count};
 use crate::needs_you::NeedsYouPanel;
 use crate::open_in_tab::{ContextMenu, OpenItemsFor, tab_attr};
-use crate::popover_list::UnderlineTabs;
+use crate::popover_list::{SearchPopover, UnderlineTabs};
 use crate::tooltip::Tooltip;
 use ot_app_core::{ChatInlineAction, ChatTab, Control, RowDetailOptionView, ScopedChatsView, Tip};
 use ot_app_core::{ChatRangeInput, ChatRangeView};
@@ -40,6 +40,9 @@ const ICON_GROUP: &str = "M12 3 2 8l10 5 10-5zM2 13l10 5 10-5";
 /// Sort: an arrow up beside an arrow down.
 const ICON_ROW_DETAILS: &str = "M4 6h16M4 12h10M4 18h13";
 const ICON_SORT: &str = "M7 20V4M3 8l4-4 4 4M17 4v16M13 16l4 4 4-4";
+/// The project filter: a folder.
+const ICON_PROJECT: &str =
+    "M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z";
 /// New group: a folder with a plus.
 const ICON_NEW_GROUP: &str =
     "M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM12 10v6M9 13h6";
@@ -112,6 +115,8 @@ pub fn ChatListScreen(view: ChatListView) -> Element {
     let sheet = use_signal(|| false);
     let settings = chat_settings(&view);
     let changed = changed_count(&settings);
+    let show_project = shows_project_filter(&view);
+    let sheet_projects = view.project_choices.clone();
     let (group_options, sort_options) = (view.grouping_options.clone(), view.sort_options.clone());
     let reset_sort = view.sort_options.clone();
     let needs_you = view.needs_you.clone();
@@ -120,6 +125,12 @@ pub fn ChatListScreen(view: ChatListView) -> Element {
         .map(|panel| panel.title.clone())
         .unwrap_or_default();
     let picking = view.bulk.is_some();
+    let has_projects = |pinned: bool| {
+        view.sections
+            .iter()
+            .any(|s| s.kind == ChatSectionKind::Project && s.pinned == pinned)
+    };
+    let (pinned_projects, other_projects) = (has_projects(true), has_projects(false));
     rsx! {
         div { class: if picking { "chat-list picking" } else { "chat-list" },
             RangeDrag {}
@@ -155,6 +166,13 @@ pub fn ChatListScreen(view: ChatListView) -> Element {
                         }
                     },
                     wide: rsx! {
+                            if show_project {
+                                ThreadProjectFilter {
+                                    choices: view.project_choices.clone(),
+                                    selected: view.project_filter.clone(),
+                                    name: view.project_filter_name.clone(),
+                                }
+                            }
                             IconChoiceButton {
                                 label: "Group",
                                 icon: ICON_GROUP,
@@ -306,7 +324,25 @@ pub fn ChatListScreen(view: ChatListView) -> Element {
                                 over,
                             }
                         }
-                        for section in view.sections.iter().filter(|s| s.kind == ChatSectionKind::Project) {
+                        // The pinned projects come first, under a heading of their own.
+                        if pinned_projects {
+                            h3 { class: "chat-section chat-projects-label", "{PINNED_GROUP}" }
+                        }
+                        for section in view.sections.iter().filter(|s| s.kind == ChatSectionKind::Project && s.pinned) {
+                            ProjectSection {
+                                key: "{section.project_id.clone().unwrap_or_default()}",
+                                section: section.clone(),
+                                renaming_id: renaming_id.clone(),
+                                can_write: can_edit,
+                                can_rest,
+                                menu,
+                                drag,
+                            }
+                        }
+                        if pinned_projects && other_projects {
+                            h3 { class: "chat-section chat-projects-label", "Projects" }
+                        }
+                        for section in view.sections.iter().filter(|s| s.kind == ChatSectionKind::Project && !s.pinned) {
                             ProjectSection {
                                 key: "{section.project_id.clone().unwrap_or_default()}",
                                 section: section.clone(),
@@ -388,12 +424,26 @@ pub fn ChatListScreen(view: ChatListView) -> Element {
                 open: sheet,
                 settings,
                 onpick: move |(setting, choice): (usize, usize)| {
-                    if setting == 0 {
-                        if let Some(option) = group_options.get(choice) {
-                            send(Intent::SetChatGrouping { grouping: option.grouping });
+                    match setting {
+                        0 => {
+                            if let Some(option) = group_options.get(choice) {
+                                send(Intent::SetChatGrouping { grouping: option.grouping });
+                            }
                         }
-                    } else if let Some(option) = sort_options.get(choice) {
-                        send(Intent::SetChatSort { sort: option.sort });
+                        1 => {
+                            if let Some(option) = sort_options.get(choice) {
+                                send(Intent::SetChatSort { sort: option.sort });
+                            }
+                        }
+                        // Project: All projects, then each project.
+                        _ => {
+                            let project = choice.checked_sub(1).and_then(|at| sheet_projects.get(at));
+                            if choice == 0 || project.is_some() {
+                                send(Intent::SetChatProjectFilter {
+                                    project_id: project.map(|p| p.id.clone()),
+                                });
+                            }
+                        }
                     }
                 },
                 onact: move |_| {},
@@ -402,6 +452,7 @@ pub fn ChatListScreen(view: ChatListView) -> Element {
                     if let Some(first) = reset_sort.first() {
                         send(Intent::SetChatSort { sort: first.sort });
                     }
+                    send(Intent::SetChatProjectFilter { project_id: None });
                 },
             }
             if let Some(dialog) = view.snooze.clone() {
@@ -626,10 +677,63 @@ fn BulkButton(
     }
 }
 
-/// The View sheet's rows: Group, then Sort (the handlers in `ChatListScreen` rely on the order).
+/// Whether the list offers its project filter: there is a project to pick, or one is picked.
+fn shows_project_filter(view: &ChatListView) -> bool {
+    !view.project_choices.is_empty() || view.project_filter.is_some()
+}
+
+/// The toolbar's project filter: an icon, in the active tone while the list shows one project,
+/// that opens the project picker.
+#[component]
+fn ThreadProjectFilter(
+    choices: Vec<ProjectChoice>,
+    selected: Option<String>,
+    name: Option<String>,
+) -> Element {
+    let mut open = use_signal(|| false);
+    let class = if selected.is_some() {
+        "btn toolbar-btn icon chat-tool active"
+    } else {
+        "btn toolbar-btn icon chat-tool"
+    };
+    let current = name.unwrap_or_else(|| "All projects".to_owned());
+    rsx! {
+        div { class: "plans-project chat-project-filter",
+            button {
+                class,
+                aria_haspopup: "dialog",
+                aria_expanded: "{open()}",
+                aria_label: "Project: {current}",
+                "data-tip": "Project",
+                "data-tip-detail": "{current}",
+                onclick: move |_| open.toggle(),
+                Icon { d: ICON_PROJECT }
+            }
+            if open() {
+                SearchPopover {
+                    label: "Filter by project",
+                    heading: "Project",
+                    placeholder: "Search projects or repositories",
+                    items: project_items(&choices),
+                    selected: selected.unwrap_or_default(),
+                    pin_prefix: "",
+                    on_select: move |id: String| {
+                        open.set(false);
+                        send(Intent::SetChatProjectFilter {
+                            project_id: (!id.is_empty()).then_some(id),
+                        });
+                    },
+                    on_close: move |()| open.set(false),
+                }
+            }
+        }
+    }
+}
+
+/// The View sheet's rows: Group, Sort, then Project when there is one to pick (the handlers in `ChatListScreen` rely on the order).
 /// The first sort option is the default one.
 fn chat_settings(view: &ChatListView) -> Vec<ViewSetting> {
-    vec![
+    let mut settings = vec![
         ViewSetting::choices(
             "Group",
             view.grouping_options
@@ -646,7 +750,17 @@ fn chat_settings(view: &ChatListView) -> Vec<ViewSetting> {
                 .collect(),
             view.sort_active,
         ),
-    ]
+    ];
+    if shows_project_filter(view) {
+        let all = view.project_filter.is_none();
+        let mut options = vec![("All projects".to_owned(), all)];
+        options.extend(view.project_choices.iter().map(|c| {
+            let selected = view.project_filter.as_deref() == Some(c.id.as_str());
+            (c.name.clone(), selected)
+        }));
+        settings.push(ViewSetting::choices("Project", options, !all));
+    }
+    settings
 }
 
 /// A toolbar button that opens a menu of single choices (Group, Sort): its label, the chosen

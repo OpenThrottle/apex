@@ -3150,7 +3150,7 @@ async fn five_forges_each_open_their_pull_request_with_their_own_resolved_settin
         assert_eq!(pr["base"], "main", "{}: {pr}", repository.name);
         // The daemon reports the same resolved kind to `ot doctor` and Settings.
         let status = client
-            .source_control_status(Some(repository.id), None)
+            .source_control_status(Some(repository.id), None, None)
             .await?;
         assert_eq!(
             status.detected_kind.map(|found| found.as_str()),

@@ -27,6 +27,13 @@ impl Service {
         let summary = ot_api::summarize_scheduled_worktrees(&list, &sizes);
         usage.worktree_bytes = summary.size_bytes;
         usage.worktrees_capped = summary.size_is_lower_bound;
+        let caches = self.worktree_caches();
+        usage.worktree_cache_bytes =
+            tokio::task::spawn_blocking(move || ot_git::worktree_caches_size(&caches))
+                .await
+                .unwrap_or(0);
+        (usage.log_bytes, usage.capture_bytes) = self.retained_bytes().await?;
+        usage.retention = Some(self.storage_retention().await?);
         Ok(usage)
     }
 

@@ -10,10 +10,10 @@ use std::time::Duration;
 use ot_client::domain::DevicePreset;
 use ot_client::domain::GoalAction;
 use ot_client::domain::{
-    AgentStatus, ChatAccess, ChatAttention, ChatId, ChatTurnId, Checkout, CheckoutId, Destination,
-    DriverCapabilities, IntervalUnit, MisfirePolicy, PermissionChoice, PlanId, PlanRun, PlanSort,
-    ProjectId, Repository, RepositoryId, RunId, ScheduleId, ScheduleRunId, TaskId, UsageRange,
-    Weekday, WhenBusy, WorkStatus,
+    AgentStatus, AgentsOff, ChatAccess, ChatAttention, ChatId, ChatTurnId, Checkout, CheckoutId,
+    Destination, DriverCapabilities, IntervalUnit, MisfirePolicy, PermissionChoice, PlanId,
+    PlanRun, PlanSort, ProjectId, Repository, RepositoryId, RunId, ScheduleId, ScheduleRunId,
+    TaskId, UsageRange, Weekday, WhenBusy, WorkStatus,
 };
 use ot_client::{
     Change, ChatSent, EntityChanged, ProjectSummary, ScheduleListItem, TaskStatusChanged,
@@ -258,9 +258,19 @@ pub enum Intent {
     DevicesSettings {
         input: crate::devices_settings::DevicesSettingsInput,
     },
+    /// Something with the switches of Settings > Agents (see
+    /// [`crate::agent_switch_settings::AgentSwitchInput`]).
+    AgentSwitches {
+        input: crate::agent_switch_settings::AgentSwitchInput,
+    },
     /// Something in Settings > Threads (see [`crate::thread_settings::ThreadSettingsInput`]).
     ThreadSettings {
         input: crate::thread_settings::ThreadSettingsInput,
+    },
+    /// The layers button of a scoped Settings row, and the popover it opens (see
+    /// [`crate::setting_inspector::SettingInspectorInput`]).
+    SettingInspector {
+        input: crate::setting_inspector::SettingInspectorInput,
     },
     /// Something in Settings > Permissions (see [`PermissionSettingsInput`]).
     PermissionSettings {
@@ -432,8 +442,26 @@ pub enum Intent {
     OpenProject {
         project_id: String,
     },
+    /// Pin a project, or unpin it: ⇧⌘P on the highlighted one in a picker or the list.
+    ToggleProjectPin {
+        project_id: String,
+    },
     /// Push the project editor: `project_id` edits that project, `None` creates one. `seed` is a
     /// random number from the view, which picks a new project's starting color.
+    /// The scope bar of a scoped Settings page: an option's
+    /// [`key`](crate::WorktreeScopeOptionView::key).
+    ChooseSettingsScope {
+        key: String,
+    },
+    /// The environment choice in front of the scope bar: an option's
+    /// [`key`](crate::settings_environments::SettingsEnvironmentOptionView::key).
+    ChooseSettingsEnvironment {
+        key: String,
+    },
+    /// A project's Settings link: the scoped pages, showing that project.
+    OpenProjectSettings {
+        project_id: String,
+    },
     OpenProjectEditor {
         project_id: Option<String>,
         seed: u64,
@@ -822,6 +850,15 @@ pub enum Intent {
     RefreshStorage,
     /// Settings › Storage: Reclaim.
     ReclaimStorage,
+    /// Settings › Storage: keep logs or recordings for `days`, or everything for `None`. Keeping
+    /// less asks first (`StorageView::confirm`).
+    SetRetention {
+        kind: crate::storage::RetentionKind,
+        days: Option<u32>,
+    },
+    /// The answers to that dialog.
+    ConfirmRetention,
+    CancelRetention,
     /// A memory notice's "Stop heaviest": ask before stopping the run whose CLI is `pid`.
     AskStopHeaviest {
         pid: u32,
@@ -2178,6 +2215,8 @@ pub enum Intent {
 /// Everything that can happen to the app.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
+    /// Which agents are switched off, and where (`chat.agentsOff`).
+    AgentsOffLoaded(AgentsOff),
     /// A reading of the machine `environment` (this app's daemon when none), or `None` when the
     /// follow was lost.
     HostStats {
@@ -3073,6 +3112,8 @@ pub struct App {
     schedule_run: Option<schedule_detail::CommandRunScreen>,
     schedule_editor: Option<ScheduleEditorScreen>,
     schedule_setup: Option<ScheduleSetup>,
+    /// The agents switched off, for a screen that opens later.
+    agents_off: AgentsOff,
     /// The device's time zone, the default of a new schedule.
     timezone: String,
     /// Counts the conversations opened, so a late answer for an earlier one is never applied.
@@ -3211,6 +3252,7 @@ impl App {
         settings.set_poll(config.poll_interval);
         settings.restore_worktrees(cache.worktree_settings.clone());
         settings.set_worktrees_clock(config.clock.clone());
+        settings.set_linked_environments(config.linked_environments.clone());
         settings.set_catalog(&catalog);
         let live_threads_clock = config.clock.clone();
         let environments = crate::environment_set::EnvironmentSet::new(
@@ -3218,6 +3260,7 @@ impl App {
             config.linked_environments.clone(),
         );
         let mut chat_list = ChatListScreen::new(config.clock.clone());
+        chat_list.set_catalog(&catalog);
         chat_list.restore(cache.chats.clone());
         chat_list.restore_queue(std::mem::take(&mut config.offline_queue));
         chat_list.update(chat_list::Event::SetTimezone(config.timezone.clone()));
@@ -3308,6 +3351,7 @@ impl App {
             schedule_run: None,
             schedule_editor: None,
             schedule_setup: None,
+            agents_off: AgentsOff::default(),
             timezone: config.timezone.clone(),
             conversation_epoch: 0,
             width: WidthClass::default(),
@@ -3582,6 +3626,7 @@ impl App {
             self.composer
                 .sync_drafts(switched || self.tab.stack != before),
         );
+        effects.extend(self.composer.sync_prepared());
         effects.extend(self.link_append_sync());
         if switched || self.tab.stack != before {
             // Another page: where it was left when the history went back to it, else its top.
@@ -3667,8 +3712,20 @@ impl App {
                 ) {
                     self.new_thread.hosts.invalidate();
                 }
+                // The same machines, for Settings' environment choice.
+                let state = match &event {
+                    crate::environment_set::Event::State { id, state } => {
+                        Some(crate::settings_environments::Event::State {
+                            id: id.clone(),
+                            state: state.clone(),
+                        })
+                    }
+                    _ => None,
+                };
                 self.environments.update(event);
-                Vec::new()
+                state.map_or_else(Vec::new, |event| {
+                    self.settings.update(settings::Event::Environments(event))
+                })
             }
             Event::Loops(event) => self.loops.update(event),
             Event::Detail(event) => {
@@ -4082,6 +4139,7 @@ impl App {
                 effects
             }
             Event::Agents(event) => self.agents_event(event),
+            Event::AgentsOffLoaded(off) => self.agents_off_loaded(off),
             Event::Dictation(event) => self.composer.update(composer::Event::Dictation(event)),
             Event::DictationModel(event) => {
                 if self.dictation_model.update(event) {
@@ -5152,6 +5210,26 @@ impl App {
         effects
     }
 
+    /// Which agents are off arrived: every screen that picks one leaves those out.
+    fn retention_event(&mut self, event: crate::storage::RetentionEvent) -> Vec<Effect> {
+        self.settings
+            .update(settings::Event::Storage(crate::storage::Event::Retention(
+                event,
+            )))
+    }
+
+    fn agents_off_loaded(&mut self, off: AgentsOff) -> Vec<Effect> {
+        self.loops.set_agents_off(&off);
+        if let Some(detail) = &mut self.detail {
+            detail.set_agents_off(&off);
+        }
+        if let Some(editor) = &mut self.schedule_editor {
+            editor.set_agents_off(&off);
+        }
+        self.agents_off = off.clone();
+        self.composer.update(composer::Event::AgentsOffLoaded(off))
+    }
+
     /// The agent CLIs arrived (or could not): every screen that picks a driver or lists them.
     fn agents_event(&mut self, event: agents::Event) -> Vec<Effect> {
         match event {
@@ -5206,6 +5284,7 @@ impl App {
             editor.set_catalog(&self.catalog);
         }
         self.loops.set_catalog(&self.catalog);
+        self.chat_list.set_catalog(&self.catalog);
         let mut effects = vec![Effect::Persist];
         effects.extend(self.settings.set_catalog(&self.catalog));
         effects.extend(self.issues.set_catalog(&self.catalog));
@@ -5220,7 +5299,7 @@ impl App {
             return Vec::new();
         }
         let mut effects = Vec::new();
-        for summary in self.catalog.projects() {
+        for summary in self.catalog.all_projects() {
             let project = &summary.project;
             if let Some(version) = project.avatar_version {
                 let key = (project.id, version);
@@ -5503,6 +5582,16 @@ impl App {
                 }
                 self.project = None;
                 return effects;
+            }
+            // A write no project page is waiting for: a pin from a picker or the list, or a
+            // repository added from the Repositories list.
+            Err(failure)
+                if !self
+                    .project
+                    .as_ref()
+                    .is_some_and(|p| p.project_id() == id && p.is_writing()) =>
+            {
+                return Toast::action_failed("Could not change the project", &failure);
             }
             Err(failure) => projects::Event::WriteFailed { failure },
         };
@@ -5864,6 +5953,30 @@ impl App {
         self.enter()
     }
 
+    /// Pin the project, or unpin it. Nothing offline, or for an archived one, which no list or
+    /// picker shows.
+    fn toggle_project_pin(&self, id: ProjectId) -> Vec<Effect> {
+        match self.catalog.project(id) {
+            Some(summary) if self.online() && summary.project.archived_at.is_none() => {
+                vec![Effect::WriteProject {
+                    project_id: id,
+                    write: projects::ProjectWrite::SetPinned(summary.project.pinned_at.is_none()),
+                }]
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// How many enabled schedules run in a repository that follows the project; `None` until the
+    /// schedules have loaded.
+    fn enabled_schedules_of(&self, id: ProjectId) -> Option<u32> {
+        self.scheduled.enabled_where(|repository| {
+            self.catalog
+                .project_followed_by(repository)
+                .is_some_and(|p| p.id == id)
+        })
+    }
+
     /// An intent for a project's detail, when it is on top.
     fn project_intent(&mut self, event: projects::Event) -> Vec<Effect> {
         match (self.tab.stack.last(), self.project.as_mut()) {
@@ -6017,8 +6130,14 @@ impl App {
             Intent::DevicesSettings { input } => self.settings.update(
                 settings::Event::HostDevices(crate::devices_settings::Event::Input(input)),
             ),
+            Intent::AgentSwitches { input } => self.settings.update(
+                settings::Event::AgentSwitches(crate::agent_switch_settings::Event::Input(input)),
+            ),
             Intent::ThreadSettings { input } => self.settings.update(settings::Event::Threads(
                 crate::thread_settings::Event::Input(input),
+            )),
+            Intent::SettingInspector { input } => self.settings.update(settings::Event::Inspector(
+                crate::setting_inspector::Event::Input(input),
             )),
             Intent::PermissionSettings { input } => self.settings.update(
                 settings::Event::Permissions(crate::permission_settings::Event::Input(input)),
@@ -6110,6 +6229,28 @@ impl App {
                 ProjectDetailInput::CancelDelete => {
                     self.project_intent(projects::Event::CancelDelete)
                 }
+                ProjectDetailInput::TogglePin => {
+                    let pinned = self
+                        .project
+                        .as_ref()
+                        .and_then(|p| self.catalog.project(p.project_id()))
+                        .is_some_and(|p| p.project.pinned_at.is_some());
+                    self.project_intent(projects::Event::PinTapped(!pinned))
+                }
+                ProjectDetailInput::AskArchive => {
+                    let schedules = self
+                        .project
+                        .as_ref()
+                        .and_then(|p| self.enabled_schedules_of(p.project_id()));
+                    self.project_intent(projects::Event::AskArchive { schedules })
+                }
+                ProjectDetailInput::CancelArchive => {
+                    self.project_intent(projects::Event::CancelArchive)
+                }
+                ProjectDetailInput::Archive => self.project_intent(projects::Event::ArchiveTapped),
+                ProjectDetailInput::Unarchive => {
+                    self.project_intent(projects::Event::UnarchiveTapped)
+                }
                 ProjectDetailInput::SetTab { tab } => {
                     self.project_intent(projects::Event::SetTab(tab))
                 }
@@ -6123,6 +6264,10 @@ impl App {
                     }
                     None => Vec::new(),
                 },
+            },
+            Intent::ToggleProjectPin { project_id } => match project_id.parse() {
+                Ok(id) => self.toggle_project_pin(id),
+                Err(_) => Vec::new(),
             },
             Intent::OpenProject { project_id } => match project_id.parse() {
                 Ok(id) => {
@@ -6161,6 +6306,18 @@ impl App {
                 |_| Vec::new(),
                 |id| self.repository_browser_input(id, input),
             ),
+            Intent::ChooseSettingsScope { key } => self.settings.choose_scope(&key),
+            Intent::ChooseSettingsEnvironment { key } => self.settings.update(
+                settings::Event::Environments(crate::settings_environments::Event::Chosen { key }),
+            ),
+            Intent::OpenProjectSettings { project_id } => match project_id.parse() {
+                Ok(id) => {
+                    self.settings
+                        .show_scope(ot_client::domain::SettingsScope::Project(id));
+                    self.open_settings_page(SettingsPage::Worktrees)
+                }
+                Err(_) => Vec::new(),
+            },
             Intent::OpenProjectEditor { project_id, seed } => {
                 let id = match project_id.map(|text| text.parse::<ProjectId>()) {
                     Some(Ok(id)) => Some(id),
@@ -6287,6 +6444,16 @@ impl App {
                 RepositoryDetailInput::CancelDelete => {
                     self.repository_intent(repositories::Event::CancelDelete)
                 }
+                RepositoryDetailInput::PullNow => match self.repository.as_ref() {
+                    Some(r) => {
+                        let repository_id = r.repository_id();
+                        self.repository_intent(repositories::Event::Pull {
+                            repository_id,
+                            event: crate::repository_pull::Event::PullNow,
+                        })
+                    }
+                    None => Vec::new(),
+                },
                 RepositoryDetailInput::ShowMoreThreads => match self.repository.as_ref() {
                     Some(r) => {
                         let repository_id = r.repository_id();
@@ -6567,6 +6734,13 @@ impl App {
                 );
                 effects
             }
+            Intent::SetRetention { kind, days } => {
+                self.retention_event(crate::storage::RetentionEvent::Set { kind, days })
+            }
+            Intent::ConfirmRetention => {
+                self.retention_event(crate::storage::RetentionEvent::Confirm)
+            }
+            Intent::CancelRetention => self.retention_event(crate::storage::RetentionEvent::Cancel),
             Intent::ReclaimStorage => self
                 .settings
                 .update(settings::Event::Storage(crate::storage::Event::Reclaim)),
@@ -7861,6 +8035,16 @@ impl App {
             pull_requests: self
                 .pull_requests
                 .commands(&self.pull_request_repository_names()),
+            projects: self
+                .catalog
+                .projects()
+                .into_iter()
+                .map(|p| commander::ProjectCommand {
+                    project_id: p.project.id.to_string(),
+                    name: p.project.name.clone(),
+                    pinned: p.project.pinned_at.is_some(),
+                })
+                .collect(),
         })
     }
 
@@ -7907,6 +8091,10 @@ impl App {
                     vec![Intent::OpenPullRequest {
                         repository_id,
                         number,
+                    }]
+                } else if let Some(project_id) = commander::project_command(&id.0) {
+                    vec![Intent::OpenProject {
+                        project_id: project_id.to_owned(),
                     }]
                 } else if let Some(action_id) = commander::run_action_id(&id.0) {
                     vec![Intent::RunAction {
@@ -8491,6 +8679,7 @@ impl App {
                     }
                     screen.set_online(self.online());
                     screen.set_catalog(&self.catalog);
+                    screen.set_agents_off(&self.agents_off);
                     if let Some((agents, capabilities)) = &self.agent_setup {
                         screen.set_agent_setup(agents, capabilities);
                     }
@@ -9249,6 +9438,20 @@ impl App {
             return;
         };
         for effect in effects {
+            // Where the message will go: only one with no attachments leaves this daemon.
+            if let Effect::PrepareWorktree {
+                worktree: Some(worktree),
+                environment,
+                ..
+            } = effect
+            {
+                if !self.composer.has_attachments() {
+                    worktree.repository_id = to.repository_id;
+                    worktree.additional_repositories.clear();
+                    *environment = Some(to.environment_id.clone());
+                }
+                continue;
+            }
             let Effect::SendChat {
                 token,
                 chat_id: None,
@@ -9540,7 +9743,9 @@ impl App {
                     count: self.tab_count(tab),
                     alert: match tab {
                         Tab::Chats => self.chat_list.needs_you_note(),
-                        Tab::Projects => crate::projects::needs_setup_note(self.catalog.projects()),
+                        Tab::Projects => {
+                            crate::projects::needs_setup_note(&self.catalog.projects())
+                        }
                         Tab::Skills => self.skill_library.badge(),
                         _ => None,
                     },
@@ -11597,6 +11802,7 @@ mod tests {
                     scope: ot_client::domain::SettingsScope::Repository(site.id)
                 },
                 Effect::LoadSettingsOverrides,
+                Effect::ConnectSettingsEnvironments,
             ]
         );
         let ScreenView::Settings { view } = app.view().screen else {
@@ -14206,6 +14412,8 @@ mod tests {
                 commit_instructions: None,
                 created_at: ot_client::domain::UnixMillis(0),
                 updated_at: ot_client::domain::UnixMillis(0),
+                pinned_at: None,
+                archived_at: None,
             },
             repository_ids: Vec::new(),
             plan_count: 0,
@@ -14434,6 +14642,9 @@ mod tests {
                     scope: crate::scoped_chats::ChatScope::Repository(repository),
                     token: 1,
                     after: None
+                },
+                Effect::LoadRepositoryPull {
+                    repository_id: repository
                 },
                 Effect::LoadMcpServers,
                 Effect::LoadSkills,
@@ -14851,8 +15062,11 @@ mod tests {
             SettingsScope::Global,
             ot_client::domain::WorktreeOverrides::default(),
             ot_client::domain::resolve_worktree_settings(
-                &ot_client::domain::WorktreeOverrides::default(),
-                None,
+                ot_client::domain::WorktreeLayers {
+                    repository: None,
+                    project: None,
+                    global: &ot_client::domain::WorktreeOverrides::default(),
+                },
                 &ot_client::domain::WorktreeSettings::default(),
             ),
             ot_client::domain::WorktreeSettings::default(),

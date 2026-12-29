@@ -271,6 +271,11 @@ pub enum Event {
         request_id: String,
         message: Option<String>,
     },
+    /// `chat.removedCaptures` answered for [`Effect::LoadRemovedCaptures`].
+    RemovedCapturesLoaded {
+        chat_id: ChatId,
+        paths: Vec<String>,
+    },
     /// What "Allow on every run of <schedule>" offers on the request, read with
     /// [`Effect::LoadScheduleOffer`] (plan 01a2804e); none when the turn is not the schedule's,
     /// or the read failed.
@@ -936,6 +941,9 @@ pub struct LinkedIssueChipView {
     pub remove_label: String,
 }
 
+/// What a link to a recording the retention setting deleted reads (Settings › Storage).
+pub const REMOVED_CAPTURE_LABEL: &str = "Recording removed by the retention setting";
+
 /// The conversation with its composer, ready to draw.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ChatView {
@@ -1012,6 +1020,9 @@ pub struct ChatView {
     pub linked_issues: Vec<LinkedIssueChipView>,
     /// Shown with the chips while any of them is not sent yet: the next message carries it.
     pub linked_issues_hint: Option<String>,
+    /// The recordings the retention setting deleted that this thread may link to, by path: a link to
+    /// one reads [`REMOVED_CAPTURE_LABEL`] and opens nothing.
+    pub removed_captures: Vec<String>,
     /// What the chat changed in each repository, with Commit, Push and Open pull request
     /// (OT plan a2a61f62). Send `Intent::Changes`.
     pub changes: ChangesView,
@@ -1852,6 +1863,8 @@ pub struct ConversationScreen {
     children_stale: bool,
     /// The chat's linked issues, as last read.
     issue_links: Vec<ChatIssueLink>,
+    /// The recordings the retention setting deleted, as last read.
+    removed_captures: Vec<String>,
     /// The changes panel, the rewind picker and the thread's repositories (OT plan a2a61f62).
     changes: ChatChangesModel,
     rewind: RewindModel,
@@ -2018,6 +2031,7 @@ impl ConversationScreen {
             children: Vec::new(),
             children_stale: false,
             issue_links: Vec::new(),
+            removed_captures: Vec::new(),
             changes: ChatChangesModel::new(chat_id),
             rewind: RewindModel::new(chat_id),
             undo_edit: None,
@@ -3248,6 +3262,7 @@ impl ConversationScreen {
                     .collect();
                 effects.extend(self.load_children());
                 effects.extend(self.load_issue_links());
+                effects.extend(self.load_removed_captures());
                 effects
             }
             Event::SessionLoaded {
@@ -3711,6 +3726,12 @@ impl ConversationScreen {
                 }
                 Vec::new()
             }
+            Event::RemovedCapturesLoaded { chat_id, paths } => {
+                if Some(chat_id) == self.chat_id {
+                    self.removed_captures = paths;
+                }
+                Vec::new()
+            }
             Event::ChatRowChanged { chat } => {
                 if Some(chat.id) == self.chat_id {
                     if chat.archived_at.is_none() {
@@ -3727,7 +3748,9 @@ impl ConversationScreen {
             }
             Event::ChatChanged { chat_id } => {
                 if Some(chat_id) == self.chat_id {
-                    self.load_issue_links()
+                    let mut effects = self.load_issue_links();
+                    effects.extend(self.load_removed_captures());
+                    effects
                 } else {
                     Vec::new()
                 }
@@ -3868,6 +3891,14 @@ impl ConversationScreen {
     fn load_issue_links(&self) -> Vec<Effect> {
         match self.chat_id.filter(|_| self.online) {
             Some(chat_id) => vec![Effect::LoadChatIssueLinks { chat_id }],
+            None => Vec::new(),
+        }
+    }
+
+    /// Read which of the recordings it links to are gone (online, once it has started).
+    fn load_removed_captures(&self) -> Vec<Effect> {
+        match self.chat_id.filter(|_| self.online) {
+            Some(chat_id) => vec![Effect::LoadRemovedCaptures { chat_id }],
             None => Vec::new(),
         }
     }
@@ -5510,6 +5541,7 @@ impl ConversationScreen {
             session_actions: self.session_actions(),
             linked_issues_hint: linked_issues_hint(&linked_issues),
             linked_issues,
+            removed_captures: self.removed_captures.clone(),
             changes: {
                 let mut changes = self.changes.view_with(&|id| {
                     self.turns
@@ -9565,6 +9597,22 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn the_recordings_the_retention_setting_removed_reach_the_view() {
+        let chat = chat("c", 1, false);
+        let mut screen = with_clock(online(&chat), 131_000);
+        open(&mut screen, page(Vec::new(), None, 4));
+        let path = "/data/chats/c/recordings/recording-20261101-090000.gif".to_owned();
+        for (chat_id, paths) in [
+            (chat.id, vec![path.clone()]),
+            // Another chat's answer never lands here.
+            (ChatId::new_v7(), Vec::new()),
+        ] {
+            screen.update(Event::RemovedCapturesLoaded { chat_id, paths });
+        }
+        assert_eq!(view(&screen).removed_captures, [path]);
+    }
+
+    #[test]
     fn linked_issues_link_on_paste_show_as_chips_and_unlink() {
         let mut with_target = chat("c", 1, false);
         with_target.targets = vec![ot_client::domain::CheckoutId::new_v7()];
@@ -9615,9 +9663,14 @@ pub(crate) mod tests {
             screen.update(Event::ChatChanged {
                 chat_id: with_target.id
             }),
-            [Effect::LoadChatIssueLinks {
-                chat_id: with_target.id
-            }]
+            [
+                Effect::LoadChatIssueLinks {
+                    chat_id: with_target.id
+                },
+                Effect::LoadRemovedCaptures {
+                    chat_id: with_target.id
+                }
+            ]
         );
         assert_eq!(
             screen.update(Event::UnlinkIssueTapped {
@@ -9661,7 +9714,8 @@ pub(crate) mod tests {
                     chat_id: chat.id,
                     generation
                 },
-                Effect::LoadChatIssueLinks { chat_id: chat.id }
+                Effect::LoadChatIssueLinks { chat_id: chat.id },
+                Effect::LoadRemovedCaptures { chat_id: chat.id }
             ]
         );
         // A stale stream's start asks for nothing.
@@ -9693,7 +9747,8 @@ pub(crate) mod tests {
                     chat_id: chat.id,
                     generation
                 },
-                Effect::LoadChatIssueLinks { chat_id: chat.id }
+                Effect::LoadChatIssueLinks { chat_id: chat.id },
+                Effect::LoadRemovedCaptures { chat_id: chat.id }
             ]
         );
     }

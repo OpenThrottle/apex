@@ -638,6 +638,8 @@ button.row:hover:not(:disabled) { background: var(--ot-color-border); }
 .chat-group-action:hover:not(:disabled) { background: color-mix(in srgb, var(--ot-color-text) calc(var(--ot-opacity-hover) * 100%), transparent); color: var(--ot-color-text); }
 .chat-project-new { opacity: 1; }
 .chat-project .badge { flex: none; }
+.chat-projects-label { padding-bottom: 0; }
+.project-pin { flex: none; align-self: center; width: calc(12px * var(--ot-text-scale)); height: calc(12px * var(--ot-text-scale)); color: var(--ot-color-text-muted); }
 .chat-group-pinned { opacity: 1; color: var(--ot-color-text); }
 .chat-group-action .icon { width: calc(13px * var(--ot-text-scale)); height: calc(13px * var(--ot-text-scale)); }
 @media (hover: none) { .chat-group-action { opacity: 1; } }
@@ -786,6 +788,7 @@ button.row:hover:not(:disabled) { background: var(--ot-color-border); }
 .file-pill-open { cursor: pointer; }
 .file-pill-open:hover { text-decoration: underline; }
 .file-pill .file-icon { width: 1em; height: 1em; vertical-align: -0.15em; margin-right: var(--ot-space-xxs); }
+.file-pill.capture-removed { padding: 0 var(--ot-space-xs); background: transparent; border: 1px dashed var(--ot-color-border); color: var(--ot-color-text-muted); }
 .file-pill-label { user-select: none; -webkit-user-select: none; }
 .file-pill-copy { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .turn-footer { display: flex; align-items: center; gap: var(--ot-space-sm); }
@@ -1452,9 +1455,20 @@ input[type="checkbox"]:not(.ws-switch):focus-visible { outline: 2px solid var(--
 /* The scope bar of the per-repository pages: picker, status line, then Reset to defaults. */
 .ws-scope-bar { display: flex; align-items: center; flex-wrap: wrap; gap: var(--ot-space-sm) var(--ot-space-lg); padding: var(--ot-space-md) var(--ot-space-lg); border: 1px solid var(--ot-color-border); border-radius: var(--ot-radius-md); background: var(--ot-color-surface-raised); }
 .ws-scope-bar .ws-scope { color: var(--ot-color-text); font-weight: 500; }
-.ws-scope-bar .ws-select { width: calc(240px * var(--ot-text-scale)); max-width: 100%; }
-.ws-scope-bar .ws-select select { width: 100%; min-width: 0; text-overflow: ellipsis; font-weight: 400; }
+.ws-scope-picker { position: relative; width: calc(200px * var(--ot-text-scale)); max-width: 100%; }
+.ws-scope-btn { display: flex; align-items: center; gap: var(--ot-space-sm); width: 100%; border: 1px solid var(--ot-color-border); border-radius: var(--ot-radius-sm); background: var(--ot-color-surface); color: var(--ot-color-text); font: inherit; font-weight: 400; padding: var(--ot-space-xs) var(--ot-space-sm) var(--ot-space-xs) var(--ot-space-md); cursor: pointer; }
+.ws-scope-btn:disabled { opacity: var(--ot-opacity-disabled); cursor: not-allowed; }
+.ws-scope-btn:focus-visible { outline: 2px solid var(--ot-color-tone-active); outline-offset: 2px; }
+.ws-scope-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
+.ws-scope-btn .ws-chevron { flex: none; color: var(--ot-color-text-muted); }
 .ws-scope-status { flex: 1; min-width: 0; font-size: var(--ot-font-size-caption); color: var(--ot-color-text-muted); }
+.ws-scope-note { flex-basis: 100%; text-align: right; font-size: var(--ot-font-size-caption); color: var(--ot-color-text-muted); }
+/* Beside two pickers the status has no room: it takes a line with the reset. */
+.ws-env ~ .ws-scope-status { flex-basis: calc(200px * var(--ot-text-scale)); }
+.ws-env-notices { flex-basis: 100%; list-style: none; margin: 0; padding: 0; font-size: var(--ot-font-size-caption); color: var(--ot-color-text-muted); }
+.ws-mixed { align-self: center; margin-right: var(--ot-space-xxs); font-size: var(--ot-font-size-caption); font-weight: 400; color: var(--ot-color-tone-warning); }
+.ws-machine-names { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.ws-apply-all { flex: none; white-space: nowrap; }
 /* Settings pages (plan 01a253e4): a centred 680px column under the page title and its one line. */
 .screen.settings { align-items: center; }
 /* Settings buttons one size down from the app's: a row's control, not a page's action. */
@@ -1483,6 +1497,30 @@ input[type="checkbox"]:not(.ws-switch):focus-visible { outline: 2px solid var(--
 .ws-row-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: var(--ot-space-xxs); }
 .ws-row-title { font-weight: 500; color: var(--ot-color-text); }
 .ws-row-desc { font-size: var(--ot-font-size-caption); color: var(--ot-color-text-muted); }
+/* The layers button beside a scoped setting, and the inheritance inspector it opens. */
+.ws-title-line { display: flex; align-items: center; gap: var(--ot-space-xs); min-width: 0; }
+.ws-layers { position: relative; flex: none; display: inline-flex; }
+.ws-layers-btn { padding: var(--ot-space-xxs); color: var(--ot-color-text-muted); }
+.ws-layers-btn .icon { width: calc(14px * var(--ot-text-scale)); height: calc(14px * var(--ot-text-scale)); }
+.ws-layers-btn[aria-expanded="true"] { color: var(--ot-color-tone-active); }
+.ws-layers-btn:focus-visible { outline: 2px solid var(--ot-color-tone-active); outline-offset: 2px; }
+.popover.ws-layers-popover { top: calc(100% + var(--ot-space-xs)); bottom: auto; left: 0; width: calc(420px * var(--ot-text-scale)); color: var(--ot-color-text); font-weight: 400; }
+.ws-layers-popover:focus-visible { outline: none; }
+.ws-section-action .ws-layers-popover { left: auto; right: 0; }
+.ws-layer-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; border: 1px solid var(--ot-color-border); border-radius: var(--ot-radius-sm); }
+.ws-layer { display: flex; align-items: baseline; gap: var(--ot-space-sm); padding: var(--ot-space-xs) var(--ot-space-sm); }
+.ws-layer + .ws-layer { border-top: 1px solid var(--ot-color-border); }
+.ws-layer.in-effect { background: color-mix(in srgb, var(--ot-color-tone-active) calc(var(--ot-opacity-selection) * 100%), transparent); }
+.ws-layer-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ws-layer-scope { color: var(--ot-color-text-muted); }
+.ws-layer-value { flex: 0 1 auto; max-width: 50%; text-align: right; overflow-wrap: anywhere; }
+.ws-layer.in-effect .ws-layer-value { font-weight: 600; }
+.ws-layer-value.unset { color: var(--ot-color-text-muted); }
+.ws-layer-mark { flex: none; font-size: var(--ot-font-size-caption); color: var(--ot-color-tone-active); }
+.ws-overrides { display: flex; flex-direction: column; gap: var(--ot-space-xxs); }
+.ws-override:focus-visible { outline: 2px solid var(--ot-color-tone-active); outline-offset: -2px; }
+.ws-override[aria-current="true"] .ws-layer-name { font-weight: 600; }
+.ws-layers-confirm { display: flex; flex-direction: column; gap: var(--ot-space-sm); }
 .ws-row-meta { display: flex; align-items: center; gap: var(--ot-space-sm); font-size: var(--ot-font-size-caption); color: var(--ot-color-text-muted); }
 .ws-row-meta:empty { display: none; }
 .ws-reset { border: none; background: none; padding: 0; font: inherit; color: var(--ot-color-tone-active); }
@@ -1605,6 +1643,8 @@ input[type="checkbox"]:not(.ws-switch):focus-visible { outline: 2px solid var(--
 .ws-inline { display: flex; align-items: center; gap: var(--ot-space-sm); }
 .ws-unit { color: var(--ot-color-text-muted); }
 .ws-input { box-sizing: border-box; flex: none; width: calc(240px * var(--ot-text-scale)); max-width: 100%; color: var(--ot-color-text); }
+.ws-row-control:has(> .ws-area) { flex: none; width: 100%; max-width: none; }
+.ws-input.ws-area { flex: 1; width: 100%; }
 .ws-input.ws-number { width: calc(64px * var(--ot-text-scale)); text-align: right; }
 .ws-input[aria-invalid="true"] { border-color: var(--ot-color-tone-danger); }
 .ws-input:disabled { opacity: var(--ot-opacity-disabled); cursor: not-allowed; }
@@ -1617,6 +1657,8 @@ input[type="checkbox"]:not(.ws-switch):focus-visible { outline: 2px solid var(--
 .ws-switch::after { content: ""; position: absolute; top: 1px; left: 1px; width: 16px; height: 16px; border-radius: 50%; background: var(--ot-color-surface); transition: transform 0.12s; }
 .ws-switch:checked { background: var(--ot-color-tone-active); border-color: var(--ot-color-tone-active); }
 .ws-switch:checked::after { transform: translateX(16px); }
+/* The machines disagree: neither on nor off. */
+.ws-switch.mixed::after { transform: translateX(8px); }
 .ws-switch:disabled { opacity: var(--ot-opacity-disabled); cursor: not-allowed; }
 .ws-advanced { display: flex; align-items: center; gap: var(--ot-space-xs); width: 100%; border: none; background: none; font: inherit; color: var(--ot-color-text-muted); padding: var(--ot-space-sm) var(--ot-space-lg); text-align: left; }
 .ws-advanced:hover { color: var(--ot-color-text); }
@@ -3271,6 +3313,7 @@ button.issue-act:hover .issue-act-text, .issue-pr:hover .issue-act-text { text-d
 .pg-rail-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
 .pg-rail-sub { overflow-wrap: anywhere; }
 .pg-rail-unlink { align-self: flex-start; padding: 0; }
+.pg-rail-settings { padding: 0; font-size: inherit; }
 .pg-rail-path { font-size: var(--ot-font-size-caption); overflow-wrap: anywhere; }
 .pg-rail-foot { display: flex; align-items: center; justify-content: space-between; gap: var(--ot-space-sm); font-size: var(--ot-font-size-caption); }
 .pg-rail-status { color: var(--tone); }

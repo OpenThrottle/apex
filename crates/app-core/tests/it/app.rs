@@ -27,7 +27,7 @@ fn quick_demo() -> Demo {
     }
 }
 
-fn options(cache_dir: Option<std::path::PathBuf>) -> Options {
+pub(crate) fn options(cache_dir: Option<std::path::PathBuf>) -> Options {
     Options {
         cache_dir,
         reconnect_delay: Duration::from_millis(10),
@@ -36,7 +36,7 @@ fn options(cache_dir: Option<std::path::PathBuf>) -> Options {
     }
 }
 
-fn start(daemon: &MemoryDaemon, opts: Options) -> (Controller, Arc<Frames>) {
+pub(crate) fn start(daemon: &MemoryDaemon, opts: Options) -> (Controller, Arc<Frames>) {
     let frames = Frames::new();
     let config = AppConfig {
         socket_label: "memory".to_owned(),
@@ -1079,6 +1079,338 @@ async fn worktree_settings_save_refresh_on_another_clients_change_and_go_read_on
     assert!(section.loaded && section.stale && !section.can_change);
     assert!(section.dry_run.on && !section.dry_run.info.enabled);
     assert_eq!(section.disabled_reason.as_deref(), Some(OFFLINE_REASON));
+    Ok(())
+}
+
+/// The settings on screen once `ready`; boxed, since a view held across every wait of a long test
+/// overflows the test thread's stack.
+pub(crate) async fn when_settings(
+    frames: &Frames,
+    what: &str,
+    ready: impl Fn(&ot_app_core::SettingsView) -> bool,
+) -> anyhow::Result<Box<ot_app_core::SettingsView>> {
+    let view = Box::pin(frames.until(what, |v| settings(v).is_some_and(&ready))).await?;
+    settings(&view)
+        .map(|s| Box::new(s.clone()))
+        .ok_or_else(|| anyhow::anyhow!("settings"))
+}
+
+/// OT plan 01a2bf4f: a project's link opens the scoped pages on it, each page is edited there, its
+/// repository shows the values as the project's, and a reset clears only the page it is on.
+#[tokio::test]
+async fn every_scoped_page_is_edited_for_a_project_its_repositories_follow() -> anyhow::Result<()> {
+    use ot_app_core::thread_settings::ThreadSettingsInput;
+    use ot_app_core::{
+        IssueSettingsInput, PermissionSettingsInput, SourceControlInput, WorktreeInput,
+    };
+    const FROM: &str = "From project Apex";
+
+    let daemon = MemoryDaemon::empty();
+    let repository = daemon.add_repository("apex-core", None);
+    let project = daemon.add_project("Apex", &[repository]);
+    let (controller, frames) = start(&daemon, options(None));
+    let id = Some(project.to_string());
+    let open = |page| controller.intent(Intent::OpenSettingsPage { page });
+
+    controller.intent(Intent::OpenProjectSettings {
+        project_id: project.to_string(),
+    });
+    let view = when_settings(&frames, "the project's worktree settings", |s| {
+        let page = &s.worktrees;
+        page.scope_project_id == id && page.can_change && page.scope_selected_label == "Apex"
+    })
+    .await?;
+    assert!(view.worktrees.commands.is_none() && !view.worktrees.scope_can_reset);
+    controller.intent(Intent::Worktrees {
+        input: WorktreeInput::DeleteMergedToggled { on: true },
+    });
+    when_settings(&frames, "the project's own worktree setting", |s| {
+        s.worktrees.delete_merged.info.source_label == "Set for this project"
+    })
+    .await?;
+
+    // The next pages open on the same project.
+    open(SettingsPage::SourceControl);
+    let view = when_settings(&frames, "the project's source control", |s| {
+        s.source_control.scope_project_id == id && s.source_control.can_change
+    })
+    .await?;
+    assert!(view.source_control.forge_kind.is_none());
+    controller.intent(Intent::SourceControl {
+        input: SourceControlInput::RemoteCommitted {
+            text: "upstream".to_owned(),
+        },
+    });
+    when_settings(&frames, "the project's remote", |s| {
+        s.source_control.remote.value == "upstream"
+    })
+    .await?;
+
+    open(SettingsPage::Issues);
+    when_settings(&frames, "the project's issues", |s| {
+        s.issues.scope_project_id == id && s.issues.can_change
+    })
+    .await?;
+    controller.intent(Intent::IssueSettings {
+        input: IssueSettingsInput::TrackerChosen {
+            tracker: "linear".to_owned(),
+        },
+    });
+    let view = when_settings(&frames, "the project's tracker", |s| {
+        s.issues.linear.is_some()
+    })
+    .await?;
+    let login = view.issues.linear.as_ref().map(|l| l.api_key.can_edit);
+    assert_eq!(login, Some(false), "a project has no login of its own");
+
+    open(SettingsPage::Permissions);
+    when_settings(&frames, "the project's permissions", |s| {
+        let page = &s.thread_permissions;
+        page.scope_project_id == id && page.default_access.enabled && !page.show_rules
+    })
+    .await?;
+    controller.intent(Intent::PermissionSettings {
+        input: PermissionSettingsInput::DefaultAccessChosen {
+            id: "auto".to_owned(),
+        },
+    });
+    when_settings(&frames, "the project's mode", |s| {
+        s.thread_permissions.selected == "auto"
+    })
+    .await?;
+
+    open(SettingsPage::Threads);
+    let view = when_settings(&frames, "the project's thread settings", |s| {
+        let page = &s.threads;
+        page.scope_project_id == id && page.enabled && page.agent_options.len() > 1
+    })
+    .await?;
+    assert!(!view.threads.show_device_rows);
+    let agent = view.threads.agent_options[1].id.clone();
+    controller.intent(Intent::ThreadSettings {
+        input: ThreadSettingsInput::DefaultAgentChosen { id: agent.clone() },
+    });
+    when_settings(&frames, "the project's agent", |s| {
+        s.threads.enabled && s.threads.agent_selected == agent && s.threads.scope_can_reset
+    })
+    .await?;
+
+    // Its repository, on every page.
+    controller.intent(Intent::ChooseSettingsScope {
+        key: format!("repository:{repository}"),
+    });
+    let view = when_settings(&frames, "the repository's inherited agent", |s| {
+        s.threads.default_agent.source_label == FROM
+    })
+    .await?;
+    assert!(view.threads.agent_options[0].label.starts_with("Inherit ("));
+    open(SettingsPage::Permissions);
+    let view = when_settings(&frames, "the repository's inherited mode", |s| {
+        s.thread_permissions.default_access.source_label == FROM
+    })
+    .await?;
+    assert_eq!(
+        view.thread_permissions.options[0].label,
+        "Inherit from project Apex (Auto)"
+    );
+    open(SettingsPage::Worktrees);
+    when_settings(
+        &frames,
+        "the repository's inherited worktree setting",
+        |s| {
+            let row = &s.worktrees.delete_merged;
+            row.on && row.info.source_label == FROM
+        },
+    )
+    .await?;
+    open(SettingsPage::Issues);
+    when_settings(&frames, "the repository's inherited tracker", |s| {
+        s.issues.tracker.info.source_label == FROM
+    })
+    .await?;
+    open(SettingsPage::SourceControl);
+    let view = when_settings(&frames, "the repository's inherited remote", |s| {
+        s.source_control.remote.info.source_label == FROM
+            && s.source_control
+                .scope_status
+                .starts_with("Same as project Apex · 1 project has")
+    })
+    .await?;
+    assert_eq!(view.source_control.base_branch.info.source_label, "Default");
+
+    // Resetting the project here leaves its other pages alone.
+    controller.intent(Intent::ChooseSettingsScope {
+        key: format!("project:{project}"),
+    });
+    let view = when_settings(&frames, "a reset to offer", |s| {
+        s.source_control.scope_project_id == id && s.source_control.scope_can_reset
+    })
+    .await?;
+    assert_eq!(
+        view.source_control.scope_reset_note,
+        "Resetting goes back to All repositories"
+    );
+    controller.intent(Intent::SourceControl {
+        input: SourceControlInput::ResetScope,
+    });
+    when_settings(&frames, "the reset", |s| {
+        s.source_control.remote.value == "origin" && !s.source_control.scope_can_reset
+    })
+    .await?;
+    let left = daemon.settings_overrides_now().projects;
+    assert_eq!(left.len(), 1);
+    assert!(left[0].worktrees);
+    assert_eq!(
+        left[0].keys.len(),
+        3,
+        "issues, permissions and threads stay"
+    );
+    Ok(())
+}
+
+/// OT plan 01a2bf4f: the inspector shows each layer for a typed key and a worktree field, an
+/// override's row moves the same page there, and Reset all clears that setting only.
+#[tokio::test]
+async fn the_inspector_shows_layers_moves_the_scope_and_resets_one_setting() -> anyhow::Result<()> {
+    use ot_app_core::setting_inspector::SettingInspectorInput as Input;
+    use ot_client::domain::{Patch, SettingKey, SettingsScope, WorktreeSettingsPatch};
+    use serde_json::json;
+
+    let daemon = MemoryDaemon::empty();
+    let repository = daemon.add_repository("shared", None);
+    let project = daemon.add_project("Apex", &[repository]);
+    daemon.add_project("Zebra", &[repository]);
+    let (remote, base) = (
+        SettingKey::SourceControlRemote,
+        SettingKey::SourceControlBaseBranch,
+    );
+    let scopes = [
+        (SettingsScope::Global, "all"),
+        (SettingsScope::Project(project), "team"),
+        (SettingsScope::Repository(repository), "own"),
+    ];
+    for (scope, value) in scopes {
+        daemon.set_setting_now(scope, remote, &json!(value))?;
+        daemon.set_setting_now(scope, base, &json!(value))?;
+        let patch = WorktreeSettingsPatch {
+            dry_run: Patch::Set(value != "team"),
+            delete_merged: Patch::Set(true),
+            ..WorktreeSettingsPatch::default()
+        };
+        daemon.edit_worktree_settings(scope, patch)?;
+    }
+    let (controller, frames) = start(&daemon, options(None));
+    let send = |input| controller.intent(Intent::SettingInspector { input });
+    let inspect = |key: &str, label: &str| {
+        send(Input::Open {
+            key: key.to_owned(),
+            label: label.to_owned(),
+        });
+    };
+    let go = |key: String| controller.intent(Intent::ChooseSettingsScope { key });
+    controller.intent(Intent::OpenSettingsPage {
+        page: SettingsPage::SourceControl,
+    });
+    when_settings(&frames, "source control", |s| s.source_control.can_change).await?;
+    go(format!("repository:{repository}"));
+    when_settings(&frames, "the repository", |s| {
+        s.source_control.scope_repository_id.is_some() && s.source_control.can_change
+    })
+    .await?;
+
+    inspect("sourceControl.remote", "Remote");
+    let loaded =
+        |s: &ot_app_core::SettingsView| s.inspector.as_ref().is_some_and(|i| !i.layers.is_empty());
+    let view = when_settings(&frames, "the layers", loaded).await?;
+    let shown = view.inspector.as_ref().expect("open");
+    let layers: Vec<_> = shown
+        .layers
+        .iter()
+        .map(|l| (l.name.as_deref(), l.value.as_str(), l.in_effect))
+        .collect();
+    assert_eq!(
+        layers,
+        [
+            (Some("shared"), "own", true),
+            (Some("Apex"), "team", false),
+            (None, "all", false),
+            (None, "origin", false),
+        ]
+    );
+    let note = shown.project_note.as_deref().unwrap_or_default();
+    assert!(
+        note.contains("Apex applies because it is first by name"),
+        "{note}"
+    );
+    assert_eq!(
+        shown.overrides_heading,
+        "Set for 1 project and 1 repository"
+    );
+    assert!(shown.overrides[1].current);
+
+    // The project's row moves this page to it and closes the popover.
+    go(shown.overrides[0].key.clone());
+    when_settings(&frames, "the project on the same page", |s| {
+        s.page == SettingsPage::SourceControl
+            && s.source_control.scope_project_id == Some(project.to_string())
+            && s.source_control.remote.value == "team"
+            && s.inspector.is_none()
+    })
+    .await?;
+
+    inspect("sourceControl.remote", "Remote");
+    when_settings(&frames, "a reset to offer", |s| {
+        s.inspector.as_ref().is_some_and(|i| i.can_reset)
+    })
+    .await?;
+    send(Input::ResetAll);
+    let view = when_settings(&frames, "the question", |s| {
+        s.inspector.as_ref().is_some_and(|i| i.confirm.is_some())
+    })
+    .await?;
+    let ask = view.inspector.as_ref().and_then(|i| i.confirm.clone());
+    let ask = ask.map(|c| c.message).unwrap_or_default();
+    assert!(ask.contains("1 project and 1 repository"), "{ask}");
+    send(Input::ConfirmReset);
+    when_settings(&frames, "the page inheriting again", |s| {
+        s.source_control.remote.value == "all"
+            && s.inspector.as_ref().is_some_and(|i| i.overrides.is_empty())
+    })
+    .await?;
+    for (scope, value) in scopes {
+        let is_global = scope == SettingsScope::Global;
+        assert_eq!(daemon.get_setting_now(scope, remote)?.is_set, is_global);
+        assert_eq!(daemon.get_setting_now(scope, base)?.value, json!(value));
+    }
+
+    // A worktree setting, the same way.
+    controller.intent(Intent::OpenSettingsPage {
+        page: SettingsPage::Worktrees,
+    });
+    when_settings(&frames, "worktrees", |s| {
+        s.worktrees.can_change && s.inspector.is_none()
+    })
+    .await?;
+    inspect("worktrees.dryRun", "Dry run");
+    let view = when_settings(&frames, "the worktree layers", loaded).await?;
+    let shown = view.inspector.as_ref().expect("open");
+    let layers: Vec<_> = shown
+        .layers
+        .iter()
+        .map(|l| (l.value.as_str(), l.in_effect))
+        .collect();
+    assert_eq!(layers, [("Off", true), ("On", false), ("Off", false)]);
+    send(Input::ResetAll);
+    send(Input::ConfirmReset);
+    when_settings(&frames, "the worktree page inheriting again", |s| {
+        s.worktrees.dry_run.on && s.inspector.as_ref().is_some_and(|i| i.overrides.is_empty())
+    })
+    .await?;
+    let kept = daemon.worktree_settings_now(SettingsScope::Repository(repository))?;
+    assert_eq!(
+        (kept.stored.dry_run, kept.stored.delete_merged),
+        (None, Some(true))
+    );
     Ok(())
 }
 

@@ -532,10 +532,12 @@ impl Restacker {
             branch,
             base: &tracking,
             submodules: ot_store::domain::Submodules::None,
+            sparse: ot_git::Sparse::Off,
+            fast_clone: None,
         };
         let path = match worktree::own(git, &placement, cancel).await? {
             Some(path) => path,
-            None => worktree::create(git, placement, cancel).await?.0,
+            None => worktree::create(git, placement, cancel).await?.path,
         };
         let managed_ignored = worktree::managed_ignored(git, &path, cancel).await?;
         let ws = Workspace {

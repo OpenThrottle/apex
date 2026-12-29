@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT k.repository_id AS \"repository_id!\"\n           FROM chats c JOIN repository_checkouts k ON k.id = json_extract(c.targets, '$[0]')\n           WHERE c.id = ?1",
+  "describe": {
+    "columns": [
+      {
+        "name": "repository_id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "repository_checkouts",
+            "name": "repository_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "45f49412d703462f3afef3243cebe25b20053ea48a0cb48c477dbc067f1d4708"
+}

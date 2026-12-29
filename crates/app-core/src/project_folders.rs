@@ -93,6 +93,8 @@ pub enum FolderInput {
 }
 
 /// What can happen to the project's folders.
+// Moved into the update once, never stored: boxing the big variant would buy nothing.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
     /// The project came into view (or refreshed): read its folders and the checkouts.
@@ -1095,6 +1097,8 @@ mod tests {
                     commit_instructions: None,
                     created_at: UnixMillis(1),
                     updated_at: UnixMillis(1),
+                    pinned_at: None,
+                    archived_at: None,
                 },
                 repository_ids: vec![a, b, c],
                 plan_count: 0,

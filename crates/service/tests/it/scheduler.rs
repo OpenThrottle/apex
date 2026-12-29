@@ -353,6 +353,44 @@ async fn scheduler_fires_an_at_time_schedule_once_at_its_time() -> anyhow::Resul
 }
 
 #[tokio::test]
+async fn scheduler_skips_a_fire_whose_agent_is_turned_off_and_says_why() -> anyhow::Result<()> {
+    use ot_api::domain::{SettingKey, SettingsScope};
+
+    let rig = Rig::start("success").await?;
+    let item = rig.create(rig.draft("Often", every_five_minutes())).await?;
+    let scope = SettingsScope::Repository(rig.repository);
+    let off = json!({"claude": false});
+    let store = rig.service.store();
+    store
+        .set_setting(scope, SettingKey::AgentsEnabled, &off)
+        .await?;
+
+    let report = rig.tick_at(at(&rig, 6)).await?;
+    assert!(report.fired.is_empty(), "{:?}", report.fired);
+    let runs = rig.runs(item.schedule.id).await?;
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].status, ScheduleRunStatus::Skipped);
+    let why = format!("{:?}", runs[0]);
+    assert!(
+        why.contains("is turned off for the repository apex"),
+        "{why}"
+    );
+    let now: anyhow::Result<Value> = rig
+        .call("scheduling.runNow", json!({"id": item.schedule.id}))
+        .await;
+    let refused = format!("{:?}", now.err());
+    assert!(refused.contains("is turned off"), "{refused}");
+
+    // Back on, its next fire runs.
+    store
+        .clear_setting(scope, SettingKey::AgentsEnabled)
+        .await?;
+    let report = rig.tick_at(at(&rig, 6)).await?;
+    assert_eq!(report.fired.len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
 async fn scheduler_never_fires_a_disabled_schedule() -> anyhow::Result<()> {
     let rig = Rig::start("success").await?;
     let mut draft = rig.draft("Off", every_five_minutes());

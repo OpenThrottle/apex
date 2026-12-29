@@ -311,7 +311,7 @@ pub async fn import(store: &Store, path: &Path) -> anyhow::Result<Report> {
     let mut report = Report::default();
     let mut counts: HashMap<WorkStatus, usize> = HashMap::new();
     let mut unknown: HashMap<String, usize> = HashMap::new();
-    let mut projects = store.list_projects().await?;
+    let mut projects = store.list_projects(true).await?;
     let mut orphans = 0usize;
     for name in &names {
         let name = name.trim();

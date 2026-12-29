@@ -293,6 +293,7 @@ impl ComposerScreen {
             base: Some(format!("refs/pull/{}/head", pull.number)),
             branch: Some(branch),
             additional_repositories: Vec::new(),
+            prepared: None,
         })
     }
 
@@ -304,11 +305,16 @@ impl ComposerScreen {
         let Some(choice) = self.link_choices.get(&slot).cloned() else {
             return;
         };
-        if let Some(driver) = choice
+        let driver = choice
             .driver
-            .filter(|d| self.capabilities.iter().any(|c| c.id == *d))
-        {
+            .filter(|d| self.capabilities.iter().any(|c| c.id == *d));
+        // An agent or model the link named is a pick: a default agent does not replace it.
+        let named = driver.is_some() || choice.model.is_some();
+        if let Some(driver) = driver {
             self.driver = driver;
+        }
+        if named {
+            self.note_agent_pick();
         }
         self.seeded_repository = choice.repository;
         // The driver's own model, effort and targets, then the link's model; none remembered.
@@ -316,15 +322,19 @@ impl ComposerScreen {
         if let Some(model) = choice.model {
             self.model = Some(model);
         }
+        if named {
+            self.note_agent_pick();
+        }
         if let Some((_, query)) = self.pick_targets.take_if(|(s, _)| *s == slot) {
             self.target_picker.set_query(query);
             self.targets_open += 1;
         }
     }
 
-    /// Leaving a link draft: keep the driver and model now picked in it for when it opens again.
+    /// Leaving a link draft: keep the driver and model picked in it for when it opens again.
     pub(super) fn keep_link_choice(&mut self) {
         if let Some(slot) = self.link_slot()
+            && self.new_agent.contains_key(&NewSlot::Link(slot))
             && let Some(choice) = self.link_choices.get_mut(&slot)
         {
             choice.driver = Some(self.driver.clone());

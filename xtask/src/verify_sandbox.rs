@@ -31,7 +31,7 @@ use crate::workspace;
 /// Short on purpose: a Unix socket path holds about 100 bytes.
 const SANDBOX: &str = "/tmp/ot-verify";
 /// The linked machine's sandbox, apart from [`SANDBOX`] (a socket path holds about 100 bytes).
-const STUDIO: &str = "/tmp/ot-verify-studio";
+pub(crate) const STUDIO: &str = "/tmp/ot-verify-studio";
 /// The file the fake forge reads how its pull request pages behave from.
 const PULL_REQUESTS_SCRIPT: &str = "pull-requests.json";
 /// Where a commit of the fixture repository is dated, so its sha is the same on every run.
@@ -74,6 +74,11 @@ pub(crate) struct Sandbox {
     /// The access every paired device gets once a shot is taken: the shot's name and the preset
     /// (the `remote-terminal` scenario).
     pub(crate) access_after: Vec<(&'static str, &'static str)>,
+    /// The shot after which the newest worktree is filled and aged (the `slim-worktree` scenario).
+    pub(crate) fill_worktree_after: Option<&'static str>,
+    /// The shot after which the fixture repository gets a file git does not know (the `auto-pull`
+    /// scenario).
+    pub(crate) untracked_file_after: Option<&'static str>,
     /// A second daemon linked as the machine `studio`, with a sign-in.
     studio: Option<Child>,
 }
@@ -238,6 +243,8 @@ pub(crate) fn start(binaries: &Binaries, fresh: bool, queued: bool) -> anyhow::R
             real_chat_from: None,
             forge_after: Vec::new(),
             access_after: Vec::new(),
+            fill_worktree_after: None,
+            untracked_file_after: None,
             studio: None,
         }),
         Err(err) => {

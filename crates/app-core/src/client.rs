@@ -16,16 +16,17 @@ use std::sync::Arc;
 use crate::composer::LinkedThreads;
 use ot_client::PrunedBranch;
 use ot_client::domain::{
-    AccessDefaults, ActionSuggestion, AddedFolder, AgentCommand, CloneEvent, CloneStart,
-    CloneStatus, CreatedRepository, DiscoveryReport, ForgeKind, HideReason, Issue, IssueComment,
-    IssueCounts, IssueFilter, IssueLabel, IssueMilestone, IssuePriority, IssueStateReason,
-    IssueSummary, IssueTrackerKind, IssueTransition, IssueType, IssueUser, JiraProject, JobId,
-    LinearTeam, LinkedWork, McpField, McpScope, McpTransport, NewIssue, NewProjectAction,
-    NewProjectRemote, NewTaskReviewComment, ProjectAction, ProjectActionId, ProjectActionPatch,
-    ProjectFolder, ProjectFolderId, PublishedRepository, RemoteOwner, RemoteRepository,
-    RepositoryPullRequest, SearchSource, SettingKey, SettingsScope, SkillName, SkillScope,
-    SkillVisibility, TaskReviewComment, TaskReviewCommentId, TaskReviewRound, UnixMillis,
-    WorkspaceImport, WorktreeCommandKind, WorktreeCommands, WorktreeSettingsPatch,
+    AccessDefaults, ActionSuggestion, AddedFolder, AgentCommand, AgentDefaults, AgentsOff,
+    CloneEvent, CloneStart, CloneStatus, CreatedRepository, DiscoveryReport, ForgeKind, HideReason,
+    Issue, IssueComment, IssueCounts, IssueFilter, IssueLabel, IssueMilestone, IssuePriority,
+    IssueStateReason, IssueSummary, IssueTrackerKind, IssueTransition, IssueType, IssueUser,
+    JiraProject, JobId, LinearTeam, LinkedWork, McpField, McpScope, McpTransport, NewIssue,
+    NewProjectAction, NewProjectRemote, NewTaskReviewComment, ProjectAction, ProjectActionId,
+    ProjectActionPatch, ProjectFolder, ProjectFolderId, PublishedRepository, RemoteOwner,
+    RemoteRepository, RepositoryPullRequest, ResolvedSetting, ScopedSetting, SearchSource,
+    SettingInspection, SettingKey, SettingsScope, SkillName, SkillScope, SkillVisibility,
+    TaskReviewComment, TaskReviewCommentId, TaskReviewRound, UnixMillis, WorkspaceImport,
+    WorktreeCommandKind, WorktreeCommands, WorktreeSettingsPatch,
 };
 use ot_client::domain::{
     AgentClient, AgentClientId, AgentStatus, AgentTier, Attachment, AttachmentId, AvatarMime,
@@ -39,7 +40,7 @@ use ot_client::domain::{
     ScheduleDraft, ScheduleId, ScheduleRun, ScheduleRunId, ScheduleSpec, SearchResults, Task,
     TaskId, TaskPatch, TurnEdit, UsageRange, WorkStatus,
 };
-use ot_client::domain::{ArtifactId, ArtifactKind, WorkArtifact};
+use ot_client::domain::{ArtifactId, ArtifactKind, PreparedWorktreeId, WorkArtifact};
 use ot_client::domain::{
     ContextItem, ContextItemId, ContextItemPatch, ContextOverrideMode, NewContextItem,
 };
@@ -54,11 +55,11 @@ use ot_client::{
     LoopSettingsPatch, LoopStarted, LoopsOverview, McpCatalogEntry, McpDuplicates, McpImportPick,
     McpImportScan, McpImported, McpInstancePatch, McpInstanceRef, McpInstanceState,
     McpOAuthStarted, McpSecretSaved, ModelFetchEvent, ModelFetchStart, ModelStatus, NewMcpInstance,
-    OtApiClient, Page, PairingInvite, PathInfo, PathUpdate, Permission, PermissionStatus,
-    PhoneAccess, PhoneAccessUpdate, PlanContext, PlanPage, ProjectAvatar, ProjectSummary,
-    RepoActionResult, RepositoryOverrides, ResolvedItem, RewindConfirm, RewindPreview,
-    RewindResult, RunSettled, ScheduleListChanged, ScheduleListItem, SchedulePreview,
-    ScheduleRunStarted, ScheduledWorktree, ScheduledWorktreeSize, ScreenshotData, SettingEntry,
+    NewWorktree, OtApiClient, Page, PairingInvite, PathInfo, PathUpdate, Permission,
+    PermissionStatus, PhoneAccess, PhoneAccessUpdate, PlanContext, PlanPage, ProjectAvatar,
+    ProjectSummary, RepoActionResult, ResolvedItem, RewindConfirm, RewindPreview, RewindResult,
+    RunSettled, ScheduleListChanged, ScheduleListItem, SchedulePreview, ScheduleRunStarted,
+    ScheduledWorktree, ScheduledWorktreeSize, ScreenshotData, SettingEntry, SettingsOverrides,
     ShipMessages, SkillEntry, SkillUsageSummary, SourceControlStatus, TaskStatusChanged,
     TerminalEvent, TerminalForeground, TerminalId, TerminalOutput, TerminalSearchResult,
     TerminalSummary, TurnSettings, UsageSummary, WakeSetting, WakeSettingUpdate,
@@ -633,8 +634,24 @@ pub trait AppClient: Send + Sync + 'static {
         &self,
         plan_id: PlanId,
     ) -> impl Future<Output = Fallible<Vec<Task>>> + Send;
-    /// Every project with its repository ids and plan count (`project.list`).
-    fn project_list(&self) -> impl Future<Output = Fallible<Vec<ProjectSummary>>> + Send;
+    /// Every project with its repository ids and plan count, pinned ones first (`project.list`);
+    /// archived ones only with `include_archived`.
+    fn project_list(
+        &self,
+        include_archived: bool,
+    ) -> impl Future<Output = Fallible<Vec<ProjectSummary>>> + Send;
+    /// Pin or unpin a project (`project.pin`, `project.unpin`).
+    fn project_set_pinned(
+        &self,
+        id: ProjectId,
+        pinned: bool,
+    ) -> impl Future<Output = Fallible<ProjectSummary>> + Send;
+    /// Archive or unarchive a project (`project.archive`, `project.unarchive`).
+    fn project_set_archived(
+        &self,
+        id: ProjectId,
+        archived: bool,
+    ) -> impl Future<Output = Fallible<ProjectSummary>> + Send;
     fn project_create(
         &self,
         project: NewProject,
@@ -676,6 +693,16 @@ pub trait AppClient: Send + Sync + 'static {
     fn repository_activity(
         &self,
     ) -> impl Future<Output = Fallible<Vec<ot_client::RepositoryActivity>>> + Send;
+    /// What the last pull of the repository's default branch did (`repository.pullStatus`).
+    fn repository_pull_status(
+        &self,
+        repository_id: RepositoryId,
+    ) -> impl Future<Output = Fallible<ot_client::RepositoryPullStatus>> + Send;
+    /// Start pulling it (`repository.pullNow`).
+    fn repository_pull_now(
+        &self,
+        repository_id: RepositoryId,
+    ) -> impl Future<Output = Fallible<ot_client::RepositoryPullStatus>> + Send;
     /// The skills on disk a run in the repository could load (`repository.skills`).
     fn repository_skills(
         &self,
@@ -1283,13 +1310,30 @@ pub trait AppClient: Send + Sync + 'static {
     /// the forge CLIs again instead of using the daemon's short cache.
     fn source_control_status(
         &self,
-        repository_id: Option<RepositoryId>,
+        scope: SettingsScope,
         refresh: bool,
     ) -> impl Future<Output = Fallible<SourceControlStatus>> + Send;
-    /// Every repository that stores settings of its own (`settings.overrides`).
-    fn repository_overrides(
+    /// Every project and repository that stores settings of its own (`settings.overrides`).
+    fn settings_overrides(&self) -> impl Future<Output = Fallible<SettingsOverrides>> + Send;
+    /// Where a setting's value at a scope comes from (`settings.inspect`).
+    fn inspect_setting(
         &self,
-    ) -> impl Future<Output = Fallible<Vec<RepositoryOverrides>>> + Send;
+        setting: ScopedSetting,
+        scope: SettingsScope,
+    ) -> impl Future<Output = Fallible<SettingInspection>> + Send;
+    /// Clear a setting in every project and repository, and how many had one
+    /// (`settings.clearOverrides`). Only a local client may.
+    fn clear_setting_overrides(
+        &self,
+        setting: ScopedSetting,
+    ) -> impl Future<Output = Fallible<u32>> + Send;
+    /// A setting's effective value for a repository, where it came from and the project the
+    /// repository follows (`settings.resolve`).
+    fn resolve_repository_setting(
+        &self,
+        repository_id: RepositoryId,
+        key: SettingKey,
+    ) -> impl Future<Output = Fallible<ResolvedSetting>> + Send;
     /// One setting as a scope stores it (`settings.get`): its own value, or the default.
     fn get_setting(
         &self,
@@ -1298,14 +1342,16 @@ pub trait AppClient: Send + Sync + 'static {
     ) -> impl Future<Output = Fallible<SettingEntry>> + Send;
     /// The login shell a terminal runs while `terminal.shell` is unset, from `system.info`.
     fn login_shell(&self) -> impl Future<Output = Fallible<Option<String>>> + Send;
-    /// Override one setting at a scope (`settings.set`). Only a local client may.
+    /// Override one setting at a scope (`settings.set`). A linked machine takes the keys
+    /// `SettingKey::admin_device_may_write` names; any other, only from a local client.
     fn set_setting(
         &self,
         scope: SettingsScope,
         key: SettingKey,
         value: serde_json::Value,
     ) -> impl Future<Output = Fallible<SettingEntry>> + Send;
-    /// Make one setting inherit again at a scope (`settings.clear`). Only a local client may.
+    /// Make one setting inherit again at a scope (`settings.clear`), by
+    /// whoever may set it.
     fn clear_setting(
         &self,
         scope: SettingsScope,
@@ -1671,10 +1717,10 @@ pub trait AppClient: Send + Sync + 'static {
         repository_id: RepositoryId,
         key: String,
     ) -> impl Future<Output = Fallible<()>> + Send;
-    /// What Settings > Issues shows for a scope (`issues.status`): `None` is All repositories.
+    /// What Settings > Issues shows for a scope (`issues.status`).
     fn issues_status(
         &self,
-        repository_id: Option<RepositoryId>,
+        scope: SettingsScope,
     ) -> impl Future<Output = Fallible<IssuesStatus>> + Send;
     /// Save a tracker login (`issues.setCredential`). Only a local client may.
     fn issues_set_credential(
@@ -1696,7 +1742,7 @@ pub trait AppClient: Send + Sync + 'static {
     /// The Jira projects the saved login for the resolved site can see (`issues.jiraProjects`).
     fn issues_jira_projects(
         &self,
-        repository_id: Option<RepositoryId>,
+        scope: SettingsScope,
     ) -> impl Future<Output = Fallible<Vec<JiraProject>>> + Send;
     /// What worktree cleanup would do now, removing nothing.
     fn worktree_cleanup_preview(
@@ -1726,6 +1772,11 @@ pub trait AppClient: Send + Sync + 'static {
         track: String,
         report: Box<dyn Fn(crate::update_everything::MachineProgress) + Send + Sync>,
     ) -> impl Future<Output = ()> + Send;
+    /// A connection to the linked machine `machine`, for Settings' environment choice. Only a client
+    /// on this daemon's own machine is given its credentials.
+    fn connect_machine(&self, machine: String) -> impl Future<Output = Fallible<Arc<Self>>> + Send
+    where
+        Self: Sized;
     /// Send the release track to the linked machine `machine`.
     fn push_update_track(
         &self,
@@ -1753,6 +1804,12 @@ pub trait AppClient: Send + Sync + 'static {
     fn subscribe_host_notices(&self) -> impl Future<Output = Fallible<HostNoticesStream>> + Send;
     /// Stop an agent run a memory notice names (`host.stopRun`).
     fn stop_host_run(&self, pid: u32) -> impl Future<Output = Fallible<()>> + Send;
+    /// What a retention setting's value would delete now (`storage.retentionPreview`).
+    fn storage_retention_preview(
+        &self,
+        key: SettingKey,
+        value: serde_json::Value,
+    ) -> impl Future<Output = Fallible<ot_client::RetentionPreview>> + Send;
     /// Prune, checkpoint and vacuum (`storage.reclaim`).
     fn storage_reclaim(&self)
     -> impl Future<Output = Fallible<ot_client::StorageReclaimed>> + Send;
@@ -1917,6 +1974,17 @@ pub trait AppClient: Send + Sync + 'static {
     fn chat_capabilities(&self) -> impl Future<Output = Fallible<Vec<DriverCapabilities>>> + Send;
     /// The default permission modes of new threads (`chat.accessDefaults`).
     fn chat_access_defaults(&self) -> impl Future<Output = Fallible<AccessDefaults>> + Send;
+    /// The default agents of new threads (`chat.agentDefaults`).
+    fn chat_agent_defaults(&self) -> impl Future<Output = Fallible<AgentDefaults>> + Send;
+    /// The agents that are switched off, and where (`chat.agentsOff`).
+    fn chat_agents_off(&self) -> impl Future<Output = Fallible<AgentsOff>> + Send;
+    /// Start making the worktree of a message still being typed, or with none delete what `draft`
+    /// has (`chat.worktree.prepare`).
+    fn chat_worktree_prepare(
+        &self,
+        draft: String,
+        worktree: Option<NewWorktree>,
+    ) -> impl Future<Output = Fallible<Option<PreparedWorktreeId>>> + Send;
     /// Each registered agent CLI: installed, version, login and the account a run would bill
     /// (`agents.list`; the daemon caches it for about a minute).
     fn agents_list(&self) -> impl Future<Output = Fallible<Vec<AgentStatus>>> + Send;
@@ -2087,6 +2155,12 @@ pub trait AppClient: Send + Sync + 'static {
         repository_id: RepositoryId,
         key: String,
     ) -> impl Future<Output = Fallible<Vec<ChatIssueLink>>> + Send;
+    /// The recordings the retention setting removed that a chat may link to
+    /// (`chat.removedCaptures`).
+    fn chat_removed_captures(
+        &self,
+        chat_id: ChatId,
+    ) -> impl Future<Output = Fallible<Vec<String>>> + Send;
     /// A chat's linked issues (`chat.issueLinks`).
     fn chat_issue_links(
         &self,
@@ -3139,6 +3213,15 @@ async fn remote_of(client: &ot_client::Client, repository_id: RepositoryId) -> F
         })
 }
 
+/// The repository or project a scope names, as the calls that take either want them.
+const fn scope_ids(scope: SettingsScope) -> (Option<RepositoryId>, Option<ProjectId>) {
+    match scope {
+        SettingsScope::Global => (None, None),
+        SettingsScope::Project(id) => (None, Some(id)),
+        SettingsScope::Repository(id) => (Some(id), None),
+    }
+}
+
 impl AppClient for ot_client::Client {
     async fn ping(&self) -> Fallible<()> {
         OtApiClient::ping(self).await.map(|_| ()).map_err(failure)
@@ -3226,8 +3309,32 @@ impl AppClient for ot_client::Client {
             .map_err(failure)
     }
 
-    async fn project_list(&self) -> Fallible<Vec<ProjectSummary>> {
-        OtApiClient::project_list(self).await.map_err(failure)
+    async fn project_list(&self, include_archived: bool) -> Fallible<Vec<ProjectSummary>> {
+        OtApiClient::project_list(self, Some(include_archived))
+            .await
+            .map_err(failure)
+    }
+
+    async fn project_set_pinned(&self, id: ProjectId, pinned: bool) -> Fallible<ProjectSummary> {
+        if pinned {
+            OtApiClient::project_pin(self, id).await
+        } else {
+            OtApiClient::project_unpin(self, id).await
+        }
+        .map_err(failure)
+    }
+
+    async fn project_set_archived(
+        &self,
+        id: ProjectId,
+        archived: bool,
+    ) -> Fallible<ProjectSummary> {
+        if archived {
+            OtApiClient::project_archive(self, id).await
+        } else {
+            OtApiClient::project_unarchive(self, id).await
+        }
+        .map_err(failure)
     }
 
     async fn project_create(&self, project: NewProject) -> Fallible<ProjectSummary> {
@@ -3295,6 +3402,24 @@ impl AppClient for ot_client::Client {
 
     async fn repository_activity(&self) -> Fallible<Vec<ot_client::RepositoryActivity>> {
         OtApiClient::repository_activity(self)
+            .await
+            .map_err(failure)
+    }
+
+    async fn repository_pull_status(
+        &self,
+        repository_id: RepositoryId,
+    ) -> Fallible<ot_client::RepositoryPullStatus> {
+        OtApiClient::repository_pull_status(self, repository_id)
+            .await
+            .map_err(failure)
+    }
+
+    async fn repository_pull_now(
+        &self,
+        repository_id: RepositoryId,
+    ) -> Fallible<ot_client::RepositoryPullStatus> {
+        OtApiClient::repository_pull_now(self, repository_id)
             .await
             .map_err(failure)
     }
@@ -4558,16 +4683,43 @@ impl AppClient for ot_client::Client {
 
     async fn source_control_status(
         &self,
-        repository_id: Option<RepositoryId>,
+        scope: SettingsScope,
         refresh: bool,
     ) -> Fallible<SourceControlStatus> {
-        OtApiClient::source_control_status(self, repository_id, Some(refresh))
+        let (repository_id, project_id) = scope_ids(scope);
+        OtApiClient::source_control_status(self, repository_id, project_id, Some(refresh))
             .await
             .map_err(failure)
     }
 
-    async fn repository_overrides(&self) -> Fallible<Vec<RepositoryOverrides>> {
+    async fn settings_overrides(&self) -> Fallible<SettingsOverrides> {
         OtApiClient::settings_overrides(self).await.map_err(failure)
+    }
+
+    async fn inspect_setting(
+        &self,
+        setting: ScopedSetting,
+        scope: SettingsScope,
+    ) -> Fallible<SettingInspection> {
+        OtApiClient::settings_inspect(self, setting, scope)
+            .await
+            .map_err(failure)
+    }
+
+    async fn clear_setting_overrides(&self, setting: ScopedSetting) -> Fallible<u32> {
+        OtApiClient::settings_clear_overrides(self, setting)
+            .await
+            .map_err(failure)
+    }
+
+    async fn resolve_repository_setting(
+        &self,
+        repository_id: RepositoryId,
+        key: SettingKey,
+    ) -> Fallible<ResolvedSetting> {
+        OtApiClient::settings_resolve(self, key, Some(repository_id), None)
+            .await
+            .map_err(failure)
     }
 
     async fn get_setting(&self, scope: SettingsScope, key: SettingKey) -> Fallible<SettingEntry> {
@@ -5175,8 +5327,9 @@ impl AppClient for ot_client::Client {
             .map_err(failure)
     }
 
-    async fn issues_status(&self, repository_id: Option<RepositoryId>) -> Fallible<IssuesStatus> {
-        OtApiClient::issues_status(self, repository_id)
+    async fn issues_status(&self, scope: SettingsScope) -> Fallible<IssuesStatus> {
+        let (repository_id, project_id) = scope_ids(scope);
+        OtApiClient::issues_status(self, repository_id, project_id)
             .await
             .map_err(failure)
     }
@@ -5210,11 +5363,9 @@ impl AppClient for ot_client::Client {
             .map_err(failure)
     }
 
-    async fn issues_jira_projects(
-        &self,
-        repository_id: Option<RepositoryId>,
-    ) -> Fallible<Vec<JiraProject>> {
-        OtApiClient::issues_jira_projects(self, repository_id)
+    async fn issues_jira_projects(&self, scope: SettingsScope) -> Fallible<Vec<JiraProject>> {
+        let (repository_id, project_id) = scope_ids(scope);
+        OtApiClient::issues_jira_projects(self, repository_id, project_id)
             .await
             .map_err(failure)
     }
@@ -5252,6 +5403,16 @@ impl AppClient for ot_client::Client {
         OtApiClient::storage_usage(self).await.map_err(failure)
     }
 
+    async fn storage_retention_preview(
+        &self,
+        key: SettingKey,
+        value: serde_json::Value,
+    ) -> Fallible<ot_client::RetentionPreview> {
+        OtApiClient::storage_retention_preview(self, key, value)
+            .await
+            .map_err(failure)
+    }
+
     async fn storage_reclaim(&self) -> Fallible<ot_client::StorageReclaimed> {
         OtApiClient::storage_reclaim(self).await.map_err(failure)
     }
@@ -5263,6 +5424,10 @@ impl AppClient for ot_client::Client {
         report: Box<dyn Fn(crate::update_everything::MachineProgress) + Send + Sync>,
     ) {
         linked::update(self, &machine, &track, &*report).await;
+    }
+
+    async fn connect_machine(&self, machine: String) -> Fallible<Arc<Self>> {
+        linked::connect(self, &machine).await.map(Arc::new)
     }
 
     async fn push_update_track(&self, machine: String, track: String) -> Fallible<()> {
@@ -5590,6 +5755,27 @@ impl AppClient for ot_client::Client {
             .map_err(failure)
     }
 
+    async fn chat_agent_defaults(&self) -> Fallible<AgentDefaults> {
+        OtApiClient::chat_agent_defaults(self)
+            .await
+            .map_err(failure)
+    }
+
+    async fn chat_agents_off(&self) -> Fallible<AgentsOff> {
+        OtApiClient::chat_agents_off(self).await.map_err(failure)
+    }
+
+    async fn chat_worktree_prepare(
+        &self,
+        draft: String,
+        worktree: Option<NewWorktree>,
+    ) -> Fallible<Option<PreparedWorktreeId>> {
+        OtApiClient::chat_worktree_prepare(self, draft, worktree)
+            .await
+            .map(|prepared| prepared.token)
+            .map_err(failure)
+    }
+
     async fn agents_list(&self) -> Fallible<Vec<AgentStatus>> {
         OtApiClient::agents_list(self).await.map_err(failure)
     }
@@ -5837,6 +6023,12 @@ impl AppClient for ot_client::Client {
         key: String,
     ) -> Fallible<Vec<ChatIssueLink>> {
         OtApiClient::chat_unlink_issue(self, chat_id, repository_id, key)
+            .await
+            .map_err(failure)
+    }
+
+    async fn chat_removed_captures(&self, chat_id: ChatId) -> Fallible<Vec<String>> {
+        OtApiClient::chat_removed_captures(self, chat_id)
             .await
             .map_err(failure)
     }

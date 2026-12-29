@@ -139,6 +139,8 @@ mod tests {
             commit_instructions: None,
             created_at: UnixMillis(0),
             updated_at: UnixMillis(0),
+            pinned_at: None,
+            archived_at: None,
         };
         let plain = badge_of(&project);
         assert_eq!(plain.abbreviation, "OA");

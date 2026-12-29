@@ -1,5 +1,5 @@
 //! Worktree settings (OT plan 4ae66d2c): where run worktrees go, how their branches are named and when they
-//! are cleaned up. Set globally and overridden per repository; an unset field inherits.
+//! are cleaned up. Set globally and overridden per project and per repository; an unset field inherits.
 //!
 //! Three shapes, one per job:
 //! - [`WorktreeSettings`] is a complete set of values: the built-in defaults, and what a scope
@@ -10,7 +10,7 @@
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use crate::{Patch, RepositoryId};
+use crate::{ChatId, Patch, ProjectId, RepositoryId};
 
 /// The root worktrees go under when nothing else is set (OT plan 4ae66d2c). Stored and reported with its
 /// `~` unexpanded; the user of the value expands it.
@@ -33,11 +33,23 @@ pub const DEFAULT_BROWSER_PROFILES_ROOT: &str = "~/.openthrottle/browser-profile
 /// The branch prefix a run's branch gets when nothing else is set.
 pub const DEFAULT_BRANCH_PREFIX: &str = "ot/";
 
-/// Whose settings: the global row, or one repository's overrides.
+/// The branch prefix a thread's branch gets when no scope sets one (plan 01a2bf4f, decision 11).
+pub const DEFAULT_THREAD_BRANCH_PREFIX: &str = "chat/";
+
+/// The prefixes [`BranchNaming::Semantic`] chooses from, without their `/`.
+pub const SEMANTIC_BRANCH_PREFIXES: [&str; 7] =
+    ["feat", "fix", "chore", "docs", "refactor", "test", "perf"];
+
+/// The longest [`WorktreeSettings::branch_instructions`], in characters.
+pub const BRANCH_INSTRUCTIONS_MAX: usize = 500;
+
+/// Whose settings: the global row, or one project's or one repository's overrides. A repository
+/// inherits its project's values and those the global ones (plan 01a2bf4f).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "id", rename_all = "camelCase")]
 pub enum SettingsScope {
     Global,
+    Project(ProjectId),
     Repository(RepositoryId),
 }
 
@@ -71,15 +83,22 @@ impl Submodules {
     }
 }
 
-/// How a new worktree's branch is named (OT plans 4ae66d2c, f2995bf7).
+/// How a new worktree's branch is named (OT plans 4ae66d2c, f2995bf7, 01a2bf4f). A mode that asks the
+/// background text model takes [`Self::StaticPrefix`]'s name when nothing usable comes back.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum BranchNaming {
     /// The prefix and a slug of the plan's title (or the chat's id), with no model call.
     StaticPrefix,
     /// The prefix and a short slug the background text model writes from the plan's title or the
-    /// chat's first message, falling back to [`Self::StaticPrefix`]'s name when it writes none.
+    /// chat's first message.
     Generated,
+    /// One of [`SEMANTIC_BRANCH_PREFIXES`] and a slug, both the model's: `fix/flaky-login`. The
+    /// branch prefix is not used.
+    Semantic,
+    /// The whole name is the model's, following [`WorktreeSettings::branch_instructions`]. The
+    /// branch prefix is not used.
+    Custom,
 }
 
 impl BranchNaming {
@@ -89,11 +108,18 @@ impl BranchNaming {
         match self {
             Self::StaticPrefix => "staticPrefix",
             Self::Generated => "generated",
+            Self::Semantic => "semantic",
+            Self::Custom => "custom",
         }
     }
 
     /// Every mode, in the order a picker lists them.
-    pub const ALL: [Self; 2] = [Self::Generated, Self::StaticPrefix];
+    pub const ALL: [Self; 4] = [
+        Self::Generated,
+        Self::Semantic,
+        Self::Custom,
+        Self::StaticPrefix,
+    ];
 
     /// The inverse of [`as_str`](Self::as_str).
     #[must_use]
@@ -158,9 +184,23 @@ pub struct WorktreeSettings {
     pub location: Option<String>,
     pub start_from_remote: bool,
     pub submodules: Submodules,
+    /// A file of the repository with git sparse-checkout patterns (non-cone), as a path from its
+    /// root: a new worktree holds only what they match. Empty is a full checkout.
+    #[serde(default)]
+    pub sparse_patterns_path: String,
+    /// Fill new worktrees from a copy-on-write clone of a cached checkout (macOS only, beta).
+    #[serde(default)]
+    pub fast_clone: bool,
+    /// Start making a new thread's worktree while its first message is typed (beta).
+    #[serde(default)]
+    pub prepare_while_typing: bool,
     pub branch_naming: BranchNaming,
     /// Put in front of a run's branch; empty means no prefix, otherwise it ends in `/`.
     pub branch_prefix: String,
+    /// How [`BranchNaming::Custom`] names a branch, in the user's words; empty is none, and the
+    /// static name is used.
+    #[serde(default)]
+    pub branch_instructions: String,
     /// Delete the worktree of a deleted plan or chat.
     pub delete_with_deleted: bool,
     pub delete_merged: bool,
@@ -181,13 +221,37 @@ impl WorktreeSettings {
             location: Some(location.into()),
             start_from_remote: true,
             submodules: Submodules::None,
+            sparse_patterns_path: String::new(),
+            fast_clone: false,
+            prepare_while_typing: false,
             branch_naming: BranchNaming::Generated,
             branch_prefix: DEFAULT_BRANCH_PREFIX.to_owned(),
+            branch_instructions: String::new(),
             delete_with_deleted: false,
             delete_merged: false,
             inactive_days: None,
             delete_merged_branches: false,
             dry_run: false,
+        }
+    }
+
+    /// Whether naming a branch asks the background text model at all.
+    #[must_use]
+    pub fn asks_for_branch_name(&self) -> bool {
+        match self.branch_naming {
+            BranchNaming::StaticPrefix => false,
+            BranchNaming::Generated | BranchNaming::Semantic => true,
+            BranchNaming::Custom => !self.branch_instructions.trim().is_empty(),
+        }
+    }
+
+    /// The prefix of a thread's branch: the branch prefix once any scope sets it (`source`), else
+    /// [`DEFAULT_THREAD_BRANCH_PREFIX`], not a loop run's default.
+    #[must_use]
+    pub fn thread_branch_prefix(&self, source: SettingSource) -> &str {
+        match source {
+            SettingSource::Default => DEFAULT_THREAD_BRANCH_PREFIX,
+            _ => &self.branch_prefix,
         }
     }
 }
@@ -209,9 +273,17 @@ pub struct WorktreeOverrides {
     #[serde(default)]
     pub submodules: Option<Submodules>,
     #[serde(default)]
+    pub sparse_patterns_path: Option<String>,
+    #[serde(default)]
+    pub fast_clone: Option<bool>,
+    #[serde(default)]
+    pub prepare_while_typing: Option<bool>,
+    #[serde(default)]
     pub branch_naming: Option<BranchNaming>,
     #[serde(default)]
     pub branch_prefix: Option<String>,
+    #[serde(default)]
+    pub branch_instructions: Option<String>,
     #[serde(default)]
     pub delete_with_deleted: Option<bool>,
     #[serde(default)]
@@ -236,9 +308,17 @@ pub struct WorktreeSettingsPatch {
     #[serde(default, skip_serializing_if = "Patch::is_keep")]
     pub submodules: Patch<Submodules>,
     #[serde(default, skip_serializing_if = "Patch::is_keep")]
+    pub sparse_patterns_path: Patch<String>,
+    #[serde(default, skip_serializing_if = "Patch::is_keep")]
+    pub fast_clone: Patch<bool>,
+    #[serde(default, skip_serializing_if = "Patch::is_keep")]
+    pub prepare_while_typing: Patch<bool>,
+    #[serde(default, skip_serializing_if = "Patch::is_keep")]
     pub branch_naming: Patch<BranchNaming>,
     #[serde(default, skip_serializing_if = "Patch::is_keep")]
     pub branch_prefix: Patch<String>,
+    #[serde(default, skip_serializing_if = "Patch::is_keep")]
+    pub branch_instructions: Patch<String>,
     #[serde(default, skip_serializing_if = "Patch::is_keep")]
     pub delete_with_deleted: Patch<bool>,
     #[serde(default, skip_serializing_if = "Patch::is_keep")]
@@ -258,6 +338,12 @@ pub enum WorktreeSettingsError {
     Location(String),
     #[error("{prefix:?} is not a valid branch prefix: {why}")]
     BranchPrefix { prefix: String, why: &'static str },
+    #[error(
+        "the branch naming instructions are {0} characters long; the most is {BRANCH_INSTRUCTIONS_MAX}"
+    )]
+    BranchInstructions(usize),
+    #[error("{path:?} cannot be the sparse checkout pattern file: {why}")]
+    SparsePatternsPath { path: String, why: &'static str },
     #[error("the inactive-days setting is 1 or more days, or off; 0 is not a number of days")]
     InactiveDays,
 }
@@ -276,8 +362,12 @@ impl WorktreeOverrides {
         step(&mut self.location, &patch.location);
         step(&mut self.start_from_remote, &patch.start_from_remote);
         step(&mut self.submodules, &patch.submodules);
+        step(&mut self.sparse_patterns_path, &patch.sparse_patterns_path);
+        step(&mut self.fast_clone, &patch.fast_clone);
+        step(&mut self.prepare_while_typing, &patch.prepare_while_typing);
         step(&mut self.branch_naming, &patch.branch_naming);
         step(&mut self.branch_prefix, &patch.branch_prefix);
+        step(&mut self.branch_instructions, &patch.branch_instructions);
         step(&mut self.delete_with_deleted, &patch.delete_with_deleted);
         step(&mut self.delete_merged, &patch.delete_merged);
         step(&mut self.inactive_days, &patch.inactive_days);
@@ -292,14 +382,31 @@ impl WorktreeOverrides {
 impl WorktreeSettingsPatch {
     /// The patch with its values checked and tidied, or the first one that cannot be saved: the
     /// location is trimmed and must be absolute or start with `~`, the branch prefix is
-    /// [normalized](normalize_branch_prefix) and must make a valid branch name, and the day count
-    /// must be 1 or more.
+    /// [normalized](normalize_branch_prefix) and must make a valid branch name, the sparse checkout
+    /// pattern file must be [inside the repository](check_sparse_patterns_path), the branch
+    /// instructions are trimmed (blank ones inherit) and at most [`BRANCH_INSTRUCTIONS_MAX`]
+    /// characters, and the day count must be 1 or more.
     pub fn normalized(mut self) -> Result<Self, WorktreeSettingsError> {
         if let Patch::Set(location) = &mut self.location {
             *location = check_location(location)?;
         }
         if let Patch::Set(prefix) = &mut self.branch_prefix {
             *prefix = check_branch_prefix(prefix)?;
+        }
+        if let Patch::Set(path) = &mut self.sparse_patterns_path {
+            *path = check_sparse_patterns_path(path)?;
+        }
+        if let Patch::Set(text) = &self.branch_instructions {
+            let text = text.trim();
+            let length = text.chars().count();
+            if length > BRANCH_INSTRUCTIONS_MAX {
+                return Err(WorktreeSettingsError::BranchInstructions(length));
+            }
+            self.branch_instructions = if text.is_empty() {
+                Patch::Clear
+            } else {
+                Patch::Set(text.to_owned())
+            };
         }
         if matches!(self.inactive_days, Patch::Set(InactiveDays::Days(0))) {
             return Err(WorktreeSettingsError::InactiveDays);
@@ -317,6 +424,37 @@ pub fn check_location(location: &str) -> Result<String, WorktreeSettingsError> {
     } else {
         Err(WorktreeSettingsError::Location(location.to_owned()))
     }
+}
+
+/// The sparse checkout pattern file as a path from the repository's root, with `/` between its
+/// parts and no `.` ones; empty (a full checkout) stays empty. One that is absolute or leaves the
+/// repository is refused.
+pub fn check_sparse_patterns_path(path: &str) -> Result<String, WorktreeSettingsError> {
+    let refused = |why| {
+        Err(WorktreeSettingsError::SparsePatternsPath {
+            path: path.to_owned(),
+            why,
+        })
+    };
+    let trimmed = path.trim();
+    if trimmed.chars().any(char::is_control) {
+        return refused("it cannot contain control characters");
+    }
+    let drive = matches!(trimmed.as_bytes(), [letter, b':', ..] if letter.is_ascii_alphabetic());
+    if trimmed.starts_with(['/', '\\']) || trimmed == "~" || trimmed.starts_with("~/") || drive {
+        return refused("it must be a path from the repository's root, such as .sparse-checkout");
+    }
+    if trimmed.split(['/', '\\']).any(|part| part == "..") {
+        return refused("it cannot leave the repository");
+    }
+    let parts: Vec<&str> = trimmed
+        .split('/')
+        .filter(|part| !part.is_empty() && *part != ".")
+        .collect();
+    if parts.is_empty() && !trimmed.is_empty() {
+        return refused("it must name a file");
+    }
+    Ok(parts.join("/"))
 }
 
 /// A branch prefix with its trailing `/` added when missing; empty (no prefix) stays empty.
@@ -391,8 +529,17 @@ pub enum SettingSource {
     Default,
     /// The global row.
     Global,
+    /// The override of the project the repository follows.
+    Project,
     /// The repository's override.
     Repository,
+}
+
+impl SettingSource {
+    /// What an otd without the setting reports nothing for.
+    const fn unset() -> Self {
+        Self::Default
+    }
 }
 
 /// The [`SettingSource`] of each setting.
@@ -402,8 +549,16 @@ pub struct WorktreeSettingSources {
     pub location: SettingSource,
     pub start_from_remote: SettingSource,
     pub submodules: SettingSource,
+    #[serde(default = "SettingSource::unset")]
+    pub sparse_patterns_path: SettingSource,
+    #[serde(default = "SettingSource::unset")]
+    pub fast_clone: SettingSource,
+    #[serde(default = "SettingSource::unset")]
+    pub prepare_while_typing: SettingSource,
     pub branch_naming: SettingSource,
     pub branch_prefix: SettingSource,
+    #[serde(default = "SettingSource::unset")]
+    pub branch_instructions: SettingSource,
     pub delete_with_deleted: SettingSource,
     pub delete_merged: SettingSource,
     pub inactive_days: SettingSource,
@@ -419,91 +574,120 @@ pub struct ResolvedWorktreeSettings {
     pub sources: WorktreeSettingSources,
 }
 
-/// The first of the repository's and the global row's values that is set, else the default.
-fn pick<T: Clone>(repository: Option<&T>, global: Option<&T>, default: &T) -> (T, SettingSource) {
-    if let Some(value) = repository {
-        (value.clone(), SettingSource::Repository)
-    } else if let Some(value) = global {
-        (value.clone(), SettingSource::Global)
-    } else {
-        (default.clone(), SettingSource::Default)
+impl ResolvedWorktreeSettings {
+    /// The prefix of a thread's branch ([`WorktreeSettings::thread_branch_prefix`]).
+    #[must_use]
+    pub fn thread_branch_prefix(&self) -> &str {
+        self.settings
+            .thread_branch_prefix(self.sources.branch_prefix)
+    }
+
+    /// The static name of a thread's branch: the prefix and the first 8 characters of the chat's
+    /// id (`chat/01a2bf4f`), or `chat-01a2bf4f` under an empty prefix, where the id alone would
+    /// read as a commit. The service gives it to a thread whose branch nobody named, and the
+    /// runner names only a branch that is exactly this one, so a typed name is never replaced.
+    #[must_use]
+    pub fn thread_branch(&self, chat: ChatId) -> String {
+        let id = chat.to_string();
+        let id8 = id.get(..8).unwrap_or(&id);
+        match self.thread_branch_prefix() {
+            "" => format!("chat-{id8}"),
+            prefix => format!("{prefix}{id8}"),
+        }
     }
 }
 
-/// Resolve a scope's effective settings: a repository's set field wins over the global row's,
-/// which wins over the built-in default. A NULL (`None`) field never wins. Pass `None` as the
-/// repository row to resolve the global scope itself (no repository, or one with no overrides).
+/// The rows a scope's settings are resolved from, each `None` when the scope has no such layer.
+#[derive(Clone, Copy, Debug)]
+pub struct WorktreeLayers<'a> {
+    pub repository: Option<&'a WorktreeOverrides>,
+    pub project: Option<&'a WorktreeOverrides>,
+    pub global: &'a WorktreeOverrides,
+}
+
+impl WorktreeLayers<'_> {
+    /// The first layer whose `field` is set, else the default.
+    fn pick<T: Clone>(
+        &self,
+        field: impl Fn(&WorktreeOverrides) -> Option<&T>,
+        default: &T,
+    ) -> (T, SettingSource) {
+        let layers = [
+            (self.repository, SettingSource::Repository),
+            (self.project, SettingSource::Project),
+            (Some(self.global), SettingSource::Global),
+        ];
+        layers
+            .into_iter()
+            .find_map(|(row, source)| Some((row.and_then(&field)?.clone(), source)))
+            .unwrap_or_else(|| (default.clone(), SettingSource::Default))
+    }
+}
+
+/// Resolve a scope's effective settings: a repository's set field wins over its project's, which
+/// wins over the global row's, which wins over the built-in default. A NULL (`None`) field never
+/// wins. Leave a layer `None` to resolve a scope above it (a project has no repository row, the
+/// global scope neither).
 #[must_use]
 pub fn resolve_worktree_settings(
-    global: &WorktreeOverrides,
-    repository: Option<&WorktreeOverrides>,
+    layers: WorktreeLayers<'_>,
     default: &WorktreeSettings,
 ) -> ResolvedWorktreeSettings {
-    let none = WorktreeOverrides::default();
-    let repo = repository.unwrap_or(&none);
     let default_location = default.location.clone().unwrap_or_default();
-    let (location, location_source) = pick(
-        repo.location.as_ref(),
-        global.location.as_ref(),
-        &default_location,
-    );
+    let (location, location_source) = layers.pick(|row| row.location.as_ref(), &default_location);
     let location = (location_source != SettingSource::Default || default.location.is_some())
         .then_some(location);
-    let (start_from_remote, start_from_remote_source) = pick(
-        repo.start_from_remote.as_ref(),
-        global.start_from_remote.as_ref(),
+    let (start_from_remote, start_from_remote_source) = layers.pick(
+        |row| row.start_from_remote.as_ref(),
         &default.start_from_remote,
     );
-    let (submodules, submodules_source) = pick(
-        repo.submodules.as_ref(),
-        global.submodules.as_ref(),
-        &default.submodules,
+    let (submodules, submodules_source) =
+        layers.pick(|row| row.submodules.as_ref(), &default.submodules);
+    let (sparse_patterns_path, sparse_patterns_path_source) = layers.pick(
+        |row| row.sparse_patterns_path.as_ref(),
+        &default.sparse_patterns_path,
     );
-    let (branch_naming, branch_naming_source) = pick(
-        repo.branch_naming.as_ref(),
-        global.branch_naming.as_ref(),
-        &default.branch_naming,
+    let (fast_clone, fast_clone_source) =
+        layers.pick(|row| row.fast_clone.as_ref(), &default.fast_clone);
+    let (prepare_while_typing, prepare_while_typing_source) = layers.pick(
+        |row| row.prepare_while_typing.as_ref(),
+        &default.prepare_while_typing,
     );
-    let (branch_prefix, branch_prefix_source) = pick(
-        repo.branch_prefix.as_ref(),
-        global.branch_prefix.as_ref(),
-        &default.branch_prefix,
+    let (branch_naming, branch_naming_source) =
+        layers.pick(|row| row.branch_naming.as_ref(), &default.branch_naming);
+    let (branch_prefix, branch_prefix_source) =
+        layers.pick(|row| row.branch_prefix.as_ref(), &default.branch_prefix);
+    let (branch_instructions, branch_instructions_source) = layers.pick(
+        |row| row.branch_instructions.as_ref(),
+        &default.branch_instructions,
     );
-    let (delete_with_deleted, delete_with_deleted_source) = pick(
-        repo.delete_with_deleted.as_ref(),
-        global.delete_with_deleted.as_ref(),
+    let (delete_with_deleted, delete_with_deleted_source) = layers.pick(
+        |row| row.delete_with_deleted.as_ref(),
         &default.delete_with_deleted,
     );
-    let (delete_merged, delete_merged_source) = pick(
-        repo.delete_merged.as_ref(),
-        global.delete_merged.as_ref(),
-        &default.delete_merged,
-    );
+    let (delete_merged, delete_merged_source) =
+        layers.pick(|row| row.delete_merged.as_ref(), &default.delete_merged);
     let default_inactive = default
         .inactive_days
         .map_or(InactiveDays::Off, InactiveDays::Days);
-    let (inactive_days, inactive_days_source) = pick(
-        repo.inactive_days.as_ref(),
-        global.inactive_days.as_ref(),
-        &default_inactive,
-    );
-    let (delete_merged_branches, delete_merged_branches_source) = pick(
-        repo.delete_merged_branches.as_ref(),
-        global.delete_merged_branches.as_ref(),
+    let (inactive_days, inactive_days_source) =
+        layers.pick(|row| row.inactive_days.as_ref(), &default_inactive);
+    let (delete_merged_branches, delete_merged_branches_source) = layers.pick(
+        |row| row.delete_merged_branches.as_ref(),
         &default.delete_merged_branches,
     );
-    let (dry_run, dry_run_source) = pick(
-        repo.dry_run.as_ref(),
-        global.dry_run.as_ref(),
-        &default.dry_run,
-    );
+    let (dry_run, dry_run_source) = layers.pick(|row| row.dry_run.as_ref(), &default.dry_run);
     ResolvedWorktreeSettings {
         settings: WorktreeSettings {
             location,
             start_from_remote,
             submodules,
+            sparse_patterns_path,
+            fast_clone,
+            prepare_while_typing,
             branch_naming,
             branch_prefix,
+            branch_instructions,
             delete_with_deleted,
             delete_merged,
             inactive_days: inactive_days.days(),
@@ -514,8 +698,12 @@ pub fn resolve_worktree_settings(
             location: location_source,
             start_from_remote: start_from_remote_source,
             submodules: submodules_source,
+            sparse_patterns_path: sparse_patterns_path_source,
+            fast_clone: fast_clone_source,
+            prepare_while_typing: prepare_while_typing_source,
             branch_naming: branch_naming_source,
             branch_prefix: branch_prefix_source,
+            branch_instructions: branch_instructions_source,
             delete_with_deleted: delete_with_deleted_source,
             delete_merged: delete_merged_source,
             inactive_days: inactive_days_source,
@@ -528,6 +716,60 @@ pub fn resolve_worktree_settings(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_sparse_pattern_file_stays_inside_the_repository() {
+        for (given, kept) in [
+            ("", ""),
+            (" .sparse-checkout ", ".sparse-checkout"),
+            ("./config//sparse/ui.txt", "config/sparse/ui.txt"),
+            ("..patterns", "..patterns"),
+        ] {
+            assert_eq!(check_sparse_patterns_path(given).as_deref(), Ok(kept));
+        }
+        for refused in [
+            "/etc/passwd",
+            "~/patterns",
+            "~",
+            "C:/patterns",
+            "\\\\host\\share",
+            "..",
+            "../patterns",
+            "a/../../b",
+            "a/..",
+            "a\\..\\b",
+            ".",
+            "a\nb",
+        ] {
+            let patch = WorktreeSettingsPatch {
+                sparse_patterns_path: Patch::Set(refused.to_owned()),
+                ..WorktreeSettingsPatch::default()
+            };
+            assert!(patch.normalized().is_err(), "{refused:?}");
+        }
+    }
+
+    #[test]
+    fn a_repository_can_turn_an_inherited_sparse_checkout_off() {
+        let row = |path: &str| WorktreeOverrides {
+            sparse_patterns_path: Some(path.to_owned()),
+            ..WorktreeOverrides::default()
+        };
+        let (own, global) = (row(""), row(".sparse"));
+        let resolved = resolve_worktree_settings(
+            WorktreeLayers {
+                repository: Some(&own),
+                project: None,
+                global: &global,
+            },
+            &WorktreeSettings::default(),
+        );
+        assert_eq!(resolved.settings.sparse_patterns_path, "");
+        assert_eq!(
+            resolved.sources.sparse_patterns_path,
+            SettingSource::Repository
+        );
+    }
 
     #[test]
     fn a_repository_wins_over_global_over_default() {
@@ -544,25 +786,59 @@ mod tests {
             ..WorktreeOverrides::default()
         };
 
-        let global_only = resolve_worktree_settings(&global, None, &default);
+        let project = WorktreeOverrides {
+            branch_prefix: Some("p/".to_owned()),
+            submodules: Some(Submodules::Top),
+            ..WorktreeOverrides::default()
+        };
+        let layers = |repository, project| WorktreeLayers {
+            repository,
+            project,
+            global: &global,
+        };
+
+        let global_only = resolve_worktree_settings(layers(None, None), &default);
         assert_eq!(global_only.settings.branch_prefix, "g/");
         assert_eq!(global_only.sources.branch_prefix, SettingSource::Global);
         assert_eq!(global_only.settings.inactive_days, Some(30));
         assert_eq!(global_only.sources.location, SettingSource::Default);
         assert_eq!(global_only.settings.location, default.location);
 
-        let resolved = resolve_worktree_settings(&global, Some(&repo), &default);
+        let resolved = resolve_worktree_settings(layers(Some(&repo), Some(&project)), &default);
         assert_eq!(resolved.settings.branch_prefix, "r/");
         assert_eq!(resolved.sources.branch_prefix, SettingSource::Repository);
         // The repository turned a global setting off explicitly.
         assert_eq!(resolved.settings.inactive_days, None);
         assert_eq!(resolved.sources.inactive_days, SettingSource::Repository);
-        // A field the repository leaves NULL falls back to the global value.
+        // A field the repository leaves NULL falls back to its project's value.
+        assert_eq!(resolved.settings.submodules, Submodules::Top);
+        assert_eq!(resolved.sources.submodules, SettingSource::Project);
+        // One neither sets falls back to the global value.
         assert!(resolved.settings.dry_run);
         assert_eq!(resolved.sources.dry_run, SettingSource::Global);
         // And one nobody set falls back to the default.
         assert!(resolved.settings.start_from_remote);
         assert_eq!(resolved.sources.start_from_remote, SettingSource::Default);
+
+        // The project's own view, and a repository that sets nothing.
+        let project_only = resolve_worktree_settings(layers(None, Some(&project)), &default);
+        assert_eq!(project_only.settings.branch_prefix, "p/");
+        assert_eq!(project_only.sources.branch_prefix, SettingSource::Project);
+        assert_eq!(project_only.settings.inactive_days, Some(30));
+        assert_eq!(project_only.sources.inactive_days, SettingSource::Global);
+        let none = WorktreeOverrides::default();
+        assert_eq!(
+            resolve_worktree_settings(layers(Some(&none), Some(&project)), &default),
+            project_only
+        );
+    }
+
+    fn global_row(global: &WorktreeOverrides) -> WorktreeLayers<'_> {
+        WorktreeLayers {
+            repository: None,
+            project: None,
+            global,
+        }
     }
 
     #[test]
@@ -572,7 +848,7 @@ mod tests {
             branch_prefix: Some(String::new()),
             ..WorktreeOverrides::default()
         };
-        let resolved = resolve_worktree_settings(&global, None, &default);
+        let resolved = resolve_worktree_settings(global_row(&global), &default);
         assert_eq!(resolved.settings.branch_prefix, "");
         assert_eq!(resolved.sources.branch_prefix, SettingSource::Global);
     }
@@ -581,14 +857,59 @@ mod tests {
     fn the_flag_replaces_the_default_but_not_a_stored_value() {
         let default = WorktreeSettings::built_in("/flag/root");
         let none = WorktreeOverrides::default();
-        let resolved = resolve_worktree_settings(&none, None, &default);
+        let resolved = resolve_worktree_settings(global_row(&none), &default);
         assert_eq!(resolved.settings.location.as_deref(), Some("/flag/root"));
         let stored = WorktreeOverrides {
             location: Some("/saved".to_owned()),
             ..WorktreeOverrides::default()
         };
-        let resolved = resolve_worktree_settings(&stored, None, &default);
+        let resolved = resolve_worktree_settings(global_row(&stored), &default);
         assert_eq!(resolved.settings.location.as_deref(), Some("/saved"));
+    }
+
+    #[test]
+    fn a_threads_branch_takes_a_prefix_only_once_one_is_set() {
+        let chat = ChatId::new_v7();
+        let id8 = chat.to_string()[..8].to_owned();
+        let named = |prefix: Option<&str>| {
+            let global = WorktreeOverrides {
+                branch_prefix: prefix.map(str::to_owned),
+                ..WorktreeOverrides::default()
+            };
+            resolve_worktree_settings(global_row(&global), &WorktreeSettings::default())
+                .thread_branch(chat)
+        };
+        assert_eq!(named(None), format!("chat/{id8}"));
+        assert_eq!(named(Some("team/")), format!("team/{id8}"));
+        // Setting the loop's own default counts as setting one.
+        assert_eq!(named(Some("ot/")), format!("ot/{id8}"));
+        assert_eq!(named(Some("")), format!("chat-{id8}"));
+    }
+
+    #[test]
+    fn branch_instructions_are_trimmed_and_limited_and_blank_ones_inherit() {
+        let normal = |text: String| {
+            WorktreeSettingsPatch {
+                branch_instructions: Patch::Set(text),
+                ..WorktreeSettingsPatch::default()
+            }
+            .normalized()
+            .map(|patch| patch.branch_instructions)
+        };
+        assert_eq!(normal(" a ".into()), Ok(Patch::Set("a".to_owned())));
+        assert_eq!(normal("  ".into()), Ok(Patch::Clear));
+        assert!(normal("é".repeat(BRANCH_INSTRUCTIONS_MAX)).is_ok());
+        assert_eq!(
+            normal("é".repeat(BRANCH_INSTRUCTIONS_MAX + 1)),
+            Err(WorktreeSettingsError::BranchInstructions(501))
+        );
+        let mut settings = WorktreeSettings {
+            branch_naming: BranchNaming::Custom,
+            ..WorktreeSettings::default()
+        };
+        assert!(!settings.asks_for_branch_name(), "nothing to follow yet");
+        settings.branch_instructions = "start with my name".to_owned();
+        assert!(settings.asks_for_branch_name());
     }
 
     #[test]
@@ -699,6 +1020,11 @@ mod tests {
         assert_eq!(
             serde_json::to_string(&SettingsScope::Global)?,
             r#"{"kind":"global"}"#
+        );
+        let project = ProjectId::new_v7();
+        assert_eq!(
+            serde_json::to_string(&SettingsScope::Project(project))?,
+            format!(r#"{{"kind":"project","id":"{project}"}}"#)
         );
         Ok(())
     }

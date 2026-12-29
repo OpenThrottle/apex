@@ -31,8 +31,8 @@ use std::fmt;
 
 use ot_client::domain::{ForgeKind, RepositoryId, SettingKey, SettingSource, SettingsScope};
 use ot_client::{
-    ForgeAuth, ForgeCredentialStatus, ForgeCredentialUpdate, ForgeRow, RepositoryOverrides,
-    Resolved, SourceControlStatus, VcsRow, VcsState,
+    ForgeAuth, ForgeCredentialStatus, ForgeCredentialUpdate, ForgeRow, Resolved, SettingsOverrides,
+    SourceControlStatus, VcsRow, VcsState,
 };
 use serde_json::{Value, json};
 
@@ -40,8 +40,11 @@ use crate::catalog::Catalog;
 use crate::client::{ClientFailure, FailureKind};
 use crate::common::{OFFLINE_REASON, Tone};
 use crate::effect::Effect;
-use crate::settings_scope::{RESET_TO_DEFAULTS, SCOPE_LABEL, ScopedPage, scope_status};
-use crate::worktree_settings::{WorktreeScopeGroupView, scope_picker};
+use crate::settings_scope::{
+    Overriding, RESET_TO_DEFAULTS, SCOPE_LABEL, ScopeBar, ScopedPage, inherited_label, is_gone,
+    is_known, own_label, reset_label,
+};
+use crate::worktree_settings::WorktreeScopeGroupView;
 
 /// The host Bitbucket Cloud's login is saved for.
 pub const BITBUCKET_HOST: &str = "bitbucket.org";
@@ -94,6 +97,10 @@ pub enum SourceControlInput {
         text: String,
     },
     DraftToggled {
+        on: bool,
+    },
+    /// "Automatically pull the default branch".
+    AutoPullToggled {
         on: bool,
     },
     /// The base branch box was committed. Empty inherits again.
@@ -164,7 +171,7 @@ pub enum Event {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SourceControlSourceKind {
     Default,
-    /// The value of All repositories, while a repository is shown.
+    /// The value of a layer above: a project's, or All repositories'.
     Inherited,
     /// Set in the shown scope itself.
     Own,
@@ -178,12 +185,12 @@ pub struct SourceControlRowInfo {
     pub label: String,
     pub description: String,
     pub source: SourceControlSourceKind,
-    /// Empty for a default value, else "Inherited from All repositories", "Overridden for this
+    /// Empty for a default value at All repositories, else "Default", "From project Apex", "Set for this
     /// repository" or "Changed from the default".
     pub source_label: String,
     /// Whether "Reset" is offered: the shown scope stores a value for the row.
     pub can_reset: bool,
-    /// "Reset to inherited" for a repository, "Reset to default" for All repositories.
+    /// "Inherit" for a project or repository, "Reset to default" for All repositories.
     pub reset_label: String,
     /// Whether the control works now.
     pub enabled: bool,
@@ -307,14 +314,19 @@ pub struct SourceControlView {
     pub scope_label: String,
     pub scope_groups: Vec<WorktreeScopeGroupView>,
     pub scope_selected_label: String,
+    /// The project on show; at most one of the two ids is set.
+    pub scope_project_id: Option<String>,
     pub scope_repository_id: Option<String>,
-    /// After the picker: whose values show and how many repositories have their own, "The
-    /// defaults · 2 repositories have their own".
+    /// After the picker: whose values show and who has their own, "The defaults · 1
+    /// project and 2 repositories have their own".
     pub scope_status: String,
     /// "Reset to defaults".
     pub scope_reset_label: String,
-    /// The shown repository has settings of its own, so "Reset to defaults" (`ResetScope`) works.
+    /// The shown project or repository has settings of its own, so "Reset to defaults" (`ResetScope`) works.
     pub scope_can_reset: bool,
+    /// What a reset falls back to, "Resetting goes back to project Apex"; empty at All
+    /// repositories, which has no reset here.
+    pub scope_reset_note: String,
     /// Whether the picker works (reading, so also on a phone).
     pub scope_enabled: bool,
     /// Values for the shown scope have arrived.
@@ -351,6 +363,9 @@ pub struct SourceControlView {
     pub remote: SourceControlTextView,
     pub draft: SourceControlToggleView,
     pub base_branch: SourceControlTextView,
+    /// "Default branch".
+    pub default_branch_heading: String,
+    pub auto_pull: SourceControlToggleView,
 }
 
 /// The Source control section's model.
@@ -374,8 +389,8 @@ pub struct SourceControl {
     credential_hints: BTreeMap<ForgeKind, String>,
     credential_busy: BTreeSet<ForgeKind>,
     error: Option<String>,
-    /// The repositories with settings of their own on this page; none until the list arrives.
-    overriding: Option<BTreeSet<RepositoryId>>,
+    /// Who has settings of their own on this page; none until the list arrives.
+    overriding: Option<Overriding>,
 }
 
 impl Default for SourceControl {
@@ -435,8 +450,8 @@ impl SourceControl {
         }
     }
 
-    /// Which repositories have settings of their own arrived (`settings.overrides`).
-    pub(crate) fn set_overrides(&mut self, overrides: &[RepositoryOverrides]) {
+    /// Which projects and repositories have settings of their own arrived (`settings.overrides`).
+    pub(crate) fn set_overrides(&mut self, overrides: &SettingsOverrides) {
         self.overriding = Some(ScopedPage::SourceControl.overriding(overrides));
     }
 
@@ -468,14 +483,11 @@ impl SourceControl {
         }
     }
 
-    /// The projects and repositories changed. A shown repository that no longer exists gives way
-    /// to All repositories.
+    /// The projects and repositories changed. A shown project or repository that no longer
+    /// exists gives way to All repositories.
     pub(crate) fn set_catalog(&mut self, catalog: &Catalog) -> Vec<Effect> {
         self.catalog = catalog.clone();
-        if let SettingsScope::Repository(id) = self.scope
-            && !catalog.is_stale()
-            && catalog.repository(id).is_none()
-        {
+        if is_gone(catalog, self.scope) {
             return self.switch_scope(SettingsScope::Global);
         }
         Vec::new()
@@ -499,9 +511,7 @@ impl SourceControl {
                 }
                 self.loading = false;
                 self.refreshing = false;
-                if failure.kind == FailureKind::NotFound
-                    && matches!(scope, SettingsScope::Repository(_))
-                {
+                if failure.kind == FailureKind::NotFound && scope != SettingsScope::Global {
                     return self.switch_scope(SettingsScope::Global);
                 }
                 self.error = failure.display();
@@ -588,9 +598,14 @@ impl SourceControl {
 
     fn repository_id(&self) -> Option<RepositoryId> {
         match self.scope {
-            SettingsScope::Global => None,
+            SettingsScope::Global | SettingsScope::Project(_) => None,
             SettingsScope::Repository(id) => Some(id),
         }
+    }
+
+    /// A project is on show: it has no logins of its own.
+    const fn is_project(&self) -> bool {
+        matches!(self.scope, SettingsScope::Project(_))
     }
 
     fn load(&mut self, refresh: bool) -> Vec<Effect> {
@@ -605,8 +620,28 @@ impl SourceControl {
         }]
     }
 
-    fn switch_scope(&mut self, scope: SettingsScope) -> Vec<Effect> {
-        self.scope = scope;
+    /// The scope on show.
+    pub(crate) const fn scope(&self) -> SettingsScope {
+        self.scope
+    }
+
+    /// The scope picker's choice: a project or repository the catalog has, or all of them.
+    pub(crate) fn choose_scope(&mut self, scope: SettingsScope) -> Vec<Effect> {
+        if !self.online || scope == self.scope || !is_known(&self.catalog, scope) {
+            return Vec::new();
+        }
+        self.switch_scope(scope)
+    }
+
+    /// Show the scope chosen on another page; the open that follows reads it.
+    pub(crate) fn show_scope(&mut self, scope: SettingsScope) {
+        if self.scope != scope {
+            self.scope = scope;
+            self.forget_scope();
+        }
+    }
+
+    fn forget_scope(&mut self) {
         self.field_errors.clear();
         self.rejected.clear();
         self.attempted.clear();
@@ -614,6 +649,10 @@ impl SourceControl {
         self.credential_hints.clear();
         self.error = None;
         self.loading = false;
+    }
+
+    fn switch_scope(&mut self, scope: SettingsScope) -> Vec<Effect> {
+        self.show_scope(scope);
         self.load(false)
     }
 
@@ -651,6 +690,12 @@ impl SourceControl {
                 }
                 self.write(SettingKey::SourceControlDraft, Some(json!(on)))
             }
+            SourceControlInput::AutoPullToggled { on } => {
+                if self.current().map(|s| s.auto_pull.value) == Some(on) {
+                    return Vec::new();
+                }
+                self.write(SettingKey::SourceControlAutoPull, Some(json!(on)))
+            }
             SourceControlInput::RemoteCommitted { text } => {
                 let remote = self.current().map(|s| s.remote.value.clone());
                 self.text_committed(SettingKey::SourceControlRemote, &text, remote.as_deref())
@@ -677,7 +722,7 @@ impl SourceControl {
                 _ => Vec::new(),
             },
             SourceControlInput::ResetScope => {
-                if self.repository_id().is_none() {
+                if self.scope == SettingsScope::Global {
                     return Vec::new();
                 }
                 self.own_keys()
@@ -696,20 +741,11 @@ impl SourceControl {
     }
 
     fn scope_changed(&mut self, repository_id: Option<&str>) -> Vec<Effect> {
-        if !self.online {
-            return Vec::new();
+        match repository_id.map(str::parse) {
+            None => self.choose_scope(SettingsScope::Global),
+            Some(Ok(id)) => self.choose_scope(SettingsScope::Repository(id)),
+            Some(Err(_)) => Vec::new(),
         }
-        let scope = match repository_id {
-            None => SettingsScope::Global,
-            Some(text) => match text.parse::<RepositoryId>() {
-                Ok(id) if self.catalog.repository(id).is_some() => SettingsScope::Repository(id),
-                _ => return Vec::new(),
-            },
-        };
-        if scope == self.scope {
-            return Vec::new();
-        }
-        self.switch_scope(scope)
     }
 
     /// The source of a setting in the shown scope's status.
@@ -726,6 +762,7 @@ impl SourceControl {
             SettingKey::SourceControlRemote => status.remote.source,
             SettingKey::SourceControlDraft => status.draft.source,
             SettingKey::SourceControlBaseBranch => status.base_branch.source,
+            SettingKey::SourceControlAutoPull => status.auto_pull.source,
             // Not source-control settings: Settings > Worktrees, Issues, Terminal and Loops own
             // them.
             SettingKey::RepositoriesLocation
@@ -749,6 +786,7 @@ impl SourceControl {
             | SettingKey::TerminalShellArgs
             | SettingKey::LoopsMaxConcurrent
             | SettingKey::ChatDefaultAccess
+            | SettingKey::ChatDefaultAgent
             | SettingKey::ChatAutoResume
             | SettingKey::ChatContinueAfterRestart
             | SettingKey::UpdatesTrack
@@ -756,6 +794,9 @@ impl SourceControl {
             | SettingKey::AppWelcomeDone
             | SettingKey::HostNoticeThresholds
             | SettingKey::AgentsNiceness
+            | SettingKey::LogsRetentionDays
+            | SettingKey::CapturesRetentionDays
+            | SettingKey::AgentsEnabled
             | SettingKey::EnvironmentName
             | SettingKey::ProjectHostWeights => return None,
         })
@@ -863,7 +904,8 @@ impl SourceControl {
         let Ok(kind) = forge.parse::<ForgeKind>() else {
             return Vec::new();
         };
-        if kind != ForgeKind::Bitbucket || self.credential_busy.contains(&kind) {
+        if kind != ForgeKind::Bitbucket || self.credential_busy.contains(&kind) || self.is_project()
+        {
             return Vec::new();
         }
         let (username, token) = (username.trim().to_owned(), token.trim().to_owned());
@@ -890,7 +932,8 @@ impl SourceControl {
         let Ok(kind) = forge.parse::<ForgeKind>() else {
             return Vec::new();
         };
-        if kind != ForgeKind::Bitbucket || self.credential_busy.contains(&kind) {
+        if kind != ForgeKind::Bitbucket || self.credential_busy.contains(&kind) || self.is_project()
+        {
             return Vec::new();
         }
         self.credential_errors.remove(&kind);
@@ -910,7 +953,12 @@ impl SourceControl {
         let status = self.current();
         let loaded = status.is_some();
         let can_change = self.can_edit();
-        let (scope_groups, scope_selected_label) = scope_picker(&self.catalog, self.scope);
+        let bar = ScopeBar::new(
+            &self.catalog,
+            self.scope,
+            self.stores_any(),
+            self.overriding.as_ref(),
+        );
         let default_status;
         let status = match status {
             Some(status) => status,
@@ -979,12 +1027,14 @@ impl SourceControl {
         });
         SourceControlView {
             scope_label: SCOPE_LABEL.to_owned(),
-            scope_status: scope_status(self.scope, self.stores_any(), self.overriding.as_ref()),
+            scope_status: bar.status,
             scope_reset_label: RESET_TO_DEFAULTS.to_owned(),
-            scope_can_reset: self.repository_id().is_some() && can_change && self.stores_any(),
-            scope_groups,
-            scope_selected_label,
-            scope_repository_id: self.repository_id().map(|id| id.to_string()),
+            scope_reset_note: bar.reset_note,
+            scope_can_reset: self.scope != SettingsScope::Global && can_change && self.stores_any(),
+            scope_groups: bar.groups,
+            scope_selected_label: bar.selected_label,
+            scope_project_id: bar.project_id,
+            scope_repository_id: bar.repository_id,
             scope_enabled: self.online,
             loaded,
             stale: !self.online,
@@ -1037,6 +1087,13 @@ impl SourceControl {
                 status.base_branch.value.clone().unwrap_or_default(),
                 "Default branch",
             ),
+            default_branch_heading: "Default branch".to_owned(),
+            auto_pull: toggle(
+                SettingKey::SourceControlAutoPull,
+                "Automatically pull the default branch",
+                "Every 15 minutes, fetch and fast-forward the main checkout while it is on its default branch and nothing in it is changed. A checkout with work in it is left alone.",
+                &status.auto_pull,
+            ),
         }
     }
 
@@ -1049,26 +1106,18 @@ impl SourceControl {
         can_change: bool,
     ) -> SourceControlRowInfo {
         let kind = source_kind(source, self.scope);
-        let repository = matches!(self.scope, SettingsScope::Repository(_));
         SourceControlRowInfo {
             key: key.as_str().to_owned(),
             label: label.to_owned(),
             description: description.to_owned(),
             source: kind,
-            source_label: match (kind, repository) {
-                (SourceControlSourceKind::Default, _) => "",
-                (SourceControlSourceKind::Inherited, _) => "Inherited from All repositories",
-                (SourceControlSourceKind::Own, true) => "Overridden for this repository",
-                (SourceControlSourceKind::Own, false) => "Changed from the default",
-            }
-            .to_owned(),
-            can_reset: can_change && kind == SourceControlSourceKind::Own,
-            reset_label: if repository {
-                "Reset to inherited"
+            source_label: if kind == SourceControlSourceKind::Own {
+                own_label(self.scope).to_owned()
             } else {
-                "Reset to default"
-            }
-            .to_owned(),
+                inherited_label(&self.catalog, self.scope, source)
+            },
+            can_reset: can_change && kind == SourceControlSourceKind::Own,
+            reset_label: reset_label(self.scope).to_owned(),
             enabled: can_change,
             error: self.field_errors.get(key.as_str()).cloned(),
         }
@@ -1091,8 +1140,12 @@ impl SourceControl {
             let busy = self.credential_busy.contains(&row.kind);
             ForgeCredentialView {
                 title: "API token".to_owned(),
-                help: "Create an API token for your Atlassian account with pull request and repository access, then paste it here with the email it belongs to."
-                    .to_owned(),
+                help: if self.is_project() {
+                    "Tokens are saved for all repositories or for one repository, not for a project."
+                } else {
+                    "Create an API token for your Atlassian account with pull request and repository access, then paste it here with the email it belongs to."
+                }
+                .to_owned(),
                 username_label: "Email or username".to_owned(),
                 token_label: "API token".to_owned(),
                 save_label: if row.credential_set { "Replace token" } else { "Save token" }
@@ -1100,8 +1153,8 @@ impl SourceControl {
                 clear_label: "Remove token".to_owned(),
                 is_set: row.credential_set,
                 hint: self.credential_hints.get(&row.kind).cloned(),
-                can_edit: can_change && !busy,
-                can_clear: can_change && !busy && row.credential_set,
+                can_edit: can_change && !busy && !self.is_project(),
+                can_clear: can_change && !busy && row.credential_set && !self.is_project(),
                 busy,
                 error: self.credential_errors.get(&row.kind).cloned(),
             }
@@ -1146,10 +1199,10 @@ pub(crate) const fn source_kind(
 ) -> SourceControlSourceKind {
     match (source, scope) {
         (SettingSource::Default, _) => SourceControlSourceKind::Default,
-        (SettingSource::Global, SettingsScope::Global) | (SettingSource::Repository, _) => {
-            SourceControlSourceKind::Own
-        }
-        (SettingSource::Global, SettingsScope::Repository(_)) => SourceControlSourceKind::Inherited,
+        (SettingSource::Global, SettingsScope::Global)
+        | (SettingSource::Project, SettingsScope::Project(_))
+        | (SettingSource::Repository, _) => SourceControlSourceKind::Own,
+        (SettingSource::Global | SettingSource::Project, _) => SourceControlSourceKind::Inherited,
     }
 }
 
@@ -1211,6 +1264,7 @@ fn placeholder_status(scope: SettingsScope) -> SourceControlStatus {
             source: SettingSource::Default,
         },
         draft: default(SettingKey::SourceControlDraft),
+        auto_pull: default(SettingKey::SourceControlAutoPull),
         base_branch: Resolved {
             value: None,
             source: SettingSource::Default,
@@ -1278,11 +1332,7 @@ mod tests {
                 self.asked.push(effect.clone());
                 let event = match effect {
                     Effect::LoadSourceControl { scope, refresh } => {
-                        let repository = match scope {
-                            SettingsScope::Global => None,
-                            SettingsScope::Repository(id) => Some(id),
-                        };
-                        match self.daemon.source_control_status_now(repository, refresh) {
+                        match self.daemon.source_control_status_now(scope, refresh) {
                             Ok(status) => Event::Loaded { status },
                             Err(failure) => Event::LoadFailed { scope, failure },
                         }
@@ -1414,17 +1464,17 @@ mod tests {
         assert_eq!(view.scope_status, "The defaults");
         assert!(!view.scope_can_reset);
         rig.model
-            .set_overrides(&rig.daemon.repository_overrides_now());
+            .set_overrides(&rig.daemon.settings_overrides_now());
         assert_eq!(
             rig.model.view().scope_status,
-            "The defaults · No repository has its own"
+            "The defaults · No project or repository has its own"
         );
 
         rig.show_apex();
         let view = rig.model.view();
         assert_eq!(
             view.scope_status,
-            "Uses the defaults · No repository has its own"
+            "Same as All repositories · No project or repository has its own"
         );
         assert!(!view.scope_can_reset, "nothing of its own to reset");
 
@@ -1438,7 +1488,7 @@ mod tests {
             "Its own settings · 1 repository has its own"
         );
         assert!(view.scope_can_reset);
-        let listed = rig.daemon.repository_overrides_now();
+        let listed = rig.daemon.settings_overrides_now().repositories;
         assert_eq!(listed.len(), 1);
         assert_eq!(
             listed[0].keys,
@@ -1470,11 +1520,11 @@ mod tests {
                 (apex, SettingKey::SourceControlBaseBranch)
             ]
         );
-        assert!(rig.daemon.repository_overrides_now().is_empty());
+        assert!(rig.daemon.settings_overrides_now().repositories.is_empty());
         let view = rig.model.view();
         assert_eq!(
             view.scope_status,
-            "Uses the defaults · No repository has its own"
+            "Same as All repositories · No project or repository has its own"
         );
         assert!(!view.scope_can_reset);
         assert!(view.draft.on, "back to the default");
@@ -1510,10 +1560,7 @@ mod tests {
             github.enabled.info.source,
             SourceControlSourceKind::Inherited
         );
-        assert_eq!(
-            github.enabled.info.source_label,
-            "Inherited from All repositories"
-        );
+        assert_eq!(github.enabled.info.source_label, "From All repositories");
         assert!(!github.enabled.info.can_reset);
 
         // The repository turns it back on: an override of its own.
@@ -1524,11 +1571,8 @@ mod tests {
         let github = rig.github();
         assert!(github.enabled.on);
         assert_eq!(github.enabled.info.source, SourceControlSourceKind::Own);
-        assert_eq!(
-            github.enabled.info.source_label,
-            "Overridden for this repository"
-        );
-        assert_eq!(github.enabled.info.reset_label, "Reset to inherited");
+        assert_eq!(github.enabled.info.source_label, "Set for this repository");
+        assert_eq!(github.enabled.info.reset_label, "Inherit");
         // The global row is untouched.
         rig.input(SourceControlInput::ScopeChanged {
             repository_id: None,
@@ -1852,8 +1896,8 @@ mod tests {
     #[tokio::test]
     async fn the_memory_daemon_answers_for_a_missing_repository() {
         let daemon = MemoryDaemon::empty();
-        let missing = RepositoryId::new_v7();
-        let err = daemon.source_control_status(Some(missing), false).await;
+        let missing = SettingsScope::Repository(RepositoryId::new_v7());
+        let err = daemon.source_control_status(missing, false).await;
         assert!(err.is_err_and(|f| f.kind == FailureKind::NotFound));
     }
 }

@@ -49,6 +49,23 @@
 //! `permissions` opens Settings › Permissions, `permissionscope:<n>` picks the n-th repository of
 //! its scope bar, `defaultaccess:<mode>` the shown scope's default permission mode, and
 //! `newthread` opens a new thread and `accessmenu` the composer's access popover.
+//! `defaultagent:<id>`, `defaultmodel:<id>` and `defaulteffort:<id>` set the shown project's or
+//! repository's default agent on Settings › Threads (no id: inherit, or the agent's default).
+//! On a scoped Settings page `scopepicker` opens the scope bar's popover, `scoperow:<n>` picks its
+//! nth row (All repositories, the projects, then the repositories) and `scopereset` presses Reset
+//! to defaults; with a linked machine `envpicker` opens the environment choice, `envrow:<n>` picks its
+//! nth row (this computer, the linked ones, then All environments) and `applytoall:<n>` presses the open
+//! inspector's nth Apply to all; `layers:<key>` opens a row's inheritance inspector (`sourceControl.draft`,
+//! `worktrees.deleteMerged`), `layersoverride:<n>` picks its nth project or repository,
+//! `layersreset` presses Reset all, then the confirmation's button, and `layersescape` closes it
+//! with Escape; `settingsswitch:<n>` turns the page's nth switch; `projectsettings` presses the open project's Settings link.
+//! On Settings › Worktrees `branchnaming:<generated|semantic|custom|staticPrefix>` picks how branches
+//! are named, `branchprefix:<text>` sets the prefix and `branchinstructions:<text>` the custom
+//! instructions.
+//! `keeplogs:<days>` and `keeprecordings:<days|off>` set how long Settings › Storage keeps each, and
+//! `keepconfirm` presses its dialog's delete button.
+//! `autopull:<on|off>` sets Settings › Source control's Automatically pull the default branch, and
+//! `pullnow` clicks Pull now on the open repository's page.
 //! `permissionrow:<n>` clicks the nth answer row of the open thread's permission card (a row with
 //! several scopes opens them), and `permissionkey:<k>` answers with number key `k`.
 //! `opensubagent:<title>` opens the subagent thread whose card in the open thread starts with it (OT plan 95d8cd91),
@@ -92,6 +109,13 @@
 //! question (plan 01a29439).
 //! `grouping:<yourGroups|status|project>` picks the threads list's grouping and
 //! `projecttoggle:<n>` collapses or opens its nth project section (plan 01a29439).
+//! `newproject:<name>` makes a project, `projectstab:<n>` picks the Projects list's nth tab,
+//! `pinkey` presses ⇧⌘P (the highlighted project of an open picker or the palette) and `pinkey:<n>`
+//! on the Projects list's nth row; `projectfilter` opens the Plans or Threads toolbar's project filter,
+//! `poparrow:<n>` moves an open popover list's highlight down n rows, `poppick:<n>` picks its nth row,
+//! `openpalette` opens ⌘K with nothing typed,
+//! `moreitem:<n>` picks the open More actions menu's nth item, `archiveproject` confirms the Archive
+//! dialog and `unarchiveproject` presses the page's Unarchive (plan 01a2bf4f).
 //! `devserver:<n>` clicks Open on the nth row of the thread's Running dev servers, once listed;
 //! `devserverstop:<n>` clicks that row's Stop, and `devservers:<n>` waits until exactly `n` are listed.
 //! `pagechip:<element|region>` adds a sample page element or page region chip, with a crop, to
@@ -169,7 +193,7 @@
 //! `devicedrag:<x>x<y>-<x>x<y>` drags across the area the screen is in, in percent of it, and `devicetype:<characters>` types that many characters on the device. `devicetool:<name>` presses a button of the device toolbar (`home`, `back`, `recents`, `rotateLeft`, `rotateRight`, `fold`, `unfold`, `threeD`, `tools`, `float`, `powerOff`) and `devicepoweroff:<yes|no>` answers the question Power off asks.
 //! `devicefloat:<dock|close|collapse|control|drag|corner:<corner>>` acts on the device floating over the chat (`control` presses Take control or Hand back, `drag` drags it across to the right), and `devicebutton` presses the button above a narrow window's composer.
 //! In its Tools drawer, `deviceswitch:<setting>` presses a setting's switch (`darkMode`, `increaseContrast`, `layoutBounds`, `showTouches`, `voiceOver`, `wifi`, `mobileData`, `airplaneMode`) and `devicechoose:<textSize|orientation>=<value>` picks from its list; `deviceinspect` presses Inspect app and `deviceelement:<n>` the nth row of the tree; `deviceplace:<n>` presses the nth place of Mock location, `devicepermission:<n>=<grant|revoke|reset>` a button of the nth app permission, and `devicepush` Send push.
-//! `openrepo` opens the first listed repository's page (`openrepo:<name>` the one of that name) and `newthreadin` starts a new thread in the repository on show (plan 01a2a1cb, R12); `pickhost:<n>` presses the nth entry of the new thread page's host picker (1 is Auto) and `hostweight:<up|down>:<n>` the nth Hosts row's + or −. `renameenvironment:<name>` renames the computer as the Name field does, and
+//! `openrepo[:<name>]` opens that repository's page, or the first listed one's, and `newthreadin` starts a new thread in the repository on show (plan 01a2a1cb, R12); `pickhost:<n>` presses the nth entry of the new thread page's host picker (1 is Auto) and `hostweight:<up|down>:<n>` the nth Hosts row's + or −. `renameenvironment:<name>` renames the computer as the Name field does, and
 //! `favoriteenvironment` presses its Pin button. `environmentall`, `environmentpick:<n>` and `environmentstar:<n>` press the sidebar switcher's All, nth environment and nth star (plan 01a2a1cb, R12). `linkmachine:<name>=<pairing code>`, `renamemachine:<name>=<new>` and `unlinkmachine:<name>` do what Settings › Machines' Link, Name field and Remove do; `testssh:<host>` presses Add SSH host's Test connection. `pairaccess:<n>` picks the nth of Settings › Paired devices' New device access choices (1 Read-only,
 //! 2 Standard, 3 Full). `approverequest:<n>` presses Approve on the nth "wants access" card of Settings › Paired devices. `forwardport:<port>` forwards that port of the host to this device (Settings › Paired devices › Ports, a remote client), `forwardstop:<n>` stops the nth forward listed. `testconnection` presses Settings › Paired devices' Test connection (a remote client). `phoneaccess` presses the Phone access row's button (turn it on or off). `relay` presses the relay row's button in "Reach this Mac from anywhere".
 //!
@@ -220,10 +244,13 @@ use crate::plan_layout::PlanTab;
 use crate::project_context::{ContextGroupView, ContextInput, ProjectContextView};
 use crate::projects::ProjectTab;
 use crate::settings::SettingsPage;
+use crate::source_control::SourceControlInput;
 use crate::stepper::StepDirection;
 use crate::task_changes::{TaskChangesInput, TaskChangesView};
 use crate::task_panel::TaskTab;
-use ot_client::domain::ContextKind;
+use crate::thread_settings::ThreadSettingsInput;
+use crate::worktree_settings::{WorktreeGroup, WorktreeInput};
+use ot_client::domain::{BranchNaming, ContextKind};
 
 /// The Threads list's rows, for the row gestures.
 const THREAD_ROW: &str = ".chat-row";
@@ -437,6 +464,8 @@ pub enum Gesture {
     NumberKey(u8),
     /// ⌘W (Ctrl+W off macOS) on the page (`closekey`): the window's Close Tab.
     CloseKey,
+    /// ⇧⌘P (Ctrl+Shift+P off macOS): on the page, or with the element focused first (`pinkey`).
+    PinKey,
     /// ⌥⌘E (Ctrl+Alt+E off macOS) on the page (`maximizekey`): maximize the beside pane.
     MaximizeKey,
 }
@@ -737,8 +766,7 @@ enum Step {
     SteerQueued,
     Task(usize),
     NewThread,
-    OpenFirstRepository,
-    /// The listed repository of this name.
+    /// The listed repository of this name, or the first without one.
     OpenRepository(String),
     /// The schedule editor's repository of this name.
     ScheduleRepository(String),
@@ -751,6 +779,12 @@ enum Step {
     Permissions,
     PermissionScope(usize),
     DefaultAccess(String),
+    /// Settings › Threads: the shown scope's default agent, model or effort, by its option's id.
+    DefaultAgent(ThreadSettingsInput),
+    /// Settings › Worktrees: an input at the shown scope.
+    Worktrees(WorktreeInput),
+    /// Settings › Source control: an input at the shown scope.
+    SourceControl(SourceControlInput),
     TaskNext,
     NewTerminal,
     NextTerminal,
@@ -1546,7 +1580,13 @@ fn expand(raw: &str, shot_dir: &std::path::Path) -> Result<Vec<(String, Step)>, 
         "moremenu" => one(Step::Gesture(
             MORE_MENU.to_owned(),
             1,
-            Gesture::Click,
+            Gesture::Toggle,
+        )),
+        // A new thread's worktree picker, whose repositories `targetpick:<n>` ticks.
+        "worktreemenu" => one(Step::Gesture(
+            ".targets-btn[aria-label^=\"Worktree\"]".to_owned(),
+            1,
+            Gesture::Toggle,
         )),
         // The composer's Targets picker: open it, then tick the nth folder row.
         "targetsopen" => one(Step::Gesture(".targets-btn".to_owned(), 1, Gesture::Click)),
@@ -1887,7 +1927,6 @@ fn expand(raw: &str, shot_dir: &std::path::Path) -> Result<Vec<(String, Step)>, 
             None => Err(format!("`{raw}`: a size such as 600x800")),
         },
         "newthread" => one(Step::NewThread),
-        "openrepo" if arg.is_empty() => one(Step::OpenFirstRepository),
         "openrepo" => one(Step::OpenRepository(arg.to_owned())),
         "schedrepo" if !arg.is_empty() => one(Step::ScheduleRepository(arg.to_owned())),
         "newthreadin" => one(Step::NewThreadInShown),
@@ -1913,11 +1952,138 @@ fn expand(raw: &str, shot_dir: &std::path::Path) -> Result<Vec<(String, Step)>, 
                 None => Err(format!("`{raw}`: use hostweight:<up|down>:<n>")),
             }
         }
+        "envpicker" => one(Step::Gesture(".ws-env-btn".to_owned(), 1, Gesture::Toggle)),
+        "envrow" | "applytoall" => match arg.parse::<usize>() {
+            Ok(n) if n > 0 => {
+                let row = if verb == "envrow" {
+                    ".ws-env .popover-row"
+                } else {
+                    ".ws-layers-popover .ws-apply-all"
+                };
+                one(Step::Gesture(row.to_owned(), n, Gesture::Click))
+            }
+            _ => Err(format!("`{raw}`: {verb} takes a number from 1")),
+        },
+        "scopepicker" => one(Step::Gesture(".ws-scope-btn:not(.ws-env-btn)".to_owned(), 1, Gesture::Toggle)),
+        "scopereset" => one(Step::Gesture(
+            ".ws-scope-bar > .btn".to_owned(),
+            1,
+            Gesture::Click,
+        )),
+        "scoperow" => match arg.parse::<usize>() {
+            Ok(n) if n > 0 => one(Step::Gesture(
+                ".ws-scope:not(.ws-env) .popover-row".to_owned(),
+                n,
+                Gesture::Click,
+            )),
+            _ => Err(format!("`{raw}`: scoperow takes a number from 1")),
+        },
+        "layers" if !arg.is_empty() => one(Step::Gesture(
+            format!(".ws-layers-btn[data-setting-key=\"{arg}\"]"),
+            1,
+            Gesture::Toggle,
+        )),
+        "layersoverride" => match arg.parse::<usize>() {
+            Ok(n) if n > 0 => one(Step::Gesture(
+                ".ws-layers-popover .ws-override".to_owned(),
+                n,
+                Gesture::Click,
+            )),
+            _ => Err(format!("`{raw}`: layersoverride takes a number from 1")),
+        },
+        "layersreset" => one(Step::Gesture(
+            ".ws-layers-popover .ws-layers-reset".to_owned(),
+            1,
+            Gesture::Click,
+        )),
+        "layersescape" => one(Step::Gesture(
+            ".ws-layers-popover".to_owned(),
+            1,
+            Gesture::Escape,
+        )),
+        "settingsswitch" => match arg.parse::<usize>() {
+            Ok(n) if n > 0 => one(Step::Gesture(
+                ".settings .ws-switch".to_owned(),
+                n,
+                Gesture::Click,
+            )),
+            _ => Err(format!("`{raw}`: settingsswitch takes a number from 1")),
+        },
+        "projectsettings" => one(Step::Gesture(
+            ".pg-rail-settings".to_owned(),
+            1,
+            Gesture::Click,
+        )),
         "permissions" => one(Step::Permissions),
         "permissionscope" => match arg.parse::<usize>() {
             Ok(n) if n > 0 => one(Step::PermissionScope(n)),
             _ => Err(format!("`{raw}`: pick a repository by its number, from 1")),
         },
+        "branchnaming" => match BranchNaming::parse(arg) {
+            Some(_) => one(Step::Worktrees(WorktreeInput::BranchNamingChosen {
+                value: arg.to_owned(),
+            })),
+            None => Err(format!("`{raw}`: no such branch naming")),
+        },
+        "startfromremote" if matches!(arg, "on" | "off") => {
+            one(Step::Worktrees(WorktreeInput::StartFromRemoteToggled {
+                on: arg == "on",
+            }))
+        }
+        "sparsepatterns" => one(Step::Worktrees(
+            WorktreeInput::SparsePatternsPathCommitted {
+                text: arg.to_owned(),
+            },
+        )),
+        "fastclone" if matches!(arg, "on" | "off") => {
+            one(Step::Worktrees(WorktreeInput::FastCloneToggled {
+                on: arg == "on",
+            }))
+        }
+        "preparetyping" if matches!(arg, "on" | "off") => {
+            one(Step::Worktrees(WorktreeInput::PrepareWhileTypingToggled {
+                on: arg == "on",
+            }))
+        }
+        "autopull" if matches!(arg, "on" | "off") => {
+            one(Step::SourceControl(SourceControlInput::AutoPullToggled {
+                on: arg == "on",
+            }))
+        }
+        // Pull now on a repository's page.
+        "pullnow" => one(Step::Gesture(
+            "[data-action=\"pull-now\"]".to_owned(),
+            1,
+            Gesture::Click,
+        )),
+        "inactivedays" => match arg.parse() {
+            Ok(days) => one(Step::Worktrees(WorktreeInput::InactiveDaysCommitted {
+                days,
+            })),
+            Err(_) => Err(format!("`{raw}`: expected a number of days")),
+        },
+        "cleanup" if arg == "preview" => one(Step::Worktrees(WorktreeInput::PreviewCleanup)),
+        "cleanup" if arg == "now" => one(Step::Worktrees(WorktreeInput::CleanUpNow)),
+        "worktreesadvanced" => one(Step::Worktrees(WorktreeInput::ToggleAdvanced {
+            group: WorktreeGroup::Creation,
+        })),
+        "branchprefix" => one(Step::Worktrees(WorktreeInput::BranchPrefixCommitted {
+            text: arg.to_owned(),
+        })),
+        "branchinstructions" => one(Step::Worktrees(
+            WorktreeInput::BranchInstructionsCommitted {
+                text: arg.to_owned(),
+            },
+        )),
+        "defaultagent" => one(Step::DefaultAgent(ThreadSettingsInput::DefaultAgentChosen {
+            id: arg.to_owned(),
+        })),
+        "defaultmodel" => one(Step::DefaultAgent(ThreadSettingsInput::DefaultModelChosen {
+            id: arg.to_owned(),
+        })),
+        "defaulteffort" => one(Step::DefaultAgent(
+            ThreadSettingsInput::DefaultEffortChosen { id: arg.to_owned() },
+        )),
         "defaultaccess" if !arg.is_empty() => one(Step::DefaultAccess(arg.to_owned())),
         "permissionrow" => match arg.parse::<usize>() {
             Ok(n) if n > 0 => one(Step::Gesture(
@@ -2148,6 +2314,80 @@ fn expand(raw: &str, shot_dir: &std::path::Path) -> Result<Vec<(String, Step)>, 
                 _ => Err(format!("`{raw}`: not something to do with a command run")),
             }
         }
+        "pinkey" if arg.is_empty() => one(Step::Gesture("body".to_owned(), 1, Gesture::PinKey)),
+        "pinkey" => match arg.parse::<usize>() {
+            Ok(n) if n > 0 => one(Step::Gesture(
+                ".pg-row[data-project]".to_owned(),
+                n,
+                Gesture::PinKey,
+            )),
+            _ => Err(format!("`{raw}`: pick a project by its number, from 1")),
+        },
+        "newproject" if !arg.is_empty() => one(Step::Model(vec![
+            Intent::OpenProjectEditor {
+                project_id: None,
+                seed: 1,
+            },
+            Intent::SetProjectName {
+                name: arg.to_owned(),
+            },
+            Intent::SaveProject,
+        ])),
+        "projectstab" => match arg.parse::<usize>() {
+            Ok(n) if n > 0 => one(Step::Gesture(
+                ".proj-list .utab".to_owned(),
+                n,
+                Gesture::Click,
+            )),
+            _ => Err(format!("`{raw}`: pick a tab by its number, from 1")),
+        },
+        "poparrow" => match arg.parse::<usize>() {
+            Ok(n) if n > 0 => Ok((0..n)
+                .map(|_| {
+                    (
+                        raw.to_owned(),
+                        Step::Gesture(
+                            ".popover-list .target-search".to_owned(),
+                            1,
+                            Gesture::Arrow { up: false },
+                        ),
+                    )
+                })
+                .collect()),
+            _ => Err(format!("`{raw}`: give how many rows to go down, from 1")),
+        },
+        "poppick" => match arg.parse::<usize>() {
+            Ok(n) if n > 0 => one(Step::Gesture(
+                ".popover-list .popover-row".to_owned(),
+                n,
+                Gesture::Toggle,
+            )),
+            _ => Err(format!("`{raw}`: pick a row by its number, from 1")),
+        },
+        "openpalette" => one(Step::OpenCommander),
+        "projectfilter" => one(Step::Gesture(
+            ".plans-project > .btn".to_owned(),
+            1,
+            Gesture::Toggle,
+        )),
+        "moreitem" => match arg.parse::<usize>() {
+            Ok(n) if n > 0 => one(Step::Gesture(
+                ".split-menu [role=menuitem]:not(.fold-entry)".to_owned(),
+                n,
+                Gesture::Click,
+            )),
+            _ => Err(format!("`{raw}`: pick a menu item by its number, from 1")),
+        },
+        "archiveproject" => one(Step::Gesture(
+            ".project-archive".to_owned(),
+            1,
+            Gesture::Click,
+        )),
+        "unarchiveproject" => one(Step::Gesture(
+            ".toolbar-fold-first".to_owned(),
+            1,
+            Gesture::Click,
+        )),
         "closekey" => one(Step::Gesture("body".to_owned(), 1, Gesture::CloseKey)),
         "maximizekey" => one(Step::Gesture("body".to_owned(), 1, Gesture::MaximizeKey)),
         "tabsrow" | "tabsclose" => {
@@ -2655,6 +2895,27 @@ fn expand(raw: &str, shot_dir: &std::path::Path) -> Result<Vec<(String, Step)>, 
         )),
         "welcomepair" => one(Step::Gesture(
             "[data-welcome=pair]".to_owned(),
+            1,
+            Gesture::Click,
+        )),
+        // Settings › Storage: keep logs or recordings this many days (`off`: forever), and the
+        // dialog's answer.
+        "keeplogs" | "keeprecordings" => {
+            let days = match arg {
+                "off" => None,
+                _ => Some(arg.parse::<u32>().map_err(|_| {
+                    format!("`{raw}`: a number of days, or off")
+                })?),
+            };
+            let kind = if verb == "keeplogs" {
+                crate::storage::RetentionKind::Logs
+            } else {
+                crate::storage::RetentionKind::Captures
+            };
+            one(Step::Model(vec![Intent::SetRetention { kind, days }]))
+        }
+        "keepconfirm" => one(Step::Gesture(
+            "[data-action=confirm-retention]".to_owned(),
             1,
             Gesture::Click,
         )),
@@ -4783,21 +5044,13 @@ impl Step {
                 _ => not_yet("no plan on screen"),
             },
             Self::NewThread => Act::Send(vec![Intent::OpenChat { chat_id: None }], None),
-            Self::OpenFirstRepository => match &view.screen {
-                ScreenView::Repositories { view } => match view.rows.first() {
-                    Some(row) => Act::Send(
-                        vec![Intent::OpenRepository {
-                            repository_id: row.id.clone(),
-                        }],
-                        None,
-                    ),
-                    None => not_yet("no repository is listed yet"),
-                },
-                _ => not_yet("the repositories list is not on screen"),
-            },
             Self::OpenRepository(name) => match &view.screen {
                 ScreenView::Repositories { view } => {
-                    match view.rows.iter().find(|row| row.name == *name) {
+                    match view
+                        .rows
+                        .iter()
+                        .find(|row| name.is_empty() || row.name == *name)
+                    {
                         Some(row) => Act::Send(
                             vec![Intent::OpenRepository {
                                 repository_id: row.id.clone(),
@@ -4895,6 +5148,48 @@ impl Step {
                 Act::Send(
                     vec![Intent::PermissionSettings {
                         input: PermissionSettingsInput::DefaultAccessChosen { id: id.clone() },
+                    }],
+                    None,
+                )
+            }
+            Self::DefaultAgent(input) => {
+                let ScreenView::Settings { view } = &view.screen else {
+                    return not_yet("Settings is not on screen");
+                };
+                if !view.threads.enabled || view.threads.agent_options.is_empty() {
+                    return not_yet("no project's or repository's thread settings are loaded");
+                }
+                Act::Send(
+                    vec![Intent::ThreadSettings {
+                        input: input.clone(),
+                    }],
+                    None,
+                )
+            }
+            Self::Worktrees(input) => {
+                let ScreenView::Settings { view } = &view.screen else {
+                    return not_yet("Settings is not on screen");
+                };
+                if !view.worktrees.can_change || view.worktrees.busy {
+                    return not_yet("the worktree settings are not loaded");
+                }
+                Act::Send(
+                    vec![Intent::Worktrees {
+                        input: input.clone(),
+                    }],
+                    None,
+                )
+            }
+            Self::SourceControl(input) => {
+                let ScreenView::Settings { view } = &view.screen else {
+                    return not_yet("Settings is not on screen");
+                };
+                if !view.source_control.can_change || view.source_control.busy {
+                    return not_yet("the source control settings are not loaded");
+                }
+                Act::Send(
+                    vec![Intent::SourceControl {
+                        input: input.clone(),
                     }],
                     None,
                 )
@@ -6031,7 +6326,7 @@ mod tests {
                 Step::ChatDrawer,
                 Step::Gesture(".side-chat-parent".to_owned(), 1, Gesture::Click),
                 Step::Gesture("button.add-to-chat".to_owned(), 2, Gesture::Click),
-                Step::Gesture(MORE_MENU.to_owned(), 1, Gesture::Click),
+                Step::Gesture(MORE_MENU.to_owned(), 1, Gesture::Toggle),
             ]
         );
         assert!(Script::parse("detailsitem:0").is_err());
@@ -6342,6 +6637,30 @@ mod tests {
         );
         assert!(Script::parse("rowtab:0").is_err());
         assert!(Script::parse("palettekey:space").is_err());
+    }
+
+    #[test]
+    fn the_project_steps_pin_and_archive() {
+        let script = Script::parse(
+            "poparrow:2,poppick:1,openpalette,newproject:Notes,projectstab:4,pinkey,pinkey:2,projectfilter,moreitem:3,archiveproject,unarchiveproject",
+        )
+        .unwrap_or_else(|err| panic!("{err}"));
+        let steps = steps_of(&script);
+        assert_eq!(steps[0], steps[1], "one press a row");
+        assert_eq!(steps[3], &Step::OpenCommander);
+        let steps = &steps[4..];
+        assert!(matches!(steps[0], Step::Model(intents) if intents.len() == 3));
+        assert_eq!(
+            steps[2],
+            &Step::Gesture("body".to_owned(), 1, Gesture::PinKey)
+        );
+        assert_eq!(
+            steps[3],
+            &Step::Gesture(".pg-row[data-project]".to_owned(), 2, Gesture::PinKey)
+        );
+        for bad in ["newproject", "projectstab:0", "pinkey:x", "moreitem"] {
+            assert!(Script::parse(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]
@@ -7096,6 +7415,26 @@ mod tests {
             ]
         );
         assert!(Script::parse("linkmenu:0").is_err());
+    }
+
+    #[test]
+    fn the_retention_steps_set_days_and_press_the_dialogs_button() {
+        use crate::storage::RetentionKind;
+        let script = Script::parse("keeplogs:2,keeprecordings:off,keepconfirm").expect("parses");
+        let set = |kind, days| Step::Model(vec![Intent::SetRetention { kind, days }]);
+        assert_eq!(
+            steps_of(&script),
+            [
+                &set(RetentionKind::Logs, Some(2)),
+                &set(RetentionKind::Captures, None),
+                &Step::Gesture(
+                    "[data-action=confirm-retention]".to_owned(),
+                    1,
+                    Gesture::Click
+                ),
+            ]
+        );
+        assert!(Script::parse("keeplogs:soon").is_err());
     }
 
     #[test]

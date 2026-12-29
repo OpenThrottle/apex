@@ -383,6 +383,10 @@ fn page_code(step: &PageStep) -> String {
                 Gesture::CloseKey => {
                     "document.body.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'w', code: 'KeyW', metaKey: mac, ctrlKey: !mac }));"
                 }
+                Gesture::PinKey => {
+                    "if (el !== document.body) el.focus();
+                     el.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'P', code: 'KeyP', shiftKey: true, metaKey: mac, ctrlKey: !mac }));"
+                }
                 Gesture::MaximizeKey => {
                     "document.body.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'e', code: 'KeyE', altKey: true, metaKey: mac, ctrlKey: !mac }));"
                 }

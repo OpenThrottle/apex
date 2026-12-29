@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT OR REPLACE INTO repository_pulls\n                 (repository_id, outcome, commits, reason, at, failures, retry_at)\n             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 7
+    },
+    "nullable": []
+  },
+  "hash": "c470dd0a9fb745ca3d5948664edc4ff9837e4425142757c9dbe6c8bc1bc45f81"
+}

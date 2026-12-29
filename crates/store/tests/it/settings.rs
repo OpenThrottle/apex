@@ -202,13 +202,13 @@ async fn invalid_writes_are_refused_and_save_nothing() -> anyhow::Result<()> {
 }
 
 #[tokio::test]
-async fn repository_overrides_lists_each_repository_that_stores_something() -> anyhow::Result<()> {
+async fn overrides_list_each_repository_that_stores_something() -> anyhow::Result<()> {
     use ot_api::domain::{Patch, WorktreeSettingsPatch};
     let (_dir, store) = store().await?;
     let api = repository(&store, "api").await?;
     let web = repository(&store, "web").await?;
     let _plain = repository(&store, "plain").await?;
-    assert!(store.repository_overrides().await?.is_empty());
+    assert!(store.settings_overrides().await?.repositories.is_empty());
 
     // Global values are the defaults, not an override.
     store
@@ -231,7 +231,7 @@ async fn repository_overrides_lists_each_repository_that_stores_something() -> a
         )
         .await?;
 
-    let mut listed = store.repository_overrides().await?;
+    let mut listed = store.settings_overrides().await?.repositories;
     listed.sort_by_key(|o| o.repository_id);
     let mut expected = vec![
         ot_api::RepositoryOverrides {
@@ -258,7 +258,7 @@ async fn repository_overrides_lists_each_repository_that_stores_something() -> a
             },
         )
         .await?;
-    let listed = store.repository_overrides().await?;
+    let listed = store.settings_overrides().await?.repositories;
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].repository_id, api.id);
     Ok(())

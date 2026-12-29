@@ -86,6 +86,8 @@ pub(crate) const AGENT_READ: &[&str] = &[
     // stop, resize, search, the live subscriptions) stays the user's.
     "terminals.list",
     "terminals.readScreen",
+    // Where a setting's value comes from (plan 01a2bf4f): an agent may read it, and change none.
+    "settings.inspect",
     "scheduling.list",
     "scheduling.get",
     // The pull requests toolset's reads (plan 01a2a1b0): search, one in full, what the forge can do.
@@ -153,6 +155,11 @@ pub(crate) const AGENT_LAUNCH: &[&str] = &[
     "repository.create",
     "project.create",
     "project.update",
+    // Pinning and archiving hide or reorder a project; neither stops or removes anything.
+    "project.pin",
+    "project.unpin",
+    "project.archive",
+    "project.unarchive",
     // Adding a spec, design or thread to a project's context (plan 3ec070a7).
     "project.context.create",
     "project.context.createWithImage",
@@ -318,6 +325,7 @@ pub(crate) const AGENT_DENIED: &[&str] = &[
     "attachment.uploadChunk",
     "attachment.uploadFinish",
     "storage.reclaim",
+    "storage.retentionPreview",
     "storage.usage",
     "updates.apply",
     "updates.check",
@@ -409,8 +417,12 @@ pub(crate) const AGENT_DENIED: &[&str] = &[
     "chat.capabilities",
     "chat.children",
     "chat.clear",
-    // The default permission modes are the user's settings, like `settings.*`.
+    // The defaults of new threads are the user's settings, like `settings.*`.
     "chat.accessDefaults",
+    "chat.agentDefaults",
+    "chat.agentsOff",
+    // Only for a message the user is typing.
+    "chat.worktree.prepare",
     "chat.commit",
     "chat.compact",
     "chat.create",
@@ -431,6 +443,7 @@ pub(crate) const AGENT_DENIED: &[&str] = &[
     "chat.groupRename",
     "chat.groupReorder",
     "chat.issueLinks",
+    "chat.removedCaptures",
     "chat.linkIssue",
     "chat.markRead",
     "chat.markUnread",
@@ -609,6 +622,9 @@ pub(crate) const AGENT_DENIED: &[&str] = &[
     "repository.delete",
     "repository.get",
     "repository.publish",
+    // A pull moves the user's own checkout (plan 01a2bf4f), and only the app shows how it went.
+    "repository.pullNow",
+    "repository.pullStatus",
     "repository.register",
     "repository.subscribeClone",
     "repository.unarchive",
@@ -666,6 +682,7 @@ pub(crate) const AGENT_DENIED: &[&str] = &[
     "scheduling.worktreeSizes",
     "scheduling.worktrees",
     "settings.clear",
+    "settings.clearOverrides",
     "settings.get",
     "settings.overrides",
     "settings.resolve",
@@ -845,6 +862,8 @@ pub(crate) const DEVICE_READ: &[&str] = &[
     "chain.get",
     "chain.list",
     "chat.accessDefaults",
+    "chat.agentDefaults",
+    "chat.agentsOff",
     "chat.app.resolve",
     "chat.app.resolveMany",
     "chat.capabilities",
@@ -864,6 +883,7 @@ pub(crate) const DEVICE_READ: &[&str] = &[
     "chat.get",
     "chat.groups",
     "chat.issueLinks",
+    "chat.removedCaptures",
     "chat.list",
     "chat.permission.pushHooks",
     "chat.permission.repositoryOffer",
@@ -942,6 +962,7 @@ pub(crate) const DEVICE_READ: &[&str] = &[
     "repository.cloneStatus",
     "repository.get",
     "repository.list",
+    "repository.pullStatus",
     "repository.readSkill",
     "repository.rules.list",
     "repository.skills",
@@ -967,6 +988,7 @@ pub(crate) const DEVICE_READ: &[&str] = &[
     "search.query",
     "session.list",
     "settings.get",
+    "settings.inspect",
     "settings.overrides",
     "settings.resolve",
     "settings.worktrees.get",
@@ -1139,6 +1161,7 @@ pub(crate) const DEVICE_OPERATE: &[&str] = &[
     "chat.unlinkIssue",
     "chat.unsettle",
     "chat.wake",
+    "chat.worktree.prepare",
     "composer.draft.save",
     "composer.sent.save",
     "composer.stash.add",
@@ -1184,6 +1207,7 @@ pub(crate) const DEVICE_OPERATE: &[&str] = &[
     "plan.linkIssue",
     "plan.unlinkIssue",
     "plan.update",
+    "project.archive",
     "project.clearAvatar",
     "project.context.cancelRefresh",
     "project.context.clearImage",
@@ -1195,7 +1219,10 @@ pub(crate) const DEVICE_OPERATE: &[&str] = &[
     "project.context.setImage",
     "project.context.update",
     "project.create",
+    "project.pin",
     "project.setAvatar",
+    "project.unarchive",
+    "project.unpin",
     "project.update",
     "run.requestCancel",
     "run.start",
@@ -1358,6 +1385,7 @@ pub(crate) const DEVICE_ADMIN: &[&str] = &[
     "repository.create",
     "repository.delete",
     "repository.publish",
+    "repository.pullNow",
     "repository.register",
     "repository.rules.revoke",
     "repository.unarchive",
@@ -1405,6 +1433,7 @@ pub(crate) const DEVICE_ADMIN: &[&str] = &[
     "sessionImport.scan",
     "sessionImport.start",
     "settings.clear",
+    "settings.clearOverrides",
     "settings.set",
     "settings.worktrees.reset",
     "settings.worktrees.set",
@@ -1412,6 +1441,7 @@ pub(crate) const DEVICE_ADMIN: &[&str] = &[
     "agents.update",
     "host.stopRun",
     "storage.reclaim",
+    "storage.retentionPreview",
     "system.shutdown",
     "textgen.draftIssue",
     "textgen.set",
@@ -1844,12 +1874,18 @@ mod tests {
         assert!(allows(AgentTier::ReadOnly, "plan.get"));
     }
 
-    // The default permission mode of new threads is a setting (plan 01a29438).
+    // The default permission mode and agent of new threads are settings (plans 01a29438, 01a2bf4f), as
+    // are the automatic resume and continue.
     #[test]
     fn an_agent_of_any_tier_cannot_write_a_setting() {
         for tier in [AgentTier::ReadOnly, AgentTier::Launch, AgentTier::Full] {
             assert!(!allows(tier, "settings.set"));
             assert!(!allows(tier, "settings.clear"));
+            assert!(!allows(tier, "settings.clearOverrides"));
+            assert!(allows(tier, "settings.inspect"));
+            // Every scope goes through these, so a project's is no way around a repository's.
+            assert!(!allows(tier, "settings.worktrees.set"));
+            assert!(!allows(tier, "settings.worktrees.reset"));
         }
     }
 

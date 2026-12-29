@@ -48,6 +48,7 @@ mod project;
 mod project_context;
 mod pull_request_agent;
 mod relay;
+mod repository_pull;
 mod run;
 mod scheduled_worktrees;
 mod scheduling;
@@ -84,17 +85,17 @@ use jsonrpsee::types::ErrorObjectOwned;
 pub use ot_domain as domain;
 use ot_domain::{
     AccessDefaults, ActionSuggestion, Activity, AddedFolder, AgentClient, AgentClientId,
-    AgentModels, AgentStatus, AgentTier, AgentUpdateResult, ArtifactId, ArtifactKind, Attachment,
-    AttachmentId, BrowserProfileId, BrowserSites, BrowserTabId, ChainId, ChainSettings, Chat,
-    ChatAccess, ChatBulkAction, ChatBulkResult, ChatChild, ChatCounts, ChatGoal, ChatGroup,
-    ChatGroupId, ChatId, ChatIssueLink, ChatListItem, ChatListView, ChatRule, ChatRuleId, ChatSort,
-    ChatState, ChatTurn, ChatTurnId, Checkout, CheckoutId, CloneEvent, CloneStart, CloneStatus,
-    ContextItem, ContextItemId, ContextItemPatch, ContextOverrideMode, CreatedRepository, Device,
-    DeviceId, DeviceScopes, DiscoveryReport, DraftReviewComment, DraftReviewCommentId,
-    DriverCapabilities, FiledFeedback, ForgeAccess, ForgeKind, GoalAction, HideReason, Issue,
-    IssueComment, IssueCounts, IssueFilter, IssueLabel, IssueMilestone, IssuePriority,
-    IssueStateReason, IssueSummary, IssueTrackerKind, IssueTransition, IssueType, IssueUser,
-    JiraProject, JobId, LastActivity, LinearTeam, LinkedWork, Loop, LoopCommands,
+    AgentDefaults, AgentModels, AgentStatus, AgentTier, AgentUpdateResult, AgentsOff, ArtifactId,
+    ArtifactKind, Attachment, AttachmentId, BrowserProfileId, BrowserSites, BrowserTabId, ChainId,
+    ChainSettings, Chat, ChatAccess, ChatBulkAction, ChatBulkResult, ChatChild, ChatCounts,
+    ChatGoal, ChatGroup, ChatGroupId, ChatId, ChatIssueLink, ChatListItem, ChatListView, ChatRule,
+    ChatRuleId, ChatSort, ChatState, ChatTurn, ChatTurnId, Checkout, CheckoutId, CloneEvent,
+    CloneStart, CloneStatus, ContextItem, ContextItemId, ContextItemPatch, ContextOverrideMode,
+    CreatedRepository, Device, DeviceId, DeviceScopes, DiscoveryReport, DraftReviewComment,
+    DraftReviewCommentId, DriverCapabilities, FiledFeedback, ForgeAccess, ForgeKind, GoalAction,
+    HideReason, Issue, IssueComment, IssueCounts, IssueFilter, IssueLabel, IssueMilestone,
+    IssuePriority, IssueStateReason, IssueSummary, IssueTrackerKind, IssueTransition, IssueType,
+    IssueUser, JiraProject, JobId, LastActivity, LinearTeam, LinkedWork, Loop, LoopCommands,
     LoopCommandsSetting, LoopId, LoopListKind, McpField, McpScope, McpTransport, MergeMethod,
     MessageKind, MessageStatus, NewCheckout, NewContextItem, NewDraftReviewComment, NewFeedback,
     NewIssue, NewNote, NewPlan, NewProject, NewProjectAction, NewProjectRemote, NewRepository,
@@ -108,12 +109,13 @@ use ot_domain::{
     RepositoryPullRequest, RepositoryRule, RepositoryRuleId, ResolvedCheckout,
     ResolvedLoopCommands, ResolvedSetting, RevertedPullRequest, ReviewGuide, ReviewVerdict,
     RuleSpec, RunId, RunMcpServer, RunSkill, RunStatus, SavedPullRequestView, ScheduleDraft,
-    ScheduleId, ScheduleRun, ScheduleRunId, ScheduleSpec, SearchResults, SearchSource, SessionId,
-    SettingKey, SettingsScope, SkillCallEntry, SkillCallPath, SkillName, SkillScope,
-    SkillVisibility, StackActionResult, Task, TaskDraft, TaskId, TaskOutcomeSummary, TaskPatch,
-    TaskReviewComment, TaskReviewCommentId, TaskReviewRound, TurnEdit, UnixMillis, UsageRange,
-    ViewedFile, WebhookConfig, WebhookDelivery, WorkArtifact, WorkSession, WorkStatus,
-    WorkspaceImport, WorktreeCommandKind, WorktreeCommands, WorktreeSettingsPatch,
+    ScheduleId, ScheduleRun, ScheduleRunId, ScheduleSpec, ScopedSetting, SearchResults,
+    SearchSource, SessionId, SettingInspection, SettingKey, SettingsScope, SkillCallEntry,
+    SkillCallPath, SkillName, SkillScope, SkillVisibility, StackActionResult, Task, TaskDraft,
+    TaskId, TaskOutcomeSummary, TaskPatch, TaskReviewComment, TaskReviewCommentId, TaskReviewRound,
+    TurnEdit, UnixMillis, UsageRange, ViewedFile, WebhookConfig, WebhookDelivery, WorkArtifact,
+    WorkSession, WorkStatus, WorkspaceImport, WorktreeCommandKind, WorktreeCommands,
+    WorktreeSettingsPatch,
 };
 use ot_domain::{AnsweredBy, CommandQuestion};
 pub use visual::RecordedVisual;
@@ -135,8 +137,8 @@ pub use chat::{
     ChatFindTurn, ChatSent, ChatSession, ChatStreamEvent, ChatTurnEvents, ChatTurnsPage,
     ChildStarted, DelegateTarget, NewWorktree, RECENT_PROMPTS, RepositoryGrantOffer,
     ScheduleGrantOffer, ScheduleGrantScope, SessionActivity, SessionContext, SessionCost,
-    SessionSettings, SessionTarget, SessionToolCall, TurnSettings, chat_page_limit,
-    chat_turns_limit,
+    SessionSettings, SessionTarget, SessionToolCall, TurnSettings, WorktreePrepared,
+    chat_page_limit, chat_turns_limit,
 };
 pub use chat_changes::{
     ChangesBase, ChatChanges, ChatCommit, ChatCommits, CommitsScope, CommittedChange, DiffHunk,
@@ -154,7 +156,9 @@ pub use chat_files::{
     ChatFileWritten,
 };
 pub use chat_rewind::{RewindConfirm, RewindPreview, RewindRepo, RewindResult, RewoundRepo};
-pub use cleanup::{CleanupAction, CleanupPolicy, WorktreeCleanupEntry, WorktreeCleanupEvent};
+pub use cleanup::{
+    CleanupAction, CleanupPolicy, FreedFolder, WorktreeCleanupEntry, WorktreeCleanupEvent,
+};
 pub use command_questions::{CommandAsk, CommandAskState, OpenCommandQuestion};
 pub use command_runs::{
     COMMAND_EVENT_MAX, COMMAND_LOG_PAGE_DEFAULT, COMMAND_LOG_PAGE_MAX, CommandLogEvent,
@@ -249,6 +253,7 @@ pub use project_context::{
 };
 pub use pull_request_agent::AgentPullRequestWrite;
 pub use relay::{RelayAccess, RelayUpdate};
+pub use repository_pull::{PullOutcome, PullResult, RepositoryPullStatus};
 pub use run::{NextTask, RunSettled};
 pub use scheduled_worktrees::{
     KeptWorktree, PrunedBranch, RemovedScheduledWorktree, ScheduledWorktree, ScheduledWorktreeSize,
@@ -266,8 +271,8 @@ pub use session_import::{
     SessionImportScan, SessionImportSkip, SessionImportSourceCount, SessionImportState,
 };
 pub use settings::{
-    ForgeCredentialStatus, ForgeCredentialUpdate, RepositoriesLocationState, RepositoryOverrides,
-    SettingEntry, WorktreeSettingsState,
+    ForgeCredentialStatus, ForgeCredentialUpdate, ProjectOverrides, RepositoriesLocationState,
+    RepositoryOverrides, SettingEntry, SettingsOverrides, WorktreeSettingsState,
 };
 pub use skills::{
     CatalogSkill, DiscoveredSkill, RepositorySkills, SKILL_DEPTH_MAX, SKILL_FILE_MAX_BYTES,
@@ -276,7 +281,7 @@ pub use skills::{
     SkillFolder, SkillFrontmatterField, SkillLineDifference, SkillSource,
 };
 pub use source_control::{ForgeAuth, ForgeRow, Resolved, SourceControlStatus, VcsRow, VcsState};
-pub use storage::{StorageReclaimed, StorageUsage};
+pub use storage::{RetentionPreview, StorageReclaimed, StorageRetention, StorageUsage};
 pub use system::{DaemonInfo, ModelCacheInfo, PairedDevices};
 pub use task_review::{TaskChanges, TaskCommit, TaskReview};
 pub use textgen::{
@@ -626,6 +631,15 @@ pub trait OtApi {
     /// Local clients only.
     #[method(name = "storage.reclaim")]
     async fn storage_reclaim(&self) -> RpcResult<StorageReclaimed>;
+
+    /// What setting `logs.retentionDays` or `captures.retentionDays` to `value` would delete now;
+    /// nothing is changed. `INVALID` for any other key or a value the key refuses. Local clients only.
+    #[method(name = "storage.retentionPreview", param_kind = map)]
+    async fn storage_retention_preview(
+        &self,
+        key: SettingKey,
+        value: serde_json::Value,
+    ) -> RpcResult<RetentionPreview>;
 
     /// The "wake this Mac for scheduled runs" setting and the wake registered for it.
     #[method(name = "wake.get")]
@@ -2189,6 +2203,23 @@ pub trait OtApi {
     #[method(name = "repository.activity")]
     async fn repository_activity(&self) -> RpcResult<Vec<RepositoryActivity>>;
 
+    /// What the last pull of the repository's primary checkout did, and whether otd pulls it by
+    /// itself (`sourceControl.autoPull`, plan 01a2bf4f).
+    #[method(name = "repository.pullStatus", param_kind = map)]
+    async fn repository_pull_status(
+        &self,
+        repository_id: RepositoryId,
+    ) -> RpcResult<RepositoryPullStatus>;
+
+    /// Fetch the repository's default branch and fast-forward its primary checkout, whatever
+    /// `sourceControl.autoPull` says, under the same rules: a checkout with work in it is left
+    /// alone. Returns at once, `running`; a `repository.changed` event says when it ended.
+    #[method(name = "repository.pullNow", param_kind = map)]
+    async fn repository_pull_now(
+        &self,
+        repository_id: RepositoryId,
+    ) -> RpcResult<RepositoryPullStatus>;
+
     /// The skills a run in the repository can load, found on disk: `.claude/skills` and
     /// `.agents/skills` in its primary checkout, the same two under the user's home, and the
     /// enabled Claude Code plugins that apply (`plugin:skill`). One folder level, dot folders
@@ -2237,9 +2268,25 @@ pub trait OtApi {
     #[method(name = "project.get", param_kind = map)]
     async fn project_get(&self, id: ProjectId) -> RpcResult<Option<ProjectSummary>>;
 
-    /// Every project, with its repository ids and plan count. Never carries avatar bytes.
-    #[method(name = "project.list")]
-    async fn project_list(&self) -> RpcResult<Vec<ProjectSummary>>;
+    /// Every project, with its repository ids and plan count: pinned ones first, then by name.
+    /// Archived ones are hidden unless `include_archived`. Never carries avatar bytes.
+    #[method(name = "project.list", param_kind = map)]
+    async fn project_list(&self, include_archived: Option<bool>) -> RpcResult<Vec<ProjectSummary>>;
+
+    /// Put a project first in every list and picker. Pinning twice keeps the first time.
+    #[method(name = "project.pin", param_kind = map)]
+    async fn project_pin(&self, id: ProjectId) -> RpcResult<ProjectSummary>;
+
+    #[method(name = "project.unpin", param_kind = map)]
+    async fn project_unpin(&self, id: ProjectId) -> RpcResult<ProjectSummary>;
+
+    /// Hide a project from lists and pickers. Its threads, plans, settings, context and
+    /// repositories stay, its settings still apply, and its schedules keep running.
+    #[method(name = "project.archive", param_kind = map)]
+    async fn project_archive(&self, id: ProjectId) -> RpcResult<ProjectSummary>;
+
+    #[method(name = "project.unarchive", param_kind = map)]
+    async fn project_unarchive(&self, id: ProjectId) -> RpcResult<ProjectSummary>;
 
     #[method(name = "project.update", param_kind = map)]
     async fn project_update(&self, id: ProjectId, patch: ProjectPatch)
@@ -2779,6 +2826,18 @@ pub trait OtApi {
     #[method(name = "chat.accessDefaults")]
     async fn chat_access_defaults(&self) -> RpcResult<AccessDefaults>;
 
+    /// The repositories whose new threads start on an agent of their own or their project's
+    /// (`chat.defaultAgent`, plan 01a2bf4f). The client starting the thread applies it. A read,
+    /// so a phone may call it; not offered to agents.
+    #[method(name = "chat.agentDefaults")]
+    async fn chat_agent_defaults(&self) -> RpcResult<AgentDefaults>;
+
+    /// The agents that are switched off (`agents.enabled`, plan 01a2bf4f): for all repositories,
+    /// and in each one that differs. `otd` refuses their turns; a client leaves them out of its
+    /// pickers. A read, so a phone may call it; not offered to agents.
+    #[method(name = "chat.agentsOff")]
+    async fn chat_agents_off(&self) -> RpcResult<AgentsOff>;
+
     /// Every registered agent CLI: whether it is installed (path and version), whether it is logged
     /// in, and the account a run would bill (provider, credential kind, email, org, plan and a stable
     /// external account id), or why that is unknown. Probed with the environment a run gets and
@@ -3243,6 +3302,20 @@ pub trait OtApi {
         attachments: Option<Vec<AttachmentId>>,
     ) -> RpcResult<ChatSent>;
 
+    /// Start making the worktree of a new thread whose first message is still being typed (the
+    /// `prepareWhileTyping` worktree setting, plan 01a2bf4f), and answer at once with the token to
+    /// send as [`NewWorktree::prepared`]. `draft` is any id the client gives the unsent message:
+    /// each has one worktree, so asking again for the same one answers the same token, asking for
+    /// another deletes the first, and no `worktree` only deletes it. One that is not sent is
+    /// deleted after five minutes. Only git runs, without hooks: the repository's `setup` list and
+    /// `post-checkout` hook wait for the message. Not offered to agents.
+    #[method(name = "chat.worktree.prepare", param_kind = map)]
+    async fn chat_worktree_prepare(
+        &self,
+        draft: String,
+        worktree: Option<NewWorktree>,
+    ) -> RpcResult<WorktreePrepared>;
+
     /// Delegate to a child chat (plan 01a2344c, the `delegate_chat` and `delegate_task` tools): a new chat whose
     /// parent is `parentChatId`, on any driver, that runs `prompt` now. `driver` defaults to the
     /// parent's. Of `settings`, `model` and `effort` default to the parent's when the driver is
@@ -3490,6 +3563,11 @@ pub trait OtApi {
     /// A chat's linked issues, oldest first, each with whether a turn has sent it to the agent.
     #[method(name = "chat.issueLinks", param_kind = map)]
     async fn chat_issue_links(&self, chat_id: ChatId) -> RpcResult<Vec<ChatIssueLink>>;
+
+    /// The paths of the captures (Browser pane recordings) `captures.retentionDays` deleted that this
+    /// chat may link to: its own, and any its messages name.
+    #[method(name = "chat.removedCaptures", param_kind = map)]
+    async fn chat_removed_captures(&self, chat_id: ChatId) -> RpcResult<Vec<String>>;
 
     /// What a chat changed (OT plan a2a61f62): one group per target checkout, in target order, each
     /// followed by a group per checked-out submodule inside it (submodules are repositories of
@@ -3863,8 +3941,8 @@ pub trait OtApi {
     )]
     async fn chat_subscribe_list(&self, view: Option<ChatListView>) -> SubscriptionResult;
     /// Worktree settings (OT plan 4ae66d2c) of a scope: what it stores (`null` inherits), the effective
-    /// values with where each came from (repository, global or default), and the built-in
-    /// defaults. A repository scope that does not exist is `NOT_FOUND`.
+    /// values with where each came from (repository, project, global or default), and the built-in
+    /// defaults. A project or repository scope that does not exist is `NOT_FOUND`.
     #[method(name = "settings.worktrees.get", param_kind = map)]
     async fn settings_worktrees_get(
         &self,
@@ -3884,7 +3962,7 @@ pub trait OtApi {
     ) -> RpcResult<WorktreeSettingsState>;
 
     /// Clear a scope's overrides so every field inherits again. For a repository that is back
-    /// to the global values; for the global scope it is back to the built-in defaults (the row
+    /// to its project's or the global values, for a project to the global ones; for the global scope it is back to the built-in defaults (the row
     /// is deleted, which also changes what every repository without its own override has).
     /// Returns the same shape as `settings.worktrees.get` and records a change event.
     #[method(name = "settings.worktrees.reset", param_kind = map)]
@@ -4026,18 +4104,19 @@ pub trait OtApi {
 
     /// A scoped setting (typed keys with built-in defaults; see `SettingKey`): `isSet` says
     /// whether `scope` overrides it, and `value` is that override or the default. An unknown key
-    /// or a repository that does not exist is `INVALID` / `NOT_FOUND`.
+    /// or a project or repository that does not exist is `INVALID` / `NOT_FOUND`.
     #[method(name = "settings.get", param_kind = map)]
     async fn settings_get(&self, scope: SettingsScope, key: SettingKey) -> RpcResult<SettingEntry>;
 
-    /// Every repository that stores settings of its own: the scoped keys it overrides and whether
-    /// it has worktree overrides, by repository id. The Settings scope bar counts them ("2
-    /// repositories have their own"). A read, so a phone may call it.
+    /// Every project and every repository that stores settings of its own: the scoped keys it
+    /// overrides and whether it has worktree overrides, each list by id. The Settings scope bar
+    /// counts them ("2 repositories have their own"). A read, so a phone may call it.
     #[method(name = "settings.overrides")]
-    async fn settings_overrides(&self) -> RpcResult<Vec<RepositoryOverrides>>;
+    async fn settings_overrides(&self) -> RpcResult<SettingsOverrides>;
 
     /// Override a setting at a scope. The value must match the key's type (`INVALID` otherwise,
-    /// and nothing is saved); `forge.kind` cannot be set globally. Local clients only: a paired
+    /// and nothing is saved). `forge.kind` and `project.hostWeights` are a repository's only, and
+    /// the machine-wide keys are global only: any other scope is `INVALID`, naming the key. Local clients only: a paired
     /// phone gets `FORBIDDEN`.
     #[method(name = "settings.set", param_kind = map)]
     async fn settings_set(
@@ -4101,13 +4180,15 @@ pub trait OtApi {
     /// What Settings > Source control shows for a scope: the version control systems (Git with its
     /// version, Jujutsu as `comingSoon`) and each forge's CLI, sign-in and resolved `enabled`
     /// flag, plus the resolved host mappings, forge kind, remote, draft and base branch, each
-    /// with where it came from. Omit `repositoryId` for All repositories. Probing is cached for
-    /// a few seconds; `refresh` asks the CLIs again. A read, so a phone may call it. An unknown
-    /// repository is `NOT_FOUND`.
+    /// with where it came from. Give `projectId` for a project's own view and neither id for All
+    /// repositories; both is `INVALID`. Probing is cached for a few seconds; `refresh` asks the
+    /// CLIs again. A read, so a phone may call it. An unknown repository or project is
+    /// `NOT_FOUND`.
     #[method(name = "sourceControl.status", param_kind = map)]
     async fn source_control_status(
         &self,
         repository_id: Option<RepositoryId>,
+        project_id: Option<ProjectId>,
         refresh: Option<bool>,
     ) -> RpcResult<SourceControlStatus>;
 
@@ -4626,10 +4707,15 @@ pub trait OtApi {
 
     /// The issue settings resolved for a scope (`issues.tracker`, `issues.linear.team`), whether
     /// the scope's tracker logins are saved (masked), and at a repository's scope the tracker its
-    /// issues come from, or why they cannot be read. Omit `repositoryId` for All repositories. A
-    /// read, so a phone may call it.
+    /// issues come from, or why they cannot be read. Give `projectId` for a project's own view
+    /// (with the account's logins: a project has none of its own) and neither id for All
+    /// repositories; both is `INVALID`. A read, so a phone may call it.
     #[method(name = "issues.status", param_kind = map)]
-    async fn issues_status(&self, repository_id: Option<RepositoryId>) -> RpcResult<IssuesStatus>;
+    async fn issues_status(
+        &self,
+        repository_id: Option<RepositoryId>,
+        project_id: Option<ProjectId>,
+    ) -> RpcResult<IssuesStatus>;
 
     /// Save a tracker login in the daemon's secret store: Linear's API key, or Jira's email and
     /// API token for a site. With `repositoryId`, that repository's own; else the account's (the
@@ -4663,24 +4749,48 @@ pub trait OtApi {
 
     /// The Jira projects the saved login for the resolved `issues.jira.site` can see, by name,
     /// for binding one to a repository with `issues.jira.project`. No site, no login, a refused
-    /// login or Jira unreachable is `INVALID` with the reason. A read, so a phone may call it.
+    /// login or Jira unreachable is `INVALID` with the reason. `projectId` resolves the site for
+    /// a project instead, with the account's login. A read, so a phone may call it.
     #[method(name = "issues.jiraProjects", param_kind = map)]
     async fn issues_jira_projects(
         &self,
         repository_id: Option<RepositoryId>,
+        project_id: Option<ProjectId>,
     ) -> RpcResult<Vec<JiraProject>>;
 
-    /// The effective value of a key and where it came from: the repository's override, else the
-    /// global one, else the default. Omit `repositoryId` for the global view.
+    /// The effective value of a key and where it came from: the repository's override, else that of
+    /// the project it follows (the first by name that holds it), else the global one, else the
+    /// default. Give `projectId` instead for a project's own view, and neither for the global one;
+    /// both is `INVALID`.
     #[method(name = "settings.resolve", param_kind = map)]
     async fn settings_resolve(
         &self,
         key: SettingKey,
         repository_id: Option<RepositoryId>,
+        project_id: Option<ProjectId>,
     ) -> RpcResult<ResolvedSetting>;
 
+    /// Where a setting's value at `scope` comes from: its layers (repository, the project it
+    /// follows, global, built-in default) with what each sets and which applies, the projects that
+    /// hold the repository, and every project and repository with a value of its own. `setting` is
+    /// `{"key": …}` or, for a worktree setting, `{"worktree": …}`. A project or repository that
+    /// does not exist is `NOT_FOUND`. A read, so a phone may call it.
+    #[method(name = "settings.inspect", param_kind = map)]
+    async fn settings_inspect(
+        &self,
+        setting: ScopedSetting,
+        scope: SettingsScope,
+    ) -> RpcResult<SettingInspection>;
+
+    /// Clear a setting in every project and repository that sets it, in one transaction, so all of
+    /// them inherit again; the global value and every other setting stay. Returns how many were
+    /// cleared. Local clients only, and never an agent.
+    #[method(name = "settings.clearOverrides", param_kind = map)]
+    async fn settings_clear_overrides(&self, setting: ScopedSetting) -> RpcResult<u32>;
+
     /// What worktree cleanup (OT plan 4ae66d2c) would do right now, never removing anything. `scope` is
-    /// `global` (every repository, each with its effective settings) or one repository. One entry
+    /// `global` (every repository, each with its effective settings), a project (the repositories
+    /// that follow it) or one repository. One entry
     /// per managed worktree an enabled policy picks: `wouldRemove`, or `refused` with the guard's
     /// reason (uncommitted changes, an unsettled run, a running chat turn). A repository that does
     /// not exist is `NOT_FOUND`.
@@ -4700,8 +4810,8 @@ pub trait OtApi {
     ) -> RpcResult<Vec<WorktreeCleanupEntry>>;
 
     /// The recorded cleanup decisions (`worktree.removed`, `worktree.refused`, `worktree.wouldRemove`),
-    /// newest first, for `scope`: `global` is every repository's, a repository scope is that
-    /// repository's. A page's `next` is the cursor to pass back as `after`. `limit` defaults to
+    /// newest first, for `scope`: `global` is every repository's, a project's is that of the
+    /// repositories that follow it now, a repository scope is that repository's. A page's `next` is the cursor to pass back as `after`. `limit` defaults to
     /// [`CLEANUP_LOG_DEFAULT`] and is clamped to `1..=`[`CLEANUP_LOG_MAX`]. A repository that does
     /// not exist is `NOT_FOUND`.
     #[method(name = "worktrees.cleanupLog", param_kind = map)]

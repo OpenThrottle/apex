@@ -241,6 +241,15 @@ top-level `tests/*.rs` file: each of those is its own test binary (`cargo xtask 
   action done earlier than it is sent: a chat that had a turn, or changed its resting state, after that time
   is left alone (`Conflict::ChatActiveSince`), and one already as asked is returned unchanged, so a repeat
   does nothing twice (`Store::rest_chat_since`, one transaction).
+  `repository_pull.rs` (plan 01a2bf4f) keeps primary checkouts on their default branch up to date (`sourceControl.autoPull`,
+  off by default): a pass at start, when the switch turns on and every 15 minutes, as a `repository_pull` job on a lane
+  of its own, since a fetch can be slow; two repositories at once. `repository.pullNow` returns at once with
+  `running: true`; the result arrives with `repository.changed`. A failed fetch is backed off (30 minutes, doubling to
+  4 hours), which Pull now ignores.
+  `retention.rs` (plan 01a2bf4f) deletes otd's own log files by the date in their name (`logs.retentionDays`, 7) and the
+  captures the browser and devices features save by themselves (`captures.retentionDays`, forever by default), which are only
+  `chats/<chat id>/recordings/recording-*.gif`. A new feature that writes such files adds them there. A deleted capture is
+  kept in `removed_captures`, so `chat.removedCaptures` lets a thread say why its link is gone.
 
 **Clients** (`api ← client ← app-core ← ui`):
 
@@ -343,7 +352,23 @@ top-level `tests/*.rs` file: each of those is its own test binary (`cargo xtask 
   `service` decides when (`power.rs`) and saves the setting in `wake-for-schedules.json`; lid-closed and battery
   behaviour is in the crate's docs.
 - `git`: running git (`Git`, a typed argv, never a shell) and creating a worktree (`slug`, `valid_branch`,
-  `base_ref`, `prepare`). Shared by `loop` and `chat` (`git ← {loop, chat}`); loop-only git steps (commit footers,
+  `base_ref`, `prepare`). `sparse` (plan 01a2bf4f) is how every new worktree is added (`add_worktree`: full, or sparse
+  by a pattern file read from the start commit) and has `init_submodules`. In a sparse worktree a plain `git add -A`
+  fails on a new file outside the patterns, so stage with `stage_all`, and compare with the worktree's own index
+  (`capture_tree`), never one made by `read-tree HEAD`, which takes every left-out file for deleted. `fast_clone`
+  (macOS, off by default) fills a new worktree from a pristine checkout per repository in
+  `<data dir>/worktree-cache/<repository id>`, which only git writes: `clonefile` per top-level entry, then the cache's
+  index with the clones' inodes and change times, since letting git hash the files costs as much as writing them.
+  Anything unusual ends in the normal checkout and a log line. `worktree_reap` removes a cache unused for 30 days.
+  That job also slims a worktree a policy picked and only local changes kept (`ot_loop`'s `reaper/slim.rs`): ignored
+  `node_modules` and `CACHEDIR.TAG` folders go, unless one holds a tracked file or a git repository.
+  `pull` fast-forwards a primary checkout to its upstream (`check_pull`, `fetch_for_pull`, `fast_forward`): the fetch
+  goes to a private ref without the repository lock and can never prompt, then the check is repeated and the merge
+  made under it. A `PullSkip` leaves the checkout as it was. Any new network git command run unattended needs the same
+  environment (`GIT_TERMINAL_PROMPT=0`, an empty `GIT_ASKPASS`, SSH `BatchMode`).
+  `prepared` moves or deletes a worktree made early (`chat`'s `prepared` module: `chat.worktree.prepare`, off by
+  default). Until its message is sent it is in `prepared_worktrees`, not a checkout, and nothing but git runs in it, with
+  `Git::without_hooks`. Shared by `loop` and `chat` (`git ← {loop, chat}`); loop-only git steps (commit footers,
   squash, stash, harvest) stay in `loop`. `custom_worktree` (OT plan a2a61f62) reads a repository's
   `.openthrottle/worktree.json` `create`/`remove` commands from its primary checkout and runs one (`sh -c`, 10 minute
   timeout, own process group) only when the caller passes the hash of an approval of that exact text (`decide`);
@@ -363,7 +388,9 @@ top-level `tests/*.rs` file: each of those is its own test binary (`cargo xtask 
   a branch slug, a commit message or a pull request's title and body, from whichever `Generator` settings
   chose. It fails soft: no generator, an error, a timeout or an unusable answer is `None`, and the caller
   keeps the text it writes today. `kind::clean` turns a model's answer into usable text (no quotes,
-  labels, fences or attribution lines); `recent()` keeps the last 20 generations in memory for settings.
+  labels, fences or attribution lines); `TextGen::branch_name` gives a whole branch name as the worktree
+  settings' `BranchNaming` asks (loop runs and threads both call it, then check it with
+  `ot_git::branch_name_fits`; a thread's static name is `ResolvedWorktreeSettings::thread_branch`); `recent()` keeps the last 20 generations in memory for settings.
   The default generator is `CliGenerator`: one headless run of the signed-in agent CLI (first of `cli::PREFERENCE`
   installed and not logged out) on its `fast_model` (Claude's `haiku`) at its lowest effort, with no MCP servers,
   in a scratch directory. Dedicated generators are `HttpGenerator`s (`http::Provider`: OpenAI, Anthropic, OpenRouter, or

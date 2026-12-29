@@ -1,12 +1,18 @@
 //! Performing the effects that need a daemon client, and reporting back as events.
 
 mod actions;
+mod agent_switches;
 mod attachment_preview;
+mod global_settings;
 mod hosts;
 pub(crate) use hosts::{find_on, read_weights};
 mod issues;
 mod multi_repo;
+mod prepare;
+pub(crate) use prepare::prepare_worktree;
 mod project_context;
+mod retention;
+mod thread_settings;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
@@ -54,6 +60,7 @@ use crate::publish;
 use crate::pull_request_detail;
 use crate::pull_requests_page;
 use crate::repositories::{self, RepositoryWrite};
+use crate::repository_pull;
 use crate::repository_skills;
 use crate::run_config;
 use crate::run_screen::{self, TaskSnapshot};
@@ -64,6 +71,7 @@ use crate::scheduled_worktrees;
 use crate::scoped_chats;
 use crate::search;
 use crate::session_commands::SessionCommand;
+use crate::setting_inspector;
 use crate::settings;
 use crate::skill_library;
 use crate::source_control;
@@ -280,7 +288,7 @@ async fn attach_plans<C: AppClient>(
     let mut plans = Vec::new();
     let project_id = match project {
         Some(name) => client
-            .project_list()
+            .project_list(true)
             .await?
             .into_iter()
             .find(|summary| summary.project.name == name)
@@ -649,6 +657,7 @@ pub(crate) async fn perform<C: AppClient>(
                 // Read after a refresh re-resolved PATH. Why agents are missing is a nicety: a
                 // daemon that cannot say keeps the note it had.
                 let path = client.path_get().await.ok();
+                Box::pin(agent_switches::load_off(client, out)).await;
                 Ok::<_, ClientFailure>((agents, capabilities, path))
             }
             .await;
@@ -2448,6 +2457,13 @@ pub(crate) async fn perform<C: AppClient>(
             out.send(Event::Settings(settings::Event::Storage(event)));
         })
         .await,
+        Effect::PreviewRetention { kind, days } => {
+            retention::preview(client, kind, days, out).await;
+        }
+        Effect::SaveRetention { kind, days } => retention::save(client, kind, days, out).await,
+        Effect::LoadRemovedCaptures { chat_id } => {
+            retention::removed_captures(client, chat_id, out).await;
+        }
         Effect::LoadWelcome => Box::pin(async {
             let key = ot_client::domain::SettingKey::AppWelcomeDone;
             let event = match client.get_setting(SettingsScope::Global, key).await {
@@ -2640,19 +2656,9 @@ pub(crate) async fn perform<C: AppClient>(
         .await,
         Effect::LoadPermissionSettings { scope } => {
             let key = ot_client::domain::SettingKey::ChatDefaultAccess;
-            let loaded = async {
-                let own = client.get_setting(scope, key).await?;
-                let global = match scope {
-                    SettingsScope::Global => own.clone(),
-                    SettingsScope::Repository(_) => {
-                        client.get_setting(SettingsScope::Global, key).await?
-                    }
-                };
-                Ok::<_, ClientFailure>((own, global))
-            }
-            .await;
+            let loaded = thread_settings::own_and_inherited(client, scope, key).await;
             let event = match loaded {
-                Ok((own, global)) => permission_settings::Event::Loaded { own, global },
+                Ok((own, inherited)) => permission_settings::Event::Loaded { own, inherited },
                 Err(failure) => {
                     out.failed(&failure);
                     permission_settings::Event::LoadFailed { scope, failure }
@@ -2792,34 +2798,84 @@ pub(crate) async fn perform<C: AppClient>(
             out.device_versions(DeviceVersionsEvent::Updated { place, result });
         })
         .await,
-        Effect::LoadThreadSettings => Box::pin(async {
-            for key in [
-                crate::thread_settings::KEY,
-                crate::thread_settings::CONTINUE_KEY,
-            ] {
-                let event = match client.get_setting(SettingsScope::Global, key).await {
-                    Ok(entry) => crate::thread_settings::Event::Loaded(entry),
-                    Err(failure) => {
-                        out.failed(&failure);
-                        crate::thread_settings::Event::LoadFailed(failure)
-                    }
-                };
-                out.send(Event::Settings(settings::Event::Threads(event)));
-            }
-        })
-        .await,
-        Effect::WriteThreadSetting { key, on } => Box::pin(async {
-            let event = match client
-                .set_setting(SettingsScope::Global, key, serde_json::Value::Bool(on))
-                .await
-            {
-                Ok(entry) => crate::thread_settings::Event::Loaded(entry),
+        Effect::InspectSetting { setting, scope } => Box::pin(async {
+            let event = match client.inspect_setting(setting.clone(), scope).await {
+                Ok(inspection) => setting_inspector::Event::Loaded(inspection),
                 Err(failure) => {
                     out.failed(&failure);
-                    crate::thread_settings::Event::WriteFailed(failure)
+                    setting_inspector::Event::LoadFailed {
+                        setting,
+                        scope,
+                        failure,
+                    }
+                }
+            };
+            out.send(Event::Settings(settings::Event::Inspector(event)));
+        })
+        .await,
+        Effect::LoadGlobalSettings { settings: wanted } => Box::pin(async {
+            let read = global_settings::load(client, wanted, out).await;
+            out.send(Event::Settings(settings::Event::GlobalSettingsLoaded(read)));
+        })
+        .await,
+        Effect::WriteGlobalSetting { setting, value } => Box::pin(async {
+            let result = global_settings::write(client, setting.clone(), value).await;
+            let result = result.inspect_err(|failure| out.failed(failure));
+            let event = settings::Event::GlobalSettingWritten { setting, result };
+            out.send(Event::Settings(event));
+        })
+        .await,
+        Effect::ClearSettingOverrides { setting } => Box::pin(async {
+            let event = match client.clear_setting_overrides(setting.clone()).await {
+                Ok(_) => setting_inspector::Event::Cleared { setting },
+                Err(failure) => {
+                    out.failed(&failure);
+                    setting_inspector::Event::ClearFailed { setting, failure }
+                }
+            };
+            out.send(Event::Settings(settings::Event::Inspector(event)));
+        })
+        .await,
+        Effect::LoadAgentSwitches { scope } => {
+            Box::pin(agent_switches::load(client, scope, out)).await;
+        }
+        Effect::WriteAgentSwitch { scope, driver, on } => Box::pin(async {
+            let result = agent_switches::write(client, scope, &driver, on).await;
+            agent_switches::written(out, scope, result);
+        })
+        .await,
+        Effect::ResetAgentSwitches { scope } => Box::pin(async {
+            let key = ot_client::domain::SettingKey::AgentsEnabled;
+            let result = client.clear_setting(scope, key).await;
+            agent_switches::written(out, scope, result.map(drop));
+        })
+        .await,
+        Effect::LoadThreadSettings { scope } => Box::pin(async {
+            let event = match thread_settings::load(client, scope).await {
+                Ok(loaded) => loaded,
+                Err(failure) => {
+                    out.failed(&failure);
+                    crate::thread_settings::Event::LoadFailed { scope, failure }
                 }
             };
             out.send(Event::Settings(settings::Event::Threads(event)));
+        })
+        .await,
+        Effect::WriteThreadSetting { scope, key, value } => Box::pin(async {
+            let result = match value {
+                Some(value) => client.set_setting(scope, key, value).await,
+                None => client.clear_setting(scope, key).await,
+            };
+            thread_settings::written(out, scope, result.map(|_| ()));
+        })
+        .await,
+        Effect::ResetThreadSettings { scope } => Box::pin(async {
+            let mut result = Ok(());
+            for key in crate::thread_settings::KEYS {
+                // Clearing what a scope does not store is not an error.
+                result = result.and(client.clear_setting(scope, key).await.map(|_| ()));
+            }
+            thread_settings::written(out, scope, result);
         })
         .await,
         Effect::WritePermissionSetting { scope, value } => Box::pin(async {
@@ -2838,15 +2894,28 @@ pub(crate) async fn perform<C: AppClient>(
             out.send(Event::Settings(settings::Event::Permissions(event)));
         })
         .await,
-        Effect::LoadAccessDefaults => match client.chat_access_defaults().await {
-            Ok(defaults) => out.send(Event::Composer(composer::Event::AccessDefaultsLoaded(
-                defaults,
-            ))),
-            // The composer keeps the last ones; the daemon applies the current ones anyway.
-            Err(failure) => out.failed(&failure),
-        },
+        Effect::LoadNewThreadDefaults => Box::pin(async {
+            let (access, agents, ()) = tokio::join!(
+                client.chat_access_defaults(),
+                client.chat_agent_defaults(),
+                agent_switches::load_off(client, out)
+            );
+            match access {
+                Ok(defaults) => out.send(Event::Composer(composer::Event::AccessDefaultsLoaded(
+                    defaults,
+                ))),
+                // The composer keeps the last ones; the daemon applies the current ones anyway.
+                Err(failure) => out.failed(&failure),
+            }
+            if let Ok(defaults) = agents {
+                out.send(Event::Composer(composer::Event::AgentDefaultsLoaded(
+                    defaults,
+                )));
+            }
+        })
+        .await,
         Effect::LoadSettingsOverrides => Box::pin(async {
-            match client.repository_overrides().await {
+            match client.settings_overrides().await {
                 Ok(overrides) => {
                     out.send(Event::Settings(settings::Event::OverridesLoaded(overrides)))
                 }
@@ -2984,11 +3053,7 @@ pub(crate) async fn perform<C: AppClient>(
         })
         .await,
         Effect::LoadSourceControl { scope, refresh } => Box::pin(async {
-            let repository_id = match scope {
-                SettingsScope::Global => None,
-                SettingsScope::Repository(id) => Some(id),
-            };
-            let event = match client.source_control_status(repository_id, refresh).await {
+            let event = match client.source_control_status(scope, refresh).await {
                 Ok(status) => source_control::Event::Loaded { status },
                 Err(failure) => {
                     out.failed(&failure);
@@ -4328,6 +4393,17 @@ pub(crate) async fn perform<C: AppClient>(
             {
                 out.send(Event::Composer(composer::Event::AgentsLoaded(agents)));
             }
+            if loaded.is_ok() {
+                Box::pin(agent_switches::load_off(client, out)).await;
+            }
+            // The default agents of new threads; a daemon without them leaves the device's choice.
+            if loaded.is_ok()
+                && let Ok(defaults) = client.chat_agent_defaults().await
+            {
+                out.send(Event::Composer(composer::Event::AgentDefaultsLoaded(
+                    defaults,
+                )));
+            }
             // The Browser toggle's disabled reasons; a daemon that cannot say leaves it usable.
             if loaded.is_ok()
                 && let Ok(status) = client.browser_status().await
@@ -4447,7 +4523,7 @@ pub(crate) async fn perform<C: AppClient>(
         .await,
         Effect::LoadCatalog => {
             let loaded = async {
-                let projects = client.project_list().await?;
+                let projects = client.project_list(true).await?;
                 let repositories = client.repository_list(true).await?;
                 Ok::<_, ClientFailure>((projects, repositories))
             }
@@ -4501,6 +4577,28 @@ pub(crate) async fn perform<C: AppClient>(
             out.send(Event::Repository(event));
         })
         .await,
+        Effect::LoadRepositoryPull { repository_id } => {
+            // An older daemon has no answer to give: the page then shows no section.
+            if let Ok(status) = client.repository_pull_status(repository_id).await {
+                out.send(Event::Repository(repositories::Event::Pull {
+                    repository_id,
+                    event: repository_pull::Event::Loaded { status },
+                }));
+            }
+        }
+        Effect::PullRepositoryNow { repository_id } => {
+            let event = match client.repository_pull_now(repository_id).await {
+                Ok(status) => repository_pull::Event::Loaded { status },
+                Err(failure) => {
+                    out.failed(&failure);
+                    repository_pull::Event::PullFailed { failure }
+                }
+            };
+            out.send(Event::Repository(repositories::Event::Pull {
+                repository_id,
+                event,
+            }));
+        }
         Effect::LoadRepositorySkills { repository_id } => Box::pin(async {
             let outcome = client.repository_skills(repository_id).await;
             if let Err(failure) = &outcome {
@@ -4686,6 +4784,14 @@ pub(crate) async fn perform<C: AppClient>(
                     .await
                     .map(Some),
                 ProjectWrite::Delete => client.project_delete(project_id).await.map(|()| None),
+                ProjectWrite::SetPinned(pinned) => client
+                    .project_set_pinned(project_id, pinned)
+                    .await
+                    .map(Some),
+                ProjectWrite::SetArchived(archived) => client
+                    .project_set_archived(project_id, archived)
+                    .await
+                    .map(Some),
             };
             if let Err(failure) = &outcome {
                 out.failed(failure);
@@ -4799,6 +4905,18 @@ pub(crate) async fn perform<C: AppClient>(
                 result,
             }));
         })
+        .await,
+        Effect::PrepareWorktree {
+            draft,
+            worktree,
+            environment,
+        } => Box::pin(prepare_worktree(
+            client,
+            draft,
+            worktree,
+            environment,
+            out,
+        ))
         .await,
         Effect::SaveDraft {
             target,
@@ -5187,6 +5305,7 @@ pub(crate) async fn perform<C: AppClient>(
             let loaded = async {
                 let capabilities = client.chat_capabilities().await?;
                 let checkouts = client.checkout_list(None).await?;
+                Box::pin(agent_switches::load_off(client, out)).await;
                 Ok::<_, ClientFailure>((capabilities, checkouts))
             }
             .await;
@@ -5426,7 +5545,7 @@ pub(crate) async fn perform<C: AppClient>(
         }
         // The driver's own: streams and files.
         Effect::LoadForges { flow } => Box::pin(async {
-            let result = client.source_control_status(None, false).await;
+            let result = client.source_control_status(SettingsScope::Global, false).await;
             if let Err(failure) = &result {
                 out.failed(failure);
             }
@@ -5646,6 +5765,8 @@ pub(crate) async fn perform<C: AppClient>(
         | Effect::CreatePlanFromIssue { .. }
         | Effect::AskAgentAboutIssue { .. }) => issues::perform(client, effect, out).await,
         Effect::Persist
+        | Effect::ConnectSettingsEnvironments
+        | Effect::OnEnvironment { .. }
         | Effect::RepositoryDebounce { .. }
         | Effect::PlansTitleDebounce { .. }
         | Effect::SubscribeClone { .. }
@@ -5717,6 +5838,7 @@ pub(crate) async fn perform<C: AppClient>(
         | Effect::FileMentionDebounce { .. }
         | Effect::PullRequestDebounce { .. }
         | Effect::DraftDebounce { .. }
+        | Effect::PrepareDebounce { .. }
         | Effect::TerminalSearchDebounce { .. }
         | Effect::SaveCommanderPrefs { .. }
         | Effect::StartDictation { .. }
@@ -6083,7 +6205,7 @@ async fn save_project<C: AppClient>(
         Some(summary) => summary,
         // Only the avatar changed: read the project back.
         None => client
-            .project_list()
+            .project_list(true)
             .await?
             .into_iter()
             .find(|p| p.project.id == id)

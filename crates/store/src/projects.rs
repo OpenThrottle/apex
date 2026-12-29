@@ -3,8 +3,8 @@
 use std::collections::HashMap;
 
 use ot_api::domain::{
-    AvatarMime, MAX_AVATAR_BYTES, MAX_COMMIT_INSTRUCTIONS, MAX_TITLE_STYLE, NewProject, Project,
-    ProjectId, ProjectPatch, RepositoryId, UnixMillis, project_color_for,
+    AvatarMime, ChatId, MAX_AVATAR_BYTES, MAX_COMMIT_INSTRUCTIONS, MAX_TITLE_STYLE, NewProject,
+    Project, ProjectId, ProjectPatch, RepositoryId, UnixMillis, project_color_for,
 };
 use ot_api::{PlanActivity, ProjectSummary};
 use sqlx::SqliteConnection;
@@ -35,6 +35,8 @@ struct ProjectRow {
     commit_instructions: Option<String>,
     created_at: i64,
     updated_at: i64,
+    pinned_at: Option<i64>,
+    archived_at: Option<i64>,
     plan_count: i64,
     open_count: i64,
     running_count: i64,
@@ -71,6 +73,8 @@ impl ProjectRow {
                 commit_instructions: self.commit_instructions,
                 created_at: UnixMillis(self.created_at),
                 updated_at: UnixMillis(self.updated_at),
+                pinned_at: self.pinned_at.map(UnixMillis),
+                archived_at: self.archived_at.map(UnixMillis),
             },
             repository_ids,
             plan_count,
@@ -138,6 +142,7 @@ pub(crate) async fn get_project_in(
                   p.color AS "color!", CASE WHEN EXISTS (SELECT 1 FROM project_avatars WHERE project_id = p.id)
                        THEN p.avatar_version END AS "avatar_version?: i64",
                   p.created_at AS "created_at!", p.updated_at AS "updated_at!",
+                  p.pinned_at, p.archived_at,
                   (SELECT count(*) FROM plans WHERE project_id = p.id) AS "plan_count!: i64",
                   (SELECT count(*) FROM plans WHERE project_id = p.id
                      AND status IN ('PENDING', 'QUEUED', 'IN_PROGRESS', 'BLOCKED')) AS "open_count!: i64",
@@ -176,7 +181,100 @@ pub(crate) async fn require_project(
     }
 }
 
+/// The project a repository follows for everything set per project (its settings, title style and
+/// commit instructions): the first by name that holds it, `None` when no project does. The one
+/// place this rule lives (OT plan 01a2bf4f).
+pub(crate) async fn project_followed_by(
+    conn: &mut SqliteConnection,
+    repository_id: &str,
+) -> Result<Option<String>, StoreError> {
+    Ok(sqlx::query_scalar!(
+        r#"SELECT p.id AS "id!"
+           FROM project_repositories pr JOIN projects p ON p.id = pr.project_id
+           WHERE pr.repository_id = ?1
+           ORDER BY p.name COLLATE NOCASE, p.id LIMIT 1"#,
+        repository_id,
+    )
+    .fetch_optional(conn)
+    .await?)
+}
+
+/// The repository a chat follows for its settings: that of its first checkout.
+pub(crate) async fn repository_of_chat(
+    conn: &mut SqliteConnection,
+    chat_id: ChatId,
+) -> Result<Option<String>, StoreError> {
+    let chat = chat_id.to_string();
+    Ok(sqlx::query_scalar!(
+        r#"SELECT k.repository_id AS "repository_id!"
+           FROM chats c JOIN repository_checkouts k ON k.id = json_extract(c.targets, '$[0]')
+           WHERE c.id = ?1"#,
+        chat,
+    )
+    .fetch_optional(conn)
+    .await?)
+}
+
+/// The project a chat follows: that of the repository of its first checkout.
+async fn project_followed_by_chat(
+    conn: &mut SqliteConnection,
+    chat_id: ChatId,
+) -> Result<Option<String>, StoreError> {
+    match repository_of_chat(conn, chat_id).await? {
+        Some(repository) => project_followed_by(conn, &repository).await,
+        None => Ok(None),
+    }
+}
+
+async fn commit_instructions_in(
+    conn: &mut SqliteConnection,
+    project: &str,
+) -> Result<Option<String>, StoreError> {
+    Ok(sqlx::query_scalar!(
+        "SELECT commit_instructions FROM projects WHERE id = ?1",
+        project
+    )
+    .fetch_optional(conn)
+    .await?
+    .flatten())
+}
+
 impl Store {
+    /// The repositories that follow `project_id` ([`Self::project_of_repository`]), by name:
+    /// those its settings reach. One it holds that follows another project is left out.
+    pub async fn repositories_following(
+        &self,
+        project_id: ProjectId,
+    ) -> Result<Vec<RepositoryId>, StoreError> {
+        let project = project_id.to_string();
+        let mut conn = self.pool.acquire().await?;
+        require_project(&mut conn, &project).await?;
+        let mut following = Vec::new();
+        for id in repository_ids_in(&mut conn, &project).await? {
+            if project_followed_by(&mut conn, &id.to_string())
+                .await?
+                .as_ref()
+                == Some(&project)
+            {
+                following.push(id);
+            }
+        }
+        Ok(following)
+    }
+
+    /// The project whose settings, title style and commit instructions a repository follows: the
+    /// first by name (ignoring case, then by id) that holds it.
+    pub async fn project_of_repository(
+        &self,
+        repository_id: RepositoryId,
+    ) -> Result<Option<ProjectId>, StoreError> {
+        let mut conn = self.pool.acquire().await?;
+        project_followed_by(&mut conn, &repository_id.to_string())
+            .await?
+            .map(|id| id.parse().map_err(StoreError::corrupt))
+            .transpose()
+    }
+
     /// Create a project. Without a colour it gets [`project_color_for`] its id, so the same id
     /// always has the same colour (the v1 importer relies on it).
     pub async fn create_project(&self, new: NewProject) -> Result<ProjectSummary, StoreError> {
@@ -217,8 +315,12 @@ impl Store {
         get_project_in(&mut conn, &id.to_string()).await
     }
 
-    /// Every project by name (case-insensitive), with its repositories and plan count.
-    pub async fn list_projects(&self) -> Result<Vec<ProjectSummary>, StoreError> {
+    /// Every project with its repositories and plan count: pinned ones first, each part by name
+    /// (case-insensitive). Archived ones only when `include_archived`.
+    pub async fn list_projects(
+        &self,
+        include_archived: bool,
+    ) -> Result<Vec<ProjectSummary>, StoreError> {
         // One snapshot for the three reads.
         let mut tx = self.pool.begin().await?;
         let rows = sqlx::query_as!(
@@ -227,6 +329,7 @@ impl Store {
                       p.color AS "color!", CASE WHEN EXISTS (SELECT 1 FROM project_avatars WHERE project_id = p.id)
                        THEN p.avatar_version END AS "avatar_version?: i64",
                       p.created_at AS "created_at!", p.updated_at AS "updated_at!",
+                  p.pinned_at, p.archived_at,
                       (SELECT count(*) FROM plans WHERE project_id = p.id) AS "plan_count!: i64",
                   (SELECT count(*) FROM plans WHERE project_id = p.id
                      AND status IN ('PENDING', 'QUEUED', 'IN_PROGRESS', 'BLOCKED')) AS "open_count!: i64",
@@ -237,7 +340,9 @@ impl Store {
                   max(p.updated_at, coalesce((SELECT max(updated_at) FROM plans WHERE project_id = p.id), 0))
                      AS "last_activity_at!: i64"
                FROM projects p
-               ORDER BY p.name COLLATE NOCASE, p.id"#,
+               WHERE ?1 OR p.archived_at IS NULL
+               ORDER BY p.pinned_at IS NULL, p.name COLLATE NOCASE, p.id"#,
+            include_archived,
         )
         .fetch_all(&mut *tx)
         .await?;
@@ -263,6 +368,87 @@ impl Store {
                 row.into_summary(ids)
             })
             .collect()
+    }
+
+    /// Put a project first wherever one is picked. Pinning a pinned one changes nothing (it keeps
+    /// its first `pinned_at`).
+    pub async fn pin_project(&self, id: ProjectId) -> Result<ProjectSummary, StoreError> {
+        self.set_pinned(id, true).await
+    }
+
+    /// Unpin a project. Unpinning one that is not pinned changes nothing.
+    pub async fn unpin_project(&self, id: ProjectId) -> Result<ProjectSummary, StoreError> {
+        self.set_pinned(id, false).await
+    }
+
+    /// Hide a project from lists and pickers, keeping everything it holds: its plans, settings,
+    /// context, folders and repositories, and its schedules keep firing. Archiving an archived
+    /// one changes nothing (it keeps its first `archived_at`).
+    pub async fn archive_project(&self, id: ProjectId) -> Result<ProjectSummary, StoreError> {
+        self.set_project_archived(id, true).await
+    }
+
+    /// Bring an archived project back, pinned if it was. Unarchiving an active one changes nothing.
+    pub async fn unarchive_project(&self, id: ProjectId) -> Result<ProjectSummary, StoreError> {
+        self.set_project_archived(id, false).await
+    }
+
+    /// `updated_at` stays: a pin says nothing about when the project last changed.
+    async fn set_pinned(&self, id: ProjectId, pinned: bool) -> Result<ProjectSummary, StoreError> {
+        let id_text = id.to_string();
+        let now = UnixMillis::now();
+        let mut tx = self.begin().await?;
+        let mut current = get_project_in(&mut tx, &id_text)
+            .await?
+            .ok_or(StoreError::NotFound("project"))?;
+        if current.project.pinned_at.is_some() == pinned {
+            return Ok(current);
+        }
+        current.project.pinned_at = pinned.then_some(now);
+        let pinned_at = pinned.then_some(now.0);
+        sqlx::query!(
+            "UPDATE projects SET pinned_at = ?2 WHERE id = ?1",
+            id_text,
+            pinned_at,
+        )
+        .execute(&mut *tx)
+        .await?;
+        let event = record_change(&mut tx, Change::ProjectChanged(id), now).await?;
+        tx.commit().await?;
+        self.publish_changes([event]);
+        Ok(current)
+    }
+
+    async fn set_project_archived(
+        &self,
+        id: ProjectId,
+        archived: bool,
+    ) -> Result<ProjectSummary, StoreError> {
+        let id_text = id.to_string();
+        let now = UnixMillis::now();
+        let mut tx = self.begin().await?;
+        let current = get_project_in(&mut tx, &id_text)
+            .await?
+            .ok_or(StoreError::NotFound("project"))?;
+        if current.project.archived_at.is_some() == archived {
+            return Ok(current);
+        }
+        let archived_at = archived.then_some(now.0);
+        sqlx::query!(
+            "UPDATE projects SET archived_at = ?2, updated_at = ?3 WHERE id = ?1",
+            id_text,
+            archived_at,
+            now.0,
+        )
+        .execute(&mut *tx)
+        .await?;
+        let summary = get_project_in(&mut tx, &id_text)
+            .await?
+            .ok_or(StoreError::NotFound("project"))?;
+        let event = record_change(&mut tx, Change::ProjectChanged(id), now).await?;
+        tx.commit().await?;
+        self.publish_changes([event]);
+        Ok(summary)
     }
 
     /// Apply a patch. Clearing the abbreviation un-pins it, so it is derived from the name again.
@@ -331,52 +517,47 @@ impl Store {
         Ok(summary)
     }
 
-    /// The title style that applies to a chat's generated titles: the style of the first project
-    /// (by name) holding the repository of the chat's first checkout, if it has one. `None` when
+    /// The title style that applies to a chat's generated titles: the style of the project
+    /// the repository of the chat's first checkout follows, if it has one. `None` when
     /// the chat is in no project, or its project has no style of its own.
-    pub async fn chat_title_style(
-        &self,
-        chat_id: ot_api::domain::ChatId,
-    ) -> Result<Option<String>, StoreError> {
-        let chat = chat_id.to_string();
-        let style = sqlx::query_scalar!(
-            r#"SELECT p.title_style AS "title_style?: String"
-               FROM chats c
-               JOIN repository_checkouts k ON k.id = json_extract(c.targets, '$[0]')
-               JOIN project_repositories pr ON pr.repository_id = k.repository_id
-               JOIN projects p ON p.id = pr.project_id
-               WHERE c.id = ?1
-               ORDER BY p.name COLLATE NOCASE, p.id LIMIT 1"#,
-            chat,
+    pub async fn chat_title_style(&self, chat_id: ChatId) -> Result<Option<String>, StoreError> {
+        let mut conn = self.pool.acquire().await?;
+        let Some(project) = project_followed_by_chat(&mut conn, chat_id).await? else {
+            return Ok(None);
+        };
+        Ok(
+            sqlx::query_scalar!("SELECT title_style FROM projects WHERE id = ?1", project)
+                .fetch_optional(&mut *conn)
+                .await?
+                .flatten(),
         )
-        .fetch_optional(&self.pool)
-        .await?
-        .flatten();
-        Ok(style)
     }
 
-    /// The commit and pull request instructions of the first project (by name) holding the
-    /// repository of the chat's first checkout. `None` when the chat is in no project, or its
+    /// The commit and pull request instructions of the project a repository follows; `None` when it
+    /// is in no project, or its project has none of its own.
+    pub async fn repository_commit_instructions(
+        &self,
+        repository_id: RepositoryId,
+    ) -> Result<Option<String>, StoreError> {
+        let mut conn = self.pool.acquire().await?;
+        match project_followed_by(&mut conn, &repository_id.to_string()).await? {
+            Some(project) => commit_instructions_in(&mut conn, &project).await,
+            None => Ok(None),
+        }
+    }
+
+    /// The commit and pull request instructions of the project the repository of the chat's first
+    /// checkout follows. `None` when the chat is in no project, or its
     /// project has none of its own.
     pub async fn chat_commit_instructions(
         &self,
-        chat_id: ot_api::domain::ChatId,
+        chat_id: ChatId,
     ) -> Result<Option<String>, StoreError> {
-        let chat = chat_id.to_string();
-        let text = sqlx::query_scalar!(
-            r#"SELECT p.commit_instructions AS "commit_instructions?: String"
-               FROM chats c
-               JOIN repository_checkouts k ON k.id = json_extract(c.targets, '$[0]')
-               JOIN project_repositories pr ON pr.repository_id = k.repository_id
-               JOIN projects p ON p.id = pr.project_id
-               WHERE c.id = ?1
-               ORDER BY p.name COLLATE NOCASE, p.id LIMIT 1"#,
-            chat,
-        )
-        .fetch_optional(&self.pool)
-        .await?
-        .flatten();
-        Ok(text)
+        let mut conn = self.pool.acquire().await?;
+        match project_followed_by_chat(&mut conn, chat_id).await? {
+            Some(project) => commit_instructions_in(&mut conn, &project).await,
+            None => Ok(None),
+        }
     }
 
     /// Delete a project. Its plans keep everything but the link to it (`SET NULL`); its

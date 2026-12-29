@@ -449,6 +449,25 @@ impl AgentDriver for ScriptedDriver {
                 env: Vec::new(),
             });
         }
+        // Background text naming a branch (`Settings › Worktrees`): the semantic name serves every
+        // naming mode, as each cleans what it is given.
+        let names_a_branch = |system: &str| system.starts_with(BRANCH_MARKER);
+        if request.no_tools
+            && request
+                .append_system_prompt
+                .as_deref()
+                .is_some_and(names_a_branch)
+        {
+            return Ok(CommandSpec {
+                program: "/bin/sh".into(),
+                args: vec![
+                    "-c".into(),
+                    format!("printf 'session {SESSION}\\nbranchname\\ngoal-done\\n'").into(),
+                ],
+                cwd: request.cwd.clone(),
+                env: Vec::new(),
+            });
+        }
         // Background text writing a pull request's review guide (`pullRequests.generateGuide`): a
         // sandbox that sets text generation to this driver gets a guide of the fake forge's pull
         // request with no model.
@@ -665,6 +684,12 @@ impl AgentDriver for ScriptedDriver {
 /// What the prompt for a suggested next message holds.
 const SUGGEST_MARKER: &str = "The user's last message:";
 
+/// What the instructions for a branch name start with.
+const BRANCH_MARKER: &str = "You name git branches.";
+
+/// The branch name the scripted driver writes.
+const BRANCH_NAME: &str = "fix/flaky-login-test";
+
 /// What the prompt for a pull request's review guide starts with.
 const GUIDE_MARKER: &str = "Write the review guide for pull request";
 
@@ -739,6 +764,7 @@ impl Decoder for ScriptedDecoder {
             }],
             // The turn's result is the generated text, so it ends with `goal-done`, which has none.
             Some("suggestion") => vec![AgentEvent::Text(SUGGESTION.to_owned())],
+            Some("branchname") => vec![AgentEvent::Text(BRANCH_NAME.to_owned())],
             Some("reviewguide") => vec![AgentEvent::Text(GUIDE.to_owned())],
             Some("steer-reply") => vec![AgentEvent::Text(
                 "Noted: I will take that into account from here.".to_owned(),

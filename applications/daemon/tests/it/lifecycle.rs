@@ -261,6 +261,11 @@ async fn old_log_files_are_pruned_to_the_newest_seven() -> anyhow::Result<()> {
     for day in 1..=12 {
         std::fs::write(logs.join(format!("otd.2026-01-{day:02}.log")), "old\n")?;
     }
+    // And one for each of the last twelve days, today's left for the daemon.
+    let recent = |back: u64| log_name(back);
+    for back in 1..=12 {
+        std::fs::write(logs.join(recent(back)?), "recent\n")?;
+    }
     let daemon = Daemon::start(dir.path(), TIMING).await?;
     let mut names: Vec<String> = std::fs::read_dir(&logs)?
         .filter_map(Result::ok)
@@ -272,6 +277,38 @@ async fn old_log_files_are_pruned_to_the_newest_seven() -> anyhow::Result<()> {
         !names.contains(&"otd.2026-01-01.log".to_owned()),
         "the oldest went: {names:?}"
     );
+    let mut newest = (0..7).map(recent).collect::<anyhow::Result<Vec<_>>>()?;
+    newest.sort();
+    assert_eq!(names, newest);
+    daemon.kill9().await
+}
+
+/// The log file of the UTC day `back` days ago, as `date` names it.
+fn log_name(back: u64) -> anyhow::Result<String> {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?;
+    let at = (now.as_secs() - back * 24 * 60 * 60).to_string();
+    let of = |args: &[&str]| std::process::Command::new("date").args(args).output();
+    let mut out = of(&["-u", "-r", &at, "+%Y-%m-%d"])?;
+    if !out.status.success() {
+        // GNU's spelling: its `-r` names a file.
+        out = of(&["-u", "-d", &format!("@{at}"), "+%Y-%m-%d"])?;
+    }
+    ensure!(out.status.success(), "date: {out:?}");
+    Ok(format!("otd.{}.log", String::from_utf8(out.stdout)?.trim()))
+}
+
+#[tokio::test]
+async fn an_explicit_log_file_count_wins_over_the_retention_setting() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let logs = dir.path().join("logs");
+    std::fs::create_dir_all(&logs)?;
+    for day in 1..=12 {
+        std::fs::write(logs.join(format!("otd.2026-01-{day:02}.log")), "old\n")?;
+    }
+    let daemon = Daemon::start_with(dir.path(), TIMING, &["--log-files", "9"]).await?;
+    assert_eq!(std::fs::read_dir(&logs)?.count(), 9);
+    let usage = daemon.unix().await?.storage_usage().await?;
+    assert_eq!(usage.retention.and_then(|kept| kept.log_files), Some(9));
     daemon.kill9().await
 }
 

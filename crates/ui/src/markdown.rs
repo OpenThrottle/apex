@@ -11,7 +11,7 @@ use dioxus::prelude::*;
 use ot_app_core::markdown::{
     Block, ColumnAlignment, Document, Inline, ListItem, is_safe_link, to_aligned_text,
 };
-use ot_app_core::{Intent, ReferenceView};
+use ot_app_core::{Intent, REMOVED_CAPTURE_LABEL, ReferenceView};
 
 use crate::common::send;
 use crate::open_in_tab::tab_attr;
@@ -24,6 +24,30 @@ type Refs<'a> = HashMap<&'a str, &'a ReferenceView>;
 /// thread's Files view (plan 01a29eaa).
 #[derive(Clone, Copy)]
 pub(crate) struct FileLinks;
+
+/// Provided by the thread: the recordings the retention setting deleted (`ChatView::removed_captures`).
+/// A link to one says so and opens nothing.
+#[derive(Clone, Copy)]
+pub(crate) struct RemovedCaptures(pub(crate) Signal<Vec<String>>);
+
+/// Whether `path`, as a message or reply writes it, is a recording the retention setting deleted.
+pub(crate) fn capture_removed(path: &str) -> bool {
+    let path = path.strip_prefix("file://").unwrap_or(path);
+    try_use_context::<RemovedCaptures>()
+        .is_some_and(|removed| removed.0.read().iter().any(|gone| gone == path))
+}
+
+/// Stands where a link to a deleted recording was. `written` is what a copy of the text carries.
+pub(crate) fn removed_capture(path: &str, written: &str) -> Element {
+    rsx! {
+        span {
+            class: "file-pill capture-removed",
+            "data-tip": "{path}",
+            span { class: "file-pill-label", "{REMOVED_CAPTURE_LABEL}" }
+            span { class: "file-pill-copy", aria_hidden: "true", "{written}" }
+        }
+    }
+}
 
 /// A parsed document. `references` are the plan and task ids in it that resolved to a known item
 /// (`PlanDetailView::references`); each draws as a link that sends `Intent::OpenReference`, and any
@@ -164,7 +188,10 @@ fn inline(inline: &Inline, refs: &Refs) -> Element {
         Inline::Strong { content } => rsx! { strong { {inlines(content, refs)} } },
         Inline::Strikethrough { content } => rsx! { del { {inlines(content, refs)} } },
         Inline::Code { text } => {
-            if try_use_context::<FileLinks>().is_some() && ot_app_core::looks_like_path(text) {
+            if capture_removed(text) {
+                removed_capture(text, text)
+            } else if try_use_context::<FileLinks>().is_some() && ot_app_core::looks_like_path(text)
+            {
                 let open = Intent::OpenFilePath { path: text.clone() };
                 rsx! {
                     code {
@@ -186,7 +213,9 @@ fn inline(inline: &Inline, refs: &Refs) -> Element {
             title,
             content,
         } => {
-            if let Some(chat_id) = ot_app_core::chat_ref::parse_chat_link(url) {
+            if capture_removed(url) {
+                removed_capture(url, url)
+            } else if let Some(chat_id) = ot_app_core::chat_ref::parse_chat_link(url) {
                 // A thread's link to another thread opens it here; ⌘-click in a new tab.
                 let open = Intent::OpenChat {
                     chat_id: Some(chat_id.to_string()),

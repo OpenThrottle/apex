@@ -2531,6 +2531,53 @@ async fn a_driver_that_cannot_prompt_never_prompts() -> anyhow::Result<()> {
     h.stop(worker).await
 }
 
+/// OT plan 01a2bf4f: the thread's first repository decides, whatever is set for all of them.
+#[tokio::test]
+async fn a_repository_can_keep_its_threads_from_continuing_after_a_restart() -> anyhow::Result<()> {
+    let h = Harness::new(Vec::new(), Duration::from_millis(300)).await?;
+    h.continue_after_restart(true).await?;
+    let folder = tempfile::tempdir()?;
+    let repository = h
+        .store
+        .register_repository(NewRepository {
+            name: "quiet".to_owned(),
+            ..NewRepository::default()
+        })
+        .await?;
+    let checkout = h
+        .store
+        .register_checkout(NewCheckout {
+            repository_id: repository.id,
+            kind: CheckoutKind::Primary,
+            path: folder.path().to_string_lossy().into_owned(),
+            branch: None,
+            display_name: None,
+            foreign_skill_injection_enabled: false,
+            managed: false,
+        })
+        .await?;
+    h.store
+        .set_setting(
+            SettingsScope::Repository(repository.id),
+            SettingKey::ChatContinueAfterRestart,
+            &serde_json::Value::Bool(false),
+        )
+        .await?;
+    let chat = h.chat(ChatAccess::Supervised, vec![checkout.id]).await?;
+    h.store
+        .set_chat_resume_session(chat.id, FIXTURE_SESSION)
+        .await?;
+    let one = h.killed_mid_turn(&chat, "lost to a crash").await?;
+
+    let worker = h.start_worker();
+    h.wait_status(one.id, TurnStatus::Interrupted).await?;
+    // Long enough for a continuation, which is sent with the interruption.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(h.driver.requests().is_empty(), "nothing carries on");
+    assert_eq!(h.store.list_chat_turns(chat.id).await?.len(), 1);
+    h.stop(worker).await
+}
+
 #[tokio::test]
 async fn a_restart_with_a_request_pending_interrupts_the_turn_and_the_request() -> anyhow::Result<()>
 {
@@ -4002,5 +4049,115 @@ async fn a_turn_before_any_session_is_sent_again_once_and_a_continuation_is_not_
     };
     assert_eq!(two.prompt, "never started");
     assert_eq!(h.driver.requests()[0].prompt, "never started");
+    h.stop(worker).await
+}
+
+impl Harness {
+    /// Turn the stand-in Claude on or off at `scope`.
+    async fn switch_claude(&self, scope: SettingsScope, on: bool) -> anyhow::Result<()> {
+        let value = serde_json::json!({ "claude": on });
+        self.store
+            .set_setting(scope, SettingKey::AgentsEnabled, &value)
+            .await?;
+        Ok(())
+    }
+
+    /// A project with one repository of its name, and a thread in that repository.
+    async fn project_chat(
+        &self,
+        name: &str,
+    ) -> anyhow::Result<(ot_store::domain::ProjectId, Chat)> {
+        let folder = self.dir.path().join(name);
+        std::fs::create_dir_all(&folder)?;
+        let repository = self
+            .store
+            .register_repository(NewRepository {
+                name: name.to_owned(),
+                ..NewRepository::default()
+            })
+            .await?;
+        let checkout = self
+            .store
+            .register_checkout(NewCheckout {
+                repository_id: repository.id,
+                kind: CheckoutKind::Primary,
+                path: folder.to_string_lossy().into_owned(),
+                branch: None,
+                display_name: None,
+                foreign_skill_injection_enabled: false,
+                managed: false,
+            })
+            .await?;
+        let project = self
+            .store
+            .create_project(ot_store::domain::NewProject {
+                name: name.to_owned(),
+                ..ot_store::domain::NewProject::default()
+            })
+            .await?
+            .project
+            .id;
+        self.store.link_repository(project, repository.id).await?;
+        let chat = self.chat(ChatAccess::Supervised, vec![checkout.id]).await?;
+        Ok((project, chat))
+    }
+}
+
+/// Switched off in one project, an agent starts nothing there and works on elsewhere; a project can
+/// also switch on what is off for all of them.
+#[tokio::test]
+async fn an_agent_that_is_off_in_a_project_starts_no_turn_there() -> anyhow::Result<()> {
+    let turn = || Script::scenario("resume.turn-1");
+    let h = Harness::new(vec![turn()?, turn()?], Duration::from_secs(30)).await?;
+    let (apex, off) = h.project_chat("Apex").await?;
+    let (zebra, on) = h.project_chat("Zebra").await?;
+    h.switch_claude(SettingsScope::Project(apex), false).await?;
+    let worker = h.start_worker();
+
+    let refused = h.send(&off, "go").await?;
+    let refused = h.wait_status(refused.id, TurnStatus::Failed).await?;
+    let why = refused.outcome.unwrap_or_default();
+    assert!(
+        why.contains("is turned off for the project Apex"),
+        "it names the agent and the project: {why}"
+    );
+    assert!(h.driver.requests().is_empty(), "the agent never started");
+
+    let ran = h.send(&on, "go").await?;
+    h.wait_status(ran.id, TurnStatus::Completed).await?;
+
+    // Off for all repositories, on for the other project.
+    h.switch_claude(SettingsScope::Global, false).await?;
+    h.switch_claude(SettingsScope::Project(zebra), true).await?;
+    let ran = h.send(&on, "again").await?;
+    h.wait_status(ran.id, TurnStatus::Completed).await?;
+    assert_eq!(h.driver.requests().len(), 2);
+
+    h.stop(worker).await
+}
+
+#[tokio::test]
+async fn switching_an_agent_off_lets_the_running_turn_finish_and_fails_the_queued_one()
+-> anyhow::Result<()> {
+    let h = Harness::new(
+        vec![Script::scenario("resume.turn-1")?.delayed(Duration::from_millis(500))],
+        Duration::from_secs(30),
+    )
+    .await?;
+    let (apex, chat) = h.project_chat("Apex").await?;
+    let worker = h.start_worker();
+
+    let running = h.send(&chat, "first").await?;
+    let queued = h.send(&chat, "second").await?;
+    h.wait_status(running.id, TurnStatus::Running).await?;
+    wait_for_pid(&h.driver.pid_file(1)).await?;
+    h.switch_claude(SettingsScope::Project(apex), false).await?;
+
+    h.wait_status(running.id, TurnStatus::Completed).await?;
+    let queued = h.wait_status(queued.id, TurnStatus::Failed).await?;
+    let why = queued.outcome.unwrap_or_default();
+    assert!(why.contains("is turned off for the project Apex"), "{why}");
+    assert_eq!(h.driver.requests().len(), 1);
+
     h.stop(worker).await
 }

@@ -29,7 +29,8 @@ fn settle<T>(out: &Out, result: Fallible<T>) -> Fallible<T> {
 
 const fn repository_of(scope: SettingsScope) -> Option<ot_client::domain::RepositoryId> {
     match scope {
-        SettingsScope::Global => None,
+        // A project has no tracker login of its own: its lists are read with the account's.
+        SettingsScope::Global | SettingsScope::Project(_) => None,
         SettingsScope::Repository(id) => Some(id),
     }
 }
@@ -486,7 +487,7 @@ pub(super) async fn perform<C: AppClient>(client: &C, effect: Effect, out: &Out)
             browser(out, issues::Event::Asked { token, result });
         }
         Effect::LoadIssueSettings { scope } => {
-            let event = match settle(out, client.issues_status(repository_of(scope)).await) {
+            let event = match settle(out, client.issues_status(scope).await) {
                 Ok(status) => issue_settings::Event::Loaded {
                     status: Box::new(status),
                 },
@@ -547,7 +548,7 @@ pub(super) async fn perform<C: AppClient>(client: &C, effect: Effect, out: &Out)
             page(out, issue_settings::Event::TeamsLoaded { scope, result });
         }
         Effect::LoadJiraProjects { scope } => {
-            let result = settle(out, client.issues_jira_projects(repository_of(scope)).await);
+            let result = settle(out, client.issues_jira_projects(scope).await);
             page(out, issue_settings::Event::ProjectsLoaded { scope, result });
         }
         _ => {}

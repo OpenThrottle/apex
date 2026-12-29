@@ -7,8 +7,8 @@
 //! [`WorktreeSettingsView`] is the `worktrees` field of the `SettingsView`. A UI draws it below the
 //! other sections and keeps no state of its own.
 //!
-//! **Scopes and inheritance.** The scope bar picks `All repositories` (the global row) or one
-//! repository. A repository's stored field either overrides (a value) or inherits (none), and
+//! **Scopes and inheritance.** The scope bar picks `All repositories` (the global row), one
+//! project or one repository. A project's or repository's stored field either overrides (a value) or inherits (none), and
 //! every saved field is a [`Patch`]: a value sets, `Clear` inherits again. Each field's view says
 //! where its effective value comes from ([`WorktreeSourceKind`]) and whether it can be reset.
 //!
@@ -26,21 +26,27 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use ot_client::domain::{
-    InactiveDays, Patch, RepositoryId, SettingSource, SettingsScope, Submodules,
-    WorktreeCommandKind, WorktreeCommands, WorktreeOverrides, WorktreeSettingSources,
-    WorktreeSettingsPatch, normalize_branch_prefix,
+    BRANCH_INSTRUCTIONS_MAX, BranchNaming, InactiveDays, Patch, RepositoryId, SettingSource,
+    SettingsScope, Submodules, WorktreeCommandKind, WorktreeCommands, WorktreeLayers,
+    WorktreeOverrides, WorktreeSettingField, WorktreeSettingSources, WorktreeSettingsPatch,
+    normalize_branch_prefix,
 };
 use ot_client::{
-    CleanupAction, CleanupPolicy, Cursor, Page, RepositoryOverrides, WorktreeCleanupEntry,
+    CleanupAction, CleanupPolicy, Cursor, Page, SettingsOverrides, WorktreeCleanupEntry,
     WorktreeCleanupEvent, WorktreeSettingsState,
 };
 
+use crate::branch_examples::{WorktreeBranchExampleView, branch_examples, prefix_description};
 use crate::catalog::Catalog;
 use crate::client::{ClientFailure, FailureKind};
 use crate::common::{Clock, OFFLINE_REASON, Tone};
 use crate::effect::Effect;
 use crate::scheduled::relative_time;
-use crate::settings_scope::{RESET_TO_DEFAULTS, SCOPE_LABEL, ScopedPage, scope_status};
+use crate::scheduled_worktrees::format_bytes;
+use crate::settings_scope::{
+    Overriding, RESET_TO_DEFAULTS, SCOPE_LABEL, ScopeBar, ScopedPage, inherited_label, is_gone,
+    is_known, own_label, reset_label,
+};
 use crate::toasts::Toast;
 
 /// The day count "Delete inactive worktrees" turns on with when it was never set.
@@ -52,8 +58,12 @@ pub enum WorktreeField {
     Location,
     StartFromRemote,
     Submodules,
+    SparsePatternsPath,
+    FastClone,
+    PrepareWhileTyping,
     BranchNaming,
     BranchPrefix,
+    BranchInstructions,
     DeleteWithDeleted,
     DeleteMerged,
     InactiveDays,
@@ -67,10 +77,34 @@ pub enum WorktreeField {
 }
 
 impl WorktreeField {
+    /// The worktree setting the row shows; none for the two folders that are not one.
+    pub(crate) const fn setting(self) -> Option<WorktreeSettingField> {
+        Some(match self {
+            Self::Location => WorktreeSettingField::Location,
+            Self::StartFromRemote => WorktreeSettingField::StartFromRemote,
+            Self::Submodules => WorktreeSettingField::Submodules,
+            Self::SparsePatternsPath => WorktreeSettingField::SparsePatternsPath,
+            Self::FastClone => WorktreeSettingField::FastClone,
+            Self::PrepareWhileTyping => WorktreeSettingField::PrepareWhileTyping,
+            Self::BranchNaming => WorktreeSettingField::BranchNaming,
+            Self::BranchPrefix => WorktreeSettingField::BranchPrefix,
+            Self::BranchInstructions => WorktreeSettingField::BranchInstructions,
+            Self::DeleteWithDeleted => WorktreeSettingField::DeleteWithDeleted,
+            Self::DeleteMerged => WorktreeSettingField::DeleteMerged,
+            Self::InactiveDays => WorktreeSettingField::InactiveDays,
+            Self::DeleteMergedBranches => WorktreeSettingField::DeleteMergedBranches,
+            Self::DryRun => WorktreeSettingField::DryRun,
+            Self::RepositoriesLocation | Self::BrowserLocation => return None,
+        })
+    }
+
     /// The Advanced group the field sits in, if any.
     const fn group(self) -> Option<WorktreeGroup> {
         match self {
-            Self::Submodules => Some(WorktreeGroup::Creation),
+            Self::Submodules
+            | Self::SparsePatternsPath
+            | Self::FastClone
+            | Self::PrepareWhileTyping => Some(WorktreeGroup::Creation),
             Self::DeleteMergedBranches | Self::DryRun => Some(WorktreeGroup::Cleanup),
             _ => None,
         }
@@ -80,7 +114,7 @@ impl WorktreeField {
 /// An Advanced group that can be opened and closed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum WorktreeGroup {
-    /// Submodules.
+    /// Submodules, Sparse checkout, Fast worktree clone and Prepare worktrees while you type.
     Creation,
     /// Also delete merged branches, and Dry run.
     Cleanup,
@@ -108,12 +142,27 @@ pub enum WorktreeInput {
     SubmodulesChosen {
         value: String,
     },
-    /// An option id from [`WorktreeChoiceView::options`] (`generated`, `staticPrefix`).
+    /// The sparse checkout pattern file was committed. Empty means a full checkout.
+    SparsePatternsPathCommitted {
+        text: String,
+    },
+    FastCloneToggled {
+        on: bool,
+    },
+    PrepareWhileTypingToggled {
+        on: bool,
+    },
+    /// An option id from [`WorktreeChoiceView::options`] (`generated`,
+    /// `semantic`, `custom` or `staticPrefix`).
     BranchNamingChosen {
         value: String,
     },
     /// The prefix box was committed. Empty means no prefix.
     BranchPrefixCommitted {
+        text: String,
+    },
+    /// The custom naming instructions were committed. Empty means none here: they inherit.
+    BranchInstructionsCommitted {
         text: String,
     },
     DeleteWithDeletedToggled {
@@ -288,7 +337,7 @@ pub struct WorktreeCommandsView {
 pub enum WorktreeSourceKind {
     /// The built-in default.
     Default,
-    /// The value of All repositories, while a repository is shown.
+    /// The value of a layer above: a project's, or All repositories'.
     Inherited,
     /// Set in the shown scope itself.
     Own,
@@ -301,7 +350,7 @@ pub struct WorktreeFieldInfo {
     pub label: String,
     pub description: String,
     pub source: WorktreeSourceKind,
-    /// Empty for a default value (nothing to call out), else "Inherited from all repositories",
+    /// Empty for a default value (nothing to call out), else "From All repositories",
     /// "Changed from the default" or "Set for this repository".
     pub source_label: String,
     /// Whether "Reset" is offered: the shown scope stores a value for the field.
@@ -378,18 +427,21 @@ pub struct WorktreeAdvancedView {
 /// One choice in the scope picker.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WorktreeScopeOptionView {
-    /// Unique among all options (a repository in two projects appears twice), for list keys.
+    /// Unique among all options, for list keys. In a Settings scope bar it is the scope itself:
+    /// what `Intent::ChooseSettingsScope` takes.
     pub key: String,
-    /// The repository id to send in `ScopeChanged`; `None` is All repositories.
+    /// The repository id to send in `ScopeChanged`; `None` for All repositories and a project.
     pub repository_id: Option<String>,
     pub label: String,
+    /// Beside the label: the project a repository follows.
+    pub detail: Option<String>,
     pub selected: bool,
 }
 
 /// A group of choices in the scope picker.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WorktreeScopeGroupView {
-    /// A project's name, "Other repositories", or none for the first group.
+    /// "Projects" and "Repositories" in a Settings scope bar; none for the first group.
     pub heading: Option<String>,
     pub options: Vec<WorktreeScopeOptionView>,
 }
@@ -401,7 +453,7 @@ pub struct WorktreePreviewRowView {
     pub branch: Option<String>,
     /// "Plan or thread deleted", "Merged" or "Inactive".
     pub policy_label: String,
-    /// "Would remove", "Removed" or "Kept".
+    /// "Would remove", "Removed", "Kept" or "Freed".
     pub action_label: String,
     pub tone: Tone,
     /// Why, in a sentence.
@@ -431,6 +483,8 @@ pub struct WorktreeCleanNowView {
     /// "Removed 2 worktrees, kept 1.", "Dry run: would remove 2 worktrees." or "Nothing to clean
     /// up."; none before a run.
     pub summary: Option<String>,
+    /// Each worktree it decided about; one kept and slimmed has a row for each.
+    pub rows: Vec<WorktreePreviewRowView>,
     pub error: Option<String>,
 }
 
@@ -474,16 +528,21 @@ pub struct WorktreeSettingsView {
     /// The picker's current choice: the repository's name, or "All repositories".
     pub scope_selected_label: String,
     /// The shown repository's id; none for All repositories.
+    /// The project on show; at most one of the two ids is set.
+    pub scope_project_id: Option<String>,
     pub scope_repository_id: Option<String>,
     /// Whether the picker works.
     pub scope_enabled: bool,
-    /// After the picker: whose values show and how many repositories have their own, "The
-    /// defaults · 2 repositories have their own".
+    /// After the picker: whose values show and who has their own, "The defaults · 1
+    /// project and 2 repositories have their own".
     pub scope_status: String,
     /// "Reset to defaults".
     pub scope_reset_label: String,
-    /// The shown repository has its own settings, so "Reset to defaults" (`ResetScope`) works.
+    /// The shown project or repository has its own settings, so "Reset to defaults" (`ResetScope`) works.
     pub scope_can_reset: bool,
+    /// What a reset falls back to, "Resetting goes back to project Apex"; empty at All
+    /// repositories.
+    pub scope_reset_note: String,
     /// Values for the shown scope have arrived (or were cached); until then the fields show the
     /// built-in defaults, disabled.
     pub loaded: bool,
@@ -505,13 +564,24 @@ pub struct WorktreeSettingsView {
     /// Where new clones and projects go. Global only, so none while a repository is shown.
     pub repositories_location: Option<WorktreeTextView>,
     pub start_from_remote: WorktreeToggleView,
-    /// The Advanced group of the Creation section: Submodules.
+    /// The Advanced group of the Creation section: Submodules, Sparse checkout, Fast worktree
+    /// clone and Prepare worktrees while you type.
     pub creation_advanced: WorktreeAdvancedView,
     pub submodules: WorktreeChoiceView,
+    /// The file with the sparse checkout patterns; empty is a full checkout.
+    pub sparse_patterns_path: WorktreeTextView,
+    pub fast_clone: WorktreeToggleView,
+    pub prepare_while_typing: WorktreeToggleView,
 
     /// "Branches".
     pub branches_heading: String,
     pub branch_naming: WorktreeChoiceView,
+    /// What the chosen naming gives a new branch.
+    pub branch_examples: Vec<WorktreeBranchExampleView>,
+    /// The user's naming instructions; only while the naming is Custom.
+    pub branch_instructions: Option<WorktreeTextView>,
+    /// The most characters the instructions take.
+    pub branch_instructions_max: u32,
     pub branch_prefix: WorktreeTextView,
 
     /// "Cleanup".
@@ -599,8 +669,8 @@ pub struct WorktreesSettings {
     commands_error: Option<String>,
     /// The command being approved or revoked.
     command_busy: Option<WorktreeCommandKind>,
-    /// The repositories with worktree settings of their own; none until the list arrives.
-    overriding: Option<BTreeSet<RepositoryId>>,
+    /// Who has worktree settings of their own; none until the list arrives.
+    overriding: Option<Overriding>,
 }
 
 impl Default for WorktreesSettings {
@@ -639,8 +709,8 @@ impl WorktreesSettings {
         }
     }
 
-    /// Which repositories have settings of their own arrived (`settings.overrides`).
-    pub(crate) fn set_overrides(&mut self, overrides: &[RepositoryOverrides]) {
+    /// Which projects and repositories have settings of their own arrived (`settings.overrides`).
+    pub(crate) fn set_overrides(&mut self, overrides: &SettingsOverrides) {
         self.overriding = Some(ScopedPage::Worktrees.overriding(overrides));
     }
 
@@ -673,23 +743,15 @@ impl WorktreesSettings {
         }
     }
 
-    /// The projects and repositories changed. A shown repository that no longer exists gives way
-    /// to All repositories.
+    /// The projects and repositories changed. A shown project or repository that no longer
+    /// exists gives way to All repositories.
     pub(crate) fn set_catalog(&mut self, catalog: &Catalog) -> Vec<Effect> {
         self.catalog = catalog.clone();
-        let known: BTreeSet<RepositoryId> = catalog.repositories().iter().map(|r| r.id).collect();
-        if !catalog.is_stale() {
-            self.states.retain(|state| match state.scope {
-                SettingsScope::Global => true,
-                SettingsScope::Repository(id) => known.contains(&id),
-            });
+        self.states.retain(|state| !is_gone(catalog, state.scope));
+        if is_gone(catalog, self.scope) {
+            return self.switch_scope(SettingsScope::Global);
         }
-        match self.scope {
-            SettingsScope::Repository(id) if !catalog.is_stale() && !known.contains(&id) => {
-                self.switch_scope(SettingsScope::Global)
-            }
-            _ => Vec::new(),
-        }
+        Vec::new()
     }
 
     pub fn update(&mut self, event: Event) -> Vec<Effect> {
@@ -932,13 +994,28 @@ impl WorktreesSettings {
         effects
     }
 
-    fn switch_scope(&mut self, scope: SettingsScope) -> Vec<Effect> {
-        if self.scope != scope {
-            self.commands = None;
-            self.commands_error = None;
-            self.command_busy = None;
+    /// The scope on show.
+    pub(crate) const fn scope(&self) -> SettingsScope {
+        self.scope
+    }
+
+    /// The scope picker's choice: a project or repository the catalog has, or all of them.
+    pub(crate) fn choose_scope(&mut self, scope: SettingsScope) -> Vec<Effect> {
+        if !self.online || scope == self.scope || !is_known(&self.catalog, scope) {
+            return Vec::new();
+        }
+        self.switch_scope(scope)
+    }
+
+    /// Show the scope chosen on another page; the open that follows reads it.
+    pub(crate) fn show_scope(&mut self, scope: SettingsScope) {
+        if self.scope == scope {
+            return;
         }
         self.scope = scope;
+        self.commands = None;
+        self.commands_error = None;
+        self.command_busy = None;
         self.field_errors.clear();
         self.attempted.clear();
         self.rejected.clear();
@@ -956,6 +1033,10 @@ impl WorktreesSettings {
             ..CleanupLog::default()
         };
         self.loading = false;
+    }
+
+    fn switch_scope(&mut self, scope: SettingsScope) -> Vec<Effect> {
+        self.show_scope(scope);
         let mut effects = self.load_shown();
         effects.extend(self.load_cleanup_log(None));
         effects
@@ -981,8 +1062,8 @@ impl WorktreesSettings {
             return Vec::new();
         }
         self.loading = false;
-        if failure.kind == FailureKind::NotFound && matches!(scope, SettingsScope::Repository(_)) {
-            // The repository was deleted meanwhile.
+        if failure.kind == FailureKind::NotFound && scope != SettingsScope::Global {
+            // The project or repository was deleted meanwhile.
             self.states.retain(|state| state.scope != scope);
             return self.switch_scope(SettingsScope::Global);
         }
@@ -1034,6 +1115,18 @@ impl WorktreesSettings {
                 self.load_shown()
             }
             (changed, shown) if changed == shown => self.load_shown(),
+            (SettingsScope::Project(_), shown) => {
+                // Any repository may follow that project.
+                let repository = |scope| matches!(scope, SettingsScope::Repository(_));
+                self.states.retain(|state| {
+                    state.scope != scope && (state.scope == shown || !repository(state.scope))
+                });
+                if repository(shown) {
+                    self.load_shown()
+                } else {
+                    Vec::new()
+                }
+            }
             (changed, _) => {
                 self.states.retain(|state| state.scope != changed);
                 Vec::new()
@@ -1127,25 +1220,39 @@ impl WorktreesSettings {
                 }
                 None => Vec::new(),
             },
-            WorktreeInput::BranchNamingChosen { value } => {
-                match ot_client::domain::BranchNaming::parse(&value) {
-                    Some(value) => {
-                        if self.stored(|o| o.branch_naming) == Some(value) {
-                            return Vec::new();
-                        }
-                        self.save(
-                            Some(WorktreeField::BranchNaming),
-                            WorktreeSettingsPatch {
-                                branch_naming: Patch::Set(value),
-                                ..WorktreeSettingsPatch::default()
-                            },
-                            None,
-                        )
+            WorktreeInput::BranchNamingChosen { value } => match BranchNaming::parse(&value) {
+                Some(value) => {
+                    if self.stored(|o| o.branch_naming) == Some(value) {
+                        return Vec::new();
                     }
-                    None => Vec::new(),
+                    self.save(
+                        Some(WorktreeField::BranchNaming),
+                        WorktreeSettingsPatch {
+                            branch_naming: Patch::Set(value),
+                            ..WorktreeSettingsPatch::default()
+                        },
+                        None,
+                    )
                 }
-            }
+                None => Vec::new(),
+            },
+            WorktreeInput::SparsePatternsPathCommitted { text } => self.sparse_committed(&text),
+            WorktreeInput::FastCloneToggled { on } => self.toggle(
+                WorktreeField::FastClone,
+                on,
+                |o| o.fast_clone,
+                |p, on| p.fast_clone = Patch::Set(on),
+            ),
+            WorktreeInput::PrepareWhileTypingToggled { on } => self.toggle(
+                WorktreeField::PrepareWhileTyping,
+                on,
+                |o| o.prepare_while_typing,
+                |p, on| p.prepare_while_typing = Patch::Set(on),
+            ),
             WorktreeInput::BranchPrefixCommitted { text } => self.prefix_committed(&text),
+            WorktreeInput::BranchInstructionsCommitted { text } => {
+                self.instructions_committed(&text)
+            }
             WorktreeInput::DeleteWithDeletedToggled { on } => self.toggle(
                 WorktreeField::DeleteWithDeleted,
                 on,
@@ -1279,20 +1386,11 @@ impl WorktreesSettings {
     }
 
     fn scope_changed(&mut self, repository_id: Option<&str>) -> Vec<Effect> {
-        if !self.online {
-            return Vec::new();
+        match repository_id.map(str::parse) {
+            None => self.choose_scope(SettingsScope::Global),
+            Some(Ok(id)) => self.choose_scope(SettingsScope::Repository(id)),
+            Some(Err(_)) => Vec::new(),
         }
-        let scope = match repository_id {
-            None => SettingsScope::Global,
-            Some(text) => match text.parse::<RepositoryId>() {
-                Ok(id) if self.catalog.repository(id).is_some() => SettingsScope::Repository(id),
-                _ => return Vec::new(),
-            },
-        };
-        if scope == self.scope {
-            return Vec::new();
-        }
-        self.switch_scope(scope)
     }
 
     /// What the shown scope itself stores for a field.
@@ -1397,16 +1495,54 @@ impl WorktreesSettings {
         }]
     }
 
+    fn sparse_committed(&mut self, text: &str) -> Vec<Effect> {
+        let text = text.trim();
+        let field = WorktreeField::SparsePatternsPath;
+        let stored = self.stored(|o| o.sparse_patterns_path.clone());
+        let unchanged = match (&stored, self.current()) {
+            (Some(stored), _) => stored == text,
+            (None, Some(state)) => state.effective.sparse_patterns_path == text,
+            (None, None) => true,
+        };
+        if unchanged {
+            self.field_errors.remove(&field);
+            self.rejected.remove(&field);
+            return Vec::new();
+        }
+        // At All repositories a full checkout is the default again; a project or repository must
+        // say so to turn off one it inherits.
+        let clears = text.is_empty() && self.scope == SettingsScope::Global;
+        self.save(
+            Some(field),
+            WorktreeSettingsPatch {
+                sparse_patterns_path: if clears {
+                    Patch::Clear
+                } else {
+                    Patch::Set(text.to_owned())
+                },
+                ..WorktreeSettingsPatch::default()
+            },
+            Some(text.to_owned()),
+        )
+    }
+
     fn prefix_committed(&mut self, text: &str) -> Vec<Effect> {
         let text = text.trim();
         let wanted = normalize_branch_prefix(text);
         let stored = self.stored(|o| o.branch_prefix.clone());
-        let effective = self
-            .current()
-            .map(|state| state.effective.branch_prefix.clone());
+        let state = self.current();
         let unchanged = match &stored {
             Some(stored) => *stored == wanted,
-            None => effective.as_deref() == Some(wanted.as_str()),
+            // The built-in default is the loop runs' own: typing it anew (`ot`) asks for it on
+            // threads too, so it is saved.
+            None => state.is_some_and(|state| {
+                state.effective.branch_prefix
+                    == if state.sources.branch_prefix == SettingSource::Default {
+                        text
+                    } else {
+                        wanted.as_str()
+                    }
+            }),
         };
         if unchanged {
             self.field_errors.remove(&WorktreeField::BranchPrefix);
@@ -1417,6 +1553,36 @@ impl WorktreesSettings {
             Some(WorktreeField::BranchPrefix),
             WorktreeSettingsPatch {
                 branch_prefix: Patch::Set(text.to_owned()),
+                ..WorktreeSettingsPatch::default()
+            },
+            Some(text.to_owned()),
+        )
+    }
+
+    fn instructions_committed(&mut self, text: &str) -> Vec<Effect> {
+        let text = text.trim();
+        let field = WorktreeField::BranchInstructions;
+        let stored = self.stored(|o| o.branch_instructions.clone());
+        let unchanged = match (&stored, self.current()) {
+            (Some(stored), _) => stored == text,
+            (None, Some(state)) => state.effective.branch_instructions == text,
+            (None, None) => true,
+        };
+        if unchanged {
+            self.field_errors.remove(&field);
+            self.rejected.remove(&field);
+            return Vec::new();
+        }
+        let branch_instructions = match (text.is_empty(), &stored) {
+            (false, _) => Patch::Set(text.to_owned()),
+            (true, Some(_)) => Patch::Clear,
+            // Inherited ones cannot be blanked here, only replaced.
+            (true, None) => return Vec::new(),
+        };
+        self.save(
+            Some(field),
+            WorktreeSettingsPatch {
+                branch_instructions,
                 ..WorktreeSettingsPatch::default()
             },
             Some(text.to_owned()),
@@ -1549,7 +1715,6 @@ impl WorktreesSettings {
         };
         let can_change = self.online && loaded;
         let busy = self.in_flight > 0;
-        let scope_is_repository = matches!(self.scope, SettingsScope::Repository(_));
         let info = |field: WorktreeField, label: &str, description: &str| {
             self.info(state, field, label, description, can_change)
         };
@@ -1609,20 +1774,40 @@ impl WorktreesSettings {
                 "How new worktrees populate git submodules.",
             ),
             options: vec![
-                option(Submodules::None.as_str(), "None"),
-                option(Submodules::Top.as_str(), "Top level only"),
-                option(Submodules::Recursive.as_str(), "Recursive"),
+                option(
+                    Submodules::None.as_str(),
+                    submodules_label(Submodules::None),
+                ),
+                option(Submodules::Top.as_str(), submodules_label(Submodules::Top)),
+                option(
+                    Submodules::Recursive.as_str(),
+                    submodules_label(Submodules::Recursive),
+                ),
             ],
             selected: effective.submodules.as_str().to_owned(),
+        };
+        let sparse_patterns_path = WorktreeTextView {
+            info: info(
+                WorktreeField::SparsePatternsPath,
+                "Sparse checkout",
+                "A file in the repository with git sparse-checkout patterns, such as .sparse-checkout. New worktrees hold only the files it matches, read from the commit they start from. Leave empty for a full checkout. Needs git 2.35.",
+            ),
+            value: effective.sparse_patterns_path.clone(),
+            placeholder: "Full checkout".to_owned(),
+            rejected_value: self
+                .rejected
+                .get(&WorktreeField::SparsePatternsPath)
+                .cloned(),
         };
         let branch_naming = WorktreeChoiceView {
             info: info(
                 WorktreeField::BranchNaming,
                 "Worktree branch naming",
-                "Choose how new worktree branches are named. Generated names come from the \
-                 background text model, and fall back to the static name when it has none.",
+                "Choose how new worktree branches are named, for threads and loop runs. All but \
+                 the static name come from the background text model, and fall back to the static \
+                 name when it gives none.",
             ),
-            options: ot_client::domain::BranchNaming::ALL
+            options: BranchNaming::ALL
                 .into_iter()
                 .map(|mode| option(mode.as_str(), branch_naming_label(mode)))
                 .collect(),
@@ -1632,12 +1817,28 @@ impl WorktreesSettings {
             info: info(
                 WorktreeField::BranchPrefix,
                 "Branch prefix",
-                "For example, ot or ot/ produces ot/add-search. Leave empty for no prefix.",
+                prefix_description(effective.branch_naming),
             ),
             value: effective.branch_prefix.clone(),
             placeholder: String::new(),
             rejected_value: self.rejected.get(&WorktreeField::BranchPrefix).cloned(),
         };
+        let branch_instructions =
+            (effective.branch_naming == BranchNaming::Custom).then(|| WorktreeTextView {
+                info: info(
+                    WorktreeField::BranchInstructions,
+                    "Branch instructions",
+                    "How branches should be named, in your own words. They shape the whole name. \
+                     Until there are any, the static name is used.",
+                ),
+                value: effective.branch_instructions.clone(),
+                placeholder: "e.g. my initials, the area, then a few words: ms/login/fix-redirect"
+                    .to_owned(),
+                rejected_value: self
+                    .rejected
+                    .get(&WorktreeField::BranchInstructions)
+                    .cloned(),
+            });
         let toggle = |field, label: &str, description: &str, on| WorktreeToggleView {
             info: info(field, label, description),
             on,
@@ -1658,20 +1859,24 @@ impl WorktreesSettings {
             min_days: 1,
         };
 
-        let (scope_groups, scope_selected_label) = self.scope_picker();
         let stores_something = stored != &WorktreeOverrides::default();
+        let bar = ScopeBar::new(
+            &self.catalog,
+            self.scope,
+            stores_something,
+            self.overriding.as_ref(),
+        );
         WorktreeSettingsView {
             scope_label: SCOPE_LABEL.to_owned(),
-            scope_groups,
-            scope_selected_label,
-            scope_repository_id: match self.scope {
-                SettingsScope::Global => None,
-                SettingsScope::Repository(id) => Some(id.to_string()),
-            },
+            scope_groups: bar.groups,
+            scope_selected_label: bar.selected_label,
+            scope_project_id: bar.project_id,
+            scope_repository_id: bar.repository_id,
             scope_enabled: self.online,
-            scope_status: scope_status(self.scope, stores_something, self.overriding.as_ref()),
+            scope_status: bar.status,
             scope_reset_label: RESET_TO_DEFAULTS.to_owned(),
-            scope_can_reset: scope_is_repository && can_change && stores_something,
+            scope_reset_note: bar.reset_note.clone(),
+            scope_can_reset: self.scope != SettingsScope::Global && can_change && stores_something,
             loaded,
             stale: !self.online,
             can_change,
@@ -1700,13 +1905,29 @@ impl WorktreesSettings {
             ),
             creation_advanced: self.advanced_view(WorktreeGroup::Creation),
             submodules,
+            sparse_patterns_path,
+            fast_clone: toggle(
+                WorktreeField::FastClone,
+                "Fast worktree clone (beta)",
+                "Fill new worktrees with a copy-on-write clone of a cached checkout instead of writing every file. The cache takes the space of one more checkout, and the first worktree after turning this on is slower while it is built. macOS with git 2.42 or newer; other cases, such as Git LFS or a sparse checkout, are checked out normally.",
+                effective.fast_clone,
+            ),
+            prepare_while_typing: toggle(
+                WorktreeField::PrepareWhileTyping,
+                "Prepare worktrees while you type (beta)",
+                "Start making a new thread's worktree when you pause while typing its first message, so sending does not wait for the fetch and the checkout. The setup list and git hooks run only once you send. One you do not send is deleted after five minutes. Not used where an approved create command makes the worktree.",
+                effective.prepare_while_typing,
+            ),
 
             branches_heading: "Branches".to_owned(),
             branch_naming,
+            branch_examples: branch_examples(effective, state.sources.branch_prefix),
+            branch_instructions,
+            branch_instructions_max: u32::try_from(BRANCH_INSTRUCTIONS_MAX).unwrap_or(u32::MAX),
             branch_prefix,
 
             cleanup_heading: "Cleanup".to_owned(),
-            cleanup_note: "Cleanup only touches worktrees OpenThrottle created. Worktrees you made yourself are never removed.".to_owned(),
+            cleanup_note: "Cleanup only touches worktrees OpenThrottle created. Worktrees you made yourself are never removed. One it keeps for its local changes still loses ignored packages and caches, such as node_modules, that can be installed again.".to_owned(),
             delete_with_deleted: toggle(
                 WorktreeField::DeleteWithDeleted,
                 "Delete worktrees with deleted plans or threads",
@@ -1739,12 +1960,11 @@ impl WorktreesSettings {
 
             commands: self.commands_view(),
             reset_scope_label: "Reset all settings".to_owned(),
-            reset_scope_description: if scope_is_repository {
-                "Every setting of this repository goes back to the value of all repositories."
+            reset_scope_description: if self.scope == SettingsScope::Global {
+                "Every setting for all repositories goes back to its default. Projects and repositories keep their own overrides.".to_owned()
             } else {
-                "Every setting for all repositories goes back to its default. Repositories keep their own overrides."
-            }
-            .to_owned(),
+                bar.reset_note
+            },
             can_reset_scope: can_change && stores_something,
         }
     }
@@ -1757,23 +1977,20 @@ impl WorktreesSettings {
         description: &str,
         can_change: bool,
     ) -> WorktreeFieldInfo {
-        let source = source_kind(source_of(&state.sources, field), self.scope);
+        let layer = source_of(&state.sources, field);
+        let source = source_kind(layer, self.scope);
         WorktreeFieldInfo {
             field,
             label: label.to_owned(),
             description: description.to_owned(),
             source,
-            source_label: match (source, self.scope) {
-                (WorktreeSourceKind::Default, _) => "",
-                (WorktreeSourceKind::Inherited, _) => "Inherited from all repositories",
-                (WorktreeSourceKind::Own, SettingsScope::Global) => "Changed from the default",
-                (WorktreeSourceKind::Own, SettingsScope::Repository(_)) => {
-                    "Set for this repository"
-                }
-            }
-            .to_owned(),
+            source_label: if source == WorktreeSourceKind::Own {
+                own_label(self.scope).to_owned()
+            } else {
+                inherited_label(&self.catalog, self.scope, layer)
+            },
             can_reset: can_change && is_stored(&state.stored, field),
-            reset_label: "Reset".to_owned(),
+            reset_label: reset_label(self.scope).to_owned(),
             enabled: can_change,
             error: self.field_errors.get(&field).cloned(),
         }
@@ -1787,16 +2004,13 @@ impl WorktreesSettings {
         }
     }
 
-    fn scope_picker(&self) -> (Vec<WorktreeScopeGroupView>, String) {
-        scope_picker(&self.catalog, self.scope)
-    }
-
     fn clean_now_view(&self, can_change: bool) -> WorktreeCleanNowView {
         WorktreeCleanNowView {
             button_label: "Clean up now".to_owned(),
             can_run: can_change && !self.clean_now.running,
             running: self.clean_now.running,
             summary: self.clean_now.entries.as_deref().map(clean_now_summary),
+            rows: cleanup_rows(self.clean_now.entries.as_deref().unwrap_or_default()),
             error: self.clean_now.error.clone(),
         }
     }
@@ -1814,7 +2028,7 @@ impl WorktreesSettings {
                     path: event.entry.path.clone(),
                     branch: event.entry.branch.clone(),
                     policy_label: policy_label(event.entry.policy).to_owned(),
-                    action_label: action_label(event.entry.action).to_owned(),
+                    action_label: action_label(&event.entry).to_owned(),
                     tone: action_tone(event.entry.action),
                     reason: event.entry.reason.clone(),
                 })
@@ -1830,39 +2044,31 @@ impl WorktreesSettings {
     }
 
     fn preview_view(&self, can_change: bool) -> WorktreePreviewView {
-        let rows: Vec<WorktreePreviewRowView> = self
-            .preview
-            .entries
-            .iter()
-            .flatten()
-            .map(|entry| WorktreePreviewRowView {
-                path: entry.path.clone(),
-                branch: entry.branch.clone(),
-                policy_label: policy_label(entry.policy).to_owned(),
-                action_label: action_label(entry.action).to_owned(),
-                tone: action_tone(entry.action),
-                reason: entry.reason.clone(),
-            })
-            .collect();
+        let rows = cleanup_rows(self.preview.entries.as_deref().unwrap_or_default());
         let summary = self.preview.entries.as_ref().map(|entries| {
             let freeing = entries
                 .iter()
-                .filter(|e| matches!(e.action, CleanupAction::WouldFree | CleanupAction::Freed))
+                .filter(|e| is_freeing(e) && !is_slimming(e))
                 .count();
+            let slimming = entries.iter().filter(|e| is_slimming(e)).count();
             let removing = entries
                 .iter()
                 .filter(|e| {
                     e.action == CleanupAction::WouldRemove || e.action == CleanupAction::Removed
                 })
                 .count();
-            let kept = entries.len() - removing - freeing;
+            let kept = entries.len() - removing - freeing - slimming;
             let worktrees = worktrees_count;
             let freed = format!("Would free the build output of {}.", worktrees(freeing));
-            match (removing, kept) {
+            let mut sentence = match (removing, kept) {
                 (0, 0) if freeing > 0 => freed,
                 _ if freeing > 0 => format!("{} {freed}", removing_sentence(removing, kept)),
                 (removing, kept) => removing_sentence(removing, kept),
+            };
+            if slimming > 0 {
+                sentence.push_str(&format!(" Would free {}.", slimmed_text(entries)));
             }
+            sentence
         });
         WorktreePreviewView {
             button_label: "Preview cleanup".to_owned(),
@@ -1898,9 +2104,55 @@ fn policy_label(policy: CleanupPolicy) -> &'static str {
     }
 }
 
-/// "Would remove", "Removed" or "Kept".
-fn action_label(action: CleanupAction) -> &'static str {
-    match action {
+fn is_freeing(entry: &WorktreeCleanupEntry) -> bool {
+    matches!(
+        entry.action,
+        CleanupAction::WouldFree | CleanupAction::Freed
+    )
+}
+
+/// Whether the entry is about the packages and caches of a worktree kept for its local changes,
+/// not a finished run's build output.
+fn is_slimming(entry: &WorktreeCleanupEntry) -> bool {
+    is_freeing(entry) && entry.policy != CleanupPolicy::BuildOutput
+}
+
+/// "1.2 GB of packages and caches in 2 kept worktrees".
+fn slimmed_text(entries: &[WorktreeCleanupEntry]) -> String {
+    let slimmed = entries.iter().filter(|e| is_slimming(e));
+    let bytes = slimmed
+        .clone()
+        .flat_map(|e| &e.freed)
+        .map(|f| f.bytes)
+        .sum();
+    let count = slimmed.count();
+    format!(
+        "{} of packages and caches in {count} kept worktree{}",
+        format_bytes(bytes),
+        if count == 1 { "" } else { "s" }
+    )
+}
+
+/// One row per decision.
+fn cleanup_rows(entries: &[WorktreeCleanupEntry]) -> Vec<WorktreePreviewRowView> {
+    entries
+        .iter()
+        .map(|entry| WorktreePreviewRowView {
+            path: entry.path.clone(),
+            branch: entry.branch.clone(),
+            policy_label: policy_label(entry.policy).to_owned(),
+            action_label: action_label(entry).to_owned(),
+            tone: action_tone(entry.action),
+            reason: entry.reason.clone(),
+        })
+        .collect()
+}
+
+/// "Would remove", "Removed", "Kept" or what was freed.
+fn action_label(entry: &WorktreeCleanupEntry) -> &'static str {
+    match entry.action {
+        CleanupAction::WouldFree if is_slimming(entry) => "Would free packages and caches",
+        CleanupAction::Freed if is_slimming(entry) => "Packages and caches freed",
         CleanupAction::WouldRemove => "Would remove",
         CleanupAction::Removed => "Removed",
         CleanupAction::Refused => "Kept",
@@ -1942,8 +2194,14 @@ fn clean_now_summary(entries: &[WorktreeCleanupEntry]) -> String {
         };
         parts.push(format!("{lead} {}", worktrees_count(would)));
     }
-    let freed = count(CleanupAction::Freed);
-    let would_free = count(CleanupAction::WouldFree);
+    let built = |action| {
+        entries
+            .iter()
+            .filter(|e| e.action == action && !is_slimming(e))
+            .count()
+    };
+    let freed = built(CleanupAction::Freed);
+    let would_free = built(CleanupAction::WouldFree);
     if freed > 0 {
         let lead = if parts.is_empty() { "Freed" } else { "freed" };
         parts.push(format!(
@@ -1965,6 +2223,23 @@ fn clean_now_summary(entries: &[WorktreeCleanupEntry]) -> String {
         };
         parts.push(format!("{lead} {kept}"));
     }
+    if entries.iter().any(is_slimming) {
+        // One pass over several repositories can do both: dry run is each one's own.
+        let slimmed = |action| {
+            let of: Vec<_> = entries
+                .iter()
+                .filter(|e| e.action == action && is_slimming(e))
+                .cloned()
+                .collect();
+            (!of.is_empty()).then(|| slimmed_text(&of))
+        };
+        if let Some(text) = slimmed(CleanupAction::Freed) {
+            parts.push(format!("freed {text}"));
+        }
+        if let Some(text) = slimmed(CleanupAction::WouldFree) {
+            parts.push(format!("would free {text}"));
+        }
+    }
     if parts.is_empty() {
         "Nothing to clean up.".to_owned()
     } else {
@@ -1972,11 +2247,22 @@ fn clean_now_summary(entries: &[WorktreeCleanupEntry]) -> String {
     }
 }
 
-/// A branch naming mode as the picker names it.
-fn branch_naming_label(mode: ot_client::domain::BranchNaming) -> &'static str {
+/// A submodules mode as the picker names it.
+pub(crate) const fn submodules_label(mode: Submodules) -> &'static str {
     match mode {
-        ot_client::domain::BranchNaming::Generated => "Generated from the first message",
-        ot_client::domain::BranchNaming::StaticPrefix => "Static prefix",
+        Submodules::None => "None",
+        Submodules::Top => "Top level only",
+        Submodules::Recursive => "Recursive",
+    }
+}
+
+/// A branch naming mode as the picker names it.
+pub(crate) const fn branch_naming_label(mode: BranchNaming) -> &'static str {
+    match mode {
+        BranchNaming::Generated => "Generated from the first message",
+        BranchNaming::Semantic => "Semantic (feat/, fix/, …)",
+        BranchNaming::Custom => "Custom instructions",
+        BranchNaming::StaticPrefix => "Static prefix",
     }
 }
 
@@ -1994,8 +2280,11 @@ fn default_state(scope: SettingsScope) -> WorktreeSettingsState {
         scope,
         WorktreeOverrides::default(),
         ot_client::domain::resolve_worktree_settings(
-            &WorktreeOverrides::default(),
-            None,
+            WorktreeLayers {
+                repository: None,
+                project: None,
+                global: &WorktreeOverrides::default(),
+            },
             &defaults,
         ),
         defaults,
@@ -2005,8 +2294,10 @@ fn default_state(scope: SettingsScope) -> WorktreeSettingsState {
 fn source_kind(source: SettingSource, scope: SettingsScope) -> WorktreeSourceKind {
     match (source, scope) {
         (SettingSource::Default, _) => WorktreeSourceKind::Default,
-        (SettingSource::Global, SettingsScope::Repository(_)) => WorktreeSourceKind::Inherited,
-        (SettingSource::Global | SettingSource::Repository, _) => WorktreeSourceKind::Own,
+        (SettingSource::Global, SettingsScope::Global)
+        | (SettingSource::Project, SettingsScope::Project(_))
+        | (SettingSource::Repository, _) => WorktreeSourceKind::Own,
+        (SettingSource::Global | SettingSource::Project, _) => WorktreeSourceKind::Inherited,
     }
 }
 
@@ -2015,8 +2306,12 @@ const fn source_of(sources: &WorktreeSettingSources, field: WorktreeField) -> Se
         WorktreeField::Location => sources.location,
         WorktreeField::StartFromRemote => sources.start_from_remote,
         WorktreeField::Submodules => sources.submodules,
+        WorktreeField::SparsePatternsPath => sources.sparse_patterns_path,
+        WorktreeField::FastClone => sources.fast_clone,
+        WorktreeField::PrepareWhileTyping => sources.prepare_while_typing,
         WorktreeField::BranchNaming => sources.branch_naming,
         WorktreeField::BranchPrefix => sources.branch_prefix,
+        WorktreeField::BranchInstructions => sources.branch_instructions,
         WorktreeField::DeleteWithDeleted => sources.delete_with_deleted,
         WorktreeField::DeleteMerged => sources.delete_merged,
         WorktreeField::InactiveDays => sources.inactive_days,
@@ -2029,42 +2324,21 @@ const fn source_of(sources: &WorktreeSettingSources, field: WorktreeField) -> Se
     }
 }
 
-const fn is_stored(stored: &WorktreeOverrides, field: WorktreeField) -> bool {
-    match field {
-        WorktreeField::Location => stored.location.is_some(),
-        WorktreeField::StartFromRemote => stored.start_from_remote.is_some(),
-        WorktreeField::Submodules => stored.submodules.is_some(),
-        WorktreeField::BranchNaming => stored.branch_naming.is_some(),
-        WorktreeField::BranchPrefix => stored.branch_prefix.is_some(),
-        WorktreeField::DeleteWithDeleted => stored.delete_with_deleted.is_some(),
-        WorktreeField::DeleteMerged => stored.delete_merged.is_some(),
-        WorktreeField::InactiveDays => stored.inactive_days.is_some(),
-        WorktreeField::DeleteMergedBranches => stored.delete_merged_branches.is_some(),
-        WorktreeField::DryRun => stored.dry_run.is_some(),
-        WorktreeField::RepositoriesLocation | WorktreeField::BrowserLocation => false,
-    }
+fn is_stored(stored: &WorktreeOverrides, field: WorktreeField) -> bool {
+    field
+        .setting()
+        .is_some_and(|field| field.stored(stored).is_some())
 }
 
 /// The patch that clears one field.
 fn clearing(field: WorktreeField) -> WorktreeSettingsPatch {
-    let mut patch = WorktreeSettingsPatch::default();
-    match field {
-        WorktreeField::Location => patch.location = Patch::Clear,
-        WorktreeField::StartFromRemote => patch.start_from_remote = Patch::Clear,
-        WorktreeField::Submodules => patch.submodules = Patch::Clear,
-        WorktreeField::BranchNaming => patch.branch_naming = Patch::Clear,
-        WorktreeField::BranchPrefix => patch.branch_prefix = Patch::Clear,
-        WorktreeField::DeleteWithDeleted => patch.delete_with_deleted = Patch::Clear,
-        WorktreeField::DeleteMerged => patch.delete_merged = Patch::Clear,
-        WorktreeField::InactiveDays => patch.inactive_days = Patch::Clear,
-        WorktreeField::DeleteMergedBranches => patch.delete_merged_branches = Patch::Clear,
-        WorktreeField::DryRun => patch.dry_run = Patch::Clear,
-        WorktreeField::RepositoriesLocation | WorktreeField::BrowserLocation => {}
-    }
-    patch
+    field
+        .setting()
+        .map(WorktreeSettingField::clearing)
+        .unwrap_or_default()
 }
 
-/// The picker: All repositories, then each project's repositories (one that is in several
+/// The Issues screen's repository picker: All repositories, then each project's repositories (one that is in several
 /// projects is listed under each), then the repositories in no project. Archived repositories
 /// are hidden, except the one on show.
 pub(crate) fn scope_picker(
@@ -2072,7 +2346,7 @@ pub(crate) fn scope_picker(
     scope: SettingsScope,
 ) -> (Vec<WorktreeScopeGroupView>, String) {
     let shown = match scope {
-        SettingsScope::Global => None,
+        SettingsScope::Global | SettingsScope::Project(_) => None,
         SettingsScope::Repository(id) => Some(id),
     };
     let visible = |id: RepositoryId| {
@@ -2084,6 +2358,7 @@ pub(crate) fn scope_picker(
         key: format!("{group}:{id}"),
         repository_id: Some(id.to_string()),
         label: name.to_owned(),
+        detail: None,
         selected: Some(id) == shown,
     };
     let mut groups = vec![WorktreeScopeGroupView {
@@ -2092,6 +2367,7 @@ pub(crate) fn scope_picker(
             key: "all".to_owned(),
             repository_id: None,
             label: "All repositories".to_owned(),
+            detail: None,
             selected: shown.is_none(),
         }],
     }];
@@ -2133,7 +2409,7 @@ pub(crate) fn scope_picker(
 #[cfg(test)]
 mod tests {
     use ot_client::ProjectSummary;
-    use ot_client::domain::{BranchNaming, ProjectId, Repository, UnixMillis};
+    use ot_client::domain::{ProjectId, Repository, UnixMillis};
     use ot_client::{CleanupAction, CleanupPolicy};
 
     use super::*;
@@ -2179,6 +2455,8 @@ mod tests {
                 commit_instructions: None,
                 created_at: UnixMillis(1),
                 updated_at: UnixMillis(1),
+                pinned_at: None,
+                archived_at: None,
             },
             repository_ids: repositories.to_vec(),
             plan_count: 0,
@@ -2521,6 +2799,8 @@ mod tests {
                 .collect::<Vec<_>>(),
             [
                 ("generated", "Generated from the first message"),
+                ("semantic", "Semantic (feat/, fix/, …)"),
+                ("custom", "Custom instructions"),
                 ("staticPrefix", "Static prefix"),
             ]
         );
@@ -2556,6 +2836,14 @@ mod tests {
                 patch(|p| p.submodules = Patch::Set(Submodules::Recursive)),
             ),
             (
+                WorktreeInput::FastCloneToggled { on: true },
+                patch(|p| p.fast_clone = Patch::Set(true)),
+            ),
+            (
+                WorktreeInput::PrepareWhileTypingToggled { on: true },
+                patch(|p| p.prepare_while_typing = Patch::Set(true)),
+            ),
+            (
                 WorktreeInput::BranchNamingChosen {
                     value: "staticPrefix".to_owned(),
                 },
@@ -2566,6 +2854,14 @@ mod tests {
                     value: "generated".to_owned(),
                 },
                 patch(|p| p.branch_naming = Patch::Set(BranchNaming::Generated)),
+            ),
+            (
+                WorktreeInput::BranchInstructionsCommitted {
+                    text: " my initials first ".to_owned(),
+                },
+                patch(|p| {
+                    p.branch_instructions = Patch::Set("my initials first".to_owned());
+                }),
             ),
             (
                 WorktreeInput::BranchPrefixCommitted {
@@ -2615,6 +2911,70 @@ mod tests {
     }
 
     #[test]
+    fn the_instructions_show_only_for_custom_and_the_examples_follow_the_mode() {
+        let mut rig = Rig::new();
+        let shown = |rig: &Rig| {
+            let view = rig.view();
+            let names: Vec<_> = view
+                .branch_examples
+                .iter()
+                .map(|e| format!("{}: {}", e.label, e.name))
+                .collect();
+            (view.branch_instructions.is_some(), names)
+        };
+        let choose = |rig: &mut Rig, mode: BranchNaming| {
+            rig.input(WorktreeInput::BranchNamingChosen {
+                value: mode.as_str().to_owned(),
+            });
+        };
+        assert_eq!(
+            shown(&rig),
+            (
+                false,
+                vec![
+                    "Example thread: chat/fix-flaky-login-01a2bf4f".to_owned(),
+                    "Example loop run: ot/fix-flaky-login-01a2bf4f".to_owned(),
+                ]
+            )
+        );
+        // Typing the loop's own default asks for it on threads too.
+        rig.input(WorktreeInput::BranchPrefixCommitted {
+            text: "ot".to_owned(),
+        });
+        assert_eq!(
+            shown(&rig).1,
+            ["Example: ot/fix-flaky-login-01a2bf4f"],
+            "one prefix for both"
+        );
+        choose(&mut rig, BranchNaming::StaticPrefix);
+        let fixed = [
+            "Example thread: ot/01a2bf4f",
+            "Example loop run: ot/fix-the-flaky-login-test-01a2bf4f",
+        ];
+        assert_eq!(shown(&rig).1, fixed);
+        choose(&mut rig, BranchNaming::Semantic);
+        assert_eq!(shown(&rig).1, ["Example: fix/flaky-login-01a2bf4f"]);
+        choose(&mut rig, BranchNaming::Custom);
+        let (field, names) = shown(&rig);
+        assert!(field);
+        assert_eq!(names, fixed, "no instructions yet");
+        rig.input(WorktreeInput::BranchInstructionsCommitted {
+            text: "initials first".to_owned(),
+        });
+        assert_eq!(shown(&rig).1, ["Example: ms/login/fix-redirect"]);
+        rig.input(WorktreeInput::BranchInstructionsCommitted {
+            text: "x".repeat(501),
+        });
+        let view = rig.view().branch_instructions.expect("shown");
+        assert!(view.info.error.is_some());
+        assert_eq!(view.value, "initials first");
+        rig.input(WorktreeInput::BranchInstructionsCommitted {
+            text: String::new(),
+        });
+        assert_eq!(shown(&rig).1, fixed, "blank clears them");
+    }
+
+    #[test]
     fn text_saves_on_commit_only_and_a_commit_that_changes_nothing_saves_nothing() {
         let mut rig = Rig::new();
         rig.take_asked();
@@ -2624,11 +2984,11 @@ mod tests {
             text: String::new(),
         });
         rig.input(WorktreeInput::BranchPrefixCommitted {
-            text: "ot".to_owned(),
+            text: "ot/".to_owned(),
         });
         assert!(
             rig.saves().is_empty(),
-            "the default, said again, is no change"
+            "the shown default, left as it is, is no change"
         );
         assert_eq!(rig.daemon.worktree_writes(), 0);
 
@@ -2640,6 +3000,39 @@ mod tests {
         });
         assert_eq!(rig.saves().len(), 1, "the same text twice saves once");
         assert_eq!(rig.daemon.worktree_writes(), 1);
+    }
+
+    #[test]
+    fn a_blank_pattern_file_is_the_default_globally_and_a_full_checkout_for_a_repository() {
+        let mut rig = Rig::new();
+        let commit = |text: &str| WorktreeInput::SparsePatternsPathCommitted {
+            text: text.to_owned(),
+        };
+        rig.take_asked();
+        rig.input(commit(""));
+        assert!(rig.saves().is_empty());
+        rig.input(commit(".sparse"));
+        rig.show(rig.apex);
+        assert_eq!(rig.view().sparse_patterns_path.value, ".sparse");
+        rig.take_asked();
+        rig.input(commit(""));
+        let off = patch(|p| p.sparse_patterns_path = Patch::Set(String::new()));
+        assert_eq!(rig.saves(), [off]);
+        let view = rig.view().sparse_patterns_path;
+        assert_eq!(
+            (view.value.as_str(), view.info.source),
+            ("", WorktreeSourceKind::Own)
+        );
+        rig.input(commit("../out"));
+        assert!(rig.view().sparse_patterns_path.info.error.is_some());
+
+        rig.input(WorktreeInput::ScopeChanged {
+            repository_id: None,
+        });
+        rig.take_asked();
+        rig.input(commit(""));
+        let clear = patch(|p| p.sparse_patterns_path = Patch::Clear);
+        assert_eq!(rig.saves(), [clear]);
     }
 
     #[test]
@@ -2731,11 +3124,10 @@ mod tests {
     }
 
     #[test]
-    fn the_picker_groups_repositories_under_their_projects() {
+    fn the_issues_picker_groups_repositories_under_their_projects() {
         let rig = Rig::new();
-        let view = rig.view();
-        let listing: Vec<(Option<&str>, Vec<&str>)> = view
-            .scope_groups
+        let (groups, _) = scope_picker(&rig.model.catalog, GLOBAL);
+        let listing: Vec<(Option<&str>, Vec<&str>)> = groups
             .iter()
             .map(|group| {
                 (
@@ -2755,10 +3147,9 @@ mod tests {
             "apex is under both projects, the archived repository is hidden, and a repository in no \
              project goes under Other repositories"
         );
-        let first = &view.scope_groups[0].options[0];
+        let first = &groups[0].options[0];
         assert_eq!((first.repository_id.clone(), first.selected), (None, true));
-        let keys: BTreeSet<&str> = view
-            .scope_groups
+        let keys: BTreeSet<&str> = groups
             .iter()
             .flat_map(|g| g.options.iter().map(|o| o.key.as_str()))
             .collect();
@@ -2766,7 +3157,7 @@ mod tests {
     }
 
     #[test]
-    fn choosing_a_repository_in_either_project_shows_the_same_repository() {
+    fn choosing_a_repository_in_two_projects_lists_it_once() {
         let mut rig = Rig::new();
         rig.take_asked();
         let apex = rig.apex;
@@ -2786,8 +3177,8 @@ mod tests {
             .flat_map(|g| &g.options)
             .filter(|o| o.selected)
             .collect();
-        assert_eq!(selected.len(), 2, "selected under both projects");
-        assert!(selected.iter().all(|o| o.label == "apex"));
+        assert_eq!(selected.len(), 1);
+        assert_eq!(selected[0].detail.as_deref(), Some("Apps"), "it follows");
 
         // The same repository again is not a change; an unknown or malformed id is ignored.
         rig.show(apex);
@@ -2815,10 +3206,10 @@ mod tests {
         assert!(view.delete_merged.on && view.dry_run.on);
         for info in [&view.delete_merged.info, &view.dry_run.info] {
             assert_eq!(info.source, WorktreeSourceKind::Inherited);
-            assert_eq!(info.source_label, "Inherited from all repositories");
+            assert_eq!(info.source_label, "From All repositories");
             assert!(!info.can_reset, "nothing stored here to reset");
         }
-        assert_eq!(view.start_from_remote.info.source_label, "");
+        assert_eq!(view.start_from_remote.info.source_label, "Default");
         assert!(!view.can_reset_scope);
 
         // Override one field here; the others keep inheriting.
@@ -2888,7 +3279,7 @@ mod tests {
         let view = rig.view();
         assert_eq!(view.submodules.selected, "none");
         assert!(!view.dry_run.on && !view.can_reset_scope && !view.scope_can_reset);
-        assert!(view.scope_status.starts_with("Uses the defaults"));
+        assert!(view.scope_status.starts_with("Same as All repositories"));
         assert!(
             rig.daemon
                 .worktree_settings_now(GLOBAL)
@@ -3149,6 +3540,9 @@ mod tests {
             &view.location.info,
             &view.start_from_remote.info,
             &view.submodules.info,
+            &view.sparse_patterns_path.info,
+            &view.fast_clone.info,
+            &view.prepare_while_typing.info,
             &view.branch_naming.info,
             &view.branch_prefix.info,
             &view.delete_with_deleted.info,
@@ -3314,7 +3708,62 @@ mod tests {
             action,
             reason: "because".to_owned(),
             thread_checkout_ids: Vec::new(),
+            freed: Vec::new(),
         }
+    }
+
+    /// The entry beside a refusal, for a kept worktree that lost 62 MB.
+    fn slimmed(path: &str, action: CleanupAction) -> WorktreeCleanupEntry {
+        let entry = entry(path, action, CleanupPolicy::Merged);
+        WorktreeCleanupEntry {
+            freed: vec![ot_client::FreedFolder {
+                checkout_id: entry.checkout_id,
+                path: "node_modules".to_owned(),
+                bytes: 62_000_000,
+            }],
+            ..entry
+        }
+    }
+
+    #[test]
+    fn a_kept_worktree_that_was_slimmed_is_shown_as_kept_with_what_was_freed() {
+        let run = vec![
+            entry("/w/a", CleanupAction::Refused, CleanupPolicy::Merged),
+            slimmed("/w/a", CleanupAction::Freed),
+        ];
+        let mut model = WorktreesSettings::new();
+        model.set_online(true);
+        model.clean_now.entries = Some(run);
+        model.preview.entries = Some(vec![
+            entry("/w/a", CleanupAction::Refused, CleanupPolicy::Merged),
+            slimmed("/w/a", CleanupAction::WouldFree),
+        ]);
+        let view = model.view();
+        let size = format_bytes(62_000_000);
+        assert_eq!(
+            view.clean_now.summary,
+            Some(format!(
+                "Removed nothing, kept 1, freed {size} of packages and caches in 1 kept worktree."
+            ))
+        );
+        let labels = |rows: &[WorktreePreviewRowView]| -> Vec<String> {
+            rows.iter().map(|row| row.action_label.clone()).collect()
+        };
+        assert_eq!(
+            labels(&view.clean_now.rows),
+            ["Kept", "Packages and caches freed"]
+        );
+        assert_eq!(
+            view.preview.summary,
+            Some(format!(
+                "Nothing would be removed. Keeping 1 worktree. Would free {size} of packages and \
+                 caches in 1 kept worktree."
+            ))
+        );
+        assert_eq!(
+            labels(&view.preview.rows),
+            ["Kept", "Would free packages and caches"]
+        );
     }
 
     #[test]

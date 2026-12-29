@@ -6,10 +6,12 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
+use ot_domain::RepositoryId;
 use tokio::sync::OwnedMutexGuard;
 use tokio_util::sync::CancellationToken;
 
 use crate::git::{Git, GitError};
+use crate::sparse::{NewWorktree, Sparse, add_worktree};
 
 /// A folder-name-safe slug of `text`: lower-case ASCII letters, digits and single dashes.
 pub fn slug(text: &str, max: usize) -> String {
@@ -106,6 +108,37 @@ pub async fn valid_branch(
         .output(dir, &["check-ref-format", "--branch", name], cancel)
         .await?
         .success)
+}
+
+/// Whether git could make a branch called `name`: a valid name that is not a folder of an existing
+/// branch, nor under one (git keeps `fix` and `fix/login` from existing together). A branch of
+/// exactly this name does not count: the caller numbers those.
+///
+/// # Errors
+/// [`GitError`] when git cannot be run.
+pub async fn branch_name_fits(
+    git: &Git,
+    dir: &Path,
+    name: &str,
+    cancel: &CancellationToken,
+) -> Result<bool, GitError> {
+    if !valid_branch(git, dir, name, cancel).await? {
+        return Ok(false);
+    }
+    for (at, _) in name.match_indices('/') {
+        if resolves(git, dir, &format!("refs/heads/{}", &name[..at]), cancel).await {
+            return Ok(false);
+        }
+    }
+    let inside = format!("refs/heads/{name}/");
+    let found = git
+        .run(
+            dir,
+            &["for-each-ref", "--count=1", "--format=%(refname)", &inside],
+            cancel,
+        )
+        .await?;
+    Ok(found.trim().is_empty())
 }
 
 pub async fn resolves(git: &Git, dir: &Path, rev: &str, cancel: &CancellationToken) -> bool {
@@ -283,6 +316,20 @@ pub struct Placement<'a> {
     pub existing: Option<&'a Path>,
     pub branch: &'a str,
     pub base: &'a str,
+    /// Which files a worktree made here holds; one that is reused stays as it is.
+    pub sparse: Sparse<'a>,
+    /// Fill it from this repository's cache (see [`NewWorktree::fast_clone`]).
+    pub fast_clone: Option<RepositoryId>,
+}
+
+/// What [`prepare`] did.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Prepared {
+    pub path: PathBuf,
+    /// Whether it was made now, not reused.
+    pub created: bool,
+    /// Lines worth showing the user (see [`add_worktree`]).
+    pub notices: Vec<String>,
 }
 
 /// Wait to be the only one making a worktree of the repository at `primary`, or deleting a branch
@@ -309,13 +356,13 @@ pub async fn worktree_turn(
 }
 
 /// Reuse the run's worktree if it still exists on its branch, else create one under the root:
-/// a new branch from the base, or the existing branch when an earlier run left it. Returns the
-/// path and whether it was created.
+/// a new branch from the base, or the existing branch when an earlier run left it. The
+/// caller holds the repository's lock ([`crate::lock_repository`]).
 pub async fn prepare(
     git: &Git,
     placement: Placement<'_>,
     cancel: &CancellationToken,
-) -> Result<(PathBuf, bool), GitError> {
+) -> Result<Prepared, GitError> {
     let Placement {
         primary,
         root,
@@ -323,12 +370,20 @@ pub async fn prepare(
         existing,
         branch,
         base,
+        sparse,
+        fast_clone,
     } = placement;
     let path = root.join(folder);
     for candidate in existing.into_iter().chain([path.as_path()]) {
         if candidate.is_dir() {
             match branch_of(git, candidate, cancel).await {
-                Some(on) if on == branch => return Ok((candidate.to_path_buf(), false)),
+                Some(on) if on == branch => {
+                    return Ok(Prepared {
+                        path: candidate.to_path_buf(),
+                        created: false,
+                        notices: Vec::new(),
+                    });
+                }
                 on if candidate == path => {
                     return Err(GitError::Failed(format!(
                         "{} exists but is not a worktree on {branch} (it is on {on:?})",
@@ -341,23 +396,22 @@ pub async fn prepare(
     }
     std::fs::create_dir_all(root)
         .map_err(|err| GitError::Failed(format!("could not create {}: {err}", root.display())))?;
-    let _turn = worktree_turn(primary, cancel).await?;
     // A worktree folder deleted by hand is still registered until pruned.
     git.run(primary, &["worktree", "prune"], cancel).await?;
-    let path_text = path.to_string_lossy().into_owned();
-    let local = format!("refs/heads/{branch}");
-    if resolves(git, primary, &local, cancel).await {
-        git.run(primary, &["worktree", "add", &path_text, branch], cancel)
-            .await?;
-    } else {
-        git.run(
-            primary,
-            &["worktree", "add", "-b", branch, &path_text, base],
-            cancel,
-        )
-        .await?;
-    }
-    Ok((path, true))
+    let new = NewWorktree {
+        primary,
+        path: &path,
+        branch,
+        base,
+        sparse,
+        fast_clone,
+    };
+    let notices = add_worktree(git, new, cancel).await?;
+    Ok(Prepared {
+        path,
+        created: true,
+        notices,
+    })
 }
 
 /// Remove the worktree at `path` (`git worktree remove [--force] -- <path>`). Without `force` git itself declines one with changes or a lock; with it, git
@@ -462,13 +516,37 @@ mod tests {
                     existing: None,
                     branch: &name,
                     base: "base",
+                    sparse: Sparse::Off,
+                    fast_clone: None,
                 };
                 prepare(&Git::new("git"), placement, &CancellationToken::new()).await
             });
         }
         for result in made.join_all().await {
-            let (path, created) = result.expect("a worktree");
-            assert!(created && path.is_dir());
+            let made = result.expect("a worktree");
+            assert!(made.created && made.path.is_dir());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_name_that_is_a_folder_of_a_branch_or_under_one_does_not_fit() {
+        let dir = repo();
+        let (git, cancel) = (Git::new("git"), CancellationToken::new());
+        for branch in ["fix", "team/login/one"] {
+            sh(dir.path(), &["branch", branch]);
+        }
+        for (name, fits) in [
+            ("feat/login", true),
+            ("fix", true),
+            ("fixes/login", true),
+            ("team/log", true),
+            ("fix/login", false),
+            ("team", false),
+            ("team/login", false),
+            ("a b", false),
+        ] {
+            let got = branch_name_fits(&git, dir.path(), name, &cancel).await;
+            assert_eq!(got.expect("git"), fits, "{name}");
         }
     }
 

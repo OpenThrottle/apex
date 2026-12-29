@@ -10,8 +10,8 @@ use std::str::FromStr;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::{
-    ChatAccess, ChatId, ChatTurnId, CheckoutId, CronFields, RepositoryId, ScheduleId,
-    ScheduleRunId, TurnStatus, UnixMillis, WebhookDeliveryId,
+    ChatAccess, ChatId, ChatTurnId, CheckoutId, CronFields, PreparedWorktreeId, RepositoryId,
+    ScheduleId, ScheduleRunId, TurnStatus, UnixMillis, WebhookDeliveryId,
 };
 
 /// A stored schedule value that is not one of the known names.
@@ -244,6 +244,10 @@ pub struct WorktreeRequest {
     /// migration, and an old client's request still parses.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub additional_repositories: Vec<WorktreeRepository>,
+    /// The worktree made for this request while its message was typed. The turn takes it over if
+    /// it is ready and still what the request asks for, and makes its own otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prepared: Option<PreparedWorktreeId>,
 }
 
 /// One more repository of a [`WorktreeRequest`], with its own base.

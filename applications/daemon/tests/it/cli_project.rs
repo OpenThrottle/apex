@@ -138,3 +138,54 @@ async fn folders_are_added_listed_imported_rescanned_and_removed() -> anyhow::Re
     assert!(!unknown.status.success());
     Ok(())
 }
+
+#[tokio::test]
+async fn settings_take_a_project_by_name() -> anyhow::Result<()> {
+    common::bins::ot()?;
+    let dir = tempfile::tempdir()?;
+    let otd = Daemon::start(dir.path(), FAST).await?;
+    let client = otd.unix().await?;
+    let project = client
+        .project_create(NewProject {
+            name: "Team".to_owned(),
+            ..NewProject::default()
+        })
+        .await?
+        .project
+        .id;
+    let run = async |args: &[&str]| ot(&otd, dir.path(), args).await;
+    let key = "sourceControl.remote";
+
+    let set = run(&["settings", "set", "--project", "team", key, "fork"]).await?;
+    ensure!(set.status.success(), "{set:?}");
+    let text = String::from_utf8(set.stdout)?;
+    ensure!(
+        text.contains(&format!("set for project {project}")),
+        "{text}"
+    );
+    let list = json(&run(&["settings", "list", "--project", "Team", "--json"]).await?)?;
+    let row = list
+        .as_array()
+        .and_then(|rows| rows.iter().find(|row| row["key"] == key))
+        .context("the key is not listed")?;
+    ensure!(
+        row["value"] == "fork" && row["source"] == "project",
+        "{row}"
+    );
+    let refused = run(&[
+        "settings",
+        "set",
+        "--project",
+        "Team",
+        "forge.kind",
+        "gitlab",
+    ])
+    .await?;
+    ensure!(!refused.status.success(), "{refused:?}");
+    let error = String::from_utf8(refused.stderr)?;
+    ensure!(error.contains("forge.kind"), "{error}");
+
+    let state = json(&run(&["worktree-settings", "--project", "Team", "--json"]).await?)?;
+    ensure!(state["scope"]["kind"] == "project", "{state}");
+    Ok(())
+}

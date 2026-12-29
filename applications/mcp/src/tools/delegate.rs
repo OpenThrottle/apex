@@ -132,7 +132,7 @@ struct Delegate {
     /// worktree only: the branch or ref to start from (default origin/<default branch>).
     #[serde(default)]
     base: Option<String>,
-    /// worktree only: the new branch (default chat/<first 8 of the child's id>).
+    /// worktree only: the new branch (default: named by the repository's branch naming setting).
     #[serde(default)]
     branch: Option<String>,
     /// machine only: the linked machine's name or id.
@@ -184,7 +184,7 @@ struct DelegateTask {
     /// worktree only: the branch or ref to start from (default origin/<default branch>).
     #[serde(default)]
     base: Option<String>,
-    /// worktree only: the new branch (default chat/<first 8 of the child's id>).
+    /// worktree only: the new branch (default: named by the repository's branch naming setting).
     #[serde(default)]
     branch: Option<String>,
     /// Wait for the child's first turn to finish and return its reply.

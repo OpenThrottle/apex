@@ -158,6 +158,8 @@ pub(crate) fn catalog_with_project(names: &[&str], linked: usize) -> (Catalog, V
                 commit_instructions: None,
                 created_at: UnixMillis(1),
                 updated_at: UnixMillis(1),
+                pinned_at: None,
+                archived_at: None,
             },
             repository_ids: ids[..linked].to_vec(),
             plan_count: 0,

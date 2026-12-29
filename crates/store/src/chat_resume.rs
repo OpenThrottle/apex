@@ -4,7 +4,7 @@
 //! The time is stored, so it survives a restart. The service's resume loop takes each due chat
 //! with [`Store::take_due_resumes`], one UPDATE that clears the time as it returns the chat, so a
 //! resume fires at most once. Any send (`send_turn`), an archive and a delete clear it first. With
-//! `chat.autoResume` on, a turn that ends on a limit sets it in the transaction that settles the
+//! `chat.autoResume` on for its repository, a turn that ends on a limit sets it in the transaction that settles the
 //! turn ([`auto_resume_in`]).
 
 use ot_api::domain::{Chat, ChatId, ChatTurn, SettingKey, TurnStatus, UnixMillis, resume_at_reset};
@@ -35,7 +35,7 @@ pub(crate) async fn latest_limit_in(
     crate::schedule_runs::usage_limit_in(conn, &latest.id).await
 }
 
-/// With `chat.autoResume` on, a turn of an interactive thread (not a scheduled run's, which has
+/// With `chat.autoResume` on for the thread's first repository, a turn of an interactive thread (not a scheduled run's, which has
 /// its own policy, nor a native subagent's) that just failed on a usage limit gets a resume a
 /// minute after the reset, when the reset is known and within a day. In the settling transaction.
 pub(crate) async fn auto_resume_in(
@@ -43,9 +43,8 @@ pub(crate) async fn auto_resume_in(
     turn: &ChatTurn,
     now: UnixMillis,
 ) -> Result<(), StoreError> {
-    let on = crate::settings::value_in(conn, crate::settings::GLOBAL, SettingKey::ChatAutoResume)
+    let on = crate::settings::chat_value_in(conn, turn.chat_id, SettingKey::ChatAutoResume)
         .await?
-        .unwrap_or_else(|| SettingKey::ChatAutoResume.default_value())
         .as_bool()
         .unwrap_or(false);
     if !on {

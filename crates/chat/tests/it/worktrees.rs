@@ -27,6 +27,9 @@ use ot_textgen::{FakeGenerator, TextGen, TextKind};
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
+#[cfg(unix)]
+mod prepared;
+
 /// Tuesday 2026-12-01 12:00 UTC.
 const NOW: i64 = 1_796_126_400_000;
 
@@ -1004,6 +1007,7 @@ async fn a_chat_started_in_a_new_worktree_works_there() -> anyhow::Result<()> {
         base: None,
         branch: "chat/flaky".to_owned(),
         additional_repositories: Vec::new(),
+        prepared: None,
     };
     let turn = w
         .store
@@ -1042,26 +1046,144 @@ async fn a_chat_started_in_a_new_worktree_works_there() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// A new worktree on the chat's default branch is named for the prompt when a generator answers,
-/// unless the repository's branch naming is `staticPrefix` (OT plan f2995bf7), which never asks it.
+/// Submodules, Start from remote and Sparse checkout hold for a thread's worktree as they do for a
+/// loop run's (OT plan 01a2bf4f, decision 12), per repository.
 #[tokio::test]
-async fn a_default_chat_branch_is_named_for_the_prompt() -> anyhow::Result<()> {
-    for naming in BranchNaming::ALL {
-        default_chat_branch(naming).await?;
-    }
+async fn a_threads_worktree_follows_the_creation_settings() -> anyhow::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let mut w = World::new(true).await?;
+    let base = w.dir.path().canonicalize()?;
+    // The submodule is a local path, which git clones from only when told to.
+    let program = base.join("git-test");
+    std::fs::write(
+        &program,
+        "#!/bin/sh\nGIT_ALLOW_PROTOCOL=file exec git \"$@\"\n",
+    )?;
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))?;
+    w.git = Git::new(&program);
+    let leaf = base.join("leaf");
+    std::fs::create_dir_all(&leaf)?;
+    git(&leaf, &["init", "-q", "-b", "main"])?;
+    commit(&leaf, "leaf.txt", "leaf")?;
+    let leaf = leaf.to_str().context("path")?;
+    let allow = "protocol.file.allow=always";
+    git(
+        &w.primary,
+        &["-c", allow, "submodule", "add", "-q", leaf, "leaf"],
+    )?;
+    commit(&w.primary, ".sparse", "/a.txt\n/leaf\n")?;
+    git(&w.primary, &["push", "-q", "origin", "main"])?;
+    // Only the local branch has this one.
+    commit(&w.primary, "local.txt", "local")?;
+
+    let set = async |patch| {
+        w.store
+            .set_worktree_settings(SettingsScope::Repository(w.repository), patch)
+            .await
+    };
+    let make = async |branch: &str| {
+        let request = set_request(w.repository, &[], branch);
+        let turn = w.chat_turn(&request).await?;
+        let made = w.make_set(&turn, &request).await?;
+        let path = PathBuf::from(&made.checkouts[0].path);
+        ensure!(git(&path, &["status", "--porcelain"])?.is_empty());
+        let notices: Vec<String> = made.notices.into_iter().map(|n| n.text).collect();
+        anyhow::Ok((path, notices))
+    };
+
+    let (path, notices) = make("chat/defaults").await?;
+    assert_eq!(notices, Vec::<String>::new());
+    assert!(!path.join("leaf/leaf.txt").exists() && !path.join("local.txt").exists());
+
+    set(WorktreeSettingsPatch {
+        submodules: Patch::Set(ot_store::domain::Submodules::Top),
+        start_from_remote: Patch::Set(false),
+        ..WorktreeSettingsPatch::default()
+    })
+    .await?;
+    let (path, _) = make("chat/local").await?;
+    assert!(path.join("leaf/leaf.txt").is_file() && path.join("local.txt").is_file());
+
+    set(WorktreeSettingsPatch {
+        sparse_patterns_path: Patch::Set("./.sparse".to_owned()),
+        ..WorktreeSettingsPatch::default()
+    })
+    .await?;
+    let (path, notices) = make("chat/sparse").await?;
+    assert_eq!(notices, Vec::<String>::new());
+    assert!(path.join("a.txt").is_file() && path.join("leaf/leaf.txt").is_file());
+    assert!(!path.join("local.txt").exists() && !path.join(".sparse").exists());
+    assert!(w.primary.join("local.txt").is_file());
+    assert!(git(&w.primary, &["status", "--porcelain"])?.is_empty());
+
+    set(WorktreeSettingsPatch {
+        sparse_patterns_path: Patch::Set("gone".to_owned()),
+        ..WorktreeSettingsPatch::default()
+    })
+    .await?;
+    let (path, notices) = make("chat/full").await?;
+    assert!(path.join("local.txt").is_file());
+    let [notice] = notices.as_slice() else {
+        anyhow::bail!("expected one notice, got {notices:?}");
+    };
+    assert!(
+        notice.starts_with("apex: ") && notice.contains("the pattern file gone is not in"),
+        "{notice}"
+    );
     Ok(())
 }
 
-async fn default_chat_branch(naming: BranchNaming) -> anyhow::Result<()> {
+/// `fast_clone` fills a thread's worktree from the repository's cache, and only while it is on.
+#[tokio::test]
+async fn a_threads_worktree_is_cloned_when_the_setting_is_on() -> anyhow::Result<()> {
     let w = World::new(true).await?;
-    w.store
-        .set_worktree_settings(
-            SettingsScope::Repository(w.repository),
-            WorktreeSettingsPatch {
-                branch_naming: Patch::Set(naming),
-                ..WorktreeSettingsPatch::default()
-            },
+    let caches = w.primary.with_file_name("caches");
+    let git_with = ot_git::Git::new("git").with_worktree_caches(Some(caches.clone()));
+    let mut held = Vec::new();
+    for (branch, on) in [("chat/plain", false), ("chat/cloned", true)] {
+        w.store
+            .set_worktree_settings(
+                SettingsScope::Repository(w.repository),
+                WorktreeSettingsPatch {
+                    fast_clone: Patch::Set(on),
+                    ..WorktreeSettingsPatch::default()
+                },
+            )
+            .await?;
+        let request = set_request(w.repository, &[], branch);
+        let turn = w.chat_turn(&request).await?;
+        let made = create_turn_worktrees(
+            &w.store,
+            &git_with,
+            &w.root,
+            &w.defaults(),
+            turn.id,
+            &request,
+            &CancellationToken::new(),
         )
+        .await?;
+        let path = PathBuf::from(&made.checkouts[0].path);
+        assert!(git(&path, &["status", "--porcelain", "--ignored"])?.is_empty());
+        assert_eq!(caches.is_dir(), on && cfg!(target_os = "macos"), "{branch}");
+        held.push(git(&path, &["ls-files", "-s"])?);
+    }
+    assert_eq!(held[0], held[1]);
+    Ok(())
+}
+
+/// Start a chat asking to fix a flaky test in a new worktree, with the repository's worktree
+/// settings `patch` and a text model that answers `answer`. `typed` is a branch the user named;
+/// without one the request carries the thread's static name, as the service gives it. Returns the
+/// branch it got, the chat's id prefix and the system prompt of each branch name asked for.
+async fn named_thread(
+    w: &World,
+    patch: WorktreeSettingsPatch,
+    answer: &str,
+    typed: Option<&str>,
+) -> anyhow::Result<(String, String, Vec<String>)> {
+    w.store
+        .set_worktree_settings(SettingsScope::Repository(w.repository), patch)
         .await?;
     let chat = w
         .store
@@ -1076,12 +1198,16 @@ async fn default_chat_branch(naming: BranchNaming) -> anyhow::Result<()> {
             targets: Vec::new(),
         })
         .await?;
-    let id = chat.id.to_string();
+    let resolved = w
+        .store
+        .resolve_worktree_settings(Some(w.repository), &w.defaults())
+        .await?;
     let request = WorktreeRequest {
         repository_id: w.repository,
         base: None,
-        branch: format!("chat/{}", &id[..8]),
+        branch: typed.map_or_else(|| resolved.thread_branch(chat.id), str::to_owned),
         additional_repositories: Vec::new(),
+        prepared: None,
     };
     let turn = w
         .store
@@ -1102,26 +1228,119 @@ async fn default_chat_branch(naming: BranchNaming) -> anyhow::Result<()> {
         .await?;
     let probe = Arc::new(Probe::default());
     let fake = Arc::new(FakeGenerator::new([
-        Ok("feat/Fix Flaky Test".to_owned()),
+        Ok(answer.to_owned()),
         Ok("Flaky test".to_owned()),
     ]));
-    run_turn_with(&w, &probe, &turn, TextGen::new(fake.clone())).await?;
-    let asked_for_branch = fake
+    run_turn_with(w, &probe, &turn, TextGen::new(fake.clone())).await?;
+    let asked = fake
         .prompts()
-        .iter()
-        .any(|p| p.kind == TextKind::BranchName);
-    assert_eq!(asked_for_branch, naming == BranchNaming::Generated);
-
+        .into_iter()
+        .filter(|p| p.kind == TextKind::BranchName)
+        .map(|p| p.system)
+        .collect();
     let chat = w.store.get_chat(chat.id).await?.context("chat")?;
     let [target] = chat.targets.as_slice() else {
         anyhow::bail!("expected one target, got {:?}", chat.targets);
     };
     let checkout = w.store.get_checkout(*target).await?.context("checkout")?;
-    let expected = match naming {
-        BranchNaming::Generated => format!("chat/fix-flaky-test-{}", &id[..8]),
-        BranchNaming::StaticPrefix => format!("chat/{}", &id[..8]),
-    };
-    assert_eq!(checkout.branch.as_deref(), Some(expected.as_str()));
+    let id8 = chat.id.to_string()[..8].to_owned();
+    Ok((checkout.branch.context("no branch")?, id8, asked))
+}
+
+fn naming(mode: BranchNaming) -> WorktreeSettingsPatch {
+    WorktreeSettingsPatch {
+        branch_naming: Patch::Set(mode),
+        branch_instructions: Patch::Set("start with matt/".to_owned()),
+        ..WorktreeSettingsPatch::default()
+    }
+}
+
+/// A new worktree on the thread's static branch name is named for the prompt as the repository's
+/// branch naming asks (OT plans f2995bf7, 01a2bf4f); `staticPrefix` never asks the model.
+#[tokio::test]
+async fn a_default_chat_branch_is_named_for_the_prompt() -> anyhow::Result<()> {
+    for mode in BranchNaming::ALL {
+        let w = World::new(true).await?;
+        let (branch, id8, asked) = named_thread(&w, naming(mode), "fix/Flaky Test", None).await?;
+        let expected = match mode {
+            BranchNaming::Generated => format!("chat/flaky-test-{id8}"),
+            BranchNaming::Semantic => format!("fix/flaky-test-{id8}"),
+            BranchNaming::Custom => "fix/flaky-test".to_owned(),
+            BranchNaming::StaticPrefix => format!("chat/{id8}"),
+        };
+        assert_eq!(branch, expected);
+        assert_eq!(asked.len(), usize::from(mode != BranchNaming::StaticPrefix));
+        assert_eq!(
+            asked
+                .iter()
+                .any(|system| system.ends_with("start with matt/")),
+            mode == BranchNaming::Custom,
+            "the instructions reach the model for custom names only"
+        );
+    }
+    Ok(())
+}
+
+/// A reply that is no name, or one git could not make beside the branches there are, leaves the
+/// static name.
+#[tokio::test]
+async fn an_unusable_branch_name_falls_back_to_the_static_one() -> anyhow::Result<()> {
+    for (mode, answer) in [
+        (BranchNaming::Semantic, "bugfix/flaky test"),
+        (BranchNaming::Semantic, "test/flaky"),
+        (BranchNaming::Custom, "  "),
+        (BranchNaming::Custom, "test/flaky"),
+        (BranchNaming::Custom, "feature"),
+    ] {
+        let w = World::new(true).await?;
+        // `test/...` cannot exist beside `test`, nor `feature` beside `feature/...`.
+        git(&w.primary, &["branch", "test"])?;
+        git(&w.primary, &["branch", "feature/old"])?;
+        let (branch, id8, asked) = named_thread(&w, naming(mode), answer, None).await?;
+        assert_eq!(branch, format!("chat/{id8}"), "{mode:?} {answer:?}");
+        assert_eq!(asked.len(), 1);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_custom_name_that_is_taken_is_numbered() -> anyhow::Result<()> {
+    let w = World::new(true).await?;
+    git(&w.primary, &["branch", "fix/flaky"])?;
+    let (branch, ..) = named_thread(&w, naming(BranchNaming::Custom), "fix/flaky", None).await?;
+    assert_eq!(branch, "fix/flaky-2");
+    Ok(())
+}
+
+/// A branch prefix the user set is a thread's too, generated or static.
+#[tokio::test]
+async fn a_set_branch_prefix_names_a_threads_branch() -> anyhow::Result<()> {
+    for (mode, prefix, expected) in [
+        (BranchNaming::Generated, "team", "team/flaky-test-{id}"),
+        (BranchNaming::StaticPrefix, "team", "team/{id}"),
+        (BranchNaming::Generated, "", "flaky-test-{id}"),
+        (BranchNaming::StaticPrefix, "", "chat-{id}"),
+    ] {
+        let w = World::new(true).await?;
+        let patch = WorktreeSettingsPatch {
+            branch_prefix: Patch::Set(prefix.to_owned()),
+            ..naming(mode)
+        };
+        let (branch, id8, _) = named_thread(&w, patch, "flaky test", None).await?;
+        assert_eq!(branch, expected.replace("{id}", &id8));
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_branch_the_user_typed_is_never_renamed() -> anyhow::Result<()> {
+    for mode in BranchNaming::ALL {
+        let w = World::new(true).await?;
+        let (branch, _, asked) =
+            named_thread(&w, naming(mode), "fix/other", Some("chat/mine")).await?;
+        assert_eq!(branch, "chat/mine");
+        assert!(asked.is_empty(), "{mode:?}");
+    }
     Ok(())
 }
 
@@ -1243,6 +1462,7 @@ fn set_request(first: RepositoryId, more: &[RepositoryId], branch: &str) -> Work
                 base: None,
             })
             .collect(),
+        prepared: None,
     }
 }
 
@@ -1914,11 +2134,13 @@ mod custom {
             runner,
             RepoWorktree {
                 repository: &repository,
+                defaults: &w.defaults(),
                 primary: &w.primary,
                 base: None,
                 branch: "chat/custom",
                 root: &w.root,
                 folder: "apex-custom",
+                prepared: None,
             },
             &CancellationToken::new(),
         )

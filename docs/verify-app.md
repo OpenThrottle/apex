@@ -19,6 +19,25 @@ Some of the scenarios (`cargo xtask verify-app list` prints all of them):
   script starts it): its card with Always allow in this repository, the scopes that row opens
   (`permissionrow:3`), the rule saved (`permissionkey:5`), the agent's second request answered by
   it, and the rule listed with Revoke in Settings › Permissions.
+- `branch-naming`: Settings › Worktrees' branch naming: the examples under each mode (`branchnaming:<generated|semantic|custom|staticPrefix>`),
+  a prefix (`branchprefix:<text>`) and the custom instructions (`branchinstructions:<text>`), then a thread started in a
+  new worktree (`worktreemenu`, `targetpick:1`) whose details show the `fix/` branch the scripted text model named.
+- `sparse-checkout`: Settings › Worktrees' Sparse checkout (`worktreesadvanced` opens the group, `sparsepatterns:<path>`
+  commits it, `startfromremote:<on|off>`): a path outside the repository refused, the fixture's own `.sparse-checkout`,
+  then a thread in a new worktree with only `src` in its Files view, and one made with a missing file: every file, and
+  the notice why.
+- `fast-clone`: Settings › Worktrees' Fast worktree clone turned on (`worktreesadvanced`, `fastclone:<on|off>`), a
+  thread in a new worktree made that way with every file in its Files view, then Settings › Storage counting the cache.
+- `prepare-worktree`: Settings › Worktrees' Prepare worktrees while you type turned on (`preparetyping:<on|off>`), a
+  first message typed for a new worktree and left for a moment, then sent (`sendtap`): its thread on the branch it would
+  have had without. The sandbox's otd log has `took over a prepared worktree`.
+- `auto-pull`: a repository three commits behind an upstream in the sandbox: its page before, Settings › Source control's
+  Automatically pull the default branch turned on (`autopull:<on|off>`), the page with the commits it got, then Pull now
+  (`pullnow`) after a file git does not know was put in the checkout, and the reason it was skipped.
+- `slim-worktree`: a thread in a new worktree that is then given an edit, `node_modules` and a tagged `target/`, and aged
+  five days in the sandbox's database, with cleanup after two days (`inactivedays:<n>`): Preview cleanup
+  (`cleanup:preview`) listing it as kept with what it would free, Clean up now (`cleanup:now`) with both rows, then the
+  thread's notice that packages must be installed again.
 - `mcp-skipped-notice`: a thread (`{mcpskipchat}` starts it) in a repository with five enabled MCP servers that
   cannot run: one collapsed "5 MCP servers were left out of this run" notice, opened (`mcpskipped`) to its two
   grouped lines with a link to each server's Agent setup.
@@ -77,6 +96,34 @@ Some of the scenarios (`cargo xtask verify-app list` prints all of them):
 - `default-access`: Settings › Permissions (`permissions`), a repository picked in its scope bar
   (`permissionscope:<n>`) and given Auto (`defaultaccess:<mode>`), then a new thread's (`newthread`) access
   popover (`accessmenu`) saying where the mode came from.
+- `thread-defaults`: Settings › Threads (`settingspage:17`) at All repositories, a project given a
+  default agent (`defaultagent:<id>`, `defaultmodel:<id>`, `defaulteffort:<id>`) and automatic resume,
+  its repository inheriting them, a new thread there starting on that agent, then a default agent this
+  computer does not have and the new thread's line saying it starts on the device's choice.
+- `agent-switches`: Settings › Agents (`settingspage:6`) at All repositories, Claude Code turned
+  off for a project (`settingsswitch:2`) and its repository following it, then a thread on that agent
+  saying why it cannot send, with Continue with another agent, and the model picker without it.
+- `project-settings`: a project's page with its Settings link (`projectsettings`), which opens the
+  scoped pages on it: the scope bar's popover (`scopepicker`, `scoperow:<n>`), a worktree switch
+  (`settingsswitch:<n>`), a default permission mode and draft pull requests set for the project, all
+  on its repository as "From project Verification fixture", its Issues page on the same scope, then
+  the project's Reset to defaults (`scopereset`).
+- `project-pin-archive`: a second project (`newproject:<name>`) pinned with ⇧⌘P (`pinkey`; `pinkey:<n>`
+  on the Projects list's nth row) in the Plans project filter (`projectfilter`, `poparrow:<n>` and
+  `poppick:<n>` in it), then first under Pinned in the Projects list, ⌘K, the Threads filter and
+  its Project sections; the fixture project's More actions (`moremenu`, `moreitem:<n>`) with Archive,
+  the dialog counting the schedule that keeps running (`archiveproject`), the lists without it, its
+  thread still open, the Archived tab (`projectstab:4`) and Unarchive (`unarchiveproject`).
+- `setting-layers`: the inheritance inspector of a scoped setting's layers button (`layers:<key>`, as
+  `layers:sourceControl.draft` or `layers:worktrees.deleteMerged`): draft pull requests set at All
+  repositories, a project and a repository with each value shown, the project's row picked
+  (`layersoverride:<n>`) moving the scope bar there, Reset all (`layersreset`, once to ask and once
+  to confirm), Escape (`layersescape`), then a worktree setting's and the default agent's.
+- `settings-environments`: the environment choice in front of the scope bar (`envpicker`,
+  `envrow:<n>`), with a linked machine (`studio`) and one nothing answers on (`attic`): `studio`'s own
+  repositories and a switch set there, then All environments with `attic` named as skipped, the
+  switch Mixed, its machines by value (`layers:<key>`), Apply to all (`applytoall:<n>`), and the
+  Threads and Worktrees pages.
 - `threads-list`: the Threads list, its icon toolbar and status-only rows.
 - `threads-find`: a thread on a branch of its own with a pull request (`{findchat}` starts it):
   the Threads filter (`threadfiltertype:<text>`) finding it by part of its branch, by `#42`, by the
@@ -100,6 +147,9 @@ Some of the scenarios (`cargo xtask verify-app list` prints all of them):
   line for this computer, each agent CLI and each linked machine. Both daemons see only a stub CLI.
 - `host-notice`: a low-disk notice (the sandbox's `host.noticeThresholds` set to 100% free): its toast with
   Reclaim and Open Storage, then Settings › Storage.
+- `retention`: a thread that names two recordings, one 40 days old (`{recordingchat}` starts it), then Settings › Storage
+  with recordings kept 30 days (`keeprecordings:<days|off>`) and logs 2 (`keeplogs:<days>`), each asking first with what
+  it deletes (`keepconfirm`), and the thread saying the old recording was removed.
 - `storage-reclaim`: Settings › Storage (`settingspage:20`): the sizes (`shot:storage`), then Reclaim pressed (`reclaimstorage`) and its toast.
 - `devices-settings`: Settings › Devices (`settingspage:10`) on the sandbox's made-up devices (`otd --devices fake`):
   each kind ready, Agents can use devices turned on (`agentsusedevices`), then the daemon back (`daemon:stop`,

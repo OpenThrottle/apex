@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT title_style FROM projects WHERE id = ?1",
+  "describe": {
+    "columns": [
+      {
+        "name": "title_style",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "projects",
+            "name": "title_style"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "daec3bcaa5034f6d49250b93272ee72e8e941ea131c2eacdd9aa88e4759401b0"
+}

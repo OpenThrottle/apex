@@ -1,4 +1,4 @@
-//! The Projects list's model: three tabs with counts, a text filter, a group and a sort choice,
+//! The Projects list's model: four tabs with counts, a text filter, a group and a sort choice,
 //! and per-row labels, so neither UI derives anything (OT plan 47fc0e58).
 //!
 //! The list holds only what the user picked ([`ProjectsList`]); the rows are built from the
@@ -14,7 +14,7 @@ use crate::common::{OFFLINE_REASON, Tone, count_of};
 use crate::remote::owner_of;
 use crate::scheduled::relative_time;
 
-/// One of the list's three tabs.
+/// One of the list's four tabs. Archived projects are only in [`Self::Archived`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum ProjectsTab {
     #[default]
@@ -23,11 +23,18 @@ pub enum ProjectsTab {
     WithOpenPlans,
     /// Projects with no linked repository.
     NeedsSetup,
+    /// Archived ones only: a project's page brings it back.
+    Archived,
 }
 
 impl ProjectsTab {
     /// The tabs in the order they are drawn.
-    pub const ALL: [Self; 3] = [Self::All, Self::WithOpenPlans, Self::NeedsSetup];
+    pub const ALL: [Self; 4] = [
+        Self::All,
+        Self::WithOpenPlans,
+        Self::NeedsSetup,
+        Self::Archived,
+    ];
 
     #[must_use]
     pub const fn label(self) -> &'static str {
@@ -35,31 +42,37 @@ impl ProjectsTab {
             Self::All => "All",
             Self::WithOpenPlans => "With open plans",
             Self::NeedsSetup => "Needs setup",
+            Self::Archived => "Archived",
         }
     }
 
     #[must_use]
     pub const fn tone(self) -> Tone {
         match self {
-            Self::All => Tone::Neutral,
+            Self::All | Self::Archived => Tone::Neutral,
             Self::WithOpenPlans => Tone::Active,
             Self::NeedsSetup => Tone::Warning,
         }
     }
 
     pub(crate) fn matches(self, summary: &ProjectSummary) -> bool {
+        let archived = summary.project.archived_at.is_some();
         match self {
-            Self::All => true,
-            Self::WithOpenPlans => summary.activity.open > 0,
-            Self::NeedsSetup => summary.repository_ids.is_empty(),
+            Self::All => !archived,
+            Self::WithOpenPlans => !archived && summary.activity.open > 0,
+            Self::NeedsSetup => !archived && summary.repository_ids.is_empty(),
+            Self::Archived => archived,
         }
     }
 }
 
+/// The keys that pin or unpin the highlighted project, in the list or in a picker.
+pub(crate) const PIN_PROJECT_KEYS: &str = "\u{21e7}\u{2318}P";
+
 /// "N need setup" for the sidebar's Projects row while any project has no repository: the
 /// rule the Needs setup tab lists by. `None` when there are none.
 #[must_use]
-pub(crate) fn needs_setup_note(projects: &[ProjectSummary]) -> Option<String> {
+pub(crate) fn needs_setup_note(projects: &[&ProjectSummary]) -> Option<String> {
     let n = projects
         .iter()
         .filter(|p| ProjectsTab::NeedsSetup.matches(p))
@@ -221,6 +234,9 @@ pub struct ProjectRowView {
     pub plan_count: u32,
     /// The project has no linked repository.
     pub needs_setup: bool,
+    pub pinned: bool,
+    /// "Archived", the pill on an archived row.
+    pub archived_label: Option<String>,
     /// The open-work column; `None` when nothing is open.
     pub open_work: Option<ProjectOpenWorkView>,
     /// The first repository's name, "apex +2" when more are linked; `None` with none.
@@ -286,6 +302,7 @@ pub struct ProjectsView {
 /// Where a project sits when grouped.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum GroupKey {
+    Pinned,
     Setup,
     Owner(String),
     Local,
@@ -301,7 +318,15 @@ impl Entry<'_> {
         self.summary.repository_ids.is_empty()
     }
 
+    /// Pinned, among the projects that are not archived.
+    fn pinned(&self) -> bool {
+        self.summary.project.pinned_at.is_some() && self.summary.project.archived_at.is_none()
+    }
+
     fn group(&self) -> GroupKey {
+        if self.pinned() {
+            return GroupKey::Pinned;
+        }
         if self.needs_setup() {
             return GroupKey::Setup;
         }
@@ -316,6 +341,7 @@ impl Entry<'_> {
 
     fn group_label(&self) -> String {
         match self.group() {
+            GroupKey::Pinned => crate::project_picker::PINNED_GROUP.to_owned(),
             GroupKey::Setup => "Needs setup".to_owned(),
             GroupKey::Local => "Local".to_owned(),
             GroupKey::Owner(_) => self
@@ -377,6 +403,8 @@ impl Entry<'_> {
             plans_label: plans_label.clone(),
             plan_count: summary.plan_count,
             needs_setup: self.needs_setup(),
+            pinned: self.pinned(),
+            archived_label: summary.project.archived_at.map(|_| "Archived".to_owned()),
             repository_label: self.repositories.first().map(|r| {
                 if n > 1 {
                     format!("{} +{}", r.name, n - 1)
@@ -404,7 +432,7 @@ fn open_work_of(summary: &ProjectSummary) -> Option<ProjectOpenWorkView> {
 
 fn entries<'a>(catalog: &'a Catalog) -> Vec<Entry<'a>> {
     catalog
-        .projects()
+        .all_projects()
         .iter()
         .map(|summary| Entry {
             summary,
@@ -438,15 +466,25 @@ fn groups(catalog: &Catalog, list: &ProjectsList, now: i64) -> Vec<ProjectGroupV
         return Vec::new();
     }
     if list.group_by == ProjectsGroupBy::None {
-        let rows: Vec<ProjectRowView> = shown.iter().map(|e| e.row(now)).collect();
-        return vec![ProjectGroupView {
-            label: "Projects".to_owned(),
-            show_header: false,
+        // The pinned ones still lead, and then both parts say what they are.
+        let (pinned, rest): (Vec<&Entry<'_>>, Vec<&Entry<'_>>) =
+            shown.iter().partition(|e| e.pinned());
+        let show_header = !pinned.is_empty();
+        return [
+            (crate::project_picker::PINNED_GROUP, pinned),
+            ("Projects", rest),
+        ]
+        .into_iter()
+        .filter(|(_, members)| !members.is_empty())
+        .map(|(label, members)| ProjectGroupView {
+            label: label.to_owned(),
+            show_header,
             tone: Tone::Neutral,
-            count: rows.len() as u32,
+            count: members.len() as u32,
             note: None,
-            rows,
-        }];
+            rows: members.into_iter().map(|e| e.row(now)).collect(),
+        })
+        .collect();
     }
     let mut keys: Vec<GroupKey> = shown.iter().map(Entry::group).collect();
     keys.sort();
@@ -496,13 +534,17 @@ pub(crate) fn list_view(
         .map(|tab| ProjectsTabView {
             tab,
             label: tab.label().to_owned(),
-            count: catalog.projects().iter().filter(|p| tab.matches(p)).count() as u32,
+            count: catalog
+                .all_projects()
+                .iter()
+                .filter(|p| tab.matches(p))
+                .count() as u32,
             tone: tab.tone(),
             selected: tab == list.tab,
         })
         .collect();
     let empty_message = rows.is_empty().then(|| {
-        if catalog.projects().is_empty() {
+        if catalog.all_projects().is_empty() {
             if catalog.is_stale() {
                 "Loading projects\u{2026}".to_owned()
             } else {
@@ -512,6 +554,10 @@ pub(crate) fn list_view(
             format!("No projects match \u{201c}{}\u{201d}.", list.filter.trim())
         } else if list.tab == ProjectsTab::NeedsSetup {
             "Every project has a repository.".to_owned()
+        } else if list.tab == ProjectsTab::Archived {
+            "No archived projects.".to_owned()
+        } else if catalog.projects().is_empty() {
+            "Every project is archived.".to_owned()
         } else {
             "No project has open plans.".to_owned()
         }
@@ -546,12 +592,19 @@ pub(crate) fn list_view(
                 selected: s == list.sort,
             })
             .collect(),
-        key_hints: vec![
+        key_hints: [
             ProjectKeyHintView::new("J K", "move"),
             ProjectKeyHintView::new("\u{21b5}", "open"),
             ProjectKeyHintView::new("N", "new project"),
             ProjectKeyHintView::new("/", "filter"),
-        ],
+        ]
+        .into_iter()
+        // An archived project is in no list a pin could move it up in.
+        .chain(
+            (list.tab != ProjectsTab::Archived)
+                .then(|| ProjectKeyHintView::new(PIN_PROJECT_KEYS, "pin")),
+        )
+        .collect(),
         can_create: online,
         create_disabled_reason: (!online).then(|| OFFLINE_REASON.to_owned()),
         empty_message,
@@ -603,6 +656,8 @@ mod tests {
                 commit_instructions: None,
                 created_at: UnixMillis(1),
                 updated_at: UnixMillis(5),
+                pinned_at: None,
+                archived_at: None,
             },
             repository_ids: repositories.iter().map(|r| r.id).collect(),
             plan_count: plans,
@@ -638,6 +693,21 @@ mod tests {
             repositories: vec![apex, web, tool, scratch],
         });
         catalog
+    }
+
+    fn mark(
+        catalog: &mut Catalog,
+        name: &str,
+        change: impl FnOnce(&mut ot_client::domain::Project),
+    ) {
+        let mut summary = catalog
+            .all_projects()
+            .iter()
+            .find(|p| p.project.name == name)
+            .expect("project")
+            .clone();
+        change(&mut summary.project);
+        catalog.put_project(summary);
     }
 
     fn names(view: &ProjectsView) -> Vec<&str> {
@@ -698,6 +768,52 @@ mod tests {
     }
 
     #[test]
+    fn a_pinned_project_leads_however_the_list_is_grouped() {
+        let mut catalog = fixture();
+        mark(&mut catalog, "Tooling", |p| {
+            p.pinned_at = Some(UnixMillis(9));
+        });
+        let view = list_view(&catalog, &ProjectsList::default(), true, 0);
+        assert_eq!(names(&view), ["Tooling", "Fresh", "Apex", "Site", "Notes"]);
+        assert_eq!(view.groups[0].label, "Pinned");
+        assert!(view.rows[0].pinned);
+        let mut list = ProjectsList::default();
+        list.update(ProjectsInput::SetGroupBy {
+            group_by: ProjectsGroupBy::None,
+        });
+        let flat = list_view(&catalog, &list, true, 0);
+        assert_eq!(names(&flat), ["Tooling", "Apex", "Fresh", "Notes", "Site"]);
+        assert!(flat.groups.iter().all(|g| g.show_header));
+    }
+
+    #[test]
+    fn an_archived_project_is_only_in_its_own_tab_and_comes_back_pinned() {
+        let mut catalog = fixture();
+        mark(&mut catalog, "Fresh", |p| {
+            p.pinned_at = Some(UnixMillis(8));
+            p.archived_at = Some(UnixMillis(9));
+        });
+        let mut list = ProjectsList::default();
+        let view = list_view(&catalog, &list, true, 0);
+        assert!(!names(&view).contains(&"Fresh"));
+        assert_eq!(
+            view.tabs.iter().map(|t| t.count).collect::<Vec<_>>(),
+            [4, 2, 0, 1]
+        );
+        assert_eq!(needs_setup_note(&catalog.projects()), None);
+        list.update(ProjectsInput::SetTab {
+            tab: ProjectsTab::Archived,
+        });
+        let archived = list_view(&catalog, &list, true, 0);
+        assert_eq!(names(&archived), ["Fresh"]);
+        assert_eq!(archived.rows[0].archived_label.as_deref(), Some("Archived"));
+        assert!(!archived.rows[0].pinned);
+        mark(&mut catalog, "Fresh", |p| p.archived_at = None);
+        let back = list_view(&catalog, &ProjectsList::default(), true, 0);
+        assert_eq!(names(&back)[0], "Fresh");
+    }
+
+    #[test]
     fn tabs_count_every_project_whatever_the_filter() {
         let mut list = ProjectsList::default();
         list.update(ProjectsInput::SetFilter {
@@ -711,7 +827,12 @@ mod tests {
             .collect();
         assert_eq!(
             counts,
-            [("All", 5), ("With open plans", 2), ("Needs setup", 1)]
+            [
+                ("All", 5),
+                ("With open plans", 2),
+                ("Needs setup", 1),
+                ("Archived", 0)
+            ]
         );
         assert!(view.tabs[0].selected);
     }

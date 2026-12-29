@@ -114,6 +114,7 @@ async fn fixture_with(forge: FakeForge) -> anyhow::Result<Fixture> {
     let registry = Arc::new(ForgeRegistry::fake_with(store.clone(), forge.clone()));
     let mut config = ReaperConfig::new(ot_store::domain::WorktreeSettings::default());
     config.unreferenced_grace = std::time::Duration::ZERO;
+    config.worktree_caches = Some(root.path().join("caches"));
     let reaper = Reaper::new(store.clone(), registry, config);
     Ok(Fixture {
         _root: root,
@@ -165,7 +166,7 @@ impl Fixture {
         Ok(self
             .reaper
             .reap(
-                Some(self.repository.id),
+                SettingsScope::Repository(self.repository.id),
                 mode,
                 now,
                 &CancellationToken::new(),
@@ -548,7 +549,7 @@ async fn force_remove(
     fx: &Fixture,
     id: ot_store::domain::CheckoutId,
 ) -> anyhow::Result<WorktreeCleanupEntry> {
-    Ok(fx
+    let entries = fx
         .reaper
         .remove_checkout(
             id,
@@ -557,7 +558,8 @@ async fn force_remove(
             UnixMillis::now(),
             &CancellationToken::new(),
         )
-        .await?)
+        .await?;
+    Ok(only(&entries)?.clone())
 }
 
 #[tokio::test]
@@ -728,30 +730,7 @@ async fn a_scheduled_commands_worktree_is_left_to_its_schedule() -> anyhow::Resu
     let fx = fixture().await?;
     fx.settings(on(true, false, None)).await?;
     let wt = fx.worktree("command", true).await?;
-    let new = serde_json::from_value(serde_json::json!({
-        "name": "Build",
-        "action": {"kind": "command", "command": "make"},
-        "workspace": {
-            "kind": "checkout", "repositoryId": fx.repository.id, "checkoutId": wt.id,
-        },
-        "spec": {"kind": "interval", "every": 30, "unit": "minutes"},
-        "timezone": "UTC",
-        "enabled": true,
-    }))?;
-    let now = UnixMillis::now();
-    let schedule = fx.store.create_schedule(new, now).await?;
-    let trigger = ot_store::domain::ScheduleRunTrigger::RunNow;
-    let run = fx
-        .store
-        .fire_command(
-            schedule.id,
-            ot_api::domain::ScheduleRunId::new_v7(),
-            trigger,
-            now,
-            now,
-        )
-        .await?
-        .run;
+    let run = command_in(&fx, &wt).await?;
     assert!(
         fx.apply_at(30 * DAY).await?.is_empty(),
         "no chat or plan run uses it, but a command does"
@@ -766,14 +745,43 @@ async fn a_scheduled_commands_worktree_is_left_to_its_schedule() -> anyhow::Resu
         "{}",
         entry.reason
     );
+    end_command(&fx, run).await?;
+    let entries = fx.apply_at(30 * DAY).await?;
+    assert_eq!(only(&entries)?.action, CleanupAction::Removed);
+    Ok(())
+}
+
+/// A scheduled command run in `wt` that has not settled.
+async fn command_in(fx: &Fixture, wt: &Checkout) -> anyhow::Result<ot_api::domain::ScheduleRunId> {
+    let new = serde_json::from_value(serde_json::json!({
+        "name": "Build",
+        "action": {"kind": "command", "command": "make"},
+        "workspace": {
+            "kind": "checkout", "repositoryId": fx.repository.id, "checkoutId": wt.id,
+        },
+        "spec": {"kind": "interval", "every": 30, "unit": "minutes"},
+        "timezone": "UTC",
+        "enabled": true,
+    }))?;
+    let now = UnixMillis::now();
+    let schedule = fx.store.create_schedule(new, now).await?;
+    let run = ot_api::domain::ScheduleRunId::new_v7();
+    let trigger = ot_store::domain::ScheduleRunTrigger::RunNow;
+    fx.store
+        .fire_command(schedule.id, run, trigger, now, now)
+        .await?;
+    Ok(run)
+}
+
+async fn end_command(fx: &Fixture, run: ot_api::domain::ScheduleRunId) -> anyhow::Result<()> {
     let end = ot_store::CommandEnd {
         status: ot_store::domain::ScheduleRunStatus::Completed,
         exit_code: Some(0),
         outcome: None,
     };
-    fx.store.settle_command_run(run.id, &end, now).await?;
-    let entries = fx.apply_at(30 * DAY).await?;
-    assert_eq!(only(&entries)?.action, CleanupAction::Removed);
+    fx.store
+        .settle_command_run(run, &end, UnixMillis::now())
+        .await?;
     Ok(())
 }
 
@@ -1040,6 +1048,51 @@ async fn repository_settings_override_the_global_ones() -> anyhow::Result<()> {
     Ok(())
 }
 
+#[tokio::test]
+async fn a_projects_policy_and_scope_reach_its_repository() -> anyhow::Result<()> {
+    let fx = fixture().await?;
+    let wt = fx.worktree("followed", true).await?;
+    let project = |name: &str| {
+        fx.store.create_project(ot_store::domain::NewProject {
+            name: name.to_owned(),
+            ..Default::default()
+        })
+    };
+    let (first, second) = (
+        project("a").await?.project.id,
+        project("b").await?.project.id,
+    );
+    for id in [first, second] {
+        fx.store.link_repository(id, fx.repository.id).await?;
+    }
+    fx.store
+        .set_worktree_settings(SettingsScope::Project(first), on(false, false, Some(1)))
+        .await?;
+    let reap = async |project| {
+        fx.reaper
+            .reap(
+                SettingsScope::Project(project),
+                ReapMode::Apply,
+                UnixMillis::now().plus_millis(2 * DAY),
+                &CancellationToken::new(),
+            )
+            .await
+    };
+    // The repository follows the first project, so the second one's scope does not hold it.
+    assert!(reap(second).await?.is_empty());
+    let entries = reap(first).await?;
+    assert_eq!(only(&entries)?.checkout_id, wt.id);
+    assert!(!Path::new(&wt.path).exists());
+
+    // The log filters by repositories: that one's, or none.
+    let none = fx.store.worktree_decisions(Some(&[]), None, 50).await?;
+    assert!(none.is_empty());
+    let own = [fx.repository.id];
+    let events = fx.store.worktree_decisions(Some(&own), None, 50).await?;
+    assert_eq!(events.len(), 1);
+    Ok(())
+}
+
 /// Two repositories' worktrees in one thread folder on one branch, listed on a chat's targets
 /// (OT plan a2a61f62, decision 8).
 struct Thread {
@@ -1166,7 +1219,7 @@ async fn a_dirty_worktree_keeps_the_whole_thread_and_is_reported_once() -> anyho
     let entries = fx
         .reaper
         .reap(
-            None,
+            SettingsScope::Global,
             ReapMode::Apply,
             UnixMillis::now().plus_millis(2 * DAY),
             &CancellationToken::new(),
@@ -1196,7 +1249,7 @@ async fn a_clean_thread_is_removed_together_with_its_folder() -> anyhow::Result<
     let entries = fx
         .reaper
         .reap(
-            None,
+            SettingsScope::Global,
             ReapMode::Apply,
             UnixMillis::now().plus_millis(2 * DAY),
             &CancellationToken::new(),
@@ -1236,7 +1289,7 @@ async fn a_thread_member_goes_only_when_its_own_repositorys_policy_picks_it() ->
     let entries = fx
         .reaper
         .reap(
-            None,
+            SettingsScope::Global,
             ReapMode::Apply,
             UnixMillis::now().plus_millis(2 * DAY),
             &CancellationToken::new(),
@@ -1264,7 +1317,7 @@ async fn a_thread_member_goes_only_when_its_own_repositorys_policy_picks_it() ->
     let entries = fx
         .reaper
         .reap(
-            None,
+            SettingsScope::Global,
             ReapMode::Apply,
             UnixMillis::now().plus_millis(2 * DAY),
             &CancellationToken::new(),
@@ -1519,5 +1572,403 @@ async fn a_worktree_a_policy_removes_needs_no_separate_target_entry() -> anyhow:
     let entry = only(&entries)?;
     assert_eq!(entry.action, CleanupAction::Removed);
     assert!(!Path::new(&wt.path).exists());
+    Ok(())
+}
+
+/// Cleanup removes the clone cache of a repository that is gone, and one nothing used for a month;
+/// a preview, or a pass over one repository, leaves both.
+#[tokio::test]
+async fn unused_clone_caches_are_removed() -> anyhow::Result<()> {
+    let fx = fixture().await?;
+    let caches = fx._root.path().join("caches");
+    let own = caches.join(fx.repository.id.to_string());
+    let gone = caches.join("00000000-0000-7000-8000-000000000001");
+    for cache in [&own, &gone] {
+        std::fs::create_dir_all(cache.join("tree"))?;
+        std::fs::write(cache.join("state.json"), "{}")?;
+    }
+    let now = UnixMillis::now();
+    let month = now.plus_millis(31 * 24 * 60 * 60 * 1000);
+    let cancel = CancellationToken::new();
+    let one = SettingsScope::Repository(fx.repository.id);
+    for (scope, mode) in [
+        (SettingsScope::Global, ReapMode::Preview),
+        (one, ReapMode::Apply),
+    ] {
+        fx.reaper.reap(scope, mode, month, &cancel).await?;
+        assert!(own.is_dir() && gone.is_dir());
+    }
+    let all = SettingsScope::Global;
+    fx.reaper.reap(all, ReapMode::Apply, now, &cancel).await?;
+    assert!(own.is_dir() && !gone.exists());
+    fx.reaper.reap(all, ReapMode::Apply, month, &cancel).await?;
+    assert!(!own.exists() && caches.is_dir());
+    Ok(())
+}
+
+// ----- slimming a worktree kept for its local changes (plan 01a2bf4f, decision 14) -----
+
+const TAG: &str = "Signature: 8a477f597d28d172789f06886806bc55\n# a cache";
+
+/// A file of `megabytes` that takes no disk space, in a new folder.
+fn heavy(file: &Path, megabytes: u64) -> anyhow::Result<()> {
+    std::fs::create_dir_all(file.parent().unwrap_or(file))?;
+    std::fs::File::create(file)?.set_len(megabytes << 20)?;
+    Ok(())
+}
+
+fn tagged(dir: &Path) -> anyhow::Result<()> {
+    heavy(&dir.join("debug/app"), 1)?;
+    std::fs::write(dir.join("CACHEDIR.TAG"), TAG)?;
+    Ok(())
+}
+
+/// A worktree with an edit to a tracked file, an untracked one, an ignored `.env`, packages at two
+/// depths and a tagged build folder.
+async fn edited(fx: &Fixture, name: &str) -> anyhow::Result<Checkout> {
+    let wt = fx.worktree(name, true).await?;
+    fill(Path::new(&wt.path))?;
+    Ok(wt)
+}
+
+fn fill(dir: &Path) -> anyhow::Result<()> {
+    std::fs::write(dir.join(".gitignore"), "node_modules\n/target\n.env\n")?;
+    std::fs::write(dir.join("code.rs"), "fn main() {}")?;
+    git(dir, &["add", "."])?;
+    commit(dir, "feat: code")?;
+    std::fs::write(dir.join("code.rs"), "fn main() { edited() }")?;
+    std::fs::write(dir.join("notes.txt"), "untracked")?;
+    std::fs::write(dir.join(".env"), "TOKEN=1")?;
+    heavy(&dir.join("node_modules/a/index.js"), 60)?;
+    heavy(&dir.join("packages/web/node_modules/b/index.js"), 70)?;
+    tagged(&dir.join("target"))
+}
+
+fn slimmed(entries: &[WorktreeCleanupEntry]) -> anyhow::Result<&WorktreeCleanupEntry> {
+    let [refused, freed] = entries else {
+        anyhow::bail!("expected a refusal and what was freed, got {entries:?}");
+    };
+    assert_eq!(refused.action, CleanupAction::Refused);
+    assert!(refused.reason.contains("uncommitted"), "{}", refused.reason);
+    assert_eq!(refused.checkout_id, freed.checkout_id);
+    assert_eq!(refused.policy, freed.policy);
+    Ok(freed)
+}
+
+fn freed_paths(entry: &WorktreeCleanupEntry) -> Vec<&str> {
+    entry.freed.iter().map(|f| f.path.as_str()).collect()
+}
+
+async fn slimming() -> anyhow::Result<Fixture> {
+    let fx = fixture().await?;
+    fx.settings(on(false, false, Some(1))).await?;
+    Ok(fx)
+}
+
+#[tokio::test]
+async fn a_kept_worktree_loses_its_packages_and_caches_and_keeps_the_rest() -> anyhow::Result<()> {
+    let fx = slimming().await?;
+    let wt = edited(&fx, "edited").await?;
+    let dir = Path::new(&wt.path);
+
+    let entries = fx.apply_at(2 * DAY).await?;
+    let freed = slimmed(&entries)?;
+    assert_eq!(freed.action, CleanupAction::Freed);
+    assert_eq!(
+        freed_paths(freed),
+        ["node_modules", "packages/web/node_modules", "target"]
+    );
+    assert_eq!(freed.freed[0].bytes, 60 << 20);
+    assert!(
+        freed.reason.contains("node_modules (60.0 MB)"),
+        "{}",
+        freed.reason
+    );
+    for gone in ["node_modules", "packages/web/node_modules", "target"] {
+        assert!(!dir.join(gone).exists(), "{gone}");
+    }
+    assert_eq!(
+        std::fs::read_to_string(dir.join("code.rs"))?,
+        "fn main() { edited() }"
+    );
+    assert_eq!(std::fs::read_to_string(dir.join("notes.txt"))?, "untracked");
+    assert_eq!(std::fs::read_to_string(dir.join(".env"))?, "TOKEN=1");
+    assert!(fx.registered(&wt).await?);
+    assert_eq!(fx.kinds().await?, ["worktree.refused", "worktree.freed"]);
+
+    // Nothing is left to free: the next pass only refuses, and does not write that again.
+    assert_eq!(
+        only(&fx.apply_at(2 * DAY).await?)?.action,
+        CleanupAction::Refused
+    );
+    assert_eq!(fx.kinds().await?, ["worktree.refused", "worktree.freed"]);
+
+    // Installed again and freed again: the same folder and size, and still recorded.
+    heavy(&dir.join("node_modules/a/index.js"), 60)?;
+    slimmed(&fx.apply_at(2 * DAY).await?)?;
+    heavy(&dir.join("node_modules/a/index.js"), 60)?;
+    slimmed(&fx.apply_at(2 * DAY).await?)?;
+    assert_eq!(fx.kinds().await?.len(), 4);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_folder_that_cannot_be_made_again_is_kept() -> anyhow::Result<()> {
+    let fx = slimming().await?;
+    let wt = fx.worktree("careful", true).await?;
+    let dir = Path::new(&wt.path);
+    std::fs::write(
+        dir.join(".gitignore"),
+        "/contents/node_modules/*\n/tracked/node_modules\n\
+         /repo/node_modules\n/bare/node_modules\n/link/node_modules\n/small/node_modules\n\
+         /untagged\n/linked-tag\n/negated/*\n!/negated/node_modules\n",
+    )?;
+    let big = |name: &str| heavy(&dir.join(name).join("node_modules/x/big"), 60);
+    // Not ignored at all, only its contents ignored, and ignored but taken back.
+    for name in [
+        "plain", "contents", "negated", "tracked", "repo", "bare", "small",
+    ] {
+        big(name)?;
+    }
+    std::fs::write(dir.join("tracked/node_modules/x/patch.js"), "patched")?;
+    git(dir, &["add", "-f", "tracked/node_modules/x/patch.js"])?;
+    // A repository of its own, a bare one.
+    git(&dir.join("repo/node_modules/x"), &["init"])?;
+    git(
+        &dir.join("bare/node_modules/x"),
+        &["init", "--bare", "lib.git"],
+    )?;
+    // Hard links to a store: deleting them frees nothing.
+    std::fs::remove_file(dir.join("small/node_modules/x/big"))?;
+    let store = fx.worktrees.join("store");
+    heavy(&store.join("big"), 60)?;
+    std::fs::hard_link(store.join("big"), dir.join("small/node_modules/x/big"))?;
+    // Ignored folders whose tag is not one.
+    heavy(&dir.join("untagged/app"), 60)?;
+    std::fs::write(
+        dir.join("untagged/CACHEDIR.TAG"),
+        "Signature: something else",
+    )?;
+    heavy(&dir.join("linked-tag/app"), 60)?;
+    #[cfg(unix)]
+    {
+        std::fs::write(store.join("tag"), TAG)?;
+        std::os::unix::fs::symlink(store.join("tag"), dir.join("linked-tag/CACHEDIR.TAG"))?;
+        std::fs::create_dir_all(dir.join("link"))?;
+        std::os::unix::fs::symlink(&store, dir.join("link/node_modules"))?;
+    }
+
+    let entries = fx.apply_at(2 * DAY).await?;
+    assert_eq!(only(&entries)?.action, CleanupAction::Refused);
+    for name in [
+        "plain", "contents", "negated", "tracked", "repo", "bare", "small",
+    ] {
+        assert!(dir.join(name).join("node_modules/x").is_dir(), "{name}");
+    }
+    assert!(dir.join("untagged/app").exists() && dir.join("linked-tag/app").exists());
+    assert!(store.join("big").exists());
+    #[cfg(unix)]
+    assert!(dir.join("link/node_modules").is_symlink());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_tracked_file_under_another_case_of_the_name_keeps_the_folder() -> anyhow::Result<()> {
+    let fx = slimming().await?;
+    let wt = fx.worktree("case", true).await?;
+    let dir = Path::new(&wt.path);
+    std::fs::write(dir.join(".gitignore"), "/target\n")?;
+    tagged(&dir.join("target"))?;
+    // As a checkout on a case-insensitive disk has it: `Target/keep` in the index.
+    let blob = git(dir, &["hash-object", "-w", ".gitignore"])?;
+    git(
+        dir,
+        &[
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            &format!("100644,{blob},Target/keep"),
+        ],
+    )?;
+    assert_eq!(
+        only(&fx.apply_at(2 * DAY).await?)?.action,
+        CleanupAction::Refused
+    );
+    assert!(has_target(&wt));
+    Ok(())
+}
+
+#[tokio::test]
+async fn links_that_are_all_inside_the_folder_count_once() -> anyhow::Result<()> {
+    let fx = slimming().await?;
+    let wt = fx.worktree("links", true).await?;
+    let dir = Path::new(&wt.path);
+    std::fs::write(dir.join(".gitignore"), "node_modules\n")?;
+    heavy(&dir.join("node_modules/a/big"), 60)?;
+    std::fs::hard_link(
+        dir.join("node_modules/a/big"),
+        dir.join("node_modules/again"),
+    )?;
+    let entries = fx.apply_at(2 * DAY).await?;
+    assert_eq!(slimmed(&entries)?.freed[0].bytes, 60 << 20);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_worktree_in_use_or_that_no_policy_picked_is_not_slimmed() -> anyhow::Result<()> {
+    let fx = slimming().await?;
+    let untouched = |wt: &Checkout| {
+        let dir = Path::new(&wt.path);
+        dir.join("node_modules/a/index.js").exists() && has_target(wt)
+    };
+    // Too recent for the policy.
+    let wt = edited(&fx, "used").await?;
+    assert!(fx.apply_at(HOUR).await?.is_empty());
+    assert!(untouched(&wt));
+
+    // An unsettled run, then a queued turn.
+    let (_, run_id) = fx.run_in(&wt).await?;
+    assert_eq!(
+        only(&fx.apply_at(2 * DAY).await?)?.action,
+        CleanupAction::Refused
+    );
+    assert!(untouched(&wt));
+    fx.store
+        .settle_run(run_id, RunStatus::Failed, None, None, None, None)
+        .await?;
+    let chat = fx.chat_on(&wt).await?;
+    let turn = queued(&fx, chat, &wt).await?;
+    assert_eq!(
+        only(&fx.apply_at(2 * DAY).await?)?.action,
+        CleanupAction::Refused
+    );
+    assert!(untouched(&wt));
+
+    // A scheduled command, in a worktree that is dirty too.
+    let commanded = edited(&fx, "commanded").await?;
+    let command = command_in(&fx, &commanded).await?;
+    fx.apply_at(2 * DAY).await?;
+    assert!(untouched(&commanded));
+    end_command(&fx, command).await?;
+
+    // Made by hand: no policy looks at it.
+    let by_hand = fx.worktree("by-hand", false).await?;
+    fill(Path::new(&by_hand.path))?;
+    fx.store.start_chat_turn(turn).await?;
+    fx.store
+        .finish_chat_turn(turn, ot_store::domain::TurnStatus::Completed, None, None)
+        .await?;
+    // Idle again, its thread does not hold it any more than it holds a clean one.
+    let entries = fx.apply_at(2 * DAY).await?;
+    assert!(
+        entries
+            .iter()
+            .any(|e| e.checkout_id == wt.id && !e.freed.is_empty())
+    );
+    assert!(!untouched(&wt) && !untouched(&commanded) && untouched(&by_hand));
+    Ok(())
+}
+
+async fn queued(
+    fx: &Fixture,
+    chat: ot_store::domain::ChatId,
+    wt: &Checkout,
+) -> anyhow::Result<ot_store::domain::ChatTurnId> {
+    Ok(fx
+        .store
+        .append_turn(NewChatTurn {
+            chat_id: chat,
+            prompt: "go".to_owned(),
+            model: None,
+            effort: None,
+            access: ChatAccess::default(),
+            targets: vec![wt.id],
+            enqueue: false,
+            subject: None,
+            attachments: Vec::new(),
+        })
+        .await?
+        .id)
+}
+
+#[tokio::test]
+async fn preview_and_dry_run_list_what_would_be_freed_and_delete_nothing() -> anyhow::Result<()> {
+    let fx = slimming().await?;
+    let wt = edited(&fx, "rehearsed").await?;
+    let whole = |wt: &Checkout| {
+        Path::new(&wt.path).join("node_modules/a/index.js").exists() && has_target(wt)
+    };
+    let at = UnixMillis::now().plus_millis(2 * DAY);
+    let entries = fx.reap(ReapMode::Preview, at).await?;
+    let would = slimmed(&entries)?;
+    assert_eq!(would.action, CleanupAction::WouldFree);
+    assert_eq!(would.freed.len(), 3);
+    assert!(
+        would.reason.contains("packages/web/node_modules (70.0 MB)"),
+        "{}",
+        would.reason
+    );
+    assert!(whole(&wt) && fx.kinds().await?.is_empty());
+
+    fx.settings(WorktreeSettingsPatch {
+        dry_run: Patch::Set(true),
+        ..WorktreeSettingsPatch::default()
+    })
+    .await?;
+    // Two hourly passes: the same pair of decisions is written once.
+    for _ in 0..2 {
+        let entries = fx.reap(ReapMode::Apply, at).await?;
+        assert_eq!(slimmed(&entries)?.action, CleanupAction::WouldFree);
+    }
+    assert!(whole(&wt));
+    assert_eq!(
+        fx.kinds().await?,
+        ["worktree.refused", "worktree.wouldFree"]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_thread_is_told_to_install_packages_again() -> anyhow::Result<()> {
+    let fx = slimming().await?;
+    let t = thread(&fx).await?;
+    // Only one of the thread's two worktrees has changes: they are kept, and slimmed, together.
+    fill(Path::new(&t.second.path))?;
+    let first = Path::new(&t.first.path);
+    std::fs::write(first.join(".gitignore"), "/target\n")?;
+    git(first, &["add", "."])?;
+    commit(first, "chore: ignore")?;
+    tagged(&first.join("target"))?;
+
+    let entries = fx
+        .reaper
+        .reap(
+            SettingsScope::Global,
+            ReapMode::Apply,
+            UnixMillis::now().plus_millis(2 * DAY),
+            &CancellationToken::new(),
+        )
+        .await?;
+    let freed = slimmed(&entries)?;
+    assert_eq!(freed.freed.len(), 4);
+    assert!(freed.reason.contains("app: target"), "{}", freed.reason);
+    assert!(!has_target(&t.first) && !has_target(&t.second));
+
+    let chats = fx.store.chats_on_checkout(t.first.id).await?;
+    let [(chat, Some(turn))] = chats.as_slice() else {
+        anyhow::bail!("one thread with a turn, got {chats:?}");
+    };
+    let warnings: Vec<_> = fx
+        .store
+        .chat_events_after(*chat, 0, 1000)
+        .await?
+        .into_iter()
+        .filter(|event| event.kind == "warning")
+        .collect();
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert_eq!(warnings[0].turn_id, Some(*turn));
+    let message = warnings[0].payload["message"].as_str().unwrap_or_default();
+    assert!(message.contains("installed again"), "{message}");
+    assert!(message.contains("and 1 more"), "{message}");
     Ok(())
 }

@@ -9,11 +9,13 @@
 
 use ot_client::domain::{
     AgentAccount, AgentAccountId, AgentAccountRecord, AgentInstallKind, AgentInstallMethod,
-    AgentStatus, DriverCapabilities, LoginStatus, UnattributedReason, UnixMillis,
+    AgentStatus, AgentsOff, DriverCapabilities, LoginStatus, RepositoryId, UnattributedReason,
+    UnixMillis,
 };
 use ot_client::{PathInfo, PathSource, ShellFailure};
 
 use crate::common::Tone;
+use crate::session_commands::driver_label;
 
 /// What can happen to the agent list.
 #[derive(Clone, Debug, PartialEq)]
@@ -216,6 +218,24 @@ pub fn unusable_reason(agents: &[AgentStatus], driver: &str) -> Option<String> {
     fix_line(agent).map(|fix| format!("{} is {fix}", agent.name))
 }
 
+/// Why `driver` cannot start work in `repositories` (none: work in none): it is switched off
+/// there, or its CLI cannot run. With what to do about it.
+#[must_use]
+pub(crate) fn blocked_reason(
+    agents: &[AgentStatus],
+    off: &AgentsOff,
+    repositories: &[RepositoryId],
+    capabilities: &[DriverCapabilities],
+    driver: &str,
+) -> Option<String> {
+    off.of(repositories, driver)
+        .map(|off| {
+            let caps = capabilities.iter().find(|c| c.id == driver);
+            off.refusal(caps.map_or_else(|| driver_label(driver), |c| c.name.as_str()))
+        })
+        .or_else(|| unusable_reason(agents, driver))
+}
+
 /// A few words for a driver that cannot run, short enough for a picker's option: "Codex not
 /// installed", "Local models unavailable", "Cursor not logged in". `None` when it can run, or the
 /// daemon did not list it.
@@ -234,21 +254,30 @@ pub fn unusable_label(agents: &[AgentStatus], driver: &str) -> Option<String> {
     Some(format!("{} {state}", agent.name))
 }
 
-/// The drivers the daemon registers, each marked with whether it can run.
+/// The drivers the daemon registers, each marked with whether it can run. One that is switched
+/// off in `repositories` is left out, unless it is the selected one.
 #[must_use]
 pub fn driver_choices(
     capabilities: &[DriverCapabilities],
     agents: &[AgentStatus],
+    off: &AgentsOff,
+    repositories: &[RepositoryId],
     selected: &str,
 ) -> Vec<DriverChoiceView> {
+    let is_off = |id: &str| off.of(repositories, id).is_some();
     capabilities
         .iter()
+        .filter(|caps| caps.id == selected || !is_off(&caps.id))
         .map(|caps| {
-            let disabled_reason = unusable_reason(agents, &caps.id);
+            let disabled_reason = blocked_reason(agents, off, repositories, capabilities, &caps.id);
             DriverChoiceView {
                 id: caps.id.clone(),
                 name: caps.name.clone(),
-                label: unusable_label(agents, &caps.id).unwrap_or_else(|| caps.name.clone()),
+                label: if is_off(&caps.id) {
+                    format!("{} turned off", caps.name)
+                } else {
+                    unusable_label(agents, &caps.id).unwrap_or_else(|| caps.name.clone())
+                },
                 selected: caps.id == selected,
                 can_select: disabled_reason.is_none(),
                 disabled_reason,

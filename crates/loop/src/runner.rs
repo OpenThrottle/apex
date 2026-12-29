@@ -68,13 +68,13 @@ use ot_agents::{
 };
 use ot_jobs::{Handler, HandlerError, Job};
 use ot_store::domain::{
-    ArtifactKind, AttemptEnding, BranchNaming, CheckoutId, CheckoutKind, ContextSource,
-    DriverCapabilities, McpToolsets, NEEDS_REVIEW_TAG, NewArtifact, NewCheckout, NewTask,
-    NewTaskAttempt, NewTaskTurn, OpenTaskReview, Patch, Plan, PlanPatch, PlanRun, Repository,
-    RepositoryId, RunId, RunStatus, SessionId, Task, TaskAttemptFinish, TaskAttemptKind,
-    TaskCaveats, TaskCheckOutcome, TaskDraft, TaskId, TaskPatch, TaskReviewId, TaskReviewState,
-    TaskTurnKind, TurnCheck, TurnTokens, UnixMillis, WorkStatus, WorktreeCommandKind,
-    WorktreeSettings, parse_commit_footers, unhideable_skills_warning,
+    ArtifactKind, AttemptEnding, CheckoutId, CheckoutKind, ContextSource, DriverCapabilities,
+    McpToolsets, NEEDS_REVIEW_TAG, NewArtifact, NewCheckout, NewTask, NewTaskAttempt, NewTaskTurn,
+    OpenTaskReview, Patch, Plan, PlanPatch, PlanRun, Repository, RepositoryId, RunId, RunStatus,
+    SessionId, Task, TaskAttemptFinish, TaskAttemptKind, TaskCaveats, TaskCheckOutcome, TaskDraft,
+    TaskId, TaskPatch, TaskReviewId, TaskReviewState, TaskTurnKind, TurnCheck, TurnTokens,
+    UnixMillis, WorkStatus, WorktreeCommandKind, WorktreeSettings, parse_commit_footers,
+    unhideable_skills_warning,
 };
 use ot_store::{Refusal, Store, StoreError};
 use tokio::process::Command;
@@ -200,6 +200,9 @@ pub struct RunnerConfig {
     pub worktree_defaults: WorktreeSettings,
     /// The git program.
     pub git: OsString,
+    /// Where the checkouts new worktrees are cloned from live (the `fast_clone` setting); `None`
+    /// makes every worktree with a normal checkout.
+    pub worktree_caches: Option<PathBuf>,
     /// Register `ot hook` in each run's worktree; `None` registers nothing.
     pub hooks: Option<HookConfig>,
     /// The stub runner's pause per task.
@@ -232,6 +235,7 @@ impl RunnerConfig {
             runs_folder: worktrees_root.with_file_name(screenshots::RUNS_FOLDER),
             worktrees_root,
             git: "git".into(),
+            worktree_caches: None,
             hooks: None,
             stub_step: Duration::from_secs(1),
             cancel_poll: Duration::from_secs(1),
@@ -1209,7 +1213,7 @@ impl PlanRunner {
         forges: Arc<ForgeRegistry>,
     ) -> Self {
         let stub = StubPlanRunner::new(store.clone(), config.stub_step);
-        let git = Git::new(config.git.clone());
+        let git = Git::new(config.git.clone()).with_worktree_caches(config.worktree_caches.clone());
         let accounts = AccountResolver::drivers(drivers.clone());
         let availability = Arc::new(RegistryCheck(drivers.clone()));
         Self {
@@ -1334,6 +1338,32 @@ impl PlanRunner {
             _ => None,
         }
     }
+
+    /// Why a run of `plan_id` on `driver` (`None`: the plan's own) started now would be refused at
+    /// its claim for its agent being switched off there, read only. `None` when it would not be,
+    /// or when the check cannot tell.
+    pub async fn agent_refusal(
+        &self,
+        plan_id: ot_store::domain::PlanId,
+        driver: Option<&str>,
+    ) -> Option<String> {
+        let inner = &self.inner;
+        let plan = inner.store.get_plan(plan_id).await.ok().flatten()?;
+        let driver = driver
+            .map(str::to_owned)
+            .or_else(|| configured_driver(plan.run_config.as_ref()))
+            .unwrap_or_else(|| crate::DEFAULT_DRIVER.to_owned());
+        // The stub driver may run a plan that has no repository.
+        if driver == STUB_DRIVER {
+            return None;
+        }
+        let (repository, _) = inner.repository(&plan).await.ok()?;
+        inner
+            .agent_refusal(repository.id, &driver)
+            .await
+            .ok()
+            .flatten()
+    }
 }
 
 impl Inner {
@@ -1416,6 +1446,11 @@ impl Inner {
         }
         // A worktree and its build need disk too.
         if let Some(why) = self.disk.refusal().await {
+            return Err(Stop::Fail(why));
+        }
+        // An agent switched off for the plan's project or repository gets no worktree either.
+        let target = self.repository(&plan).await?.0.id;
+        if let Some(why) = self.agent_refusal(target, &run.driver).await? {
             return Err(Stop::Fail(why));
         }
         let out = PlanOutput::new(self.store.clone(), plan.id);
@@ -2061,7 +2096,7 @@ impl Inner {
         // worktree. With no text generator the claim falls back to the plan's own name, which is
         // then the branch to look at.
         if named.is_none()
-            && settings.branch_naming == BranchNaming::Generated
+            && settings.asks_for_branch_name()
             && self.config.textgen.generator().is_some()
         {
             return Ok(None);
@@ -2227,14 +2262,16 @@ impl Inner {
         let mut branch = match continued {
             Some(continued) => continued,
             None => {
-                let generated = match settings.branch_naming {
-                    BranchNaming::Generated => {
-                        self.generated_branch(run, plan, &settings.branch_prefix)
-                            .await
+                let generated = self.generated_branch(run, plan, &settings).await;
+                let fits = match &generated {
+                    Some(name) => {
+                        ot_git::branch_name_fits(&self.git, &primary, name, cancel).await?
                     }
-                    BranchNaming::StaticPrefix => None,
+                    None => false,
                 };
-                generated.unwrap_or_else(|| branch_name(run, plan, &settings.branch_prefix))
+                generated
+                    .filter(|_| fits)
+                    .unwrap_or_else(|| branch_name(run, plan, &settings.branch_prefix))
             }
         };
         if !ot_git::valid_branch(&self.git, &primary, &branch, cancel).await? {
@@ -2311,6 +2348,11 @@ impl Inner {
             // The recorded commit, not the ref: a stacked-on branch may be gone by a retry.
             base: &base_sha,
             submodules: settings.submodules,
+            sparse: match settings.sparse_patterns_path.as_str() {
+                "" => ot_git::Sparse::Off,
+                file => ot_git::Sparse::File(file),
+            },
+            fast_clone: settings.fast_clone.then_some(repository.id),
         };
         // The lock covers finding a worktree, taking or creating it and linking it to this run, so
         // two runs starting together never take the same one: the second finds the first's run
@@ -2321,6 +2363,7 @@ impl Inner {
                 .await
                 .map_err(|err| Stop::Fail(err.to_string()))?;
         }
+        let mut notices = Vec::new();
         let (path, created, taken) = match worktree::own(&self.git, &placement, cancel).await? {
             Some(own) => (own, false, None),
             None => match self
@@ -2329,9 +2372,9 @@ impl Inner {
             {
                 Some((taken_path, taken, moved)) => (taken_path, false, Some((taken, moved))),
                 None => {
-                    let (path, created) =
-                        self.create_worktree(&repository, placement, cancel).await?;
-                    (path, created, None)
+                    let made = self.create_worktree(&repository, placement, cancel).await?;
+                    notices = made.notices;
+                    (made.path, made.created, None)
                 }
             },
         };
@@ -2351,6 +2394,11 @@ impl Inner {
             self.store.set_run_checkout(run.id, &path_text).await?;
         }
         drop(locked);
+        for notice in notices {
+            PlanOutput::new(self.store.clone(), run.plan_id)
+                .line(None, &format!("[loop] {notice}"))
+                .await;
+        }
         if let Some((taken, moved)) = taken {
             let line = match moved {
                 Moved::Stayed => format!(
@@ -2436,7 +2484,7 @@ impl Inner {
         repository: &Repository,
         placement: worktree::Placement<'_>,
         cancel: &CancellationToken,
-    ) -> Result<(PathBuf, bool), GitError> {
+    ) -> Result<ot_git::Prepared, GitError> {
         let config = custom_worktree::read_config(placement.primary);
         let approved = self
             .store
@@ -2816,20 +2864,24 @@ impl Inner {
         Ok((base, base_sha))
     }
 
-    /// A branch name written by the text generator, for the `generated` branch naming (OT plan
-    /// f2995bf7): `<prefix><generated slug>-<plan id prefix>`. `None` when the run already has a
-    /// branch (a retry keeps the one it recorded) or nothing was generated in time.
-    async fn generated_branch(&self, run: &PlanRun, plan: &Plan, prefix: &str) -> Option<String> {
+    /// A branch name written by the text generator, as the branch naming setting asks for it (OT
+    /// plans f2995bf7, 01a2bf4f). `None` when the run already has a branch (a retry keeps the one
+    /// it recorded), the naming is static, or nothing usable was generated in time.
+    async fn generated_branch(
+        &self,
+        run: &PlanRun,
+        plan: &Plan,
+        settings: &WorktreeSettings,
+    ) -> Option<String> {
         if run.branch.as_deref().is_some_and(|b| !b.trim().is_empty()) {
             return None;
         }
-        let slug = self
-            .config
-            .textgen
-            .generate_branch_name(&plan_context(plan))
-            .await?;
         let id = plan.id.to_string();
-        Some(format!("{prefix}{slug}-{}", id.get(..8).unwrap_or(&id)))
+        let id8 = id.get(..8).unwrap_or(&id);
+        self.config
+            .textgen
+            .branch_name(plan_context(plan), settings, &settings.branch_prefix, id8)
+            .await
     }
 
     /// The squash commit's message from the text generator, with the task commits' footers;
@@ -2840,6 +2892,7 @@ impl Inner {
     async fn generated_squash_message(
         &self,
         plan: &Plan,
+        repository: RepositoryId,
         commits: &[worktree::Commit],
         conventions: &CommitConventions,
         refusal: Option<(&str, &str)>,
@@ -2863,7 +2916,7 @@ impl Inner {
                 TextKind::CommitMessage,
                 &TextContext::new(plan.title.clone())
                     .with_details(details)
-                    .with_instructions(self.project_commit_instructions(plan).await),
+                    .with_instructions(self.project_commit_instructions(repository).await),
             )
             .await?;
         // The type is the runner's (`run_type`); only the generated subject is kept.
@@ -2886,12 +2939,11 @@ impl Inner {
         }))
     }
 
-    /// The commit and pull request instructions of the plan's project, if it has its own; the
-    /// text generator falls back to the global ones.
-    async fn project_commit_instructions(&self, plan: &Plan) -> Option<String> {
-        let id = plan.project_id?;
-        match self.store.get_project(id).await {
-            Ok(summary) => summary?.project.commit_instructions,
+    /// The commit and pull request instructions of the project the run's repository follows, as for
+    /// a thread there; the text generator falls back to the global ones.
+    async fn project_commit_instructions(&self, repository: RepositoryId) -> Option<String> {
+        match self.store.repository_commit_instructions(repository).await {
+            Ok(instructions) => instructions,
             Err(err) => {
                 tracing::warn!(%err, "could not read the project's commit instructions");
                 None
@@ -2903,7 +2955,7 @@ impl Inner {
     /// generator or nothing usable. The refused message's body and footers are kept as they are.
     async fn corrected_message(
         &self,
-        plan: &Plan,
+        repository: RepositoryId,
         conv: &CommitConventions,
         kind: &str,
         refused: &str,
@@ -2922,7 +2974,7 @@ impl Inner {
                 TextKind::CommitMessage,
                 &TextContext::new(first.to_owned())
                     .with_details(details)
-                    .with_instructions(self.project_commit_instructions(plan).await),
+                    .with_instructions(self.project_commit_instructions(repository).await),
             )
             .await?;
         let generated = text.trim_start().lines().next()?;
@@ -2988,7 +3040,7 @@ impl Inner {
                 )
                 .await;
             if let Some(corrected) = self
-                .corrected_message(&ctx.plan, &ctx.conventions, kind, &message, &output)
+                .corrected_message(ctx.repository, &ctx.conventions, kind, &message, &output)
                 .await
             {
                 message = corrected;
@@ -3084,6 +3136,7 @@ impl Inner {
             match self
                 .generated_squash_message(
                     &ctx.plan,
+                    ctx.repository,
                     commits,
                     &ctx.conventions,
                     Some((&message, &output)),
@@ -3150,6 +3203,7 @@ impl Inner {
     async fn generated_pull_request(
         &self,
         plan: &Plan,
+        repository: RepositoryId,
         commits: &[worktree::Commit],
         diff_stat: &str,
     ) -> Option<(String, String)> {
@@ -3169,7 +3223,7 @@ impl Inner {
                 TextKind::PullRequest,
                 &TextContext::new(plan.title.clone())
                     .with_details(details)
-                    .with_instructions(self.project_commit_instructions(plan).await),
+                    .with_instructions(self.project_commit_instructions(repository).await),
             )
             .await?;
         let pr = PullRequestText::split(&text);
@@ -4398,7 +4452,12 @@ impl Inner {
     ) -> Result<Turn, Stop> {
         // The run's cost ceiling (plan 01a28f12) is checked before the turn starts: a turn
         // already running is never cut by cost.
-        if let Some(reason) = Self::past_cost_ceiling(ctx) {
+        // So is the agent being switched off since the last one.
+        let refused = match Self::past_cost_ceiling(ctx) {
+            Some(reason) => Some(reason),
+            None => self.agent_refusal(ctx.repository, ctx.driver.id()).await?,
+        };
+        if let Some(reason) = refused {
             ctx.out
                 .line(Some(task_id), &format!("[loop] {reason}"))
                 .await;
@@ -4453,6 +4512,16 @@ impl Inner {
             .record_turn(ctx, task_id, kind, &turn, ask, started_at, took)
             .await;
         Ok(turn)
+    }
+
+    /// Why the driver named `driver` may not run in `repository` now (`agents.enabled`).
+    async fn agent_refusal(
+        &self,
+        repository: RepositoryId,
+        driver: &str,
+    ) -> Result<Option<String>, StoreError> {
+        let off = self.store.agent_off(driver, &[repository]).await?;
+        Ok(off.map(|off| off.refusal(&self.drivers.name_of(driver))))
     }
 
     /// Why no further turn may start: the run's known spend has reached its cost ceiling.
@@ -5240,7 +5309,7 @@ impl Inner {
         // The title's type is the runner's, the same as the squash commit's (OT plan 01a26736).
         let kind = run_type(&ctx.plan, commits);
         let (title, summary) = match self
-            .generated_pull_request(&ctx.plan, commits, &diff_stat)
+            .generated_pull_request(&ctx.plan, ctx.repository, commits, &diff_stat)
             .await
         {
             Some((subject, summary)) => (
@@ -5398,7 +5467,13 @@ impl Inner {
             before.clone()
         } else {
             let generated = self
-                .generated_squash_message(&ctx.plan, &commits, &ctx.conventions, None)
+                .generated_squash_message(
+                    &ctx.plan,
+                    ctx.repository,
+                    &commits,
+                    &ctx.conventions,
+                    None,
+                )
                 .await;
             let squashing = Instant::now();
             let head = match self
@@ -5888,8 +5963,8 @@ impl Inner {
             return Err(Stop::Fail("cancelled".to_owned()));
         } else if turn.timed_out {
             Some("the agent's turn hit its time limit")
-        } else if turn.limit.is_some() {
-            Some("the run's cost ceiling kept the agent's turn from starting")
+        } else if let Some(reason) = turn.limit.as_deref() {
+            Some(reason)
         } else if !matches!(turn.outcome, Outcome::Success) {
             Some("the agent's turn did not finish")
         } else if turn.result.as_deref().and_then(blocked_reply).is_some() {
@@ -6606,17 +6681,42 @@ impl Inner {
             let _locked = ot_git::lock_repository(&ctx.ws.primary, cancel)
                 .await
                 .map_err(|err| err.to_string())?;
-            let path_text = path.to_string_lossy().into_owned();
+            // Before it gets a worktree: the others still race. After the lock, which is then the
+            // first wait, so candidates start in their listed order.
+            if let Some(why) = self
+                .agent_refusal(ctx.repository, &candidate.driver)
+                .await
+                .map_err(|err| err.to_string())?
+            {
+                return Err(why);
+            }
             git.run(&ctx.ws.primary, &["worktree", "prune"], cancel)
                 .await
                 .map_err(|err| err.to_string())?;
-            git.run(
-                &ctx.ws.primary,
-                &["worktree", "add", "-b", &branch, &path_text, start],
-                cancel,
-            )
-            .await
-            .map_err(|err| err.to_string())?;
+            // It holds the files the run's own worktree does.
+            let patterns = ot_git::sparse_patterns(git, &ctx.ws.path, cancel)
+                .await
+                .map_err(|err| err.to_string())?;
+            let new = ot_git::NewWorktree {
+                primary: &ctx.ws.primary,
+                path: &path,
+                branch: &branch,
+                base: start,
+                sparse: patterns
+                    .as_deref()
+                    .map_or(ot_git::Sparse::Off, ot_git::Sparse::Patterns),
+                fast_clone: self
+                    .store
+                    .resolve_worktree_settings(Some(ctx.repository), &self.config.worktree_defaults)
+                    .await
+                    .map_err(|err| err.to_string())?
+                    .settings
+                    .fast_clone
+                    .then_some(ctx.repository),
+            };
+            ot_git::add_worktree(git, new, cancel)
+                .await
+                .map_err(|err| err.to_string())?;
         }
         result.branch = Some(branch.clone());
         let managed_ignored = worktree::managed_ignored(git, &path, cancel)

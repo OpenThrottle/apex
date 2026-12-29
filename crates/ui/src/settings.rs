@@ -31,10 +31,11 @@ use crate::pairing::{
     AccessRequestsSection, ConnectionTestSection, DevicesSection, EnvironmentSection,
 };
 use crate::phone::PhoneAccessSection;
+use crate::scope_bar::ScopeBar;
 use crate::settings_rows::{
     AdvancedRow, Chevron, ChoiceRow, InactiveRow, PillRow, PlainRow, RowButton, RowButtonKind,
-    ScopeBar, SegmentedRow, SelectOption, SelectRow, SettingsPageColumn, SettingsSection, TextRow,
-    ToggleRow, ValueRow,
+    SegmentedRow, SelectOption, SelectRow, SettingsPageColumn, SettingsSection, TextRow, ToggleRow,
+    ValueRow,
 };
 use crate::sign_in_import::ImportSignInsSheet;
 use crate::source_control::SourceControlSection;
@@ -101,6 +102,8 @@ pub fn SettingsScreen(view: SettingsView, loops: LoopsView) -> Element {
             ));
         }
     }));
+    crate::setting_layers::use_inspector(view.inspector.clone());
+    crate::scope_bar::use_environments(view.environments.clone());
     let page = view.page;
     rsx! {
         div { class: "screen settings",
@@ -120,7 +123,7 @@ fn SettingsPageBody(view: SettingsView, loops: LoopsView) -> Element {
     rsx! {
             match view.page {
                 SettingsPage::General => rsx! { GeneralPage { view, loops } },
-                SettingsPage::Threads => rsx! { ThreadsSection { view: view.threads } },
+                SettingsPage::Threads => rsx! { crate::thread_settings::ThreadSettingsSection { view: view.threads } },
                 SettingsPage::Import => rsx! { crate::session_import::SessionImportPage { view: view.import } },
                 SettingsPage::Appearance => rsx! { AppearancePage { announcements: view.announcements } },
                 SettingsPage::Terminal => rsx! {
@@ -266,93 +269,6 @@ fn GeneralPage(view: SettingsView, loops: LoopsView) -> Element {
             suggest: view.suggest_prompts,
             suggest_label: view.suggest_prompts_label.clone(),
             suggest_description: view.suggest_prompts_description.clone(),
-        }
-    }
-}
-
-/// Threads: carrying on after a usage limit (`chat.autoResume`, plan 01a29ab9).
-#[component]
-fn ThreadsSection(view: ot_app_core::thread_settings::ThreadSettingsView) -> Element {
-    let on = view.auto_resume;
-    let auto_open = view.auto_open_changes;
-    let strip_credits = view.strip_agent_credits;
-    rsx! {
-        SettingsSection { title: view.heading.clone(),
-            PlainRow {
-                id: "threads-auto-resume",
-                label: view.auto_resume_label.clone(),
-                description: view.auto_resume_description.clone(),
-                input {
-                    r#type: "checkbox",
-                    role: "switch",
-                    class: "ws-switch",
-                    checked: on,
-                    disabled: !view.enabled,
-                    title: view.disabled_reason.clone().unwrap_or_default(),
-                    aria_checked: if on { "true" } else { "false" },
-                    aria_labelledby: "threads-auto-resume-title",
-                    aria_describedby: "threads-auto-resume-desc",
-                    onchange: move |event| send(Intent::ThreadSettings {
-                        input: ot_app_core::thread_settings::ThreadSettingsInput::AutoResumeChanged {
-                            on: event.checked(),
-                        },
-                    }),
-                }
-            }
-            PlainRow {
-                id: "threads-continue-after-restart",
-                label: view.continue_label.clone(),
-                description: view.continue_description.clone(),
-                input {
-                    r#type: "checkbox",
-                    role: "switch",
-                    class: "ws-switch",
-                    checked: view.continue_after_restart,
-                    disabled: !view.enabled,
-                    title: view.disabled_reason.clone().unwrap_or_default(),
-                    aria_checked: if view.continue_after_restart { "true" } else { "false" },
-                    aria_labelledby: "threads-continue-after-restart-title",
-                    aria_describedby: "threads-continue-after-restart-desc",
-                    onchange: move |event| send(Intent::ThreadSettings {
-                        input: ot_app_core::thread_settings::ThreadSettingsInput::ContinueAfterRestartChanged {
-                            on: event.checked(),
-                        },
-                    }),
-                }
-            }
-            PlainRow {
-                id: "threads-auto-open-changes",
-                label: view.auto_open_changes_label.clone(),
-                description: view.auto_open_changes_description.clone(),
-                input {
-                    r#type: "checkbox",
-                    role: "switch",
-                    class: "ws-switch",
-                    checked: auto_open,
-                    aria_checked: if auto_open { "true" } else { "false" },
-                    aria_labelledby: "threads-auto-open-changes-title",
-                    aria_describedby: "threads-auto-open-changes-desc",
-                    onchange: move |event| send(Intent::SetAutoOpenChanges { on: event.checked() }),
-                }
-            }
-            PlainRow {
-                id: "threads-strip-agent-credits",
-                label: view.strip_agent_credits_label.clone(),
-                description: view.strip_agent_credits_description.clone(),
-                input {
-                    r#type: "checkbox",
-                    role: "switch",
-                    class: "ws-switch",
-                    checked: strip_credits,
-                    aria_checked: if strip_credits { "true" } else { "false" },
-                    aria_labelledby: "threads-strip-agent-credits-title",
-                    aria_describedby: "threads-strip-agent-credits-desc",
-                    onchange: move |event| send(Intent::SetStripAgentCredits { on: event.checked() }),
-                }
-            }
-            if let Some(error) = &view.error {
-                Banner { text: error.clone(), tone: Tone::Danger }
-            }
         }
     }
 }
@@ -503,6 +419,34 @@ fn StorageSection(view: ot_app_core::StorageView) -> Element {
                 p { class: "para muted", "Measuring…" }
             }
         }
+        if !view.retention.is_empty() {
+            SettingsSection { title: "Kept files".to_owned(),
+                for row in view.retention.iter() {
+                    RetentionRow {
+                        key: "{row.label}",
+                        view: row.clone(),
+                        asking: view.confirm.is_some(),
+                    }
+                }
+            }
+        }
+        if let Some(confirm) = &view.confirm {
+            Modal {
+                title: confirm.title.clone(),
+                small: true,
+                onclose: |()| send(Intent::CancelRetention),
+                footer: rsx! {
+                    button { class: "btn", onclick: |_| send(Intent::CancelRetention), "{confirm.cancel_label}" }
+                    button {
+                        class: "btn danger",
+                        "data-action": "confirm-retention",
+                        onclick: |_| send(Intent::ConfirmRetention),
+                        "{confirm.confirm_label}"
+                    }
+                },
+                p { class: "para", "{confirm.message}" }
+            }
+        }
         SettingsSection { title: "Reclaim".to_owned(), padded: true,
             p { class: "para",
                 "Prunes old events and unsent attachments, then folds the write-ahead log into the database and compacts it so the file shrinks. It waits for no one: it is refused while a thread or plan run is working."
@@ -525,6 +469,80 @@ fn StorageSection(view: ot_app_core::StorageView) -> Element {
             if let Some(notice) = &view.notice {
                 if view.can_reclaim {
                     Banner { text: notice.clone(), tone: Tone::Danger }
+                }
+            }
+        }
+    }
+}
+
+/// How many days one kind of file is kept: a day count, with a switch where it can be off. `asking`:
+/// the dialog about a shorter time is open, which puts the saved count back once it closes.
+#[component]
+fn RetentionRow(view: ot_app_core::RetentionRowView, asking: bool) -> Element {
+    let (kind, days, max_days) = (view.kind, view.days, view.max_days);
+    let mut draft = use_signal(|| days.to_string());
+    use_effect(use_reactive!(|(days, asking)| {
+        if !asking {
+            draft.set(days.to_string());
+        }
+    }));
+    let mut commit = move || {
+        let typed = draft.peek().trim().parse::<u32>().ok();
+        match typed.map(|typed| typed.clamp(1, max_days)) {
+            Some(typed) => {
+                draft.set(typed.to_string());
+                if typed != days {
+                    send(Intent::SetRetention {
+                        kind,
+                        days: Some(typed),
+                    });
+                }
+            }
+            // Not a number: put the saved count back.
+            None => draft.set(days.to_string()),
+        }
+    };
+    let id = match kind {
+        ot_app_core::RetentionKind::Logs => "retention-logs",
+        ot_app_core::RetentionKind::Captures => "retention-captures",
+    };
+    let tip = view.disabled_reason.clone().unwrap_or_default();
+    rsx! {
+        PlainRow { id: id.to_owned(), label: view.label.clone(), description: view.detail.clone(),
+            div { class: "ws-inline",
+                if view.on {
+                    input {
+                        r#type: "text",
+                        inputmode: "numeric",
+                        class: "field ws-input ws-number",
+                        value: "{draft}",
+                        aria_labelledby: "{id}-title",
+                        aria_describedby: "{id}-desc",
+                        disabled: !view.enabled,
+                        "data-tip": "{tip}",
+                        oninput: move |event| draft.set(event.value()),
+                        onblur: move |_| commit(),
+                        onkeydown: move |event| {
+                            if event.key() == Key::Enter {
+                                commit();
+                            }
+                        },
+                    }
+                    span { class: "ws-unit", "{view.unit_label}" }
+                } else {
+                    span { class: "ws-unit", "{view.off_label}" }
+                }
+                if view.can_be_off {
+                    crate::common::Switch {
+                        label: view.label.clone(),
+                        on: view.on,
+                        enabled: view.enabled,
+                        reason: view.disabled_reason.clone(),
+                        onchange: move |on: bool| send(Intent::SetRetention {
+                            kind,
+                            days: on.then_some(days),
+                        }),
+                    }
                 }
             }
         }
@@ -806,13 +824,25 @@ fn NotificationsSection(view: NotificationsView) -> Element {
     }
 }
 
-/// Agent CLIs: each CLI's version, login and billed account as a row with its status on the
-/// right, then the folders agents are found in.
+/// Agent CLIs: which agents may run at the chosen scope, then this computer's own: each CLI's
+/// version, login and billed account as a row with its status on the right, and the folders agents
+/// are found in.
 #[component]
 fn AgentsPage(view: SettingsView) -> Element {
     rsx! {
+        crate::agent_switches::AgentSwitchesSection { view: view.agent_switches.clone() }
+        if view.agent_switches.show_machine_cards {
+            InstalledAgents { view }
+        }
+    }
+}
+
+#[component]
+fn InstalledAgents(view: SettingsView) -> Element {
+    rsx! {
         SettingsSection {
             title: "Installed".to_owned(),
+            description: Some("On this computer, whichever scope is chosen above.".to_owned()),
             action: rsx! {
                 RowButton {
                     label: if view.agents_refreshing { "Refreshing…".to_owned() } else { "Refresh".to_owned() },
@@ -1898,8 +1928,8 @@ fn WorktreesSection(view: WorktreeSettingsView) -> Element {
                 enabled: view.scope_enabled,
                 status: view.scope_status.clone(),
                 reset_label: view.scope_reset_label.clone(),
+                reset_note: view.scope_reset_note.clone(),
                 can_reset: view.scope_can_reset,
-                onchange: |repository_id| worktrees(WorktreeInput::ScopeChanged { repository_id }),
                 onreset: |()| worktrees(WorktreeInput::ResetScope),
             }
             if let Some(reason) = &view.disabled_reason {
@@ -1941,6 +1971,21 @@ fn WorktreesSection(view: WorktreeSettingsView) -> Element {
                             onchange: |value| worktrees(WorktreeInput::SubmodulesChosen { value }),
                             onreset: reset,
                         }
+                        TextRow {
+                            view: view.sparse_patterns_path.clone(),
+                            oncommit: |text| worktrees(WorktreeInput::SparsePatternsPathCommitted { text }),
+                            onreset: reset,
+                        }
+                        ToggleRow {
+                            view: view.fast_clone.clone(),
+                            onchange: |on| worktrees(WorktreeInput::FastCloneToggled { on }),
+                            onreset: reset,
+                        }
+                        ToggleRow {
+                            view: view.prepare_while_typing.clone(),
+                            onchange: |on| worktrees(WorktreeInput::PrepareWhileTypingToggled { on }),
+                            onreset: reset,
+                        }
                     }
                 }
                 SettingsSection { title: view.branches_heading.clone(),
@@ -1948,6 +1993,24 @@ fn WorktreesSection(view: WorktreeSettingsView) -> Element {
                         view: view.branch_naming.clone(),
                         onchange: |value| worktrees(WorktreeInput::BranchNamingChosen { value }),
                         onreset: reset,
+                    }
+                    for example in view.branch_examples.iter() {
+                        ValueRow {
+                            key: "{example.label}",
+                            id: ot_app_core::setting_key(&example.label),
+                            label: example.label.clone(),
+                            description: example.note.clone(),
+                            value: example.name.clone(),
+                            sub: true,
+                        }
+                    }
+                    if let Some(instructions) = &view.branch_instructions {
+                        TextRow {
+                            view: instructions.clone(),
+                            area: view.branch_instructions_max,
+                            oncommit: |text| worktrees(WorktreeInput::BranchInstructionsCommitted { text }),
+                            onreset: reset,
+                        }
                     }
                     TextRow {
                         view: view.branch_prefix.clone(),
@@ -1990,8 +2053,8 @@ fn WorktreesSection(view: WorktreeSettingsView) -> Element {
                     PreviewResults { view: view.clone() }
                 }
                 CleanupLog { view: view.clone() }
-                // A repository resets from the scope bar; this stays for All repositories.
-                if view.can_reset_scope && view.scope_repository_id.is_none() {
+                // A project or repository resets from the scope bar; this stays for All repositories.
+                if view.can_reset_scope && view.scope_repository_id.is_none() && view.scope_project_id.is_none() {
                     div { class: "ws-reset-scope",
                         RowButton {
                             label: view.reset_scope_label.clone(),
@@ -2187,17 +2250,21 @@ fn ScheduledWorktreeRow(row: ot_app_core::ScheduledWorktreeRowView) -> Element {
 fn CleanupActions(view: WorktreeSettingsView) -> Element {
     let preview = &view.preview;
     let clean_now = &view.clean_now;
+    let reason = view
+        .disabled_reason
+        .clone()
+        .or_else(crate::scope_bar::action_note);
     rsx! {
         RowButton {
             label: preview.button_label.clone(),
             enabled: preview.can_run,
-            reason: view.disabled_reason.clone(),
+            reason: reason.clone(),
             onclick: |()| worktrees(WorktreeInput::PreviewCleanup),
         }
         RowButton {
             label: clean_now.button_label.clone(),
             enabled: clean_now.can_run,
-            reason: view.disabled_reason.clone(),
+            reason,
             onclick: |()| worktrees(WorktreeInput::CleanUpNow),
         }
     }
@@ -2220,7 +2287,7 @@ fn PreviewResults(view: WorktreeSettingsView) -> Element {
         for summary in [&clean_now.summary, &preview.summary].into_iter().flatten() {
             div { class: "ws-note ws-preview-summary", "{summary}" }
         }
-        for (index, row) in preview.rows.iter().enumerate() {
+        for (index, row) in clean_now.rows.iter().chain(&preview.rows).enumerate() {
             div { key: "{index}", class: "ws-row sub",
                 div { class: "ws-row-text",
                     div { class: "ws-row-title", "{row.path}" }

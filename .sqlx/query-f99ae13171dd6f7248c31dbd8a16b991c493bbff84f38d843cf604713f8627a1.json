@@ -1,0 +1,86 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT outcome, commits, reason, at, failures, retry_at\n             FROM repository_pulls WHERE repository_id = ?1",
+  "describe": {
+    "columns": [
+      {
+        "name": "outcome",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "repository_pulls",
+            "name": "outcome"
+          }
+        }
+      },
+      {
+        "name": "commits",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "repository_pulls",
+            "name": "commits"
+          }
+        }
+      },
+      {
+        "name": "reason",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "repository_pulls",
+            "name": "reason"
+          }
+        }
+      },
+      {
+        "name": "at",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "repository_pulls",
+            "name": "at"
+          }
+        }
+      },
+      {
+        "name": "failures",
+        "ordinal": 4,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "repository_pulls",
+            "name": "failures"
+          }
+        }
+      },
+      {
+        "name": "retry_at",
+        "ordinal": 5,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "repository_pulls",
+            "name": "retry_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "f99ae13171dd6f7248c31dbd8a16b991c493bbff84f38d843cf604713f8627a1"
+}

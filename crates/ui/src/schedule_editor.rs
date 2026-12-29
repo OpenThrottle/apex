@@ -7,8 +7,8 @@
 
 use dioxus::prelude::*;
 use ot_app_core::{
-    Intent, PreviewFireView, PromptSegment, ScheduleCommandInput, ScheduleCommandView,
-    ScheduleEditorView, ScheduleKind, prompt_segments,
+    Intent, PINNED_GROUP, PreviewFireView, PromptSegment, ScheduleCommandInput,
+    ScheduleCommandView, ScheduleEditorView, ScheduleKind, prompt_segments,
 };
 
 use crate::common::{Banner, Modal, Segmented, Switch, date_time, send};
@@ -179,20 +179,39 @@ pub(crate) fn Prop(
 
 /// A drop-down over the model's choices: the value at the left, the chevron at the right edge.
 #[component]
-pub(crate) fn Pick(label: String, options: Vec<Option4>, onpick: EventHandler<String>) -> Element {
+pub(crate) fn Pick(
+    label: String,
+    options: Vec<Option4>,
+    /// More options under headings, after `options`; an empty group is not drawn.
+    #[props(default)]
+    groups: Vec<(String, Vec<Option4>)>,
+    onpick: EventHandler<String>,
+) -> Element {
     rsx! {
         select {
             class: "field se-select",
             aria_label: "{label}",
             onchange: move |event| onpick.call(event.value()),
-            for (value, text, selected, enabled) in options.iter() {
-                option {
-                    key: "{value}",
-                    value: "{value}",
-                    selected: *selected,
-                    disabled: !*enabled,
-                    "{text}"
+            PickOptions { options }
+            for (heading , options) in groups.into_iter().filter(|(_, options)| !options.is_empty()) {
+                optgroup { key: "{heading}", label: "{heading}",
+                    PickOptions { options }
                 }
+            }
+        }
+    }
+}
+
+#[component]
+fn PickOptions(options: Vec<Option4>) -> Element {
+    rsx! {
+        for (value, text, selected, enabled) in options.iter() {
+            option {
+                key: "{value}",
+                value: "{value}",
+                selected: *selected,
+                disabled: !*enabled,
+                "{text}"
             }
         }
     }
@@ -620,21 +639,39 @@ fn CompactBetweenRuns(view: ScheduleEditorView) -> Element {
 
 #[component]
 fn Workspace(view: ScheduleEditorView) -> Element {
-    let projects: Vec<Option4> = std::iter::once((
+    let all_projects: Vec<Option4> = vec![(
         String::new(),
         "All projects".to_owned(),
         view.no_project_selected,
         true,
-    ))
-    .chain(view.projects.iter().map(|p| {
-        (
-            p.project.id.clone(),
-            p.project.name.clone(),
-            p.selected,
-            true,
-        )
-    }))
-    .collect();
+    )];
+    let project_options = |pinned: bool| -> Vec<Option4> {
+        view.projects
+            .iter()
+            .filter(|p| p.pinned == pinned)
+            .map(|p| {
+                (
+                    p.project.id.clone(),
+                    p.project.name.clone(),
+                    p.selected,
+                    true,
+                )
+            })
+            .collect()
+    };
+    // The pinned projects come first, under a heading of their own; with none there are no headings.
+    let (projects, project_groups) = match project_options(true) {
+        pinned if pinned.is_empty() => {
+            ([all_projects, project_options(false)].concat(), Vec::new())
+        }
+        pinned => (
+            all_projects,
+            vec![
+                (PINNED_GROUP.to_owned(), pinned),
+                ("Projects".to_owned(), project_options(false)),
+            ],
+        ),
+    };
     let mut repositories: Vec<Option4> = view
         .repositories
         .iter()
@@ -696,6 +733,7 @@ fn Workspace(view: ScheduleEditorView) -> Element {
             Pick {
                 label: "Project",
                 options: projects,
+                groups: project_groups,
                 onpick: move |value: String| {
                     send(Intent::SetScheduleProject { project_id: (!value.is_empty()).then_some(value) });
                 },

@@ -20,6 +20,8 @@ pub struct CommandId(pub String);
 /// The section a command is listed under when the query is empty.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Section {
+    /// The pinned projects: before everything else, recents included (plan 01a2bf4f).
+    PinnedProjects,
     Navigate,
     Plan,
     Run,
@@ -30,11 +32,14 @@ pub enum Section {
     View,
     /// Report a bug, request a feature.
     Help,
+    /// The projects that are not pinned: last, since there can be many.
+    Projects,
 }
 
 impl Section {
     /// Every section, in display order.
-    pub const ALL: [Section; 8] = [
+    pub const ALL: [Section; 10] = [
+        Section::PinnedProjects,
         Section::Navigate,
         Section::Plan,
         Section::Run,
@@ -43,12 +48,14 @@ impl Section {
         Section::Settings,
         Section::View,
         Section::Help,
+        Section::Projects,
     ];
 
     /// The heading shown for the section.
     #[must_use]
     pub fn title(&self) -> &'static str {
         match self {
+            Section::PinnedProjects => "Pinned projects",
             Section::Navigate => "Go to",
             Section::Plan => "Plan",
             Section::Run => "Run",
@@ -57,6 +64,7 @@ impl Section {
             Section::Settings => "Settings",
             Section::View => "View",
             Section::Help => "Help",
+            Section::Projects => "Projects",
         }
     }
 }
@@ -388,16 +396,34 @@ fn recent_row(recent: &Recent) -> Option<Row> {
 }
 
 fn empty_query_groups(input: &Input<'_>) -> Vec<Group> {
-    let mut groups = Vec::new();
+    let section_group = |section: Section| {
+        let rows: Vec<Row> = input
+            .commands
+            .iter()
+            .filter(|c| c.section == section)
+            .map(|c| command_row(c, Vec::new()))
+            .collect();
+        (!rows.is_empty()).then(|| Group {
+            kind: GroupKind::AllCommands(section),
+            title: section.title().into(),
+            rows,
+        })
+    };
+    // The pinned projects lead; one opened lately is not repeated under Recent.
+    let mut groups: Vec<Group> = section_group(Section::PinnedProjects).into_iter().collect();
     let recent_rows: Vec<Row> = input
         .recents
         .iter()
         .filter_map(|r| match r.kind {
-            RecentKind::Command => input.commands.iter().find(|c| c.id.0 == r.key).map(|c| {
-                let mut row = command_row(c, Vec::new());
-                row.key = format!("recent:cmd:{}", c.id.0);
-                row
-            }),
+            RecentKind::Command => input
+                .commands
+                .iter()
+                .find(|c| c.id.0 == r.key && c.section != Section::PinnedProjects)
+                .map(|c| {
+                    let mut row = command_row(c, Vec::new());
+                    row.key = format!("recent:cmd:{}", c.id.0);
+                    row
+                }),
             _ => recent_row(r),
         })
         .collect();
@@ -408,27 +434,18 @@ fn empty_query_groups(input: &Input<'_>) -> Vec<Group> {
             rows: recent_rows,
         });
     }
-    for section in Section::ALL {
-        let rows: Vec<Row> = input
-            .commands
-            .iter()
-            .filter(|c| c.section == section)
-            .map(|c| command_row(c, Vec::new()))
-            .collect();
-        if !rows.is_empty() {
-            groups.push(Group {
-                kind: GroupKind::AllCommands(section),
-                title: section.title().into(),
-                rows,
-            });
-        }
-    }
+    groups.extend(
+        Section::ALL
+            .into_iter()
+            .filter(|s| *s != Section::PinnedProjects)
+            .filter_map(section_group),
+    );
     groups
 }
 
 /// Merge commands, id hits, search hits and recents into ordered groups for `input.query`.
 ///
-/// With a blank query: `Recent`, then one `AllCommands` group per section. Otherwise, omitting
+/// With a blank query: the pinned projects, `Recent`, then one `AllCommands` group per section. Otherwise, omitting
 /// empty groups: `ExactId`, `Commands` (strong matches), `Ids`, `Search`, `MoreCommands` (weak
 /// matches), then a `Fallback` row that is always present. See [`is_strong`] for "strong".
 #[must_use]
@@ -895,7 +912,16 @@ mod tests {
         assert_eq!(
             titles,
             vec![
-                "Go to", "Plan", "Run", "Thread", "Actions", "Settings", "View", "Help"
+                "Pinned projects",
+                "Go to",
+                "Plan",
+                "Run",
+                "Thread",
+                "Actions",
+                "Settings",
+                "View",
+                "Help",
+                "Projects"
             ]
         );
     }

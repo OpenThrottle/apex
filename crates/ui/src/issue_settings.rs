@@ -11,7 +11,8 @@ use ot_app_core::{
 };
 
 use crate::common::{Banner, send, tone};
-use crate::settings_rows::{Chevron, RowButton, ScopeBar, SettingsSection};
+use crate::scope_bar::{ScopeBar, mixed};
+use crate::settings_rows::{Chevron, MIXED_OPTION, RowButton, SettingsSection, hold_mixed};
 use crate::source_control::{Row, TextRow};
 
 fn input(input: IssueSettingsInput) {
@@ -30,8 +31,8 @@ pub fn IssueSettingsSection(view: IssueSettingsView) -> Element {
                 enabled: view.scope_enabled,
                 status: view.scope_status.clone(),
                 reset_label: view.scope_reset_label.clone(),
+                reset_note: view.scope_reset_note.clone(),
                 can_reset: view.scope_can_reset,
-                onchange: |repository_id| input(IssueSettingsInput::ScopeChanged { repository_id }),
                 onreset: |()| input(IssueSettingsInput::ResetScope),
             }
             if let Some(reason) = &view.disabled_reason {
@@ -77,6 +78,7 @@ pub fn IssueSettingsSection(view: IssueSettingsView) -> Element {
 #[component]
 fn TrackerRow(view: IssueTrackerPickerView, locked: bool) -> Element {
     let off = locked || !view.info.enabled;
+    let mixed = mixed(&view.info.key).is_some();
     rsx! {
         Row { info: view.info.clone(), locked,
             div { class: "issue-trackers", role: "radiogroup", aria_label: "{view.info.label}",
@@ -87,9 +89,9 @@ fn TrackerRow(view: IssueTrackerPickerView, locked: bool) -> Element {
                             button {
                                 key: "{option.id}",
                                 r#type: "button",
-                                class: if option.selected { "issue-tracker selected" } else { "issue-tracker" },
+                                class: if option.selected && !mixed { "issue-tracker selected" } else { "issue-tracker" },
                                 role: "radio",
-                                aria_checked: "{option.selected}",
+                                aria_checked: "{option.selected && !mixed}",
                                 disabled: off,
                                 onclick: move |_| input(IssueSettingsInput::TrackerChosen { tracker: id.clone() }),
                                 span { class: "ws-row-title", "{option.label}" }
@@ -237,6 +239,10 @@ fn PickerRow(
 ) -> Element {
     let off = locked || !view.info.enabled || view.reason.is_some();
     let selected = view.selected.clone().unwrap_or_default();
+    let mixed = mixed(&view.info.key);
+    let is_mixed = mixed.is_some();
+    let select_id = format!("setting-{}", view.info.key);
+    let held = select_id.clone();
     rsx! {
         Row { info: view.info.clone(), locked,
             if let Some(reason) = &view.reason {
@@ -245,17 +251,24 @@ fn PickerRow(
                 span { class: "ws-select",
                     select {
                         aria_label: "{view.info.label}",
+                        id: "{select_id}",
                         disabled: off,
                         onchange: move |event| {
                             let value = event.value();
                             onchange.call((!value.is_empty()).then_some(value));
+                            if is_mixed {
+                                hold_mixed(&held);
+                            }
                         },
-                        option { value: "", selected: selected.is_empty(), "{view.none_label}" }
+                        if let Some(mixed) = &mixed {
+                            option { value: MIXED_OPTION, selected: true, disabled: true, "{mixed}" }
+                        }
+                        option { value: "", selected: mixed.is_none() && selected.is_empty(), "{view.none_label}" }
                         for option in view.options.iter() {
                             option {
                                 key: "{option.id}",
                                 value: "{option.id}",
-                                selected: option.id == selected,
+                                selected: mixed.is_none() && option.id == selected,
                                 "{option.label}"
                             }
                         }

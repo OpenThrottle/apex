@@ -37,6 +37,13 @@ pub struct Project {
     pub commit_instructions: Option<String>,
     pub created_at: UnixMillis,
     pub updated_at: UnixMillis,
+    /// When the user pinned it: pinned projects come first wherever a project is picked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pinned_at: Option<UnixMillis>,
+    /// Hidden from lists and pickers when set; its threads, plans, settings and schedules are not
+    /// touched.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archived_at: Option<UnixMillis>,
 }
 
 /// The longest title style, in characters (global or a project's).
@@ -430,6 +437,8 @@ mod tests {
             commit_instructions: None,
             created_at: UnixMillis(0),
             updated_at: UnixMillis(0),
+            pinned_at: None,
+            archived_at: None,
         };
         assert_eq!(project.effective_abbreviation().as_str(), "OA");
         project.name = "Zed Max".to_owned();

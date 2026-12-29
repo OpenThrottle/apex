@@ -21,6 +21,16 @@ pub enum ProjectDetailInput {
     AskDelete,
     /// Close the confirmation without deleting (confirming is `Intent::DeleteProject`).
     CancelDelete,
+    /// Pin the project, or unpin it.
+    TogglePin,
+    /// The overflow menu's Archive project: open the dialog that says what stays.
+    AskArchive,
+    /// Close that dialog without archiving.
+    CancelArchive,
+    /// The dialog's Archive project.
+    Archive,
+    /// Bring an archived project back.
+    Unarchive,
     /// Show the Plans, the Threads or the Context tab.
     SetTab { tab: ProjectTab },
     /// The Threads tab's "Show more": the next page of threads.

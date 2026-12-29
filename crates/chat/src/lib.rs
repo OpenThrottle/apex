@@ -22,14 +22,15 @@
 //!
 //! The chat title comes from the first prompt when the API creates the chat. After the first turn
 //! completes, the runner asks [`ChatConfig::textgen`] for a better one in the background (plan
-//! 01a23a7f); a name the user chose always stays. A new worktree on the default `chat/<id>` branch
-//! is named for the prompt the same way, `chat/<slug>-<id>`.
+//! 01a23a7f); a name the user chose always stays. A new worktree whose branch nobody named
+//! is named for the prompt the same way, as the repository's branch naming setting asks.
 
 pub mod added_repositories;
 pub mod apps;
 mod brief;
 pub mod handoff;
 mod linked_issues;
+pub mod prepared;
 mod prompt_file;
 mod runner;
 pub mod scheduled_worktrees;

@@ -2,8 +2,8 @@
 //! cancel the active one.
 
 use ot_client::domain::{
-    AgentStatus, DriverCapabilities, Plan, PlanId, PlanIssueLink, PlanRun, ProjectId, RepositoryId,
-    RunStatus, Task, TaskId, WorkStatus, requirement_text,
+    AgentStatus, AgentsOff, DriverCapabilities, Plan, PlanId, PlanIssueLink, PlanRun, ProjectId,
+    RepositoryId, RunStatus, Task, TaskId, WorkStatus, requirement_text,
 };
 use ot_client::{Conflict, ResolvedItem, ResolvedKind};
 use ot_markdown::Document;
@@ -183,6 +183,8 @@ pub struct RunConfigView {
 #[derive(Clone, Debug, PartialEq)]
 pub struct ProjectChoiceView {
     pub project: ProjectRefView,
+    /// Pinned projects come first, in a group of their own.
+    pub pinned: bool,
     pub selected: bool,
 }
 
@@ -429,6 +431,7 @@ pub struct PlanDetailScreen {
     project_edit: Option<ProjectEdit>,
     /// The agent CLIs and what each driver offers, for the run configuration.
     agents: Vec<AgentStatus>,
+    agents_off: AgentsOff,
     capabilities: Vec<DriverCapabilities>,
     agents_loaded: bool,
     /// The run configuration is being written.
@@ -462,6 +465,7 @@ impl PlanDetailScreen {
             catalog: Catalog::default(),
             project_edit: None,
             agents: Vec::new(),
+            agents_off: AgentsOff::default(),
             capabilities: Vec::new(),
             agents_loaded: false,
             run_saving: false,
@@ -483,6 +487,22 @@ impl PlanDetailScreen {
         self.agents = agents.to_vec();
         self.capabilities = capabilities.to_vec();
         self.agents_loaded = true;
+    }
+
+    pub(crate) fn set_agents_off(&mut self, off: &AgentsOff) {
+        self.agents_off = off.clone();
+    }
+
+    /// Why a run of this plan cannot start on `driver`: it is off for the plan's repository, or
+    /// its CLI cannot run.
+    fn driver_block(&self, driver: &str) -> Option<String> {
+        agents::blocked_reason(
+            &self.agents,
+            &self.agents_off,
+            self.current_repository().as_slice(),
+            &self.capabilities,
+            driver,
+        )
     }
 
     pub(crate) fn set_catalog(&mut self, catalog: &Catalog) {
@@ -885,7 +905,7 @@ impl PlanDetailScreen {
                 Vec::new()
             }
             Event::RunDriverPicked(driver) => {
-                let usable = agents::unusable_reason(&self.agents, &driver).is_none();
+                let usable = self.driver_block(&driver).is_none();
                 let caps = self.capabilities.iter().find(|c| c.id == driver);
                 if self.run_config_block().is_some() || !usable || caps.is_none() {
                     return Vec::new();
@@ -999,7 +1019,13 @@ impl PlanDetailScreen {
         RunConfigView {
             loaded: self.agents_loaded,
             driver_id: driver.to_owned(),
-            drivers: agents::driver_choices(&self.capabilities, &self.agents, driver),
+            drivers: agents::driver_choices(
+                &self.capabilities,
+                &self.agents,
+                &self.agents_off,
+                self.current_repository().as_slice(),
+                driver,
+            ),
             models: run_config::choices(
                 caps.into_iter()
                     .flat_map(|c| &c.models)
@@ -1018,7 +1044,7 @@ impl PlanDetailScreen {
             can_edit: disabled_reason.is_none(),
             disabled_reason,
             saving: self.run_saving,
-            driver_warning: agents::unusable_reason(&self.agents, driver),
+            driver_warning: self.driver_block(driver),
         }
     }
 
@@ -1130,10 +1156,11 @@ impl PlanDetailScreen {
         Some(PlanProjectEditView {
             projects: self
                 .catalog
-                .projects()
+                .projects_and(edit.project)
                 .iter()
                 .map(|p| ProjectChoiceView {
                     project: ProjectRefView::of(&p.project),
+                    pinned: p.project.pinned_at.is_some(),
                     selected: edit.project == Some(p.project.id),
                 })
                 .collect(),
@@ -1162,7 +1189,7 @@ impl PlanDetailScreen {
         } else if self.all_resolved() {
             Some("Every task is already done".to_owned())
         } else {
-            agents::unusable_reason(&self.agents, self.run_settings().driver_id())
+            self.driver_block(self.run_settings().driver_id())
         }
     }
 
@@ -2170,6 +2197,36 @@ mod tests {
             v.efforts.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
             ["", "medium"]
         );
+    }
+
+    #[test]
+    fn an_agent_that_is_off_is_left_out_of_the_run_config_and_blocks_starting() {
+        use ot_client::domain::{AgentOff, LoginStatus, SettingSource};
+        let (mut screen, _, _) = loaded(&[WorkStatus::Pending], Vec::new());
+        with_agents(&mut screen, LoginStatus::Authenticated);
+        let off = |driver: &str| AgentsOff {
+            global: vec![AgentOff {
+                driver: driver.to_owned(),
+                source: SettingSource::Global,
+                scope_name: None,
+            }],
+            repositories: Vec::new(),
+        };
+        screen.set_agents_off(&off("codex"));
+        let v = screen.view();
+        assert!(!v.run_config.drivers.iter().any(|d| d.id == "codex"));
+        assert_eq!(v.run_config.driver_warning, None);
+        assert_eq!(
+            screen.update(Event::RunDriverPicked("codex".to_owned())),
+            []
+        );
+        // The plan's own agent stays on show, with why it cannot run.
+        screen.set_agents_off(&off("claude"));
+        let v = screen.view();
+        assert_eq!(v.run_config.drivers[0].label, "Claude Code turned off");
+        assert!(!v.run_config.drivers[0].can_select);
+        let why = v.start_disabled_reason.unwrap_or_default();
+        assert!(why.starts_with("Claude Code is turned off for all repositories"));
     }
 
     #[test]

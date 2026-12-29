@@ -27,6 +27,7 @@ use crate::plans::{PlanRowView, plan_row};
 use crate::publish::{self, Publish, PublishInput, PublishView};
 use crate::remote::{github_url_of, host_of, owner_of};
 use crate::repository_browser::{RepositoryBrowser, RepositoryBrowserView};
+use crate::repository_pull::{self, RepositoryPull, RepositoryPullView};
 use crate::repository_skills::{
     RepositorySkillDetailView, RepositorySkillsScreen, RepositorySkillsView, SkillsCardView,
 };
@@ -207,6 +208,11 @@ pub enum Event {
         repository_id: RepositoryId,
         event: scoped_chats::Event,
     },
+    /// The Default branch section. `repository_id` drops an answer for a page that has closed.
+    Pull {
+        repository_id: RepositoryId,
+        event: repository_pull::Event,
+    },
     /// A plan's task changed status: the Plans tab reads its plans again when it lists that plan.
     PlanChanged {
         plan_id: ot_client::domain::PlanId,
@@ -294,6 +300,8 @@ pub enum RepositoryDetailInput {
     CancelDelete,
     /// The Threads tab's "Show more": the page after the last one.
     ShowMoreThreads,
+    /// The Default branch section's "Pull now".
+    PullNow,
 }
 
 /// The question Delete repository asks before it deletes.
@@ -440,6 +448,9 @@ pub struct RepositoryDetailView {
     /// The Hosts card (plan 01a2a1cb, R12): the weight of each environment for new threads. The
     /// app fills it in while it holds more than one environment; send `Intent::SetHostWeight`.
     pub hosts: Option<crate::host_choice::RepositoryHostsView>,
+    /// The Default branch section: the last pull and Pull now. `None` until it is read, and on a
+    /// daemon that has none.
+    pub pull: Option<RepositoryPullView>,
     /// Publishing to a forge: only for a repository with no remote (and not archived).
     pub publish: Option<PublishView>,
     pub tab: RepositoryTab,
@@ -494,6 +505,7 @@ pub struct RepositoryDetailScreen {
     plans_error: Option<String>,
     /// The repository's threads, for the Threads tab and its count.
     threads: ScopedChats,
+    pull: RepositoryPull,
 }
 
 impl RepositoryDetailScreen {
@@ -514,6 +526,7 @@ impl RepositoryDetailScreen {
             plans_loading: false,
             plans_error: None,
             threads: ScopedChats::new(ChatScope::Repository(repository_id)),
+            pull: RepositoryPull::new(repository_id),
         }
     }
 
@@ -570,6 +583,7 @@ impl RepositoryDetailScreen {
             self.plans_loading = false;
             self.loading = false;
             self.writing = None;
+            self.pull.set_offline();
         }
     }
 
@@ -604,6 +618,7 @@ impl RepositoryDetailScreen {
             effects.extend(self.load_plans());
         }
         effects.extend(self.threads.update(scoped_chats::Event::Refresh));
+        effects.push(self.pull.load());
         effects
     }
 
@@ -733,6 +748,12 @@ impl RepositoryDetailScreen {
                 repository_id,
                 event,
             } if repository_id == self.repository_id => self.threads.update(event),
+            Event::Pull {
+                repository_id,
+                event,
+            } if repository_id == self.repository_id => {
+                self.pull.update(event, repository, self.online)
+            }
             Event::PlanChanged { plan_id } => {
                 let listed = self.plans.iter().flatten().any(|p| p.plan.id == plan_id);
                 if listed && !self.plans_loading {
@@ -745,7 +766,8 @@ impl RepositoryDetailScreen {
             | Event::LoadFailed { .. }
             | Event::PlansLoaded { .. }
             | Event::PlansLoadFailed { .. }
-            | Event::Threads { .. } => Vec::new(),
+            | Event::Threads { .. }
+            | Event::Pull { .. } => Vec::new(),
         }
     }
 
@@ -1125,6 +1147,7 @@ impl RepositoryDetailScreen {
             loop_validation: LoopValidation::new(self.repository_id).view(&[], false),
             browser_sites: RepositoryBrowser::new(self.repository_id).view(false),
             hosts: None,
+            pull: self.pull.view(repository, self.online, now),
             publish: self.publish.view(repository),
         };
         view.refresh_meta();
@@ -1359,6 +1382,9 @@ mod tests {
                     scope: ChatScope::Repository(r.id),
                     token: 1,
                     after: None
+                },
+                Effect::LoadRepositoryPull {
+                    repository_id: r.id
                 }
             ]
         );
@@ -1532,6 +1558,8 @@ mod tests {
                         commit_instructions: None,
                         created_at: UnixMillis(1),
                         updated_at: UnixMillis(1),
+                        pinned_at: None,
+                        archived_at: None,
                     },
                     repository_ids: vec![repository.id],
                     plan_count: 0,
@@ -2047,6 +2075,8 @@ mod tests {
                 commit_instructions: None,
                 created_at: UnixMillis(1),
                 updated_at: UnixMillis(1),
+                pinned_at: None,
+                archived_at: None,
             },
             repository_ids: linked.iter().map(|r| r.id).collect(),
             plan_count: 0,
