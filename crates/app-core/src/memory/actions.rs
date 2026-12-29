@@ -44,6 +44,10 @@ pub(super) struct ActionState {
     stop_delay: std::time::Duration,
     /// `terminals.stop` fails with this message, as when the daemon cannot signal the process.
     stop_refusal: Option<String>,
+    /// Refuse terminals and runs as the daemon does a paired device without the scope.
+    no_terminal_scope: bool,
+    /// How many times the terminal list's stream was asked for.
+    list_subscriptions: usize,
     /// `terminals.foreground` fails, so a test can see the app ask anyway.
     foreground_fails: bool,
     /// `terminals.foreground` calls answered, in order.
@@ -284,6 +288,10 @@ impl ActionState {
         self.output_watchers.retain(|(watched, _)| watched != id);
         Some(summary)
     }
+}
+
+fn method_not_found() -> ClientFailure {
+    ClientFailure::new(FailureKind::MethodNotFound, "Method not found")
 }
 
 impl MemoryDaemon {
@@ -793,10 +801,23 @@ impl MemoryDaemon {
         })
     }
 
-    pub(super) fn subscribe_terminals_now(&self) -> TerminalEventStream {
+    pub(super) fn subscribe_terminals_now(&self) -> Fallible<TerminalEventStream> {
         let (tx, rx) = mpsc::unbounded_channel();
-        self.state().actions_state.list_watchers.push(tx);
-        rx
+        let mut state = self.state();
+        state.actions_state.list_subscriptions += 1;
+        if state.actions_state.no_terminal_scope {
+            return Err(method_not_found());
+        }
+        state.actions_state.list_watchers.push(tx);
+        Ok(rx)
+    }
+
+    /// Refuse a call that needs the `terminal` scope while the device does not hold it.
+    pub(super) fn terminal_scope(&self) -> Fallible<()> {
+        if self.state().actions_state.no_terminal_scope {
+            return Err(method_not_found());
+        }
+        Ok(())
     }
 
     pub(super) fn subscribe_terminal_output_now(
@@ -860,6 +881,18 @@ impl MemoryDaemon {
     /// Make `terminals.stop` fail with `message` (`None` stops again), the terminal left running.
     pub fn refuse_terminal_stop(&self, message: Option<&str>) {
         self.state().actions_state.stop_refusal = message.map(str::to_owned);
+    }
+
+    /// Answer terminals and runs as the daemon answers a paired device without the `terminal`
+    /// scope: "method not found".
+    pub fn set_terminal_scope(&self, held: bool) {
+        self.state().actions_state.no_terminal_scope = !held;
+    }
+
+    /// How many times the terminal list's stream was asked for.
+    #[must_use]
+    pub fn terminal_list_subscriptions(&self) -> usize {
+        self.state().actions_state.list_subscriptions
     }
 
     /// Make `terminals.foreground` fail (or answer again).

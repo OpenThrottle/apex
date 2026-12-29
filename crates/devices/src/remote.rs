@@ -195,6 +195,8 @@ pub(crate) struct HelperSource {
     made_up: bool,
     /// Tells this otd from others that use the same machine.
     owner: String,
+    /// Where a program for another system comes from, when not from this version's release.
+    release: Option<ReleaseSource>,
 }
 
 impl HelperSource {
@@ -205,6 +207,7 @@ impl HelperSource {
             program,
             made_up: false,
             owner,
+            release: None,
         }
     }
 
@@ -646,7 +649,10 @@ impl RemoteHost {
         // before any of it is sent.
         let release = async {
             let platform = Platform::parse_uname(&format!("{} {}", probe.os, probe.arch))?;
-            let source = ReleaseSource::for_version(&self.source.version)?;
+            let source = match &self.source.release {
+                Some(source) => source.clone(),
+                None => ReleaseSource::for_version(&self.source.version)?,
+            };
             source.download(platform, &self.source.version).await
         };
         let archive = release.await.map_err(|err| failed(err.to_string()))?;

@@ -16,8 +16,8 @@
 //!   which ask to be approved by code (plan 01a2a1cb, R4);
 //! * anything else: must carry `Authorization: Bearer <token>`; the token is checked against the
 //!   `devices` table on every upgrade, and the connection is closed the moment its device is
-//!   revoked. Its methods are bound to that device (see [`Caller`]). On [`TUNNEL_PATH`] it is a
-//!   preview tunnel instead of the API (`crate::preview_tunnel`).
+//!   revoked or its scopes change. Its methods are bound to that device (see [`Caller`]). On
+//!   [`TUNNEL_PATH`] it is a preview tunnel instead of the API (`crate::preview_tunnel`).
 
 use std::net::SocketAddr;
 use std::os::unix::fs::PermissionsExt;
@@ -35,8 +35,10 @@ use ot_api::{AGENT_PATH, IDENTITY_PATH, MAX_NONCE_BYTES, PAIR_PATH, TUNNEL_PATH}
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::{TcpListener, UnixListener};
 use tokio::sync::broadcast;
+use tokio_util::sync::CancellationToken;
 use tower::Service as _;
 
+use crate::cut::Cut;
 use crate::pairing::Endpoint;
 use crate::phone::Started;
 use crate::tls::{TlsError, TlsIdentity, load_or_create};
@@ -46,6 +48,9 @@ use crate::{Caller, Service};
 const PAIR_METHODS: &[&str] = &["pairing.complete", "pairing.request", "pairing.poll"];
 /// How long a TCP client has to finish the TLS handshake.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long the calls under way on a device's connection have to answer once the device is revoked
+/// or its scopes change (a device revoking itself waits for that answer). Then it is cut.
+const REVOKED_GRACE: Duration = Duration::from_secs(1);
 
 /// Where to listen. Either may be left out.
 #[derive(Clone, Debug, Default)]
@@ -539,16 +544,19 @@ where
             }
         });
     }
+    let cut = CancellationToken::new();
+    let stream = Cut::new(tls, &cut);
     let router = TcpRouter {
         ctx,
         conn_stop: conn_stop.clone(),
         conn_handle,
+        cut,
     };
     let svc = tower::service_fn(move |request: http::Request<hyper::body::Incoming>| {
         let router = router.clone();
         async move { router.handle(request.map(HttpBody::new)).await }
     });
-    if let Err(err) = serve_with_graceful_shutdown(tls, svc, conn_stop.shutdown()).await {
+    if let Err(err) = serve_with_graceful_shutdown(stream, svc, conn_stop.shutdown()).await {
         tracing::debug!(%peer, %err, "connection closed");
     }
 }
@@ -559,6 +567,8 @@ struct TcpRouter {
     ctx: TcpContext,
     conn_stop: StopHandle,
     conn_handle: ServerHandle,
+    /// Ends the connection's stream, whatever is still under way on it.
+    cut: CancellationToken,
 }
 
 impl TcpRouter {
@@ -630,6 +640,7 @@ impl TcpRouter {
                 rescoped,
                 self.ctx.service.clone(),
                 self.conn_handle.clone(),
+                self.cut.clone(),
             ));
         }
         // A preview tunnel (plan 01a27bad): the device's webview reaching a dev server here.
@@ -672,13 +683,22 @@ impl TcpRouter {
     }
 }
 
-/// Close the connection once `device` is revoked.
+/// Stop the connection, and cut it if it is still open [`REVOKED_GRACE`] later: stopping alone
+/// waits for every call under way, and one that never ends would keep its subscriptions fed.
+async fn close(conn_handle: ServerHandle, cut: CancellationToken) {
+    let _ = conn_handle.stop();
+    let _ = tokio::time::timeout(REVOKED_GRACE, conn_handle.stopped()).await;
+    cut.cancel();
+}
+
+/// Close the connection once `device` is revoked or its scopes change.
 async fn close_on_revoke(
     device: DeviceId,
     mut revoked: broadcast::Receiver<DeviceId>,
     mut rescoped: broadcast::Receiver<DeviceId>,
     service: Service,
     conn_handle: ServerHandle,
+    cut: CancellationToken,
 ) {
     loop {
         tokio::select! {
@@ -693,7 +713,7 @@ async fn close_on_revoke(
                 };
                 if gone {
                     tracing::info!(%device, "closing the connection of a revoked device");
-                    let _ = conn_handle.stop();
+                    close(conn_handle, cut).await;
                     return;
                 }
             }
@@ -707,7 +727,7 @@ async fn close_on_revoke(
                 };
                 if changed {
                     tracing::info!(%device, "closing the connection of a device whose scopes changed");
-                    let _ = conn_handle.stop();
+                    close(conn_handle, cut).await;
                     return;
                 }
             }

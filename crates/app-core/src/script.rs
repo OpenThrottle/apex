@@ -27,7 +27,10 @@
 //! jumps the transcript; `shown` waits until a turn of it is drawn in view; `plan:<id>` opens a
 //! plan; `task:<n>` its n-th task; `tasknext` steps to the next task (J); `newterm` opens a
 //! terminal, `termnext` focuses the next tab, `termsend:<text>` types into the focused one (`\n`
-//! is Return) and `panel:<px>` sets the terminal panel's height; `query:<text>` searches; `sched`
+//! is Return) and `panel:<px>` sets the terminal panel's height; `termtype:<text>` types into the
+//! focused terminal's own field, as a phone's keyboard does, `termtoggle` presses the Terminal
+//! button and `termclose` the focused tab's cross; `newaction:<name>=<command>` saves a project
+//! action in the repository on show and `runaction:<n>` presses Run on the nth of the thread's; `query:<text>` searches; `sched`
 //! opens the first schedule and `schedit` its editor; `startrun` starts a run of the open plan
 //! and waits for its run screen (`profile-app` sets that plan's driver to `stub` first);
 //! `feedbacktitle:<text>`, `feedbackbody:<text>`, `feedbacksubmit` (waits for the answer) and
@@ -156,7 +159,7 @@
 //! `devicedrag:<x>x<y>-<x>x<y>` drags across the area the screen is in, in percent of it, and `devicetype:<characters>` types that many characters on the device. `devicetool:<name>` presses a button of the device toolbar (`home`, `back`, `recents`, `rotateLeft`, `rotateRight`, `fold`, `unfold`, `threeD`, `tools`, `float`, `powerOff`) and `devicepoweroff:<yes|no>` answers the question Power off asks.
 //! `devicefloat:<dock|close|collapse|control|drag|corner:<corner>>` acts on the device floating over the chat (`control` presses Take control or Hand back, `drag` drags it across to the right), and `devicebutton` presses the button above a narrow window's composer.
 //! In its Tools drawer, `deviceswitch:<setting>` presses a setting's switch (`darkMode`, `increaseContrast`, `layoutBounds`, `showTouches`, `voiceOver`, `wifi`, `mobileData`, `airplaneMode`) and `devicechoose:<textSize|orientation>=<value>` picks from its list; `deviceinspect` presses Inspect app and `deviceelement:<n>` the nth row of the tree; `deviceplace:<n>` presses the nth place of Mock location, `devicepermission:<n>=<grant|revoke|reset>` a button of the nth app permission, and `devicepush` Send push.
-//! `openrepo` opens the first listed repository's page and `newthreadin` starts a new thread in the repository on show (plan 01a2a1cb, R12); `pickhost:<n>` presses the nth entry of the new thread page's host picker (1 is Auto) and `hostweight:<up|down>:<n>` the nth Hosts row's + or −. `renameenvironment:<name>` renames the computer as the Name field does, and
+//! `openrepo` opens the first listed repository's page (`openrepo:<name>` the one of that name) and `newthreadin` starts a new thread in the repository on show (plan 01a2a1cb, R12); `pickhost:<n>` presses the nth entry of the new thread page's host picker (1 is Auto) and `hostweight:<up|down>:<n>` the nth Hosts row's + or −. `renameenvironment:<name>` renames the computer as the Name field does, and
 //! `favoriteenvironment` presses its Pin button. `environmentall`, `environmentpick:<n>` and `environmentstar:<n>` press the sidebar switcher's All, nth environment and nth star (plan 01a2a1cb, R12). `linkmachine:<name>=<pairing code>`, `renamemachine:<name>=<new>` and `unlinkmachine:<name>` do what Settings › Machines' Link, Name field and Remove do; `testssh:<host>` presses Add SSH host's Test connection. `pairaccess:<n>` picks the nth of Settings › Paired devices' New device access choices (1 Read-only,
 //! 2 Standard, 3 Full). `approverequest:<n>` presses Approve on the nth "wants access" card of Settings › Paired devices. `forwardport:<port>` forwards that port of the host to this device (Settings › Paired devices › Ports, a remote client), `forwardstop:<n>` stops the nth forward listed. `testconnection` presses Settings › Paired devices' Test connection (a remote client). `phoneaccess` presses the Phone access row's button (turn it on or off). `relay` presses the relay row's button in "Reach this Mac from anywhere".
 //!
@@ -194,6 +197,7 @@
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
+use crate::actions::ActionsInput;
 use crate::app::{AppView, Intent, OpenTabView, ScreenView, Tab, TabTarget, WindowTabInput};
 use crate::chat_changes::{ChangesInput, DiffLineKindView, ReviewSelectedView};
 use crate::chat_list::ChatListView;
@@ -338,7 +342,7 @@ const MORE_MENU: &str = ".pane.focused button[aria-label='More actions'], \
      body:not(:has(.split)) button[aria-label='More actions']";
 
 /// What [`PageStep::Gesture`] does to its element.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Gesture {
     /// A plain click.
     Click,
@@ -372,6 +376,9 @@ pub enum Gesture {
     /// A mouse drag across the element, between two points in percent of it: what a terminal's
     /// selection follows.
     MouseDrag { from: (u8, u8), to: (u8, u8) },
+    /// `text` typed into a terminal's own field one character at a time, as a phone's keyboard
+    /// sends it (an `insertText` input event each), with Return for a line feed (`termtype`).
+    TerminalType { text: String },
     /// Text selected from the start of the element to its middle, or with `across` from its
     /// middle to the middle of the next element the selector matches.
     Select { across: bool },
@@ -709,9 +716,16 @@ enum Step {
     Task(usize),
     NewThread,
     OpenFirstRepository,
+    /// The listed repository of this name.
+    OpenRepository(String),
     /// The schedule editor's repository of this name.
     ScheduleRepository(String),
     NewThreadInShown,
+    /// A project action saved in the repository on show.
+    NewAction {
+        name: String,
+        command: String,
+    },
     Permissions,
     PermissionScope(usize),
     DefaultAccess(String),
@@ -1631,6 +1645,40 @@ fn expand(raw: &str, shot_dir: &std::path::Path) -> Result<Vec<(String, Step)>, 
                 Gesture::MouseDrag { from, to },
             ))
         }
+        "termtype" if !arg.is_empty() => one(Step::Gesture(
+            ".term-body:not(.hidden) .xterm-helper-textarea".to_owned(),
+            1,
+            Gesture::TerminalType {
+                text: arg.replace("\\n", "\n"),
+            },
+        )),
+        "termtoggle" => one(Step::Gesture(
+            "[data-toggle=terminal]".to_owned(),
+            1,
+            Gesture::Click,
+        )),
+        "termclose" => one(Step::Gesture(
+            ".term-tab.focused .term-tab-close".to_owned(),
+            1,
+            Gesture::Click,
+        )),
+        "newaction" => match arg.split_once('=') {
+            Some((name, command)) if !name.is_empty() && !command.is_empty() => {
+                one(Step::NewAction {
+                    name: name.to_owned(),
+                    command: command.to_owned(),
+                })
+            }
+            _ => Err(format!("`{raw}`: newaction is <name>=<command>")),
+        },
+        "runaction" => match arg.parse::<usize>() {
+            Ok(n) if n > 0 => one(Step::Gesture(
+                ".drawer-action .btn".to_owned(),
+                n,
+                Gesture::Click,
+            )),
+            _ => Err(format!("`{raw}`: runaction takes a number from 1")),
+        },
         "termadd" => one(Step::Gesture(".term-add".to_owned(), 1, Gesture::Click)),
         "askline" => one(Step::AskLine(arg.to_owned())),
         "previewescape" => one(Step::Gesture(".modal".to_owned(), 1, Gesture::Escape)),
@@ -1816,7 +1864,8 @@ fn expand(raw: &str, shot_dir: &std::path::Path) -> Result<Vec<(String, Step)>, 
             None => Err(format!("`{raw}`: a size such as 600x800")),
         },
         "newthread" => one(Step::NewThread),
-        "openrepo" => one(Step::OpenFirstRepository),
+        "openrepo" if arg.is_empty() => one(Step::OpenFirstRepository),
+        "openrepo" => one(Step::OpenRepository(arg.to_owned())),
         "schedrepo" if !arg.is_empty() => one(Step::ScheduleRepository(arg.to_owned())),
         "newthreadin" => one(Step::NewThreadInShown),
         "pickhost" => match arg.parse::<usize>() {
@@ -4188,7 +4237,7 @@ impl Step {
             Self::Gesture(selector, nth, gesture) => Act::Page(PageStep::Gesture {
                 selector: selector.clone(),
                 nth: *nth,
-                gesture: *gesture,
+                gesture: gesture.clone(),
             }),
             Self::NewTab => Act::Send(
                 vec![tab_intent(WindowTabInput::New)],
@@ -4661,6 +4710,23 @@ impl Step {
                 },
                 _ => not_yet("the repositories list is not on screen"),
             },
+            Self::OpenRepository(name) => match &view.screen {
+                ScreenView::Repositories { view } => {
+                    match view.rows.iter().find(|row| row.name == *name) {
+                        Some(row) => Act::Send(
+                            vec![Intent::OpenRepository {
+                                repository_id: row.id.clone(),
+                            }],
+                            None,
+                        ),
+                        None => Act::NotYet(format!(
+                            "no repository `{name}` among {:?}",
+                            view.rows.iter().map(|row| &row.name).collect::<Vec<_>>()
+                        )),
+                    }
+                }
+                _ => not_yet("the repositories list is not on screen"),
+            },
             Self::ScheduleRepository(name) => match &view.screen {
                 ScreenView::ScheduleEditor { view: editor, .. } => {
                     match editor.repositories.iter().find(|r| r.name == *name) {
@@ -4684,6 +4750,26 @@ impl Step {
                     None,
                 ),
                 _ => not_yet("a repository's page is not on screen"),
+            },
+            Self::NewAction { name, command } => match &view.screen {
+                ScreenView::RepositoryDetail { view } if view.actions.can_add => Act::Send(
+                    [
+                        ActionsInput::New,
+                        ActionsInput::SetName { text: name.clone() },
+                        ActionsInput::SetCommand {
+                            text: command.clone(),
+                        },
+                        ActionsInput::Save,
+                    ]
+                    .into_iter()
+                    .map(|input| Intent::Actions {
+                        repository_id: view.repository_id.clone(),
+                        input,
+                    })
+                    .collect(),
+                    None,
+                ),
+                _ => not_yet("a repository's page that takes a new action is not on screen"),
             },
             Self::Permissions => Act::Send(
                 vec![Intent::OpenSettingsPage {
@@ -6463,6 +6549,29 @@ mod tests {
 
     #[test]
     fn terminal_text_turns_backslash_n_into_return() {
+        let script = Script::parse("termtype:ls\\n,newaction:Greet=echo a=b,openrepo:fixture")
+            .unwrap_or_else(|err| panic!("{err}"));
+        let steps: Vec<&Step> = script.steps.iter().map(|(_, step)| step).collect();
+        assert_eq!(
+            steps,
+            [
+                &Step::Gesture(
+                    ".term-body:not(.hidden) .xterm-helper-textarea".to_owned(),
+                    1,
+                    Gesture::TerminalType {
+                        text: "ls\n".to_owned()
+                    }
+                ),
+                &Step::NewAction {
+                    name: "Greet".to_owned(),
+                    command: "echo a=b".to_owned()
+                },
+                &Step::OpenRepository("fixture".to_owned()),
+            ]
+        );
+        assert!(Script::parse("newaction:Greet").is_err());
+        assert!(Script::parse("runaction:0").is_err());
+
         let script = Script::parse("termsend:ls\\n").unwrap_or_else(|err| panic!("{err}"));
         assert_eq!(script.steps[0].1, Step::TerminalSend("ls\n".to_owned()));
     }

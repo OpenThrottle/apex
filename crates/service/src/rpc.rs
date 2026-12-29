@@ -8125,7 +8125,7 @@ impl OtApiServer for Service {
     }
 
     async fn terminals_clear(&self, terminal_id: TerminalId) -> RpcResult<()> {
-        self.terminals_clear_impl(terminal_id)
+        self.terminals_clear_impl(terminal_id).await
     }
 
     async fn terminals_search(
@@ -8154,11 +8154,11 @@ impl OtApiServer for Service {
         rows: u16,
         cols: u16,
     ) -> RpcResult<()> {
-        self.terminals_resize_impl(terminal_id, rows, cols)
+        self.terminals_resize_impl(terminal_id, rows, cols).await
     }
 
     async fn terminals_stop(&self, terminal_id: TerminalId) -> RpcResult<TerminalSummary> {
-        self.terminals_stop_impl(terminal_id)
+        self.terminals_stop_impl(terminal_id).await
     }
 
     async fn terminals_foreground(&self, terminal_id: TerminalId) -> RpcResult<TerminalForeground> {
@@ -8166,7 +8166,7 @@ impl OtApiServer for Service {
     }
 
     async fn terminals_dismiss(&self, terminal_id: TerminalId) -> RpcResult<()> {
-        self.terminals_dismiss_impl(terminal_id)
+        self.terminals_dismiss_impl(terminal_id).await
     }
 
     async fn terminals_subscribe(&self, pending: PendingSubscriptionSink) -> SubscriptionResult {

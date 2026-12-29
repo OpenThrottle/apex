@@ -6344,6 +6344,7 @@ impl AppClient for MemoryDaemon {
         checkout_id: CheckoutId,
     ) -> Fallible<ot_client::TerminalSummary> {
         self.reach()?;
+        self.terminal_scope()?;
         self.action_run_now(action_id, checkout_id)
     }
 
@@ -6352,6 +6353,7 @@ impl AppClient for MemoryDaemon {
         checkout_id: Option<CheckoutId>,
     ) -> Fallible<ot_client::TerminalSummary> {
         self.reach()?;
+        self.terminal_scope()?;
         self.terminal_open_now(checkout_id)
     }
 
@@ -6422,7 +6424,7 @@ impl AppClient for MemoryDaemon {
 
     async fn subscribe_terminals(&self) -> Fallible<TerminalEventStream> {
         self.reach()?;
-        Ok(self.subscribe_terminals_now())
+        self.subscribe_terminals_now()
     }
 
     async fn subscribe_terminal_output(

@@ -5,7 +5,7 @@ use ot_client::domain::{CheckoutId, ProjectAction, ProjectActionId};
 use ot_client::{TerminalExit, TerminalStatus, TerminalSummary};
 
 use super::shortcut::shortcut_hint;
-use crate::common::{OFFLINE_REASON, Tone};
+use crate::common::Tone;
 use crate::terminal::status_text;
 
 /// Why an action cannot run: its repository has no checkout registered.
@@ -67,15 +67,12 @@ pub fn first_line(command: &str) -> String {
         .to_owned()
 }
 
-/// Why a run cannot start now, if it cannot.
-fn blocked(checkout: Option<CheckoutId>, online: bool) -> Option<String> {
-    if !online {
-        Some(OFFLINE_REASON.to_owned())
-    } else if checkout.is_none() {
-        Some(NO_CHECKOUT_REASON.to_owned())
-    } else {
-        None
-    }
+/// Why a run cannot start now, if it cannot. `unavailable` is why no action can run at all: the
+/// daemon is away, or this device may not.
+fn blocked(checkout: Option<CheckoutId>, unavailable: Option<&str>) -> Option<String> {
+    unavailable
+        .or_else(|| checkout.is_none().then_some(NO_CHECKOUT_REASON))
+        .map(str::to_owned)
 }
 
 /// The newest terminal of `action` in `checkout`.
@@ -98,9 +95,9 @@ pub fn run_rows(
     actions: &[ProjectAction],
     checkout: Option<CheckoutId>,
     terminals: &[&TerminalSummary],
-    online: bool,
+    unavailable: Option<&str>,
 ) -> Vec<ActionRunRowView> {
-    let reason = blocked(checkout, online);
+    let reason = blocked(checkout, unavailable);
     actions
         .iter()
         .map(|action| {
@@ -143,9 +140,9 @@ pub fn run_rows(
 pub fn commands(
     actions: &[ProjectAction],
     checkout: Option<CheckoutId>,
-    online: bool,
+    unavailable: Option<&str>,
 ) -> Vec<ActionCommand> {
-    let reason = blocked(checkout, online);
+    let reason = blocked(checkout, unavailable);
     actions
         .iter()
         .map(|action| ActionCommand {

@@ -926,6 +926,8 @@ pub(crate) struct Context<'a> {
     pub can_go_back: bool,
     pub can_go_forward: bool,
     pub online: bool,
+    /// Whether a terminal can be opened, from the terminals model.
+    pub terminal: Result<(), String>,
     /// Whether "Pair a phone" works, from the settings model.
     pub pair: Result<(), String>,
     /// The layout is wide, so it has a navigation sidebar to hide.
@@ -1129,11 +1131,7 @@ pub(crate) fn catalogue(ctx: &Context<'_>) -> Vec<Command> {
             "tty",
         ],
         Section::View,
-        if ctx.online {
-            Ok(())
-        } else {
-            Err(OFFLINE_REASON.to_owned())
-        },
+        ctx.terminal.clone(),
     );
     add(
         Action::NewBrowserTab,
@@ -1454,6 +1452,11 @@ mod tests {
             can_go_back: false,
             can_go_forward: false,
             online,
+            terminal: if online {
+                Ok(())
+            } else {
+                Err(OFFLINE_REASON.to_owned())
+            },
             pair: Ok(()),
             wide: true,
             welcome: false,
@@ -1471,6 +1474,7 @@ mod tests {
             can_go_back,
             can_go_forward,
             online: true,
+            terminal: Ok(()),
             pair: Ok(()),
             wide: true,
             welcome: false,
@@ -1886,6 +1890,7 @@ mod tests {
             can_go_back: false,
             can_go_forward: false,
             online: true,
+            terminal: Ok(()),
             pair: Err("Pair from the Mac".to_owned()),
             wide: true,
             welcome: false,
@@ -1970,6 +1975,7 @@ mod tests {
                 can_go_back: false,
                 can_go_forward: false,
                 online: true,
+                terminal: Ok(()),
                 pair: Ok(()),
                 wide,
                 welcome: false,

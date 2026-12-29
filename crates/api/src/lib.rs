@@ -5202,12 +5202,12 @@ pub trait OtApi {
     async fn actions_get(&self, id: ProjectActionId) -> RpcResult<ProjectAction>;
 
     /// Save an action at the end of its repository's list. A taken name or shortcut, or a
-    /// repository already holding 50 actions, is `ACTION_REFUSED` (local clients only).
+    /// repository already holding 50 actions, is `ACTION_REFUSED` (needs `terminal`).
     #[method(name = "actions.create", param_kind = map)]
     async fn actions_create(&self, action: NewProjectAction) -> RpcResult<ProjectAction>;
 
     /// Change an action's name, command or shortcut; what the patch leaves out stays. A running
-    /// terminal keeps the command it started with (local clients only).
+    /// terminal keeps the command it started with (needs `terminal`).
     #[method(name = "actions.update", param_kind = map)]
     async fn actions_update(
         &self,
@@ -5215,12 +5215,12 @@ pub trait OtApi {
         patch: ProjectActionPatch,
     ) -> RpcResult<ProjectAction>;
 
-    /// Delete an action. Its terminals are left as they are (local clients only).
+    /// Delete an action. Its terminals are left as they are (needs `terminal`).
     #[method(name = "actions.delete", param_kind = map)]
     async fn actions_delete(&self, id: ProjectActionId) -> RpcResult<()>;
 
     /// Put a repository's actions in the order of `ids`; ids left out follow in their old order.
-    /// Answers the new list (local clients only).
+    /// Answers the new list (needs `terminal`).
     #[method(name = "actions.reorder", param_kind = map)]
     async fn actions_reorder(
         &self,
@@ -5230,7 +5230,7 @@ pub trait OtApi {
 
     /// Run an action in a checkout of its repository, in a terminal. While one is running for the
     /// same action and checkout that one is returned, and nothing starts; a finished one is
-    /// replaced (local clients only).
+    /// replaced (needs `terminal`).
     #[method(name = "actions.run", param_kind = map)]
     async fn actions_run(
         &self,
@@ -5240,7 +5240,7 @@ pub trait OtApi {
 
     /// Open the user's login shell in a new terminal: in the checkout's folder, or the home folder
     /// without one. Always a new terminal. A shell that exits with status 0 is dismissed; one that
-    /// fails stays listed. Refused while [`MAX_RUNNING_SHELLS`] shells run (local clients only).
+    /// fails stays listed. Refused while [`MAX_RUNNING_SHELLS`] shells run (needs `terminal`).
     #[method(name = "terminals.open", param_kind = map)]
     async fn terminals_open(&self, checkout_id: Option<CheckoutId>) -> RpcResult<TerminalSummary>;
 
@@ -5250,7 +5250,7 @@ pub trait OtApi {
 
     /// Run the terminal's action again in the same checkout, or a fresh shell in the same folder:
     /// a running terminal is stopped first, a finished one is replaced. Reads the action's command
-    /// afresh; `NOT_FOUND` once the action or the checkout is gone (local clients only).
+    /// afresh; `NOT_FOUND` once the action or the checkout is gone (needs `terminal`).
     #[method(name = "terminals.restart", param_kind = map)]
     async fn terminals_restart(&self, terminal_id: TerminalId) -> RpcResult<TerminalSummary>;
 
@@ -5274,11 +5274,11 @@ pub trait OtApi {
         from: Option<u64>,
     ) -> SubscriptionResult;
 
-    /// Send keystrokes or a paste to a running terminal (local clients only).
+    /// Send keystrokes or a paste to a running terminal (needs `terminal`).
     #[method(name = "terminals.input", param_kind = map)]
     async fn terminals_input(&self, terminal_id: TerminalId, data: Base64Bytes) -> RpcResult<()>;
 
-    /// Clear a running terminal as ⌘K does in macOS Terminal (local clients only): its scrollback
+    /// Clear a running terminal as ⌘K does in macOS Terminal (needs `terminal`): its scrollback
     /// and every row above the cursor's go, from the screen, `terminals.search` and
     /// `terminals.readScreen` alike, and each `terminals.output` subscriber gets the cleared screen
     /// as a `snapshot` with `replace`. A program on the alternate screen (vim, less) keeps it: the
@@ -5313,7 +5313,7 @@ pub trait OtApi {
         scrollback_lines: Option<u32>,
     ) -> RpcResult<TerminalScreenText>;
 
-    /// Resize a running terminal's window (local clients only).
+    /// Resize a running terminal's window (needs `terminal`).
     #[method(name = "terminals.resize", param_kind = map)]
     async fn terminals_resize(
         &self,
@@ -5323,18 +5323,18 @@ pub trait OtApi {
     ) -> RpcResult<()>;
 
     /// Stop a running terminal (SIGTERM, then SIGKILL after a grace) and keep it listed, now
-    /// exited. Stopping a finished one changes nothing (local clients only).
+    /// exited. Stopping a finished one changes nothing (needs `terminal`).
     #[method(name = "terminals.stop", param_kind = map)]
     async fn terminals_stop(&self, terminal_id: TerminalId) -> RpcResult<TerminalSummary>;
 
-    /// Whether closing the terminal would kill a job the user started (local clients only): a
+    /// Whether closing the terminal would kill a job the user started (needs `terminal`): a
     /// running shell with a foreground job other than itself, `tmux` and `screen` excepted. An
     /// action terminal or an exited one is never busy. A UI calls it before closing a shell and
     /// asks first when busy.
     #[method(name = "terminals.foreground", param_kind = map)]
     async fn terminals_foreground(&self, terminal_id: TerminalId) -> RpcResult<TerminalForeground>;
 
-    /// Stop the terminal if it runs and remove it from the list (local clients only).
+    /// Stop the terminal if it runs and remove it from the list (needs `terminal`).
     #[method(name = "terminals.dismiss", param_kind = map)]
     async fn terminals_dismiss(&self, terminal_id: TerminalId) -> RpcResult<()>;
 

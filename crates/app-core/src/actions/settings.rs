@@ -193,6 +193,21 @@ const fn source_label(source: ActionSuggestionSource) -> &'static str {
     }
 }
 
+impl ActionsInput {
+    /// Whether it changes the repository's actions on the daemon.
+    pub(crate) const fn writes(&self) -> bool {
+        matches!(
+            self,
+            Self::Save
+                | Self::Delete { .. }
+                | Self::MoveUp { .. }
+                | Self::MoveDown { .. }
+                | Self::Reorder { .. }
+                | Self::AddSuggestion { .. }
+        )
+    }
+}
+
 impl ActionsSettings {
     #[must_use]
     pub const fn new(repository_id: RepositoryId) -> Self {
@@ -603,6 +618,26 @@ pub struct ActionsSettingsView {
     /// The daemon cannot be reached: nothing can be changed.
     pub stale: bool,
     pub labels: ActionsLabelsView,
+}
+
+impl ActionsSettingsView {
+    /// Turn off everything that changes the actions, for `reason`: this device may only read them.
+    pub(crate) fn refuse_changes(&mut self, reason: &str) {
+        for row in &mut self.rows {
+            row.can_edit = false;
+            row.can_delete = false;
+            row.can_move_up = false;
+            row.can_move_down = false;
+        }
+        self.can_add = false;
+        self.add_disabled_reason = Some(reason.to_owned());
+        self.suggestions.can_add = false;
+        self.suggestions.add_disabled_reason = Some(reason.to_owned());
+        if let Some(form) = &mut self.form {
+            form.can_save = false;
+            form.save_disabled_reason = Some(reason.to_owned());
+        }
+    }
 }
 
 /// The editor of `repository_id` over `actions`, with `state` when the user has it open. Without

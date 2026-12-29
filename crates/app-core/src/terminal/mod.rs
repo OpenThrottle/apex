@@ -42,6 +42,10 @@ pub const NEW_TERMINAL_LABEL: &str = "New terminal";
 pub const EMPTY_PANEL_TEXT: &str =
     "No terminals. Open one, or run an action from the palette or a thread's details.";
 
+/// Why terminals and project actions are off on a paired device without the `terminal` scope.
+pub const NO_ACCESS_REASON: &str =
+    "This device needs Full access to use terminals and run project actions";
+
 /// The New terminal shortcut (⌃⇧`), as written on `mac` or elsewhere.
 #[must_use]
 pub fn new_terminal_shortcut(mac: bool) -> String {
@@ -306,7 +310,8 @@ pub struct TerminalPanelView {
     pub new_terminal_label: String,
     /// The New terminal shortcut on macOS, "⌃⇧`", for the button's tooltip.
     pub new_terminal_shortcut: String,
-    /// New terminal works (`Intent::NewTerminal`); it is off only while offline.
+    /// New terminal works (`Intent::NewTerminal`); it is off while offline and on a paired device
+    /// without Full access.
     pub can_new_terminal: bool,
     pub new_terminal_disabled_reason: Option<String>,
     /// A terminal tab is focused, so ⌘W in a terminal closes it (`Intent::CloseFocusedTerminal`).
@@ -380,6 +385,11 @@ pub struct Terminals {
     first_shell: FirstShell,
     /// What to type at the prompt of the shell being opened (Open in Terminal), once it is.
     typing: Option<String>,
+    /// The daemon is reached as a paired device, whose access may leave terminals out.
+    remote: bool,
+    /// The daemon refused this device its terminals: nothing is asked again until the next
+    /// connection (changing a device's access closes the one it has).
+    no_access: bool,
 }
 
 impl Terminals {
@@ -401,6 +411,48 @@ impl Terminals {
             search: TerminalSearch::default(),
             pending_close: None,
             typing: None,
+            remote: false,
+            no_access: false,
+        }
+    }
+
+    /// Whether the app is a paired client of its daemon.
+    pub(crate) const fn set_remote(&mut self, remote: bool) {
+        self.remote = remote;
+    }
+
+    /// Why nothing can be opened or run now: the daemon is away, or this device may not.
+    pub(crate) fn unavailable(&self) -> Option<&'static str> {
+        if !self.online {
+            Some(OFFLINE_REASON)
+        } else if self.no_access {
+            Some(NO_ACCESS_REASON)
+        } else {
+            None
+        }
+    }
+
+    /// Connected as a paired device that may not use terminals or change and run actions.
+    pub(crate) const fn is_refused(&self) -> bool {
+        self.online && self.no_access
+    }
+
+    /// Whether `failure` is the daemon leaving terminals out of what this paired device may do. A
+    /// local client has every method, so for it a missing one means an older daemon.
+    fn is_no_access(&self, failure: &ClientFailure) -> bool {
+        self.remote && failure.kind == FailureKind::MethodNotFound
+    }
+
+    /// The daemon has no terminals for this device: forget those shown, and ask for none.
+    fn lose_access(&mut self) {
+        self.no_access = true;
+        self.loaded = true;
+        self.seen = None;
+        self.first_shell = FirstShell::No;
+        self.typing = None;
+        let ids: Vec<TerminalId> = self.models.iter().map(|m| m.id().clone()).collect();
+        for id in ids {
+            self.drop_model(&id);
         }
     }
 
@@ -444,6 +496,7 @@ impl Terminals {
     pub(crate) fn reconnect(&mut self) -> Vec<Effect> {
         self.list_generation += 1;
         self.seen = Some(Seen::default());
+        self.no_access = false;
         self.attached = None;
         for model in &mut self.models {
             model.detach();
@@ -479,7 +532,13 @@ impl Terminals {
                 generation,
                 failure,
             } => {
-                if generation == self.list_generation && !failure.is_unanswered() {
+                if generation != self.list_generation {
+                    Vec::new()
+                } else if self.is_no_access(&failure) {
+                    // Asking again would be refused again.
+                    self.lose_access();
+                    Vec::new()
+                } else if !failure.is_unanswered() {
                     // Not the connection: try the stream again.
                     self.list_generation += 1;
                     vec![Effect::SubscribeTerminals {
@@ -771,6 +830,14 @@ impl Terminals {
                 self.open = true;
                 Vec::new()
             }
+            // Asked before the list stream's own refusal arrived.
+            Err(failure) if self.is_no_access(&failure) => {
+                self.lose_access();
+                vec![Effect::Toast(Toast::error(
+                    failed,
+                    NO_ACCESS_REASON.to_owned(),
+                ))]
+            }
             Err(failure) => Toast::action_failed(failed, &failure),
         }
     }
@@ -862,11 +929,12 @@ impl Terminals {
             self.search.close();
         }
         if self.first_shell != FirstShell::Asked {
-            self.first_shell = if self.open && self.online && self.models.is_empty() {
-                FirstShell::Wanted
-            } else {
-                FirstShell::No
-            };
+            self.first_shell =
+                if self.open && self.unavailable().is_none() && self.models.is_empty() {
+                    FirstShell::Wanted
+                } else {
+                    FirstShell::No
+                };
         }
         if self.open && self.focused.is_none() {
             self.focused = self.models.last().map(|m| m.id().clone());
@@ -902,10 +970,10 @@ impl Terminals {
 
     /// Open a new shell in `checkout_id`'s folder (the home folder without one), showing the panel.
     pub(crate) fn open_shell(&mut self, checkout_id: Option<CheckoutId>) -> Vec<Effect> {
-        if !self.online {
+        if let Some(reason) = self.unavailable() {
             let mut effects = vec![Effect::Toast(Toast::error(
                 "Could not open a terminal",
-                OFFLINE_REASON.to_owned(),
+                reason.to_owned(),
             ))];
             self.open = true;
             effects.extend(self.follow());
@@ -1121,11 +1189,16 @@ impl Terminals {
                 .unwrap_or(u32::MAX),
             banner: self.banner.clone(),
             stale: !self.online || !self.loaded,
-            empty_text: EMPTY_PANEL_TEXT.to_owned(),
+            empty_text: if self.no_access {
+                NO_ACCESS_REASON
+            } else {
+                EMPTY_PANEL_TEXT
+            }
+            .to_owned(),
             new_terminal_label: NEW_TERMINAL_LABEL.to_owned(),
             new_terminal_shortcut: new_terminal_shortcut(true),
-            can_new_terminal: self.online,
-            new_terminal_disabled_reason: (!self.online).then(|| OFFLINE_REASON.to_owned()),
+            can_new_terminal: self.unavailable().is_none(),
+            new_terminal_disabled_reason: self.unavailable().map(str::to_owned),
             can_close_focused: self.online
                 && self
                     .focused

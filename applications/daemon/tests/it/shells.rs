@@ -1,10 +1,13 @@
 //! Shell terminals through a real `otd` (plan 74423800): open the login shell in a checkout or the
-//! home folder, type into it, exit it, restart it, and the cap and local-only rules.
+//! home folder, type into it, exit it, restart it, the cap, and which paired
+//! devices may.
 
 use std::time::Duration;
 
-use crate::common::{Daemon, Timing};
-use ot_client::domain::{Checkout, CheckoutKind, NewCheckout, NewRepository};
+use crate::common::{Daemon, Timing, is_code};
+use ot_client::domain::{
+    ChatAccess, Checkout, CheckoutKind, DevicePreset, NewCheckout, NewRepository,
+};
 use ot_client::{
     Base64Bytes, Client, MAX_RUNNING_SHELLS, OtApiClient, Subscription, TerminalEvent,
     TerminalExit, TerminalForeground, TerminalId, TerminalKind, TerminalOutput, TerminalStatus,
@@ -234,7 +237,7 @@ async fn a_failed_shell_stays_listed_and_restarts_in_the_same_folder() -> anyhow
 }
 
 #[tokio::test]
-async fn the_eleventh_shell_is_refused_and_a_phone_may_not_open_one() -> anyhow::Result<()> {
+async fn the_eleventh_shell_is_refused_to_every_client() -> anyhow::Result<()> {
     let (dir, home) = (tempfile::tempdir()?, tempfile::tempdir()?);
     let otd = daemon(dir.path(), home.path()).await?;
     let client = otd.unix().await?;
@@ -253,11 +256,13 @@ async fn the_eleventh_shell_is_refused_and_a_phone_may_not_open_one() -> anyhow:
     client.terminals_dismiss(open.remove(0)).await?;
     open.push(client.terminals_open(None).await?.id);
 
+    // A paired device shares the cap.
     let phone = otd.tcp().await?;
-    let denied = phone.terminals_open(None).await;
+    let refused = phone.terminals_open(None).await;
     assert!(
-        matches!(&denied, Err(ot_client::ClientError::Call(e)) if e.code() == codes::FORBIDDEN),
-        "{denied:?}"
+        matches!(&refused, Err(ot_client::ClientError::Call(e))
+            if e.code() == codes::INVALID && e.message().contains("close one")),
+        "{refused:?}"
     );
     for id in open {
         client.terminals_dismiss(id).await?;
@@ -617,13 +622,7 @@ async fn clearing_a_shell_drops_its_history_for_every_reader() -> anyhow::Result
         other => anyhow::bail!("{other:?}"),
     }
 
-    // Only a local client may clear, and only a running terminal.
-    let phone = otd.tcp().await?;
-    let denied = phone.terminals_clear(shell.id.clone()).await;
-    assert!(
-        matches!(&denied, Err(ot_client::ClientError::Call(e)) if e.code() == codes::FORBIDDEN),
-        "{denied:?}"
-    );
+    // Only a running terminal may be cleared.
     let missing = client.terminals_clear(TerminalId("nope".to_owned())).await;
     assert!(
         matches!(&missing, Err(ot_client::ClientError::Call(e)) if e.code() == codes::NOT_FOUND),
@@ -701,13 +700,6 @@ async fn closing_a_shell_asks_only_while_a_job_holds_it() -> anyhow::Result<()> 
         .await?;
     foreground_becomes(&client, &shell.id, &idle).await?;
 
-    let phone = otd.tcp().await?;
-    let denied = phone.terminals_foreground(shell.id.clone()).await;
-    assert!(
-        matches!(&denied, Err(ot_client::ClientError::Call(e)) if e.code() == codes::FORBIDDEN),
-        "{denied:?}"
-    );
-
     // A shell that exited closes without asking.
     client
         .terminals_input(shell.id.clone(), Base64Bytes(b"sleep 30\n".to_vec()))
@@ -758,5 +750,291 @@ async fn closing_a_shell_over_tmux_does_not_ask() -> anyhow::Result<()> {
         .status();
     assert_eq!(read?, TerminalForeground::default());
     client.terminals_dismiss(shell.id).await?;
+    Ok(())
+}
+
+/// Every terminal method, over TCP, by a device paired with Full access (plan 01a2bf3d, D4).
+#[tokio::test]
+async fn a_full_device_uses_a_shell_from_open_to_dismiss() -> anyhow::Result<()> {
+    let (dir, home, work) = (
+        tempfile::tempdir()?,
+        tempfile::tempdir()?,
+        tempfile::tempdir()?,
+    );
+    let otd = daemon(dir.path(), home.path()).await?;
+    let local = otd.unix().await?;
+    let checkout = checkout(&local, work.path()).await?;
+    let phone = otd.tcp().await?;
+
+    // D5: this is no new reach. The same device can start a chat that runs any command as the user.
+    let chat = phone
+        .chat_create(
+            None,
+            None,
+            None,
+            None,
+            Some(ChatAccess::FullAccess),
+            Some(vec![checkout.id]),
+        )
+        .await?;
+    assert_eq!(chat.access, ChatAccess::FullAccess);
+
+    let shell = phone.terminals_open(Some(checkout.id)).await?;
+    phone.terminals_resize(shell.id.clone(), 7, 60).await?;
+    let mut output = phone
+        .terminals_subscribe_output(shell.id.clone(), None)
+        .await?;
+    type_and_wait(
+        &phone,
+        &shell.id,
+        &mut output,
+        "echo size-$(stty size | tr ' ' x)\n",
+        "size-7x60",
+    )
+    .await?;
+
+    foreground_becomes(&phone, &shell.id, &TerminalForeground::default()).await?;
+    phone
+        .terminals_input(shell.id.clone(), Base64Bytes(b"sleep 30\n".to_vec()))
+        .await?;
+    let sleeping = TerminalForeground {
+        busy: true,
+        process: Some("sleep".to_owned()),
+    };
+    foreground_becomes(&phone, &shell.id, &sleeping).await?;
+
+    phone.terminals_clear(shell.id.clone()).await?;
+    let screen = phone
+        .terminals_read_screen(shell.id.clone(), Some(100))
+        .await?;
+    assert!(
+        !screen.lines.iter().any(|l| l.contains("size-7x60")),
+        "{screen:?}"
+    );
+
+    let fresh = phone.terminals_restart(shell.id.clone()).await?;
+    assert_ne!(fresh.id, shell.id);
+    assert_eq!(fresh.checkout_id, Some(checkout.id));
+    // The user's own list shows it, as it shows one opened on the Mac.
+    let listed = local.terminals_list().await?;
+    assert_eq!(
+        listed.iter().map(|t| &t.id).collect::<Vec<_>>(),
+        vec![&fresh.id]
+    );
+
+    phone.terminals_stop(fresh.id.clone()).await?;
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while phone
+            .terminals_list()
+            .await?
+            .iter()
+            .any(|t| t.status == TerminalStatus::Running)
+        {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        anyhow::Ok(())
+    })
+    .await
+    .map_err(|_| anyhow::anyhow!("the stopped shell kept running"))??;
+    // A shell that ended cleanly has already left the list.
+    if !local.terminals_list().await?.is_empty() {
+        phone.terminals_dismiss(fresh.id).await?;
+    }
+    let last = phone.terminals_open(None).await?;
+    phone.terminals_dismiss(last.id).await?;
+    assert!(local.terminals_list().await?.is_empty());
+    Ok(())
+}
+
+/// Every terminal method that acts on `id`, by its name, as `client` is answered.
+async fn act_on(client: &Client, id: &TerminalId) -> Vec<(&'static str, Result<(), String>)> {
+    fn code<T>(result: Result<T, ot_client::ClientError>) -> Result<(), String> {
+        match result {
+            Ok(_) => Ok(()),
+            Err(ot_client::ClientError::Call(e)) => Err(e.code().to_string()),
+            Err(other) => Err(other.to_string()),
+        }
+    }
+    let keys = Base64Bytes(b"echo no\n".to_vec());
+    vec![
+        ("open", code(client.terminals_open(None).await)),
+        ("restart", code(client.terminals_restart(id.clone()).await)),
+        (
+            "input",
+            code(client.terminals_input(id.clone(), keys).await),
+        ),
+        ("clear", code(client.terminals_clear(id.clone()).await)),
+        (
+            "resize",
+            code(client.terminals_resize(id.clone(), 5, 40).await),
+        ),
+        ("stop", code(client.terminals_stop(id.clone()).await)),
+        (
+            "foreground",
+            code(client.terminals_foreground(id.clone()).await),
+        ),
+        ("dismiss", code(client.terminals_dismiss(id.clone()).await)),
+    ]
+}
+
+#[tokio::test]
+async fn read_only_and_standard_devices_are_refused_every_terminal_method() -> anyhow::Result<()> {
+    const METHOD_NOT_FOUND: &str = "-32601";
+    let (dir, home) = (tempfile::tempdir()?, tempfile::tempdir()?);
+    let otd = daemon(dir.path(), home.path()).await?;
+    let local = otd.unix().await?;
+    let shell = local.terminals_open(None).await?;
+    for preset in [DevicePreset::ReadOnly, DevicePreset::Standard] {
+        let invite = local.pairing_begin(Some(preset.scopes())).await?;
+        let paired = otd.complete(&invite.payload, "tablet").await?;
+        let device = otd.tcp_as(&paired.token).await?;
+        for (method, answer) in act_on(&device, &shell.id).await {
+            assert_eq!(
+                answer,
+                Err(METHOD_NOT_FOUND.to_owned()),
+                "{method} by {preset:?}"
+            );
+        }
+    }
+    let listed = local.terminals_list().await?;
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].status, TerminalStatus::Running);
+    Ok(())
+}
+
+/// How a device loses its shell.
+#[derive(Clone, Copy, Debug)]
+enum Loses {
+    Connection,
+    Pairing,
+    Scope,
+}
+
+/// Its connection closes, with the shell's output on it, and nothing more it types arrives. The
+/// shell stays the user's, running and listed.
+#[tokio::test]
+async fn a_device_that_leaves_is_revoked_or_lowered_leaves_its_shell_running() -> anyhow::Result<()>
+{
+    let (dir, home) = (tempfile::tempdir()?, tempfile::tempdir()?);
+    let otd = daemon(dir.path(), home.path()).await?;
+    let local = otd.unix().await?;
+    for how in [Loses::Connection, Loses::Pairing, Loses::Scope] {
+        let paired = otd.pair("laptop").await?;
+        let device = otd.tcp_as(&paired.token).await?;
+        let shell = device.terminals_open(None).await?;
+        let mut output = device
+            .terminals_subscribe_output(shell.id.clone(), None)
+            .await?;
+        type_and_wait(
+            &device,
+            &shell.id,
+            &mut output,
+            "echo first-$((40+2))\n",
+            "first-42",
+        )
+        .await?;
+
+        match how {
+            Loses::Connection => drop((output, device)),
+            Loses::Pairing | Loses::Scope => {
+                if matches!(how, Loses::Pairing) {
+                    local.device_revoke(paired.device.id).await?;
+                } else {
+                    local
+                        .device_set_scopes(paired.device.id, DevicePreset::Standard.scopes())
+                        .await?;
+                }
+                // At once, whether or not the connection has closed yet.
+                let typed = device
+                    .terminals_input(
+                        shell.id.clone(),
+                        Base64Bytes(b"echo late-$((1+1))\n".to_vec()),
+                    )
+                    .await;
+                assert!(typed.is_err(), "{how:?}: typed after losing access");
+                tokio::time::timeout(Duration::from_secs(5), async {
+                    while let Some(Ok(_)) = output.next().await {}
+                    while device.ping().await.is_ok() {
+                        tokio::time::sleep(Duration::from_millis(20)).await;
+                    }
+                })
+                .await
+                .map_err(|_| anyhow::anyhow!("{how:?}: the open connection stayed open"))?;
+            }
+        }
+        if matches!(how, Loses::Scope) {
+            // It may come back, without terminals.
+            let again = otd.tcp_as(&paired.token).await?;
+            let refused = again
+                .terminals_input(shell.id.clone(), Base64Bytes(b"echo late-2\n".to_vec()))
+                .await;
+            assert!(is_code(&refused, -32601), "{refused:?}");
+        }
+
+        let listed = local.terminals_list().await?;
+        assert!(
+            listed
+                .iter()
+                .any(|t| t.id == shell.id && t.status == TerminalStatus::Running),
+            "{how:?}: {listed:?}"
+        );
+        // The user goes on in it, and what the device typed late never arrived.
+        let mut output = local
+            .terminals_subscribe_output(shell.id.clone(), None)
+            .await?;
+        let seen = type_and_wait(
+            &local,
+            &shell.id,
+            &mut output,
+            "echo mine-$((40+2))\n",
+            "mine-42",
+        )
+        .await?;
+        assert!(!seen.contains("late-"), "{how:?}: {seen}");
+        local.terminals_dismiss(shell.id).await?;
+    }
+    Ok(())
+}
+
+/// A device cannot hold its connection open past a revocation with a call that never ends: input
+/// the shell's program does not read.
+#[tokio::test]
+async fn a_revoked_device_with_stuck_input_loses_its_connection() -> anyhow::Result<()> {
+    let (dir, home) = (tempfile::tempdir()?, tempfile::tempdir()?);
+    let otd = daemon(dir.path(), home.path()).await?;
+    let local = otd.unix().await?;
+    let paired = otd.pair("laptop").await?;
+    let device = std::sync::Arc::new(otd.tcp_as(&paired.token).await?);
+    let shell = device.terminals_open(None).await?;
+    let mut output = device
+        .terminals_subscribe_output(shell.id.clone(), None)
+        .await?;
+    type_and_wait(
+        &device,
+        &shell.id,
+        &mut output,
+        "stty raw -echo; echo raw-$((40+2)); sleep 60\n",
+        "raw-42",
+    )
+    .await?;
+    let stuck = tokio::spawn({
+        let (device, id) = (std::sync::Arc::clone(&device), shell.id.clone());
+        async move {
+            device
+                .terminals_input(id, Base64Bytes(vec![b'x'; 1024 * 1024]))
+                .await
+        }
+    });
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(!stuck.is_finished(), "the input was not stuck");
+
+    local.device_revoke(paired.device.id).await?;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while let Some(Ok(_)) = output.next().await {}
+    })
+    .await
+    .map_err(|_| anyhow::anyhow!("the revoked device still follows the shell"))?;
+    assert!(stuck.await?.is_err());
+    local.terminals_dismiss(shell.id).await?;
     Ok(())
 }

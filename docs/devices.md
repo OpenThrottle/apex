@@ -226,8 +226,9 @@ agents' tools and in `ot device`. This is how an otd on Linux or Windows gets iO
   and `emulator`, each with what to do when it is missing.
 - **Helpers.** The first list of a machine also puts otd's helpers there, in `~/.openthrottle/devices/<version>-<hash>`: the
   Android server's `.dex`, and on a Mac with Xcode the program that streams simulators. That is this otd when it
-  is a Mac program for the same processor, else `otd` from the release of the same version, whose checksum is checked before it is
-  copied. An otd built from source on Linux has no such release, so simulators on a Mac do not stream from it. Each copy
+  is a Mac program for the same processor, else the `otd` in `ot-cli-<version>-macos-<arch>.tar.gz` (`arm64` or `x86_64`, so Apple
+  silicon and Intel Macs) from the release of the same version, whose checksum is checked before it is copied. A version that
+  was not released (an otd built from source) or has no build for that Mac says so, and simulators there do not stream. Each copy
   is checked by its SHA-256 when it arrived, and replaces the copy of an older version (*Helper versions*). Removing a machine leaves the folder: delete it there by hand.
 - **Out of reach.** A machine that does not answer shows the devices it had, marked Offline, with what `ssh` said. They are kept
   in `device_sources`, so this holds after a restart too. A list waits 4 s for a machine; one slower than that shows up in the next.

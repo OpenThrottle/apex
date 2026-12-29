@@ -11,7 +11,6 @@ use crate::actions::{
     self, ActionRunRowView, ActionsInput, ActionsSettings, ActionsSettingsView, resolve_checkout,
 };
 use crate::chat_prefs::WidthClass;
-use crate::common::OFFLINE_REASON;
 use crate::dev_servers::DevServerRowView;
 use crate::effect::Effect;
 use crate::slash_commands::SlashEntry;
@@ -221,6 +220,9 @@ impl App {
         let list = self.actions.list(repository_id).to_vec();
         let suggestions = self.actions.suggestions(repository_id).map(<[_]>::to_vec);
         let online = self.online();
+        if self.terminals.is_refused() && input.writes() {
+            return effects;
+        }
         if let Some(settings) = self.actions_settings.as_mut() {
             effects.extend(settings.update(input, &list, suggestions.as_deref(), online));
         }
@@ -266,8 +268,8 @@ impl App {
         let Some(repository_id) = self.actions.action(action_id).map(|a| a.repository_id) else {
             return Vec::new();
         };
-        if !self.online() {
-            return self.terminals.refuse(OFFLINE_REASON.to_owned());
+        if let Some(reason) = self.terminals.unavailable() {
+            return self.terminals.refuse(reason.to_owned());
         }
         match self.repository_checkout(repository_id) {
             Some(checkout_id) => vec![Effect::RunProjectAction {
@@ -336,7 +338,7 @@ impl App {
         rows::commands(
             self.actions.list(repository_id),
             self.repository_checkout(repository_id),
-            self.online(),
+            self.terminals.unavailable(),
         )
     }
 
@@ -353,7 +355,7 @@ impl App {
             actions,
             self.repository_checkout(repository_id),
             &terminals,
-            self.online(),
+            self.terminals.unavailable(),
         ))
     }
 
@@ -420,7 +422,7 @@ impl App {
 
     /// A repository's actions editor as drawn on its screen.
     pub(super) fn actions_settings_view(&self, repository_id: RepositoryId) -> ActionsSettingsView {
-        actions::settings::view(
+        let mut view = actions::settings::view(
             self.actions_settings
                 .as_ref()
                 .filter(|s| s.repository_id() == repository_id),
@@ -429,6 +431,10 @@ impl App {
             self.actions.suggestions(repository_id),
             self.actions.is_loaded(repository_id),
             self.online(),
-        )
+        );
+        if self.terminals.is_refused() {
+            view.refuse_changes(crate::terminal::NO_ACCESS_REASON);
+        }
+        view
     }
 }

@@ -1642,6 +1642,50 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn only_a_device_with_the_terminal_scope_reaches_terminals_and_actions()
+    -> anyhow::Result<()> {
+        use ot_api::domain::{DeviceId, DevicePreset};
+        const GUARDED: [&str; 13] = [
+            "actions.create",
+            "actions.delete",
+            "actions.reorder",
+            "actions.run",
+            "actions.update",
+            "terminals.clear",
+            "terminals.dismiss",
+            "terminals.foreground",
+            "terminals.input",
+            "terminals.open",
+            "terminals.resize",
+            "terminals.restart",
+            "terminals.stop",
+        ];
+        let (_dir, service) = service().await?;
+        let device =
+            |preset: DevicePreset| service.methods_for_device(DeviceId::new_v7(), preset.scopes());
+        let mut refused = vec![
+            ("read-only", device(DevicePreset::ReadOnly)),
+            ("standard", device(DevicePreset::Standard)),
+            ("anonymous", service.methods_for(Caller::Anonymous)?),
+        ];
+        for tier in [AgentTier::ReadOnly, AgentTier::Launch, AgentTier::Full] {
+            let caller = Caller::Agent { client: None, tier };
+            refused.push(("agent", service.methods_for(caller)?));
+        }
+        let full = device(DevicePreset::Full);
+        for method in GUARDED {
+            anyhow::ensure!(full.method_names().any(|name| name == method), "{method}");
+            for (who, methods) in &refused {
+                anyhow::ensure!(
+                    !methods.method_names().any(|name| name == method),
+                    "{who} may call {method}"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn each_tier_gets_exactly_its_lists() -> anyhow::Result<()> {
         let (_dir, service) = service().await?;
         for (tier, lists) in [

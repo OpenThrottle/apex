@@ -2,7 +2,7 @@
 //!
 //! Everything is a command run over the host's [`Ssh`] master in batch mode, wrapped in `sh -c` so
 //! the user's login shell (fish, say) does not matter. Nothing here stores a password; nothing
-//! beyond `otd` and `ot` is installed, and no Node.
+//! beyond `otd` and `ot` is installed (the archive also holds `ot-mcp`), and no Node.
 
 use std::time::Duration;
 
@@ -199,11 +199,12 @@ mod tests {
     use std::os::unix::fs::PermissionsExt as _;
     use std::path::Path;
 
-    /// A stand-in `ssh` that runs the remote command here, with `home` as the host's home.
+    /// A stand-in `ssh` that runs the remote command here, with `home` as the host's home. It knows
+    /// nothing of an `otd` that runs here, as a host does not.
     fn fake_ssh(dir: &Path, home: &Path) -> Ssh {
         let bin = dir.join("fake-ssh");
         let script = format!(
-            "#!/bin/sh\nHOME='{}'; export HOME\ncase \" $* \" in *\" -O \"*) exit 0;; esac\nfor last; do :; done\nexec sh -c \"$last\"\n",
+            "#!/bin/sh\nfor v in $(env | sed -n 's/^\\(OTD_[A-Z_]*\\)=.*/\\1/p'); do unset \"$v\"; done\nHOME='{}'; export HOME\ncase \" $* \" in *\" -O \"*) exit 0;; esac\nfor last; do :; done\nexec sh -c \"$last\"\n",
             home.display()
         );
         std::fs::write(&bin, script).unwrap_or_else(|e| panic!("{e}"));
@@ -212,7 +213,8 @@ mod tests {
         Ssh::new(dir.join("control")).with_bin(bin)
     }
 
-    /// A release folder for this machine's platform holding `otd` and `ot` that report `version`.
+    /// A release folder for this machine's platform holding what a published archive holds;
+    /// each program reports `version`.
     fn release(dir: &Path, version: &str, lie_about_the_sum: bool) -> Option<ReleaseSource> {
         let uname = std::process::Command::new("uname")
             .arg("-sm")
@@ -221,11 +223,11 @@ mod tests {
         let platform = Platform::parse_uname(&String::from_utf8_lossy(&uname.stdout)).ok()?;
         let stage = dir.join("stage");
         std::fs::create_dir_all(&stage).ok()?;
-        for (name, extra) in [("otd", ""), ("ot", "")] {
+        for name in ["otd", "ot", "ot-mcp"] {
             let path = stage.join(name);
             std::fs::write(
                 &path,
-                format!("#!/bin/sh\n{extra}\ncase \"$1\" in --version) echo \"{name} {version}\";; esac\n"),
+                format!("#!/bin/sh\ncase \"$1\" in --version) echo \"{name} {version}\";; esac\n"),
             )
             .ok()?;
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).ok()?;
@@ -238,7 +240,7 @@ mod tests {
             .arg(rel.join(&asset))
             .args(["-C"])
             .arg(&stage)
-            .args(["otd", "ot"])
+            .args(["otd", "ot", "ot-mcp"])
             .status()
             .ok()?;
         if !status.success() {
@@ -252,6 +254,17 @@ mod tests {
         };
         std::fs::write(rel.join("SHA256SUMS"), format!("{sum}  {asset}\n")).ok()?;
         Some(ReleaseSource::Dir(rel))
+    }
+
+    /// The files in the host's install folder.
+    fn installed(home: &Path) -> Vec<String> {
+        let entries = std::fs::read_dir(home.join(REMOTE_BIN)).unwrap_or_else(|e| panic!("{e}"));
+        let mut names: Vec<String> = entries
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
     }
 
     fn target() -> Target {
@@ -275,7 +288,7 @@ mod tests {
             .await
             .unwrap_or_else(|e| panic!("{e}"));
         assert!(first.installed && first.replaced.is_none());
-        assert!(home.join(REMOTE_BIN).join("otd").is_file());
+        assert_eq!(installed(&home), ["ot", "otd"], "and not ot-mcp");
         let second = ensure(&ssh, &target(), "9.9.9", &source)
             .await
             .unwrap_or_else(|e| panic!("{e}"));
@@ -329,5 +342,84 @@ mod tests {
             .unwrap_or_default();
         assert!(err.contains("checksum mismatch"), "{err}");
         assert!(!home.join(REMOTE_BIN).exists(), "nothing was installed");
+    }
+
+    #[tokio::test]
+    async fn a_release_without_this_system_installs_nothing() {
+        let tmp = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let home = tmp.path().join("home");
+        std::fs::create_dir_all(&home).unwrap_or_else(|e| panic!("{e}"));
+        let Some(source) = release(tmp.path(), "9.9.9", false) else {
+            return;
+        };
+        std::fs::write(
+            tmp.path().join("release/SHA256SUMS"),
+            format!("{}  release.json\n", "0".repeat(64)),
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        let ssh = fake_ssh(tmp.path(), &home);
+        let err = ensure(&ssh, &target(), "9.9.9", &source).await.err();
+        assert!(
+            matches!(
+                err,
+                Some(RuntimeError::Release(ReleaseError::NoBuild { .. }))
+            ),
+            "{err:?}"
+        );
+        assert!(!home.join(REMOTE_BIN).exists(), "nothing was installed");
+    }
+
+    /// The real thing: both macOS archives of a published release from the default address, and this
+    /// Mac's own installed. No `otd` is started.
+    #[tokio::test]
+    #[ignore = "downloads a published release (about 100 MB); needs a Mac"]
+    async fn a_published_release_downloads_and_installs() {
+        const VERSION: &str = "0.1.24";
+        let source = ReleaseSource::for_version(VERSION).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(
+            source,
+            ReleaseSource::Url(
+                "https://github.com/openthrottle/apex/releases/download/v0.1.24".to_owned()
+            ),
+            "unset OT_SSH_RELEASE_URL"
+        );
+        for (uname, name) in [
+            ("Darwin arm64", "ot-cli-0.1.24-macos-arm64.tar.gz"),
+            ("Darwin x86_64", "ot-cli-0.1.24-macos-x86_64.tar.gz"),
+        ] {
+            let platform = Platform::parse_uname(uname).unwrap_or_else(|e| panic!("{e}"));
+            let archive = source
+                .download(platform, VERSION)
+                .await
+                .unwrap_or_else(|e| panic!("{e}"));
+            assert_eq!(archive.name, name);
+            println!(
+                "{name}: {} bytes, sha256 {}",
+                archive.bytes.len(),
+                sha256_hex(&archive.bytes)
+            );
+        }
+        let never = ReleaseSource::for_version("0.0.0-dev").unwrap_or_else(|e| panic!("{e}"));
+        let mac = Platform::parse_uname("Darwin arm64").unwrap_or_else(|e| panic!("{e}"));
+        let err = never.download(mac, "0.0.0-dev").await;
+        assert!(
+            matches!(err, Err(ReleaseError::NoRelease { .. })),
+            "{err:?}"
+        );
+
+        let tmp = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let home = tmp.path().join("home");
+        std::fs::create_dir_all(&home).unwrap_or_else(|e| panic!("{e}"));
+        let ssh = fake_ssh(tmp.path(), &home);
+        let done = ensure(&ssh, &target(), VERSION, &source)
+            .await
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert!(done.installed);
+        assert_eq!(installed(&home), ["ot", "otd"]);
+        let found = inspect(&ssh, &target(), VERSION)
+            .await
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(found.installed, Installed::Current);
+        println!("installed {VERSION} for {}", found.platform.slug());
     }
 }

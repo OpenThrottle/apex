@@ -2290,6 +2290,27 @@ const SCENARIOS: &[Scenario] = &[
                  shot:dev-servers,devserver:1,sleep:10000,shot:dev-server-open",
     },
     Scenario {
+        name: "remote-terminal",
+        about: "the app as a paired client with Full access: a shell opened in the fixture thread, a command typed into the terminal itself and its output, the shell closed, a project action saved and run, a shell opened and typed into at phone width; then the device lowered to Standard: New terminal and Run off with the reason",
+        open_task: false,
+        open_plan: false,
+        window: Some("1400x1000"),
+        remote: true,
+        bundled: false,
+        script: "tab:repositories,sleep:2000,openrepo:fixture,sleep:1500,newaction:Greet=echo hello from the action,\
+                 sleep:1500,tab:chats,sleep:1500,chat:Fixture thread,sleep:1500,newterm,sleep:5000,\
+                 termtype:echo typed on a paired device && stty size\\n,sleep:2000,shot:shell,\
+                 panel:480,sleep:1500,termtype:stty size\\n,sleep:1500,shot:resized,\
+                 termclose,sleep:2500,shot:closed,\
+                 window:390x844,sleep:2000,termtoggle,sleep:1000,termtoggle,sleep:5000,\
+                 termtype:clear && echo typed at phone width && stty size\\n,sleep:2000,shot:phone,\
+                 window:1400x1000,sleep:1500,runaction:1,sleep:3000,shot:action-run,\
+                 sleep:8000,shot:standard,palettetype:new terminal,sleep:1000,shot:standard-palette,\
+                 palettekey:escape,sleep:500,termtoggle,sleep:500,reveal:.drawer-action,sleep:500,shot:standard-run,\
+                 tab:repositories,sleep:2000,openrepo:fixture,sleep:2000,shot:standard-repository,\
+                 tab:chats,sleep:1500,chat:Fixture thread,sleep:1500,window:390x844,sleep:2000,termtoggle,sleep:1000,shot:standard-phone",
+    },
+    Scenario {
         name: "dev-server-stop",
         about: "two URLs printed by one terminal under Running dev servers, each with Stop; one Stop ends the terminal and both rows go",
         open_task: false,
@@ -3243,6 +3264,40 @@ fn remote_pairing(
     Ok(Some(payload))
 }
 
+/// Give every paired device of the sandbox daemon (the app itself, as a paired client) this access.
+fn set_device_access(root: &Path, sandbox: &Sandbox, access: &str) -> anyhow::Result<()> {
+    let ot = verify_sandbox::binaries(root, false)?.ot;
+    let run = |args: &[&str]| -> anyhow::Result<String> {
+        let output = Command::new(&ot)
+            .arg("devices")
+            .args(args)
+            .arg("--socket")
+            .arg(&sandbox.socket)
+            .output()
+            .with_context(|| format!("running {}", ot.display()))?;
+        if !output.status.success() {
+            bail!(
+                "ot devices {} failed: {}",
+                args.join(" "),
+                String::from_utf8_lossy(&output.stderr).trim()
+            );
+        }
+        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    };
+    let listed = run(&["list"])?;
+    let ids: Vec<&str> = listed
+        .split_whitespace()
+        .filter(|word| word.len() == 36 && word.matches('-').count() == 4)
+        .collect();
+    if ids.is_empty() {
+        bail!("no paired device in `ot devices list`: {listed}");
+    }
+    for id in ids {
+        run(&["access", id, access])?;
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 fn drive(
     root: &Path,
@@ -3481,6 +3536,9 @@ fn drive(
         sandbox.stop_daemon();
         sandbox.start_daemon()?;
     }
+    if scenario.name == "remote-terminal" {
+        sandbox.access_after = vec![("action-run", "standard")];
+    }
     if scenario.name == "pull-requests" {
         failing_repositories(root, sandbox)?;
     }
@@ -3590,6 +3648,7 @@ fn drive(
     let mut child = launch.spawn().context("launching the app")?;
     crate::process_group::register(&child);
     let result = watch(
+        root,
         &mut child,
         sandbox,
         &mut second,
@@ -3606,7 +3665,9 @@ fn drive(
 }
 
 /// Capture each shot the app asks for until the script is done; fail with the step that failed.
+#[allow(clippy::too_many_arguments)]
 fn watch(
+    root: &Path,
     child: &mut Child,
     sandbox: &mut Sandbox,
     second: &mut Option<Child>,
@@ -3654,6 +3715,9 @@ fn watch(
             }
             if let Some((_, script)) = sandbox.forge_after.iter().find(|(shot, _)| shot == name) {
                 sandbox.script_pull_requests(script)?;
+            }
+            if let Some((_, access)) = sandbox.access_after.iter().find(|(shot, _)| shot == name) {
+                set_device_access(root, sandbox, access)?;
             }
             fs::write(markers.join(format!("{name}.done")), "")?;
             shots.push(file);

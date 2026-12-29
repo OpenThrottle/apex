@@ -368,6 +368,59 @@ async fn the_probe_finds_the_sdk_and_the_helpers_go_into_a_folder_of_their_versi
     }
 }
 
+/// A Mac this otd's own program does not run on gets the one in the published archive.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_machine_of_another_system_gets_the_helper_from_the_release() {
+    let there = tempfile::tempdir().expect("a home");
+    let release = tempfile::tempdir().expect("a release");
+    let stage = tempfile::tempdir().expect("a folder");
+    for name in ["otd", "ot", "ot-mcp"] {
+        std::fs::write(stage.path().join(name), format!("the released {name}")).expect("written");
+    }
+    let archive = "ot-cli-0.1.24-macos-x86_64.tar.gz";
+    let packed = std::process::Command::new("tar")
+        .arg("czf")
+        .arg(release.path().join(archive))
+        .arg("-C")
+        .arg(stage.path())
+        .args(["otd", "ot", "ot-mcp"])
+        .status();
+    assert!(packed.expect("tar runs").success());
+    let bytes = std::fs::read(release.path().join(archive)).expect("is read");
+    let sums = format!("{}  {archive}\n", hex(&Sha256::digest(bytes)));
+    std::fs::write(release.path().join("SHA256SUMS"), sums).expect("is written");
+
+    let source = HelperSource {
+        release: Some(ReleaseSource::Dir(release.path().to_owned())),
+        ..HelperSource::new("0.1.24", None, "me".to_owned())
+    };
+    let host = RemoteHost::new(shell_ssh(there.path()).1, source, Vec::new());
+    let probe = |os: &str, arch: &str| Probe {
+        os: os.to_owned(),
+        arch: arch.to_owned(),
+        ..Probe::default()
+    };
+    let folder = there.path().join(FOLDER);
+
+    // The release has no archive for this one.
+    let refused = host.put_simulator_helper(&probe("Darwin", "arm64")).await;
+    assert_eq!(
+        refused.expect_err("no build"),
+        "otd's helper could not be put on me@studio: OpenThrottle 0.1.24 has no build for macOS \
+         (arm64) yet, so nothing was installed"
+    );
+    assert!(!folder.exists());
+
+    let put = host.put_simulator_helper(&probe("Darwin", "x86_64")).await;
+    put.expect("is put there");
+    let pin = lock(&host.finder.folder).clone();
+    let helper = std::fs::read_to_string(folder.join(&pin).join("otd"));
+    assert_eq!(helper.expect("is there"), "the released otd");
+    let files = std::fs::read_dir(folder.join(&pin)).expect("is read");
+    assert_eq!(files.count(), 2, "it and the mark");
+}
+
 /// An otd that was updated, on a machine that has what it and another otd put there before.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]

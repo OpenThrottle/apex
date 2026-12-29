@@ -85,7 +85,12 @@ impl Host {
         // The release: wrappers that run this build's real binaries (a debug `otd` is 300 MB).
         let stage = root.join("stage");
         std::fs::create_dir_all(&stage)?;
-        for (name, real) in [("otd", common::bins::otd()?), ("ot", common::bins::ot()?)] {
+        // `ot-mcp` is in a published archive too; it is not installed, so it need not run.
+        for (name, real) in [
+            ("otd", common::bins::otd()?),
+            ("ot", common::bins::ot()?),
+            ("ot-mcp", PathBuf::from("/nonexistent/ot-mcp")),
+        ] {
             let path = stage.join(name);
             std::fs::write(
                 &path,
@@ -102,7 +107,7 @@ impl Host {
             .arg(release.join(&asset))
             .arg("-C")
             .arg(&stage)
-            .args(["otd", "ot"])
+            .args(["otd", "ot", "ot-mcp"])
             .status()?;
         anyhow::ensure!(status.success(), "tar failed");
         let sum = if lie_about_the_sum {
@@ -235,6 +240,7 @@ async fn adding_an_ssh_host_installs_starts_and_links_it() -> anyhow::Result<()>
         machine.addresses
     );
     assert!(host.home.join(".openthrottle/bin/otd").is_file());
+    assert!(!host.home.join(".openthrottle/bin/ot-mcp").exists());
     assert!(
         client
             .machines_list()
@@ -306,6 +312,38 @@ async fn a_checksum_mismatch_installs_nothing_and_says_why() -> anyhow::Result<(
         .map(|e| e.to_string())
         .unwrap_or_default();
     assert!(err.contains("checksum mismatch"), "{err}");
+    assert!(!host.home.join(".openthrottle/bin").exists());
+    assert!(client.machines_list().await?.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_version_without_a_build_for_the_host_says_so_and_installs_nothing() -> anyhow::Result<()>
+{
+    let Some(host) = Host::new(false)? else {
+        eprintln!("skipped: no python3, tar or release platform");
+        return Ok(());
+    };
+    let dir = tempfile::tempdir()?;
+    let daemon = host.daemon(dir.path()).await?;
+    let client = daemon.unix().await?;
+    let version = ot_api::version::version_str();
+    let sums = host.release.join("SHA256SUMS");
+    let add = async || {
+        let added = client.machines_add_ssh("testhost".to_owned(), None).await;
+        added.err().map(|e| e.to_string()).unwrap_or_default()
+    };
+
+    std::fs::write(&sums, format!("{}  release.json\n", "0".repeat(64)))?;
+    let err = add().await;
+    let said = format!("OpenThrottle {version} has no build for ");
+    assert!(err.contains(&said), "{err}");
+
+    std::fs::remove_file(&sums)?;
+    let err = add().await;
+    let said = format!("OpenThrottle {version} has no published release");
+    assert!(err.contains(&said), "{err}");
+
     assert!(!host.home.join(".openthrottle/bin").exists());
     assert!(client.machines_list().await?.is_empty());
     Ok(())
