@@ -22,7 +22,7 @@ use crate::codegen::{drift, read_dir_files, target_dir};
 use crate::{Mode, workspace};
 
 const OFFLINE_DIR: &str = ".sqlx";
-const MIGRATIONS: &str = "databases/openthrottle/migrations";
+pub(crate) const MIGRATIONS: &str = "databases/openthrottle/migrations";
 
 pub(crate) fn run(root: &Path, mode: Mode) -> anyhow::Result<()> {
     let scratch = tempfile::tempdir()?;
@@ -92,7 +92,7 @@ pub(crate) fn run(root: &Path, mode: Mode) -> anyhow::Result<()> {
 }
 
 /// Apply every migration to a new SQLite file.
-fn migrate(root: &Path, db: &Path) -> anyhow::Result<()> {
+pub(crate) fn migrate(root: &Path, db: &Path) -> anyhow::Result<()> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
@@ -108,6 +108,7 @@ fn migrate(root: &Path, db: &Path) -> anyhow::Result<()> {
             .run(&mut conn)
             .await
             .context("applying migrations")?;
+        conn.close().await?;
         Ok(())
     })
 }

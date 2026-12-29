@@ -249,6 +249,12 @@ passes or fails (`cargo xtask ci --base origin/main > run.log 2>&1; echo "exit=$
 Do not open with `sleep 300`: it runs to the end even when the build failed in its first ten seconds. In the
 agent history up to 2026-12-28, 380 calls did, for 8.4 hours of sleeping.
 
+Tests do not replay the migrations for each new database. nextest's `test-db` setup script (`cargo xtask
+test-db`) makes one migrated file, and a debug build of `ot-store` copies it whenever it creates a database
+(`OT_TEST_DB_TEMPLATE`, `crates/store/src/db.rs`), in a test or in an `otd` a test starts. With 154 migrations that took
+`ot-store`'s 445 tests from about 285 s of CPU to 45 s. The migrator still runs over every copy, so a changed
+migration fails its checksum. `cargo test` has no setup script and replays them, as before.
+
 Loop runs split the cores by gates, not by loops: only a loop inside a validation or final command
 counts (`crates/loop/src/share.rs`), each getting `cores / gates` through `CARGO_BUILD_JOBS` and
 `NEXTEST_TEST_THREADS`, and a lone gate is never capped, however many other loops are in agent
