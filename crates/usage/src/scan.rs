@@ -12,10 +12,22 @@
 //!   (Store::record_usage_scan), so a long catch-up releases the writer between chunks
 //! ```
 //!
+//! then, when the shipped price table is not the one the stored calls were checked against:
+//!   the stored calls with no cost whose model now has a price ──▶ none: done
+//!   read again, from 0, each transcript modified since the oldest of them, until all are found
+//!   set only their cost (Store::price_usage_entries); no cursor, skill event or other call moves
+//!   remember the table (Store::set_usage_pricing_fingerprint) once every file was read
+//! ```
+//!
+//! The second pass exists because a call is priced when its line is read, and a cursor never goes
+//! back: without it, a model's calls from before its price was added would stay unpriced. It reads
+//! the transcript, not the stored row, because the row lacks what a price needs (the 5-minute and
+//! 1-hour cache writes apart, the speed, the tier).
+//!
 //! Safe to re-run at any point: the cursor moves with its entries, and the store ignores a call it
 //! already has.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
 use std::io::{BufRead, BufReader, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -29,6 +41,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::claude::ClaudeReader;
 use crate::codex::CodexReader;
+use crate::pricing::Pricing;
 use crate::reader::{FileContext, TranscriptReader};
 
 /// The job kind.
@@ -68,6 +81,10 @@ pub struct ScanReport {
     pub skill_calls_added: u64,
     /// Skill outcomes stored that were not stored before.
     pub skill_outcomes_added: u64,
+    /// Files read again to price calls stored without a cost.
+    pub files_reread: u64,
+    /// Stored calls that had no cost and now have one.
+    pub entries_priced: u64,
 }
 
 /// One file's new usage and where its cursor moves to.
@@ -138,6 +155,63 @@ fn transcripts(roots: &[PathBuf]) -> Vec<Found> {
     found
 }
 
+/// Give `each` every complete JSON line of `path` from `offset`, and return the offset after the
+/// last complete line.
+fn read_lines(
+    path: &Path,
+    mut offset: u64,
+    mut each: impl FnMut(&serde_json::Value),
+) -> Result<u64, std::io::Error> {
+    let mut file = BufReader::new(File::open(path)?);
+    file.seek(SeekFrom::Start(offset))?;
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        let read = file.read_until(b'\n', &mut line)?;
+        // End of file, or a torn last line still being written: stop before it.
+        if read == 0 || line.last() != Some(&b'\n') {
+            return Ok(offset);
+        }
+        offset += u64::try_from(read).unwrap_or(0);
+        if let Ok(value) = serde_json::from_slice::<serde_json::Value>(&line) {
+            each(&value);
+        }
+    }
+}
+
+/// The stored calls still to price, by message id.
+type Unpriced = HashMap<String, UsageEntry>;
+
+/// Whether two readings of one call counted the same tokens. A streamed call can be written more
+/// than once with a growing count, and its cost must be the cost of the tokens that were stored.
+fn same_tokens(a: &UsageEntry, b: &UsageEntry) -> bool {
+    (a.input, a.output, a.cache_read, a.cache_write)
+        == (b.input, b.output, b.cache_read, b.cache_write)
+}
+
+/// Read all of `path` for the calls in `wanted`, moving each one found with a price out of it.
+fn reread_file(
+    reader: &dyn TranscriptReader,
+    path: &Path,
+    wanted: &mut Unpriced,
+) -> Result<Vec<UsageEntry>, std::io::Error> {
+    let mut context = reader.start(path);
+    let mut priced = Vec::new();
+    read_lines(path, 0, |value| {
+        for entry in reader.read_line(&mut context, value) {
+            if entry.cost_usd.is_some()
+                && wanted
+                    .get(&entry.message_id)
+                    .is_some_and(|stored| same_tokens(stored, &entry))
+            {
+                wanted.remove(&entry.message_id);
+                priced.push(entry);
+            }
+        }
+    })?;
+    Ok(priced)
+}
+
 /// Read `path` from where `cursor` left it, or `None` when it has not changed. The walk already
 /// skipped files it saw unchanged; this stat catches one that changed back since.
 fn read_file(
@@ -157,25 +231,12 @@ fn read_file(
         Some(cursor) => (cursor.offset, FileContext::from_json(&cursor.context)),
         None => (0, reader.start(path)),
     };
-    let mut file = BufReader::new(File::open(path)?);
-    file.seek(SeekFrom::Start(offset))?;
     let mut entries = Vec::new();
     let mut skills = Vec::new();
-    let mut line = Vec::new();
-    loop {
-        line.clear();
-        let read = file.read_until(b'\n', &mut line)?;
-        // End of file, or a torn last line still being written: stop before it.
-        if read == 0 || line.last() != Some(&b'\n') {
-            break;
-        }
-        offset += u64::try_from(read).unwrap_or(0);
-        let Ok(value) = serde_json::from_slice::<serde_json::Value>(&line) else {
-            continue;
-        };
-        entries.extend(reader.read_line(&mut context, &value));
-        skills.extend(reader.read_skills(&mut context, &value));
-    }
+    offset = read_lines(path, offset, |value| {
+        entries.extend(reader.read_line(&mut context, value));
+        skills.extend(reader.read_skills(&mut context, value));
+    })?;
     Ok(Some(FileRead {
         entries,
         skills,
@@ -270,7 +331,74 @@ impl UsageScanner {
                 report.files_read += 1;
             }
         }
+        self.reprice(cancel, &mut report).await?;
         Ok(report)
+    }
+
+    /// Price the stored calls the shipped table can price now and could not when they were read.
+    /// Does nothing when they were already checked against this table. Stopped early, it keeps
+    /// what it priced and the next scan starts it again.
+    async fn reprice(
+        &self,
+        cancel: &CancellationToken,
+        report: &mut ScanReport,
+    ) -> Result<(), UsageError> {
+        let fingerprint = Pricing::standard_fingerprint();
+        if self.store.usage_pricing_fingerprint().await?.as_deref() == Some(&fingerprint) {
+            return Ok(());
+        }
+        let mut unpriced: BTreeMap<String, Unpriced> = BTreeMap::new();
+        for entry in self.store.unpriced_usage_entries().await? {
+            if Pricing::standard()
+                .lookup(&entry.provider, &entry.model)
+                .is_some()
+            {
+                unpriced
+                    .entry(entry.provider.clone())
+                    .or_default()
+                    .insert(entry.message_id.clone(), entry);
+            }
+        }
+        for reader in self.readers.iter() {
+            let Some(mut wanted) = unpriced.remove(reader.provider()) else {
+                continue;
+            };
+            let oldest = wanted.values().map(|entry| entry.at.0).min().unwrap_or(0);
+            let roots = reader.roots().to_vec();
+            let files = tokio::task::spawn_blocking(move || transcripts(&roots)).await?;
+            // A file last written before the oldest call cannot hold any of them. Zero is a
+            // platform with no modification times.
+            for found in files
+                .into_iter()
+                .filter(|found| found.mtime == 0 || found.mtime >= oldest)
+            {
+                if wanted.is_empty() {
+                    break;
+                }
+                if cancel.is_cancelled() || self.stop.is_cancelled() {
+                    return Ok(());
+                }
+                let reader = Arc::clone(reader);
+                let (left, read) = tokio::task::spawn_blocking(move || {
+                    let read = reread_file(reader.as_ref(), &found.path, &mut wanted);
+                    if let Err(source) = &read {
+                        tracing::debug!(path = %found.path.display(), %source, "skipped a transcript");
+                    }
+                    (wanted, read)
+                })
+                .await?;
+                wanted = left;
+                let Ok(priced) = read else { continue };
+                report.files_reread += 1;
+                for chunk in priced.chunks(INSERT_CHUNK) {
+                    report.entries_priced += self.store.price_usage_entries(chunk).await?;
+                }
+            }
+        }
+        self.store
+            .set_usage_pricing_fingerprint(&fingerprint, UnixMillis::now())
+            .await?;
+        Ok(())
     }
 
     /// Store one file's entries in chunks, the cursor moving with the last. A crash between
@@ -299,6 +427,8 @@ impl UsageScanner {
                     added = report.entries_added,
                     skill_calls = report.skill_calls_added,
                     skill_outcomes = report.skill_outcomes_added,
+                    reread = report.files_reread,
+                    priced = report.entries_priced,
                     "usage scan finished"
                 );
                 Ok(())

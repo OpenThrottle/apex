@@ -115,6 +115,95 @@ impl Store {
         Ok(inserted)
     }
 
+    /// The fingerprint of the price table the stored calls were last checked against, or `None`
+    /// before the first check.
+    pub async fn usage_pricing_fingerprint(&self) -> Result<Option<String>, StoreError> {
+        Ok(
+            sqlx::query_scalar!("SELECT fingerprint FROM usage_pricing WHERE id = 1")
+                .fetch_optional(&self.pool)
+                .await?,
+        )
+    }
+
+    /// Record that every stored call was checked against the price table `fingerprint` names.
+    pub async fn set_usage_pricing_fingerprint(
+        &self,
+        fingerprint: &str,
+        at: UnixMillis,
+    ) -> Result<(), StoreError> {
+        let mut tx = self.begin().await?;
+        sqlx::query!(
+            "INSERT INTO usage_pricing (id, fingerprint, checked_at) VALUES (1, ?1, ?2)
+             ON CONFLICT (id) DO UPDATE SET fingerprint = excluded.fingerprint,
+                 checked_at = excluded.checked_at",
+            fingerprint,
+            at.0,
+        )
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// Every stored call with no cost, oldest first.
+    pub async fn unpriced_usage_entries(&self) -> Result<Vec<UsageEntry>, StoreError> {
+        let rows = sqlx::query!(
+            "SELECT provider, session_id, message_id, model, at, input, output, cache_read,
+                 cache_write, reasoning
+             FROM usage_entries WHERE cost_usd IS NULL ORDER BY at, id",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        let count = |value: i64| u64::try_from(value).map_err(StoreError::corrupt);
+        rows.into_iter()
+            .map(|row| {
+                Ok(UsageEntry {
+                    provider: row.provider,
+                    session_id: row.session_id,
+                    message_id: row.message_id,
+                    model: row.model,
+                    at: UnixMillis(row.at),
+                    input: count(row.input)?,
+                    output: count(row.output)?,
+                    cache_read: count(row.cache_read)?,
+                    cache_write: count(row.cache_write)?,
+                    reasoning: count(row.reasoning)?,
+                    cost_usd: None,
+                    cost_estimated: false,
+                })
+            })
+            .collect()
+    }
+
+    /// Give stored calls the cost `entries` carry, matched on `(provider, message_id)`. Only a call
+    /// with no cost is changed, and only its cost; an entry that is not stored is skipped. Returns
+    /// how many were priced.
+    pub async fn price_usage_entries(&self, entries: &[UsageEntry]) -> Result<u64, StoreError> {
+        let mut tx = self.begin().await?;
+        let mut priced = 0;
+        for entry in entries {
+            let Some(cost) = entry
+                .cost_usd
+                .filter(|cost| cost.is_finite() && *cost >= 0.0)
+            else {
+                continue;
+            };
+            let done = sqlx::query!(
+                "UPDATE usage_entries SET cost_usd = ?3, cost_estimated = ?4
+                 WHERE provider = ?1 AND message_id = ?2 AND cost_usd IS NULL",
+                entry.provider,
+                entry.message_id,
+                cost,
+                entry.cost_estimated,
+            )
+            .execute(&mut *tx)
+            .await?;
+            priced += done.rows_affected();
+        }
+        tx.commit().await?;
+        Ok(priced)
+    }
+
     /// Every cursor for `provider`, keyed by path.
     pub async fn usage_cursors(
         &self,

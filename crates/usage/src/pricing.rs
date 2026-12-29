@@ -11,6 +11,9 @@ const COST_DECIMALS: f64 = 1e10;
 /// suffixes are versions (`claude-opus-5` is not `claude-opus-5-5`).
 const MIN_DATE_DIGITS: usize = 6;
 
+/// The shipped table, as text.
+const SHIPPED: &str = include_str!("pricing.toml");
+
 /// USD per million tokens for each billed token kind.
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
 pub struct Rates {
@@ -74,6 +77,15 @@ fn per_million(tokens: u64, rate: f64) -> f64 {
     tokens as f64 * rate
 }
 
+fn fingerprint(text: &str) -> String {
+    const OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+    const PRIME: u64 = 0x0100_0000_01b3;
+    let hash = text.bytes().fold(OFFSET, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(PRIME)
+    });
+    format!("{hash:016x}")
+}
+
 impl Pricing {
     /// Parse a table in the `pricing.toml` format.
     pub fn parse(text: &str) -> Result<Self, toml::de::Error> {
@@ -88,11 +100,18 @@ impl Pricing {
     pub fn standard() -> &'static Self {
         static STANDARD: OnceLock<Pricing> = OnceLock::new();
         STANDARD.get_or_init(|| {
-            Self::parse(include_str!("pricing.toml")).unwrap_or_else(|err| {
+            Self::parse(SHIPPED).unwrap_or_else(|err| {
                 tracing::error!(%err, "the built-in pricing table does not parse");
                 Self::default()
             })
         })
+    }
+
+    /// A fingerprint of the shipped table (FNV-1a over its text), the same on every build and
+    /// platform. It changes with any edit, a comment included: the cost is one needless check.
+    #[must_use]
+    pub fn standard_fingerprint() -> String {
+        fingerprint(SHIPPED)
     }
 
     /// The prices for `model` from `provider`: an exact id, else the undated id of a dated one.
@@ -184,6 +203,14 @@ mod tests {
     }
 
     #[test]
+    fn the_fingerprint_is_stable_and_follows_the_text() {
+        // Published FNV-1a 64-bit test vectors.
+        assert_eq!(fingerprint(""), "cbf29ce484222325");
+        assert_eq!(fingerprint("a"), "af63dc4c8601ec8c");
+        assert_ne!(fingerprint("input = 4.0"), fingerprint("input = 4.1"));
+    }
+
+    #[test]
     fn an_estimate_is_each_token_kind_at_its_rate() {
         let pricing = Pricing::standard();
         // claude-opus-5-5: $4 in, $20 out, $0.20 cache read, $5 / $8 cache writes.
@@ -234,6 +261,32 @@ mod tests {
         assert!(usd("codex", "gpt-6-luna").is_some_and(|usd| close(usd, 1.72)));
         // A different model, not a dated gpt-6-luna.
         assert_eq!(usd("codex", "gpt-6-luna-mini"), None);
+    }
+
+    #[test]
+    fn the_5_6_and_older_claude_models_are_priced() {
+        let pricing = Pricing::standard();
+        let tokens = CallTokens {
+            input: 1_000_000,
+            output: 1_000_000,
+            cache_read: 1_000_000,
+            cache_write_5m: 1_000_000,
+            cache_write_1h: 1_000_000,
+        };
+        // Input + output + cache read + 5-minute write + 1-hour write.
+        for (model, expected) in [
+            ("claude-opus-5-6", 4.0 + 20.0 + 0.2 + 5.0 + 8.0),
+            ("claude-sonnet-5-6", 2.0 + 10.0 + 0.1 + 2.5 + 4.0),
+            ("claude-opus-4-8", 5.0 + 25.0 + 0.5 + 6.25 + 10.0),
+            ("claude-fable-5", 10.0 + 50.0 + 1.0 + 12.5 + 20.0),
+            ("claude-haiku-4-5-20251001", 1.0 + 5.0 + 0.1 + 1.25 + 2.0),
+        ] {
+            let usd = pricing.estimate("claude", model, &tokens);
+            assert!(
+                usd.is_some_and(|usd| close(usd, expected)),
+                "{model}: {usd:?}"
+            );
+        }
     }
 
     #[test]

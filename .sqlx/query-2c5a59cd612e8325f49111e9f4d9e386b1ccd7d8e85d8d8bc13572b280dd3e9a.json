@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO usage_pricing (id, fingerprint, checked_at) VALUES (1, ?1, ?2)\n             ON CONFLICT (id) DO UPDATE SET fingerprint = excluded.fingerprint,\n                 checked_at = excluded.checked_at",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "2c5a59cd612e8325f49111e9f4d9e386b1ccd7d8e85d8d8bc13572b280dd3e9a"
+}

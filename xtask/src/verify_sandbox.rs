@@ -150,6 +150,20 @@ impl Sandbox {
         Ok(())
     }
 
+    /// Bring it back reading usage from made-up transcripts, without what its first start may have
+    /// read of the user's own.
+    pub(crate) fn restart_on_made_up_usage(&mut self) -> anyhow::Result<()> {
+        self.stub_agents_on_restart = true;
+        self.stop_daemon();
+        usage_source(&self.dir.join("import-home"))?;
+        crate::workspace::run(
+            Command::new("sqlite3")
+                .arg(self.dir.join("data/otd.db"))
+                .arg("DELETE FROM usage_entries; DELETE FROM usage_scan_cursors;"),
+        )?;
+        self.start_daemon()
+    }
+
     /// Bring it back on the same data and socket.
     pub(crate) fn start_daemon(&mut self) -> anyhow::Result<()> {
         if self.daemon.is_none() {
@@ -537,6 +551,52 @@ fn session_sources(home: &Path, dir: &Path, fixture: &Path) -> anyhow::Result<()
     fs::write(&file, rollout)?;
     age(&file, at)?;
     Ok(())
+}
+
+/// Claude Code calls for the Usage page, in the sandbox's own home: ten days on a priced model, the
+/// last four mostly on made-up models with no price (the `usage-unpriced` scenario).
+fn usage_source(home: &Path) -> anyhow::Result<()> {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .context("reading the clock")?
+        .as_secs() as i64;
+    let mut text = String::new();
+    let mut call = |days_ago: i64, model: &str, output: i64| {
+        let n = text.lines().count();
+        let line = serde_json::json!({
+            "type": "assistant",
+            "sessionId": format!("usage-{days_ago}"),
+            "requestId": format!("req_{n}"),
+            "timestamp": iso(now - days_ago * 86_400 - 60),
+            "message": {"id": format!("msg_{n}"), "model": model, "usage": {
+                "input_tokens": 2_000, "output_tokens": output,
+                "cache_read_input_tokens": 4_000_000,
+            }},
+        });
+        text.push_str(&format!("{line}\n"));
+    };
+    for days_ago in 0..10 {
+        let priced = if days_ago < 4 {
+            1
+        } else {
+            12 + days_ago % 3 * 6
+        };
+        for _ in 0..priced {
+            call(days_ago, "claude-opus-5-5", 40_000);
+        }
+        if days_ago < 4 {
+            for _ in 0..14 {
+                call(days_ago, "claude-unpriced-large", 40_000);
+            }
+            for _ in 0..6 {
+                call(days_ago, "claude-unpriced-small", 20_000);
+            }
+            call(days_ago, "claude-unpriced-tiny", 5_000);
+        }
+    }
+    let project = home.join(".claude/projects/usage");
+    fs::create_dir_all(&project)?;
+    fs::write(project.join("usage.jsonl"), text).context("writing the usage transcript")
 }
 
 /// Seed a daemon through `ot verify-seed` and read the ids it prints.

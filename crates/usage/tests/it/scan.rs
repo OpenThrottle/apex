@@ -7,8 +7,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use ot_store::Store;
-use ot_store::domain::{UnixMillis, UsageWindow};
-use ot_usage::{ClaudeReader, CodexReader, ScanReport, UsageScanner};
+use ot_store::domain::{SkillEvent, UnixMillis, UsageEntry, UsageWindow};
+use ot_usage::{
+    ClaudeReader, CodexReader, FileContext, ScanReport, TranscriptReader, UsageScanner,
+};
+use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
 struct Rig {
@@ -53,6 +56,29 @@ impl Rig {
 
     async fn scan(&self) -> anyhow::Result<ScanReport> {
         Ok(self.scanner.scan(&CancellationToken::new()).await?)
+    }
+
+    /// Make the store look as it does after a release that prices a new model: `calls` (a SQL
+    /// condition) stored without a cost, checked against an older price table.
+    async fn forget_prices(&self, calls: &str) -> anyhow::Result<()> {
+        let sql =
+            format!("UPDATE usage_entries SET cost_usd = NULL, cost_estimated = 0 WHERE {calls}");
+        sqlx::query(sqlx::AssertSqlSafe(sql))
+            .execute(self.store.pool())
+            .await?;
+        self.store
+            .set_usage_pricing_fingerprint("older", UnixMillis(0))
+            .await?;
+        Ok(())
+    }
+
+    /// Every stored call as (message id, cost, estimated), in the order stored.
+    async fn costs(&self) -> anyhow::Result<Vec<(String, Option<f64>, bool)>> {
+        Ok(sqlx::query_as(
+            "SELECT message_id, cost_usd, cost_estimated FROM usage_entries ORDER BY id",
+        )
+        .fetch_all(self.store.pool())
+        .await?)
     }
 
     fn codex_file(&self) -> PathBuf {
@@ -220,5 +246,143 @@ async fn only_usage_fields_are_stored() -> anyhow::Result<()> {
     // Every Claude call here is on a priced model; msg_b1 has no cache writes to split.
     assert_eq!(summary.totals.unpriced_calls, 0);
     assert!(summary.totals.has_estimated_cost);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_changed_price_table_prices_stored_calls_from_unchanged_files() -> anyhow::Result<()> {
+    let rig = Rig::new().await?;
+    rig.scan().await?;
+    let before = rig.costs().await?;
+    rig.forget_prices("provider = 'claude'").await?;
+    assert_ne!(rig.costs().await?, before);
+
+    let report = rig.scan().await?;
+    assert_eq!((report.files_read, report.entries_added), (0, 0));
+    assert_eq!(report.entries_priced, 3);
+    assert_eq!(rig.costs().await?, before);
+
+    // Checked against this table now: nothing is read again.
+    assert_eq!(rig.scan().await?, ScanReport::default());
+    Ok(())
+}
+
+#[tokio::test]
+async fn repricing_never_changes_a_cost_already_stored() -> anyhow::Result<()> {
+    let rig = Rig::new().await?;
+    rig.scan().await?;
+    rig.forget_prices("provider = 'claude'").await?;
+    // One call keeps a cost the CLI reported, another an estimate from older prices.
+    let ids: Vec<String> = rig.costs().await?.into_iter().map(|row| row.0).collect();
+    let claude: Vec<&String> = ids.iter().filter(|id| id.starts_with("msg_")).collect();
+    for (id, cost, estimated) in [(claude[0], 123.0, false), (claude[1], 456.0, true)] {
+        sqlx::query(
+            "UPDATE usage_entries SET cost_usd = ?1, cost_estimated = ?2 WHERE message_id = ?3",
+        )
+        .bind(cost)
+        .bind(estimated)
+        .bind(id)
+        .execute(rig.store.pool())
+        .await?;
+    }
+    assert_eq!(rig.scan().await?.entries_priced, 1);
+    let costs = rig.costs().await?;
+    assert!(costs.contains(&(claude[0].clone(), Some(123.0), false)));
+    assert!(costs.contains(&(claude[1].clone(), Some(456.0), true)));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_call_whose_transcript_is_gone_is_looked_for_once() -> anyhow::Result<()> {
+    let rig = Rig::new().await?;
+    rig.scan().await?;
+    rig.forget_prices("provider = 'claude'").await?;
+    sqlx::query("UPDATE usage_entries SET message_id = 'gone' WHERE message_id LIKE 'msg_b1%'")
+        .execute(rig.store.pool())
+        .await?;
+    let report = rig.scan().await?;
+    assert_eq!((report.files_reread, report.entries_priced), (2, 2));
+    assert!(
+        rig.costs()
+            .await?
+            .contains(&("gone".to_owned(), None, false))
+    );
+    assert_eq!(rig.scan().await?, ScanReport::default());
+    Ok(())
+}
+
+/// Claude's reader, stopping the scan as soon as it has read a line.
+#[derive(Debug)]
+struct StopsScan {
+    inner: ClaudeReader,
+    stop: CancellationToken,
+}
+
+impl TranscriptReader for StopsScan {
+    fn provider(&self) -> &'static str {
+        self.inner.provider()
+    }
+    fn roots(&self) -> &[PathBuf] {
+        self.inner.roots()
+    }
+    fn start(&self, path: &Path) -> FileContext {
+        self.inner.start(path)
+    }
+    fn read_line(&self, context: &mut FileContext, line: &Value) -> Vec<UsageEntry> {
+        self.stop.cancel();
+        self.inner.read_line(context, line)
+    }
+    fn read_skills(&self, context: &mut FileContext, line: &Value) -> Vec<SkillEvent> {
+        self.inner.read_skills(context, line)
+    }
+}
+
+#[tokio::test]
+async fn a_stopped_repricing_keeps_its_work_and_runs_again() -> anyhow::Result<()> {
+    let rig = Rig::new().await?;
+    rig.scan().await?;
+    rig.forget_prices("provider = 'claude'").await?;
+    let stop = CancellationToken::new();
+    let reader = StopsScan {
+        inner: ClaudeReader::new(vec![rig.dir.path().join("t/claude")]),
+        stop: stop.clone(),
+    };
+    // No transcript changed, so the first line read is the repricing's: it stops after one file.
+    let stopping = UsageScanner::new(rig.store.clone(), vec![Arc::new(reader)]);
+    let report = stopping.scan(&stop).await?;
+    assert_eq!((report.files_reread, report.entries_priced), (1, 2));
+    assert_eq!(
+        rig.store.usage_pricing_fingerprint().await?.as_deref(),
+        Some("older")
+    );
+    // The next scan prices the call in the other file.
+    assert_eq!(rig.scan().await?.entries_priced, 1);
+    assert_eq!(rig.scan().await?, ScanReport::default());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_call_at_another_speed_or_with_other_tokens_stays_unpriced() -> anyhow::Result<()> {
+    let rig = Rig::new().await?;
+    let line = |id: &str, speed: &str, output: u32| {
+        format!(
+            r#"{{"type":"assistant","sessionId":"s","requestId":"r","timestamp":"2026-11-30T12:00:00.000Z","message":{{"id":"{id}","model":"claude-opus-5-6","usage":{{"input_tokens":1000000,"output_tokens":{output},"speed":"{speed}"}}}}}}"#
+        ) + "\n"
+    };
+    let file = rig.dir.path().join("t/claude/project-a/speeds.jsonl");
+    std::fs::write(
+        &file,
+        line("fast", "fast", 0) + &line("grew", "standard", 0) + &line("plain", "standard", 0),
+    )?;
+    rig.scan().await?;
+    rig.forget_prices("session_id = 's'").await?;
+    sqlx::query("UPDATE usage_entries SET output = 7 WHERE message_id = 'grew:r'")
+        .execute(rig.store.pool())
+        .await?;
+    assert_eq!(rig.scan().await?.entries_priced, 1);
+    let costs = rig.costs().await?;
+    assert!(costs.contains(&("fast:r".to_owned(), None, false)));
+    assert!(costs.contains(&("grew:r".to_owned(), None, false)));
+    assert!(costs.contains(&("plain:r".to_owned(), Some(4.0), true)));
     Ok(())
 }

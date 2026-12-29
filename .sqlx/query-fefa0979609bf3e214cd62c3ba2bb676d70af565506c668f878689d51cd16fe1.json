@@ -1,0 +1,134 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT provider, session_id, message_id, model, at, input, output, cache_read,\n                 cache_write, reasoning\n             FROM usage_entries WHERE cost_usd IS NULL ORDER BY at, id",
+  "describe": {
+    "columns": [
+      {
+        "name": "provider",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "usage_entries",
+            "name": "provider"
+          }
+        }
+      },
+      {
+        "name": "session_id",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "usage_entries",
+            "name": "session_id"
+          }
+        }
+      },
+      {
+        "name": "message_id",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "usage_entries",
+            "name": "message_id"
+          }
+        }
+      },
+      {
+        "name": "model",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "usage_entries",
+            "name": "model"
+          }
+        }
+      },
+      {
+        "name": "at",
+        "ordinal": 4,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "usage_entries",
+            "name": "at"
+          }
+        }
+      },
+      {
+        "name": "input",
+        "ordinal": 5,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "usage_entries",
+            "name": "input"
+          }
+        }
+      },
+      {
+        "name": "output",
+        "ordinal": 6,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "usage_entries",
+            "name": "output"
+          }
+        }
+      },
+      {
+        "name": "cache_read",
+        "ordinal": 7,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "usage_entries",
+            "name": "cache_read"
+          }
+        }
+      },
+      {
+        "name": "cache_write",
+        "ordinal": 8,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "usage_entries",
+            "name": "cache_write"
+          }
+        }
+      },
+      {
+        "name": "reasoning",
+        "ordinal": 9,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "usage_entries",
+            "name": "reasoning"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "fefa0979609bf3e214cd62c3ba2bb676d70af565506c668f878689d51cd16fe1"
+}

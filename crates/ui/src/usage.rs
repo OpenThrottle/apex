@@ -244,7 +244,7 @@ fn UsageMain(view: UsageScreenView) -> Element {
                         }
                         div { class: "caption", "{view.sessions_label}" }
                         if let Some(note) = &view.headline_note {
-                            div { class: "caption", "{note}" }
+                            div { class: "caption warn", "{note}" }
                         }
                         if show_estimate() && let Some(note) = &view.estimate_note {
                             div { class: "caption", "{note}" }
@@ -264,8 +264,9 @@ fn UsageMain(view: UsageScreenView) -> Element {
                 section { class: "usage-card", aria_label: "{view.chart_title}",
                     h2 { class: "usage-card-title", "{view.chart_title}" }
                     if let Some(note) = &view.chart_note {
-                        div { class: "caption", "{note}" }
-                    } else {
+                        div { class: "caption warn", "{note}" }
+                    }
+                    if view.chart_note.is_none() || !view.chart.series.is_empty() {
                         Chart {
                             chart: view.chart.clone(),
                             providers: view.providers.clone(),
