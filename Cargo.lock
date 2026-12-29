@@ -10494,7 +10494,12 @@ dependencies = [
  "tempfile",
  "tokio",
  "toml 1.2.3+spec-1.1.0",
+ "xtask-commit-lint",
 ]
+
+[[package]]
+name = "xtask-commit-lint"
+version = "0.0.0"
 
 [[package]]
 name = "xxhash-rust"

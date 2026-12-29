@@ -154,6 +154,31 @@ fn write_sync_hooks(dir: &Path) -> anyhow::Result<()> {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    /// The commit-msg hook's lint reads the manifests itself, to stay free of dependencies.
+    #[test]
+    fn the_commit_lint_knows_every_crate_cargo_does() -> anyhow::Result<()> {
+        let root = crate::workspace::root()?;
+        let scopes = xtask_commit_lint::scopes(&root).map_err(anyhow::Error::from_boxed)?;
+        let mut expected = std::collections::BTreeSet::new();
+        for package in crate::workspace::metadata_no_deps(&root)?.workspace_packages() {
+            expected.insert(package.name.to_string());
+            let dir = package
+                .manifest_path
+                .parent()
+                .and_then(|dir| dir.file_name());
+            expected.extend(dir.map(str::to_owned));
+        }
+        let extra = xtask_commit_lint::EXTRA_SCOPES;
+        let found = scopes
+            .iter()
+            .filter(|scope| !extra.contains(&scope.as_str()));
+        let wanted = expected
+            .iter()
+            .filter(|name| !extra.contains(&name.as_str()));
+        assert_eq!(found.collect::<Vec<_>>(), wanted.collect::<Vec<_>>());
+        Ok(())
+    }
+
     use super::*;
 
     /// A temp repo whose sync script removes dangling links (or fails when `fail` is set).

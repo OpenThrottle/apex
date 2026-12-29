@@ -207,7 +207,9 @@ pub(crate) const LAYERS: &[(&str, &[&str])] = &[
             "ot-guard",
         ],
     ),
-    ("xtask", &["ot-design-tokens"]),
+    ("xtask", &["ot-design-tokens", "xtask-commit-lint"]),
+    // The commit message lint: std alone, so the commit-msg hook builds it in about a second.
+    ("xtask-commit-lint", &[]),
 ];
 
 /// Crates that must never reach a UI framework, even transitively.

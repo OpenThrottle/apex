@@ -7,7 +7,6 @@ mod apple;
 mod boundaries;
 mod ci;
 mod codegen;
-mod commit_lint;
 mod daemon_repro;
 mod dev_app;
 mod device_server;
@@ -447,7 +446,8 @@ fn main() -> anyhow::Result<()> {
         Command::TerminalTiming { file } => terminal_timing::run(file.as_deref()),
         Command::SwiftSmoke => codegen::swift_smoke(&root),
         Command::LintCommit { file, range } => {
-            commit_lint::run(&root, file.as_deref(), range.as_deref())
+            xtask_commit_lint::run(&root, file.as_deref(), range.as_deref())
+                .map_err(anyhow::Error::from_boxed)
         }
         Command::InstallHooks => workspace::install_hooks(&root),
         Command::AgentConfig { check } => agent_config::run(&root, Mode::from_check(check)),
