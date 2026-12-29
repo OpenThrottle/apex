@@ -52,7 +52,7 @@ How it works: [docs/browser.md](docs/browser.md).
 | Folder | Holds |
 | --- | --- |
 | `applications/` | Binaries: `daemon` (`otd`), `app` (`ot-app`), `mcp` (`ot-mcp`), `cli` (`ot`); `relay` (`ot-relay`, the Cloudflare Worker: its own wasm32 workspace, outside the native gate) |
-| `crates/` | Libraries: `domain`, `markdown`, `commander`, `charts`, `toast`, `file-drop`, `preview`, `schedule`, `guard`, `api`, `store`, `jobs`, `search`, `file-index`, `git`, `import`, `session-import`, `agents`, `textgen`, `loop`, `issues`, `chat`, `usage`, `oauth`, `power`, `terminal`, `ssh`, `relay-wire`, `webhook-wire`, `webhook`, `browser`, `cookie-import`, `devices`, `update`, `service`, `client`, `app-core`, `ui`, `design-tokens`, `ffi` |
+| `crates/` | Libraries: `domain`, `markdown`, `commander`, `charts`, `toast`, `file-drop`, `preview`, `schedule`, `guard`, `api`, `store`, `jobs`, `search`, `file-index`, `git`, `import`, `session-import`, `agents`, `textgen`, `loop`, `issues`, `chat`, `usage`, `oauth`, `power`, `terminal`, `ssh`, `relay-wire`, `webhook-wire`, `webhook`, `browser`, `cookie-import`, `devices`, `update`, `service`, `client`, `app-core`, `ui`, `design-tokens`, `ffi`, `ffi-bindgen` |
 | `databases/openthrottle/migrations/` | `sqlx` migrations |
 | `.openthrottle/` | What OpenThrottle reads from this repository: `ot-loop.json` (a loop's commands) and `browser.json` (the sites a loop run's browser may open); each counts only once the user approves it |
 | `native/` | Swift: the generated UniFFI bindings (`native/generated/`) and native app projects |
@@ -150,6 +150,11 @@ For a narrow check of one crate, select it with `-E 'package(<crate>)'` and keep
 above, never `-p <crate>`: `-p` resolves dependency features for that crate alone, so after a full
 build `cargo nextest run -p ot-loop` still compiled 14 crates (10 s) where the `--workspace` form
 compiled none (1 s, measured 2026-12-09), and each such selection keeps another copy in `target.noindex/`.
+
+The same goes for a plain `cargo build --workspace`: it leaves out the dev-dependencies' features, so
+nearly every workspace crate compiles a second time. Add `--example shared_units` to a dev build of a binary
+(`cargo build --workspace --bin otd --example shared_units`) and it reuses the units the tests were built from. codegen,
+swift-smoke, `verify-app` and `dev-app` do (`SHARED_UNITS` in `xtask/src/workspace.rs`). Never for a release build.
 
 `cargo xtask ci` runs, in order: fmt, clippy, nextest, check-boundaries, agent-config `--check`, codegen
 `--check`, tokens `--check`, check-spacing, check-tests, sqlx-prepare `--check`, the skill layout check, cargo-deny,

@@ -11,15 +11,6 @@ publish.workspace = true
 name = "ot_ffi"
 crate-type = ["lib", "staticlib", "cdylib"]
 
-# The bindings generator, built only for `cargo xtask codegen` so the library never carries clap.
-[[bin]]
-name = "uniffi-bindgen"
-path = "src/bin/uniffi-bindgen.rs"
-required-features = ["bindgen"]
-
-[features]
-bindgen = ["uniffi/cli"]
-
 [lints]
 workspace = true
 

@@ -99,7 +99,7 @@ fn checks_for(files: &[String], uses_sqlx_query: impl Fn(&str) -> bool) -> BTree
     for file in files {
         let file = file.as_str();
         let name = file.rsplit('/').next().unwrap_or(file);
-        if file.starts_with("crates/ffi/") {
+        if file.starts_with("crates/ffi/") || file.starts_with("crates/ffi-bindgen/") {
             checks.insert(Check::Codegen);
         }
         if file.starts_with("databases/")
@@ -267,6 +267,10 @@ mod tests {
     fn ffi_calls_for_codegen() {
         assert_eq!(
             checks(&["crates/ffi/src/lib.rs"]),
+            [Check::Codegen, Check::SkillLayout]
+        );
+        assert_eq!(
+            checks(&["crates/ffi-bindgen/src/main.rs"]),
             [Check::Codegen, Check::SkillLayout]
         );
     }

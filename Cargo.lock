@@ -5412,6 +5412,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "ot-ffi-bindgen"
+version = "0.0.0"
+dependencies = [
+ "uniffi",
+]
+
+[[package]]
 name = "ot-file-drop"
 version = "0.0.0"
 dependencies = [

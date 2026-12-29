@@ -188,13 +188,12 @@ pub(crate) struct Binaries {
 
 pub(crate) fn binaries(root: &Path, build: bool) -> anyhow::Result<Binaries> {
     if build {
-        workspace::run(workspace::cargo().current_dir(root).args([
-            "build",
-            "--package",
-            "otd",
-            "--package",
-            "ot",
-        ]))?;
+        workspace::run(
+            workspace::cargo()
+                .current_dir(root)
+                .args(["build", "--workspace", "--bin", "otd", "--bin", "ot"])
+                .args(workspace::SHARED_UNITS),
+        )?;
     }
     let bin = target_dir(root)?.join(BuildProfile::Dev.target_subdir());
     let binaries = Binaries {
