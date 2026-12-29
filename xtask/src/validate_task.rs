@@ -34,25 +34,31 @@ pub(crate) const BUMP_CASK_TEST: &[&str] = &["bash", ".github/scripts/bump-cask.
 pub(crate) const RELEASE_WRITE_TEST: &[&str] = &["bash", ".github/scripts/release-write.test.sh"];
 
 /// A check that runs only when the changed files call for it. Declared in the order the gate runs
-/// them, which is the order they run here.
+/// them, which is the order they run here: first the ones that only read files, then the two that
+/// compile ([`Check::compiles`]), which wait for clippy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Check {
     Boundaries,
     AgentConfig,
-    Codegen,
     Tokens,
     Spacing,
     TestLayout,
-    SqlxPrepare,
     SkillLayout,
     ReleaseFollow,
     SourceTimes,
     BumpCask,
     ReleaseWrite,
     Deny,
+    Codegen,
+    SqlxPrepare,
 }
 
 impl Check {
+    /// Whether it builds crates, so it is worth running only once clippy says they compile.
+    fn compiles(self) -> bool {
+        matches!(self, Self::Codegen | Self::SqlxPrepare)
+    }
+
     fn name(self) -> &'static str {
         match self {
             Self::Boundaries => "check-boundaries",
@@ -176,7 +182,19 @@ pub(crate) fn run_scope(root: &Path, scope: &affected::Scope, name: &str) -> any
     println!("── fmt");
     ci::run_command(root, "cargo", &["fmt", "--all", "--check"]).with_context(|| fail("fmt"))?;
 
-    if let Some(filter) = nextest_filter(&scope.affected) {
+    // Cheapest first: a drift check that fails after the tests costs the whole test run.
+    let uses_sqlx_query = |file: &str| {
+        std::fs::read_to_string(root.join(file)).is_ok_and(|text| text.contains("sqlx::query"))
+    };
+    let (compiling, reading): (Vec<Check>, Vec<Check>) = checks_for(&scope.files, uses_sqlx_query)
+        .into_iter()
+        .partition(|check| check.compiles());
+    for check in reading {
+        ci::run_step(root, check.name(), &check.step())?;
+    }
+
+    let filter = nextest_filter(&scope.affected);
+    if filter.is_some() {
         println!("── clippy");
         ci::run_command(
             root,
@@ -192,6 +210,11 @@ pub(crate) fn run_scope(root: &Path, scope: &affected::Scope, name: &str) -> any
             ],
         )
         .with_context(|| fail("clippy"))?;
+    }
+    for check in compiling {
+        ci::run_step(root, check.name(), &check.step())?;
+    }
+    if let Some(filter) = filter {
         println!("── nextest ({} affected crates)", scope.affected.len());
         ci::run_command(
             root,
@@ -201,13 +224,6 @@ pub(crate) fn run_scope(root: &Path, scope: &affected::Scope, name: &str) -> any
         .with_context(|| fail("nextest"))?;
     } else {
         println!("── no affected crates: skipping clippy and nextest");
-    }
-
-    let uses_sqlx_query = |file: &str| {
-        std::fs::read_to_string(root.join(file)).is_ok_and(|text| text.contains("sqlx::query"))
-    };
-    for check in checks_for(&scope.files, uses_sqlx_query) {
-        ci::run_step(root, check.name(), &check.step())?;
     }
     Ok(())
 }
@@ -267,11 +283,11 @@ mod tests {
     fn ffi_calls_for_codegen() {
         assert_eq!(
             checks(&["crates/ffi/src/lib.rs"]),
-            [Check::Codegen, Check::SkillLayout]
+            [Check::SkillLayout, Check::Codegen]
         );
         assert_eq!(
             checks(&["crates/ffi-bindgen/src/main.rs"]),
-            [Check::Codegen, Check::SkillLayout]
+            [Check::SkillLayout, Check::Codegen]
         );
     }
 
@@ -279,15 +295,15 @@ mod tests {
     fn a_migration_or_a_query_calls_for_sqlx_prepare() {
         assert_eq!(
             checks(&["databases/openthrottle/migrations/0003_x.sql"]),
-            [Check::SqlxPrepare, Check::SkillLayout]
+            [Check::SkillLayout, Check::SqlxPrepare]
         );
         assert_eq!(
             checks(&[".sqlx/query-ab.json"]),
-            [Check::SqlxPrepare, Check::SkillLayout]
+            [Check::SkillLayout, Check::SqlxPrepare]
         );
         assert_eq!(
             checks(&["crates/store/src/query.rs"]),
-            [Check::SqlxPrepare, Check::SkillLayout]
+            [Check::SkillLayout, Check::SqlxPrepare]
         );
         assert_eq!(checks(&["crates/store/src/other.rs"]), [Check::SkillLayout]);
         // Only product code runs queries; xtask names the macro in strings and docs.
@@ -357,9 +373,9 @@ mod tests {
             ]),
             [
                 Check::Boundaries,
-                Check::Codegen,
                 Check::SkillLayout,
-                Check::Deny
+                Check::Deny,
+                Check::Codegen
             ]
         );
     }

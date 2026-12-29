@@ -156,9 +156,10 @@ nearly every workspace crate compiles a second time. Add `--example shared_units
 (`cargo build --workspace --bin otd --example shared_units`) and it reuses the units the tests were built from. codegen,
 swift-smoke, `verify-app` and `dev-app` do (`SHARED_UNITS` in `xtask/src/workspace.rs`). Never for a release build.
 
-`cargo xtask ci` runs, in order: fmt, clippy, nextest, check-boundaries, agent-config `--check`, codegen
-`--check`, tokens `--check`, check-spacing, check-tests, sqlx-prepare `--check`, the skill layout check, cargo-deny,
-and on macOS swift-smoke. Once all of them pass, it sweeps this worktree's `target.noindex/` (see below); a
+`cargo xtask ci` runs, cheapest first so a red gate is red early: fmt; the checks that only read files
+(check-boundaries, agent-config `--check`, tokens `--check`, app-icon `--check`, check-spacing, check-tests, the skill
+layout check, the release script tests, cargo-deny); clippy; codegen `--check` and sqlx-prepare `--check`, which compile; nextest;
+and on macOS swift-smoke. The scoped gate keeps that order. Once all of them pass, it sweeps this worktree's `target.noindex/` (see below); a
 failed sweep prints `sweep failed: …` and the gate still passes. With `--base <rev>` it is scoped to
 what changed since the merge-base with `<rev>`: fmt, clippy and nextest over the affected crates and
 their dependents (the output names how many), the skill layout check every time (it takes seconds and
