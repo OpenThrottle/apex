@@ -25,6 +25,13 @@ heavy = { max-threads = 4 }
 # test waits on its lock (OT plan 01a241c4).
 command = "cargo xtask test-bins"
 
+[scripts.setup.test-db]
+# One database with every migration applied, named to the tests in OT_TEST_DB_TEMPLATE. Debug builds
+# copy it for each new database instead of replaying every migration (154 of them cost each `otd` a
+# test starts 0.5 s of CPU and over 1 s of wall time). A test that needs the replay itself opens its
+# own file first, as the migration_* tests do.
+command = "cargo xtask test-db"
+
 [profile.default]
 # Report a test as slow after a minute, and kill it after five (a TIMEOUT failure). This ceiling is
 # deliberate: a test's own deadline should decide, but a test whose deadline never fires (an
@@ -65,3 +72,8 @@ test-group = "heavy"
 # missing from a list here would build both inside its test and time out (OT plan 01a2bafd).
 filter = "(package(otd) | package(ot-mcp) | package(ot)) & kind(test)"
 setup = "test-bins"
+
+[[profile.default.scripts]]
+# Every package that can open a store, in its own process or in an `otd` it starts.
+filter = "rdeps(ot-store)"
+setup = "test-db"

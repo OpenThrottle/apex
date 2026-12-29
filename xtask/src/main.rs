@@ -24,6 +24,7 @@ mod sqlx_prepare;
 mod sweep;
 mod terminal_timing;
 mod test_bins;
+mod test_db;
 mod test_layout;
 mod tokens;
 mod validate_task;
@@ -75,6 +76,9 @@ enum Command {
     /// nextest's setup script: copies of `ot` and `otd` for the tests that spawn them, taken from
     /// this run's build when fresh, else built into `<target>/test-bins`.
     TestBins,
+    /// nextest's setup script: a database with every migration applied, which debug builds copy
+    /// for each new test database instead of replaying the migrations.
+    TestDb,
     /// Delete build units and incremental dirs in `target.noindex/` that cargo could never reuse.
     Sweep {
         /// Keep every unit written in the last this many minutes, even a dead one.
@@ -330,6 +334,7 @@ fn main() -> anyhow::Result<()> {
         Command::CheckSpacing => spacing::run(&root),
         Command::CheckTests => test_layout::run(&root),
         Command::TestBins => test_bins::run(&root),
+        Command::TestDb => test_db::run(&root),
         Command::Sweep {
             min_age,
             dry_run,
