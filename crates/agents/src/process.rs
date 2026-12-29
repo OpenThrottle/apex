@@ -8,6 +8,7 @@
 //! it as an orphan.
 
 use std::process::Stdio;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -492,7 +493,7 @@ impl Drop for Running {
 
 /// SIGTERM to the child's process group now, and SIGKILL to what is left of the group after
 /// [`STOP_GRACE`] (at once if the child exits sooner: the group may outlive its leader). Without a
-/// runtime to wait on (it is shutting down), SIGKILL at once.
+/// runtime to wait on, or when it shuts down during the wait, SIGKILL at once.
 fn stop(mut child: Child) {
     let Some(pid) = child.id() else {
         // Already reaped.
@@ -504,14 +505,48 @@ fn stop(mut child: Child) {
         let _ = child.start_kill();
         return;
     };
+    let stopping = Stopping::new(pid);
     runtime.spawn(async move {
         let exited = tokio::time::timeout(STOP_GRACE, child.wait()).await;
-        signal_group(pid, Signal::Kill);
+        drop(stopping);
         if exited.is_err() {
             let _ = child.start_kill();
             let _ = child.wait().await;
         }
     });
+}
+
+/// How many process groups were told to stop and have not been sent their SIGKILL yet.
+static STOPPING: AtomicUsize = AtomicUsize::new(0);
+
+/// A process group between its SIGTERM and its SIGKILL. Dropping it sends the SIGKILL, so a
+/// runtime that shuts down and drops the wait in [`stop`] leaves nothing of the group behind.
+struct Stopping(u32);
+
+impl Stopping {
+    fn new(pid: u32) -> Self {
+        STOPPING.fetch_add(1, Ordering::SeqCst);
+        Self(pid)
+    }
+}
+
+impl Drop for Stopping {
+    fn drop(&mut self) {
+        signal_group(self.0, Signal::Kill);
+        STOPPING.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// Wait until no agent CLI is running or being stopped in this process, at most `limit`. For the
+/// daemon's shutdown, after it dropped the runs: each CLI gets its [`STOP_GRACE`].
+pub async fn wait_all_stopped(limit: Duration) {
+    let _ = tokio::time::timeout(limit, async {
+        // The live list first: a dropped run is counted as stopping before it leaves that list.
+        while !live_runs().is_empty() || STOPPING.load(Ordering::SeqCst) > 0 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -644,6 +679,35 @@ mod tests {
         assert!(
             started.elapsed() >= STOP_GRACE,
             "it was given the grace first"
+        );
+        Ok(())
+    }
+
+    /// The daemon's shutdown: the runtime goes while the CLI still has its grace.
+    #[test]
+    fn a_runtime_that_shuts_down_during_the_grace_kills_the_group() -> anyhow::Result<()> {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()?;
+        let pid = runtime.block_on(start_then_cancel(true))?;
+        assert!(alive(pid), "it ignores SIGTERM");
+        runtime.shutdown_timeout(Duration::from_secs(1));
+        let runtime = tokio::runtime::Runtime::new()?;
+        assert!(
+            runtime.block_on(gone_within(pid, Duration::from_secs(2))),
+            "nothing of the group outlives the runtime"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn waiting_for_every_stop_sees_a_stubborn_cli_killed() -> anyhow::Result<()> {
+        let pid = start_then_cancel(true).await?;
+        assert!(alive(pid), "it ignores SIGTERM");
+        wait_all_stopped(STOP_GRACE + Duration::from_secs(3)).await;
+        assert!(
+            gone_within(pid, Duration::from_secs(1)).await,
+            "it was killed before the wait ended"
         );
         Ok(())
     }

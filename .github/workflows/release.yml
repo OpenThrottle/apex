@@ -383,11 +383,12 @@ jobs:
         run: |
           set -euo pipefail
           # Reuse a draft a failed run left; --target makes the tag point at the built commit, also
-          # when the draft was made for an older one.
+          # when the draft was made for an older one. release-write.sh runs `gh release` and explains a
+          # refusal, which can come when a workflow changed on main during the build.
           if gh release view "$VERSION" >/dev/null 2>&1; then
-            gh release edit "$VERSION" --target "$GITHUB_SHA"
+            .github/scripts/release-write.sh edit "$VERSION" --target "$GITHUB_SHA"
           else
-            gh release create "$VERSION" --draft --prerelease --target "$GITHUB_SHA" --title "$VERSION" --generate-notes
+            .github/scripts/release-write.sh create "$VERSION" --draft --prerelease --target "$GITHUB_SHA" --title "$VERSION" --generate-notes
           fi
           gh release upload "$VERSION" dist/* --clobber
 
@@ -407,4 +408,4 @@ jobs:
           version="${VERSION#v}"
           cmp "$check/OpenThrottle-macos-arm64.dmg" "$check/OpenThrottle-${version%%-*}-macos-arm64.dmg"
           # A Nightly: a prerelease, never "latest". promote.yml makes it Stable.
-          gh release edit "$VERSION" --draft=false --prerelease --latest=false
+          .github/scripts/release-write.sh edit "$VERSION" --draft=false --prerelease --latest=false

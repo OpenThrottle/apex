@@ -330,6 +330,27 @@ the workflow downloads the draft again and checks that every file is present, ma
 signature, and that the unversioned DMG is the versioned one, and does not publish otherwise. If you publish a draft by hand, make the
 same checks first.
 
+### When a workflow changed on main during a release
+
+The `publish` job can fail with `HTTP 403: Resource not accessible by integration` when a file in
+`.github/workflows/` changed on main after the commit being released. GitHub wants the `workflows`
+permission to create or edit a release whose target commit adds or modifies workflow files relative to
+the default branch, and `GITHUB_TOKEN` can never have it
+([Create a release and Update a release](https://docs.github.com/en/rest/releases/releases)). It
+happened on `gh release create` (run 51266808710, 2026-12-23) and on `gh release edit` of a leftover
+draft (run 52013493819, 2026-12-26).
+
+GitHub does not refuse every such release: v0.1.5, v0.1.11, v0.1.12 and v0.1.22 were made while main's workflow
+files differed, and what sets them apart is not known. So the job tries, and on a refusal
+`.github/scripts/release-write.sh` compares the workflow files with main's and names the changed ones.
+
+- **What to do:** usually nothing. The merge that changed the workflow has a Release run of its own,
+  waiting behind the failed one, and that run releases both changes and reuses any draft left behind.
+  If no Release run is queued or running, start one:
+  `gh workflow run release.yml --ref main -f build_only=false`. Otherwise the daily check does.
+- **What does not help:** re-running the failed job, which releases the same commit again.
+- **A hand-pushed tag** refused this way needs a new tag on main's head.
+
 ## Secrets (repository settings, Actions)
 
 | Secret | Needs membership | What |

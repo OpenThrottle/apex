@@ -658,7 +658,10 @@ async fn run(
     let _ = shutdown_tx.send(true);
     // Open terminals go with the daemon: nothing could reach them afterwards.
     terminals.stop_terminals().await;
-    worker.await.context("job worker panicked")?;
+    // A plan run can take hours: what does not finish in a moment is left to the next start.
+    ot_service::stop_worker(worker)
+        .await
+        .context("job worker panicked")?;
     if let Some(owned) = &serving.unix_socket {
         owned.remove_if_ours();
     }
