@@ -144,6 +144,8 @@ Some of the scenarios (`cargo xtask verify-app list` prints all of them):
   (`threadsearch:<text>`), the Search tab leaving it out, then with Include archived on
   (`searcharchived`) marking it Archived with Unarchive, ⌘K leaving it out
   (`palettekey:escape` closes it), and Unarchive (`searchunarchive:<n>`) dropping the mark.
+- `usage-unpriced`: the Usage page over made-up calls, the last days' mostly on models with no price:
+  the note naming the models left out, and the chart's note that the cost is incomplete.
 - `usage-limit`: a thread whose scripted turn stopped on a usage limit resetting in 90 minutes
   (`{limitchat}`; `scripted-limit <minutes|unknown>` is such a turn): its card with Resume now,
   Resume at and Snooze until the reset, Resume at pressed (`usagelimit:<resumenow|resumeat|snooze|cancel>`)

@@ -1043,6 +1043,16 @@ const SCENARIOS: &[Scenario] = &[
                  shot:unpin-menu,menuescape,window:520x700,sleep:1500,tabsbutton,sleep:700,shot:narrow-list",
     },
     Scenario {
+        name: "usage-unpriced",
+        about: "Usage over made-up calls, the last days' mostly on models with no price: the headline note naming them and the chart's note that the cost is incomplete",
+        open_task: false,
+        open_plan: false,
+        window: None,
+        remote: false,
+        bundled: false,
+        script: "sleep:1500,newtab,tab:usage,sleep:4000,shot:usage-unpriced",
+    },
+    Scenario {
         name: "tabs-split",
         about: "Show Beside Current Tab: the plan and Usage side by side, each with its own header, a click on the other pane focusing it (the sidebar follows), and a 520 px window with the switcher",
         open_task: false,
@@ -3576,6 +3586,10 @@ fn drive(
         sandbox.stub_agents_on_restart = true;
         sandbox.stop_daemon();
         sandbox.start_daemon()?;
+    }
+    if scenario.name == "usage-unpriced" {
+        stub_agent(&sandbox.dir.join("agent-bin"))?;
+        sandbox.restart_on_made_up_usage()?;
     }
     if scenario.name == "host-notice" {
         // No disk has this share free, so the notice is up as soon as the app asks.

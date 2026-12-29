@@ -3,7 +3,8 @@
 # Sources, each entry citing the one it came from:
 # - Claude: Anthropic's published model pricing (https://platform.claude.com/docs/en/about-claude/pricing),
 #   read 2026-10-29 and carried over from v1's anthropic-list-price table; claude-fable-5-2 read
-#   2026-12-01.
+#   2026-12-01; claude-opus-5-6, claude-sonnet-5-6, claude-opus-4-8, claude-fable-5 and
+#   claude-haiku-4-5 read 2026-12-28.
 # - Codex: OpenAI's Standard tier (https://developers.openai.com/api/docs/pricing), read 2026-12-01.
 #   OpenAI's "30m write" fills `cache_write_5m` and its "12h write" `cache_write_1h`: the Codex reader
 #   books every cache write as the short one.
@@ -16,6 +17,15 @@
 #
 # A `[models.above]` table prices a call whose prompt (input + cache reads + cache writes) is over
 # `threshold_tokens`; every token of such a call pays the higher rates.
+
+[[models]]
+id = "claude-fable-5"
+provider = "claude"
+input = 10.0
+output = 50.0
+cache_read = 1.0
+cache_write_5m = 12.5
+cache_write_1h = 20.0
 
 [[models]]
 id = "claude-fable-5-1"
@@ -38,6 +48,15 @@ cache_write_5m = 10.0
 cache_write_1h = 16.0
 
 [[models]]
+id = "claude-haiku-4-5"
+provider = "claude"
+input = 1.0
+output = 5.0
+cache_read = 0.1
+cache_write_5m = 1.25
+cache_write_1h = 2.0
+
+[[models]]
 id = "claude-haiku-5-5"
 provider = "claude"
 input = 0.1
@@ -53,6 +72,15 @@ output = 2.5
 cache_read = 0.05
 cache_write_5m = 0.625
 cache_write_1h = 1.0
+
+[[models]]
+id = "claude-opus-4-8"
+provider = "claude"
+input = 5.0
+output = 25.0
+cache_read = 0.5
+cache_write_5m = 6.25
+cache_write_1h = 10.0
 
 [[models]]
 id = "claude-opus-5"
@@ -73,6 +101,15 @@ cache_write_5m = 5.0
 cache_write_1h = 8.0
 
 [[models]]
+id = "claude-opus-5-6"
+provider = "claude"
+input = 4.0
+output = 20.0
+cache_read = 0.2
+cache_write_5m = 5.0
+cache_write_1h = 8.0
+
+[[models]]
 id = "claude-sonnet-5"
 provider = "claude"
 input = 2.0
@@ -83,6 +120,15 @@ cache_write_1h = 4.0
 
 [[models]]
 id = "claude-sonnet-5-5"
+provider = "claude"
+input = 2.0
+output = 10.0
+cache_read = 0.1
+cache_write_5m = 2.5
+cache_write_1h = 4.0
+
+[[models]]
+id = "claude-sonnet-5-6"
 provider = "claude"
 input = 2.0
 output = 10.0

@@ -10,7 +10,9 @@ use ot_charts::{
     compact_tokens, percent, usd,
 };
 use ot_client::UsageSummary;
-use ot_client::domain::{DAY_MILLIS, UsageBucket, UsageBucketUnit, UsageRange, UsageTotals};
+use ot_client::domain::{
+    DAY_MILLIS, UsageBucket, UsageBucketUnit, UsageGroup, UsageRange, UsageTotals,
+};
 
 use crate::client::ClientFailure;
 use crate::common::{OFFLINE_REASON, Tone, count_of};
@@ -230,7 +232,7 @@ pub struct UsageScreenView {
     pub breakdowns: Vec<UsageBreakdownChoiceView>,
     /// The total for the metric: "$123.45", "Unpriced" or "12.3M tokens".
     pub headline: String,
-    /// "Excludes 3 unpriced calls", when part of the cost has no price.
+    /// "Excludes 3 unpriced calls: gpt-6-luna", when part of the cost has no price. A warning.
     pub headline_note: Option<String>,
     /// "12 sessions".
     pub sessions_label: String,
@@ -243,8 +245,8 @@ pub struct UsageScreenView {
     pub chart_title: String,
     /// One series per provider (keyed like `providers`), or the one filtered provider's.
     pub chart: TimeSeriesChart,
-    /// Shown in place of the chart when there is usage but nothing to draw: in cost, when no
-    /// model in it has a price.
+    /// In cost, when some calls have no price. Shown above the chart, which then draws less than
+    /// was spent, or in its place when nothing is priced and it has no series. A warning.
     pub chart_note: Option<String>,
     /// The cost split by token kind (input, cache read, cache write, output); `None` while
     /// nothing is priced.
@@ -499,7 +501,7 @@ impl UsageScreen {
             })
             .collect(),
             headline: totals.map_or_else(|| "—".to_owned(), |t| self.value_text(t)),
-            headline_note: totals.and_then(|t| self.headline_note(t)),
+            headline_note: summary.and_then(|s| self.headline_note(s)),
             sessions_label: count_of(
                 totals.map_or(0, |t| clamp_u32(t.sessions)),
                 "session",
@@ -542,7 +544,8 @@ impl UsageScreen {
         }
     }
 
-    fn headline_note(&self, totals: &UsageTotals) -> Option<String> {
+    fn headline_note(&self, summary: &UsageSummary) -> Option<String> {
+        let totals = &summary.totals;
         if self.metric != UsageMetric::Cost || totals.unpriced_calls == 0 {
             return None;
         }
@@ -551,6 +554,10 @@ impl UsageScreen {
             "unpriced call",
             "unpriced calls",
         );
+        let calls = match unpriced_models(&summary.models) {
+            Some(models) => format!("{calls}: {models}"),
+            None => calls,
+        };
         Some(if totals.cost_usd.is_some() {
             format!("Excludes {calls}")
         } else {
@@ -734,11 +741,18 @@ impl UsageScreen {
     }
 
     fn chart_note(&self, summary: &UsageSummary) -> Option<String> {
-        let unpriced = self.metric == UsageMetric::Cost
-            && summary.totals.calls > 0
-            && summary.totals.cost_usd.is_none();
-        unpriced
-            .then(|| "No prices for these models yet. Switch to Tokens to chart them.".to_owned())
+        let totals = &summary.totals;
+        if self.metric != UsageMetric::Cost || totals.unpriced_calls == 0 {
+            return None;
+        }
+        Some(
+            if totals.cost_usd.is_some() {
+                "Incomplete: some calls have no price yet. Switch to Tokens to see all usage."
+            } else {
+                "No prices for these models yet. Switch to Tokens to chart them."
+            }
+            .to_owned(),
+        )
     }
 
     fn breakdown_rows(&self, summary: &UsageSummary) -> Vec<UsageBreakdownRowView> {
@@ -792,6 +806,9 @@ impl UsageScreen {
 }
 
 /// What a tooltip shows for a provider or bucket with nothing in it, rather than $0.00.
+/// How many models without a price the headline note names before "and N more".
+const NAMED_UNPRICED_MODELS: usize = 2;
+
 const EMPTY: &str = "—";
 
 /// "Sat" for a daily bucket. Read at the bucket's middle, which is the same calendar day in UTC
@@ -812,6 +829,32 @@ fn row(id: &str, label: &str, totals: &UsageTotals) -> UsageBreakdownRowView {
         cache: compact_tokens(totals.cache_read.saturating_add(totals.cache_write)),
         cost: cost_text(totals),
         sessions: count_of(clamp_u32(totals.sessions), "session", "sessions"),
+    }
+}
+
+/// The models with unpriced calls, most such calls first: "a, b", then "and 2 more".
+fn unpriced_models(models: &[UsageGroup]) -> Option<String> {
+    let mut unpriced: Vec<_> = models
+        .iter()
+        .filter(|model| model.totals.unpriced_calls > 0)
+        .collect();
+    unpriced.sort_by(|a, b| {
+        b.totals
+            .unpriced_calls
+            .cmp(&a.totals.unpriced_calls)
+            .then_with(|| a.key.cmp(&b.key))
+    });
+    let named = unpriced.len().min(NAMED_UNPRICED_MODELS);
+    let names = unpriced
+        .iter()
+        .take(named)
+        .map(|model| model.key.as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
+    match unpriced.len() - named {
+        _ if names.is_empty() => None,
+        0 => Some(names),
+        more => Some(format!("{names} and {more} more")),
     }
 }
 
@@ -951,7 +994,7 @@ const fn tokens_f64(tokens: u64) -> f64 {
 #[cfg(test)]
 mod tests {
     use ot_client::UsageCostByType;
-    use ot_client::domain::{HOUR_MILLIS, UnixMillis, UsageGroup};
+    use ot_client::domain::{HOUR_MILLIS, UnixMillis};
 
     use super::*;
 
@@ -1175,6 +1218,61 @@ mod tests {
         assert_eq!(view.providers[0].value, "Unpriced");
         assert_eq!(view.providers[0].share, 0.0);
         assert!(view.breakdown_rows.is_empty() || view.breakdown_rows[0].cost != "$0.00");
+    }
+
+    #[test]
+    fn a_partly_priced_cost_names_the_models_left_out_and_says_it_is_incomplete() {
+        let unpriced = |key: &str, calls: u64| UsageGroup {
+            key: key.to_owned(),
+            totals: UsageTotals {
+                calls,
+                unpriced_calls: calls,
+                ..UsageTotals::default()
+            },
+        };
+        let mut screen = online();
+        screen.update(Event::Opened);
+        for (extra, note) in [
+            (
+                vec![unpriced("new-a", 3)],
+                "Excludes 3 unpriced calls: new-a",
+            ),
+            (
+                vec![unpriced("new-a", 1), unpriced("new-b", 2)],
+                "Excludes 3 unpriced calls: new-b, new-a",
+            ),
+            (
+                vec![
+                    unpriced("new-c", 1),
+                    unpriced("new-b", 1),
+                    unpriced("new-a", 1),
+                    unpriced("new-d", 5),
+                ],
+                "Excludes 8 unpriced calls: new-d, new-a and 2 more",
+            ),
+        ] {
+            let mut partly = summary(None);
+            partly.totals.unpriced_calls = extra.iter().map(|m| m.totals.calls).sum();
+            partly.models.extend(extra);
+            loaded(&mut screen, partly);
+            let view = screen.view();
+            assert_eq!(view.headline_note.as_deref(), Some(note));
+            assert!(
+                view.chart_note
+                    .is_some_and(|note| note.starts_with("Incomplete"))
+            );
+            assert!(!view.chart.series.is_empty(), "the priced part is drawn");
+            screen.update(Event::SetMetric(UsageMetric::Tokens));
+            let view = screen.view();
+            assert_eq!((view.headline_note, view.chart_note), (None, None));
+            screen.update(Event::SetMetric(UsageMetric::Cost));
+        }
+
+        // Claude alone is all priced.
+        screen.update(Event::SetProvider(Some("claude".to_owned())));
+        loaded(&mut screen, summary(Some("claude")));
+        let view = screen.view();
+        assert_eq!((view.headline_note, view.chart_note), (None, None));
     }
 
     #[test]
