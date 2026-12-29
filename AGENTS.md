@@ -229,6 +229,13 @@ After a slow gate, list the slowest tests with:
 sed -nE 's/.*<testcase name="([^"]*)" classname="([^"]*)".* time="([^"]*)".*/\3 \2 \1/p' target.noindex/nextest/default/junit.xml | sort -rn | head -20
 ```
 
+Wait on the event, never on a guess. Start a gate, build or package run in the background and let your
+harness tell you when it ends. If yours does not, poll for the end itself every second or two
+(`until grep -q '^exit=' run.log; do sleep 1; done`), and have the command write that line whether it
+passes or fails (`cargo xtask ci --base origin/main > run.log 2>&1; echo "exit=$?" >> run.log`).
+Do not open with `sleep 300`: it runs to the end even when the build failed in its first ten seconds. In the
+agent history up to 2026-12-28, 380 calls did, for 8.4 hours of sleeping.
+
 Loop runs split the cores by gates, not by loops: only a loop inside a validation or final command
 counts (`crates/loop/src/share.rs`), each getting `cores / gates` through `CARGO_BUILD_JOBS` and
 `NEXTEST_TEST_THREADS`, and a lone gate is never capped, however many other loops are in agent
