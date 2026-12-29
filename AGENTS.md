@@ -287,7 +287,7 @@ the move can delete its old `target/` (OT plan 01a28534).
 
 - Conventional commits: `type(scope): subject`, lower-case subject, header ≤ 100 characters. The scope
   is optional and must be a crate (folder or package name) or one of the extras in
-  `xtask/src/commit_lint.rs`. The `commit-msg` hook and CI both run `cargo xtask lint-commit`.
+  `xtask/commit-lint/src/lib.rs`. The `commit-msg` hook and CI (`cargo xtask lint-commit`) both run it.
 - Commits made for an OT task carry `Plan-Id: <uuid>` and `Task-Id: <uuid>` footers.
 - Never add tool or model attribution (`Co-authored-by:` an assistant, "Generated with …", 🤖) to a
   commit, PR title or PR body. The `commit-msg` hook strips it, and `pre-push` and CI fail on it; the

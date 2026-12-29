@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["applications/*", "crates/*", "xtask"]
+members = ["applications/*", "crates/*", "xtask", "xtask/commit-lint"]
 # The Cloudflare Worker builds for wasm32 and is its own workspace, so no native gate needs the wasm
 # target or wrangler (plan 01a2a1cb, R2). Its logic is `ot-relay-wire`, which the gate does test.
 # `vendor/` holds third-party crates, which the workspace's lints and format do not cover.
@@ -16,6 +16,7 @@ publish = false
 [workspace.dependencies]
 # Workspace crates. The allowed direction between them is enforced by `cargo xtask check-boundaries`.
 ot-domain = { path = "crates/domain" }
+xtask-commit-lint = { path = "xtask/commit-lint" }
 ot-api = { path = "crates/api" }
 ot-store = { path = "crates/store" }
 ot-git = { path = "crates/git" }

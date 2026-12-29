@@ -1,4 +1,8 @@
-//! `cargo xtask lint-commit`: conventional commits, without Node.
+//! The commit message lint: conventional commits, without Node. `.githooks/commit-msg` runs this
+//! crate's binary; `cargo xtask lint-commit` calls [`run`], with a file or a range.
+//!
+//! It is its own crate, on std alone, because the hook runs on every commit and through xtask the
+//! first one in a worktree compiled some 220 crates to check a line of text.
 //!
 //! The rules follow `@commitlint/config-conventional`, which v1 used:
 //! `type(scope)!: subject`, a known type, a lower-case subject with no trailing full stop, a header
@@ -13,16 +17,15 @@ use std::collections::BTreeSet;
 use std::path::Path;
 use std::process::Command;
 
-use anyhow::{Context, bail};
-
-use crate::workspace;
+/// Any failure, ready to print.
+pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 const TYPES: &[&str] = &[
     "build", "chore", "ci", "docs", "feat", "fix", "perf", "refactor", "revert", "style", "test",
 ];
 
 /// Scopes that are not a crate.
-const EXTRA_SCOPES: &[&str] = &[
+pub const EXTRA_SCOPES: &[&str] = &[
     "agents-config",
     "ci",
     "databases",
@@ -40,16 +43,15 @@ const MAX_LINE: usize = 100;
 /// Prefixes git or a person writes that are not conventional commits and are not linted.
 const IGNORED_PREFIXES: &[&str] = &["Merge ", "Revert \"", "fixup!", "squash!", "amend!"];
 
-pub(crate) fn run(root: &Path, file: Option<&Path>, range: Option<&str>) -> anyhow::Result<()> {
+/// Lint the message in `file`, or every commit of `range`; the problems go to stderr.
+pub fn run(root: &Path, file: Option<&Path>, range: Option<&str>) -> Result<()> {
     let scopes = scopes(root)?;
     let messages: Vec<(String, String)> = match (file, range) {
         (Some(file), _) => {
-            let text = std::fs::read_to_string(file)
-                .with_context(|| format!("reading {}", file.display()))?;
-            vec![(file.display().to_string(), text)]
+            vec![(file.display().to_string(), read(file)?)]
         }
         (None, Some(range)) => commits(root, range)?,
-        (None, None) => bail!("pass a message file or --range"),
+        (None, None) => return Err("pass a message file or --range".into()),
     };
     let mut failed = 0;
     for (label, text) in &messages {
@@ -63,38 +65,111 @@ pub(crate) fn run(root: &Path, file: Option<&Path>, range: Option<&str>) -> anyh
         }
     }
     if failed > 0 {
-        bail!(
+        return Err(format!(
             "lint-commit: {failed} of {} message(s) failed",
             messages.len()
-        );
+        )
+        .into());
     }
     Ok(())
 }
 
-fn scopes(root: &Path) -> anyhow::Result<BTreeSet<String>> {
-    let metadata = workspace::metadata_no_deps(root)?;
+/// The scopes a commit may name: every workspace crate, by folder and package name, and
+/// [`EXTRA_SCOPES`]. Read from the manifests, because `cargo metadata` needs a JSON parser and this
+/// crate has no dependencies; xtask's tests hold the two to the same answer.
+pub fn scopes(root: &Path) -> Result<BTreeSet<String>> {
     let mut scopes: BTreeSet<String> = EXTRA_SCOPES
         .iter()
         .map(|scope| (*scope).to_owned())
         .collect();
-    for package in metadata.workspace_packages() {
-        scopes.insert(package.name.to_string());
-        if let Some(dir) = package
-            .manifest_path
-            .parent()
-            .and_then(|dir| dir.file_name())
-        {
-            scopes.insert(dir.to_owned());
+    let manifest = read(&root.join("Cargo.toml"))?;
+    let excluded = string_array(&manifest, "exclude");
+    for member in string_array(&manifest, "members") {
+        let dirs = match member.strip_suffix("/*") {
+            Some(parent) => subfolders(root, parent)?,
+            None => vec![member],
+        };
+        for dir in dirs {
+            let file = root.join(&dir).join("Cargo.toml");
+            if excluded.contains(&dir) || !file.is_file() {
+                continue;
+            }
+            let name = package_name(&read(&file)?)
+                .ok_or_else(|| format!("no package name in {}", file.display()))?;
+            scopes.insert(name);
+            scopes.extend(dir.rsplit('/').next().map(str::to_owned));
         }
     }
     Ok(scopes)
 }
 
-fn commits(root: &Path, range: &str) -> anyhow::Result<Vec<(String, String)>> {
-    let git = |args: &[&str]| workspace::output(Command::new("git").current_dir(root).args(args));
+fn read(path: &Path) -> Result<String> {
+    std::fs::read_to_string(path)
+        .map_err(|error| format!("reading {}: {error}", path.display()).into())
+}
+
+/// The folders directly under `parent`, relative to `root`.
+fn subfolders(root: &Path, parent: &str) -> Result<Vec<String>> {
+    let mut dirs = Vec::new();
+    for entry in std::fs::read_dir(root.join(parent))? {
+        let entry = entry?;
+        if entry.path().is_dir() {
+            dirs.push(format!("{parent}/{}", entry.file_name().to_string_lossy()));
+        }
+    }
+    Ok(dirs)
+}
+
+/// The strings of the first `key = [ … ]` in `manifest`, on one line or several.
+fn string_array(manifest: &str, key: &str) -> Vec<String> {
+    let mut strings = Vec::new();
+    let mut inside = false;
+    for line in manifest.lines() {
+        let line = line.split('#').next().unwrap_or_default();
+        let rest = if inside {
+            line
+        } else {
+            match line.split_once('=') {
+                Some((name, rest)) if name.trim() == key => rest,
+                _ => continue,
+            }
+        };
+        inside = true;
+        strings.extend(rest.split('"').skip(1).step_by(2).map(str::to_owned));
+        if rest.contains(']') {
+            break;
+        }
+    }
+    strings
+}
+
+/// The `name` of a manifest's `[package]` table.
+fn package_name(manifest: &str) -> Option<String> {
+    manifest
+        .lines()
+        .map(str::trim)
+        .skip_while(|line| *line != "[package]")
+        .skip(1)
+        .take_while(|line| !line.starts_with('['))
+        .find_map(|line| {
+            let (key, value) = line.split_once('=')?;
+            (key.trim() == "name").then(|| value.trim().trim_matches('"').to_owned())
+        })
+}
+
+fn git(root: &Path, args: &[&str]) -> Result<String> {
+    let out = Command::new("git").current_dir(root).args(args).output()?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        return Err(format!("git {} failed: {}", args.join(" "), stderr.trim()).into());
+    }
+    Ok(String::from_utf8(out.stdout)?)
+}
+
+fn commits(root: &Path, range: &str) -> Result<Vec<(String, String)>> {
     let mut messages = Vec::new();
-    for sha in git(&["rev-list", "--no-merges", range])?.lines() {
-        let body = git(&["log", "-1", "--format=%B", sha])?;
+    for sha in git(root, &["rev-list", "--no-merges", range])?.lines() {
+        let body = git(root, &["log", "-1", "--format=%B", sha])?;
         messages.push((sha.chars().take(12).collect(), body));
     }
     Ok(messages)
@@ -114,7 +189,7 @@ fn clean(text: &str) -> String {
     kept.join("\n").trim().to_owned()
 }
 
-pub(crate) fn lint(message: &str, scopes: &BTreeSet<String>) -> Vec<String> {
+fn lint(message: &str, scopes: &BTreeSet<String>) -> Vec<String> {
     let mut problems = Vec::new();
     let mut lines = message.lines();
     let header = lines.next().unwrap_or_default();
@@ -182,7 +257,7 @@ struct Header<'a> {
     subject: &'a str,
 }
 
-fn parse_header(header: &str) -> Result<Header<'_>, String> {
+fn parse_header(header: &str) -> std::result::Result<Header<'_>, String> {
     let shape = || "the header must look like `type(scope): subject` or `type: subject`".to_owned();
     let (prefix, subject) = header.split_once(": ").ok_or_else(shape)?;
     let prefix = prefix.strip_suffix('!').unwrap_or(prefix);
@@ -216,6 +291,17 @@ mod tests {
 
     fn problems(message: &str) -> Vec<String> {
         lint(message, &scopes())
+    }
+
+    #[test]
+    fn manifests_are_read_without_a_toml_parser() {
+        let root = "[workspace]\nmembers = [\n  \"crates/*\", # all\n  \"xtask\",\n]\nexclude = [\"a\", \"b\"]\n";
+        assert_eq!(string_array(root, "members"), ["crates/*", "xtask"]);
+        assert_eq!(string_array(root, "exclude"), ["a", "b"]);
+        assert!(string_array(root, "missing").is_empty());
+        let member = "[package]\nversion = \"1\"\nname = \"ot-api\"\n[lib]\nname = \"x\"\n";
+        assert_eq!(package_name(member).as_deref(), Some("ot-api"));
+        assert_eq!(package_name("[lib]\nname = \"x\"\n"), None);
     }
 
     #[test]
