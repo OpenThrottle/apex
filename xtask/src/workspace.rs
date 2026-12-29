@@ -58,6 +58,11 @@ pub(crate) fn output(command: &mut Command) -> anyhow::Result<String> {
     String::from_utf8(out.stdout).context("command output was not UTF-8")
 }
 
+/// [`output`], with the command's stderr (cargo's progress and errors) shown as it comes.
+pub(crate) fn output_with_progress(command: &mut Command) -> anyhow::Result<String> {
+    output(command.stderr(std::process::Stdio::inherit()))
+}
+
 /// Variables `cargo run` sets to describe xtask itself, which no inner cargo should see, whether
 /// xtask starts it ([`cargo`]) or a tool xtask starts does (`dx`): [`strip_xtask_identity`].
 ///
@@ -103,6 +108,16 @@ pub(crate) fn cargo() -> Command {
     strip_xtask_identity(&mut command);
     command
 }
+
+/// Arguments for a `cargo build --workspace --bin …` that make it share the test build's units.
+///
+/// Cargo resolves features once per command, and turns on what dev-dependencies ask for (here
+/// `tokio/test-util`, `nix/fs`) only when a test, bench or example is selected. Without one a plain
+/// dev build differs from the test build in tokio, so nearly every workspace crate is compiled a
+/// second time after each edit, and kept twice in `target.noindex/`. The example does nothing
+/// (`crates/ffi/examples/shared_units.rs`). For dev builds only: a shipped binary must not carry
+/// tokio's test clock.
+pub(crate) const SHARED_UNITS: [&str; 2] = ["--example", "shared_units"];
 
 /// Body shared by the hooks that sync skill links: quiet, never fails the git command.
 const SYNC_BODY: &str = r#"root=$(git rev-parse --show-toplevel) || exit 0

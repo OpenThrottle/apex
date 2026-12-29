@@ -25,19 +25,12 @@ const FFI_LIB: &str = "ot_ffi";
 /// The Swift module the generated bindings are compiled into for the smoke program.
 const SWIFT_MODULE: &str = "OtFfi";
 
-/// The one way xtask builds `ot-ffi`. `codegen` needs the `bindgen` feature for its generator, and
-/// `swift-smoke` asks for the same so both use one build: without the feature cargo resolves
-/// another feature set and compiles `ot-ffi`, and every crate below it, a second time. The
-/// library's own code does not change with it.
-const BUILD_FFI: [&str; 5] = ["build", "--package", "ot-ffi", "--features", "bindgen"];
-
 pub(crate) fn run(root: &Path, mode: Mode) -> anyhow::Result<()> {
-    let target = target_dir(root)?;
-    workspace::run(workspace::cargo().current_dir(root).args(BUILD_FFI))?;
-    let library = target.join("debug").join(dynamic_library_name());
+    let built = build_ffi(root, &["--bin", "uniffi-bindgen"])?;
+    let library = built.library(std::env::consts::DLL_EXTENSION)?;
     let scratch = tempfile::tempdir()?;
     workspace::run(
-        Command::new(target.join("debug").join("uniffi-bindgen"))
+        Command::new(target_dir(root)?.join("debug").join("uniffi-bindgen"))
             .current_dir(root)
             .args(["generate", "--library"])
             .arg(&library)
@@ -76,10 +69,9 @@ pub(crate) fn swift_smoke(root: &Path) -> anyhow::Result<()> {
     if !cfg!(target_os = "macos") {
         bail!("swift-smoke needs macOS (swiftc and the Apple linker)");
     }
-    let target = target_dir(root)?;
-    workspace::run(workspace::cargo().current_dir(root).args(BUILD_FFI))?;
+    let library = build_ffi(root, &[])?.library("a")?;
     let generated = root.join(GENERATED);
-    let out_dir = target.join("swift-smoke");
+    let out_dir = target_dir(root)?.join("swift-smoke");
     fs::create_dir_all(&out_dir)?;
     let bindings = swift_bindings(root, &generated, &out_dir)?;
     let binary = out_dir.join("ot-swift-smoke");
@@ -89,7 +81,9 @@ pub(crate) fn swift_smoke(root: &Path) -> anyhow::Result<()> {
             .arg(&out_dir)
             .arg(root.join(SMOKE_MAIN))
             .arg(&bindings)
-            .arg(target.join("debug").join(format!("lib{FFI_LIB}.a")))
+            .arg(&library)
+            // ot-file-drop's `decode`, which other crates of the workspace turn on in this build.
+            .args(["-framework", "ImageIO", "-framework", "CoreGraphics"])
             .arg("-o")
             .arg(&binary),
     )?;
@@ -174,14 +168,50 @@ pub(crate) fn target_dir(root: &Path) -> anyhow::Result<PathBuf> {
         .into_std_path_buf())
 }
 
-fn dynamic_library_name() -> String {
-    if cfg!(target_os = "macos") {
-        format!("lib{FFI_LIB}.dylib")
-    } else if cfg!(target_os = "windows") {
-        format!("{FFI_LIB}.dll")
-    } else {
-        format!("lib{FFI_LIB}.so")
+/// The files cargo built the `ot-ffi` library into, one per crate type.
+#[derive(Debug)]
+struct FfiLibrary(Vec<PathBuf>);
+
+impl FfiLibrary {
+    fn library(&self, extension: &str) -> anyhow::Result<PathBuf> {
+        self.0
+            .iter()
+            .find(|file| file.extension().is_some_and(|ext| ext == extension))
+            .cloned()
+            .with_context(|| format!("cargo built no .{extension} for {FFI_LIB}: {:?}", self.0))
     }
+}
+
+/// Build the `ot-ffi` library, and the targets `also` selects, from the test build's units
+/// ([`workspace::SHARED_UNITS`]; its example is in `ot-ffi`, so it brings the library). With
+/// `--package ot-ffi` instead, app-core and all below it were compiled a second time.
+///
+/// Cargo puts only a selected target's files in `debug/`, and the library is a dependency here, so
+/// its paths come from cargo's messages: a file in `debug/` could be another build's.
+fn build_ffi(root: &Path, also: &[&str]) -> anyhow::Result<FfiLibrary> {
+    let messages = workspace::output_with_progress(
+        workspace::cargo()
+            .current_dir(root)
+            .args(["build", "--workspace"])
+            .args(also)
+            .args(workspace::SHARED_UNITS)
+            .args(["--message-format", "json-render-diagnostics"]),
+    )?;
+    ffi_library(&messages)
+}
+
+/// The `ot-ffi` library's files in cargo's JSON `messages`.
+fn ffi_library(messages: &str) -> anyhow::Result<FfiLibrary> {
+    for message in cargo_metadata::Message::parse_stream(messages.as_bytes()) {
+        if let cargo_metadata::Message::CompilerArtifact(artifact) = message?
+            && artifact.target.name == FFI_LIB
+            && !artifact.profile.test
+        {
+            let files = artifact.filenames.into_iter().map(Into::into).collect();
+            return Ok(FfiLibrary(files));
+        }
+    }
+    bail!("cargo did not report the {FFI_LIB} library")
 }
 
 pub(crate) fn read_dir_files(dir: &Path) -> anyhow::Result<BTreeMap<String, String>> {
@@ -228,6 +258,27 @@ mod tests {
             .iter()
             .map(|(name, body)| ((*name).to_owned(), (*body).to_owned()))
             .collect()
+    }
+
+    #[test]
+    fn the_library_is_the_one_cargo_reports() -> anyhow::Result<()> {
+        let artifact = |name: &str, test: bool, files: &str| {
+            format!(
+                r#"{{"reason":"compiler-artifact","package_id":"path+file:///w#ot-ffi@0.0.0","manifest_path":"/w/Cargo.toml","target":{{"kind":["lib"],"crate_types":["lib"],"name":"{name}","src_path":"/w/lib.rs","edition":"2024","doc":true,"doctest":true,"test":true}},"profile":{{"opt_level":"0","debuginfo":0,"debug_assertions":true,"overflow_checks":true,"test":{test}}},"features":[],"filenames":[{files}],"executable":null,"fresh":true}}"#
+            )
+        };
+        let messages = [
+            artifact("ot_api", false, r#""/t/libot_api.a""#),
+            artifact("ot_ffi", true, r#""/t/ot_ffi-test""#),
+            artifact("ot_ffi", false, r#""/t/libot_ffi.a","/t/libot_ffi.dylib""#),
+        ]
+        .join("\n");
+        let built = ffi_library(&messages)?;
+        assert_eq!(built.library("a")?, Path::new("/t/libot_ffi.a"));
+        assert_eq!(built.library("dylib")?, Path::new("/t/libot_ffi.dylib"));
+        assert!(built.library("so").is_err());
+        assert!(ffi_library(&artifact("ot_api", false, "")).is_err());
+        Ok(())
     }
 
     #[test]

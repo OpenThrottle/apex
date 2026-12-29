@@ -1,0 +1,20 @@
+[package]
+name = "ot-ffi-bindgen"
+description = "The UniFFI bindings generator `cargo xtask codegen` runs over ot-ffi."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# Its own crate, not a bin of ot-ffi behind a feature: that bin could only be built with a second
+# feature set, which compiled app-core and everything under it again for every codegen run.
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+uniffi = { workspace = true, features = ["cli"] }

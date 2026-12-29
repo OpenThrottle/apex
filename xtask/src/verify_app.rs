@@ -2570,11 +2570,12 @@ pub(crate) fn run(root: &Path, options: &Options) -> anyhow::Result<()> {
     check_screen_recording(&helper)?;
 
     if !options.no_build {
-        // The gate's build units: dev profile, whole workspace.
+        // From the gate's build units: after the tests were built, this only links.
         workspace::run(
             workspace::cargo()
                 .current_dir(root)
-                .args(["build", "--workspace"]),
+                .args(["build", "--workspace", "--bins"])
+                .args(workspace::SHARED_UNITS),
         )?;
     }
     let binaries = verify_sandbox::binaries(root, false)?;

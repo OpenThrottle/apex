@@ -22,13 +22,13 @@ pub(crate) fn run(root: &Path) -> anyhow::Result<()> {
     if !cfg!(target_os = "macos") {
         bail!("dev-app makes a macOS bundle: macOS only");
     }
-    // `--workspace`, so the build reuses the gate's units (see AGENTS.md, Commands).
-    workspace::run(workspace::cargo().current_dir(root).args([
-        "build",
-        "--workspace",
-        "--bin",
-        EXECUTABLE,
-    ]))?;
+    // `--workspace` and `SHARED_UNITS`, so the build reuses the gate's units.
+    workspace::run(
+        workspace::cargo()
+            .current_dir(root)
+            .args(["build", "--workspace", "--bin", EXECUTABLE])
+            .args(workspace::SHARED_UNITS),
+    )?;
     let app = bundle(root)?;
     println!("{}", app.display());
     println!(
