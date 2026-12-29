@@ -1,12 +1,14 @@
 //! Project actions and their terminals through a real `otd`: save an action, run it in a checkout,
-//! read its output and exit, and the one-run-at-a-time and cap rules.
+//! read its output and exit, the one-run-at-a-time and cap rules,
+//! and which paired devices may.
 
 use std::time::Duration;
 
-use crate::common::{Daemon, PATIENCE, Timing};
+use crate::common::{Daemon, PATIENCE, Timing, is_code};
 use ot_client::domain::{
-    ActionSuggestion, ActionSuggestionSource, Checkout, CheckoutKind, MAX_ACTIONS_PER_REPOSITORY,
-    NewCheckout, NewProjectAction, NewRepository, ProjectAction, Repository,
+    ActionSuggestion, ActionSuggestionSource, Checkout, CheckoutKind, DevicePreset,
+    MAX_ACTIONS_PER_REPOSITORY, NewCheckout, NewProjectAction, NewRepository, ProjectAction,
+    ProjectActionPatch, Repository,
 };
 use ot_client::{
     Base64Bytes, Change, Client, Conflict, EntityChanged, OtApiClient, Subscription, TerminalEvent,
@@ -205,17 +207,15 @@ async fn running_an_action_that_runs_returns_the_same_terminal_until_it_stops() 
 }
 
 #[tokio::test]
-async fn the_fifty_first_action_is_refused_and_a_phone_may_not_run_one() -> anyhow::Result<()> {
+async fn the_fifty_first_action_is_refused() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let work = tempfile::tempdir()?;
     let otd = Daemon::start(dir.path(), FAST).await?;
     let client = otd.unix().await?;
-    let (repo, checkout) = setup(&client, work.path()).await?;
+    let (repo, _checkout) = setup(&client, work.path()).await?;
 
-    let mut first = None;
     for n in 0..MAX_ACTIONS_PER_REPOSITORY {
-        let made = action(&client, &repo, &format!("Action {n}"), "true").await?;
-        first.get_or_insert(made);
+        action(&client, &repo, &format!("Action {n}"), "true").await?;
     }
     let Err(refused) = client
         .actions_create(NewProjectAction {
@@ -240,17 +240,110 @@ async fn the_fifty_first_action_is_refused_and_a_phone_may_not_run_one() -> anyh
     );
     assert!(object.message().contains("at most 50 actions"));
 
-    let first = first.ok_or_else(|| anyhow::anyhow!("no action"))?;
+    Ok(())
+}
+
+/// Every action method, over TCP, by a device paired with Full access (plan 01a2bf3d, D4).
+#[tokio::test]
+async fn a_full_device_manages_and_runs_project_actions() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let work = tempfile::tempdir()?;
+    let otd = Daemon::start(dir.path(), FAST).await?;
+    let local = otd.unix().await?;
+    let (repo, checkout) = setup(&local, work.path()).await?;
     let phone = otd.tcp().await?;
-    assert_eq!(
-        phone.actions_list(repo.id).await?.len(),
-        MAX_ACTIONS_PER_REPOSITORY
-    );
-    let denied = phone.actions_run(first.id, checkout.id).await;
-    assert!(
-        matches!(&denied, Err(ot_client::ClientError::Call(e)) if e.code() == codes::FORBIDDEN),
-        "{denied:?}"
-    );
+
+    let first = action(&phone, &repo, "First", "echo first").await?;
+    let second = action(&phone, &repo, "Second", "echo second").await?;
+    let changed = phone
+        .actions_update(
+            first.id,
+            ProjectActionPatch {
+                command: Some("echo from-the-phone".to_owned()),
+                ..ProjectActionPatch::default()
+            },
+        )
+        .await?;
+    assert_eq!(changed.command, "echo from-the-phone");
+    phone
+        .actions_reorder(repo.id, vec![second.id, first.id])
+        .await?;
+    let order: Vec<_> = local
+        .actions_list(repo.id)
+        .await?
+        .into_iter()
+        .map(|a| a.id)
+        .collect();
+    assert_eq!(order, [second.id, first.id]);
+
+    let terminal = phone.actions_run(first.id, checkout.id).await?;
+    let (text, exit) = read_to_end(&phone, &terminal.id).await?;
+    assert!(text.contains("from-the-phone"), "output was {text:?}");
+    assert_eq!(exit, TerminalExit::Code(0));
+
+    phone.actions_delete(second.id).await?;
+    let left: Vec<_> = local
+        .actions_list(repo.id)
+        .await?
+        .into_iter()
+        .map(|a| a.id)
+        .collect();
+    assert_eq!(left, [first.id]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn read_only_and_standard_devices_may_not_touch_or_run_an_action() -> anyhow::Result<()> {
+    const METHOD_NOT_FOUND: i32 = -32601;
+    let dir = tempfile::tempdir()?;
+    let work = tempfile::tempdir()?;
+    let otd = Daemon::start(dir.path(), FAST).await?;
+    let local = otd.unix().await?;
+    let (repo, checkout) = setup(&local, work.path()).await?;
+    let saved = action(&local, &repo, "Echo", "echo hi").await?;
+    for preset in [DevicePreset::ReadOnly, DevicePreset::Standard] {
+        let invite = local.pairing_begin(Some(preset.scopes())).await?;
+        let paired = otd.complete(&invite.payload, "tablet").await?;
+        let device = otd.tcp_as(&paired.token).await?;
+        // Reading them is `read`.
+        assert_eq!(
+            device.actions_list(repo.id).await?,
+            std::slice::from_ref(&saved)
+        );
+        let new = NewProjectAction {
+            repository_id: repo.id,
+            name: "Mine".to_owned(),
+            command: "true".to_owned(),
+            shortcut: None,
+        };
+        let patch = ProjectActionPatch::default();
+        for (method, refused) in [
+            ("create", device.actions_create(new).await.map(drop)),
+            (
+                "update",
+                device.actions_update(saved.id, patch).await.map(drop),
+            ),
+            (
+                "reorder",
+                device
+                    .actions_reorder(repo.id, vec![saved.id])
+                    .await
+                    .map(drop),
+            ),
+            (
+                "run",
+                device.actions_run(saved.id, checkout.id).await.map(drop),
+            ),
+            ("delete", device.actions_delete(saved.id).await),
+        ] {
+            assert!(
+                is_code(&refused, METHOD_NOT_FOUND),
+                "{method} by {preset:?}: {refused:?}"
+            );
+        }
+    }
+    assert_eq!(local.actions_list(repo.id).await?, [saved]);
+    assert!(local.terminals_list().await?.is_empty());
     Ok(())
 }
 

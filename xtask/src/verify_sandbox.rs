@@ -71,6 +71,9 @@ pub(crate) struct Sandbox {
     /// What the fake forge's pull request pages do once a shot is taken: the shot's name and the
     /// script [`Sandbox::script_pull_requests`] then writes.
     pub(crate) forge_after: Vec<(&'static str, &'static str)>,
+    /// The access every paired device gets once a shot is taken: the shot's name and the preset
+    /// (the `remote-terminal` scenario).
+    pub(crate) access_after: Vec<(&'static str, &'static str)>,
     /// A second daemon linked as the machine `studio`, with a sign-in.
     studio: Option<Child>,
 }
@@ -221,6 +224,7 @@ pub(crate) fn start(binaries: &Binaries, fresh: bool, queued: bool) -> anyhow::R
             no_android_on_restart: false,
             real_chat_from: None,
             forge_after: Vec::new(),
+            access_after: Vec::new(),
             studio: None,
         }),
         Err(err) => {

@@ -33,6 +33,7 @@ mod composer_suggest;
 mod context_summary;
 mod cookie_import;
 mod create;
+mod cut;
 mod device_sources;
 mod device_tabs;
 mod device_versions;

@@ -90,6 +90,9 @@ pub enum FailureKind {
     Invalid,
     /// The event cursor is older than the daemon keeps: reload everything.
     CursorTooOld,
+    /// The daemon has no such method for this connection: it is older than the method, or the
+    /// paired device lacks the scope that holds it (only a device's own methods are registered).
+    MethodNotFound,
     /// One field of a schedule is wrong: [`ClientFailure::field`] says which.
     Field,
     Other,
@@ -3031,6 +3034,9 @@ pub(crate) fn cursor_too_old_failure() -> ClientFailure {
 /// What a screen says of [`FailureKind::TimedOut`]. The call may have been carried out.
 const TIMED_OUT: &str = "OpenThrottle took too long to answer. It may still be working on it.";
 
+/// JSON-RPC's "method not found".
+const METHOD_NOT_FOUND: i32 = -32601;
+
 /// What a failed call means to a screen.
 pub(crate) fn failure_of(err: &ot_client::ClientError) -> ClientFailure {
     use ot_client::ClientError;
@@ -3048,6 +3054,7 @@ pub(crate) fn failure_of(err: &ot_client::ClientError) -> ClientFailure {
                 codes::FORBIDDEN => FailureKind::Forbidden,
                 codes::EVENT_CURSOR_TOO_OLD => FailureKind::CursorTooOld,
                 codes::INVALID => FailureKind::Invalid,
+                METHOD_NOT_FOUND => FailureKind::MethodNotFound,
                 _ => FailureKind::Other,
             };
             ClientFailure::new(kind, message)

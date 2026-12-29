@@ -1069,6 +1069,7 @@ fn Header(
             if !terminal_in_toolbar {
               button {
                 class: if terminal_open { "icon-btn pressed" } else { "icon-btn" },
+                "data-toggle": "terminal",
                 aria_label: if terminal_open { "Hide terminal" } else { "Show terminal" },
                 aria_pressed: "{terminal_open}",
                 "data-tip": if terminal_open { "Hide terminal (Cmd+J)" } else { "Show terminal (Cmd+J)" },

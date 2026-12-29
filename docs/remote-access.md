@@ -15,8 +15,8 @@ private network), or, when you turn it on, through a **relay you deploy yourself
 | Pairing code | `pairing.begin` makes 32 random bytes shown as a QR code and as text. It works **once**, for **five minutes**, and only the desktop (a local client) can ask for one. The daemon keeps only its hash, in memory: a restart forgets every outstanding code. Five wrong codes in a minute lock pairing out for the rest of that minute and drop every outstanding code. |
 | Device token | Exchanging the code returns a token, `<device id>.<64 hex digits>`, shown once. The phone keeps it in the iOS Keychain. The daemon stores only the SHA-256 of the secret half (in the `devices` table) and compares in constant time. A token authenticates only the device named in it. |
 | Every TCP connection | The WebSocket upgrade must carry `Authorization: Bearer <token>`, checked against the `devices` table each time. The only exception is the pairing path `/pair`, which can call `pairing.complete` and nothing else. |
-| Scopes | A device holds scopes, set when its code is made and changeable later (plan 01a2a1cb, R5): `read` (list and read everything, always held), `operate` (send messages, answer approvals and questions, start and stop runs, settle threads), `terminal` (project actions and terminals) and `admin` (settings, schedules and their approvals, devices, folders, secrets). The presets are **Read-only** (`read`), **Standard** (`read` and `operate`) and **Full** (all four). Every RPC method is in exactly one scope's list (`DEVICE_READ`, `DEVICE_OPERATE`, `DEVICE_TERMINAL`, `DEVICE_ADMIN` in `crates/service/src/agent.rs`, and a test fails on a method in none), and a connection is registered with only its device's methods: anything else is `method not found`. Methods that only the local user may call stay refused to every device (`local_only`). A device paired before scopes existed is Full. |
-| Revoking | `ot devices revoke`, or Revoke in Settings, deletes the device: its token stops working at once, and its open connections are closed. A phone can revoke only itself, and cannot start a pairing or stop the daemon. |
+| Scopes | A device holds scopes, set when its code is made and changeable later (plan 01a2a1cb, R5): `read` (list and read everything, always held), `operate` (send messages, answer approvals and questions, start and stop runs, settle threads), `terminal` (project actions and terminals) and `admin` (settings, schedules and their approvals, devices, folders, secrets). The presets are **Read-only** (`read`), **Standard** (`read` and `operate`) and **Full** (all four). Every RPC method is in exactly one scope's list (`DEVICE_READ`, `DEVICE_OPERATE`, `DEVICE_TERMINAL`, `DEVICE_ADMIN` in `crates/service/src/agent.rs`, and a test fails on a method in none), and a connection is registered with only its device's methods: anything else is `method not found`. So **Full** is the access level that allows terminals and project actions: open, type into, resize, clear, restart, stop and close a shell, and create, change, reorder, run and delete an action (plan 01a2bf3d). Read-only and Standard devices are refused all of it, and the app on one turns off New terminal, Run and the action editor, saying that the device needs Full access. That gives a Full device no new reach, since it can already start an agent chat at Full access, which runs any command as you. Other methods that only the local user may call stay refused to every device (`local_only`); they are listed under `admin`. A device paired before scopes existed is Full, so it can use terminals too: lower it in **Settings › Paired devices** if it should not. |
+| Revoking | `ot devices revoke`, or Revoke in Settings, deletes the device: its token stops working at once, and its open connections are closed. Changing its access closes them too, and it reconnects with the new access. A call still under way gets one second to answer, then the connection is cut. From the moment of the change, nothing the device types reaches a shell. A shell it opened stays running in your terminal list, as it does when the device only disconnects. A phone can revoke only itself, and cannot start a pairing or stop the daemon. |
 | Local clients | The CLI, the Mac app and `ot-mcp` use the Unix socket, mode `0600`, so only your user can connect. `otd` creates its data folder `0700`. `ot doctor` reports a socket that is open to others. |
 
 ## Turn it on
@@ -385,7 +385,7 @@ machines linked to it are offered to the devices paired with it as above. `--sav
 
 The Dioxus app (`ot-app`, ADR-22) can run on a machine that has no daemon and show a paired daemon
 over the same pinned TCP+TLS connection a phone uses. It is a device like any other: with Standard or Full access it can read and
-start runs, but it cannot pair phones, revoke other devices or change phone access.
+start runs, and with Full access use terminals and project actions, but it cannot pair phones, revoke other devices or change phone access.
 
 1. On the daemon's machine, turn phone access on and make a code: `ot phone-access on`, then
    `ot pair --payload-only`.
@@ -447,13 +447,18 @@ Settings › Machines › **Add SSH host** is the front end: a Host field offeri
   and devices with `admin`.
 - **`machines.addSsh {target, name?}`** (the same callers):
   1. runs `~/.openthrottle/bin/otd --version` and `ot --version` on the host;
-  2. when either is missing or not this daemon's version, reads `uname -sm` (Linux x86_64 and aarch64,
-     macOS arm64; anything else is refused with that sentence) and installs the matching release
-     build into `~/.openthrottle/bin/`. The archive (`otd-<version>-<os>-<arch>.tar.gz`, holding `otd`
-     and `ot`) is fetched **here**, checked against the release's `SHA256SUMS` before a byte is sent,
-     and unpacked on the host into a scratch folder first. A checksum that does not match (or is
-     missing) refuses with both sums and installs nothing. A running `otd` of the old version is
-     stopped before the files are replaced. Release files come from
+  2. when either is missing or not this daemon's version, reads `uname -sm` (macOS and Linux, each
+     on arm64 or x86_64; anything else is refused with that sentence) and installs the matching release
+     build into `~/.openthrottle/bin/`. That is the archive every release publishes,
+     `ot-cli-<version>-<os>-<arch>.tar.gz` with `<arch>` `arm64` or `x86_64`; of the `otd`, `ot` and
+     `ot-mcp` in it, only the first two are installed. The release's `SHA256SUMS` is read first. When it
+     does not list the host's archive, the error says that this version has no build for that system,
+     and nothing is downloaded: releases have macOS archives (Apple silicon and Intel) and no Linux
+     ones yet, and a Linux host works from the first version that publishes one. A version with no
+     `SHA256SUMS` (a `-dev` build) has no published release, and the error says that. The archive is
+     fetched **here**, checked against its line before a byte is sent, and unpacked on the host into a
+     scratch folder first. A checksum that does not match refuses with both sums and installs nothing. A running
+     `otd` of the old version is stopped before the files are replaced. Release files come from
      `https://github.com/openthrottle/apex/releases/download/v<version>/`, or `OT_SSH_RELEASE_URL`
      (an `https://` base or a folder); plain `http://` is never used;
   3. starts it with `ot daemon start` (detached, kept running, no TCP at start);

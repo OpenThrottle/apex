@@ -23,6 +23,6 @@ mod target;
 
 pub use aliases::config_aliases;
 pub use forward::{CONTROL_DIR_ENV, default_control_dir, forward_for};
-pub use release::{Archive, Platform, ReleaseError, ReleaseSource, sha256_hex, verify_checksum};
+pub use release::{Archive, Platform, ReleaseError, ReleaseSource, sha256_hex};
 pub use ssh::{CONTROL_PERSIST, Ssh, SshError, free_local_port, shell_quote};
 pub use target::{SCHEME, Target, TargetError, address, parse_address};

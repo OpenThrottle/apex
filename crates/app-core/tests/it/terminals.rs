@@ -15,7 +15,7 @@ use crate::common::Frames;
 use ot_app_core::domain::{CheckoutId, RepositoryId};
 use ot_app_core::driver::{self, Controller, Demo, Options, ViewSink};
 use ot_app_core::memory::MemoryDaemon;
-use ot_app_core::terminal::{BUFFER_CAP, TerminalView};
+use ot_app_core::terminal::{BUFFER_CAP, NO_ACCESS_REASON, RESUBSCRIBE_DELAY, TerminalView};
 use ot_app_core::{AppConfig, AppView, Intent, StepDirection, Tab, Tone};
 use ot_client::{TerminalExit, TerminalId};
 use uuid::Uuid;
@@ -1659,5 +1659,128 @@ async fn showing_a_panel_that_has_a_terminal_starts_no_shell() -> anyhow::Result
     assert_eq!(view.terminal_panel.tabs.len(), 1);
     assert_eq!(view.terminal_panel.tabs[0].title, "Tests");
     assert_eq!(daemon.terminals_now().len(), 1);
+    Ok(())
+}
+
+/// The app as a paired client of `daemon`.
+fn start_paired(daemon: &MemoryDaemon) -> (Controller, Arc<Frames>) {
+    let frames = Frames::new();
+    let config = AppConfig {
+        socket_label: "studio:7420".to_owned(),
+        pairing_unavailable: Some("Pair on the computer itself".to_owned()),
+        ..AppConfig::default()
+    };
+    let options = Options {
+        cache_dir: None,
+        reconnect_delay: Duration::from_millis(10),
+        persist_interval: Duration::from_millis(20),
+        ..Options::default()
+    };
+    let sink: Arc<dyn ViewSink> = frames.clone();
+    let controller = driver::spawn_with(daemon.clone(), config, options, sink, None);
+    (controller, frames)
+}
+
+fn refused(view: &AppView) -> bool {
+    view.terminal_panel.new_terminal_disabled_reason.as_deref() == Some(NO_ACCESS_REASON)
+}
+
+#[tokio::test]
+async fn a_paired_device_without_the_scope_is_told_so_and_asks_once() -> anyhow::Result<()> {
+    let daemon = quick();
+    daemon.set_terminal_scope(false);
+    let action = daemon.add_action(apex(), "Tests", "cargo nextest run", None)?;
+    let (controller, frames) = start_paired(&daemon);
+    let view = frames.until("terminals refused", refused).await?;
+    assert!(!view.terminal_panel.can_new_terminal);
+    assert_eq!(view.terminal_panel.empty_text, NO_ACCESS_REASON);
+    assert!(view.toasts.is_empty(), "nothing was asked for yet");
+
+    // The repository's actions can be read, not changed.
+    controller.intent(Intent::OpenTab {
+        tab: Tab::Repositories,
+    });
+    controller.intent(Intent::OpenRepository {
+        repository_id: apex().to_string(),
+    });
+    let view = frames
+        .until("the actions", |v| {
+            common::repository(v).is_some_and(|r| !r.actions.rows.is_empty())
+        })
+        .await?;
+    let editor = &common::repository(&view)
+        .ok_or_else(|| anyhow::anyhow!("repository"))?
+        .actions;
+    assert_eq!(
+        (editor.can_add, editor.add_disabled_reason.as_deref()),
+        (false, Some(NO_ACCESS_REASON))
+    );
+    assert!(!editor.rows[0].can_edit && !editor.rows[0].can_delete);
+
+    // A shortcut or the slash menu can still ask: the reason is said, and the daemon is not asked.
+    for intent in [
+        Intent::NewTerminal,
+        Intent::RunAction {
+            action_id: action.id.to_string(),
+        },
+    ] {
+        controller.intent(intent);
+    }
+    let view = frames.until("both toasts", |v| v.toasts.len() == 2).await?;
+    assert!(
+        view.toasts
+            .iter()
+            .all(|t| t.body.as_deref() == Some(NO_ACCESS_REASON)),
+        "{:?}",
+        view.toasts
+    );
+    assert!(daemon.terminals_now().is_empty());
+
+    // Longer than the wait before a stream is asked for again.
+    tokio::time::sleep(RESUBSCRIBE_DELAY + Duration::from_millis(300)).await;
+    assert_eq!(daemon.terminal_list_subscriptions(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_paired_device_follows_its_access_across_connections() -> anyhow::Result<()> {
+    let daemon = quick();
+    let (controller, frames) = start_paired(&daemon);
+    new_terminal(&controller, &frames, 0).await?;
+
+    // Lowered: the daemon closes the connection, and the next one has no terminals.
+    daemon.set_terminal_scope(false);
+    daemon.set_reachable(false);
+    frames.until("offline", |v| v.terminal_panel.stale).await?;
+    daemon.set_reachable(true);
+    let view = frames.until("refused", refused).await?;
+    assert!(view.terminal_panel.tabs.is_empty());
+
+    // Raised again: the shell is still there.
+    daemon.set_terminal_scope(true);
+    daemon.set_reachable(false);
+    frames
+        .until("offline again", |v| v.terminal_panel.stale)
+        .await?;
+    daemon.set_reachable(true);
+    let view = frames
+        .until("allowed", |v| {
+            v.terminal_panel.can_new_terminal && !v.terminal_panel.tabs.is_empty()
+        })
+        .await?;
+    assert_eq!(view.terminal_panel.tabs.len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_local_client_keeps_asking_a_daemon_without_the_method() -> anyhow::Result<()> {
+    let daemon = quick();
+    daemon.set_terminal_scope(false);
+    let (_controller, frames) = start(&daemon);
+    frames
+        .until("connected", |v| v.terminal_panel.can_new_terminal)
+        .await?;
+    tokio::time::sleep(RESUBSCRIBE_DELAY + Duration::from_millis(500)).await;
+    assert!(daemon.terminal_list_subscriptions() > 1);
     Ok(())
 }

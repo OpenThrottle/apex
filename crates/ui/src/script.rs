@@ -467,6 +467,14 @@ fn page_code(step: &PageStep) -> String {
                      send(document, 'mouseup', {}, {});",
                     from.0, from.1, to.0, to.1, to.0, to.1
                 ),
+                Gesture::TerminalType { text } => &format!(
+                    "el.focus(); \
+                     for (const ch of {}) {{ \
+                       if (ch === '\\n') {{ el.dispatchEvent(new KeyboardEvent('keydown', {{ bubbles: true, cancelable: true, key: 'Enter', code: 'Enter', keyCode: 13 }})); el.dispatchEvent(new KeyboardEvent('keyup', {{ bubbles: true, key: 'Enter', code: 'Enter', keyCode: 13 }})); }} \
+                       else el.dispatchEvent(new InputEvent('input', {{ bubbles: true, cancelable: true, data: ch, inputType: 'insertText' }})); \
+                     }}",
+                    quote(text)
+                ),
                 Gesture::Fill { chars } => &format!(
                     "el.focus(); el.value = 'word '.repeat({chars}).slice(0, {chars}); \
                      el.dispatchEvent(new Event('input', {{ bubbles: true }}));"

@@ -262,6 +262,12 @@ Some of the scenarios (`cargo xtask verify-app list` prints all of them):
 - `dev-servers`: a dev server (`python3 -m http.server` on `0.0.0.0`) started in the fixture
   thread's terminal, listed under Running dev servers as `localhost`, then opened in its Browser
   pane with `devserver:1`.
+- `remote-terminal`: the app as a paired client with Full access: a shell in the fixture thread with a
+  command typed into the terminal's own field (`termtype:<text>`, as a phone's keyboard sends it) and its
+  output, the panel resized, the shell closed (`termclose`), a shell opened with the Terminal button
+  (`termtoggle`) and typed into at 390 × 844, a project action saved (`newaction:<name>=<command>`) and run
+  (`runaction:<n>`); then the device lowered to Standard (`Sandbox::access_after`), with New terminal, Run
+  and the action editor off and saying why.
 - `dev-server-stop`: one terminal printing two local URLs, both listed with Open and Stop
   (`devservers:2` waits for them), the second's Stop pressed (`devserverstop:2`) and shown off
   while the stop is on its way, then both rows gone with the terminal (`devservers:0`).

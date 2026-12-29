@@ -17,7 +17,8 @@ use std::time::Duration;
 use jsonrpsee::PendingSubscriptionSink;
 use jsonrpsee::core::SubscriptionResult;
 use ot_api::domain::{
-    Checkout, CheckoutId, ProjectAction, ProjectActionId, SettingKey, SettingsScope, shell_args,
+    Checkout, CheckoutId, DeviceScope, ProjectAction, ProjectActionId, SettingKey, SettingsScope,
+    shell_args,
 };
 use ot_api::{
     ApiError, Base64Bytes, MAX_RUNNING_SHELLS, RpcResult, TERMINAL_FOREGROUND_IGNORED,
@@ -32,8 +33,8 @@ use ot_terminal::{
 use tokio::sync::broadcast;
 use tokio::sync::broadcast::error::{RecvError, TryRecvError};
 
-use crate::Service;
 use crate::rpc::store_error;
+use crate::{Caller, Service};
 
 /// Terminal events a slow subscriber may miss before it lags.
 const EVENT_CAPACITY: usize = 64;
@@ -294,6 +295,32 @@ fn shell_env(shell: Option<&Path>) -> BTreeMap<String, String> {
 }
 
 impl Service {
+    /// Only a local client, or a device that holds the `terminal` scope, may use terminals and
+    /// project actions; an agent's tool server and an anonymous caller may not.
+    ///
+    /// A device without the scope has none of these methods registered, so this is the second lock.
+    /// It reads the scopes the device holds now, not those its connection was opened with: a revoked
+    /// or lowered device's connection takes a moment to close, and what arrives on it meanwhile must
+    /// not reach a shell.
+    async fn terminal_access(&self, what: &str) -> RpcResult<()> {
+        let allowed = match self.caller {
+            Caller::Local => true,
+            Caller::Device(device) => self
+                .device_scopes(device)
+                .await
+                .map_err(store_error)?
+                .is_some_and(|scopes| scopes.contains(DeviceScope::Terminal)),
+            Caller::Anonymous | Caller::Agent { .. } => false,
+        };
+        if allowed {
+            return Ok(());
+        }
+        Err(ApiError::Forbidden(format!(
+            "only a local client or a device with terminal access may {what}"
+        ))
+        .into())
+    }
+
     fn terminal(&self, id: &TerminalId) -> RpcResult<Terminal> {
         self.terminals
             .registry
@@ -324,7 +351,7 @@ impl Service {
         &self,
         action: ot_api::domain::NewProjectAction,
     ) -> RpcResult<ProjectAction> {
-        self.local_only("create an action")?;
+        self.terminal_access("create an action").await?;
         self.store
             .create_project_action(action)
             .await
@@ -336,7 +363,7 @@ impl Service {
         id: ProjectActionId,
         patch: ot_api::domain::ProjectActionPatch,
     ) -> RpcResult<ProjectAction> {
-        self.local_only("change an action")?;
+        self.terminal_access("change an action").await?;
         self.store
             .update_project_action(id, patch)
             .await
@@ -344,7 +371,7 @@ impl Service {
     }
 
     pub(crate) async fn actions_delete_impl(&self, id: ProjectActionId) -> RpcResult<()> {
-        self.local_only("delete an action")?;
+        self.terminal_access("delete an action").await?;
         self.store
             .delete_project_action(id)
             .await
@@ -356,7 +383,7 @@ impl Service {
         repository_id: ot_api::domain::RepositoryId,
         ids: Vec<ProjectActionId>,
     ) -> RpcResult<Vec<ProjectAction>> {
-        self.local_only("reorder actions")?;
+        self.terminal_access("reorder actions").await?;
         self.store
             .reorder_project_actions(repository_id, &ids)
             .await
@@ -368,7 +395,7 @@ impl Service {
         action_id: ProjectActionId,
         checkout_id: CheckoutId,
     ) -> RpcResult<TerminalSummary> {
-        self.local_only("run an action")?;
+        self.terminal_access("run an action").await?;
         self.run_action(action_id, checkout_id).await
     }
 
@@ -493,7 +520,7 @@ impl Service {
     ) -> RpcResult<TerminalSummary> {
         // Plan a80e5bd0: the `ot_timing` debug events mark each hop of an open and of an echo.
         tracing::debug!(target: "ot_timing", hop = "rpc.open.received");
-        self.local_only("open a terminal")?;
+        self.terminal_access("open a terminal").await?;
         let cwd = match checkout_id {
             Some(id) => {
                 let checkout = self
@@ -619,7 +646,7 @@ impl Service {
         &self,
         terminal_id: TerminalId,
     ) -> RpcResult<TerminalSummary> {
-        self.local_only("restart a terminal")?;
+        self.terminal_access("restart a terminal").await?;
         let terminal = self.terminal(&terminal_id)?;
         if terminal.is_interactive() {
             let checkout_id = self
@@ -664,7 +691,7 @@ impl Service {
         data: Base64Bytes,
     ) -> RpcResult<()> {
         tracing::debug!(target: "ot_timing", hop = "rpc.input.received", bytes = data.0.len());
-        self.local_only("type into a terminal")?;
+        self.terminal_access("type into a terminal").await?;
         let written = self
             .terminal(&terminal_id)?
             .write(data.0)
@@ -677,8 +704,8 @@ impl Service {
     /// Clears a running terminal ([`Terminal::clear`]); its output subscribers learn of it through
     /// [`ot_terminal::Attach::cleared`]. On the alternate screen it changes nothing and still
     /// answers `Ok`: vim keeping its screen through ⌘K is not an error.
-    pub(crate) fn terminals_clear_impl(&self, terminal_id: TerminalId) -> RpcResult<()> {
-        self.local_only("clear a terminal")?;
+    pub(crate) async fn terminals_clear_impl(&self, terminal_id: TerminalId) -> RpcResult<()> {
+        self.terminal_access("clear a terminal").await?;
         let terminal = self.terminal(&terminal_id)?;
         if !terminal.is_running() {
             return Err(terminal_error(TerminalError::Exited));
@@ -750,13 +777,13 @@ impl Service {
         })
     }
 
-    pub(crate) fn terminals_resize_impl(
+    pub(crate) async fn terminals_resize_impl(
         &self,
         terminal_id: TerminalId,
         rows: u16,
         cols: u16,
     ) -> RpcResult<()> {
-        self.local_only("resize a terminal")?;
+        self.terminal_access("resize a terminal").await?;
         self.terminal(&terminal_id)?
             .resize(rows, cols)
             .map_err(terminal_error)
@@ -765,11 +792,11 @@ impl Service {
     /// Signals the terminal and answers at once (plan a80e5bd0): the summary still reads running,
     /// and the exit arrives later as the usual `exited` event, after the SIGKILL escalation if the
     /// process ignores the signal.
-    pub(crate) fn terminals_stop_impl(
+    pub(crate) async fn terminals_stop_impl(
         &self,
         terminal_id: TerminalId,
     ) -> RpcResult<TerminalSummary> {
-        self.local_only("stop a terminal")?;
+        self.terminal_access("stop a terminal").await?;
         let terminal = self.terminal(&terminal_id)?;
         terminal.request_stop();
         Ok(self.terminals.summarize(&terminal))
@@ -780,7 +807,8 @@ impl Service {
         &self,
         terminal_id: TerminalId,
     ) -> RpcResult<TerminalForeground> {
-        self.local_only("read a terminal's foreground job")?;
+        self.terminal_access("read a terminal's foreground job")
+            .await?;
         let terminal = self.terminal(&terminal_id)?;
         let foreground = tokio::task::spawn_blocking(move || {
             (terminal.is_interactive() && terminal.is_running()).then(|| terminal.foreground())
@@ -791,8 +819,8 @@ impl Service {
     }
 
     /// Removes the terminal at once; the registry stops its process in the background.
-    pub(crate) fn terminals_dismiss_impl(&self, terminal_id: TerminalId) -> RpcResult<()> {
-        self.local_only("dismiss a terminal")?;
+    pub(crate) async fn terminals_dismiss_impl(&self, terminal_id: TerminalId) -> RpcResult<()> {
+        self.terminal_access("dismiss a terminal").await?;
         self.terminals
             .registry
             .dismiss(&ot_terminal::TerminalId::from(terminal_id.0.clone()))
@@ -1080,5 +1108,57 @@ mod tests {
     #[test]
     fn every_shell_key_is_new() {
         assert_ne!(shell_key(), shell_key());
+    }
+
+    /// The second lock, on its own: the caller is refused even with the method registered, and a
+    /// device is judged by the scopes it holds now.
+    #[tokio::test]
+    async fn terminal_access_follows_the_scopes_a_device_holds_now() -> anyhow::Result<()> {
+        use ot_api::domain::{DeviceId, DevicePreset};
+        let dir = tempfile::tempdir()?;
+        let config = crate::Config {
+            model_dir: dir.path().join("no-model"),
+            ..crate::Config::default()
+        };
+        let service = Service::open(&dir.path().join("otd.db"), config).await?;
+        let allowed = async |caller: Caller| {
+            let refused = service.as_caller(caller).terminal_access("type").await;
+            if let Err(err) = &refused {
+                assert_eq!(err.code(), ot_api::codes::FORBIDDEN, "{err:?}");
+            }
+            refused.is_ok()
+        };
+        assert!(allowed(Caller::Local).await);
+        assert!(!allowed(Caller::Anonymous).await);
+        for tier in [
+            ot_api::domain::AgentTier::ReadOnly,
+            ot_api::domain::AgentTier::Launch,
+            ot_api::domain::AgentTier::Full,
+        ] {
+            assert!(!allowed(Caller::Agent { client: None, tier }).await);
+        }
+
+        let id = DeviceId::new_v7();
+        assert!(!allowed(Caller::Device(id)).await, "never paired");
+        service
+            .store
+            .create_device(id, "laptop", &"0".repeat(64), DevicePreset::Full.scopes())
+            .await?;
+        assert!(allowed(Caller::Device(id)).await);
+        for lowered in [DevicePreset::Standard, DevicePreset::ReadOnly] {
+            service
+                .store
+                .set_device_scopes(id, lowered.scopes())
+                .await?;
+            assert!(!allowed(Caller::Device(id)).await, "{lowered:?}");
+        }
+        service
+            .store
+            .set_device_scopes(id, DevicePreset::Full.scopes())
+            .await?;
+        assert!(allowed(Caller::Device(id)).await);
+        service.store.delete_device(id).await?;
+        assert!(!allowed(Caller::Device(id)).await, "revoked");
+        Ok(())
     }
 }

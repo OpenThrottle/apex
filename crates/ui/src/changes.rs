@@ -127,6 +127,7 @@ pub fn PaneSwitch(view: ChangesView, terminal_open: bool, terminal_running: u32)
                 }
                 button {
                     class: if terminal_open { "seg pressed" } else { "seg" },
+                    "data-toggle": "terminal",
                     aria_pressed: "{terminal_open}",
                     "data-tip": if terminal_open { "Hide terminal (Cmd+J)" } else { "Show terminal (Cmd+J)" },
                     onclick: move |_| send(Intent::ToggleTerminalPanel),

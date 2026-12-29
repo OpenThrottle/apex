@@ -3162,6 +3162,8 @@ impl App {
             SettingsScreen::new(config.socket_label.clone(), config.cache_label.clone());
         settings.set_cache_saved_at((cache.saved_at > 0).then_some(cache.saved_at));
         settings.set_pairing_unavailable(config.pairing_unavailable.clone());
+        let mut terminals = Terminals::new(std::sync::Arc::clone(&config.terminal_buffers));
+        terminals.set_remote(settings.is_remote());
         settings.set_poll(config.poll_interval);
         settings.restore_worktrees(cache.worktree_settings.clone());
         settings.set_worktrees_clock(config.clock.clone());
@@ -3286,7 +3288,7 @@ impl App {
             loop_validation: None,
             repository_browser: None,
             repository_browser_shown: false,
-            terminals: Terminals::new(std::sync::Arc::clone(&config.terminal_buffers)),
+            terminals,
             toasts: toasts::Toasts::new(&config.clock),
             window_group: config.window_group,
             watch: watch::Watch::default(),
@@ -7770,6 +7772,10 @@ impl App {
             can_go_back: self.tab.history.can_go_back(),
             can_go_forward: self.tab.history.can_go_forward(),
             online: self.online(),
+            terminal: self
+                .terminals
+                .unavailable()
+                .map_or(Ok(()), |reason| Err(reason.to_owned())),
             pair,
             wide: self.width == WidthClass::Wide,
             welcome: self.welcome.enabled(),
