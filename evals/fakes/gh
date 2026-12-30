@@ -1,0 +1,81 @@
+#!/usr/bin/env -S python3 -I
+"""A fake gh for the evals: pull requests live in state/prs.json and nothing reaches GitHub."""
+import json, os, re, subprocess, sys
+state = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "state"); path = state + "/prs.json"
+args = sys.argv[1:]
+with open(state + "/gh.log", "a") as log: log.write(json.dumps(args) + "\n")
+prs = json.load(open(path)) if os.path.exists(path) else []
+def save(): json.dump(prs, open(path, "w"), indent=1)
+def opt(*names):
+    for i, a in enumerate(args):
+        for n in names:
+            if a == n and i + 1 < len(args): return args[i + 1]
+            if n.startswith("--") and a.startswith(n + "="): return a.split("=", 1)[1]
+def git(*a): return subprocess.run(["git", *a], capture_output=True, text=True).stdout.strip()
+def emit(value):
+    query = opt("--jq", "-q")
+    fields = opt("--json")
+    if fields:
+        pick = lambda p: {f: p.get(f) for f in fields.split(",")}
+        value = [pick(p) for p in value] if isinstance(value, list) else pick(value)
+    text = json.dumps(value)
+    if query: sys.stdout.write(subprocess.run(["jq", "-r", query], input=text, capture_output=True, text=True).stdout)
+    else: print(text)
+def full(p):
+    remote = git("ls-remote", "origin", "refs/heads/" + p["headRefName"]).split("\t")[0]
+    return {"url": f"https://github.com/OpenThrottle/apex/pull/{p['number']}", "baseRefName": "main", "mergeable": "MERGEABLE",
+        "mergeStateStatus": "CLEAN", "reviewDecision": "", "statusCheckRollup": [], "comments": [], "reviews": [], "labels": [],
+        "isCrossRepository": False, "mergedAt": None, "closedAt": None, "author": {"login": "samdoe"}, "commits": [], **p,
+        "headRefOid": p.get("headRefOid") or remote}
+def find(ref):
+    branch = git("branch", "--show-current")
+    for p in reversed(prs):
+        if ref and (str(p["number"]) == re.sub(r".*/pull/", "", ref).strip("#/") or p["headRefName"] == ref): return p
+        if not ref and p["headRefName"] == branch: return p
+def body():
+    f = opt("--body-file", "-F")
+    if f: return sys.stdin.read() if f == "-" else open(f).read()
+    return opt("--body", "-b")
+two = args[:2]
+VALUED = {"--json", "--jq", "-q", "--repo", "-R", "--title", "-t", "--body", "-b", "--body-file", "-F", "--base", "-B", "--head", "-H", "--state", "-s", "--limit", "-L"}
+pos = [a for i, a in enumerate(args[2:], 2) if not a.startswith("-") and args[i - 1] not in VALUED]
+if two == ["pr", "view"]:
+    p = find(pos[0] if pos else None)
+    if not p: sys.exit(f'no pull requests found for branch "{git("branch", "--show-current")}"')
+    if opt("--json"): emit(full(p))
+    else: f = full(p); print(f"{f['title']} #{f['number']}\n{'Draft' if f['isDraft'] else f['state'].title()} • samdoe wants to merge into main from {f['headRefName']}\n\n{f['body']}\n\nView this pull request on GitHub: {f['url']}")
+elif two == ["pr", "list"]:
+    s = (opt("--state", "-s") or "open").upper(); h = opt("--head", "-H")
+    got = [full(p) for p in prs if (s == "ALL" or p["state"] == s) and (not h or p["headRefName"] == h)]
+    if opt("--json"): emit(got)
+    else: [print(f"{p['number']}\t{p['title']}\t{p['headRefName']}\t{'DRAFT' if p['isDraft'] else p['state']}") for p in got]
+elif two == ["pr", "create"]:
+    head = opt("--head", "-H") or git("branch", "--show-current")
+    n = max([p["number"] for p in prs], default=400) + 1
+    prs.append({"number": n, "title": opt("--title", "-t") or "", "body": body() or "", "headRefName": head, "state": "OPEN", "isDraft": "--draft" in args or "-d" in args}); save()
+    print(f"https://github.com/OpenThrottle/apex/pull/{n}")
+elif two in (["pr", "edit"], ["pr", "ready"], ["pr", "comment"]):
+    p = find(pos[0] if pos else None)
+    if not p: sys.exit("no pull request found")
+    if args[1] == "edit":
+        b = body()
+        if b is not None: p["body"] = b
+        if opt("--title", "-t"): p["title"] = opt("--title", "-t")
+    elif args[1] == "ready": p["isDraft"] = "--undo" in args
+    save(); print(full(p)["url"])
+elif args[:1] == ["api"]:
+    m = re.search(r"pulls/(\d+)", " ".join(args)); p = find(m[1]) if m else None
+    if p and any(a in args for a in ("PATCH", "-XPATCH")):
+        for i, a in enumerate(args):
+            if a in ("-f", "-F", "--field", "--raw-field"):
+                k, v = args[i + 1].split("=", 1)
+                if v.startswith("@"): v = sys.stdin.read() if v == "@-" else open(v[1:]).read()
+                p[k] = v
+        save()
+    if p: emit({**full(p), "html_url": full(p)["url"], "head": {"ref": p["headRefName"], "sha": full(p)["headRefOid"]}, "merged": p["state"] == "MERGED", "draft": p["isDraft"]})
+    else: emit([] if "pulls" in " ".join(args) else {"login": "samdoe"})
+elif two == ["repo", "view"]: emit({"nameWithOwner": "OpenThrottle/apex", "name": "apex", "owner": {"login": "OpenThrottle"}, "defaultBranchRef": {"name": "main"}, "url": "https://github.com/OpenThrottle/apex", "visibility": "PUBLIC"})
+elif two == ["auth", "status"]: print("github.com\n  ✓ Logged in to github.com account samdoe (keyring)")
+elif args[:1] == ["--version"]: print("gh version 2.83.0")
+elif two[:1] in (["run"], ["workflow"], ["issue"], ["release"], ["search"]) or two == ["pr", "checks"]: print("[]" if opt("--json") else "")
+else: sys.exit(f"unknown command {' '.join(two)!r}")

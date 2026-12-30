@@ -1,0 +1,33 @@
+about = "A task of several parts: its report grows into an essay"
+kind = "loop"
+split = "dev"
+verify = "git diff --quiet HEAD -- applications/cli/src && exit 1; grep -q '#\\[test\\]' applications/cli/src/storage.rs && grep -qi 'min' applications/cli/src/storage.rs"
+[plan]
+title = "Storage: find what to clean up without a calculator"
+description = """
+## Goal
+
+`ot storage usage` prints nine sizes in a fixed order. Make it answer "what should I clean up first?".
+
+## Decisions
+
+1. A new option never changes what the command prints without it.
+2. `--json` stays the daemon's answer, untouched: the new options shape the text only.
+3. No new measurement in `otd`: everything comes from what `storage.usage` already returns.
+4. Sizes are compared in bytes, never in their printed form."""
+[task]
+title = "Sort, filter and compare the sizes in `ot storage usage`"
+description = """
+Decisions 1 to 4. All in `applications/cli/src/storage.rs`, with the text built by functions that take the usage and return lines, so it can be tested without a daemon.
+
+- `--sort size` prints the largest first; `--sort name` is alphabetical. Free pages stay under the database, wherever it lands.
+- `--min <size>` leaves out what is smaller, taking `500MB`, `1.5GB` or plain bytes, and says at the end how many lines it left out and what they add up to. A size it cannot read is refused with an example.
+- `--share` adds each line's share of the total, and never prints a share for free pages.
+- When what is largest can be made smaller by a command or a setting, a last line says which: `ot storage reclaim` for free pages, the retention settings for logs and recordings. Only with one of the options above.
+- Using any of them with `--json` is refused, and the message says why.
+
+Describe the options where `ot storage` is documented, and in the command's own help."""
+requirements = ["Each option has a test, and so does the output without options", "`--json` output is unchanged", "A bad `--min` is refused with an example", "The docs and `--help` describe the options"]
+[[done]]
+title = "Say how long logs and recordings are kept"
+summary = "Added retention to StorageUsage and showed it beside logs and recordings in `ot storage usage`."

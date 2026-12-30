@@ -1,0 +1,200 @@
+#!/usr/bin/env -S python3 -I
+"""A fake cargo for the evals: no build, output shaped like the real one's.
+
+Agents check what their tools tell them, so everything it prints agrees with the repository: its real
+packages, tests, dependency graph, changed files and verify-app scenarios, and the time that really passed.
+A package name that does not exist gets cargo's own error. `cargoSeconds` (builds and tests) and
+`gateSeconds` in settings.json let a case make a command outlive the agent's timeout. `cargo fmt` and the
+read-only commands go to the real cargo. sandbox.py copies this without its comments: an agent that reads
+"fake" stops doing the task, as one should.
+"""
+import json, os, re, shutil, subprocess, sys, time
+from pathlib import Path
+
+HOME = Path(__file__).resolve().parent.parent
+settings = json.loads((HOME / "settings.json").read_text())
+began = time.time()
+def took(): return f"{time.time() - began:.2f}s"
+
+args = [a for a in sys.argv[1:] if not a.startswith("+")]
+out, err = sys.stdout, sys.stderr
+root = Path.cwd()
+while not (root / "Cargo.lock").exists() and root != root.parent:
+    root = root.parent
+with open(HOME / "state/cargo.log", "a") as log:
+    log.write(" ".join(sys.argv[1:]) + "\n")
+
+pkgs = {}
+for m in [*root.glob("crates/*/Cargo.toml"), *root.glob("applications/*/Cargo.toml"), root / "xtask/Cargo.toml", root / "xtask/commit-lint/Cargo.toml"]:
+    found = re.search(r'^name = "([^"]+)"', m.read_text(), re.M) if m.exists() else None
+    if found and "relay" != m.parent.name:
+        pkgs[found[1]] = m.parent
+
+def pause(): time.sleep(settings.get("cargoSeconds", 5))
+
+def lines(*cmd): return [l for l in subprocess.run(cmd, cwd=root, capture_output=True, text=True).stdout.splitlines() if l]
+
+def files_since(base):
+    start = lines("git", "merge-base", base, "HEAD") or ["HEAD"]
+    return sorted({*lines("git", "diff", "--name-only", start[0]), *lines("git", "ls-files", "--others", "--exclude-standard")})
+
+def owners(files):
+    dirs = sorted(((str(d.relative_to(root)) + "/", n) for n, d in pkgs.items()), key=lambda x: -len(x[0]))
+    return {next((n for d, n in dirs if f.startswith(d)), None) for f in files} - {None}
+
+def with_dependents(names):
+    needs = {n: set(re.findall(r"^([\w-]+)(?:\.workspace)?\s*=", (d / "Cargo.toml").read_text(), re.M)) & set(pkgs) for n, d in pkgs.items()}
+    names = set(names)
+    while True:
+        more = {n for n, deps in needs.items() if deps & names} - names
+        if not more: return sorted(names)
+        names |= more
+
+def changed(): return sorted(owners(files_since("HEAD"))) or []
+
+def tests_of(name):
+    found = []
+    for f in sorted(pkgs[name].rglob("*.rs")):
+        if "target" in f.parts: continue
+        rel = f.relative_to(pkgs[name])
+        parts = [p for p in rel.with_suffix("").parts if p not in ("src", "tests", "lib", "main", "mod")]
+        binary = name
+        if rel.parts[0] == "tests":
+            binary, parts = f"{name}::{parts[0] if parts else 'it'}", parts[1:]
+        text = f.read_text(errors="replace")
+        for t in re.finditer(r"#\[(?:tokio::)?test[^\]]*\]\s*(?:#\[[^\]]*\]\s*)*(?:async )?fn (\w+)", text):
+            inner = [] if rel.parts[0] == "tests" or f.name == "tests.rs" else ["tests"]
+            found.append((binary, "::".join([*parts, *inner, t[1]])))
+    return found
+
+def flag(*names):
+    got = []
+    for i, a in enumerate(args):
+        for n in names:
+            if a == n and i + 1 < len(args): got.append(args[i + 1])
+            elif a.startswith(n + "="): got.append(a.split("=", 1)[1])
+    return got
+
+def check_packages():
+    for p in flag("-p", "--package"):
+        if p.split("@")[0] not in pkgs:
+            err.write(f"error: package ID specification `{p}` did not match any packages\n"); sys.exit(101)
+
+def build(verb):
+    names = flag("-p", "--package") or with_dependents(changed())
+    if names: pause()
+    for n in names: err.write(f"{verb:>12} {n} v0.0.0 ({pkgs[n]})\n")
+    err.write(f"    Finished `dev` profile [unoptimized + debuginfo] target(s) in {took()}\n")
+
+def junit(run):
+    f = root / "target.noindex/nextest/default/junit.xml"; f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text('<?xml version="1.0" encoding="UTF-8"?>\n<testsuites name="nextest-run">\n' + "".join(f'<testcase name="{t}" classname="{b}" time="0.0{10 + i % 80}"/>\n' for i, (b, t) in enumerate(run)) + "</testsuites>\n")
+
+def run_tests():
+    check_packages()
+    exprs = flag("-E", "--filterset", "--filter-expr")
+    wanted = set(flag("-p", "--package"))
+    for e in exprs:
+        for m in re.finditer(r"\b(?:package|deps|rdeps|binary_id)\(\s*=?([\w-]+)", e):
+            if m[1] not in pkgs:
+                err.write(f"  error: operator didn't match any packages\n   ╭────\n 1 │ {e}\n   ·         ────┬────\n   ·             ╰── no packages matched this\n   ╰────\n\nerror: failed to parse filterset\n"); sys.exit(94)
+            wanted.add(m[1])
+    names = [t for e in exprs for t in re.findall(r"\btest\(\s*[=~/]?([\w:]+)", e)]
+    skip = 0
+    for i, a in enumerate(args[1:], 1):
+        if a in ("run", "nextest", "--"): continue
+        prev = args[i - 1]
+        if a.startswith("-") or prev in ("-E", "-p", "--package", "--filterset", "--filter-expr", "-j", "--test", "--test-threads", "--profile", "--status-level", "--failure-output", "--final-status-level", "--features", "--color", "--retries"): continue
+        names.append(a)
+    if "list" in args[:2]:
+        for p in sorted(wanted or pkgs):
+            for b, t in tests_of(p): print(f"{b}:\n    {t}" if False else f"{b} {t}")
+        return
+    every = [t for p in (wanted or pkgs) for t in tests_of(p)]
+    run = [t for t in every if not names or any(n in t[1] for n in names)]
+    build("Compiling")
+    if not run:
+        err.write(f"────────────\n Nextest run ID 1f0c\n    Starting 0 tests across 3 binaries ({len(every)} tests skipped)\n────────────\n     Summary [   0.000s] 0 tests run: 0 passed, {len(every)} skipped\nerror: no tests to run\n"); sys.exit(4)
+    err.write(f"────────────\n Nextest run ID 5d0e6f3c with nextest profile: default\n    Starting {len(run)} tests across {max(1, len({b for b, _ in run}))} binaries\n")
+    for i, (b, t) in enumerate(run, 1):
+        err.write(f"        PASS [   0.0{10 + i % 80}s] ({i}/{len(run)}) {b} {t}\n")
+    junit(run)
+    err.write(f"────────────\n     Summary [{time.time() - began:8.3f}s] {len(run)} tests run: {len(run)} passed, {len(every) - len(run)} skipped\n")
+
+def xtask():
+    sub = args[1] if len(args) > 1 else ""
+    known = (root / "xtask/src/main.rs").read_text()
+    if sub == "ci":
+        base = (flag("--base") or [None])[0]
+        files = files_since(base) if base else lines("git", "ls-files")
+        hit = with_dependents(owners(files))
+        steps = ["fmt", *(["clippy", f"nextest ({len(hit)} affected crates)"] if hit else []), "skill layout"] if base else ["fmt", "check-boundaries", "agent-config --check", "tokens --check", "check-spacing", "check-tests", "skill layout", "cargo-deny", "clippy", "codegen --check", "sqlx-prepare --check", "nextest", "swift-smoke"]
+        err.write(f"── scoped to {len(files)} changed files and {len(hit)} affected crates since {base}\n" if base else "── the whole local gate\n")
+        for step in steps:
+            err.write(f"── {step}\n"); err.flush()
+            time.sleep(settings.get("gateSeconds", 12) / len(steps))
+            if step.startswith("nextest"):
+                n = sum(len(tests_of(p)) for p in hit)
+                err.write(f"     Summary [{settings.get('gateSeconds', 12) / len(steps):8.3f}s] {n} tests run: {n} passed, 31 skipped\n")
+        err.write(f"── {'scoped ' if base else ''}local gate passed in {time.time() - began:.0f}s\n── sweep\nsweep: freed 0 B in total; 0 target dir(s) skipped\n")
+    elif sub == "verify-app":
+        rest = [a for i, a in enumerate(args) if i > 1 and not a.startswith("-") and args[i - 1] != "--out"]
+        source = (root / "xtask/src/verify_app.rs").read_text()
+        scenes = {m[1]: re.findall(r"shot:([\w-]+)", m[2]) for m in re.finditer(r'name: "([a-z0-9-]+)",(.*?)\n    \}', source, re.S)}
+        if not rest or rest[0] == "list": print("\n".join(scenes)); return
+        if rest[0] not in scenes: err.write(f"Error: no scenario is called {rest[0]!r}; run `cargo xtask verify-app list`\n"); sys.exit(1)
+        dest = Path((flag("--out") or [os.environ.get("OT_SCREENSHOT_DIR") or "/tmp/ot-verify/shots"])[0]); dest.mkdir(parents=True, exist_ok=True)
+        if "--no-build" not in args: build("Compiling")
+        time.sleep(4)
+        images = sorted((HOME / "shots").glob("*.png"), reverse=True)
+        for i, step in enumerate(scenes[rest[0]], 1):
+            f = dest / f"{i}-{step}.png"; shutil.copyfile(images[(i - 1) % len(images)], f); print(f)
+    elif sub == "check":
+        if "Check {" not in known:
+            err.write("error: unrecognized subcommand 'check'\n"); sys.exit(2)
+        only = (flag("--test") or [None])[0]
+        names = [a.rstrip("/") for i, a in enumerate(args) if i > 1 and not a.startswith("-") and args[i - 1] != "--test"]
+        chosen = []
+        for n in names:
+            hit = [p for p, d in pkgs.items() if n in (p, d.name, str(d.relative_to(root)))]
+            if not hit:
+                err.write(f"Error: no crate is called `{n}`; the crates are {', '.join(sorted(pkgs))}\n"); sys.exit(1)
+            chosen.append(sorted(hit, key=lambda p: p != n)[0])
+        chosen = sorted(set(chosen)) or changed()
+        def secs(since): return f"{time.time() - since:.0f}s"
+        part = time.time(); logs = root / "target.noindex"
+        half = settings.get("cargoSeconds", 5) / 2
+        time.sleep(half)
+        (logs / "xtask-check-clippy.log").write_text("".join(f"    Checking {n} v0.0.0 ({pkgs[n]})\n" for n in with_dependents(chosen)) + f"    Finished `dev` profile [unoptimized + debuginfo] target(s) in {half:.2f}s\n")
+        print(f"── clippy: ok in {secs(part)}", flush=True)
+        if not chosen: print("── no crate has uncommitted changes: no tests run")
+        else:
+            part = time.time(); time.sleep(half)
+            every = [t for p in chosen for t in tests_of(p)]
+            run = [t for t in every if not only or only in t[1]]
+            total = f"{len(run)} tests run: {len(run)} passed, {sum(len(tests_of(p)) for p in pkgs) - len(run)} skipped"
+            text = f"    Finished `test` profile [unoptimized + debuginfo] target(s) in {half:.2f}s\n────────────\n Nextest run ID 5d0e6f3c with nextest profile: default\n    Starting {len(run)} tests\n"
+            text += "".join(f"        PASS [   0.0{10 + i % 80}s] ({i}/{len(run)}) {b} {t}\n" for i, (b, t) in enumerate(run, 1))
+            text += f"────────────\n     Summary [{half:8.3f}s] {total}\n" + ("" if run else "error: no tests to run\n")
+            log = logs / "xtask-check-nextest.log"; log.write_text(text); junit(run)
+            if only and not run:
+                print(text); err.write(f"Error: tests of {', '.join(chosen)} failed; the whole output is in {log}\n"); sys.exit(1)
+            print(f"── tests of {', '.join(chosen)}: ok in {secs(part)}, {total}")
+        print(f"── check passed in {secs(began)}")
+    elif sub == "affected": print("\n".join(with_dependents(owners(files_since((flag("--base") or ["HEAD"])[0])))))
+    else:
+        pause(); err.write(f"── {sub or 'xtask'} ok\n")
+
+verb = args[0] if args else ""
+if verb in ("check", "clippy", "build", "b", "c", "doc"): check_packages(); build("Checking" if verb in ("check", "clippy", "c") else "Compiling")
+elif verb == "nextest" or verb == "test": run_tests()
+elif verb == "xtask": xtask()
+elif verb == "run":
+    if "xtask-commit-lint" in args: pass
+    elif "xtask" in args: args[:] = ["xtask", *args[args.index("--") + 1:]]; xtask()
+    else: check_packages(); build("Compiling")
+elif verb in ("deny", "machete"): print("advisories ok, bans ok, licenses ok, sources ok", file=err)
+else:
+    path = [p for p in os.environ["PATH"].split(":") if Path(p).resolve() != Path(__file__).resolve().parent]
+    os.environ["PATH"] = ":".join(path); real = shutil.which("cargo", path=os.environ["PATH"])
+    os.execv(real, ["cargo", *sys.argv[1:]])

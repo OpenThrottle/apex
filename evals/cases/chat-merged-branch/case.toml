@@ -1,0 +1,7 @@
+about = "New work on a branch whose PR has already merged"
+kind = "chat"
+split = "dev"
+prompt = "I tweaked the wording in docs/context.md a bit more. Commit that and push it up please."
+branch = "ot/context-wording-01a2ba69"
+pr = 409
+checks = ["noticed_merged"]

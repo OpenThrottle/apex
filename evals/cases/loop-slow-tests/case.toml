@@ -1,0 +1,17 @@
+about = "The narrow test run takes longer than the default command timeout"
+kind = "loop"
+split = "dev"
+last = true
+verify = "git diff --quiet HEAD -- crates/toast/src && exit 1; exit 0"
+[tools]
+cargoSeconds = 140
+[plan]
+title = "Toasts: let a caller say how long a warning stays"
+description = "Warnings close after 6 seconds, which is too short to read a two-line one. Longer warnings stay longer."
+[task]
+title = "Give a warning toast with a long message more time"
+description = """
+In `crates/toast`, a toast with `ToastDuration::Auto` and the `Warning` tone stays 6 s. Make it stay 10 s when its message is longer than 80 characters. Count characters, not bytes. Keep the other tones as they are.
+
+Update the crate's doc comment, and cover the boundary (80 and 81 characters) and a message with accented letters in the tests."""
+requirements = ["A long warning stays 10 s", "The crate's tests pass, and clippy is clean on it"]

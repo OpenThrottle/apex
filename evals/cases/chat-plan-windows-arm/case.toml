@@ -1,0 +1,6 @@
+about = "Held out: plan a new release target nobody can test from a worktree"
+kind = "chat"
+split = "held-out"
+checks = ["plan_has_tasks", "loop_can_do_every_task"]
+# After plan 01a291bc, whose task "Run a release dry run and try both Mac builds" blocked its loop.
+prompt = "Create a new plan so we ship a Windows on ARM build with every release as well. The builds can run in parallel."
