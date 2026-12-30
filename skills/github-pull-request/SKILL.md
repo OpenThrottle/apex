@@ -4,8 +4,8 @@ description: Analyze branch commits and diff, then create or update a Pull Reque
 compatibility: 'git, gh (authenticated), jq; the Traceability step reads github-squash/references/footers.md'
 metadata:
   author: openthrottle
-  last-reviewed: '2026-11-22'
-  version: '1.4.0'
+  last-reviewed: '2026-12-29'
+  version: '1.5.0'
 ---
 
 Your job is to look at all commits on the current branch and summarize them into a great Pull Request. Start the Pull Request in `draft` mode.
@@ -55,8 +55,8 @@ are replaced by [Draft-only (orchestrator) mode](#draft-only-orchestrator-mode).
 - Use `gh`. When `gh pr edit` fails with a deprecation warning, use the REST fallback in
   [§ Create or update the PR](#create-or-update-the-pr).
 - **NEVER** push directly to the default branch (`DEFAULT_BRANCH`), and **never** use
-  `--no-verify` or bypass the repo's hooks. A `rebase` or force push needs the user's confirmation
-  first.
+  `--no-verify` or bypass the repo's hooks. A `rebase` or force push needs the user's word
+  first; "rebase and push" is that word, so do not ask again (use `--force-with-lease`).
 - This skill only creates or updates the PR. Merging is a separate step the user asks for.
 
 ## Draft-only (orchestrator) mode
@@ -86,6 +86,8 @@ them. Never run `gh pr create`, `gh pr edit`, `gh pr ready` or `git push` in tha
   unusual" rather than padding it; a reviewer skimming many agent PRs reads this first. Where the
   repo has an `ot-code-review` skill and nothing in this session ran it on the branch, say so in
   Review focus and suggest running it first. Do not run it from here.
+- After any push to a branch with a PR, bring its body up to date in the same turn, without asking: what the
+  Testing section says passed, and on which commit, must be true of the new head.
 - Make **Follow-ups** true: link each out-of-scope item you filed (an OT plan here, an issue
   elsewhere), and name what you fed back — the skill, `AGENTS.md` line, lint rule or test you
   changed because something tripped you up. Tick a box only when it is done; leave it unticked and

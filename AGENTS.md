@@ -59,6 +59,7 @@ How it works: [docs/browser.md](docs/browser.md).
 | `native/` | Swift: the generated UniFFI bindings (`native/generated/`) and native app projects |
 | `tests/` | Cross-crate integration tests |
 | `fixtures/replays/` | Recorded agent streams, the agent drivers' spec |
+| `evals/` | Scores a change to agent guidance (this file, skills, the loop prompt, MCP tools) with the real Claude Code: [evals/README.md](evals/README.md). Not part of the gate |
 | `xtask/` | Repo automation (`cargo xtask …`) |
 | `vendor/` | Two patched third-party crates, for iOS 27 only and to be dropped: [vendor/README.md](vendor/README.md) |
 | `skills/` | Agent skills authored or carried here; `ot-skill-sync` links them into `.agents/skills/`, `.claude/skills/` and `.cline/skills/` |
@@ -126,7 +127,7 @@ cargo check --workspace                  # the fast gate
 cargo fmt --all
 cargo clippy --workspace --all-targets -- -D warnings
 cargo nextest run --workspace            # cargo install cargo-nextest
-cargo nextest run --workspace -E 'package(ot-loop)'  # a narrow check: one crate's tests
+cargo xtask check loop                   # while you work: clippy, then one crate's tests, in a few lines of output
 cargo deny check                         # cargo install cargo-deny
 cargo xtask check-boundaries
 cargo xtask check-spacing                # every padding, gap and line height is a token (ADR-26)
@@ -147,10 +148,16 @@ cargo xtask verify-app --check-access    # macOS: is Screen Recording allowed fo
 bash skills/ot-skill-sync/scripts/sync.sh  # once per clone: link skills for agents
 ```
 
-For a narrow check of one crate, select it with `-E 'package(<crate>)'` and keep `--workspace`, as
-above, never `-p <crate>`: `-p` resolves dependency features for that crate alone, so after a full
-build `cargo nextest run -p ot-loop` still compiled 14 crates (10 s) where the `--workspace` form
-compiled none (1 s, measured 2026-12-09), and each such selection keeps another copy in `target.noindex/`.
+**To check your work as you go, run `cargo xtask check <crate>…`** and nothing else: clippy, then those
+crates' tests. A crate is its package, folder or path (`ot-store`, `store`, `crates/store`); with none it
+takes the crates you have uncommitted changes in, and `--test <name>` narrows the tests. It prints a line
+per step, or the end of a failure, so do not pipe it. Give it a 10-minute timeout.
+
+Never pass `-p <crate>` to `cargo check`, `clippy`, `build`, `test` or `nextest`: it resolves dependency
+features for that crate alone, so it compiles again what is already built (14 crates and 10 s against
+none and 1 s, measured 2026-12-09) and keeps another copy in `target.noindex/`. When you need a cargo
+command `check` does not cover, keep `--workspace` and select with `-E 'package(<package>)'`. Package
+names are not always the folder's: `applications/cli` is `ot`, `applications/daemon` is `otd`.
 
 The same goes for a plain `cargo build --workspace`: it leaves out the dev-dependencies' features, so
 nearly every workspace crate compiles a second time. Add `--example shared_units` to a dev build of a binary
@@ -229,6 +236,19 @@ which `ot-mcp` offers by default, and the user approves it in the app):
   the plan's id. Do not change any file."
 
 A red night is that plan in OT, ready for a loop; a run that could not finish notifies on its own.
+
+## In the shell
+
+Most agents get zsh on macOS here. These four cost agents the most failed commands:
+
+- Quote a pattern the command itself expands: `grep -rn foo crates --include='*.rs'`. zsh drops the whole
+  line when an unquoted one matches no file, and `2>/dev/null` does not help. The same goes for a path
+  you are not sure of (`docs/19*.md`, `CHANGELOG*`): list the folder first, or use `find docs -name '19*'`.
+- `sed -i '' 's/a/b/' file`: macOS's sed needs the suffix.
+- Stay at the repository root. The folder lasts from one command to the next, so a second
+  `cd crates/x` fails.
+- Do not pipe cargo into `tail` or `grep`: the exit status is then the pipe's, and a failure looks like a
+  pass. `cargo xtask check` is already short; send anything else to a file, then read the file.
 
 ## Speed
 
@@ -316,6 +336,13 @@ the move can delete its old `target/` (OT plan 01a28534).
   guard is `skills/github-pull-request/scripts/check-attribution.sh`.
 - Branch from `main`; never push to `main` directly. PRs open as drafts. Push once per plan: every push
   to a PR branch is a full CI run, and macOS minutes are expensive here (ADR-11).
+- "Rebase and push" is one request for all of it, so do not ask about a step: `git fetch origin`, rebase
+  onto `origin/main`, run `cargo xtask ci --base origin/main`, `git push --force-with-lease`, then update
+  the PR body's Testing section, which names the commit the gate passed on. Run `git push` as a command
+  of its own: the deny rules for `--force`, `-f` and `+` match anywhere after it on the line, so a push
+  chained to an `rm -f` or to a body text with a `+` in it is refused whole.
+- Before you commit to a branch that was pushed earlier, run `gh pr view --json number,state`. When the PR
+  is `MERGED`, a push to that branch reaches nobody: branch from `origin/main` and open a new draft PR.
 - CI is paused for now (see § Commands). A PR shows no checks, so say in its Testing section that
   `cargo xtask ci --base origin/main` passed on its head commit, and whether it ran scoped or fell
   back to the whole gate.

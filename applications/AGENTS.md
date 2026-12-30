@@ -22,7 +22,7 @@ run, leave out `--out`: it writes into `OT_SCREENSHOT_DIR`): it builds `otd` and
 worktree, drives a seeded sandbox with no real agent and writes window-only PNGs. The scenarios and
 how to add one: [docs/verify-app.md](../docs/verify-app.md).
 
-`cargo check -p ot-app` needs nothing extra on macOS and Windows. On Linux install the Dioxus desktop
+Building `ot-app` needs nothing extra on macOS and Windows. On Linux install the Dioxus desktop
 system packages first (the Linux CI job does the same):
 
 ```bash

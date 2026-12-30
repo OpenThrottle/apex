@@ -8,8 +8,8 @@ description: >-
   traceability. Not for executing a plan (ot-loop-apex).
 metadata:
   author: openthrottle
-  last-reviewed: '2026-12-07'
-  version: '1.4.0'
+  last-reviewed: '2026-12-29'
+  version: '1.5.0'
 ---
 
 # OpenThrottle plans and MCP traceability
@@ -42,7 +42,8 @@ worth knowing, because setting it looks like it should.
 gives the id; pass it as `projectId` to `create_plan`, or use `add_plan_to_project` for an existing
 plan. No match means ask before creating one (`create_project`, admin toolset) — names are not unique.
 
-`author` / `assignee` come from `GITHUB_USER` when set — why they are already right unprompted.
+Leave `author` out: it comes from `GITHUB_USER`, else from the newest plan. The tools that read a
+plan also take the short id people and branch names use (`01a2b7d4`); the ones that write need the whole one.
 
 ## Task sortOrder (execution order)
 
@@ -55,6 +56,18 @@ injection and every list tool sort by `sortOrder ASC, createdAt ASC`.
   between two tasks without renumbering.
 - **Renumber:** `reorder_plan_tasks` assigns `1000, 2000, …` in the task-id order you give.
 - Schema: [`databases/openthrottle/README.md`](https://github.com/openthrottle/monorepo/blob/main/databases/openthrottle/README.md) § Task sort_order.
+
+## Tasks a loop can do
+
+A loop runs a plan's tasks one by one with nobody there: it can read, edit, build, test and write a
+draft. It cannot commit, push, open, merge or approve a pull request, publish a release, post anything,
+sign in, buy, measure something that only exists after a merge, or ask a person to decide. One such task
+blocks the run and every task after it. So before you create the tasks:
+
+- Settle a decision now, by asking the user, or write the default into the task and say it is one.
+- Turn a step only a person can take into its preparation ("write the release notes draft"), and put the
+  step itself in the plan's description under `## For you, after the loop`, never as a task.
+- Do not write "open the PR" or "wait for CI" as a task: the runner opens the PR after the last one.
 
 ## Task requirements
 
