@@ -73,7 +73,7 @@ fn row_id(view: &AppView, name: &str) -> anyhow::Result<String> {
         .ok_or_else(|| anyhow::anyhow!("no schedule {name}"))
 }
 
-async fn open_list(controller: &Controller, frames: &Frames) -> anyhow::Result<AppView> {
+async fn open_list(controller: &Controller, frames: &Frames) -> anyhow::Result<Box<AppView>> {
     controller.intent(Intent::OpenTab {
         tab: Tab::Scheduled,
     });
@@ -266,7 +266,10 @@ async fn the_list_beside_a_detail_is_live_even_when_the_detail_opened_first() ->
     let daemon = quick();
     // One session learns an id; a fresh one opens that schedule without ever showing the list.
     let (first, first_frames) = start(&daemon);
-    let id = row_id(&open_list(&first, &first_frames).await?, "Dependency check")?;
+    let id = row_id(
+        &*open_list(&first, &first_frames).await?,
+        "Dependency check",
+    )?;
     let (controller, frames) = start(&daemon);
     controller.intent(Intent::OpenSchedule {
         schedule_id: id.clone(),
@@ -397,7 +400,7 @@ async fn open_editor(
     controller: &Controller,
     frames: &Frames,
     schedule_id: Option<String>,
-) -> anyhow::Result<AppView> {
+) -> anyhow::Result<Box<AppView>> {
     controller.intent(Intent::OpenScheduleEditor { schedule_id });
     frames
         .until("the editor, ready", |v| {

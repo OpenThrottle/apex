@@ -55,6 +55,7 @@ fn saved(text: &str, attachment: Option<Attachment>) -> ComposerDraft {
                 markup: None,
             })
             .collect(),
+        worktree: None,
     }
 }
 
@@ -68,6 +69,7 @@ fn saves(effects: &[Effect]) -> Vec<(ComposerDraftTarget, &str, usize)> {
                 target,
                 text,
                 items,
+                ..
             } => Some((*target, text.as_str(), items.len())),
             _ => None,
         })
@@ -202,6 +204,7 @@ fn a_page_chip_is_saved_and_restored() {
                 context: Some(page.clone()),
                 markup: None,
             }],
+            worktree: None,
         }),
     );
     assert_eq!(screen.view(false).context_chips[0].title, "here");
@@ -219,6 +222,7 @@ fn a_failed_save_is_tried_again_with_the_next_departure_and_not_in_a_loop() {
         target: NEW,
         text: "a".to_owned(),
         items: Vec::new(),
+        worktree: None,
     });
     assert_eq!(screen.sync_drafts(false), []);
     assert_eq!(saves(&screen.sync_drafts(true)), [(NEW, "a", 0)]);

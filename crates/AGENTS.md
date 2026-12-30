@@ -250,6 +250,15 @@ top-level `tests/*.rs` file: each of those is its own test binary (`cargo xtask 
   captures the browser and devices features save by themselves (`captures.retentionDays`, forever by default), which are only
   `chats/<chat id>/recordings/recording-*.gif`. A new feature that writes such files adds them there. A deleted capture is
   kept in `removed_captures`, so `chat.removedCaptures` lets a thread say why its link is gone.
+  What settling does in the thread's checkouts (`settle_actions.rs`, plan 01a2bf50) hangs off the store, not
+  off a caller: every write that takes a chat from active to settled sets `chats.settle_due_at`, so a new way
+  to settle must go through `settle_in` or set it too (an import, which creates settled chats, must not).
+  `Store::due_settles` lists them once no turn is in flight; the loop then stops the thread's `stopOnSettle`
+  terminals and `claim_settle` queues one `settle_script` job per `runOnSettle` action and managed worktree, on
+  a worker of its own. The job checks everything again under the repository lock, marks itself `started`, and a
+  job claimed again with that mark is reported, never run again. Whatever removes a worktree must ask
+  `Store::settle_script_open`, again once it holds that lock. A failure is a `HostNoticeKind::SettleScript`
+  notice, held until its terminal is dismissed.
 
 **Clients** (`api ← client ← app-core ← ui`):
 
@@ -384,6 +393,24 @@ top-level `tests/*.rs` file: each of those is its own test binary (`cargo xtask 
   checked again. `browser_config` (plan 01a2631d) reads the sites of `.openthrottle/browser.json`; `ot_loop::loop_browser_sites` says which of them a loop run may open (the approved
   list, narrowed by a non-empty `browser.allowedSites`), and `browser.sites` / `.approveSites` / `.revokeSites`
   (local clients only) serve and approve it. Not a strict leaf: it uses `domain` for `normalize_site`.
+  `project_config` (plan 01a2bf50; for users: [docs/project-config.md](../docs/project-config.md)) reads
+  `.openthrottle/project.json` from the primary checkout into
+  `domain::ProjectConfig`: a bad value or an unknown key is a warning and costs only itself, and `action_hash` is what
+  an approval of a shared action is keyed on. `service/shared_actions` serves the file's actions after the user's
+  own in `actions.list`, reading the file on every list and run: ids are derived (`ProjectActionId::shared`), the
+  user's approval, hiding and shortcut are in `shared_action_states`, and an unapproved or changed one is refused
+  (`Conflict::SharedActionNotApproved`). Whatever starts an action goes through `runnable_action`, which makes that
+  check, and runs what it returns. `actions.run` also starts `service/preview_probe`'s wait for the action's
+  `previewUrl`; a settling thread's run calls `start_terminal` directly, so it opens nothing. The file's `worktree` values come after the user's settings and before the
+  built-in default: whatever creates a worktree (`chat`, so schedules too, and `loop`) passes
+  `read_worktree_defaults(primary)` to `Store::resolve_worktree_settings`, and an unusable file gives nothing.
+  `domain::ThreadModeDefaults::resolve` is the same rule for `chat.defaultThreadMode`, served by
+  `chat.threadModeDefaults`; the composer applies it (`app-core` `composer/thread_mode.rs`) until the user touches the
+  worktree picker, and that choice is saved with the draft (`ComposerDraft::worktree`). The file's `icon` is read by
+  `git::project_icon` (cached by path, size and modification time) and served by `service/project_icons` as the
+  avatar of a project with exactly one repository and no upload; its `avatar_version` has the top bit set and follows
+  from the image, so it can come back after another one. All four parsers read keys through `ConfigObject::get`, never a raw
+  map: `schema_tests` records those reads and compares them with `schemas/*.schema.json`.
 - `textgen`: background text generation (plan 01a23a7f): `TextGen::generate(kind, context)` for a chat title,
   a branch slug, a commit message or a pull request's title and body, from whichever `Generator` settings
   chose. It fails soft: no generator, an error, a timeout or an unusable answer is `None`, and the caller

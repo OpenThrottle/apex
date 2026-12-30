@@ -10,7 +10,7 @@ use ot_app_core::{
 };
 use ot_app_core::{Intent, Tone};
 
-use crate::common::{ActionButton, Banner, Icon, send};
+use crate::common::{ActionButton, Banner, Checkbox, Icon, send};
 
 const ICON_UP: &str = "M6 15l6-6 6 6";
 const ICON_DOWN: &str = "M6 9l6 6 6-6";
@@ -182,6 +182,9 @@ fn ActionRow(
                     }
                 }
                 span { class: "row-sub cmd", "{row.command}" }
+                for line in row.options.iter() {
+                    span { key: "{line}", class: "row-sub", "{line}" }
+                }
             }
             div { class: "row-controls",
                 button {
@@ -227,13 +230,19 @@ fn ActionForm(
         repository_id.clone(),
         repository_id,
     );
+    let (run_repo, stop_repo, url_repo, open_repo) = (
+        save_repo.clone(),
+        save_repo.clone(),
+        save_repo.clone(),
+        save_repo.clone(),
+    );
     rsx! {
         section { class: "pg-card-body form",
             h4 { class: "h2", "{form.title}" }
             label { class: "form-field",
                 span { class: "field-label", "{labels.name}" }
                 input {
-                    class: "input",
+                    class: "field",
                     // Uncontrolled: the view lags typing by a frame, and re-setting the value would move the caret.
                     initial_value: "{form.name}",
                     placeholder: "{labels.name_placeholder}",
@@ -247,7 +256,7 @@ fn ActionForm(
             label { class: "form-field",
                 span { class: "field-label", "{labels.command}" }
                 textarea {
-                    class: "input code area",
+                    class: "field code area",
                     rows: "3",
                     spellcheck: false,
                     initial_value: "{form.command}",
@@ -264,7 +273,7 @@ fn ActionForm(
                 span { class: "field-label", "{labels.shortcut}" }
                 div { class: "colour-row",
                     input {
-                        class: "input shortcut",
+                        class: "field shortcut",
                         initial_value: "{form.shortcut}",
                         placeholder: "{labels.shortcut_placeholder}",
                         spellcheck: false,
@@ -279,6 +288,46 @@ fn ActionForm(
                 } else {
                     span { class: "caption", "{labels.shortcut_hint}" }
                 }
+            }
+            div { class: "form-field",
+                Checkbox {
+                    label: labels.run_on_settle.clone(),
+                    checked: form.run_on_settle,
+                    enabled: true,
+                    onchange: move |on| actions(&run_repo, ActionsInput::SetRunOnSettle { on }),
+                }
+                span { class: "caption", "{labels.run_on_settle_hint}" }
+            }
+            div { class: "form-field",
+                Checkbox {
+                    label: labels.stop_on_settle.clone(),
+                    checked: form.stop_on_settle,
+                    enabled: true,
+                    onchange: move |on| actions(&stop_repo, ActionsInput::SetStopOnSettle { on }),
+                }
+                span { class: "caption", "{labels.stop_on_settle_hint}" }
+            }
+            label { class: "form-field",
+                span { class: "field-label", "{labels.preview_url}" }
+                input {
+                    class: "field preview-url",
+                    initial_value: "{form.preview_url}",
+                    placeholder: "{labels.preview_url_placeholder}",
+                    spellcheck: false,
+                    oninput: move |e| actions(&url_repo, ActionsInput::SetPreviewUrl { text: e.value() }),
+                }
+                if let Some(error) = &form.preview_url_error {
+                    span { class: "caption error", "{error}" }
+                } else {
+                    span { class: "caption", "{labels.preview_url_hint}" }
+                }
+            }
+            Checkbox {
+                label: labels.open_preview.clone(),
+                checked: form.open_preview,
+                enabled: form.can_open_preview,
+                reason: form.open_preview_disabled_reason.clone(),
+                onchange: move |on| actions(&open_repo, ActionsInput::SetOpenPreview { on }),
             }
             if let Some(error) = &form.error {
                 Banner { text: error.clone(), tone: Tone::Danger }

@@ -1,6 +1,6 @@
 //! The sites a repository's loop runs may open in the signed-in browser:
 //! `<primary checkout>/.openthrottle/browser.json`, `{ "sites": ["claude.ai"] }`. `sites` is the
-//! only key. An entry allows the host and its subdomains, as one of `browser.allowedSites` does,
+//! only key, besides a `$schema` for editors, which is ignored. An entry allows the host and its subdomains, as one of `browser.allowedSites` does,
 //! and is normalized the same way ([`normalize_site`]).
 //!
 //! The file widens what an agent may reach, so it is read like the other committed config files:
@@ -14,6 +14,7 @@ use std::path::Path;
 use ot_domain::normalize_site;
 use serde_json::Value;
 
+use crate::config_object::{ConfigObject, SCHEMA_KEY};
 use crate::custom_worktree::read_checkout_file;
 
 /// The config file, relative to the repository's primary checkout.
@@ -24,7 +25,7 @@ pub const CONFIG_PATH: &str = ".openthrottle/browser.json";
 ///
 /// # Errors
 /// A readable reason when the file is unreadable, too big, not UTF-8, not JSON, not an object, has
-/// a key other than `sites`, or `sites` is not an array of host names.
+/// a key other than `sites` and `$schema`, or `sites` is not an array of host names.
 pub fn read_sites(primary: &Path) -> Result<Vec<String>, String> {
     match read_checkout_file(primary, CONFIG_PATH)? {
         Some(text) => parse(&text),
@@ -39,10 +40,9 @@ pub fn read_sites(primary: &Path) -> Result<Vec<String>, String> {
 pub fn parse(text: &str) -> Result<Vec<String>, String> {
     let value: Value = serde_json::from_str(text)
         .map_err(|err| format!("{CONFIG_PATH} is not valid JSON: {err}"))?;
-    let object = value
-        .as_object()
+    let object = ConfigObject::new(&value, "")
         .ok_or_else(|| format!("{CONFIG_PATH} must be a JSON object"))?;
-    if let Some(key) = object.keys().find(|key| *key != "sites") {
+    if let Some(key) = object.unknown_keys(&[SCHEMA_KEY, "sites"]).next() {
         return Err(format!(
             "{CONFIG_PATH}: unknown key {key:?} (the only key is \"sites\")"
         ));

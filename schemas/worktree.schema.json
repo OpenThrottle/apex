@@ -1,0 +1,61 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://raw.githubusercontent.com/OpenThrottle/apex/main/schemas/worktree.schema.json",
+  "title": "OpenThrottle worktree commands",
+  "description": "How a repository's worktrees are made usable and cleaned up: .openthrottle/worktree.json. OpenThrottle runs a command only after the user has approved its exact text. Every key is optional and other keys are ignored.",
+  "type": "object",
+  "properties": {
+    "$schema": {
+      "description": "The address of this schema, so that an editor completes and checks the file. OpenThrottle ignores it.",
+      "type": "string"
+    },
+    "create": {
+      "description": "A shell command that makes a worktree in place of `git worktree add`, run in the primary checkout. It is told OT_REPO_PATH, OT_WORKTREE_PATH, OT_BRANCH and OT_BASE_REF.",
+      "type": "string",
+      "minLength": 1,
+      "pattern": "\\S"
+    },
+    "remove": {
+      "description": "A shell command that removes a worktree in place of `git worktree remove`, run in the primary checkout. It is told OT_REPO_PATH, OT_WORKTREE_PATH and OT_BRANCH.",
+      "type": "string",
+      "minLength": 1,
+      "pattern": "\\S"
+    },
+    "setup": {
+      "description": "What makes a new worktree usable. It also runs when a worktree is reused.",
+      "type": "object",
+      "properties": {
+        "commands": {
+          "description": "Shell commands, run in order in the worktree; the first failure stops the list. Each must be safe to repeat.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "timeoutMinutes": {
+          "description": "How many minutes each command of the list may run. Default: 10.",
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "teardown": {
+      "description": "What cleans up before a worktree is removed.",
+      "type": "object",
+      "properties": {
+        "commands": {
+          "description": "Shell commands, run in order in the worktree; the first failure stops the list and keeps the worktree.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "timeoutMinutes": {
+          "description": "How many minutes each command of the list may run. Default: 10.",
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    }
+  }
+}

@@ -3,7 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::domain::UnixMillis;
+use crate::domain::{ChatId, UnixMillis};
 
 /// How much the machine is short of memory.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -89,7 +89,7 @@ pub struct HostStats {
     pub gates: u32,
 }
 
-/// What a host health notice is about, the worst first.
+/// What a notice is about, the worst first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum HostNoticeKind {
@@ -99,6 +99,9 @@ pub enum HostNoticeKind {
     Disk,
     /// The load has stayed far above the core count.
     Load,
+    /// An action that runs when a thread settles failed, ran too long or was cut off. Unlike the
+    /// others it can hold several times at once, one per failed action.
+    SettleScript,
 }
 
 /// The agent run a memory notice offers to stop: the one using the most memory.
@@ -112,7 +115,7 @@ pub struct HostNoticeRun {
     pub memory_bytes: u64,
 }
 
-/// One host health notice that holds now (`host.subscribeNotices`).
+/// One notice that holds now: the machine's health, or a failed settle script (`host.subscribeNotices`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HostNotice {
@@ -125,4 +128,7 @@ pub struct HostNotice {
     /// Memory notices only, when a run can be stopped.
     #[serde(default)]
     pub run: Option<HostNoticeRun>,
+    /// Settle script notices only: the thread that settled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat_id: Option<ChatId>,
 }

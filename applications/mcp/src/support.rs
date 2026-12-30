@@ -120,6 +120,8 @@ fn conflict_message(conflict: Conflict) -> String {
         | Conflict::ActionCapReached { .. }
         | Conflict::ActionNameTaken { .. }
         | Conflict::ActionShortcutTaken { .. }
+        | Conflict::ActionIsShared
+        | Conflict::SharedActionNotApproved { .. }
         | Conflict::ProjectFolderCapReached { .. }
         | Conflict::ProjectRepositoryCapReached { .. }
         | Conflict::FolderCoveredByRoot { .. }

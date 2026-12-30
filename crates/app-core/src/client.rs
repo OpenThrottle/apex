@@ -25,8 +25,8 @@ use ot_client::domain::{
     ProjectActionPatch, ProjectFolder, ProjectFolderId, PublishedRepository, RemoteOwner,
     RemoteRepository, RepositoryPullRequest, ResolvedSetting, ScopedSetting, SearchSource,
     SettingInspection, SettingKey, SettingsScope, SkillName, SkillScope, SkillVisibility,
-    TaskReviewComment, TaskReviewCommentId, TaskReviewRound, UnixMillis, WorkspaceImport,
-    WorktreeCommandKind, WorktreeCommands, WorktreeSettingsPatch,
+    TaskReviewComment, TaskReviewCommentId, TaskReviewRound, ThreadModeDefaults, UnixMillis,
+    WorkspaceImport, WorktreeCommandKind, WorktreeCommands, WorktreeSettingsPatch,
 };
 use ot_client::domain::{
     AgentClient, AgentClientId, AgentStatus, AgentTier, Attachment, AttachmentId, AvatarMime,
@@ -464,6 +464,13 @@ pub enum BrowserTabCall {
         chat_id: ChatId,
         url: String,
     },
+    /// Select the tab that shows `url` already ([`crate::browser_pane::tab_showing`]), or open it.
+    /// `reload` is handed back with a tab found.
+    Reveal {
+        chat_id: ChatId,
+        url: String,
+        reload: bool,
+    },
     Close {
         tab_id: ot_client::domain::BrowserTabId,
     },
@@ -536,6 +543,11 @@ pub enum BrowserTabAnswer {
     Tabs(ot_client::BrowserTabs),
     /// The tab `Open` made.
     Opened(ot_client::BrowserTab),
+    /// The thread's tabs with the one `Reveal` found selected.
+    Revealed {
+        tabs: ot_client::BrowserTabs,
+        reload: bool,
+    },
     /// What `Find` found, for that tab and query.
     Found {
         tab_id: ot_client::domain::BrowserTabId,
@@ -1985,6 +1997,11 @@ pub trait AppClient: Send + Sync + 'static {
         draft: String,
         worktree: Option<NewWorktree>,
     ) -> impl Future<Output = Fallible<Option<PreparedWorktreeId>>> + Send;
+    /// Where new threads start, by setting and by each repository's `project.json`
+    /// (`chat.threadModeDefaults`).
+    fn chat_thread_mode_defaults(
+        &self,
+    ) -> impl Future<Output = Fallible<ThreadModeDefaults>> + Send;
     /// Each registered agent CLI: installed, version, login and the account a run would bill
     /// (`agents.list`; the daemon caches it for about a minute).
     fn agents_list(&self) -> impl Future<Output = Fallible<Vec<AgentStatus>>> + Send;
@@ -2407,6 +2424,7 @@ pub trait AppClient: Send + Sync + 'static {
         target: ComposerDraftTarget,
         text: String,
         items: Vec<ComposerDraftItem>,
+        worktree: Option<Vec<RepositoryId>>,
     ) -> impl Future<Output = Fallible<()>> + Send;
     /// The HTML kept as visual `id` (`visual.get`): a `show_visual` call's HTML with its local
     /// images inlined.
@@ -2731,7 +2749,41 @@ pub trait AppClient: Send + Sync + 'static {
         &self,
         action_id: ProjectActionId,
         checkout_id: CheckoutId,
+        chat_id: Option<ChatId>,
     ) -> impl Future<Output = Fallible<TerminalSummary>> + Send;
+    /// A repository's `.openthrottle/project.json` as it reads now (`projectConfig.get`).
+    fn project_config(
+        &self,
+        repository_id: RepositoryId,
+    ) -> impl Future<Output = Fallible<ot_client::domain::ProjectConfig>> + Send;
+    /// Approve the shared action that hashes to `hash` (`actions.approveShared`). It and the next
+    /// three answer the repository's list.
+    fn actions_approve_shared(
+        &self,
+        repository_id: RepositoryId,
+        name: String,
+        hash: String,
+    ) -> impl Future<Output = Fallible<Vec<ProjectAction>>> + Send;
+    /// Withdraw a shared action's approval (`actions.revokeShared`).
+    fn actions_revoke_shared(
+        &self,
+        repository_id: RepositoryId,
+        name: String,
+    ) -> impl Future<Output = Fallible<Vec<ProjectAction>>> + Send;
+    /// Hide or show a shared action (`actions.setSharedHidden`).
+    fn actions_set_shared_hidden(
+        &self,
+        repository_id: RepositoryId,
+        name: String,
+        hidden: bool,
+    ) -> impl Future<Output = Fallible<Vec<ProjectAction>>> + Send;
+    /// Give a shared action a personal shortcut, or none (`actions.setSharedShortcut`).
+    fn actions_set_shared_shortcut(
+        &self,
+        repository_id: RepositoryId,
+        name: String,
+        shortcut: Option<ot_client::domain::ActionShortcut>,
+    ) -> impl Future<Output = Fallible<Vec<ProjectAction>>> + Send;
     /// Open the login shell in a new terminal, in the checkout's folder or the home folder.
     fn terminals_open(
         &self,
@@ -4515,6 +4567,23 @@ impl AppClient for ot_client::Client {
                     .await
                     .map(BrowserTabAnswer::Opened)
             }
+            BrowserTabCall::Reveal {
+                chat_id,
+                url,
+                reload,
+            } => {
+                let listed = OtApiClient::browser_tabs_list(self, chat_id)
+                    .await
+                    .map_err(failure)?;
+                match crate::browser_pane::tab_showing(&listed.tabs, &url) {
+                    Some(tab_id) => OtApiClient::browser_tabs_select(self, tab_id)
+                        .await
+                        .map(|tabs| BrowserTabAnswer::Revealed { tabs, reload }),
+                    None => OtApiClient::browser_tabs_open(self, chat_id, url)
+                        .await
+                        .map(BrowserTabAnswer::Opened),
+                }
+            }
             BrowserTabCall::Close { tab_id } => OtApiClient::browser_tabs_close(self, tab_id)
                 .await
                 .map(BrowserTabAnswer::Tabs),
@@ -5776,6 +5845,12 @@ impl AppClient for ot_client::Client {
             .map_err(failure)
     }
 
+    async fn chat_thread_mode_defaults(&self) -> Fallible<ThreadModeDefaults> {
+        OtApiClient::chat_thread_mode_defaults(self)
+            .await
+            .map_err(failure)
+    }
+
     async fn agents_list(&self) -> Fallible<Vec<AgentStatus>> {
         OtApiClient::agents_list(self).await.map_err(failure)
     }
@@ -6403,8 +6478,9 @@ impl AppClient for ot_client::Client {
         target: ComposerDraftTarget,
         text: String,
         items: Vec<ComposerDraftItem>,
+        worktree: Option<Vec<RepositoryId>>,
     ) -> Fallible<()> {
-        OtApiClient::composer_draft_save(self, target, text, items)
+        OtApiClient::composer_draft_save(self, target, text, items, worktree)
             .await
             .map_err(failure)
     }
@@ -6967,8 +7043,61 @@ impl AppClient for ot_client::Client {
         &self,
         action_id: ProjectActionId,
         checkout_id: CheckoutId,
+        chat_id: Option<ChatId>,
     ) -> Fallible<TerminalSummary> {
-        OtApiClient::actions_run(self, action_id, checkout_id)
+        OtApiClient::actions_run(self, action_id, checkout_id, chat_id)
+            .await
+            .map_err(failure)
+    }
+
+    async fn project_config(
+        &self,
+        repository_id: RepositoryId,
+    ) -> Fallible<ot_client::domain::ProjectConfig> {
+        OtApiClient::project_config_get(self, repository_id)
+            .await
+            .map_err(failure)
+    }
+
+    async fn actions_approve_shared(
+        &self,
+        repository_id: RepositoryId,
+        name: String,
+        hash: String,
+    ) -> Fallible<Vec<ProjectAction>> {
+        OtApiClient::actions_approve_shared(self, repository_id, name, hash)
+            .await
+            .map_err(failure)
+    }
+
+    async fn actions_revoke_shared(
+        &self,
+        repository_id: RepositoryId,
+        name: String,
+    ) -> Fallible<Vec<ProjectAction>> {
+        OtApiClient::actions_revoke_shared(self, repository_id, name)
+            .await
+            .map_err(failure)
+    }
+
+    async fn actions_set_shared_hidden(
+        &self,
+        repository_id: RepositoryId,
+        name: String,
+        hidden: bool,
+    ) -> Fallible<Vec<ProjectAction>> {
+        OtApiClient::actions_set_shared_hidden(self, repository_id, name, hidden)
+            .await
+            .map_err(failure)
+    }
+
+    async fn actions_set_shared_shortcut(
+        &self,
+        repository_id: RepositoryId,
+        name: String,
+        shortcut: Option<ot_client::domain::ActionShortcut>,
+    ) -> Fallible<Vec<ProjectAction>> {
+        OtApiClient::actions_set_shared_shortcut(self, repository_id, name, shortcut)
             .await
             .map_err(failure)
     }

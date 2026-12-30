@@ -1,0 +1,9 @@
+{
+  "$schema": "https://raw.githubusercontent.com/OpenThrottle/apex/main/schemas/project.schema.json",
+  "actions": [
+    { "name": "Branch gate", "command": "cargo xtask ci --base origin/main" },
+    { "name": "Dev app", "command": "cargo xtask dev-app" },
+    { "name": "Sync skills", "command": "bash skills/ot-skill-sync/scripts/sync.sh" },
+    { "name": "Sweep old build files", "command": "cargo xtask sweep" }
+  ]
+}

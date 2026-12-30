@@ -6,28 +6,29 @@ use jsonrpsee::PendingSubscriptionSink;
 use jsonrpsee::core::{SubscriptionResult, async_trait};
 use ot_api::OpenCommandQuestion;
 use ot_api::domain::{
-    AccessDefaults, Activity, AddedFolder, AgentClient, AgentClientId, AgentDefaults, AgentModels,
-    AgentSessionEnd, AgentStatus, AgentTier, AgentUpdateResult, AgentsOff, ArtifactId,
-    ArtifactKind, Attachment, AttachmentId, BrowserProfileId, BrowserSites, BrowserTabId, ChainId,
-    ChainSettings, Chat, ChatAccess, ChatAgentEvent, ChatBulkAction, ChatBulkFailure,
-    ChatBulkResult, ChatChild, ChatCounts, ChatGoal, ChatGroup, ChatGroupId, ChatId, ChatIssueLink,
-    ChatListItem, ChatListView, ChatRule, ChatRuleId, ChatSettledBy, ChatSort, ChatState,
-    ChatSubject, ChatTurn, ChatTurnId, Checkout, CheckoutId, CheckoutKind, CloneEvent, CloneStart,
-    CloneStatus, ContextCreator, ContextItem, ContextItemId, ContextItemPatch, ContextOverrideMode,
-    CreatedRepository, DEFAULT_GOAL_TURNS, Destination, Device, DeviceId, DeviceScope,
-    DeviceScopes, DiscoveryReport, DraftReviewComment, DraftReviewCommentId, DriverCapabilities,
-    FiledFeedback, ForgeKind, GoalAction, HideReason, IdQuery, Issue, IssueComment, IssueCounts,
-    IssueFilter, IssueLabel, IssueMilestone, IssuePriority, IssueStateReason, IssueSummary,
-    IssueTrackerKind, IssueTransition, IssueType, IssueUser, JiraProject, JobId, LastActivity,
-    LinearTeam, LinkedWork, Loop, LoopCommands, LoopCommandsSetting, LoopId, LoopListKind,
-    LoopOverrides, MAX_GOAL_TURNS, MAX_TURN_ATTACHMENTS, McpField, McpScope, McpToolsets,
-    McpTransport, MergeMethod, MessageKind, MessageStatus, NewArtifact, NewChat, NewChatTurn,
-    NewCheckout, NewContextItem, NewDraftReviewComment, NewFeedback, NewIssue, NewNote, NewPlan,
-    NewProject, NewProjectAction, NewProjectRemote, NewRepository, NewSchedule, NewTask, Note,
-    NoteId, NotePatch, OutputChunk, PermissionAnswer, PermissionChoice, PermissionRequest,
-    PermissionResolvedBy, Plan, PlanDraft, PlanId, PlanIssueLink, PlanMessage, PlanPatch, PlanRun,
-    PlanSort, PlanTag, ProjectAction, ProjectActionId, ProjectActionPatch, ProjectFolder,
-    ProjectFolderId, ProjectFolderKind, ProjectId, ProjectPatch, PublishedRepository,
+    AccessDefaults, ActionShortcut, Activity, AddedFolder, AgentClient, AgentClientId,
+    AgentDefaults, AgentModels, AgentSessionEnd, AgentStatus, AgentTier, AgentUpdateResult,
+    AgentsOff, ArtifactId, ArtifactKind, Attachment, AttachmentId, BrowserProfileId, BrowserSites,
+    BrowserTabId, ChainId, ChainSettings, Chat, ChatAccess, ChatAgentEvent, ChatBulkAction,
+    ChatBulkFailure, ChatBulkResult, ChatChild, ChatCounts, ChatGoal, ChatGroup, ChatGroupId,
+    ChatId, ChatIssueLink, ChatListItem, ChatListView, ChatRule, ChatRuleId, ChatSettledBy,
+    ChatSort, ChatState, ChatSubject, ChatTurn, ChatTurnId, Checkout, CheckoutId, CheckoutKind,
+    CloneEvent, CloneStart, CloneStatus, ContextCreator, ContextItem, ContextItemId,
+    ContextItemPatch, ContextOverrideMode, CreatedRepository, DEFAULT_GOAL_TURNS, Destination,
+    Device, DeviceId, DeviceScope, DeviceScopes, DiscoveryReport, DraftReviewComment,
+    DraftReviewCommentId, DriverCapabilities, FiledFeedback, ForgeKind, GoalAction, HideReason,
+    IdQuery, Issue, IssueComment, IssueCounts, IssueFilter, IssueLabel, IssueMilestone,
+    IssuePriority, IssueStateReason, IssueSummary, IssueTrackerKind, IssueTransition, IssueType,
+    IssueUser, JiraProject, JobId, LastActivity, LinearTeam, LinkedWork, Loop, LoopCommands,
+    LoopCommandsSetting, LoopId, LoopListKind, LoopOverrides, MAX_GOAL_TURNS, MAX_TURN_ATTACHMENTS,
+    McpField, McpScope, McpToolsets, McpTransport, MergeMethod, MessageKind, MessageStatus,
+    NewArtifact, NewChat, NewChatTurn, NewCheckout, NewContextItem, NewDraftReviewComment,
+    NewFeedback, NewIssue, NewNote, NewPlan, NewProject, NewProjectAction, NewProjectRemote,
+    NewRepository, NewSchedule, NewTask, Note, NoteId, NotePatch, OutputChunk, PermissionAnswer,
+    PermissionChoice, PermissionRequest, PermissionResolvedBy, Plan, PlanDraft, PlanId,
+    PlanIssueLink, PlanMessage, PlanPatch, PlanRun, PlanSort, PlanTag, ProjectAction,
+    ProjectActionId, ProjectActionPatch, ProjectConfig, ProjectFolder, ProjectFolderId,
+    ProjectFolderKind, ProjectId, ProjectPatch, ProjectWorktreeDefaults, PublishedRepository,
     PullRequestCapabilities, PullRequestDetail, PullRequestFilter, PullRequestSearch,
     PullRequestSort, PullRequestSortOrder, PullRequestStack, PullRequestViewId, PullRequestWrite,
     QuestionAnswers, QuestionAttachments, RemoteOwner, RemoteRepository, Repository, RepositoryId,
@@ -38,10 +39,10 @@ use ot_api::domain::{
     ScopedSetting, SearchResults, SearchSource, SessionId, SettingInspection, SettingKey,
     SettingsScope, SkillCallEntry, SkillCallPath, SkillName, SkillScope, SkillUsageFilter,
     SkillUsageWindow, SkillVisibility, StackActionResult, Task, TaskDraft, TaskId,
-    TaskOutcomeSummary, TaskPatch, TurnEdit, TurnStatus, UnixMillis, UsageRange, ViewedFile,
-    WhenBusy, WorkArtifact, WorkSession, WorkStatus, WorkspaceImport, WorktreeCommandKind,
-    WorktreeCommands, WorktreeRequest, WorktreeSettingsPatch, activity_window, derive_title,
-    describe_in_zone, prompt_length_refusal,
+    TaskOutcomeSummary, TaskPatch, ThreadModeDefaults, TurnEdit, TurnStatus, UnixMillis,
+    UsageRange, ViewedFile, WhenBusy, WorkArtifact, WorkSession, WorkStatus, WorkspaceImport,
+    WorktreeCommandKind, WorktreeCommands, WorktreeRequest, WorktreeSettingsPatch, activity_window,
+    derive_title, describe_in_zone, prompt_length_refusal,
 };
 use ot_api::domain::{
     AnsweredBy, CommandQuestion, ResolvedWorktreeSettings, WebhookConfig, WebhookDelivery,
@@ -455,9 +456,13 @@ impl Service {
             .await
             .map_err(store_error)?;
         self.ensure_settings_scope(scope).await?;
+        let file = match scope {
+            SettingsScope::Repository(id) => self.read_project_config(id).await?.worktree,
+            SettingsScope::Global | SettingsScope::Project(_) => ProjectWorktreeDefaults::default(),
+        };
         let resolved = self
             .store
-            .resolve_worktree_settings_at(scope, &defaults)
+            .resolve_worktree_settings_at(scope, file, &defaults)
             .await
             .map_err(store_error)?;
         let repositories_location = self
@@ -825,7 +830,12 @@ impl Service {
         let first = checked.remove(0);
         let settings = self
             .store
-            .resolve_worktree_settings(Some(first.repository_id), &self.worktree_defaults())
+            // The branch's name is taken from these, which the project file never gives.
+            .resolve_worktree_settings(
+                Some(first.repository_id),
+                ProjectWorktreeDefaults::default(),
+                &self.worktree_defaults(),
+            )
             .await
             .map_err(store_error)?;
         Ok(PendingWorktree {
@@ -3859,37 +3869,52 @@ impl OtApiServer for Service {
     }
 
     async fn project_create(&self, project: NewProject) -> RpcResult<ProjectSummary> {
-        self.store
+        let summary = self
+            .store
             .create_project(project)
             .await
-            .map_err(store_error)
+            .map_err(store_error)?;
+        self.with_icon(summary).await
     }
 
     async fn project_get(&self, id: ProjectId) -> RpcResult<Option<ProjectSummary>> {
-        self.store.get_project(id).await.map_err(store_error)
+        match self.store.get_project(id).await.map_err(store_error)? {
+            Some(summary) => self.with_icon(summary).await.map(Some),
+            None => Ok(None),
+        }
     }
 
     async fn project_list(&self, include_archived: Option<bool>) -> RpcResult<Vec<ProjectSummary>> {
-        self.store
+        let summaries = self
+            .store
             .list_projects(include_archived.unwrap_or(false))
             .await
-            .map_err(store_error)
+            .map_err(store_error)?;
+        self.with_icons(summaries).await
     }
 
     async fn project_pin(&self, id: ProjectId) -> RpcResult<ProjectSummary> {
-        self.store.pin_project(id).await.map_err(store_error)
+        let summary = self.store.pin_project(id).await.map_err(store_error)?;
+        self.with_icon(summary).await
     }
 
     async fn project_unpin(&self, id: ProjectId) -> RpcResult<ProjectSummary> {
-        self.store.unpin_project(id).await.map_err(store_error)
+        let summary = self.store.unpin_project(id).await.map_err(store_error)?;
+        self.with_icon(summary).await
     }
 
     async fn project_archive(&self, id: ProjectId) -> RpcResult<ProjectSummary> {
-        self.store.archive_project(id).await.map_err(store_error)
+        let summary = self.store.archive_project(id).await.map_err(store_error)?;
+        self.with_icon(summary).await
     }
 
     async fn project_unarchive(&self, id: ProjectId) -> RpcResult<ProjectSummary> {
-        self.store.unarchive_project(id).await.map_err(store_error)
+        let summary = self
+            .store
+            .unarchive_project(id)
+            .await
+            .map_err(store_error)?;
+        self.with_icon(summary).await
     }
 
     async fn project_update(
@@ -3897,10 +3922,12 @@ impl OtApiServer for Service {
         id: ProjectId,
         patch: ProjectPatch,
     ) -> RpcResult<ProjectSummary> {
-        self.store
+        let summary = self
+            .store
             .update_project(id, patch)
             .await
-            .map_err(store_error)
+            .map_err(store_error)?;
+        self.with_icon(summary).await
     }
 
     async fn project_delete(&self, id: ProjectId) -> RpcResult<()> {
@@ -3914,10 +3941,12 @@ impl OtApiServer for Service {
         project_id: ProjectId,
         repository_id: RepositoryId,
     ) -> RpcResult<ProjectSummary> {
-        self.store
+        let summary = self
+            .store
             .link_repository(project_id, repository_id)
             .await
-            .map_err(store_error)
+            .map_err(store_error)?;
+        self.with_icon(summary).await
     }
 
     async fn project_add_folder(
@@ -3986,7 +4015,7 @@ impl OtApiServer for Service {
             .await
             .map_err(store_error)?;
         self.discovery.sync_watchers(&self.store).await;
-        Ok(summary)
+        self.with_icon(summary).await
     }
 
     async fn project_rescan_folders(
@@ -4011,10 +4040,12 @@ impl OtApiServer for Service {
         project_id: ProjectId,
         repository_id: RepositoryId,
     ) -> RpcResult<ProjectSummary> {
-        self.store
+        let summary = self
+            .store
             .unlink_repository(project_id, repository_id)
             .await
-            .map_err(store_error)
+            .map_err(store_error)?;
+        self.with_icon(summary).await
     }
 
     async fn project_set_avatar(
@@ -4039,16 +4070,7 @@ impl OtApiServer for Service {
     }
 
     async fn project_avatar(&self, id: ProjectId) -> RpcResult<Option<ProjectAvatar>> {
-        Ok(self
-            .store
-            .get_avatar(id)
-            .await
-            .map_err(store_error)?
-            .map(|avatar| ProjectAvatar {
-                mime: avatar.mime,
-                data: Base64Bytes(avatar.bytes),
-                version: avatar.version,
-            }))
+        self.project_avatar_impl(id).await
     }
 
     async fn project_context_list(
@@ -4236,8 +4258,10 @@ impl OtApiServer for Service {
         target: ComposerDraftTarget,
         text: String,
         items: Vec<ComposerDraftItem>,
+        worktree: Option<Vec<RepositoryId>>,
     ) -> RpcResult<()> {
-        self.composer_draft_save_now(target, &text, &items).await
+        self.composer_draft_save_now(target, &text, &items, worktree.as_deref())
+            .await
     }
 
     async fn composer_prompts_recent(&self) -> RpcResult<Vec<String>> {
@@ -4775,6 +4799,10 @@ impl OtApiServer for Service {
             .await
             .map_err(store_error)?;
         Ok(WorktreePrepared { token })
+    }
+
+    async fn chat_thread_mode_defaults(&self) -> RpcResult<ThreadModeDefaults> {
+        self.thread_mode_defaults_impl().await
     }
 
     async fn chat_create(
@@ -7456,10 +7484,17 @@ impl OtApiServer for Service {
         setting: ScopedSetting,
         scope: SettingsScope,
     ) -> RpcResult<SettingInspection> {
-        self.store
+        let inspection = self
+            .store
             .inspect_setting(scope, setting, &self.worktree_defaults())
             .await
-            .map_err(store_error)
+            .map_err(store_error)?;
+        Ok(match scope {
+            SettingsScope::Repository(id) => {
+                inspection.with_file(&self.read_project_config(id).await?)
+            }
+            SettingsScope::Global | SettingsScope::Project(_) => inspection,
+        })
     }
 
     async fn settings_clear_overrides(&self, setting: ScopedSetting) -> RpcResult<u32> {
@@ -8503,8 +8538,51 @@ impl OtApiServer for Service {
         &self,
         action_id: ProjectActionId,
         checkout_id: CheckoutId,
+        chat_id: Option<ChatId>,
     ) -> RpcResult<TerminalSummary> {
-        self.actions_run_impl(action_id, checkout_id).await
+        self.actions_run_impl(action_id, checkout_id, chat_id).await
+    }
+
+    async fn project_config_get(&self, repository_id: RepositoryId) -> RpcResult<ProjectConfig> {
+        self.project_config_get_impl(repository_id).await
+    }
+
+    async fn actions_approve_shared(
+        &self,
+        repository_id: RepositoryId,
+        name: String,
+        hash: String,
+    ) -> RpcResult<Vec<ProjectAction>> {
+        self.actions_approve_shared_impl(repository_id, name, hash)
+            .await
+    }
+
+    async fn actions_revoke_shared(
+        &self,
+        repository_id: RepositoryId,
+        name: String,
+    ) -> RpcResult<Vec<ProjectAction>> {
+        self.actions_revoke_shared_impl(repository_id, name).await
+    }
+
+    async fn actions_set_shared_hidden(
+        &self,
+        repository_id: RepositoryId,
+        name: String,
+        hidden: bool,
+    ) -> RpcResult<Vec<ProjectAction>> {
+        self.actions_set_shared_hidden_impl(repository_id, name, hidden)
+            .await
+    }
+
+    async fn actions_set_shared_shortcut(
+        &self,
+        repository_id: RepositoryId,
+        name: String,
+        shortcut: Option<ActionShortcut>,
+    ) -> RpcResult<Vec<ProjectAction>> {
+        self.actions_set_shared_shortcut_impl(repository_id, name, shortcut)
+            .await
     }
 
     async fn terminals_open(&self, checkout_id: Option<CheckoutId>) -> RpcResult<TerminalSummary> {

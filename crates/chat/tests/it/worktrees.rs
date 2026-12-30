@@ -208,6 +208,15 @@ impl World {
         ensure!(made.thread_folder.is_none());
         Ok(one.clone())
     }
+
+    /// What the daemon does moments after a thread settles (a run with nothing to report settles its
+    /// own), here with no action to run: cleanup leaves the worktree alone until then.
+    async fn act_on_settles(&self) -> anyhow::Result<()> {
+        for settle in self.store.due_settles().await? {
+            ensure!(self.store.claim_settle(settle, &[]).await?);
+        }
+        Ok(())
+    }
 }
 
 #[tokio::test]
@@ -298,6 +307,98 @@ async fn a_remote_branch_base_is_fetched_first_and_the_worktree_tracks_it() -> a
     );
     // The primary checkout stays on its branch.
     assert_eq!(git(&w.primary, &["branch", "--show-current"])?, "main");
+    Ok(())
+}
+
+fn write_project_file(primary: &Path, text: &str) -> anyhow::Result<()> {
+    std::fs::create_dir_all(primary.join(".openthrottle"))?;
+    std::fs::write(primary.join(".openthrottle/project.json"), text)?;
+    Ok(())
+}
+
+/// The project file reaches a scheduled run's worktree, a setting beats it, and one that cannot be
+/// read leaves the built-in default (plan 01a2bf50).
+#[tokio::test]
+async fn the_project_file_says_where_a_worktree_starts_until_a_setting_does() -> anyhow::Result<()>
+{
+    let w = World::new(true).await?;
+    // The local main is one commit ahead of origin's.
+    let remote = git(&w.primary, &["rev-parse", "HEAD"])?;
+    commit(&w.primary, "b.txt", "local only")?;
+    let local = git(&w.primary, &["rev-parse", "HEAD"])?;
+    let schedule = w.schedule(None).await?;
+    let start = async |minutes| -> anyhow::Result<String> {
+        let (turn, request) = w.fire(&schedule, minutes).await?;
+        let checkout = w.make_worktree(&turn, &request).await?;
+        git(Path::new(&checkout.path), &["rev-parse", "HEAD"])
+    };
+
+    assert_eq!(start(0).await?, remote);
+    write_project_file(&w.primary, r#"{"worktree": {"startFromRemote": false}}"#)?;
+    assert_eq!(start(1).await?, local);
+    write_project_file(&w.primary, "{ not json")?;
+    assert_eq!(start(2).await?, remote);
+    write_project_file(&w.primary, r#"{"worktree": {"startFromRemote": false}}"#)?;
+    w.store
+        .set_worktree_settings(
+            SettingsScope::Global,
+            WorktreeSettingsPatch {
+                start_from_remote: Patch::Set(true),
+                ..WorktreeSettingsPatch::default()
+            },
+        )
+        .await?;
+    assert_eq!(start(3).await?, remote);
+    Ok(())
+}
+
+/// The project file's `submodules` reaches a chat's worktree; without it they stay empty.
+#[tokio::test]
+async fn the_project_file_initialises_a_chat_worktrees_submodules() -> anyhow::Result<()> {
+    let mut w = World::new(false).await?;
+    let library = w.dir.path().canonicalize()?.join("library");
+    std::fs::create_dir_all(&library)?;
+    git(&library, &["init", "-q", "-b", "main"])?;
+    commit(&library, "lib.txt", "lib")?;
+    git(
+        &w.primary,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            "-q",
+            library.to_str().context("path")?,
+            "library",
+        ],
+    )?;
+    git(&w.primary, &["commit", "-q", "-m", "add the submodule"])?;
+    // Git refuses a submodule at a file path unless it is told otherwise.
+    let allowing = w.dir.path().join("git-allowing-files");
+    std::fs::write(
+        &allowing,
+        "#!/bin/sh\nexec git -c protocol.file.allow=always \"$@\"\n",
+    )?;
+    std::fs::set_permissions(
+        &allowing,
+        std::os::unix::fs::PermissionsExt::from_mode(0o755),
+    )?;
+    w.git = Git::new(allowing.to_str().context("path")?);
+
+    let make = async |branch: &str| -> anyhow::Result<PathBuf> {
+        let request = WorktreeRequest {
+            repository_id: w.repository,
+            branch: branch.to_owned(),
+            base: None,
+            additional_repositories: Vec::new(),
+            prepared: None,
+        };
+        let turn = w.chat_turn(&request).await?;
+        Ok(PathBuf::from(w.make_worktree(&turn, &request).await?.path))
+    };
+    assert!(!make("chat/plain").await?.join("library/lib.txt").exists());
+    write_project_file(&w.primary, r#"{"worktree": {"submodules": "top"}}"#)?;
+    assert!(make("chat/top").await?.join("library/lib.txt").is_file());
     Ok(())
 }
 
@@ -655,6 +756,7 @@ async fn cleanup_keeps_the_newest_dirty_and_unpushed_worktrees() -> anyhow::Resu
         w.store
             .finish_chat_turn(turn.id, TurnStatus::Completed, None, None)
             .await?;
+        w.act_on_settles().await?;
         made.push(checkout);
     }
     let [clean, dirty, unpushed, pushed, newest] = made.as_slice() else {
@@ -709,6 +811,7 @@ async fn settled(
     w.store
         .finish_chat_turn(turn.id, TurnStatus::Completed, None, None)
         .await?;
+    w.act_on_settles().await?;
     Ok(checkout)
 }
 
@@ -887,6 +990,28 @@ async fn a_running_worktree_is_never_removed_even_with_force() -> anyhow::Result
     assert!(report.removed.is_empty());
     assert!(report.kept[0].reason.contains("run is working"));
     assert!(Path::new(&checkout.path).is_dir());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_worktree_with_a_settle_script_to_finish_is_never_removed_even_with_force()
+-> anyhow::Result<()> {
+    let w = World::new(true).await?;
+    let schedule = w.schedule(None).await?;
+    let (turn, request) = w.fire(&schedule, 1).await?;
+    let checkout = w.make_worktree(&turn, &request).await?;
+    w.store.start_chat_turn(turn.id).await?;
+    w.store
+        .finish_chat_turn(turn.id, TurnStatus::Completed, None, None)
+        .await?;
+    // With nothing to report, that settled the thread too.
+    let report = scheduled_worktrees::remove(&w.store, &w.git, &[checkout.id], true).await?;
+    assert!(report.removed.is_empty());
+    assert!(report.kept[0].reason.contains("when a thread settles"));
+    // Acted on, with nothing to run there.
+    w.act_on_settles().await?;
+    let report = scheduled_worktrees::remove(&w.store, &w.git, &[checkout.id], true).await?;
+    assert_eq!(report.removed.len(), 1);
     Ok(())
 }
 
@@ -1200,7 +1325,11 @@ async fn named_thread(
         .await?;
     let resolved = w
         .store
-        .resolve_worktree_settings(Some(w.repository), &w.defaults())
+        .resolve_worktree_settings(
+            Some(w.repository),
+            ot_store::domain::ProjectWorktreeDefaults::default(),
+            &w.defaults(),
+        )
         .await?;
     let request = WorktreeRequest {
         repository_id: w.repository,
@@ -1734,6 +1863,7 @@ async fn a_scheduled_turn_with_a_set_is_cleaned_up_as_one_thread() -> anyhow::Re
     w.store
         .finish_chat_turn(turn.id, TurnStatus::Completed, None, None)
         .await?;
+    w.act_on_settles().await?;
 
     // The list shows one entry for the thread.
     let listed = scheduled_worktrees::list(&w.store, &w.git, Some(schedule.id)).await?;
@@ -2869,6 +2999,7 @@ async fn cleaning_up_a_thread_deletes_its_snapshot_refs_and_rows() -> anyhow::Re
     w.store
         .finish_chat_turn(turn.id, TurnStatus::Completed, None, None)
         .await?;
+    w.act_on_settles().await?;
     let policy = KeepPolicy {
         keep: 0,
         keep_days: None,

@@ -787,6 +787,7 @@ impl SourceControl {
             | SettingKey::LoopsMaxConcurrent
             | SettingKey::ChatDefaultAccess
             | SettingKey::ChatDefaultAgent
+            | SettingKey::ChatDefaultThreadMode
             | SettingKey::ChatAutoResume
             | SettingKey::ChatContinueAfterRestart
             | SettingKey::UpdatesTrack
@@ -1198,7 +1199,10 @@ pub(crate) const fn source_kind(
     scope: SettingsScope,
 ) -> SourceControlSourceKind {
     match (source, scope) {
-        (SettingSource::Default, _) => SourceControlSourceKind::Default,
+        // No source control setting comes from the project file.
+        (SettingSource::Default | SettingSource::ProjectFile, _) => {
+            SourceControlSourceKind::Default
+        }
         (SettingSource::Global, SettingsScope::Global)
         | (SettingSource::Project, SettingsScope::Project(_))
         | (SettingSource::Repository, _) => SourceControlSourceKind::Own,

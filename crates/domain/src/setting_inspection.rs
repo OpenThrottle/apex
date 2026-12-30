@@ -5,8 +5,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
-    AgentSwitches, Patch, ProjectId, SettingKey, SettingSource, SettingsScope, WorktreeOverrides,
-    WorktreeSettings, WorktreeSettingsPatch,
+    AgentSwitches, Patch, ProjectConfig, ProjectId, SettingKey, SettingSource, SettingsScope,
+    WorktreeOverrides, WorktreeSettings, WorktreeSettingsPatch,
 };
 
 /// One worktree setting, by its field's name on the wire.
@@ -175,6 +175,8 @@ impl ScopedSetting {
                 !key.repository_only() && !key.global_only()
             }
             (Self::Key(key), SettingSource::Repository) => !key.global_only(),
+            // Added by [`SettingInspection::with_file`], for the few settings it may give.
+            (Self::Key(_), SettingSource::ProjectFile) => false,
         }
     }
 }
@@ -208,7 +210,8 @@ pub struct SettingOverride {
 pub struct SettingInspection {
     pub setting: ScopedSetting,
     pub scope: SettingsScope,
-    /// The chain from `scope` down: repository, project, global, built-in default. A layer the
+    /// The chain from `scope` down: repository, project, global, the repository's `project.json`
+    /// ([`Self::with_file`]), built-in default. A layer the
     /// setting cannot be set at is left out.
     pub layers: Vec<SettingLayer>,
     /// The projects that hold the repository, by name: the first is the one that applies. Empty
@@ -288,6 +291,48 @@ impl SettingInspection {
             projects,
             overrides,
         }
+    }
+
+    /// The same with what the scope's repository gives in its `project.json` (plan 01a2bf50): a
+    /// layer before the default, for a setting that file may hold. Any other is unchanged.
+    #[must_use]
+    pub fn with_file(mut self, file: &ProjectConfig) -> Self {
+        let value = match &self.setting {
+            ScopedSetting::Key(SettingKey::ChatDefaultThreadMode) => file
+                .default_thread_mode
+                .map(|mode| Value::String(mode.as_str().to_owned())),
+            ScopedSetting::Worktree(WorktreeSettingField::StartFromRemote) => {
+                file.worktree.start_from_remote.map(Value::Bool)
+            }
+            ScopedSetting::Worktree(WorktreeSettingField::Submodules) => file
+                .worktree
+                .submodules
+                .map(|mode| Value::String(mode.as_str().to_owned())),
+            _ => return self,
+        };
+        if !matches!(self.scope, SettingsScope::Repository(_)) {
+            return self;
+        }
+        // For the thread mode a stored `null` is the same as no value.
+        if matches!(self.setting, ScopedSetting::Key(_)) {
+            for layer in &mut self.layers {
+                layer.is_set = layer.source == SettingSource::Default || !layer.value.is_null();
+            }
+        }
+        let layer = SettingLayer {
+            source: SettingSource::ProjectFile,
+            scope: None,
+            is_set: value.is_some(),
+            value: value.unwrap_or_default(),
+            in_effect: false,
+        };
+        self.layers
+            .insert(self.layers.len().saturating_sub(1), layer);
+        let applies = self.layers.iter().position(|layer| layer.is_set);
+        for (at, layer) in self.layers.iter_mut().enumerate() {
+            layer.in_effect = Some(at) == applies;
+        }
+        self
     }
 }
 
@@ -413,5 +458,40 @@ mod tests {
                 setting
             );
         }
+    }
+
+    #[test]
+    fn the_project_file_is_a_layer_before_the_default_for_what_it_may_give() {
+        let id = RepositoryId::new_v7();
+        let scope = SettingsScope::Repository(id);
+        let file = ProjectConfig {
+            default_thread_mode: Some(crate::ThreadMode::Worktree),
+            ..ProjectConfig::default()
+        };
+        let effective = |setting: ScopedSetting, stored: &[(SettingsScope, Value)]| {
+            let found = SettingInspection::new(setting, scope, Vec::new(), Value::Null, stored)
+                .with_file(&file);
+            let applies: Vec<_> = found.layers.iter().filter(|l| l.in_effect).collect();
+            assert_eq!(applies.len(), 1);
+            (applies[0].source, applies[0].value.clone())
+        };
+        let mode = || ScopedSetting::Key(SettingKey::ChatDefaultThreadMode);
+        assert_eq!(
+            effective(mode(), &[]),
+            (SettingSource::ProjectFile, json!("worktree"))
+        );
+        assert_eq!(
+            effective(mode(), &[(SettingsScope::Global, json!("checkout"))]),
+            (SettingSource::Global, json!("checkout"))
+        );
+        // As it resolves: a stored `null` is no value.
+        assert_eq!(
+            effective(mode(), &[(scope, Value::Null)]).0,
+            SettingSource::ProjectFile
+        );
+        let submodules = ScopedSetting::Worktree(WorktreeSettingField::Submodules);
+        assert_eq!(effective(submodules, &[]).0, SettingSource::Default);
+        let other = ScopedSetting::Key(SettingKey::ChatAutoResume);
+        assert_eq!(effective(other, &[]).0, SettingSource::Default);
     }
 }

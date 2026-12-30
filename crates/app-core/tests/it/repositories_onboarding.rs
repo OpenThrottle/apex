@@ -65,7 +65,7 @@ fn project(view: &AppView) -> Option<&NewProjectView> {
     }
 }
 
-async fn on_repositories(controller: &Controller, frames: &Frames) -> anyhow::Result<AppView> {
+async fn on_repositories(controller: &Controller, frames: &Frames) -> anyhow::Result<Box<AppView>> {
     controller.intent(Intent::OpenTab {
         tab: Tab::Repositories,
     });

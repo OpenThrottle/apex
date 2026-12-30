@@ -78,8 +78,10 @@ mod permissions;
 mod phone;
 mod power;
 mod pr_watch;
+mod preview_probe;
 mod preview_tunnel;
 mod project_context;
+mod project_icons;
 mod publish;
 mod pull_request_agent;
 mod pull_request_search;
@@ -97,6 +99,8 @@ mod screenshots;
 mod serve;
 mod session_import;
 mod settings_file;
+mod settle_actions;
+mod shared_actions;
 mod sign_in;
 mod skill_copies;
 mod skills;
@@ -122,9 +126,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use ot_api::OtApiServer as _;
-use ot_api::domain::{
-    AgentClientId, AgentTier, DeviceId, DeviceScopes, RepositoryId, WorktreeSettings,
-};
+use ot_api::domain::{AgentClientId, AgentTier, DeviceId, DeviceScopes, WorktreeSettings};
 use ot_chat::apps::McpApps;
 use ot_chat::prepared::PreparedWorktrees;
 use ot_chat::{CHAT_TURN_JOB, ChatConfig, ChatRunner};
@@ -137,7 +139,7 @@ use ot_loop::{
     SEARCH_INDEX, Search, SearchError, SearchQueue, WORKTREE_REAP,
 };
 use ot_store::domain::UnixMillis;
-use ot_store::{CONTEXT_SUMMARY_JOB, EVENT_RETENTION_DAYS, Store, StoreError};
+use ot_store::{CONTEXT_SUMMARY_JOB, EVENT_RETENTION_DAYS, SETTLE_SCRIPT_JOB, Store, StoreError};
 use ot_usage::{ClaudeReader, CodexReader, USAGE_SCAN, UsageQueue, UsageScanner};
 use tokio::sync::{Notify, broadcast, watch};
 use tokio_util::sync::CancellationToken;
@@ -274,6 +276,8 @@ pub struct Config {
     pub auto_settle_idle_every: Duration,
     /// How often the merged-pull-request auto-settle check runs, besides once at startup.
     pub auto_settle_pr_every: Duration,
+    /// How long an action a settled thread runs may take before it is stopped.
+    pub settle_script_timeout: Duration,
     /// How long after startup the first worktree cleanup pass is queued (OT plan 4ae66d2c).
     pub reap_first: Duration,
     /// How often a worktree cleanup pass is queued after that.
@@ -444,6 +448,7 @@ impl Default for Config {
             auto_settle_idle_after: AUTO_SETTLE_IDLE_AFTER,
             auto_settle_idle_every: AUTO_SETTLE_IDLE_EVERY,
             auto_settle_pr_every: AUTO_SETTLE_PR_EVERY,
+            settle_script_timeout: Duration::from_secs(10 * 60),
             reap_first: Duration::from_secs(5 * 60),
             reap_every: Duration::from_secs(60 * 60),
             pull_first: Duration::from_secs(10),
@@ -604,6 +609,8 @@ pub struct Service {
     /// Background text generation: the saved choice and the service the runners share.
     textgen_settings: Arc<textgen::TextGenSettings>,
     suggestions: Arc<composer_suggest::Suggestions>,
+    /// What the icons the repositories' `project.json` files name are (plan 01a2bf50).
+    project_icons: Arc<ot_git::project_icon::ProjectIcons>,
     /// The user's added and renamed models.
     agent_models: Arc<agent_models::AgentModelSettings>,
     /// Local models: the saved OpenAI-compatible endpoint the `local` driver uses.
@@ -654,6 +661,8 @@ pub struct Service {
     file_index: ot_file_index::IndexRegistry,
     /// Project actions' terminals, and the events about them.
     terminals: actions::Terminals,
+    /// What settled threads still have to stop, and which of their scripts failed.
+    settle_state: Arc<settle_actions::SettleState>,
     /// Repository discovery in project root folders, and the watchers that keep it current (OT
     /// plan a2a61f62).
     discovery: Arc<discovery::Discovery>,
@@ -853,6 +862,7 @@ impl Service {
                 path.with_file_name(local_models::FILE),
             )),
             local_discovery: Arc::default(),
+            project_icons: Arc::default(),
             agent_models: Arc::new(agent_models),
             revoked: broadcast::channel(64).0,
             rescoped: broadcast::channel(64).0,
@@ -874,6 +884,7 @@ impl Service {
             model_fetches: model_fetch::ModelFetches::default(),
             file_index,
             terminals: actions::Terminals::default(),
+            settle_state: Arc::default(),
             discovery: Arc::new(discovery::Discovery::new(
                 ot_git::Git::new("git"),
                 discovery::WATCH_DEBOUNCE,
@@ -930,19 +941,6 @@ impl Service {
     /// worktree setting).
     pub(crate) fn worktree_caches(&self) -> PathBuf {
         self.db_path.with_file_name(WORKTREE_CACHES)
-    }
-
-    /// The settings that apply to a repository: its overrides, then its project's, then the global row,
-    /// then the built-in defaults (OT plan 4ae66d2c). Everything that creates or cleans worktrees asks this.
-    pub async fn effective_worktree_settings(
-        &self,
-        repository_id: RepositoryId,
-    ) -> Result<WorktreeSettings, StoreError> {
-        Ok(self
-            .store
-            .resolve_worktree_settings(Some(repository_id), &self.worktree_defaults())
-            .await?
-            .settings)
     }
 
     /// The folder holding the TLS certificate and key.
@@ -1286,6 +1284,10 @@ impl Service {
                 service: self.clone(),
                 stop: usage_stop.clone(),
             },
+            settle_scripts: settle_actions::SettleScripts {
+                service: self.clone(),
+                shutdown: shutdown.clone(),
+            },
         });
         // Lanes over the one queue: a plan run can take hours, and nothing else must wait behind
         // it, so the general lane takes every kind but those with lanes of their own.
@@ -1301,6 +1303,7 @@ impl Service {
                 MODEL_FETCH.to_owned(),
                 CONTEXT_SUMMARY_JOB.to_owned(),
                 REPOSITORY_PULL.to_owned(),
+                SETTLE_SCRIPT_JOB.to_owned(),
             ]));
         // Plan runs get one lane per loop slot; `loops.maxConcurrent` decides how many claim, and
         // the claim order (the job's priority) puts a user's loop before an agent's.
@@ -1337,6 +1340,10 @@ impl Service {
         // And default-branch pulls: they wait on the network, and cleanup must not wait for them.
         let pull_worker = Worker::new(self.jobs.clone(), Arc::clone(&handler), self.config.worker)
             .with_kinds(KindFilter::Only(vec![REPOSITORY_PULL.to_owned()]));
+        // Settled threads' scripts: one worker, so they run one at a time.
+        let settle_script_worker =
+            Worker::new(self.jobs.clone(), Arc::clone(&handler), self.config.worker)
+                .with_kinds(KindFilter::Only(vec![SETTLE_SCRIPT_JOB.to_owned()]));
         // Usage scans get a lane of their own too, so `usage.refresh` never waits behind a run.
         let usage_worker = Worker::new(self.jobs.clone(), Arc::clone(&handler), self.config.worker)
             .with_kinds(KindFilter::Only(vec![USAGE_SCAN.to_owned()]));
@@ -1411,6 +1418,9 @@ impl Service {
         let pr_watch_service = self.clone();
         let settle_shutdown = shutdown.clone();
         let settle_service = self.clone();
+        let settle_script_shutdown = shutdown.clone();
+        let settle_actions_shutdown = shutdown.clone();
+        let settle_actions_service = self.clone();
         let snooze_shutdown = shutdown.clone();
         let snooze_service = self.clone();
         let update_shutdown = shutdown.clone();
@@ -1457,6 +1467,8 @@ impl Service {
                 exhausted_service.exhausted_lease_loop(exhausted_shutdown),
                 service.sweep_loop(sweep_shutdown),
                 settle_service.auto_settle_loop(settle_shutdown),
+                settle_script_worker.run(settle_script_shutdown),
+                settle_actions_service.settle_actions_loop(settle_actions_shutdown),
                 snooze_service.snooze_wake_loop(snooze_shutdown),
                 resume_service.chat_resume_loop(resume_shutdown),
                 review_service.review_watch_loop(review_shutdown),

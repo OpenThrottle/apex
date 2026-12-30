@@ -1,4 +1,5 @@
 {
+  "$schema": "https://raw.githubusercontent.com/OpenThrottle/apex/main/schemas/worktree.schema.json",
   "setup": {
     "commands": [
       "bash skills/ot-skill-sync/scripts/sync.sh",

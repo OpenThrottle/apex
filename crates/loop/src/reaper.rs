@@ -36,8 +36,8 @@ use std::time::{Duration, Instant};
 
 use ot_jobs::{Handler, HandlerError, Job};
 use ot_store::domain::{
-    Checkout, CheckoutId, CheckoutKind, Repository, RepositoryId, SettingsScope, TaskId,
-    UnixMillis, WorktreeCommandKind, WorktreeSettings, is_commit_sha,
+    Checkout, CheckoutId, CheckoutKind, ProjectWorktreeDefaults, Repository, RepositoryId,
+    SettingsScope, TaskId, UnixMillis, WorktreeCommandKind, WorktreeSettings, is_commit_sha,
 };
 use ot_store::{
     CheckoutUsage, CleanupAction, CleanupPolicy, Store, StoreError, WorktreeCleanupEntry,
@@ -51,6 +51,9 @@ use ot_git::{Git, GitError, delete_branch, is_ancestor, is_dirty};
 
 /// The job kind of a cleanup pass.
 pub const WORKTREE_REAP: &str = "worktree_reap";
+
+/// Why a worktree stays while a settled thread's `runOnSettle` action has yet to finish in it.
+const SETTLE_SCRIPT_OPEN: &str = "an action that runs when a thread settles has not finished in it";
 
 const DAY_MILLIS: i64 = 24 * 60 * 60 * 1000;
 /// A deleted chat still counts as using its worktree for this long, so an undo never finds the
@@ -453,7 +456,7 @@ impl Reaper {
             Err(StoreError::NotFound(_)) => return Ok(false),
             Err(err) => return Err(err.into()),
         };
-        if usage.in_use() {
+        if usage.in_use() || self.store.settle_script_open(checkout.id).await? {
             return Ok(false);
         }
         match self.store.checkout_slot_state(checkout.id).await {
@@ -515,7 +518,12 @@ impl Reaper {
     async fn settings(&self, repository_id: RepositoryId) -> Result<WorktreeSettings, StoreError> {
         Ok(self
             .store
-            .resolve_worktree_settings(Some(repository_id), &self.config.worktree_defaults)
+            // The file has no cleanup setting, and nothing else is used here.
+            .resolve_worktree_settings(
+                Some(repository_id),
+                ProjectWorktreeDefaults::default(),
+                &self.config.worktree_defaults,
+            )
             .await?
             .settings)
     }
@@ -599,8 +607,8 @@ impl Reaper {
     /// The guarded removal every policy goes through, and what tests call to try the guards.
     ///
     /// Refuses (as an entry, not an error) a checkout that is not a managed worktree, one with
-    /// uncommitted changes, one an unsettled plan run uses and one a chat turn is running or
-    /// queued in, whatever the settings say. Otherwise, unless `mode` is a preview or the
+    /// uncommitted changes, one an unsettled plan run uses, one a chat turn is running or
+    /// queued in and one a settle script is waiting or running in, whatever the settings say. Otherwise, unless `mode` is a preview or the
     /// repository's dry run is on, it runs the worktree's `teardown` list, checks the guards
     /// again, runs `git worktree remove` (never `--force`) from the primary checkout, then
     /// `git worktree prune`, then deregisters the checkout. The branch is
@@ -826,6 +834,9 @@ impl Reaper {
         }
         if usage.open_command_runs > 0 {
             return Ok(Err(Refusal::new("a scheduled command is running in it")));
+        }
+        if self.store.settle_script_open(checkout.id).await? {
+            return Ok(Err(Refusal::new(SETTLE_SCRIPT_OPEN)));
         }
         let folder = PathBuf::from(&checkout.path);
         let folder_exists = folder.is_dir();
@@ -1061,6 +1072,11 @@ impl Reaper {
             && let Err(refusal) = self.guard(checkout, now, cancel).await?
         {
             return Ok(Err(refusal.why));
+        }
+        // A thread may have settled since the guards looked. Its script starts under this lock too,
+        // so it either shows here or finds the worktree gone.
+        if self.store.settle_script_open(checkout.id).await? {
+            return Ok(Err(SETTLE_SCRIPT_OPEN.to_owned()));
         }
         if *folder_exists && let Some(primary) = primary {
             // The repository's own approved `remove` command runs in place of git when it has

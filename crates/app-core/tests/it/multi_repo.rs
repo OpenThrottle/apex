@@ -51,7 +51,7 @@ fn chat(view: &AppView) -> Option<&ChatView> {
     }
 }
 
-async fn open_project(controller: &Controller, frames: &Frames) -> anyhow::Result<AppView> {
+async fn open_project(controller: &Controller, frames: &Frames) -> anyhow::Result<Box<AppView>> {
     controller.intent(Intent::OpenTab { tab: Tab::Projects });
     let view = frames
         .until(
@@ -77,7 +77,7 @@ async fn open_project(controller: &Controller, frames: &Frames) -> anyhow::Resul
         .await
 }
 
-async fn open_thread(controller: &Controller, frames: &Frames) -> anyhow::Result<AppView> {
+async fn open_thread(controller: &Controller, frames: &Frames) -> anyhow::Result<Box<AppView>> {
     controller.intent(Intent::OpenTab { tab: Tab::Chats });
     let view = frames
         .until(

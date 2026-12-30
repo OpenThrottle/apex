@@ -62,6 +62,10 @@ async fn action(
             name: name.to_owned(),
             command: command.to_owned(),
             shortcut: None,
+            run_on_settle: false,
+            stop_on_settle: false,
+            preview_url: None,
+            open_preview: false,
         })
         .await?)
 }
@@ -127,7 +131,7 @@ async fn an_action_runs_in_a_checkout_and_reports_its_output_and_exit() -> anyho
         std::slice::from_ref(&echo)
     );
 
-    let terminal = client.actions_run(echo.id, checkout.id).await?;
+    let terminal = client.actions_run(echo.id, checkout.id, None).await?;
     assert_eq!(terminal.action_id, Some(echo.id));
     assert_eq!(terminal.checkout_id, Some(checkout.id));
     assert_eq!(terminal.kind, ot_client::TerminalKind::Action);
@@ -160,7 +164,7 @@ async fn an_action_runs_in_a_checkout_and_reports_its_output_and_exit() -> anyho
     assert!(read_to_end(&client, &terminal.id).await?.0.contains("hi"));
 
     // Running again replaces the finished terminal.
-    let again = client.actions_run(echo.id, checkout.id).await?;
+    let again = client.actions_run(echo.id, checkout.id, None).await?;
     assert_ne!(again.id, terminal.id);
     assert_eq!(client.terminals_list().await?.len(), 1);
     client.terminals_dismiss(again.id.clone()).await?;
@@ -178,8 +182,8 @@ async fn running_an_action_that_runs_returns_the_same_terminal_until_it_stops() 
     let (repo, checkout) = setup(&client, work.path()).await?;
     let sleeper = action(&client, &repo, "Sleep", "sleep 5").await?;
 
-    let first = client.actions_run(sleeper.id, checkout.id).await?;
-    let second = client.actions_run(sleeper.id, checkout.id).await?;
+    let first = client.actions_run(sleeper.id, checkout.id, None).await?;
+    let second = client.actions_run(sleeper.id, checkout.id, None).await?;
     assert_eq!(first.id, second.id);
     assert_eq!(second.status, TerminalStatus::Running);
 
@@ -223,6 +227,10 @@ async fn the_fifty_first_action_is_refused() -> anyhow::Result<()> {
             name: "One too many".to_owned(),
             command: "true".to_owned(),
             shortcut: None,
+            run_on_settle: false,
+            stop_on_settle: false,
+            preview_url: None,
+            open_preview: false,
         })
         .await
     else {
@@ -276,7 +284,7 @@ async fn a_full_device_manages_and_runs_project_actions() -> anyhow::Result<()> 
         .collect();
     assert_eq!(order, [second.id, first.id]);
 
-    let terminal = phone.actions_run(first.id, checkout.id).await?;
+    let terminal = phone.actions_run(first.id, checkout.id, None).await?;
     let (text, exit) = read_to_end(&phone, &terminal.id).await?;
     assert!(text.contains("from-the-phone"), "output was {text:?}");
     assert_eq!(exit, TerminalExit::Code(0));
@@ -315,6 +323,10 @@ async fn read_only_and_standard_devices_may_not_touch_or_run_an_action() -> anyh
             name: "Mine".to_owned(),
             command: "true".to_owned(),
             shortcut: None,
+            run_on_settle: false,
+            stop_on_settle: false,
+            preview_url: None,
+            open_preview: false,
         };
         let patch = ProjectActionPatch::default();
         for (method, refused) in [
@@ -332,7 +344,10 @@ async fn read_only_and_standard_devices_may_not_touch_or_run_an_action() -> anyh
             ),
             (
                 "run",
-                device.actions_run(saved.id, checkout.id).await.map(drop),
+                device
+                    .actions_run(saved.id, checkout.id, None)
+                    .await
+                    .map(drop),
             ),
             ("delete", device.actions_delete(saved.id).await),
         ] {
@@ -396,5 +411,78 @@ async fn suggestions_for_an_unknown_repository_are_not_found() -> anyhow::Result
         matches!(&unknown, Err(ot_client::ClientError::Call(e)) if e.code() == codes::NOT_FOUND),
         "{unknown:?}"
     );
+    Ok(())
+}
+
+/// The next word on a preview, past the other events.
+async fn next_preview(
+    events: &mut Subscription<TerminalEvent>,
+) -> anyhow::Result<(ot_client::TerminalId, bool)> {
+    loop {
+        if let TerminalEvent::Preview { id, ready } = next_event(events).await? {
+            return Ok((id, ready));
+        }
+    }
+}
+
+/// Plan 01a2bf50, decision 15: a run says once its preview URL answers, and gives up when the
+/// action fails first.
+#[tokio::test]
+async fn a_run_says_when_its_preview_answers() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let work = tempfile::tempdir()?;
+    let otd = Daemon::start(dir.path(), FAST).await?;
+    let client = otd.unix().await?;
+    let (repo, checkout) = setup(&client, work.path()).await?;
+    let mut events = client.terminals_subscribe().await?;
+    // A port that was free a moment ago.
+    let held = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let address = held.local_addr()?;
+    drop(held);
+    let local = format!("http://localhost:{}/app", address.port());
+    let new = |name: &str, command: &str, url: &str, open_preview| NewProjectAction {
+        repository_id: repo.id,
+        name: name.to_owned(),
+        command: command.to_owned(),
+        shortcut: None,
+        run_on_settle: false,
+        stop_on_settle: false,
+        preview_url: Some(url.to_owned()),
+        open_preview,
+    };
+
+    let fails = client
+        .actions_create(new("Fails", "exit 3", &local, true))
+        .await?;
+    let failed = client.actions_run(fails.id, checkout.id, None).await?;
+    assert_eq!(next_preview(&mut events).await?, (failed.id, false));
+
+    // One that opens nothing carries its URL and is never waited for.
+    let quiet = client
+        .actions_create(new("Quiet", "sleep 60", &local, false))
+        .await?;
+    let quiet = client.actions_run(quiet.id, checkout.id, None).await?;
+    assert_eq!(quiet.preview_url.as_deref(), Some(local.as_str()));
+
+    let dev = client
+        .actions_create(new("Dev", "sleep 60", &local, true))
+        .await?;
+    let run = client.actions_run(dev.id, checkout.id, None).await?;
+    assert_eq!(run.preview_url.as_deref(), Some(local.as_str()));
+    assert!(!run.preview_ready);
+    let _server = std::net::TcpListener::bind(address)?;
+    assert_eq!(next_preview(&mut events).await?, (run.id.clone(), true));
+    // Run again: the same terminal, already answering.
+    let again = client.actions_run(dev.id, checkout.id, None).await?;
+    assert_eq!((&again.id, again.preview_ready), (&run.id, true));
+
+    // Not on this machine: nothing to wait for.
+    let away = client
+        .actions_create(new("Away", "sleep 60", "https://example.com", true))
+        .await?;
+    let away = client.actions_run(away.id, checkout.id, None).await?;
+    assert!(away.preview_ready);
+    let listed = client.terminals_list().await?;
+    assert!(listed.iter().any(|t| t.id == quiet.id && !t.preview_ready));
     Ok(())
 }

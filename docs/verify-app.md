@@ -323,6 +323,26 @@ Some of the scenarios (`cargo xtask verify-app list` prints all of them):
   (`termtoggle`) and typed into at 390 × 844, a project action saved (`newaction:<name>=<command>`) and run
   (`runaction:<n>`); then the device lowered to Standard (`Sandbox::access_after`), with New terminal, Run
   and the action editor off and saying why.
+- `shared-actions`: the actions the fixture's `.openthrottle/project.json` shares: its page's block with the
+  file's warnings, the drawer, Run asking first (`runaction:1`), the file changed before Approve and run
+  (`sharedapprove`; `Sandbox::project_config_after` changes it), so the new text shows and nothing runs, then
+  run; another approved from the palette, given a shortcut (`sharedshortcut:<name>=<chord>`) and run with it
+  (`actionkey:<letter>`, ⌥⌘ and that letter); one hidden (`sharedhide:<n>`); and an own action saved with every
+  option on (`newactionoptions:<name>=<command>`), its form opened (`editaction:<n>`).
+- `action-preview`: a shared action with `openPreview` whose server takes a few seconds: Open on its drawer row and
+  terminal while it waits, its page opened in the thread's Browser pane once it answers, run again on the same tab,
+  then one whose server never answers. `action-preview-remote`: an own one (`newpreviewaction:<name>=<url> <command>`)
+  run from a paired client, its page through the preview tunnel.
+- `default-thread-mode`: the fixture's `.openthrottle/project.json` starts new threads in a new worktree: its page
+  listing the file's settings, a new thread (`newthreadin`) with the worktree chosen, one click back to the checkout
+  (`usecheckout`) that another thread in between does not undo, then Settings › Worktrees (`worktreescope:<n>`) naming
+  the file, overriding it and going back to it (`defaultthreadmode:<checkout|worktree|reset>`).
+- `project-icon`: the fixture's `.openthrottle/project.json` names an `icon`: the picture in the Projects list and the
+  project's editor (`openproject:<name prefix>`, `editproject`), the file changed (`Sandbox::icon_after`), an uploaded
+  picture (`projectpicture:<png file>`, `saveproject`) replacing it, removed (`projectpicture:remove`) so the icon shows
+  again, then the file made an SVG: the warning on the repository's page and the abbreviation badge back.
+- `settle-script`: a scripted thread in a new worktree, settled from the Threads list, whose repository's own
+  `runOnSettle` action fails: the notice naming both, then the thread opened with the action's kept terminal.
 - `dev-server-stop`: one terminal printing two local URLs, both listed with Open and Stop
   (`devservers:2` waits for them), the second's Stop pressed (`devserverstop:2`) and shown off
   while the stop is on its way, then both rows gone with the terminal (`devservers:0`).

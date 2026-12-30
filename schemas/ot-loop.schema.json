@@ -1,0 +1,110 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://raw.githubusercontent.com/OpenThrottle/apex/main/schemas/ot-loop.schema.json",
+  "title": "OpenThrottle loop commands",
+  "description": "What a loop run does in this repository: .openthrottle/ot-loop.json, read from the repository's primary checkout. A command list runs only after the user has approved it. Every key is optional and other keys are ignored.",
+  "type": "object",
+  "properties": {
+    "$schema": {
+      "description": "The address of this schema, so that an editor completes and checks the file. OpenThrottle ignores it.",
+      "type": "string"
+    },
+    "setup": {
+      "description": "What a loop run prepares, after the worktree's own setup.",
+      "type": "object",
+      "properties": {
+        "commands": {
+          "description": "Shell commands, run in order in the run's worktree.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "timeoutMinutes": {
+          "description": "How many minutes each command of the list may run. Default: 30.",
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "validation": {
+      "description": "What checks each task before it is committed.",
+      "type": "object",
+      "properties": {
+        "commands": {
+          "description": "Shell commands, run in order in the run's worktree after each task. {taskStartSha} stands for the commit the task started from.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "timeoutMinutes": {
+          "description": "How many minutes each command of the list may run. Default: 30.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "skipBeforeFinal": {
+          "description": "Skip this list on the plan's last task when finalValidation runs straight after it.",
+          "type": "boolean",
+          "default": false
+        }
+      }
+    },
+    "finalValidation": {
+      "description": "What checks the whole branch after the last task.",
+      "type": "object",
+      "properties": {
+        "commands": {
+          "description": "Shell commands, run in order in the run's worktree.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "timeoutMinutes": {
+          "description": "How many minutes each command of the list may run. Default: 60.",
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "verify": {
+      "description": "Commands a run's agent may run itself to see the repository's UI.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "commands"
+      ],
+      "properties": {
+        "commands": {
+          "description": "Commands the agent may run, each with any further arguments. Plain words only: no shell syntax.",
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          }
+        },
+        "about": {
+          "description": "What the commands do and how to use them, put into every task's prompt.",
+          "type": "string",
+          "maxLength": 500
+        }
+      }
+    },
+    "turnTimeoutMinutes": {
+      "description": "How many minutes one agent turn may run. A plan may only lower it.",
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 1440,
+      "default": 300
+    },
+    "maxRunCostUsd": {
+      "description": "What a run may cost, in US dollars: once its turns have cost this much it starts no other. A plan may only lower it. Default: no limit.",
+      "type": "number",
+      "exclusiveMinimum": 0,
+      "maximum": 100000
+    }
+  }
+}

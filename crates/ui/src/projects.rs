@@ -977,6 +977,9 @@ pub fn ProjectEditorScreen(view: ProjectEditorView) -> Element {
                     match view.avatar {
                         AvatarState::Pending => rsx! { span { class: "caption", "A new picture, saved with the project." } },
                         AvatarState::Removed => rsx! { span { class: "caption", "The picture is removed when you save." } },
+                        _ if view.avatar_note.is_some() => rsx! {
+                            span { class: "caption", {view.avatar_note.clone()} }
+                        },
                         _ => rsx! { span { class: "caption", "Scaled to at most {avatar::MAX_SIDE} px." } },
                     }
                     if let Some(error) = avatar_error {

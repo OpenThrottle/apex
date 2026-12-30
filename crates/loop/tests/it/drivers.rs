@@ -2543,6 +2543,33 @@ async fn run_during(
     fx.store.get_run(run.id).await?.context("run gone")
 }
 
+/// The project file's `startFromRemote` reaches a loop's worktree, and a file that cannot be read
+/// leaves the built-in default (plan 01a2bf50).
+#[tokio::test]
+async fn the_project_file_says_where_a_loops_worktree_starts() -> anyhow::Result<()> {
+    for (text, base) in [
+        (r#"{"worktree": {"startFromRemote": false}}"#, "main"),
+        ("{ not json", "origin/main"),
+    ] {
+        let fx = Fixture::new().await?;
+        let repo = fx.root.join("repo");
+        let origin = fx.root.join("origin.git");
+        std::fs::create_dir_all(&origin)?;
+        git(&origin, &["init", "-q", "--bare", "-b", "main"])?;
+        let url = origin.to_str().context("path")?;
+        git(&repo, &["remote", "add", "origin", url])?;
+        git(&repo, &["push", "-q", "-u", "origin", "main"])?;
+        std::fs::create_dir_all(repo.join(".openthrottle"))?;
+        std::fs::write(repo.join(".openthrottle/project.json"), text)?;
+        let plan = fx.plan("chore", None).await?;
+
+        let run = run_during(&fx, plan, "", Arc::new(FakeForge::new(None))).await?;
+
+        assert_eq!(run.base_branch.as_deref(), Some(base), "{run:?}");
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn the_squash_sits_on_the_base_branch_as_it_stands_at_finish() -> anyhow::Result<()> {
     let fx = Fixture::new().await?;

@@ -34,8 +34,11 @@ impl Frames {
         Arc::new(Self::default())
     }
 
-    pub(crate) fn last(&self) -> Option<AppView> {
-        self.views.lock().ok().and_then(|f| f.last().cloned())
+    /// The newest frame, boxed: a view is some 25 KB, and a debug build keeps room for each one a
+    /// test takes on its thread's 2 MB stack.
+    pub(crate) fn last(&self) -> Option<Box<AppView>> {
+        let frames = self.views.lock().ok()?;
+        frames.last().cloned().map(Box::new)
     }
 
     pub(crate) fn count(&self) -> usize {
@@ -52,7 +55,7 @@ impl Frames {
         &self,
         what: &str,
         ready: impl Fn(&AppView) -> bool,
-    ) -> anyhow::Result<AppView> {
+    ) -> anyhow::Result<Box<AppView>> {
         let started = Instant::now();
         loop {
             if let Some(view) = self.last().filter(|v| ready(v)) {

@@ -926,6 +926,7 @@ fn Controls(terminal: TerminalView) -> Element {
     let (stop_id, restart_id) = (terminal.terminal_id.clone(), terminal.terminal_id.clone());
     rsx! {
         div { class: "term-controls",
+            OpenPreview { terminal: terminal.clone() }
             if !terminal.is_shell {
                 button {
                     class: "btn",
@@ -946,6 +947,22 @@ fn Controls(terminal: TerminalView) -> Element {
     }
 }
 
+/// Open: the preview URL of the action the terminal runs, when it has one (plan 01a2bf50).
+#[component]
+fn OpenPreview(terminal: TerminalView) -> Element {
+    let Some(open) = terminal.preview else {
+        return rsx! {};
+    };
+    rsx! {
+        button {
+            class: "btn term-open-preview",
+            "data-tip": open.tooltip.clone().unwrap_or_default(),
+            onclick: move |_| send(open.intent.clone()),
+            "{open.label}"
+        }
+    }
+}
+
 /// The bar under an ended project action's output: how it ended, with Restart and Close (plan
 /// a80e5bd0). A shell never shows it: its tab closes when it ends.
 #[component]
@@ -955,6 +972,7 @@ fn Ended(terminal: TerminalView, exit: String) -> Element {
         div { class: "term-ended",
             span { class: "term-ended-label", "{exit}" }
             div { class: "term-controls",
+                OpenPreview { terminal: terminal.clone() }
                 button {
                     class: "btn",
                     disabled: !terminal.can_restart,
@@ -1236,6 +1254,7 @@ mod tests {
             restart_disabled_reason: None,
             stale: false,
             urls: Vec::new(),
+            preview: None,
         }
     }
 

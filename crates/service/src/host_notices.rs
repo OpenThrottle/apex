@@ -104,6 +104,7 @@ impl Board {
                 text,
                 raised_at: raised,
                 run: None,
+                chat_id: None,
             };
         let mut notices = Vec::new();
         if let Some(raised) = self.memory.active {
@@ -148,6 +149,7 @@ const fn slug(kind: HostNoticeKind) -> &'static str {
         HostNoticeKind::Memory => "memory",
         HostNoticeKind::Disk => "disk",
         HostNoticeKind::Load => "load",
+        HostNoticeKind::SettleScript => "settle",
     }
 }
 
@@ -207,6 +209,12 @@ impl Service {
             memory.run = self.heaviest_run(stats, owners).await;
         }
         self.host_state.notices.send_if_modified(|held| {
+            // A failed settle script is not judged from a reading: `settle_actions` ends it.
+            notices.extend(
+                held.iter()
+                    .filter(|notice| notice.kind == HostNoticeKind::SettleScript)
+                    .cloned(),
+            );
             let changed = *held != notices;
             if changed {
                 *held = notices;

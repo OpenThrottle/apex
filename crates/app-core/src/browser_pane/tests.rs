@@ -2834,3 +2834,92 @@ fn elapsed_time_shows_minutes_and_seconds() {
     assert_eq!(elapsed_label(90_000), "1:30");
     assert_eq!(elapsed_label(-5), "0:00");
 }
+
+#[test]
+fn a_preview_is_found_in_the_tab_that_shows_it() {
+    let chat = ChatId::new_v7();
+    let found = |open: &[&str], url: &str| {
+        let tabs: Vec<BrowserTab> = open.iter().map(|url| tab(chat, url, false)).collect();
+        let id = tab_showing(&tabs, url)?;
+        tabs.iter().position(|tab| tab.id == id)
+    };
+    let root = "http://localhost:3000";
+    assert_eq!(found(&["http://localhost:3000/"], root), Some(0));
+    assert_eq!(
+        found(&["http://localhost:3000/login?next=/"], root),
+        Some(0)
+    );
+    assert_eq!(
+        found(
+            &["http://localhost:3000/docs", "http://localhost:3000/"],
+            root
+        ),
+        Some(1),
+        "the address itself first"
+    );
+    assert_eq!(found(&[root], "http://0.0.0.0:3000/"), Some(0));
+    for other in [
+        "http://localhost:3001/",
+        "https://localhost:3000/",
+        "http://localhost:30001/",
+        "",
+    ] {
+        assert_eq!(found(&[other], root), None, "{other}");
+    }
+    let docs = "http://localhost:3000/docs";
+    assert_eq!(found(&["http://localhost:3000/docs/intro"], docs), Some(0));
+    assert_eq!(
+        found(
+            &["http://localhost:3000/", "http://localhost:3000/docs2"],
+            docs
+        ),
+        None
+    );
+}
+
+#[test]
+fn a_revealed_tab_is_selected_and_loaded_again_only_for_a_fresh_start() {
+    let (mut model, chat, mut a, mut b) = shown();
+    assert_eq!(
+        input(
+            &mut model,
+            BrowserPaneInput::RevealUrl {
+                url: "http://localhost:3000".to_owned(),
+                reload: true,
+            },
+        ),
+        vec![BrowserPaneCommand::Reveal {
+            chat_id: chat,
+            url: "http://localhost:3000".to_owned(),
+            reload: true,
+        }]
+    );
+    a.selected = false;
+    b.selected = true;
+    let mut revealed = |chat_id, reload| {
+        model.update(BrowserPaneEvent::Revealed {
+            tabs: BrowserTabs {
+                chat_id,
+                tabs: vec![a.clone(), b.clone()],
+            },
+            reload,
+        })
+    };
+    assert!(
+        revealed(ChatId::new_v7(), true).is_empty(),
+        "another thread"
+    );
+    let stream = BrowserPaneCommand::Stream {
+        tab_id: b.id,
+        generation: 2,
+        viewport: PANE,
+    };
+    assert_eq!(revealed(chat, false), vec![stream]);
+    assert_eq!(
+        revealed(chat, true),
+        vec![BrowserPaneCommand::Navigate {
+            tab_id: b.id,
+            url: b.url.clone(),
+        }]
+    );
+}

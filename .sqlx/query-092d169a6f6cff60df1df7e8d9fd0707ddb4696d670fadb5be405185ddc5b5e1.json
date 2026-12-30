@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO jobs (id, kind, payload, priority, run_after, created_at, updated_at)\n                 VALUES (?1, ?2, ?3, ?4, ?5, ?5, ?5)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": []
+  },
+  "hash": "092d169a6f6cff60df1df7e8d9fd0707ddb4696d670fadb5be405185ddc5b5e1"
+}

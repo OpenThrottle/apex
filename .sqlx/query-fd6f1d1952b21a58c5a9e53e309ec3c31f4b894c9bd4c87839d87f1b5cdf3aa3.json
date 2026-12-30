@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "INSERT INTO project_actions\n                   (id, repository_id, name, command, shortcut, sort_order, created_at, updated_at)\n               VALUES (?1, ?2, ?3, ?4, ?5,\n                       (SELECT COALESCE(MAX(sort_order), -1) + 1 FROM project_actions\n                        WHERE repository_id = ?2), ?6, ?6)\n               RETURNING id AS \"id!\", repository_id AS \"repository_id!\", name AS \"name!\",\n                         command AS \"command!\", shortcut AS \"shortcut?\", sort_order AS \"sort_order!\",\n                         created_at AS \"created_at!\", updated_at AS \"updated_at!\"",
+  "query": "SELECT id AS \"id!\", repository_id AS \"repository_id!\", name AS \"name!\",\n                  command AS \"command!\", shortcut AS \"shortcut?\",\n                  run_on_settle AS \"run_on_settle!: bool\",\n                  stop_on_settle AS \"stop_on_settle!: bool\",\n                  preview_url AS \"preview_url?\", open_preview AS \"open_preview!: bool\",\n                  sort_order AS \"sort_order!\",\n                  created_at AS \"created_at!\", updated_at AS \"updated_at!\"\n           FROM project_actions WHERE repository_id = ?1 ORDER BY sort_order, id",
   "describe": {
     "columns": [
       {
@@ -59,8 +59,52 @@
         }
       },
       {
-        "name": "sort_order!",
+        "name": "run_on_settle!: bool",
         "ordinal": 5,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "project_actions",
+            "name": "run_on_settle"
+          }
+        }
+      },
+      {
+        "name": "stop_on_settle!: bool",
+        "ordinal": 6,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "project_actions",
+            "name": "stop_on_settle"
+          }
+        }
+      },
+      {
+        "name": "preview_url?",
+        "ordinal": 7,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "project_actions",
+            "name": "preview_url"
+          }
+        }
+      },
+      {
+        "name": "open_preview!: bool",
+        "ordinal": 8,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "project_actions",
+            "name": "open_preview"
+          }
+        }
+      },
+      {
+        "name": "sort_order!",
+        "ordinal": 9,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -71,7 +115,7 @@
       },
       {
         "name": "created_at!",
-        "ordinal": 6,
+        "ordinal": 10,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -82,7 +126,7 @@
       },
       {
         "name": "updated_at!",
-        "ordinal": 7,
+        "ordinal": 11,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -93,7 +137,7 @@
       }
     ],
     "parameters": {
-      "Right": 6
+      "Right": 1
     },
     "nullable": [
       false,
@@ -103,8 +147,12 @@
       true,
       false,
       false,
+      true,
+      false,
+      false,
+      false,
       false
     ]
   },
-  "hash": "4bd9c929c0580920a7da971bcb9e3a760dd66c86b6b18a5b8e9ba377d7434def"
+  "hash": "fd6f1d1952b21a58c5a9e53e309ec3c31f4b894c9bd4c87839d87f1b5cdf3aa3"
 }

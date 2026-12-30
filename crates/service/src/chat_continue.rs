@@ -1020,7 +1020,11 @@ impl Service {
                 );
                 let settings = self
                     .store
-                    .resolve_worktree_settings(Some(repository.id), &self.worktree_defaults())
+                    .resolve_worktree_settings(
+                        Some(repository.id),
+                        ot_git::project_config::read_worktree_defaults(&primary),
+                        &self.worktree_defaults(),
+                    )
                     .await
                     .map_err(store_error)?
                     .settings;

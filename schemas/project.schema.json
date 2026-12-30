@@ -1,0 +1,101 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://raw.githubusercontent.com/OpenThrottle/apex/main/schemas/project.schema.json",
+  "title": "OpenThrottle project config",
+  "description": "What a repository shares with everyone who clones it: .openthrottle/project.json, read from the repository's primary checkout. Every key is optional. A personal setting wins over a value here.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "$schema": {
+      "description": "The address of this schema, so that an editor completes and checks the file. OpenThrottle ignores it.",
+      "type": "string"
+    },
+    "icon": {
+      "description": "The project's icon: the path of a PNG, JPEG or WebP image in the repository, relative to its root, at most 512 KB. Shown when the project has exactly one repository and no uploaded picture.",
+      "type": "string",
+      "minLength": 1,
+      "examples": [
+        "assets/logo.png"
+      ]
+    },
+    "defaultThreadMode": {
+      "description": "Where a new thread starts: in the repository's checkout, or in a new worktree. A choice made in the composer wins.",
+      "type": "string",
+      "enum": [
+        "checkout",
+        "worktree"
+      ]
+    },
+    "worktree": {
+      "description": "Defaults for how new worktrees of this repository are made.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "startFromRemote": {
+          "description": "Start a new worktree from the remote's copy of the base branch instead of the local one.",
+          "type": "boolean"
+        },
+        "submodules": {
+          "description": "Which submodules to initialise in a new worktree: none, the top-level ones, or all of them recursively.",
+          "type": "string",
+          "enum": [
+            "none",
+            "top",
+            "recursive"
+          ]
+        }
+      }
+    },
+    "actions": {
+      "description": "Shell commands shown beside each user's own actions. A user must approve one before it runs, and again when anything but its name changes. A user's own action with the same name replaces it.",
+      "type": "array",
+      "maxItems": 50,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "command"
+        ],
+        "properties": {
+          "name": {
+            "description": "What the action is called. Unique in the file; upper and lower case count as the same.",
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80,
+            "pattern": "\\S"
+          },
+          "command": {
+            "description": "The shell command to run in a terminal. It may span lines.",
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          },
+          "runOnSettle": {
+            "description": "Run the action in a thread's worktree when the thread settles. It never runs in the repository's own checkout.",
+            "type": "boolean",
+            "default": false
+          },
+          "stopOnSettle": {
+            "description": "Stop the action's terminals when the thread that started them settles.",
+            "type": "boolean",
+            "default": false
+          },
+          "previewUrl": {
+            "description": "The address where what the action starts is served, http or https only.",
+            "type": "string",
+            "pattern": "^\\s*[Hh][Tt][Tt][Pp][Ss]?://[^\\s/?#]",
+            "examples": [
+              "http://localhost:3000"
+            ]
+          },
+          "openPreview": {
+            "description": "Open previewUrl in the Browser pane by itself once it answers after the action was run. Needs previewUrl.",
+            "type": "boolean",
+            "default": false
+          }
+        }
+      }
+    }
+  }
+}

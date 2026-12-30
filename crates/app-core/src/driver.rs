@@ -2034,6 +2034,15 @@ impl<K: Connector> Shared<K> {
                 return;
             }
             BrowserPaneCommand::Open { chat_id, url } => BrowserTabCall::Open { chat_id, url },
+            BrowserPaneCommand::Reveal {
+                chat_id,
+                url,
+                reload,
+            } => BrowserTabCall::Reveal {
+                chat_id,
+                url,
+                reload,
+            },
             BrowserPaneCommand::Close { tab_id } => BrowserTabCall::Close { tab_id },
             BrowserPaneCommand::Select { tab_id } => BrowserTabCall::Select { tab_id },
             BrowserPaneCommand::Navigate { tab_id, url } => {
@@ -2401,6 +2410,9 @@ async fn send_browser_calls<K: Connector>(
             Ok(BrowserTabAnswer::Done) => continue,
             Ok(BrowserTabAnswer::Tabs(tabs)) => BrowserPaneEvent::Tabs(tabs),
             Ok(BrowserTabAnswer::Opened(tab)) => BrowserPaneEvent::TabOpened(tab),
+            Ok(BrowserTabAnswer::Revealed { tabs, reload }) => {
+                BrowserPaneEvent::Revealed { tabs, reload }
+            }
             Ok(BrowserTabAnswer::Found {
                 tab_id,
                 query,
@@ -2820,6 +2832,7 @@ async fn send_draft_calls<K: Connector>(
                 target,
                 text,
                 items,
+                worktree,
             } = effect
             {
                 shared
@@ -2828,6 +2841,7 @@ async fn send_draft_calls<K: Connector>(
                         target,
                         text,
                         items,
+                        worktree,
                     }));
             }
             continue;

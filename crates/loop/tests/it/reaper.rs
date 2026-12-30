@@ -16,6 +16,8 @@ use ot_store::domain::{
 use ot_store::{CleanupAction, CleanupPolicy, Store, WorktreeCleanupEntry};
 use tokio_util::sync::CancellationToken;
 
+static CANCEL: std::sync::LazyLock<CancellationToken> =
+    std::sync::LazyLock::new(CancellationToken::new);
 const HOUR: i64 = 60 * 60 * 1000;
 const DAY: i64 = 24 * HOUR;
 
@@ -670,6 +672,60 @@ async fn a_worktree_an_unsettled_run_uses_is_refused() -> anyhow::Result<()> {
         only(&fx.apply_at(30 * DAY).await?)?.action,
         CleanupAction::Removed
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_worktree_whose_settle_script_is_waiting_or_running_is_refused() -> anyhow::Result<()> {
+    let fx = fixture().await?;
+    let checkout = fx.worktree("settling", true).await?;
+    let chat = fx
+        .store
+        .create_chat(NewChat {
+            id: None,
+            title: "c".to_owned(),
+            title_set_by_user: true,
+            driver: "claude".to_owned(),
+            model: None,
+            effort: None,
+            access: ChatAccess::Supervised,
+            targets: vec![checkout.id],
+        })
+        .await?;
+    fx.store
+        .settle_chat(chat.id, ot_store::domain::ChatSettledBy::User)
+        .await?;
+    let try_remove = || {
+        fx.reaper.remove_checkout(
+            checkout.id,
+            Pick::new(CleanupPolicy::Inactive, "old"),
+            ReapMode::Apply,
+            UnixMillis::now(),
+            &CANCEL,
+        )
+    };
+    let refused = |entry: &WorktreeCleanupEntry| {
+        entry.action == CleanupAction::Refused && entry.reason.contains("when a thread settles")
+    };
+    // Settled, and not acted on yet.
+    assert!(refused(only(&try_remove().await?)?));
+    let due = fx.store.due_settles().await?;
+    let script = ot_store::SettleScript {
+        checkout_id: checkout.id,
+        action_id: ot_store::domain::ProjectActionId::new_v7(),
+        action_name: "Clean".to_owned(),
+    };
+    assert!(fx.store.claim_settle(due[0], &[script]).await?);
+    assert!(refused(only(&try_remove().await?)?), "waiting");
+    let jobs = ot_jobs::Jobs::new(fx.store.pool().clone(), Duration::from_secs(30));
+    let lease = jobs
+        .claim("w")
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("no job"))?;
+    assert!(refused(only(&try_remove().await?)?), "running");
+    assert!(Path::new(&checkout.path).is_dir());
+    jobs.complete(&lease).await?;
+    assert_eq!(only(&try_remove().await?)?.action, CleanupAction::Removed);
     Ok(())
 }
 

@@ -254,7 +254,8 @@ pub mod worktree_settings;
 pub use actions::{
     ActionFormView, ActionRunRowView, ActionRunState, ActionSettingsRowView,
     ActionSuggestionRowView, ActionSuggestionsView, ActionsInput, ActionsLabelsView,
-    ActionsSettingsView,
+    ActionsSettingsView, ProjectConfigInput, ProjectConfigSettingView, ProjectConfigView,
+    SharedActionDialogView, SharedActionRowView,
 };
 pub use add_repository::{
     AddAction, AddActionView, AddFolderView, AddRepositoryInput, AddRepositoryView,

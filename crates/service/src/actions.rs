@@ -17,14 +17,14 @@ use std::time::Duration;
 use jsonrpsee::PendingSubscriptionSink;
 use jsonrpsee::core::SubscriptionResult;
 use ot_api::domain::{
-    Checkout, CheckoutId, DeviceScope, ProjectAction, ProjectActionId, SettingKey, SettingsScope,
-    shell_args,
+    ChatId, Checkout, CheckoutId, DeviceScope, ProjectAction, ProjectActionId, SettingKey,
+    SettingsScope, shell_args,
 };
 use ot_api::{
-    ApiError, Base64Bytes, MAX_RUNNING_SHELLS, RpcResult, TERMINAL_FOREGROUND_IGNORED,
-    TERMINAL_READ_MAX_SCROLLBACK, TERMINAL_SEARCH_MAX_MATCHES, TerminalEvent, TerminalExit,
-    TerminalForeground, TerminalId, TerminalKind, TerminalOutput, TerminalScreenText,
-    TerminalSearchMatch, TerminalSearchResult, TerminalStatus, TerminalSummary,
+    ApiError, Base64Bytes, MAX_RUNNING_SHELLS, PREVIEW_WAIT, RpcResult,
+    TERMINAL_FOREGROUND_IGNORED, TERMINAL_READ_MAX_SCROLLBACK, TERMINAL_SEARCH_MAX_MATCHES,
+    TerminalEvent, TerminalExit, TerminalForeground, TerminalId, TerminalKind, TerminalOutput,
+    TerminalScreenText, TerminalSearchMatch, TerminalSearchResult, TerminalStatus, TerminalSummary,
 };
 use ot_terminal::{
     ExitStatus, Terminal, TerminalError, TerminalInfo, TerminalRegistry, TerminalSpec,
@@ -33,7 +33,9 @@ use ot_terminal::{
 use tokio::sync::broadcast;
 use tokio::sync::broadcast::error::{RecvError, TryRecvError};
 
+use crate::preview_probe;
 use crate::rpc::store_error;
+use crate::shared_actions::refuse_shared;
 use crate::{Caller, Service};
 
 /// Terminal events a slow subscriber may miss before it lags.
@@ -51,6 +53,27 @@ struct Meta {
     title: String,
     action_id: Option<ProjectActionId>,
     checkout_id: Option<CheckoutId>,
+    /// The thread `actions.run` was called from; `None` for a shell, or a run from no thread.
+    chat_id: Option<ChatId>,
+    preview: Preview,
+}
+
+/// An action's preview URL, as it was when its terminal started (plan 01a2bf50).
+#[derive(Clone, Debug, Default)]
+struct Preview {
+    url: Option<String>,
+    /// The action's `openPreview`.
+    open: bool,
+    state: PreviewState,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum PreviewState {
+    /// Nobody waits for it: not asked for, or given up on.
+    #[default]
+    Idle,
+    Waiting,
+    Ready,
 }
 
 /// The daemon's terminals and the events about them.
@@ -84,6 +107,111 @@ impl Terminals {
 
     fn summarize(&self, terminal: &Terminal) -> TerminalSummary {
         self.summary(&TerminalInfo::from(terminal))
+    }
+
+    /// The running action terminals started from `chat`, each with its action and checkout.
+    pub(crate) fn started_from(
+        &self,
+        chat: ChatId,
+    ) -> Vec<(Terminal, ProjectActionId, CheckoutId)> {
+        let running = self.registry.list();
+        let meta = self.meta();
+        running
+            .iter()
+            .filter(|info| info.state == TerminalState::Running)
+            .filter_map(|info| {
+                let meta = meta.get(info.id.as_str())?;
+                if meta.kind != TerminalKind::Action || meta.chat_id != Some(chat) {
+                    return None;
+                }
+                let terminal = self.registry.get(&info.id)?;
+                Some((terminal, meta.action_id?, meta.checkout_id?))
+            })
+            .collect()
+    }
+
+    /// The terminal running `action` in `checkout` now.
+    pub(crate) fn running(
+        &self,
+        action: ProjectActionId,
+        checkout: CheckoutId,
+    ) -> Option<Terminal> {
+        self.registry.find_running(&key_of(action, checkout))
+    }
+
+    /// Wait for the preview of the action terminal `id` and say whether it answered, unless the
+    /// action does not open one, it answered already, or someone waits for it.
+    fn watch_preview(&self, id: &TerminalId) {
+        let url = {
+            let mut meta = self.meta();
+            let Some(preview) = meta.get_mut(&id.0).map(|meta| &mut meta.preview) else {
+                return;
+            };
+            if !preview.open || preview.state != PreviewState::Idle {
+                return;
+            }
+            let Some(url) = preview.url.clone() else {
+                return;
+            };
+            preview.state = PreviewState::Waiting;
+            url
+        };
+        let Some(addresses) = preview_probe::loopback(&url) else {
+            self.preview_answered(id, true);
+            return;
+        };
+        let terminals = self.clone();
+        let id = id.clone();
+        tokio::spawn(async move {
+            let ready =
+                preview_probe::answers(&addresses, PREVIEW_WAIT, || terminals.may_serve(&id)).await;
+            terminals.preview_answered(&id, ready);
+        });
+    }
+
+    /// Whether what terminal `id` started may still come to serve its preview: it runs, or it
+    /// ended well, as a command that starts a server in the background does.
+    fn may_serve(&self, id: &TerminalId) -> bool {
+        self.find(id)
+            .is_some_and(|terminal| match TerminalInfo::from(&terminal).state {
+                TerminalState::Running => true,
+                TerminalState::Exited(status) => exit_of(status).success(),
+            })
+    }
+
+    fn preview_answered(&self, id: &TerminalId, ready: bool) {
+        if let Some(meta) = self.meta().get_mut(&id.0) {
+            meta.preview.state = if ready {
+                PreviewState::Ready
+            } else {
+                PreviewState::Idle
+            };
+        } else {
+            return;
+        }
+        // No subscribers is not an error.
+        let _ = self.events.send(TerminalEvent::Preview {
+            id: id.clone(),
+            ready,
+        });
+    }
+
+    /// The terminal, unless it was dismissed or replaced.
+    pub(crate) fn find(&self, id: &TerminalId) -> Option<Terminal> {
+        self.registry
+            .get(&ot_terminal::TerminalId::from(id.0.clone()))
+    }
+
+    /// Remove a terminal and say so; an unknown one is an error.
+    pub(crate) fn dismiss(&self, id: &TerminalId) -> Result<(), TerminalError> {
+        self.registry
+            .dismiss(&ot_terminal::TerminalId::from(id.0.clone()))?;
+        self.meta().remove(&id.0);
+        // No subscribers is not an error.
+        let _ = self
+            .events
+            .send(TerminalEvent::Dismissed { id: id.clone() });
+        Ok(())
     }
 }
 
@@ -142,7 +270,7 @@ fn home_folder() -> Option<PathBuf> {
     })
 }
 
-fn exit_of(status: ExitStatus) -> TerminalExit {
+pub(crate) fn exit_of(status: ExitStatus) -> TerminalExit {
     match status {
         ExitStatus::Code(code) => TerminalExit::Code(code),
         ExitStatus::Signal(name) => TerminalExit::Signal(name),
@@ -171,6 +299,8 @@ fn summary_of(info: &TerminalInfo, meta: Option<Meta>) -> TerminalSummary {
             title: info.command.clone(),
             action_id: action.and_then(|id| id.parse().ok()),
             checkout_id: checkout.and_then(|id| id.parse().ok()),
+            chat_id: None,
+            preview: Preview::default(),
         }
     });
     TerminalSummary {
@@ -192,6 +322,8 @@ fn summary_of(info: &TerminalInfo, meta: Option<Meta>) -> TerminalSummary {
         status: status_of(info.state.clone()),
         busy: info.busy,
         urls: info.urls.clone(),
+        preview_ready: meta.preview.state == PreviewState::Ready,
+        preview_url: meta.preview.url,
     }
 }
 
@@ -337,13 +469,13 @@ impl Service {
         &self,
         repository_id: ot_api::domain::RepositoryId,
     ) -> RpcResult<Vec<ProjectAction>> {
-        self.store
-            .list_project_actions(repository_id)
-            .await
-            .map_err(store_error)
+        self.merged_actions(repository_id).await
     }
 
     pub(crate) async fn actions_get_impl(&self, id: ProjectActionId) -> RpcResult<ProjectAction> {
+        if id.is_shared() {
+            return self.find_shared_action(id).await;
+        }
         self.store.get_project_action(id).await.map_err(store_error)
     }
 
@@ -352,8 +484,9 @@ impl Service {
         action: ot_api::domain::NewProjectAction,
     ) -> RpcResult<ProjectAction> {
         self.terminal_access("create an action").await?;
+        let shared = self.shared_action_names(action.repository_id).await?;
         self.store
-            .create_project_action(action)
+            .create_project_action(action, &shared)
             .await
             .map_err(store_error)
     }
@@ -364,14 +497,23 @@ impl Service {
         patch: ot_api::domain::ProjectActionPatch,
     ) -> RpcResult<ProjectAction> {
         self.terminal_access("change an action").await?;
+        refuse_shared(id)?;
+        let repository_id = self
+            .store
+            .get_project_action(id)
+            .await
+            .map_err(store_error)?
+            .repository_id;
+        let shared = self.shared_action_names(repository_id).await?;
         self.store
-            .update_project_action(id, patch)
+            .update_project_action(id, patch, &shared)
             .await
             .map_err(store_error)
     }
 
     pub(crate) async fn actions_delete_impl(&self, id: ProjectActionId) -> RpcResult<()> {
         self.terminal_access("delete an action").await?;
+        refuse_shared(id)?;
         self.store
             .delete_project_action(id)
             .await
@@ -384,51 +526,56 @@ impl Service {
         ids: Vec<ProjectActionId>,
     ) -> RpcResult<Vec<ProjectAction>> {
         self.terminal_access("reorder actions").await?;
+        for id in &ids {
+            refuse_shared(*id)?;
+        }
         self.store
             .reorder_project_actions(repository_id, &ids)
             .await
-            .map_err(store_error)
+            .map_err(store_error)?;
+        self.merged_actions(repository_id).await
     }
 
     pub(crate) async fn actions_run_impl(
         &self,
         action_id: ProjectActionId,
         checkout_id: CheckoutId,
+        chat_id: Option<ChatId>,
     ) -> RpcResult<TerminalSummary> {
         self.terminal_access("run an action").await?;
-        self.run_action(action_id, checkout_id).await
+        self.run_action(action_id, checkout_id, chat_id).await
     }
 
-    /// Starts the action in the checkout, or returns the terminal already running it.
+    /// Starts the action in the checkout, or returns the terminal already running it, which keeps
+    /// the thread it was started from. A shared action must be approved as it is now. With
+    /// `openPreview`, its preview URL is waited for.
     async fn run_action(
         &self,
         action_id: ProjectActionId,
         checkout_id: CheckoutId,
+        chat_id: Option<ChatId>,
     ) -> RpcResult<TerminalSummary> {
-        let action = self
-            .store
-            .get_project_action(action_id)
-            .await
-            .map_err(store_error)?;
         let checkout = self
             .store
             .get_checkout(checkout_id)
             .await
             .map_err(store_error)?
             .ok_or_else(|| ApiError::NotFound("checkout".to_owned()))?;
-        if checkout.repository_id != action.repository_id {
-            return Err(ApiError::Invalid(
-                "the checkout belongs to another repository than the action".to_owned(),
-            )
-            .into());
-        }
-        self.start_terminal(&action, &checkout)
+        let action = self.runnable_action(action_id, &checkout).await?;
+        let started = self.start_terminal(&action, &checkout, chat_id)?;
+        // Only a run someone asked for opens a preview: a settling thread's does not come here.
+        self.terminals.watch_preview(&started.id);
+        Ok(self
+            .terminals
+            .find(&started.id)
+            .map_or(started, |terminal| self.terminals.summarize(&terminal)))
     }
 
-    fn start_terminal(
+    pub(crate) fn start_terminal(
         &self,
         action: &ProjectAction,
         checkout: &Checkout,
+        chat_id: Option<ChatId>,
     ) -> RpcResult<TerminalSummary> {
         let key = key_of(action.id, checkout.id);
         let registry = &self.terminals.registry;
@@ -472,6 +619,12 @@ impl Service {
             title: action.name.clone(),
             action_id: Some(action.id),
             checkout_id: Some(checkout.id),
+            chat_id,
+            preview: Preview {
+                url: action.preview_url.clone(),
+                open: action.open_preview,
+                state: PreviewState::Idle,
+            },
         };
         Ok(self.announce(terminal, meta))
     }
@@ -506,9 +659,8 @@ impl Service {
                 exit,
             });
             // Restarted or dismissed in the meantime: someone else removed it already.
-            if dismiss_on_success && success && terminals.registry.dismiss(terminal.id()).is_ok() {
-                terminals.meta().remove(terminal.id().as_str());
-                let _ = terminals.events.send(TerminalEvent::Dismissed { id });
+            if dismiss_on_success && success {
+                let _ = terminals.dismiss(&id);
             }
         });
         summary
@@ -571,6 +723,8 @@ impl Service {
             title,
             action_id: None,
             checkout_id: None,
+            chat_id: None,
+            preview: Preview::default(),
         };
         Ok(self.announce(terminal, meta))
     }
@@ -623,6 +777,8 @@ impl Service {
             title,
             action_id: None,
             checkout_id,
+            chat_id: None,
+            preview: Preview::default(),
         };
         Ok(self.announce(terminal, meta))
     }
@@ -671,18 +827,21 @@ impl Service {
             .split_once(':')
             .and_then(|(action, checkout)| Some((action.parse().ok()?, checkout.parse().ok()?)))
             .ok_or_else(|| ApiError::Invalid("this terminal runs no action".to_owned()))?;
-        // Check both still exist before stopping anything.
-        self.store
-            .get_project_action(action)
-            .await
-            .map_err(store_error)?;
-        self.store
+        // Check both still exist, and may still run, before stopping anything.
+        let found = self
+            .store
             .get_checkout(checkout)
             .await
             .map_err(store_error)?
             .ok_or_else(|| ApiError::NotFound("checkout".to_owned()))?;
+        self.runnable_action(action, &found).await?;
+        let chat_id = self
+            .terminals
+            .meta()
+            .get(terminal.id().as_str())
+            .and_then(|meta| meta.chat_id);
         terminal.stop().await;
-        self.run_action(action, checkout).await
+        self.run_action(action, checkout, chat_id).await
     }
 
     pub(crate) async fn terminals_input_impl(
@@ -821,13 +980,7 @@ impl Service {
     /// Removes the terminal at once; the registry stops its process in the background.
     pub(crate) async fn terminals_dismiss_impl(&self, terminal_id: TerminalId) -> RpcResult<()> {
         self.terminal_access("dismiss a terminal").await?;
-        self.terminals
-            .registry
-            .dismiss(&ot_terminal::TerminalId::from(terminal_id.0.clone()))
-            .map_err(terminal_error)?;
-        self.terminals.meta().remove(&terminal_id.0);
-        self.emit_terminal_event(TerminalEvent::Dismissed { id: terminal_id });
-        Ok(())
+        self.terminals.dismiss(&terminal_id).map_err(terminal_error)
     }
 
     pub(crate) async fn terminals_subscribe_output_impl(
@@ -1108,6 +1261,60 @@ mod tests {
     #[test]
     fn every_shell_key_is_new() {
         assert_ne!(shell_key(), shell_key());
+    }
+
+    /// The thread an action was run from is kept with its terminal, across a restart of it.
+    #[tokio::test]
+    async fn a_terminal_remembers_the_thread_it_was_run_from() -> anyhow::Result<()> {
+        use ot_api::domain::{CheckoutKind, NewCheckout, NewProjectAction, NewRepository};
+        let dir = tempfile::tempdir()?;
+        let config = crate::Config {
+            model_dir: dir.path().join("no-model"),
+            ..crate::Config::default()
+        };
+        let service = Service::open(&dir.path().join("otd.db"), config).await?;
+        let repository_id = service
+            .store
+            .register_repository(NewRepository {
+                name: "app".to_owned(),
+                ..NewRepository::default()
+            })
+            .await?
+            .id;
+        let checkout = service
+            .store
+            .register_checkout(NewCheckout {
+                repository_id,
+                kind: CheckoutKind::Primary,
+                path: dir.path().display().to_string(),
+                branch: None,
+                display_name: None,
+                foreign_skill_injection_enabled: false,
+                managed: false,
+            })
+            .await?;
+        let action = NewProjectAction {
+            repository_id,
+            name: "Wait".to_owned(),
+            command: "sleep 30".to_owned(),
+            shortcut: None,
+            run_on_settle: false,
+            stop_on_settle: true,
+            preview_url: None,
+            open_preview: false,
+        };
+        let action = service.actions_create_impl(action).await?;
+        let chat = ChatId::new_v7();
+        let chat_of = |id: &TerminalId| service.terminals.meta().get(&id.0).and_then(|m| m.chat_id);
+        let first = service
+            .actions_run_impl(action.id, checkout.id, Some(chat))
+            .await?;
+        assert_eq!(chat_of(&first.id), Some(chat));
+        let restarted = service.terminals_restart_impl(first.id.clone()).await?;
+        assert_ne!(restarted.id, first.id);
+        assert_eq!(chat_of(&restarted.id), Some(chat));
+        service.stop_terminals().await;
+        Ok(())
     }
 
     /// The second lock, on its own: the caller is refused even with the method registered, and a

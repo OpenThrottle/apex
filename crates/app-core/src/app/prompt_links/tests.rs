@@ -410,6 +410,7 @@ fn thread_link(draft: Option<&str>, in_app: bool) -> (App, ChatId) {
         result: Ok(draft.map(|text| ComposerDraft {
             text: text.to_owned(),
             items: Vec::new(),
+            worktree: None,
         })),
     }));
     assert_eq!(sends(&effects), 0);
@@ -602,7 +603,12 @@ fn opening_a_pr_link_only_reads_the_pull_request() {
     );
     // Nothing is sent, and no worktree, branch or fetch is asked for: only the read.
     assert_eq!(sends(&effects), 0);
-    let asked = format!("{effects:?}").to_lowercase();
+    let asked: Vec<&Effect> = effects
+        .iter()
+        // The draft's own save has a field for a worktree choice, and there is none.
+        .filter(|e| !matches!(e, Effect::SaveDraft { worktree: None, .. }))
+        .collect();
+    let asked = format!("{asked:?}").to_lowercase();
     for word in ["worktree", "branch", "fetch", "create"] {
         assert!(!asked.contains(word), "{word}: {effects:?}");
     }

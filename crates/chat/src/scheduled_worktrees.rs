@@ -47,6 +47,8 @@ const SIZE_WALK_TIME: Duration = Duration::from_secs(10);
 /// Worktrees inspected at once while listing.
 const INSPECT_PARALLEL: usize = 8;
 const DAY_MILLIS: i64 = 24 * 60 * 60 * 1000;
+/// Why a worktree stays while a settled thread's `runOnSettle` action has yet to finish in it.
+const SETTLE_SCRIPT_OPEN: &str = "has an action that runs when a thread settles to finish";
 
 /// What git said about one worktree.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -619,6 +621,9 @@ async fn guard(
     {
         return Ok(Err("a run is working in it".to_owned()));
     }
+    if store.settle_script_open(checkout.id).await? {
+        return Ok(Err(SETTLE_SCRIPT_OPEN.to_owned()));
+    }
     let inspection = inspect(git, checkout, cancel).await;
     if inspection.state.needs_confirm() && !force {
         return Ok(Err(needs_confirm_reason(inspection)));
@@ -648,6 +653,12 @@ async fn perform(
         .ok_or_else(|| WorktreeError::Failed("the repository has no primary checkout".into()))?;
 
     let confirm = inspection.state.needs_confirm();
+    // A thread may have settled since the guard looked. Its script starts under this lock too, so it
+    // either shows here or finds the worktree gone.
+    let locked = ot_git::lock_repository(&primary, cancel).await?;
+    if store.settle_script_open(checkout.id).await? {
+        return Ok(Outcome::Kept(SETTLE_SCRIPT_OPEN.to_owned()));
+    }
     if inspection.state == ScheduledWorktreeState::Missing {
         git.run(&primary, &["worktree", "prune"], cancel).await?;
     } else {
@@ -667,6 +678,7 @@ async fn perform(
         };
         remove_with_custom(git, &runner, target, remove_hash.as_deref(), cancel).await?;
     }
+    drop(locked);
 
     let bases = bases_for(store, git, &primary, &repository, schedule, cancel).await?;
     let branch_deleted = match branch_verdict(git, &primary, &branch, &bases, cancel).await {

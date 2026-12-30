@@ -1,11 +1,20 @@
 //! The `composer_drafts` table (plan 01a29437): one row per unsent composer draft, and
 //! `composer_stashes`, the drafts put away.
 
-use ot_api::domain::{ComposerStashId, UnixMillis};
+use ot_api::domain::{ComposerStashId, RepositoryId, UnixMillis};
 use ot_api::{ComposerDraftItem, ComposerDraftTarget, ComposerStashContent, MAX_COMPOSER_STASHES};
 use sqlx::SqliteConnection;
 
 use crate::{Store, StoreError};
+
+/// A saved draft as the table holds it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoredDraft {
+    pub text: String,
+    pub items: Vec<ComposerDraftItem>,
+    /// A new thread's worktree choice ([`ot_api::ComposerDraft::worktree`]).
+    pub worktree: Option<Vec<RepositoryId>>,
+}
 
 /// A stashed draft as the table holds it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -67,21 +76,27 @@ fn key(target: ComposerDraftTarget) -> String {
 }
 
 impl Store {
-    /// The saved draft of `target`: its text and chips.
+    /// The saved draft of `target`.
     pub async fn get_composer_draft(
         &self,
         target: ComposerDraftTarget,
-    ) -> Result<Option<(String, Vec<ComposerDraftItem>)>, StoreError> {
+    ) -> Result<Option<StoredDraft>, StoreError> {
         let key = key(target);
         sqlx::query!(
-            "SELECT text, items FROM composer_drafts WHERE key = ?1",
+            "SELECT text, items, worktree FROM composer_drafts WHERE key = ?1",
             key
         )
         .fetch_optional(&self.pool)
         .await?
         .map(|row| {
-            let items = serde_json::from_str(&row.items).map_err(StoreError::corrupt)?;
-            Ok((row.text, items))
+            Ok(StoredDraft {
+                text: row.text,
+                items: serde_json::from_str(&row.items).map_err(StoreError::corrupt)?,
+                worktree: row
+                    .worktree
+                    .map(|ids| serde_json::from_str(&ids).map_err(StoreError::corrupt))
+                    .transpose()?,
+            })
         })
         .transpose()
     }
@@ -93,10 +108,11 @@ impl Store {
         target: ComposerDraftTarget,
         text: &str,
         items: &[ComposerDraftItem],
+        worktree: Option<&[RepositoryId]>,
         now: UnixMillis,
     ) -> Result<(), StoreError> {
         let key = key(target);
-        if text.is_empty() && items.is_empty() {
+        if text.is_empty() && items.is_empty() && worktree.is_none() {
             sqlx::query!("DELETE FROM composer_drafts WHERE key = ?1", key)
                 .execute(&self.pool)
                 .await?;
@@ -109,15 +125,21 @@ impl Store {
         };
         let missing = if chat_id.is_some() { "chat" } else { "plan" };
         let items = serde_json::to_string(items).map_err(StoreError::corrupt)?;
+        let worktree = worktree
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(StoreError::corrupt)?;
         sqlx::query!(
-            "INSERT INTO composer_drafts (key, chat_id, plan_id, text, items, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-             ON CONFLICT (key) DO UPDATE SET text = ?4, items = ?5, updated_at = ?6",
+            "INSERT INTO composer_drafts (key, chat_id, plan_id, text, items, worktree, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT (key)
+             DO UPDATE SET text = ?4, items = ?5, worktree = ?6, updated_at = ?7",
             key,
             chat_id,
             plan_id,
             text,
             items,
+            worktree,
             now.0,
         )
         .execute(&self.pool)

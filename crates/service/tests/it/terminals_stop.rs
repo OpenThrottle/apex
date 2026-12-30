@@ -46,9 +46,13 @@ async fn run(
             name: "Stubborn".to_owned(),
             command: command.to_owned(),
             shortcut: None,
+            run_on_settle: false,
+            stop_on_settle: false,
+            preview_url: None,
+            open_preview: false,
         })
         .await?;
-    let terminal = service.actions_run(action.id, checkout.id).await?;
+    let terminal = service.actions_run(action.id, checkout.id, None).await?;
     let deadline = Instant::now() + Duration::from_secs(10);
     while !work.join("ready").exists() {
         anyhow::ensure!(Instant::now() < deadline, "the command never started");

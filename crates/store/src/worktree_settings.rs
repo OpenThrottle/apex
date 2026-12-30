@@ -1,9 +1,9 @@
 //! The `worktree_settings` table (OT plan 4ae66d2c): one row per scope, NULL columns inherit.
 
 use ot_api::domain::{
-    BranchNaming, InactiveDays, RepositoryId, ResolvedWorktreeSettings, SettingsScope, Submodules,
-    UnixMillis, WorktreeLayers, WorktreeOverrides, WorktreeSettingField, WorktreeSettings,
-    WorktreeSettingsPatch, resolve_worktree_settings,
+    BranchNaming, InactiveDays, ProjectWorktreeDefaults, RepositoryId, ResolvedWorktreeSettings,
+    SettingsScope, Submodules, UnixMillis, WorktreeLayers, WorktreeOverrides, WorktreeSettingField,
+    WorktreeSettings, WorktreeSettingsPatch, resolve_worktree_settings,
 };
 use sqlx::SqliteConnection;
 
@@ -228,15 +228,22 @@ impl Store {
     }
 
     /// The effective settings of a repository and where each value came from, resolved against the
-    /// built-in `default`: its own row, that of the project it follows, then the global one.
+    /// built-in `default`: its own row, that of the project it follows, the global one, then `file`.
     /// `None` is the global scope. The runner and the reaper call this per repository.
+    ///
+    /// `file` is what the repository's `project.json` gives now, which the store cannot read
+    /// itself: whatever creates a worktree passes
+    /// `ot_git::project_config::read_worktree_defaults`. It fills only `start_from_remote` and
+    /// `submodules`, so a caller that uses neither may pass an empty one.
     pub async fn resolve_worktree_settings(
         &self,
         repository_id: Option<RepositoryId>,
+        file: ProjectWorktreeDefaults,
         default: &WorktreeSettings,
     ) -> Result<ResolvedWorktreeSettings, StoreError> {
         let scope = repository_id.map_or(SettingsScope::Global, SettingsScope::Repository);
-        self.resolve_worktree_settings_at(scope, default).await
+        self.resolve_worktree_settings_at(scope, file, default)
+            .await
     }
 
     /// The effective settings of any scope ([`Self::resolve_worktree_settings`]): a project's are
@@ -244,6 +251,7 @@ impl Store {
     pub async fn resolve_worktree_settings_at(
         &self,
         scope: SettingsScope,
+        file: ProjectWorktreeDefaults,
         default: &WorktreeSettings,
     ) -> Result<ResolvedWorktreeSettings, StoreError> {
         let mut conn = self.pool.acquire().await?;
@@ -261,6 +269,7 @@ impl Store {
             repository: repository.as_ref(),
             project: project.as_ref(),
             global: &global,
+            file,
         };
         Ok(resolve_worktree_settings(layers, default))
     }

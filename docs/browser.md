@@ -117,7 +117,8 @@ turn. Only you can turn it on; an agent cannot.
 
 ## Loop runs
 
-A repository opts its loop runs in by committing `.openthrottle/browser.json`:
+A repository opts its loop runs in by committing `.openthrottle/browser.json`, one of the four files
+[docs/project-config.md](project-config.md) describes:
 
 ```json
 {
@@ -125,7 +126,8 @@ A repository opts its loop runs in by committing `.openthrottle/browser.json`:
 }
 ```
 
-`sites` is the only key. An entry allows the host and its subdomains. With no file, or an empty
+`sites` is the only key, besides an optional `$schema` for editors
+(`https://raw.githubusercontent.com/OpenThrottle/apex/main/schemas/browser.schema.json`). An entry allows the host and its subdomains. With no file, or an empty
 list, the repository's loop runs get no browser. The file names sites only: the browser, its profile
 and the sign-ins in it stay yours.
 
@@ -249,6 +251,15 @@ column, for as long as the terminal runs. **Open** shows the URL in the thread's
 `0.0.0.0` opened as `localhost`. The same URLs are links in the terminal panel; a click opens them
 in the pane, and a link to another site opens in your usual browser. otd finds them on each
 terminal's parsed screen (`crates/terminal/src/links.rs`), so colours inside a URL do not matter.
+
+A project action may name its own address, its `previewUrl` (typed in the action's form, or from
+[`.openthrottle/project.json`](project-config.md#projectjson)). Its row in the thread's details and its terminal then show **Open**.
+With `openPreview`, running the action opens the page by itself: otd tries the port for up to 60
+seconds (`crates/service/src/preview_probe.rs`), so the page opens once the server answers and not
+at all when it never does. An address that is not on this machine opens at once. Only the desktop
+app that ran the action opens it, in the Browser pane of the thread it was run from (when that
+thread is next on screen, if you left it), or as a Browser page with no thread open; running it
+again goes back to the same tab. An action run because its thread settled opens nothing.
 
 ### Local tabs are drawn natively
 

@@ -94,7 +94,7 @@ async fn run(
     frames: &Frames,
     name: &str,
     command: &str,
-) -> anyhow::Result<AppView> {
+) -> anyhow::Result<Box<AppView>> {
     let action = daemon.add_action(apex(), name, command, None)?;
     // The action must be known to the app: the editor loads the repository's list.
     controller.intent(Intent::OpenTab {
@@ -527,7 +527,7 @@ async fn new_terminal(
     controller: &Controller,
     frames: &Frames,
     before: usize,
-) -> anyhow::Result<AppView> {
+) -> anyhow::Result<Box<AppView>> {
     frames
         .until("connected", |v| v.terminal_panel.can_new_terminal)
         .await?;

@@ -13,7 +13,7 @@ use ot_client::domain::{
     NewTaskReviewComment, PermissionChoice, PlanId, PlanSort, ProjectActionId, ProjectFolderId,
     ProjectId, QuestionAnswers, QuestionAttachments, RepositoryId, RepositoryRuleId, RuleSpec,
     RunId, RunStatus, ScheduleId, ScheduleRunId, ScheduleSpec, SettingKey, SettingsScope,
-    SkillName, SkillScope, TaskId, TaskReviewCommentId, UsageRange, WorkStatus,
+    SkillName, SkillScope, TaskId, TaskReviewCommentId, ThreadMode, UsageRange, WorkStatus,
     WorktreeCommandKind, WorktreeSettingsPatch,
 };
 use ot_client::{
@@ -23,7 +23,7 @@ use ot_client::{
 };
 use uuid::Uuid;
 
-use crate::actions::ActionWrite;
+use crate::actions::{ActionWrite, SharedActionWrite};
 use crate::chat_prefs::ChatPrefs;
 use crate::client::{CloneSource, PublishTarget};
 use crate::commander_prefs::CommanderPrefs;
@@ -637,7 +637,7 @@ pub enum Effect {
     /// Read which repositories have settings of their own (`settings.overrides`), for the
     /// scope bar's status line on Worktrees, Source control and Issues.
     LoadSettingsOverrides,
-    /// Read a scope's worktree settings (OT plan 4ae66d2c).
+    /// Read a scope's worktree settings (OT plan 4ae66d2c), and where new threads start.
     LoadWorktreeSettings {
         scope: SettingsScope,
     },
@@ -655,9 +655,10 @@ pub enum Effect {
         value: Option<String>,
         token: u64,
     },
-    /// Clear every override of a scope.
+    /// Clear every override of a scope, and its `chat.defaultThreadMode` with `thread_mode`.
     ResetWorktreeSettings {
         scope: SettingsScope,
+        thread_mode: bool,
         token: u64,
     },
     /// Ask what cleanup would remove now, removing nothing.
@@ -908,8 +909,16 @@ pub enum Effect {
         value: Option<serde_json::Value>,
     },
     /// Read the defaults of new threads again for the composer (`chat.accessDefaults`,
-    /// `chat.agentDefaults`).
+    /// `chat.agentDefaults`), and where they start (`chat.threadModeDefaults`) for Settings ›
+    /// Worktrees too.
     LoadNewThreadDefaults,
+    /// Override (`Some`) or clear (`None`) `chat.defaultThreadMode` at a scope, then answer as
+    /// `SaveWorktreeSettings` does.
+    SaveDefaultThreadMode {
+        scope: SettingsScope,
+        mode: Option<ThreadMode>,
+        token: u64,
+    },
     /// Read what Settings > Issues shows for a scope (`issues.status`).
     LoadIssueSettings {
         scope: SettingsScope,
@@ -1954,6 +1963,8 @@ pub enum Effect {
         target: ComposerDraftTarget,
         text: String,
         items: Vec<ComposerDraftItem>,
+        /// A new thread's worktree choice ([`ot_client::ComposerDraft::worktree`]).
+        worktree: Option<Vec<RepositoryId>>,
     },
     /// The threads the `@` menu offers: `chat.list`'s active, snoozed and settled chats.
     LoadMentionThreads,
@@ -2272,10 +2283,24 @@ pub enum Effect {
         repository_id: RepositoryId,
         write: ActionWrite,
     },
-    /// `actions.run`: the running terminal for the action in this checkout, or a new one.
+    /// `actions.run`: the running terminal for the action in this checkout, or a new one. `chat_id`
+    /// is the thread it is run from. A shared action the daemon finds unapproved reports
+    /// `actions::Event::RunRefused`.
     RunProjectAction {
         action_id: ProjectActionId,
         checkout_id: CheckoutId,
+        chat_id: Option<ChatId>,
+    },
+    /// `projectConfig.get`: what a repository's `.openthrottle/project.json` says now. Reports
+    /// `actions::Event::ConfigLoaded`.
+    LoadProjectConfig {
+        repository_id: RepositoryId,
+    },
+    /// Approve, revoke, hide or show a shared action, or set its shortcut. Reports
+    /// `actions::Event::SharedWritten`.
+    WriteSharedAction {
+        repository_id: RepositoryId,
+        write: SharedActionWrite,
     },
     /// The thread's Browser pane (plan 01a27bad): follow its tabs, stream one, change them or
     /// open the sign-in window. Answers come back as `Event::BrowserPane`.

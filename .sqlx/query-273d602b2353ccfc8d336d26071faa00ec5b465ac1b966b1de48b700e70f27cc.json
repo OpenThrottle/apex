@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE shared_action_states\n             SET approved_hash = NULL, approved_text = NULL, updated_at = ?3\n             WHERE repository_id = ?1 AND name = ?2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "273d602b2353ccfc8d336d26071faa00ec5b465ac1b966b1de48b700e70f27cc"
+}

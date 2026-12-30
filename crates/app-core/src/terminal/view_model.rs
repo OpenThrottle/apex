@@ -16,7 +16,9 @@ use ot_client::{
 use super::buffer::{SharedBuffer, TerminalBuffers};
 use crate::client::ClientFailure;
 use crate::common::{OFFLINE_REASON, Tone};
+use crate::dev_servers::preview_action;
 use crate::effect::Effect;
+use crate::route_toolbar::ToolbarActionView;
 
 /// Whether the model is following the terminal's output.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -106,6 +108,9 @@ pub struct TerminalView {
     /// The local URLs it printed (plan 01a27bad), as printed: the widget makes each a link that
     /// opens in the thread's Browser pane (`Intent::OpenInBrowserPane`).
     pub urls: Vec<String>,
+    /// "Open": the preview URL of the action it runs, in the thread's Browser pane (plan 01a2bf50).
+    /// None once the action failed or was stopped.
+    pub preview: Option<ToolbarActionView>,
 }
 
 /// One terminal's model.
@@ -226,7 +231,14 @@ impl TerminalViewModel {
         if summary.status != TerminalStatus::Running {
             self.stopping = false;
         }
+        // An answer read before the preview answered may arrive after the event that says so.
+        let ready = self.summary.preview_ready;
         self.summary = summary;
+        self.summary.preview_ready |= ready;
+    }
+
+    pub(crate) const fn set_preview_ready(&mut self, ready: bool) {
+        self.summary.preview_ready = ready;
     }
 
     /// Stop was refused: the terminal runs on, so input and Stop come back.
@@ -450,6 +462,7 @@ impl TerminalViewModel {
             restart_disabled_reason: offline,
             stale: !self.online,
             urls: self.summary.urls.clone(),
+            preview: preview_action(&self.summary),
         }
     }
 }
@@ -499,6 +512,8 @@ mod tests {
             busy: false,
             program: None,
             urls: Vec::new(),
+            preview_url: None,
+            preview_ready: false,
         };
         TerminalViewModel::new(summary, &TerminalBuffers::new())
     }

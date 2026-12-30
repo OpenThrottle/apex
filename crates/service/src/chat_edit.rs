@@ -58,6 +58,7 @@ impl Service {
         Ok(ComposerDraft {
             text: composed.text,
             items: self.draft_entries(items).await?,
+            worktree: None,
         })
     }
 
@@ -109,6 +110,7 @@ impl Service {
                 draft: ComposerDraft {
                     text: String::new(),
                     items: Vec::new(),
+                    worktree: None,
                 },
                 stash_id: None,
                 rewind,

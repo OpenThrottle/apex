@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT text, items FROM composer_drafts WHERE key = ?1",
+  "query": "SELECT text, items, worktree FROM composer_drafts WHERE key = ?1",
   "describe": {
     "columns": [
       {
@@ -24,6 +24,17 @@
             "name": "items"
           }
         }
+      },
+      {
+        "name": "worktree",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "composer_drafts",
+            "name": "worktree"
+          }
+        }
       }
     ],
     "parameters": {
@@ -31,8 +42,9 @@
     },
     "nullable": [
       false,
-      false
+      false,
+      true
     ]
   },
-  "hash": "8c898046aa0a54163e919d9aadda3742c9c6033470ae55ceeb9e774e2a4d109f"
+  "hash": "9fd8e263bce7163bcbf53953a886fa6bb7b75446ddeb5fc27cf8d0f5b1f2d55a"
 }

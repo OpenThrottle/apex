@@ -10,7 +10,7 @@
 //! ⌘K's New browser tab asks otd for a page (`Effect::CreateBrowserPage`) and opens it in a
 //! window tab of its own once made.
 
-use ot_client::domain::{ChatId, OpenedLinkTarget};
+use ot_client::domain::{ChatId, CheckoutId, OpenedLinkTarget, ProjectActionId};
 
 use super::window_tabs::WindowTabInput;
 use super::{App, Route};
@@ -24,9 +24,82 @@ use crate::conversation;
 use crate::effect::Effect;
 use crate::link_prefs::OpenLinksIn;
 use crate::link_router::{self, LinkContext, LinkDestination, LinkFeatures};
+use crate::terminal::AwaitedPreview;
 use crate::toasts::Toast;
 
+/// The Browser page a preview opened in, for an action run from no thread (plan 01a2bf50): running
+/// it again goes back to it.
+#[derive(Clone, Debug)]
+pub(super) struct PreviewPage {
+    action_id: ProjectActionId,
+    checkout_id: CheckoutId,
+    url: String,
+    /// None while otd makes it.
+    page_id: Option<ChatId>,
+}
+
 impl App {
+    /// Open the previews that answered since this app ran their actions: in the pane of the thread
+    /// each was run from, once that is on screen, or as a Browser page with no thread.
+    pub(super) fn previews_sync(&mut self) -> Vec<Effect> {
+        // Only a desktop app: on a phone the page would cover the thread.
+        if cfg!(any(target_os = "ios", target_os = "android")) {
+            return Vec::new();
+        }
+        let focused = self.focused_thread();
+        self.terminals
+            .take_previews(focused)
+            .into_iter()
+            .flat_map(|preview| match preview.chat_id {
+                Some(chat_id) => {
+                    let mut effects = self.show_browser_pane();
+                    effects.extend(self.reveal_in_browser(chat_id, preview.url, preview.fresh));
+                    effects
+                }
+                None => self.open_preview_page(preview),
+            })
+            .collect()
+    }
+
+    /// Show `url` among the tabs of thread or Browser page `chat_id`, in the one that has it.
+    fn reveal_in_browser(&mut self, chat_id: ChatId, url: String, reload: bool) -> Vec<Effect> {
+        let mut commands = self.browser_pane.retarget(Some(chat_id));
+        commands.extend(self.browser_pane.update(BrowserPaneEvent::Input(
+            BrowserPaneInput::RevealUrl { url, reload },
+        )));
+        self.effects(commands)
+    }
+
+    fn open_preview_page(&mut self, preview: AwaitedPreview) -> Vec<Effect> {
+        let known = self.preview_pages.iter().position(|page| {
+            page.action_id == preview.action_id && page.checkout_id == preview.checkout_id
+        });
+        if let Some(at) = known {
+            let Some(page_id) = self.preview_pages[at].page_id else {
+                // On its way.
+                return Vec::new();
+            };
+            let target = super::TabTarget::Browser {
+                page_id: page_id.to_string(),
+            };
+            if let Some(mut effects) = self.go_to_shown(&target) {
+                effects.extend(self.reveal_in_browser(page_id, preview.url, preview.fresh));
+                return effects;
+            }
+            // Its tab was closed.
+            self.preview_pages.remove(at);
+        }
+        self.preview_pages.push(PreviewPage {
+            action_id: preview.action_id,
+            checkout_id: preview.checkout_id,
+            url: preview.url.clone(),
+            page_id: None,
+        });
+        vec![Effect::CreateBrowserPage {
+            url: Some(preview.url),
+        }]
+    }
+
     /// The pane's commands as effects; a picked element goes to the composer instead, when it is
     /// the pane's thread's.
     fn effects(&mut self, commands: Vec<BrowserPaneCommand>) -> Vec<Effect> {
@@ -106,6 +179,17 @@ impl App {
         url: Option<String>,
         outcome: Result<ChatId, ClientFailure>,
     ) -> Vec<Effect> {
+        let awaited = self
+            .preview_pages
+            .iter()
+            .position(|page| page.page_id.is_none() && Some(&page.url) == url.as_ref());
+        match (awaited, &outcome) {
+            (Some(at), Ok(page_id)) => self.preview_pages[at].page_id = Some(*page_id),
+            (Some(at), Err(_)) => {
+                self.preview_pages.remove(at);
+            }
+            (None, _) => {}
+        }
         let page_id = match outcome {
             Ok(page_id) => page_id,
             Err(failure) if failure.is_unreachable() => return Vec::new(),
@@ -156,7 +240,8 @@ impl App {
 
     /// `Intent::OpenInBrowserPane`: show the Browser pane of the thread on screen (beside the
     /// chat in a wide window, unless the pane already shows) and open `url` in a new tab there.
-    /// On a Browser page it opens there; with neither, the system browser opens it.
+    /// On a Browser page it opens there; with neither, the system browser opens it, or a new
+    /// Browser page when it is on the machine of a daemon reached from another one.
     pub(super) fn open_in_browser_pane(&mut self, url: String) -> Vec<Effect> {
         if let Some(page_id) = self.browser_page_on_screen() {
             let mut commands = self.browser_pane.retarget(Some(page_id));
@@ -167,6 +252,10 @@ impl App {
             return self.effects(commands);
         }
         let Some(chat_id) = self.focused_thread() else {
+            // The daemon's localhost is not this device's: only a page of the app's reaches it.
+            if self.settings.is_remote() && crate::dev_servers::is_local_link(&url) {
+                return vec![Effect::CreateBrowserPage { url: Some(url) }];
+            }
             return if crate::markdown::is_safe_link(&url) {
                 vec![Effect::OpenUrl { url }]
             } else {

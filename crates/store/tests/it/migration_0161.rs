@@ -135,7 +135,11 @@ async fn existing_settings_survive_and_resolve_as_before() -> anyhow::Result<()>
         }
     );
     let r = store
-        .resolve_worktree_settings(Some(repo), &WorktreeSettings::default())
+        .resolve_worktree_settings(
+            Some(repo),
+            ot_store::domain::ProjectWorktreeDefaults::default(),
+            &WorktreeSettings::default(),
+        )
         .await?;
     assert_eq!(r.settings.inactive_days, None);
     assert_eq!(r.sources.inactive_days, SettingSource::Repository);

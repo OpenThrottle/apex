@@ -47,6 +47,7 @@ mod plan;
 mod pr_url;
 mod project;
 mod project_action;
+mod project_config;
 mod project_context;
 mod project_folder;
 mod prompt;
@@ -226,12 +227,17 @@ pub use pr_url::{TurnPrUrl, last_pr_url, pr_number};
 pub use project::{
     Abbreviation, AvatarMime, MAX_AVATAR_BYTES, MAX_COMMIT_INSTRUCTIONS, MAX_TITLE_STYLE,
     NewProject, Project, ProjectColor, ProjectPatch, ProjectValueError, derive_abbreviation,
-    project_color_for, project_palette,
+    file_avatar_version, project_color_for, project_palette,
 };
 pub use project_action::{
     ACTION_NAME_MAX, APP_SHORTCUTS, ActionFieldError, ActionShortcut, ActionSuggestion,
     ActionSuggestionSource, MAX_ACTIONS_PER_REPOSITORY, NewProjectAction, ProjectAction,
-    ProjectActionPatch, RESERVED_SHORTCUTS, ShortcutError, clean_action_command, clean_action_name,
+    ProjectActionPatch, RESERVED_SHORTCUTS, SharedActionApproval, SharedActionInfo, ShortcutError,
+    clean_action_command, clean_action_name, clean_preview_url,
+};
+pub use project_config::{
+    ProjectConfig, ProjectThreadMode, ProjectWorktreeDefaults, RepositoryThreadMode, SharedAction,
+    ThreadMode, ThreadModeDefaults,
 };
 pub use project_context::{
     CONTEXT_BUDGET, CONTEXT_IMAGE_MAX_BYTES, CONTEXT_NAME_MAX, CONTEXT_SUMMARY_MAX_BYTES,

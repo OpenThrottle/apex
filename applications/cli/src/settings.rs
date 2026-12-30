@@ -111,6 +111,7 @@ fn display(value: &Value) -> String {
 const fn source_name(source: SettingSource) -> &'static str {
     match source {
         SettingSource::Default => "default",
+        SettingSource::ProjectFile => "project file",
         SettingSource::Global => "global",
         SettingSource::Project => "project",
         SettingSource::Repository => "repository",

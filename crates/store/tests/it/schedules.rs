@@ -991,6 +991,13 @@ async fn a_run_with_nothing_to_report_is_quiet_and_settles_its_chat() -> anyhow:
             .await?
             .ok_or_else(|| anyhow::anyhow!("no chat"))?;
         assert_eq!(chat.settled_at.is_some(), quiet, "{reply:?} {status:?}");
+        // A settle like any other: its worktree's `runOnSettle` actions are owed.
+        let owed = store.due_settles().await?;
+        assert_eq!(
+            owed.iter().any(|settle| settle.chat_id == chat.id),
+            quiet,
+            "{reply:?} {status:?}"
+        );
     }
     Ok(())
 }

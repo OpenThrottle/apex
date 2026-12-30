@@ -19,12 +19,22 @@ pub struct HostStopConfirmView {
     pub body: String,
 }
 
-/// The key of a kind's toast: a new notice replaces the old one, and a cleared one is taken down.
+/// The key of a health notice's toast: a new notice of the kind replaces the old one, and a cleared
+/// one is taken down.
 pub(crate) const fn toast_key(kind: HostNoticeKind) -> &'static str {
     match kind {
         HostNoticeKind::Memory => "host-memory",
         HostNoticeKind::Disk => "host-disk",
         HostNoticeKind::Load => "host-load",
+        HostNoticeKind::SettleScript => "settle-script",
+    }
+}
+
+/// The key of `notice`'s toast. Several settle scripts can have failed at once, so each has its own.
+fn key_of(notice: &HostNotice) -> String {
+    match notice.kind {
+        HostNoticeKind::SettleScript => notice.id.clone(),
+        kind => toast_key(kind).to_owned(),
     }
 }
 
@@ -39,12 +49,12 @@ pub(crate) struct HostNotices {
 impl HostNotices {
     /// The daemon's list changed: toasts and notifications for what is new, and the keys of the
     /// toasts whose notice ended.
-    pub(crate) fn changed(&mut self, notices: Vec<HostNotice>) -> (Vec<Effect>, Vec<&'static str>) {
+    pub(crate) fn changed(&mut self, notices: Vec<HostNotice>) -> (Vec<Effect>, Vec<String>) {
         let ended = self
             .notices
             .iter()
-            .filter(|old| !notices.iter().any(|new| new.kind == old.kind))
-            .map(|old| toast_key(old.kind))
+            .map(key_of)
+            .filter(|old| !notices.iter().any(|new| key_of(new) == *old))
             .collect();
         let mut effects = Vec::new();
         for notice in &notices {
@@ -73,10 +83,11 @@ impl HostNotices {
         (effects, ended)
     }
 
-    /// The worst notice's title, for the status item.
+    /// The worst health notice's title, for the status item.
     pub(crate) fn warning(&self) -> Option<String> {
         self.notices
             .iter()
+            .filter(|notice| notice.kind != HostNoticeKind::SettleScript)
             .min_by_key(|notice| notice.kind)
             .map(|notice| notice.title.clone())
     }
@@ -121,7 +132,7 @@ impl HostNotices {
 fn toast(notice: &HostNotice, body: &str) -> Toast {
     let toast = Toast::warning(notice.title.clone())
         .with_body(body)
-        .with_key(toast_key(notice.kind))
+        .with_key(key_of(notice))
         .with_duration(ot_toast::ToastDuration::Sticky);
     match notice.kind {
         HostNoticeKind::Memory => match &notice.run {
@@ -141,6 +152,10 @@ fn toast(notice: &HostNotice, body: &str) -> Toast {
             )
             .with_link("Open Storage", ToastLink::Settings(SettingsPage::Storage)),
         HostNoticeKind::Load => toast,
+        HostNoticeKind::SettleScript => match notice.chat_id {
+            Some(chat) => toast.with_link("Open thread", ToastLink::Chat(chat)),
+            None => toast,
+        },
     }
 }
 
@@ -158,6 +173,7 @@ mod tests {
             text: "Text.".to_owned(),
             raised_at: UnixMillis(0),
             run,
+            chat_id: None,
         }
     }
 
@@ -176,6 +192,30 @@ mod tests {
         assert!(model.changed(vec![disk]).0.is_empty());
         assert_eq!(model.changed(Vec::new()).1, ["host-disk"]);
         assert_eq!(model.warning(), None);
+    }
+
+    #[test]
+    fn each_failed_settle_script_has_its_own_toast_and_a_way_to_its_thread() {
+        let chat = ot_client::domain::ChatId::new_v7();
+        let failed = |id: &str| HostNotice {
+            chat_id: Some(chat),
+            ..notice(HostNoticeKind::SettleScript, id, None)
+        };
+        let mut model = HostNotices::default();
+        let (effects, _) = model.changed(vec![failed("settle-1"), failed("settle-2")]);
+        let toasts: Vec<_> = effects
+            .iter()
+            .filter_map(|effect| match effect {
+                Effect::Toast(toast) => Some(toast),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(toasts.len(), 2);
+        assert!(toasts.iter().all(|toast| {
+            toast.0.actions[0].action == ToastAction::Navigate(ToastLink::Chat(chat))
+        }));
+        assert_eq!(model.warning(), None, "the machine is well");
+        assert_eq!(model.changed(vec![failed("settle-2")]).1, ["settle-1"]);
     }
 
     #[test]

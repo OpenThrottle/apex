@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT EXISTS (SELECT 1 FROM jobs\n                              WHERE status IN ('QUEUED', 'RUNNING') AND kind = ?2\n                                AND json_extract(payload, '$.checkoutId') = ?1)\n                   OR EXISTS (SELECT 1 FROM chats c\n                              WHERE c.settle_due_at IS NOT NULL AND c.settle_due_at = c.settled_at\n                                AND c.deleted_at IS NULL\n                                AND EXISTS (SELECT 1 FROM json_each(c.targets) j\n                                            WHERE j.value = ?1)) AS \"open!: bool\"",
+  "describe": {
+    "columns": [
+      {
+        "name": "open!: bool",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "d0949b97dc946a759faa785ca2bcf37799a406c2763d64af257ef67905095c2f"
+}

@@ -4,8 +4,11 @@
 use ot_client::domain::{CheckoutId, ProjectAction, ProjectActionId};
 use ot_client::{TerminalExit, TerminalStatus, TerminalSummary};
 
+use super::shared::{SHARED_LABEL, approval_label};
 use super::shortcut::shortcut_hint;
 use crate::common::Tone;
+use crate::dev_servers::preview_action;
+use crate::route_toolbar::ToolbarActionView;
 use crate::terminal::status_text;
 
 /// Why an action cannot run: its repository has no checkout registered.
@@ -32,6 +35,10 @@ pub struct ActionRunRowView {
     pub name: String,
     /// The command's first line.
     pub command: String,
+    /// "Shared", for one from the repository's `project.json`.
+    pub shared_label: Option<String>,
+    /// "Needs approval" or "Changed since you approved it": Run asks first.
+    pub approval_label: Option<String>,
     /// "⌥⌘R".
     pub shortcut_hint: Option<String>,
     pub state: ActionRunState,
@@ -43,6 +50,8 @@ pub struct ActionRunRowView {
     /// The run button works (`Intent::RunAction`; on a running one it shows its terminal).
     pub can_run: bool,
     pub run_disabled_reason: Option<String>,
+    /// "Open": the preview URL it was started with ([`preview_action`]).
+    pub preview: Option<ToolbarActionView>,
 }
 
 /// An action as a palette command.
@@ -52,6 +61,8 @@ pub struct ActionCommand {
     pub name: String,
     /// The command's first line.
     pub command: String,
+    /// "Shared · Needs approval", for a shared one.
+    pub note: Option<String>,
     pub shortcut: Option<String>,
     pub enabled: Result<(), String>,
 }
@@ -76,7 +87,7 @@ fn blocked(checkout: Option<CheckoutId>, unavailable: Option<&str>) -> Option<St
 }
 
 /// The newest terminal of `action` in `checkout`.
-fn terminal_of<'a>(
+pub(crate) fn terminal_of<'a>(
     action: ProjectActionId,
     checkout: Option<CheckoutId>,
     terminals: &[&'a TerminalSummary],
@@ -91,15 +102,15 @@ fn terminal_of<'a>(
 
 /// The drawer's Actions section for `actions`, as they stand in `checkout`.
 #[must_use]
-pub fn run_rows(
-    actions: &[ProjectAction],
+pub fn run_rows<'a>(
+    actions: impl IntoIterator<Item = &'a ProjectAction>,
     checkout: Option<CheckoutId>,
     terminals: &[&TerminalSummary],
     unavailable: Option<&str>,
 ) -> Vec<ActionRunRowView> {
     let reason = blocked(checkout, unavailable);
     actions
-        .iter()
+        .into_iter()
         .map(|action| {
             let terminal = terminal_of(action.id, checkout, terminals);
             let (state, state_label, tone) = match terminal.map(|t| (&t.status, t.busy)) {
@@ -123,6 +134,8 @@ pub fn run_rows(
                 action_id: action.id.to_string(),
                 name: action.name.clone(),
                 command: first_line(&action.command),
+                shared_label: action.shared.as_ref().map(|_| SHARED_LABEL.to_owned()),
+                approval_label: action.shared.as_ref().and_then(approval_label),
                 shortcut_hint: action.shortcut.as_ref().map(shortcut_hint),
                 state,
                 state_label,
@@ -130,6 +143,7 @@ pub fn run_rows(
                 terminal_id: terminal.map(|t| t.id.to_string()),
                 can_run: reason.is_none(),
                 run_disabled_reason: reason.clone(),
+                preview: terminal.and_then(preview_action),
             }
         })
         .collect()
@@ -137,18 +151,24 @@ pub fn run_rows(
 
 /// The palette's Actions group for `actions`.
 #[must_use]
-pub fn commands(
-    actions: &[ProjectAction],
+pub fn commands<'a>(
+    actions: impl IntoIterator<Item = &'a ProjectAction>,
     checkout: Option<CheckoutId>,
     unavailable: Option<&str>,
 ) -> Vec<ActionCommand> {
     let reason = blocked(checkout, unavailable);
     actions
-        .iter()
+        .into_iter()
         .map(|action| ActionCommand {
             action_id: action.id,
             name: action.name.clone(),
             command: first_line(&action.command),
+            note: action.shared.as_ref().map(|shared| {
+                approval_label(shared).map_or_else(
+                    || SHARED_LABEL.to_owned(),
+                    |approval| format!("{SHARED_LABEL} · {approval}"),
+                )
+            }),
             shortcut: action.shortcut.as_ref().map(shortcut_hint),
             enabled: reason.clone().map_or(Ok(()), Err),
         })

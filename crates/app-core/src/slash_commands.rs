@@ -203,10 +203,11 @@ impl SlashEntry {
 
     /// A project action: its name as a slug (`Git status` is `git-status`), and what it runs.
     #[must_use]
-    pub fn action(id: ProjectActionId, name: &str, command: &str) -> Self {
+    pub fn action(id: ProjectActionId, name: &str, command: &str, shared: bool) -> Self {
+        let which = if shared { "Shared: run" } else { "Run" };
         Self {
             slug: action_slug(name),
-            description: format!("Run “{command}” in the terminal"),
+            description: format!("{which} “{command}” in the terminal"),
             command: None,
             action: Some(id),
             section: SlashSection::Actions,
@@ -493,7 +494,7 @@ mod tests {
     fn actions_rank_in_their_own_section_after_the_skills() {
         let id = ProjectActionId::new_v7();
         let candidates = vec![
-            SlashEntry::action(id, "Git status", "git status --short"),
+            SlashEntry::action(id, "Git status", "git status --short", false),
             skill("github-squash", "Squash the branch"),
             skill("git-status", "A skill with the action's slug"),
         ];

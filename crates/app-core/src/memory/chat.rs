@@ -63,6 +63,9 @@ fn id(n: u128) -> Uuid {
     Uuid::from_u128(0x0000_0000_0000_7000_8000_0000_0001_0000 + n)
 }
 
+/// A composer draft as saved: its text, its chips and a new thread's worktree choice.
+type SavedDraft = (String, Vec<ComposerDraftItem>, Option<Vec<RepositoryId>>);
+
 /// What the demo daemon holds of chats.
 #[derive(Debug, Default)]
 pub(super) struct ChatState {
@@ -113,7 +116,7 @@ pub(super) struct ChatState {
     /// Stashed drafts (`composer.stash.add`), oldest first.
     stashes: Vec<(ComposerStashId, ComposerStashContent, UnixMillis)>,
     /// Saved composer drafts (`composer.draft.save`).
-    drafts: HashMap<ComposerDraftTarget, (String, Vec<ComposerDraftItem>)>,
+    drafts: HashMap<ComposerDraftTarget, SavedDraft>,
 }
 
 /// An open tool prompt or question of a demo chat's running turn.
@@ -2900,6 +2903,7 @@ impl MemoryDaemon {
         let draft = ComposerDraft {
             text: composed.text,
             items: draft_entries(&state.chat, &composed.items),
+            worktree: None,
         };
         let (hidden, kept) = std::mem::take(&mut state.chat.turns)
             .into_iter()
@@ -3244,10 +3248,11 @@ impl MemoryDaemon {
         target: ComposerDraftTarget,
     ) -> Option<ComposerDraft> {
         let state = self.state();
-        let (text, items) = state.chat.drafts.get(&target)?;
+        let (text, items, worktree) = state.chat.drafts.get(&target)?;
         Some(ComposerDraft {
             text: text.clone(),
             items: draft_entries(&state.chat, items),
+            worktree: worktree.clone(),
         })
     }
 
@@ -3257,12 +3262,13 @@ impl MemoryDaemon {
         target: ComposerDraftTarget,
         text: String,
         items: Vec<ComposerDraftItem>,
+        worktree: Option<Vec<RepositoryId>>,
     ) {
         let mut state = self.state();
-        if text.is_empty() && items.is_empty() {
+        if text.is_empty() && items.is_empty() && worktree.is_none() {
             state.chat.drafts.remove(&target);
         } else {
-            state.chat.drafts.insert(target, (text, items));
+            state.chat.drafts.insert(target, (text, items, worktree));
         }
     }
 

@@ -44,6 +44,7 @@ pub use chat_pull_requests::{ChatBranch, UnmergedChatPullRequest};
 pub use chat_snapshots::TurnSnapshot;
 pub use pr_watch_events::BASELINE_KEY as PR_WATCH_BASELINE_KEY;
 mod chat_session;
+mod chat_settle_actions;
 mod chats;
 mod command_cleanup;
 mod command_resume;
@@ -87,6 +88,7 @@ mod search;
 mod sessions;
 mod setting_inspection;
 mod settings;
+mod shared_actions;
 mod skill_usage;
 mod skills;
 mod storage;
@@ -118,6 +120,7 @@ pub use chat_hub::{
     KIND_TURN_REMOVED, KIND_TURN_UPDATED, LiveOutput, TOOL_OUTPUT_EVERY,
 };
 pub use chat_session::{ChatSessionRows, ChatToolCallRow, ChatUsageRow};
+pub use chat_settle_actions::{ChatSettle, SETTLE_SCRIPT_JOB, SettleScript, SettleScriptPayload};
 pub use chats::{
     AccessCeiling, CHAT_TURN_JOB, ChatPageKey, ChatPageQuery, ChatPageRows, ChatRest,
     ChatSettingsUpdate, ChatThread, ChatTurnsPageRows, ThreadWorktreeSet,
@@ -148,6 +151,7 @@ pub use schedule_queue::{ScheduleLoad, WaitingFire};
 pub use schedule_runs::{FiredRun, LimitResolution, ScheduleRunPageKey, ScheduleRunsPage};
 pub use schedules::AGENT_SCHEDULE_CAP;
 pub use search::{DirtyEntity, SearchText};
+pub use shared_actions::SharedActionState;
 pub use skill_usage::{SkillCallPageKey, SkillCallsPage, SkillEventsAdded, SkillUsageOf};
 pub use storage::RECLAIM_BUSY;
 pub use task_reviews::RecordedCommit;
@@ -170,6 +174,8 @@ pub struct Store {
     changes: broadcast::Sender<EntityChanged>,
     /// Woken after a write that changed indexed text; see [`Store::search_wake`].
     search_wake: Arc<Notify>,
+    /// Woken after every chat write; see [`Store::settle_wake`].
+    settle_wake: Arc<Notify>,
     /// Bumped after a commit that queued a job; see [`Store::job_wake`].
     job_wake: Arc<watch::Sender<u64>>,
 }
@@ -191,6 +197,7 @@ impl Store {
             chat_hub: Arc::new(chat_hub::ChatHub::new()),
             changes,
             search_wake: Arc::new(Notify::new()),
+            settle_wake: Arc::new(Notify::new()),
             job_wake: Arc::new(watch::channel(0).0),
         }
     }

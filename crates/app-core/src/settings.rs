@@ -4065,8 +4065,11 @@ impl SettingsScreen {
 fn new_thread_defaults(setting: &ScopedSetting) -> Option<Effect> {
     matches!(
         setting,
-        ScopedSetting::Key(SettingKey::ChatDefaultAccess | SettingKey::ChatDefaultAgent)
-            | ScopedSetting::Agent(_)
+        ScopedSetting::Key(
+            SettingKey::ChatDefaultAccess
+                | SettingKey::ChatDefaultAgent
+                | SettingKey::ChatDefaultThreadMode
+        ) | ScopedSetting::Agent(_)
     )
     .then_some(Effect::LoadNewThreadDefaults)
 }

@@ -10,7 +10,7 @@
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use crate::{ChatId, Patch, ProjectId, RepositoryId};
+use crate::{ChatId, Patch, ProjectId, ProjectWorktreeDefaults, RepositoryId};
 
 /// The root worktrees go under when nothing else is set (OT plan 4ae66d2c). Stored and reported with its
 /// `~` unexpanded; the user of the value expands it.
@@ -527,6 +527,8 @@ fn ref_name_problem(name: &str) -> Option<&'static str> {
 pub enum SettingSource {
     /// The built-in default.
     Default,
+    /// The repository's committed `.openthrottle/project.json` (plan 01a2bf50).
+    ProjectFile,
     /// The global row.
     Global,
     /// The override of the project the repository follows.
@@ -603,9 +605,27 @@ pub struct WorktreeLayers<'a> {
     pub repository: Option<&'a WorktreeOverrides>,
     pub project: Option<&'a WorktreeOverrides>,
     pub global: &'a WorktreeOverrides,
+    /// What the repository's `project.json` gives: it comes after every row.
+    pub file: ProjectWorktreeDefaults,
 }
 
 impl WorktreeLayers<'_> {
+    /// [`Self::pick`] for a value the repository's `project.json` may give: it comes after every
+    /// row and before the default.
+    fn pick_with_file<T: Clone>(
+        &self,
+        field: impl Fn(&WorktreeOverrides) -> Option<&T>,
+        file: Option<&T>,
+        default: &T,
+    ) -> (T, SettingSource) {
+        match (self.pick(field, default), file) {
+            ((_, SettingSource::Default), Some(value)) => {
+                (value.clone(), SettingSource::ProjectFile)
+            }
+            (picked, _) => picked,
+        }
+    }
+
     /// The first layer whose `field` is set, else the default.
     fn pick<T: Clone>(
         &self,
@@ -625,9 +645,10 @@ impl WorktreeLayers<'_> {
 }
 
 /// Resolve a scope's effective settings: a repository's set field wins over its project's, which
-/// wins over the global row's, which wins over the built-in default. A NULL (`None`) field never
-/// wins. Leave a layer `None` to resolve a scope above it (a project has no repository row, the
-/// global scope neither).
+/// wins over the global row's, which wins over what the repository's `project.json` gives, which
+/// wins over the built-in default. A NULL (`None`) field never wins. Leave a layer `None`, and the
+/// file empty, to resolve a scope above it (a project has no repository row, the global scope
+/// neither).
 #[must_use]
 pub fn resolve_worktree_settings(
     layers: WorktreeLayers<'_>,
@@ -637,12 +658,16 @@ pub fn resolve_worktree_settings(
     let (location, location_source) = layers.pick(|row| row.location.as_ref(), &default_location);
     let location = (location_source != SettingSource::Default || default.location.is_some())
         .then_some(location);
-    let (start_from_remote, start_from_remote_source) = layers.pick(
+    let (start_from_remote, start_from_remote_source) = layers.pick_with_file(
         |row| row.start_from_remote.as_ref(),
+        layers.file.start_from_remote.as_ref(),
         &default.start_from_remote,
     );
-    let (submodules, submodules_source) =
-        layers.pick(|row| row.submodules.as_ref(), &default.submodules);
+    let (submodules, submodules_source) = layers.pick_with_file(
+        |row| row.submodules.as_ref(),
+        layers.file.submodules.as_ref(),
+        &default.submodules,
+    );
     let (sparse_patterns_path, sparse_patterns_path_source) = layers.pick(
         |row| row.sparse_patterns_path.as_ref(),
         &default.sparse_patterns_path,
@@ -761,6 +786,7 @@ mod tests {
                 repository: Some(&own),
                 project: None,
                 global: &global,
+                file: ProjectWorktreeDefaults::default(),
             },
             &WorktreeSettings::default(),
         );
@@ -795,6 +821,7 @@ mod tests {
             repository,
             project,
             global: &global,
+            file: ProjectWorktreeDefaults::default(),
         };
 
         let global_only = resolve_worktree_settings(layers(None, None), &default);
@@ -838,7 +865,72 @@ mod tests {
             repository: None,
             project: None,
             global,
+            file: ProjectWorktreeDefaults::default(),
         }
+    }
+
+    #[test]
+    fn the_project_file_comes_after_both_rows_and_before_the_default() {
+        let default = WorktreeSettings::default();
+        let none = WorktreeOverrides::default();
+        let file = ProjectWorktreeDefaults {
+            start_from_remote: Some(false),
+            submodules: Some(Submodules::Top),
+        };
+        let row = |submodules| WorktreeOverrides {
+            start_from_remote: Some(true),
+            submodules: Some(submodules),
+            ..WorktreeOverrides::default()
+        };
+        let (global, repo) = (row(Submodules::Recursive), row(Submodules::None));
+        let project = row(Submodules::Top);
+        let resolved = |repository, project, global, file| {
+            let layers = WorktreeLayers {
+                repository: Some(repository),
+                project: Some(project),
+                global,
+                file,
+            };
+            let ResolvedWorktreeSettings { settings, sources } =
+                resolve_worktree_settings(layers, &default);
+            assert_eq!(sources.start_from_remote, sources.submodules);
+            (
+                settings.start_from_remote,
+                settings.submodules,
+                sources.submodules,
+            )
+        };
+        assert_eq!(
+            resolved(&repo, &project, &global, file),
+            (true, Submodules::None, SettingSource::Repository)
+        );
+        assert_eq!(
+            resolved(&none, &project, &global, file),
+            (true, Submodules::Top, SettingSource::Project)
+        );
+        assert_eq!(
+            resolved(&none, &none, &global, file),
+            (true, Submodules::Recursive, SettingSource::Global)
+        );
+        assert_eq!(
+            resolved(&none, &none, &none, file),
+            (false, Submodules::Top, SettingSource::ProjectFile)
+        );
+        // Each value falls through on its own, and nothing set is what it was before the file.
+        let one = ProjectWorktreeDefaults {
+            submodules: None,
+            ..file
+        };
+        let partly = WorktreeLayers {
+            file: one,
+            ..global_row(&none)
+        };
+        let partly = resolve_worktree_settings(partly, &default);
+        assert_eq!(partly.sources.start_from_remote, SettingSource::ProjectFile);
+        assert_eq!(partly.sources.submodules, SettingSource::Default);
+        let plain = resolve_worktree_settings(global_row(&none), &default);
+        assert_eq!(plain.settings, default);
+        assert_eq!(plain.sources.submodules, SettingSource::Default);
     }
 
     #[test]

@@ -1948,6 +1948,11 @@ fn WorktreesSection(view: WorktreeSettingsView) -> Element {
                     WorktreeCommands { view: commands.clone() }
                 }
                 SettingsSection { title: view.creation_heading.clone(),
+                    ChoiceRow {
+                        view: view.thread_mode.clone(),
+                        onchange: |value| worktrees(WorktreeInput::ThreadModeChosen { value }),
+                        onreset: reset,
+                    }
                     TextRow {
                         view: view.location.clone(),
                         oncommit: |text| worktrees(WorktreeInput::LocationCommitted { text }),

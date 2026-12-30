@@ -87,7 +87,8 @@ impl AgentOff {
                 format!("{agent} is turned off for the repository {name}")
             }
             SettingSource::Project => format!("{agent} is turned off for the project {name}"),
-            SettingSource::Global | SettingSource::Default => {
+            // The project file says nothing of agents.
+            SettingSource::Global | SettingSource::ProjectFile | SettingSource::Default => {
                 format!("{agent} is turned off for all repositories")
             }
         }

@@ -9,16 +9,21 @@
 //! Suggestions are the scripts of the repository's `package.json` (`actions.suggest`), read again
 //! each time the panel opens. A script already saved, by command or by name ignoring case, is not
 //! shown; adding one is a plain create with no shortcut.
+//!
+//! Every function here takes the repository's whole list and edits the user's own actions; the
+//! shared ones (plan 01a2bf50) are there because a shortcut may not be one of theirs.
 
 use ot_client::Conflict;
 use ot_client::domain::{
     ActionShortcut, ActionSuggestion, ActionSuggestionSource, MAX_ACTIONS_PER_REPOSITORY,
     ProjectAction, ProjectActionId, RepositoryId, clean_action_command, clean_action_name,
+    clean_preview_url,
 };
 
 use super::rows::first_line;
+use super::shared::option_lines;
 use super::shortcut::shortcut_hint;
-use super::{ActionWrite, WriteKind};
+use super::{ActionOptions, ActionWrite, WriteKind};
 use crate::client::{ClientFailure, FailureKind};
 use crate::common::{OFFLINE_REASON, conflict_message};
 use crate::effect::Effect;
@@ -42,6 +47,22 @@ pub enum ActionsInput {
     /// The chord as typed or recorded (`cmd+alt+r`); empty is none.
     SetShortcut {
         text: String,
+    },
+    /// Run it in the thread's worktree when the thread settles.
+    SetRunOnSettle {
+        on: bool,
+    },
+    /// Stop its terminals when the thread they were run from settles.
+    SetStopOnSettle {
+        on: bool,
+    },
+    /// Where what it starts is served; empty is none.
+    SetPreviewUrl {
+        text: String,
+    },
+    /// Open the preview by itself once it answers.
+    SetOpenPreview {
+        on: bool,
     },
     Save,
     /// Close the form without saving.
@@ -82,8 +103,12 @@ struct Form {
     name: String,
     command: String,
     shortcut: String,
+    run_on_settle: bool,
+    stop_on_settle: bool,
+    preview_url: String,
+    open_preview: bool,
     /// Fields the user has typed in; the others show no error until a save is tried.
-    touched: [bool; 3],
+    touched: [bool; 4],
     attempted: bool,
     refusal: Option<Refusal>,
 }
@@ -94,11 +119,15 @@ struct Checked {
     name: Result<String, String>,
     command: Result<String, String>,
     shortcut: Result<Option<ActionShortcut>, String>,
+    preview_url: Result<Option<String>, String>,
 }
 
 impl Checked {
     fn valid(&self) -> bool {
-        self.name.is_ok() && self.command.is_ok() && self.shortcut.is_ok()
+        self.name.is_ok()
+            && self.command.is_ok()
+            && self.shortcut.is_ok()
+            && self.preview_url.is_ok()
     }
 }
 
@@ -111,7 +140,9 @@ fn check(form: &Form, actions: &[ProjectAction]) -> Checked {
         .map(str::to_owned)
         .map_err(|e| e.to_string())
         .and_then(|name| {
-            if others().any(|a| a.name.to_lowercase() == name.to_lowercase()) {
+            // A shared action of that name is no obstacle: the user's own replaces it.
+            if others().any(|a| a.shared.is_none() && a.name.to_lowercase() == name.to_lowercase())
+            {
                 Err(conflict_message(&Conflict::ActionNameTaken { name }))
             } else {
                 Ok(name)
@@ -120,11 +151,13 @@ fn check(form: &Form, actions: &[ProjectAction]) -> Checked {
     let command = clean_action_command(&form.command)
         .map(str::to_owned)
         .map_err(|e| e.to_string());
+    let replaced =
+        |a: &ProjectAction| a.shared.is_some() && a.name.eq_ignore_ascii_case(form.name.trim());
     let shortcut = parse_shortcut(&form.shortcut, editing.and_then(|a| a.shortcut.as_ref()))
         .and_then(|shortcut| {
             let taken = shortcut
                 .as_ref()
-                .and_then(|s| others().find(|a| a.shortcut.as_ref() == Some(s)));
+                .and_then(|s| others().find(|a| a.shortcut.as_ref() == Some(s) && !replaced(a)));
             match taken {
                 Some(other) => Err(conflict_message(&Conflict::ActionShortcutTaken {
                     shortcut: form.shortcut.trim().to_owned(),
@@ -133,16 +166,24 @@ fn check(form: &Form, actions: &[ProjectAction]) -> Checked {
                 None => Ok(shortcut),
             }
         });
+    let preview_url = if form.preview_url.trim().is_empty() {
+        Ok(None)
+    } else {
+        clean_preview_url(&form.preview_url)
+            .map(|url| Some(url.to_owned()))
+            .map_err(|e| e.to_string())
+    };
     Checked {
         name,
         command,
         shortcut,
+        preview_url,
     }
 }
 
 /// A typed chord: none when empty; the action's own chord is kept even if the reserved list has
 /// grown since it was saved.
-fn parse_shortcut(
+pub(super) fn parse_shortcut(
     text: &str,
     current: Option<&ActionShortcut>,
 ) -> Result<Option<ActionShortcut>, String> {
@@ -193,6 +234,16 @@ const fn source_label(source: ActionSuggestionSource) -> &'static str {
     }
 }
 
+/// The user's own actions, which are all this editor changes.
+fn own(actions: &[ProjectAction]) -> impl Iterator<Item = &ProjectAction> {
+    actions.iter().filter(|a| a.shared.is_none())
+}
+
+/// How many of `actions` are the user's own: only those count against the cap.
+fn own_count(actions: &[ProjectAction]) -> usize {
+    own(actions).count()
+}
+
 impl ActionsInput {
     /// Whether it changes the repository's actions on the daemon.
     pub(crate) const fn writes(&self) -> bool {
@@ -241,14 +292,14 @@ impl ActionsSettings {
     ) -> Vec<Effect> {
         match input {
             ActionsInput::New => {
-                if actions.len() < MAX_ACTIONS_PER_REPOSITORY {
+                if own_count(actions) < MAX_ACTIONS_PER_REPOSITORY {
                     self.form = Some(Form::default());
                 }
                 Vec::new()
             }
             ActionsInput::Edit { action_id } => {
                 if let Some(action) =
-                    Self::parse_id(&action_id).and_then(|id| actions.iter().find(|a| a.id == id))
+                    Self::parse_id(&action_id).and_then(|id| own(actions).find(|a| a.id == id))
                 {
                     self.form = Some(Form {
                         editing: Some(action.id),
@@ -259,6 +310,10 @@ impl ActionsSettings {
                             .as_ref()
                             .map(ToString::to_string)
                             .unwrap_or_default(),
+                        run_on_settle: action.run_on_settle,
+                        stop_on_settle: action.stop_on_settle,
+                        preview_url: action.preview_url.clone().unwrap_or_default(),
+                        open_preview: action.open_preview,
                         ..Form::default()
                     });
                 }
@@ -267,6 +322,10 @@ impl ActionsSettings {
             ActionsInput::SetName { text } => self.edit(0, |f| f.name = text),
             ActionsInput::SetCommand { text } => self.edit(1, |f| f.command = text),
             ActionsInput::SetShortcut { text } => self.edit(2, |f| f.shortcut = text),
+            ActionsInput::SetPreviewUrl { text } => self.edit(3, |f| f.preview_url = text),
+            ActionsInput::SetRunOnSettle { on } => self.toggle(|f| f.run_on_settle = on),
+            ActionsInput::SetStopOnSettle { on } => self.toggle(|f| f.stop_on_settle = on),
+            ActionsInput::SetOpenPreview { on } => self.toggle(|f| f.open_preview = on),
             ActionsInput::Cancel => {
                 self.form = None;
                 Vec::new()
@@ -274,7 +333,7 @@ impl ActionsSettings {
             ActionsInput::Save => self.save(actions, online),
             ActionsInput::Delete { action_id } => {
                 let Some(id) =
-                    Self::parse_id(&action_id).filter(|id| actions.iter().any(|a| a.id == *id))
+                    Self::parse_id(&action_id).filter(|id| own(actions).any(|a| a.id == *id))
                 else {
                     return Vec::new();
                 };
@@ -304,7 +363,7 @@ impl ActionsSettings {
                 Vec::new()
             }
             ActionsInput::AddSuggestion { name } => {
-                if actions.len() >= MAX_ACTIONS_PER_REPOSITORY {
+                if own_count(actions) >= MAX_ACTIONS_PER_REPOSITORY {
                     return Vec::new();
                 }
                 let Some(suggestion) = suggestions
@@ -318,6 +377,7 @@ impl ActionsSettings {
                     name: suggestion.name.clone(),
                     command: suggestion.command.clone(),
                     shortcut: None,
+                    options: ActionOptions::default(),
                 };
                 let effects = self.write(write, online);
                 if !effects.is_empty() {
@@ -349,23 +409,42 @@ impl ActionsSettings {
         Vec::new()
     }
 
+    fn toggle(&mut self, apply: impl FnOnce(&mut Form)) -> Vec<Effect> {
+        if let Some(form) = &mut self.form {
+            apply(form);
+            form.refusal = None;
+        }
+        Vec::new()
+    }
+
     fn save(&mut self, actions: &[ProjectAction], online: bool) -> Vec<Effect> {
         let Some(form) = self.form.as_mut() else {
             return Vec::new();
         };
         form.attempted = true;
         let checked = check(form, actions);
-        let (Ok(name), Ok(command), Ok(shortcut)) =
-            (checked.name, checked.command, checked.shortcut)
-        else {
+        let (Ok(name), Ok(command), Ok(shortcut), Ok(preview_url)) = (
+            checked.name,
+            checked.command,
+            checked.shortcut,
+            checked.preview_url,
+        ) else {
             return Vec::new();
         };
+        let options = ActionOptions {
+            run_on_settle: form.run_on_settle,
+            stop_on_settle: form.stop_on_settle,
+            // It means nothing without a URL.
+            open_preview: form.open_preview && preview_url.is_some(),
+            preview_url,
+        };
         let write = match form.editing {
-            Some(id) => ActionWrite::update(id, name, command, shortcut),
+            Some(id) => ActionWrite::update(id, name, command, shortcut, options),
             None => ActionWrite::Create {
                 name,
                 command,
                 shortcut,
+                options,
             },
         };
         self.write(write, online)
@@ -378,15 +457,15 @@ impl ActionsSettings {
         actions: &[ProjectAction],
         online: bool,
     ) -> Vec<Effect> {
+        let mut ids: Vec<ProjectActionId> = own(actions).map(|a| a.id).collect();
         let Some(at) =
-            Self::parse_id(action_id).and_then(|id| actions.iter().position(|a| a.id == id))
+            Self::parse_id(action_id).and_then(|id| ids.iter().position(|own| *own == id))
         else {
             return Vec::new();
         };
-        let Some(to) = at.checked_add_signed(by).filter(|to| *to < actions.len()) else {
+        let Some(to) = at.checked_add_signed(by).filter(|to| *to < ids.len()) else {
             return Vec::new();
         };
-        let mut ids: Vec<ProjectActionId> = actions.iter().map(|a| a.id).collect();
         ids.swap(at, to);
         self.write(ActionWrite::Reorder(ids), online)
     }
@@ -473,6 +552,8 @@ pub struct ActionSettingsRowView {
     pub shortcut: Option<String>,
     /// "⌥⌘R", to show.
     pub shortcut_hint: Option<String>,
+    /// What it does besides running when asked, a sentence each.
+    pub options: Vec<String>,
     pub can_edit: bool,
     pub can_delete: bool,
     pub can_move_up: bool,
@@ -509,6 +590,14 @@ pub struct ActionsLabelsView {
     pub shortcut: String,
     pub shortcut_placeholder: String,
     pub shortcut_hint: String,
+    pub run_on_settle: String,
+    pub run_on_settle_hint: String,
+    pub stop_on_settle: String,
+    pub stop_on_settle_hint: String,
+    pub preview_url: String,
+    pub preview_url_placeholder: String,
+    pub preview_url_hint: String,
+    pub open_preview: String,
     pub save: String,
     pub cancel: String,
 }
@@ -532,6 +621,14 @@ impl ActionsLabelsView {
             shortcut: "Shortcut".to_owned(),
             shortcut_placeholder: "cmd+alt+r".to_owned(),
             shortcut_hint: "Optional: \u{2318} plus \u{2325}, \u{21e7} or \u{2303} and a key, such as cmd+alt+r.".to_owned(),
+            run_on_settle: "Run when a thread settles".to_owned(),
+            run_on_settle_hint: "Runs only in worktrees, never in the main checkout.".to_owned(),
+            stop_on_settle: "Stop when its thread settles".to_owned(),
+            stop_on_settle_hint: "Stops the terminals that were run from the thread.".to_owned(),
+            preview_url: "Preview URL".to_owned(),
+            preview_url_placeholder: "http://localhost:3000".to_owned(),
+            preview_url_hint: "Optional: where what it starts is served.".to_owned(),
+            open_preview: "Open the preview when it is ready".to_owned(),
             save: "Save".to_owned(),
             cancel: "Cancel".to_owned(),
         }
@@ -554,6 +651,15 @@ pub struct ActionFormView {
     pub name_error: Option<String>,
     pub command_error: Option<String>,
     pub shortcut_error: Option<String>,
+    pub run_on_settle: bool,
+    pub stop_on_settle: bool,
+    /// As typed.
+    pub preview_url: String,
+    pub preview_url_error: Option<String>,
+    /// Off without a preview URL.
+    pub open_preview: bool,
+    pub can_open_preview: bool,
+    pub open_preview_disabled_reason: Option<String>,
     /// A refusal that belongs to no field.
     pub error: Option<String>,
     pub can_save: bool,
@@ -653,10 +759,10 @@ pub fn view(
 ) -> ActionsSettingsView {
     let working = state.is_some_and(|s| s.working);
     let can_change = online && !working;
-    let at_cap = actions.len() >= MAX_ACTIONS_PER_REPOSITORY;
-    let last = actions.len().saturating_sub(1);
-    let rows = actions
-        .iter()
+    let count = own_count(actions);
+    let at_cap = count >= MAX_ACTIONS_PER_REPOSITORY;
+    let last = count.saturating_sub(1);
+    let rows = own(actions)
         .enumerate()
         .map(|(at, action)| ActionSettingsRowView {
             action_id: action.id.to_string(),
@@ -664,6 +770,7 @@ pub fn view(
             command: first_line(&action.command),
             shortcut: action.shortcut.as_ref().map(ToString::to_string),
             shortcut_hint: action.shortcut.as_ref().map(shortcut_hint),
+            options: option_lines(action),
             can_edit: true,
             can_delete: can_change,
             can_move_up: can_change && at > 0,
@@ -684,7 +791,7 @@ pub fn view(
     ActionsSettingsView {
         repository_id: repository_id.to_string(),
         rows,
-        count_label: format!("{} of {MAX_ACTIONS_PER_REPOSITORY}", actions.len()),
+        count_label: format!("{count} of {MAX_ACTIONS_PER_REPOSITORY}"),
         at_cap,
         can_add,
         add_disabled_reason,
@@ -726,7 +833,7 @@ fn suggestions_view(
         Some(_) => Some("Every script is already an action".to_owned()),
         None => None,
     };
-    let add_disabled_reason = if actions.len() >= MAX_ACTIONS_PER_REPOSITORY {
+    let add_disabled_reason = if own_count(actions) >= MAX_ACTIONS_PER_REPOSITORY {
         Some(cap_reason())
     } else if !online {
         Some(OFFLINE_REASON.to_owned())
@@ -789,6 +896,7 @@ fn form_view(
     } else {
         None
     };
+    let has_preview = matches!(checked.preview_url, Ok(Some(_)));
     ActionFormView {
         action_id: form.editing.map(|id| id.to_string()),
         title: if form.editing.is_some() {
@@ -809,6 +917,13 @@ fn form_view(
         name_error,
         command_error: error_of(&checked.command, shown(1)),
         shortcut_error,
+        run_on_settle: form.run_on_settle,
+        stop_on_settle: form.stop_on_settle,
+        preview_url: form.preview_url.clone(),
+        preview_url_error: error_of(&checked.preview_url, shown(3)),
+        open_preview: form.open_preview && has_preview,
+        can_open_preview: has_preview,
+        open_preview_disabled_reason: (!has_preview).then(|| "Give a preview URL first".to_owned()),
         error: refusal(|r| match r {
             Refusal::General(m) => Some(m),
             _ => None,
@@ -834,6 +949,11 @@ mod label_tests {
             name: "Run tests".to_owned(),
             command: "cargo nextest run".to_owned(),
             shortcut: None,
+            run_on_settle: false,
+            stop_on_settle: false,
+            preview_url: None,
+            open_preview: false,
+            shared: None,
             sort_order: 1,
             created_at: UnixMillis(1),
             updated_at: UnixMillis(1),

@@ -55,7 +55,7 @@ fn start_with(
     (controller, frames)
 }
 
-async fn online(frames: &Frames) -> anyhow::Result<AppView> {
+async fn online(frames: &Frames) -> anyhow::Result<Box<AppView>> {
     frames.until("connected", |v| v.connection.online).await
 }
 

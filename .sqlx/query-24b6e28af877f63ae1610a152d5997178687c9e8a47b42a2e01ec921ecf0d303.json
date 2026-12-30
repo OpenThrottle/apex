@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT EXISTS (SELECT 1 FROM chats c\n                              WHERE c.id != ?2 AND c.deleted_at IS NULL AND c.native_subagent = 0\n                                AND c.settled_at IS NULL AND c.archived_at IS NULL\n                                AND EXISTS (SELECT 1 FROM json_each(c.targets) j\n                                            WHERE j.value = ?1))\n                   OR EXISTS (SELECT 1 FROM chat_turns t JOIN chats c ON c.id = t.chat_id\n                              WHERE t.chat_id != ?2 AND c.native_subagent = 0\n                                AND (t.status = 'RUNNING'\n                                     OR (t.status = 'QUEUED' AND t.job_id IS NOT NULL))\n                                AND (EXISTS (SELECT 1 FROM json_each(c.targets) j\n                                             WHERE j.value = ?1)\n                                     OR EXISTS (SELECT 1 FROM json_each(t.targets) j\n                                                WHERE j.value = ?1)))\n                   OR EXISTS (SELECT 1 FROM plan_runs r JOIN repository_checkouts k ON k.id = ?1\n                              WHERE r.settled_at IS NULL\n                                AND (r.checkout_id = k.id OR r.checkout = k.path)) AS \"used!: bool\"",
+  "describe": {
+    "columns": [
+      {
+        "name": "used!: bool",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "24b6e28af877f63ae1610a152d5997178687c9e8a47b42a2e01ec921ecf0d303"
+}

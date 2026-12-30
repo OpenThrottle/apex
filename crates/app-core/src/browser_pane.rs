@@ -133,6 +133,12 @@ pub enum BrowserPaneInput {
     OpenUrl {
         url: String,
     },
+    /// Show `url` in the tab that has it already, or in a new one: an action's preview (plan
+    /// 01a2bf50). `reload` loads a tab found again, for a server that has just started.
+    RevealUrl {
+        url: String,
+        reload: bool,
+    },
     /// A native tab's page opened a new window (`target=_blank`, `window.open`) at `url`: a new
     /// tab, or that tab itself, as the page defaults say.
     NewWindow {
@@ -268,6 +274,12 @@ pub enum BrowserPaneEvent {
     Tabs(BrowserTabs),
     /// `browser.tabs.open` answered.
     TabOpened(BrowserTab),
+    /// [`BrowserPaneCommand::Reveal`] found a tab with the page: the thread's tabs, that one
+    /// selected.
+    Revealed {
+        tabs: BrowserTabs,
+        reload: bool,
+    },
     /// `browser.tabs.find` answered the search for `query` on tab `tab_id`.
     Found {
         tab_id: BrowserTabId,
@@ -353,6 +365,13 @@ pub enum BrowserPaneCommand {
     Open {
         chat_id: ChatId,
         url: String,
+    },
+    /// Select the thread's tab that shows `url` ([`tab_showing`]), or open it in a new one: comes
+    /// back as [`BrowserPaneEvent::Revealed`] or [`BrowserPaneEvent::TabOpened`].
+    Reveal {
+        chat_id: ChatId,
+        url: String,
+        reload: bool,
     },
     Close {
         tab_id: BrowserTabId,
@@ -995,6 +1014,19 @@ impl BrowserPaneModel {
                 self.pin_engines();
                 self.follow_selected()
             }
+            BrowserPaneEvent::Revealed { tabs, reload } => {
+                let ours = Some(tabs.chat_id) == self.chat_id;
+                let mut commands = self.apply(BrowserPaneEvent::Tabs(tabs));
+                let shown = self.selected().map(|tab| (tab.id, tab.url.clone()));
+                // Its own address, not Reload: a page that failed to load has nothing to reload.
+                if ours
+                    && reload
+                    && let Some((tab_id, url)) = shown
+                {
+                    commands.extend(self.navigate_tab(tab_id, url));
+                }
+                commands
+            }
             BrowserPaneEvent::Found {
                 tab_id,
                 query,
@@ -1121,6 +1153,24 @@ impl BrowserPaneModel {
                 }
                 (None, Ok(_)) => Vec::new(),
             },
+            BrowserPaneInput::RevealUrl { url, reload } => {
+                match (self.chat_id, normalize_address(&url)) {
+                    (Some(chat_id), Ok(url)) => {
+                        self.new_tab = false;
+                        self.typed = None;
+                        vec![BrowserPaneCommand::Reveal {
+                            chat_id,
+                            url,
+                            reload,
+                        }]
+                    }
+                    (_, Err(message)) => {
+                        self.error = Some(message);
+                        Vec::new()
+                    }
+                    (None, Ok(_)) => Vec::new(),
+                }
+            }
             BrowserPaneInput::NewWindow { tab_id, url } => self.new_window(&tab_id, &url),
             BrowserPaneInput::SelectTab { tab_id } => match tab_id.parse() {
                 Ok(tab_id) => self.select(tab_id),
@@ -2096,6 +2146,42 @@ fn with_origin(url: &str, origin: &str) -> String {
         Some(own) => format!("{origin}{}", &url[own.len()..]),
         None => url.to_owned(),
     }
+}
+
+/// The tab of `tabs` that shows `url`: one at that address, else one the page there moved on to,
+/// on the same origin and under its path. An empty path is `/`.
+pub(crate) fn tab_showing(tabs: &[BrowserTab], url: &str) -> Option<BrowserTabId> {
+    let parts = |url: &str| {
+        let url = crate::dev_servers::browsable_url(url.trim());
+        let origin = origin_of(&url)?;
+        let rest = &url[origin.len()..];
+        let path = rest.split(['?', '#']).next().unwrap_or_default();
+        let whole = if path.is_empty() {
+            format!("/{rest}")
+        } else {
+            rest.to_owned()
+        };
+        Some((
+            origin.to_ascii_lowercase(),
+            path.trim_end_matches('/').to_owned(),
+            whole,
+        ))
+    };
+    let (origin, path, whole) = parts(url)?;
+    let same_origin = || {
+        tabs.iter()
+            .filter_map(|tab| Some((tab, parts(&tab.url)?)))
+            .filter(|(_, tab)| tab.0 == origin)
+    };
+    let at = same_origin().find(|(_, tab)| tab.2 == whole);
+    at.or_else(|| {
+        same_origin().find(|(_, tab)| {
+            tab.1
+                .strip_prefix(path.as_str())
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+        })
+    })
+    .map(|(tab, _)| tab.id)
 }
 
 fn tab_view(tab: &BrowserTab) -> BrowserTabView {

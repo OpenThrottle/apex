@@ -831,6 +831,7 @@ pub fn Shell(view: AppView) -> Element {
     let context_attach = view.context_attach.clone();
     let feedback = view.feedback.clone();
     let host_stop = view.host_stop.clone();
+    let shared_action = view.shared_action.clone();
     let welcome = view.welcome.clone();
     let preview = view.attachment_preview.clone();
     let markup = view.markup.clone();
@@ -933,6 +934,9 @@ pub fn Shell(view: AppView) -> Element {
             }
             if let Some(view) = commander {
                 commander::Commander { view }
+            }
+            if let Some(view) = shared_action {
+                crate::shared_actions::SharedActionDialog { view }
             }
             if let Some(view) = host_stop {
                 crate::host_stop::HostStopDialog { view }

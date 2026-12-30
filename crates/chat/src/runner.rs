@@ -21,11 +21,11 @@ use ot_jobs::{Handler, HandlerError, Job};
 use ot_store::domain::{
     AttachmentMime, BUILTIN_MCP_NAME, CONTEXT_TEXT_MAX_BYTES, Chat, ChatAccess, ChatAgentEvent,
     ChatId, ChatRunOutcome, ChatTurn, ChatTurnId, ChildState, DriverCapabilities, McpToolset,
-    McpToolsets, NewChatTurn, PermissionAnswer, PermissionResolvedBy, PlanId, QuestionAnswers,
-    QuestionFiles, RESTART_RESUME_PROMPT, RESTART_RESUME_WINDOW_MS, RepositoryId,
-    SUBAGENT_ENDED_EVENT, SUBAGENT_STARTED_EVENT, SettingKey, SettingsScope, SubagentEnded,
-    SubagentStarted, TaskId, TurnPrUrl, TurnStatus, WorktreeRequest, WorktreeSettings,
-    goal_instruction, unhideable_skills_warning,
+    McpToolsets, NewChatTurn, PermissionAnswer, PermissionResolvedBy, PlanId,
+    ProjectWorktreeDefaults, QuestionAnswers, QuestionFiles, RESTART_RESUME_PROMPT,
+    RESTART_RESUME_WINDOW_MS, RepositoryId, SUBAGENT_ENDED_EVENT, SUBAGENT_STARTED_EVENT,
+    SettingKey, SettingsScope, SubagentEnded, SubagentStarted, TaskId, TurnPrUrl, TurnStatus,
+    WorktreeRequest, WorktreeSettings, goal_instruction, unhideable_skills_warning,
 };
 use ot_store::{
     CHAT_TURN_JOB, LiveOutput, Refusal, Store, StoreError, StoredAttachment, TurnReport,
@@ -1015,7 +1015,12 @@ impl ChatRunner {
     ) -> Result<Option<String>, WorktreeError> {
         let resolved = match self
             .store
-            .resolve_worktree_settings(Some(request.repository_id), &self.config.worktree_defaults)
+            // Only the naming is read here, which the project file never gives.
+            .resolve_worktree_settings(
+                Some(request.repository_id),
+                ProjectWorktreeDefaults::default(),
+                &self.config.worktree_defaults,
+            )
             .await
         {
             Ok(resolved) => resolved,

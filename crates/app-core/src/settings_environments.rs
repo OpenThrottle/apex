@@ -184,7 +184,10 @@ fn global_settings(page: ScopedPage) -> Vec<ScopedSetting> {
         return WorktreeSettingField::ALL
             .into_iter()
             .map(ScopedSetting::Worktree)
-            .chain([ScopedSetting::Key(SettingKey::RepositoriesLocation)])
+            .chain([
+                ScopedSetting::Key(SettingKey::RepositoriesLocation),
+                ScopedSetting::Key(SettingKey::ChatDefaultThreadMode),
+            ])
             .collect();
     }
     SettingKey::ALL

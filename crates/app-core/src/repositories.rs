@@ -13,7 +13,7 @@ use ot_client::domain::{
 };
 
 use crate::Tab;
-use crate::actions::{self, ActionsSettingsView};
+use crate::actions::{self, ActionsSettingsView, ProjectConfigBlock, ProjectConfigView};
 use crate::add_repository::{AddActionView, AddRepositoryView};
 use crate::app::Intent;
 use crate::badge::ProjectRefView;
@@ -445,6 +445,9 @@ pub struct RepositoryDetailView {
     /// The Browser sites block (plan 01a2631d). The app fills it in; send
     /// `Intent::RepositoryBrowser` to change it.
     pub browser_sites: RepositoryBrowserView,
+    /// The Shared actions block, from `.openthrottle/project.json`; `Intent::ProjectConfig` to
+    /// change it.
+    pub project_config: ProjectConfigView,
     /// The Hosts card (plan 01a2a1cb, R12): the weight of each environment for new threads. The
     /// app fills it in while it holds more than one environment; send `Intent::SetHostWeight`.
     pub hosts: Option<crate::host_choice::RepositoryHostsView>,
@@ -1146,6 +1149,7 @@ impl RepositoryDetailScreen {
             actions: actions::settings::view(None, self.repository_id, &[], None, false, false),
             loop_validation: LoopValidation::new(self.repository_id).view(&[], false),
             browser_sites: RepositoryBrowser::new(self.repository_id).view(false),
+            project_config: ProjectConfigBlock::new(self.repository_id).view(&[], false, None),
             hosts: None,
             pull: self.pull.view(repository, self.online, now),
             publish: self.publish.view(repository),

@@ -1,7 +1,7 @@
 //! `composer.draft.*` and `composer.stash.*` (plan 01a29437): the user's unsent and stashed drafts.
 //! Only the user's own clients reach them: an agent must not put words in the composer.
 
-use ot_api::domain::{Attachment, AttachmentId, ComposerStashId, UnixMillis};
+use ot_api::domain::{Attachment, AttachmentId, ComposerStashId, RepositoryId, UnixMillis};
 use ot_api::{
     ApiError, ComposerDraft, ComposerDraftEntry, ComposerDraftItem, ComposerDraftTarget,
     ComposerStash, ComposerStashContent, DraftMarkupEntry, MAX_DRAFT_ITEMS, RpcResult,
@@ -42,7 +42,7 @@ impl Service {
         target: ComposerDraftTarget,
     ) -> RpcResult<Option<ComposerDraft>> {
         self.refuse_agent_draft()?;
-        let Some((text, saved)) = self
+        let Some(saved) = self
             .store
             .get_composer_draft(target)
             .await
@@ -50,8 +50,11 @@ impl Service {
         else {
             return Ok(None);
         };
-        let items = self.draft_entries(saved).await?;
-        Ok(Some(ComposerDraft { text, items }))
+        Ok(Some(ComposerDraft {
+            text: saved.text,
+            items: self.draft_entries(saved.items).await?,
+            worktree: saved.worktree,
+        }))
     }
 
     pub(crate) async fn composer_draft_save_now(
@@ -59,11 +62,18 @@ impl Service {
         target: ComposerDraftTarget,
         text: &str,
         items: &[ComposerDraftItem],
+        worktree: Option<&[RepositoryId]>,
     ) -> RpcResult<()> {
         self.refuse_agent_draft()?;
         check_items(items)?;
+        if worktree.is_some_and(|repositories| repositories.len() > MAX_DRAFT_ITEMS) {
+            return Err(ApiError::Invalid(format!(
+                "a draft's worktree holds at most {MAX_DRAFT_ITEMS} repositories"
+            ))
+            .into());
+        }
         self.store
-            .save_composer_draft(target, text, items, UnixMillis::now())
+            .save_composer_draft(target, text, items, worktree, UnixMillis::now())
             .await
             .map_err(store_error)
     }

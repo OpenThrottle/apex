@@ -298,7 +298,7 @@ async fn the_list_loads_a_page_at_a_time_and_a_filter_pages_on_the_daemon() -> a
         Vec::new(),
     );
     let still =
-        plans(&frames.last().ok_or_else(|| anyhow::anyhow!("a frame"))?).map(|p| p.rows.len());
+        plans(&*frames.last().ok_or_else(|| anyhow::anyhow!("a frame"))?).map(|p| p.rows.len());
     assert_eq!(still, Some(350), "the loaded pages are untouched");
     controller.intent(Intent::Refresh);
     let view = frames
@@ -1476,7 +1476,7 @@ async fn plan_detail_carries_descriptions_parsed_as_markdown() -> anyhow::Result
 async fn open_projects(
     controller: &Controller,
     frames: &Frames,
-) -> anyhow::Result<ot_app_core::AppView> {
+) -> anyhow::Result<Box<ot_app_core::AppView>> {
     controller.intent(Intent::OpenTab { tab: Tab::Projects });
     frames
         .until("the projects list", |v| {

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE shared_action_states SET shortcut = NULL WHERE repository_id = ?1 AND name = ?2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "18b2fbacd146da44a728a8a754c72b9d9a3ae8d24cb4d4b2a8e285d1201bc281"
+}

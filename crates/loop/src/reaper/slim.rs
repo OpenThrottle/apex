@@ -169,7 +169,8 @@ impl Reaper {
             Ok(usage)
                 if usage.open_plan_runs == 0
                     && usage.active_turns == 0
-                    && usage.open_command_runs == 0 =>
+                    && usage.open_command_runs == 0
+                    && !self.store.settle_script_open(checkout.id).await? =>
             {
                 Ok(Some(usage))
             }

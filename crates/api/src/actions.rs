@@ -98,7 +98,19 @@ pub struct TerminalSummary {
     /// after they scroll away, and empty once it exited.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub urls: Vec<String>,
+    /// Where the action it runs says it is served (plan 01a2bf50): the action's `previewUrl` when
+    /// it started; null for a shell.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview_url: Option<String>,
+    /// `preview_url` answered after `actions.run`, for an action with `openPreview`: the app that
+    /// ran it opens the page. A URL that is not on this machine counts as answering at once. Never
+    /// true for an action without `openPreview`, or one only run by a settling thread.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub preview_ready: bool,
 }
+
+/// How long `actions.run` waits for an `openPreview` action's preview URL to answer.
+pub const PREVIEW_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// The most local URLs a terminal lists ([`TerminalSummary::urls`]).
 pub const MAX_TERMINAL_URLS: usize = 8;
@@ -237,7 +249,8 @@ pub enum TerminalOutput {
 }
 
 /// One item of `terminals.subscribe`: a terminal started, ended, was dismissed, flipped between
-/// busy and idle, changed its title or foreground program, or printed a new local URL. Starts from now:
+/// busy and idle, changed its title or foreground program, printed a new local URL, or its preview
+/// answered. Starts from now:
 /// `terminals.list` first, then subscribe.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
@@ -260,6 +273,9 @@ pub enum TerminalEvent {
     /// The local URLs it printed changed ([`TerminalSummary::urls`]); sent only then, with all of
     /// them. An exit clears them without this event.
     Urls { id: TerminalId, urls: Vec<String> },
+    /// Whether its preview URL answers ([`TerminalSummary::preview_ready`]): sent once after
+    /// `actions.run`, with `ready` false when it did not within [`PREVIEW_WAIT`].
+    Preview { id: TerminalId, ready: bool },
 }
 
 #[cfg(test)]

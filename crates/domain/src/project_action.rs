@@ -1,11 +1,15 @@
 //! Project actions: named shell commands saved per repository, later run in a terminal from the
 //! app. A repository holds at most [`MAX_ACTIONS_PER_REPOSITORY`]; each may carry a keyboard
 //! shortcut, an [`ActionShortcut`].
+//!
+//! Besides the user's own there are shared ones (plan 01a2bf50), read live from the repository's
+//! `.openthrottle/project.json`: a [`ProjectAction`] whose [`shared`](ProjectAction::shared) is set.
 
 use std::fmt;
 use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
+use uuid::Uuid;
 
 use crate::{Patch, ProjectActionId, RepositoryId, UnixMillis};
 
@@ -15,7 +19,49 @@ pub const MAX_ACTIONS_PER_REPOSITORY: usize = 50;
 /// The longest an action's name may be, in characters.
 pub const ACTION_NAME_MAX: usize = 80;
 
-/// A saved shell command of one repository.
+/// The namespace of the ids [`ProjectActionId::shared`] derives. Changing it changes them all.
+const SHARED_ACTION_NAMESPACE: Uuid = Uuid::from_u128(0x01a2_bf51_518f_72f6_88f3_e90f_9309_6de1);
+
+impl ProjectActionId {
+    /// The id of the action `name` that `repository` shares: a UUIDv5 of the two, so it is the same
+    /// on every read with nothing stored. The name's ASCII case does not count.
+    #[must_use]
+    pub fn shared(repository: RepositoryId, name: &str) -> Self {
+        let key = format!("{repository}:{}", name.to_ascii_lowercase());
+        Self::from(Uuid::new_v5(&SHARED_ACTION_NAMESPACE, key.as_bytes()))
+    }
+
+    /// Whether it is a shared action's id; the user's own actions have UUIDv7 ids.
+    #[must_use]
+    pub fn is_shared(&self) -> bool {
+        self.as_uuid().get_version_num() == 5
+    }
+}
+
+/// Whether the user approved a shared action as the file has it now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SharedActionApproval {
+    /// Never approved, or the approval was revoked.
+    Unapproved,
+    /// Something other than its name changed since the user approved it.
+    Changed,
+    /// Approved exactly as it is: the only state it runs in.
+    Approved,
+}
+
+/// What sets a shared action apart from the user's own.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SharedActionInfo {
+    /// Identifies what would be approved: everything but the name. Approving sends it back.
+    pub hash: String,
+    pub approval: SharedActionApproval,
+    /// The user does not want to see it outside the settings.
+    pub hidden: bool,
+}
+
+/// A shell command of one repository: the user's own, saved, or a shared one from the file.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectAction {
@@ -28,8 +74,24 @@ pub struct ProjectAction {
     /// The chord that runs it, unique in its repository.
     #[serde(default)]
     pub shortcut: Option<ActionShortcut>,
-    /// Ascending within a repository; unique there.
+    /// Run it in the thread's worktree when the thread settles.
+    #[serde(default)]
+    pub run_on_settle: bool,
+    /// Stop its terminals when the thread that started them settles.
+    #[serde(default)]
+    pub stop_on_settle: bool,
+    /// Where what it starts is served: http or https.
+    #[serde(default)]
+    pub preview_url: Option<String>,
+    /// Open `preview_url` by itself once it answers; means nothing without one.
+    #[serde(default)]
+    pub open_preview: bool,
+    /// Set for a shared action, `None` for the user's own.
+    #[serde(default)]
+    pub shared: Option<SharedActionInfo>,
+    /// Ascending within a repository; unique there. The shared ones follow the user's own.
     pub sort_order: i64,
+    /// Zero for a shared action, as is `updated_at`: the file does not say.
     pub created_at: UnixMillis,
     pub updated_at: UnixMillis,
 }
@@ -43,6 +105,18 @@ pub struct NewProjectAction {
     pub command: String,
     #[serde(default)]
     pub shortcut: Option<ActionShortcut>,
+    /// Run it in the thread's worktree when the thread settles.
+    #[serde(default)]
+    pub run_on_settle: bool,
+    /// Stop its terminals when the thread that started them settles.
+    #[serde(default)]
+    pub stop_on_settle: bool,
+    /// Where what it starts is served: http or https.
+    #[serde(default)]
+    pub preview_url: Option<String>,
+    /// Open `preview_url` by itself once it answers; means nothing without one.
+    #[serde(default)]
+    pub open_preview: bool,
 }
 
 /// A partial update of an action: what is absent stays.
@@ -56,6 +130,15 @@ pub struct ProjectActionPatch {
     /// `Clear` removes the shortcut.
     #[serde(default, skip_serializing_if = "Patch::is_keep")]
     pub shortcut: Patch<ActionShortcut>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_on_settle: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop_on_settle: Option<bool>,
+    /// `Clear` removes the URL.
+    #[serde(default, skip_serializing_if = "Patch::is_keep")]
+    pub preview_url: Patch<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open_preview: Option<bool>,
 }
 
 /// A command the repository already defines that could be saved as an action, offered in the
@@ -89,6 +172,8 @@ pub enum ActionFieldError {
     NameTooLong,
     #[error("an action needs a command")]
     CommandBlank,
+    #[error("a preview URL must start with http:// or https:// and name a host")]
+    PreviewUrl,
 }
 
 /// An action name, trimmed: 1 to [`ACTION_NAME_MAX`] characters.
@@ -109,6 +194,29 @@ pub fn clean_action_command(command: &str) -> Result<&str, ActionFieldError> {
         return Err(ActionFieldError::CommandBlank);
     }
     Ok(command)
+}
+
+/// An action's preview URL, trimmed: http or https only, with a host and without whitespace. It is
+/// opened in the user's signed-in browser, so no other scheme is taken.
+pub fn clean_preview_url(url: &str) -> Result<&str, ActionFieldError> {
+    let url = url.trim();
+    let bad = ActionFieldError::PreviewUrl;
+    let (scheme, rest) = url.split_once("://").ok_or(bad)?;
+    if !["http", "https"]
+        .iter()
+        .any(|known| scheme.eq_ignore_ascii_case(known))
+        || url.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return Err(bad);
+    }
+    let authority = rest.split(['/', '?', '#', '\\']).next().unwrap_or_default();
+    let host = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host)| host);
+    if host.is_empty() || host.starts_with(':') {
+        return Err(bad);
+    }
+    Ok(url)
 }
 
 /// A chord that cannot be an action's shortcut.
@@ -391,6 +499,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_shared_actions_id_is_fixed_by_its_repository_and_name() -> Result<(), crate::IdParseError>
+    {
+        let repository: RepositoryId = "01a2bf50-be78-7234-83f4-9169db7557ec".parse()?;
+        let id = ProjectActionId::shared(repository, "Dev");
+        // Written out: an id that moved would orphan what clients and terminals hold.
+        assert_eq!(id.to_string(), "59041278-00c1-54c4-ab4d-3420e3322dc1");
+        assert_eq!(id, ProjectActionId::shared(repository, "dEV"));
+        assert_ne!(id, ProjectActionId::shared(repository, "Dev 2"));
+        assert_ne!(id, ProjectActionId::shared(RepositoryId::new_v7(), "Dev"));
+        assert!(id.is_shared() && !ProjectActionId::new_v7().is_shared());
+        Ok(())
+    }
+
+    #[test]
     fn a_chord_round_trips_in_canonical_form() -> Result<(), ShortcutError> {
         for (input, canonical) in [
             ("cmd+alt+r", "cmd+alt+r"),
@@ -538,6 +660,42 @@ mod tests {
             Err(ActionFieldError::CommandBlank)
         );
         assert_eq!(clean_action_command("cargo test\n"), Ok("cargo test\n"));
+    }
+
+    #[test]
+    fn a_preview_url_is_http_or_https_with_a_host() {
+        for good in [
+            "http://localhost:3000",
+            "HTTPS://example.com/a?b#c",
+            "http://[::1]:8080/",
+            "http://user@localhost",
+        ] {
+            assert_eq!(clean_preview_url(good), Ok(good));
+        }
+        assert_eq!(
+            clean_preview_url(" http://localhost "),
+            Ok("http://localhost")
+        );
+        for bad in [
+            "",
+            "localhost:3000",
+            "file:///etc/passwd",
+            "javascript://localhost",
+            "javascript:alert(1)",
+            "http:/localhost",
+            "http://",
+            "http://:3000",
+            "http://user@/x",
+            "https:///path",
+            "http://local host",
+            "http://localhost/\nx",
+        ] {
+            assert_eq!(
+                clean_preview_url(bad),
+                Err(ActionFieldError::PreviewUrl),
+                "{bad:?}"
+            );
+        }
     }
 
     #[test]

@@ -33,6 +33,9 @@
 //! notice. A rollback (and every other removal) runs an approved `remove` command the same way,
 //! after the worktree's approved `teardown` list; in a rollback that list is best effort.
 //!
+//! **Start and submodules** (plan 01a2bf50): each repository's effective `start_from_remote` and
+//! `submodules` count its `project.json`, after the settings and before the built-in default.
+//!
 //! **Setup** (decisions 2, 3, 4 and 8 of the worktree setup plan): once the worktree is there,
 //! [`create_repo_worktree`] runs the approved `setup` list from the worktree's own
 //! `.openthrottle/worktree.json`, and a later turn that reuses the worktree runs it again
@@ -47,12 +50,13 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
-use ot_api::domain::{WorktreeSettings, expand_home};
+use ot_api::domain::{ProjectWorktreeDefaults, WorktreeSettings, expand_home};
 use ot_git::custom_worktree::{
     CONFIG_PATH, CommandContext, CommandError, CommandKind, CommandRunner, Decision, ListDecision,
     ListKind, RemoveTarget, clean_failed_create, decide, decide_list, read_config,
     remove_with_custom, tear_down, verify_worktree,
 };
+use ot_git::project_config::read_worktree_defaults;
 use ot_git::{
     Git, GitError, Placement, Sparse, base_ref, delete_branch, init_submodules, lock_repository,
     prepare, resolves, slug, submodule_paths, valid_branch, worktree_turn,
@@ -237,7 +241,11 @@ pub async fn create_repo_worktree_with(
         )));
     }
     let settings = store
-        .resolve_worktree_settings(Some(repository.id), defaults)
+        .resolve_worktree_settings(
+            Some(repository.id),
+            read_worktree_defaults(primary),
+            defaults,
+        )
         .await?
         .settings;
     let existed = resolves(git, primary, &format!("refs/heads/{branch}"), cancel).await;
@@ -1199,7 +1207,8 @@ pub(crate) async fn thread_root(
     defaults: &WorktreeSettings,
 ) -> Result<PathBuf, WorktreeError> {
     let settings = store
-        .resolve_worktree_settings(Some(first), defaults)
+        // Only the location is used, which the project file never gives.
+        .resolve_worktree_settings(Some(first), ProjectWorktreeDefaults::default(), defaults)
         .await?
         .settings;
     let home = std::env::var_os("HOME").map(PathBuf::from);

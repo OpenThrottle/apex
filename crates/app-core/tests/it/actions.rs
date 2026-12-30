@@ -9,18 +9,21 @@ use std::time::Duration;
 
 use crate::common::Frames;
 use ot_app_core::actions::{
-    ActionRunState, ActionSuggestionsView, ActionWrite, ActionsInput, ActionsSettings,
-    ActionsSettingsView,
+    ActionOptions, ActionRunRowView, ActionRunState, ActionSuggestionsView, ActionWrite,
+    ActionsInput, ActionsSettings, ActionsSettingsView,
 };
 use ot_app_core::chat_changes::SidePane;
 use ot_app_core::domain::{
     ActionSuggestion, ActionSuggestionSource, CheckoutId, ProjectAction, ProjectActionId,
-    RepositoryId, UnixMillis,
+    ProjectConfig, RepositoryId, SharedAction, UnixMillis,
 };
 use ot_app_core::driver::{self, Controller, Demo, Options, ViewSink};
 use ot_app_core::effect::Effect;
 use ot_app_core::memory::MemoryDaemon;
-use ot_app_core::{AppConfig, AppView, ChatView, CommanderGroupView, Intent, ScreenView, Tab};
+use ot_app_core::{
+    AppConfig, AppView, ChatView, CommanderGroupView, Intent, ProjectConfigInput, ScreenView, Tab,
+    WindowTabInput,
+};
 use ot_client::TerminalExit;
 use uuid::Uuid;
 
@@ -97,7 +100,7 @@ async fn open_thread(
     controller: &Controller,
     frames: &Frames,
     title: &str,
-) -> anyhow::Result<AppView> {
+) -> anyhow::Result<Box<AppView>> {
     controller.intent(Intent::OpenTab { tab: Tab::Chats });
     let view = frames
         .until(
@@ -922,6 +925,11 @@ fn saved(n: u128, name: &str, command: &str) -> ProjectAction {
         name: name.to_owned(),
         command: command.to_owned(),
         shortcut: None,
+        run_on_settle: false,
+        stop_on_settle: false,
+        preview_url: None,
+        open_preview: false,
+        shared: None,
         sort_order: i64::try_from(n).unwrap_or_default(),
         created_at: UnixMillis(1),
         updated_at: UnixMillis(1),
@@ -1032,6 +1040,7 @@ fn adding_a_suggestion_is_a_create_with_no_shortcut_and_disabled_at_the_cap() {
                 name: "test".into(),
                 command: "pnpm run test".into(),
                 shortcut: None,
+                options: ActionOptions::default(),
             },
         }]
     );
@@ -1129,5 +1138,520 @@ async fn a_failed_read_shows_the_empty_state_and_a_toast() -> anyhow::Result<()>
         shown.empty.as_deref(),
         Some("No scripts found in package.json")
     );
+    Ok(())
+}
+
+// ----- shared actions (plan 01a2bf50) -----
+
+/// The file as it reads with these actions, each a name and a command.
+fn file(actions: &[(&str, &str)]) -> ProjectConfig {
+    ProjectConfig {
+        actions: actions
+            .iter()
+            .map(|(name, command)| SharedAction {
+                name: (*name).to_owned(),
+                command: (*command).to_owned(),
+                run_on_settle: false,
+                stop_on_settle: true,
+                preview_url: None,
+                open_preview: false,
+            })
+            .collect(),
+        ..ProjectConfig::default()
+    }
+}
+
+fn drawer_rows(view: &AppView) -> Vec<ActionRunRowView> {
+    chat(view)
+        .and_then(|c| c.drawer.as_ref())
+        .and_then(|d| d.actions.clone())
+        .unwrap_or_default()
+}
+
+fn configure(controller: &Controller, input: ProjectConfigInput) {
+    controller.intent(Intent::ProjectConfig {
+        repository_id: apex().to_string(),
+        input,
+    });
+}
+
+const THREAD: &str = "Fix the flaky run screen test";
+
+#[tokio::test]
+async fn a_shared_action_asks_once_then_runs_from_the_drawer_the_palette_and_its_shortcut()
+-> anyhow::Result<()> {
+    let daemon = quick();
+    daemon.set_project_config(
+        apex(),
+        file(&[("Dev", "pnpm dev\nexit"), ("Clean", "make clean")]),
+    );
+    let (controller, frames) = start(&daemon);
+    open_thread(&controller, &frames, THREAD).await?;
+    let view = frames
+        .until("the shared rows", |v| drawer_rows(v).len() == 2)
+        .await?;
+    let row = drawer_rows(&view).remove(0);
+    assert_eq!(row.shared_label.as_deref(), Some("Shared"));
+    assert_eq!(row.approval_label.as_deref(), Some("Needs approval"));
+
+    // It asks, with all of the command and its options, and nothing runs yet.
+    controller.intent(Intent::RunAction {
+        action_id: row.action_id.clone(),
+    });
+    let view = frames
+        .until("the question", |v| v.shared_action.is_some())
+        .await?;
+    let asked = view
+        .shared_action
+        .ok_or_else(|| anyhow::anyhow!("dialog"))?;
+    assert_eq!(asked.command, "pnpm dev\nexit");
+    assert_eq!(asked.options.len(), 1);
+    assert_eq!(daemon.action_runs(), 0);
+
+    controller.intent(Intent::ApproveSharedAction { hash: asked.hash });
+    let view = frames
+        .until("the run", |v| {
+            v.shared_action.is_none() && v.terminal_panel.tabs.len() == 1
+        })
+        .await?;
+    assert_eq!(view.terminal_panel.tabs[0].title, "Dev");
+    // The thread it was run from goes with it.
+    assert!(daemon.action_run_chats()[0].is_some());
+
+    // Approved: the palette runs it at once, marked as shared.
+    controller.intent(Intent::OpenCommander);
+    let view = frames
+        .until("the palette", |v| {
+            actions_group(v).is_some_and(|g| {
+                g.rows
+                    .first()
+                    .is_some_and(|r| r.subtitle.as_deref() == Some("Shared"))
+            })
+        })
+        .await?;
+    let group = actions_group(&view).ok_or_else(|| anyhow::anyhow!("group"))?;
+    assert_eq!(
+        group.rows[1].subtitle.as_deref(),
+        Some("Shared · Needs approval")
+    );
+    controller.intent(Intent::ActivateCommanderRow {
+        row_id: group.rows[0].id.clone(),
+    });
+    frames
+        .until("the second run", |_| daemon.action_runs() == 2)
+        .await?;
+
+    // And so does the shortcut the user gave it.
+    open_apex(&controller);
+    let config = |v: &AppView| common::repository(v).map(|r| r.project_config.clone());
+    frames
+        .until("the block", |v| {
+            config(v).is_some_and(|c| c.rows.len() == 2)
+        })
+        .await?;
+    configure(
+        &controller,
+        ProjectConfigInput::SetShortcut {
+            name: "Dev".to_owned(),
+            text: "cmd+alt+d".to_owned(),
+        },
+    );
+    configure(
+        &controller,
+        ProjectConfigInput::SaveShortcut {
+            name: "Dev".to_owned(),
+        },
+    );
+    frames
+        .until("the chord", |v| v.action_chords == ["cmd+alt+d"])
+        .await?;
+    controller.intent(Intent::RunActionShortcut {
+        chord: "cmd+alt+d".to_owned(),
+    });
+    frames
+        .until("the third run", |v| {
+            v.shared_action.is_none() && daemon.action_runs() == 3
+        })
+        .await?;
+    // From the repository's page: no thread.
+    assert_eq!(daemon.action_run_chats()[2], None);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_file_that_changes_shows_its_new_text_instead_of_running() -> anyhow::Result<()> {
+    let daemon = quick();
+    daemon.set_project_config(apex(), file(&[("Dev", "one")]));
+    let (controller, frames) = start(&daemon);
+    open_thread(&controller, &frames, THREAD).await?;
+    let view = frames
+        .until("the shared row", |v| drawer_rows(v).len() == 1)
+        .await?;
+    let run = Intent::RunAction {
+        action_id: drawer_rows(&view)[0].action_id.clone(),
+    };
+    let shows = |command: &'static str| {
+        move |v: &AppView| {
+            v.shared_action
+                .as_ref()
+                .is_some_and(|d| d.command == command && d.can_approve)
+        }
+    };
+    controller.intent(run.clone());
+    let view = frames.until("the question", shows("one")).await?;
+
+    // The file changes while the user reads.
+    let hash = view.shared_action.map(|d| d.hash).unwrap_or_default();
+    daemon.set_project_config(apex(), file(&[("Dev", "two")]));
+    controller.intent(Intent::ApproveSharedAction { hash });
+    let view = frames.until("the new text", shows("two")).await?;
+    let asked = view
+        .shared_action
+        .ok_or_else(|| anyhow::anyhow!("dialog"))?;
+    assert!(asked.notice.is_some_and(|n| n.contains("changed")));
+    assert_eq!(daemon.action_runs(), 0);
+    controller.intent(Intent::ApproveSharedAction { hash: asked.hash });
+    frames
+        .until("the run", |v| {
+            v.shared_action.is_none() && v.terminal_panel.tabs.len() == 1
+        })
+        .await?;
+
+    // It ends, and the file changes with nobody told: the daemon refuses, and the app asks.
+    let terminal = daemon.terminals_now()[0].id.clone();
+    daemon.terminal_exit(&terminal, TerminalExit::Code(0));
+    frames
+        .until("done", |v| {
+            drawer_rows(v)
+                .first()
+                .is_some_and(|r| r.state == ActionRunState::Succeeded)
+        })
+        .await?;
+    daemon.set_project_config(apex(), file(&[("Dev", "three")]));
+    controller.intent(run);
+    let view = frames.until("the question again", shows("three")).await?;
+    assert!(
+        view.shared_action
+            .and_then(|d| d.notice)
+            .is_some_and(|n| n.contains("since you approved it"))
+    );
+    assert_eq!(daemon.action_runs(), 1);
+    controller.intent(Intent::DismissSharedAction);
+    frames
+        .until("closed", |v| v.shared_action.is_none())
+        .await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_hidden_shared_action_is_offered_nowhere_and_the_window_coming_back_reads_the_file()
+-> anyhow::Result<()> {
+    let daemon = quick();
+    daemon.set_project_config(apex(), file(&[("Dev", "one"), ("Clean", "two")]));
+    let (controller, frames) = start(&daemon);
+    open_apex(&controller);
+    let rows = |v: &AppView| {
+        common::repository(v)
+            .map(|r| r.project_config.rows.clone())
+            .unwrap_or_default()
+    };
+    frames.until("the block", |v| rows(v).len() == 2).await?;
+    configure(
+        &controller,
+        ProjectConfigInput::SetHidden {
+            name: "Dev".to_owned(),
+            hidden: true,
+        },
+    );
+    frames
+        .until("hidden", |v| rows(v).first().is_some_and(|r| r.hidden))
+        .await?;
+    // Nothing says the file changed, until the window comes to the front.
+    let mut config = file(&[("Dev", "one"), ("Clean", "two"), ("Lint", "three")]);
+    config.warnings.push("unknown key \"actoins\"".to_owned());
+    daemon.set_project_config(apex(), config);
+    controller.intent(Intent::CheckPermissions);
+    let view = frames
+        .until("the file as it is now", |v| {
+            rows(v).len() == 3
+                && common::repository(v).is_some_and(|r| r.project_config.warnings.len() == 1)
+        })
+        .await?;
+    // The user's own editor lists none of them.
+    assert!(editor(&view).is_some_and(|e| e.rows.is_empty() && e.count_label == "0 of 50"));
+
+    let view = open_thread(&controller, &frames, THREAD).await?;
+    let names: Vec<String> = drawer_rows(&view).into_iter().map(|r| r.name).collect();
+    assert_eq!(names, ["Clean", "Lint"]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_own_actions_four_options_are_set_and_cleared() -> anyhow::Result<()> {
+    let daemon = quick();
+    let dev = daemon.add_action(apex(), "Dev", "pnpm dev", None)?;
+    let (controller, frames) = start(&daemon);
+    open_apex(&controller);
+    let edit = || ActionsInput::Edit {
+        action_id: dev.id.to_string(),
+    };
+    let set = |on: bool, url: &str| {
+        input(&controller, edit());
+        for change in [
+            ActionsInput::SetRunOnSettle { on },
+            ActionsInput::SetStopOnSettle { on },
+            ActionsInput::SetPreviewUrl {
+                text: url.to_owned(),
+            },
+            ActionsInput::SetOpenPreview { on: true },
+        ] {
+            input(&controller, change);
+        }
+    };
+    frames
+        .until("the editor", |v| {
+            editor(v).is_some_and(|e| e.rows.len() == 1)
+        })
+        .await?;
+    // Only a web address, and nothing to open without one.
+    set(true, "ftp://localhost");
+    let view = frames
+        .until("the refused URL", |v| {
+            editor(v)
+                .and_then(|e| e.form.as_ref())
+                .is_some_and(|f| f.preview_url_error.is_some())
+        })
+        .await?;
+    let form = editor(&view).and_then(|e| e.form.clone());
+    assert!(form.is_some_and(|f| !f.can_save && !f.can_open_preview));
+
+    set(true, "http://localhost:3000");
+    input(&controller, ActionsInput::Save);
+    frames
+        .until("the options", |v| {
+            editor(v).is_some_and(|e| e.form.is_none() && e.rows[0].options.len() == 3)
+        })
+        .await?;
+    let saved = daemon.project_action(dev.id);
+    assert!(saved.is_some_and(|a| a.run_on_settle
+        && a.stop_on_settle
+        && a.open_preview
+        && a.preview_url.as_deref() == Some("http://localhost:3000")));
+
+    set(false, "");
+    input(&controller, ActionsInput::Save);
+    frames
+        .until("no options", |v| {
+            editor(v).is_some_and(|e| e.form.is_none() && e.rows[0].options.is_empty())
+        })
+        .await?;
+    let saved = daemon.project_action(dev.id);
+    assert!(saved.is_some_and(|a| !a.run_on_settle
+        && !a.stop_on_settle
+        && !a.open_preview
+        && a.preview_url.is_none()));
+    Ok(())
+}
+
+/// Run `action` once its row can.
+async fn run_row(
+    controller: &Controller,
+    frames: &Frames,
+    action: ProjectActionId,
+) -> anyhow::Result<()> {
+    let action_id = action.to_string();
+    frames
+        .until("the action's row", |v| {
+            drawer_rows(v)
+                .iter()
+                .any(|r| r.action_id == action_id && r.can_run)
+        })
+        .await?;
+    controller.intent(Intent::RunAction { action_id });
+    Ok(())
+}
+
+fn browser_tabs(view: &AppView) -> Vec<String> {
+    chat(view).map_or_else(Vec::new, |c| {
+        c.browser.tabs.iter().map(|t| t.url.clone()).collect()
+    })
+}
+
+fn pane_shown(view: &AppView) -> bool {
+    chat(view).is_some_and(|c| c.changes.pane.side() == Some(SidePane::Browser))
+}
+
+const DEV_URL: &str = "http://localhost:3000";
+
+#[tokio::test]
+async fn a_preview_opens_once_it_answers_only_where_it_was_run_and_again_in_its_tab()
+-> anyhow::Result<()> {
+    let daemon = quick();
+    let dev = daemon.add_preview_action(apex(), "Dev", DEV_URL)?;
+    let title = "Fix the flaky run screen test";
+    let (controller, frames) = start(&daemon);
+    open_thread(&controller, &frames, title).await?;
+    // Another app on the same thread.
+    let (other, other_frames) = start(&daemon);
+    open_thread(&other, &other_frames, title).await?;
+
+    run_row(&controller, &frames, dev.id).await?;
+    let view = frames
+        .until("Open while it waits", |v| {
+            drawer_rows(v).iter().any(|r| r.preview.is_some())
+                && v.terminal_panel
+                    .terminal
+                    .as_ref()
+                    .is_some_and(|t| t.preview.is_some())
+        })
+        .await?;
+    assert!(!pane_shown(&view), "nothing answers yet");
+    let terminal = daemon.terminals_now()[0].id.clone();
+
+    daemon.terminal_preview(&terminal, true);
+    frames
+        .until("the page", |v| {
+            pane_shown(v) && browser_tabs(v) == [DEV_URL]
+        })
+        .await?;
+
+    // Shown again: the same tab, and the other app never opened one.
+    controller.intent(Intent::OpenInBrowserPane {
+        url: "http://localhost:9999".to_owned(),
+    });
+    frames
+        .until("a second tab", |v| browser_tabs(v).len() == 2)
+        .await?;
+    run_row(&controller, &frames, dev.id).await?;
+    let view = frames
+        .until("the first tab again", |v| {
+            chat(v).is_some_and(|c| {
+                c.browser
+                    .tabs
+                    .iter()
+                    .any(|t| t.selected && t.url == DEV_URL)
+            })
+        })
+        .await?;
+    assert_eq!(browser_tabs(&view).len(), 2);
+    // It heard of the answer before this, on the same stream.
+    daemon.terminal_urls(&terminal, &["http://localhost:4000"]);
+    let listed = |v: &AppView| {
+        chat(v)
+            .and_then(|c| c.drawer.as_ref())
+            .and_then(|d| d.properties.as_ref())
+            .map_or(0, |p| p.dev_servers.len())
+    };
+    let view = other_frames
+        .until("both addresses", |v| listed(v) == 2)
+        .await?;
+    assert!(!pane_shown(&view));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_preview_that_never_answers_opens_nothing_and_open_still_works() -> anyhow::Result<()> {
+    let daemon = quick();
+    let dev = daemon.add_preview_action(apex(), "Dev", DEV_URL)?;
+    let (controller, frames) = start(&daemon);
+    open_thread(&controller, &frames, "Fix the flaky run screen test").await?;
+    run_row(&controller, &frames, dev.id).await?;
+    frames
+        .until("the run", |v| v.terminal_panel.tabs.len() == 1)
+        .await?;
+    let terminal = daemon.terminals_now()[0].id.clone();
+    daemon.terminal_preview(&terminal, false);
+    // An answer to someone else's later run is not this app's to open.
+    daemon.terminal_preview(&terminal, true);
+    daemon.terminal_retitled(&terminal, "later", None);
+    let view = frames
+        .until("what came after", |v| {
+            chat(v)
+                .and_then(|c| c.drawer.as_ref())
+                .and_then(|d| d.properties.as_ref())
+                .is_some_and(|p| p.dev_servers.len() == 1)
+        })
+        .await?;
+    assert!(!pane_shown(&view));
+    let open = drawer_rows(&view)
+        .first()
+        .and_then(|r| r.preview.clone())
+        .ok_or_else(|| anyhow::anyhow!("no Open"))?;
+    controller.intent(open.intent);
+    frames
+        .until("the page by hand", |v| {
+            pane_shown(v) && browser_tabs(v) == [DEV_URL]
+        })
+        .await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_preview_waits_for_its_thread_and_without_one_opens_a_page_of_its_own()
+-> anyhow::Result<()> {
+    let daemon = quick();
+    let dev = daemon.add_preview_action(apex(), "Dev", DEV_URL)?;
+    let (controller, frames) = start(&daemon);
+    let title = "Fix the flaky run screen test";
+    open_thread(&controller, &frames, title).await?;
+    run_row(&controller, &frames, dev.id).await?;
+    frames
+        .until("the run", |v| v.terminal_panel.tabs.len() == 1)
+        .await?;
+    let first = daemon.terminals_now()[0].id.clone();
+    controller.intent(Intent::OpenTab {
+        tab: Tab::Repositories,
+    });
+    open_apex(&controller);
+    frames
+        .until("the repository", |v| {
+            matches!(v.screen, ScreenView::RepositoryDetail { .. })
+        })
+        .await?;
+    daemon.terminal_preview(&first, true);
+    // From the repository's page, in its primary checkout: another terminal.
+    controller.intent(Intent::RunAction {
+        action_id: dev.id.to_string(),
+    });
+    let view = frames
+        .until("a second run", |v| v.terminal_panel.tabs.len() == 2)
+        .await?;
+    assert!(
+        matches!(view.screen, ScreenView::RepositoryDetail { .. }),
+        "the thread's preview did not take the screen"
+    );
+    let second = daemon
+        .terminals_now()
+        .into_iter()
+        .find(|t| t.id != first)
+        .ok_or_else(|| anyhow::anyhow!("no second terminal"))?
+        .id;
+    daemon.terminal_preview(&second, true);
+    let on_page = |v: &AppView| matches!(v.screen, ScreenView::Browser { .. });
+    let view = frames.until("the Browser page", on_page).await?;
+    let tabs = view.open_tabs.tabs.len();
+
+    // Again from the repository's own tab: back to the same page.
+    controller.intent(Intent::WindowTab {
+        input: WindowTabInput::SelectAt { position: 1 },
+    });
+    frames
+        .until("the repository again", |v| {
+            matches!(v.screen, ScreenView::RepositoryDetail { .. })
+        })
+        .await?;
+    controller.intent(Intent::RunAction {
+        action_id: dev.id.to_string(),
+    });
+    let view = frames.until("the page again", on_page).await?;
+    assert_eq!(view.open_tabs.tabs.len(), tabs, "no second page");
+
+    // The first one's page is there once its thread is.
+    open_thread(&controller, &frames, title).await?;
+    frames
+        .until("the thread's page", |v| {
+            pane_shown(v) && browser_tabs(v) == [DEV_URL]
+        })
+        .await?;
     Ok(())
 }

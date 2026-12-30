@@ -44,7 +44,7 @@ fn page(view: &AppView) -> Option<&RepositoryDetailView> {
 }
 
 /// Open apex's Skills tab and wait until the skills and Settings' overrides are both read.
-async fn skills_tab() -> anyhow::Result<(MemoryDaemon, Controller, Arc<Frames>, AppView)> {
+async fn skills_tab() -> anyhow::Result<(MemoryDaemon, Controller, Arc<Frames>, Box<AppView>)> {
     let daemon = MemoryDaemon::new(Demo::default());
     let (controller, frames) = start(&daemon);
     controller.intent(Intent::OpenRepository {

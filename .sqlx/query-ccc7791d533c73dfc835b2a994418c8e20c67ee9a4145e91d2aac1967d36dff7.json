@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE chats SET settle_due_at = CASE WHEN settled_at IS NULL THEN ?2\n                                               ELSE settle_due_at END,\n                          settled_at = COALESCE(settled_at, ?2),\n                          settled_by = COALESCE(settled_by, ?3), pinned = 0, pin_order = NULL,\n                          snoozed_at = NULL, snoozed_until = NULL\n         WHERE id = ?1 AND archived_at IS NULL AND deleted_at IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "ccc7791d533c73dfc835b2a994418c8e20c67ee9a4145e91d2aac1967d36dff7"
+}

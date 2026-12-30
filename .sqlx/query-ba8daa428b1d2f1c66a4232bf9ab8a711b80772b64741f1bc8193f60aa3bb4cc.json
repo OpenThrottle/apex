@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT max(priority) AS \"last?: i64\" FROM jobs\n               WHERE status IN ('QUEUED', 'RUNNING') AND kind = ?1",
+  "describe": {
+    "columns": [
+      {
+        "name": "last?: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "ba8daa428b1d2f1c66a4232bf9ab8a711b80772b64741f1bc8193f60aa3bb4cc"
+}

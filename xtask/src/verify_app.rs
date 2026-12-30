@@ -48,7 +48,171 @@ struct Scenario {
     script: &'static str,
 }
 
+/// The `shared-actions` scenario's file, with an unknown key and an action that cannot be used.
+const SHARED_ACTIONS: &str = r#"{
+  "actions": [
+    { "name": "Dev", "command": "echo serving on 3000\nsleep 600", "previewUrl": "http://localhost:3000", "openPreview": true, "stopOnSettle": true },
+    { "name": "Clean", "command": "echo cleaned", "runOnSettle": true },
+    { "name": "Empty", "command": "" }
+  ],
+  "actoins": []
+}"#;
+
+/// The `default-thread-mode` scenario's file.
+const THREAD_MODE_FILE: &str = r#"{
+  "defaultThreadMode": "worktree",
+  "worktree": { "startFromRemote": true, "submodules": "top" },
+  "actions": [{ "name": "Clean", "command": "echo cleaned" }]
+}"#;
+
+/// The `project-icon` scenario's file and the images its icon is in turn; the last is refused.
+const ICON_FILE: &str = r#"{ "icon": "assets/icon.png" }"#;
+const ICON: &[u8] = include_bytes!("../fixtures/verify-icon.png");
+const ICON_CHANGED: &[u8] = include_bytes!("../fixtures/verify-icon-changed.png");
+const ICON_SVG: &[u8] = b"<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 1 1\"/>\n";
+
+/// The `settle-script` scenario's file: a scripted app run never contacts the fixture's remote.
+const SETTLE_SCRIPT_FILE: &str = r#"{ "defaultThreadMode": "worktree" }"#;
+
+/// The same file once its first action was asked about: Dev has another command.
+const SHARED_ACTIONS_CHANGED: &str = r#"{
+  "actions": [
+    { "name": "Dev", "command": "echo serving on 4000\nsleep 600", "previewUrl": "http://localhost:4000", "stopOnSettle": true },
+    { "name": "Clean", "command": "echo cleaned", "runOnSettle": true },
+    { "name": "Empty", "command": "" }
+  ],
+  "actoins": []
+}"#;
+
+/// The `action-preview` scenario's file: a server slow to start, and one that never answers.
+const PREVIEW_ACTIONS: &str = r#"{
+  "actions": [
+    { "name": "Dev", "command": "echo starting; sleep 6; exec python3 -m http.server 47615 --bind 127.0.0.1", "previewUrl": "http://localhost:47615", "openPreview": true },
+    { "name": "Silent", "command": "echo never serving; sleep 600", "previewUrl": "http://localhost:47616", "openPreview": true }
+  ]
+}"#;
+
 const SCENARIOS: &[Scenario] = &[
+    Scenario {
+        name: "action-preview",
+        about: "a shared action with openPreview: run, waiting with Open on its row and terminal, \
+                its page opened in the thread's Browser pane once the server answers, run again on \
+                the same tab, then one whose server never answers: nothing opens and Open stays",
+        open_task: false,
+        open_plan: false,
+        window: Some("1500x1000"),
+        remote: false,
+        bundled: false,
+        script: "tab:chats,sleep:1500,chat:Fixture thread,sleep:2500,runaction:1,sleep:1500,\
+                 sharedapprove,sleep:1000,panel:180,sleep:1000,reveal:.drawer-action,sleep:300,shot:waiting,sleep:14000,\
+                 shot:opened,runaction:1,sleep:4000,shot:run-again,\
+                 runaction:2,sleep:1500,sharedapprove,sleep:5000,reveal:.drawer-action,sleep:300,\
+                 shot:never-answers",
+    },
+    Scenario {
+        name: "action-preview-remote",
+        about: "the app as a paired client: an action with openPreview run in the fixture thread, and \
+                its localhost page opened in the Browser pane through the preview tunnel",
+        open_task: false,
+        open_plan: false,
+        window: Some("1500x1000"),
+        remote: true,
+        bundled: false,
+        script: "tab:repositories,sleep:2000,openrepo:fixture,sleep:1500,\
+                 newpreviewaction:Dev=http://localhost:47615 sleep 4; exec python3 -m http.server 47615 --bind 127.0.0.1,\
+                 sleep:1500,tab:chats,sleep:1500,chat:Fixture thread,sleep:2500,runaction:1,\
+                 sleep:1000,panel:180,sleep:15000,shot:remote-opened",
+    },
+    Scenario {
+        name: "settle-script",
+        about: "a thread in a new worktree settled while its repository has an action that runs then \
+                and fails: the notice naming the action and the thread, then the thread opened \
+                from the list with the action's terminal kept",
+        open_task: false,
+        open_plan: false,
+        window: Some("1400x900"),
+        remote: false,
+        bundled: false,
+        script: "tab:chats,sleep:1500,chat:{visualchat},sleep:5000,tab:repositories,sleep:1500,\
+                 openrepo:fixture,sleep:2000,\
+                 newactionoptions:Clean up=echo removing the test database; exit 3,sleep:1500,\
+                 newthreadin,sleep:2000,agent:scripted,sleep:1500,\
+                 send:scripted-reply All done,sleep:7000,shot:thread,\
+                 tab:chats,sleep:1500,rangedrag:1-1,sleep:300,rangedrop,sleep:4000,shot:notice,\
+                 settledsection,sleep:800,rowclick:5,sleep:2500,termtoggle,sleep:1500,shot:terminal-kept",
+    },
+    Scenario {
+        name: "default-thread-mode",
+        about: "a repository whose .openthrottle/project.json starts new threads in a new worktree: \
+                its page listing the file's settings, a new thread with the worktree chosen, one \
+                click back to the checkout, that choice kept after another thread; Settings › \
+                Worktrees naming the file, then overriding it, and the reset going back to it",
+        open_task: false,
+        open_plan: false,
+        window: Some("1200x900"),
+        remote: false,
+        bundled: false,
+        script: "tab:repositories,sleep:2000,openrepo:fixture,sleep:2000,\
+                 reveal:#repository-shared-actions,sleep:800,shot:file-settings,\
+                 newthreadin,sleep:2000,shot:worktree-chosen,usecheckout,sleep:800,shot:checkout,\
+                 tab:chats,sleep:1500,chat:Fixture thread,sleep:2000,tab:repositories,sleep:1500,\
+                 openrepo:fixture,sleep:2000,newthreadin,sleep:2000,shot:checkout-kept,\
+                 tab:settings,sleep:800,settingspage:12,sleep:1500,worktreescope:1,sleep:1500,\
+                 shot:from-file,defaultthreadmode:checkout,sleep:1500,shot:overridden,\
+                 tab:repositories,sleep:1500,openrepo:fixture,sleep:2000,\
+                 reveal:#repository-shared-actions,sleep:800,shot:file-overridden,\
+                 tab:settings,sleep:800,settingspage:12,sleep:1500,defaultthreadmode:reset,\
+                 sleep:1500,shot:reset",
+    },
+    Scenario {
+        name: "project-icon",
+        about: "a project whose repository's .openthrottle/project.json names an icon: the picture in \
+                the Projects list and the editor, which says where it comes from; the file changed; \
+                an uploaded picture replacing it, then removed so it shows again; and the file made \
+                an SVG, with the warning on the repository's page and the abbreviation badge back",
+        open_task: false,
+        open_plan: false,
+        window: Some("1200x900"),
+        remote: false,
+        bundled: false,
+        script: "tab:projects,sleep:2500,shot:from-file,openproject:Verification,sleep:1500,\
+                 editproject,sleep:1000,reveal:.file,sleep:500,shot:editor-from-file,\
+                 tab:repositories,sleep:1000,tab:projects,sleep:2500,shot:file-changed,\
+                 openproject:Verification,sleep:1500,editproject,sleep:1000,\
+                 projectpicture:{root}/xtask/fixtures/verify-avatar.png,sleep:500,saveproject,\
+                 sleep:2000,tab:projects,sleep:1500,shot:uploaded,openproject:Verification,sleep:1500,\
+                 editproject,sleep:1000,projectpicture:remove,sleep:500,saveproject,sleep:2000,\
+                 tab:projects,sleep:1500,shot:upload-removed,tab:repositories,sleep:1500,\
+                 openrepo:fixture,sleep:2000,reveal:#repository-shared-actions,sleep:800,\
+                 shot:svg-warning,tab:projects,sleep:2000,shot:svg-badge",
+    },
+    Scenario {
+        name: "shared-actions",
+        about: "the actions a repository's .openthrottle/project.json shares: its page's block with the \
+                file's warnings, the drawer, Run asking first, the file changed before Approve and \
+                run (the new text, nothing run), then run; another approved from the palette and run \
+                by its shortcut; one hidden; and an own action's form with every option on",
+        open_task: false,
+        open_plan: false,
+        window: Some("1400x1000"),
+        remote: false,
+        bundled: false,
+        script: "tab:repositories,sleep:2000,openrepo:fixture,sleep:2000,\
+                 reveal:#repository-shared-actions,sleep:800,shot:repository,\
+                 tab:chats,sleep:1500,chat:Fixture thread,sleep:2500,reveal:.drawer-action,sleep:800,\
+                 shot:drawer,runaction:1,sleep:1500,shot:ask,sharedapprove,sleep:2000,shot:changed,\
+                 sharedapprove,sleep:3000,reveal:.drawer-action,sleep:500,shot:running,\
+                 palettetype:Clean,sleep:1000,shot:palette,palettekey:enter,sleep:1500,\
+                 shot:palette-ask,sharedapprove,sleep:2500,shot:palette-run,\
+                 tab:repositories,sleep:1500,openrepo:fixture,sleep:2000,\
+                 sharedshortcut:Clean=cmd+alt+c,sleep:1500,sharedhide:1,sleep:1500,\
+                 reveal:#repository-shared-actions,sleep:800,shot:approved,\
+                 tab:chats,sleep:1500,chat:Fixture thread,sleep:2500,termclose,sleep:2000,\
+                 actionkey:c,sleep:2500,reveal:.drawer-action,sleep:500,shot:shortcut-run,\
+                 tab:repositories,sleep:1500,openrepo:fixture,sleep:2000,termtoggle,sleep:500,\
+                 newactionoptions:Docs=mdbook serve,sleep:1500,editaction:1,sleep:1000,\
+                 reveal:section[aria-label='Actions'],sleep:500,shot:own-options",
+    },
     Scenario {
         name: "changes-tab",
         about: "the seeded task's Changes tab, and its first file's diff",
@@ -4197,6 +4361,27 @@ fn drive(
         sandbox.stop_daemon();
         sandbox.start_daemon()?;
     }
+    if scenario.name == "shared-actions" {
+        sandbox.write_project_config(SHARED_ACTIONS)?;
+        sandbox.project_config_after = vec![("ask", SHARED_ACTIONS_CHANGED)];
+    }
+    if scenario.name == "project-icon" {
+        sandbox.write_project_config(ICON_FILE)?;
+        sandbox.write_icon(ICON)?;
+        sandbox.icon_after = vec![
+            ("editor-from-file", ICON_CHANGED),
+            ("upload-removed", ICON_SVG),
+        ];
+    }
+    if scenario.name == "action-preview" {
+        sandbox.write_project_config(PREVIEW_ACTIONS)?;
+    }
+    if scenario.name == "settle-script" {
+        sandbox.write_project_config(SETTLE_SCRIPT_FILE)?;
+    }
+    if scenario.name == "default-thread-mode" {
+        sandbox.write_project_config(THREAD_MODE_FILE)?;
+    }
     if scenario.name == "remote-terminal" {
         sandbox.access_after = vec![("action-run", "standard")];
     }
@@ -4402,6 +4587,16 @@ fn watch(
             }
             if let Some((_, script)) = sandbox.forge_after.iter().find(|(shot, _)| shot == name) {
                 sandbox.script_pull_requests(script)?;
+            }
+            if let Some((_, text)) = sandbox
+                .project_config_after
+                .iter()
+                .find(|(shot, _)| shot == name)
+            {
+                sandbox.write_project_config(text)?;
+            }
+            if let Some((_, icon)) = sandbox.icon_after.iter().find(|(shot, _)| shot == name) {
+                sandbox.write_icon(icon)?;
             }
             if let Some((_, access)) = sandbox.access_after.iter().find(|(shot, _)| shot == name) {
                 set_device_access(root, sandbox, access)?;

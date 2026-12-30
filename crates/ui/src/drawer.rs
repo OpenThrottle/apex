@@ -344,11 +344,17 @@ fn Actions(rows: Vec<ActionRunRowView>) -> Element {
                             div { class: "drawer-action-main",
                                 div { class: "drawer-row",
                                     span { class: "drawer-label strong drawer-agent-title", "{row.name}" }
+                                    if let Some(shared) = &row.shared_label {
+                                        span { class: "drawer-tag", "{shared}" }
+                                    }
                                     if let Some(hint) = &row.shortcut_hint {
                                         kbd { class: "keys", "{hint}" }
                                     }
                                 }
                                 div { class: "drawer-path", title: "{row.command}", "{row.command}" }
+                                if let Some(approval) = &row.approval_label {
+                                    div { class: "caption", "{approval}" }
+                                }
                                 if let Some(label) = &row.state_label {
                                     div { class: "drawer-call",
                                         Dot { tone: row.tone, active: running }
@@ -357,6 +363,15 @@ fn Actions(rows: Vec<ActionRunRowView>) -> Element {
                                 }
                                 if !row.can_run && let Some(reason) = &row.run_disabled_reason {
                                     div { class: "caption", "{reason}" }
+                                }
+                            }
+                            if let Some(open) = row.preview.clone() {
+                                button {
+                                    class: "link drawer-action-open",
+                                    "data-tip": open.tooltip.clone().unwrap_or_default(),
+                                    aria_label: open.tooltip.clone().unwrap_or_default(),
+                                    onclick: move |_| send(open.intent.clone()),
+                                    "{open.label}"
                                 }
                             }
                             button {

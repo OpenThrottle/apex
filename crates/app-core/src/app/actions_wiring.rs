@@ -2,15 +2,21 @@
 //! "current" means, where an action runs, what each intent reaches, and the views built from the
 //! action and terminal models. The models are [`crate::actions`] and [`crate::terminal`].
 
-use ot_client::TerminalSummary;
-use ot_client::domain::{ActionShortcut, CheckoutId, ProjectActionId, RepositoryId};
+use ot_client::domain::{
+    ActionShortcut, ChatId, CheckoutId, ProjectActionId, RepositoryId, SharedActionApproval,
+};
+use ot_client::{TerminalStatus, TerminalSummary};
 
 use super::{App, Intent, Route};
 use crate::actions::rows::{self, ActionCommand, NO_CHECKOUT_REASON, first_line};
+use crate::actions::shared::{DialogStep, FILE, LOCAL_ONLY_REASON, PendingRun, SharedActionDialog};
 use crate::actions::{
-    self, ActionRunRowView, ActionsInput, ActionsSettings, ActionsSettingsView, resolve_checkout,
+    self, ActionRunRowView, ActionsInput, ActionsSettings, ActionsSettingsView, ProjectConfigBlock,
+    ProjectConfigInput, ProjectConfigView, SharedActionDialogView, resolve_checkout,
 };
 use crate::chat_prefs::WidthClass;
+use crate::common::OFFLINE_REASON;
+use crate::conversation::ConversationScreen;
 use crate::dev_servers::DevServerRowView;
 use crate::effect::Effect;
 use crate::slash_commands::SlashEntry;
@@ -94,6 +100,7 @@ impl App {
         } else {
             Vec::new()
         };
+        effects.extend(self.shared_actions_sync());
         let mut repositories: Vec<RepositoryId> = Vec::new();
         repositories.extend(self.actions_repository());
         repositories.extend(
@@ -116,6 +123,9 @@ impl App {
 
     pub(super) fn actions_event(&mut self, event: actions::Event) -> Vec<Effect> {
         self.actions.update(&event);
+        if let Some(effects) = self.shared_actions_event(&event) {
+            return effects;
+        }
         let answered = match &event {
             actions::Event::SuggestionsLoaded { repository_id, .. } => Some((*repository_id, None)),
             actions::Event::SuggestionsFailed {
@@ -158,6 +168,24 @@ impl App {
                 .parse()
                 .map_or_else(|_| Vec::new(), |id| self.run_action(id)),
             Intent::RunActionShortcut { chord } => self.run_shortcut(&chord),
+            Intent::ProjectConfig {
+                repository_id,
+                input,
+            } => repository_id
+                .parse()
+                .map_or_else(|_| Vec::new(), |id| self.project_config_input(id, input)),
+            Intent::ApproveSharedAction { hash } => {
+                if self.shared_refusal().is_some() {
+                    return Vec::new();
+                }
+                self.shared_action
+                    .as_mut()
+                    .map_or_else(Vec::new, |dialog| dialog.approve(&hash))
+            }
+            Intent::DismissSharedAction => {
+                self.shared_action = None;
+                Vec::new()
+            }
             Intent::ToggleTerminalPanel => {
                 let mut effects = self.terminals.toggle();
                 effects.extend(self.first_shell());
@@ -234,9 +262,11 @@ impl App {
         let repository_id = self.thread_repository();
         let entries = repository_id.map_or_else(Vec::new, |id| {
             self.actions
-                .list(id)
-                .iter()
-                .map(|a| SlashEntry::action(a.id, &a.name, &first_line(&a.command)))
+                .offered(id)
+                .map(|a| {
+                    let shared = a.shared.is_some();
+                    SlashEntry::action(a.id, &a.name, &first_line(&a.command), shared)
+                })
                 .collect()
         });
         self.composer.set_slash_actions(repository_id, entries)
@@ -256,6 +286,10 @@ impl App {
         let ran = effects
             .iter()
             .any(|e| matches!(e, Effect::RunProjectAction { .. }));
+        // One that waits for approval is noted when it runs.
+        if let Some(dialog) = self.shared_action.as_mut() {
+            dialog.note_run();
+        }
         if ran && let Some(conversation) = self.conversation.as_mut() {
             conversation.record_action_run(name, command);
         }
@@ -263,21 +297,57 @@ impl App {
         effects
     }
 
-    /// Run an action in its repository's checkout, or say why it cannot.
+    /// The thread on screen, which a run belongs to; `None` before its first message.
+    fn run_thread(&self) -> Option<ChatId> {
+        self.thread_on_screen()
+            .then_some(self.conversation.as_ref())
+            .flatten()
+            .and_then(ConversationScreen::chat_id)
+    }
+
+    /// Run an action in its repository's checkout, or say why it cannot. A shared action that is
+    /// not approved as it is opens the question instead (plan 01a2bf50).
     fn run_action(&mut self, action_id: ProjectActionId) -> Vec<Effect> {
-        let Some(repository_id) = self.actions.action(action_id).map(|a| a.repository_id) else {
+        let Some(action) = self.actions.action(action_id).cloned() else {
             return Vec::new();
         };
+        let repository_id = action.repository_id;
         if let Some(reason) = self.terminals.unavailable() {
             return self.terminals.refuse(reason.to_owned());
         }
-        match self.repository_checkout(repository_id) {
-            Some(checkout_id) => vec![Effect::RunProjectAction {
+        let Some(checkout_id) = self.repository_checkout(repository_id) else {
+            return self.terminals.refuse(NO_CHECKOUT_REASON.to_owned());
+        };
+        let chat_id = self.run_thread();
+        let approved = action
+            .shared
+            .as_ref()
+            .is_none_or(|shared| shared.approval == SharedActionApproval::Approved);
+        if approved {
+            return vec![Effect::RunProjectAction {
                 action_id,
                 checkout_id,
-            }],
-            None => self.terminals.refuse(NO_CHECKOUT_REASON.to_owned()),
+                chat_id,
+            }];
         }
+        // What it said when it was approved may still be running: that is only shown.
+        let terminals: Vec<&TerminalSummary> = self.terminals.summaries().collect();
+        let running = rows::terminal_of(action_id, Some(checkout_id), &terminals)
+            .filter(|t| t.status == TerminalStatus::Running)
+            .map(|t| t.id.clone());
+        if let Some(id) = running {
+            return self.terminals.show(&id);
+        }
+        let run = PendingRun {
+            repository_id,
+            action_id,
+            checkout_id,
+            chat_id,
+            noted: false,
+        };
+        self.shared_action = Some(SharedActionDialog::new(run, action));
+        // The file may say something else by now.
+        self.actions.refresh(repository_id)
     }
 
     /// Open a shell where "current" points (decision 4 of plan 74423800): the thread's worktree,
@@ -309,11 +379,256 @@ impl App {
         };
         let found = self
             .actions
-            .list(repository_id)
-            .iter()
+            .offered(repository_id)
             .find(|a| a.shortcut.as_ref() == Some(&chord))
             .map(|a| a.id);
         found.map_or_else(Vec::new, |id| self.run_action(id))
+    }
+
+    // ----- shared actions (plan 01a2bf50) -----
+
+    /// Why the user can decide nothing about a shared action now, if so.
+    fn shared_refusal(&self) -> Option<&'static str> {
+        if !self.online() {
+            Some(OFFLINE_REASON)
+        } else if self.settings.is_remote() {
+            Some(LOCAL_ONLY_REASON)
+        } else {
+            None
+        }
+    }
+
+    /// Nothing says when the file changes: it is read again each time a thread or a repository's
+    /// page comes on screen.
+    fn shared_actions_sync(&mut self) -> Vec<Effect> {
+        let page = match self.tab.stack.last() {
+            Some(Route::Repository(id)) => Some(*id),
+            _ => None,
+        };
+        let now = self.actions_repository().map(|repository_id| {
+            let thread = self.thread_on_screen().then_some(self.conversation_epoch);
+            (thread, repository_id)
+        });
+        let came = now != self.actions_read_for;
+        self.actions_read_for = now;
+        let mut effects = match now {
+            Some((_, repository_id)) if came => self.actions.refresh(repository_id),
+            _ => Vec::new(),
+        };
+        let online = self.online();
+        match (page, self.project_config.as_mut()) {
+            (Some(id), Some(block)) if block.repository_id() == id => {
+                effects.extend(if came {
+                    block.refresh(online)
+                } else {
+                    block.want(online)
+                });
+            }
+            (Some(id), _) => effects.extend(
+                self.project_config
+                    .insert(ProjectConfigBlock::new(id))
+                    .want(online),
+            ),
+            (None, Some(block)) => block.left(),
+            (None, None) => {}
+        }
+        effects
+    }
+
+    /// Read the file again for what is on screen: the window came to the front, or the palette
+    /// opened.
+    pub(super) fn shared_actions_reread(&mut self) -> Vec<Effect> {
+        let mut effects = self
+            .actions_repository()
+            .map_or_else(Vec::new, |id| self.actions.refresh(id));
+        if matches!(self.tab.stack.last(), Some(Route::Repository(_))) {
+            effects.extend(self.project_config_refresh());
+        }
+        effects
+    }
+
+    /// Read the block's file again.
+    pub(super) fn project_config_refresh(&mut self) -> Vec<Effect> {
+        let online = self.online();
+        self.project_config
+            .as_mut()
+            .map_or_else(Vec::new, |block| block.refresh(online))
+    }
+
+    fn project_config_input(
+        &mut self,
+        repository_id: RepositoryId,
+        input: ProjectConfigInput,
+    ) -> Vec<Effect> {
+        let refusal = self.shared_refusal();
+        let actions = self.actions.list(repository_id);
+        self.project_config
+            .as_mut()
+            .filter(|block| block.repository_id() == repository_id)
+            .map_or_else(Vec::new, |block| block.input(input, actions, refusal))
+    }
+
+    /// What an event means for the dialog and the block, after the list took it in. `None` for one
+    /// that concerns neither alone.
+    fn shared_actions_event(&mut self, event: &actions::Event) -> Option<Vec<Effect>> {
+        match event {
+            actions::Event::Loaded { repository_id, .. }
+            | actions::Event::Written {
+                repository_id,
+                outcome: Ok(_),
+                ..
+            } => {
+                let mut effects = self.ask_about_refused(*repository_id);
+                let actions = self.actions.list(*repository_id);
+                let step = self
+                    .shared_action
+                    .as_mut()
+                    .filter(|dialog| dialog.repository_id() == *repository_id)
+                    .map_or(DialogStep::Stay, |dialog| dialog.listed(actions));
+                effects.extend(self.shared_dialog_step(step));
+                (!effects.is_empty()).then_some(effects)
+            }
+            actions::Event::LoadFailed {
+                repository_id,
+                failure,
+            } => {
+                self.refused_run
+                    .take_if(|run| run.repository_id == *repository_id)?;
+                Some(self.terminals.refuse(failure.message.clone()))
+            }
+            actions::Event::SharedWritten {
+                repository_id,
+                write,
+                outcome,
+            } => {
+                let failure = outcome.as_ref().err();
+                let mut effects = self
+                    .project_config
+                    .as_mut()
+                    .filter(|block| block.repository_id() == *repository_id)
+                    .map_or_else(Vec::new, |block| block.written(write, failure));
+                let actions = self.actions.list(*repository_id);
+                let step = self
+                    .shared_action
+                    .as_mut()
+                    .filter(|dialog| dialog.repository_id() == *repository_id)
+                    .map_or(DialogStep::Stay, |dialog| {
+                        dialog.written(write, failure, actions)
+                    });
+                effects.extend(self.shared_dialog_step(step));
+                if failure.is_some() {
+                    // Most likely the file changed since it was read: show what it says now.
+                    effects.extend(self.actions.refresh(*repository_id));
+                    effects.extend(self.project_config_refresh());
+                }
+                Some(effects)
+            }
+            actions::Event::ConfigLoaded {
+                repository_id,
+                outcome,
+                sources,
+            } => {
+                if let Some(block) = self
+                    .project_config
+                    .as_mut()
+                    .filter(|block| block.repository_id() == *repository_id)
+                {
+                    block.loaded(outcome, *sources);
+                }
+                Some(Vec::new())
+            }
+            actions::Event::RunRefused {
+                action_id,
+                checkout_id,
+                chat_id,
+            } => {
+                let repository_id = self.actions.action(*action_id)?.repository_id;
+                self.refused_run = Some(PendingRun {
+                    repository_id,
+                    action_id: *action_id,
+                    checkout_id: *checkout_id,
+                    chat_id: *chat_id,
+                    noted: false,
+                });
+                Some(self.actions.refresh(repository_id))
+            }
+            _ => None,
+        }
+    }
+
+    /// The daemon refused a run the list here called approved, and the list has been read again:
+    /// ask about what the file says now.
+    fn ask_about_refused(&mut self, repository_id: RepositoryId) -> Vec<Effect> {
+        let Some(run) = self
+            .refused_run
+            .take_if(|run| run.repository_id == repository_id)
+        else {
+            return Vec::new();
+        };
+        match self.actions.action(run.action_id).cloned() {
+            Some(action) => {
+                self.shared_action = Some(SharedActionDialog::new(run, action));
+                Vec::new()
+            }
+            None => self.shared_dialog_step(DialogStep::Gone),
+        }
+    }
+
+    fn shared_dialog_step(&mut self, step: DialogStep) -> Vec<Effect> {
+        match step {
+            DialogStep::Stay => Vec::new(),
+            DialogStep::Gone => {
+                self.shared_action = None;
+                self.terminals
+                    .refuse(format!("The action is no longer in {FILE}"))
+            }
+            DialogStep::Run(run) => {
+                self.shared_action = None;
+                if run.noted
+                    && let Some(action) = self.actions.action(run.action_id)
+                    && let Some(conversation) = self
+                        .conversation
+                        .as_mut()
+                        .filter(|conversation| conversation.chat_id() == run.chat_id)
+                {
+                    conversation
+                        .record_action_run(action.name.clone(), first_line(&action.command));
+                }
+                vec![Effect::RunProjectAction {
+                    action_id: run.action_id,
+                    checkout_id: run.checkout_id,
+                    chat_id: run.chat_id,
+                }]
+            }
+        }
+    }
+
+    /// [`AppView::shared_action`].
+    pub(super) fn shared_action_view(&self) -> Option<SharedActionDialogView> {
+        let dialog = self.shared_action.as_ref()?;
+        let repository = self.catalog.repository(dialog.repository_id());
+        Some(dialog.view(repository.map(|r| r.name.as_str()), self.shared_refusal()))
+    }
+
+    /// The Shared actions block of a repository's page.
+    pub(super) fn project_config_view(&self, repository_id: RepositoryId) -> ProjectConfigView {
+        let fresh;
+        let block = match self
+            .project_config
+            .as_ref()
+            .filter(|block| block.repository_id() == repository_id)
+        {
+            Some(block) => block,
+            None => {
+                fresh = ProjectConfigBlock::new(repository_id);
+                &fresh
+            }
+        };
+        block.view(
+            self.actions.list(repository_id),
+            self.actions.is_loaded(repository_id),
+            self.shared_refusal(),
+        )
     }
 
     // ----- views -----
@@ -323,8 +638,7 @@ impl App {
         self.actions_repository()
             .map_or_else(Vec::new, |repository_id| {
                 self.actions
-                    .list(repository_id)
-                    .iter()
+                    .offered(repository_id)
                     .filter_map(|a| a.shortcut.as_ref().map(ToString::to_string))
                     .collect()
             })
@@ -336,7 +650,7 @@ impl App {
             return Vec::new();
         };
         rows::commands(
-            self.actions.list(repository_id),
+            self.actions.offered(repository_id),
             self.repository_checkout(repository_id),
             self.terminals.unavailable(),
         )
@@ -346,17 +660,14 @@ impl App {
     /// the thread's checkout. None without a thread repository or without actions.
     pub(super) fn drawer_actions(&self) -> Option<Vec<ActionRunRowView>> {
         let repository_id = self.thread_repository()?;
-        let actions = self.actions.list(repository_id);
-        if actions.is_empty() {
-            return None;
-        }
         let terminals: Vec<&TerminalSummary> = self.terminals.summaries().collect();
-        Some(rows::run_rows(
-            actions,
+        let rows = rows::run_rows(
+            self.actions.offered(repository_id),
             self.repository_checkout(repository_id),
             &terminals,
             self.terminals.unavailable(),
-        ))
+        );
+        (!rows.is_empty()).then_some(rows)
     }
 
     /// A terminal's name: its action's as it is now (renamed or not), else its title, else its

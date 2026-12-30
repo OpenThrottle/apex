@@ -14,6 +14,7 @@ use ot_client::domain::{
     project_color_for, project_palette,
 };
 
+use crate::actions::shared::FILE;
 use crate::app::Intent;
 use crate::badge::{AvatarRef, ProjectBadge, badge};
 use crate::client::ClientFailure;
@@ -129,7 +130,10 @@ pub struct ProjectEditorView {
     pub badge: ProjectBadge,
     pub avatar: AvatarState,
     pub can_set_avatar: bool,
+    /// Not for a picture that comes from the repository: there is no upload to remove.
     pub can_remove_avatar: bool,
+    /// Where the current picture comes from, when it was not uploaded.
+    pub avatar_note: Option<String>,
     pub name_error: Option<String>,
     pub abbreviation_error: Option<String>,
     pub color_error: Option<String>,
@@ -225,10 +229,14 @@ impl ProjectEditorScreen {
     }
 
     /// The project arrived (or changed) in the catalog while editing it: fill in an editor that
-    /// opened before it was known.
+    /// opened before it was known, and follow its picture, which can change in the repository.
     pub(crate) fn project_loaded(&mut self, project: &Project) {
-        if self.original.is_none() && self.project_id == Some(project.id) {
-            self.load(project);
+        if self.project_id != Some(project.id) {
+            return;
+        }
+        match &mut self.original {
+            None => self.load(project),
+            Some(original) => original.avatar_version = project.avatar_version,
         }
     }
 
@@ -298,8 +306,7 @@ impl ProjectEditorScreen {
                 self.avatar = if self
                     .original
                     .as_ref()
-                    .and_then(|p| p.avatar_version)
-                    .is_some()
+                    .is_some_and(|p| p.avatar_version.is_some() && !p.avatar_from_file())
                 {
                     AvatarDraft::Removed
                 } else {
@@ -508,6 +515,11 @@ impl ProjectEditorScreen {
             None
         };
         let editable = self.online && !self.saving;
+        let from_file = avatar == AvatarState::Current
+            && self
+                .original
+                .as_ref()
+                .is_some_and(Project::avatar_from_file);
         ProjectEditorView {
             project_id: self.project_id.map(|id| id.to_string()),
             is_new: self.project_id.is_none(),
@@ -527,7 +539,11 @@ impl ProjectEditorScreen {
             avatar,
             can_set_avatar: editable,
             can_remove_avatar: editable
+                && !from_file
                 && matches!(avatar, AvatarState::Current | AvatarState::Pending),
+            avatar_note: from_file.then(|| {
+                format!("This picture comes from the repository's {FILE}. An image you choose here replaces it.")
+            }),
             name_error: self.name_error(),
             abbreviation_error: self.abbreviation_error(),
             color_error: self.color_error(),
@@ -755,6 +771,41 @@ mod tests {
                 ..
             }]
         ));
+    }
+
+    #[test]
+    fn a_picture_from_the_repository_says_so_and_cannot_be_removed() {
+        let mut original = project("Apex");
+        original.avatar_version = Some(ot_client::domain::file_avatar_version(7));
+        let mut editor = online(ProjectEditorScreen::edit(original.id, Some(&original)));
+        let view = editor.view(false);
+        assert_eq!(view.avatar, AvatarState::Current);
+        assert_eq!(
+            view.badge.avatar.map(|a| a.version),
+            original.avatar_version
+        );
+        assert!(!view.can_remove_avatar && view.can_set_avatar);
+        assert!(view.avatar_note.is_some_and(|note| note.contains(FILE)));
+
+        // Taking back a chosen image leaves the repository's; there is nothing to clear.
+        editor.update(Event::SetAvatar {
+            mime: "image/png".to_owned(),
+            bytes: vec![1],
+        });
+        let view = editor.view(false);
+        assert_eq!((view.avatar_note, view.can_remove_avatar), (None, true));
+        editor.update(Event::RemoveAvatar);
+        let view = editor.view(false);
+        assert_eq!((view.avatar, view.can_save), (AvatarState::Current, false));
+
+        // The file changed while the editor is open: the picture follows, what was typed stays.
+        editor.update(Event::NameChanged("Mine".to_owned()));
+        original.avatar_version = Some(3);
+        editor.project_loaded(&original);
+        let view = editor.view(false);
+        assert_eq!(view.badge.avatar.map(|a| a.version), Some(3));
+        assert_eq!((view.name.as_str(), view.avatar_note), ("Mine", None));
+        assert!(view.can_remove_avatar);
     }
 
     #[test]
