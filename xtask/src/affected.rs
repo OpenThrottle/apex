@@ -81,23 +81,7 @@ pub(crate) struct Scope {
 /// sees the same files.
 pub(crate) fn scope(root: &Path, base: &str) -> anyhow::Result<Scope> {
     let metadata = workspace::metadata(root)?;
-    let root_dir = metadata.workspace_root.as_std_path();
-    let crates: Vec<Crate> = metadata
-        .workspace_packages()
-        .into_iter()
-        .filter_map(|package| {
-            let dir = package
-                .manifest_path
-                .parent()?
-                .as_std_path()
-                .strip_prefix(root_dir)
-                .ok()?;
-            Some(Crate {
-                name: package.name.to_string(),
-                dir: dir.to_string_lossy().into_owned(),
-            })
-        })
-        .collect();
+    let crates = crates(&metadata);
     let mut dependents: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for package in metadata.workspace_packages() {
         for dep in &package.dependencies {
@@ -112,6 +96,36 @@ pub(crate) fn scope(root: &Path, base: &str) -> anyhow::Result<Scope> {
     let files = changed_files(root, base)?;
     let affected = affected(&crates, &dependents, &files);
     Ok(Scope { files, affected })
+}
+
+/// Every workspace crate and its folder.
+pub(crate) fn crates(metadata: &cargo_metadata::Metadata) -> Vec<Crate> {
+    let root_dir = metadata.workspace_root.as_std_path();
+    metadata
+        .workspace_packages()
+        .into_iter()
+        .filter_map(|package| {
+            let dir = package
+                .manifest_path
+                .parent()?
+                .as_std_path()
+                .strip_prefix(root_dir)
+                .ok()?;
+            Some(Crate {
+                name: package.name.to_string(),
+                dir: dir.to_string_lossy().into_owned(),
+            })
+        })
+        .collect()
+}
+
+/// The crates that own an uncommitted or untracked file, without their dependents.
+pub(crate) fn changed_crates(root: &Path, crates: &[Crate]) -> anyhow::Result<BTreeSet<String>> {
+    Ok(changed_files(root, "HEAD")?
+        .iter()
+        .filter_map(|file| owner(crates, file))
+        .map(|krate| krate.name.clone())
+        .collect())
 }
 
 /// Files changed since the merge-base with `base`, including uncommitted and untracked ones.
