@@ -225,7 +225,10 @@ the app). It covers (plan 01a2678b):
 - Then, even when `ci` failed, the `#[ignore]`d live tests of the CLIs in `CLIS`
   (`xtask/src/nightly.rs`), one CLI at a time. They run real turns on the user's own logins, so `ci`
   never runs them. A CLI that is not installed is skipped, as is codex, grok or copilot when not signed
-  in; a missing login of any other CLI shows as a failure. A failed CLI is retried once.
+  in. A failed CLI is retried once, unless every failed test failed because of the account: Hermes with
+  no provider set up, or any CLI whose run ended in a usage limit or without credits. That CLI is listed
+  as skipped, with the reason, and does not fail the night. Any other failure does, a mix of the two and
+  a missing login the report does not recognise included.
 - A report with `ci` and `live drivers` apart, so a broken driver or a provider outage is not taken
   for a red gate. Either one failing fails the command.
 

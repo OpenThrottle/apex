@@ -516,6 +516,21 @@ fn a_spent_plan_is_a_usage_limit() {
     assert!(!is_usage_limit("Rate limit exceeded: 429, retry in 2s"));
 }
 
+/// goose 1.64.0 reports spent credits as a notification and then ends the run as if it were done.
+/// The notification is the one a live run sent.
+#[test]
+fn spent_credits_are_a_usage_limit_even_when_the_run_completes() {
+    for block in [
+        json!({"type": "systemNotification", "notificationType": "creditsExhausted", "msg": "Please check your account with your provider to add more credits, then resend your message to continue."}),
+        json!({"type": "error", "kind": "creditsExhausted", "message": "top up"}),
+    ] {
+        assert_usage_limited(
+            &mut GooseDecoder::default(),
+            &[&content("a", "assistant", block), &complete(0, 0, None)],
+        );
+    }
+}
+
 /// goose 1.64.0 compacts by itself; a conversation it cannot fit is an error block of kind
 /// `contextLengthExceeded` with its own text, then the final `error`. The texts are its binary's;
 /// no overflowing run has been recorded.
@@ -536,6 +551,18 @@ fn a_full_context_is_an_overflow() {
         json!({"type": "error", "kind": "contextLengthExceeded", "message": "too long"}),
     );
     assert_context_overflow(&mut GooseDecoder::default(), &[&block, &failed("too long")]);
+    // A `complete` after one means that Goose compacted and went on.
+    let recovered = decode(
+        &mut GooseDecoder::default(),
+        &[block, self::text("b", "went on"), complete(1, 1, None)],
+    );
+    assert!(matches!(
+        recovered.last(),
+        Some(AgentEvent::Finished {
+            outcome: Outcome::Success,
+            ..
+        })
+    ));
     // And the texts alone, for a compaction that failed and is reported as `other`.
     for text in [
         text,

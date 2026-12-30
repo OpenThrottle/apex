@@ -572,7 +572,7 @@ another version is the check that the CLI has not drifted from them:
 | `copilot` | `live_copilot` | Copilot CLI 1.0.118 | |
 | `pi` | `live_pi` | Pi 1.9.1 (accept-edits confinement and allowed commands checked on 1.10.0) | 1.1 or later |
 | `goose` | `live_goose` | Goose 1.63.0 | 1.53 or later |
-| `cline` | `live_cline` | Cline 3.0.76 | 3.0 or later |
+| `cline` | `live_cline` | Cline 3.0.77 | 3.0 or later |
 | `hermes` | `live_hermes` | Hermes Agent 1.0.2 | 1.0.x only |
 
 **Hermes is macOS-only.** `hermes::guard` starts it under `sandbox-exec`, which macOS has deprecated

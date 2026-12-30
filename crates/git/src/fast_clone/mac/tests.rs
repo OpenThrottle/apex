@@ -245,7 +245,9 @@ async fn whatever_cannot_be_cloned_is_checked_out() {
         if own {
             write(dir, ".git/info/attributes", "a filter=up\n");
         } else {
-            write(dir, "bin/.gitattributes", "* filter=up\n");
+            // Only `run`: `*` also matches this file, whose upper-cased checkout no longer names the
+            // filter, and git then lists it as modified or not from one run to the next.
+            write(dir, "bin/.gitattributes", "run filter=up\n");
             commit(dir, "filter");
         }
         let tree = rig.same(&rig.git, "filtered", "main").await;
