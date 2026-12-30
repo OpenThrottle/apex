@@ -77,6 +77,14 @@ const SCREENSHOT_RULE: &str = "This task's acceptance criteria include `screensh
     and record it with the OpenThrottle MCP tool `record_artifact`, type `screenshot`, payload \
     `{\"path\":\"<the image file>\"}`. A task that records none is listed as not verified.";
 
+/// The shell habits that cost loop turns most often, whichever agent runs (measured over 551 task
+/// sessions in December 2026; `evals/failures.toml` has the counts).
+const SHELL_RULE: &str = "In the shell: quote a pattern meant for the command itself \
+    (`grep -r --include='*.rs'`), because zsh drops the whole line when an unquoted one matches no \
+    file; use `find -name` for a path you are not sure exists. Stay at the repository root and use paths from it: a `cd` may last into your next \
+    command. Do not pipe a build or a test run into `tail` or `grep`, which hides that it failed; \
+    send its output to a file and read that. On macOS, `sed -i` needs a suffix: `sed -i ''`.";
+
 /// The task prompt.
 #[must_use]
 pub fn build_prompt(input: PromptInput<'_>) -> String {
@@ -172,15 +180,20 @@ pub fn build_prompt(input: PromptInput<'_>) -> String {
          - Leave your changes in the working tree. Follow the repository's own AGENTS.md / \
          CLAUDE.md where they apply.\n\
          - Run a long command (a build, a test suite) in the foreground, with a timeout long \
-         enough for it to finish. Do not run it in the background, schedule a wake-up, or end \
-         your turn to wait while a command you need is still running.\n",
+         enough for it to finish: pass 10 minutes, because the default is often 2. Do not run it \
+         in the background, schedule a wake-up, or end your turn to wait while a command you need \
+         is still running.\n",
     );
+    let _ = writeln!(prompt, "- {SHELL_RULE}");
     prompt.push_str(if answers_review {
         "- When you are done, reply with one short paragraph saying how you addressed each \
          comment: it is shown to the reviewer.\n"
     } else {
-        "- When you are done, reply with one short paragraph saying what you changed: it becomes \
-         the task's summary.\n"
+        "- When you are done, reply with one short paragraph saying what you changed, in at most \
+         three sentences: it becomes the task's summary, and every later task's prompt repeats \
+         it. Checks that passed fit in its last sentence, never in a paragraph of their own; what \
+         you left out and what got in the way go under the headings below. Begin the reply with \
+         that paragraph: no line before it saying you are done or about to report.\n"
     });
     let _ = writeln!(prompt, "- {BLOCKED_RULE}");
     if !answers_review {
@@ -194,7 +207,8 @@ pub fn build_prompt(input: PromptInput<'_>) -> String {
         let _ = writeln!(
             prompt,
             "- After you finish, the runner runs {}. Do not run these yourself, even if the task \
-             says they must pass: the runner's run is what satisfies that. You may run a narrow \
+             says they must pass, and not as a last tidy-up either: the runner's run is what \
+             satisfies that. You may run a narrow \
              check of what you changed, such as the tests of the code you touched, in the form \
              the repository's agent instructions give for one if they do (it may reuse the \
              runner's build). If a runner command fails, you get its output and one turn to fix \
@@ -286,7 +300,9 @@ fn verify_section(verify: PromptVerify<'_>, task: &Task) -> String {
         section,
         "\nSave screenshots in the folder `${SCREENSHOT_DIR_ENV}` names. Every image there (PNG, \
          JPEG, GIF or WebP, at most 10 MiB) is recorded on this task after your turn, with no \
-         `record_artifact` call."
+         `record_artifact` call. To clear out old ones, write \
+         `rm -f \"${{{SCREENSHOT_DIR_ENV}:?}}\"/*.png`: without the quotes and the `:?` the command \
+         may be refused."
     );
     section.push_str(if task.needs_screenshot() {
         "\nThis task's acceptance criteria include `screenshot`, so running a verify command is \
@@ -697,8 +713,8 @@ mod tests {
         let prompt = build_prompt(input(&validation, &last));
         for expected in [
             "the runner runs `cargo xtask validate-task --base {taskStartSha}`. Do not run these \
-             yourself, even if the task says they must pass: the runner's run is what satisfies \
-             that.",
+             yourself, even if the task says they must pass, and not as a last tidy-up either: \
+             the runner's run is what satisfies that.",
             "You may run a narrow check of what you changed",
             "you get its output and one turn to fix it.",
             "This is the plan's last task, so once it is done the runner also runs \
@@ -812,8 +828,9 @@ mod tests {
         assert!(
             prompt.contains(
                 "- Run a long command (a build, a test suite) in the foreground, with a timeout \
-                 long enough for it to finish. Do not run it in the background, schedule a \
-                 wake-up, or end your turn to wait while a command you need is still running."
+                 long enough for it to finish: pass 10 minutes, because the default is often 2. \
+                 Do not run it in the background, schedule a wake-up, or end your turn to wait \
+                 while a command you need is still running."
             ),
             "{prompt}"
         );
@@ -880,10 +897,18 @@ and commits your work after you finish.
 - Leave your changes in the working tree. Follow the repository's own AGENTS.md / CLAUDE.md where \
 they apply.
 - Run a long command (a build, a test suite) in the foreground, with a timeout long enough for it to \
-finish. Do not run it in the background, schedule a wake-up, or end your turn to wait while a command \
-you need is still running.
-- When you are done, reply with one short paragraph saying what you changed: it becomes the task's \
-summary.
+finish: pass 10 minutes, because the default is often 2. Do not run it in the background, schedule a \
+wake-up, or end your turn to wait while a command you need is still running.
+- In the shell: quote a pattern meant for the command itself (`grep -r --include='*.rs'`), because zsh \
+drops the whole line when an unquoted one matches no file; use `find -name` for a path you are not sure \
+exists. Stay at the repository root and use paths from it: a `cd` may last into your next command. Do not pipe a build or a test run into `tail` or \
+`grep`, which hides that it failed; send its output to a file and read that. On macOS, `sed -i` needs a \
+suffix: `sed -i ''`.
+- When you are done, reply with one short paragraph saying what you changed, in at most three \
+sentences: it becomes the task's summary, and every later task's prompt repeats it. Checks that passed \
+fit in its last sentence, never in a paragraph of their own; what you left out and what got in the way \
+go under the headings below. Begin the reply with that paragraph: no line before it saying you are done \
+or about to report.
 - If the task cannot be done, make the first line of your final reply `BLOCKED: <reason>`, with the \
 reason on that one line and any detail below it. The runner then blocks the task instead of \
 completing it. Use it when the task itself says to block, or when something you cannot change stops \
