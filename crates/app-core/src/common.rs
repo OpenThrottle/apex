@@ -343,7 +343,9 @@ pub fn conflict_message(conflict: &ot_client::Conflict) -> String {
         // The sentence says which rule and what to change.
         Conflict::ActionCapReached { .. }
         | Conflict::ActionNameTaken { .. }
-        | Conflict::ActionShortcutTaken { .. } => conflict.to_string(),
+        | Conflict::ActionShortcutTaken { .. }
+        | Conflict::ActionIsShared
+        | Conflict::SharedActionNotApproved { .. } => conflict.to_string(),
         Conflict::ContextRefreshUnsupported { .. } => {
             "There is nothing to refresh for this kind of item.".to_owned()
         }

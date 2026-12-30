@@ -21,7 +21,10 @@ use ot_client::{
 use ot_commander::{Command, EntityKind, RowTarget};
 
 use crate::Toast;
-use crate::actions::{self, Actions, ActionsInput, ActionsSettings};
+use crate::actions::shared::{PendingRun, SharedActionDialog};
+use crate::actions::{
+    self, Actions, ActionsInput, ActionsSettings, ProjectConfigBlock, ProjectConfigInput,
+};
 use crate::add_repository::{self, AddRepository, AddRepositoryInput};
 use crate::agents;
 use crate::attachment_preview::{self, AttachmentPreview, AttachmentPreviewView};
@@ -813,7 +816,8 @@ pub enum Intent {
     /// On settings › General: **Reset and ask** for otd's Screen Recording permission.
     AskForScreenRecording,
     /// The window came to the front: read otd's permissions again if Settings › General shows them.
-    /// The user may have answered the macOS prompt or used System Settings meanwhile.
+    /// The user may have answered the macOS prompt or used System Settings meanwhile. The shared
+    /// actions on show are read from their file again too.
     CheckPermissions,
     /// On settings: turn notifications about scheduled runs on or off (this device only).
     SetNotificationsEnabled {
@@ -967,6 +971,18 @@ pub enum Intent {
     RunAction {
         action_id: String,
     },
+    /// Something in a repository page's Shared actions block (plan 01a2bf50): approve, revoke, hide
+    /// or show one, or its shortcut.
+    ProjectConfig {
+        repository_id: String,
+        input: ProjectConfigInput,
+    },
+    /// "Approve and run" in the dialog over a shared action, on the text that hashes to `hash`.
+    ApproveSharedAction {
+        hash: String,
+    },
+    /// Close that dialog; nothing is approved.
+    DismissSharedAction,
     /// A chord from the UI (`cmd+alt+r`): run the current repository's action that has it.
     RunActionShortcut {
         chord: String,
@@ -1708,6 +1724,9 @@ pub enum Intent {
     ToggleWorktreeRepository {
         repository_id: String,
     },
+    /// A new chat's worktree picker: start in the folders of the target picker instead of a new
+    /// worktree.
+    UseCheckout,
     /// Make a repository of the new chat's worktree its primary (first).
     SetWorktreePrimary {
         repository_id: String,
@@ -2917,6 +2936,8 @@ pub struct AppView {
     pub host_warning: Option<String>,
     /// The question before "Stop heaviest" stops a run.
     pub host_stop: Option<crate::host_notices::HostStopConfirmView>,
+    /// The question before a shared action that is not approved runs (plan 01a2bf50).
+    pub shared_action: Option<crate::actions::SharedActionDialogView>,
     /// An `Intent::Refresh` is still reading: the header's refresh button spins until it is done.
     pub refreshing: bool,
     /// The screen on show failed its last refresh; `None` while all is well, loading included.
@@ -3155,6 +3176,17 @@ pub struct App {
     actions: Actions,
     /// The actions editor of the repository the user last changed something in.
     actions_settings: Option<ActionsSettings>,
+    /// The Shared actions block of the repository page last on top.
+    project_config: Option<ProjectConfigBlock>,
+    /// The open question before a shared action runs.
+    shared_action: Option<SharedActionDialog>,
+    /// A run the daemon refused as unapproved: asked about once the list was read again.
+    refused_run: Option<PendingRun>,
+    /// The Browser pages opened for previews of actions run from no thread.
+    preview_pages: Vec<browser_pane_wiring::PreviewPage>,
+    /// What the shared actions were last read for: the thread on screen (its epoch) or the
+    /// repository's page, and the repository.
+    actions_read_for: Option<(Option<u64>, RepositoryId)>,
     /// The Loop validation section of the repository page on top.
     loop_validation: Option<LoopValidation>,
     /// The Browser sites block of the repository page last on top.
@@ -3375,6 +3407,11 @@ impl App {
             ),
             actions: Actions::default(),
             actions_settings: None,
+            project_config: None,
+            shared_action: None,
+            refused_run: None,
+            preview_pages: Vec::new(),
+            actions_read_for: None,
             loop_validation: None,
             repository_browser: None,
             repository_browser_shown: false,
@@ -3594,6 +3631,7 @@ impl App {
         effects.extend(self.start_resumed());
         self.resolve_toasts(&mut effects);
         self.dock_after_event();
+        effects.extend(self.previews_sync());
         effects.extend(self.actions_sync());
         effects.extend(self.composer_actions_sync());
         effects.extend(self.loop_validation_sync());
@@ -4257,6 +4295,12 @@ impl App {
                     avatars::Event::Loaded(key) => {
                         self.avatars.retain(|(id, _)| *id != key.0);
                         self.avatars.insert(key);
+                        // The image moved on since the catalog was read. No event says so when it
+                        // is a file in the repository.
+                        let known = self.catalog.project(key.0);
+                        if known.is_some_and(|p| p.project.avatar_version != Some(key.1)) {
+                            return self.load_catalog();
+                        }
                     }
                     // Already in `avatars_asked`: not repeated until the next connection.
                     avatars::Event::Failed(_) => {}
@@ -4324,7 +4368,7 @@ impl App {
             Event::HostNotices(notices) => {
                 let (effects, ended) = self.host_notices.changed(notices);
                 for key in ended {
-                    self.dismiss_toast_key(key);
+                    self.dismiss_toast_key(&key);
                 }
                 effects
             }
@@ -4707,6 +4751,7 @@ impl App {
             effects.extend(repository.update(repositories::Event::Refresh, known));
             effects.extend(self.loop_validation_refresh());
             effects.extend(self.repository_browser_refresh());
+            effects.extend(self.project_config_refresh());
             // Its MCP block (and `.mcp.json` scan) too: opened offline, it asked for nothing.
             effects.extend(self.settings.mcp_opened_for_repository(id));
             let online = self.online();
@@ -4734,6 +4779,9 @@ impl App {
         }
         if let Some(model) = self.repository_browser.as_mut() {
             model.reconnect();
+        }
+        if let Some(block) = self.project_config.as_mut() {
+            block.reconnect();
         }
         effects.extend(self.terminals.reconnect());
         // Followed while it is on screen, and whether or not it is, for notifications and for
@@ -5295,6 +5343,16 @@ impl App {
     /// One `LoadAvatar` for each project avatar (id, version) that is neither cached nor already
     /// asked for.
     fn avatar_requests(&mut self) -> Vec<Effect> {
+        // A repository's icon has its old version again when an upload over it is removed, and the
+        // cache dropped that image meanwhile: only a project's current version counts as held.
+        let catalog = &self.catalog;
+        let current = |(id, version): &AvatarKey| {
+            catalog
+                .project(*id)
+                .is_none_or(|p| p.project.avatar_version == Some(*version))
+        };
+        self.avatars.retain(current);
+        self.avatars_asked.retain(current);
         if !self.online() {
             return Vec::new();
         }
@@ -6690,7 +6748,13 @@ impl App {
             Intent::AskForScreenRecording => self
                 .settings
                 .update(settings::Event::ScreenRecordingAskTapped),
-            Intent::CheckPermissions => self.settings.update(settings::Event::WindowFocused),
+            Intent::CheckPermissions => {
+                let mut effects = self.settings.update(settings::Event::WindowFocused);
+                effects.extend(self.shared_actions_reread());
+                // A project's picture may be a file in its repository, which nothing watches.
+                effects.extend(self.load_catalog());
+                effects
+            }
             Intent::SetNotificationsEnabled { enabled } => {
                 self.change_notifications(settings::Event::NotifyEnabledTapped { enabled })
             }
@@ -7738,6 +7802,9 @@ impl App {
                     Err(_) => Vec::new(),
                 }
             }
+            Intent::UseCheckout => self
+                .composer
+                .update(composer::Event::NewWorktreeChanged(None)),
             Intent::SetWorktreePrimary { repository_id } => {
                 match repository_id.parse::<RepositoryId>() {
                     Ok(id) => self
@@ -7972,6 +8039,9 @@ impl App {
             Intent::Actions { .. }
             | Intent::RunAction { .. }
             | Intent::RunActionShortcut { .. }
+            | Intent::ProjectConfig { .. }
+            | Intent::ApproveSharedAction { .. }
+            | Intent::DismissSharedAction
             | Intent::ToggleTerminalPanel
             | Intent::NewTerminal
             | Intent::OpenCommandInTerminal { .. }
@@ -8049,12 +8119,17 @@ impl App {
     }
 
     fn commander_event(&mut self, event: commander::Event) -> Vec<Effect> {
-        let commands = if self.commander.is_open() || event == commander::Event::Opened {
+        let opened = event == commander::Event::Opened;
+        let commands = if self.commander.is_open() || opened {
             self.screen_and_commands().1
         } else {
             Vec::new()
         };
-        self.commander.update(event, &commands)
+        let mut effects = self.commander.update(event, &commands);
+        if opened {
+            effects.extend(self.shared_actions_reread());
+        }
+        effects
     }
 
     /// Activate the commander row `row_id`, or the selected one.
@@ -9621,6 +9696,7 @@ impl App {
                 effects.extend(self.repository_intent(repositories::Event::Refresh));
                 effects.extend(self.loop_validation_refresh());
                 effects.extend(self.repository_browser_refresh());
+                effects.extend(self.shared_actions_reread());
                 effects
             }
             Some(Route::Issues | Route::Issue { .. }) => self
@@ -9705,6 +9781,7 @@ impl App {
             update_available: self.settings.update_available(),
             host_warning: self.host_notices.warning(),
             host_stop: self.host_notices.confirm_view(),
+            shared_action: self.shared_action_view(),
             toasts,
             toast_overflow,
             live_plans: self.live_plans.view(self.open_plan()),
@@ -9800,6 +9877,7 @@ impl App {
         view.actions = self.actions_settings_view(id);
         view.loop_validation = self.loop_validation_view(id);
         view.browser_sites = self.repository_browser_view(id);
+        view.project_config = self.project_config_view(id);
         view.hosts = self.repository_hosts_view(id);
         self.apply_row_details(&mut view.threads.rows);
         self.fill_skills(&mut view, id);
@@ -14657,6 +14735,10 @@ mod tests {
                 Effect::LoadProjectActions {
                     repository_id: repository
                 },
+                // Its Shared actions block reads the file they come from.
+                Effect::LoadProjectConfig {
+                    repository_id: repository
+                },
                 // Its Loop validation section reads the setting and the file's lists.
                 Effect::LoadLoopCommands {
                     repository_id: repository
@@ -15066,6 +15148,7 @@ mod tests {
                     repository: None,
                     project: None,
                     global: &ot_client::domain::WorktreeOverrides::default(),
+                    file: ot_client::domain::ProjectWorktreeDefaults::default(),
                 },
                 &ot_client::domain::WorktreeSettings::default(),
             ),
@@ -15151,6 +15234,38 @@ mod tests {
             project_id: id,
             version: 3
         }));
+    }
+
+    #[test]
+    fn a_version_that_comes_back_is_fetched_again() {
+        let mut app = app();
+        let mut project = summary_with_avatar(None);
+        let id = project.project.id;
+        let icon = ot_client::domain::file_avatar_version(7);
+        // The repository's icon, an upload over it, and the upload removed.
+        for version in [icon, 1, icon] {
+            project.project.avatar_version = Some(version);
+            let effects = app.update(Event::Catalog(catalog::Event::Loaded {
+                projects: vec![project.clone()],
+                repositories: Vec::new(),
+            }));
+            assert!(
+                effects.contains(&Effect::LoadAvatar {
+                    project_id: id,
+                    version
+                }),
+                "{version}"
+            );
+            assert_eq!(
+                app.update(Event::Avatar(avatars::Event::Loaded((id, version)))),
+                []
+            );
+        }
+        // An image newer than the catalog: the catalog is read again.
+        assert_eq!(
+            app.update(Event::Avatar(avatars::Event::Loaded((id, 9)))),
+            [Effect::LoadCatalog]
+        );
     }
 
     #[test]

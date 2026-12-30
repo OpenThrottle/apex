@@ -5,8 +5,9 @@ use std::collections::BTreeMap;
 
 use ot_client::domain::{
     AccessDefaults, AgentDefaults, AgentSwitches, AgentsOff, ChatAccess, DefaultAgent, ForgeKind,
-    ProjectId, RepositoryAccessDefault, RepositoryAgentDefault, RepositoryAgentsOff, RepositoryId,
-    ResolvedSetting, ScopedSetting, SettingInspection, SettingKey, SettingSource, SettingsScope,
+    ProjectId, ProjectThreadMode, RepositoryAccessDefault, RepositoryAgentDefault,
+    RepositoryAgentsOff, RepositoryId, RepositoryThreadMode, ResolvedSetting, ScopedSetting,
+    SettingInspection, SettingKey, SettingSource, SettingsScope, ThreadMode, ThreadModeDefaults,
     UnixMillis, WorktreeOverrides, WorktreeSettings, agents_off_in, host_mappings, mask_secret,
     resolve_setting,
 };
@@ -487,6 +488,38 @@ impl MemoryDaemon {
         })
     }
 
+    /// `chat.threadModeDefaults` as the demo daemon answers it.
+    #[must_use]
+    pub fn thread_mode_defaults_now(&self) -> ThreadModeDefaults {
+        let state = self.state();
+        let sc = &state.source_control;
+        let mode = |row: Option<&BTreeMap<SettingKey, Value>>| {
+            let value = row?.get(&SettingKey::ChatDefaultThreadMode)?;
+            ThreadMode::parse(value.as_str()?)
+        };
+        let repositories = state.repositories.iter().filter_map(|repository| {
+            let own = mode(row_of(&sc.repositories, repository.id));
+            let project = followed_project(&state, repository.id);
+            Some(RepositoryThreadMode {
+                repository_id: repository.id,
+                mode: own.or_else(|| mode(row_of(&sc.projects, project?)))?,
+                from_project: own.is_none(),
+            })
+        });
+        let projects = sc.projects.iter().filter_map(|(project_id, row)| {
+            Some(ProjectThreadMode {
+                project_id: *project_id,
+                mode: mode(Some(row))?,
+            })
+        });
+        ThreadModeDefaults {
+            global: mode(Some(&sc.global)),
+            projects: projects.collect(),
+            repositories: repositories.collect(),
+            files: state.actions_state.file_thread_modes(),
+        }
+    }
+
     /// `settings.get` as the demo daemon answers it.
     ///
     /// # Errors
@@ -576,9 +609,15 @@ impl MemoryDaemon {
             ScopedSetting::Worktree(field) => field.default_value(&WorktreeSettings::default()),
         };
         let stored = stored_everywhere(&state, &setting);
-        Ok(SettingInspection::new(
-            setting, scope, projects, default, &stored,
-        ))
+        let inspection = SettingInspection::new(setting, scope, projects, default, &stored);
+        let file = match scope {
+            SettingsScope::Repository(id) => state.actions_state.config(id),
+            _ => None,
+        };
+        Ok(match file {
+            Some(file) => inspection.with_file(file),
+            None => inspection,
+        })
     }
 
     /// `settings.clearOverrides` as the demo daemon answers it.

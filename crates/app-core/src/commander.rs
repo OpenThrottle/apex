@@ -1033,6 +1033,7 @@ pub(crate) fn catalogue(ctx: &Context<'_>) -> Vec<Command> {
             id: CommandId(action.id()),
             title,
             keywords: keywords.iter().map(|k| (*k).to_owned()).collect(),
+            note: None,
             section,
             shortcut: None,
             enabled,
@@ -1345,6 +1346,7 @@ pub(crate) fn catalogue(ctx: &Context<'_>) -> Vec<Command> {
             .filter(|k| !k.is_empty())
             .map(|k| (*k).to_owned())
             .collect(),
+            note: action.note.clone(),
             section: Section::Actions,
             shortcut: action.shortcut.clone().map(Shortcut),
             enabled: action.enabled.clone(),
@@ -1355,6 +1357,7 @@ pub(crate) fn catalogue(ctx: &Context<'_>) -> Vec<Command> {
             id: CommandId(format!("{OPEN_PROJECT_PREFIX}{}", project.project_id)),
             title: format!("Open project {}", project.name),
             keywords: vec!["project".to_owned()],
+            note: None,
             section: if project.pinned {
                 Section::PinnedProjects
             } else {
@@ -1382,6 +1385,7 @@ pub(crate) fn catalogue(ctx: &Context<'_>) -> Vec<Command> {
             .filter(|k| !k.is_empty())
             .map(|k| (*k).to_owned())
             .collect(),
+            note: None,
             section: Section::Navigate,
             shortcut: None,
             enabled: Ok(()),

@@ -1,0 +1,158 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO project_actions\n                   (id, repository_id, name, command, shortcut, run_on_settle, stop_on_settle,\n                    preview_url, open_preview, sort_order, created_at, updated_at)\n               VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9,\n                       (SELECT COALESCE(MAX(sort_order), -1) + 1 FROM project_actions\n                        WHERE repository_id = ?2), ?10, ?10)\n               RETURNING id AS \"id!\", repository_id AS \"repository_id!\", name AS \"name!\",\n                         command AS \"command!\", shortcut AS \"shortcut?\",\n                         run_on_settle AS \"run_on_settle!: bool\",\n                         stop_on_settle AS \"stop_on_settle!: bool\",\n                         preview_url AS \"preview_url?\", open_preview AS \"open_preview!: bool\",\n                         sort_order AS \"sort_order!\",\n                         created_at AS \"created_at!\", updated_at AS \"updated_at!\"",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "project_actions",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "repository_id!",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "project_actions",
+            "name": "repository_id"
+          }
+        }
+      },
+      {
+        "name": "name!",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "project_actions",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "name": "command!",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "project_actions",
+            "name": "command"
+          }
+        }
+      },
+      {
+        "name": "shortcut?",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "project_actions",
+            "name": "shortcut"
+          }
+        }
+      },
+      {
+        "name": "run_on_settle!: bool",
+        "ordinal": 5,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "project_actions",
+            "name": "run_on_settle"
+          }
+        }
+      },
+      {
+        "name": "stop_on_settle!: bool",
+        "ordinal": 6,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "project_actions",
+            "name": "stop_on_settle"
+          }
+        }
+      },
+      {
+        "name": "preview_url?",
+        "ordinal": 7,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "project_actions",
+            "name": "preview_url"
+          }
+        }
+      },
+      {
+        "name": "open_preview!: bool",
+        "ordinal": 8,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "project_actions",
+            "name": "open_preview"
+          }
+        }
+      },
+      {
+        "name": "sort_order!",
+        "ordinal": 9,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "project_actions",
+            "name": "sort_order"
+          }
+        }
+      },
+      {
+        "name": "created_at!",
+        "ordinal": 10,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "project_actions",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "name": "updated_at!",
+        "ordinal": 11,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "project_actions",
+            "name": "updated_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 10
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      false,
+      true,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "759f847ceee489fa872936bbc5e6a82b2d6751a89e7d13f0080848476f0c67a5"
+}

@@ -128,6 +128,7 @@ use ot_git::browser_config::CONFIG_PATH as BROWSER_CONFIG_PATH;
 use ot_git::commit_conventions::{self, CommitConventions, CommitStyle, ConfigCommand};
 use ot_git::custom_worktree::{self, ListDecision, ListKind};
 use ot_git::loop_config::{self, CONFIG_PATH, LoopFile};
+use ot_git::project_config::read_worktree_defaults;
 use ot_git::{Git, GitError, HookCheck, check_commit_msg, resolves, slug};
 use ot_store::domain::blocked_reply;
 use ot_textgen::{PullRequestText, TextContext, TextGen, TextKind};
@@ -2033,7 +2034,11 @@ impl Inner {
         let (repository, primary) = self.repository(plan).await?;
         let settings = self
             .store
-            .resolve_worktree_settings(Some(repository.id), &self.config.worktree_defaults)
+            .resolve_worktree_settings(
+                Some(repository.id),
+                read_worktree_defaults(&primary),
+                &self.config.worktree_defaults,
+            )
             .await?
             .settings;
         let forge = self
@@ -2185,7 +2190,11 @@ impl Inner {
         let (repository, primary) = self.repository(plan).await?;
         let settings = self
             .store
-            .resolve_worktree_settings(Some(repository.id), &self.config.worktree_defaults)
+            .resolve_worktree_settings(
+                Some(repository.id),
+                read_worktree_defaults(&primary),
+                &self.config.worktree_defaults,
+            )
             .await?
             .settings;
         let forge = self
@@ -6710,7 +6719,12 @@ impl Inner {
                     .map_or(ot_git::Sparse::Off, ot_git::Sparse::Patterns),
                 fast_clone: self
                     .store
-                    .resolve_worktree_settings(Some(ctx.repository), &self.config.worktree_defaults)
+                    // Only the fast clone, which the project file never gives.
+                    .resolve_worktree_settings(
+                        Some(ctx.repository),
+                        ot_store::domain::ProjectWorktreeDefaults::default(),
+                        &self.config.worktree_defaults,
+                    )
                     .await
                     .map_err(|err| err.to_string())?
                     .settings

@@ -1,0 +1,74 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT name AS \"name!\", approved_hash, approved_text,\n                      hidden AS \"hidden!: bool\", shortcut\n               FROM shared_action_states WHERE repository_id = ?1 ORDER BY name",
+  "describe": {
+    "columns": [
+      {
+        "name": "name!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "shared_action_states",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "name": "approved_hash",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "shared_action_states",
+            "name": "approved_hash"
+          }
+        }
+      },
+      {
+        "name": "approved_text",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "shared_action_states",
+            "name": "approved_text"
+          }
+        }
+      },
+      {
+        "name": "hidden!: bool",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "shared_action_states",
+            "name": "hidden"
+          }
+        }
+      },
+      {
+        "name": "shortcut",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "shared_action_states",
+            "name": "shortcut"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      true,
+      true,
+      false,
+      true
+    ]
+  },
+  "hash": "cacd18c1c22e7a9fdc74b3064d8400665ab12b90760b101fda7efeef6c06e54b"
+}

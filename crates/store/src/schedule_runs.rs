@@ -531,7 +531,8 @@ pub(crate) async fn settle_run_in(
         // nothing in it needs the user. `settled_by` reads `idle`, the column's closest value.
         let chat_id = turn.chat_id.to_string();
         sqlx::query!(
-            "UPDATE chats SET settled_at = ?2, settled_by = 'idle', pinned = 0, pin_order = NULL
+            "UPDATE chats SET settled_at = ?2, settle_due_at = ?2, settled_by = 'idle', pinned = 0,
+                              pin_order = NULL
              WHERE id = ?1 AND deleted_at IS NULL AND archived_at IS NULL AND settled_at IS NULL
                AND snoozed_at IS NULL AND pinned = 0 AND auto_settle = 1
                AND NOT EXISTS (SELECT 1 FROM chat_turns

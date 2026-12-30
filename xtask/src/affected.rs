@@ -30,7 +30,8 @@ const GLOBAL_DIRS: &[&str] = &[".cargo/", ".github/workflows/"];
 /// offline query data (`sqlx::query!`) belong to `ot-store`, and so to everything that uses it. The
 /// project palette in `tokens.toml` is compiled into `ot-domain` (`project_color_for`). The install
 /// scripts are tested by `xtask`. `ot-ssh` asks for the archives `release-assets.sh` names, and a test
-/// there compares the two. The patched Dioxus crates are outside the workspace, below `ot-ui`.
+/// there compares the two. The schemas of the committed `.openthrottle` files, and apex's own such
+/// files, are checked against the parsers by tests in `ot-git`. The patched Dioxus crates are outside the workspace, below `ot-ui`.
 const BORROWED_DIRS: &[(&str, &str)] = &[
     ("databases/", "ot-store"),
     (".sqlx/", "ot-store"),
@@ -38,6 +39,11 @@ const BORROWED_DIRS: &[(&str, &str)] = &[
     (".github/scripts/release-assets.sh", "ot-ssh"),
     ("vendor/", "ot-ui"),
     ("crates/design-tokens/tokens.toml", "ot-domain"),
+    ("schemas/", "ot-git"),
+    (".openthrottle/browser.json", "ot-git"),
+    (".openthrottle/ot-loop.json", "ot-git"),
+    (".openthrottle/project.json", "ot-git"),
+    (".openthrottle/worktree.json", "ot-git"),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -229,6 +235,18 @@ mod tests {
         let files = ["databases/openthrottle/migrations/0003_x.sql".to_owned()];
         let affected = affected(&crates, &BTreeMap::new(), &files);
         assert_eq!(affected.into_iter().collect::<Vec<_>>(), ["ot-store"]);
+    }
+
+    #[test]
+    fn a_config_schema_belongs_to_the_parsers() {
+        let crates = [Crate {
+            name: "ot-git".into(),
+            dir: "crates/git".into(),
+        }];
+        for file in ["schemas/project.schema.json", ".openthrottle/worktree.json"] {
+            let affected = affected(&crates, &BTreeMap::new(), &[file.to_owned()]);
+            assert_eq!(affected.into_iter().collect::<Vec<_>>(), ["ot-git"]);
+        }
     }
 
     #[test]

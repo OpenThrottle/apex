@@ -177,7 +177,7 @@ tracing-appender = "0.2.5"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 uniffi = "0.33.0"
 url = "2.5.9"
-uuid = { version = "1.29.3", features = ["v7", "serde"] }
+uuid = { version = "1.29.3", features = ["v5", "v7", "serde"] }
 
 [patch.crates-io]
 # iOS only: an app built with the iOS 27 SDK must have the UIScene life cycle, which Dioxus 0.7 lacks.

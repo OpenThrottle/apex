@@ -113,18 +113,34 @@ async fn worktree_settings_have_the_same_project_layer() -> anyhow::Result<()> {
         .set_worktree_settings(SettingsScope::Repository(own), dry_run(false))
         .await?;
 
-    let r = store.resolve_worktree_settings(Some(own), &default).await?;
+    let r = store
+        .resolve_worktree_settings(
+            Some(own),
+            ot_store::domain::ProjectWorktreeDefaults::default(),
+            &default,
+        )
+        .await?;
     assert!(!r.settings.dry_run);
     assert_eq!(r.sources.dry_run, SettingSource::Repository);
     assert_eq!(r.settings.branch_prefix, "team/");
     assert_eq!(r.sources.branch_prefix, SettingSource::Project);
     let r = store
-        .resolve_worktree_settings(Some(plain), &default)
+        .resolve_worktree_settings(
+            Some(plain),
+            ot_store::domain::ProjectWorktreeDefaults::default(),
+            &default,
+        )
         .await?;
     assert!(r.settings.dry_run);
     assert_eq!(r.sources.dry_run, SettingSource::Project);
     // The global scope and row are untouched, and a second write updates the project's one row.
-    let r = store.resolve_worktree_settings(None, &default).await?;
+    let r = store
+        .resolve_worktree_settings(
+            None,
+            ot_store::domain::ProjectWorktreeDefaults::default(),
+            &default,
+        )
+        .await?;
     assert_eq!(r.settings, default);
     store.set_worktree_settings(scope, dry_run(false)).await?;
     let stored = store.worktree_overrides(scope).await?;
@@ -136,11 +152,21 @@ async fn worktree_settings_have_the_same_project_layer() -> anyhow::Result<()> {
 
     store.reset_worktree_settings(scope).await?;
     let r = store
-        .resolve_worktree_settings(Some(plain), &default)
+        .resolve_worktree_settings(
+            Some(plain),
+            ot_store::domain::ProjectWorktreeDefaults::default(),
+            &default,
+        )
         .await?;
     assert_eq!(r.settings, default);
     // The repository's own row is not the project's.
-    let r = store.resolve_worktree_settings(Some(own), &default).await?;
+    let r = store
+        .resolve_worktree_settings(
+            Some(own),
+            ot_store::domain::ProjectWorktreeDefaults::default(),
+            &default,
+        )
+        .await?;
     assert_eq!(r.sources.dry_run, SettingSource::Repository);
     Ok(())
 }
@@ -215,7 +241,11 @@ async fn a_repository_in_two_projects_follows_the_first_by_name() -> anyhow::Res
         let r = store.resolve_setting(REMOTE, Some(shared)).await?;
         assert_eq!(r.value, json!(name));
         let r = store
-            .resolve_worktree_settings(Some(shared), &WorktreeSettings::default())
+            .resolve_worktree_settings(
+                Some(shared),
+                ot_store::domain::ProjectWorktreeDefaults::default(),
+                &WorktreeSettings::default(),
+            )
             .await?;
         assert_eq!(r.settings.dry_run, dry);
         let style = store.chat_title_style(chat).await?;
@@ -411,7 +441,13 @@ async fn an_inspection_shows_every_layer_and_agrees_with_what_applies() -> anyho
                 .inspect_setting(scope, field.clone(), &default)
                 .await?;
             let wins: Vec<_> = seen.layers.iter().filter(|l| l.in_effect).collect();
-            let applies = store.resolve_worktree_settings_at(scope, &default).await?;
+            let applies = store
+                .resolve_worktree_settings_at(
+                    scope,
+                    ot_store::domain::ProjectWorktreeDefaults::default(),
+                    &default,
+                )
+                .await?;
             assert_eq!(wins[0].value, json!(applies.settings.dry_run));
             assert_eq!(wins[0].source, applies.sources.dry_run);
         }

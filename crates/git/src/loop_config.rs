@@ -22,6 +22,7 @@ use std::path::Path;
 use ot_domain::MAX_TURN_TIMEOUT_MINUTES;
 use serde_json::Value;
 
+use crate::config_object::ConfigObject;
 use crate::custom_worktree::{command_hash, read_checkout_file};
 
 /// The config file, relative to the repository's primary checkout.
@@ -137,17 +138,12 @@ pub fn read_file(primary: &Path) -> Result<LoopFile, String> {
 pub fn parse(text: &str) -> Result<LoopFile, String> {
     let value: Value = serde_json::from_str(text)
         .map_err(|err| format!("{CONFIG_PATH} is not valid JSON: {err}"))?;
-    let object = value
-        .as_object()
+    let object = ConfigObject::new(&value, "")
         .ok_or_else(|| format!("{CONFIG_PATH} must be a JSON object"))?;
     Ok(LoopFile {
-        setup: block(CONFIG_PATH, object.get("setup"), "setup")?,
-        validation: block(CONFIG_PATH, object.get("validation"), "validation")?,
-        final_validation: block(
-            CONFIG_PATH,
-            object.get("finalValidation"),
-            "finalValidation",
-        )?,
+        setup: block(CONFIG_PATH, &object, "setup")?,
+        validation: block(CONFIG_PATH, &object, "validation")?,
+        final_validation: block(CONFIG_PATH, &object, "finalValidation")?,
         skip_validation_before_final: skip_before_final(object.get("validation"))?,
         verify: verify(object.get("verify"))?,
         turn_timeout_minutes: turn_timeout(object.get("turnTimeoutMinutes"))?,
@@ -197,13 +193,9 @@ fn verify(value: Option<&Value>) -> Result<Option<VerifyList>, String> {
     let Some(value) = value.filter(|value| !value.is_null()) else {
         return Ok(None);
     };
-    let object = value
-        .as_object()
+    let object = ConfigObject::new(value, "verify")
         .ok_or_else(|| format!("{CONFIG_PATH}: \"verify\" must be an object"))?;
-    if let Some(key) = object
-        .keys()
-        .find(|key| !matches!(key.as_str(), "commands" | "about"))
-    {
+    if let Some(key) = object.unknown_keys(&["commands", "about"]).next() {
         return Err(format!(
             "{CONFIG_PATH}: \"verify\" has an unknown key \"{key}\" (it takes \"commands\" \
              and \"about\")"
@@ -249,7 +241,7 @@ fn verify(value: Option<&Value>) -> Result<Option<VerifyList>, String> {
 
 fn skip_before_final(validation: Option<&Value>) -> Result<bool, String> {
     let Some(flag) = validation
-        .and_then(Value::as_object)
+        .and_then(|value| ConfigObject::new(value, "validation"))
         .and_then(|object| object.get("skipBeforeFinal"))
         .filter(|value| !value.is_null())
     else {
@@ -260,18 +252,17 @@ fn skip_before_final(validation: Option<&Value>) -> Result<bool, String> {
     })
 }
 
-/// One `{ "commands": [..], "timeoutMinutes": n }` block called `name` in `file`, which errors
-/// name. Shared with `worktree.json`.
+/// One `{ "commands": [..], "timeoutMinutes": n }` block called `name` in `parent`, the top level
+/// of `file`, which errors name. Shared with `worktree.json`.
 pub(crate) fn block(
     file: &str,
-    value: Option<&Value>,
-    name: &str,
+    parent: &ConfigObject<'_>,
+    name: &'static str,
 ) -> Result<Option<FileList>, String> {
-    let Some(value) = value.filter(|value| !value.is_null()) else {
+    let Some(value) = parent.get(name).filter(|value| !value.is_null()) else {
         return Ok(None);
     };
-    let object = value
-        .as_object()
+    let object = ConfigObject::new(value, name)
         .ok_or_else(|| format!("{file}: \"{name}\" must be an object"))?;
     let mut list = FileList::default();
     if let Some(commands) = object.get("commands").filter(|value| !value.is_null()) {

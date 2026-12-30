@@ -6,9 +6,10 @@
 use std::collections::HashMap;
 
 use ot_client::domain::{
-    ActionShortcut, ActionSuggestion, CheckoutId, MAX_ACTIONS_PER_REPOSITORY, NewProjectAction,
-    Patch, ProjectAction, ProjectActionId, ProjectActionPatch, RepositoryId, UnixMillis,
-    clean_action_command, clean_action_name,
+    ActionShortcut, ActionSuggestion, ChatId, CheckoutId, MAX_ACTIONS_PER_REPOSITORY,
+    NewProjectAction, Patch, ProjectAction, ProjectActionId, ProjectActionPatch, ProjectConfig,
+    RepositoryId, SharedActionApproval, SharedActionInfo, UnixMillis, clean_action_command,
+    clean_action_name, clean_preview_url,
 };
 use ot_client::{
     Base64Bytes, Change, Conflict, TerminalEvent, TerminalExit, TerminalId, TerminalKind,
@@ -56,6 +57,19 @@ pub(super) struct ActionState {
     suggestions: HashMap<RepositoryId, Vec<ActionSuggestion>>,
     /// `actions.suggest` fails with this message, as when the file cannot be read.
     suggestions_refusal: Option<String>,
+    /// Each repository's `.openthrottle/project.json`, as read now.
+    configs: HashMap<RepositoryId, ProjectConfig>,
+    /// What the user decided about a shared action, by repository and lower-case name.
+    shared: HashMap<(RepositoryId, String), SharedState>,
+    /// The thread each `actions.run` named, in order.
+    run_chats: Vec<Option<ChatId>>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub(super) struct SharedState {
+    pub(super) approved: Option<String>,
+    pub(super) hidden: bool,
+    shortcut: Option<ActionShortcut>,
 }
 
 /// A regex the app escaped to search literally, as the text it matches: `\x` is `x`. The demo
@@ -95,6 +109,39 @@ fn invalid(message: impl ToString) -> ClientFailure {
 }
 
 impl ActionState {
+    /// What the repository's `project.json` gives for new worktrees.
+    pub(super) fn worktree_defaults(
+        &self,
+        repository_id: RepositoryId,
+    ) -> ot_client::domain::ProjectWorktreeDefaults {
+        self.configs
+            .get(&repository_id)
+            .map(|config| config.worktree)
+            .unwrap_or_default()
+    }
+
+    /// The repository's `project.json`, when it has one.
+    pub(super) fn config(
+        &self,
+        repository_id: RepositoryId,
+    ) -> Option<&ot_client::domain::ProjectConfig> {
+        self.configs.get(&repository_id)
+    }
+
+    /// The default thread mode each repository's `project.json` gives.
+    pub(super) fn file_thread_modes(&self) -> Vec<ot_client::domain::RepositoryThreadMode> {
+        self.configs
+            .iter()
+            .filter_map(|(repository_id, config)| {
+                Some(ot_client::domain::RepositoryThreadMode {
+                    repository_id: *repository_id,
+                    mode: config.default_thread_mode?,
+                    from_project: false,
+                })
+            })
+            .collect()
+    }
+
     fn in_repository(&self, repository_id: RepositoryId) -> Vec<ProjectAction> {
         let mut list: Vec<ProjectAction> = self
             .actions
@@ -103,6 +150,59 @@ impl ActionState {
             .cloned()
             .collect();
         list.sort_by_key(|a| a.sort_order);
+        list
+    }
+
+    /// The user's own, then the file's that none of them replaces.
+    fn merged(&self, repository_id: RepositoryId) -> Vec<ProjectAction> {
+        let mut list = self.in_repository(repository_id);
+        let own = list.len();
+        let config = self.configs.get(&repository_id);
+        for action in config.map_or(&[][..], |c| c.actions.as_slice()) {
+            if list[..own]
+                .iter()
+                .any(|a| a.name.eq_ignore_ascii_case(&action.name))
+            {
+                continue;
+            }
+            let state = self
+                .shared
+                .get(&(repository_id, action.name.to_ascii_lowercase()))
+                .cloned()
+                .unwrap_or_default();
+            // Everything but the name, as the real hash covers.
+            let hash = format!(
+                "{}|{}|{}|{:?}|{}",
+                action.command,
+                action.run_on_settle,
+                action.stop_on_settle,
+                action.preview_url,
+                action.open_preview
+            );
+            list.push(ProjectAction {
+                id: ProjectActionId::shared(repository_id, &action.name),
+                repository_id,
+                name: action.name.clone(),
+                command: action.command.clone(),
+                shortcut: state.shortcut,
+                run_on_settle: action.run_on_settle,
+                stop_on_settle: action.stop_on_settle,
+                preview_url: action.preview_url.clone(),
+                open_preview: action.open_preview,
+                shared: Some(SharedActionInfo {
+                    approval: match state.approved {
+                        None => SharedActionApproval::Unapproved,
+                        Some(approved) if approved == hash => SharedActionApproval::Approved,
+                        Some(_) => SharedActionApproval::Changed,
+                    },
+                    hash,
+                    hidden: state.hidden,
+                }),
+                sort_order: i64::try_from(list.len()).unwrap_or(i64::MAX),
+                created_at: UnixMillis(0),
+                updated_at: UnixMillis(0),
+            });
+        }
         list
     }
 
@@ -139,11 +239,11 @@ impl ActionState {
         shortcut: &ActionShortcut,
         except: Option<ProjectActionId>,
     ) -> Fallible<()> {
-        match self.actions.iter().find(|a| {
-            a.repository_id == repository_id
-                && Some(a.id) != except
-                && a.shortcut.as_ref() == Some(shortcut)
-        }) {
+        match self
+            .merged(repository_id)
+            .iter()
+            .find(|a| Some(a.id) != except && a.shortcut.as_ref() == Some(shortcut))
+        {
             Some(other) => Err(ClientFailure::conflict(Conflict::ActionShortcutTaken {
                 shortcut: shortcut.to_string(),
                 action: other.name.clone(),
@@ -171,6 +271,8 @@ impl ActionState {
             busy: true,
             program: None,
             urls: Vec::new(),
+            preview_url: action.preview_url.clone(),
+            preview_ready: false,
         };
         self.scrollback.insert(
             summary.id.clone(),
@@ -203,6 +305,8 @@ impl ActionState {
             busy: false,
             program: None,
             urls: Vec::new(),
+            preview_url: None,
+            preview_ready: false,
         };
         self.scrollback
             .insert(summary.id.clone(), format!("{folder} % ").into_bytes());
@@ -264,6 +368,18 @@ impl ActionState {
         });
     }
 
+    /// An action's preview URL answered, or was given up on, as the daemon's probe reports it.
+    fn set_preview(&mut self, id: &TerminalId, ready: bool) {
+        let Some(terminal) = self.terminals.iter_mut().find(|t| t.id == *id) else {
+            return;
+        };
+        terminal.preview_ready = ready;
+        self.broadcast(&TerminalEvent::Preview {
+            id: id.clone(),
+            ready,
+        });
+    }
+
     fn remove(&mut self, id: &TerminalId) {
         self.terminals.retain(|t| t.id != *id);
         self.scrollback.remove(id);
@@ -320,6 +436,33 @@ impl MemoryDaemon {
             name: name.to_owned(),
             command: command.to_owned(),
             shortcut,
+            run_on_settle: false,
+            stop_on_settle: false,
+            preview_url: None,
+            open_preview: false,
+        })
+    }
+
+    /// Save an action that opens `url` by itself once it answers. For test setup.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::add_action`].
+    pub fn add_preview_action(
+        &self,
+        repository_id: RepositoryId,
+        name: &str,
+        url: &str,
+    ) -> Fallible<ProjectAction> {
+        self.action_create_now(NewProjectAction {
+            repository_id,
+            name: name.to_owned(),
+            command: "pnpm dev".to_owned(),
+            shortcut: None,
+            run_on_settle: false,
+            stop_on_settle: false,
+            preview_url: Some(url.to_owned()),
+            open_preview: true,
         })
     }
 
@@ -339,6 +482,13 @@ impl MemoryDaemon {
             .actions_state
             .check_name(repository_id, &new.name, None)?;
         clean_action_command(&new.command).map_err(invalid)?;
+        let preview_url = new
+            .preview_url
+            .as_deref()
+            .map(clean_preview_url)
+            .transpose()
+            .map_err(invalid)?
+            .map(str::to_owned);
         if let Some(shortcut) = &new.shortcut {
             state
                 .actions_state
@@ -351,6 +501,11 @@ impl MemoryDaemon {
             name,
             command: new.command,
             shortcut: new.shortcut,
+            run_on_settle: new.run_on_settle,
+            stop_on_settle: new.stop_on_settle,
+            preview_url,
+            open_preview: new.open_preview,
+            shared: None,
             sort_order: mine.last().map_or(0, |a| a.sort_order + 1),
             created_at: now,
             updated_at: now,
@@ -392,6 +547,16 @@ impl MemoryDaemon {
                     .actions_state
                     .check_shortcut(repository_id, &shortcut, Some(id))?;
                 next.shortcut = Some(shortcut);
+            }
+        }
+        next.run_on_settle = patch.run_on_settle.unwrap_or(next.run_on_settle);
+        next.stop_on_settle = patch.stop_on_settle.unwrap_or(next.stop_on_settle);
+        next.open_preview = patch.open_preview.unwrap_or(next.open_preview);
+        match patch.preview_url {
+            Patch::Keep => {}
+            Patch::Clear => next.preview_url = None,
+            Patch::Set(url) => {
+                next.preview_url = Some(clean_preview_url(&url).map_err(invalid)?.to_owned());
             }
         }
         next.updated_at = UnixMillis::now();
@@ -445,11 +610,100 @@ impl MemoryDaemon {
             }
         }
         Self::publish_actions(&mut state, repository_id);
-        Ok(state.actions_state.in_repository(repository_id))
+        Ok(state.actions_state.merged(repository_id))
     }
 
     pub(super) fn actions_list_now(&self, repository_id: RepositoryId) -> Vec<ProjectAction> {
-        self.state().actions_state.in_repository(repository_id)
+        self.state().actions_state.merged(repository_id)
+    }
+
+    /// What the repository's `.openthrottle/project.json` holds from now on. Tells nobody, as an
+    /// edit of the file does not. For test setup.
+    pub fn set_project_config(&self, repository_id: RepositoryId, config: ProjectConfig) {
+        self.state()
+            .actions_state
+            .configs
+            .insert(repository_id, config);
+    }
+
+    /// One of the user's own actions as it is saved.
+    #[must_use]
+    pub fn project_action(&self, id: ProjectActionId) -> Option<ProjectAction> {
+        let state = self.state();
+        state
+            .actions_state
+            .actions
+            .iter()
+            .find(|a| a.id == id)
+            .cloned()
+    }
+
+    /// The thread each `actions.run` answered named, in order.
+    #[must_use]
+    pub fn action_run_chats(&self) -> Vec<Option<ChatId>> {
+        self.state().actions_state.run_chats.clone()
+    }
+
+    pub(super) fn project_config_now(&self, repository_id: RepositoryId) -> ProjectConfig {
+        self.state()
+            .actions_state
+            .configs
+            .get(&repository_id)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    pub(super) fn shared_approve_now(
+        &self,
+        repository_id: RepositoryId,
+        name: &str,
+        hash: String,
+    ) -> Fallible<Vec<ProjectAction>> {
+        let now = self
+            .actions_list_now(repository_id)
+            .into_iter()
+            .find(|a| a.name.eq_ignore_ascii_case(name))
+            .and_then(|a| a.shared)
+            .ok_or_else(|| not_found("shared action"))?;
+        if now.hash != hash {
+            return Err(invalid("the action changed, review it again"));
+        }
+        self.shared_decide_now(repository_id, name, |state| state.approved = Some(hash))
+    }
+
+    pub(super) fn shared_shortcut_now(
+        &self,
+        repository_id: RepositoryId,
+        name: &str,
+        shortcut: Option<ActionShortcut>,
+    ) -> Fallible<Vec<ProjectAction>> {
+        if let Some(shortcut) = &shortcut {
+            self.state().actions_state.check_shortcut(
+                repository_id,
+                shortcut,
+                Some(ProjectActionId::shared(repository_id, name)),
+            )?;
+        }
+        self.shared_decide_now(repository_id, name, |state| state.shortcut = shortcut)
+    }
+
+    /// Change what the user decided about a shared action, and answer the list.
+    pub(super) fn shared_decide_now(
+        &self,
+        repository_id: RepositoryId,
+        name: &str,
+        change: impl FnOnce(&mut SharedState),
+    ) -> Fallible<Vec<ProjectAction>> {
+        let mut state = self.state();
+        change(
+            state
+                .actions_state
+                .shared
+                .entry((repository_id, name.to_ascii_lowercase()))
+                .or_default(),
+        );
+        Self::publish_actions(&mut state, repository_id);
+        Ok(state.actions_state.merged(repository_id))
     }
 
     pub(super) fn actions_suggest_now(
@@ -490,17 +744,25 @@ impl MemoryDaemon {
         &self,
         action_id: ProjectActionId,
         checkout_id: CheckoutId,
+        chat_id: Option<ChatId>,
     ) -> Fallible<TerminalSummary> {
         // The chat composer's checkouts and the repositories screen's are kept apart in the fake.
         let chat_checkouts = self.checkouts_now();
         let mut state = self.state();
-        let action = state
-            .actions_state
-            .actions
-            .iter()
+        let repositories: Vec<RepositoryId> = state.repositories.iter().map(|r| r.id).collect();
+        let action = repositories
+            .into_iter()
+            .flat_map(|id| state.actions_state.merged(id))
             .find(|a| a.id == action_id)
-            .cloned()
             .ok_or_else(|| not_found("action"))?;
+        if let Some(shared) = &action.shared
+            && shared.approval != SharedActionApproval::Approved
+        {
+            return Err(ClientFailure::conflict(Conflict::SharedActionNotApproved {
+                name: action.name.clone(),
+                changed: shared.approval == SharedActionApproval::Changed,
+            }));
+        }
         let checkout = chat_checkouts
             .iter()
             .chain(state.checkouts.iter())
@@ -508,6 +770,7 @@ impl MemoryDaemon {
             .cloned()
             .ok_or_else(|| not_found("checkout"))?;
         state.actions_state.runs += 1;
+        state.actions_state.run_chats.push(chat_id);
         let existing = state
             .actions_state
             .terminals
@@ -987,7 +1250,7 @@ impl MemoryDaemon {
         action_id: ProjectActionId,
         checkout_id: CheckoutId,
     ) -> Fallible<TerminalSummary> {
-        self.action_run_now(action_id, checkout_id)
+        self.action_run_now(action_id, checkout_id, None)
     }
 
     /// Close a terminal as another client would: the same as `terminals.dismiss`.
@@ -1015,6 +1278,11 @@ impl MemoryDaemon {
     /// sends.
     pub fn terminal_urls(&self, id: &TerminalId, urls: &[&str]) {
         self.state().actions_state.set_urls(id, urls);
+    }
+
+    /// An action's preview URL answers (or did not in time), with the event the daemon sends.
+    pub fn terminal_preview(&self, id: &TerminalId, ready: bool) {
+        self.state().actions_state.set_preview(id, ready);
     }
 
     /// End a running terminal's process with `exit`.

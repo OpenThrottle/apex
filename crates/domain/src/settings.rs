@@ -19,7 +19,8 @@ use crate::browser_pages::{
 use crate::{
     AgentSwitches, ChatAccess, DEFAULT_ATTACHMENTS_ROOT, DEFAULT_BROWSER_ROOT,
     DEFAULT_MAX_CONCURRENT_LOOPS, DEFAULT_REPOSITORIES_ROOT, DefaultAgent, ForgeKind,
-    IssueTrackerKind, MAX_LOOP_SLOTS, ProjectId, SettingSource, SettingsScope, check_location,
+    IssueTrackerKind, MAX_LOOP_SLOTS, ProjectId, SettingSource, SettingsScope, ThreadMode,
+    check_location,
 };
 
 /// The string forms of the forge kinds a host mapping or `forge.kind` may name: the strings of
@@ -45,6 +46,8 @@ pub enum SettingType {
     OptionalForgeKind,
     /// `null` for "no default", or one of [`ChatAccess`]'s string forms.
     OptionalChatAccess,
+    /// `null` for "not set", or one of [`ThreadMode`]'s string forms.
+    OptionalThreadMode,
     /// An object of host to one of [`FORGE_KINDS`].
     HostMappings,
     /// A folder: an absolute path or `~/...`, as [`check_location`] accepts.
@@ -207,6 +210,10 @@ pub enum SettingKey {
     /// The agent, model and effort a new thread starts on, for a project or repository (never
     /// global, OT plan 01a2bf4f); `null` leaves it to the device. Agents cannot write it.
     ChatDefaultAgent,
+    /// Where a new thread starts, in the checkout or in a new worktree; `null` is the same as no
+    /// value, so the next source decides ([`ThreadModeDefaults`](crate::ThreadModeDefaults),
+    /// plan 01a2bf50). Agents cannot write it.
+    ChatDefaultThreadMode,
     /// Whether a thread whose turn hit a usage limit resumes by itself a minute after the reset
     /// (off by default, plan 01a29ab9), by the thread's first repository. Agents cannot write it.
     ChatAutoResume,
@@ -268,7 +275,7 @@ pub enum SettingError {
 
 impl SettingKey {
     /// Every key, in a stable order.
-    pub const ALL: [Self; 45] = [
+    pub const ALL: [Self; 46] = [
         Self::ForgeGithubEnabled,
         Self::ForgeGitlabEnabled,
         Self::ForgeBitbucketEnabled,
@@ -302,6 +309,7 @@ impl SettingKey {
         Self::LoopsMaxConcurrent,
         Self::ChatDefaultAccess,
         Self::ChatDefaultAgent,
+        Self::ChatDefaultThreadMode,
         Self::ChatAutoResume,
         Self::ChatContinueAfterRestart,
         Self::EnvironmentName,
@@ -353,6 +361,7 @@ impl SettingKey {
             Self::LoopsMaxConcurrent => "loops.maxConcurrent",
             Self::ChatDefaultAccess => "chat.defaultAccess",
             Self::ChatDefaultAgent => "chat.defaultAgent",
+            Self::ChatDefaultThreadMode => "chat.defaultThreadMode",
             Self::ChatAutoResume => "chat.autoResume",
             Self::ChatContinueAfterRestart => "chat.continueAfterRestart",
             Self::EnvironmentName => "environment.name",
@@ -418,6 +427,7 @@ impl SettingKey {
             Self::LoopsMaxConcurrent => SettingType::LoopSlots,
             Self::ChatDefaultAccess => SettingType::OptionalChatAccess,
             Self::ChatDefaultAgent => SettingType::OptionalAgent,
+            Self::ChatDefaultThreadMode => SettingType::OptionalThreadMode,
             Self::ProjectHostWeights => SettingType::HostWeights,
             Self::UpdatesTrack => SettingType::UpdateTrack,
             Self::HostNoticeThresholds => SettingType::HostThresholds,
@@ -499,6 +509,7 @@ impl SettingKey {
                 | Self::IssuesJiraProject
                 | Self::ChatDefaultAccess
                 | Self::ChatDefaultAgent
+                | Self::ChatDefaultThreadMode
                 | Self::ChatAutoResume
                 | Self::ChatContinueAfterRestart
                 | Self::AgentsEnabled
@@ -527,6 +538,7 @@ impl SettingKey {
             SettingType::OptionalString
             | SettingType::OptionalForgeKind
             | SettingType::OptionalChatAccess
+            | SettingType::OptionalThreadMode
             | SettingType::OptionalIssueTracker
             | SettingType::OptionalExecutable
             | SettingType::OptionalAgent
@@ -641,6 +653,16 @@ impl SettingKey {
                 let switches = AgentSwitches::normalized(value).map_err(bad)?;
                 serde_json::to_value(switches).map_err(|err| bad(&err.to_string()))
             }
+            SettingType::OptionalThreadMode => match value {
+                Value::Null => Ok(Value::Null),
+                other => {
+                    let mode = ThreadMode::parse(&text(other)?).ok_or_else(|| {
+                        let modes = ThreadMode::ALL.map(ThreadMode::as_str);
+                        bad(&format!("must be one of {}", modes.join(", ")))
+                    })?;
+                    Ok(Value::String(mode.as_str().to_owned()))
+                }
+            },
             SettingType::OptionalIssueTracker => match value {
                 Value::Null => Ok(Value::Null),
                 other => {
@@ -1294,6 +1316,26 @@ mod tests {
             key.validate_for(&json!("/srv/a"), repository()),
             Err(SettingError::GlobalOnly("attachments.location"))
         );
+        Ok(())
+    }
+
+    #[test]
+    fn the_default_thread_mode_is_a_mode_or_null_in_every_scope() -> Result<(), SettingError> {
+        let key = SettingKey::ChatDefaultThreadMode;
+        assert_eq!(key.default_value(), Value::Null);
+        for scope in [
+            SettingsScope::Global,
+            SettingsScope::Project(crate::ProjectId::new_v7()),
+            repository(),
+        ] {
+            assert_eq!(
+                key.validate_for(&json!(" worktree "), scope)?,
+                json!("worktree")
+            );
+        }
+        assert_eq!(key.validate(&json!("checkout"))?, json!("checkout"));
+        assert!(key.validate(&json!("branch")).is_err());
+        assert!(key.validate(&json!(true)).is_err());
         Ok(())
     }
 

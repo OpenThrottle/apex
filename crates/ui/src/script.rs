@@ -390,6 +390,10 @@ fn page_code(step: &PageStep) -> String {
                 Gesture::MaximizeKey => {
                     "document.body.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'e', code: 'KeyE', altKey: true, metaKey: mac, ctrlKey: !mac }));"
                 }
+                Gesture::ActionKey { letter } => &format!(
+                    "document.body.dispatchEvent(new KeyboardEvent('keydown', {{ bubbles: true, cancelable: true, key: '{letter}', code: 'Key{}', altKey: true, metaKey: mac, ctrlKey: !mac }}));",
+                    letter.to_ascii_uppercase()
+                ),
                 Gesture::NewWindowClick => {
                     "el.dispatchEvent(new MouseEvent('click', { ...at, button: 0, shiftKey: true, metaKey: mac, ctrlKey: !mac }));"
                 }

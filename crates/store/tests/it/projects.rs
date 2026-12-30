@@ -732,7 +732,11 @@ async fn an_archived_project_keeps_its_settings_repositories_and_plans() -> anyh
     let archived = store.archive_project(shelved.id).await?;
     assert_eq!(archived.repository_ids, [repo.id]);
     let settings = store
-        .resolve_worktree_settings(Some(repo.id), &WorktreeSettings::default())
+        .resolve_worktree_settings(
+            Some(repo.id),
+            ot_store::domain::ProjectWorktreeDefaults::default(),
+            &WorktreeSettings::default(),
+        )
         .await?;
     assert_eq!(settings.settings.branch_prefix, "team/", "still applies");
     assert!(matches!(

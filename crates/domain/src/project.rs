@@ -6,10 +6,22 @@ use std::sync::LazyLock;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Patch, ProjectId, UnixMillis};
+use crate::{AttachmentMime, Patch, ProjectId, UnixMillis};
 
 /// The largest avatar the daemon stores (ADR-25); clients downscale to about 256 px first.
 pub const MAX_AVATAR_BYTES: usize = 512 * 1024;
+
+/// Set in the `avatar_version` of an image read from a repository's `.openthrottle/project.json`
+/// (plan 01a2bf50), whose other bits come from the image itself. An uploaded avatar's version is a
+/// counter from 1 that never gets here, so the two cannot be taken for each other.
+const FILE_AVATAR_VERSION: u32 = 1 << 31;
+
+/// The `avatar_version` of a repository's icon, from a hash of its bytes. The same image has the
+/// same version again after another one, unlike an uploaded avatar.
+#[must_use]
+pub const fn file_avatar_version(hash: u32) -> u32 {
+    hash | FILE_AVATAR_VERSION
+}
 
 /// A project: a name, a badge (avatar, or abbreviation on a colour) and its repositories (which the
 /// store joins in separately).
@@ -25,7 +37,8 @@ pub struct Project {
     pub color: ProjectColor,
     /// `None` when there is no avatar. Otherwise a version that changes each time the avatar does
     /// (and never repeats, even across a clear), so lists never inline bytes and clients cache by
-    /// (id, version).
+    /// (id, version). otd also serves the image its only repository's `project.json` names here,
+    /// when there is no uploaded one: see [`Project::avatar_from_file`].
     pub avatar_version: Option<u32>,
     /// A short instruction for how generated thread titles read, for threads whose first checkout
     /// is in this project. Set, it replaces the global title style.
@@ -53,6 +66,13 @@ pub const MAX_TITLE_STYLE: usize = 300;
 pub const MAX_COMMIT_INSTRUCTIONS: usize = 1000;
 
 impl Project {
+    /// Whether the avatar is the icon of the project's only repository, not an uploaded image.
+    #[must_use]
+    pub fn avatar_from_file(&self) -> bool {
+        self.avatar_version
+            .is_some_and(|version| version >= FILE_AVATAR_VERSION)
+    }
+
     /// The abbreviation the badge shows: the pinned one, else one derived from the name.
     #[must_use]
     pub fn effective_abbreviation(&self) -> Abbreviation {
@@ -281,6 +301,17 @@ impl AvatarMime {
             Self::Webp => "image/webp",
         }
     }
+
+    /// The type `bytes` have by their magic number; `None` for anything an avatar may not be.
+    #[must_use]
+    pub fn sniff(bytes: &[u8]) -> Option<Self> {
+        match AttachmentMime::sniff(bytes)? {
+            AttachmentMime::Png => Some(Self::Png),
+            AttachmentMime::Jpeg => Some(Self::Jpeg),
+            AttachmentMime::Webp => Some(Self::Webp),
+            AttachmentMime::Gif | AttachmentMime::Text | AttachmentMime::File => None,
+        }
+    }
 }
 
 impl FromStr for AvatarMime {
@@ -484,6 +515,14 @@ mod tests {
         let patch: ProjectPatch = serde_json::from_str(r#"{"abbreviation":null}"#)?;
         assert_eq!(patch.abbreviation, Patch::Clear);
         Ok(())
+    }
+
+    #[test]
+    fn a_files_avatar_version_is_never_an_uploads() {
+        for hash in [0, 1, u32::MAX] {
+            assert!(file_avatar_version(hash) > u32::MAX / 2);
+        }
+        assert_ne!(file_avatar_version(1), file_avatar_version(2));
     }
 
     #[test]

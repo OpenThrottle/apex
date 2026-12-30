@@ -1911,6 +1911,10 @@ impl Store {
     /// Settle a chat: out of the active list into the settled one, `settled_by` recording who.
     /// Unpins it, ends its snooze and keeps its group. Settling an archived or deleted chat is refused (`NotFound`). A no-op when it is
     /// already settled (the first `settled_at` and `settled_by` stay). Leaves `updated_at` alone.
+    ///
+    /// Going from active to settled is recorded for [`Store::due_settles`], here and in the
+    /// other settles ([`Store::rest_chat_since`], [`Store::auto_settle_chat`] and a scheduled run
+    /// that ended with nothing to report).
     pub async fn settle_chat(&self, id: ChatId, by: ChatSettledBy) -> Result<Chat, StoreError> {
         let mut conn = self.pool.acquire().await?;
         let chat = settle_in(&mut conn, id, by).await?;
@@ -2108,7 +2112,8 @@ impl Store {
         let cutoff = idle_cutoff.map(|cutoff| cutoff.0);
         let mut conn = self.pool.acquire().await?;
         let changed = sqlx::query!(
-            "UPDATE chats SET settled_at = ?2, settled_by = ?3, pinned = 0, pin_order = NULL
+            "UPDATE chats SET settled_at = ?2, settle_due_at = ?2, settled_by = ?3, pinned = 0,
+                              pin_order = NULL
              WHERE id = ?1 AND deleted_at IS NULL AND archived_at IS NULL AND settled_at IS NULL
                AND snoozed_at IS NULL
                AND pinned = 0 AND auto_settle = 1
@@ -3553,6 +3558,7 @@ impl Store {
         // for the search index in it; the wake is level-triggered and costs a count when nothing
         // is marked.
         self.wake_search();
+        self.settle_wake.notify_one();
         match self.get_chat_item(id).await {
             // A native subagent's thread is in no list (OT plan 95d8cd91).
             Ok(Some(item)) if !item.chat.native_subagent => self.chat_hub.publish_list(item),
@@ -3606,7 +3612,9 @@ async fn settle_in(
     let now = UnixMillis::now().0;
     let by = by.as_str();
     let changed = sqlx::query!(
-        "UPDATE chats SET settled_at = COALESCE(settled_at, ?2),
+        "UPDATE chats SET settle_due_at = CASE WHEN settled_at IS NULL THEN ?2
+                                               ELSE settle_due_at END,
+                          settled_at = COALESCE(settled_at, ?2),
                           settled_by = COALESCE(settled_by, ?3), pinned = 0, pin_order = NULL,
                           snoozed_at = NULL, snoozed_until = NULL
          WHERE id = ?1 AND archived_at IS NULL AND deleted_at IS NULL",

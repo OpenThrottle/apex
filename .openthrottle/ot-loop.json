@@ -1,4 +1,5 @@
 {
+  "$schema": "https://raw.githubusercontent.com/OpenThrottle/apex/main/schemas/ot-loop.schema.json",
   "setup": {
     "commands": ["bash skills/ot-loop-apex/scripts/check-disk-space.sh"],
     "timeoutMinutes": 5

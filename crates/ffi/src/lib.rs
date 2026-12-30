@@ -123,21 +123,22 @@ use ot_app_core::{
     PlanRowActionView, PlanRowView, PlanSelectionView, PlanState, PlanStateKind, PlanTab,
     PlanTaskRowView, PlansView, PreviewFireView, PrimaryActionView, ProjectArchiveConfirmView,
     ProjectBadge, ProjectChoice, ProjectChoiceView, ProjectColumnsView, ProjectCompactRowView,
-    ProjectDeleteConfirmView, ProjectDetailInput, ProjectDetailView, ProjectEditorView,
-    ProjectGroupView, ProjectKeyHintView, ProjectMissingFolderView, ProjectOpenWorkView,
-    ProjectPlanGroupView, ProjectPlanProgressView, ProjectPlanRowView, ProjectRefView,
-    ProjectRepositoryRowView, ProjectRowView, ProjectSettingView, ProjectSettingsView,
-    ProjectSetupStepKind, ProjectSetupStepView, ProjectSetupView, ProjectTab, ProjectsGroupBy,
-    ProjectsGroupChoiceView, ProjectsInput, ProjectsSort, ProjectsSortChoiceView, ProjectsTab,
-    ProjectsTabView, ProjectsView, PromptLengthView, PropertyRowView, PublishIncompleteView,
-    PublishInput, PublishView, PullRequestView, QuestionCardView, QuestionOptionView,
-    QuestionOutcome, QuestionReply, QuestionView, QueueChipView, QueueHeaderView, QueuedTurnView,
-    RecalledPromptView, RecentThreadView, RecentThreadsView, RecoverView, ReferenceKind,
-    ReferenceView, RelayView, RemoteRepositoryRowView, RepositoriesGroupBy,
-    RepositoriesGroupChoiceView, RepositoriesInput, RepositoriesSort, RepositoriesSortChoiceView,
-    RepositoriesTab, RepositoriesTabView, RepositoriesView, RepositoryAddToProjectView,
-    RepositoryBrowserInput, RepositoryBrowserListView, RepositoryBrowserSiteView,
-    RepositoryBrowserView, RepositoryChoiceView, RepositoryColumnsView, RepositoryCompactRowView,
+    ProjectConfigInput, ProjectConfigSettingView, ProjectConfigView, ProjectDeleteConfirmView,
+    ProjectDetailInput, ProjectDetailView, ProjectEditorView, ProjectGroupView, ProjectKeyHintView,
+    ProjectMissingFolderView, ProjectOpenWorkView, ProjectPlanGroupView, ProjectPlanProgressView,
+    ProjectPlanRowView, ProjectRefView, ProjectRepositoryRowView, ProjectRowView,
+    ProjectSettingView, ProjectSettingsView, ProjectSetupStepKind, ProjectSetupStepView,
+    ProjectSetupView, ProjectTab, ProjectsGroupBy, ProjectsGroupChoiceView, ProjectsInput,
+    ProjectsSort, ProjectsSortChoiceView, ProjectsTab, ProjectsTabView, ProjectsView,
+    PromptLengthView, PropertyRowView, PublishIncompleteView, PublishInput, PublishView,
+    PullRequestView, QuestionCardView, QuestionOptionView, QuestionOutcome, QuestionReply,
+    QuestionView, QueueChipView, QueueHeaderView, QueuedTurnView, RecalledPromptView,
+    RecentThreadView, RecentThreadsView, RecoverView, ReferenceKind, ReferenceView, RelayView,
+    RemoteRepositoryRowView, RepositoriesGroupBy, RepositoriesGroupChoiceView, RepositoriesInput,
+    RepositoriesSort, RepositoriesSortChoiceView, RepositoriesTab, RepositoriesTabView,
+    RepositoriesView, RepositoryAddToProjectView, RepositoryBrowserInput,
+    RepositoryBrowserListView, RepositoryBrowserSiteView, RepositoryBrowserView,
+    RepositoryChoiceView, RepositoryColumnsView, RepositoryCompactRowView,
     RepositoryDeleteConfirmView, RepositoryDetailInput, RepositoryDetailLabelsView,
     RepositoryDetailView, RepositoryGroupView, RepositoryHostsView, RepositoryKeyHintView,
     RepositoryMetaItemView, RepositoryOpenWorkView, RepositoryProjectChoiceView,
@@ -165,18 +166,19 @@ use ot_app_core::{
     ScreenProblem, ScreenView, SearchGroupView, SearchHitView, SearchView, SegmentView,
     SessionActionView, SessionCommand, SessionDividerKind, SessionDividerView, SessionView,
     SettingsGroup, SettingsGroupEntry, SettingsPage, SettingsPageEntry, SettingsReveal,
-    SettingsView, SetupCell, SetupCellView, SideChatOfView, SkillActivityView, SkillAgentBadgeView,
-    SkillAgentCountView, SkillAgentUsageView, SkillAttentionView, SkillCallRowView,
-    SkillCallsTabView, SkillCallsView, SkillChartView, SkillChip, SkillChipChoiceView,
-    SkillChipView, SkillChoiceBlockView, SkillCompareView, SkillComparedFileView, SkillContentKind,
-    SkillContentView, SkillCopyDifferenceView, SkillCountView, SkillDayBarView,
-    SkillDaySegmentView, SkillFieldView, SkillFileRowView, SkillFileView, SkillFlagView,
-    SkillGroupKind, SkillGroupView, SkillInsertView, SkillLegendView, SkillLibraryGroupBy,
-    SkillLibraryGroupChoiceView, SkillLibraryGroupView, SkillLibraryInput,
-    SkillLibraryInspectorView, SkillLibraryRowView, SkillLibrarySort, SkillLibrarySortChoiceView,
-    SkillLibraryTab, SkillLibraryTabView, SkillLibraryView, SkillLocationView, SkillModeChoiceView,
-    SkillOutcomeRowView, SkillPageInspectorView, SkillPageMetaView, SkillPageTab, SkillPageTabView,
-    SkillPageView, SkillRange, SkillRangeChoiceView, SkillReaderView, SkillRepositoriesView,
+    SettingsView, SetupCell, SetupCellView, SharedActionDialogView, SharedActionRowView,
+    SideChatOfView, SkillActivityView, SkillAgentBadgeView, SkillAgentCountView,
+    SkillAgentUsageView, SkillAttentionView, SkillCallRowView, SkillCallsTabView, SkillCallsView,
+    SkillChartView, SkillChip, SkillChipChoiceView, SkillChipView, SkillChoiceBlockView,
+    SkillCompareView, SkillComparedFileView, SkillContentKind, SkillContentView,
+    SkillCopyDifferenceView, SkillCountView, SkillDayBarView, SkillDaySegmentView, SkillFieldView,
+    SkillFileRowView, SkillFileView, SkillFlagView, SkillGroupKind, SkillGroupView,
+    SkillInsertView, SkillLegendView, SkillLibraryGroupBy, SkillLibraryGroupChoiceView,
+    SkillLibraryGroupView, SkillLibraryInput, SkillLibraryInspectorView, SkillLibraryRowView,
+    SkillLibrarySort, SkillLibrarySortChoiceView, SkillLibraryTab, SkillLibraryTabView,
+    SkillLibraryView, SkillLocationView, SkillModeChoiceView, SkillOutcomeRowView,
+    SkillPageInspectorView, SkillPageMetaView, SkillPageTab, SkillPageTabView, SkillPageView,
+    SkillRange, SkillRangeChoiceView, SkillReaderView, SkillRepositoriesView,
     SkillRepositoryRowView, SkillRowView, SkillSourceLineView, SkillSourceView, SkillTileView,
     SkillsCardView, SkillsSummaryView, SlashCommandView, SortOptionView, SourceKind, SshCheckView,
     SshStepView, StackAction, StackActionView, StackAddSlotView, StackCountsView, StackFilterState,
@@ -1729,6 +1731,8 @@ pub struct WorktreePickerView {
     pub summary: String,
     pub selected: Vec<WorktreeRepositoryView>,
     pub options: Vec<WorktreeRepositoryView>,
+    pub note: Option<String>,
+    pub clear_label: Option<String>,
 }
 
 #[uniffi::remote(Record)]
@@ -1830,6 +1834,7 @@ pub enum Intent {
     ToggleWorktreeRepository {
         repository_id: String,
     },
+    UseCheckout,
     SetWorktreePrimary {
         repository_id: String,
     },
@@ -2383,6 +2388,14 @@ pub enum Intent {
         repository_id: String,
         input: LoopValidationInput,
     },
+    ProjectConfig {
+        repository_id: String,
+        input: ProjectConfigInput,
+    },
+    ApproveSharedAction {
+        hash: String,
+    },
+    DismissSharedAction,
     RunAction {
         action_id: String,
     },
@@ -5814,6 +5827,8 @@ pub struct ActionRunRowView {
     pub action_id: String,
     pub name: String,
     pub command: String,
+    pub shared_label: Option<String>,
+    pub approval_label: Option<String>,
     pub shortcut_hint: Option<String>,
     pub state: ActionRunState,
     pub state_label: Option<String>,
@@ -5821,6 +5836,7 @@ pub struct ActionRunRowView {
     pub terminal_id: Option<String>,
     pub can_run: bool,
     pub run_disabled_reason: Option<String>,
+    pub preview: Option<ToolbarActionView>,
 }
 
 #[uniffi::remote(Enum)]
@@ -5830,6 +5846,10 @@ pub enum ActionsInput {
     SetName { text: String },
     SetCommand { text: String },
     SetShortcut { text: String },
+    SetRunOnSettle { on: bool },
+    SetStopOnSettle { on: bool },
+    SetPreviewUrl { text: String },
+    SetOpenPreview { on: bool },
     Save,
     Cancel,
     Delete { action_id: String },
@@ -5848,6 +5868,7 @@ pub struct ActionSettingsRowView {
     pub command: String,
     pub shortcut: Option<String>,
     pub shortcut_hint: Option<String>,
+    pub options: Vec<String>,
     pub can_edit: bool,
     pub can_delete: bool,
     pub can_move_up: bool,
@@ -5876,6 +5897,14 @@ pub struct ActionsLabelsView {
     pub shortcut: String,
     pub shortcut_placeholder: String,
     pub shortcut_hint: String,
+    pub run_on_settle: String,
+    pub run_on_settle_hint: String,
+    pub stop_on_settle: String,
+    pub stop_on_settle_hint: String,
+    pub preview_url: String,
+    pub preview_url_placeholder: String,
+    pub preview_url_hint: String,
+    pub open_preview: String,
     pub save: String,
     pub cancel: String,
 }
@@ -5891,6 +5920,13 @@ pub struct ActionFormView {
     pub name_error: Option<String>,
     pub command_error: Option<String>,
     pub shortcut_error: Option<String>,
+    pub run_on_settle: bool,
+    pub stop_on_settle: bool,
+    pub preview_url: String,
+    pub preview_url_error: Option<String>,
+    pub open_preview: bool,
+    pub can_open_preview: bool,
+    pub open_preview_disabled_reason: Option<String>,
     pub error: Option<String>,
     pub can_save: bool,
     pub save_disabled_reason: Option<String>,
@@ -5934,6 +5970,85 @@ pub struct ActionsSettingsView {
     pub loading: bool,
     pub stale: bool,
     pub labels: ActionsLabelsView,
+}
+
+#[uniffi::remote(Record)]
+pub struct SharedActionDialogView {
+    pub title: String,
+    pub body: String,
+    pub notice: Option<String>,
+    pub command: String,
+    pub options: Vec<String>,
+    pub hash: String,
+    pub error: Option<String>,
+    pub can_approve: bool,
+    pub disabled_reason: Option<String>,
+    pub approve_label: String,
+    pub cancel_label: String,
+}
+
+#[uniffi::remote(Enum)]
+pub enum ProjectConfigInput {
+    Approve { name: String, hash: String },
+    Revoke { name: String },
+    SetHidden { name: String, hidden: bool },
+    SetShortcut { name: String, text: String },
+    SaveShortcut { name: String },
+}
+
+#[uniffi::remote(Record)]
+pub struct ProjectConfigView {
+    pub repository_id: String,
+    pub title: String,
+    pub note: String,
+    pub loading: Option<String>,
+    pub error: Option<String>,
+    pub empty: Option<String>,
+    pub settings: Vec<ProjectConfigSettingView>,
+    pub warnings_title: Option<String>,
+    pub warnings: Vec<String>,
+    pub replaced_note: Option<String>,
+    pub rows: Vec<SharedActionRowView>,
+    pub disabled_reason: Option<String>,
+    pub approve_label: String,
+    pub revoke_label: String,
+    pub shortcut_label: String,
+    pub shortcut_placeholder: String,
+    pub save_shortcut_label: String,
+}
+
+#[uniffi::remote(Record)]
+pub struct ProjectConfigSettingView {
+    pub label: String,
+    pub value: String,
+    pub overridden: bool,
+    pub status_label: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct SharedActionRowView {
+    pub action_id: String,
+    pub name: String,
+    pub command: String,
+    pub options: Vec<String>,
+    pub hash: String,
+    pub approved: bool,
+    pub status_label: String,
+    pub tone: Tone,
+    pub notice: Option<String>,
+    pub hidden: bool,
+    pub hidden_label: Option<String>,
+    pub hide_label: String,
+    pub can_change: bool,
+    pub approve_name: String,
+    pub revoke_name: String,
+    pub hide_name: String,
+    pub shortcut_name: String,
+    pub save_shortcut_name: String,
+    pub shortcut: String,
+    pub shortcut_preview: Option<String>,
+    pub shortcut_error: Option<String>,
+    pub can_save_shortcut: bool,
 }
 
 #[uniffi::remote(Enum)]
@@ -6131,6 +6246,7 @@ pub struct TerminalView {
     pub restart_disabled_reason: Option<String>,
     pub stale: bool,
     pub urls: Vec<String>,
+    pub preview: Option<ToolbarActionView>,
 }
 
 #[uniffi::remote(Record)]
@@ -7706,6 +7822,7 @@ pub struct ProjectEditorView {
     pub avatar: AvatarState,
     pub can_set_avatar: bool,
     pub can_remove_avatar: bool,
+    pub avatar_note: Option<String>,
     pub name_error: Option<String>,
     pub abbreviation_error: Option<String>,
     pub color_error: Option<String>,
@@ -8853,6 +8970,7 @@ pub struct RepositoryDetailView {
     pub actions: ActionsSettingsView,
     pub loop_validation: LoopValidationView,
     pub browser_sites: RepositoryBrowserView,
+    pub project_config: ProjectConfigView,
     pub hosts: Option<RepositoryHostsView>,
     pub pull: Option<RepositoryPullView>,
     pub publish: Option<PublishView>,
@@ -13455,6 +13573,7 @@ pub enum WorktreeField {
     DeleteMergedBranches,
     DryRun,
     RepositoriesLocation,
+    ThreadMode,
     BrowserLocation,
 }
 
@@ -13468,6 +13587,7 @@ pub enum WorktreeGroup {
 pub enum WorktreeSourceKind {
     Default,
     Inherited,
+    ProjectFile,
     Own,
 }
 
@@ -13478,6 +13598,7 @@ pub enum WorktreeInput {
     ScopeChanged { repository_id: Option<String> },
     LocationCommitted { text: String },
     RepositoriesLocationCommitted { text: String },
+    ThreadModeChosen { value: String },
     StartFromRemoteToggled { on: bool },
     SubmodulesChosen { value: String },
     SparsePatternsPathCommitted { text: String },
@@ -13703,6 +13824,10 @@ pub enum BrowserPaneInput {
     NewTab,
     OpenUrl {
         url: String,
+    },
+    RevealUrl {
+        url: String,
+        reload: bool,
     },
     NewWindow {
         tab_id: String,
@@ -14699,6 +14824,7 @@ pub struct WorktreeSettingsView {
     pub busy: bool,
     pub error: Option<String>,
     pub creation_heading: String,
+    pub thread_mode: WorktreeChoiceView,
     pub location: WorktreeTextView,
     pub repositories_location: Option<WorktreeTextView>,
     pub start_from_remote: WorktreeToggleView,
@@ -15069,6 +15195,7 @@ pub struct AppView {
     pub update_available: Option<String>,
     pub host_warning: Option<String>,
     pub host_stop: Option<HostStopConfirmView>,
+    pub shared_action: Option<SharedActionDialogView>,
     pub refreshing: bool,
     pub problem: Option<ScreenProblem>,
     pub import_card: Option<SessionImportCardView>,

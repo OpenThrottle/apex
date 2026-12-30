@@ -543,6 +543,7 @@ fn repositories_folder_line(resolved: &ResolvedSetting) -> String {
     let folder = resolved.value.as_str().unwrap_or("(unreadable)");
     let whence = match resolved.source {
         SettingSource::Default => "the default",
+        SettingSource::ProjectFile => "from the repository's project.json",
         SettingSource::Global | SettingSource::Project | SettingSource::Repository => {
             "from your settings"
         }

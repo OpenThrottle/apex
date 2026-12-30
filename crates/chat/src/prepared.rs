@@ -23,8 +23,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use ot_api::domain::WorktreeSettings;
+use ot_api::domain::{ProjectWorktreeDefaults, WorktreeSettings};
 use ot_git::custom_worktree::{CommandKind, Decision, decide, read_config};
+use ot_git::project_config::read_worktree_defaults;
 use ot_git::{
     Git, Placement, branch_of, discard_prepared, has_own_filters, head, lock_repository, prepare,
     take_over_prepared,
@@ -236,7 +237,12 @@ impl PreparedWorktrees {
             let settings = self
                 .inner
                 .store
-                .resolve_worktree_settings(Some(one.repository_id), &self.inner.defaults)
+                // The project file does not turn preparing on.
+                .resolve_worktree_settings(
+                    Some(one.repository_id),
+                    ProjectWorktreeDefaults::default(),
+                    &self.inner.defaults,
+                )
                 .await?
                 .settings;
             if !settings.prepare_while_typing {
@@ -460,7 +466,11 @@ impl PreparedWorktrees {
             return not("its git configuration names a filter program");
         }
         let settings = store
-            .resolve_worktree_settings(Some(repository.id), defaults)
+            .resolve_worktree_settings(
+                Some(repository.id),
+                read_worktree_defaults(primary),
+                defaults,
+            )
             .await?
             .settings;
         let recipe = Recipe::new(repository, primary, one.base.as_deref(), &settings);

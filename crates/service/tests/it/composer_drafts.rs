@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use ot_api::domain::Attachment;
+use ot_api::domain::{Attachment, RepositoryId};
 use ot_api::{
     Base64Bytes, ComposerDraft, ComposerDraftItem, ComposerDraftTarget, ComposerStashContent,
     DraftMarkup, DraftMarkupEntry, MAX_COMPOSER_STASHES, Mark, MarkColor, MarkShape,
@@ -52,7 +52,7 @@ async fn a_draft_survives_a_restart_and_keeps_its_attachment_from_the_cleanup() 
         markup: None,
     };
     service
-        .composer_draft_save(target, "half written".to_owned(), vec![item])
+        .composer_draft_save(target, "half written".to_owned(), vec![item], None)
         .await?;
     drop(service);
 
@@ -67,11 +67,34 @@ async fn a_draft_survives_a_restart_and_keeps_its_attachment_from_the_cleanup() 
     assert_eq!(draft.items[0].attachment.as_ref(), Some(&named));
 
     service
-        .composer_draft_save(target, String::new(), Vec::new())
+        .composer_draft_save(target, String::new(), Vec::new(), None)
         .await?;
     assert_eq!(service.composer_draft_get(target).await?, None);
     service.sweep_attachments().await?;
     assert!(service.attachment_get(named.id).await.is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_new_threads_worktree_choice_is_kept_even_without_text() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let target = ComposerDraftTarget::New { plan_id: None };
+    let repository = RepositoryId::new_v7();
+    // The checkout, chosen, is not the same as no choice.
+    for choice in [Vec::new(), vec![repository]] {
+        let service = open(dir.path()).await?;
+        service
+            .composer_draft_save(target, String::new(), Vec::new(), Some(choice.clone()))
+            .await?;
+        drop(service);
+        let draft = open(dir.path()).await?.composer_draft_get(target).await?;
+        assert_eq!(draft.and_then(|draft| draft.worktree), Some(choice));
+    }
+    let service = open(dir.path()).await?;
+    service
+        .composer_draft_save(target, String::new(), Vec::new(), None)
+        .await?;
+    assert_eq!(service.composer_draft_get(target).await?, None);
     Ok(())
 }
 
@@ -100,7 +123,7 @@ async fn a_marked_up_chips_original_is_kept_with_the_draft() -> anyhow::Result<(
         }),
     };
     service
-        .composer_draft_save(target, String::new(), vec![item])
+        .composer_draft_save(target, String::new(), vec![item], None)
         .await?;
     tokio::time::sleep(Duration::from_millis(5)).await;
     service.sweep_attachments().await?;
@@ -120,7 +143,7 @@ async fn a_prompt_links_draft_is_kept_apart_from_the_new_threads_and_from_other_
     let second = ComposerDraftTarget::Link { slot: 2 };
     for (target, text) in [(new, "typed"), (first, "from a link"), (second, "another")] {
         service
-            .composer_draft_save(target, text.to_owned(), Vec::new())
+            .composer_draft_save(target, text.to_owned(), Vec::new(), None)
             .await?;
     }
     let text = |draft: Option<ComposerDraft>| draft.map(|d| d.text);
@@ -133,7 +156,7 @@ async fn a_prompt_links_draft_is_kept_apart_from_the_new_threads_and_from_other_
         Some("from a link")
     );
     service
-        .composer_draft_save(second, String::new(), Vec::new())
+        .composer_draft_save(second, String::new(), Vec::new(), None)
         .await?;
     assert_eq!(service.composer_draft_get(second).await?, None);
     assert_eq!(
@@ -152,7 +175,7 @@ async fn a_draft_of_a_chat_that_does_not_exist_is_refused() -> anyhow::Result<()
     };
     assert!(
         service
-            .composer_draft_save(target, "x".to_owned(), Vec::new())
+            .composer_draft_save(target, "x".to_owned(), Vec::new(), None)
             .await
             .is_err()
     );

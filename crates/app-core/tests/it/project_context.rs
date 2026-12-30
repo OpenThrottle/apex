@@ -49,7 +49,7 @@ fn do_it(controller: &Controller, input: ContextInput) {
 }
 
 /// Open the Context tab of the demo's first project, which has five items.
-async fn open(controller: &Controller, frames: &Frames) -> anyhow::Result<AppView> {
+async fn open(controller: &Controller, frames: &Frames) -> anyhow::Result<Box<AppView>> {
     controller.intent(Intent::OpenTab { tab: Tab::Projects });
     let view = frames
         .until(

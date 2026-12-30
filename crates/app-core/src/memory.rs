@@ -4045,6 +4045,20 @@ impl AppClient for MemoryDaemon {
         use crate::client::{BrowserTabAnswer, BrowserTabCall};
         self.reach()?;
         let mut state = self.state();
+        let (call, revealed) = match call {
+            BrowserTabCall::Reveal {
+                chat_id,
+                url,
+                reload,
+            } => {
+                let listed = demo_browser_tabs(&state, chat_id);
+                match crate::browser_pane::tab_showing(&listed.tabs, &url) {
+                    Some(tab_id) => (BrowserTabCall::Select { tab_id }, Some(reload)),
+                    None => (BrowserTabCall::Open { chat_id, url }, None),
+                }
+            }
+            call => (call, None),
+        };
         let tabs = &mut state.browser_tabs;
         let chat_of = |tabs: &[ot_client::BrowserTab], tab_id| {
             tabs.iter()
@@ -4068,6 +4082,8 @@ impl AppClient for MemoryDaemon {
                 tabs.push(tab.clone());
                 Ok(BrowserTabAnswer::Opened(tab))
             }
+            // Turned into one of the two above.
+            BrowserTabCall::Reveal { .. } => Ok(BrowserTabAnswer::Done),
             BrowserTabCall::Close { tab_id } => {
                 let chat_id = chat_of(tabs, tab_id)?;
                 let mine: Vec<_> = tabs.iter().filter(|t| t.chat_id == chat_id).collect();
@@ -4092,7 +4108,11 @@ impl AppClient for MemoryDaemon {
                 for tab in tabs.iter_mut().filter(|tab| tab.chat_id == chat_id) {
                     tab.selected = tab.id == tab_id;
                 }
-                Ok(BrowserTabAnswer::Tabs(demo_browser_tabs(&state, chat_id)))
+                let tabs = demo_browser_tabs(&state, chat_id);
+                Ok(match revealed {
+                    Some(reload) => BrowserTabAnswer::Revealed { tabs, reload },
+                    None => BrowserTabAnswer::Tabs(tabs),
+                })
             }
             BrowserTabCall::Navigate { tab_id, url } => {
                 chat_of(tabs, tab_id)?;
@@ -5429,6 +5449,11 @@ impl AppClient for MemoryDaemon {
         Ok(None)
     }
 
+    async fn chat_thread_mode_defaults(&self) -> Fallible<ot_client::domain::ThreadModeDefaults> {
+        self.reach()?;
+        Ok(self.thread_mode_defaults_now())
+    }
+
     async fn agents_list(&self) -> Fallible<Vec<AgentStatus>> {
         self.agents_answer()?;
         Ok(self.agents_now())
@@ -6122,9 +6147,10 @@ impl AppClient for MemoryDaemon {
         target: ComposerDraftTarget,
         text: String,
         items: Vec<ComposerDraftItem>,
+        worktree: Option<Vec<RepositoryId>>,
     ) -> Fallible<()> {
         self.reach()?;
-        self.composer_draft_save_now(target, text, items);
+        self.composer_draft_save_now(target, text, items, worktree);
         Ok(())
     }
 
@@ -6606,10 +6632,58 @@ impl AppClient for MemoryDaemon {
         &self,
         action_id: ot_client::domain::ProjectActionId,
         checkout_id: CheckoutId,
+        chat_id: Option<ChatId>,
     ) -> Fallible<ot_client::TerminalSummary> {
         self.reach()?;
         self.terminal_scope()?;
-        self.action_run_now(action_id, checkout_id)
+        self.action_run_now(action_id, checkout_id, chat_id)
+    }
+
+    async fn project_config(
+        &self,
+        repository_id: RepositoryId,
+    ) -> Fallible<ot_client::domain::ProjectConfig> {
+        self.reach()?;
+        Ok(self.project_config_now(repository_id))
+    }
+
+    async fn actions_approve_shared(
+        &self,
+        repository_id: RepositoryId,
+        name: String,
+        hash: String,
+    ) -> Fallible<Vec<ot_client::domain::ProjectAction>> {
+        self.reach()?;
+        self.shared_approve_now(repository_id, &name, hash)
+    }
+
+    async fn actions_revoke_shared(
+        &self,
+        repository_id: RepositoryId,
+        name: String,
+    ) -> Fallible<Vec<ot_client::domain::ProjectAction>> {
+        self.reach()?;
+        self.shared_decide_now(repository_id, &name, |state| state.approved = None)
+    }
+
+    async fn actions_set_shared_hidden(
+        &self,
+        repository_id: RepositoryId,
+        name: String,
+        hidden: bool,
+    ) -> Fallible<Vec<ot_client::domain::ProjectAction>> {
+        self.reach()?;
+        self.shared_decide_now(repository_id, &name, |state| state.hidden = hidden)
+    }
+
+    async fn actions_set_shared_shortcut(
+        &self,
+        repository_id: RepositoryId,
+        name: String,
+        shortcut: Option<ot_client::domain::ActionShortcut>,
+    ) -> Fallible<Vec<ot_client::domain::ProjectAction>> {
+        self.reach()?;
+        self.shared_shortcut_now(repository_id, &name, shortcut)
     }
 
     async fn terminals_open(
@@ -7559,6 +7633,12 @@ fn worktree_state(state: &State, scope: SettingsScope) -> Fallible<WorktreeSetti
         SettingsScope::Project(id) => (None, Some(id)),
         SettingsScope::Repository(id) => (Some(id), followed_project(state, id)),
     };
+    let file = match scope {
+        SettingsScope::Repository(id) => state.actions_state.worktree_defaults(id),
+        SettingsScope::Global | SettingsScope::Project(_) => {
+            ot_client::domain::ProjectWorktreeDefaults::default()
+        }
+    };
     let repository = repository.and_then(|id| row_of(&state.worktree_repositories, id));
     let project = project.and_then(|id| row_of(&state.worktree_projects, id));
     let stored = match scope {
@@ -7572,6 +7652,7 @@ fn worktree_state(state: &State, scope: SettingsScope) -> Fallible<WorktreeSetti
         repository,
         project,
         global: &state.worktree_global,
+        file,
     };
     let resolved = resolve_worktree_settings(layers, &defaults);
     let repositories_location = state

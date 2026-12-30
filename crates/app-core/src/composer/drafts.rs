@@ -9,7 +9,7 @@
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
-use ot_client::domain::PlanId;
+use ot_client::domain::{PlanId, RepositoryId};
 use ot_client::{
     ComposerDraft, ComposerDraftEntry, ComposerDraftItem, ComposerDraftTarget, DraftMarkup,
 };
@@ -53,6 +53,8 @@ pub const SAVE_DEBOUNCE: Duration = Duration::from_millis(500);
 pub(super) struct DraftContent {
     pub text: String,
     pub items: Vec<ComposerDraftItem>,
+    /// A new thread's worktree choice ([`ComposerDraft::worktree`]).
+    pub worktree: Option<Vec<RepositoryId>>,
 }
 
 impl DraftContent {
@@ -82,7 +84,13 @@ impl DraftContent {
                     }),
                 })
                 .collect(),
+            worktree: None,
         }
+    }
+
+    fn with_worktree(mut self, worktree: Option<&Vec<RepositoryId>>) -> Self {
+        self.worktree = worktree.cloned();
+        self
     }
 }
 
@@ -145,7 +153,7 @@ impl DraftSync {
             target,
             DraftContent {
                 text: text.to_owned(),
-                items: Vec::new(),
+                ..DraftContent::default()
             },
         );
         self.urgent.insert(target);
@@ -186,6 +194,7 @@ impl DraftSync {
             target,
             text: content.text,
             items: content.items,
+            worktree: content.worktree,
         })
     }
 
@@ -214,9 +223,14 @@ impl ComposerScreen {
         }
     }
 
+    /// What the open composer holds now.
+    fn shown_content(&self) -> DraftContent {
+        DraftContent::of(&self.draft, &self.attachments).with_worktree(self.worktree_pick())
+    }
+
     /// Note what the open composer holds now.
     pub(super) fn note_draft(&mut self) {
-        let content = DraftContent::of(&self.draft, &self.attachments);
+        let content = self.shown_content();
         self.draft_sync.note(self.draft_target(), content);
     }
 
@@ -226,20 +240,26 @@ impl ComposerScreen {
             self.note_draft();
             return;
         }
-        let (text, attachments) = match target {
+        let (text, attachments, worktree) = match target {
             ComposerDraftTarget::Chat { chat_id } => (
                 self.drafts.get(&chat_id),
                 self.stored_attachments.get(&chat_id),
+                None,
             ),
             ComposerDraftTarget::New { .. } | ComposerDraftTarget::Link { .. } => {
                 let slot = NewSlot::of(target);
-                (self.new_drafts.get(&slot), self.new_attachments.get(&slot))
+                (
+                    self.new_drafts.get(&slot),
+                    self.new_attachments.get(&slot),
+                    self.worktree_picks.get(&slot),
+                )
             }
         };
         let content = DraftContent::of(
             text.map_or("", String::as_str),
             attachments.map_or(&[], Vec::as_slice),
-        );
+        )
+        .with_worktree(worktree);
         self.draft_sync.note(target, content);
     }
 
@@ -283,7 +303,7 @@ impl ComposerScreen {
             // What could not be saved yet is newer than what `otd` has.
             let fresh = self.draft_sync.fresh.remove(&target);
             self.draft_sync.loading = (!fresh && !self.draft_sync.pending.contains_key(&target))
-                .then(|| (target, DraftContent::of(&self.draft, &self.attachments)));
+                .then(|| (target, self.shown_content()));
             if self.draft_sync.loading.is_some() {
                 effects.push(Effect::LoadDraft { target });
             }
@@ -365,7 +385,8 @@ impl ComposerScreen {
     }
 
     /// `otd` answered a read. It replaces the text, and the chips, only where they are still as
-    /// they were when the read was asked for: nothing typed or attached since is overwritten.
+    /// they were when the read was asked for: nothing typed, attached or picked since is
+    /// overwritten.
     pub(super) fn draft_loaded(
         &mut self,
         target: ComposerDraftTarget,
@@ -384,7 +405,8 @@ impl ComposerScreen {
         if target != self.draft_target() {
             return;
         }
-        let (text, entries) = draft.map_or_else(Default::default, |d| (d.text, d.items));
+        let (text, entries, worktree) =
+            draft.map_or_else(Default::default, |d| (d.text, d.items, d.worktree));
         let stored = DraftContent {
             text: text.clone(),
             items: entries
@@ -398,7 +420,11 @@ impl ComposerScreen {
                     }),
                 })
                 .collect(),
+            worktree: worktree.clone(),
         };
+        if self.worktree_pick() == before.worktree.as_ref() {
+            self.set_worktree_pick(worktree);
+        }
         if self.draft == before.text && self.draft != text {
             self.draft = text;
             self.caret = None;

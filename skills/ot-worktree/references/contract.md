@@ -31,7 +31,8 @@ match the scripts beside them.
 | `<list>.timeoutMinutes`   | Limit for each command of the list; a whole number, default 10 |
 
 Every key is optional, blank commands are dropped, and a list with no commands counts as absent.
-Unknown keys are ignored. The `create` and `remove` keys belong to `otd`, which runs them in place of
+Unknown keys are ignored, and so is `$schema`, which gives an editor completion and checks:
+`https://raw.githubusercontent.com/OpenThrottle/apex/main/schemas/worktree.schema.json`. The `create` and `remove` keys belong to `otd`, which runs them in place of
 `git worktree add`/`remove`; the skill does not.
 
 `otd` reads the same lists for the worktrees it makes (loops, chats, schedules), with one difference:

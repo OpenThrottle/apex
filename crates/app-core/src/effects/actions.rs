@@ -1,9 +1,10 @@
 //! Performing the effects of project actions and their terminals (plan 69db36ec).
 
+use ot_client::Conflict;
 use ot_client::domain::{NewProjectAction, SettingKey, SettingsScope};
 
 use super::Out;
-use crate::actions::{self, ActionWrite};
+use crate::actions::{self, ActionWrite, ConfigSources, SharedActionWrite};
 use crate::app::Event;
 use crate::client::{AppClient, ClientFailure, Fallible};
 use crate::effect::Effect;
@@ -88,9 +89,80 @@ pub(super) async fn perform<C: AppClient>(client: &C, effect: Effect, out: &Out)
         Effect::RunProjectAction {
             action_id,
             checkout_id,
+            chat_id,
         } => {
-            let outcome = settle(out, client.actions_run(action_id, checkout_id).await);
-            out.send(terminal_event(terminal::Event::Ran(outcome)));
+            let outcome = settle(
+                out,
+                client.actions_run(action_id, checkout_id, chat_id).await,
+            );
+            let unapproved = outcome.as_ref().is_err_and(|failure| {
+                matches!(
+                    failure.conflict.as_deref(),
+                    Some(Conflict::SharedActionNotApproved { .. })
+                )
+            });
+            out.send(if unapproved {
+                Event::Actions(actions::Event::RunRefused {
+                    action_id,
+                    checkout_id,
+                    chat_id,
+                })
+            } else {
+                terminal_event(terminal::Event::Ran { chat_id, outcome })
+            });
+        }
+        Effect::LoadProjectConfig { repository_id } => {
+            let outcome = settle(out, client.project_config(repository_id).await);
+            // Only the notes on what is overridden need these: the block works without them.
+            let sources = match (
+                client
+                    .worktree_settings(SettingsScope::Repository(repository_id))
+                    .await,
+                client.chat_thread_mode_defaults().await,
+            ) {
+                (Ok(worktrees), Ok(modes)) => Some(ConfigSources {
+                    thread_mode: modes.resolve(&[repository_id]).1,
+                    start_from_remote: worktrees.sources.start_from_remote,
+                    submodules: worktrees.sources.submodules,
+                }),
+                _ => None,
+            };
+            out.send(Event::Actions(actions::Event::ConfigLoaded {
+                repository_id,
+                outcome,
+                sources,
+            }));
+        }
+        Effect::WriteSharedAction {
+            repository_id,
+            write,
+        } => {
+            let outcome = match write.clone() {
+                SharedActionWrite::Approve { name, hash } => {
+                    client
+                        .actions_approve_shared(repository_id, name, hash)
+                        .await
+                }
+                SharedActionWrite::Revoke { name } => {
+                    client.actions_revoke_shared(repository_id, name).await
+                }
+                SharedActionWrite::SetHidden { name, hidden } => {
+                    client
+                        .actions_set_shared_hidden(repository_id, name, hidden)
+                        .await
+                }
+                SharedActionWrite::SetShortcut { name, shortcut } => {
+                    client
+                        .actions_set_shared_shortcut(repository_id, name, shortcut)
+                        .await
+                }
+            };
+            let outcome = settle(out, outcome);
+            out.send(Event::Actions(actions::Event::SharedWritten {
+                repository_id,
+                write,
+                outcome,
+            }));
         }
         Effect::OpenTerminal { checkout_id } => {
             tracing::debug!(target: "ot_timing", hop = "effect.open.sent");
@@ -236,6 +308,7 @@ async fn write_action<C: AppClient>(
             name,
             command,
             shortcut,
+            options,
         } => {
             client
                 .actions_create(NewProjectAction {
@@ -243,6 +316,10 @@ async fn write_action<C: AppClient>(
                     name,
                     command,
                     shortcut,
+                    run_on_settle: options.run_on_settle,
+                    stop_on_settle: options.stop_on_settle,
+                    preview_url: options.preview_url,
+                    open_preview: options.open_preview,
                 })
                 .await?;
         }

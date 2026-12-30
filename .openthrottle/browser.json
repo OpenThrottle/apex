@@ -1,4 +1,5 @@
 {
+  "$schema": "https://raw.githubusercontent.com/OpenThrottle/apex/main/schemas/browser.schema.json",
   "sites": [
     "claude.ai",
     "github.com"

@@ -52,6 +52,45 @@ pub fn browsable_url(url: &str) -> String {
     format!("{scheme}://localhost{}{tail}", &authority[host.len()..])
 }
 
+/// The Open of the action terminal `summary`'s preview URL (plan 01a2bf50), the same as a detected
+/// dev server's. None without a URL, or once the action failed or was stopped: one that ended well
+/// may have left its server running.
+#[must_use]
+pub fn preview_action(summary: &TerminalSummary) -> Option<ToolbarActionView> {
+    let ended_badly = matches!(&summary.status, TerminalStatus::Exited { exit } if !exit.success());
+    let url = summary.preview_url.as_deref().filter(|_| !ended_badly)?;
+    let url = browsable_url(url);
+    Some(
+        ToolbarActionView::new("Open", Intent::OpenInBrowserPane { url: url.clone() })
+            .with_tooltip(format!("Open {url}")),
+    )
+}
+
+/// Whether two addresses are one page of one server on this machine, however its host is written.
+fn same_page(a: &str, b: &str) -> bool {
+    let parts = |url: &str| {
+        let (scheme, rest) = url.split_once("://")?;
+        let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+        let (authority, tail) = rest.split_at(authority_end);
+        let host = host_name(host_of(url)?);
+        // `app.localhost` is routed by name: another site than `localhost`.
+        let host = if is_local(host) && !host.to_ascii_lowercase().ends_with(".localhost") {
+            "localhost".to_owned()
+        } else {
+            host.to_ascii_lowercase()
+        };
+        let port = authority
+            .rsplit_once(':')
+            .map(|(_, port)| port)
+            .filter(|port| !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()));
+        let scheme = scheme.to_ascii_lowercase();
+        let port = port.unwrap_or(if scheme == "https" { "443" } else { "80" });
+        let tail = if tail.is_empty() { "/" } else { tail };
+        Some((scheme, host, port.to_owned(), tail.to_owned()))
+    };
+    parts(a).is_some_and(|a| Some(a) == parts(b))
+}
+
 /// Whether `url` is an http or https address on this machine (`localhost`, `*.localhost`,
 /// `127.x`, `0.0.0.0`, `[::1]`): a link the terminal panel opens in the Browser pane.
 #[must_use]
@@ -119,17 +158,25 @@ pub fn add_forwards(
 }
 
 /// The rows of `terminals` (each with the title the UI gives it and why its Stop is off, if it
-/// is), in their order: the URLs of the running ones, each once by the URL it opens.
+/// is), in their order: the URLs of the running ones, each once by the URL it opens. An action's
+/// preview URL is one of them once it answers, unless a terminal printed it.
 #[must_use]
 pub fn rows<'a>(
     terminals: impl IntoIterator<Item = (&'a TerminalSummary, String, Option<String>)>,
 ) -> Vec<DevServerRowView> {
+    let running: Vec<_> = terminals
+        .into_iter()
+        .filter(|(terminal, ..)| terminal.status == TerminalStatus::Running)
+        .collect();
+    let printed: Vec<&String> = running.iter().flat_map(|(t, ..)| &t.urls).collect();
     let mut rows: Vec<DevServerRowView> = Vec::new();
-    for (terminal, source, stop_off) in terminals {
-        if terminal.status != TerminalStatus::Running {
-            continue;
-        }
-        for url in &terminal.urls {
+    for (terminal, source, stop_off) in &running {
+        let preview = terminal.preview_url.as_ref().filter(|url| {
+            terminal.preview_ready
+                && is_local_link(url)
+                && !printed.iter().any(|printed| same_page(printed, url))
+        });
+        for url in terminal.urls.iter().chain(preview) {
             let url = browsable_url(url);
             if rows.iter().any(|row| row.url == url) {
                 continue;
@@ -140,7 +187,7 @@ pub fn rows<'a>(
                     terminal_id: terminal.id.to_string(),
                 },
             );
-            let stop = match &stop_off {
+            let stop = match stop_off {
                 Some(reason) => stop.disabled(reason.clone()),
                 None => stop.with_tooltip(format!("Stop {source}")),
             };
@@ -230,6 +277,8 @@ mod tests {
             },
             busy: running,
             urls: urls.iter().map(|u| (*u).to_owned()).collect(),
+            preview_url: None,
+            preview_ready: false,
         };
         (summary, title.to_owned())
     }
@@ -268,6 +317,59 @@ mod tests {
                 url: "http://localhost:9229".to_owned()
             }
         );
+    }
+
+    #[test]
+    fn a_preview_is_listed_once_it_answers_and_never_beside_the_same_printed_url() {
+        let urls = |terminal: &(TerminalSummary, String)| -> Vec<String> {
+            rows([(&terminal.0, terminal.1.clone(), None)])
+                .into_iter()
+                .map(|row| row.url)
+                .collect()
+        };
+        let mut dev = terminal("dev", &[], true);
+        dev.0.preview_url = Some("http://localhost:3000".to_owned());
+        assert!(urls(&dev).is_empty(), "nothing answers there yet");
+        dev.0.preview_ready = true;
+        assert_eq!(urls(&dev), ["http://localhost:3000"]);
+        for printed in [
+            "http://localhost:3000/",
+            "http://0.0.0.0:3000",
+            "http://127.0.0.1:3000/",
+        ] {
+            dev.0.urls = vec![printed.to_owned()];
+            assert_eq!(urls(&dev), [browsable_url(printed)]);
+        }
+        for other in [
+            "http://localhost:3001/",
+            "http://localhost:3000/docs",
+            "http://app.localhost:3000/",
+        ] {
+            dev.0.urls = vec![other.to_owned()];
+            assert_eq!(urls(&dev), [other, "http://localhost:3000"]);
+        }
+        dev.0.urls.clear();
+        dev.0.preview_url = Some("https://staging.example.com".to_owned());
+        assert!(urls(&dev).is_empty(), "not a server on this machine");
+    }
+
+    #[test]
+    fn open_shows_unless_the_action_ended_badly() {
+        let mut dev = terminal("dev", &[], true).0;
+        assert_eq!(preview_action(&dev), None);
+        dev.preview_url = Some("http://0.0.0.0:3000".to_owned());
+        let opens = |t: &TerminalSummary| preview_action(t).map(|open| open.intent);
+        let open = Some(Intent::OpenInBrowserPane {
+            url: "http://localhost:3000".to_owned(),
+        });
+        assert_eq!(opens(&dev), open, "whether it answers or not");
+        let exited = |exit| TerminalStatus::Exited { exit };
+        dev.status = exited(TerminalExit::Code(0));
+        assert_eq!(opens(&dev), open);
+        dev.status = exited(TerminalExit::Code(1));
+        assert_eq!(opens(&dev), None);
+        dev.status = exited(TerminalExit::Signal("Terminated".to_owned()));
+        assert_eq!(opens(&dev), None);
     }
 
     #[test]

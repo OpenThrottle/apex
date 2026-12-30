@@ -58,7 +58,7 @@ impl App {
         input: LoopValidationInput,
     ) -> Vec<Effect> {
         let online = self.online();
-        let actions = self.actions.list(repository_id).to_vec();
+        let actions: Vec<_> = self.actions.own(repository_id).cloned().collect();
         self.loop_validation
             .as_mut()
             .filter(|model| model.repository_id() == repository_id)
@@ -79,6 +79,8 @@ impl App {
                 &model
             }
         };
-        model.view(self.actions.list(repository_id), self.online())
+        // The user's own only: a shared action's text is not the user's until it is approved.
+        let actions: Vec<_> = self.actions.own(repository_id).cloned().collect();
+        model.view(&actions, self.online())
     }
 }

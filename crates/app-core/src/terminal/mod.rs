@@ -33,7 +33,7 @@ use crate::common::{OFFLINE_REASON, Tone};
 use crate::effect::Effect;
 use crate::task::StepDirection;
 use crate::toasts::Toast;
-use ot_client::domain::CheckoutId;
+use ot_client::domain::{ChatId, CheckoutId, ProjectActionId};
 
 /// The label of the panel's + button, the empty state's button and the palette's command.
 pub const NEW_TERMINAL_LABEL: &str = "New terminal";
@@ -189,8 +189,11 @@ pub enum Event {
     StreamEnded {
         generation: u64,
     },
-    /// `actions.run` answered: the terminal to show.
-    Ran(Result<TerminalSummary, ClientFailure>),
+    /// `actions.run` from thread `chat_id` answered: the terminal to show.
+    Ran {
+        chat_id: Option<ChatId>,
+        outcome: Result<TerminalSummary, ClientFailure>,
+    },
     /// `terminals.open` answered: the new shell to show.
     Opened(Result<TerminalSummary, ClientFailure>),
     /// `terminals.restart` answered with the terminal that replaced `old`.
@@ -347,6 +350,22 @@ pub(crate) struct Labels<'a> {
 struct Seen {
     exits: HashMap<TerminalId, TerminalExit>,
     dismissed: HashSet<TerminalId>,
+    /// Those whose preview answered.
+    previews: HashSet<TerminalId>,
+}
+
+/// A run from this app whose preview opens here once it answers (plan 01a2bf50): `actions.run` was
+/// sent by this app, so no other one opens it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct AwaitedPreview {
+    terminal_id: TerminalId,
+    pub action_id: ProjectActionId,
+    pub checkout_id: CheckoutId,
+    /// The thread it was run from.
+    pub chat_id: Option<ChatId>,
+    pub url: String,
+    /// It did not answer yet when the run did: a tab that shows it holds what was there before.
+    pub fresh: bool,
 }
 
 /// The shell a panel starts by itself when its toggle opens it with no terminal to show (plan
@@ -385,6 +404,8 @@ pub struct Terminals {
     first_shell: FirstShell,
     /// What to type at the prompt of the shell being opened (Open in Terminal), once it is.
     typing: Option<String>,
+    /// The runs whose previews open here.
+    previews: Vec<AwaitedPreview>,
     /// The daemon is reached as a paired device, whose access may leave terminals out.
     remote: bool,
     /// The daemon refused this device its terminals: nothing is asked again until the next
@@ -411,6 +432,7 @@ impl Terminals {
             search: TerminalSearch::default(),
             pending_close: None,
             typing: None,
+            previews: Vec::new(),
             remote: false,
             no_access: false,
         }
@@ -567,7 +589,12 @@ impl Terminals {
                     Vec::new()
                 }
             }
-            Event::Ran(outcome) => self.shown(outcome, "Could not run the action"),
+            Event::Ran { chat_id, outcome } => {
+                if let Ok(summary) = &outcome {
+                    self.await_preview(summary, chat_id);
+                }
+                self.shown(outcome, "Could not run the action")
+            }
             Event::Opened(outcome) => {
                 self.first_shell = FirstShell::No;
                 let opened = outcome.as_ref().ok().map(|summary| summary.id.clone());
@@ -759,6 +786,7 @@ impl Terminals {
             if seen.dismissed.contains(&summary.id) {
                 continue;
             }
+            summary.preview_ready |= seen.previews.contains(&summary.id);
             if let Some(exit) = seen.exits.get(&summary.id) {
                 summary.status = TerminalStatus::Exited { exit: exit.clone() };
             }
@@ -803,6 +831,21 @@ impl Terminals {
                     model.set_urls(urls);
                 }
             }
+            TerminalEvent::Preview { id, ready } => {
+                if let Some(seen) = &mut self.seen {
+                    if ready {
+                        seen.previews.insert(id.clone());
+                    } else {
+                        seen.previews.remove(&id);
+                    }
+                }
+                if let Some(model) = self.model_mut(&id) {
+                    model.set_preview_ready(ready);
+                }
+                if !ready {
+                    self.previews.retain(|preview| preview.terminal_id != id);
+                }
+            }
             TerminalEvent::Dismissed { id } => {
                 if let Some(seen) = &mut self.seen {
                     seen.dismissed.insert(id.clone());
@@ -810,6 +853,42 @@ impl Terminals {
                 self.drop_model(&id);
             }
         }
+    }
+
+    fn await_preview(&mut self, summary: &TerminalSummary, chat_id: Option<ChatId>) {
+        self.previews
+            .retain(|preview| preview.terminal_id != summary.id);
+        if let (Some(url), Some(action_id), Some(checkout_id)) = (
+            summary.preview_url.as_deref(),
+            summary.action_id,
+            summary.checkout_id,
+        ) {
+            self.previews.push(AwaitedPreview {
+                terminal_id: summary.id.clone(),
+                action_id,
+                checkout_id,
+                chat_id,
+                url: crate::dev_servers::browsable_url(url),
+                fresh: !summary.preview_ready,
+            });
+        }
+    }
+
+    /// The previews to open now: those that answered, from no thread or from `focused`. One of
+    /// another thread waits until that thread is on screen again. Each is given once.
+    pub(crate) fn take_previews(&mut self, focused: Option<ChatId>) -> Vec<AwaitedPreview> {
+        let models = &self.models;
+        let model = |id: &TerminalId| models.iter().find(|m| m.id() == id);
+        self.previews.retain(|preview| {
+            model(&preview.terminal_id)
+                .is_some_and(|m| crate::dev_servers::preview_action(m.summary()).is_some())
+        });
+        self.previews
+            .extract_if(.., |preview| {
+                (preview.chat_id.is_none() || preview.chat_id == focused)
+                    && model(&preview.terminal_id).is_some_and(|m| m.summary().preview_ready)
+            })
+            .collect()
     }
 
     /// A run or restart answered: show that terminal.
@@ -966,6 +1045,12 @@ impl Terminals {
             self.focused = Some(id.clone());
         }
         self.follow()
+    }
+
+    /// Focus a terminal with the panel open.
+    pub(crate) fn show(&mut self, id: &TerminalId) -> Vec<Effect> {
+        self.open = true;
+        self.focus(id)
     }
 
     /// Open a new shell in `checkout_id`'s folder (the home folder without one), showing the panel.

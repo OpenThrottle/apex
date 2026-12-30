@@ -8,8 +8,8 @@ use std::str::FromStr;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AttachmentMime, AvatarMime, ChatId, ContextItemId, Patch, PlanId, ProjectId, RepositoryId,
-    UnixMillis, check_url,
+    AvatarMime, ChatId, ContextItemId, Patch, PlanId, ProjectId, RepositoryId, UnixMillis,
+    check_url,
 };
 
 /// The largest markdown body or URL snapshot, in bytes of UTF-8.
@@ -735,14 +735,7 @@ pub fn check_context_url(url: &str) -> Result<(), ContextError> {
 /// [`ContextError::TooLarge`] or [`ContextError::ImageType`].
 pub fn check_context_image(bytes: &[u8]) -> Result<AvatarMime, ContextError> {
     check_size("image", bytes.len(), CONTEXT_IMAGE_MAX_BYTES)?;
-    match AttachmentMime::sniff(bytes) {
-        Some(AttachmentMime::Png) => Ok(AvatarMime::Png),
-        Some(AttachmentMime::Jpeg) => Ok(AvatarMime::Jpeg),
-        Some(AttachmentMime::Webp) => Ok(AvatarMime::Webp),
-        Some(AttachmentMime::Gif | AttachmentMime::Text | AttachmentMime::File) | None => {
-            Err(ContextError::ImageType)
-        }
-    }
+    AvatarMime::sniff(bytes).ok_or(ContextError::ImageType)
 }
 
 #[cfg(test)]

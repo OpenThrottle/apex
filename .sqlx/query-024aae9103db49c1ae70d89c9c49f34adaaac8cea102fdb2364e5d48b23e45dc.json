@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT EXISTS (\n               SELECT 1 FROM chats c\n               WHERE c.id = ?1 AND c.settle_due_at = ?2 AND c.settled_at = ?2\n                 AND c.deleted_at IS NULL\n                 AND NOT (EXISTS (SELECT 1 FROM chat_turns q\n                                  WHERE q.chat_id = c.id AND q.status = 'QUEUED')\n                          AND coalesce((SELECT t.status FROM chat_turns t\n                                        WHERE t.chat_id = c.id AND t.finished_at IS NOT NULL\n                                        ORDER BY t.finished_at DESC, t.seq DESC LIMIT 1), '')\n                              = 'COMPLETED')\n           ) AS \"owed!: bool\"",
+  "describe": {
+    "columns": [
+      {
+        "name": "owed!: bool",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "024aae9103db49c1ae70d89c9c49f34adaaac8cea102fdb2364e5d48b23e45dc"
+}

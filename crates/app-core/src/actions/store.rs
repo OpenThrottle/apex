@@ -4,6 +4,10 @@
 //! Lists are asked for once per connection and again when the daemon says a repository's actions
 //! changed (`Change::ProjectActionsChanged`). An answer to a stale ask is harmless: it is the
 //! daemon's whole list at the time.
+//!
+//! A list holds the user's own actions and then the repository's shared ones (plan 01a2bf50), which
+//! otd reads from a file nobody watches: [`Actions::refresh`] asks again whenever they are about to
+//! be looked at.
 
 use std::collections::{HashMap, HashSet};
 
@@ -42,6 +46,11 @@ impl Actions {
                 repository_id,
                 outcome: Ok(actions),
                 ..
+            }
+            | Event::SharedWritten {
+                repository_id,
+                outcome: Ok(actions),
+                ..
             } => {
                 self.lists.insert(*repository_id, actions.clone());
             }
@@ -60,14 +69,32 @@ impl Actions {
             Event::SuggestionsFailed { repository_id, .. } => {
                 self.suggestions.insert(*repository_id, Vec::new());
             }
-            Event::Written { .. } => {}
+            Event::Written { .. }
+            | Event::SharedWritten { .. }
+            | Event::ConfigLoaded { .. }
+            | Event::RunRefused { .. } => {}
         }
     }
 
-    /// The repository's actions in order; empty until they are loaded.
+    /// The repository's actions in order, its shared ones last and the hidden ones among them;
+    /// empty until they are loaded.
     #[must_use]
     pub fn list(&self, repository_id: RepositoryId) -> &[ProjectAction] {
         self.lists.get(&repository_id).map_or(&[], Vec::as_slice)
+    }
+
+    /// The user's own actions of the repository.
+    pub fn own(&self, repository_id: RepositoryId) -> impl Iterator<Item = &ProjectAction> {
+        self.list(repository_id)
+            .iter()
+            .filter(|a| a.shared.is_none())
+    }
+
+    /// What is offered to run: every action but the shared ones the user hid.
+    pub fn offered(&self, repository_id: RepositoryId) -> impl Iterator<Item = &ProjectAction> {
+        self.list(repository_id)
+            .iter()
+            .filter(|a| a.shared.as_ref().is_none_or(|shared| !shared.hidden))
     }
 
     /// The repository's last answered suggestions, every script whether saved or not; none until
@@ -106,6 +133,12 @@ impl Actions {
         } else {
             Vec::new()
         }
+    }
+
+    /// Ask for a repository's list again: the file its shared actions are in changes untold.
+    pub(crate) fn refresh(&mut self, repository_id: RepositoryId) -> Vec<Effect> {
+        self.asked.remove(&repository_id);
+        self.want(repository_id)
     }
 
     /// Ask for the checkouts unless they were asked for on this connection.

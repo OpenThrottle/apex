@@ -94,7 +94,8 @@ async fn event_for(
                 | TerminalEvent::Dismissed { id }
                 | TerminalEvent::Busy { id, .. }
                 | TerminalEvent::Retitled { id, .. }
-                | TerminalEvent::Urls { id, .. } => id,
+                | TerminalEvent::Urls { id, .. }
+                | TerminalEvent::Preview { id, .. } => id,
             };
             // Busy, title and URL changes are asserted by their own tests; the rest follow the
             // lifecycle.
@@ -104,6 +105,7 @@ async fn event_for(
                     TerminalEvent::Busy { .. }
                         | TerminalEvent::Retitled { .. }
                         | TerminalEvent::Urls { .. }
+                        | TerminalEvent::Preview { .. }
                 )
             {
                 return Ok(event);

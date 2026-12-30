@@ -7,7 +7,7 @@
 use ot_client::domain::{
     BranchNaming, ChatAccess, DefaultAgent, DriverCapabilities, ForgeKind, IssueTrackerKind,
     ScopedSetting, SettingInspection, SettingKey, SettingSource, SettingsScope, Submodules,
-    WorktreeSettingField, host_mappings,
+    ThreadMode, WorktreeSettingField, host_mappings,
 };
 use serde_json::Value;
 
@@ -18,7 +18,9 @@ use crate::composer::access_text;
 use crate::effect::Effect;
 use crate::settings_scope::scope_key;
 use crate::thread_settings::{DEVICE_CHOICE, agent_text};
-use crate::worktree_settings::{WorktreeField, branch_naming_label, submodules_label};
+use crate::worktree_settings::{
+    WorktreeField, branch_naming_label, submodules_label, thread_mode_label,
+};
 
 /// In front of a worktree field's name in a button's key; a typed key is its own name.
 const WORKTREE_PREFIX: &str = "worktrees.";
@@ -32,6 +34,9 @@ const READ_ONLY_REASON: &str = "Settings can only be changed from the Mac app";
 /// scoped (the repositories and browser folders).
 #[must_use]
 pub fn worktree_setting_key(field: WorktreeField) -> Option<String> {
+    if field == WorktreeField::ThreadMode {
+        return Some(SettingKey::ChatDefaultThreadMode.as_str().to_owned());
+    }
     let field = field.setting()?;
     Some(format!("{WORKTREE_PREFIX}{}", field.as_str()))
 }
@@ -344,6 +349,7 @@ impl SettingInspector {
                         SettingSource::Repository => "Repository",
                         SettingSource::Project => "Project",
                         SettingSource::Global => "All repositories",
+                        SettingSource::ProjectFile => crate::actions::shared::FILE,
                         SettingSource::Default => "Built-in default",
                     }
                     .to_owned(),
@@ -513,6 +519,9 @@ pub(crate) fn value_text(
             SettingKey::ChatDefaultAccess => text
                 .and_then(|t| t.parse::<ChatAccess>().ok())
                 .map(|access| access_text(access).0.to_owned()),
+            SettingKey::ChatDefaultThreadMode => text
+                .and_then(ThreadMode::parse)
+                .map(|mode| thread_mode_label(mode).to_owned()),
             SettingKey::ChatDefaultAgent => {
                 DefaultAgent::from_value(value).map(|agent| agent_text(capabilities, &agent))
             }
@@ -719,6 +728,10 @@ mod tests {
         assert_eq!(
             worktree_setting_key(WorktreeField::DryRun).as_deref(),
             Some("worktrees.dryRun")
+        );
+        assert_eq!(
+            worktree_setting_key(WorktreeField::ThreadMode).as_deref(),
+            Some("chat.defaultThreadMode")
         );
         assert_eq!(
             worktree_setting_key(WorktreeField::RepositoriesLocation),

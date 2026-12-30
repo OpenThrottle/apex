@@ -5,8 +5,9 @@ use std::path::Path;
 use std::str::FromStr;
 
 use ot_api::domain::{
-    BranchNaming, CheckoutKind, InactiveDays, NewCheckout, NewRepository, Patch, Repository,
-    SettingSource, SettingsScope, Submodules, WorktreeSettings, WorktreeSettingsPatch,
+    BranchNaming, CheckoutKind, InactiveDays, NewCheckout, NewRepository, Patch,
+    ProjectWorktreeDefaults, Repository, SettingSource, SettingsScope, Submodules,
+    WorktreeSettings, WorktreeSettingsPatch,
 };
 use ot_store::{Change, Store, StoreError};
 use sqlx::migrate::Migrator;
@@ -35,7 +36,7 @@ async fn a_repository_overrides_global_which_overrides_the_default() -> anyhow::
     let default = WorktreeSettings::default();
 
     let none = store
-        .resolve_worktree_settings(Some(repo.id), &default)
+        .resolve_worktree_settings(Some(repo.id), ProjectWorktreeDefaults::default(), &default)
         .await?;
     assert_eq!(none.settings, default);
     assert_eq!(none.sources.branch_prefix, SettingSource::Default);
@@ -63,7 +64,7 @@ async fn a_repository_overrides_global_which_overrides_the_default() -> anyhow::
         .await?;
 
     let resolved = store
-        .resolve_worktree_settings(Some(repo.id), &default)
+        .resolve_worktree_settings(Some(repo.id), ProjectWorktreeDefaults::default(), &default)
         .await?;
     assert_eq!(resolved.settings.branch_prefix, "mine/");
     assert_eq!(resolved.sources.branch_prefix, SettingSource::Repository);
@@ -77,14 +78,16 @@ async fn a_repository_overrides_global_which_overrides_the_default() -> anyhow::
 
     // A repository without a row follows the global row; the global scope resolves alone.
     let follows = store
-        .resolve_worktree_settings(Some(other.id), &default)
+        .resolve_worktree_settings(Some(other.id), ProjectWorktreeDefaults::default(), &default)
         .await?;
     assert_eq!(
         follows.settings.branch_prefix, "team/",
         "prefix was normalized"
     );
     assert_eq!(follows.settings.inactive_days, Some(30));
-    let global = store.resolve_worktree_settings(None, &default).await?;
+    let global = store
+        .resolve_worktree_settings(None, ProjectWorktreeDefaults::default(), &default)
+        .await?;
     assert_eq!(global.sources.branch_prefix, SettingSource::Global);
 
     // Clearing a field inherits again, and an empty prefix is a value, not an inherit.
@@ -102,7 +105,7 @@ async fn a_repository_overrides_global_which_overrides_the_default() -> anyhow::
     assert_eq!(stored.inactive_days, None);
     assert_eq!(stored.submodules, None);
     let resolved = store
-        .resolve_worktree_settings(Some(repo.id), &default)
+        .resolve_worktree_settings(Some(repo.id), ProjectWorktreeDefaults::default(), &default)
         .await?;
     assert_eq!(resolved.settings.branch_prefix, "");
     assert_eq!(resolved.settings.inactive_days, Some(30));
@@ -119,7 +122,9 @@ async fn a_repository_overrides_global_which_overrides_the_default() -> anyhow::
         )
         .await?;
     let flagged = WorktreeSettings::built_in("/flag");
-    let global = store.resolve_worktree_settings(None, &flagged).await?;
+    let global = store
+        .resolve_worktree_settings(None, ProjectWorktreeDefaults::default(), &flagged)
+        .await?;
     assert_eq!(global.settings.location.as_deref(), Some("/saved"));
     assert_eq!(global.settings.branch_naming, BranchNaming::Generated);
 
@@ -136,7 +141,7 @@ async fn a_repository_overrides_global_which_overrides_the_default() -> anyhow::
             .await?;
         assert_eq!(stored.branch_naming, Some(naming));
         let resolved = store
-            .resolve_worktree_settings(Some(repo.id), &default)
+            .resolve_worktree_settings(Some(repo.id), ProjectWorktreeDefaults::default(), &default)
             .await?;
         assert_eq!(resolved.settings.branch_naming, naming);
     }
@@ -153,7 +158,7 @@ async fn a_repository_overrides_global_which_overrides_the_default() -> anyhow::
     );
     store.reset_worktree_settings(SettingsScope::Global).await?;
     let back = store
-        .resolve_worktree_settings(Some(repo.id), &flagged)
+        .resolve_worktree_settings(Some(repo.id), ProjectWorktreeDefaults::default(), &flagged)
         .await?;
     assert_eq!(back.settings, flagged);
     Ok(())

@@ -103,6 +103,7 @@ mod tests {
             draft: ComposerDraft {
                 text: text.to_owned(),
                 items: Vec::<ComposerDraftEntry>::new(),
+                worktree: None,
             },
             stash_id: Some(ComposerStashId::new_v7()),
             rewind: None,

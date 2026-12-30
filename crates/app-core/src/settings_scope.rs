@@ -10,6 +10,7 @@ use std::collections::BTreeSet;
 use ot_client::SettingsOverrides;
 use ot_client::domain::{ProjectId, RepositoryId, SettingKey, SettingSource, SettingsScope};
 
+use crate::actions::shared::FILE as PROJECT_FILE;
 use crate::catalog::Catalog;
 use crate::worktree_settings::{WorktreeScopeGroupView, WorktreeScopeOptionView};
 
@@ -30,7 +31,8 @@ pub(crate) enum ScopedPage {
 }
 
 impl ScopedPage {
-    /// Whether `key` is set on this page. Worktree settings are not `SettingKey`s.
+    /// Whether `key` is set on this page. The other settings of the Worktrees page are not
+    /// `SettingKey`s.
     pub(crate) fn has_key(self, key: SettingKey) -> bool {
         let page = match key {
             SettingKey::ForgeGithubEnabled
@@ -78,6 +80,7 @@ impl ScopedPage {
             | SettingKey::LogsRetentionDays
             | SettingKey::CapturesRetentionDays
             | SettingKey::EnvironmentName => None,
+            SettingKey::ChatDefaultThreadMode => Some(Self::Worktrees),
             // Edited in the repository's own Hosts card.
             SettingKey::ProjectHostWeights => None,
         };
@@ -86,13 +89,8 @@ impl ScopedPage {
 
     /// The projects and repositories that store something of their own on this page.
     pub(crate) fn overriding(self, overrides: &SettingsOverrides) -> Overriding {
-        let here = |keys: &[SettingKey], worktrees: bool| match self {
-            Self::Worktrees => worktrees,
-            Self::SourceControl
-            | Self::Issues
-            | Self::Permissions
-            | Self::Threads
-            | Self::Agents => keys.iter().any(|&key| self.has_key(key)),
+        let here = |keys: &[SettingKey], worktrees: bool| {
+            (self == Self::Worktrees && worktrees) || keys.iter().any(|&key| self.has_key(key))
         };
         Overriding {
             projects: overrides
@@ -263,6 +261,7 @@ pub(crate) fn inherited_label(
     match (source, scope) {
         (_, SettingsScope::Global) => String::new(),
         (SettingSource::Default, _) => "Default".to_owned(),
+        (SettingSource::ProjectFile, _) => format!("From {PROJECT_FILE}"),
         _ => format!("From {}", layer_name(catalog, scope, source)),
     }
 }
@@ -409,7 +408,7 @@ mod tests {
 
     #[test]
     fn each_page_counts_only_its_own_overrides() {
-        let ids: Vec<_> = (0..3).map(|_| RepositoryId::new_v7()).collect();
+        let ids: Vec<_> = (0..4).map(|_| RepositoryId::new_v7()).collect();
         let project_id = ProjectId::new_v7();
         let of = |n: usize, keys: Vec<SettingKey>, worktrees| RepositoryOverrides {
             repository_id: ids[n],
@@ -426,6 +425,7 @@ mod tests {
                 of(0, vec![SettingKey::SourceControlDraft], false),
                 of(1, vec![SettingKey::IssuesTracker], true),
                 of(2, Vec::new(), true),
+                of(3, vec![SettingKey::ChatDefaultThreadMode], false),
             ],
         };
         let of = |page: ScopedPage| {
@@ -434,7 +434,10 @@ mod tests {
         };
         assert_eq!(of(ScopedPage::SourceControl), (0, [ids[0]].into()));
         assert_eq!(of(ScopedPage::Issues), (0, [ids[1]].into()));
-        assert_eq!(of(ScopedPage::Worktrees), (1, [ids[1], ids[2]].into()));
+        assert_eq!(
+            of(ScopedPage::Worktrees),
+            (1, [ids[1], ids[2], ids[3]].into())
+        );
         assert_eq!(of(ScopedPage::Permissions), (1, BTreeSet::new()));
     }
 

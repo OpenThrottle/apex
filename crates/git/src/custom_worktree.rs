@@ -20,8 +20,9 @@
 //!   the worktree ([`CommandRunner::run_list`]).
 
 use std::ffi::OsString;
+use std::fs::{File, Metadata};
 use std::io::Read as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -31,6 +32,7 @@ use tokio::io::AsyncReadExt as _;
 use tokio::process::Command;
 use tokio_util::sync::CancellationToken;
 
+use crate::config_object::ConfigObject;
 use crate::git::{Git, GitError};
 use crate::loop_config::{FileList, block, list_hash};
 use crate::worktree::remove_worktree;
@@ -163,7 +165,7 @@ pub fn read_config(checkout: &Path) -> WorktreeConfig {
             "{CONFIG_PATH} points outside the repository's checkout and was ignored"
         ));
     }
-    let text = match read_bounded(&resolved) {
+    let text = match read_text(&resolved) {
         Ok(text) => text,
         Err(why) => return WorktreeConfig::unreadable(format!("{CONFIG_PATH}: {why}")),
     };
@@ -173,7 +175,7 @@ pub fn read_config(checkout: &Path) -> WorktreeConfig {
             return WorktreeConfig::unreadable(format!("{CONFIG_PATH} is not valid JSON: {err}"));
         }
     };
-    let Some(object) = value.as_object() else {
+    let Some(object) = ConfigObject::new(&value, "") else {
         return WorktreeConfig::unreadable(format!("{CONFIG_PATH} must be a JSON object"));
     };
     let mut config = WorktreeConfig::default();
@@ -194,7 +196,7 @@ pub fn read_config(checkout: &Path) -> WorktreeConfig {
     }
     for kind in [ListKind::Setup, ListKind::Teardown] {
         let name = kind.as_str();
-        let list = block(CONFIG_PATH, object.get(name), name)
+        let list = block(CONFIG_PATH, &object, name)
             .map(|list| list.filter(|list| !list.commands.is_empty()));
         if let Err(why) = &list {
             config.warnings.push(why.clone());
@@ -211,36 +213,58 @@ pub fn read_config(checkout: &Path) -> WorktreeConfig {
 /// resolved first: the file must really live inside the checkout, and is read bounded to
 /// [`MAX_CONFIG_BYTES`]. An error names `file`.
 pub(crate) fn read_checkout_file(checkout: &Path, file: &str) -> Result<Option<String>, String> {
+    let read = || {
+        let Some(path) = resolve_in_checkout(checkout, file)? else {
+            return Ok(None);
+        };
+        read_text(&path).map(Some)
+    };
+    read().map_err(|why: String| format!("{file} {why}"))
+}
+
+fn read_text(path: &Path) -> Result<String, String> {
+    let (file, _) = open_bounded(path, MAX_CONFIG_BYTES)?;
+    String::from_utf8(read_open(file, MAX_CONFIG_BYTES)?).map_err(|_| "is not UTF-8".to_owned())
+}
+
+/// Where `<checkout>/<file>` really is once every link is resolved, `None` when there is no such
+/// file. One outside the checkout is an error, which reads on from the file's name.
+pub(crate) fn resolve_in_checkout(checkout: &Path, file: &str) -> Result<Option<PathBuf>, String> {
     let Ok(resolved) = std::fs::canonicalize(checkout.join(file)) else {
         return Ok(None);
     };
-    let root = std::fs::canonicalize(checkout)
-        .map_err(|err| format!("{file}: the checkout cannot be read: {err}"))?;
+    let root = std::fs::canonicalize(checkout).map_err(|err| format!("cannot be read: {err}"))?;
     if !resolved.starts_with(&root) {
-        return Err(format!("{file} points outside the repository's checkout"));
+        return Err("points outside the repository's checkout".to_owned());
     }
-    read_bounded(&resolved)
-        .map(Some)
-        .map_err(|why| format!("{file}: {why}"))
+    Ok(Some(resolved))
 }
 
-fn read_bounded(path: &Path) -> Result<String, String> {
+/// Open the regular file `path`, which must have at most `max` bytes. Errors as
+/// [`resolve_in_checkout`]'s.
+pub(crate) fn open_bounded(path: &Path, max: u64) -> Result<(File, Metadata), String> {
+    // Before opening it: opening a pipe would wait for a writer.
     let metadata = std::fs::metadata(path).map_err(|err| format!("cannot be read: {err}"))?;
     if !metadata.is_file() {
         return Err("is not a regular file".to_owned());
     }
-    if metadata.len() > MAX_CONFIG_BYTES {
-        return Err(format!("is larger than {MAX_CONFIG_BYTES} bytes"));
+    if metadata.len() > max {
+        return Err(format!("is larger than {max} bytes"));
     }
-    let file = std::fs::File::open(path).map_err(|err| format!("cannot be read: {err}"))?;
+    let file = File::open(path).map_err(|err| format!("cannot be read: {err}"))?;
+    Ok((file, metadata))
+}
+
+/// The bytes of a file from [`open_bounded`], which may have grown since.
+pub(crate) fn read_open(file: File, max: u64) -> Result<Vec<u8>, String> {
     let mut bytes = Vec::new();
-    file.take(MAX_CONFIG_BYTES + 1)
+    file.take(max + 1)
         .read_to_end(&mut bytes)
         .map_err(|err| format!("cannot be read: {err}"))?;
-    if bytes.len() as u64 > MAX_CONFIG_BYTES {
-        return Err(format!("is larger than {MAX_CONFIG_BYTES} bytes"));
+    if bytes.len() as u64 > max {
+        return Err(format!("is larger than {max} bytes"));
     }
-    String::from_utf8(bytes).map_err(|_| "is not UTF-8".to_owned())
+    Ok(bytes)
 }
 
 /// What to do about one command of a repository.
@@ -726,7 +750,6 @@ pub async fn remove_with_custom(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
 
     fn config_in(dir: &Path, text: &str) {
         std::fs::create_dir_all(dir.join(".openthrottle")).expect("dir");

@@ -5,9 +5,10 @@ use std::collections::BTreeMap;
 
 use ot_api::domain::{
     AccessDefaults, AgentDefaults, AgentOff, AgentSwitches, AgentsOff, ChatAccess, ChatId,
-    ChatTurn, DefaultAgent, RepositoryAccessDefault, RepositoryAgentDefault, RepositoryAgentsOff,
-    RepositoryId, ResolvedSetting, SettingKey, SettingSource, SettingsScope, UnixMillis,
-    agents_off_in, resolve_setting,
+    ChatTurn, DefaultAgent, ProjectThreadMode, RepositoryAccessDefault, RepositoryAgentDefault,
+    RepositoryAgentsOff, RepositoryId, RepositoryThreadMode, ResolvedSetting, SettingKey,
+    SettingSource, SettingsScope, ThreadMode, ThreadModeDefaults, UnixMillis, agents_off_in,
+    resolve_setting,
 };
 use ot_api::{ProjectOverrides, RepositoryOverrides, SettingsOverrides};
 use serde_json::Value;
@@ -362,6 +363,56 @@ impl Store {
                     defaults.repositories.push(RepositoryAccessDefault {
                         repository_id,
                         access,
+                        from_project: true,
+                    });
+                }
+            }
+        }
+        Ok(defaults)
+    }
+
+    /// The global default thread mode and every repository's own, or that of the project it
+    /// follows. What the repositories' files say is not the store's to read, so `files` is empty.
+    pub async fn thread_mode_defaults(&self) -> Result<ThreadModeDefaults, StoreError> {
+        let key = SettingKey::ChatDefaultThreadMode.as_str();
+        let rows = sqlx::query!(
+            "SELECT scope, value_json FROM settings WHERE key = ?1 ORDER BY scope",
+            key
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        let mut defaults = ThreadModeDefaults::default();
+        let mut projects = Vec::new();
+        for row in rows {
+            let value = parse_value(&row.value_json)?;
+            // A stored `null` is the same as no value.
+            let Some(text) = value.as_str() else {
+                continue;
+            };
+            let mode = ThreadMode::parse(text)
+                .ok_or_else(|| StoreError::corrupt(format!("thread mode {text:?}")))?;
+            match parse_scope(&row.scope)? {
+                SettingsScope::Global => defaults.global = Some(mode),
+                SettingsScope::Project(id) => projects.push((id, mode)),
+                SettingsScope::Repository(repository_id) => {
+                    defaults.repositories.push(RepositoryThreadMode {
+                        repository_id,
+                        mode,
+                        from_project: false,
+                    });
+                }
+            }
+        }
+        for (project_id, mode) in projects {
+            defaults
+                .projects
+                .push(ProjectThreadMode { project_id, mode });
+            for repository_id in self.repositories_following(project_id).await? {
+                let has_own = |r: &RepositoryThreadMode| r.repository_id == repository_id;
+                if !defaults.repositories.iter().any(has_own) {
+                    defaults.repositories.push(RepositoryThreadMode {
+                        repository_id,
+                        mode,
                         from_project: true,
                     });
                 }

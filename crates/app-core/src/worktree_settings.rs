@@ -27,9 +27,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use ot_client::domain::{
     BRANCH_INSTRUCTIONS_MAX, BranchNaming, InactiveDays, Patch, RepositoryId, SettingSource,
-    SettingsScope, Submodules, WorktreeCommandKind, WorktreeCommands, WorktreeLayers,
-    WorktreeOverrides, WorktreeSettingField, WorktreeSettingSources, WorktreeSettingsPatch,
-    normalize_branch_prefix,
+    SettingsScope, Submodules, ThreadMode, ThreadModeDefaults, WorktreeCommandKind,
+    WorktreeCommands, WorktreeLayers, WorktreeOverrides, WorktreeSettingField,
+    WorktreeSettingSources, WorktreeSettingsPatch, normalize_branch_prefix,
 };
 use ot_client::{
     CleanupAction, CleanupPolicy, Cursor, Page, SettingsOverrides, WorktreeCleanupEntry,
@@ -71,13 +71,17 @@ pub enum WorktreeField {
     DryRun,
     /// The global repositories location: not a worktree setting, shown beside the worktree one.
     RepositoriesLocation,
+    /// Where new threads start (`chat.defaultThreadMode`): not a worktree setting, saved on its
+    /// own.
+    ThreadMode,
     /// The browser profile folder (Settings › Browser): its row is built by
     /// `browser_settings`, which owns it.
     BrowserLocation,
 }
 
 impl WorktreeField {
-    /// The worktree setting the row shows; none for the two folders that are not one.
+    /// The worktree setting the row shows; none for the two folders and the default thread mode,
+    /// which are not one.
     pub(crate) const fn setting(self) -> Option<WorktreeSettingField> {
         Some(match self {
             Self::Location => WorktreeSettingField::Location,
@@ -94,7 +98,7 @@ impl WorktreeField {
             Self::InactiveDays => WorktreeSettingField::InactiveDays,
             Self::DeleteMergedBranches => WorktreeSettingField::DeleteMergedBranches,
             Self::DryRun => WorktreeSettingField::DryRun,
-            Self::RepositoriesLocation | Self::BrowserLocation => return None,
+            Self::RepositoriesLocation | Self::ThreadMode | Self::BrowserLocation => return None,
         })
     }
 
@@ -134,6 +138,10 @@ pub enum WorktreeInput {
     /// The repositories-location box was committed. Empty means the default. Global only.
     RepositoriesLocationCommitted {
         text: String,
+    },
+    /// An option id from [`WorktreeChoiceView::options`] (`checkout` or `worktree`).
+    ThreadModeChosen {
+        value: String,
     },
     StartFromRemoteToggled {
         on: bool,
@@ -224,6 +232,8 @@ pub enum Event {
     Loaded {
         state: WorktreeSettingsState,
     },
+    /// Where new threads start, by setting and by each repository's `project.json`.
+    ThreadModesLoaded(ThreadModeDefaults),
     LoadFailed {
         scope: SettingsScope,
         failure: ClientFailure,
@@ -339,6 +349,8 @@ pub enum WorktreeSourceKind {
     Default,
     /// The value of a layer above: a project's, or All repositories'.
     Inherited,
+    /// The repository's committed `.openthrottle/project.json`, where no setting says otherwise.
+    ProjectFile,
     /// Set in the shown scope itself.
     Own,
 }
@@ -351,7 +363,7 @@ pub struct WorktreeFieldInfo {
     pub description: String,
     pub source: WorktreeSourceKind,
     /// Empty for a default value (nothing to call out), else "From All repositories",
-    /// "Changed from the default" or "Set for this repository".
+    /// "From .openthrottle/project.json", "Changed from the default" or "Set for this repository".
     pub source_label: String,
     /// Whether "Reset" is offered: the shown scope stores a value for the field.
     pub can_reset: bool,
@@ -560,6 +572,8 @@ pub struct WorktreeSettingsView {
 
     /// "Creation".
     pub creation_heading: String,
+    /// "New threads start in".
+    pub thread_mode: WorktreeChoiceView,
     pub location: WorktreeTextView,
     /// Where new clones and projects go. Global only, so none while a repository is shown.
     pub repositories_location: Option<WorktreeTextView>,
@@ -647,6 +661,8 @@ pub struct WorktreesSettings {
     opened: bool,
     /// The last good state of each scope seen, for display and the offline cache.
     states: Vec<WorktreeSettingsState>,
+    /// Where new threads start, in every scope; none until read.
+    thread_modes: Option<ThreadModeDefaults>,
     loading: bool,
     catalog: Catalog,
     advanced: BTreeSet<WorktreeGroup>,
@@ -687,6 +703,7 @@ impl WorktreesSettings {
             online: false,
             opened: false,
             states: Vec::new(),
+            thread_modes: None,
             loading: false,
             catalog: Catalog::default(),
             advanced: BTreeSet::new(),
@@ -770,6 +787,10 @@ impl WorktreesSettings {
                 }
                 self.put(state);
                 vec![Effect::Persist]
+            }
+            Event::ThreadModesLoaded(modes) => {
+                self.thread_modes = Some(modes);
+                Vec::new()
             }
             Event::LoadFailed { scope, failure } => self.load_failed(scope, &failure),
             Event::Saved { token, state } => {
@@ -1197,6 +1218,10 @@ impl WorktreesSettings {
             WorktreeInput::RepositoriesLocationCommitted { text } => {
                 self.repositories_location_committed(&text)
             }
+            WorktreeInput::ThreadModeChosen { value } => match ThreadMode::parse(&value) {
+                Some(mode) => self.save_thread_mode(Some(mode)),
+                None => Vec::new(),
+            },
             WorktreeInput::StartFromRemoteToggled { on } => self.toggle(
                 WorktreeField::StartFromRemote,
                 on,
@@ -1391,6 +1416,34 @@ impl WorktreesSettings {
             Some(Ok(id)) => self.choose_scope(SettingsScope::Repository(id)),
             Some(Err(_)) => Vec::new(),
         }
+    }
+
+    /// What the shown scope itself stores for "New threads start in".
+    fn own_thread_mode(&self) -> Option<ThreadMode> {
+        self.thread_modes.as_ref()?.own(self.scope)
+    }
+
+    fn save_thread_mode(&mut self, mode: Option<ThreadMode>) -> Vec<Effect> {
+        if self.thread_modes.is_none() || self.own_thread_mode() == mode {
+            return Vec::new();
+        }
+        self.next_token += 1;
+        self.in_flight += 1;
+        self.error = None;
+        self.field_errors.remove(&WorktreeField::ThreadMode);
+        vec![Effect::SaveDefaultThreadMode {
+            scope: self.scope,
+            mode,
+            token: self.next_token,
+        }]
+    }
+
+    /// The shown scope stores something the page shows.
+    fn stores_something(&self) -> bool {
+        self.own_thread_mode().is_some()
+            || self
+                .current()
+                .is_some_and(|state| state.stored != WorktreeOverrides::default())
     }
 
     /// What the shown scope itself stores for a field.
@@ -1645,6 +1698,9 @@ impl WorktreesSettings {
             }
             return Vec::new();
         }
+        if field == WorktreeField::ThreadMode {
+            return self.save_thread_mode(None);
+        }
         if !is_stored(&state.stored, field) {
             return Vec::new();
         }
@@ -1652,10 +1708,7 @@ impl WorktreesSettings {
     }
 
     fn reset_scope(&mut self) -> Vec<Effect> {
-        if !self
-            .current()
-            .is_some_and(|s| s.stored != WorktreeOverrides::default())
-        {
+        if self.current().is_none() || !self.stores_something() {
             return Vec::new();
         }
         self.next_token += 1;
@@ -1665,6 +1718,7 @@ impl WorktreesSettings {
         self.rejected.clear();
         vec![Effect::ResetWorktreeSettings {
             scope: self.scope,
+            thread_mode: self.own_thread_mode().is_some(),
             token: self.next_token,
         }]
     }
@@ -1859,7 +1913,7 @@ impl WorktreesSettings {
             min_days: 1,
         };
 
-        let stores_something = stored != &WorktreeOverrides::default();
+        let stores_something = loaded && self.stores_something();
         let bar = ScopeBar::new(
             &self.catalog,
             self.scope,
@@ -1895,6 +1949,7 @@ impl WorktreesSettings {
             error: self.error.clone(),
 
             creation_heading: "Creation".to_owned(),
+            thread_mode: self.thread_mode_view(can_change),
             location,
             repositories_location,
             start_from_remote: toggle(
@@ -1969,6 +2024,46 @@ impl WorktreesSettings {
         }
     }
 
+    /// "New threads start in".
+    fn thread_mode_view(&self, can_change: bool) -> WorktreeChoiceView {
+        let field = WorktreeField::ThreadMode;
+        let (mode, layer) = self
+            .thread_modes
+            .clone()
+            .unwrap_or_default()
+            .resolve_at(self.scope);
+        let can_change = can_change && self.thread_modes.is_some();
+        WorktreeChoiceView {
+            info: WorktreeFieldInfo {
+                field,
+                label: "New threads start in".to_owned(),
+                description: "Chosen for you in a new thread, where you can still change it. \
+                              Threads that agents, schedules and loops start are not affected."
+                    .to_owned(),
+                source: source_kind(layer, self.scope),
+                source_label: self.source_label(layer),
+                can_reset: can_change && self.own_thread_mode().is_some(),
+                reset_label: reset_label(self.scope).to_owned(),
+                enabled: can_change,
+                error: self.field_errors.get(&field).cloned(),
+            },
+            options: ThreadMode::ALL
+                .into_iter()
+                .map(|mode| option(mode.as_str(), thread_mode_label(mode)))
+                .collect(),
+            selected: mode.as_str().to_owned(),
+        }
+    }
+
+    /// What a row says of where its value comes from.
+    fn source_label(&self, layer: SettingSource) -> String {
+        if source_kind(layer, self.scope) == WorktreeSourceKind::Own {
+            own_label(self.scope).to_owned()
+        } else {
+            inherited_label(&self.catalog, self.scope, layer)
+        }
+    }
+
     fn info(
         &self,
         state: &WorktreeSettingsState,
@@ -1978,17 +2073,12 @@ impl WorktreesSettings {
         can_change: bool,
     ) -> WorktreeFieldInfo {
         let layer = source_of(&state.sources, field);
-        let source = source_kind(layer, self.scope);
         WorktreeFieldInfo {
             field,
             label: label.to_owned(),
             description: description.to_owned(),
-            source,
-            source_label: if source == WorktreeSourceKind::Own {
-                own_label(self.scope).to_owned()
-            } else {
-                inherited_label(&self.catalog, self.scope, layer)
-            },
+            source: source_kind(layer, self.scope),
+            source_label: self.source_label(layer),
             can_reset: can_change && is_stored(&state.stored, field),
             reset_label: reset_label(self.scope).to_owned(),
             enabled: can_change,
@@ -2284,6 +2374,7 @@ fn default_state(scope: SettingsScope) -> WorktreeSettingsState {
                 repository: None,
                 project: None,
                 global: &WorktreeOverrides::default(),
+                file: ot_client::domain::ProjectWorktreeDefaults::default(),
             },
             &defaults,
         ),
@@ -2291,9 +2382,18 @@ fn default_state(scope: SettingsScope) -> WorktreeSettingsState {
     )
 }
 
+/// Where a new thread starts, as a choice names it.
+pub(crate) const fn thread_mode_label(mode: ThreadMode) -> &'static str {
+    match mode {
+        ThreadMode::Checkout => "The repository's checkout",
+        ThreadMode::Worktree => "A new worktree",
+    }
+}
+
 fn source_kind(source: SettingSource, scope: SettingsScope) -> WorktreeSourceKind {
     match (source, scope) {
         (SettingSource::Default, _) => WorktreeSourceKind::Default,
+        (SettingSource::ProjectFile, _) => WorktreeSourceKind::ProjectFile,
         (SettingSource::Global, SettingsScope::Global)
         | (SettingSource::Project, SettingsScope::Project(_))
         | (SettingSource::Repository, _) => WorktreeSourceKind::Own,
@@ -2318,9 +2418,9 @@ const fn source_of(sources: &WorktreeSettingSources, field: WorktreeField) -> Se
         WorktreeField::DeleteMergedBranches => sources.delete_merged_branches,
         WorktreeField::DryRun => sources.dry_run,
         // Not a worktree setting: its view is built by hand, never through `info`.
-        WorktreeField::RepositoriesLocation | WorktreeField::BrowserLocation => {
-            SettingSource::Default
-        }
+        WorktreeField::RepositoriesLocation
+        | WorktreeField::ThreadMode
+        | WorktreeField::BrowserLocation => SettingSource::Default,
     }
 }
 
@@ -2409,7 +2509,9 @@ pub(crate) fn scope_picker(
 #[cfg(test)]
 mod tests {
     use ot_client::ProjectSummary;
-    use ot_client::domain::{ProjectId, Repository, UnixMillis};
+    use ot_client::domain::{
+        ProjectId, ProjectThreadMode, Repository, RepositoryThreadMode, UnixMillis,
+    };
     use ot_client::{CleanupAction, CleanupPolicy};
 
     use super::*;
@@ -2511,6 +2613,11 @@ mod tests {
             self.event(Event::Input(input));
         }
 
+        fn load_thread_modes(&mut self) {
+            let modes = self.daemon.thread_mode_defaults_now();
+            self.model.update(Event::ThreadModesLoaded(modes));
+        }
+
         /// Perform effects like the driver does, until nothing more is asked.
         fn run(&mut self, effects: Vec<Effect>) {
             let mut queue = std::collections::VecDeque::from(effects);
@@ -2559,7 +2666,32 @@ mod tests {
                             },
                         }
                     }
-                    Effect::ResetWorktreeSettings { scope, token } => {
+                    Effect::SaveDefaultThreadMode { scope, mode, token } => {
+                        let key = ot_client::domain::SettingKey::ChatDefaultThreadMode;
+                        match mode {
+                            Some(mode) => {
+                                let value = serde_json::json!(mode.as_str());
+                                self.daemon.set_setting_now(scope, key, &value)
+                            }
+                            None => self.daemon.clear_setting_now(scope, key),
+                        }
+                        .expect("the setting");
+                        self.load_thread_modes();
+                        Event::Saved {
+                            token,
+                            state: self.daemon.worktree_settings_now(scope).expect("a state"),
+                        }
+                    }
+                    Effect::ResetWorktreeSettings {
+                        scope,
+                        thread_mode,
+                        token,
+                    } => {
+                        if thread_mode {
+                            let key = ot_client::domain::SettingKey::ChatDefaultThreadMode;
+                            self.daemon.clear_setting_now(scope, key).expect("cleared");
+                            self.load_thread_modes();
+                        }
                         match self.daemon.clear_worktree_settings(scope) {
                             Ok(state) => Event::Saved { token, state },
                             Err(failure) => Event::Failed {
@@ -3194,6 +3326,104 @@ mod tests {
             repository_id: None,
         });
         assert_eq!(rig.view().scope_selected_label, "All repositories");
+    }
+
+    #[test]
+    fn where_new_threads_start_comes_from_the_file_until_a_setting_says_otherwise() {
+        let mut rig = Rig::new();
+        let apex = rig.apex;
+        rig.daemon.set_project_config(
+            apex,
+            ot_client::domain::ProjectConfig {
+                default_thread_mode: Some(ThreadMode::Worktree),
+                worktree: ot_client::domain::ProjectWorktreeDefaults {
+                    start_from_remote: None,
+                    submodules: Some(Submodules::Top),
+                },
+                ..Default::default()
+            },
+        );
+        rig.load_thread_modes();
+        let row = |rig: &Rig| {
+            let row = rig.view().thread_mode;
+            (row.selected, row.info.source, row.info.can_reset)
+        };
+        let choose = |value: &str| WorktreeInput::ThreadModeChosen {
+            value: value.to_owned(),
+        };
+        let reset = WorktreeInput::ResetField {
+            field: WorktreeField::ThreadMode,
+        };
+        assert_eq!(
+            row(&rig),
+            ("checkout".to_owned(), WorktreeSourceKind::Default, false)
+        );
+        rig.show(apex);
+        let from_file = (
+            "worktree".to_owned(),
+            WorktreeSourceKind::ProjectFile,
+            false,
+        );
+        assert_eq!(row(&rig), from_file);
+        let submodules = rig.view().submodules;
+        assert_eq!(submodules.selected, "top");
+        assert_eq!(
+            submodules.info.source_label,
+            "From .openthrottle/project.json"
+        );
+
+        rig.input(choose("checkout"));
+        assert_eq!(
+            row(&rig),
+            ("checkout".to_owned(), WorktreeSourceKind::Own, true)
+        );
+        assert!(rig.view().scope_can_reset);
+        rig.input(reset);
+        assert_eq!(row(&rig), from_file);
+
+        // The global setting wins over the file, and "Reset to defaults" clears a repository's.
+        rig.input(choose("worktree"));
+        rig.input(WorktreeInput::ScopeChanged {
+            repository_id: None,
+        });
+        rig.input(choose("checkout"));
+        rig.show(apex);
+        assert_eq!(row(&rig).0, "worktree");
+        rig.input(WorktreeInput::ResetScope);
+        let inherited = ("checkout".to_owned(), WorktreeSourceKind::Inherited, false);
+        assert_eq!(row(&rig), inherited);
+
+        // A project's setting shows as its own there, and names it where it is inherited.
+        let project = rig.model.catalog.project_followed_by(apex).expect("one").id;
+        let scope = SettingsScope::Project(project);
+        let mode = ThreadMode::Worktree;
+        let mut modes = ThreadModeDefaults {
+            global: Some(ThreadMode::Checkout),
+            ..ThreadModeDefaults::default()
+        };
+        rig.model.show_scope(scope);
+        rig.model.update(Event::Loaded {
+            state: default_state(scope),
+        });
+        rig.model.update(Event::ThreadModesLoaded(modes.clone()));
+        assert_eq!(row(&rig), inherited);
+        modes.projects = vec![ProjectThreadMode {
+            project_id: project,
+            mode,
+        }];
+        modes.repositories = vec![RepositoryThreadMode {
+            repository_id: apex,
+            mode,
+            from_project: true,
+        }];
+        rig.model.update(Event::ThreadModesLoaded(modes.clone()));
+        let own = ("worktree".to_owned(), WorktreeSourceKind::Own, true);
+        assert_eq!(row(&rig), own);
+        rig.show(apex);
+        rig.model.update(Event::ThreadModesLoaded(modes));
+        let info = rig.view().thread_mode;
+        assert_eq!(info.selected, "worktree");
+        assert_eq!(info.info.source_label, "From project Apps");
     }
 
     #[test]

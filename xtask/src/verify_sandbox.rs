@@ -79,6 +79,12 @@ pub(crate) struct Sandbox {
     /// The shot after which the fixture repository gets a file git does not know (the `auto-pull`
     /// scenario).
     pub(crate) untracked_file_after: Option<&'static str>,
+    /// What the fixture repository's `.openthrottle/project.json` says once a shot is taken: the
+    /// shot's name and the file (the `shared-actions` scenario).
+    pub(crate) project_config_after: Vec<(&'static str, &'static str)>,
+    /// What the fixture repository's `assets/icon.png` holds once a shot is taken: the shot's name
+    /// and the file's bytes (the `project-icon` scenario).
+    pub(crate) icon_after: Vec<(&'static str, &'static [u8])>,
     /// A second daemon linked as the machine `studio`, with a sign-in.
     studio: Option<Child>,
 }
@@ -97,6 +103,20 @@ impl Sandbox {
     pub(crate) fn script_pull_requests(&self, script: &str) -> anyhow::Result<()> {
         fs::write(self.dir.join(PULL_REQUESTS_SCRIPT), script)
             .context("scripting the fake forge's pull requests")
+    }
+
+    /// Write the fixture repository's `.openthrottle/project.json`, as a pull would.
+    pub(crate) fn write_project_config(&self, text: &str) -> anyhow::Result<()> {
+        let folder = self.dir.join("fixture/repo/.openthrottle");
+        fs::create_dir_all(&folder).context("creating the fixture's .openthrottle")?;
+        fs::write(folder.join("project.json"), text).context("writing the fixture's project.json")
+    }
+
+    /// Write the fixture repository's `assets/icon.png`, as a pull would.
+    pub(crate) fn write_icon(&self, bytes: &[u8]) -> anyhow::Result<()> {
+        let folder = self.dir.join("fixture/repo/assets");
+        fs::create_dir_all(&folder).context("creating the fixture's assets")?;
+        fs::write(folder.join("icon.png"), bytes).context("writing the fixture's icon")
     }
 
     /// Take the daemon away, as when it crashes: the app goes offline.
@@ -245,6 +265,8 @@ pub(crate) fn start(binaries: &Binaries, fresh: bool, queued: bool) -> anyhow::R
             access_after: Vec::new(),
             fill_worktree_after: None,
             untracked_file_after: None,
+            project_config_after: Vec::new(),
+            icon_after: Vec::new(),
             studio: None,
         }),
         Err(err) => {

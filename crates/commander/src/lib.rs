@@ -79,6 +79,8 @@ pub struct Command {
     pub id: CommandId,
     pub title: String,
     pub keywords: Vec<String>,
+    /// Said under the title, such as whose action it is. Not matched.
+    pub note: Option<String>,
     pub section: Section,
     pub shortcut: Option<Shortcut>,
     /// `Err(reason)` means the command is listed but cannot run.
@@ -343,7 +345,7 @@ fn command_row(command: &Command, title_spans: Vec<Span>) -> Row {
         key: format!("cmd:{}", command.id.0),
         target: RowTarget::Command(command.id.clone()),
         title: command.title.clone(),
-        subtitle: None,
+        subtitle: command.note.clone(),
         status: None,
         shortcut: command.shortcut.clone(),
         title_spans,
@@ -562,6 +564,7 @@ mod tests {
             id: CommandId(id.into()),
             title: title.into(),
             keywords: keywords.iter().map(|k| (*k).into()).collect(),
+            note: None,
             section,
             shortcut: None,
             enabled: Ok(()),

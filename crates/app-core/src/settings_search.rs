@@ -437,6 +437,12 @@ const INDEX: &[Indexed] = &[
     row(
         P::Worktrees,
         "Creation",
+        "New threads start in",
+        "The repository's checkout or a new worktree.",
+    ),
+    row(
+        P::Worktrees,
+        "Creation",
         "Start from remote",
         "Fetch first, then branch from the base branch's remote copy.",
     ),

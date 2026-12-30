@@ -33,7 +33,10 @@ pub fn WorktreePicker(
     }
     let shown = summary.unwrap_or_else(|| picker.summary.clone());
     let tip = if picker.can_edit {
-        "Repositories the new worktree is made of".to_owned()
+        picker
+            .note
+            .clone()
+            .unwrap_or_else(|| "Repositories the new worktree is made of".to_owned())
     } else {
         picker.disabled_reason.clone().unwrap_or_default()
     };
@@ -50,6 +53,15 @@ pub fn WorktreePicker(
                 Icon { d: ICON_BRANCH }
                 span { class: "targets-title", "{shown}" }
             }
+            if let Some(label) = &picker.clear_label {
+                button {
+                    r#type: "button",
+                    class: "link",
+                    "data-row": "use-checkout",
+                    onclick: move |_| send(Intent::UseCheckout),
+                    "{label}"
+                }
+            }
             if open() && picker.can_edit {
                 div { class: "menu-backdrop", onclick: move |_| open.set(false) }
                 div {
@@ -64,6 +76,9 @@ pub fn WorktreePicker(
                     },
                     h3 { class: "h2", "Worktree" }
                     div { class: "caption", "The first repository is where the agent starts." }
+                    if let Some(note) = &picker.note {
+                        div { class: "caption", "{note}" }
+                    }
                     div { class: "target-groups",
                         for option in picker.options.iter().cloned() {
                             {

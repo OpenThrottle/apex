@@ -231,6 +231,13 @@ pub enum Conflict {
     /// Another action of the repository already uses this shortcut.
     #[error("the shortcut {shortcut} is already used by the action {action:?}")]
     ActionShortcutTaken { shortcut: String, action: String },
+    /// A shared action cannot be changed, deleted or moved: the repository's file says what it is.
+    #[error("this action is shared by the repository: change it in .openthrottle/project.json")]
+    ActionIsShared,
+    /// A shared action runs only as the user approved it. `changed`: it was approved, and is no
+    /// longer what was approved.
+    #[error("{}", not_approved_message(name, *changed))]
+    SharedActionNotApproved { name: String, changed: bool },
     /// The project holds as many folders as it may.
     #[error("a project may have at most {max} folders; remove one first")]
     ProjectFolderCapReached { max: u32 },
@@ -301,6 +308,14 @@ fn checkout_message(name: &str, path: Option<&str>, problem: &CheckoutProblem) -
     }
 }
 
+fn not_approved_message(name: &str, changed: bool) -> String {
+    if changed {
+        format!("the shared action {name:?} changed since you approved it: approve it again")
+    } else {
+        format!("the shared action {name:?} is not approved yet")
+    }
+}
+
 /// "remote created at <url>, origin added, push failed: <reason>".
 fn publish_message(
     finished: &[PublishStep],
@@ -354,7 +369,9 @@ impl Conflict {
             Self::CheckoutUnusable { .. } => codes::CHECKOUT_UNUSABLE,
             Self::ActionCapReached { .. }
             | Self::ActionNameTaken { .. }
-            | Self::ActionShortcutTaken { .. } => codes::ACTION_REFUSED,
+            | Self::ActionShortcutTaken { .. }
+            | Self::ActionIsShared
+            | Self::SharedActionNotApproved { .. } => codes::ACTION_REFUSED,
             Self::ProjectFolderCapReached { .. } | Self::ProjectRepositoryCapReached { .. } => {
                 codes::PROJECT_CAP_REACHED
             }

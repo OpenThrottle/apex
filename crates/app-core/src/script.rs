@@ -40,7 +40,12 @@
 //! is Return) and `panel:<px>` sets the terminal panel's height; `termtype:<text>` types into the
 //! focused terminal's own field, as a phone's keyboard does, `termtoggle` presses the Terminal
 //! button and `termclose` the focused tab's cross; `newaction:<name>=<command>` saves a project
-//! action in the repository on show and `runaction:<n>` presses Run on the nth of the thread's; `query:<text>` searches; `sched`
+//! action in the repository on show and `runaction:<n>` presses Run on the nth of the thread's;
+//! `newactionoptions:<name>=<command>` saves one with every settle and preview option on and
+//! `newpreviewaction:<name>=<url> <command>` one that opens its preview URL,
+//! `editaction:<n>` opens the nth own action's form; `sharedapprove` presses Approve and run,
+//! `sharedhide:<n>` the nth shared action's Hide or Show, `sharedshortcut:<name>=<chord>` saves its
+//! shortcut and `actionkey:<letter>` presses ⌥⌘ and that letter on the page (plan 01a2bf50); `query:<text>` searches; `sched`
 //! opens the first schedule and `schedit` its editor; `startrun` starts a run of the open plan
 //! and waits for its run screen (`profile-app` sets that plan's driver to `stub` first);
 //! `feedbacktitle:<text>`, `feedbackbody:<text>`, `feedbacksubmit` (waits for the answer) and
@@ -231,7 +236,7 @@
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
-use crate::actions::ActionsInput;
+use crate::actions::{ActionsInput, ProjectConfigInput};
 use crate::app::{AppView, Intent, OpenTabView, ScreenView, Tab, TabTarget, WindowTabInput};
 use crate::chat_changes::{ChangesInput, DiffLineKindView, ReviewSelectedView};
 use crate::chat_list::ChatListView;
@@ -249,8 +254,8 @@ use crate::stepper::StepDirection;
 use crate::task_changes::{TaskChangesInput, TaskChangesView};
 use crate::task_panel::TaskTab;
 use crate::thread_settings::ThreadSettingsInput;
-use crate::worktree_settings::{WorktreeGroup, WorktreeInput};
-use ot_client::domain::{BranchNaming, ContextKind};
+use crate::worktree_settings::{WorktreeField, WorktreeGroup, WorktreeInput};
+use ot_client::domain::{BranchNaming, ContextKind, ThreadMode};
 
 /// The Threads list's rows, for the row gestures.
 const THREAD_ROW: &str = ".chat-row";
@@ -438,6 +443,9 @@ pub enum Gesture {
     PressFindKey,
     /// `[` (previous) or `]` (next) typed with the keyboard on the page: the Commits tab's keys.
     CommitKey { next: bool },
+    /// ⌥⌘ and a letter (Ctrl+Alt off macOS) on the page: a project action's shortcut
+    /// (`actionkey:<letter>`).
+    ActionKey { letter: char },
     /// ⇧Return in the element (a field): step to the previous match.
     ShiftEnter,
     /// Scroll the element to the top of its scrolling box (`reveal:<selector>`), for a shot of
@@ -687,6 +695,11 @@ enum Step {
     },
     /// Open the project named by this prefix (the first listed when empty) from the Projects list.
     CtxProject(String),
+    /// Open the editor of the project on screen.
+    EditProject,
+    /// Give the open project editor this PNG file, or take its upload away (`None`).
+    ProjectPicture(Option<std::path::PathBuf>),
+    SaveProject,
     /// Show the Context tab of the project on screen.
     CtxTab,
     /// Open the add sheet for a new item of this kind.
@@ -775,6 +788,19 @@ enum Step {
     NewAction {
         name: String,
         command: String,
+        /// With every settle and preview option on.
+        options: bool,
+    },
+    /// The same, with a preview URL that opens by itself.
+    NewPreviewAction {
+        name: String,
+        url: String,
+        command: String,
+    },
+    /// A shortcut saved for a shared action of the repository on show.
+    SharedShortcut {
+        name: String,
+        chord: String,
     },
     Permissions,
     PermissionScope(usize),
@@ -785,6 +811,10 @@ enum Step {
     Worktrees(WorktreeInput),
     /// Settings › Source control: an input at the shown scope.
     SourceControl(SourceControlInput),
+    /// The nth repository in the scope bar of Settings › Worktrees.
+    WorktreeScope(usize),
+    /// "New threads start in" on that page: a mode, or none for its Reset.
+    DefaultThreadMode(Option<ThreadMode>),
     TaskNext,
     NewTerminal,
     NextTerminal,
@@ -1725,14 +1755,59 @@ fn expand(raw: &str, shot_dir: &std::path::Path) -> Result<Vec<(String, Step)>, 
             1,
             Gesture::Click,
         )),
-        "newaction" => match arg.split_once('=') {
+        "newaction" | "newactionoptions" => match arg.split_once('=') {
             Some((name, command)) if !name.is_empty() && !command.is_empty() => {
                 one(Step::NewAction {
                     name: name.to_owned(),
                     command: command.to_owned(),
+                    options: verb == "newactionoptions",
                 })
             }
             _ => Err(format!("`{raw}`: newaction is <name>=<command>")),
+        },
+        "newpreviewaction" => match arg
+            .split_once('=')
+            .and_then(|(name, rest)| Some((name, rest.split_once(' ')?)))
+        {
+            Some((name, (url, command))) if !name.is_empty() && !command.is_empty() => {
+                one(Step::NewPreviewAction {
+                    name: name.to_owned(),
+                    url: url.to_owned(),
+                    command: command.to_owned(),
+                })
+            }
+            _ => Err(format!(
+                "`{raw}`: newpreviewaction is <name>=<url> <command>"
+            )),
+        },
+        "editaction" | "sharedhide" => match arg.parse::<usize>() {
+            Ok(n) if n > 0 => {
+                let selector = if verb == "editaction" {
+                    "section[aria-label='Actions'] .row-open"
+                } else {
+                    ".shared-hide"
+                };
+                one(Step::Gesture(selector.to_owned(), n, Gesture::Click))
+            }
+            _ => Err(format!("`{raw}`: give a number from 1")),
+        },
+        "sharedapprove" => one(Step::Gesture(
+            ".shared-approve".to_owned(),
+            1,
+            Gesture::Click,
+        )),
+        "sharedshortcut" => match arg.split_once('=') {
+            Some((name, chord)) if !name.is_empty() => one(Step::SharedShortcut {
+                name: name.to_owned(),
+                chord: chord.to_owned(),
+            }),
+            _ => Err(format!("`{raw}`: use sharedshortcut:<name>=<chord>")),
+        },
+        "actionkey" => match arg.chars().next() {
+            Some(letter) if arg.len() == 1 && letter.is_ascii_lowercase() => {
+                one(Step::Gesture("body".to_owned(), 1, Gesture::ActionKey { letter }))
+            }
+            _ => Err(format!("`{raw}`: actionkey takes one lower-case letter")),
         },
         "runaction" => match arg.parse::<usize>() {
             Ok(n) if n > 0 => one(Step::Gesture(
@@ -2083,6 +2158,20 @@ fn expand(raw: &str, shot_dir: &std::path::Path) -> Result<Vec<(String, Step)>, 
         })),
         "defaulteffort" => one(Step::DefaultAgent(
             ThreadSettingsInput::DefaultEffortChosen { id: arg.to_owned() },
+        )),
+        "worktreescope" => match arg.parse::<usize>() {
+            Ok(n) if n > 0 => one(Step::WorktreeScope(n)),
+            _ => Err(format!("`{raw}`: pick a repository by its number, from 1")),
+        },
+        "defaultthreadmode" => match (arg, ThreadMode::parse(arg)) {
+            ("reset", _) => one(Step::DefaultThreadMode(None)),
+            (_, Some(mode)) => one(Step::DefaultThreadMode(Some(mode))),
+            _ => Err(format!("`{raw}`: use checkout, worktree or reset")),
+        },
+        "usecheckout" => one(Step::Gesture(
+            "[data-row=use-checkout]".to_owned(),
+            1,
+            Gesture::Click,
         )),
         "defaultaccess" if !arg.is_empty() => one(Step::DefaultAccess(arg.to_owned())),
         "permissionrow" => match arg.parse::<usize>() {
@@ -2801,6 +2890,12 @@ fn expand(raw: &str, shot_dir: &std::path::Path) -> Result<Vec<(String, Step)>, 
             (raw.to_owned(), Step::CtxProject(arg.to_owned())),
             ("ctxopen (context tab)".to_owned(), Step::CtxTab),
         ]),
+        "openproject" => one(Step::CtxProject(arg.to_owned())),
+        "editproject" => one(Step::EditProject),
+        "projectpicture" if !arg.is_empty() => one(Step::ProjectPicture(
+            (arg != "remove").then(|| arg.into()),
+        )),
+        "saveproject" => one(Step::SaveProject),
         "ctxadd" => one(Step::CtxAdd(match arg {
             "spec" => ContextKind::Spec,
             "design" => ContextKind::Design,
@@ -4756,6 +4851,39 @@ impl Step {
                     None => Act::NotYet(format!("no project named `{prefix}…` in the list")),
                 }
             }
+            Self::EditProject => match &view.screen {
+                ScreenView::ProjectDetail { view: project } => Act::Send(
+                    vec![Intent::OpenProjectEditor {
+                        project_id: Some(project.project_id.clone()),
+                        seed: 0,
+                    }],
+                    None,
+                ),
+                _ => not_yet("no project on screen"),
+            },
+            Self::ProjectPicture(file) => match (&view.screen, file) {
+                (ScreenView::ProjectEditor { .. }, None) => {
+                    Act::Send(vec![Intent::RemoveProjectAvatar], None)
+                }
+                (ScreenView::ProjectEditor { .. }, Some(file)) => match std::fs::read(file) {
+                    Ok(bytes) => Act::Send(
+                        vec![Intent::SetProjectAvatar {
+                            mime: "image/png".to_owned(),
+                            bytes,
+                        }],
+                        None,
+                    ),
+                    Err(err) => Act::NotYet(format!("cannot read {}: {err}", file.display())),
+                },
+                _ => not_yet("the project editor is not on screen"),
+            },
+            Self::SaveProject => match &view.screen {
+                ScreenView::ProjectEditor { view: editor } if editor.can_save => {
+                    Act::Send(vec![Intent::SaveProject], None)
+                }
+                ScreenView::ProjectEditor { .. } => not_yet("the project cannot be saved yet"),
+                _ => not_yet("the project editor is not on screen"),
+            },
             Self::CtxTab => match &view.screen {
                 ScreenView::ProjectDetail { view: project } => {
                     if project.tab == ProjectTab::Context && project.context.is_some() {
@@ -5089,7 +5217,34 @@ impl Step {
                 ),
                 _ => not_yet("a repository's page is not on screen"),
             },
-            Self::NewAction { name, command } => match &view.screen {
+            Self::SharedShortcut { name, chord } => match &view.screen {
+                ScreenView::RepositoryDetail { view }
+                    if view.project_config.rows.iter().any(|r| r.name == *name) =>
+                {
+                    Act::Send(
+                        [
+                            ProjectConfigInput::SetShortcut {
+                                name: name.clone(),
+                                text: chord.clone(),
+                            },
+                            ProjectConfigInput::SaveShortcut { name: name.clone() },
+                        ]
+                        .into_iter()
+                        .map(|input| Intent::ProjectConfig {
+                            repository_id: view.repository_id.clone(),
+                            input,
+                        })
+                        .collect(),
+                        None,
+                    )
+                }
+                _ => not_yet("no shared action of that name is on screen"),
+            },
+            Self::NewAction {
+                name,
+                command,
+                options,
+            } => match &view.screen {
                 ScreenView::RepositoryDetail { view } if view.actions.can_add => Act::Send(
                     [
                         ActionsInput::New,
@@ -5097,14 +5252,47 @@ impl Step {
                         ActionsInput::SetCommand {
                             text: command.clone(),
                         },
-                        ActionsInput::Save,
                     ]
                     .into_iter()
+                    .chain(
+                        [
+                            ActionsInput::SetRunOnSettle { on: true },
+                            ActionsInput::SetStopOnSettle { on: true },
+                            ActionsInput::SetPreviewUrl {
+                                text: "http://localhost:3000".to_owned(),
+                            },
+                            ActionsInput::SetOpenPreview { on: true },
+                        ]
+                        .into_iter()
+                        .filter(|_| *options),
+                    )
+                    .chain([ActionsInput::Save])
                     .map(|input| Intent::Actions {
                         repository_id: view.repository_id.clone(),
                         input,
                     })
                     .collect(),
+                    None,
+                ),
+                _ => not_yet("a repository's page that takes a new action is not on screen"),
+            },
+            Self::NewPreviewAction { name, url, command } => match &view.screen {
+                ScreenView::RepositoryDetail { view } if view.actions.can_add => Act::Send(
+                    [
+                        ActionsInput::New,
+                        ActionsInput::SetName { text: name.clone() },
+                        ActionsInput::SetCommand {
+                            text: command.clone(),
+                        },
+                        ActionsInput::SetPreviewUrl { text: url.clone() },
+                        ActionsInput::SetOpenPreview { on: true },
+                        ActionsInput::Save,
+                    ]
+                    .map(|input| Intent::Actions {
+                        repository_id: view.repository_id.clone(),
+                        input,
+                    })
+                    .to_vec(),
                     None,
                 ),
                 _ => not_yet("a repository's page that takes a new action is not on screen"),
@@ -5137,6 +5325,46 @@ impl Step {
                     ),
                     None => not_yet("no such repository in the scope bar"),
                 }
+            }
+            Self::WorktreeScope(n) => {
+                let ScreenView::Settings { view } = &view.screen else {
+                    return not_yet("Settings is not on screen");
+                };
+                let repository = view
+                    .worktrees
+                    .scope_groups
+                    .iter()
+                    .flat_map(|group| &group.options)
+                    .filter_map(|option| option.repository_id.clone())
+                    .nth(n - 1);
+                match repository {
+                    Some(id) => Act::Send(
+                        vec![Intent::Worktrees {
+                            input: WorktreeInput::ScopeChanged {
+                                repository_id: Some(id),
+                            },
+                        }],
+                        None,
+                    ),
+                    None => not_yet("no such repository in the scope bar"),
+                }
+            }
+            Self::DefaultThreadMode(mode) => {
+                let ScreenView::Settings { view } = &view.screen else {
+                    return not_yet("Settings is not on screen");
+                };
+                if !view.worktrees.thread_mode.info.enabled {
+                    return not_yet("where new threads start is not loaded");
+                }
+                let input = match mode {
+                    Some(mode) => WorktreeInput::ThreadModeChosen {
+                        value: mode.as_str().to_owned(),
+                    },
+                    None => WorktreeInput::ResetField {
+                        field: WorktreeField::ThreadMode,
+                    },
+                };
+                Act::Send(vec![Intent::Worktrees { input }], None)
             }
             Self::DefaultAccess(id) => {
                 let ScreenView::Settings { view } = &view.screen else {
@@ -6991,7 +7219,8 @@ mod tests {
                 ),
                 &Step::NewAction {
                     name: "Greet".to_owned(),
-                    command: "echo a=b".to_owned()
+                    command: "echo a=b".to_owned(),
+                    options: false,
                 },
                 &Step::OpenRepository("fixture".to_owned()),
             ]
@@ -7284,6 +7513,25 @@ mod tests {
             empty_label: String::new(),
             rows,
         }
+    }
+
+    #[test]
+    fn the_project_editor_steps_parse_into_steps() {
+        let script = Script::parse(
+            "openproject:Veri,editproject,projectpicture:/tmp/a.png,projectpicture:remove,saveproject",
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(
+            steps_of(&script),
+            [
+                &Step::CtxProject("Veri".to_owned()),
+                &Step::EditProject,
+                &Step::ProjectPicture(Some("/tmp/a.png".into())),
+                &Step::ProjectPicture(None),
+                &Step::SaveProject,
+            ]
+        );
+        assert!(Script::parse("projectpicture").is_err());
     }
 
     #[test]

@@ -473,6 +473,7 @@ pub fn RepositoryDetailScreen(view: RepositoryDetailView) -> Element {
                         RepositoryTab::AgentSetup => rsx! {
                             crate::mcp::McpRepositoryBlock { view: view.mcp.clone() }
                             crate::actions_editor::ActionsBlock { view: view.actions.clone() }
+                            crate::shared_actions::SharedActionsBlock { view: view.project_config.clone() }
                             crate::loop_validation::LoopValidationBlock { view: view.loop_validation.clone() }
                             crate::repository_browser::BrowserSitesBlock { view: view.browser_sites.clone() }
                             if let Some(hosts) = &view.hosts {

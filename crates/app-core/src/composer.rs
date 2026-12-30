@@ -10,7 +10,8 @@ use ot_client::domain::{
     AccessDefaultSource, AccessDefaults, AgentCommand, AgentDefaults, AgentStatus, AgentsOff,
     Attachment, BrowserProfileId, Chat, ChatAccess, ChatId, ChatSubject, ChatTurnId, Checkout,
     CheckoutId, CheckoutKind, DriverCapabilities, MAX_TURN_ATTACHMENTS, PlanId, ProjectActionId,
-    Repository, RepositoryAgentDefault, RepositoryId, RepositoryPullRequest, WorktreeRepository,
+    Repository, RepositoryAgentDefault, RepositoryId, RepositoryPullRequest, SettingSource,
+    ThreadModeDefaults, WorktreeRepository,
 };
 use ot_client::{
     BrowserProfile, BrowserStatus, ComposerDraft, ComposerDraftItem, ComposerDraftTarget,
@@ -70,6 +71,7 @@ mod side_chat;
 mod skill_text;
 mod stash;
 mod suggest;
+mod thread_mode;
 
 pub use mentions::{LinkedThreads, MentionSection, MentionThread};
 use mentions::{Mention, MentionEntry, MentionSources};
@@ -105,6 +107,9 @@ pub enum Event {
     AgentDefaultsLoaded(AgentDefaults),
     /// The agents that are switched off, and where (`chat.agentsOff`).
     AgentsOffLoaded(AgentsOff),
+    /// Where new threads start, by setting and by each repository's `project.json`
+    /// (`chat.threadModeDefaults`).
+    ThreadModesLoaded(ThreadModeDefaults),
     SetupLoaded {
         capabilities: Vec<DriverCapabilities>,
         checkouts: Vec<Checkout>,
@@ -200,8 +205,8 @@ pub enum Event {
         query: String,
         result: Result<Vec<RepositoryPullRequest>, ClientFailure>,
     },
-    /// The new chat is (`Some`) or is no longer (`None`) set to start in a fresh worktree of this
-    /// repository: its `@` menu then searches the repository's primary checkout.
+    /// The user set the new chat to start in a fresh worktree of this repository, or (`None`) in
+    /// the folders of the target picker, whatever the default thread mode says.
     NewWorktreeChanged(Option<RepositoryId>),
     /// Add the repository to the new chat's worktree, or take it out (OT plan a2a61f62). The
     /// first one chosen is the primary: the thread's working directory; the rest are added to
@@ -442,6 +447,7 @@ pub enum Event {
         target: ComposerDraftTarget,
         text: String,
         items: Vec<ComposerDraftItem>,
+        worktree: Option<Vec<RepositoryId>>,
     },
     /// Linking a pasted issue failed (`Some`, shown as the composer's error) or went through
     /// (`None`, which clears an earlier one).
@@ -1026,6 +1032,12 @@ pub struct WorktreePickerView {
     /// Everything that can be chosen: the project's repositories first, then the rest by name.
     /// Repositories whose checkout is missing are left out.
     pub options: Vec<WorktreeRepositoryView>,
+    /// Which default chose the worktree, "Default from .openthrottle/project.json"; none once the
+    /// user has.
+    pub note: Option<String>,
+    /// "Use the checkout": one press back to the folders of the target picker
+    /// (`Intent::UseCheckout`). None while no worktree is set, or it cannot change.
+    pub clear_label: Option<String>,
 }
 
 impl Default for WorktreePickerView {
@@ -1037,6 +1049,8 @@ impl Default for WorktreePickerView {
             summary: "No worktree".to_owned(),
             selected: Vec::new(),
             options: Vec::new(),
+            note: None,
+            clear_label: None,
         }
     }
 }
@@ -1250,6 +1264,13 @@ pub struct ComposerScreen {
     /// The repositories a new chat will start a fresh worktree of, if it is set to (OT plan
     /// a2a61f62): the first is the primary, the rest are added to its branch.
     worktree_repositories: Vec<RepositoryId>,
+    /// What the user chose in the worktree picker for each thread not started yet, empty for the
+    /// checkout. Saved with its draft; without one, [`Self::default_worktree`] decides.
+    worktree_picks: HashMap<NewSlot, Vec<RepositoryId>>,
+    /// What chose `worktree_repositories`; `None` when the user did, or nothing is chosen.
+    worktree_from: Option<SettingSource>,
+    /// The default thread modes, as `chat.threadModeDefaults` last said.
+    thread_modes: ThreadModeDefaults,
     /// The `@` menu, anchored at the `@` of the word at the caret (and kept closed on a word the
     /// user dismissed).
     mention: PopoverSlot<MentionEntry, Mention>,
@@ -1477,6 +1498,9 @@ impl ComposerScreen {
             draft_revision: 0,
             caret: None,
             worktree_repositories: Vec::new(),
+            worktree_picks: HashMap::new(),
+            worktree_from: None,
+            thread_modes: ThreadModeDefaults::default(),
             mention: PopoverSlot::default(),
             mention_sources: MentionSources::default(),
             mention_token: 0,
@@ -1956,6 +1980,7 @@ impl ComposerScreen {
         let (from, targets) = self.default_targets();
         self.targets = targets;
         self.targets_default = Some(from);
+        self.sync_worktree();
         self.sync_agent();
         self.sync_access();
     }
@@ -2296,6 +2321,16 @@ impl ComposerScreen {
     pub(crate) fn seed_repository(&mut self, repository: Option<RepositoryId>) {
         if self.seeded_repository != repository {
             self.seeded_repository = repository;
+            // "New thread" on a repository's page is about that repository, not the one a
+            // worktree was picked of before.
+            if let Some(repository) = repository
+                && self.targets_default.is_some()
+                && self
+                    .worktree_pick()
+                    .is_some_and(|pick| !pick.is_empty() && !pick.contains(&repository))
+            {
+                self.set_worktree_pick(None);
+            }
             self.resolve_default_targets();
         }
     }
@@ -2318,7 +2353,10 @@ impl ComposerScreen {
             return Vec::new();
         }
         if self.start_repository() != Some(repository) {
-            self.worktree_repositories.clear();
+            // Choosing the checkout still holds; a worktree of another repository does not.
+            if self.worktree_pick().is_some_and(|pick| !pick.is_empty()) {
+                self.set_worktree_pick(None);
+            }
             self.targets_default = Some(TargetDefault::None);
         }
         self.seeded_repository = Some(repository);
@@ -2345,6 +2383,7 @@ impl ComposerScreen {
 
     pub fn update(&mut self, event: Event) -> Vec<Effect> {
         let mut effects = self.apply(event);
+        self.sync_worktree();
         self.sync_agent();
         self.sync_access();
         effects.extend(self.sync_slash());
@@ -2592,7 +2631,9 @@ impl ComposerScreen {
             } => self.attach_pasted_text(text, (selection_start, selection_end)),
             Event::PasteUndone => self.undo_pasted_text(),
             Event::NewWorktreeChanged(repository) => {
-                self.worktree_repositories = repository.into_iter().collect();
+                if self.chat_id.is_none() && self.online {
+                    self.set_worktree_pick(Some(repository.into_iter().collect()));
+                }
                 Vec::new()
             }
             Event::WorktreeRepositoryToggled(repository) => {
@@ -2607,7 +2648,10 @@ impl ComposerScreen {
                     self.worktree_repositories.remove(at);
                 } else if !self.worktree_unavailable(repository) {
                     self.worktree_repositories.push(repository);
+                } else {
+                    return Vec::new();
                 }
+                self.worktree_picked();
                 Vec::new()
             }
             Event::WorktreeRepositoryMadeFirst(repository) => {
@@ -2619,6 +2663,7 @@ impl ComposerScreen {
                 {
                     let chosen = self.worktree_repositories.remove(at);
                     self.worktree_repositories.insert(0, chosen);
+                    self.worktree_picked();
                 }
                 Vec::new()
             }
@@ -2748,6 +2793,10 @@ impl ComposerScreen {
                 self.agents_off = off;
                 // A default agent that is off here gives way to the device's choice.
                 self.sync_agent();
+                Vec::new()
+            }
+            Event::ThreadModesLoaded(modes) => {
+                self.thread_modes = modes;
                 Vec::new()
             }
             Event::SetupFailed { failure } => {
@@ -3261,6 +3310,7 @@ impl ComposerScreen {
                     self.new_drafts.remove(&slot);
                     self.new_access.remove(&slot);
                     self.new_agent.remove(&slot);
+                    self.worktree_picks.remove(&slot);
                     self.drafts.remove(&chat.id);
                     self.attachments.clear();
                     self.new_attachments.remove(&slot);
@@ -3473,8 +3523,14 @@ impl ComposerScreen {
                 target,
                 text,
                 items,
+                worktree,
             } => {
-                self.draft_sync.failed(target, DraftContent { text, items });
+                let content = DraftContent {
+                    text,
+                    items,
+                    worktree,
+                };
+                self.draft_sync.failed(target, content);
                 Vec::new()
             }
             Event::IssueLinkFailed { message } => {
@@ -4571,6 +4627,8 @@ impl ComposerScreen {
                 ),
                 selected,
                 options,
+                note: None,
+                clear_label: None,
             };
         }
         let selected: Vec<WorktreeRepositoryView> = self
@@ -4588,6 +4646,9 @@ impl ComposerScreen {
             can_edit: self.online && self.sending.is_none(),
             disabled_reason: (!self.online).then(|| OFFLINE_REASON.to_owned()),
             summary,
+            note: self.worktree_note(),
+            clear_label: (!selected.is_empty() && self.online && self.sending.is_none())
+                .then(|| "Use the checkout".to_owned()),
             selected,
             options,
         }
@@ -4642,7 +4703,9 @@ impl ComposerScreen {
             slot: self.new_slot(),
             text: std::mem::take(&mut self.draft),
             attachments,
+            worktree: self.worktree_pick().cloned(),
         };
+        self.set_worktree_pick(None);
         self.caret = None;
         self.attachment_error = None;
         self.error = None;
@@ -4661,9 +4724,16 @@ impl ComposerScreen {
             slot,
             text,
             attachments,
+            worktree,
         } = discarded;
         let open = self.chat_id == chat_id && (chat_id.is_some() || self.new_slot() == slot);
         let mut restored = false;
+        if chat_id.is_none()
+            && let Some(pick) = worktree
+        {
+            self.worktree_picks.entry(slot).or_insert(pick);
+            self.sync_worktree();
+        }
         if open {
             if self.draft.is_empty() && !text.is_empty() {
                 self.draft = text;
@@ -4721,6 +4791,8 @@ pub(crate) struct DiscardedDraft {
     slot: NewSlot,
     text: String,
     attachments: Vec<DraftAttachment>,
+    /// The new thread's worktree choice.
+    worktree: Option<Vec<RepositoryId>>,
 }
 
 #[cfg(test)]
@@ -7397,6 +7469,7 @@ mod tests {
                 action,
                 "Git status",
                 "git status --short",
+                false,
             )],
         );
         let view = screen.view(false);

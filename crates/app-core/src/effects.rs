@@ -165,6 +165,20 @@ pub(crate) async fn upload_attachment<C: AppClient>(
     }));
 }
 
+/// Read where new threads start, for the composer and Settings › Worktrees.
+async fn load_thread_modes<C: AppClient>(client: &C, out: &Out) {
+    match client.chat_thread_mode_defaults().await {
+        Ok(modes) => {
+            out.send(Event::Settings(settings::Event::Worktrees(
+                worktrees::Event::ThreadModesLoaded(modes.clone()),
+            )));
+            out.send(Event::Composer(composer::Event::ThreadModesLoaded(modes)));
+        }
+        // Both keep the last ones.
+        Err(failure) => out.failed(&failure),
+    }
+}
+
 /// The chunked upload; `None` once cancelled. What was sent of an upload that does not finish is
 /// dropped.
 async fn upload_chunks<C: AppClient>(
@@ -1757,7 +1771,10 @@ pub(crate) async fn perform<C: AppClient>(
         .await,
         Effect::SshLogin { target } => match client.ssh_login(target.clone()).await {
             // The sign-in is a terminal the daemon announced: show it like any other.
-            Ok(summary) => out.send(Event::Terminal(crate::terminal::Event::Ran(Ok(summary)))),
+            Ok(summary) => out.send(Event::Terminal(crate::terminal::Event::Ran {
+                chat_id: None,
+                outcome: Ok(summary),
+            })),
             Err(failure) => {
                 out.failed(&failure);
                 out.send(Event::Settings(settings::Event::SshLoginFailed {
@@ -2895,10 +2912,11 @@ pub(crate) async fn perform<C: AppClient>(
         })
         .await,
         Effect::LoadNewThreadDefaults => Box::pin(async {
-            let (access, agents, ()) = tokio::join!(
+            let (access, agents, (), ()) = tokio::join!(
                 client.chat_access_defaults(),
                 client.chat_agent_defaults(),
-                agent_switches::load_off(client, out)
+                agent_switches::load_off(client, out),
+                load_thread_modes(client, out)
             );
             match access {
                 Ok(defaults) => out.send(Event::Composer(composer::Event::AccessDefaultsLoaded(
@@ -2914,6 +2932,37 @@ pub(crate) async fn perform<C: AppClient>(
             }
         })
         .await,
+        Effect::SaveDefaultThreadMode { scope, mode, token } => Box::pin(async {
+            let key = SettingKey::ChatDefaultThreadMode;
+            let saved = match mode {
+                Some(mode) => client
+                    .set_setting(scope, key, serde_json::Value::from(mode.as_str()))
+                    .await
+                    .map(drop),
+                None => client.clear_setting(scope, key).await.map(drop),
+            };
+            let state = match saved {
+                Ok(()) => {
+                    load_thread_modes(client, out).await;
+                    client.worktree_settings(scope).await
+                }
+                Err(failure) => Err(failure),
+            };
+            let event = match state {
+                Ok(state) => worktrees::Event::Saved { token, state },
+                Err(failure) => {
+                    out.failed(&failure);
+                    worktrees::Event::Failed {
+                        token,
+                        scope,
+                        field: Some(WorktreeField::ThreadMode),
+                        failure,
+                    }
+                }
+            };
+            out.send(Event::Settings(settings::Event::Worktrees(event)));
+        })
+        .await,
         Effect::LoadSettingsOverrides => Box::pin(async {
             match client.settings_overrides().await {
                 Ok(overrides) => {
@@ -2925,6 +2974,7 @@ pub(crate) async fn perform<C: AppClient>(
         })
         .await,
         Effect::LoadWorktreeSettings { scope } => Box::pin(async {
+            load_thread_modes(client, out).await;
             let event = match client.worktree_settings(scope).await {
                 Ok(state) => worktrees::Event::Loaded { state },
                 Err(failure) => {
@@ -2985,8 +3035,24 @@ pub(crate) async fn perform<C: AppClient>(
             out.send(Event::Settings(settings::Event::Worktrees(event)));
         })
         .await,
-        Effect::ResetWorktreeSettings { scope, token } => Box::pin(async {
-            let event = match client.reset_worktree_settings(scope).await {
+        Effect::ResetWorktreeSettings {
+            scope,
+            thread_mode,
+            token,
+        } => Box::pin(async {
+            let cleared = if thread_mode {
+                let key = SettingKey::ChatDefaultThreadMode;
+                let cleared = client.clear_setting(scope, key).await.map(drop);
+                load_thread_modes(client, out).await;
+                cleared
+            } else {
+                Ok(())
+            };
+            let reset = match cleared {
+                Ok(()) => client.reset_worktree_settings(scope).await,
+                Err(failure) => Err(failure),
+            };
+            let event = match reset {
                 Ok(state) => worktrees::Event::Saved { token, state },
                 Err(failure) => {
                     out.failed(&failure);
@@ -4429,6 +4495,10 @@ pub(crate) async fn perform<C: AppClient>(
                     profiles,
                 )));
             }
+            // Before the setup, so a new thread is drawn once, already where it starts.
+            if loaded.is_ok() {
+                load_thread_modes(client, out).await;
+            }
             let event = match loaded {
                 Ok((capabilities, checkouts, repositories, defaults)) => {
                     out.send(Event::Composer(composer::Event::AccessDefaultsLoaded(
@@ -4922,9 +4992,10 @@ pub(crate) async fn perform<C: AppClient>(
             target,
             text,
             items,
+            worktree,
         } => Box::pin(async {
             if let Err(failure) = client
-                .composer_draft_save(target, text.clone(), items.clone())
+                .composer_draft_save(target, text.clone(), items.clone(), worktree.clone())
                 .await
             {
                 out.failed(&failure);
@@ -4932,6 +5003,7 @@ pub(crate) async fn perform<C: AppClient>(
                     target,
                     text,
                     items,
+                    worktree,
                 }));
             }
         })
@@ -5678,6 +5750,8 @@ pub(crate) async fn perform<C: AppClient>(
         | Effect::LoadActionCheckouts
         | Effect::WriteProjectAction { .. }
         | Effect::RunProjectAction { .. }
+        | Effect::LoadProjectConfig { .. }
+        | Effect::WriteSharedAction { .. }
         | Effect::OpenTerminal { .. }
         | Effect::LoadTerminals
         | Effect::TerminalInput { .. }
@@ -6193,17 +6267,14 @@ async fn save_project<C: AppClient>(
             Err(failure) => avatar_failure = Some(failure),
         },
         AvatarChange::Remove => match client.project_clear_avatar(id).await {
-            Ok(()) => {
-                if let Some(summary) = &mut summary {
-                    summary.project.avatar_version = None;
-                }
-            }
+            // Read back below: the repository's icon may show again.
+            Ok(()) => summary = None,
             Err(failure) => avatar_failure = Some(failure),
         },
     }
     let summary = match summary {
         Some(summary) => summary,
-        // Only the avatar changed: read the project back.
+        // Only the avatar changed, or it was removed: read the project back.
         None => client
             .project_list(true)
             .await?

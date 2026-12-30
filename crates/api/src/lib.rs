@@ -84,44 +84,44 @@ use jsonrpsee::proc_macros::rpc;
 use jsonrpsee::types::ErrorObjectOwned;
 pub use ot_domain as domain;
 use ot_domain::{
-    AccessDefaults, ActionSuggestion, Activity, AddedFolder, AgentClient, AgentClientId,
-    AgentDefaults, AgentModels, AgentStatus, AgentTier, AgentUpdateResult, AgentsOff, ArtifactId,
-    ArtifactKind, Attachment, AttachmentId, BrowserProfileId, BrowserSites, BrowserTabId, ChainId,
-    ChainSettings, Chat, ChatAccess, ChatBulkAction, ChatBulkResult, ChatChild, ChatCounts,
-    ChatGoal, ChatGroup, ChatGroupId, ChatId, ChatIssueLink, ChatListItem, ChatListView, ChatRule,
-    ChatRuleId, ChatSort, ChatState, ChatTurn, ChatTurnId, Checkout, CheckoutId, CloneEvent,
-    CloneStart, CloneStatus, ContextItem, ContextItemId, ContextItemPatch, ContextOverrideMode,
-    CreatedRepository, Device, DeviceId, DeviceScopes, DiscoveryReport, DraftReviewComment,
-    DraftReviewCommentId, DriverCapabilities, FiledFeedback, ForgeAccess, ForgeKind, GoalAction,
-    HideReason, Issue, IssueComment, IssueCounts, IssueFilter, IssueLabel, IssueMilestone,
-    IssuePriority, IssueStateReason, IssueSummary, IssueTrackerKind, IssueTransition, IssueType,
-    IssueUser, JiraProject, JobId, LastActivity, LinearTeam, LinkedWork, Loop, LoopCommands,
-    LoopCommandsSetting, LoopId, LoopListKind, McpField, McpScope, McpTransport, MergeMethod,
-    MessageKind, MessageStatus, NewCheckout, NewContextItem, NewDraftReviewComment, NewFeedback,
-    NewIssue, NewNote, NewPlan, NewProject, NewProjectAction, NewProjectRemote, NewRepository,
-    NewSchedule, NewTask, NewTaskReviewComment, Note, NoteId, NotePatch, OutputChunk,
-    PermissionChoice, Plan, PlanDraft, PlanId, PlanIssueLink, PlanMessage, PlanPatch, PlanRun,
-    PlanSort, PlanTag, ProjectAction, ProjectActionId, ProjectActionPatch, ProjectFolder,
-    ProjectFolderId, ProjectId, ProjectPatch, PublishedRepository, PullRequestCapabilities,
-    PullRequestDetail, PullRequestFilter, PullRequestSearch, PullRequestSort, PullRequestSortOrder,
-    PullRequestStack, PullRequestViewId, PullRequestWrite, QuestionAnswers, QuestionAttachments,
-    RemoteOwner, RemoteRepository, Repository, RepositoryId, RepositoryPatch,
-    RepositoryPullRequest, RepositoryRule, RepositoryRuleId, ResolvedCheckout,
+    AccessDefaults, ActionShortcut, ActionSuggestion, Activity, AddedFolder, AgentClient,
+    AgentClientId, AgentDefaults, AgentModels, AgentStatus, AgentTier, AgentUpdateResult,
+    AgentsOff, ArtifactId, ArtifactKind, Attachment, AttachmentId, BrowserProfileId, BrowserSites,
+    BrowserTabId, ChainId, ChainSettings, Chat, ChatAccess, ChatBulkAction, ChatBulkResult,
+    ChatChild, ChatCounts, ChatGoal, ChatGroup, ChatGroupId, ChatId, ChatIssueLink, ChatListItem,
+    ChatListView, ChatRule, ChatRuleId, ChatSort, ChatState, ChatTurn, ChatTurnId, Checkout,
+    CheckoutId, CloneEvent, CloneStart, CloneStatus, ContextItem, ContextItemId, ContextItemPatch,
+    ContextOverrideMode, CreatedRepository, Device, DeviceId, DeviceScopes, DiscoveryReport,
+    DraftReviewComment, DraftReviewCommentId, DriverCapabilities, FiledFeedback, ForgeAccess,
+    ForgeKind, GoalAction, HideReason, Issue, IssueComment, IssueCounts, IssueFilter, IssueLabel,
+    IssueMilestone, IssuePriority, IssueStateReason, IssueSummary, IssueTrackerKind,
+    IssueTransition, IssueType, IssueUser, JiraProject, JobId, LastActivity, LinearTeam,
+    LinkedWork, Loop, LoopCommands, LoopCommandsSetting, LoopId, LoopListKind, McpField, McpScope,
+    McpTransport, MergeMethod, MessageKind, MessageStatus, NewCheckout, NewContextItem,
+    NewDraftReviewComment, NewFeedback, NewIssue, NewNote, NewPlan, NewProject, NewProjectAction,
+    NewProjectRemote, NewRepository, NewSchedule, NewTask, NewTaskReviewComment, Note, NoteId,
+    NotePatch, OutputChunk, PermissionChoice, Plan, PlanDraft, PlanId, PlanIssueLink, PlanMessage,
+    PlanPatch, PlanRun, PlanSort, PlanTag, ProjectAction, ProjectActionId, ProjectActionPatch,
+    ProjectConfig, ProjectFolder, ProjectFolderId, ProjectId, ProjectPatch, PublishedRepository,
+    PullRequestCapabilities, PullRequestDetail, PullRequestFilter, PullRequestSearch,
+    PullRequestSort, PullRequestSortOrder, PullRequestStack, PullRequestViewId, PullRequestWrite,
+    QuestionAnswers, QuestionAttachments, RemoteOwner, RemoteRepository, Repository, RepositoryId,
+    RepositoryPatch, RepositoryPullRequest, RepositoryRule, RepositoryRuleId, ResolvedCheckout,
     ResolvedLoopCommands, ResolvedSetting, RevertedPullRequest, ReviewGuide, ReviewVerdict,
     RuleSpec, RunId, RunMcpServer, RunSkill, RunStatus, SavedPullRequestView, ScheduleDraft,
     ScheduleId, ScheduleRun, ScheduleRunId, ScheduleSpec, ScopedSetting, SearchResults,
     SearchSource, SessionId, SettingInspection, SettingKey, SettingsScope, SkillCallEntry,
     SkillCallPath, SkillName, SkillScope, SkillVisibility, StackActionResult, Task, TaskDraft,
     TaskId, TaskOutcomeSummary, TaskPatch, TaskReviewComment, TaskReviewCommentId, TaskReviewRound,
-    TurnEdit, UnixMillis, UsageRange, ViewedFile, WebhookConfig, WebhookDelivery, WorkArtifact,
-    WorkSession, WorkStatus, WorkspaceImport, WorktreeCommandKind, WorktreeCommands,
-    WorktreeSettingsPatch,
+    ThreadModeDefaults, TurnEdit, UnixMillis, UsageRange, ViewedFile, WebhookConfig,
+    WebhookDelivery, WorkArtifact, WorkSession, WorkStatus, WorkspaceImport, WorktreeCommandKind,
+    WorktreeCommands, WorktreeSettingsPatch,
 };
 use ot_domain::{AnsweredBy, CommandQuestion};
 pub use visual::RecordedVisual;
 
 pub use actions::{
-    MAX_RUNNING_SHELLS, MAX_TERMINAL_URLS, TERMINAL_FOREGROUND_IGNORED,
+    MAX_RUNNING_SHELLS, MAX_TERMINAL_URLS, PREVIEW_WAIT, TERMINAL_FOREGROUND_IGNORED,
     TERMINAL_READ_MAX_SCROLLBACK, TERMINAL_SEARCH_MAX_MATCHES, TerminalEvent, TerminalExit,
     TerminalForeground, TerminalId, TerminalKind, TerminalOutput, TerminalScreenText,
     TerminalSearchMatch, TerminalSearchResult, TerminalStatus, TerminalSummary,
@@ -577,8 +577,9 @@ pub trait OtApi {
     )]
     async fn host_subscribe(&self) -> SubscriptionResult;
 
-    /// Follow the host health notices that hold: the list now, then on every change. A notice is
-    /// raised once, not again within its cooldown, and leaves when its condition ends.
+    /// Follow the notices that hold: the list now, then on every change. A host health notice is
+    /// raised once, not again within its cooldown, and leaves when its condition ends. One of a
+    /// failed settle script leaves with its terminal.
     #[subscription(
         name = "host.subscribeNotices" => "host.noticeEvent",
         unsubscribe = "host.unsubscribeNotices",
@@ -2379,7 +2380,9 @@ pub trait OtApi {
     #[method(name = "project.clearAvatar", param_kind = map)]
     async fn project_clear_avatar(&self, id: ProjectId) -> RpcResult<()>;
 
-    /// The project's avatar and its version; null when it has none.
+    /// The project's avatar and its version; null when it has none. Without an uploaded one, a
+    /// project with exactly one repository has the image that repository's
+    /// `.openthrottle/project.json` names as its `icon`.
     #[method(name = "project.avatar", param_kind = map)]
     async fn project_avatar(&self, id: ProjectId) -> RpcResult<Option<ProjectAvatar>>;
 
@@ -2549,15 +2552,18 @@ pub trait OtApi {
         target: ComposerDraftTarget,
     ) -> RpcResult<Option<ComposerDraft>>;
 
-    /// Keep the user's unsent draft, replacing the last one; no text and no items deletes it.
+    /// Keep the user's unsent draft, replacing the last one; no text, no items and no `worktree`
+    /// choice ([`ComposerDraft::worktree`]) deletes it.
     /// The attachments it names are not deleted as unsent. `NOT_FOUND` for a chat or plan that
-    /// does not exist, `INVALID` over [`MAX_DRAFT_ITEMS`] items. Never an agent's to write.
+    /// does not exist, `INVALID` over [`MAX_DRAFT_ITEMS`] items or repositories. Never an agent's
+    /// to write.
     #[method(name = "composer.draft.save", param_kind = map)]
     async fn composer_draft_save(
         &self,
         target: ComposerDraftTarget,
         text: String,
         items: Vec<ComposerDraftItem>,
+        worktree: Option<Vec<RepositoryId>>,
     ) -> RpcResult<()>;
 
     /// The prompts the user sent most recently across threads, newest first, at most
@@ -2837,6 +2843,13 @@ pub trait OtApi {
     /// pickers. A read, so a phone may call it; not offered to agents.
     #[method(name = "chat.agentsOff")]
     async fn chat_agents_off(&self) -> RpcResult<AgentsOff>;
+
+    /// Where new threads start, in the checkout or in a new worktree (plan 01a2bf50): the global
+    /// `chat.defaultThreadMode`, the repositories that override it, and the mode each
+    /// repository's `project.json` gives, read now. `ThreadModeDefaults::resolve` is the rule. A
+    /// read, so a phone may call it; not offered to agents.
+    #[method(name = "chat.threadModeDefaults")]
+    async fn chat_thread_mode_defaults(&self) -> RpcResult<ThreadModeDefaults>;
 
     /// Every registered agent CLI: whether it is installed (path and version), whether it is logged
     /// in, and the account a run would bill (provider, credential kind, email, org, plan and a stable
@@ -5421,8 +5434,10 @@ pub trait OtApi {
         since: Option<i64>,
     ) -> SubscriptionResult;
 
-    /// A repository's actions in their order (`sortOrder`). Changes arrive on
-    /// `entity.subscribeChanges` as `projectActionsChanged`.
+    /// A repository's actions in their order (`sortOrder`): the user's own, then those its
+    /// `.openthrottle/project.json` shares, read now, less any that an own action of the same name
+    /// replaces. Changes to the own ones, and to what the user decided about a shared one, arrive on
+    /// `entity.subscribeChanges` as `projectActionsChanged`; an edit of the file does not.
     #[method(name = "actions.list", param_kind = map)]
     async fn actions_list(&self, repository_id: RepositoryId) -> RpcResult<Vec<ProjectAction>>;
 
@@ -5445,8 +5460,9 @@ pub trait OtApi {
     #[method(name = "actions.create", param_kind = map)]
     async fn actions_create(&self, action: NewProjectAction) -> RpcResult<ProjectAction>;
 
-    /// Change an action's name, command or shortcut; what the patch leaves out stays. A running
-    /// terminal keeps the command it started with (needs `terminal`).
+    /// Change an action; what the patch leaves out stays. A running terminal keeps the command it
+    /// started with. A shared action is `ACTION_REFUSED`, here and in the next two: only the file
+    /// changes it (needs `terminal`).
     #[method(name = "actions.update", param_kind = map)]
     async fn actions_update(
         &self,
@@ -5469,13 +5485,64 @@ pub trait OtApi {
 
     /// Run an action in a checkout of its repository, in a terminal. While one is running for the
     /// same action and checkout that one is returned, and nothing starts; a finished one is
-    /// replaced (needs `terminal`).
+    /// replaced. `chat_id` is the thread it is run from, if any: a `stopOnSettle` action's terminal
+    /// stops with that thread. A shared action is read from the file again and is `ACTION_REFUSED`
+    /// ([`Conflict::SharedActionNotApproved`]) unless approved as it is now (needs `terminal`). With
+    /// `openPreview`, a [`TerminalEvent::Preview`] says once its preview URL answers.
     #[method(name = "actions.run", param_kind = map)]
     async fn actions_run(
         &self,
         action_id: ProjectActionId,
         checkout_id: CheckoutId,
+        chat_id: Option<ChatId>,
     ) -> RpcResult<TerminalSummary>;
+
+    /// A repository's shared config, its `.openthrottle/project.json`, as the primary checkout has it
+    /// now, with a warning for each value that could not be used. Empty without a file; `NOT_FOUND`
+    /// for an unknown repository.
+    #[method(name = "projectConfig.get", param_kind = map)]
+    async fn project_config_get(&self, repository_id: RepositoryId) -> RpcResult<ProjectConfig>;
+
+    /// Approve the shared action `name` (its case does not count) as the file has it now, so that it
+    /// may run until something other than its name changes. `hash` is the one the user was shown
+    /// ([`SharedActionInfo::hash`](ot_domain::SharedActionInfo::hash)): when the file has moved on
+    /// it is refused as `INVALID_PARAMS` and nothing is approved. Answers `actions.list`, as do the
+    /// next three. Local clients only.
+    #[method(name = "actions.approveShared", param_kind = map)]
+    async fn actions_approve_shared(
+        &self,
+        repository_id: RepositoryId,
+        name: String,
+        hash: String,
+    ) -> RpcResult<Vec<ProjectAction>>;
+
+    /// Withdraw the approval of a shared action, also of one that is no longer in the file. A
+    /// terminal running it goes on. Local clients only.
+    #[method(name = "actions.revokeShared", param_kind = map)]
+    async fn actions_revoke_shared(
+        &self,
+        repository_id: RepositoryId,
+        name: String,
+    ) -> RpcResult<Vec<ProjectAction>>;
+
+    /// Hide a shared action, or show it again; it stays listed, marked hidden. Local clients only.
+    #[method(name = "actions.setSharedHidden", param_kind = map)]
+    async fn actions_set_shared_hidden(
+        &self,
+        repository_id: RepositoryId,
+        name: String,
+        hidden: bool,
+    ) -> RpcResult<Vec<ProjectAction>>;
+
+    /// Give a shared action a personal shortcut, or take it away with null. One that another action
+    /// of the repository has is `ACTION_REFUSED`. Local clients only.
+    #[method(name = "actions.setSharedShortcut", param_kind = map)]
+    async fn actions_set_shared_shortcut(
+        &self,
+        repository_id: RepositoryId,
+        name: String,
+        shortcut: Option<ActionShortcut>,
+    ) -> RpcResult<Vec<ProjectAction>>;
 
     /// Open the user's login shell in a new terminal: in the checkout's folder, or the home folder
     /// without one. Always a new terminal. A shell that exits with status 0 is dismissed; one that

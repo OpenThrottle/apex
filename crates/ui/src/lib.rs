@@ -95,6 +95,7 @@ mod setting_layers;
 mod settings;
 mod settings_nav;
 mod settings_rows;
+mod shared_actions;
 mod shell;
 mod shortcuts;
 mod sidebar_resize;

@@ -1,7 +1,9 @@
 //! Wire types for composer drafts (plan 01a29437): what is typed in a composer and not yet sent,
 //! kept by `otd` so it survives a restart and every client sees it.
 
-use ot_domain::{Attachment, AttachmentId, ChatId, ComposerStashId, PlanId, UnixMillis};
+use ot_domain::{
+    Attachment, AttachmentId, ChatId, ComposerStashId, PlanId, RepositoryId, UnixMillis,
+};
 use serde::{Deserialize, Serialize};
 
 /// The most chips one saved draft holds.
@@ -202,6 +204,11 @@ pub struct ComposerDraft {
     pub text: String,
     /// The chips, in the order attached.
     pub items: Vec<ComposerDraftEntry>,
+    /// The worktree choice of a thread not started yet: the repositories its new worktree is made
+    /// of, the primary first; empty for the checkout. `None` until the user has said, so the
+    /// default thread mode decides (plan 01a2bf50).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree: Option<Vec<RepositoryId>>,
 }
 
 /// The most stashes kept (plan 01a29437). One more is refused; none is dropped to make room.
