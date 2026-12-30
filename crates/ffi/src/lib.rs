@@ -10829,6 +10829,7 @@ pub struct UsageScreenView {
     pub breakdowns: Vec<UsageBreakdownChoiceView>,
     pub headline: String,
     pub headline_note: Option<String>,
+    pub approximate_note: Option<String>,
     pub sessions_label: String,
     pub estimated: bool,
     pub estimate_note: Option<String>,

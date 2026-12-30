@@ -225,8 +225,11 @@ top-level `tests/*.rs` file: each of those is its own test binary (`cargo xtask 
 - `usage`: agent usage (plan ed3dae8b): a `TranscriptReader` per agent CLI (Claude Code, Codex) over its
   local transcripts, the list-price table (`pricing.toml`), and the incremental `usage_scan` job (a
   cursor per file, deduped on provider and message id). Only usage fields are stored. A call is priced
-  when its line is read; when `pricing.toml` changes, the next scan reads transcripts again once to price
-  the stored calls that had no cost (plan 01a2c09a), so a new model needs only its entry there. The same scan
+  when its line is read; its billing details (cache-write split, speed, tier, geography) are stored
+  with it. When `pricing.toml` changes, the next scan prices the stored calls that had no cost, once: from
+  those details, or from the transcript for a row older than them (plans 01a2c09a, 40072653), so a new
+  model needs only its entry there. An older row whose transcript is gone is estimated from its token
+  counts and marked `cost_approximate`; `assumed_billing` in `pricing.rs` says what that assumes. The same scan
   reads skill usage (plan 01a25698): each reader pulls out skill calls (Claude Code's `Skill` tool, a
   typed `/command`, Codex reading a `SKILL.md` or a `$skill` it injects, and either inside a subagent,
   counted for the parent session) and the outcomes skills report with `ot skill-usage outcome` or v1's

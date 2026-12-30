@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO usage_entries (provider, session_id, message_id, model, at, input,\n                 output, cache_read, cache_write, reasoning, cost_usd, cost_estimated,\n                 cost_approximate, billing_recorded, cache_write_5m, cache_write_1h, speed,\n                 service_tier, inference_geo)\n             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,\n                 ?18, ?19)\n             ON CONFLICT (provider, message_id) DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 19
+    },
+    "nullable": []
+  },
+  "hash": "d346a4aa4785fb90b5e1ae95a0443f8209a2ce6763078c1456f45fb8b5e4c302"
+}

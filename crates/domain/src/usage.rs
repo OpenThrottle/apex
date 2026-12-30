@@ -78,6 +78,20 @@ pub enum UsageBucketUnit {
     Day,
 }
 
+/// What a call's price depends on besides its model and token counts, as its transcript wrote it.
+/// A `None` field is one the transcript did not name.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageBilling {
+    /// Cache writes kept for 5 minutes (Codex: its short write), part of `cache_write`.
+    pub cache_write_5m: Option<u64>,
+    /// Cache writes kept for 1 hour, part of `cache_write`.
+    pub cache_write_1h: Option<u64>,
+    pub speed: Option<String>,
+    pub service_tier: Option<String>,
+    pub inference_geo: Option<String>,
+}
+
 /// One model call's usage, as read from a transcript. Never carries transcript text.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -100,6 +114,12 @@ pub struct UsageEntry {
     pub cost_usd: Option<f64>,
     /// Whether `cost_usd` was estimated from the pricing table rather than reported.
     pub cost_estimated: bool,
+    /// Whether `cost_usd` assumed billing details that were never recorded.
+    #[serde(default)]
+    pub cost_approximate: bool,
+    /// `None` when no billing details were recorded for the call.
+    #[serde(default)]
+    pub billing: Option<UsageBilling>,
 }
 
 /// Usage summed over a set of entries.
@@ -119,6 +139,10 @@ pub struct UsageTotals {
     pub cost_usd: Option<f64>,
     /// Calls whose model has no price, so `cost_usd` leaves them out.
     pub unpriced_calls: u64,
+    /// Priced calls whose cost assumed billing details nobody recorded
+    /// ([`UsageEntry::cost_approximate`]). Zero from a daemon that does not count them.
+    #[serde(default)]
+    pub approximate_calls: u64,
     /// Whether any cost in the sum was estimated.
     pub has_estimated_cost: bool,
 }
@@ -225,5 +249,30 @@ mod tests {
         };
         assert_eq!(totals.cost_usd, None);
         assert_eq!(totals.processed_tokens(), 7);
+    }
+
+    #[test]
+    fn totals_from_an_older_daemon_have_no_approximate_calls() -> Result<(), serde_json::Error> {
+        let totals = UsageTotals {
+            calls: 2,
+            cost_usd: Some(1.5),
+            approximate_calls: 1,
+            ..UsageTotals::default()
+        };
+        let mut json = serde_json::to_value(&totals)?;
+        assert_eq!(serde_json::from_value::<UsageTotals>(json.clone())?, totals);
+        let removed = json
+            .as_object_mut()
+            .and_then(|fields| fields.remove("approximateCalls"));
+        assert_eq!(removed, Some(1.into()));
+        let older: UsageTotals = serde_json::from_value(json)?;
+        assert_eq!(
+            older,
+            UsageTotals {
+                approximate_calls: 0,
+                ..totals
+            }
+        );
+        Ok(())
     }
 }

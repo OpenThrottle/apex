@@ -2,7 +2,10 @@
 
 use std::sync::OnceLock;
 
+use ot_store::domain::UsageBilling;
 use serde::Deserialize;
+
+use crate::claude::CLAUDE;
 
 const TOKENS_PER_MILLION: f64 = 1_000_000.0;
 /// Trims float noise (0.30000000000000004) without losing sub-cent precision.
@@ -10,6 +13,14 @@ const COST_DECIMALS: f64 = 1e10;
 /// A dated model id is `<id>-<at least this many digits>`, such as `-20261101`. Shorter digit
 /// suffixes are versions (`claude-opus-5` is not `claude-opus-5-5`).
 const MIN_DATE_DIGITS: usize = 6;
+
+/// The usage mode the table models; any other `speed` or `service_tier` is unpriced.
+const STANDARD: &str = "standard";
+/// `inference_geo` values billed at the global price.
+const STANDARD_GEOGRAPHIES: [&str; 2] = ["global", "not_available"];
+/// US-only inference is billed at 1.1× every token kind.
+const US_GEOGRAPHY: &str = "us";
+const US_GEOGRAPHY_MULTIPLIER: f64 = 1.1;
 
 /// The shipped table, as text.
 const SHIPPED: &str = include_str!("pricing.toml");
@@ -58,6 +69,70 @@ impl CallTokens {
             .saturating_add(self.cache_read)
             .saturating_add(self.cache_write_5m)
             .saturating_add(self.cache_write_1h)
+    }
+}
+
+/// One call's tokens as they are stored, its cache writes not split.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CallCounts {
+    /// Uncached input.
+    pub input: u64,
+    pub output: u64,
+    pub cache_read: u64,
+    pub cache_write: u64,
+}
+
+impl CallCounts {
+    /// The counts split the way they are billed, or `None` when the recorded split is missing or
+    /// does not add up.
+    fn split(self, billing: &UsageBilling) -> Option<CallTokens> {
+        let (cache_write_5m, cache_write_1h) =
+            match (billing.cache_write_5m, billing.cache_write_1h) {
+                (None, None) if self.cache_write > 0 => return None,
+                (short, long) => (short.unwrap_or(0), long.unwrap_or(0)),
+            };
+        (cache_write_5m.saturating_add(cache_write_1h) == self.cache_write).then_some(CallTokens {
+            input: self.input,
+            output: self.output,
+            cache_read: self.cache_read,
+            cache_write_5m,
+            cache_write_1h,
+        })
+    }
+}
+
+/// The billing details assumed for a stored call that has none recorded and no transcript left to
+/// read them from. The one place that says what an approximate cost assumes:
+///
+/// - standard speed and tier, and global geography;
+/// - Claude cache writes at the 1-hour rate, the top of the range the call can have cost. A blend of
+///   the two rates would be one user's average;
+/// - any other provider's (Codex) at the short, `cache_write_5m` rate, as its reader books them all.
+fn assumed_billing(provider: &str, cache_write: u64) -> UsageBilling {
+    let (cache_write_5m, cache_write_1h) = if provider == CLAUDE {
+        (0, cache_write)
+    } else {
+        (cache_write, 0)
+    };
+    UsageBilling {
+        cache_write_5m: Some(cache_write_5m),
+        cache_write_1h: Some(cache_write_1h),
+        ..UsageBilling::default()
+    }
+}
+
+/// A `speed` or `service_tier` the table models: none named, or `standard`.
+fn is_standard(value: Option<&str>) -> bool {
+    value.is_none_or(|value| value == STANDARD)
+}
+
+/// The price multiplier for `inference_geo`, or `None` for one the table does not model.
+fn geography(value: Option<&str>) -> Option<f64> {
+    match value {
+        None => Some(1.0),
+        Some(US_GEOGRAPHY) => Some(US_GEOGRAPHY_MULTIPLIER),
+        Some(geo) if STANDARD_GEOGRAPHIES.contains(&geo) => Some(1.0),
+        Some(_) => None,
     }
 }
 
@@ -155,6 +230,35 @@ impl Pricing {
             + per_million(tokens.cache_write_1h, rates.cache_write_1h))
             / TOKENS_PER_MILLION;
         Some((usd * COST_DECIMALS).round() / COST_DECIMALS)
+    }
+
+    /// The list price of one call from what its transcript recorded, or `None` when it cannot be
+    /// priced exactly: an unknown model, a non-standard speed or tier, an unknown geography, or
+    /// cache writes without a split that adds up. The one rule for a line just read and for a
+    /// stored call, so the two never differ.
+    #[must_use]
+    pub fn price_call(
+        &self,
+        provider: &str,
+        model: &str,
+        counts: CallCounts,
+        billing: &UsageBilling,
+    ) -> Option<f64> {
+        if !is_standard(billing.speed.as_deref()) || !is_standard(billing.service_tier.as_deref()) {
+            return None;
+        }
+        let multiplier = geography(billing.inference_geo.as_deref())?;
+        let usd = self.estimate(provider, model, &counts.split(billing)?)?;
+        Some(usd * multiplier)
+    }
+
+    /// The approximate list price of one call from its token counts alone, for a call whose billing
+    /// details nobody recorded (`assumed_billing` says what is assumed instead). `None` when the
+    /// model has no price.
+    #[must_use]
+    pub fn approximate_call(&self, provider: &str, model: &str, counts: CallCounts) -> Option<f64> {
+        let billing = assumed_billing(provider, counts.cache_write);
+        self.price_call(provider, model, counts, &billing)
     }
 
     /// What reading `cache_read` tokens from the cache saved over sending them as input, at the
@@ -304,6 +408,68 @@ mod tests {
         // One token over: every token of the call at $4 in, $18 out, $0.40 cached.
         let long = pricing.estimate("codex", "gpt-5.6-terra", &at(72_001, 200_000));
         assert!(long.is_some_and(|usd| close(usd, 0.288_004 + 0.18 + 0.08)));
+    }
+
+    #[test]
+    fn a_luna_5_6_call_is_priced_in_both_tiers() {
+        let pricing = Pricing::standard();
+        let priced = |tokens: CallTokens, expected: f64| {
+            let usd = pricing.estimate("codex", "gpt-5.6-luna", &tokens);
+            assert!(
+                usd.is_some_and(|usd| close(usd, expected)),
+                "{tokens:?}: {usd:?}, expected {expected}"
+            );
+        };
+        let read = |input: u64| CallTokens {
+            input,
+            cache_read: 200_000,
+            output: 10_000,
+            ..CallTokens::default()
+        };
+        // 272K exactly: $0.20 in, $1.20 out, $0.02 cached.
+        priced(read(72_000), 0.0144 + 0.012 + 0.004);
+        // One token over: every token of the call at $0.40 in, $1.80 out, $0.04 cached.
+        priced(read(72_001), 0.028_800_4 + 0.018 + 0.008);
+
+        let short_write = |cache_write_5m: u64| CallTokens {
+            cache_write_5m,
+            ..CallTokens::default()
+        };
+        let long_write = |cache_write_1h: u64| CallTokens {
+            cache_write_1h,
+            ..CallTokens::default()
+        };
+        // Cache writes: $0.25 / $0.50, then $0.50 / $1.00 over 272K.
+        priced(short_write(272_000), 0.068);
+        priced(long_write(272_000), 0.136);
+        priced(short_write(272_001), 0.136_000_5);
+        priced(long_write(272_001), 0.272_001);
+    }
+
+    #[test]
+    fn an_approximate_cost_assumes_each_providers_cache_write_rate_and_keeps_the_tiers() {
+        let pricing = Pricing::standard();
+        let writes = |cache_write: u64| CallCounts {
+            cache_write,
+            ..CallCounts::default()
+        };
+        for (provider, model, cache_write, expected) in [
+            // $8/M for an hour, not $5/M.
+            ("claude", "claude-opus-5-6", 1_000_000, 8.0),
+            // The short write: $0.25/M up to 272K prompt tokens, $0.50/M over.
+            ("codex", "gpt-5.6-luna", 272_000, 0.068),
+            ("codex", "gpt-5.6-luna", 272_001, 0.136_000_5),
+        ] {
+            let usd = pricing.approximate_call(provider, model, writes(cache_write));
+            assert!(
+                usd.is_some_and(|usd| close(usd, expected)),
+                "{model}, {cache_write}: {usd:?}"
+            );
+        }
+        assert_eq!(
+            pricing.approximate_call("codex", "gpt-fixture", writes(1)),
+            None
+        );
     }
 
     #[test]

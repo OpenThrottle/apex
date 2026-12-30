@@ -1864,6 +1864,16 @@ const SCENARIOS: &[Scenario] = &[
         script: "sleep:1500,newtab,tab:usage,sleep:4000,shot:usage-unpriced",
     },
     Scenario {
+        name: "usage-approximate",
+        about: "Usage over the same calls plus some whose transcript is gone: the note counting the approximate costs under the headline, together with the unpriced warning",
+        open_task: false,
+        open_plan: false,
+        window: None,
+        remote: false,
+        bundled: false,
+        script: "sleep:1500,newtab,tab:usage,sleep:4000,shot:usage-approximate",
+    },
+    Scenario {
         name: "tabs-split",
         about: "Show Beside Current Tab: the plan and Usage side by side, each with its own header, a click on the other pane focusing it (the sidebar follows), and a 520 px window with the switcher",
         open_task: false,
@@ -4845,7 +4855,11 @@ fn drive(
     }
     if scenario.name == "usage-unpriced" {
         stub_agent(&sandbox.dir.join("agent-bin"))?;
-        sandbox.restart_on_made_up_usage()?;
+        sandbox.restart_on_made_up_usage(0)?;
+    }
+    if scenario.name == "usage-approximate" {
+        stub_agent(&sandbox.dir.join("agent-bin"))?;
+        sandbox.restart_on_made_up_usage(48)?;
     }
     if scenario.name == "host-notice" {
         // No disk has this share free, so the notice is up as soon as the app asks.

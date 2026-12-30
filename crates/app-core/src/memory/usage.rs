@@ -153,6 +153,8 @@ pub(super) fn demo_entries(now: UnixMillis) -> Vec<UsageEntry> {
                     reasoning: output / 10,
                     cost_usd,
                     cost_estimated: cost_usd.is_some(),
+                    cost_approximate: false,
+                    billing: None,
                 });
             }
         }
@@ -178,6 +180,7 @@ fn totals<'e>(entries: impl IntoIterator<Item = &'e UsageEntry>) -> UsageTotals 
                 priced = true;
                 sum.cost_usd = Some(sum.cost_usd.unwrap_or(0.0) + cost);
                 sum.has_estimated_cost |= entry.cost_estimated;
+                sum.approximate_calls += u64::from(entry.cost_approximate);
             }
             None => sum.unpriced_calls += 1,
         }
@@ -709,6 +712,35 @@ mod tests {
             let bucket_calls: u64 = summary.buckets.iter().map(|b| b.totals.calls).sum();
             assert_eq!(bucket_calls, summary.totals.calls);
         }
+    }
+
+    #[test]
+    fn approximate_calls_are_counted_in_the_range_and_for_the_provider() {
+        let count = |entries: &[UsageEntry], range, provider: Option<&str>| {
+            summarize(entries, range, provider.map(str::to_owned), NOW, None)
+                .totals
+                .approximate_calls
+        };
+        let mut entries = demo_entries(NOW);
+        assert_eq!(count(&entries, UsageRange::NinetyDays, None), 0);
+
+        // One call in the last week, and three from before it.
+        let week = NOW.0 - 7 * DAY_MILLIS;
+        let mut mark = |newer: bool, calls: usize| {
+            let marked = entries
+                .iter_mut()
+                .filter(|e| e.provider == "claude" && (e.at.0 > week) == newer)
+                .take(calls)
+                .map(|e| e.cost_approximate = true)
+                .count();
+            assert_eq!(marked, calls);
+        };
+        mark(true, 1);
+        mark(false, 3);
+        assert_eq!(count(&entries, UsageRange::Week, None), 1);
+        assert_eq!(count(&entries, UsageRange::NinetyDays, None), 4);
+        assert_eq!(count(&entries, UsageRange::NinetyDays, Some("claude")), 4);
+        assert_eq!(count(&entries, UsageRange::NinetyDays, Some("codex")), 0);
     }
 
     #[test]

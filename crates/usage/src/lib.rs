@@ -18,7 +18,7 @@ mod window;
 
 pub use claude::{CLAUDE, ClaudeReader};
 pub use codex::{CODEX, CodexReader};
-pub use pricing::{CallTokens, ModelPrice, Pricing, Rates};
+pub use pricing::{CallCounts, CallTokens, ModelPrice, Pricing, Rates};
 pub use reader::{FileContext, TranscriptReader};
 pub use scan::{ScanReport, USAGE_SCAN, UsageError, UsageQueue, UsageScanner};
 pub use window::{

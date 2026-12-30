@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE usage_entries SET cost_usd = ?3, cost_estimated = ?4, cost_approximate = ?5\n                 WHERE provider = ?1 AND message_id = ?2 AND cost_usd IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": []
+  },
+  "hash": "ec060e7eb4cbe6b640aaac732e2e81d16d25d3172dcddc4b544d005c365e86c5"
+}

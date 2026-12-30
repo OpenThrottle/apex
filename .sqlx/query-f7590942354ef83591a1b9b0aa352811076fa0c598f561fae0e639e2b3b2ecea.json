@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE usage_entries SET cache_write_5m = ?3, cache_write_1h = ?4, speed = ?5,\n             service_tier = ?6, inference_geo = ?7, billing_recorded = 1\n         WHERE provider = ?1 AND message_id = ?2 AND cost_usd IS NULL AND billing_recorded = 0",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 7
+    },
+    "nullable": []
+  },
+  "hash": "f7590942354ef83591a1b9b0aa352811076fa0c598f561fae0e639e2b3b2ecea"
+}

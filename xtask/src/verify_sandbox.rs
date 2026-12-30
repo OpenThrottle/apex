@@ -257,15 +257,25 @@ impl Sandbox {
     }
 
     /// Bring it back reading usage from made-up transcripts, without what its first start may have
-    /// read of the user's own.
-    pub(crate) fn restart_on_made_up_usage(&mut self) -> anyhow::Result<()> {
+    /// read of the user's own. `gone` more calls are stored unpriced, without billing details and in
+    /// no transcript, so the daemon's first scan gives them an approximate cost.
+    pub(crate) fn restart_on_made_up_usage(&mut self, gone: u32) -> anyhow::Result<()> {
         self.stub_agents_on_restart = true;
         self.stop_daemon();
         usage_source(&self.dir.join("import-home"))?;
         crate::workspace::run(
             Command::new("sqlite3")
                 .arg(self.dir.join("data/otd.db"))
-                .arg("DELETE FROM usage_entries; DELETE FROM usage_scan_cursors;"),
+                .arg(format!(
+                    "DELETE FROM usage_entries; DELETE FROM usage_scan_cursors;
+                     DELETE FROM usage_pricing;
+                     WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n)
+                     INSERT INTO usage_entries (provider, session_id, message_id, model, at, input,
+                         output, cache_read, cache_write)
+                     SELECT 'claude', 'gone-' || (i % 10), 'gone_' || i, 'claude-opus-5-6',
+                         (unixepoch() - (i % 10) * 86400 - 60) * 1000, 2000, 20000, 1000000, 50000
+                     FROM n LIMIT {gone};"
+                )),
         )?;
         self.start_daemon()
     }

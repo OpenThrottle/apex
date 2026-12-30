@@ -42,6 +42,8 @@ fn entry(provider: &str, id: &str, ago: i64) -> UsageEntry {
         reasoning: 0,
         cost_usd: Some(1.0),
         cost_estimated: false,
+        cost_approximate: false,
+        billing: None,
     }
 }
 

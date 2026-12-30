@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT provider, session_id, message_id, model, at, input, output, cache_read,\n                 cache_write, reasoning\n             FROM usage_entries WHERE cost_usd IS NULL ORDER BY at, id",
+  "query": "SELECT provider, session_id, message_id, model, at, input, output, cache_read,\n                 cache_write, reasoning, billing_recorded AS \"billing_recorded: bool\",\n                 cache_write_5m, cache_write_1h, speed, service_tier, inference_geo\n             FROM usage_entries WHERE cost_usd IS NULL ORDER BY at, id",
   "describe": {
     "columns": [
       {
@@ -112,6 +112,72 @@
             "name": "reasoning"
           }
         }
+      },
+      {
+        "name": "billing_recorded: bool",
+        "ordinal": 10,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "usage_entries",
+            "name": "billing_recorded"
+          }
+        }
+      },
+      {
+        "name": "cache_write_5m",
+        "ordinal": 11,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "usage_entries",
+            "name": "cache_write_5m"
+          }
+        }
+      },
+      {
+        "name": "cache_write_1h",
+        "ordinal": 12,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "usage_entries",
+            "name": "cache_write_1h"
+          }
+        }
+      },
+      {
+        "name": "speed",
+        "ordinal": 13,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "usage_entries",
+            "name": "speed"
+          }
+        }
+      },
+      {
+        "name": "service_tier",
+        "ordinal": 14,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "usage_entries",
+            "name": "service_tier"
+          }
+        }
+      },
+      {
+        "name": "inference_geo",
+        "ordinal": 15,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "usage_entries",
+            "name": "inference_geo"
+          }
+        }
       }
     ],
     "parameters": {
@@ -127,8 +193,14 @@
       false,
       false,
       false,
-      false
+      false,
+      false,
+      true,
+      true,
+      true,
+      true,
+      true
     ]
   },
-  "hash": "fefa0979609bf3e214cd62c3ba2bb676d70af565506c668f878689d51cd16fe1"
+  "hash": "755dcf3af853fe5e070e07ff2074ebf1ec0be6bd2d4376eed2e4d803cd9b16d1"
 }
