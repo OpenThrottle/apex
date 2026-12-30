@@ -748,6 +748,14 @@ fn is_usage_limit(message: &str) -> bool {
     message.to_lowercase().contains("credits exhausted") || crate::pi::is_usage_limit(message)
 }
 
+/// How a run ends whose plan or credits are spent. Goose does not say which limit, or until when.
+fn spent() -> Outcome {
+    Outcome::UsageLimited(UsageLimit {
+        window: None,
+        resets_at: None,
+    })
+}
+
 impl GooseDecoder {
     /// A decoder that reports Goose's own subagents from the store at `db` ([`children`]); with
     /// `None`, none.
@@ -948,10 +956,7 @@ impl GooseDecoder {
 
     fn failed(&mut self, message: String) -> Vec<AgentEvent> {
         let outcome = if self.out_of_credits || is_usage_limit(&message) {
-            Outcome::UsageLimited(UsageLimit {
-                window: None,
-                resets_at: None,
-            })
+            spent()
         } else if self.context_full {
             Outcome::ContextOverflow { message }
         } else {
@@ -973,7 +978,13 @@ impl GooseDecoder {
             Event::Error { .. } | Event::Complete(_) if self.finished => raw("after_finished"),
             Event::Error { error } => self.failed(error),
             Event::Complete(complete) => {
-                let outcome = if self.cut_off {
+                // Goose ends a run in `error` only when its last message has an error block. Spent
+                // credits are a notification instead, so that run ends here. `context_full` is
+                // left alone: a run that ends here after one compacted and went on (goose 1.64.0,
+                // `headless_run_error`).
+                let outcome = if self.out_of_credits {
+                    spent()
+                } else if self.cut_off {
                     Outcome::Error {
                         message: "the model reached its output token limit".to_owned(),
                     }

@@ -1,4 +1,4 @@
-//! The Cline driver (`cline --json --yolo`), for Cline 3 ([`MIN_VERSION`]), tested on 3.0.76.
+//! The Cline driver (`cline --json --yolo`), for Cline 3 ([`MIN_VERSION`]), tested on 3.0.77.
 //!
 //! Cline bills the provider set up in it (`cline auth`): OT passes no other provider's key (an
 //! operator adds one through the passthrough), so there is no account to attribute. It has no
@@ -37,6 +37,12 @@
 //!
 //! `AGENTS.md` and rules load as text. A repository's Cline hooks (`.cline/hooks`,
 //! `.clinerules/hooks`) and plugins (`.cline/plugins`) run as code, and hooks cannot be turned off.
+//!
+//! Cline asks before it works in a folder it has not been told to trust, and refuses a headless run
+//! there. OT answers for the folders it runs Cline in ([`TRUST_ENV`]), as a new worktree is never on
+//! the user's list and nobody is there to ask. So the hooks and plugins of any repository OT runs
+//! Cline in do run, which adds little to what full access allows already. The variable holds for that
+//! one process: the folder is not added to the user's trusted ones.
 
 pub mod events;
 pub mod history;
@@ -96,6 +102,8 @@ pub const ROOT: &str = ".openthrottle/cline";
 pub const SESSIONS_ENV: &str = "CLINE_SESSION_DATA_DIR";
 /// The variable Cline reads the path of its MCP settings from.
 pub const MCP_ENV: &str = "CLINE_MCP_SETTINGS_PATH";
+/// The variable that has Cline trust the folder it runs in, for that run (see *Project files*).
+pub const TRUST_ENV: &str = "CLINE_TRUST_WORKSPACE";
 
 /// Cline, run non-interactively.
 #[derive(Clone, Debug)]
@@ -268,6 +276,8 @@ impl ClineDriver {
             (SESSIONS_ENV.into(), folder.into()),
             // It would replace the CLI under other runs.
             ("CLINE_NO_AUTO_UPDATE".into(), "1".into()),
+            // A headless run in a folder not on the user's trusted list is refused without it.
+            (TRUST_ENV.into(), "1".into()),
         ];
         if let Some(mcp) = &request.mcp {
             let path = folder.join("mcp.json");

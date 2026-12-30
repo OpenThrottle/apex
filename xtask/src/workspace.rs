@@ -1,7 +1,8 @@
 //! Shared helpers: the workspace root, `cargo metadata`, and running commands.
 
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 use anyhow::{Context, bail};
 use cargo_metadata::{Metadata, MetadataCommand};
@@ -60,7 +61,37 @@ pub(crate) fn output(command: &mut Command) -> anyhow::Result<String> {
 
 /// [`output`], with the command's stderr (cargo's progress and errors) shown as it comes.
 pub(crate) fn output_with_progress(command: &mut Command) -> anyhow::Result<String> {
-    output(command.stderr(std::process::Stdio::inherit()))
+    output(command.stderr(Stdio::inherit()))
+}
+
+/// Run a command with its stderr shown as it comes and returned too; `true` when it succeeded.
+pub(crate) fn run_keeping_stderr(command: &mut Command) -> anyhow::Result<(bool, String)> {
+    let mut child = command
+        .stderr(Stdio::piped())
+        .spawn()
+        .with_context(|| format!("could not start {command:?}"))?;
+    let mut kept = Vec::new();
+    if let Some(mut stderr) = child.stderr.take() {
+        let mut chunk = [0; 8192];
+        loop {
+            let read = match stderr.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(read) => &chunk[..read],
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(e).with_context(|| format!("could not read {command:?}")),
+            };
+            // Showing it is best effort: a closed stderr must not stop the command.
+            let _ = std::io::stderr().write_all(read);
+            kept.extend_from_slice(read);
+        }
+    }
+    let status = child
+        .wait()
+        .with_context(|| format!("could not wait for {command:?}"))?;
+    Ok((
+        status.success(),
+        String::from_utf8_lossy(&kept).into_owned(),
+    ))
 }
 
 /// Variables `cargo run` sets to describe xtask itself, which no inner cargo should see, whether

@@ -47,6 +47,26 @@ fn less_than_full_access_is_refused() -> anyhow::Result<()> {
 }
 
 #[test]
+fn every_run_trusts_its_folder() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let id = Uuid::from_u128(7);
+    for session in [Session::New(id), Session::Resume(id.to_string())] {
+        for mcp in [None, Some(McpResolution::default())] {
+            let request = RunRequest {
+                session: session.clone(),
+                mcp,
+                ..request()
+            };
+            let spec = driver(dir.path())
+                .command(&request)
+                .map_err(anyhow::Error::msg)?;
+            assert_eq!(env(&spec, TRUST_ENV), Some("1".into()));
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn a_model_names_its_provider_first() {
     let with = |model: &str| {
         args(&RunRequest {
