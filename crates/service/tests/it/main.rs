@@ -55,6 +55,7 @@ mod settle_actions;
 mod shared_actions;
 mod task_status_stream;
 mod terminals_stop;
+mod themes;
 mod updates;
 mod usage_summary;
 mod visuals_backfill;

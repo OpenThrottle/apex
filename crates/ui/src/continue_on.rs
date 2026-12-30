@@ -31,6 +31,7 @@ pub fn ContinueOnDialog(view: ContinueOnView) -> Element {
                 span { class: "spacer" }
                 button {
                     class: "btn",
+                    "data-slot": "button",
                     disabled: busy,
                     onclick: move |_| pick(ContinueOnInput::Cancel),
                     "Cancel"

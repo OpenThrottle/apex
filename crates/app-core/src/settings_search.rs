@@ -121,7 +121,7 @@ const INDEX: &[Indexed] = &[
         "Queue or steer a follow-up, and the keyboard shortcuts for queued messages.",
     ),
     // Appearance
-    card(P::Appearance, "Color", "Colour scheme, palette and accent."),
+    card(P::Appearance, "Color", "Colour scheme, themes and accent."),
     row(
         P::Appearance,
         "Color",
@@ -131,8 +131,38 @@ const INDEX: &[Indexed] = &[
     row(
         P::Appearance,
         "Color",
-        "Palette",
-        "The colors the app is drawn in. Theme.",
+        "Theme",
+        "The colors the app is drawn in, for light and for dark. Palette. Create, import, edit, duplicate, export or delete your own; T3 Code and VS Code themes too.",
+    ),
+    row(
+        P::Appearance,
+        "Color",
+        "Change theme",
+        "Try themes on the whole app before keeping one. Switch, preview, picker.",
+    ),
+    row(
+        P::Appearance,
+        "Color",
+        "Create theme",
+        "Your own theme: its colors, for light, dark or both. Custom theme editor.",
+    ),
+    row(
+        P::Appearance,
+        "Color",
+        "Import theme",
+        "From files or pasted JSON: OpenThrottle, T3 Code and VS Code themes.",
+    ),
+    row(
+        P::Appearance,
+        "Color",
+        "Custom CSS",
+        "A theme's own CSS, in the theme editor. Create or edit a theme to add it; a published theme's waits until you allow it. Style, stylesheet.",
+    ),
+    row(
+        P::Appearance,
+        "Color",
+        "Background image",
+        "A theme's picture behind the conversation, in the theme editor. Create or edit a theme to add it. Wallpaper.",
     ),
     row(
         P::Appearance,
@@ -158,6 +188,30 @@ const INDEX: &[Indexed] = &[
         "Text",
         "Text size",
         "Scales text and the spacing around it. Zoom.",
+    ),
+    row(
+        P::Appearance,
+        "Text",
+        "Render math",
+        "Typeset formulas in replies and Markdown previews. LaTeX, TeX, equations.",
+    ),
+    card(P::Appearance, "Motion", "How the app moves."),
+    row(
+        P::Appearance,
+        "Motion",
+        "Panel animations",
+        "How long the sidebar, details, split and terminal take to slide open and closed. Reduce motion, transitions, speed.",
+    ),
+    card(
+        P::Appearance,
+        "Screen sharing",
+        "What others see of the app.",
+    ),
+    row(
+        P::Appearance,
+        "Screen sharing",
+        "Broadcast mode (beta)",
+        "Hides emails, IP addresses, keys, tokens, passwords and money amounts. Streaming, recording, presenting, privacy, redact, mask secrets.",
     ),
     card(
         P::Appearance,
@@ -981,6 +1035,28 @@ mod tests {
         assert_eq!(hit.title, "Dry run");
         assert_eq!(hit.location, "Worktrees › Cleanup");
         assert_eq!(hit.key.as_deref(), Some("setting-dry-run"));
+    }
+
+    #[test]
+    fn the_appearance_features_are_found_by_name() {
+        for (query, title) in [
+            ("math", "Render math"),
+            ("panel animations", "Panel animations"),
+            ("broadcast mode", "Broadcast mode (beta)"),
+            ("import theme", "Import theme"),
+            ("custom css", "Custom CSS"),
+            ("create theme", "Create theme"),
+            ("background image", "Background image"),
+            ("change theme", "Change theme"),
+        ] {
+            let hits = search_settings(query);
+            let hit = hits.first().expect(query);
+            assert_eq!(
+                (hit.title.as_str(), hit.page),
+                (title, SettingsPage::Appearance),
+                "{query}"
+            );
+        }
     }
 
     #[test]

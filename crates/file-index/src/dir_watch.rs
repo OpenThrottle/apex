@@ -38,7 +38,25 @@ impl DirWatcher {
         debounce: Duration,
         on_change: impl Fn() + Send + 'static,
     ) -> Result<Self, WatchError> {
-        let dir = dir.as_ref().canonicalize()?;
+        Self::watch(dir.as_ref(), debounce, false, on_change)
+    }
+
+    /// As [`DirWatcher::start`], but a write to one of the folder's files counts as a change too.
+    pub fn start_with_contents(
+        dir: impl AsRef<Path>,
+        debounce: Duration,
+        on_change: impl Fn() + Send + 'static,
+    ) -> Result<Self, WatchError> {
+        Self::watch(dir.as_ref(), debounce, true, on_change)
+    }
+
+    fn watch(
+        dir: &Path,
+        debounce: Duration,
+        contents: bool,
+        on_change: impl Fn() + Send + 'static,
+    ) -> Result<Self, WatchError> {
+        let dir = dir.canonicalize()?;
         let (tx, rx) = mpsc::channel();
         let mut watcher = notify::recommended_watcher(move |result| {
             // The receiver only goes away when the worker thread has, after the watcher is dropped.
@@ -49,7 +67,7 @@ impl DirWatcher {
         let shared = Arc::clone(&watched);
         std::thread::Builder::new()
             .name("dir-watch".into())
-            .spawn(move || run(&shared, &rx, debounce, &on_change))
+            .spawn(move || run(&shared, contents, &rx, debounce, &on_change))
             .map_err(notify::Error::io)?;
         Ok(Self {
             root: dir,
@@ -99,17 +117,24 @@ impl DirWatcher {
 
 /// Whether an event is an entry appearing, going away or moving (or unknowable) in one of the
 /// watched folders.
-fn is_entry_change(watched: &Mutex<HashSet<PathBuf>>, result: &notify::Result<Event>) -> bool {
+/// With `contents`, a write to one counts as well.
+fn is_change(
+    watched: &Mutex<HashSet<PathBuf>>,
+    contents: bool,
+    result: &notify::Result<Event>,
+) -> bool {
     let Ok(event) = result else {
         return true;
     };
     if event.need_rescan() {
         return true;
     }
-    if matches!(
-        event.kind,
-        EventKind::Access(_) | EventKind::Modify(ModifyKind::Data(_) | ModifyKind::Metadata(_))
-    ) {
+    let ignored = match event.kind {
+        EventKind::Access(_) => true,
+        EventKind::Modify(ModifyKind::Data(_) | ModifyKind::Metadata(_)) => !contents,
+        _ => false,
+    };
+    if ignored {
         return false;
     }
     if event.paths.is_empty() {
@@ -131,12 +156,13 @@ fn is_entry_change(watched: &Mutex<HashSet<PathBuf>>, result: &notify::Result<Ev
 /// longer than the loop.
 fn run(
     watched: &Mutex<HashSet<PathBuf>>,
+    contents: bool,
     rx: &mpsc::Receiver<notify::Result<Event>>,
     debounce: Duration,
     on_change: &dyn Fn(),
 ) {
     while let Ok(first) = rx.recv() {
-        let mut changed = is_entry_change(watched, &first);
+        let mut changed = is_change(watched, contents, &first);
         let mut closed = false;
         // The window restarts on every event, so a burst (a clone writing its folder) is one call.
         let mut deadline = Instant::now() + debounce;
@@ -144,7 +170,7 @@ fn run(
             let left = deadline.saturating_duration_since(Instant::now());
             match rx.recv_timeout(left) {
                 Ok(next) => {
-                    changed |= is_entry_change(watched, &next);
+                    changed |= is_change(watched, contents, &next);
                     deadline = Instant::now() + debounce;
                 }
                 Err(RecvTimeoutError::Timeout) => break,
@@ -198,6 +224,26 @@ mod tests {
             wait_for(&calls, after_create + 1),
             "no call for a removed child"
         );
+    }
+
+    #[test]
+    fn a_write_in_place_calls_back_only_when_contents_count() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let file = dir.path().join("a.json");
+        std::fs::write(&file, "one").expect("write");
+        // Let the event of making the file settle first.
+        std::thread::sleep(Duration::from_millis(300));
+        let calls = Arc::new(AtomicUsize::new(0));
+        let seen = Arc::clone(&calls);
+        let _watcher =
+            DirWatcher::start_with_contents(dir.path(), Duration::from_millis(50), move || {
+                seen.fetch_add(1, Ordering::SeqCst);
+            })
+            .expect("watch");
+        std::thread::sleep(Duration::from_millis(300));
+        let before = calls.load(Ordering::SeqCst);
+        std::fs::write(&file, "another").expect("write");
+        assert!(wait_for(&calls, before + 1), "no call for a write");
     }
 
     #[test]

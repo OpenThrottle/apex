@@ -1440,7 +1440,7 @@ impl TurnState {
                     at,
                     Item::Text {
                         event_id,
-                        doc: ot_markdown::parse(&text),
+                        doc: ot_markdown::parse_for_view(&text),
                         source: text,
                     },
                 );
@@ -5211,7 +5211,7 @@ impl ConversationScreen {
                 .partial
                 .as_deref()
                 .filter(|p| !p.is_empty() && !zen)
-                .map(ot_markdown::parse),
+                .map(ot_markdown::parse_for_view),
             usage,
             failure,
             usage_limit,

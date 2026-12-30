@@ -1258,7 +1258,7 @@ impl RepositorySkillsScreen {
                 view.source_lines = source_lines(text);
                 if markdown {
                     view.kind = SkillContentKind::Markdown;
-                    view.markdown = Some(ot_markdown::parse(strip_frontmatter(text)));
+                    view.markdown = Some(ot_markdown::parse_for_view(strip_frontmatter(text)));
                     view.rendered = detail.rendered;
                     view.modes = [(true, "Rendered"), (false, "Source")]
                         .into_iter()

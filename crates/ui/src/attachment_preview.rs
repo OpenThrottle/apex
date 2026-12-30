@@ -40,6 +40,7 @@ pub fn AttachmentPreviewDialog(view: AttachmentPreviewView) -> Element {
                         rsx! {
                             button {
                                 class: "btn",
+                                "data-slot": "button",
                                 "data-markup": "revert",
                                 onclick: move |_| crate::markup::markup(MarkupInput::Revert { attachment_id: id.clone() }),
                                 "Revert to original"
@@ -53,6 +54,7 @@ pub fn AttachmentPreviewDialog(view: AttachmentPreviewView) -> Element {
                         rsx! {
                             button {
                                 class: "btn",
+                                "data-slot": "button",
                                 "data-markup": "start",
                                 onclick: move |_| crate::markup::markup(MarkupInput::Start { attachment_id: id.clone() }),
                                 "Mark up"
@@ -63,6 +65,7 @@ pub fn AttachmentPreviewDialog(view: AttachmentPreviewView) -> Element {
                 if view.can_show_source {
                     button {
                         class: "btn",
+                        "data-slot": "button",
                         aria_pressed: source,
                         onclick: move |_| send(Intent::ShowPreviewSource { source: !source }),
                         if source { "Rendered" } else { "Source" }
@@ -71,16 +74,18 @@ pub fn AttachmentPreviewDialog(view: AttachmentPreviewView) -> Element {
                 if view.can_open {
                     button {
                         class: "btn",
+                        "data-slot": "button",
                         onclick: move |_| send(Intent::OpenPreviewedAttachment { reveal: false }),
                         "Open"
                     }
                     button {
                         class: "btn",
+                        "data-slot": "button",
                         onclick: move |_| send(Intent::OpenPreviewedAttachment { reveal: true }),
                         "Show in Finder"
                     }
                 }
-                button { class: "btn primary", onclick: move |_| close(), "Close" }
+                button { class: "btn primary", "data-slot": "button", onclick: move |_| close(), "Close" }
             },
             div { class: "preview-body",
                 if let Some(error) = &view.error {

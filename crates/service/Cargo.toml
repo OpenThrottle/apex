@@ -51,6 +51,7 @@ ot-session-import.workspace = true
 ot-store.workspace = true
 ot-terminal.workspace = true
 ot-textgen.workspace = true
+ot-themes.workspace = true
 ot-usage.workspace = true
 rcgen.workspace = true
 ring.workspace = true

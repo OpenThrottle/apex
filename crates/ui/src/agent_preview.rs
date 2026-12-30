@@ -142,6 +142,7 @@ fn ControlButton(view: AgentPreviewView, slot: AgentTabsSlot, owner_id: String) 
     rsx! {
         button {
             class,
+            "data-slot": "button",
             "data-tip": tip,
             onclick: move |_| send(slot, &owner_id, input.clone()),
             Icon { d: icon }
@@ -391,6 +392,7 @@ pub fn FloatingPreview(view: AgentPreviewView, chat_id: String) -> Element {
                     ControlButton { view: view.clone(), slot, owner_id: chat_id.clone() }
                     button {
                         class: "btn",
+                        "data-slot": "button",
                         onclick: move |_| on.call(AgentTabsInput::OpenInPane),
                         Icon { d: ICON_PANE }
                         "Open in Browser pane"

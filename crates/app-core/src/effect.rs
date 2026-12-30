@@ -1035,6 +1035,8 @@ pub enum Effect {
     CheckUpdatesForRun,
     /// Follow otd's updater (`updates.subscribe`); each status arrives as an `updates::Event`.
     SubscribeUpdates,
+    /// Follow the themes otd publishes (`themes.subscribe`); they go to `Platform::machine_themes`.
+    SubscribeThemes,
     /// Follow the machine's readings (`host.subscribe`) on the daemon that holds `chat`, naming
     /// the linked machine `environment` in each event. Replaces any follow before it.
     SubscribeHost {
@@ -2078,6 +2080,12 @@ pub enum Effect {
     CopyText {
         text: String,
     },
+    /// Save `text` where the platform's save panel says, as `DownloadChatFile` does with a file of a
+    /// checkout.
+    SaveTextFile {
+        name: String,
+        text: String,
+    },
     /// Put a PNG on the system clipboard (`Platform::copy_image`), which answers with
     /// `Intent::ImageCopied`.
     CopyImage {
@@ -2113,6 +2121,12 @@ pub enum Effect {
     OpenInPreviousBrowser {
         url: String,
     },
+    /// Change this device's color scheme to the next one (`Platform::cycle_appearance`): the UI
+    /// keeps it.
+    CycleAppearance,
+    /// Turn broadcast mode on this device on or off (`Platform::toggle_broadcast_mode`): the UI keeps
+    /// it.
+    ToggleBroadcastMode,
     // ----- scheduled runs (plan 9be2c046) -----
     /// Tell the user a scheduled run settled or asks a question: the shell posts a local notification (or the driver
     /// logs it) and, when it is tapped, sends `Intent::OpenChat` with `chat_id`. `id` names

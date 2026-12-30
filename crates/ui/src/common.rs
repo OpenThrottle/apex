@@ -147,6 +147,7 @@ pub fn ActionButton(
         div { class: "action",
             button {
                 class: "{class}",
+                "data-slot": "button",
                 disabled: !enabled,
                 "data-tip": "{tip}",
                 onclick: move |_| onclick.call(()),
@@ -178,13 +179,14 @@ pub fn ConfirmButton(
                 div { class: "actions",
                     button {
                         class: "btn danger",
+                        "data-slot": "button",
                         onclick: move |_| {
                             asking.set(false);
                             onconfirm.call(());
                         },
                         "{confirm_label}"
                     }
-                    button { class: "btn", onclick: move |_| asking.set(false), "Cancel" }
+                    button { class: "btn", "data-slot": "button", onclick: move |_| asking.set(false), "Cancel" }
                 }
             }
         };
@@ -198,6 +200,7 @@ pub fn ConfirmButton(
         div { class: "action",
             button {
                 class: "btn danger",
+                "data-slot": "button",
                 disabled: !enabled,
                 "data-tip": "{tip}",
                 onclick: move |_| asking.set(true),

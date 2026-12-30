@@ -81,12 +81,14 @@ pub fn ScheduleEditorModal(view: ScheduleEditorView, online: bool) -> Element {
                 }
                 button {
                     class: "btn",
+                    "data-slot": "button",
                     disabled: view.saving,
                     onclick: move |_| send(Intent::Back),
                     "Cancel"
                 }
                 button {
                     class: "btn primary",
+                    "data-slot": "button",
                     disabled: !can_save,
                     onclick: move |_| send(Intent::SaveSchedule),
                     "{action}"

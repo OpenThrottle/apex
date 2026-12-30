@@ -19,6 +19,7 @@ use tokio::time::Instant;
 
 use crate::default_browser::DefaultBrowserStatus;
 pub use crate::memory::Demo;
+use crate::published_themes::MachineThemes;
 use crate::welcome::CliTools;
 
 use crate::add_repository;
@@ -183,6 +184,9 @@ pub struct Options {
     /// Installs the command-line tools for the Welcome page. None leaves that step without a
     /// button.
     pub cli_tools: Option<Arc<dyn CliTools>>,
+    /// The UI draws the theme picker and applies `Effect::CycleAppearance`, so ⌘K offers both, and
+    /// it takes the themes `otd` publishes (`Platform::machine_themes`).
+    pub appearance_commands: bool,
     /// Copies to the clipboard and opens links for `Effect::CopyText` and `Effect::OpenUrl`. With
     /// none the driver logs and drops them.
     pub platform: Option<Arc<dyn Platform>>,
@@ -229,6 +233,7 @@ impl Default for Options {
             notifier: None,
             welcome: false,
             cli_tools: None,
+            appearance_commands: false,
             platform: None,
             default_browser: None,
             start_window: None,
@@ -505,6 +510,9 @@ struct Shared<K: Connector> {
     /// The embedding model download being followed.
     model_stream: Mutex<Option<AbortHandle>>,
     updates_stream: Mutex<Option<AbortHandle>>,
+    /// The published themes being followed, and what the platform was last given.
+    themes_stream: Mutex<Option<AbortHandle>>,
+    machine_themes: Arc<Mutex<MachineThemes>>,
     /// The machine readings being followed, for thread details.
     host_stream: Mutex<Option<AbortHandle>>,
     /// The host health notices being followed.
@@ -610,6 +618,7 @@ impl<K: Connector> Shared<K> {
             &self.clone_stream,
             &self.model_stream,
             &self.updates_stream,
+            &self.themes_stream,
             &self.host_stream,
             &self.host_notices_stream,
             &self.queue_send,
@@ -948,6 +957,22 @@ impl<K: Connector> Shared<K> {
                     }
                 });
                 if let Some(old) = lock(&self.updates_stream).replace(handle.abort_handle()) {
+                    old.abort();
+                }
+            }
+            Effect::SubscribeThemes => {
+                let (Some(client), Some(platform)) = (self.client(), &self.options.platform) else {
+                    return;
+                };
+                if !self.options.appearance_commands {
+                    return;
+                }
+                let handle = tokio::spawn(crate::published_themes::follow(
+                    client,
+                    Arc::clone(platform),
+                    Arc::clone(&self.machine_themes),
+                ));
+                if let Some(old) = lock(&self.themes_stream).replace(handle.abort_handle()) {
                     old.abort();
                 }
             }
@@ -1581,6 +1606,16 @@ impl<K: Connector> Shared<K> {
                     tracing::info!(target: "ot::platform", %url, "no browser to open a link in")
                 }
             },
+            Effect::CycleAppearance => {
+                if let Some(platform) = &self.options.platform {
+                    platform.cycle_appearance();
+                }
+            }
+            Effect::ToggleBroadcastMode => {
+                if let Some(platform) = &self.options.platform {
+                    platform.toggle_broadcast_mode();
+                }
+            }
             Effect::PrepareNotifications => {
                 if let Some(notifier) = &self.options.notifier {
                     notifier.prepare();
@@ -1662,6 +1697,18 @@ impl<K: Connector> Shared<K> {
                 }
             }
             Effect::AgentTabs { slot, command } => self.agent_tabs(slot, command),
+            Effect::SaveTextFile { name, text } => {
+                let out = self.out.clone();
+                let platform = self.options.platform.clone();
+                tokio::spawn(async move {
+                    let bytes = async { Ok(text.into_bytes()) };
+                    let outcome =
+                        crate::file_download::deliver(platform.as_deref(), &name, bytes).await;
+                    if let Some(toast) = outcome.toast(&name) {
+                        out.send(Event::Window(WindowEvent::ShowToast(toast)));
+                    }
+                });
+            }
             Effect::DownloadChatFile {
                 chat_id,
                 checkout_id,
@@ -3013,6 +3060,7 @@ async fn run<K: Connector>(
     config.notifications_available = true;
     config.notifications_log_only = options.notifier.is_none();
     config.cli_tools = options.cli_tools.is_some();
+    config.appearance_commands = options.appearance_commands;
     let cache_dir = options.cache_dir.clone();
     let persist_interval = options.persist_interval;
     let cached = cache_dir.as_deref().and_then(cache::load);
@@ -3090,6 +3138,8 @@ async fn run<K: Connector>(
         clone_stream: Mutex::new(None),
         model_stream: Mutex::new(None),
         updates_stream: Mutex::new(None),
+        themes_stream: Mutex::new(None),
+        machine_themes: Arc::default(),
         host_stream: Mutex::new(None),
         host_notices_stream: Mutex::new(None),
         outbox,

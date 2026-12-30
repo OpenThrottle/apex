@@ -81,25 +81,46 @@ fn scales(group: &str) -> bool {
     group != "radius"
 }
 
-#[derive(Clone, Copy)]
-enum Appearance {
-    Light,
-    Dark,
+fn write_dark(out: &mut String, colors: &BTreeMap<String, Color>, indent: &str) {
+    for (name, color) in colors {
+        let _ = writeln!(out, "{indent}--ot-color-{name}: {};", color.dark);
+    }
 }
 
-fn write_colors(
-    out: &mut String,
-    colors: &BTreeMap<String, Color>,
-    appearance: Appearance,
-    indent: &str,
-) {
-    for (name, color) in colors {
-        let hex = match appearance {
-            Appearance::Light => &color.light,
-            Appearance::Dark => &color.dark,
-        };
-        let _ = writeln!(out, "{indent}--ot-color-{name}: {hex};");
+/// The CSS that shows one side of a theme on a root naming it in `data-theme-light` or
+/// `data-theme-dark`: `colors` are token names with their `#RRGGBB`.
+///
+/// The light side always applies; the dark side is more specific and applies when the scheme in
+/// force is dark (`data-scheme`, or with none the system's `prefers-color-scheme`). So with both
+/// attributes set the system switches between the two sides with no script.
+#[must_use]
+pub fn theme_side_css<'a>(
+    id: &str,
+    dark: bool,
+    colors: impl Iterator<Item = (&'a str, &'a str)> + Clone,
+) -> String {
+    let block = |out: &mut String, indent: &str| {
+        for (name, hex) in colors.clone() {
+            let _ = writeln!(out, "{indent}--ot-color-{name}: {hex};");
+        }
+    };
+    let mut css = String::new();
+    if dark {
+        let _ = writeln!(
+            css,
+            "@media (prefers-color-scheme: dark) {{\n  :root[data-theme-dark=\"{id}\"]:not([data-scheme=\"light\"]) {{"
+        );
+        block(&mut css, "    ");
+        let _ = writeln!(
+            css,
+            "  }}\n}}\n:root[data-theme-dark=\"{id}\"][data-scheme=\"dark\"] {{"
+        );
+    } else {
+        let _ = writeln!(css, ":root[data-theme-light=\"{id}\"] {{");
     }
+    block(&mut css, "  ");
+    css.push_str("}\n");
+    css
 }
 
 /// A ratio as the shortest decimal that keeps a fractional part (`1.0`, `1.25`).
@@ -269,9 +290,10 @@ impl Tokens {
     ///
     /// The base `:root` holds the default palette's light colours, so a page with no attributes
     /// looks right. The root's attributes then pick the rest (plan 9be2c046 decision 7):
-    /// `data-palette` a palette, `data-scheme` `dark` or `light` forcing an appearance, and with
-    /// no `data-scheme` the system's `prefers-color-scheme` decides. The palette blocks come
-    /// after the base ones and are never less specific.
+    /// `data-theme-light` and `data-theme-dark` the palette of each side, `data-scheme` `dark` or
+    /// `light` forcing an appearance, and with no `data-scheme` the system's
+    /// `prefers-color-scheme` decides (see [`theme_side_css`]). The palette blocks come after the
+    /// base ones and are never less specific.
     #[must_use]
     pub fn to_css(&self) -> String {
         let mut css = format!("/* {HEADER} */\n\n:root {{\n");
@@ -304,33 +326,23 @@ impl Tokens {
             let _ = writeln!(css, "  --ot-opacity-{name}: {};", ratio(*value));
         }
         css.push_str("}\n");
-        // The default palette's dark colours, with no `data-palette` set.
+        // The default palette's dark colours, with no `data-theme-dark` set.
         css.push_str(
             "\n@media (prefers-color-scheme: dark) {\n  :root:not([data-scheme=\"light\"]) {\n",
         );
-        write_colors(&mut css, &self.color, Appearance::Dark, "    ");
+        write_dark(&mut css, &self.color, "    ");
         css.push_str("  }\n}\n\n:root[data-scheme=\"dark\"] {\n");
-        write_colors(&mut css, &self.color, Appearance::Dark, "  ");
+        write_dark(&mut css, &self.color, "  ");
         css.push_str("}\n");
         for palette in &self.palettes {
-            let id = &palette.id;
-            let _ = write!(
-                css,
-                "\n/* {} */\n:root[data-palette=\"{id}\"] {{\n",
-                palette.label
-            );
-            write_colors(&mut css, &palette.colors, Appearance::Light, "  ");
-            let _ = write!(
-                css,
-                "}}\n@media (prefers-color-scheme: dark) {{\n  :root[data-palette=\"{id}\"]:not([data-scheme=\"light\"]) {{\n"
-            );
-            write_colors(&mut css, &palette.colors, Appearance::Dark, "    ");
-            let _ = write!(
-                css,
-                "  }}\n}}\n:root[data-palette=\"{id}\"][data-scheme=\"dark\"] {{\n"
-            );
-            write_colors(&mut css, &palette.colors, Appearance::Dark, "  ");
-            css.push_str("}\n");
+            let _ = write!(css, "\n/* {} */\n", palette.label);
+            for dark in [false, true] {
+                let colors = palette.colors.iter().map(|(name, color)| {
+                    let hex = if dark { &color.dark } else { &color.light };
+                    (name.as_str(), hex.as_str())
+                });
+                css.push_str(&theme_side_css(&palette.id, dark, colors));
+            }
         }
         css
     }
@@ -643,11 +655,11 @@ mod tests {
     #[test]
     fn css_switches_palette_and_scheme_by_root_attribute() -> Result<(), TokenError> {
         let css = Tokens::load()?.to_css();
-        assert!(css.contains(":root[data-palette=\"dracula\"] {"));
+        assert!(css.contains(":root[data-theme-light=\"dracula\"] {"));
         assert!(css.contains(
-            "@media (prefers-color-scheme: dark) {\n  :root[data-palette=\"dracula\"]:not([data-scheme=\"light\"]) {"
+            "@media (prefers-color-scheme: dark) {\n  :root[data-theme-dark=\"dracula\"]:not([data-scheme=\"light\"]) {"
         ));
-        assert!(css.contains(":root[data-palette=\"dracula\"][data-scheme=\"dark\"] {"));
+        assert!(css.contains(":root[data-theme-dark=\"dracula\"][data-scheme=\"dark\"] {"));
         assert!(css.contains(":root:not([data-scheme=\"light\"]) {"));
         assert!(css.contains(":root[data-scheme=\"dark\"] {"));
         assert!(css.contains("--ot-font-ui: -apple-system,"));

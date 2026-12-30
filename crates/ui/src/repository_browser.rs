@@ -87,6 +87,7 @@ fn SiteList(repository_id: String, list: RepositoryBrowserListView) -> Element {
                     button {
                         r#type: "button",
                         class: "btn",
+                        "data-slot": "button",
                         disabled: !list.can_revoke,
                         aria_label: "Revoke approval of the browser sites",
                         onclick: move |_| browser_input(&revoke_repo, RepositoryBrowserInput::Revoke),
@@ -96,6 +97,7 @@ fn SiteList(repository_id: String, list: RepositoryBrowserListView) -> Element {
                     button {
                         r#type: "button",
                         class: "btn primary",
+                        "data-slot": "button",
                         disabled: !list.can_approve,
                         aria_label: "Approve the browser sites",
                         onclick: move |_| browser_input(&approve_repo, RepositoryBrowserInput::Approve { hash: hash.clone() }),

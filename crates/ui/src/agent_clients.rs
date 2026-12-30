@@ -97,6 +97,7 @@ fn SetupSection(setup: AgentSetupView, reason: Option<String>) -> Element {
                 if setup.command.is_some() {
                     button {
                         class: "btn",
+                        "data-slot": "button",
                         r#type: "button",
                         onclick: |_| agents(AgentClientsInput::CopyCommand),
                         "Copy command"
@@ -126,12 +127,14 @@ fn IssuedToken(issued: IssuedTokenView) -> Element {
             div { class: "actions",
                 button {
                     class: "btn primary",
+                    "data-slot": "button",
                     r#type: "button",
                     onclick: |_| agents(AgentClientsInput::CopyToken),
                     "Copy token"
                 }
                 button {
                     class: "btn",
+                    "data-slot": "button",
                     r#type: "button",
                     onclick: |_| agents(AgentClientsInput::DismissToken),
                     "Done"
@@ -222,12 +225,14 @@ fn ClientRow(row: AgentClientRowView, reason: Option<String>) -> Element {
                     div { class: "actions",
                         button {
                             class: "btn danger",
+                            "data-slot": "button",
                             r#type: "button",
                             onclick: |_| agents(AgentClientsInput::ConfirmRevoke),
                             "Revoke"
                         }
                         button {
                             class: "btn",
+                            "data-slot": "button",
                             r#type: "button",
                             onclick: |_| agents(AgentClientsInput::CancelRevoke),
                             "Cancel"
@@ -238,6 +243,7 @@ fn ClientRow(row: AgentClientRowView, reason: Option<String>) -> Element {
                         if row.test.as_ref().is_some_and(|t| t.running) {
                             button {
                                 class: "btn",
+                                "data-slot": "button",
                                 r#type: "button",
                                 onclick: |_| agents(AgentClientsInput::StopTest),
                                 "Stop test"
@@ -257,6 +263,7 @@ fn ClientRow(row: AgentClientRowView, reason: Option<String>) -> Element {
                         if row.hint_command.is_some() {
                             button {
                                 class: "btn",
+                                "data-slot": "button",
                                 r#type: "button",
                                 onclick: {
                                     let id = id.clone();

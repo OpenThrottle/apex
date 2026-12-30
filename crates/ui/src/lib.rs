@@ -17,6 +17,7 @@ mod attachment;
 mod attachment_preview;
 mod avatar;
 mod badge;
+mod broadcast_mode;
 mod browser_pane;
 mod changes;
 mod chat;
@@ -39,6 +40,7 @@ mod drawer;
 mod drop_zone;
 mod feedback;
 mod file_icon;
+mod file_pick;
 mod files;
 mod front;
 mod goal;
@@ -50,6 +52,7 @@ mod issues;
 mod list_toolbar;
 mod loop_validation;
 mod loops;
+mod machine_themes;
 mod machines;
 mod markdown;
 mod markup;
@@ -64,6 +67,7 @@ mod page;
 mod page_scroll;
 mod pair_phone;
 mod pairing;
+mod panels;
 mod permission_settings;
 mod phone;
 mod picker;
@@ -77,6 +81,7 @@ mod properties;
 mod pull_request;
 mod pull_request_filters;
 mod pull_requests;
+mod remote_picture;
 mod repositories;
 mod repository_browser;
 mod repository_sheets;
@@ -104,8 +109,11 @@ mod sign_in_import;
 mod skill_detail;
 mod skill_library;
 mod skills_tab;
+#[cfg(test)]
+mod slots;
 mod source_control;
 mod source_switch;
+mod split_panes;
 mod stepper;
 mod table_copy;
 mod target_picker;
@@ -115,6 +123,12 @@ mod terminal;
 mod terminal_touch;
 mod text_menu;
 mod text_scale;
+mod theme_actions;
+mod theme_cards;
+mod theme_editor;
+mod theme_image;
+mod theme_import;
+mod theme_picker;
 mod thread_find;
 mod thread_settings;
 mod toasts;
@@ -181,10 +195,11 @@ pub use repository_sheets::{FolderPanel, PanelFuture, WorkspacePanel};
 pub use script::{set_window_focuser, set_window_opener, set_window_sizer};
 pub use shell::NARROW_MAX_WIDTH;
 pub use shortcuts::{
-    close_browser_tab, close_focused_terminal, close_window_tab, new_browser_tab, new_terminal,
-    new_window_tab, next_window_tab, open_welcome, previous_window_tab, reopen_window_tab,
-    terminal_close_confirm_open, terminal_has_focus, terminal_takes_commander_key,
-    toggle_maximized_pane, toggle_session_details, toggle_sidebar, toggle_terminal,
+    change_appearance, change_theme, close_browser_tab, close_focused_terminal, close_window_tab,
+    new_browser_tab, new_terminal, new_window_tab, next_window_tab, open_welcome,
+    previous_window_tab, reopen_window_tab, terminal_close_confirm_open, terminal_has_focus,
+    terminal_takes_commander_key, toggle_maximized_pane, toggle_session_details, toggle_sidebar,
+    toggle_terminal,
 };
 pub use source_switch::{SourceHost, set_source_host};
 pub use table_copy::{CopyPng, ImageClipboard};
@@ -369,6 +384,8 @@ impl std::fmt::Debug for Dictation {
 
 #[cfg(target_os = "ios")]
 mod share_sheet;
+#[cfg(target_os = "ios")]
+mod status_bar;
 
 /// The platform's save panel behind Save a copy: given the file's name, it resolves to the place
 /// chosen, or `None` when it was cancelled.
@@ -398,6 +415,12 @@ enum PlatformRequest {
     OpenInPrevious(String),
     /// `Platform::share_file`: the system share sheet (iOS).
     Share(std::path::PathBuf),
+    /// `Effect::CycleAppearance`: the next color scheme.
+    CycleAppearance,
+    /// `Effect::ToggleBroadcastMode`.
+    ToggleBroadcastMode,
+    /// `Platform::machine_themes`: what `otd` publishes now.
+    MachineThemes(Box<ot_app_core::published_themes::MachineThemes>),
 }
 
 /// Hands the driver's clipboard and link requests to the UI thread.
@@ -434,6 +457,20 @@ impl ot_app_core::Platform for ChannelPlatform {
     fn open_in_previous_browser(&self, url: &str) {
         let _ = self.0.send(PlatformRequest::OpenInPrevious(url.to_owned()));
     }
+
+    fn cycle_appearance(&self) {
+        let _ = self.0.send(PlatformRequest::CycleAppearance);
+    }
+
+    fn toggle_broadcast_mode(&self) {
+        let _ = self.0.send(PlatformRequest::ToggleBroadcastMode);
+    }
+
+    fn machine_themes(&self, themes: ot_app_core::published_themes::MachineThemes) {
+        let _ = self
+            .0
+            .send(PlatformRequest::MachineThemes(Box::new(themes)));
+    }
 }
 
 /// Carries out one request from the driver; links go to `opener` (the system browser in the app,
@@ -447,6 +484,10 @@ fn perform(
         PlatformRequest::Copy(text) => common::copy_text(&text),
         // Handled by the caller, which holds the launcher's image clipboard.
         PlatformRequest::CopyImage(_) => {}
+        // Handled by the caller too, which can reach the appearance.
+        PlatformRequest::CycleAppearance
+        | PlatformRequest::ToggleBroadcastMode
+        | PlatformRequest::MachineThemes(_) => {}
         PlatformRequest::Share(path) => {
             #[cfg(target_os = "ios")]
             if !share_sheet::present(&path) {
@@ -497,9 +538,14 @@ pub fn App(launch: Launch) -> Element {
             Options {
                 cache_dir: launch.options.cache_dir.clone(),
                 dictation: launch.options.dictation.as_ref().map(|d| Arc::clone(&d.0)),
-                notifier: launch.options.notifier.as_ref().map(|n| Arc::clone(&n.0)),
+                notifier: launch
+                    .options
+                    .notifier
+                    .as_ref()
+                    .map(|n| broadcast_mode::masking(&n.0)),
                 welcome: launch.options.welcome,
                 cli_tools: launch.options.cli_tools.as_ref().map(|t| Arc::clone(&t.0)),
+                appearance_commands: true,
                 platform: Some(Arc::new(ChannelPlatform(
                     platform_tx,
                     launch.options.save_panel.clone(),
@@ -563,6 +609,26 @@ pub fn App(launch: Launch) -> Element {
                     controller.intent(Intent::ImageCopied { error });
                     continue;
                 }
+                if let PlatformRequest::MachineThemes(published) = request {
+                    if let Some(themes) = try_consume_context::<appearance::Themes>() {
+                        themes.set_published(*published);
+                    }
+                    continue;
+                }
+                if matches!(request, PlatformRequest::CycleAppearance) {
+                    if let Some(appearance) = try_consume_context::<Signal<AppearancePrefs>>() {
+                        let scheme = appearance.peek().scheme.next();
+                        appearance::update(appearance, |prefs| prefs.with_scheme(scheme));
+                        controller.intent(Intent::AppearanceCycled { scheme });
+                    }
+                    continue;
+                }
+                if matches!(request, PlatformRequest::ToggleBroadcastMode) {
+                    if let Some(on) = broadcast_mode::toggle() {
+                        controller.intent(Intent::BroadcastModeChanged { on });
+                    }
+                    continue;
+                }
                 perform(request, common::native_open, move |reason| {
                     controller.intent(Intent::LinkNotOpened { reason });
                 });
@@ -581,12 +647,6 @@ pub fn App(launch: Launch) -> Element {
                     let now = ConnectionState::of(&next);
                     if *connection.peek() != now {
                         connection.set(now);
-                    }
-                }
-                if let Some(mut state) = window_state {
-                    let now = app_windows::WindowState::of(&next);
-                    if *state.peek() != now {
-                        state.set(now);
                     }
                 }
                 view.set(Some(next));
@@ -615,6 +675,16 @@ pub fn App(launch: Launch) -> Element {
     if let Some(clipboard) = launch.options.image_clipboard.clone() {
         use_hook(|| provide_context(clipboard));
     }
+    let hiding = broadcast_mode::use_hiding();
+    use_effect(move || {
+        if let (Some(mut state), Some(view)) = (window_state, view.read().as_ref()) {
+            let mut now = app_windows::WindowState::of(view);
+            now.title = broadcast_mode::shown(&now.title, hiding());
+            if *state.peek() != now {
+                state.set(now);
+            }
+        }
+    });
     let changes_open = launch.changes_open;
     use_hook(|| provide_context(changes::ChangesOpen(changes_open)));
     app_windows::register(window, &controller);
@@ -626,13 +696,13 @@ pub fn App(launch: Launch) -> Element {
         }
     });
     rsx! {
-        // Frames load nothing and never navigate: the sandboxed surfaces are `srcdoc` documents.
+        // Nothing here loads from the network, and frames load nothing at all.
         document::Meta { http_equiv: "Content-Security-Policy", content: sandbox::PAGE_POLICY }
         Stylesheets {}
         match view() {
             Some(view) => rsx! {
                 // On desktop this is the native window's title (Dock, Mission Control, ⌘`).
-                document::Title { "{view.window_title}" }
+                document::Title { {broadcast_mode::shown(&view.window_title, hiding())} }
                 // A panic in a screen stops at the guard: this app, its tabs and its window go on.
                 crash::Guard { shell::Shell { view } }
             },

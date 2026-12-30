@@ -94,7 +94,7 @@ if (el) {
     const m = document.getElementById('composer-mirror'); if (m) m.scrollTop = el.scrollTop;
   };
   const desc = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value');
-  Object.defineProperty(el, 'value', { configurable: true, get() { return desc.get.call(this); }, set(v) { desc.set.call(this, v); fit(); } });
+  Object.defineProperty(el, 'value', { configurable: true, get() { return desc.get.call(this); }, set(v) { desc.set.call(this, v); fit(); window.otBroadcast?.field(this); } });
   el.addEventListener('input', fit);
   let lastWidth = el.clientWidth;
   new ResizeObserver(() => { if (el.clientWidth !== lastWidth) { lastWidth = el.clientWidth; fit(); } }).observe(el);
@@ -1023,7 +1023,7 @@ pub fn Composer(
     };
     let in_strip = !setup.is_empty();
     rsx! {
-        div { class: if compact { "composer compact" } else { "composer" },
+        div { class: if compact { "composer compact" } else { "composer" }, "data-slot": "composer",
             LinkNotice { lines: composer.link_notice.clone() }
             if let Some(pull) = composer.link_pull.clone() {
                 LinkPullChip { pull }
@@ -1173,6 +1173,7 @@ pub fn Composer(
                     DictationButton { dictation: composer.dictation.clone() }
                     button {
                         class: "btn primary send",
+                        "data-slot": "button",
                         disabled: !can_send,
                         "data-tip": "{composer.send_label}",
                         "data-tip-detail": "{send_title}",

@@ -1,0 +1,51 @@
+{
+  "version": 1,
+  "id": "tidepool",
+  "name": "Tidepool",
+  "appearance": "light",
+  "colors": {
+    "canvas": "oklch(1 0 0)",
+    "chrome": "#EEF6F6",
+    "toolbar": "#EEF6F6",
+    "surface": "#F4FAFA",
+    "surfaceRaised": "#EAF4F4",
+    "surfaceOverlay": "#FFFFFF",
+    "text": "#12302F",
+    "textMuted": "#4A6664",
+    "border": "#C9DEDC",
+    "input": "#A9C8C5",
+    "focus": "#00706B",
+    "accent": "#00706B",
+    "accentForeground": "#FFFFFF",
+    "error": "#B3261E",
+    "warning": "#8A5A00",
+    "codeBackground": "#E3F0EF",
+    "sidebar": "#E3F0EF",
+    "terminalBackground": "#12302F"
+  },
+  "variants": {
+    "dark": {
+      "canvas": "#0E1F1F",
+      "chrome": "#0B1919",
+      "surfaceRaised": "#152B2A",
+      "text": "#E2F1F0",
+      "textMuted": "#9DB8B6",
+      "border": "#FFFFFF1A",
+      "accent": "#4FC4BC",
+      "accentForeground": "#062120",
+      "sidebar": "#0B1919"
+    }
+  },
+  "syntax": {
+    "light": {
+      "comment": { "color": "#5B7775", "font_style": "italic" },
+      "string": { "color": "#2F6B1F" },
+      "function": { "color": "#0B4F8A" }
+    },
+    "dark": {
+      "keyword": { "color": "#F2A65A", "font_weight": 700 },
+      "number": { "color": "#E6C15C" }
+    }
+  },
+  "css": "[data-chat-header] { border: 0; }"
+}

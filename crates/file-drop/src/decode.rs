@@ -41,6 +41,38 @@ pub fn shrink_to(
     max_side: u32,
     max_bytes: usize,
 ) -> Result<Option<Prepared>, String> {
+    shrink_with(input, max_side, max_bytes, encode)
+}
+
+/// As [`shrink_to`], for a picture to look at behind other things: an opaque one is a JPEG, whose
+/// encoding takes a fraction of the time of the best PNG.
+///
+/// # Errors
+/// As [`shrink_to`].
+pub fn shrink_backdrop(
+    input: &[u8],
+    max_side: u32,
+    max_bytes: usize,
+) -> Result<Option<Prepared>, String> {
+    shrink_with(input, max_side, max_bytes, |image, max_bytes| {
+        if image.color().has_alpha() {
+            return encode(image, max_bytes);
+        }
+        jpeg(image)
+            .filter(|bytes| bytes.len() <= max_bytes)
+            .map(|bytes| Prepared {
+                mime: "image/jpeg",
+                bytes,
+            })
+    })
+}
+
+fn shrink_with(
+    input: &[u8],
+    max_side: u32,
+    max_bytes: usize,
+    encode: impl Fn(&DynamicImage, usize) -> Option<Prepared>,
+) -> Result<Option<Prepared>, String> {
     let reader = || {
         ImageReader::new(Cursor::new(input))
             .with_guessed_format()

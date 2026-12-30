@@ -20,6 +20,7 @@ mod cli_project_context;
 mod cli_repo;
 mod cli_run;
 mod cli_storage;
+mod cli_theme;
 mod cli_thread;
 mod clone;
 mod common;

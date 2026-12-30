@@ -144,7 +144,10 @@ pub(crate) fn PickerRow(
                     onchange: move |_| ontoggle.call(id.clone()),
                 }
                 if let Some(url) = &avatar_url {
-                    img { class: "picker-avatar", src: "{url}", alt: "" }
+                    crate::remote_picture::RemotePicture { url: url.clone(), class: "picker-avatar",
+                        // Its place, so the titles line up while it loads.
+                        span { class: "picker-avatar initial" }
+                    }
                 } else if let Some(swatch) = &swatch {
                     span {
                         class: "picker-swatch",

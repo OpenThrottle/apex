@@ -162,7 +162,7 @@ run never has it. `ot device` is the same for agents that take no MCP servers ([
 
 ## Toolsets
 
-The tools are grouped into a core that is always on and nine optional toolsets (plan 01a28f12). Every
+The tools are grouped into a core that is always on and ten optional toolsets (plan 01a28f12). Every
 optional set is on by default, so a client that starts `ot-mcp` with no `--toolsets` sees every tool. The
 value of `--toolsets` (or `OPENTHROTTLE_MCP_TOOLSETS`) is a comma-separated list applied to the defaults,
 left to right: a name or `all` turns a toolset on, `-name` turns it off, `none` turns every optional set off
@@ -181,6 +181,7 @@ lists the valid ones. When a set is off, the server's instructions name it and s
 | `terminals` (2) | `list_terminals`, `read_terminal` |
 | `activity` (5) | `get_activity_by_date`, `get_last_activity`, `get_events`, `get_task_outcomes`, `get_skill_usage` |
 | `pullrequests` (8) | `list_pull_requests`, `get_pull_request`, `get_pull_request_diff`, `get_pull_request_threads`, `open_pull_request`, `comment_on_pull_request`, `review_pull_request`, `merge_pull_request` |
+| `themes` (4) | `list_themes`, `get_theme`, `publish_theme`, `set_theme` |
 
 The groups are `MODULES` in `src/tools/mod.rs`; `tests/it/toolsets.rs` pins each one's tools. The sets and
 their grammar are `McpToolsets` in `ot-domain`, which otd reads too.
@@ -194,6 +195,12 @@ sets the parent has. A loop run's output says which it got (`[mcp] OpenThrottle 
 An interactive session is not started by otd: its registration (`openthrottle-apex` at user scope) passes no
 `--toolsets`, so it keeps every tool. Add `"args": ["--toolsets", "-issues,-terminals"]` (or any list above)
 to that registration to show it fewer.
+
+**`themes`** (plan 01a2c5ba): the colour themes `otd` publishes to the apps ([docs/themes.md](../../docs/themes.md)).
+`list_themes` and `get_theme` are every tier's. `publish_theme` (`theme`, an object in the short or the full form; optional
+`imagePath`) and `set_theme` (`id`) need the full tier and, in a
+thread (`OT_CHAT_ID`), the thread at Full access; with less the tool says why. A theme's CSS waits for the user on
+each device. Clearing the default and removing a theme are `ot theme clear` and `ot theme remove`.
 
 **`pullrequests`** (plan 01a2a1b0): list and read pull requests, their diffs and review threads, open a
 thread's pull request, comment, submit a review with line comments, and merge, on every forge `ot-issues`

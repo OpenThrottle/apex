@@ -207,7 +207,7 @@ pub fn preview(name: &str, mut bytes: Vec<u8>, total: u64) -> Preview {
             match kind {
                 Kind::Markdown => done(
                     Content::Markdown {
-                        doc: ot_markdown::parse(&text),
+                        doc: ot_markdown::parse_for_view(&text),
                         runs: ot_markdown::highlight(&text),
                         source: text,
                     },

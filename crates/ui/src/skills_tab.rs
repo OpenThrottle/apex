@@ -319,6 +319,7 @@ pub(crate) fn SkillsRail(view: RepositorySkillsView) -> Element {
                 button {
                     r#type: "button",
                     class: "btn",
+                    "data-slot": "button",
                     disabled: !view.settings_action.enabled(),
                     "data-tip": view.settings_action.disabled_reason.clone().unwrap_or_default(),
                     onclick: {

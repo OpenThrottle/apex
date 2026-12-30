@@ -123,6 +123,7 @@ fn StartProblem(problem: StartProblemView) -> Element {
             }
             button {
                 class: "btn toolbar-btn",
+                "data-slot": "button",
                 onclick: move |_| send(Intent::ChangePlanProject),
                 "{problem.action_label}"
             }
@@ -201,6 +202,7 @@ fn TasksTab(view: PlanDetailView) -> Element {
                         }
                         button {
                             class: "btn toolbar-btn",
+                            "data-slot": "button",
                             "data-tab": tab_attr(&Intent::OpenRun { plan_id: plan_id.clone(), run_id: run_id.clone() }),
                             onclick: move |_| send(Intent::OpenRun { plan_id: plan_id.clone(), run_id: run_id.clone() }),
                             "{banner.action_label}"
@@ -343,6 +345,7 @@ fn OutputTab(view: PlanDetailView) -> Element {
                         div { class: "actions",
                             button {
                                 class: "btn",
+                                "data-slot": "button",
                                 "data-tab": tab_attr(&Intent::OpenRun { plan_id: plan_id.clone(), run_id: Some(run_id.clone()) }),
                                 onclick: move |_| send(Intent::OpenRun { plan_id: plan_id.clone(), run_id: Some(run_id.clone()) }),
                                 "Open output"
@@ -541,7 +544,7 @@ fn ProjectPicker(edit: PlanProjectEditView) -> Element {
                     reason: edit.save_disabled_reason.clone(),
                     onclick: move |()| send(Intent::SavePlanProject),
                 }
-                button { class: "btn", disabled: edit.saving, onclick: move |_| send(Intent::CancelPlanProject), "Cancel" }
+                button { class: "btn", "data-slot": "button", disabled: edit.saving, onclick: move |_| send(Intent::CancelPlanProject), "Cancel" }
             }
         }
     }

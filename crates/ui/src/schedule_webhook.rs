@@ -68,6 +68,7 @@ pub fn WebhookSection(webhook: WebhookEditorView) -> Element {
                     div { class: "se-inline",
                         button {
                             class: "btn",
+                            "data-slot": "button",
                             onclick: move |_| input(WebhookInput::SenderNoticeDismissed),
                             "I have updated the sender"
                         }
@@ -106,6 +107,7 @@ pub fn WebhookSection(webhook: WebhookEditorView) -> Element {
                 div { class: "se-inline",
                     button {
                         class: "btn",
+                        "data-slot": "button",
                         disabled: !webhook.can_add_condition,
                         onclick: move |_| input(WebhookInput::ConditionAdded),
                         "Add condition"
@@ -172,12 +174,14 @@ pub fn WebhookSection(webhook: WebhookEditorView) -> Element {
                 div { class: "se-inline",
                     button {
                         class: "btn",
+                        "data-slot": "button",
                         disabled: !webhook.can_rotate,
                         onclick: move |_| input(WebhookInput::RotateTapped(WebhookRotation::Token)),
                         "Rotate URL…"
                     }
                     button {
                         class: "btn",
+                        "data-slot": "button",
                         disabled: !webhook.can_rotate,
                         onclick: move |_| input(WebhookInput::RotateTapped(WebhookRotation::Secret)),
                         "Rotate secret…"
@@ -192,8 +196,8 @@ pub fn WebhookSection(webhook: WebhookEditorView) -> Element {
                     small: true,
                     onclose: move |()| input(WebhookInput::RotateCancelled),
                     footer: rsx! {
-                        button { class: "btn", onclick: move |_| input(WebhookInput::RotateCancelled), "Cancel" }
-                        button { class: "btn danger", onclick: move |_| input(WebhookInput::RotateConfirmed), "{confirm.confirm_label}" }
+                        button { class: "btn", "data-slot": "button", onclick: move |_| input(WebhookInput::RotateCancelled), "Cancel" }
+                        button { class: "btn danger", "data-slot": "button", onclick: move |_| input(WebhookInput::RotateConfirmed), "{confirm.confirm_label}" }
                     },
                     p { class: "para", "{confirm.message}" }
                 }
@@ -256,6 +260,7 @@ fn Condition(condition: WebhookConditionView) -> Element {
             }
             button {
                 class: "btn",
+                "data-slot": "button",
                 aria_label: "Remove condition {number}",
                 onclick: move |_| input(WebhookInput::ConditionRemoved(index)),
                 "Remove"
@@ -275,6 +280,7 @@ fn SecretLine(label: String, value: String) -> Element {
             code { class: "wh-secret-value", "{value}" }
             button {
                 class: "btn",
+                "data-slot": "button",
                 aria_label: "Copy {label}",
                 onclick: move |_| copy(&copied, &name),
                 "Copy"
@@ -299,6 +305,7 @@ fn Reveal(reveal: WebhookRevealView) -> Element {
             div { class: "se-inline",
                 button {
                     class: "btn primary",
+                    "data-slot": "button",
                     onclick: move |_| input(WebhookInput::RevealDismissed),
                     "{reveal.done_label}"
                 }
@@ -413,6 +420,7 @@ fn DeliveryDetail(detail: ScheduleDeliveryDetailView) -> Element {
                 if let Some(chat_id) = detail.chat_id.clone() {
                     button {
                         class: "btn",
+                        "data-slot": "button",
                         onclick: move |_| open_chat(Some(chat_id.clone())),
                         "Open the run's thread"
                     }
@@ -420,6 +428,7 @@ fn DeliveryDetail(detail: ScheduleDeliveryDetailView) -> Element {
                 if let Some(open) = detail.open_run.clone() {
                     button {
                         class: "btn",
+                        "data-slot": "button",
                         "data-tab": tab_attr(&open.intent),
                         onclick: move |_| send(open.intent.clone()),
                         "{open.label}"

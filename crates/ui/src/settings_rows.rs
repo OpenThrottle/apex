@@ -428,6 +428,7 @@ pub fn RowButton(
         button {
             r#type: "button",
             class: "{kind.class()}",
+            "data-slot": "button",
             disabled: !enabled,
             "data-tip": "{tip}",
             onclick: move |_| onclick.call(()),

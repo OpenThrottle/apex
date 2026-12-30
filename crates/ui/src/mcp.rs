@@ -175,6 +175,7 @@ fn ServerRow(server: McpServerRowView) -> Element {
                 button {
                     r#type: "button",
                     class: "btn",
+                    "data-slot": "button",
                     onclick: move |_| {
                         if selected {
                             mcp(McpInput::CloseManage);
@@ -214,6 +215,7 @@ fn PresetRow(preset: McpPresetView) -> Element {
                 button {
                     r#type: "button",
                     class: "btn",
+                    "data-slot": "button",
                     disabled: !preset.can_add,
                     "data-tip": preset.add_disabled_reason.clone().unwrap_or_default(),
                     onclick: move |_| mcp(McpInput::OpenConnect { preset_key: key.clone() }),
@@ -461,6 +463,7 @@ fn ConnectForm(view: McpConnectView) -> Element {
                             button {
                                 r#type: "button",
                                 class: "btn",
+                                "data-slot": "button",
                                 aria_label: "Remove {entry_word} {index + 1}",
                                 onclick: move |_| {
                                     let mut list = entries.write();
@@ -490,6 +493,7 @@ fn ConnectForm(view: McpConnectView) -> Element {
                         button {
                             r#type: "button",
                             class: "btn",
+                            "data-slot": "button",
                             onclick: move |_| entries.write().push(EntryDraft {
                                 key: String::new(),
                                 value: String::new(),
@@ -572,12 +576,14 @@ fn ConnectForm(view: McpConnectView) -> Element {
                     button {
                         r#type: "button",
                         class: "btn",
+                        "data-slot": "button",
                         onclick: move |_| mcp(McpInput::CloseConnect),
                         "Cancel"
                     }
                     button {
                         r#type: "button",
                         class: "btn primary",
+                        "data-slot": "button",
                         disabled: !view.can_submit || problem.is_some(),
                         onclick: move |_| submit(),
                         "{view.submit_label}"
@@ -696,12 +702,14 @@ fn ManagePanel(view: McpManageView) -> Element {
                         button {
                             r#type: "button",
                             class: "btn danger",
+                            "data-slot": "button",
                             onclick: move |_| mcp(McpInput::RemoveConfirmed { instance_id: confirm_id.clone() }),
                             "Remove"
                         }
                         button {
                             r#type: "button",
                             class: "btn",
+                            "data-slot": "button",
                             onclick: move |_| mcp(McpInput::RemoveCancelled),
                             "Cancel"
                         }
@@ -709,6 +717,7 @@ fn ManagePanel(view: McpManageView) -> Element {
                         button {
                             r#type: "button",
                             class: "btn danger",
+                            "data-slot": "button",
                             disabled: !view.can_remove,
                             onclick: move |_| mcp(McpInput::RemoveAsked { instance_id: remove_id.clone() }),
                             "Remove server"
@@ -772,6 +781,7 @@ fn OAuthBlock(instance_id: String, view: McpOAuthView) -> Element {
                     button {
                         r#type: "button",
                         class: "btn",
+                        "data-slot": "button",
                         onclick: move |_| mcp(McpInput::SignOut { instance_id: sign_out_id.clone() }),
                         "Sign out"
                     }
@@ -779,6 +789,7 @@ fn OAuthBlock(instance_id: String, view: McpOAuthView) -> Element {
                 button {
                     r#type: "button",
                     class: "btn primary",
+                    "data-slot": "button",
                     disabled: !view.can_sign_in,
                     "data-tip": view.sign_in_disabled_reason.clone().unwrap_or_default(),
                     onclick: move |_| mcp(McpInput::SignIn { instance_id: sign_in_id.clone() }),
@@ -824,6 +835,7 @@ fn OAuthBlock(instance_id: String, view: McpOAuthView) -> Element {
                 button {
                     r#type: "button",
                     class: "btn",
+                    "data-slot": "button",
                     disabled: !view.can_save_client,
                     onclick: save_client,
                     "Save client"
@@ -891,6 +903,7 @@ fn SecretRow(instance_id: String, secret: McpSecretRowView) -> Element {
                 button {
                     r#type: "button",
                     class: "btn",
+                    "data-slot": "button",
                     disabled: !secret.can_save || draft().trim().is_empty(),
                     onclick: move |_| save(),
                     "Save"
@@ -934,6 +947,7 @@ fn ToolsEditor(instance_id: String, tools: McpToolsView) -> Element {
                 button {
                     r#type: "button",
                     class: "btn",
+                    "data-slot": "button",
                     disabled: !tools.can_save || !changed,
                     onclick: move |_| mcp(McpInput::SaveAllowedTools {
                         instance_id: instance_id.clone(),
@@ -1044,6 +1058,7 @@ fn TransportOverride(
                     button {
                         r#type: "button",
                         class: "btn",
+                        "data-slot": "button",
                         disabled: !transport.can_change,
                         onclick: move |_| mcp(McpInput::SetRepositoryTransport {
                             instance_id: save_instance.clone(),
@@ -1056,6 +1071,7 @@ fn TransportOverride(
                         button {
                             r#type: "button",
                             class: "btn",
+                            "data-slot": "button",
                             disabled: !transport.can_change,
                             onclick: move |_| mcp(McpInput::SetRepositoryTransport {
                                 instance_id: instance_id.clone(),
@@ -1195,6 +1211,7 @@ fn AddByUrl(
                 button {
                     r#type: "button",
                     class: "btn",
+                    "data-slot": "button",
                     disabled: !ready,
                     onclick: move |_| submit.call(()),
                     "{labels.submit_label}"
@@ -1222,6 +1239,7 @@ fn MergeButton(view: McpMergeView) -> Element {
         button {
             r#type: "button",
             class: "btn mcp-merge-action",
+            "data-slot": "button",
             "data-merge": "action",
             aria_expanded: "{view.open}",
             onclick: move |_| {
@@ -1278,12 +1296,14 @@ fn MergeList(view: McpMergeView) -> Element {
                     button {
                         r#type: "button",
                         class: "btn",
+                        "data-slot": "button",
                         onclick: move |_| merge(McpMergeInput::Close),
                         "{view.cancel_label}"
                     }
                     button {
                         r#type: "button",
                         class: "btn primary",
+                        "data-slot": "button",
                         disabled: view.merging,
                         onclick: move |_| merge(McpMergeInput::Confirm),
                         "{view.confirm_label}"
@@ -1331,6 +1351,7 @@ fn ImportBlock(view: McpImportView) -> Element {
                         button {
                             r#type: "button",
                             class: "btn",
+                            "data-slot": "button",
                             onclick: move |_| import(McpImportInput::Close),
                             "{view.cancel_label}"
                         }
@@ -1338,6 +1359,7 @@ fn ImportBlock(view: McpImportView) -> Element {
                         button {
                             r#type: "button",
                             class: "btn",
+                            "data-slot": "button",
                             disabled: !view.available,
                             onclick: move |_| import(McpImportInput::Open {
                                 repository_id: repository_id.clone(),
@@ -1362,6 +1384,7 @@ fn ImportBlock(view: McpImportView) -> Element {
                         button {
                             r#type: "button",
                             class: "btn primary",
+                            "data-slot": "button",
                             disabled: !view.can_import,
                             onclick: move |_| import(McpImportInput::Import),
                             "{view.import_label}"

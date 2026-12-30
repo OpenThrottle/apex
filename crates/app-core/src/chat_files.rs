@@ -325,7 +325,8 @@ impl FilesView {
 
 /// Lines of `text` with `extension`'s highlighting (at most [`VIEW_LINES_MAX`]), and how many
 /// lines the text has.
-fn highlighted(extension: &str, text: &str) -> (Vec<FileLineView>, u32) {
+#[must_use]
+pub fn highlighted(extension: &str, text: &str) -> (Vec<FileLineView>, u32) {
     if text.is_empty() {
         return (Vec::new(), 0);
     }

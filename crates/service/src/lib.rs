@@ -106,6 +106,7 @@ mod skill_copies;
 mod skills;
 mod snooze_wake;
 mod storage;
+mod themes;
 mod updates;
 pub use updates::UpdatesConfig;
 mod tailscale_cert;
@@ -606,6 +607,8 @@ pub struct Service {
     host_state: Arc<host::HostState>,
     /// The updater's state (`updates.*`).
     updates: Arc<updates::UpdateRuntime>,
+    /// The published themes and the machine's default (`themes.*`).
+    themes: Arc<themes::Themes>,
     /// Agent CLI updates and their newest versions (`agents.update`).
     agent_updates: Arc<agent_updates::AgentUpdates>,
     /// Background text generation: the saved choice and the service the runners share.
@@ -854,6 +857,7 @@ impl Service {
             power_state: Arc::new(PowerState::load(path.with_file_name(power::FILE))),
             host_state: Arc::default(),
             updates: Arc::default(),
+            themes: Arc::new(themes::Themes::new(path)),
             agent_updates: Arc::default(),
             suggestions: Arc::default(),
             textgen_settings: Arc::new(textgen::TextGenSettings::load(

@@ -12,6 +12,7 @@ workspace = true
 
 [dependencies]
 pulldown-cmark.workspace = true
+pulldown-latex.workspace = true
 serde.workspace = true
 unicode-width.workspace = true
 

@@ -246,6 +246,8 @@ pub enum ShortcutError {
 pub const APP_SHORTCUTS: &[(&str, &str)] = &[
     ("cmd+alt+e", "maximizes the split view's beside pane"),
     ("cmd+alt+o", "focuses the split view's other pane"),
+    ("cmd+alt+a", "opens the theme picker"),
+    ("cmd+alt+shift+a", "changes the appearance"),
 ];
 
 /// Chords the app's menus, text fields and the system already use, in canonical form. A chord here
@@ -285,6 +287,9 @@ pub const RESERVED_SHORTCUTS: &[&str] = &[
     // The split view: maximize the beside pane, focus the other pane (plan 01a29ab9).
     "cmd+alt+e",
     "cmd+alt+o",
+    // Change theme and Change appearance (plan 01a2c5ba).
+    "cmd+alt+a",
+    "cmd+alt+shift+a",
     // The Window and Edit menus.
     "cmd+q",
     "cmd+w",
@@ -605,6 +610,20 @@ mod tests {
         );
         for (chord, _) in APP_SHORTCUTS {
             assert!(RESERVED_SHORTCUTS.contains(chord), "{chord}");
+        }
+    }
+
+    #[test]
+    fn an_action_cannot_take_the_theme_chords() {
+        for (chord, what) in [
+            ("option+cmd+a", "opens the theme picker"),
+            ("shift+option+cmd+a", "changes the appearance"),
+        ] {
+            let refused = chord.parse::<ActionShortcut>();
+            assert!(
+                matches!(refused, Err(ShortcutError::UsedByApp(_, why)) if why == what),
+                "{chord}: {refused:?}"
+            );
         }
     }
 

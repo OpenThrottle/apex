@@ -622,6 +622,7 @@ async fn run(
     // Before the worker: it holds the agents' PATH back until the login shell has answered, so
     // no job looks an agent up on the PATH about to be replaced.
     service.spawn_path_retry();
+    service.watch_themes();
     let worker = service
         .spawn_worker(shutdown.clone())
         .await

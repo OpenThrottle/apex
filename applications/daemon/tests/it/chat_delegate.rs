@@ -19,13 +19,20 @@ const FAST: Timing = Timing {
     stub_step_ms: 20,
 };
 
+/// What [`start`]'s stand-in claude writes in its folder once a turn has really started it.
+const AGENT_STARTED: &str = "agent-started";
+
 /// `otd` with a stand-in claude that blocks without a word: every turn sits `RUNNING`.
 async fn start(dir: &std::path::Path) -> anyhow::Result<Daemon> {
     use std::os::unix::fs::PermissionsExt as _;
     let fake = dir.join("fake-claude");
     std::fs::write(
         &fake,
-        format!("#!/bin/sh\n{}exec sleep 30\n", common::FAKE_CLI_PROBE),
+        format!(
+            "#!/bin/sh\n{}case \"$*\" in *--session-id*) : > '{}';; esac\nexec sleep 30\n",
+            common::FAKE_CLI_PROBE,
+            dir.join(AGENT_STARTED).display()
+        ),
     )?;
     std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755))?;
     Daemon::start_with_env(dir, FAST, &[], &[("OT_CLAUDE_BIN", fake.as_path())]).await
@@ -76,6 +83,20 @@ async fn wait_running(client: &Client, chat: ChatId) -> anyhow::Result<()> {
         );
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
+}
+
+/// Wait until the agent itself runs. A turn is `RUNNING` a little earlier, before `otd` has checked
+/// that its agent is on, so a test that then turns the agent off must wait for this instead.
+async fn wait_agent_started(dir: &std::path::Path) -> anyhow::Result<()> {
+    let deadline = tokio::time::Instant::now() + common::PATIENCE;
+    while !dir.join(AGENT_STARTED).exists() {
+        anyhow::ensure!(
+            tokio::time::Instant::now() < deadline,
+            "the agent never started"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    Ok(())
 }
 
 #[tokio::test]
@@ -646,7 +667,7 @@ async fn an_agent_that_is_off_is_refused_where_the_turn_is_asked_for() -> anyhow
             None,
         )
         .await?;
-    wait_running(&client, parent.chat.id).await?;
+    wait_agent_started(dir.path()).await?;
     let scope = SettingsScope::Repository(repository);
     let off = serde_json::json!({ "claude": false });
     client

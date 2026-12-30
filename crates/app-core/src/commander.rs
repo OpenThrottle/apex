@@ -783,6 +783,12 @@ pub(crate) enum Action {
     RequestFeature,
     /// Show the Welcome page again (plan 01a2a1c2).
     Welcome,
+    /// Open the theme picker (plan 01a2c5ba).
+    ChangeTheme,
+    /// Cycle System, Light and Dark.
+    ChangeAppearance,
+    /// Turn broadcast mode on or off.
+    BroadcastMode,
 }
 
 const fn tab_slug(tab: Tab) -> &'static str {
@@ -892,6 +898,9 @@ impl Action {
             Self::ReportBug,
             Self::RequestFeature,
             Self::Welcome,
+            Self::ChangeTheme,
+            Self::ChangeAppearance,
+            Self::BroadcastMode,
         ]);
         all.extend(ActivityVisibility::ALL.into_iter().map(Self::Activity));
         all
@@ -922,6 +931,9 @@ impl Action {
             Self::ReportBug => "report-bug".to_owned(),
             Self::RequestFeature => "request-feature".to_owned(),
             Self::Welcome => "welcome".to_owned(),
+            Self::ChangeTheme => "change-theme".to_owned(),
+            Self::ChangeAppearance => "change-appearance".to_owned(),
+            Self::BroadcastMode => "broadcast-mode".to_owned(),
         }
     }
 
@@ -946,6 +958,8 @@ pub(crate) struct Context<'a> {
     pub wide: bool,
     /// This app has a Welcome page to show again.
     pub welcome: bool,
+    /// This app has the theme picker and can change its color scheme.
+    pub appearance_commands: bool,
     /// The navigation sidebar is hidden.
     pub sidebar_hidden: bool,
     /// How much of a turn's work threads show now.
@@ -1295,6 +1309,52 @@ pub(crate) fn catalogue(ctx: &Context<'_>) -> Vec<Command> {
             Err("A narrow window has no sidebar".to_owned())
         },
     );
+    if ctx.appearance_commands {
+        add(
+            Action::ChangeTheme,
+            "Change theme".to_owned(),
+            &[
+                "theme",
+                "palette",
+                "colors",
+                "colours",
+                "appearance",
+                "look",
+            ],
+            Section::View,
+            Ok(()),
+        );
+        add(
+            Action::ChangeAppearance,
+            "Change appearance".to_owned(),
+            &[
+                "color scheme",
+                "dark mode",
+                "light mode",
+                "system",
+                "night",
+                "theme",
+            ],
+            Section::View,
+            Ok(()),
+        );
+        add(
+            Action::BroadcastMode,
+            "Broadcast mode (beta)".to_owned(),
+            &[
+                "screen share",
+                "streaming",
+                "presenting",
+                "recording",
+                "privacy",
+                "hide secrets",
+                "redact",
+                "mask",
+            ],
+            Section::View,
+            Ok(()),
+        );
+    }
     add(
         Action::Refresh,
         "Refresh".to_owned(),
@@ -1396,6 +1456,8 @@ pub(crate) fn catalogue(ctx: &Context<'_>) -> Vec<Command> {
             Some(Action::Back) => Some("⌘←".to_owned()),
             Some(Action::Forward) => Some("⌘→".to_owned()),
             Some(Action::FindInThread) => Some("⌘F".to_owned()),
+            Some(Action::ChangeTheme) => Some("⌥⌘A".to_owned()),
+            Some(Action::ChangeAppearance) => Some("⌥⇧⌘A".to_owned()),
             Some(Action::ToggleSidebar) => Control::HideSidebar.shortcut(true),
             Some(Action::ToggleSessionDetails) => Control::HideSessionDetails.shortcut(true),
             Some(Action::NewTerminal) => Some(crate::terminal::new_terminal_shortcut(true)),
@@ -1452,6 +1514,9 @@ pub(crate) fn intents(action: Action, screen: &ScreenView, on_plans_list: bool) 
         Action::ContinueOn => vec![Intent::ContinueOn {
             input: crate::continue_on::ContinueOnInput::Open,
         }],
+        Action::ChangeTheme => vec![Intent::ToggleThemePicker],
+        Action::ChangeAppearance => vec![Intent::CycleAppearance],
+        Action::BroadcastMode => vec![Intent::ToggleBroadcastMode],
         Action::ToggleSidebar => vec![Intent::ToggleSidebar],
         Action::Activity(visibility) => vec![Intent::SetActivityVisibility { visibility }],
         Action::NewTerminal => vec![Intent::NewTerminal],
@@ -1516,6 +1581,7 @@ mod tests {
             pair: Ok(()),
             wide: true,
             welcome: false,
+            appearance_commands: true,
             sidebar_hidden: false,
             visibility: ActivityVisibility::default(),
             actions: Vec::new(),
@@ -1540,6 +1606,7 @@ mod tests {
             pair: Ok(()),
             wide: true,
             welcome: false,
+            appearance_commands: true,
             sidebar_hidden: false,
             visibility: ActivityVisibility::default(),
             actions: Vec::new(),
@@ -1575,6 +1642,7 @@ mod tests {
             pair: Ok(()),
             wide: true,
             welcome: false,
+            appearance_commands: true,
             sidebar_hidden: false,
             visibility: ActivityVisibility::default(),
             actions: Vec::new(),
@@ -1992,6 +2060,7 @@ mod tests {
             pair: Err("Pair from the Mac".to_owned()),
             wide: true,
             welcome: false,
+            appearance_commands: true,
             sidebar_hidden: false,
             visibility: ActivityVisibility::default(),
             actions: Vec::new(),
@@ -2078,6 +2147,7 @@ mod tests {
                 pair: Ok(()),
                 wide,
                 welcome: false,
+                appearance_commands: true,
                 sidebar_hidden,
                 visibility: ActivityVisibility::default(),
                 actions: Vec::new(),

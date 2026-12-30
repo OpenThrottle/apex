@@ -5848,6 +5848,7 @@ pub(crate) async fn perform<C: AppClient>(
         | Effect::UnsubscribeClone
         | Effect::SubscribeModelFetch
         | Effect::SubscribeUpdates
+        | Effect::SubscribeThemes
         | Effect::SubscribeHost { .. }
         | Effect::SubscribeHostNotices
         | Effect::NotifyHost { .. }
@@ -5859,11 +5860,14 @@ pub(crate) async fn perform<C: AppClient>(
         | Effect::ToastTimer { .. }
         | Effect::CopyText { .. }
         | Effect::CopyImage { .. }
+        | Effect::SaveTextFile { .. }
         | Effect::DownloadChatFile { .. }
         | Effect::RevealPath { .. }
         | Effect::OpenInEditor { .. }
         | Effect::OpenUrl { .. }
         | Effect::OpenInPreviousBrowser { .. }
+        | Effect::CycleAppearance
+        | Effect::ToggleBroadcastMode
         | Effect::Reconnect
         | Effect::CheckConnection { .. }
         | Effect::TestConnection

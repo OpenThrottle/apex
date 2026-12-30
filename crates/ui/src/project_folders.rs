@@ -118,6 +118,7 @@ pub fn ProjectFolders(view: ProjectFoldersView) -> Element {
             div { class: "pg-rail-grid",
                 button {
                     class: "btn toolbar-btn",
+                    "data-slot": "button",
                     disabled: !view.can_add || (!view.uses_panel && !has_path),
                     "data-tip": "{add_tip}",
                     onclick: {
@@ -135,6 +136,7 @@ pub fn ProjectFolders(view: ProjectFoldersView) -> Element {
                 }
                 button {
                     class: "btn toolbar-btn",
+                    "data-slot": "button",
                     disabled: !view.can_import || (!view.uses_panel && !has_path),
                     "data-tip": "{add_tip}",
                     onclick: {
@@ -169,11 +171,13 @@ pub fn ProjectFolders(view: ProjectFoldersView) -> Element {
                         span { class: "spacer" }
                         button {
                             class: "btn",
+                            "data-slot": "button",
                             onclick: move |_| folders(FolderInput::CancelRemoveFolder),
                             "Cancel"
                         }
                         button {
                             class: "btn danger",
+                            "data-slot": "button",
                             onclick: move |_| folders(FolderInput::ConfirmRemoveFolder),
                             "{confirm.confirm_label}"
                         }
@@ -273,7 +277,7 @@ fn FolderResult(result: FolderResultView) -> Element {
                 div { class: "caption warn", "{warning}" }
             }
             div { class: "actions",
-                button { class: "btn", onclick: move |_| folders(FolderInput::DismissResult), "Dismiss" }
+                button { class: "btn", "data-slot": "button", onclick: move |_| folders(FolderInput::DismissResult), "Dismiss" }
             }
         }
     }

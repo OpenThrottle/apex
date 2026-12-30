@@ -73,6 +73,7 @@ pub fn RunScreen(view: RunView) -> Element {
                 footer: rsx! {
                     button {
                         class: "btn",
+                        "data-slot": "button",
                         disabled: close_out.closing,
                         onclick: move |_| send(Intent::CancelCloseOutRun),
                         "{close_out.cancel_label}"
@@ -84,6 +85,7 @@ pub fn RunScreen(view: RunView) -> Element {
                                 button {
                                     key: "{choice.label}",
                                     class: "btn",
+                                    "data-slot": "button",
                                     disabled: !choice.enabled(),
                                     "data-tip": choice.disabled_reason.clone().unwrap_or_default(),
                                     onclick: move |_| send(intent.clone()),
@@ -120,6 +122,7 @@ fn RecoverDialog(recover: RecoverView) -> Element {
                 button {
                     r#type: "button",
                     class: "btn",
+                    "data-slot": "button",
                     disabled: recover.recovering,
                     onclick: move |_| send(Intent::CancelMarkRunRecovered),
                     "{recover.cancel_label}"
@@ -127,6 +130,7 @@ fn RecoverDialog(recover: RecoverView) -> Element {
                 button {
                     r#type: "button",
                     class: "btn primary",
+                    "data-slot": "button",
                     disabled: !recover.can_confirm,
                     "data-tip": "{tip}",
                     onclick: move |_| send(Intent::ConfirmMarkRunRecovered),
@@ -220,6 +224,7 @@ fn Output(view: RunView, wide: bool) -> Element {
                 if !wide {
                     button {
                         class: "btn run-bar-btn",
+                        "data-slot": "button",
                         onclick: move |_| send(Intent::SetRunRailOpen { open: true }),
                         "Tasks"
                     }
@@ -256,6 +261,7 @@ fn Output(view: RunView, wide: bool) -> Element {
                 }
                 button {
                     class: if follow { "btn run-bar-btn pressed" } else { "btn run-bar-btn" },
+                    "data-slot": "button",
                     aria_pressed: "{follow}",
                     onclick: move |_| send(Intent::SetRunFollow { follow: !follow }),
                     "Follow"
@@ -456,6 +462,7 @@ fn Notice(notice: BlockNoticeView) -> Element {
                     rsx! {
                         button {
                             class: "btn",
+                            "data-slot": "button",
                             disabled: !action.enabled(),
                             "data-tip": action.disabled_reason.clone().unwrap_or_default(),
                             onclick: move |_| send(intent.clone()),

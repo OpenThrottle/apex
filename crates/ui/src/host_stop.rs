@@ -15,12 +15,14 @@ pub fn HostStopDialog(view: HostStopConfirmView) -> Element {
             footer: rsx! {
                 button {
                     class: "btn",
+                    "data-slot": "button",
                     r#type: "button",
                     onclick: move |_| send(Intent::CancelStopHeaviest),
                     "Cancel"
                 }
                 button {
                     class: "btn danger",
+                    "data-slot": "button",
                     r#type: "button",
                     onclick: move |_| send(Intent::ConfirmStopHeaviest),
                     "Stop"

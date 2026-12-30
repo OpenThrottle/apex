@@ -54,6 +54,9 @@
 //! **An edits turn.** The prompt `scripted-edits` writes [`EDITS_FILES`] and reports edit steps as
 //! Claude (`Edit`) and Codex (`file_change`, two files) name them, plus one of a file it left
 //! unchanged and one outside the repository: the steps "Open diff" is offered on.
+//!
+//! **A secrets turn** (plan 01a2c5ba). A prompt that starts with `scripted-secrets` runs a command, writes
+//! [`SECRETS_FILE`] and replies, each with made-up values of every kind that broadcast mode hides.
 
 use std::sync::Arc;
 
@@ -165,6 +168,38 @@ md \
     | claude-code-headless-driver | 101 | 102 | 103 | 104 | 105 | 106 | 107 | 108 | 109 | 110 | 111 | 112 | 113 | 114 | 115 | 116 | 117 | 118 | 119 | 120 | 121 | 122 | 123 | 124 | 125 | 126 | 127 | 128 | 129 | 130 | 131 | 132 | 133 | 134 | 135 | 136 | 137 | 138 | 139 | 140 | 4,820 |\\n\
     | codex-app-server-driver | 201 | 202 | 203 | 204 | 205 | 206 | 207 | 208 | 209 | 210 | 211 | 212 | 213 | 214 | 215 | 216 | 217 | 218 | 219 | 220 | 221 | 222 | 223 | 224 | 225 | 226 | 227 | 228 | 229 | 230 | 231 | 232 | 233 | 234 | 235 | 236 | 237 | 238 | 239 | 240 | 8,820 |\\n\
     \ndone\n";
+
+/// What a math turn's prompt is: a reply with math in every form, prices, a table, a formula wider
+/// than the window and TeX that cannot be read. (No `\n` may start a TeX command here: `md` reads it
+/// as a line break.)
+pub(crate) const MATH_PROMPT: &str = "scripted-math";
+const MATH_LINES: &str = r"session scripted-session
+md A body at rest has energy $E = mc^2$, and \(a^2 + b^2 = c^2\) holds for \(\triangle ABC\). It costs $5 and $10, and `$code$` stays code.\n\n$$\nx = \frac{-b \pm \sqrt{b^2 - 4ac}}{2a}\n$$\n\n\[\n\begin{aligned}\n\int_0^\infty e^{-x^2}\,dx &= \frac{\sqrt{\pi}}{2} \\\n\sum_{k=1}^{m} k &= \frac{m(m+1)}{2}\n\end{aligned}\n\]\n\n```math\nA = \begin{pmatrix} a & b \\ c & d \end{pmatrix}, \quad f(x) = \begin{cases} 1 & x < 0 \\ 2 & \text{otherwise} \end{cases}\n```\n\n| Name | Formula |\n|---|---|\n| Mean | $\bar{x} = \frac{1}{m}\sum_{i=1}^{m} x_i$ |\n| Root | $\sqrt{x + 1}$ |\n\n$$S = a_1 + a_2 + a_3 + a_4 + a_5 + a_6 + a_7 + a_8 + a_9 + a_{10} + a_{11} + a_{12} + a_{13} + a_{14} + a_{15} + a_{16} + a_{17} + a_{18} + a_{19} + a_{20} + a_{21} + a_{22} + a_{23} + a_{24} + a_{25} + a_{26} + a_{27} + a_{28}$$\n\n$$\boxed{\overline{ab} + \lim_{x \to 0} \sin x = 1}$$\n\nThis one cannot be read: $\frac{1}{\oops}$.
+done
+";
+
+/// What a secrets turn's prompt starts with; what follows is for the thread's title.
+pub(crate) const SECRETS_PREFIX: &str = "scripted-secrets";
+/// The file a secrets turn writes, under the working directory.
+pub(crate) const SECRETS_FILE: &str = "src/config.py";
+/// Every value here is made up. The bold in the middle of the second key splits it over two elements.
+const SECRETS_FILE_TEXT: &str = r#"# Settings
+MAIL = "ada@example.com"
+HOST = "192.0.2.44"
+HOST6 = "2001:db8::8a2e:370:7334"
+API_KEY = "sk-made-up-0123456789"
+DB_PASSWORD = "correct horse battery"
+RETRIES = 3
+"#;
+const SECRETS_LINES: &str = r#"session scripted-session
+run step-env printenv GITHUB_TOKEN
+ran step-env ghp_madeup0123456789
+run step-curl curl -H 'Authorization: Bearer made.up-0123456789' http://192.0.2.44/v1
+ran step-curl token: made-up-0001
+edit edit-1 Write {"file_path":"src/config.py","content":"x"}
+md Wrote to ada@example.com and grace@example.org from 192.0.2.44 and 2001:db8::8a2e:370:7334.\n\n- The key is sk-made-up-0123456789, the other one is sk-made**up98**76543210, and `npm_madeup0123456789` publishes.\n- It costs $1,250.00 a month, or 40 EUR a day.\n\n| Name | Value |\n|---|---|\n| Slack | xoxb-0000-madeup |\n| Google | AIza-madeup-0123 |\n| AWS | AKIAIOSFODNN7EXAMPLE |\n| GitHub | github_pat_madeup0123 |\n\n```python\napi_key="glpat-madeup-0123"\npassword = "hunter2"\nretries = 3\n```\n\nNothing else changed: 3 files, version 1.2.3, at 10:20:30.
+done
+"#;
 
 /// What an edits turn's prompt is.
 pub(crate) const EDITS_PROMPT: &str = "scripted-edits";
@@ -576,10 +611,37 @@ impl AgentDriver for ScriptedDriver {
                 env: Vec::new(),
             });
         }
+        if request.prompt.trim() == MATH_PROMPT {
+            return Ok(CommandSpec {
+                program: "/bin/sh".into(),
+                args: vec![
+                    "-c".into(),
+                    format!("printf '%s' {}", quoted(MATH_LINES)).into(),
+                ],
+                cwd: request.cwd.clone(),
+                env: Vec::new(),
+            });
+        }
         if request.prompt.trim() == SLOW_PROMPT {
             return Ok(CommandSpec {
                 program: "/bin/sh".into(),
                 args: vec!["-c".into(), SLOW_SCRIPT.into()],
+                cwd: request.cwd.clone(),
+                env: Vec::new(),
+            });
+        }
+        if request.prompt.starts_with(SECRETS_PREFIX) {
+            return Ok(CommandSpec {
+                program: "/bin/sh".into(),
+                args: vec![
+                    "-c".into(),
+                    format!(
+                        "mkdir -p src; printf '%s' {} > {SECRETS_FILE}; printf '%s' {}",
+                        quoted(SECRETS_FILE_TEXT),
+                        quoted(SECRETS_LINES)
+                    )
+                    .into(),
+                ],
                 cwd: request.cwd.clone(),
                 env: Vec::new(),
             });

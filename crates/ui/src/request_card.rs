@@ -338,6 +338,7 @@ pub(crate) fn PermissionCard(
     rsx! {
         div {
             class: "perm-card",
+            "data-slot": "permission-card",
             role: "group",
             aria_label: "{card.title}",
             tabindex: "0",
@@ -1034,6 +1035,7 @@ fn QuestionCard(
                         button {
                             r#type: "button",
                             class: "btn",
+                            "data-slot": "button",
                             disabled: !can_respond,
                             "data-tip": "Attach files to this answer, or drop or paste them here",
                             aria_label: "Attach files to the answer to: {question.question}",
@@ -1081,6 +1083,7 @@ fn QuestionCard(
                 }
                 button {
                     class: "btn",
+                    "data-slot": "button",
                     disabled: !can_respond,
                     "data-tip": "Continue without an answer (Esc)",
                     onkeydown: move |event| {
@@ -1093,6 +1096,7 @@ fn QuestionCard(
                 }
                 button {
                     class: "btn primary",
+                    "data-slot": "button",
                     disabled: !can_respond || !ready,
                     onkeydown: move |event| {
                         if event.key() == Key::Enter {

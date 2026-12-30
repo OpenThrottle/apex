@@ -59,6 +59,7 @@ pub fn PullRequestsScreen(view: PullRequestsView) -> Element {
                 button {
                     r#type: "button",
                     class: "btn toolbar-btn icon prs-refresh",
+                    "data-slot": "button",
                     aria_label: "Refresh pull requests",
                     aria_busy: "{loading}",
                     "data-tip": if loading { "Refreshing…" } else { "Refresh pull requests" },
@@ -98,6 +99,7 @@ pub fn PullRequestsScreen(view: PullRequestsView) -> Element {
                         button {
                             r#type: "button",
                             class: "btn toolbar-btn",
+                            "data-slot": "button",
                             onclick: move |_| input(save.input.clone()),
                             "{save.label}"
                         }
@@ -118,6 +120,7 @@ pub fn PullRequestsScreen(view: PullRequestsView) -> Element {
                             button {
                                 r#type: "button",
                                 class: "btn",
+                                "data-slot": "button",
                                 aria_label: "Retry loading pull requests",
                                 onclick: |_| input(PullRequestsInput::Refresh),
                                 "Retry"
@@ -159,6 +162,7 @@ pub fn PullRequestsScreen(view: PullRequestsView) -> Element {
                         button {
                             r#type: "button",
                             class: "btn",
+                            "data-slot": "button",
                             aria_label: if view.more_error.is_some() { "Try again to load more pull requests" } else { "Load more pull requests" },
                             onclick: |_| input(PullRequestsInput::LoadMore),
                             if view.more_error.is_some() { "Try again" } else { "Load more" }
@@ -241,6 +245,7 @@ fn FailuresNotice(failures: PullRequestFailuresView) -> Element {
                     button {
                         r#type: "button",
                         class: "btn",
+                        "data-slot": "button",
                         "data-action": "pr-failure-details",
                         aria_expanded: "{open}",
                         aria_controls: DETAILS_ID,
@@ -250,6 +255,7 @@ fn FailuresNotice(failures: PullRequestFailuresView) -> Element {
                     button {
                         r#type: "button",
                         class: "btn",
+                        "data-slot": "button",
                         disabled: failures.retrying,
                         "data-tip": "Ask only these repositories again",
                         onclick: |_| input(PullRequestsInput::RetryFailed),
@@ -258,6 +264,7 @@ fn FailuresNotice(failures: PullRequestFailuresView) -> Element {
                     button {
                         r#type: "button",
                         class: "btn icon",
+                        "data-slot": "button",
                         aria_label: "Dismiss",
                         "data-tip": "Dismiss",
                         onclick: |_| {
@@ -347,10 +354,11 @@ fn NameForm(form: PullRequestNameFormView) -> Element {
                     }
                 },
             }
-            button { r#type: "submit", class: "btn primary toolbar-btn", "{form.confirm_label}" }
+            button { r#type: "submit", class: "btn primary toolbar-btn", "data-slot": "button", "{form.confirm_label}" }
             button {
                 r#type: "button",
                 class: "btn toolbar-btn",
+                "data-slot": "button",
                 onclick: |_| input(PullRequestsInput::CancelName),
                 "Cancel"
             }

@@ -41,6 +41,32 @@ try {
     }
   }
 
+  // The lines of a formula are not text: a fraction's bar, and a root's sign and bar.
+  for (const el of table.querySelectorAll("mfrac, msqrt, mroot")) {
+    // A binomial: a fraction with no bar.
+    if (parseFloat(el.getAttribute("linethickness") ?? "1") === 0) continue;
+    const r = el.getBoundingClientRect();
+    ctx.strokeStyle = getComputedStyle(el).color;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    if (el.tagName.toLowerCase() === "mfrac") {
+      const [top, bottom] = [...el.children].map((part) => part.getBoundingClientRect());
+      if (!bottom) continue;
+      const y = (top.bottom + bottom.top) / 2;
+      ctx.moveTo(r.left, y);
+      ctx.lineTo(r.right, y);
+    } else {
+      const [first] = el.children;
+      if (!first) continue;
+      const left = first.getBoundingClientRect().left;
+      ctx.moveTo(left - 7, r.top + r.height * 0.6);
+      ctx.lineTo(left - 4, r.bottom);
+      ctx.lineTo(left - 1, r.top + 0.5);
+      ctx.lineTo(r.right, r.top + 0.5);
+    }
+    ctx.stroke();
+  }
+
   const walker = document.createTreeWalker(table, NodeFilter.SHOW_TEXT);
   const range = document.createRange();
   const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });

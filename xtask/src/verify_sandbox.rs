@@ -20,6 +20,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
+use std::time::Duration;
 
 use anyhow::{Context, bail};
 
@@ -74,6 +75,8 @@ pub(crate) struct Sandbox {
     /// The access every paired device gets once a shot is taken: the shot's name and the preset
     /// (the `remote-terminal` scenario).
     pub(crate) access_after: Vec<(&'static str, &'static str)>,
+    /// What happens to the published themes once a shot is taken (the `theme-publish-light` scenario).
+    pub(crate) themes_after: &'static [(&'static str, ThemeChange)],
     /// The shot after which the newest worktree is filled and aged (the `slim-worktree` scenario).
     pub(crate) fill_worktree_after: Option<&'static str>,
     /// The shot after which the fixture repository gets a file git does not know (the `auto-pull`
@@ -89,7 +92,85 @@ pub(crate) struct Sandbox {
     studio: Option<Child>,
 }
 
+/// One JSON-RPC call to the daemon on `socket`, and its raw answer. `otd` takes only WebSockets, and
+/// xtask has no client of it, so this is the handshake, one masked text frame and one frame back:
+/// enough for a short call that is answered at once.
+fn rpc(socket: &Path, request: &str) -> anyhow::Result<String> {
+    use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+    let len = u16::try_from(request.len()).context("a request too long for one short frame")?;
+    let mut stream =
+        std::os::unix::net::UnixStream::connect(socket).context("connecting to otd")?;
+    stream.set_read_timeout(Some(Duration::from_secs(10)))?;
+    stream.write_all(
+        b"GET / HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\
+          Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n",
+    )?;
+    let mut reader = BufReader::new(stream.try_clone()?);
+    let mut line = String::new();
+    reader.read_line(&mut line)?;
+    if !line.contains(" 101 ") {
+        anyhow::bail!("otd refused the WebSocket: {}", line.trim());
+    }
+    while line != "\r\n" {
+        line.clear();
+        if reader.read_line(&mut line)? == 0 {
+            anyhow::bail!("otd closed the connection in the handshake");
+        }
+    }
+    // A final text frame with a 16-bit length, masked with zeros: a client must mask.
+    let mut frame = vec![0x81, 0x80 | 126];
+    frame.extend(len.to_be_bytes());
+    frame.extend([0; 4]);
+    frame.extend(request.as_bytes());
+    stream.write_all(&frame)?;
+    let mut head = [0; 2];
+    reader.read_exact(&mut head)?;
+    let len = match head[1] {
+        126 => {
+            let mut long = [0; 2];
+            reader.read_exact(&mut long)?;
+            usize::from(u16::from_be_bytes(long))
+        }
+        127 => anyhow::bail!("an answer longer than this client reads"),
+        short => usize::from(short),
+    };
+    let mut answer = vec![0; len];
+    reader.read_exact(&mut answer)?;
+    Ok(String::from_utf8_lossy(&answer).into_owned())
+}
+
+/// A change to what the sandbox's `otd` publishes.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum ThemeChange {
+    /// `dusk.json` is written in place, as an editor does.
+    Write(&'static str),
+    /// The machine's default is set (`themes.setDefault`).
+    Default(&'static str),
+}
+
 impl Sandbox {
+    pub(crate) fn change_themes(&self, change: ThemeChange) -> anyhow::Result<()> {
+        match change {
+            ThemeChange::Write(text) => {
+                // `otd` makes the folder and watches it.
+                fs::write(self.dir.join("data/themes/dusk.json"), text)
+                    .context("writing a published theme")
+            }
+            ThemeChange::Default(id) => {
+                let reply = rpc(
+                    &self.socket,
+                    &format!(
+                        r#"{{"jsonrpc":"2.0","id":1,"method":"themes.setDefault","params":{{"id":"{id}"}}}}"#
+                    ),
+                )?;
+                if !reply.contains("\"revision\"") {
+                    anyhow::bail!("themes.setDefault failed: {reply}");
+                }
+                Ok(())
+            }
+        }
+    }
+
     /// Stop the daemon. The sandbox's files stay.
     pub(crate) fn stop(mut self) {
         self.stop_daemon();
@@ -263,6 +344,7 @@ pub(crate) fn start(binaries: &Binaries, fresh: bool, queued: bool) -> anyhow::R
             real_chat_from: None,
             forge_after: Vec::new(),
             access_after: Vec::new(),
+            themes_after: &[],
             fill_worktree_after: None,
             untracked_file_after: None,
             project_config_after: Vec::new(),

@@ -56,6 +56,7 @@ pub fn MachinesPage(view: SettingsView) -> Element {
                                     button {
                                         r#type: "button",
                                         class: "btn",
+                                        "data-slot": "button",
                                         "data-tip": "Check the SSH connection to the host again",
                                         onclick: move |_| send(Intent::ReconnectSshHost { name: reconnect.clone() }),
                                         "Reconnect"
@@ -65,6 +66,7 @@ pub fn MachinesPage(view: SettingsView) -> Element {
                                     button {
                                         r#type: "button",
                                         class: "btn",
+                                        "data-slot": "button",
                                         "data-tip": "Revoke this computer's token on {name} and forget it",
                                         onclick: move |_| send(Intent::UnlinkMachine { name: unlink.clone() }),
                                         "Remove"

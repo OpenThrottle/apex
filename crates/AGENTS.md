@@ -271,17 +271,61 @@ top-level `tests/*.rs` file: each of those is its own test binary (`cargo xtask 
   spans, and `rank`, which merges commands, id matches, search hits and recents into ordered groups. Pure and
   synchronous (no I/O, no async, no UI framework); `app-core` maps its own types into its inputs and both UIs
   render the result. Depends on `domain` only.
-- `ui`: views over `app-core`, in whichever framework the UI spike picks.
+- `ui`: views over `app-core`, in whichever framework the UI spike picks. Broadcast mode (plan 01a2c5ba decision 16)
+  hides sensitive text while the screen is shared: the patterns are `app-core`'s `broadcast.rs`, written for both the
+  `regex` crate and JavaScript, and `assets/broadcast.js` finds them in the page, so a view needs nothing for it. Text
+  the system draws (a window title, a notification) must go through `broadcast_mode::shown`.
   A panic while drawing stops at `crash::Guard`, around the shell: the screen offers Try again, and the app's
   driver and window go on. Each panic is a line in `~/.openthrottle/apex/logs/app-panics.log`.
 - `design-tokens`: tokens as data (TOML), generated into CSS and Swift.
+- `themes`: the theme file format (plan 01a2c5ba), pure functions with no I/O. `Theme::parse` reads the full form
+  (`light` and/or `dark`) or the short one (`appearance`, `canvas`, `accent`), `to_json` writes the full form, and
+  `Side::derive` fills every colour token with text at 4.5:1 or more. `id_for_name` and `id_for_file` never give a
+  built-in palette's id. The file's schema is `schemas/theme.schema.json`. Depends on `design-tokens` only.
+  `check_css` refuses CSS that loads anything; `parse` and `to_json` run it. What CSS may target is in
+  [docs/themes.md](../docs/themes.md): the `data-slot` attributes, which a test in `ui` compares with that page. A new
+  `.btn` needs `"data-slot": "button"`.
+  `import` also reads T3 Code's themes and VS Code's colour themes: `src/import/` has a file per format, and
+  `fixtures/` a hand-written theme of each. `app-core`'s `ThemeImport` is the preview with its answers: nothing is
+  written until it is saved.
+  In `app-core`, `ThemeCatalogue` holds the built-in palettes and any theme added to them. The page root, visuals
+  and the terminal resolve the light and the dark theme id through it, never straight from the tokens: an id it
+  lacks draws as the default palette and stays stored.
+  The user's own themes are `app-core`'s `ThemeLibrary`: one JSON file each in `app-themes/`, beside the prefs file.
+  In `ui`, `appearance::Themes` holds it for a window and tells the other windows, which are apps of their own;
+  `appearance::catalogue()` is the built-in themes and these, and drawing code calls it so it follows a change.
+  The theme editor's `ThemeDraft` stores nothing until it is saved: `appearance::drawn_in()` gives the prefs and themes the
+  page, visuals and terminals are drawn in meanwhile, so use it, not the stored prefs, for anything that shows colours.
+  A theme's background image is a file beside its own with the same base name (`app-core`'s `ThemeImage`), judged by its
+  bytes; the library saves, copies and deletes it with the theme. `ui`'s `theme_image` hands the page its bytes once, for an
+  object URL in `--ot-theme-background-image`; two `ThemeImage`s are equal while the file is unchanged, so only another
+  image is loaded.
+  A file input in `ui` is `FilePick` (`file_pick.rs`): Dioxus answers a plain one with no files on iOS. `status_bar.rs`
+  sets the iPhone's status bar text by the theme's background. A new control on the Appearance page must be a 44 px target
+  in a narrow window: the `themes-phone` scenario measures them (`fitstouch`).
+  Published themes are `otd`'s: one JSON file each in `<data dir>/themes/` with the default in `theme-default.json`
+  (`service`'s `themes.rs`, `themes.*`). The folder is watched with `DirWatcher::start_with_contents`; a file that does not
+  parse keeps its last good theme in memory. `app-core`'s `published_themes` follows them in the driver and hands them to
+  the UI (`Platform::machine_themes`), where they join the catalogue as `otd--<id>`, an id no own theme can have. Their
+  CSS is held until the user allows that exact text: anything that applies or copies a theme's CSS asks
+  `AppearancePrefs::held_css` first. `files` in `themes` names files for both folders.
+  `ot theme` and `ot-mcp`'s `themes` toolset publish and set them. `publish_theme`'s description is all an agent has to
+  write a theme from: a new colour token must be named there (a test checks) and in `docs/themes.md`.
+  The theme picker (⌥⌘A) is `app-core`'s `ThemePicker`, held by the UI as the prefs are. While it is open
+  `Previewing` is set: nothing is saved, and `use_appearance` leaves out custom CSS, so a theme that hides the
+  app can be left.
+  The app's page loads no style, image or font from the network (`PAGE_POLICY`): draw a picture from the web with
+  `RemotePicture`, which fetches it in Rust and hands the page a `data:` URL.
 - `ffi`: UniFFI bindings over `app-core` and `client` for Swift. After changing it, run
   `cargo xtask codegen` and commit `native/generated/`; CI fails on drift.
 
 **Shared leaf** (no internal dependencies; a crate that needs it adds it to its `LAYERS` row):
 
 - `markdown`: Markdown parsed into an owned, framework-free tree (`parse`, `to_plain_text`,
-  `is_safe_link`) that both UIs render natively (ADR-23). pulldown-cmark stays private to it.
+  `is_safe_link`) that both UIs render natively (ADR-23). pulldown-cmark stays private to it. Math is each
+  device's choice, off by default (plan 01a2c5ba decision 14): parse a view's text with `parse_for_view`, whose
+  `Document::with_math` is what the Dioxus renderer draws when it is on. `to_mathml` is the only way TeX becomes
+  markup: pulldown-latex writes it, an allowlist checks it, and anything else is shown as its source.
 - `charts`: framework-free chart models (plan ed3dae8b): `TimeSeriesChart` (nice-number y ticks,
   sparse x labels, monotone-smoothed paths as `PathCommand`s in a unit viewport), `ProportionBar`,
   and the `compact_tokens` / `usd` formatters. `app-core` builds them; Dioxus draws SVG and SwiftUI

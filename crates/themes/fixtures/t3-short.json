@@ -1,0 +1,10 @@
+{
+  "name": "Emberglow",
+  "appearance": "dark",
+  "canvas": "#1F1413",
+  "accent": "#E8825A",
+  "colors": {
+    "terminalSelection": "#4A2C25",
+    "error": "#FF8A8A"
+  }
+}

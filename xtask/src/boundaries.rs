@@ -153,6 +153,8 @@ pub(crate) const LAYERS: &[(&str, &[&str])] = &[
             "ot-permissions",
             "ot-file-index",
             "ot-terminal",
+            // The themes otd publishes (plan 01a2c5ba): the file format, pure functions.
+            "ot-themes",
             "ot-ssh",
             // The relay route: framing and caps shared with the Worker (plan 01a2a1cb, R2).
             "ot-relay-wire",
@@ -184,12 +186,20 @@ pub(crate) const LAYERS: &[(&str, &[&str])] = &[
             "ot-preview",
             // The sandboxed HTML surface injects the tokens as CSS (plan 01a2344c).
             "ot-design-tokens",
+            "ot-themes",
         ],
     ),
     ("ot-design-tokens", &[]),
+    // The theme file format (plan 01a2c5ba): parse, write and derive a theme. Pure, no I/O.
+    ("ot-themes", &["ot-design-tokens"]),
     (
         "ot-ui",
-        &["ot-app-core", "ot-design-tokens", "ot-file-drop"],
+        &[
+            "ot-app-core",
+            "ot-client",
+            "ot-design-tokens",
+            "ot-file-drop",
+        ],
     ),
     ("ot-app", &["ot-ui"]),
     ("ot-ffi", &["ot-app-core", "ot-client", "ot-design-tokens"]),
@@ -207,6 +217,8 @@ pub(crate) const LAYERS: &[(&str, &[&str])] = &[
             "ot-session-import",
             "ot-permissions",
             "ot-guard",
+            // `ot theme` reads a theme file and lists the built-in ones (plan 01a2c5ba).
+            "ot-themes",
         ],
     ),
     ("xtask", &["ot-design-tokens", "xtask-commit-lint"]),

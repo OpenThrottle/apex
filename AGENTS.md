@@ -52,10 +52,10 @@ How it works: [docs/browser.md](docs/browser.md).
 | Folder | Holds |
 | --- | --- |
 | `applications/` | Binaries: `daemon` (`otd`), `app` (`ot-app`), `mcp` (`ot-mcp`), `cli` (`ot`); `relay` (`ot-relay`, the Cloudflare Worker: its own wasm32 workspace, outside the native gate) |
-| `crates/` | Libraries: `domain`, `markdown`, `commander`, `charts`, `toast`, `file-drop`, `preview`, `schedule`, `guard`, `api`, `store`, `jobs`, `search`, `file-index`, `git`, `import`, `session-import`, `agents`, `textgen`, `loop`, `issues`, `chat`, `usage`, `oauth`, `power`, `terminal`, `ssh`, `relay-wire`, `webhook-wire`, `webhook`, `browser`, `cookie-import`, `devices`, `update`, `service`, `client`, `app-core`, `ui`, `design-tokens`, `ffi`, `ffi-bindgen` |
+| `crates/` | Libraries: `domain`, `markdown`, `commander`, `charts`, `toast`, `file-drop`, `preview`, `schedule`, `guard`, `api`, `store`, `jobs`, `search`, `file-index`, `git`, `import`, `session-import`, `agents`, `textgen`, `loop`, `issues`, `chat`, `usage`, `oauth`, `power`, `terminal`, `ssh`, `relay-wire`, `webhook-wire`, `webhook`, `browser`, `cookie-import`, `devices`, `update`, `service`, `client`, `app-core`, `ui`, `design-tokens`, `themes`, `ffi`, `ffi-bindgen` |
 | `databases/openthrottle/migrations/` | `sqlx` migrations |
 | `.openthrottle/` | What OpenThrottle reads from this repository: `ot-loop.json` (a loop's commands) and `browser.json` (the sites a loop run's browser may open); each counts only once the user approves it. Also `worktree.json` (a worktree's commands) and `project.json` (shared actions, each approved before it runs, and defaults). All four: [docs/project-config.md](docs/project-config.md) |
-| `schemas/` | The JSON schemas of those four files, written by hand; a test in `ot-git` fails when a key is in a parser and not its schema, or the reverse |
+| `schemas/` | The JSON schemas of those four files, written by hand; a test in `ot-git` fails when a key is in a parser and not its schema, or the reverse. Also `theme.schema.json`, the theme file ([docs/themes.md](docs/themes.md)), kept in step by a test in `ot-themes` |
 | `native/` | Swift: the generated UniFFI bindings (`native/generated/`) and native app projects |
 | `tests/` | Cross-crate integration tests |
 | `fixtures/replays/` | Recorded agent streams, the agent drivers' spec |
@@ -96,6 +96,7 @@ domain ← webhook ← service       (a delivery's signature check and its safe 
 relay-wire ← webhook-wire       (the webhook relay's wire types, signed requests, sealed box and mailbox logic; the Worker in `applications/relay` is outside the native gate, docs/relay.md, plan 01a2a1b8)
 ssh ← {client, devices, service}   (SSH hosts: the system ssh, a ControlMaster, a managed otd and a forward; the `ssh` route kind, plan 01a2a1cb)
 design-tokens ← app-core           (token CSS for the sandboxed HTML surface, plan 01a2344c)
+design-tokens ← themes ← {app-core, service, cli}  (the theme file format: parse, write and derive a theme, pure functions, plan 01a2c5ba)
 git ← textgen                      (background titles, branch names, commit and PR text, plan 01a23a7f)
 file-drop ← {app-core, ui, chat}    (a dropped file judged by its bytes; `decode` for ui and for chat, which scales a large attachment, plans 01a26736, 01a29437)
 markdown ← preview ← app-core      (an attachment's preview from its bytes: CSV, ZIP listing, PDF pages, plan 01a29437)

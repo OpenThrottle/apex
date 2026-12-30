@@ -29,6 +29,7 @@ pub(crate) fn SessionImportPage(view: SessionImportView) -> Element {
                     button {
                         r#type: "button",
                         class: "btn primary",
+                        "data-slot": "button",
                         disabled: !view.can_import,
                         title: view.disabled_reason.clone().unwrap_or_default(),
                         onclick: |_| import(SessionImportInput::Start),
@@ -146,6 +147,7 @@ fn ProgressBlock(progress: SessionImportProgressView) -> Element {
                 button {
                     r#type: "button",
                     class: "btn",
+                    "data-slot": "button",
                     disabled: !progress.can_cancel,
                     onclick: |_| import(SessionImportInput::Cancel),
                     if progress.cancelling { "Stopping…" } else { "Cancel" }
@@ -163,6 +165,7 @@ pub(crate) fn SessionImportCard(card: SessionImportCardView) -> Element {
             span { class: "conn-banner-text", "{card.message}" }
             button {
                 class: "btn conn-banner-action",
+                "data-slot": "button",
                 onclick: |_| {
                     send(Intent::OpenSettingsPage { page: SettingsPage::Import });
                     // Offered once: seeing the picker is enough.
@@ -172,6 +175,7 @@ pub(crate) fn SessionImportCard(card: SessionImportCardView) -> Element {
             }
             button {
                 class: "btn conn-banner-action",
+                "data-slot": "button",
                 onclick: |_| import(SessionImportInput::DismissCard),
                 "{card.dismiss_label}"
             }

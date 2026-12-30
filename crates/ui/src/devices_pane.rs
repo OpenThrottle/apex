@@ -310,6 +310,7 @@ pub(crate) fn DevicesPane(view: DevicesPaneView, chat_id: String) -> Element {
                     span { class: "bp-banner-text", "{agent.message}" }
                     button {
                         class: if agent.held { "btn primary" } else { "btn" },
+                        "data-slot": "button",
                         onclick: move |_| {
                             pane.call(if agent.held {
                                 DevicesPaneInput::HandBack
@@ -329,6 +330,7 @@ pub(crate) fn DevicesPane(view: DevicesPaneView, chat_id: String) -> Element {
                     span { class: "bp-banner-text", "{error}" }
                     button {
                         class: "btn",
+                        "data-slot": "button",
                         onclick: move |_| pane.call(DevicesPaneInput::DismissError),
                         "Dismiss"
                     }
@@ -457,6 +459,7 @@ fn DeviceArea(view: DevicesPaneView, chat_id: String, floats: bool) -> Element {
                 if let Some(label) = stage.action_label {
                     button {
                         class: "btn primary",
+                        "data-slot": "button",
                         onclick: move |_| pane.call(DevicesPaneInput::Connect),
                         "{label}"
                     }
@@ -507,12 +510,14 @@ fn Notice(view: DeviceNoticeView, pane: Callback<DevicesPaneInput>) -> Element {
             }
             button {
                 class: "btn",
+                "data-slot": "button",
                 aria_label: "Copy the command",
                 onclick: move |_| crate::common::copy_text(&command),
                 "Copy"
             }
             button {
                 class: "btn",
+                "data-slot": "button",
                 onclick: move |_| pane.call(DevicesPaneInput::DismissNotice),
                 "{view.dismiss_label}"
             }
@@ -528,11 +533,13 @@ fn Confirm(view: DeviceConfirmView, pane: Callback<DevicesPaneInput>) -> Element
             span { class: "bp-banner-text", "{view.message}" }
             button {
                 class: "btn danger",
+                "data-slot": "button",
                 onclick: move |_| pane.call(DevicesPaneInput::ConfirmPowerOff),
                 "{view.confirm_label}"
             }
             button {
                 class: "btn",
+                "data-slot": "button",
                 onclick: move |_| pane.call(DevicesPaneInput::CancelPowerOff),
                 "{view.cancel_label}"
             }
@@ -553,8 +560,8 @@ fn Setup(view: DevicesSetupView) -> Element {
             strong { "{view.heading}" }
             div { class: "caption", "{view.message}" }
             div { class: "dp-actions",
-                button { class: "btn primary", onclick: move |_| answer(true), "{view.allow_label}" }
-                button { class: "btn", onclick: move |_| answer(false), "{view.deny_label}" }
+                button { class: "btn primary", "data-slot": "button", onclick: move |_| answer(true), "{view.allow_label}" }
+                button { class: "btn", "data-slot": "button", onclick: move |_| answer(false), "{view.deny_label}" }
             }
         }
     }
@@ -569,6 +576,7 @@ fn Picker(view: DevicePickerView, pane: Callback<DevicesPaneInput>) -> Element {
                 h2 { "{view.heading}" }
                 button {
                     class: "btn",
+                    "data-slot": "button",
                     disabled: !view.can_refresh,
                     onclick: move |_| pane.call(DevicesPaneInput::Refresh),
                     "{view.refresh_label}"
@@ -626,7 +634,7 @@ fn Picker(view: DevicePickerView, pane: Callback<DevicesPaneInput>) -> Element {
             }
             if !view.fixes.is_empty() {
                 div { class: "dp-actions",
-                    button { class: "btn", onclick: move |_| open_settings(), "{view.settings_label}" }
+                    button { class: "btn", "data-slot": "button", onclick: move |_| open_settings(), "{view.settings_label}" }
                 }
             }
         }

@@ -1,0 +1,11 @@
+{
+  "name": "Quarry",
+  "light": {
+    "colors": { "surface": "#F6F4F0", "tone-active": "#7A4A21", "text": "#2B2620" },
+    "syntax": { "comment": "#756B5E", "keyword": "#7A4A21" }
+  },
+  "dark": {
+    "colors": { "surface": "#1C1A17", "tone-active": "#D9A066", "text": "#EDE6DB" }
+  },
+  "css": ".settings { letter-spacing: 0; }"
+}

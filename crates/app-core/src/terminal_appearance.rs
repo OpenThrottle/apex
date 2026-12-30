@@ -11,6 +11,7 @@ use serde_json::Value;
 
 use crate::appearance::{AppearancePrefs, FONT_STACK_SYSTEM_MONO, FontChoice, tokens};
 use crate::terminal_themes::{PRESETS, TerminalColors, TerminalPreset};
+use crate::theme_catalogue::{ThemeCatalogue, ThemeSide};
 
 /// The stored id of the theme that follows the app's palette, light or dark, and accent.
 pub const TERMINAL_THEME_FOLLOW_APP: &str = "follow-app";
@@ -189,13 +190,13 @@ pub struct TerminalThemeSwatchView {
 }
 
 impl AppearancePrefs {
-    /// The terminal theme row's choices: "Follow app" (previewing the palette as the terminal
+    /// The terminal theme row's choices: "Follow app" (previewing the app's themes as the terminal
     /// draws it), then every built-in theme.
     #[must_use]
-    pub fn terminal_themes(&self) -> Vec<TerminalThemeSwatchView> {
+    pub fn terminal_themes(&self, catalogue: &ThemeCatalogue) -> Vec<TerminalThemeSwatchView> {
         let prefs = self.clone().normalised();
         let follow = |dark: bool| {
-            let colors = follow_app(&prefs, dark);
+            let colors = follow_app(&prefs, catalogue, dark);
             vec![
                 colors.background,
                 colors.foreground,
@@ -224,7 +225,7 @@ impl AppearancePrefs {
     /// The terminal's appearance, `dark` saying which colour scheme is showing (the UI knows it
     /// when the scheme follows the system).
     #[must_use]
-    pub fn terminal_view(&self, dark: bool) -> TerminalAppearanceView {
+    pub fn terminal_view(&self, catalogue: &ThemeCatalogue, dark: bool) -> TerminalAppearanceView {
         let prefs = self.clone().normalised();
         let font = prefs.terminal_font.resolve(&prefs.mono_font);
         let (font_stack, font_family) = match &font {
@@ -235,7 +236,7 @@ impl AppearancePrefs {
             _ => (FONT_STACK_SYSTEM_MONO.to_owned(), None),
         };
         let colors = terminal_preset(&prefs.terminal_theme).map_or_else(
-            || follow_app(&prefs, dark),
+            || follow_app(&prefs, catalogue, dark),
             |preset| {
                 let colors = if dark { &preset.dark } else { &preset.light };
                 owned(colors)
@@ -274,20 +275,20 @@ fn owned(colors: &TerminalColors) -> Resolved {
     }
 }
 
-/// The palette's tokens mapped onto the terminal, as both terminals did before this plan.
-fn follow_app(prefs: &AppearancePrefs, dark: bool) -> Resolved {
-    let palette = crate::appearance::palette_of(&prefs.palette);
+/// The tokens of the theme the app shows in this scheme, mapped onto the terminal.
+fn follow_app(prefs: &AppearancePrefs, catalogue: &ThemeCatalogue, dark: bool) -> Resolved {
+    let side = ThemeSide::of(dark);
+    let theme = catalogue.resolve(prefs.theme(side), side);
     let token = |name: &str| -> String {
         if name == "tone-active"
             && let Some(accent) = &prefs.accent
         {
             return accent.clone();
         }
-        palette
-            .and_then(|palette| palette.colors.get(name))
-            .map(|color| if dark { &color.dark } else { &color.light })
-            .map(|hex| hex.to_ascii_uppercase())
-            .unwrap_or_else(|| if dark { "#FFFFFF" } else { "#000000" }.to_owned())
+        theme
+            .and_then(|theme| theme.color(side, name))
+            .unwrap_or(if dark { "#FFFFFF" } else { "#000000" })
+            .to_owned()
     };
     Resolved {
         foreground: token("text"),
@@ -309,7 +310,7 @@ mod tests {
         assert_eq!(prefs.terminal_font, TerminalFont::SameAsAppMono);
         assert_eq!(prefs.terminal_font_size, 12);
         assert_eq!(prefs.terminal_theme, TERMINAL_THEME_FOLLOW_APP);
-        let view = prefs.terminal_view(false);
+        let view = prefs.terminal_view(ThemeCatalogue::built_in(), false);
         assert_eq!(view.font_stack, FONT_STACK_SYSTEM_MONO);
         assert_eq!(view.font_family, None);
         assert_eq!(view.font_size, 12);
@@ -318,22 +319,15 @@ mod tests {
 
     #[test]
     fn follow_app_reproduces_the_old_token_mapping() {
-        let palette = crate::appearance::palette_of("openthrottle");
         let token = |name: &str, dark: bool| {
-            palette
-                .and_then(|p| p.colors.get(name))
-                .map(|c| {
-                    if dark {
-                        c.dark.clone()
-                    } else {
-                        c.light.clone()
-                    }
-                })
+            ThemeCatalogue::built_in()
+                .get("openthrottle")
+                .and_then(|theme| theme.color(ThemeSide::of(dark), name))
                 .unwrap_or_default()
-                .to_ascii_uppercase()
+                .to_owned()
         };
         for dark in [false, true] {
-            let view = AppearancePrefs::default().terminal_view(dark);
+            let view = AppearancePrefs::default().terminal_view(ThemeCatalogue::built_in(), dark);
             assert_eq!(view.foreground, token("text", dark));
             assert_eq!(view.background, token("log-background", dark));
             assert_eq!(view.cursor, token("tone-active", dark));
@@ -347,9 +341,30 @@ mod tests {
     }
 
     #[test]
+    fn follow_app_takes_each_scheme_from_its_own_theme() {
+        let catalogue = ThemeCatalogue::built_in();
+        let split = AppearancePrefs::default()
+            .with_side_theme(catalogue, ThemeSide::Light, "solarized")
+            .with_side_theme(catalogue, ThemeSide::Dark, "dracula");
+        for (dark, id) in [(false, "solarized"), (true, "dracula")] {
+            let whole = AppearancePrefs::default().with_theme(catalogue, id);
+            assert_eq!(
+                split.terminal_view(catalogue, dark),
+                whole.terminal_view(catalogue, dark)
+            );
+        }
+        assert_ne!(
+            split.terminal_view(catalogue, false).background,
+            AppearancePrefs::default()
+                .terminal_view(catalogue, false)
+                .background
+        );
+    }
+
+    #[test]
     fn follow_app_uses_the_accent_for_the_active_tone() {
         let prefs = AppearancePrefs::default().with_accent(Some("#112233".into()));
-        let view = prefs.terminal_view(true);
+        let view = prefs.terminal_view(ThemeCatalogue::built_in(), true);
         assert_eq!(view.cursor, "#112233");
         assert_eq!(view.ansi[4], "#112233");
         assert_eq!(view.ansi[12], "#112233");
@@ -359,7 +374,7 @@ mod tests {
     #[test]
     fn the_font_follows_the_app_code_font_unless_chosen() {
         let prefs = AppearancePrefs::default().with_mono_font(FontChoice::custom("Fira Code"));
-        let view = prefs.terminal_view(false);
+        let view = prefs.terminal_view(ThemeCatalogue::built_in(), false);
         assert_eq!(view.font_family.as_deref(), Some("Fira Code"));
         assert!(
             view.font_stack.starts_with("\"Fira Code\", "),
@@ -369,28 +384,28 @@ mod tests {
         let system = prefs
             .clone()
             .with_terminal_font(TerminalFont::SystemMono)
-            .terminal_view(false);
+            .terminal_view(ThemeCatalogue::built_in(), false);
         assert_eq!(system.font_family, None);
         assert_eq!(system.font_stack, FONT_STACK_SYSTEM_MONO);
         let custom = prefs
             .with_terminal_font(TerminalFont::custom("JetBrains Mono"))
-            .terminal_view(false);
+            .terminal_view(ThemeCatalogue::built_in(), false);
         assert_eq!(custom.font_family.as_deref(), Some("JetBrains Mono"));
     }
 
     #[test]
     fn the_theme_row_lists_follow_app_then_the_presets() {
-        let themes = AppearancePrefs::default().terminal_themes();
+        let themes = AppearancePrefs::default().terminal_themes(ThemeCatalogue::built_in());
         assert_eq!(themes.len(), PRESETS.len() + 1);
         assert_eq!(themes[0].id, TERMINAL_THEME_FOLLOW_APP);
         assert!(themes[0].selected);
         assert!(themes[1..].iter().all(|theme| !theme.selected));
-        let view = AppearancePrefs::default().terminal_view(true);
+        let view = AppearancePrefs::default().terminal_view(ThemeCatalogue::built_in(), true);
         assert_eq!(themes[0].dark[0], view.background);
         assert_eq!(themes[0].dark[1], view.foreground);
         let picked = AppearancePrefs::default()
             .with_terminal_theme(PRESETS[1].id)
-            .terminal_themes();
+            .terminal_themes(ThemeCatalogue::built_in());
         assert!(picked[2].selected && !picked[0].selected);
         for theme in &picked {
             assert_eq!(

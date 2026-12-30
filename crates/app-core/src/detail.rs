@@ -1554,7 +1554,7 @@ struct ParsedDescription {
 /// A description parsed for display: `None` when it is missing or renders as nothing.
 fn description_doc(description: Option<&str>) -> Option<Document> {
     description
-        .map(ot_markdown::parse)
+        .map(ot_markdown::parse_for_view)
         .filter(|doc| !doc.is_empty())
 }
 

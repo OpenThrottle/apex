@@ -97,6 +97,7 @@ pub fn PairingScreen(
                         div { class: "actions",
                             button {
                                 class: "btn",
+                                "data-slot": "button",
                                 r#type: "button",
                                 onclick: move |_| dispatch(pairing::Event::StartOver),
                                 "Cancel"
@@ -108,6 +109,7 @@ pub fn PairingScreen(
                     div { class: "pair-modes", role: "tablist", aria_label: "How to pair",
                         button {
                             class: if view.request_mode { "btn" } else { "btn primary" },
+                            "data-slot": "button",
                             r#type: "button",
                             role: "tab",
                             disabled: view.busy,
@@ -116,6 +118,7 @@ pub fn PairingScreen(
                         }
                         button {
                             class: if view.request_mode { "btn primary" } else { "btn" },
+                            "data-slot": "button",
                             r#type: "button",
                             role: "tab",
                             disabled: view.busy,
@@ -146,6 +149,7 @@ pub fn PairingScreen(
                         div { class: "pair-scan",
                             button {
                                 class: "btn",
+                                "data-slot": "button",
                                 r#type: "button",
                                 disabled: view.busy,
                                 onclick: move |_| scan(scanner.clone()),
@@ -210,6 +214,7 @@ pub fn PairingScreen(
                         div { class: "actions",
                             button {
                                 class: "btn",
+                                "data-slot": "button",
                                 r#type: "button",
                                 onclick: move |_| dispatch(pairing::Event::StartOver),
                                 "Try again"

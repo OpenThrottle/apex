@@ -336,6 +336,7 @@ fn DetailsButton(onopen: EventHandler<()>) -> Element {
         button {
             r#type: "button",
             class: "btn toolbar-btn",
+            "data-slot": "button",
             aria_haspopup: "dialog",
             onclick: move |_| onopen.call(()),
             {copy::DETAILS}
@@ -869,6 +870,7 @@ fn CallsTab(view: SkillCallsTabView) -> Element {
             button {
                 r#type: "button",
                 class: "btn toolbar-btn skl-more",
+                "data-slot": "button",
                 disabled: !view.can_show_more,
                 aria_busy: "{view.loading_more}",
                 onclick: |_| input(SkillLibraryInput::ShowMoreCalls),
@@ -988,6 +990,7 @@ fn Compare(view: SkillCompareView) -> Element {
                 button {
                     r#type: "button",
                     class: "btn toolbar-btn",
+                    "data-slot": "button",
                     onclick: |_| input(SkillLibraryInput::CloseComparison),
                     {copy::CLOSE}
                 }

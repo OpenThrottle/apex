@@ -258,7 +258,7 @@ impl SettingsPage {
             Self::General => "The daemon connection, search, the offline cache and the composer.",
             Self::Threads => "The agent new threads start on, and what threads do on their own.",
             Self::Appearance => {
-                "Colour scheme, palette, accent, fonts, text size and accessibility."
+                "Colour scheme, themes, accent, fonts, text size and accessibility."
             }
             Self::Terminal => "The shell the integrated terminal runs, and how it looks.",
             Self::Dictation => "The speech model dictation runs on, and how much you have used it.",

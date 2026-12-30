@@ -187,6 +187,7 @@ pub(crate) fn CiteLayer() -> Element {
             button {
                 r#type: "button",
                 class: "btn cite-button",
+                "data-slot": "button",
                 style: "left: {x}px; top: {y}px;",
                 // Pressing it must not drop the selection it cites.
                 onmousedown: move |event| event.prevent_default(),

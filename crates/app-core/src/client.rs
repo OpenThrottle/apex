@@ -221,6 +221,8 @@ pub type CloneStream = mpsc::UnboundedReceiver<CloneEvent>;
 /// ended.
 /// The updater statuses (`updates.subscribe`).
 pub type UpdatesStream = mpsc::UnboundedReceiver<ot_client::UpdateStatus>;
+/// The published themes (`themes.subscribe`).
+pub type ThemesStream = mpsc::UnboundedReceiver<ot_client::PublishedThemes>;
 /// The machine's readings (`host.subscribe`).
 pub type HostStream = mpsc::UnboundedReceiver<ot_client::HostStats>;
 /// The host health notices that hold (`host.subscribeNotices`).
@@ -1814,6 +1816,20 @@ pub trait AppClient: Send + Sync + 'static {
     ) -> impl Future<Output = Fallible<ot_client::UpdateStatus>> + Send;
     /// Follow the updater (`updates.subscribe`): the status now, then on every change.
     fn subscribe_updates(&self) -> impl Future<Output = Fallible<UpdatesStream>> + Send;
+
+    /// Follow the themes otd publishes (`themes.subscribe`): the list now, then on every change.
+    fn subscribe_themes(&self) -> impl Future<Output = Fallible<ThemesStream>> + Send;
+    /// A published theme's file (`themes.read`).
+    fn theme_read(
+        &self,
+        id: String,
+    ) -> impl Future<Output = Fallible<ot_client::PublishedThemeFile>> + Send;
+    /// A piece of a published theme's image (`themes.image`).
+    fn theme_image(
+        &self,
+        id: String,
+        offset: u64,
+    ) -> impl Future<Output = Fallible<ot_client::ThemeImageChunk>> + Send;
     /// Follow the machine's readings (`host.subscribe`).
     fn subscribe_host(&self) -> impl Future<Output = Fallible<HostStream>> + Send;
     /// Follow the host health notices (`host.subscribeNotices`).
@@ -5580,6 +5596,29 @@ impl AppClient for ot_client::Client {
             }
         });
         Ok(rx)
+    }
+
+    async fn subscribe_themes(&self) -> Fallible<ThemesStream> {
+        let mut items = OtApiClient::themes_subscribe(self).await.map_err(failure)?;
+        let (tx, rx) = mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            while let Some(Ok(themes)) = items.next().await {
+                if tx.send(themes).is_err() {
+                    break;
+                }
+            }
+        });
+        Ok(rx)
+    }
+
+    async fn theme_read(&self, id: String) -> Fallible<ot_client::PublishedThemeFile> {
+        OtApiClient::themes_read(self, id).await.map_err(failure)
+    }
+
+    async fn theme_image(&self, id: String, offset: u64) -> Fallible<ot_client::ThemeImageChunk> {
+        OtApiClient::themes_image(self, id, offset)
+            .await
+            .map_err(failure)
     }
 
     async fn scheduled_worktrees(&self) -> Fallible<Vec<ScheduledWorktree>> {

@@ -414,4 +414,13 @@ pub trait Platform: Send + Sync + 'static {
     fn open_in_previous_browser(&self, url: &str) {
         self.open_url(url);
     }
+    /// Change this device's color scheme to the next one, then report it with
+    /// `Intent::AppearanceCycled`. The UI keeps the appearance, so the default does nothing.
+    fn cycle_appearance(&self) {}
+    /// Turn broadcast mode on or off, then report it with `Intent::BroadcastModeChanged`. The UI
+    /// keeps it with the appearance, so the default does nothing.
+    fn toggle_broadcast_mode(&self) {}
+    /// The themes `otd` publishes, now and whenever one or the machine's default changes. The UI
+    /// keeps the themes, so the default does nothing.
+    fn machine_themes(&self, _themes: crate::published_themes::MachineThemes) {}
 }

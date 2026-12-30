@@ -80,6 +80,7 @@ pub(crate) fn FloatingDevice(view: DevicesPaneView, chat_id: String) -> Element 
                     if let Some(agent) = view.agent.clone() {
                         button {
                             class: if held { "btn primary ap-control" } else { "btn ap-control" },
+                            "data-slot": "button",
                             "data-tip": "{agent.message}",
                             onclick: move |_| {
                                 pane.call(if held {
@@ -94,6 +95,7 @@ pub(crate) fn FloatingDevice(view: DevicesPaneView, chat_id: String) -> Element 
                     }
                     button {
                         class: "btn ap-dock",
+                        "data-slot": "button",
                         "data-tip": "Open in Devices pane",
                         onclick: move |_| float.call(DeviceFloatInput::Dock),
                         Icon { d: ICON_PANE }

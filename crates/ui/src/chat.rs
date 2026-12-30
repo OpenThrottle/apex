@@ -308,6 +308,7 @@ pub(crate) fn ThreadFoot(
                 span { class: "archived-bar-text", "{bar.message}" }
                 button {
                     class: "btn primary",
+                    "data-slot": "button",
                     onclick: {
                         let url = bar.url.clone();
                         move |_| send(Intent::OpenLink { url: url.clone() })
@@ -345,6 +346,7 @@ fn NativeSubagentBar(bar: NativeSubagentBarView) -> Element {
             span { class: "archived-bar-text", "{bar.message}" }
             button {
                 class: "btn primary",
+                "data-slot": "button",
                 disabled: parent.is_none(),
                 onclick: move |_| open_chat(parent.clone()),
                 "{bar.action_label}"
@@ -361,6 +363,7 @@ fn ArchivedBar(chat_id: Option<String>, bar: ArchivedBarView) -> Element {
             span { class: "archived-bar-text", "{bar.message}" }
             button {
                 class: "btn primary",
+                "data-slot": "button",
                 disabled: chat_id.is_none(),
                 onclick: move |_| {
                     if let Some(chat_id) = chat_id.clone() {
@@ -381,6 +384,7 @@ fn SnoozedBar(chat_id: Option<String>, bar: SnoozedBarView) -> Element {
             span { class: "archived-bar-text", "{bar.message}" }
             button {
                 class: "btn",
+                "data-slot": "button",
                 disabled: chat_id.is_none(),
                 onclick: move |_| {
                     if let Some(chat_id) = chat_id.clone() {
@@ -535,7 +539,7 @@ pub(crate) fn Thread(view: ChatView) -> Element {
         }
         ThreadFindMarks { find: view.find.clone(), chat_id: find_chat.clone() }
         // column-reverse keeps the newest content in view without any scrolling code.
-        div { class: "thread",
+        div { class: "thread", "data-slot": "conversation",
             div { class: "thread-inner", "data-text-menu": "true",
                 if let Some(banner) = &view.banner {
                     Banner { text: banner.clone(), tone: view.banner_tone }
@@ -544,7 +548,7 @@ pub(crate) fn Thread(view: ChatView) -> Element {
                     div { class: "list-footer", span { class: "spinner", "Loading earlier…" } }
                 } else if view.can_load_earlier && !holding {
                     div { class: "list-footer",
-                        button { class: "btn", onclick: move |_| send(Intent::LoadEarlierTurns), "Load earlier" }
+                        button { class: "btn", "data-slot": "button", onclick: move |_| send(Intent::LoadEarlierTurns), "Load earlier" }
                     }
                 }
                 if view.turns.is_empty() {
@@ -736,7 +740,7 @@ fn steered_at(steered: &[SteeredView], index: usize) -> impl Iterator<Item = Ste
 #[component]
 fn Steered(message: SteeredView) -> Element {
     rsx! {
-        div { class: "msg",
+        div { class: "msg", "data-slot": "message", "data-from": "user",
             div { class: "bubble-row",
                 PromptBubble { segments: message.prompt_segments.clone() }
             }
@@ -783,6 +787,7 @@ fn UsageLimitActions(limit: UsageLimitView) -> Element {
                 span { class: "caption", role: "status", "{pending}" }
                 button {
                     class: "btn ul-cancel",
+                    "data-slot": "button",
                     disabled,
                     onclick: act(UsageLimitAction::CancelResume),
                     "{limit.cancel_label}"
@@ -790,6 +795,7 @@ fn UsageLimitActions(limit: UsageLimitView) -> Element {
             } else {
                 button {
                     class: "btn primary ul-resume-now",
+                    "data-slot": "button",
                     disabled,
                     onclick: act(UsageLimitAction::ResumeNow),
                     Icon { d: ICON_RETRY }
@@ -798,6 +804,7 @@ fn UsageLimitActions(limit: UsageLimitView) -> Element {
                 if let Some(label) = &limit.resume_at_label {
                     button {
                         class: "btn ul-resume-at",
+                        "data-slot": "button",
                         disabled,
                         onclick: act(UsageLimitAction::ResumeAtReset),
                         "{label}"
@@ -807,6 +814,7 @@ fn UsageLimitActions(limit: UsageLimitView) -> Element {
             if limit.snooze_opens_presets {
                 button {
                     class: "btn ul-snooze",
+                    "data-slot": "button",
                     disabled,
                     onclick: {
                         let chat_id = limit.chat_id.clone();
@@ -819,6 +827,7 @@ fn UsageLimitActions(limit: UsageLimitView) -> Element {
             } else {
                 button {
                     class: "btn ul-snooze",
+                    "data-slot": "button",
                     disabled,
                     onclick: act(UsageLimitAction::SnoozeUntilReset),
                     "{limit.snooze_label}"
@@ -900,7 +909,7 @@ fn Turn(turn: TurnView, add_to_chat: Option<AddToChatView>) -> Element {
     });
     rsx! {
         article { class: "turn", "data-turn-id": "{turn.id}",
-            div { class: "msg",
+            div { class: "msg", "data-slot": "message", "data-from": "user",
                 if let Some(label) = &turn.goal_label {
                     div { class: "goal-mark", "{label}" }
                 }
@@ -935,7 +944,7 @@ fn Turn(turn: TurnView, add_to_chat: Option<AddToChatView>) -> Element {
                 Steered { key: "{s}", message }
             }
             if let Some(doc) = &turn.streaming {
-                div { "data-reply": "{id}",
+                div { "data-reply": "{id}", "data-slot": "message", "data-from": "agent",
                     Markdown { doc: doc.clone() }
                 }
             }
@@ -947,6 +956,7 @@ fn Turn(turn: TurnView, add_to_chat: Option<AddToChatView>) -> Element {
                     button {
                         r#type: "button",
                         class: "btn",
+                        "data-slot": "button",
                         onclick: move |_| {
                             send(Intent::Changes { input: ChangesInput::SetBase { base: link.base.clone() } });
                             send(Intent::Changes { input: ChangesInput::SetPane { pane: SidePane::Changes.split() } });
@@ -964,6 +974,7 @@ fn Turn(turn: TurnView, add_to_chat: Option<AddToChatView>) -> Element {
                         div { class: "failure-actions",
                             button {
                                 class: "btn",
+                                "data-slot": "button",
                                 disabled: !turn.can_retry,
                                 onclick: move |_| send(Intent::RetryTurn { turn_id: id.clone() }),
                                 Icon { d: ICON_RETRY }
@@ -1116,7 +1127,7 @@ fn Item(turn_id: String, item: TurnItemView, fullscreen_call: Option<String>) ->
     match item {
         // Marked as the turn's reply: what Cite quotes from.
         TurnItemView::Text { doc } => rsx! {
-            div { "data-reply": "{turn_id}",
+            div { "data-reply": "{turn_id}", "data-slot": "message", "data-from": "agent",
                 Markdown { doc }
             }
         },
@@ -1543,6 +1554,7 @@ fn ActivityStep(group_id: String, step: ActivityStepView) -> Element {
                                         button {
                                             r#type: "button",
                                             class: "btn act-action",
+                                            "data-slot": "button",
                                             onclick: move |_| crate::common::copy(&command, "Command"),
                                             Icon { d: ICON_COPY }
                                             "Copy command"
@@ -1550,6 +1562,7 @@ fn ActivityStep(group_id: String, step: ActivityStepView) -> Element {
                                         button {
                                             r#type: "button",
                                             class: "btn act-action",
+                                            "data-slot": "button",
                                             "data-tip": "Open a terminal in this thread's folder with the command typed, not run",
                                             onclick: move |_| send(Intent::OpenCommandInTerminal { command: typed.clone() }),
                                             Icon { d: ICON_TERMINAL }
@@ -1575,6 +1588,7 @@ fn StepDiff(file: StepFileView, text: String) -> Element {
         button {
             r#type: "button",
             class: "btn act-action act-diff",
+            "data-slot": "button",
             aria_label: "{file.accessible_label}",
             "data-tip": "{file.accessible_label}",
             onclick: move |_| send(Intent::Changes { input: ChangesInput::RevealPath { path: path.clone(), turn_id: turn_id.clone() } }),
@@ -1669,18 +1683,21 @@ fn ChildAskCard(
                 }
                 button {
                     class: if is_question { "btn primary" } else { "btn" },
+                    "data-slot": "button",
                     onclick: move |_| open_chat(Some(open_id.clone())),
                     if is_question { "Open to answer" } else { "Open" }
                 }
                 if !is_question {
                     button {
                         class: "btn",
+                        "data-slot": "button",
                         disabled: !can_respond,
                         onclick: move |_| deny(PermissionChoice::Deny),
                         "Deny"
                     }
                     button {
                         class: "btn primary",
+                        "data-slot": "button",
                         disabled: !can_respond,
                         onclick: move |_| allow(PermissionChoice::Allow),
                         "Allow"

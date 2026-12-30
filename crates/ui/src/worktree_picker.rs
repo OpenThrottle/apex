@@ -157,6 +157,7 @@ pub fn RepositoryChips(view: ThreadRepositoriesView) -> Element {
             }
             button {
                 class: "btn",
+                "data-slot": "button",
                 disabled: !view.can_add,
                 "data-tip": "{add_tip}",
                 onclick: move |_| thread_repositories(ThreadRepositoriesInput::OpenPicker),
@@ -237,11 +238,13 @@ fn RepositoryPicker(picker: ThreadRepositoryPickerView) -> Element {
                 span { class: "spacer" }
                 button {
                     class: "btn",
+                    "data-slot": "button",
                     onclick: move |_| thread_repositories(ThreadRepositoriesInput::ClosePicker),
                     "Cancel"
                 }
                 button {
                     class: "btn primary",
+                    "data-slot": "button",
                     disabled: !picker.can_confirm,
                     "data-tip": "{confirm_tip}",
                     onclick: move |_| thread_repositories(ThreadRepositoriesInput::Confirm),
@@ -317,11 +320,13 @@ pub fn WorktreePrompts(prompts: Vec<WorktreePromptView>) -> Element {
                         }
                         button {
                             class: "btn primary",
+                            "data-slot": "button",
                             onclick: move |_| send(Intent::OpenWorktreeApproval { repository_id: open_id.clone() }),
                             "{prompt.action_label}"
                         }
                         button {
                             class: "btn",
+                            "data-slot": "button",
                             onclick: move |_| send(Intent::DismissWorktreePrompt { repository_id: dismiss_id.clone() }),
                             "{prompt.dismiss_label}"
                         }

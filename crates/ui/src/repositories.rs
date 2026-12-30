@@ -163,6 +163,7 @@ fn SplitAdd(
             button {
                 r#type: "button",
                 class: "btn primary toolbar-btn",
+                "data-slot": "button",
                 aria_keyshortcuts: "N",
                 disabled: !primary.enabled,
                 "data-tip": primary.disabled_reason.clone().unwrap_or_default(),
@@ -177,6 +178,7 @@ fn SplitAdd(
                 button {
                     r#type: "button",
                     class: "btn primary toolbar-btn split-more",
+                    "data-slot": "button",
                     aria_label: "{more_label}",
                     aria_haspopup: "menu",
                     aria_expanded: "{open()}",
@@ -518,11 +520,13 @@ pub fn RepositoryDetailScreen(view: RepositoryDetailView) -> Element {
                         span { class: "spacer" }
                         button {
                             class: "btn",
+                            "data-slot": "button",
                             onclick: move |_| page_input(RepositoryDetailInput::CancelDelete),
                             "{confirm.cancel_label}"
                         }
                         button {
                             class: "btn danger",
+                            "data-slot": "button",
                             onclick: move |_| send(Intent::DeleteRepository),
                             "{confirm.confirm_label}"
                         }
@@ -622,6 +626,7 @@ fn CheckoutsCard(view: RepositoryDetailView) -> Element {
                                     button {
                                         r#type: "button",
                                         class: "btn toolbar-btn pg-co-action",
+                                        "data-slot": "button",
                                         disabled: !checkout.can_make_primary,
                                         "data-tip": checkout.make_primary_disabled_reason.clone().unwrap_or_default(),
                                         onclick: move |_| send(Intent::MakeCheckoutPrimary { checkout_id: checkout_id.clone() }),
@@ -682,6 +687,7 @@ fn RepositoryRail(view: RepositoryDetailView) -> Element {
                             button {
                                 r#type: "button",
                                 class: "btn",
+                                "data-slot": "button",
                                 disabled: !properties.can_rename || unchanged,
                                 onclick: {
                                     let name = new_name.clone();
@@ -797,6 +803,7 @@ fn RepositoryRail(view: RepositoryDetailView) -> Element {
                     button {
                         r#type: "button",
                         class: "btn",
+                        "data-slot": "button",
                         "data-action": "pull-now",
                         disabled: !pull.can_pull,
                         title: pull.disabled_reason.clone(),
@@ -814,6 +821,7 @@ fn RepositoryRail(view: RepositoryDetailView) -> Element {
                         button {
                             r#type: "button",
                             class: "btn",
+                            "data-slot": "button",
                             disabled: !view.can_unarchive,
                             onclick: |_| send(Intent::UnarchiveRepository),
                             "{view.labels.unarchive}"
@@ -822,6 +830,7 @@ fn RepositoryRail(view: RepositoryDetailView) -> Element {
                         button {
                             r#type: "button",
                             class: "btn",
+                            "data-slot": "button",
                             disabled: !view.can_archive,
                             onclick: |_| send(Intent::ArchiveRepository),
                             "{view.labels.archive}"
@@ -830,6 +839,7 @@ fn RepositoryRail(view: RepositoryDetailView) -> Element {
                     button {
                         r#type: "button",
                         class: "btn",
+                        "data-slot": "button",
                         disabled: !view.can_delete,
                         onclick: |_| page_input(RepositoryDetailInput::AskDelete),
                         "{view.labels.delete}"

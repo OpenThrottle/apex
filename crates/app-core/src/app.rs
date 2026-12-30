@@ -1970,6 +1970,12 @@ pub enum Intent {
         text: String,
         label: String,
     },
+    /// Save `text` as a file the user picks the place of, `name` being the one suggested (a theme's
+    /// Export). A toast says where it went.
+    SaveTextFile {
+        name: String,
+        text: String,
+    },
     /// Copy a picture (a reply's table) as a PNG; `ImageCopied` confirms it.
     CopyImage {
         png: Vec<u8>,
@@ -1977,6 +1983,22 @@ pub enum Intent {
     /// How a `CopyImage` went, or why the picture could not be drawn: a toast either way.
     ImageCopied {
         error: Option<String>,
+    },
+    /// Open the theme picker over the screen, or close it, putting the theme back (⌥⌘A).
+    ToggleThemePicker,
+    /// The theme picker is done, whether a theme was kept or not.
+    CloseThemePicker,
+    /// Change the color scheme to the next of System, Light and Dark (⌥⇧⌘A).
+    CycleAppearance,
+    /// The color scheme `CycleAppearance` changed to: a toast says it.
+    AppearanceCycled {
+        scheme: crate::AppearanceScheme,
+    },
+    /// Turn broadcast mode on or off: the UI keeps it.
+    ToggleBroadcastMode,
+    /// What `ToggleBroadcastMode` changed it to: a toast says it.
+    BroadcastModeChanged {
+        on: bool,
     },
     // ----- the run screen (plans UX round) -----
     /// A row of the run's task rail: show that task's output only, and close the narrow sheet.
@@ -2564,6 +2586,8 @@ pub struct AppConfig {
     /// Show the Welcome page to a data folder that has not finished or skipped it: the desktop
     /// app on its own daemon.
     pub welcome: bool,
+    /// The UI has the theme picker and can change the color scheme: ⌘K offers both.
+    pub appearance_commands: bool,
     /// The platform can install the command-line tools (the Welcome page's step).
     pub cli_tools: bool,
     /// How long a start may take before the app says the daemon is unreachable.
@@ -2609,6 +2633,7 @@ impl Default for AppConfig {
             dictation_usage: DictationUsage::default(),
             same_host: true,
             welcome: false,
+            appearance_commands: false,
             cli_tools: false,
             starting_grace: crate::connection::STARTING_GRACE,
             terminal_buffers: TerminalBuffers::new(),
@@ -2966,6 +2991,8 @@ pub struct AppView {
     pub welcome: Option<Box<crate::welcome::WelcomeView>>,
     /// The ⌘K palette, drawn over `screen` while it is open; `None` while it is closed.
     pub commander: Option<CommanderView>,
+    /// The theme picker is open over the screen ([`crate::theme_picker`]); never with the palette.
+    pub theme_picker: bool,
     /// The navigation sidebar is hidden (`Intent::ToggleSidebar`). Only a wide layout has one;
     /// a narrow one keeps its tab bar whatever this says.
     pub sidebar_hidden: bool,
@@ -3141,6 +3168,7 @@ pub struct App {
     agent_setup: Option<(Vec<AgentStatus>, Vec<DriverCapabilities>)>,
     /// The ⌘K palette, over whatever screen is on top.
     commander: CommanderScreen,
+    theme_picker: bool,
     /// Scheduled runs (plan 9be2c046): the list, a schedule's detail and the editor, and what they
     /// share (the drivers' capabilities and the checkouts).
     scheduled: ScheduledScreen,
@@ -3381,6 +3409,7 @@ impl App {
             conversation_plan: None,
             parked_chat: ParkedChat::Nothing,
             agent_setup: None,
+            theme_picker: false,
             commander: CommanderScreen::new(
                 config.commander_debounce,
                 config.commander_prefs.clone(),
@@ -4411,6 +4440,7 @@ impl App {
                 effects.extend(sent);
                 effects.push(Effect::Subscribe { since: self.cursor });
                 effects.push(Effect::SubscribeHostNotices);
+                effects.push(Effect::SubscribeThemes);
                 effects.extend(self.devices_pane_online());
                 effects.extend(self.settings.import_card_check());
                 effects.extend(
@@ -6145,8 +6175,35 @@ impl App {
                 Vec::new()
             }
             Intent::CopyText { text, label } => copy_text_effects(text, &label),
+            Intent::SaveTextFile { name, text } => vec![Effect::SaveTextFile { name, text }],
             Intent::CopyImage { png } => vec![Effect::CopyImage { png }],
             Intent::ImageCopied { error } => vec![Effect::Toast(image_copied_toast(error))],
+            Intent::ToggleThemePicker => {
+                self.theme_picker = !self.theme_picker && self.config.appearance_commands;
+                // One thing over the screen at a time: both take the keyboard.
+                if self.theme_picker {
+                    self.commander_event(commander::Event::Closed)
+                } else {
+                    Vec::new()
+                }
+            }
+            Intent::CloseThemePicker => {
+                self.theme_picker = false;
+                Vec::new()
+            }
+            Intent::CycleAppearance => vec![Effect::CycleAppearance],
+            Intent::AppearanceCycled { scheme } => vec![Effect::Toast(
+                crate::Toast::info(format!("Appearance: {}", scheme.label()))
+                    .with_key("appearance"),
+            )],
+            Intent::ToggleBroadcastMode => vec![Effect::ToggleBroadcastMode],
+            Intent::BroadcastModeChanged { on } => vec![Effect::Toast(
+                crate::Toast::info(format!(
+                    "Broadcast mode is {}",
+                    if on { "on" } else { "off" }
+                ))
+                .with_key("broadcast-mode"),
+            )],
             Intent::ShowSampleToasts => sample_toasts(),
             Intent::LinkNotOpened { reason } => vec![Effect::Toast(
                 crate::Toast::error("Link not opened", reason).with_key("link-not-opened"),
@@ -8120,6 +8177,7 @@ impl App {
             pair,
             wide: self.width == WidthClass::Wide,
             welcome: self.welcome.enabled(),
+            appearance_commands: self.config.appearance_commands,
             sidebar_hidden: self.sidebar_hidden,
             visibility: self.composer.activity_visibility(),
             actions: self.action_commands(),
@@ -8148,6 +8206,7 @@ impl App {
         };
         let mut effects = self.commander.update(event, &commands);
         if opened {
+            self.theme_picker = false;
             effects.extend(self.shared_actions_reread());
         }
         effects
@@ -9860,6 +9919,7 @@ impl App {
             import_card: self.settings.import_card(),
             welcome: self.welcome_view().map(Box::new),
             commander,
+            theme_picker: self.theme_picker,
             sidebar_hidden: self.sidebar_hidden,
             sidebar_width: self.sidebar_width,
             window_title,
@@ -12425,6 +12485,7 @@ mod tests {
             [
                 Effect::Subscribe { since: None },
                 Effect::SubscribeHostNotices,
+                Effect::SubscribeThemes,
                 Effect::LoadSessionImportScan,
                 Effect::LoadAgents,
                 Effect::SubscribeUpdates
@@ -13105,6 +13166,7 @@ mod tests {
             [
                 Effect::Subscribe { since: Some(4) },
                 Effect::SubscribeHostNotices,
+                Effect::SubscribeThemes,
                 Effect::LoadSessionImportScan,
                 Effect::LoadAgents,
                 Effect::SubscribeUpdates
@@ -13120,6 +13182,7 @@ mod tests {
             [
                 Effect::Subscribe { since: None },
                 Effect::SubscribeHostNotices,
+                Effect::SubscribeThemes,
                 Effect::LoadSessionImportScan,
                 Effect::LoadAgents,
                 Effect::SubscribeUpdates
@@ -14071,6 +14134,57 @@ mod tests {
         assert_eq!(intent(&mut app, Intent::ToggleChatDrawer), []);
         intent(&mut app, Intent::OpenTab { tab: Tab::Chats });
         assert_eq!(intent(&mut app, Intent::ToggleChatDrawer), []);
+    }
+
+    #[test]
+    fn the_theme_picker_and_the_palette_take_turns() {
+        let mut app = App::new(
+            AppConfig {
+                appearance_commands: true,
+                ..AppConfig::default()
+            },
+            None,
+            0,
+        );
+        let activate = |app: &mut App, id: &str| {
+            intent(app, Intent::OpenCommander);
+            intent(
+                app,
+                Intent::ActivateCommanderRow {
+                    row_id: format!("cmd:{id}"),
+                },
+            )
+        };
+        activate(&mut app, "change-theme");
+        assert!(app.view().theme_picker && app.view().commander.is_none());
+        intent(&mut app, Intent::OpenCommander);
+        assert!(!app.view().theme_picker && app.view().commander.is_some());
+        // The chord opens it over the palette, and pressed again closes it.
+        intent(&mut app, Intent::ToggleThemePicker);
+        assert!(app.view().theme_picker && app.view().commander.is_none());
+        intent(&mut app, Intent::ToggleThemePicker);
+        assert!(!app.view().theme_picker);
+
+        assert!(activate(&mut app, "change-appearance").contains(&Effect::CycleAppearance));
+        assert!(activate(&mut app, "broadcast-mode").contains(&Effect::ToggleBroadcastMode));
+        intent(
+            &mut app,
+            Intent::AppearanceCycled {
+                scheme: crate::AppearanceScheme::Dark,
+            },
+        );
+    }
+
+    #[test]
+    fn an_app_without_the_theme_picker_does_not_open_or_offer_it() {
+        let mut app = app();
+        intent(&mut app, Intent::ToggleThemePicker);
+        assert!(!app.view().theme_picker);
+        let ids = app.screen_and_commands().1;
+        assert!(
+            !ids.iter()
+                .any(|c| c.id.0.starts_with("change-") || c.id.0 == "broadcast-mode")
+        );
     }
 
     #[test]

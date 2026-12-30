@@ -32,7 +32,7 @@ fn linkify_block(block: &mut Block) {
             linkify_inlines(summary, 0);
             children.iter_mut().for_each(linkify_block);
         }
-        Block::Code { .. } | Block::Rule => {}
+        Block::Code { .. } | Block::Math { .. } | Block::Rule => {}
     }
 }
 
@@ -71,6 +71,7 @@ fn linkify_inlines(inlines: &mut Vec<Inline>, depth: usize) {
             | Inline::Code { .. }
             | Inline::Link { .. }
             | Inline::Reference { .. }
+            | Inline::Math { .. }
             | Inline::SoftBreak
             | Inline::HardBreak) => out.push(other),
         }

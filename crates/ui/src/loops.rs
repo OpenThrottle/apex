@@ -209,6 +209,7 @@ fn LoopsSidebar(view: LoopsView, onnew: EventHandler<()>) -> Element {
                 button {
                     r#type: "button",
                     class: "btn primary toolbar-btn loops-new",
+                    "data-slot": "button",
                     aria_keyshortcuts: "N",
                     disabled: !view.can_create,
                     onclick: move |_| onnew.call(()),
@@ -339,6 +340,7 @@ fn LoopsEmpty(hint: String, can_create: bool, onnew: EventHandler<()>) -> Elemen
                 button {
                     r#type: "button",
                     class: "btn primary",
+                    "data-slot": "button",
                     disabled: !can_create,
                     onclick: move |_| onnew.call(()),
                     "New stack"
@@ -346,6 +348,7 @@ fn LoopsEmpty(hint: String, can_create: bool, onnew: EventHandler<()>) -> Elemen
                 button {
                     r#type: "button",
                     class: "btn",
+                    "data-slot": "button",
                     onclick: |_| send(Intent::OpenTab { tab: Tab::Plans }),
                     "Open plans"
                 }
@@ -670,6 +673,7 @@ fn StackSidebar(panel: StackPanelView) -> Element {
                             key: "{item.label}",
                             r#type: "button",
                             class: "btn toolbar-btn",
+                            "data-slot": "button",
                             onclick: move |_| copy(&item.text, &item.toast_label),
                             "{item.label}"
                         }
@@ -718,6 +722,7 @@ fn StackButton(
         button {
             r#type: "button",
             class,
+            "data-slot": "button",
             disabled: !action.enabled,
             "data-tip": action.reason.clone().unwrap_or_default(),
             onclick: move |_| {
@@ -1084,6 +1089,7 @@ fn card_action(node: &StackNodeView, stack_id: &str, chain_id: Option<&str>) -> 
             button {
                 r#type: "button",
                 class: "btn toolbar-btn",
+                "data-slot": "button",
                 aria_label: "Retry {title}",
                 onclick: move |_| to_chain(&chain, ChainInput::Retry { plan_id: plan_id.clone() }),
                 "Retry"
@@ -1098,6 +1104,7 @@ fn card_action(node: &StackNodeView, stack_id: &str, chain_id: Option<&str>) -> 
             button {
                 r#type: "button",
                 class: "btn toolbar-btn",
+                "data-slot": "button",
                 aria_label: "{resume.label} {title}",
                 disabled: !resume.enabled,
                 "data-tip": resume.reason.clone().unwrap_or_default(),
@@ -1111,6 +1118,7 @@ fn card_action(node: &StackNodeView, stack_id: &str, chain_id: Option<&str>) -> 
             button {
                 r#type: "button",
                 class: "btn toolbar-btn",
+                "data-slot": "button",
                 aria_label: "Open {title}",
                 "data-tab": tab_attr(&Intent::Loops { input: LoopsInput::SelectStack { stack_id: open.clone() } }),
                 onclick: move |_| loops(LoopsInput::SelectStack { stack_id: open.clone() }),
@@ -1160,6 +1168,7 @@ fn AddSlot(
             button {
                 r#type: "button",
                 class,
+                "data-slot": "button",
                 disabled: !slot.enabled,
                 onclick: {
                     let (stack_id, parent) = (stack_id.clone(), parent.clone());
@@ -1228,12 +1237,14 @@ fn AddSlot(
                 button {
                     r#type: "button",
                     class: "btn toolbar-btn",
+                    "data-slot": "button",
                     onclick: |_| loops(LoopsInput::CloseAddSlot),
                     "Cancel"
                 }
                 button {
                     r#type: "button",
                     class: "btn primary toolbar-btn",
+                    "data-slot": "button",
                     disabled: count == 0 || !slot.enabled,
                     onclick: move |_| {
                         to_chain(&chain_id, ChainInput::AddUnder {
@@ -1261,16 +1272,18 @@ fn StopConfirm(view: LoopsView) -> Element {
             small: true,
             onclose: move |()| loops(LoopsInput::CancelStop),
             footer: rsx! {
-                button { class: "btn", onclick: move |_| loops(LoopsInput::CancelStop), "{confirm.cancel_label}" }
+                button { class: "btn", "data-slot": "button", onclick: move |_| loops(LoopsInput::CancelStop), "{confirm.cancel_label}" }
                 if let Some(label) = &confirm.also_stop_children_label {
                     button {
                         class: "btn danger",
+                        "data-slot": "button",
                         onclick: move |_| loops(LoopsInput::ConfirmStop { stop_children: true }),
                         "{label}"
                     }
                 }
                 button {
                     class: "btn danger",
+                    "data-slot": "button",
                     onclick: move |_| loops(LoopsInput::ConfirmStop { stop_children: false }),
                     "{confirm.confirm_label}"
                 }
@@ -1356,6 +1369,7 @@ pub(crate) fn LoopRow(
                 if let Some(run_id) = row.run_id.clone() {
                     button {
                         class: "btn toolbar-btn",
+                        "data-slot": "button",
                         "data-tab": tab_attr(&Intent::OpenRun { plan_id: row.plan_id.clone(), run_id: Some(run_id.clone()) }),
                         onclick: {
                             let plan_id = row.plan_id.clone();
@@ -1529,9 +1543,10 @@ fn PlanPicker(
             focus: if named { "#loops-pick-name".to_owned() } else { "#loops-pick-filter".to_owned() },
             onclose: move |()| onclose.call(()),
             footer: rsx! {
-                button { class: "btn", onclick: move |_| onclose.call(()), "Cancel" }
+                button { class: "btn", "data-slot": "button", onclick: move |_| onclose.call(()), "Cancel" }
                 button {
                     class: "btn primary",
+                    "data-slot": "button",
                     disabled: !ready,
                     onclick: {
                         let confirm = confirm.clone();
@@ -1593,6 +1608,7 @@ fn Action(
     rsx! {
         button {
             class,
+            "data-slot": "button",
             disabled: !action.enabled,
             "data-tip": action.reason.clone().unwrap_or_default(),
             onclick: move |_| onpress.call(()),

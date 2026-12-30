@@ -170,6 +170,7 @@ fn CredentialCard(view: IssueCredentialView, locked: bool) -> Element {
                         button {
                             r#type: "button",
                             class: "btn danger",
+                            "data-slot": "button",
                             disabled: locked || !view.can_clear,
                             onclick: move |_| {
                                 input(IssueSettingsInput::CredentialCleared { tracker: clear_tracker.clone() });
@@ -205,6 +206,7 @@ fn CredentialCard(view: IssueCredentialView, locked: bool) -> Element {
                     button {
                         r#type: "button",
                         class: "btn",
+                        "data-slot": "button",
                         disabled: !can_save,
                         onclick: move |_| {
                             input(IssueSettingsInput::CredentialSubmitted {

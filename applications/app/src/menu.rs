@@ -47,6 +47,8 @@ const DETAILS: &str = "ot-toggle-session-details";
 const TERMINAL: &str = "ot-toggle-terminal";
 const NEW_TERMINAL: &str = "ot-new-terminal";
 const MAXIMIZE_PANE: &str = "ot-maximize-pane";
+const CHANGE_THEME: &str = "ot-change-theme";
+const CHANGE_APPEARANCE: &str = "ot-change-appearance";
 const CLOSE: &str = "ot-close-window";
 const CLOSE_TAB: &str = "ot-close-tab";
 const NEW_TAB: &str = "ot-new-tab";
@@ -200,7 +202,7 @@ fn help_menu() -> Result<Submenu, dioxus::desktop::muda::Error> {
 }
 
 /// The menu bar: Window, File (New Window), Edit, View (Toggle Sidebar, Toggle Session Details, Toggle Terminal, New
-/// Terminal, Maximize Beside Pane, Increase / Decrease / Actual Size), Go (Back / Forward / Open Commander…), and Help
+/// Terminal, Maximize Beside Pane, Change Theme…, Change Appearance, Increase / Decrease / Actual Size), Go (Back / Forward / Open Commander…), and Help
 /// (Welcome; Dioxus's items in debug builds).
 pub(crate) fn menu_bar() -> Menu {
     let menu = default_menus().unwrap_or_else(|err| {
@@ -220,6 +222,17 @@ pub(crate) fn menu_bar() -> Menu {
         "Maximize Beside Pane",
         mac_only("CmdOrCtrl+Alt+KeyE"),
     );
+    // On macOS only, for the same reason: AltGr there is Ctrl+Alt, and must still type.
+    let theme = optional_item(
+        CHANGE_THEME,
+        "Change Theme…",
+        mac_only("CmdOrCtrl+Alt+KeyA"),
+    );
+    let appearance = optional_item(
+        CHANGE_APPEARANCE,
+        "Change Appearance",
+        mac_only("CmdOrCtrl+Alt+Shift+KeyA"),
+    );
     let view = Submenu::new("View", true);
     if let Err(err) = view.append_items(&[
         &sidebar,
@@ -228,6 +241,9 @@ pub(crate) fn menu_bar() -> Menu {
         &new_terminal,
         &PredefinedMenuItem::separator(),
         &maximize,
+        &PredefinedMenuItem::separator(),
+        &theme,
+        &appearance,
         &PredefinedMenuItem::separator(),
         &increase,
         &decrease,
@@ -352,7 +368,8 @@ pub(crate) fn is_close_tab(event: &MenuEvent) -> bool {
     event.id().as_ref() == CLOSE_TAB
 }
 
-/// The window-tab action a Window or View menu event asks for, if it is one (Close Tab aside).
+/// The window-tab or theme action a Window or View menu event asks for, if it is one (Close Tab
+/// aside).
 pub(crate) fn tab_action(event: &MenuEvent) -> Option<fn()> {
     match event.id().as_ref() {
         NEW_TAB => Some(new_tab),
@@ -360,6 +377,8 @@ pub(crate) fn tab_action(event: &MenuEvent) -> Option<fn()> {
         NEXT_TAB => Some(ot_ui::next_window_tab),
         PREVIOUS_TAB => Some(ot_ui::previous_window_tab),
         MOVE_TAB => Some(move_tab_to_new_window),
+        CHANGE_THEME => Some(ot_ui::change_theme),
+        CHANGE_APPEARANCE => Some(ot_ui::change_appearance),
         MAXIMIZE_PANE => Some(ot_ui::toggle_maximized_pane),
         _ => None,
     }
@@ -441,6 +460,8 @@ mod tests {
             "Ctrl+Shift+Tab",
             "Ctrl+Shift+Backquote",
             "CmdOrCtrl+Alt+KeyE",
+            "CmdOrCtrl+Alt+KeyA",
+            "CmdOrCtrl+Alt+Shift+KeyA",
         ]
         .into_iter()
         .chain(COMMANDER_ACCELERATOR)

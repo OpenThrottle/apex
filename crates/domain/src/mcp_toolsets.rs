@@ -31,11 +31,13 @@ pub enum McpToolset {
     Activity,
     /// Pull requests on the user's forge: list, read, comment, review, open and merge.
     PullRequests,
+    /// The app's themes: list, read, publish and set the machine's default.
+    Themes,
 }
 
 impl McpToolset {
     /// Every optional set, in the order the instructions name them.
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::Issues,
         Self::Projects,
         Self::Chats,
@@ -45,6 +47,7 @@ impl McpToolset {
         Self::Terminals,
         Self::Activity,
         Self::PullRequests,
+        Self::Themes,
     ];
 
     /// The name `--toolsets` takes.
@@ -60,6 +63,7 @@ impl McpToolset {
             Self::Terminals => "terminals",
             Self::Activity => "activity",
             Self::PullRequests => "pullrequests",
+            Self::Themes => "themes",
         }
     }
 
@@ -82,6 +86,7 @@ impl McpToolset {
             Self::PullRequests => {
                 "pull requests: list, read, diffs, threads, comment, review, open, merge"
             }
+            Self::Themes => "the app's colour themes: list, read, publish, set",
         }
     }
 
@@ -284,6 +289,7 @@ mod tests {
                 McpToolset::Terminals,
                 McpToolset::Activity,
                 McpToolset::PullRequests,
+                McpToolset::Themes,
             ]
         );
     }
@@ -336,7 +342,7 @@ mod tests {
             let err = text.parse::<McpToolsets>().unwrap_err();
             assert!(
                 err.contains(
-                    "known: issues, projects, chats, delegation, scheduling, notes, terminals, activity, pullrequests, all, none"
+                    "known: issues, projects, chats, delegation, scheduling, notes, terminals, activity, pullrequests, themes, all, none"
                 ),
                 "{text}: {err}"
             );

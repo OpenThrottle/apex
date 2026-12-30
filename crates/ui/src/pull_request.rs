@@ -50,6 +50,7 @@ pub fn PullRequestScreen(view: PullRequestDetailView) -> Element {
                     button {
                         r#type: "button",
                         class: "btn toolbar-btn icon",
+                        "data-slot": "button",
                         aria_label: "Refresh pull request",
                         "data-tip": "Refresh pull request",
                         onclick: |_| input(PullRequestInput::Refresh),
@@ -62,6 +63,7 @@ pub fn PullRequestScreen(view: PullRequestDetailView) -> Element {
                             button {
                                 r#type: "button",
                                 class: "btn toolbar-btn",
+                                "data-slot": "button",
                                 "data-action": "review-guide",
                                 disabled: !follow && !generate,
                                 "data-tip": guide
@@ -85,6 +87,7 @@ pub fn PullRequestScreen(view: PullRequestDetailView) -> Element {
                         button {
                             r#type: "button",
                             class: "btn toolbar-btn",
+                            "data-slot": "button",
                             "data-action": "revert-pr",
                             disabled: !revert.enabled,
                             "data-tip": revert
@@ -103,6 +106,7 @@ pub fn PullRequestScreen(view: PullRequestDetailView) -> Element {
                         button {
                             r#type: "button",
                             class: "btn primary toolbar-btn",
+                            "data-slot": "button",
                             "data-tip": "Start a thread in a new worktree on this pull request's branch",
                             "data-action": "work-on-pr",
                             onclick: move |_| send(work.clone()),
@@ -113,6 +117,7 @@ pub fn PullRequestScreen(view: PullRequestDetailView) -> Element {
                         button {
                             r#type: "button",
                             class: "btn toolbar-btn",
+                            "data-slot": "button",
                             "data-tip": "Open on the forge",
                             onclick: move |_| send(open.clone()),
                             "Open on the forge"
@@ -141,6 +146,7 @@ pub fn PullRequestScreen(view: PullRequestDetailView) -> Element {
                         button {
                             r#type: "button",
                             class: "btn toolbar-btn",
+                            "data-slot": "button",
                             disabled: true,
                             "data-tip": "{hint}",
                             title: "{hint}",
@@ -219,6 +225,7 @@ fn Merge(merge: PullRequestMergeView) -> Element {
                                 role: "radio",
                                 aria_checked: "{choice.selected}",
                                 class: if choice.selected { "btn toolbar-btn selected" } else { "btn toolbar-btn" },
+                                "data-slot": "button",
                                 onclick: move |_| input(PullRequestInput::SetMergeMethod { id: id.clone() }),
                                 "{choice.label}"
                             }
@@ -251,6 +258,7 @@ fn Merge(merge: PullRequestMergeView) -> Element {
                 button {
                     r#type: "button",
                     class: "btn primary toolbar-btn",
+                    "data-slot": "button",
                     disabled: !merge.can_merge,
                     "data-tip": merge.merge_disabled.clone().unwrap_or_default(),
                     onclick: |_| input(PullRequestInput::SubmitMerge),
@@ -300,6 +308,7 @@ fn Stack(stack: PullRequestStackView) -> Element {
                                         button {
                                             r#type: "button",
                                             class: "btn link mono",
+                                            "data-slot": "button",
                                             onclick: move |_| send(intent.clone()),
                                             "{layer.number_label}"
                                         }
@@ -326,6 +335,7 @@ fn Stack(stack: PullRequestStackView) -> Element {
                 button {
                     r#type: "button",
                     class: "btn primary toolbar-btn",
+                    "data-slot": "button",
                     disabled: !stack.can_merge,
                     "data-tip": stack.merge_disabled.clone().unwrap_or_default(),
                     onclick: |_| input(PullRequestInput::MergeStack),
@@ -334,6 +344,7 @@ fn Stack(stack: PullRequestStackView) -> Element {
                 button {
                     r#type: "button",
                     class: "btn toolbar-btn",
+                    "data-slot": "button",
                     disabled: !stack.can_rebase,
                     "data-tip": stack.rebase_disabled.clone().unwrap_or_default(),
                     onclick: |_| input(PullRequestInput::RebaseStack),
@@ -468,6 +479,7 @@ fn Conversation(conversation: PullRequestConversationView) -> Element {
                     button {
                         r#type: "button",
                         class: "btn primary toolbar-btn",
+                        "data-slot": "button",
                         disabled: !new.can_send,
                         "data-tip": new.disabled_reason.clone().unwrap_or_default(),
                         onclick: |_| input(PullRequestInput::SubmitComment),
@@ -481,6 +493,7 @@ fn Conversation(conversation: PullRequestConversationView) -> Element {
                                     key: "{choice.label}",
                                     r#type: "button",
                                     class: "btn toolbar-btn",
+                                    "data-slot": "button",
                                     disabled: choice.disabled_reason.is_some(),
                                     "data-tip": choice.disabled_reason.clone().unwrap_or_default(),
                                     "data-action": "send-review",
@@ -514,6 +527,7 @@ fn Thread(thread: PullRequestThreadItemView) -> Element {
                 button {
                     r#type: "button",
                     class: "btn toolbar-btn",
+                    "data-slot": "button",
                     disabled: thread.reply_disabled.is_some(),
                     "data-tip": thread.reply_disabled.clone().unwrap_or_default(),
                     onclick: move |_| input(PullRequestInput::StartReply { thread_id: reply_id.clone() }),
@@ -523,6 +537,7 @@ fn Thread(thread: PullRequestThreadItemView) -> Element {
                     button {
                         r#type: "button",
                         class: "btn toolbar-btn",
+                        "data-slot": "button",
                         disabled: thread.resolve_disabled.is_some(),
                         "data-tip": thread.resolve_disabled.clone().unwrap_or_default(),
                         onclick: move |_| input(PullRequestInput::SetResolved {
@@ -550,6 +565,7 @@ fn Thread(thread: PullRequestThreadItemView) -> Element {
                         button {
                             r#type: "button",
                             class: "btn primary toolbar-btn",
+                            "data-slot": "button",
                             disabled: !reply.can_send,
                             onclick: |_| input(PullRequestInput::SubmitReply),
                             "Reply"
@@ -557,6 +573,7 @@ fn Thread(thread: PullRequestThreadItemView) -> Element {
                         button {
                             r#type: "button",
                             class: "btn toolbar-btn",
+                            "data-slot": "button",
                             onclick: |_| input(PullRequestInput::CancelReply),
                             "Cancel"
                         }
@@ -576,6 +593,7 @@ fn Checks(checks: PullRequestChecksView) -> Element {
                     button {
                         r#type: "button",
                         class: "btn primary toolbar-btn",
+                        "data-slot": "button",
                         "data-action": "approve-runs",
                         disabled: !approve.enabled,
                         onclick: |_| input(PullRequestInput::ApproveRuns),
@@ -658,6 +676,7 @@ fn CiJobs(ci: PullRequestCiView) -> Element {
                                         button {
                                             r#type: "button",
                                             class: "btn toolbar-btn",
+                                            "data-slot": "button",
                                             "data-action": "ci-retry",
                                             disabled: job.retrying,
                                             onclick: move |_| input(PullRequestInput::RetryCiJob { job_id: id.clone() }),
@@ -795,6 +814,7 @@ fn GuidePanel(guide: PullRequestGuideView) -> Element {
                     button {
                         r#type: "button",
                         class: "btn primary toolbar-btn",
+                        "data-slot": "button",
                         "data-action": "guide-follow",
                         onclick: |_| input(PullRequestInput::FollowGuide),
                         "Follow guide"
@@ -805,6 +825,7 @@ fn GuidePanel(guide: PullRequestGuideView) -> Element {
                     button {
                         r#type: "button",
                         class: "btn toolbar-btn",
+                        "data-slot": "button",
                         "data-action": "guide-previous",
                         disabled: !guide.can_previous,
                         onclick: |_| input(PullRequestInput::GuideStep { next: false }),
@@ -813,6 +834,7 @@ fn GuidePanel(guide: PullRequestGuideView) -> Element {
                     button {
                         r#type: "button",
                         class: "btn primary toolbar-btn",
+                        "data-slot": "button",
                         "data-action": "guide-next",
                         disabled: !guide.can_next,
                         onclick: |_| input(PullRequestInput::GuideStep { next: true }),
@@ -821,6 +843,7 @@ fn GuidePanel(guide: PullRequestGuideView) -> Element {
                     button {
                         r#type: "button",
                         class: "btn toolbar-btn",
+                        "data-slot": "button",
                         "data-action": "guide-stop",
                         onclick: |_| input(PullRequestInput::StopGuide),
                         "Stop"
@@ -829,6 +852,7 @@ fn GuidePanel(guide: PullRequestGuideView) -> Element {
                 button {
                     r#type: "button",
                     class: if started { "btn toolbar-btn" } else { "btn primary toolbar-btn" },
+                    "data-slot": "button",
                     "data-action": "guide-generate",
                     disabled: !guide.can_generate,
                     "data-tip": guide.generate_disabled.clone().unwrap_or_default(),
@@ -896,6 +920,7 @@ fn ReviewBar(bar: PullRequestReviewBarView) -> Element {
                                     role: "radio",
                                     aria_checked: "{choice.selected}",
                                     class: if choice.selected { "btn toolbar-btn selected" } else { "btn toolbar-btn" },
+                                    "data-slot": "button",
                                     disabled: choice.disabled_reason.is_some(),
                                     "data-tip": choice.disabled_reason.clone().unwrap_or_default(),
                                     onclick: move |_| input(PullRequestInput::SetReviewKind { kind }),
@@ -909,6 +934,7 @@ fn ReviewBar(bar: PullRequestReviewBarView) -> Element {
                 button {
                     r#type: "button",
                     class: "btn primary toolbar-btn",
+                    "data-slot": "button",
                     disabled: !bar.can_submit,
                     "data-tip": bar.disabled_reason.clone().unwrap_or_default(),
                     onclick: |_| input(PullRequestInput::SubmitReview),

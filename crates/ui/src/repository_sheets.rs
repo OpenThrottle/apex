@@ -74,6 +74,7 @@ pub fn AddMenu(actions: Vec<AddActionView>) -> Element {
         div { class: "add-menu",
             button {
                 class: "btn primary",
+                "data-slot": "button",
                 aria_haspopup: "menu",
                 aria_expanded: "{open()}",
                 onclick: move |_| open.toggle(),
@@ -166,13 +167,14 @@ fn AddFolderSheet(view: AddFolderView) -> Element {
                     span { class: "spinner", "Working…" }
                 }
                 span { class: "spacer" }
-                button { class: "btn", onclick: move |_| close_add(), "Cancel" }
+                button { class: "btn", "data-slot": "button", onclick: move |_| close_add(), "Cancel" }
                 if let Some(browser) = &view.browser {
                     {
                         let path = browser.path.clone();
                         rsx! {
                             button {
                                 class: "btn primary",
+                                "data-slot": "button",
                                 disabled: !browser.can_choose || view.adding || view.initialise.is_some(),
                                 onclick: move |_| add(AddRepositoryInput::FolderChosen { path: path.clone() }),
                                 "{browser.choose_label}"
@@ -202,12 +204,14 @@ fn Initialise(view: InitialiseView, busy: bool) -> Element {
             div { class: "actions",
                 button {
                     class: "btn primary",
+                    "data-slot": "button",
                     disabled: busy,
                     onclick: move |_| add(AddRepositoryInput::ConfirmInitialise),
                     "{view.confirm_label}"
                 }
                 button {
                     class: "btn",
+                    "data-slot": "button",
                     disabled: busy,
                     onclick: move |_| add(AddRepositoryInput::CancelInitialise),
                     "{view.cancel_label}"
@@ -225,6 +229,7 @@ fn FolderBrowser(view: FolderBrowserView) -> Element {
                 if let Some(parent) = view.parent.clone() {
                     button {
                         class: "btn",
+                        "data-slot": "button",
                         aria_label: "Parent folder",
                         onclick: move |_| add(AddRepositoryInput::BrowseTo { path: Some(parent.clone()) }),
                         "‹"
@@ -376,6 +381,7 @@ fn Incomplete(view: PublishIncompleteView, can_open: bool, on_retry: EventHandle
             div { class: "actions",
                 button {
                     class: "btn primary",
+                    "data-slot": "button",
                     disabled: !view.can_retry,
                     onclick: move |_| on_retry.call(()),
                     if view.retrying {
@@ -387,12 +393,13 @@ fn Incomplete(view: PublishIncompleteView, can_open: bool, on_retry: EventHandle
                 if can_open {
                     button {
                         class: "btn",
+                        "data-slot": "button",
                         onclick: move |_| add(AddRepositoryInput::OpenExisting),
                         "{view.open_label}"
                     }
                 }
                 if let Some(url) = web_url {
-                    button { class: "btn", onclick: move |_| open_url(&url), "Open on the web" }
+                    button { class: "btn", "data-slot": "button", onclick: move |_| open_url(&url), "Open on the web" }
                 }
             }
         }
@@ -411,9 +418,10 @@ fn CloneSheet(view: CloneView) -> Element {
                     span { class: "caption modal-reason", "{reason}" }
                 }
                 span { class: "spacer" }
-                button { class: "btn", onclick: move |_| close_add(), "Cancel" }
+                button { class: "btn", "data-slot": "button", onclick: move |_| close_add(), "Cancel" }
                 button {
                     class: "btn primary",
+                    "data-slot": "button",
                     disabled: !view.can_clone,
                     onclick: move |_| add(AddRepositoryInput::StartClone),
                     "{view.clone_label}"
@@ -530,6 +538,7 @@ fn Cloning(view: CloneProgressView) -> Element {
                 div { class: "actions",
                     button {
                         class: "btn",
+                        "data-slot": "button",
                         disabled: !view.can_cancel || view.cancelling,
                         onclick: move |_| add(AddRepositoryInput::CancelClone),
                         "Cancel clone"
@@ -549,6 +558,7 @@ fn Already(view: AlreadyClonedView) -> Element {
             div { class: "actions",
                 button {
                     class: "btn primary",
+                    "data-slot": "button",
                     onclick: move |_| add(AddRepositoryInput::OpenExisting),
                     "{view.open_label}"
                 }
@@ -570,10 +580,11 @@ fn NewProjectSheet(view: NewProjectView) -> Element {
                     span { class: "caption modal-reason", "{reason}" }
                 }
                 span { class: "spacer" }
-                button { class: "btn", disabled: view.creating, onclick: move |_| close_add(), "Cancel" }
+                button { class: "btn", "data-slot": "button", disabled: view.creating, onclick: move |_| close_add(), "Cancel" }
                 if view.incomplete.is_none() {
                     button {
                         class: "btn primary",
+                        "data-slot": "button",
                         disabled: !view.can_create || view.creating,
                         onclick: move |_| add(AddRepositoryInput::CreateProject),
                         if view.creating {
@@ -640,7 +651,7 @@ fn NewProjectSheet(view: NewProjectView) -> Element {
 pub fn PublishButton(view: PublishView) -> Element {
     rsx! {
         div { class: "action",
-            button { class: "btn primary", onclick: move |_| publish(PublishInput::Open), "{view.button_label}" }
+            button { class: "btn primary", "data-slot": "button", onclick: move |_| publish(PublishInput::Open), "{view.button_label}" }
         }
         if view.open {
             PublishSheet { view }
@@ -659,10 +670,11 @@ fn PublishSheet(view: PublishView) -> Element {
                     span { class: "caption modal-reason", "{reason}" }
                 }
                 span { class: "spacer" }
-                button { class: "btn", disabled: view.publishing, onclick: move |_| publish(PublishInput::Close), "Cancel" }
+                button { class: "btn", "data-slot": "button", disabled: view.publishing, onclick: move |_| publish(PublishInput::Close), "Cancel" }
                 if view.incomplete.is_none() {
                     button {
                         class: "btn primary",
+                        "data-slot": "button",
                         disabled: !view.can_submit || view.publishing,
                         onclick: move |_| publish(PublishInput::Submit),
                         if view.publishing {

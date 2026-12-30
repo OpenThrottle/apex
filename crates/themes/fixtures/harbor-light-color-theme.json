@@ -1,0 +1,16 @@
+{
+  "name": "Harbor Light",
+  "colors": {
+    "editor.background": "#F7FAFC",
+    "editor.foreground": "#1D2F3F",
+    "sideBar.background": "#1D2F3F",
+    "button.background": "#A35A00",
+    "descriptionForeground": "#B9C6D0"
+  },
+  "tokenColors": [
+    { "scope": "comment", "settings": { "foreground": "#5B7183" } },
+    { "scope": "string", "settings": { "foreground": "#2A7030" } },
+    { "scope": "constant.numeric", "settings": { "foreground": "#A33B12" } },
+    { "scope": "keyword", "settings": { "foreground": "#8A2F92" } }
+  ]
+}

@@ -107,12 +107,14 @@ fn CrashScreen(errors: ErrorContext) -> Element {
             div { class: "crash-actions",
                 button {
                     class: "btn primary",
+                    "data-slot": "button",
                     onclick: move |_| again.clear_errors(),
                     "Try again"
                 }
                 // The way out when the screen on show fails every time.
                 button {
                     class: "btn",
+                    "data-slot": "button",
                     onclick: move |_| {
                         send(Intent::OpenTab { tab: Tab::Chats });
                         errors.clear_errors();

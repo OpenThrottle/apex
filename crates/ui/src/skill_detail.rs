@@ -83,6 +83,7 @@ pub fn SkillDetailScreen(view: RepositorySkillDetailView) -> Element {
                             button {
                                 r#type: "button",
                                 class: "btn",
+                                "data-slot": "button",
                                 onclick: move |_| rail_open.set(true),
                                 "{view.rail_heading}"
                             }
@@ -325,6 +326,7 @@ fn Body(content: SkillContentView, onaction: EventHandler<SkillFileAction>) -> E
                         button {
                             r#type: "button",
                             class: "btn",
+                            "data-slot": "button",
                             onclick: move |_| onaction.call(SkillFileAction::OpenInEditor),
                             "{label}"
                         }

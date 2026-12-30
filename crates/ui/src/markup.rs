@@ -124,12 +124,14 @@ pub fn MarkupDialog(view: MarkupView) -> Element {
                 span { class: "spacer" }
                 button {
                     class: "btn",
+                    "data-slot": "button",
                     "data-markup": "cancel",
                     onclick: move |_| markup(MarkupInput::Cancel),
                     "Cancel"
                 }
                 button {
                     class: "btn primary",
+                    "data-slot": "button",
                     "data-markup": "done",
                     disabled: !view.can_finish,
                     onclick: move |_| markup(MarkupInput::Done),
@@ -201,6 +203,7 @@ fn Toolbar(view: MarkupView) -> Element {
             span { class: "spacer" }
             button {
                 class: "btn",
+                "data-slot": "button",
                 "data-markup": "undo",
                 disabled: !view.can_undo,
                 onclick: move |_| markup(MarkupInput::Undo),
@@ -208,6 +211,7 @@ fn Toolbar(view: MarkupView) -> Element {
             }
             button {
                 class: "btn",
+                "data-slot": "button",
                 "data-markup": "redo",
                 disabled: !view.can_redo,
                 onclick: move |_| markup(MarkupInput::Redo),
@@ -215,6 +219,7 @@ fn Toolbar(view: MarkupView) -> Element {
             }
             button {
                 class: "btn",
+                "data-slot": "button",
                 "data-markup": "clear",
                 disabled: !view.can_clear,
                 onclick: move |_| markup(MarkupInput::Clear),
@@ -222,6 +227,7 @@ fn Toolbar(view: MarkupView) -> Element {
             }
             button {
                 class: "btn",
+                "data-slot": "button",
                 "data-markup": "actual",
                 aria_pressed: actual,
                 onclick: move |_| markup(MarkupInput::ActualSize(!actual)),

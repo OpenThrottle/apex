@@ -199,11 +199,11 @@ fn Probe(
     rsx! {
         div { class: "prs-probe", aria_hidden: "true",
             for menu in state.iter().chain(&filters).chain(&sort) {
-                span { key: "{menu.id}", class: "btn toolbar-btn prs-filter-btn",
+                span { key: "{menu.id}", class: "btn toolbar-btn prs-filter-btn", "data-slot": "button",
                     FilterLabel { menu: menu.clone() }
                 }
             }
-            span { class: "btn toolbar-btn prs-filter-btn",
+            span { class: "btn toolbar-btn prs-filter-btn", "data-slot": "button",
                 "{MORE}"
                 span { class: "prs-filter-count", "{filters.len()}" }
             }
@@ -240,6 +240,7 @@ fn FilterMenu(menu: PullRequestMenuView) -> Element {
             button {
                 r#type: "button",
                 class: if menu.active { "btn toolbar-btn prs-filter-btn active" } else { "btn toolbar-btn prs-filter-btn" },
+                "data-slot": "button",
                 aria_haspopup: "menu",
                 aria_expanded: "{open}",
                 aria_label: "{full}",
@@ -286,6 +287,7 @@ fn MoreMenu(
             button {
                 r#type: "button",
                 class: if active > 0 { "btn toolbar-btn prs-filter-btn active" } else { "btn toolbar-btn prs-filter-btn" },
+                "data-slot": "button",
                 aria_haspopup: "menu",
                 aria_expanded: "{open}",
                 aria_label: "{name}",

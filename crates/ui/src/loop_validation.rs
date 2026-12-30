@@ -92,6 +92,7 @@ fn VerifyBlock(repository_id: String, verify: LoopVerifyView) -> Element {
                     button {
                         r#type: "button",
                         class: "btn",
+                        "data-slot": "button",
                         disabled: !approval.can_withdraw,
                         aria_label: "Withdraw approval of the {verify.title} commands",
                         onclick: move |_| loop_input(&withdraw_repo, LoopValidationInput::WithdrawVerify),
@@ -101,6 +102,7 @@ fn VerifyBlock(repository_id: String, verify: LoopVerifyView) -> Element {
                     button {
                         r#type: "button",
                         class: "btn primary",
+                        "data-slot": "button",
                         disabled: !approval.can_approve,
                         aria_label: "Approve the {verify.title} commands",
                         onclick: move |_| loop_input(&approve_repo, LoopValidationInput::ApproveVerify { hash: hash.clone() }),
@@ -178,6 +180,7 @@ fn FileControls(repository_id: String, kind: String, label: String, file: LoopFi
                 button {
                     r#type: "button",
                     class: "btn",
+                    "data-slot": "button",
                     disabled: !file.can_withdraw,
                     aria_label: "Withdraw approval of the {label} commands",
                     onclick: move |_| loop_input(&withdraw_repo, LoopValidationInput::Withdraw { list: withdraw_kind.clone() }),
@@ -187,6 +190,7 @@ fn FileControls(repository_id: String, kind: String, label: String, file: LoopFi
                 button {
                     r#type: "button",
                     class: "btn primary",
+                    "data-slot": "button",
                     disabled: !file.can_approve,
                     aria_label: "Approve the {label} commands",
                     onclick: move |_| loop_input(&approve_repo, LoopValidationInput::Approve { list: approve_kind.clone(), hash: hash.clone() }),
@@ -280,6 +284,7 @@ fn SettingEditor(
                     button {
                         r#type: "button",
                         class: "btn",
+                        "data-slot": "button",
                         disabled: !setting.can_add,
                         onclick: move |_| loop_input(&add_repo, LoopValidationInput::AddCommand { list: add_kind.clone() }),
                         "{setting.add_label}"

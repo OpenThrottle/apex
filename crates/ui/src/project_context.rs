@@ -206,11 +206,13 @@ pub(crate) fn ContextDialogs(view: ProjectContextView) -> Element {
                         span { class: "spacer" }
                         button {
                             class: "btn",
+                            "data-slot": "button",
                             onclick: move |_| context(ContextInput::CancelDelete),
                             "Cancel"
                         }
                         button {
                             class: "btn danger",
+                            "data-slot": "button",
                             onclick: move |_| context(ContextInput::ConfirmDelete),
                             "{confirm.confirm_label}"
                         }
@@ -527,11 +529,13 @@ fn Sheet(view: ContextSheetView) -> Element {
                 }
                 button {
                     class: "btn",
+                    "data-slot": "button",
                     onclick: move |_| context(ContextInput::CloseSheet),
                     "Cancel"
                 }
                 button {
                     class: "btn primary",
+                    "data-slot": "button",
                     disabled: !view.can_save,
                     onclick: move |_| context(ContextInput::Save),
                     "{view.save_label}"
@@ -694,7 +698,7 @@ fn Picture(view: ContextSheetView) -> Element {
                 img { class: "ctx-picture", src: "{src}", alt: "The picture picked" }
             }
             div { class: "colour-row",
-                label { class: if busy { "btn file disabled" } else { "btn file" },
+                label { class: if busy { "btn file disabled" } else { "btn file" }, "data-slot": "button",
                     "Choose image…"
                     input {
                         r#type: "file",
@@ -723,6 +727,7 @@ fn Picture(view: ContextSheetView) -> Element {
                     button {
                         r#type: "button",
                         class: "btn",
+                        "data-slot": "button",
                         onclick: move |_| {
                             *PICTURE_PREVIEW.write() = None;
                             context(ContextInput::RemoveImage);
@@ -857,11 +862,13 @@ pub(crate) fn ContextAttach(view: ContextAttachView) -> Element {
                 }
                 button {
                     class: "btn",
+                    "data-slot": "button",
                     onclick: move |_| attach(ContextAttachInput::Close),
                     "Cancel"
                 }
                 button {
                     class: "btn primary",
+                    "data-slot": "button",
                     disabled: !view.can_confirm,
                     onclick: move |_| attach(ContextAttachInput::Confirm),
                     "{view.confirm_label}"

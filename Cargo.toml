@@ -37,6 +37,7 @@ ot-commander = { path = "crates/commander" }
 ot-schedule = { path = "crates/schedule" }
 ot-guard = { path = "crates/guard" }
 ot-charts = { path = "crates/charts" }
+ot-themes = { path = "crates/themes" }
 ot-toast = { path = "crates/toast" }
 ot-preview = { path = "crates/preview" }
 ot-file-drop = { path = "crates/file-drop" }
@@ -66,6 +67,8 @@ aes = "0.8.4"
 cbc = { version = "0.1.2", features = ["alloc"] }
 base64 = "0.22.1"
 core-foundation = "0.10.1"
+# The check of a theme's own CSS (ot-themes). The version wry already brings, so it is built once.
+cssparser = "0.29.6"
 cargo_metadata = "0.23.1"
 libsqlite3-sys = "0.40.0"
 nucleo-matcher = "0.3.1"
@@ -94,6 +97,8 @@ rustix = { version = "1.1.6", default-features = false, features = ["std", "proc
 # The terminal state machine beside each PTY (plan 01a2445b). Its version tracks Alacritty's.
 alacritty_terminal = { version = "0.26.0", default-features = false }
 pulldown-cmark = { version = "0.13.6", default-features = false }
+# LaTeX to MathML, in Rust: `ot-markdown` checks what it writes before a page gets it.
+pulldown-latex = "0.8.0"
 rfd = { version = "0.17.2", default-features = false }
 # macOS: the Dioxus app registers `otd` as a login item with SMAppService (ADR-12). The same objc2
 # generation wry already uses.

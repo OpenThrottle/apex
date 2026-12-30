@@ -15,6 +15,7 @@ use pulldown_cmark::{
 use crate::ast::{Block, ColumnAlignment, Document, Inline, ListItem, TableCell, TableRow};
 use crate::collapsible;
 use crate::linkify::linkify_document;
+use crate::math;
 
 /// The deepest quotes and lists nest. Real descriptions stay under 5.
 pub const MAX_BLOCK_DEPTH: usize = 12;
@@ -23,8 +24,27 @@ pub const MAX_INLINE_DEPTH: usize = 8;
 
 /// Parses Markdown into a [`Document`]. Never fails: anything unsupported degrades to text.
 pub fn parse(markdown: &str) -> Document {
+    parse_document(markdown, false)
+}
+
+/// [`parse`], for a document a view draws: one that may hold math keeps its source, so a view that
+/// typesets math can have it ([`Document::with_math`]).
+pub fn parse_for_view(markdown: &str) -> Document {
+    Document {
+        math_source: math::may_hold(markdown).then(|| markdown.to_owned()),
+        ..parse(markdown)
+    }
+}
+
+/// [`parse`], with math as [`Inline::Math`] and [`Block::Math`] (see [`crate::math`]).
+pub fn parse_with_math(markdown: &str) -> Document {
+    parse_document(markdown, true)
+}
+
+fn parse_document(markdown: &str, math: bool) -> Document {
     let mut doc = Document {
-        blocks: parse_blocks(markdown, 0),
+        blocks: parse_blocks(markdown, 0, math),
+        math_source: None,
     };
     linkify_document(&mut doc);
     doc
@@ -32,24 +52,24 @@ pub fn parse(markdown: &str) -> Document {
 
 /// Blocks of `markdown`, with collapsible sections (see [`crate::collapsible`]) cut out and their
 /// content parsed in turn, `depth` sections deep.
-fn parse_blocks(markdown: &str, depth: usize) -> Vec<Block> {
+fn parse_blocks(markdown: &str, depth: usize, math: bool) -> Vec<Block> {
     if depth >= collapsible::MAX_DEPTH || !markdown.contains("+++") && !markdown.contains('<') {
-        return parse_plain(markdown);
+        return parse_plain(markdown, math);
     }
     let mut blocks = Vec::new();
     for piece in collapsible::split(markdown) {
         match piece {
-            collapsible::Piece::Text(text) => blocks.extend(parse_plain(text)),
+            collapsible::Piece::Text(text) => blocks.extend(parse_plain(text, math)),
             collapsible::Piece::Section { title, body } => {
                 let summary = collapsible::title_inlines(&title, |t| {
-                    match parse_plain(t).into_iter().next() {
+                    match parse_plain(t, math).into_iter().next() {
                         Some(Block::Paragraph { content }) => content,
                         _ => vec![Inline::Text { text: t.to_owned() }],
                     }
                 });
                 blocks.push(Block::Collapsible {
                     summary,
-                    children: parse_blocks(&body, depth + 1),
+                    children: parse_blocks(&body, depth + 1, math),
                 });
             }
         }
@@ -57,14 +77,30 @@ fn parse_blocks(markdown: &str, depth: usize) -> Vec<Block> {
     blocks
 }
 
-fn parse_plain(markdown: &str) -> Vec<Block> {
+fn parse_plain(markdown: &str, math: bool) -> Vec<Block> {
     let options =
         Options::ENABLE_TABLES | Options::ENABLE_TASKLISTS | Options::ENABLE_STRIKETHROUGH;
+    if !math {
+        let mut builder = Builder::default();
+        for event in Parser::new_ext(markdown, options) {
+            builder.event(event);
+        }
+        return builder.finish().blocks;
+    }
+    let extracted = math::extract(markdown, options);
+    let (text, formulas) = extracted
+        .as_ref()
+        .map_or((markdown, &[][..]), |(text, formulas)| {
+            (text.as_str(), formulas.as_slice())
+        });
     let mut builder = Builder::default();
-    for event in Parser::new_ext(markdown, options) {
+    for (event, range) in Parser::new_ext(text, options).into_offset_iter() {
+        if matches!(event, Event::Start(Tag::CodeBlock(_))) {
+            builder.closed_fence = math::fence_is_closed(&text[range]);
+        }
         builder.event(event);
     }
-    builder.finish().blocks
+    math::place(builder.finish().blocks, formulas)
 }
 
 /// Blocks, plus inline content that arrived directly in the container (a tight list item's text
@@ -122,6 +158,8 @@ enum Frame {
     Code {
         language: Option<String>,
         text: String,
+        /// A fenced `math` block, when math is wanted.
+        math: bool,
     },
     Html(String),
     Table {
@@ -150,12 +188,15 @@ enum Finished {
 
 struct Builder {
     stack: Vec<Frame>,
+    /// Math is wanted, and the code block starting now has its closing fence.
+    closed_fence: bool,
 }
 
 impl Default for Builder {
     fn default() -> Self {
         Self {
             stack: vec![Frame::Root(Blocks::default())],
+            closed_fence: false,
         }
     }
 }
@@ -215,6 +256,8 @@ impl Builder {
             },
             Tag::BlockQuote(_) => Frame::Quote(Blocks::default()),
             Tag::CodeBlock(kind) => Frame::Code {
+                math: self.closed_fence
+                    && matches!(&kind, CodeBlockKind::Fenced(info) if info.split_whitespace().next() == Some("math")),
                 language: match kind {
                     CodeBlockKind::Fenced(info) => info
                         .split_whitespace()
@@ -293,6 +336,7 @@ impl Builder {
         match self.stack.pop() {
             Some(Frame::Root(root)) => Document {
                 blocks: root.into_blocks(),
+                math_source: None,
             },
             _ => Document::default(),
         }
@@ -494,9 +538,19 @@ fn finish(frame: Frame) -> Option<Finished> {
                 content,
             })
         }
-        Frame::Code { language, mut text } => {
+        Frame::Code {
+            language,
+            mut text,
+            math,
+        } => {
             if text.ends_with('\n') {
                 text.pop();
+            }
+            if math && !text.trim().is_empty() {
+                return Some(Finished::Block(Block::Math {
+                    source: format!("$$\n{text}\n$$"),
+                    tex: text,
+                }));
             }
             Finished::Block(Block::Code { language, text })
         }
@@ -571,9 +625,10 @@ fn push_merged(target: &mut Vec<Inline>, inline: Inline) {
 /// The literal text an inline stands for, used where only text can go.
 fn inline_source(inline: &Inline) -> String {
     match inline {
-        Inline::Text { text } | Inline::Code { text } | Inline::Reference { text, .. } => {
-            text.clone()
-        }
+        Inline::Text { text }
+        | Inline::Code { text }
+        | Inline::Reference { text, .. }
+        | Inline::Math { source: text, .. } => text.clone(),
         Inline::Emphasis { content }
         | Inline::Strong { content }
         | Inline::Strikethrough { content }

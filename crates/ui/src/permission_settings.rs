@@ -91,6 +91,7 @@ pub fn PermissionSettingsSection(view: PermissionSettingsView) -> Element {
                                     div { class: "ws-row-control",
                                         button {
                                             class: "btn",
+                                            "data-slot": "button",
                                             disabled: !view.can_revoke,
                                             aria_label: "{view.revoke_label} {rule.rule}",
                                             onclick: move |_| input(PermissionSettingsInput::RevokeRule { id: id.clone() }),

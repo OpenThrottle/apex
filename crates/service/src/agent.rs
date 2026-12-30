@@ -121,6 +121,10 @@ pub(crate) const AGENT_READ: &[&str] = &[
     "visual.record",
     // The visual a chat's tool call showed, to attach it by reference (plan 01a27cfe): a read.
     "visual.forToolCall",
+    // The themes otd publishes (plan 01a2c5ba, decision 11): any agent reads them.
+    "themes.image",
+    "themes.list",
+    "themes.read",
 ];
 
 /// What the launch tier adds to [`AGENT_READ`]: create and update plans, tasks, notes and
@@ -203,6 +207,12 @@ pub(crate) const AGENT_FULL: &[&str] = &[
     // Rewinding a chat discards the work since a turn (OT plan a2a61f62); `ot-mcp` asks for the
     // token of a fresh preview first.
     "chat.rewind",
+    // Publishing a theme and making it the machine's default restyle the user's apps (plan
+    // 01a2c5ba, decision 11). A theme's own CSS still waits for the user on each device.
+    "themes.clearDefault",
+    "themes.publish",
+    "themes.remove",
+    "themes.setDefault",
 ];
 
 /// Whether an agent of `tier` may call `method`.
@@ -338,6 +348,9 @@ pub(crate) const AGENT_DENIED: &[&str] = &[
     "updates.status",
     "updates.subscribe",
     "updates.unsubscribe",
+    // The apps follow the published themes; an agent lists them.
+    "themes.subscribe",
+    "themes.unsubscribe",
     // Drawing a kept visual is the apps'; an agent only records one (`visual.record`).
     "visual.get",
     // Watching an agent's tabs is the user's (plan 01a27bad).
@@ -797,6 +810,12 @@ pub(crate) const AGENT_DENIED: &[&str] = &[
 
 /// `read`: list and read everything. Every device has it.
 pub(crate) const DEVICE_READ: &[&str] = &[
+    // The themes otd publishes (plan 01a2c5ba): writing them needs `admin`.
+    "themes.image",
+    "themes.list",
+    "themes.read",
+    "themes.subscribe",
+    "themes.unsubscribe",
     // This machine's simulators, emulators and phones (plan 01a2a1bd).
     "devices.attach",
     "devices.controls",
@@ -1277,6 +1296,10 @@ pub(crate) const DEVICE_TERMINAL: &[&str] = &[
 
 /// `admin`: settings, schedules and their approvals, pairing, devices, machines, folders, secrets.
 pub(crate) const DEVICE_ADMIN: &[&str] = &[
+    "themes.clearDefault",
+    "themes.publish",
+    "themes.remove",
+    "themes.setDefault",
     // An agent's, or the user's own shell: refused to a phone in any case.
     "devices.agent.act",
     "devices.agent.list",
@@ -1896,6 +1919,62 @@ mod tests {
             assert!(allows(AgentTier::Full, full), "{full} needs full");
         }
         assert!(allows(AgentTier::ReadOnly, "plan.get"));
+    }
+
+    #[tokio::test]
+    async fn a_read_only_or_launch_agent_is_refused_a_theme() -> anyhow::Result<()> {
+        let (dir, service) = service().await?;
+        let theme = serde_json::json!({
+            "name": "Dusk", "appearance": "dark", "canvas": "#101820", "accent": "#FFAA00",
+        });
+        let calls = [
+            (
+                "themes.publish",
+                serde_json::json!({"json": theme.to_string()}),
+            ),
+            ("themes.setDefault", serde_json::json!({"id": "dusk"})),
+        ];
+        let folder = dir.path().join("themes");
+        for tier in [AgentTier::ReadOnly, AgentTier::Launch, AgentTier::Full] {
+            let methods = service.methods_for(Caller::Agent { client: None, tier })?;
+            for (method, params) in &calls {
+                let request = serde_json::json!({
+                    "jsonrpc": "2.0", "id": 1, "method": method, "params": params,
+                });
+                let (reply, _) = methods.raw_json_request(&request.to_string(), 1).await?;
+                let refused = reply.get().contains("\"error\"");
+                anyhow::ensure!(
+                    refused == (tier != AgentTier::Full),
+                    "{method} as {tier:?}: {reply}"
+                );
+            }
+            anyhow::ensure!(folder.join("dusk.json").exists() == (tier == AgentTier::Full));
+        }
+        // The second lock, were a method ever put in the wrong list.
+        for tier in [AgentTier::ReadOnly, AgentTier::Launch] {
+            let agent = service.as_caller(Caller::Agent { client: None, tier });
+            anyhow::ensure!(agent.theme_writer("publish a theme").is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn only_a_full_access_agent_writes_a_theme() {
+        for write in [
+            "themes.publish",
+            "themes.remove",
+            "themes.setDefault",
+            "themes.clearDefault",
+        ] {
+            assert!(!allows(AgentTier::ReadOnly, write), "{write} is read-only");
+            assert!(!allows(AgentTier::Launch, write), "{write} is launch");
+            assert!(allows(AgentTier::Full, write), "{write} needs full");
+            assert!(DEVICE_ADMIN.contains(&write), "{write} needs admin");
+        }
+        for read in ["themes.list", "themes.read", "themes.image"] {
+            assert!(allows(AgentTier::ReadOnly, read), "{read} is a read");
+            assert!(DEVICE_READ.contains(&read), "{read} is a read");
+        }
     }
 
     // The default permission mode and agent of new threads are settings (plans 01a29438, 01a2bf4f), as

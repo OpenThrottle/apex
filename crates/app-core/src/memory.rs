@@ -73,6 +73,7 @@ mod scheduling;
 mod skills;
 mod source_control;
 mod task_review;
+mod themes;
 mod usage;
 
 /// The simulated run of the demo's benchmark plan.
@@ -264,6 +265,8 @@ struct Inner {
     linked_threads: Mutex<Vec<crate::composer::LinkedThreads>>,
     /// The daemons behind its linked machines, by name (`link_daemon`).
     linked_daemons: Mutex<HashMap<String, MemoryDaemon>>,
+    /// The themes it publishes ([`MemoryDaemon::publish_theme`]).
+    themes: Mutex<themes::Themes>,
     /// Every `files.search` answered: the checkouts and the query.
     file_searches: Mutex<Vec<(Vec<CheckoutId>, String)>>,
     /// The commands `commands.available` serves, for any checkouts and driver.
@@ -597,6 +600,7 @@ impl MemoryDaemon {
                 file_bytes: Mutex::new(HashMap::new()),
                 linked_threads: Mutex::new(Vec::new()),
                 linked_daemons: Mutex::default(),
+                themes: Mutex::default(),
                 file_searches: Mutex::new(Vec::new()),
                 skills: Mutex::new(Vec::new()),
                 skill_lookups: Mutex::new(Vec::new()),
@@ -3254,6 +3258,21 @@ impl AppClient for MemoryDaemon {
         // Held open, as the daemon's stream is.
         std::mem::forget(tx);
         Ok(rx)
+    }
+
+    async fn subscribe_themes(&self) -> Fallible<crate::client::ThemesStream> {
+        self.reach()?;
+        Ok(self.subscribe_themes_now())
+    }
+
+    async fn theme_read(&self, id: String) -> Fallible<ot_client::PublishedThemeFile> {
+        self.reach()?;
+        self.theme_read_now(&id)
+    }
+
+    async fn theme_image(&self, id: String, offset: u64) -> Fallible<ot_client::ThemeImageChunk> {
+        self.reach()?;
+        self.theme_image_now(&id, offset)
     }
 
     async fn storage_retention_preview(

@@ -201,6 +201,7 @@ fn Log(view: CommandRunView) -> Element {
                 if view.can_load_earlier_log {
                     button {
                         class: "btn toolbar-btn",
+                        "data-slot": "button",
                         onclick: move |_| {
                             follow.set(false);
                             input(CommandRunInput::LoadEarlierLog);
@@ -211,6 +212,7 @@ fn Log(view: CommandRunView) -> Element {
                 if view.log_live && !follow() {
                     button {
                         class: "btn toolbar-btn",
+                        "data-slot": "button",
                         onclick: move |_| follow.set(true),
                         "Follow"
                     }
