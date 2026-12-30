@@ -212,11 +212,11 @@ async fn verify(storage: &Storage, account: &str, nonce: &[u8], hello: &Hello) -
         return false;
     };
     debug_assert_eq!(account_id(&key), account);
-    // A missing key is an error from `get`: the account is new.
-    if let Ok(kept) = storage.get::<String>("key").await
-        && kept != hello.public_key
-    {
-        return false;
+    // No key kept: the account is new. A failed read refuses rather than trusting again.
+    match storage.get::<String>("key").await {
+        Ok(None) => {}
+        Ok(Some(kept)) if kept == hello.public_key => {}
+        _ => return false,
     }
     let (Ok(key_bytes), Some(signature)) = (<[u8; 32]>::try_from(key.as_slice()), from_hex(&hello.signature))
     else {

@@ -262,15 +262,15 @@ router port opened and no private network. It is **off by default**.
   connected* with the error, and says that traffic is end-to-end encrypted and the relay cannot read it.
 * **Caps**, per account, enforced by the relay (`ot-relay-wire`): 16 streams at once, 60 new streams a
   minute, 2 GiB a day either way. An account `otd` has not connected as for 30 days is dropped.
-* **`ws://`** is accepted only to this machine (a relay run with `wrangler dev`, tests); anything else
+* **`ws://`** is accepted only to this machine (a relay run with `cf dev`, tests); anything else
   must be `wss://`.
 * **Where the code is.** `crates/relay-wire` (`ot-relay-wire`) is the framing, the caps and the expiry,
   with no IO and no crypto, shared by everything below and tested natively. `applications/relay` is the
   Cloudflare Worker (workers-rs, a Durable Object per account), its own Cargo workspace so the native
-  gate never needs the wasm target or wrangler. `crates/service/src/relay.rs` is `otd`'s end: each
+  gate never needs the wasm target or Node. `crates/service/src/relay.rs` is `otd`'s end: each
   stream is fed into the TLS listener path (`serve.rs`, `Relayed`). `crates/client/src/relay.rs` is the
   device's end. The daemon tests run a real `otd` against an in-process stand-in built on the same hub.
-* **Deploying it** is a step of yours: see *Deploying the relay* in [release.md](release.md).
+* **Deploying it** is a step of yours: see [relay.md](relay.md#deploying-the-users-step-never-a-loops).
 
 ## Simulators, emulators and phones from a paired device
 
