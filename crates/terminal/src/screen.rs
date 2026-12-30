@@ -183,6 +183,10 @@ impl Screen {
     /// scrolling region.
     pub(crate) fn resize(&mut self, rows: u16, cols: u16) {
         let size = Size::new(rows, cols);
+        // A client says its size again whenever it is used: nothing changed, so the region stays.
+        if size.rows == self.term.screen_lines() && size.cols == self.term.columns() {
+            return;
+        }
         self.term.resize(size);
         self.observer.rows = size.rows;
         self.observer.region = None;
@@ -304,6 +308,18 @@ mod tests {
         assert_eq!(visible(&s), ["l10", ""]);
         assert_eq!(grid[Line(-1)][Column(0)].c, 'l');
         assert_eq!(grid[Line(-1)][Column(1)].c, '9');
+    }
+
+    #[test]
+    fn a_resize_to_the_same_size_keeps_the_scrolling_region() {
+        let mut s = Screen::new(6, 20, 10);
+        s.feed(b"\x1b[2;4r");
+        let region = s.region();
+        assert!(region.is_some());
+        s.resize(6, 20);
+        assert_eq!(s.region(), region);
+        s.resize(5, 20);
+        assert_eq!(s.region(), None);
     }
 
     #[test]

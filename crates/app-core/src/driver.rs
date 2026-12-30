@@ -1537,6 +1537,10 @@ impl<K: Connector> Shared<K> {
                 Some(seat) => seat.open_link(link),
                 None => self.out.send(Event::Window(WindowEvent::Show(link))),
             },
+            Effect::RouteCommandPage(page) => match &self.options.window {
+                Some(seat) => seat.command_page(page),
+                None => self.out.send(Event::Window(WindowEvent::CommandPage(page))),
+            },
             Effect::OpenWindow(tab) => match &self.options.window {
                 Some(seat) => seat.open_window(tab),
                 None => tracing::info!(target: "ot::platform", "no launcher to open a window"),
@@ -3183,7 +3187,11 @@ async fn run<K: Connector>(
                 // Typing and a widget's size change nothing the view shows: no render for them.
                 let typed = matches!(
                     event,
-                    Event::Intent(Intent::TerminalInput { .. } | Intent::ResizeTerminal { .. })
+                    Event::Intent(
+                        Intent::TerminalInput { .. }
+                            | Intent::ResizeTerminal { .. }
+                            | Intent::ClaimTerminalSize { .. }
+                    )
                 );
                 let changed = bytes_change(&event).map(|(id, change)| (id.to_owned(), change));
                 if let Some((hop, _)) = timed {
@@ -3221,6 +3229,9 @@ async fn run<K: Connector>(
                     }
                 }
                 drop(refresh);
+                if let Some(seat) = &shared.options.window {
+                    seat.publish_thread(app.pane_thread());
+                }
                 if let Some(tabs) = app.take_tabs_to_save() {
                     // The other windows look here for the tab that shows a thread.
                     if let Some(seat) = &shared.options.window

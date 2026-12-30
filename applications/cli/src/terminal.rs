@@ -1,4 +1,5 @@
-//! `ot terminal list|read` (OT plan 01a2445b): read what a terminal shows from a shell or script.
+//! `ot terminal list|read` (OT plan 01a2445b): read what a terminal shows from a shell or script; and the
+//! hidden `ot terminal open-url`, which otd's page launcher runs ([`crate::terminal_pages`]).
 //!
 //! Thin clients over `terminals.list` and `terminals.readScreen`. Read-only: `ot` never types into
 //! a terminal.
@@ -16,6 +17,9 @@ pub(crate) enum Action {
     /// trimmed. Rows stay rows (a wrapped line is not rejoined; `--json` marks it). While a
     /// full-screen program (vim, htop) runs, only its screen exists and there is no scrollback.
     Read(ReadArgs),
+    /// Open pages for a command in an OpenThrottle terminal: what that terminal's `BROWSER` runs.
+    #[command(name = "open-url", hide = true)]
+    OpenUrl(crate::terminal_pages::Args),
 }
 
 #[derive(Debug, ClapArgs)]
@@ -50,6 +54,7 @@ pub(crate) fn run(action: Action) -> anyhow::Result<()> {
         match action {
             Action::List(args) => list(&args).await,
             Action::Read(args) => read(&args).await,
+            Action::OpenUrl(args) => crate::terminal_pages::open(&args).await,
         }
     })
 }

@@ -256,6 +256,7 @@ impl ActionState {
         &mut self,
         action: &ProjectAction,
         checkout_id: CheckoutId,
+        chat_id: Option<ChatId>,
         cwd: String,
     ) -> TerminalSummary {
         let summary = TerminalSummary {
@@ -264,6 +265,7 @@ impl ActionState {
             title: action.name.clone(),
             action_id: Some(action.id),
             checkout_id: Some(checkout_id),
+            chat_id,
             command: action.command.clone(),
             cwd,
             started_at: UnixMillis::now(),
@@ -286,7 +288,12 @@ impl ActionState {
     }
 
     /// A shell terminal: it prints a prompt; a test drives the rest.
-    fn start_shell(&mut self, checkout_id: Option<CheckoutId>, cwd: String) -> TerminalSummary {
+    fn start_shell(
+        &mut self,
+        checkout_id: Option<CheckoutId>,
+        chat_id: Option<ChatId>,
+        cwd: String,
+    ) -> TerminalSummary {
         let folder = if checkout_id.is_some() {
             cwd.rsplit('/').next().unwrap_or(&cwd).to_owned()
         } else {
@@ -298,6 +305,7 @@ impl ActionState {
             title: format!("zsh · {folder}"),
             action_id: None,
             checkout_id,
+            chat_id,
             command: "/bin/zsh".to_owned(),
             cwd,
             started_at: UnixMillis::now(),
@@ -785,13 +793,14 @@ impl MemoryDaemon {
         }
         Ok(state
             .actions_state
-            .start(&action, checkout_id, checkout.path))
+            .start(&action, checkout_id, chat_id, checkout.path))
     }
 
     /// `terminals.open`: always a new shell, at most [`ot_client::MAX_RUNNING_SHELLS`] running.
     pub(super) fn terminal_open_now(
         &self,
         checkout_id: Option<CheckoutId>,
+        chat_id: Option<ChatId>,
     ) -> Fallible<TerminalSummary> {
         let chat_checkouts = self.checkouts_now();
         let mut state = self.state();
@@ -816,7 +825,7 @@ impl MemoryDaemon {
                 ot_client::MAX_RUNNING_SHELLS
             )));
         }
-        Ok(state.actions_state.start_shell(checkout_id, cwd))
+        Ok(state.actions_state.start_shell(checkout_id, chat_id, cwd))
     }
 
     /// A shell exits as the real daemon handles it: a clean exit is dismissed, a failure stays.
@@ -843,7 +852,9 @@ impl MemoryDaemon {
                 .actions_state
                 .end(id, TerminalExit::Signal("Hangup".to_owned()));
             state.actions_state.remove(id);
-            return Ok(state.actions_state.start_shell(old.checkout_id, old.cwd));
+            return Ok(state
+                .actions_state
+                .start_shell(old.checkout_id, old.chat_id, old.cwd));
         }
         let action = old
             .action_id
@@ -855,7 +866,9 @@ impl MemoryDaemon {
             .actions_state
             .end(id, TerminalExit::Signal("Terminated".to_owned()));
         state.actions_state.remove(id);
-        Ok(state.actions_state.start(&action, checkout_id, old.cwd))
+        Ok(state
+            .actions_state
+            .start(&action, checkout_id, old.chat_id, old.cwd))
     }
 
     pub(super) fn terminal_input_now(&self, id: &TerminalId, data: Vec<u8>) -> Fallible<()> {

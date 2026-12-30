@@ -725,6 +725,7 @@ pub(crate) const AGENT_DENIED: &[&str] = &[
     "terminals.foreground",
     "terminals.input",
     "terminals.open",
+    "terminals.openUrl",
     "terminals.restart",
     "terminals.resize",
     "terminals.search",
@@ -1264,6 +1265,7 @@ pub(crate) const DEVICE_TERMINAL: &[&str] = &[
     "terminals.input",
     "terminals.list",
     "terminals.open",
+    "terminals.openUrl",
     "terminals.readScreen",
     "terminals.resize",
     "terminals.restart",
@@ -1692,6 +1694,7 @@ mod tests {
             "chat.send",
             "chat.steer",
             "terminals.open",
+            "terminals.openUrl",
             "terminals.input",
             "settings.set",
             "devices.input",
@@ -1731,6 +1734,7 @@ mod tests {
         anyhow::ensure!(names.contains(&"chat.permission.respond"));
         for refused in [
             "terminals.open",
+            "terminals.openUrl",
             "actions.run",
             "settings.set",
             "scheduling.create",
@@ -1748,7 +1752,7 @@ mod tests {
     async fn only_a_device_with_the_terminal_scope_reaches_terminals_and_actions()
     -> anyhow::Result<()> {
         use ot_api::domain::{DeviceId, DevicePreset};
-        const GUARDED: [&str; 13] = [
+        const GUARDED: [&str; 14] = [
             "actions.create",
             "actions.delete",
             "actions.reorder",
@@ -1759,6 +1763,7 @@ mod tests {
             "terminals.foreground",
             "terminals.input",
             "terminals.open",
+            "terminals.openUrl",
             "terminals.resize",
             "terminals.restart",
             "terminals.stop",
@@ -1862,6 +1867,7 @@ mod tests {
             "terminals.input",
             "terminals.clear",
             "terminals.open",
+            "terminals.openUrl",
             "terminals.restart",
             "terminals.stop",
             "terminals.dismiss",
@@ -1914,6 +1920,7 @@ mod tests {
             assert!(allows(tier, "terminals.readScreen"));
             assert!(!allows(tier, "terminals.input"));
             assert!(!allows(tier, "terminals.clear"));
+            assert!(!allows(tier, "terminals.openUrl"));
             assert!(!allows(tier, "terminals.subscribeOutput"));
         }
     }

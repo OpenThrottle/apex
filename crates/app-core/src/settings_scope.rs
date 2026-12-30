@@ -71,6 +71,7 @@ impl ScopedPage {
             | SettingKey::AttachmentsLocation
             | SettingKey::TerminalShell
             | SettingKey::TerminalShellArgs
+            | SettingKey::TerminalOpenPagesIn
             | SettingKey::LoopsMaxConcurrent
             | SettingKey::UpdatesTrack
             | SettingKey::UpdatesCheckAutomatically

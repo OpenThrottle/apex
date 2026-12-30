@@ -9,10 +9,14 @@
 //! - [`buffer`]: the bounded byte buffer a terminal's output goes into, and the registry a UI
 //!   reads the bytes from (the view carries offsets, not bytes).
 //! - [`view_model`]: one terminal's status, buffer, input, resize, stop and restart.
+//! - [`key_row`]: the keys a phone's keyboard lacks, and what each sends.
+//! - [`touch_menu`]: what a long-press on a touch screen's terminal offers.
 //! - [`search`]: the find bar (⌘F) over the focused terminal's history and screen.
 
 pub mod buffer;
+pub mod key_row;
 pub mod search;
+pub mod touch_menu;
 pub mod view_model;
 
 use std::collections::{HashMap, HashSet};
@@ -25,9 +29,12 @@ use ot_client::{
 };
 
 pub use buffer::{BUFFER_CAP, ByteBuffer, TerminalBuffers, TerminalBytes};
+pub use key_row::{KeyRowKey, apply_sticky_control, key_row, with_control};
 pub use search::{TerminalSearch, TerminalSearchHit, TerminalSearchView, find_shortcut};
+pub use touch_menu::{TerminalMenuAction, TerminalMenuItem, paste_disabled_reason, terminal_menu};
 pub use view_model::{STOPPING_LABEL, TerminalView, TerminalViewModel, exit_label, status_text};
 
+use crate::app::CommandPage;
 use crate::client::{ClientFailure, FailureKind};
 use crate::common::{OFFLINE_REASON, Tone};
 use crate::effect::Effect;
@@ -53,6 +60,17 @@ pub fn new_terminal_shortcut(mac: bool) -> String {
         "⌃⇧`".to_owned()
     } else {
         "Ctrl+Shift+`".to_owned()
+    }
+}
+
+/// The shortcut that selects a terminal's whole scrollback and screen (⌘A), as written on `mac` or
+/// elsewhere (Ctrl+Shift+A: Ctrl+A belongs to the shell there).
+#[must_use]
+pub fn select_all_shortcut(mac: bool) -> String {
+    if mac {
+        "⌘A".to_owned()
+    } else {
+        "Ctrl+Shift+A".to_owned()
     }
 }
 
@@ -573,9 +591,10 @@ impl Terminals {
             }
             Event::Changed { generation, event } => {
                 if generation == self.list_generation {
-                    self.changed(event);
+                    self.changed(event)
+                } else {
+                    Vec::new()
                 }
-                Vec::new()
             }
             Event::StreamEnded { generation } => {
                 if generation == self.list_generation && self.online {
@@ -800,7 +819,7 @@ impl Terminals {
         self.models.sort_by_key(|m| m.summary().started_at);
     }
 
-    fn changed(&mut self, event: TerminalEvent) {
+    fn changed(&mut self, event: TerminalEvent) -> Vec<Effect> {
         match event {
             TerminalEvent::Started { terminal } => {
                 if let Some(seen) = &mut self.seen {
@@ -846,6 +865,19 @@ impl Terminals {
                     self.previews.retain(|preview| preview.terminal_id != id);
                 }
             }
+            TerminalEvent::OpenedUrl {
+                id,
+                chat_id,
+                tab_id,
+                url,
+            } => {
+                return vec![Effect::RouteCommandPage(CommandPage {
+                    terminal_id: id,
+                    chat_id,
+                    tab_id,
+                    url,
+                })];
+            }
             TerminalEvent::Dismissed { id } => {
                 if let Some(seen) = &mut self.seen {
                     seen.dismissed.insert(id.clone());
@@ -853,6 +885,7 @@ impl Terminals {
                 self.drop_model(&id);
             }
         }
+        Vec::new()
     }
 
     fn await_preview(&mut self, summary: &TerminalSummary, chat_id: Option<ChatId>) {
@@ -1053,8 +1086,13 @@ impl Terminals {
         self.focus(id)
     }
 
-    /// Open a new shell in `checkout_id`'s folder (the home folder without one), showing the panel.
-    pub(crate) fn open_shell(&mut self, checkout_id: Option<CheckoutId>) -> Vec<Effect> {
+    /// Open a new shell in `checkout_id`'s folder (the home folder without one) from thread
+    /// `chat_id`, showing the panel.
+    pub(crate) fn open_shell(
+        &mut self,
+        checkout_id: Option<CheckoutId>,
+        chat_id: Option<ChatId>,
+    ) -> Vec<Effect> {
         if let Some(reason) = self.unavailable() {
             let mut effects = vec![Effect::Toast(Toast::error(
                 "Could not open a terminal",
@@ -1066,7 +1104,10 @@ impl Terminals {
         }
         self.open = true;
         self.banner = None;
-        let mut effects = vec![Effect::OpenTerminal { checkout_id }];
+        let mut effects = vec![Effect::OpenTerminal {
+            checkout_id,
+            chat_id,
+        }];
         effects.extend(self.follow());
         effects
     }
@@ -1076,9 +1117,10 @@ impl Terminals {
     pub(crate) fn open_shell_typing(
         &mut self,
         checkout_id: Option<CheckoutId>,
+        chat_id: Option<ChatId>,
         command: String,
     ) -> Vec<Effect> {
-        let effects = self.open_shell(checkout_id);
+        let effects = self.open_shell(checkout_id, chat_id);
         if effects
             .iter()
             .any(|e| matches!(e, Effect::OpenTerminal { .. }))
@@ -1156,6 +1198,12 @@ impl Terminals {
     pub(crate) fn resize(&mut self, id: &TerminalId, rows: u16, cols: u16) -> Vec<Effect> {
         self.model_mut(id)
             .map_or_else(Vec::new, |m| m.resize(rows, cols))
+    }
+
+    /// See [`TerminalViewModel::claim_size`].
+    pub(crate) fn claim_size(&mut self, id: &TerminalId, rows: u16, cols: u16) -> Vec<Effect> {
+        self.model_mut(id)
+            .map_or_else(Vec::new, |m| m.claim_size(rows, cols))
     }
 
     /// Clear `id` (⌘K) on the daemon, so every widget showing it redraws from the cleared screen.

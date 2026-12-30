@@ -95,7 +95,8 @@ async fn event_for(
                 | TerminalEvent::Busy { id, .. }
                 | TerminalEvent::Retitled { id, .. }
                 | TerminalEvent::Urls { id, .. }
-                | TerminalEvent::Preview { id, .. } => id,
+                | TerminalEvent::Preview { id, .. }
+                | TerminalEvent::OpenedUrl { id, .. } => id,
             };
             // Busy, title and URL changes are asserted by their own tests; the rest follow the
             // lifecycle.
@@ -129,7 +130,7 @@ async fn a_shell_opens_in_the_checkout_takes_input_and_closes_on_a_clean_exit() 
     let checkout = checkout(&client, work.path()).await?;
     let mut events = client.terminals_subscribe().await?;
 
-    let shell = client.terminals_open(Some(checkout.id)).await?;
+    let shell = client.terminals_open(Some(checkout.id), None).await?;
     assert_eq!(shell.kind, TerminalKind::Shell);
     assert_eq!(shell.checkout_id, Some(checkout.id));
     assert_eq!(shell.action_id, None);
@@ -150,7 +151,7 @@ async fn a_shell_opens_in_the_checkout_takes_input_and_closes_on_a_clean_exit() 
     ));
 
     // Always a new shell, even in the same checkout.
-    let second = client.terminals_open(Some(checkout.id)).await?;
+    let second = client.terminals_open(Some(checkout.id), None).await?;
     assert_ne!(second.id, shell.id);
     client.terminals_dismiss(second.id).await?;
 
@@ -196,7 +197,7 @@ async fn a_failed_shell_stays_listed_and_restarts_in_the_same_folder() -> anyhow
     let mut events = client.terminals_subscribe().await?;
 
     // No checkout: the home folder.
-    let shell = client.terminals_open(None).await?;
+    let shell = client.terminals_open(None, None).await?;
     assert_eq!(shell.checkout_id, None);
     assert!(shell.title.ends_with(" · ~"), "{}", shell.title);
     assert_eq!(
@@ -246,9 +247,9 @@ async fn the_eleventh_shell_is_refused_to_every_client() -> anyhow::Result<()> {
 
     let mut open = Vec::new();
     for _ in 0..MAX_RUNNING_SHELLS {
-        open.push(client.terminals_open(None).await?.id);
+        open.push(client.terminals_open(None, None).await?.id);
     }
-    let refused = client.terminals_open(None).await;
+    let refused = client.terminals_open(None, None).await;
     assert!(
         matches!(&refused, Err(ot_client::ClientError::Call(e))
             if e.code() == codes::INVALID && e.message().contains("close one")),
@@ -256,11 +257,11 @@ async fn the_eleventh_shell_is_refused_to_every_client() -> anyhow::Result<()> {
     );
     // Closing one makes room.
     client.terminals_dismiss(open.remove(0)).await?;
-    open.push(client.terminals_open(None).await?.id);
+    open.push(client.terminals_open(None, None).await?.id);
 
     // A paired device shares the cap.
     let phone = otd.tcp().await?;
-    let refused = phone.terminals_open(None).await;
+    let refused = phone.terminals_open(None, None).await;
     assert!(
         matches!(&refused, Err(ot_client::ClientError::Call(e))
             if e.code() == codes::INVALID && e.message().contains("close one")),
@@ -279,7 +280,7 @@ async fn a_shell_reports_busy_only_while_a_foreground_job_runs() -> anyhow::Resu
     let client = otd.unix().await?;
     let mut events = client.terminals_subscribe().await?;
 
-    let shell = client.terminals_open(None).await?;
+    let shell = client.terminals_open(None, None).await?;
     assert!(!shell.busy, "a shell at its prompt is idle");
     assert!(!client.terminals_list().await?[0].busy, "the list agrees");
 
@@ -315,7 +316,7 @@ async fn a_shell_retitles_when_its_program_sets_a_title_or_takes_the_foreground(
     let client = otd.unix().await?;
     let mut events = client.terminals_subscribe().await?;
 
-    let shell = client.terminals_open(None).await?;
+    let shell = client.terminals_open(None, None).await?;
     let opened = shell.title.clone();
     assert_eq!(shell.program, None);
 
@@ -360,7 +361,7 @@ async fn a_shell_lists_the_local_urls_it_prints_until_it_exits() -> anyhow::Resu
     let otd = daemon(dir.path(), home.path()).await?;
     let client = otd.unix().await?;
     let mut events = client.terminals_subscribe().await?;
-    let shell = client.terminals_open(None).await?;
+    let shell = client.terminals_open(None, None).await?;
     assert!(shell.urls.is_empty());
 
     // Coloured as Vite prints it, beside an address that is not local.
@@ -410,7 +411,7 @@ async fn a_shells_scrollback_and_screen_are_searchable() -> anyhow::Result<()> {
     let (dir, home) = (tempfile::tempdir()?, tempfile::tempdir()?);
     let otd = daemon(dir.path(), home.path()).await?;
     let client = otd.unix().await?;
-    let shell = client.terminals_open(None).await?;
+    let shell = client.terminals_open(None, None).await?;
     client.terminals_resize(shell.id.clone(), 5, 60).await?;
     let mut output = client
         .terminals_subscribe_output(shell.id.clone(), None)
@@ -477,7 +478,7 @@ async fn a_shells_screen_and_scrollback_are_readable_as_text() -> anyhow::Result
     let (dir, home) = (tempfile::tempdir()?, tempfile::tempdir()?);
     let otd = daemon(dir.path(), home.path()).await?;
     let client = otd.unix().await?;
-    let shell = client.terminals_open(None).await?;
+    let shell = client.terminals_open(None, None).await?;
     client.terminals_resize(shell.id.clone(), 5, 40).await?;
     let mut output = client
         .terminals_subscribe_output(shell.id.clone(), None)
@@ -532,7 +533,7 @@ async fn clearing_a_shell_drops_its_history_for_every_reader() -> anyhow::Result
     let (dir, home) = (tempfile::tempdir()?, tempfile::tempdir()?);
     let otd = daemon(dir.path(), home.path()).await?;
     let client = otd.unix().await?;
-    let shell = client.terminals_open(None).await?;
+    let shell = client.terminals_open(None, None).await?;
     client.terminals_resize(shell.id.clone(), 5, 60).await?;
     let mut output = client
         .terminals_subscribe_output(shell.id.clone(), None)
@@ -684,7 +685,7 @@ async fn closing_a_shell_asks_only_while_a_job_holds_it() -> anyhow::Result<()> 
     let client = otd.unix().await?;
     let idle = TerminalForeground::default();
 
-    let shell = client.terminals_open(None).await?;
+    let shell = client.terminals_open(None, None).await?;
     foreground_becomes(&client, &shell.id, &idle).await?;
 
     client
@@ -726,7 +727,7 @@ async fn closing_a_shell_over_tmux_does_not_ask() -> anyhow::Result<()> {
     let (dir, home) = (tempfile::tempdir()?, tempfile::tempdir()?);
     let otd = daemon(dir.path(), home.path()).await?;
     let client = otd.unix().await?;
-    let shell = client.terminals_open(None).await?;
+    let shell = client.terminals_open(None, None).await?;
     foreground_becomes(&client, &shell.id, &TerminalForeground::default()).await?;
 
     // A private socket and no config, so the test touches no tmux server of the user's.
@@ -782,7 +783,7 @@ async fn a_full_device_uses_a_shell_from_open_to_dismiss() -> anyhow::Result<()>
         .await?;
     assert_eq!(chat.access, ChatAccess::FullAccess);
 
-    let shell = phone.terminals_open(Some(checkout.id)).await?;
+    let shell = phone.terminals_open(Some(checkout.id), None).await?;
     phone.terminals_resize(shell.id.clone(), 7, 60).await?;
     let mut output = phone
         .terminals_subscribe_output(shell.id.clone(), None)
@@ -843,7 +844,7 @@ async fn a_full_device_uses_a_shell_from_open_to_dismiss() -> anyhow::Result<()>
     if !local.terminals_list().await?.is_empty() {
         phone.terminals_dismiss(fresh.id).await?;
     }
-    let last = phone.terminals_open(None).await?;
+    let last = phone.terminals_open(None, None).await?;
     phone.terminals_dismiss(last.id).await?;
     assert!(local.terminals_list().await?.is_empty());
     Ok(())
@@ -860,7 +861,7 @@ async fn act_on(client: &Client, id: &TerminalId) -> Vec<(&'static str, Result<(
     }
     let keys = Base64Bytes(b"echo no\n".to_vec());
     vec![
-        ("open", code(client.terminals_open(None).await)),
+        ("open", code(client.terminals_open(None, None).await)),
         ("restart", code(client.terminals_restart(id.clone()).await)),
         (
             "input",
@@ -886,7 +887,7 @@ async fn read_only_and_standard_devices_are_refused_every_terminal_method() -> a
     let (dir, home) = (tempfile::tempdir()?, tempfile::tempdir()?);
     let otd = daemon(dir.path(), home.path()).await?;
     let local = otd.unix().await?;
-    let shell = local.terminals_open(None).await?;
+    let shell = local.terminals_open(None, None).await?;
     for preset in [DevicePreset::ReadOnly, DevicePreset::Standard] {
         let invite = local.pairing_begin(Some(preset.scopes())).await?;
         let paired = otd.complete(&invite.payload, "tablet").await?;
@@ -924,7 +925,7 @@ async fn a_device_that_leaves_is_revoked_or_lowered_leaves_its_shell_running() -
     for how in [Loses::Connection, Loses::Pairing, Loses::Scope] {
         let paired = otd.pair("laptop").await?;
         let device = otd.tcp_as(&paired.token).await?;
-        let shell = device.terminals_open(None).await?;
+        let shell = device.terminals_open(None, None).await?;
         let mut output = device
             .terminals_subscribe_output(shell.id.clone(), None)
             .await?;
@@ -1008,7 +1009,7 @@ async fn a_revoked_device_with_stuck_input_loses_its_connection() -> anyhow::Res
     let local = otd.unix().await?;
     let paired = otd.pair("laptop").await?;
     let device = std::sync::Arc::new(otd.tcp_as(&paired.token).await?);
-    let shell = device.terminals_open(None).await?;
+    let shell = device.terminals_open(None, None).await?;
     let mut output = device
         .terminals_subscribe_output(shell.id.clone(), None)
         .await?;

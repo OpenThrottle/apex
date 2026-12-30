@@ -265,6 +265,7 @@ mod tests {
             program: None,
             action_id: None,
             checkout_id: None,
+            chat_id: None,
             command: String::new(),
             cwd: "/".to_owned(),
             started_at: ot_client::domain::UnixMillis(0),

@@ -460,6 +460,10 @@ pub enum BrowserProfileChange {
 /// A change to a thread's browser tabs (plan 01a27bad), one `browser.tabs.*` method each.
 #[derive(Clone, Debug, PartialEq)]
 pub enum BrowserTabCall {
+    /// The thread's tabs as they are.
+    List {
+        chat_id: ChatId,
+    },
     Open {
         chat_id: ChatId,
         url: String,
@@ -539,7 +543,7 @@ pub enum BrowserTabCall {
 #[derive(Clone, Debug, PartialEq)]
 pub enum BrowserTabAnswer {
     Done,
-    /// The thread's tabs after a close or a select.
+    /// The thread's tabs: listed, or after a close or a select.
     Tabs(ot_client::BrowserTabs),
     /// The tab `Open` made.
     Opened(ot_client::BrowserTab),
@@ -2785,9 +2789,11 @@ pub trait AppClient: Send + Sync + 'static {
         shortcut: Option<ot_client::domain::ActionShortcut>,
     ) -> impl Future<Output = Fallible<Vec<ProjectAction>>> + Send;
     /// Open the login shell in a new terminal, in the checkout's folder or the home folder.
+    /// `chat_id` is the thread it is opened from.
     fn terminals_open(
         &self,
         checkout_id: Option<CheckoutId>,
+        chat_id: Option<ChatId>,
     ) -> impl Future<Output = Fallible<TerminalSummary>> + Send;
     fn terminals_list(&self) -> impl Future<Output = Fallible<Vec<TerminalSummary>>> + Send;
     fn terminals_restart(
@@ -4562,6 +4568,9 @@ impl AppClient for ot_client::Client {
     async fn browser_tab_call(&self, call: BrowserTabCall) -> Fallible<BrowserTabAnswer> {
         let done = |result: Result<(), _>| result.map(|()| BrowserTabAnswer::Done);
         match call {
+            BrowserTabCall::List { chat_id } => OtApiClient::browser_tabs_list(self, chat_id)
+                .await
+                .map(BrowserTabAnswer::Tabs),
             BrowserTabCall::Open { chat_id, url } => {
                 OtApiClient::browser_tabs_open(self, chat_id, url)
                     .await
@@ -7102,8 +7111,12 @@ impl AppClient for ot_client::Client {
             .map_err(failure)
     }
 
-    async fn terminals_open(&self, checkout_id: Option<CheckoutId>) -> Fallible<TerminalSummary> {
-        OtApiClient::terminals_open(self, checkout_id)
+    async fn terminals_open(
+        &self,
+        checkout_id: Option<CheckoutId>,
+        chat_id: Option<ChatId>,
+    ) -> Fallible<TerminalSummary> {
+        OtApiClient::terminals_open(self, checkout_id, chat_id)
             .await
             .map_err(failure)
     }

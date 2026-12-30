@@ -2831,6 +2831,103 @@ const SCENARIOS: &[Scenario] = &[
                  tab:chats,sleep:1500,chat:Fixture thread,sleep:1500,window:390x844,sleep:2000,termtoggle,sleep:1000,shot:standard-phone",
     },
     Scenario {
+        name: "terminal-phone",
+        about: "the terminal in a phone-sized window of a paired client, with the key row of a touch screen: it fills the window under the header, Ctrl then c stops a command, Up works at the prompt and in vim, several tabs scroll sideways, hiding it returns to the chat; then the bottom panel of a wide window with the same row, as on an iPad",
+        open_task: false,
+        open_plan: false,
+        window: Some("390x844"),
+        remote: true,
+        bundled: false,
+        script: "tab:chats,sleep:1500,chat:Fixture thread,sleep:1500,termtoggle,sleep:5000,termtouch,sleep:1000,\
+                 termtype:clear; seq 1 60; stty size\\n,sleep:1500,shot:phone,\
+                 termtype:clear; sleep 99\\n,sleep:1500,termkey:ctrl,sleep:500,shot:ctrl-pressed,\
+                 termtype:c,sleep:1500,termkey:up,sleep:1000,shot:stopped-and-up,\
+                 termkey:ctrl,termtype:u,sleep:500,termtype:vim -u NONE -N\\n,sleep:2000,\
+                 termtype:ione\\ntwo\\nthree,termkey:esc,sleep:500,termkey:up,termkey:up,termtype:rX,sleep:1000,shot:vim,\
+                 termtype::q!\\n,sleep:1000,newterm,sleep:3000,newterm,sleep:3500,shot:tabs,\
+                 termtoggle,sleep:1000,shot:hidden,window:1400x1000,sleep:1500,termtoggle,sleep:2000,shot:wide",
+    },
+    Scenario {
+        name: "terminal-long-press",
+        about: "a finger on the terminal of a phone-sized paired client: a slow drag scrolls 5,000 lines and opens nothing, a long-press opens Paste and Select Text, whose sheet shows the text where the terminal was with a wrapped address in one line, unmoved by new output; with a selection the menu has Copy and Add to chat too; an action that has ended has Paste off with the reason",
+        open_task: false,
+        open_plan: false,
+        window: Some("390x844"),
+        remote: true,
+        bundled: false,
+        script: "tab:repositories,sleep:2000,openrepo:fixture,sleep:1500,newaction:Greet=echo hello from the action,\
+                 sleep:1500,tab:chats,sleep:1500,chat:Fixture thread,sleep:1500,termtoggle,sleep:5000,termtouch,sleep:1000,\
+                 termtype:clear; seq -f 'line %g' 1 5200; echo 'https://example.com/a/path/that/is/longer/than/the/phone/is/wide/without/end'\\n,\
+                 sleep:3000,termhold,sleep:800,shot:menu,termmenu:text,sleep:1500,shot:sheet,termsheet:done,sleep:500,\
+                 termswipe:300,sleep:800,shot:drag-scrolled,termhold,sleep:500,termmenu:text,sleep:1500,shot:sheet-scrolled,\
+                 termsheet:done,sleep:500,termselectall,termhold,sleep:800,shot:menu-selection,\
+                 termmenu:chat,sleep:1500,termtype:(sleep 3; echo printed later) &\\n,termhold,sleep:300,termmenu:text,\
+                 sleep:4500,shot:sheet-keeps,termsheet:done,sleep:800,shot:printed-later,\
+                 termtoggle,sleep:800,window:1400x1000,sleep:1500,runaction:1,sleep:4000,window:390x844,sleep:2000,\
+                 termhold,sleep:800,shot:paste-off",
+    },
+    Scenario {
+        name: "terminal-select-all",
+        about: "a terminal with more output than its 5,000 lines of scrollback, all of it selected with ⌘A, still selected at the oldest line, then added to the chat as a chip",
+        open_task: false,
+        open_plan: false,
+        window: Some("1400x1000"),
+        remote: false,
+        bundled: false,
+        script: "tab:chats,sleep:1500,chat:Fixture thread,sleep:1000,newterm,sleep:6000,panel:420,\
+                 termsend:seq -f 'line %g of the output' 1 6000\\n,sleep:3000,termselectall,sleep:1000,\
+                 shot:all-selected,termscrolltop,sleep:1000,shot:oldest-selected,\
+                 termaddchat,sleep:2000,shot:added-to-chat",
+    },
+    Scenario {
+        name: "terminal-pages",
+        about: "pages that commands open: from the terminal of the thread on screen, in its Browser pane; from another thread's terminal, a toast whose Open goes there; then Settings › Terminal's Pages that commands open, switched",
+        open_task: false,
+        open_plan: false,
+        window: Some("1400x1000"),
+        remote: false,
+        bundled: false,
+        script: "openedlink:openthrottle://chat/{linkchat},sleep:2000,tab:chats,sleep:1500,\
+                 chat:Fixture thread,sleep:1500,newterm,sleep:5000,panel:220,\
+                 termsend:\"$BROWSER\" {page}\\n,sleep:7000,shot:thread-on-screen,\
+                 termsend:sleep 6 && \"$BROWSER\" {page}docs\\n,sleep:500,\
+                 openedlink:openthrottle://chat/{linkchat},sleep:7500,shot:another-thread,\
+                 toastbutton:1,sleep:5000,shot:opened-from-toast,\
+                 tab:settings,sleep:1500,settingspage:3,sleep:1500,\
+                 reveal:[data-row=tm-pages],sleep:500,commandpages:computer,sleep:1000,shot:setting,\
+                 commandpages:thread,sleep:1000",
+    },
+    Scenario {
+        name: "terminal-pages-windows",
+        about: "two windows, Plans in front and the fixture thread behind: a page its terminal opens shows in the thread's window only, and one opened with neither on the thread is a toast in the front window only",
+        open_task: false,
+        open_plan: false,
+        window: Some("1100x760"),
+        remote: false,
+        bundled: false,
+        script: "tab:chats,sleep:1500,chat:Fixture thread,sleep:1500,newterm,sleep:5000,panel:180,\
+                 termsend:sleep 8 && \"$BROWSER\" {page} && sleep 14 && \"$BROWSER\" {page}docs\\n,\
+                 newwindow,inwindow:2,sleep:2500,tab:plans,sleep:8500,shot:front-window,\
+                 inwindow:1,sleep:1000,shot:thread-window,tab:plans,sleep:500,inwindow:2,sleep:9500,\
+                 shot:front-toast,inwindow:1,sleep:500,shot:other-window",
+    },
+    Scenario {
+        name: "terminal-pages-remote",
+        about: "the same in the app as a paired client: a page from the thread on screen in its Browser pane, one from another thread as a toast with Open, and at phone width a toast for the thread on screen",
+        open_task: false,
+        open_plan: false,
+        window: Some("1400x1000"),
+        remote: true,
+        bundled: false,
+        script: "openedlink:openthrottle://chat/{linkchat},sleep:2000,tab:chats,sleep:1500,\
+                 chat:Fixture thread,sleep:1500,newterm,sleep:5000,panel:220,\
+                 termsend:\"$BROWSER\" {page}\\n,sleep:8000,shot:thread-on-screen,\
+                 termsend:sleep 6 && \"$BROWSER\" {page}docs\\n,sleep:500,\
+                 openedlink:openthrottle://chat/{linkchat},sleep:7500,shot:another-thread,\
+                 toastbutton:1,sleep:5000,shot:opened-from-toast,pane:chat,sleep:500,\
+                 window:390x844,sleep:2000,termsend:\"$BROWSER\" {page}\\n,sleep:3000,shot:phone",
+    },
+    Scenario {
         name: "dev-server-stop",
         about: "two URLs printed by one terminal under Running dev servers, each with Stop; one Stop ends the terminal and both rows go",
         open_task: false,

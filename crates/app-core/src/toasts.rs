@@ -15,7 +15,7 @@ use std::time::Duration;
 pub use ot_toast::ToastTone;
 use ot_toast::{MAX_ACTIONS, ToastDuration, ToastSpec};
 
-use crate::app::Intent;
+use crate::app::{CommandPage, Intent};
 use crate::client::ClientFailure;
 use crate::common::clip;
 use crate::effect::Effect;
@@ -61,6 +61,8 @@ pub enum ToastLink {
     Project(ProjectId),
     /// A repository's page, at its Browser sites block.
     BrowserSites(RepositoryId),
+    /// The thread of a page a terminal's command opened, with its Browser pane on that page.
+    CommandPage(CommandPage),
 }
 
 impl ToastLink {
@@ -78,9 +80,12 @@ impl ToastLink {
                 plan_id: plan_id.to_string(),
                 run_id: run_id.map(|id| id.to_string()),
             },
-            Self::Chat(chat_id) => Intent::OpenChat {
-                chat_id: Some(chat_id.to_string()),
-            },
+            // `App` shows the page as well (`open_command_page`).
+            Self::Chat(chat_id) | Self::CommandPage(CommandPage { chat_id, .. }) => {
+                Intent::OpenChat {
+                    chat_id: Some(chat_id.to_string()),
+                }
+            }
             Self::ChatOn { chat_id, machine } => Intent::OpenLink {
                 url: format!("{}?machine={machine}", crate::chat_ref::chat_link(chat_id)),
             },

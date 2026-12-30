@@ -22,11 +22,16 @@ const CALL_DEFAULT: Duration = Duration::from_secs(3);
 /// `OT_CALL_TIMEOUT_MS`. The daemon's own tests raise it, so a loaded test machine cannot turn a
 /// slow answer into a failure (OT plan f2995bf7).
 pub(crate) fn call_timeout() -> Duration {
+    call_timeout_or(CALL_DEFAULT)
+}
+
+/// [`call_timeout`] for a call that waits `default` rather than 3 s.
+pub(crate) fn call_timeout_or(default: Duration) -> Duration {
     std::env::var("OT_CALL_TIMEOUT_MS")
         .ok()
         .and_then(|ms| ms.trim().parse::<u64>().ok())
         .filter(|ms| *ms > 0)
-        .map_or(CALL_DEFAULT, Duration::from_millis)
+        .map_or(default, Duration::from_millis)
 }
 
 /// Where the daemon is: either an explicit socket, or the default data folder's.

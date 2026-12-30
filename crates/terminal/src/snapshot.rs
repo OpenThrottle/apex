@@ -47,6 +47,10 @@ pub(crate) fn render(screen: &Screen) -> Vec<u8> {
         w.rows(term.grid(), false);
     } else {
         w.rows(term.grid(), true);
+        // Without a region the cursor is placed from the last row written, so a client whose grid
+        // has another height (a phone beside a Mac) has it on the same line of text. By its number,
+        // the shell's next prompt would land on that many rows of output and erase them.
+        w.at = screen.region().is_none().then(|| last_line(term.grid()));
     }
     w.saved_cursor(term.grid());
     let origin = screen.region().filter(|_| mode.contains(TermMode::ORIGIN));
@@ -67,8 +71,14 @@ pub(crate) fn render(screen: &Screen) -> Vec<u8> {
 pub(crate) fn render_primary(grid: &Grid<Cell>) -> String {
     let mut w = Writer::default();
     w.rows(grid, true);
+    w.at = Some(last_line(grid));
     w.cursor(grid, 0);
     w.out
+}
+
+/// The screen's last line, which [`Writer::rows`] ends on.
+fn last_line(grid: &Grid<Cell>) -> i32 {
+    line(grid.screen_lines()).0 - 1
 }
 
 #[derive(Default)]
@@ -77,6 +87,8 @@ struct Writer {
     /// The attributes last written; `None` is the default (after `CSI 0 m`).
     pen: Option<Pen>,
     link: Option<Hyperlink>,
+    /// The screen line the cursor is on, while it is moved by lines rather than to one's number.
+    at: Option<i32>,
 }
 
 /// A cell's SGR attributes.
@@ -223,7 +235,15 @@ impl Writer {
     }
 
     fn goto(&mut self, line: i32, col: usize) {
-        let _ = write!(self.out, "\x1b[{};{}H", line + 1, col + 1);
+        let _ = match self.at.replace(line) {
+            Some(at) if at > line => write!(self.out, "\x1b[{}A\x1b[{}G", at - line, col + 1),
+            Some(at) if at < line => write!(self.out, "\x1b[{}B\x1b[{}G", line - at, col + 1),
+            Some(_) => write!(self.out, "\x1b[{}G", col + 1),
+            None => {
+                self.at = None;
+                write!(self.out, "\x1b[{};{}H", line + 1, col + 1)
+            }
+        };
     }
 
     fn modes(&mut self, mode: TermMode) {
@@ -537,6 +557,28 @@ mod tests {
     }
 
     #[test]
+    fn a_client_of_another_height_has_the_cursor_on_the_same_line_of_text() {
+        let mut shell = Screen::new(6, 20, 100);
+        for n in 1..=20 {
+            shell.feed(format!("line {n}\r\n").as_bytes());
+        }
+        shell.feed(b"$ ");
+        for rows in [4, 6, 12] {
+            let mut client = Screen::new(rows, 20, 100);
+            client.feed(&render(&shell));
+            // A shell redraws its prompt by erasing from the cursor's line down.
+            client.feed(b"\r\x1b[J$ ls");
+            let grid = client.term().grid();
+            let text = |up: i32| -> String {
+                let l = Line(grid.cursor.point.line.0 - up);
+                (0..20).map(|c| grid[l][Column(c)].c).collect()
+            };
+            assert_eq!(text(0).trim_end(), "$ ls", "{rows} rows");
+            assert_eq!(text(1).trim_end(), "line 20", "{rows} rows");
+        }
+    }
+
+    #[test]
     fn a_snapshot_is_bounded_by_the_grid_not_the_output() {
         // 8 MiB of redraws of the same few lines leaves a snapshot the size of the screen.
         let frame = b"\x1b[H\x1b[31mframe\x1b[0m 0123456789\r\nmore\r\n";
@@ -581,7 +623,7 @@ mod tests {
         let s = Screen::new(ROWS, COLS, 50);
         assert_eq!(
             String::from_utf8_lossy(&render(&s)),
-            "\r\n\r\n\r\n\r\n\r\n\x1b[1;1H"
+            "\r\n\r\n\r\n\r\n\r\n\x1b[5A\x1b[1G"
         );
     }
 }

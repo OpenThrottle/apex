@@ -110,6 +110,8 @@ mod updates;
 pub use updates::UpdatesConfig;
 mod tailscale_cert;
 mod task_review;
+mod terminal_pages;
+pub use terminal_pages::LAUNCHER_NAME;
 mod textgen;
 mod tls;
 mod usage;

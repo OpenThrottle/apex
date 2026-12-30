@@ -250,6 +250,27 @@ impl BrowserHost {
         self.finder.find().is_some()
     }
 
+    /// Whether [`Self::start_for_agents`] could give the profile a browser otd can drive: one is
+    /// installed, and none runs on the profile without a debugging port (open for signing in).
+    /// Starts nothing, but may wait for a launch under way: call it from a blocking task.
+    #[must_use]
+    pub fn drivable(&self, profile: &Path) -> bool {
+        if !self.installed() {
+            return false;
+        }
+        let mut guard = self.child();
+        match Self::running(&mut guard) {
+            Some(mode)
+                if guard
+                    .as_ref()
+                    .is_some_and(|tracked| tracked.profile == profile) =>
+            {
+                mode == Mode::Agents
+            }
+            _ => !locked_by_live_browser(profile) || debugging_port(profile).is_some(),
+        }
+    }
+
     /// The installed browser and whether it runs. Never an error: no browser is a normal state.
     #[must_use]
     pub fn status(&self) -> Status {

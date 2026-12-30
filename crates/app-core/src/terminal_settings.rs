@@ -8,14 +8,20 @@
 //! file (`INVALID`); its message is shown under the row. A change applies to terminals opened or
 //! restarted after it.
 //!
+//! Pages that commands open (`terminal.openPagesIn`, plan 01a2bf4e) is a daemon setting too, but a
+//! choice saved as it is picked, and otd reads it for each page, so open terminals follow it.
+//!
 //! The appearance rows are built from the device's prefs with [`AppearancePrefs::terminal_page`]
 //! and edited with its `with_terminal_*` functions, as the Appearance page is.
 
 use ot_client::SettingEntry;
-use ot_client::domain::{DEFAULT_SHELL_ARGS, SettingKey, shell_args};
+use ot_client::domain::{
+    CommandPageTarget, DEFAULT_SHELL_ARGS, SettingKey, command_page_target, shell_args,
+};
 use serde_json::Value;
 
 use crate::appearance::{AppearancePrefs, FontChoiceView, FontRowView};
+use crate::browser_settings::BrowserChoiceView;
 use crate::client::{ClientFailure, FailureKind};
 use crate::common::OFFLINE_REASON;
 use crate::effect::Effect;
@@ -27,6 +33,11 @@ use crate::terminal_appearance::{
 /// Under the section's title.
 const EXPLANATION: &str =
     "The shell the integrated terminal runs. Changes apply to terminals opened or restarted after.";
+
+/// Under Pages that commands open.
+const PAGES_HELP: &str = "Where a page opens when a command such as gh auth login opens one, in a \
+     terminal or project action started from a thread. Applies at once, to open terminals too. On \
+     a Mac, a command that runs open itself is not covered: its page goes to the default browser.";
 
 /// What the user did in the shell rows.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -45,6 +56,8 @@ pub enum TerminalSettingsInput {
     SaveArgs,
     /// Clear `terminal.shellArgs`: `-l -i`.
     UseDefaultArgs,
+    /// A choice of Pages that commands open, by its id.
+    SetPagesTarget { id: String },
 }
 
 /// What can happen to the shell rows.
@@ -58,6 +71,8 @@ pub enum Event {
         args: SettingEntry,
         /// The daemon's login shell, which runs while `terminal.shell` is unset.
         login_shell: Option<String>,
+        /// `terminal.openPagesIn`; `None` from a daemon that does not know it.
+        pages: Option<SettingEntry>,
     },
     LoadFailed(ClientFailure),
     /// A write came back with the key's new entry.
@@ -87,6 +102,9 @@ pub struct TerminalSettings {
     writing: Option<SettingKey>,
     shell_error: Option<String>,
     args_error: Option<String>,
+    /// Where pages that commands open go; `None` until loaded, and on an older daemon.
+    pages: Option<CommandPageTarget>,
+    pages_error: Option<String>,
 }
 
 /// One editable row.
@@ -110,6 +128,18 @@ pub struct TerminalShellRowView {
     pub busy: bool,
 }
 
+/// Pages that commands open: a choice, saved as it is picked.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TerminalPagesRowView {
+    pub label: String,
+    pub help: String,
+    pub options: Vec<BrowserChoiceView>,
+    /// The daemon's reason for refusing the last change.
+    pub error: Option<String>,
+    /// This row is being written.
+    pub busy: bool,
+}
+
 /// The shell part of Settings › Terminal. Every string is final copy.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TerminalSettingsView {
@@ -117,6 +147,8 @@ pub struct TerminalSettingsView {
     pub explanation: String,
     pub shell: TerminalShellRowView,
     pub args: TerminalShellRowView,
+    /// `None` until read, and with a daemon too old to have it.
+    pub pages: Option<TerminalPagesRowView>,
     /// Both settings have been read once.
     pub loaded: bool,
     pub load_error: Option<String>,
@@ -182,6 +214,7 @@ impl TerminalSettings {
         self.writing = Some(key);
         match key {
             SettingKey::TerminalShell => self.shell_error = None,
+            SettingKey::TerminalOpenPagesIn => self.pages_error = None,
             _ => self.args_error = None,
         }
         vec![Effect::WriteTerminalSetting { key, value }]
@@ -223,16 +256,30 @@ impl TerminalSettings {
             Event::Input(TerminalSettingsInput::UseDefaultArgs) => {
                 self.write(SettingKey::TerminalShellArgs, None)
             }
+            Event::Input(TerminalSettingsInput::SetPagesTarget { id }) => {
+                match CommandPageTarget::parse(&id) {
+                    Some(target) if self.pages.is_some_and(|now| now != target) => self.write(
+                        SettingKey::TerminalOpenPagesIn,
+                        Some(Value::String(target.as_str().to_owned())),
+                    ),
+                    _ => Vec::new(),
+                }
+            }
             Event::Loaded {
                 shell,
                 args,
                 login_shell,
+                pages,
             } => {
                 self.loading = false;
                 self.load_error = None;
                 self.login_shell = login_shell;
                 self.apply(&shell);
                 self.apply(&args);
+                self.pages = None;
+                if let Some(pages) = pages {
+                    self.apply(&pages);
+                }
                 Vec::new()
             }
             Event::LoadFailed(failure) => {
@@ -252,6 +299,7 @@ impl TerminalSettings {
                 let message = (failure.kind != FailureKind::Unreachable).then_some(failure.message);
                 match key {
                     SettingKey::TerminalShell => self.shell_error = message,
+                    SettingKey::TerminalOpenPagesIn => self.pages_error = message,
                     _ => self.args_error = message,
                 }
                 Vec::new()
@@ -278,6 +326,10 @@ impl TerminalSettings {
                 self.args = Some(args);
                 self.args_error = None;
             }
+            SettingKey::TerminalOpenPagesIn => {
+                self.pages = Some(command_page_target(&entry.value));
+                self.pages_error = None;
+            }
             _ => {}
         }
     }
@@ -293,6 +345,28 @@ impl TerminalSettings {
         match name {
             Some(name) => format!("Login shell ({name})"),
             None => "Login shell".to_owned(),
+        }
+    }
+
+    fn pages_row(&self, target: CommandPageTarget) -> TerminalPagesRowView {
+        let options = CommandPageTarget::ALL
+            .into_iter()
+            .map(|option| BrowserChoiceView {
+                id: option.as_str().to_owned(),
+                label: match option {
+                    CommandPageTarget::Thread => "The thread's browser",
+                    CommandPageTarget::Computer => "The computer's browser",
+                }
+                .to_owned(),
+                selected: option == target,
+            })
+            .collect();
+        TerminalPagesRowView {
+            label: "Pages that commands open".to_owned(),
+            help: PAGES_HELP.to_owned(),
+            options,
+            error: self.pages_error.clone(),
+            busy: self.writing == Some(SettingKey::TerminalOpenPagesIn),
         }
     }
 
@@ -347,6 +421,7 @@ impl TerminalSettings {
                 error: self.args_error.clone(),
                 busy: args_busy,
             },
+            pages: self.pages.map(|target| self.pages_row(target)),
             loaded: self.shell.is_some() && self.args.is_some(),
             load_error: self.load_error.clone(),
             can_change,
@@ -451,8 +526,62 @@ mod tests {
             shell: entry(SettingKey::TerminalShell, shell),
             args: entry(SettingKey::TerminalShellArgs, args),
             login_shell: None,
+            pages: Some(entry(SettingKey::TerminalOpenPagesIn, None)),
         });
         model
+    }
+
+    #[test]
+    fn where_pages_open_is_saved_as_it_is_picked() {
+        let picked = |model: &TerminalSettings| {
+            let row = model.view().pages.expect("the row");
+            let ids: Vec<String> = row
+                .options
+                .into_iter()
+                .filter(|option| option.selected)
+                .map(|option| option.id)
+                .collect();
+            (ids, row.error, row.busy)
+        };
+        let pick = |model: &mut TerminalSettings, id: &str| {
+            model.update(Event::Input(TerminalSettingsInput::SetPagesTarget {
+                id: id.to_owned(),
+            }))
+        };
+        let mut model = loaded(None, None);
+        assert_eq!(picked(&model), (vec!["thread".to_owned()], None, false));
+        assert!(pick(&mut model, "thread").is_empty(), "no change");
+        assert_eq!(
+            pick(&mut model, "computer"),
+            [Effect::WriteTerminalSetting {
+                key: SettingKey::TerminalOpenPagesIn,
+                value: Some(json!("computer")),
+            }]
+        );
+        model.update(Event::WriteFailed {
+            key: SettingKey::TerminalOpenPagesIn,
+            failure: ClientFailure::new(FailureKind::Invalid, "no"),
+        });
+        assert_eq!(
+            picked(&model),
+            (vec!["thread".to_owned()], Some("no".to_owned()), false)
+        );
+        pick(&mut model, "computer");
+        model.update(Event::Written(entry(
+            SettingKey::TerminalOpenPagesIn,
+            Some(json!("computer")),
+        )));
+        assert_eq!(picked(&model), (vec!["computer".to_owned()], None, false));
+
+        // A daemon without the setting: no row, and the shell rows as ever.
+        model.update(Event::Loaded {
+            shell: entry(SettingKey::TerminalShell, None),
+            args: entry(SettingKey::TerminalShellArgs, None),
+            login_shell: None,
+            pages: None,
+        });
+        let view = model.view();
+        assert!(view.pages.is_none() && view.loaded && view.can_change);
     }
 
     #[test]
@@ -464,6 +593,7 @@ mod tests {
             shell: entry(SettingKey::TerminalShell, None),
             args: entry(SettingKey::TerminalShellArgs, None),
             login_shell: Some("/opt/homebrew/bin/fish".to_owned()),
+            pages: None,
         });
         assert_eq!(model.view().shell.current, "Login shell (fish)");
 

@@ -544,7 +544,7 @@ impl App {
                     }
                     _ => None,
                 };
-                checkout.map_or_else(Vec::new, |id| self.terminals.open_shell(Some(id)))
+                checkout.map_or_else(Vec::new, |id| self.terminals.open_shell(Some(id), None))
             }
             Intent::ScheduleDetail { input } => {
                 self.schedule_detail_intent(schedule_detail::Event::Input(input))

@@ -284,6 +284,32 @@ There is no hosted relay for this, so T3 Connect has no counterpart here (ADR-01
 yourself (above, off by default). A device's stream works through it as any call does, within its 2 GiB a day. More in
 [devices.md](devices.md#from-a-phone-or-another-computer).
 
+## Terminals on an iPhone or iPad
+
+A paired device with Full access can use the Mac's terminals (**Terminal** in a thread's header). They are the same
+terminals: a shell opened on the phone is in the Mac's panel too, and it keeps running when the phone goes away.
+
+- **Layout.** On an iPhone, and on an iPad held upright, the open terminal fills the screen under the thread's header and
+  ends above the on-screen keyboard. The chat is where it was when the terminal is hidden again. A window at least 1024 points
+  wide keeps the bottom panel, whose top edge can be dragged with a finger.
+- **Typing.** A tap brings the keyboard up. Autocorrect, capitals and smart quotes are off.
+- **Keys.** The row over the keyboard has Esc, Tab, Ctrl, the arrows and Paste. Ctrl holds for the next key (Ctrl, then `c`, is
+  ⌃C) and a second tap lets go of it. The arrows follow the program (vim and less ask for other codes than a prompt).
+  iOS asks before Paste reads something another app copied. The row goes away when a key is pressed on a hardware
+  keyboard, and comes back with the on-screen one.
+- **Paste and select.** A long-press opens a menu with Paste and Select Text, and Copy and Add to chat while something is
+  selected. Paste reads the clipboard only then, and is off in a terminal that takes no input. For text another app copied, iOS
+  shows a Paste bubble of its own to press. Select Text shows the terminal's text on a sheet where iOS's own selection works, with
+  the rows of a wrapped line joined, so a long address is copied whole. New output does not change the sheet. **Copy all** takes
+  everything the terminal still holds (5,000 lines and the screen).
+- **Scrolling.** A finger scrolls the output. In a program that has the whole screen it is the mouse wheel.
+- **Size.** A terminal has one size. The device that is typing on it, tapping it or picking its tab sets it, so a Mac's panel is
+  drawn for the phone's few columns while the phone is in use, and takes its own size back at the next key on the Mac.
+- **In the background** iOS stops the app. When it returns, it reconnects and the terminal shows what it missed.
+
+`crates/ui/src/terminal_touch.rs` has the page's side of it, `crates/app-core/src/terminal/key_row.rs` what the keys send,
+and `touch_menu.rs` beside it what the menu offers.
+
 ## Connection diagnostics
 
 Every connect, to this Mac's socket or to another computer over the network, records each address it

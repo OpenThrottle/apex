@@ -385,6 +385,23 @@ fn set_process_path(path: &str) {
     unsafe { std::env::set_var("PATH", path) };
 }
 
+/// Forget the terminal this otd was itself started from, when that is an OpenThrottle terminal: its
+/// page launcher belongs to another otd, and what this one starts (agents above all) must not get it.
+/// Like [`set_process_path`], only before the runtime exists.
+#[allow(unsafe_code)]
+fn forget_outer_terminal() {
+    let outer = std::env::var_os("BROWSER")
+        .is_some_and(|browser| Path::new(&browser).ends_with(ot_service::LAUNCHER_NAME));
+    // SAFETY: called from `main` before the runtime is built, while this is the only thread that
+    // touches the environment.
+    unsafe {
+        if outer {
+            std::env::remove_var("BROWSER");
+        }
+        std::env::remove_var(ot_api::TERMINAL_ID_ENV);
+    }
+}
+
 /// Runs in the foreground and never daemonizes itself, so `launchd` (the login item) and `ot daemon
 /// start` own its lifetime. A fatal startup error exits non-zero so `launchd` restarts it; SIGTERM
 /// and `system.shutdown` stop it cleanly with exit 0.
@@ -429,6 +446,7 @@ fn main() -> anyhow::Result<()> {
     let _log_guard = init_logging(&log_dir, args.log_files);
     log_panics();
 
+    forget_outer_terminal();
     let home = path_env::home();
     let path = if args.resolve_path {
         let shell = path_env::login_shell(std::env::var_os("SHELL").as_deref());

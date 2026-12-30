@@ -12,10 +12,10 @@ use ot_app_core::{
     DictationModelStatus, DictationSettingsView, ExtraPathView, FontChoice, FontRowView, Intent,
     LocalModelsInput, LocalModelsSettingsView, LoopsInput, LoopsView, NotificationsView,
     PaletteSwatchView, PermissionsView, PreviewLanguage, ScheduledWorktreeInput,
-    ScheduledWorktreesView, SettingsPage, SettingsView, TerminalFont, TerminalSettingsInput,
-    TerminalSettingsView, TerminalShellRowView, TextGenChoiceView, TextGenInput,
-    TextGenSettingsView, Tone, WakeView, WorktreeCommandsView, WorktreeField, WorktreeGroup,
-    WorktreeInput, WorktreeSettingsView,
+    ScheduledWorktreesView, SettingsPage, SettingsView, TerminalFont, TerminalPagesRowView,
+    TerminalSettingsInput, TerminalSettingsView, TerminalShellRowView, TextGenChoiceView,
+    TextGenInput, TextGenSettingsView, Tone, WakeView, WorktreeCommandsView, WorktreeField,
+    WorktreeGroup, WorktreeInput, WorktreeSettingsView,
 };
 
 use crate::agent_clients::AgentClientsPage;
@@ -2655,6 +2655,47 @@ fn ShellSection(view: TerminalSettingsView) -> Element {
                 onreset: move |()| terminal_settings(TerminalSettingsInput::UseDefaultArgs),
             }
             div { class: "ws-row-desc tm-note", "{view.explanation}" }
+        }
+        if let Some(row) = view.pages.clone() {
+            SettingsSection { title: "Pages".to_owned(),
+                PagesRow {
+                    row,
+                    enabled: view.can_change,
+                    disabled_reason: view.change_disabled_reason.clone(),
+                }
+            }
+        }
+    }
+}
+
+/// Settings › Terminal › Pages that commands open (the daemon's setting).
+#[component]
+fn PagesRow(row: TerminalPagesRowView, enabled: bool, disabled_reason: Option<String>) -> Element {
+    let tooltip = disabled_reason.unwrap_or_default();
+    rsx! {
+        PlainRow {
+            id: "tm-pages",
+            label: row.label.clone(),
+            description: row.help.clone(),
+            div { class: "segmented", role: "group", aria_labelledby: "tm-pages-title",
+                for option in row.options.iter().cloned() {
+                    button {
+                        key: "{option.id}",
+                        r#type: "button",
+                        class: if option.selected { "seg selected" } else { "seg" },
+                        "data-tip": "{tooltip}",
+                        aria_pressed: "{option.selected}",
+                        disabled: !enabled || row.busy,
+                        onclick: move |_| terminal_settings(TerminalSettingsInput::SetPagesTarget {
+                            id: option.id.clone(),
+                        }),
+                        "{option.label}"
+                    }
+                }
+            }
+        }
+        if let Some(error) = &row.error {
+            div { class: "ws-error", role: "alert", "{error}" }
         }
     }
 }

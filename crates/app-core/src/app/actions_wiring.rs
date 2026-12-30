@@ -196,7 +196,9 @@ impl App {
                 let checkout_id = self
                     .actions_repository()
                     .and_then(|repository_id| self.repository_checkout(repository_id));
-                self.terminals.open_shell_typing(checkout_id, command)
+                let chat_id = self.run_thread();
+                self.terminals
+                    .open_shell_typing(checkout_id, chat_id, command)
             }
             Intent::StepTerminal { direction } => self.terminals.step(direction),
             Intent::CloseFocusedTerminal => self.terminals.close_focused(),
@@ -210,6 +212,11 @@ impl App {
                 rows,
                 cols,
             } => self.terminals.resize(&terminal_id(id), rows, cols),
+            Intent::ClaimTerminalSize {
+                terminal_id: id,
+                rows,
+                cols,
+            } => self.terminals.claim_size(&terminal_id(id), rows, cols),
             Intent::ClearTerminal { terminal_id: id } => self.terminals.clear(&terminal_id(id)),
             Intent::StopTerminal { terminal_id: id } => self.terminals.stop(&terminal_id(id)),
             Intent::RestartTerminal { terminal_id: id } => self.terminals.restart(&terminal_id(id)),
@@ -298,7 +305,7 @@ impl App {
     }
 
     /// The thread on screen, which a run belongs to; `None` before its first message.
-    fn run_thread(&self) -> Option<ChatId> {
+    pub(super) fn run_thread(&self) -> Option<ChatId> {
         self.thread_on_screen()
             .then_some(self.conversation.as_ref())
             .flatten()
@@ -356,7 +363,7 @@ impl App {
         let checkout_id = self
             .actions_repository()
             .and_then(|repository_id| self.repository_checkout(repository_id));
-        self.terminals.open_shell(checkout_id)
+        self.terminals.open_shell(checkout_id, self.run_thread())
     }
 
     /// Start the shell the panel owes after its toggle opened it with no terminal (plan 01a25804):
@@ -672,7 +679,7 @@ impl App {
 
     /// A terminal's name: its action's as it is now (renamed or not), else its title, else its
     /// command's first line.
-    fn terminal_title(&self, t: &TerminalSummary) -> String {
+    pub(super) fn terminal_title(&self, t: &TerminalSummary) -> String {
         match t.action_id.and_then(|id| self.actions.action(id)) {
             Some(action) => action.name.clone(),
             None if !t.title.is_empty() => t.title.clone(),

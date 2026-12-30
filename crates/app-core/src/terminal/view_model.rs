@@ -367,6 +367,13 @@ impl TerminalViewModel {
         }]
     }
 
+    /// The user is using this client's grid now (plan 01a2bf4e, decision 11): send its size even
+    /// when it is the one sent last, since another client may have set its own in between.
+    pub(crate) fn claim_size(&mut self, rows: u16, cols: u16) -> Vec<Effect> {
+        self.forget_size();
+        self.resize(rows, cols)
+    }
+
     /// Forget the size sent, so the next resize is sent again (a new connection).
     pub(crate) const fn forget_size(&mut self) {
         self.size = None;
@@ -505,6 +512,7 @@ mod tests {
             title: "zsh".to_owned(),
             action_id: None,
             checkout_id: None,
+            chat_id: None,
             command: String::new(),
             cwd: "/".to_owned(),
             started_at: ot_api::domain::UnixMillis::now(),

@@ -122,9 +122,9 @@ pub use visual::RecordedVisual;
 
 pub use actions::{
     MAX_RUNNING_SHELLS, MAX_TERMINAL_URLS, PREVIEW_WAIT, TERMINAL_FOREGROUND_IGNORED,
-    TERMINAL_READ_MAX_SCROLLBACK, TERMINAL_SEARCH_MAX_MATCHES, TerminalEvent, TerminalExit,
-    TerminalForeground, TerminalId, TerminalKind, TerminalOutput, TerminalScreenText,
-    TerminalSearchMatch, TerminalSearchResult, TerminalStatus, TerminalSummary,
+    TERMINAL_ID_ENV, TERMINAL_READ_MAX_SCROLLBACK, TERMINAL_SEARCH_MAX_MATCHES, TerminalEvent,
+    TerminalExit, TerminalForeground, TerminalId, TerminalKind, TerminalOutput, TerminalScreenText,
+    TerminalSearchMatch, TerminalSearchResult, TerminalStatus, TerminalSummary, TerminalUrlTarget,
 };
 pub use chain::{
     ChainDetail, ChainItem, ChainPlan, ChainSettingsPatch, ChainTreeRow, DelegatedItem,
@@ -5485,8 +5485,9 @@ pub trait OtApi {
 
     /// Run an action in a checkout of its repository, in a terminal. While one is running for the
     /// same action and checkout that one is returned, and nothing starts; a finished one is
-    /// replaced. `chat_id` is the thread it is run from, if any: a `stopOnSettle` action's terminal
-    /// stops with that thread. A shared action is read from the file again and is `ACTION_REFUSED`
+    /// replaced. `chat_id` is the thread it is run from, if any (`NOT_FOUND` for an unknown one): a
+    /// `stopOnSettle` action's terminal stops with that thread, and a page its command opens goes to
+    /// that thread's Browser pane ([`Self::terminals_open_url`]). A shared action is read from the file again and is `ACTION_REFUSED`
     /// ([`Conflict::SharedActionNotApproved`]) unless approved as it is now (needs `terminal`). With
     /// `openPreview`, a [`TerminalEvent::Preview`] says once its preview URL answers.
     #[method(name = "actions.run", param_kind = map)]
@@ -5545,10 +5546,16 @@ pub trait OtApi {
     ) -> RpcResult<Vec<ProjectAction>>;
 
     /// Open the user's login shell in a new terminal: in the checkout's folder, or the home folder
-    /// without one. Always a new terminal. A shell that exits with status 0 is dismissed; one that
+    /// without one. `chat_id` is the thread it is opened from, if any (`NOT_FOUND` for an unknown
+    /// one), where a page its commands open goes ([`Self::terminals_open_url`]). Always a new
+    /// terminal. A shell that exits with status 0 is dismissed; one that
     /// fails stays listed. Refused while [`MAX_RUNNING_SHELLS`] shells run (needs `terminal`).
     #[method(name = "terminals.open", param_kind = map)]
-    async fn terminals_open(&self, checkout_id: Option<CheckoutId>) -> RpcResult<TerminalSummary>;
+    async fn terminals_open(
+        &self,
+        checkout_id: Option<CheckoutId>,
+        chat_id: Option<ChatId>,
+    ) -> RpcResult<TerminalSummary>;
 
     /// Every terminal, running and finished, in start order.
     #[method(name = "terminals.list")]
@@ -5591,6 +5598,20 @@ pub trait OtApi {
     /// call succeeds and changes nothing. `INVALID` once the terminal has exited.
     #[method(name = "terminals.clear", param_kind = map)]
     async fn terminals_clear(&self, terminal_id: TerminalId) -> RpcResult<()>;
+
+    /// Open a page for a command that runs in a terminal (plan 01a2bf4e; needs `terminal`): what the
+    /// launcher `otd` names in the terminal's `BROWSER` calls. An http or https `url` becomes a new,
+    /// selected tab of the thread the terminal was started from, and followers of
+    /// `terminals.subscribe` get [`TerminalEvent::OpenedUrl`]. The answer is
+    /// [`TerminalUrlTarget::Computer`], and nothing is opened, for any other address, a terminal with
+    /// no thread (or whose thread takes no tabs any more), a profile whose browser cannot be used, or
+    /// `terminal.openPagesIn` set to `computer`. `NOT_FOUND` for an unknown terminal.
+    #[method(name = "terminals.openUrl", param_kind = map)]
+    async fn terminals_open_url(
+        &self,
+        terminal_id: TerminalId,
+        url: String,
+    ) -> RpcResult<TerminalUrlTarget>;
 
     /// Search a terminal's scrollback and screen (a running or finished one) for the regex `query`.
     /// `caseSensitive` is exact: false matches any case, true only the case written. At most

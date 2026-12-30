@@ -784,6 +784,7 @@ impl SourceControl {
             | SettingKey::IssuesJiraProject
             | SettingKey::TerminalShell
             | SettingKey::TerminalShellArgs
+            | SettingKey::TerminalOpenPagesIn
             | SettingKey::LoopsMaxConcurrent
             | SettingKey::ChatDefaultAccess
             | SettingKey::ChatDefaultAgent

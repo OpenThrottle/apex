@@ -60,6 +60,7 @@ mod socket_path;
 mod ssh_host;
 mod stale_runs;
 mod terminal_latency;
+mod terminal_pages;
 mod textgen;
 mod work_log;
 mod worktree_cleanup;

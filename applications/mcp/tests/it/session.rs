@@ -2828,7 +2828,7 @@ async fn every_tool() -> anyhow::Result<()> {
     // --- list_terminals and read_terminal (plan 01a2445b) --------------------------------------
     let none = s.ok("list_terminals", json!({})).await?;
     assert!(array_at(&none, "/terminals")?.is_empty());
-    let shell = direct.terminals_open(None).await?;
+    let shell = direct.terminals_open(None, None).await?;
     direct.terminals_resize(shell.id.clone(), 6, 60).await?;
     let listed = s.ok("list_terminals", json!({})).await?;
     assert_eq!(str_at(&listed, "/terminals/0/id")?, shell.id.0);
