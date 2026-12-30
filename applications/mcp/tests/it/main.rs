@@ -6,6 +6,7 @@ mod browser;
 mod devices;
 mod http;
 mod machine;
+mod plan_arguments;
 mod pr_sharing;
 mod pull_requests;
 mod scheduling;

@@ -210,10 +210,27 @@ async fn connect_with<H: ClientHandler>(
     cwd: &Path,
     handler: H,
 ) -> anyhow::Result<RunningService<RoleClient, H>> {
+    let mut command = command(socket, cwd);
+    command.env("GITHUB_USER", "tester");
+    Ok(handler.serve(TokioChildProcess::new(command)?).await?)
+}
+
+/// `ot-mcp` where nothing says who the user is, as on a Mac with no `GITHUB_USER`.
+pub(crate) async fn connect_unnamed(
+    socket: &Path,
+    cwd: &Path,
+) -> anyhow::Result<RunningService<RoleClient, ()>> {
+    Ok(
+        ().serve(TokioChildProcess::new(command(socket, cwd))?)
+            .await?,
+    )
+}
+
+fn command(socket: &Path, cwd: &Path) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_ot-mcp"));
     command
         .env("OTD_SOCKET", socket)
-        .env("GITHUB_USER", "tester")
+        .env_remove("GITHUB_USER")
         .env_remove("CLAUDECODE")
         .env_remove("CLAUDE_CODE_ENTRYPOINT")
         // The test names its parents; an agent's own chat or loop must not leak in.
@@ -221,7 +238,7 @@ async fn connect_with<H: ClientHandler>(
         .env_remove("OT_LOOP_ID")
         .env("RUST_LOG", "warn")
         .current_dir(cwd);
-    Ok(handler.serve(TokioChildProcess::new(command)?).await?)
+    command
 }
 
 /// The feed resource's contents, parsed.

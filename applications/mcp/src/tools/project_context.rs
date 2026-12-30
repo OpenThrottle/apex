@@ -16,7 +16,9 @@ use serde_json::json;
 use super::chats::chat_id;
 use super::projects::found;
 use crate::state::Shared;
-use crate::support::{Outcome, ToolDef, ToolError, ToolResult, id, opt_id, pretty, tool, wrap};
+use crate::support::{
+    Outcome, ToolDef, ToolError, ToolResult, id, opt_id, plan_id, pretty, tool, wrap,
+};
 
 /// The plan run (`OT_PLAN_ID`) or chat (`OT_CHAT_ID`) this server's agent works in, for the item's
 /// record of where it came from. That it is an agent's comes from the connection, not from this.
@@ -142,8 +144,8 @@ struct PlanArgs {
 }
 
 async fn get_plan_context(shared: Arc<Shared>, args: PlanArgs) -> ToolResult {
-    let plan_id: PlanId = id("planId", &args.plan_id)?;
     let client = shared.client().await?;
+    let plan_id = plan_id(&client, "planId", &args.plan_id).await?;
     let context = client.plan_context_effective(plan_id).await?;
     let text = if context.items.is_empty() && context.overrides.is_empty() {
         format!("Plan {plan_id} has no project context.")

@@ -8,8 +8,8 @@ use std::pin::Pin;
 use std::str::FromStr;
 use std::sync::Arc;
 
-use ot_client::domain::{Requirement, WorkStatus};
-use ot_client::{ClientError, Conflict};
+use ot_client::domain::{Plan, PlanId, Requirement, WorkStatus};
+use ot_client::{Client, ClientError, Conflict, OtApiClient, PLAN_PAGE_MAX};
 use rmcp::model::{CallToolResult, ContentBlock, JsonObject, Tool};
 use rmcp::schemars::{JsonSchema, Schema, SchemaGenerator};
 use serde::de::DeserializeOwned;
@@ -274,6 +274,66 @@ pub(crate) fn id<T: FromStr>(name: &str, value: &str) -> Result<T, ToolError> {
         .trim()
         .parse()
         .map_err(|_| ToolError::new(format!("{name} must be a UUID, got {value:?}")))
+}
+
+/// The fewest characters of a plan id that name a plan: what branch names and people use.
+const SHORT_PLAN_ID: usize = 8;
+
+/// Parse a plan id argument, whole or shortened to its first characters (`01a2bf50`, as branch
+/// names carry it). A shortened one must match exactly one plan.
+pub(crate) async fn plan_id(client: &Client, name: &str, value: &str) -> Result<PlanId, ToolError> {
+    let wanted = value.trim().to_ascii_lowercase();
+    let short = wanted.len() >= SHORT_PLAN_ID
+        && wanted.len() < 36
+        && wanted.chars().all(|c| c.is_ascii_hexdigit() || c == '-');
+    if !short {
+        return id(name, value);
+    }
+    let mut found: Vec<Plan> = Vec::new();
+    let mut after = None;
+    loop {
+        let page = client
+            .plan_page(
+                after,
+                Some(PLAN_PAGE_MAX),
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+            )
+            .await?
+            .page;
+        found.extend(
+            page.items
+                .into_iter()
+                .map(|item| item.plan)
+                .filter(|plan| plan.id.to_string().starts_with(&wanted)),
+        );
+        match page.next {
+            Some(next) => after = Some(next),
+            None => break,
+        }
+    }
+    match found.as_slice() {
+        [plan] => Ok(plan.id),
+        [] => Err(ToolError::new(format!(
+            "no plan's id starts with {wanted:?}; find it with semantic_search or \
+             list_plans_by_status (titleSubstring)"
+        ))),
+        several => {
+            let named: Vec<String> = several
+                .iter()
+                .map(|plan| format!("{} ({})", plan.id, plan.title))
+                .collect();
+            Err(ToolError::new(format!(
+                "{wanted:?} matches {} plans, pass one whole id: {}",
+                several.len(),
+                named.join(", ")
+            )))
+        }
+    }
 }
 
 pub(crate) fn opt_id<T: FromStr>(name: &str, value: Option<&str>) -> Result<Option<T>, ToolError> {
