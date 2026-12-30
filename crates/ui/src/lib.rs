@@ -29,6 +29,7 @@ mod composer;
 mod connection_state;
 mod context_preview;
 mod continue_on;
+mod crash;
 mod default_browser;
 mod detail;
 mod devices_pane;
@@ -135,6 +136,7 @@ pub use connection_state::{
     ConnectionState, DaemonHost, report_daemon_lifecycle, report_daemon_replaced, send_intent,
     set_daemon_host, use_connection_state,
 };
+pub use crash::log_panics;
 pub use default_browser::{DefaultBrowserHost, open_opened_links, set_default_browser_host};
 use dioxus::prelude::*;
 pub use front::InFront;
@@ -630,7 +632,8 @@ pub fn App(launch: Launch) -> Element {
             Some(view) => rsx! {
                 // On desktop this is the native window's title (Dock, Mission Control, ⌘`).
                 document::Title { "{view.window_title}" }
-                shell::Shell { view }
+                // A panic in a screen stops at the guard: this app, its tabs and its window go on.
+                crash::Guard { shell::Shell { view } }
             },
             None => rsx! { div { class: "boot", "Connecting…" } },
         }

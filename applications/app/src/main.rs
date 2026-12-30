@@ -797,6 +797,8 @@ const APP_ICON: &[u8] =
 /// The entry point on every platform: iOS starts the binary here too.
 fn main() {
     ot_api::version::stamp(option_env!("OT_VERSION"), option_env!("OT_TRACK"));
+    // Beside otd's logs: opened from the Dock, the app has no stderr anyone can read.
+    ot_ui::log_panics(prefs_path().with_file_name("logs").join("app-panics.log"));
     #[cfg(all(feature = "desktop", target_os = "macos"))]
     {
         // Another computer's data needs no login item of this Mac's: leave it as it was.
