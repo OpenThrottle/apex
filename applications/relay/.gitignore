@@ -1,0 +1,6 @@
+# What `npm ci`, `cf dev`, `cf build` and `cf deploy` write here.
+/node_modules/
+/build/
+/.cloudflare/
+/.tools/
+/.wrangler/

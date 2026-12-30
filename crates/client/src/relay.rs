@@ -3,7 +3,7 @@
 //! bytes of a TLS session with the daemon behind it, which the caller runs pinned exactly as on
 //! any other route. The relay never sees a key, a token or a byte of plaintext.
 //!
-//! `ws://` is allowed only to a loopback host (a relay run locally with `wrangler dev`, tests).
+//! `ws://` is allowed only to a loopback host (a relay run locally with `cf dev`, tests).
 
 use std::net::IpAddr;
 use std::sync::Arc;

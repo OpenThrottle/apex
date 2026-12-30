@@ -22,7 +22,7 @@ Durable Object without an index. The relay stores only `sha256(token)`.
 | Wire types, signed requests, sealed box, all the decisions (caps, expiry, revoke, ack) behind a `Store` trait | `crates/webhook-wire` (`ot-webhook-wire`) | yes: `cargo nextest run --workspace` |
 | The Worker: HTTP to `Request`, a `Store` over Durable Object SQLite, the long-poll loop, the alarm | `applications/relay/src/hooks.rs` | no |
 
-**How the native gate stays green without the wasm target or wrangler** (W3): `applications/relay` is
+**How the native gate stays green without the wasm target or Node** (W3): `applications/relay` is
 its own workspace (`exclude` in the root `Cargo.toml`), so `cargo xtask ci` never builds it, and every
 decision lives in `ot-webhook-wire`, which is plain native Rust tested through `MemoryStore`. The Worker is
 glue. To check it compile-wise: `rustup target add wasm32-unknown-unknown`, then
@@ -62,15 +62,58 @@ reinstalled or new otd registers a new account and gets new URLs (W5).
 
 ## Deploying (the user's step, never a loop's)
 
-1. `cd applications/relay` and have a Cloudflare account with Workers and Durable Objects (the Free
-   plan runs SQLite-backed objects).
-2. `rustup target add wasm32-unknown-unknown` and `npm i -g wrangler` (or use `npx wrangler`).
-3. `wrangler login`, then `wrangler deploy`. The `[build]` step runs `worker-build --release`; the
-   migrations in `wrangler.toml` create the `Account` and `Mailbox` classes.
-4. Put the Worker's URL (or your own route) in otd's webhook relay setting; the default URL constant is
-   filled in once OpenThrottle's own instance is deployed.
-5. Smoke test with the signed calls in `crates/webhook-wire` (`sign_request`) or `ot` once the otd side
-   lands.
+You need a Cloudflare account with Workers and Durable Objects (the Free plan runs SQLite-backed
+objects), Node 22.19 or newer, and the wasm target. Everything else is pinned inside
+`applications/relay`.
+
+```bash
+rustup target add wasm32-unknown-unknown      # once
+cd applications/relay
+npm ci                                        # cf and its bundler, at the locked versions
+npx cf deploy --dry-run                       # builds and checks; uploads nothing, needs no sign-in
+npx cf auth login                             # once; cf does not reuse a Wrangler login
+npx cf deploy
+npm run smoke -- https://<the Worker's host>  # 14 checks with throwaway keys; exits 1 if any fails
+```
+
+- The first build also installs `worker-build` into `.tools/`, so it takes longer than the next ones.
+- With more than one Cloudflare account, set `CLOUDFLARE_ACCOUNT_ID` for the deploy.
+- With no domain in `cloudflare.config.ts`, the Worker is served at
+  `https://openthrottle-relay.<your subdomain>.workers.dev`.
+- Then put that URL (or your own route) in otd's webhook relay setting; the default URL constant is
+  filled in once OpenThrottle's own instance is deployed. The remote-access setting takes the same host as
+  `wss://` ([release.md](release.md#deploying-the-relay)).
+
+As of 2026-12-29 this is proven up to the dry run, and the smoke check against `cf dev`. No real `cf deploy`
+has been done yet.
+
+**Trying it locally.** `npx cf dev --port 8787` runs the real Worker with local Durable Objects and
+creates nothing at Cloudflare; `npm run smoke -- http://localhost:8787` checks it.
+
+**Rolling back.** `npx cf workers versions list --worker openthrottle-relay` lists the versions. Send all
+traffic to an earlier one with:
+
+```bash
+npx cf workers deployments create --worker openthrottle-relay --strategy percentage \
+  --versions '[{"version_id":"<the version id>","percentage":100}]'
+```
+
+**How it is built.** `cloudflare.config.ts` names the Worker, its two Durable Object bindings and, under
+`exports`, each class with its storage (this replaces Wrangler's migrations). `cf` has no bundler of its
+own: it calls the Wrangler in `node_modules`, which reads `wrangler.config.ts` and runs `worker-build`.
+So Wrangler is a dependency, but nobody runs it directly. `cf migrate` refuses Rust Workers, which is why both
+files are written by hand.
+
+**Upgrading the tools.** Two pairs move together, and a dry run and the smoke check prove each:
+
+- `worker` in `Cargo.toml` (then `cargo update -p worker`) and `worker-build` in `wrangler.config.ts`.
+  `worker-build` refuses a `worker` older than it supports.
+- `cf` and `wrangler`: `npm i -D -E cf@<version> wrangler@<version>`. `wrangler.config.ts` is a format
+  Cloudflare still calls experimental, so read the changelog first.
+
+If a `cf` release breaks the deploy and pinning does not help, the fallback is Wrangler alone: restore
+`applications/relay/wrangler.toml` from before plan 01a2c534, with the build command from
+`wrangler.config.ts`, and run `npx wrangler deploy`.
 
 Nothing in the repository deploys the Worker and nothing here creates a Cloudflare resource.
 
