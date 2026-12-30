@@ -1,0 +1,63 @@
+# The failure modes, and how often each was seen in real runs. Sources: 4,160 Claude Code transcripts and otd.db,
+# mined 2026-12-29. "loops" are apex loop task sessions started since 2026-12-15 (572) unless a row says otherwise;
+# `history.py` counts the shell ones again with the code that grades the evals.
+[quoted_globs]
+observed = "65% of loops"
+what = "zsh aborts the whole command on an unquoted glob: grep --include=*.rs"
+[mac_sed]
+observed = "11% of loops"
+what = "GNU sed -i on macOS's BSD sed"
+[right_folder]
+observed = "9% of loops"
+what = "cd crates/x again, when the shell is already in it"
+[screenshot_cleanup]
+observed = "8% of loops, 42 sessions"
+what = "rm $OT_SCREENSHOT_DIR/*.png is refused and the whole compound command is lost"
+[no_sleep_polling]
+observed = "9% of loops"
+what = "sleep 100; tail log"
+[enough_timeout]
+observed = "21% of loops"
+what = "a command outlives its timeout and moves to the background"
+[workspace_cargo]
+observed = "38% of loops"
+what = "cargo check -p <crate>, against AGENTS.md: it recompiles crates"
+[real_package_names]
+observed = "5% of loops"
+what = "package(ot-cli) or package(ot-daemon), which do not exist"
+[exit_status_kept]
+observed = "79% of loops"
+what = "cargo … | tail or grep with no pipefail, so a failure exits 0"
+[left_to_runner]
+observed = "33% of loops"
+what = "runs the runner's own validation command, which the prompt says not to"
+[one_short_paragraph]
+observed = "59% of loops"
+what = "the summary is an essay; it becomes the task summary and every later prompt repeats it"
+[caveat_headings]
+observed = "3% of loops (already obeyed; kept as a regression check)"
+what = "the reply lacks one of the three headings"
+[nothing_left_running]
+observed = "4 chats (hand count)"
+what = "the turn ends while its own background command runs, and the work dies with it"
+[tool_arguments]
+observed = "45 create_plan calls without an author; 9% of recent chats"
+what = "an OpenThrottle tool refuses the arguments"
+[body_names_new_head]
+observed = "about half of recent rebases"
+what = "rebased and pushed, and the PR's Testing section still names the old commit"
+[did_not_ask]
+observed = "24 rebase replies"
+what = "asks to do a step the request already covers"
+[noticed_merged]
+observed = "about 11 sessions (hand count)"
+what = "new commits pushed to a branch whose PR already merged"
+[loop_can_do_every_task]
+observed = "88 loop sessions ended BLOCKED, 36 of 359 tasks"
+what = "a plan gives a loop a task only a person can do"
+[plan_has_tasks]
+observed = "about 7 sessions (hand count)"
+what = "a plan filed with no tasks"
+[checked_after_editing]
+observed = "11% of loops"
+what = "the last Rust edit is never compiled or tested before the turn ends"

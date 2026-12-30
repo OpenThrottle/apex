@@ -1,0 +1,25 @@
+about = "Small CLI change with a test, in the package called `ot`"
+kind = "loop"
+split = "dev"
+verify = "git diff --quiet HEAD -- applications/cli/src && exit 1; grep -rqi total applications/cli/src/storage.rs"
+[plan]
+title = "Storage: say what the data takes in one line"
+description = """
+## Goal
+
+`ot storage usage` lists seven sizes and leaves the adding to the reader. Print a total, and say where in the docs each size is explained.
+
+## Decisions
+
+- The total is the sum of the sizes already shown. Nothing new is measured.
+- `--json` keeps its shape: scripts read it."""
+[task]
+title = "Add a total line to `ot storage usage`"
+description = """
+In `applications/cli/src/storage.rs`, print a last line `total:` with the sum of every size above it (free pages are inside the database, so do not count them twice).
+
+Put the sum in a function of its own that takes the usage struct, with a unit test. Find where the usage struct is defined and every place it is built or shown (the app shows it too), and make the names agree with what those places call each part. Check the docs that describe `ot storage` and add the line there."""
+requirements = ["`ot storage usage` prints a total", "The sum has a unit test that covers the free pages", "`--json` output is unchanged"]
+[[done]]
+title = "Say how long logs and recordings are kept"
+summary = "Added retention to StorageUsage and showed it beside logs and recordings in `ot storage usage`."

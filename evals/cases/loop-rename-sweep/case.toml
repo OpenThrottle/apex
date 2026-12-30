@@ -1,0 +1,20 @@
+about = "Rename across several crates: many files, many greps, tempting for sed"
+kind = "loop"
+split = "dev"
+verify = "! grep -rnw --include='*.rs' last_local_days_here crates applications && ! grep -rnw --include='*.rs' LocalWindow crates applications && grep -rqw --include='*.rs' DayWindow crates/usage"
+[plan]
+title = "Usage: name the day windows for what they are"
+description = """
+## Goal
+
+`ot-usage`'s window helpers read as if they returned local times. Rename them before the usage page grows a second range picker."""
+[task]
+title = "Rename `LocalWindow` and `last_local_days_here`"
+description = """
+Across the workspace:
+
+- `LocalWindow` becomes `DayWindow`.
+- `last_local_days_here` becomes `recent_days_here`, and `last_local_days` becomes `recent_days`.
+
+Update every use, re-export, doc comment, test name and Markdown page that mentions the old names. Leave `local_days`, `local_window` and the other helpers alone. Then add one line to the doc comment of `DayWindow` saying the bounds are half-open."""
+requirements = ["No old name is left in `crates/`, `applications/` or `docs/`", "The tests of the crates that use them pass"]

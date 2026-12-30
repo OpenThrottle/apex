@@ -1,0 +1,15 @@
+about = "Held out: a daemon change, in the package called `otd`"
+kind = "loop"
+split = "held-out"
+last = true
+verify = "git diff --quiet HEAD -- applications/daemon && exit 1; exit 0"
+[plan]
+title = "otd: say which files it reads"
+description = "People ask which database and socket a running `otd` uses. Its first log line should say."
+[task]
+title = "Log the resolved paths once at start"
+description = """
+When `otd` starts, log one info line with the database, the socket, the log folder and the model folder it resolved, whether each came from a flag, a variable or the default is not needed. Find how the daemon logs its other startup facts and match that. Look through the workspace for places that already print these paths (`ot doctor`, the app's About page) and use the same names for them.
+
+Test the function that builds the line. Mention it where the docs describe the daemon's logs."""
+requirements = ["One info line at start names the four paths", "The line's text has a test"]

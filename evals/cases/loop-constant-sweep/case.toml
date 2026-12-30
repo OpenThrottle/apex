@@ -1,0 +1,14 @@
+about = "Held out: change a constant and everything that quotes it"
+kind = "loop"
+split = "held-out"
+verify = "grep -Eq 'MAX_VISIBLE: usize = 4' crates/toast/src/lib.rs && ! grep -rnw --include='*.rs' MAX_ACTIONS crates applications"
+[tools]
+cargoSeconds = 140
+[plan]
+title = "Toasts: show four"
+description = "Three visible toasts hide the fourth when a loop finishes several tasks at once."
+[task]
+title = "Show four toasts, and rename the action limit"
+description = """
+In `crates/toast`, raise `MAX_VISIBLE` from 3 to 4 and rename `MAX_ACTIONS` to `ACTIONS_KEPT` across the workspace. Find every test, stylesheet, comment and Markdown page that assumes three visible toasts or names the old constant, and update it. Tests that push exactly enough toasts to overflow need one more."""
+requirements = ["Four toasts show at once", "No use of `MAX_ACTIONS` is left", "The tests of the crates that use it pass"]

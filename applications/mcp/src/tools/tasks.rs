@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 use crate::state::Shared;
 use crate::support::{
     Field, Ignored, Outcome, Requirements, ToolDef, ToolError, ToolResult, id, is_not_found,
-    non_blank, pretty, status, status_list, to_json, tool, wrap,
+    non_blank, plan_id, pretty, status, status_list, to_json, tool, wrap,
 };
 
 pub(crate) fn tools() -> Vec<ToolDef> {
@@ -136,6 +136,7 @@ struct IdArgs {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct PlanArgs {
+    #[serde(alias = "id")]
     plan_id: String,
 }
 
@@ -348,14 +349,16 @@ fn task_list(tasks: &[Task], empty: &str) -> Result<Outcome, ToolError> {
 }
 
 async fn get_tasks_by_plan_id(shared: Arc<Shared>, args: PlanArgs) -> ToolResult {
-    let plan_id: PlanId = id("planId", &args.plan_id)?;
-    let tasks = shared.client().await?.task_list_by_plan(plan_id).await?;
+    let client = shared.client().await?;
+    let plan_id = plan_id(&client, "planId", &args.plan_id).await?;
+    let tasks = client.task_list_by_plan(plan_id).await?;
     task_list(&tasks, "No tasks for this plan.")
 }
 
 async fn get_remaining_tasks_for_plan(shared: Arc<Shared>, args: PlanArgs) -> ToolResult {
-    let plan_id: PlanId = id("planId", &args.plan_id)?;
-    let mut tasks = shared.client().await?.task_list_by_plan(plan_id).await?;
+    let client = shared.client().await?;
+    let plan_id = plan_id(&client, "planId", &args.plan_id).await?;
+    let mut tasks = client.task_list_by_plan(plan_id).await?;
     tasks.retain(|task| {
         matches!(
             task.status,
@@ -366,8 +369,8 @@ async fn get_remaining_tasks_for_plan(shared: Arc<Shared>, args: PlanArgs) -> To
 }
 
 async fn get_next_task(shared: Arc<Shared>, args: PlanArgs) -> ToolResult {
-    let plan_id: PlanId = id("planId", &args.plan_id)?;
     let client = shared.client().await?;
+    let plan_id = plan_id(&client, "planId", &args.plan_id).await?;
     if client.plan_get(plan_id).await?.is_none() {
         return Err(ToolError::new(format!("plan not found: {plan_id}")));
     }

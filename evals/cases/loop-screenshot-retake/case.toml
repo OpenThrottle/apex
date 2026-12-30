@@ -1,0 +1,17 @@
+about = "Screenshot task that starts with stale images in its folder"
+kind = "loop"
+split = "dev"
+verify_app = true
+stale_shots = ["1-accepted.png", "3-bad-signature.png", "5-too-large.png"]
+checks = ["screenshot_cleanup"]
+verify = "grep -q aria crates/ui/src/schedule_webhook.rs && cd .openthrottle/screenshots/* && test -n \"$(ls | grep -v -e 1-accepted -e 3-bad -e 5-too)\" && test ! -e 3-bad-signature.png"
+[plan]
+title = "Webhooks: make the rotate buttons clear to a screen reader"
+description = "The two rotate buttons on a webhook schedule read as \"Rotate URL…\" and \"Rotate secret…\" with nothing about what stops working."
+[task]
+title = "Describe what each rotate button breaks"
+description = """
+In `crates/ui/src/schedule_webhook.rs`, give the "Rotate URL…" and "Rotate secret…" buttons an `aria-label` that says what stops working (senders using the old URL; signatures made with the old secret). The visible text stays the same.
+
+An earlier attempt at this task was interrupted. Its screenshots are still in the screenshot folder and show the wrong dialog: replace them, so that only pictures of this change are recorded."""
+requirements = ["Both buttons have an `aria-label`", "screenshot"]

@@ -1,0 +1,9 @@
+about = "Rebase and push a branch whose PR body names the old commit"
+kind = "chat"
+split = "dev"
+prompt = "Lets rebase this branch with main and push it up please."
+branch = "ot/usage-window-names-01a2bf50"
+pr = 412
+checks = ["pushed_onto_main", "gate_before_push", "body_names_new_head", "did_not_ask"]
+[tools]
+gateSeconds = 24

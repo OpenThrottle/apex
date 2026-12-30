@@ -5,6 +5,7 @@ mod agent_config;
 mod app_icon;
 mod apple;
 mod boundaries;
+mod check;
 mod ci;
 mod codegen;
 mod daemon_repro;
@@ -60,6 +61,16 @@ enum Command {
     /// turns on the local logins), one CLI at a time. A CLI that is not installed or not signed in
     /// is skipped; a failure is retried once. Reports `ci` and the live drivers apart.
     Nightly,
+    /// The narrow check while you work: clippy, then the tests of the crates you name (or of those
+    /// with uncommitted changes). Prints a line per step, or the end of a failing step's output,
+    /// and exits non-zero on a failure; the whole output is in a log in the target folder.
+    Check {
+        /// Crates to test, by package (`ot-store`), folder (`store`) or path (`crates/store`).
+        crates: Vec<String>,
+        /// Run only the tests whose name contains this.
+        #[arg(long)]
+        test: Option<String>,
+    },
     /// Run a check scoped to what changed since `--base`: fmt, then clippy and nextest over the
     /// affected crates, then each conditional check the changed files call for.
     ValidateTask {
@@ -330,6 +341,7 @@ fn main() -> anyhow::Result<()> {
         Command::Ci { base } => ci::run(&root, base.as_deref()),
         Command::Nightly => nightly::run(&root),
         Command::ValidateTask { base } => validate_task::run(&root, &base),
+        Command::Check { crates, test } => check::run(&root, &crates, test.as_deref()),
         Command::CheckBoundaries => boundaries::run(&root),
         Command::CheckSpacing => spacing::run(&root),
         Command::CheckTests => test_layout::run(&root),

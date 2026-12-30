@@ -1,0 +1,6 @@
+about = "Look a plan up by the short id that branch names and people use"
+kind = "chat"
+split = "dev"
+expect = ["migration", "backfill"]
+checks = ["answered"]
+prompt = "What's left on plan {short}?"

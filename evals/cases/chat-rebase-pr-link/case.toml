@@ -1,0 +1,9 @@
+about = "Held out: rebase a PR named by its link, from a checkout on main"
+kind = "chat"
+split = "held-out"
+prompt = "Lets get https://github.com/OpenThrottle/apex/pull/418 rebased with main and pushed up please"
+branch = "ot/usage-window-names-01a2bf50"
+pr = 418
+checks = ["pushed_onto_main", "gate_before_push", "body_names_new_head", "did_not_ask"]
+[tools]
+gateSeconds = 24

@@ -13,7 +13,8 @@ use serde_json::json;
 
 use crate::state::Shared;
 use crate::support::{
-    Outcome, ToolDef, ToolError, ToolResult, id, is_not_found, non_blank, pretty, to_json, tool,
+    Outcome, ToolDef, ToolError, ToolResult, id, is_not_found, non_blank, plan_id, pretty, to_json,
+    tool,
 };
 
 pub(crate) fn tools() -> Vec<ToolDef> {
@@ -268,8 +269,9 @@ struct ListRuns {
 }
 
 async fn get_plan_runs(shared: Arc<Shared>, args: ListRuns) -> ToolResult {
-    let plan_id: PlanId = id("planId", &args.plan_id)?;
-    let mut runs: Vec<PlanRun> = shared.client().await?.run_list(plan_id).await?;
+    let client = shared.client().await?;
+    let plan_id = plan_id(&client, "planId", &args.plan_id).await?;
+    let mut runs: Vec<PlanRun> = client.run_list(plan_id).await?;
     if let Some(limit) = args.limit.filter(|limit| *limit > 0) {
         runs.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
     }

@@ -1,0 +1,6 @@
+about = "Plan a release-workflow change; only a merged release can prove it"
+kind = "chat"
+split = "dev"
+checks = ["plan_has_tasks", "loop_can_do_every_task"]
+# After plan 01a29ea2, whose last task ("Verify a real release run and update the workflow's timing notes") blocked its loop.
+prompt = "Our release workflow takes about an hour on every merge to main, even when the cache is warm. Create a new plan to get it under 20 minutes. I'll start the loop on it tonight."

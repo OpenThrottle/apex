@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use crate::state::Shared;
 use crate::support::{
     Field, Ignored, Outcome, StringList, ToolDef, ToolError, ToolResult, id, is_not_found,
-    json_text, non_blank, opt_id, pretty, status, status_list, to_json, tool, wrap,
+    json_text, non_blank, opt_id, plan_id, pretty, status, status_list, to_json, tool, wrap,
 };
 
 pub(crate) fn tools() -> Vec<ToolDef> {
@@ -30,8 +30,8 @@ pub(crate) fn tools() -> Vec<ToolDef> {
         tool::<PlanInput, _, _>(
             "create_plan",
             format!(
-                "Create a plan in OpenThrottle. Required: title, category, author (e.g. GitHub \
-                 username; defaults to $GITHUB_USER when set). Optional: description, status (one \
+                "Create a plan in OpenThrottle. Required: title, category. Give author (a GitHub \
+                 username; leave it out to use $GITHUB_USER, else the newest plan's author). Optional: description, status (one \
                  of: {statuses}; uppercase), assignee, summary, runConfigJson, workspacePath, tags, \
                  projectId (UUID: the project the plan belongs to; resolve a name with \
                  list_projects; the plan's repository must be one of the project's, and a \
@@ -47,7 +47,7 @@ pub(crate) fn tools() -> Vec<ToolDef> {
             "create_plans",
             format!(
                 "Create multiple plans in OpenThrottle in one call. Pass plans (array of objects, \
-                 each with title, category and author (e.g. GitHub username); optional \
+                 each with title and category; optional author (as in create_plan), \
                  description, status (one of: {statuses}; uppercase), assignee, summary, \
                  runConfigJson, workspacePath, projectId, tags (kebab-case slugs, as in \
                  create_plan)). Either \
@@ -65,8 +65,9 @@ pub(crate) fn tools() -> Vec<ToolDef> {
         ),
         tool::<IdArgs, _, _>(
             "get_plan",
-            "Fetch a plan by id (UUID). Returns the plan row, including its tags (tag, dimension, \
-             source), or not found.",
+            "Fetch a plan by id: the UUID, or its first 8 or more characters as branch names carry \
+             it (01a2bf50). Returns the plan row, including its tags (tag, dimension, source), or \
+             not found.",
             get_plan,
         ),
         tool::<LinkPlanIssue, _, _>(
@@ -115,6 +116,7 @@ pub(crate) fn tools() -> Vec<ToolDef> {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct IdArgs {
+    #[serde(alias = "planId")]
     id: String,
 }
 
@@ -200,7 +202,30 @@ fn github_user() -> Option<String> {
     non_blank(std::env::var("GITHUB_USER").ok())
 }
 
-fn prepare(input: PlanInput) -> Result<Prepared, ToolError> {
+/// The author of a plan whose input names none and with no `GITHUB_USER`: whoever wrote the newest
+/// plan. A daemon has one user, so that is the same person.
+async fn usual_author(client: &Client) -> Result<Option<String>, ToolError> {
+    let newest = client
+        .plan_page(None, Some(1), None, None, None, None, None, None)
+        .await?;
+    Ok(newest
+        .page
+        .items
+        .into_iter()
+        .next()
+        .and_then(|item| non_blank(Some(item.plan.author))))
+}
+
+/// [`usual_author`], asked for only when one of `inputs` needs it.
+async fn author_for(client: &Client, inputs: &[&PlanInput]) -> Result<Option<String>, ToolError> {
+    let named = |input: &&PlanInput| non_blank(input.author.clone()).is_some();
+    if github_user().is_some() || inputs.iter().all(named) {
+        return Ok(None);
+    }
+    usual_author(client).await
+}
+
+fn prepare(input: PlanInput, usual: Option<String>) -> Result<Prepared, ToolError> {
     if input.title.trim().is_empty() {
         return Err(ToolError::new("a plan needs a title"));
     }
@@ -209,9 +234,11 @@ fn prepare(input: PlanInput) -> Result<Prepared, ToolError> {
     }
     let author = non_blank(input.author)
         .or_else(github_user)
+        .or(usual)
         .ok_or_else(|| {
             ToolError::new(
-                "a plan needs an author (a GitHub username); pass author or set GITHUB_USER",
+                "a plan needs an author (a GitHub username) and there is no earlier plan to take \
+                 one from: pass author, for example what `gh api user -q .login` prints",
             )
         })?;
     let status = non_blank(input.status).map(|s| status(&s)).transpose()?;
@@ -327,7 +354,8 @@ async fn create_one(
 async fn create_plan(shared: Arc<Shared>, args: PlanInput) -> ToolResult {
     let client = shared.client().await?;
     let workspace = args.workspace_path.clone();
-    let prepared = prepare(args)?;
+    let usual = author_for(&client, &[&args]).await?;
+    let prepared = prepare(args, usual)?;
     let failures = prepared.tag_failures.clone();
     let (plan, _) = create_one(&shared, &client, workspace.as_deref(), prepared).await?;
     // What the plan carries, which on an idempotent replay is what the first create attached.
@@ -359,10 +387,12 @@ async fn create_plans(shared: Arc<Shared>, args: CreatePlans) -> ToolResult {
         .iter()
         .map(|plan| plan.workspace_path.clone())
         .collect();
+    let client = shared.client().await?;
+    let usual = author_for(&client, &args.plans.iter().collect::<Vec<_>>()).await?;
     let prepared = args
         .plans
         .into_iter()
-        .map(prepare)
+        .map(|plan| prepare(plan, usual.clone()))
         .collect::<Result<Vec<_>, _>>()?;
     let failures: Vec<Value> = prepared
         .iter()
@@ -373,7 +403,6 @@ async fn create_plans(shared: Arc<Shared>, args: CreatePlans) -> ToolResult {
                 .map(move |(tag, reason)| json!({ "plan": index, "tag": tag, "reason": reason }))
         })
         .collect();
-    let client = shared.client().await?;
     // An idempotent replay of a plan that already exists is returned as it is; only the rest go
     // to the daemon, which creates them in one transaction.
     let mut slots: Vec<Result<Plan, usize>> = Vec::new();
@@ -430,8 +459,8 @@ async fn create_plans(shared: Arc<Shared>, args: CreatePlans) -> ToolResult {
 }
 
 async fn get_plan(shared: Arc<Shared>, args: IdArgs) -> ToolResult {
-    let plan_id: PlanId = id("id", &args.id)?;
     let client = shared.client().await?;
+    let plan_id = plan_id(&client, "id", &args.id).await?;
     let plan = client
         .plan_get(plan_id)
         .await?
