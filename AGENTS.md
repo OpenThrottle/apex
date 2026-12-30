@@ -124,6 +124,7 @@ new crate fails the check until it is added there.
 ```bash
 cargo xtask ci --base origin/main        # a branch's gate: only what its changes call for
 cargo xtask ci                           # the whole local gate; stops at the first failure
+cargo xtask nightly                      # `ci`, then the agent drivers' live tests: real turns on your own logins
 cargo check --workspace                  # the fast gate
 cargo fmt --all
 cargo clippy --workspace --all-targets -- -D warnings
@@ -139,7 +140,7 @@ cargo xtask app-icon [--check]           # compile AppIcon.icon into the committ
 cargo xtask device-server                # compile the Android device server (ot-devices) into its committed .dex; needs a JDK and an Android SDK
 cargo xtask codegen [--check]            # UniFFI Swift bindings into native/generated/
 cargo xtask sqlx-prepare [--check]       # offline sqlx query data into .sqlx/ (no DATABASE_URL needed)
-cargo xtask swift-smoke                  # macOS: compile and run Swift against the bindings
+cargo xtask swift-smoke                  # macOS: compile and run native/smoke/main.swift against the bindings, nothing from native/apple
 cargo xtask agent-config [--check]       # regenerate agent tool configs from .agents/agent-config.json
 cargo xtask sweep [--dry-run] [--min-age M] [--all-worktrees]  # delete dead build units from target.noindex/
 cargo xtask install-hooks                # once per clone: commit-msg lint, attribution guard, post-merge/post-checkout skill sync
@@ -179,7 +180,8 @@ toolchain, `Cargo.lock`, a root `Cargo.toml` or lint config, `.cargo/`, `.config
 step reaches (`verify_app.rs`, `package.rs`, … : `XTASK_EXEMPT` there), which is scoped to `xtask`'s own
 clippy and tests; a new or unlisted xtask file still runs the whole gate. The scoped gate does not
 run cargo-deny unless a manifest or `deny.toml` changed, nor the tests of crates the change does not
-reach. Change anything in `crates/ffi`
+reach. swift-smoke checks the generated bindings only: no gate builds `native/apple`, which may go stale
+while it is frozen (plan 01a2678b). Change anything in `crates/ffi`
 and regenerate the bindings with `cargo xtask codegen`, committing the result. Add or change a
 `sqlx::query!` or a migration and run `cargo xtask sqlx-prepare`, committing `.sqlx/`.
 
@@ -215,14 +217,24 @@ webhook. The nightly gate below is a prompt, because a red night needs an agent 
 
 ### The nightly full gate
 
-The whole `cargo xtask ci` runs on `main` every night as an apex schedule (made in the app: an
-agent cannot create one without the user's approval; it can propose one with `create_scheduled_job`,
-which `ot-mcp` offers by default, and the user approves it in the app):
+`cargo xtask nightly` runs on `main` every night as an apex schedule (an agent can propose one with
+`create_scheduled_job`, which `ot-mcp` offers by default; it runs only once the user approves it in
+the app). It covers (plan 01a2678b):
+
+- The whole `cargo xtask ci`.
+- Then, even when `ci` failed, the `#[ignore]`d live tests of the CLIs in `CLIS`
+  (`xtask/src/nightly.rs`), one CLI at a time. They run real turns on the user's own logins, so `ci`
+  never runs them. A CLI that is not installed is skipped, as is codex, grok or copilot when not signed
+  in; a missing login of any other CLI shows as a failure. A failed CLI is retried once.
+- A report with `ci` and `live drivers` apart, so a broken driver or a provider outage is not taken
+  for a red gate. Either one failing fails the command.
+
+The `live_acp` probes and otd's own live tests stay manual. The schedule:
 
 - **Name** `Nightly full gate`; **driver** Claude Code; **workspace** a new worktree per run of the
   apex repository, based on `origin/main`; keep 1 worktree.
-- **When** every day at 03:00, the Mac's time zone; misfire: run once when missed. **Timeout** 90 min.
-- **Allowed commands** `cargo xtask ci`. An entry is literal words, optionally followed by ` *` for
+- **When** every day at 06:00, the Mac's time zone; misfire: run once when missed. **Timeout** 180 min.
+- **Allowed commands** `cargo xtask nightly`. An entry is literal words, optionally followed by ` *` for
   any arguments (`git log *`). Picking "Allow on every run of <schedule>" on a run's permission card,
   or in Needs-you, adds one to this list without touching its approval or timing; remove it in the
   schedule editor (plan 01a2804e). That is the per-job grant: "Always allow in this thread" still
@@ -230,11 +242,14 @@ which `ot-mcp` offers by default, and the user approves it in the app):
   Antigravity and Copilot ask the app, so only their cards offer the choice; Hermes and Pi take a
   list set in the editor. Which, and how, is in [crates/AGENTS.md](crates/AGENTS.md) (*Allowed
   commands by agent*).
-- **Prompt:** "Run `cargo xtask ci` from the worktree root, in the background, and wait for it to
-  finish. If it passes, reply with one line: the commit and the time it took. If it fails, create
-  an OpenThrottle plan in this repository titled `Nightly full gate red on <short sha>` whose
-  description names the failing step and quotes the last 60 lines of its output, then reply with
-  the plan's id. Do not change any file."
+- **Prompt:** "Run `cargo xtask nightly` from the worktree root, in the background, and wait for it to
+  finish. If it passes, reply with one line: the commit, the time it took and the live drivers it
+  skipped. If it fails, create an OpenThrottle plan in this repository titled `Nightly full gate red on
+  <short sha>`. Its description has a `## ci` heading, naming the failing step and quoting the last 60
+  lines of its output, or saying `passed`, and apart from it a `## Live drivers` heading listing each
+  driver that failed after its retry, with the last 30 lines of its test output, or saying `none
+  failed`, and the skipped drivers with their reason. Then reply with the plan's id. Do not change any
+  file."
 
 A red night is that plan in OT, ready for a loop; a run that could not finish notifies on its own.
 
