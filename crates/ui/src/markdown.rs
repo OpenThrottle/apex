@@ -34,9 +34,12 @@ pub(crate) struct FileLinks;
 pub(crate) struct RemovedCaptures(pub(crate) Signal<Vec<String>>);
 
 /// Whether `path`, as a message or reply writes it, is a recording the retention setting deleted.
+///
+/// Asked once per link and code span, so it must not be a hook: `try_use_context` is one, and a reply
+/// whose inlines change would then panic. The same goes for every context read in this file.
 pub(crate) fn capture_removed(path: &str) -> bool {
     let path = path.strip_prefix("file://").unwrap_or(path);
-    try_use_context::<RemovedCaptures>()
+    try_consume_context::<RemovedCaptures>()
         .is_some_and(|removed| removed.0.read().iter().any(|gone| gone == path))
 }
 
@@ -64,7 +67,7 @@ pub fn Markdown(doc: Document, references: Option<Vec<ReferenceView>>) -> Elemen
         .collect();
     // Read only by a document that may hold math: the others do not change with the setting.
     let math = doc.math_source.is_some()
-        && try_use_context::<RenderMath>().is_some_and(|render| (render.0)());
+        && try_consume_context::<RenderMath>().is_some_and(|render| (render.0)());
     let doc = if math {
         doc.with_math()
     } else {
@@ -234,7 +237,8 @@ fn inline(inline: &Inline, refs: &Refs) -> Element {
         Inline::Code { text } => {
             if capture_removed(text) {
                 removed_capture(text, text)
-            } else if try_use_context::<FileLinks>().is_some() && ot_app_core::looks_like_path(text)
+            } else if try_consume_context::<FileLinks>().is_some()
+                && ot_app_core::looks_like_path(text)
             {
                 let open = Intent::OpenFilePath { path: text.clone() };
                 rsx! {
@@ -289,7 +293,7 @@ fn inline(inline: &Inline, refs: &Refs) -> Element {
                         {inlines(content, refs)}
                     }
                 }
-            } else if try_use_context::<FileLinks>().is_some()
+            } else if try_consume_context::<FileLinks>().is_some()
                 && (url.starts_with('/') || ot_app_core::looks_like_path(url))
             {
                 // A path as a link: `[lib.rs](crates/x/src/lib.rs#L10)`.
@@ -387,6 +391,53 @@ mod tests {
             "{attributes:?}"
         );
         assert!(texts.contains(&"$E = mc^2$".to_owned()), "{texts:?}");
+    }
+
+    /// A reply as it streams: each step is the same message with more, or other, inlines.
+    #[component]
+    fn Reply(step: Signal<usize>) -> Element {
+        const STEPS: [&str; 5] = [
+            "Look at `a`",
+            "[site](https://example.com), then `crates/ui/src/lib.rs`",
+            "`a` and [lib](crates/ui/src/lib.rs) and $x$",
+            "[site](https://example.com) `b` [other](https://example.com)",
+            "plain",
+        ];
+        use_context_provider(|| super::FileLinks);
+        use_context_provider(|| super::RemovedCaptures(Signal::new(Vec::new())));
+        let on = use_memo(|| true);
+        use_context_provider(|| RenderMath(on));
+        rsx! { Markdown { doc: parse_for_view(STEPS[step()]) } }
+    }
+
+    #[test]
+    fn a_reply_whose_links_and_code_change_is_drawn_again() {
+        thread_local! {
+            static STEP: std::cell::Cell<Option<Signal<usize>>> = const { std::cell::Cell::new(None) };
+            static FAILED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        }
+        fn root() -> Element {
+            let step = use_signal(|| 0);
+            STEP.set(Some(step));
+            rsx! {
+                ErrorBoundary {
+                    handle_error: |_| {
+                        FAILED.set(true);
+                        rsx! {}
+                    },
+                    Reply { step }
+                }
+            }
+        }
+        let mut dom = VirtualDom::new(root);
+        dom.rebuild_in_place();
+        for next in [1, 2, 3, 4, 0, 2, 1] {
+            let mut step = STEP.get().expect("mounted");
+            dom.in_runtime(|| step.set(next));
+            dom.render_immediate(&mut dioxus::core::NoOpMutations);
+            dom.render_immediate(&mut dioxus::core::NoOpMutations);
+            assert!(!FAILED.get(), "step {next} panicked while drawing");
+        }
     }
 
     #[test]
