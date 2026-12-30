@@ -5,8 +5,8 @@
 use std::collections::{BTreeMap, HashSet};
 
 use ot_api::domain::{
-    UnixMillis, UsageAggregate, UsageBucket, UsageCursor, UsageEntry, UsageGroup, UsageTotals,
-    UsageWindow,
+    UnixMillis, UsageAggregate, UsageBilling, UsageBucket, UsageCursor, UsageEntry, UsageGroup,
+    UsageTotals, UsageWindow,
 };
 use sqlx::SqliteConnection;
 
@@ -14,6 +14,52 @@ use crate::{Store, StoreError};
 
 fn to_i64(value: u64) -> Result<i64, StoreError> {
     i64::try_from(value).map_err(StoreError::corrupt)
+}
+
+/// [`UsageBilling`] as its columns.
+#[derive(Default)]
+struct BillingColumns<'a> {
+    cache_write_5m: Option<i64>,
+    cache_write_1h: Option<i64>,
+    speed: Option<&'a str>,
+    service_tier: Option<&'a str>,
+    inference_geo: Option<&'a str>,
+}
+
+impl<'a> BillingColumns<'a> {
+    fn of(billing: &'a UsageBilling) -> Result<Self, StoreError> {
+        Ok(Self {
+            cache_write_5m: billing.cache_write_5m.map(to_i64).transpose()?,
+            cache_write_1h: billing.cache_write_1h.map(to_i64).transpose()?,
+            speed: billing.speed.as_deref(),
+            service_tier: billing.service_tier.as_deref(),
+            inference_geo: billing.inference_geo.as_deref(),
+        })
+    }
+}
+
+/// Save the billing details `entry` carries on its stored call, if that has no cost and none
+/// recorded yet. Returns how many rows changed.
+async fn save_billing(conn: &mut SqliteConnection, entry: &UsageEntry) -> Result<u64, StoreError> {
+    let Some(billing) = &entry.billing else {
+        return Ok(0);
+    };
+    let billing = BillingColumns::of(billing)?;
+    let done = sqlx::query!(
+        "UPDATE usage_entries SET cache_write_5m = ?3, cache_write_1h = ?4, speed = ?5,
+             service_tier = ?6, inference_geo = ?7, billing_recorded = 1
+         WHERE provider = ?1 AND message_id = ?2 AND cost_usd IS NULL AND billing_recorded = 0",
+        entry.provider,
+        entry.message_id,
+        billing.cache_write_5m,
+        billing.cache_write_1h,
+        billing.speed,
+        billing.service_tier,
+        billing.inference_geo,
+    )
+    .execute(&mut *conn)
+    .await?;
+    Ok(done.rows_affected())
 }
 
 async fn insert_entries(
@@ -32,10 +78,19 @@ async fn insert_entries(
             .cost_usd
             .filter(|cost| cost.is_finite() && *cost >= 0.0);
         let estimated = cost.is_some() && entry.cost_estimated;
+        let approximate = cost.is_some() && entry.cost_approximate;
+        let recorded = entry.billing.is_some();
+        let billing = match &entry.billing {
+            Some(billing) => BillingColumns::of(billing)?,
+            None => BillingColumns::default(),
+        };
         let done = sqlx::query!(
             "INSERT INTO usage_entries (provider, session_id, message_id, model, at, input,
-                 output, cache_read, cache_write, reasoning, cost_usd, cost_estimated)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+                 output, cache_read, cache_write, reasoning, cost_usd, cost_estimated,
+                 cost_approximate, billing_recorded, cache_write_5m, cache_write_1h, speed,
+                 service_tier, inference_geo)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
+                 ?18, ?19)
              ON CONFLICT (provider, message_id) DO NOTHING",
             entry.provider,
             entry.session_id,
@@ -49,6 +104,13 @@ async fn insert_entries(
             reasoning,
             cost,
             estimated,
+            approximate,
+            recorded,
+            billing.cache_write_5m,
+            billing.cache_write_1h,
+            billing.speed,
+            billing.service_tier,
+            billing.inference_geo,
         )
         .execute(&mut *conn)
         .await?;
@@ -148,15 +210,27 @@ impl Store {
     /// Every stored call with no cost, oldest first.
     pub async fn unpriced_usage_entries(&self) -> Result<Vec<UsageEntry>, StoreError> {
         let rows = sqlx::query!(
-            "SELECT provider, session_id, message_id, model, at, input, output, cache_read,
-                 cache_write, reasoning
-             FROM usage_entries WHERE cost_usd IS NULL ORDER BY at, id",
+            r#"SELECT provider, session_id, message_id, model, at, input, output, cache_read,
+                 cache_write, reasoning, billing_recorded AS "billing_recorded: bool",
+                 cache_write_5m, cache_write_1h, speed, service_tier, inference_geo
+             FROM usage_entries WHERE cost_usd IS NULL ORDER BY at, id"#,
         )
         .fetch_all(&self.pool)
         .await?;
         let count = |value: i64| u64::try_from(value).map_err(StoreError::corrupt);
         rows.into_iter()
             .map(|row| {
+                let billing = if row.billing_recorded {
+                    Some(UsageBilling {
+                        cache_write_5m: row.cache_write_5m.map(count).transpose()?,
+                        cache_write_1h: row.cache_write_1h.map(count).transpose()?,
+                        speed: row.speed,
+                        service_tier: row.service_tier,
+                        inference_geo: row.inference_geo,
+                    })
+                } else {
+                    None
+                };
                 Ok(UsageEntry {
                     provider: row.provider,
                     session_id: row.session_id,
@@ -170,14 +244,16 @@ impl Store {
                     reasoning: count(row.reasoning)?,
                     cost_usd: None,
                     cost_estimated: false,
+                    cost_approximate: false,
+                    billing,
                 })
             })
             .collect()
     }
 
-    /// Give stored calls the cost `entries` carry, matched on `(provider, message_id)`. Only a call
-    /// with no cost is changed, and only its cost; an entry that is not stored is skipped. Returns
-    /// how many were priced.
+    /// Give stored calls the cost `entries` carry, matched on `(provider, message_id)`, and the
+    /// billing details behind it where none were recorded. Only a call with no cost is changed, and
+    /// nothing else on it; an entry that is not stored is skipped. Returns how many were priced.
     pub async fn price_usage_entries(&self, entries: &[UsageEntry]) -> Result<u64, StoreError> {
         let mut tx = self.begin().await?;
         let mut priced = 0;
@@ -188,13 +264,15 @@ impl Store {
             else {
                 continue;
             };
+            save_billing(&mut tx, entry).await?;
             let done = sqlx::query!(
-                "UPDATE usage_entries SET cost_usd = ?3, cost_estimated = ?4
+                "UPDATE usage_entries SET cost_usd = ?3, cost_estimated = ?4, cost_approximate = ?5
                  WHERE provider = ?1 AND message_id = ?2 AND cost_usd IS NULL",
                 entry.provider,
                 entry.message_id,
                 cost,
                 entry.cost_estimated,
+                entry.cost_approximate,
             )
             .execute(&mut *tx)
             .await?;
@@ -202,6 +280,19 @@ impl Store {
         }
         tx.commit().await?;
         Ok(priced)
+    }
+
+    /// Save the billing details `entries` carry on stored calls that stay unpriced, matched on
+    /// `(provider, message_id)`. A call that has a cost, or details already, is left alone. Returns
+    /// how many were saved.
+    pub async fn save_usage_billing(&self, entries: &[UsageEntry]) -> Result<u64, StoreError> {
+        let mut tx = self.begin().await?;
+        let mut saved = 0;
+        for entry in entries {
+            saved += save_billing(&mut tx, entry).await?;
+        }
+        tx.commit().await?;
+        Ok(saved)
     }
 
     /// Every cursor for `provider`, keyed by path.
@@ -291,7 +382,8 @@ impl Store {
                       COALESCE(SUM(u.reasoning), 0) AS "reasoning!: i64",
                       TOTAL(u.cost_usd) AS "cost_usd!: f64",
                       COUNT(u.cost_usd) AS "priced!: i64",
-                      COALESCE(SUM(u.cost_estimated), 0) AS "estimated!: i64"
+                      COALESCE(SUM(u.cost_estimated), 0) AS "estimated!: i64",
+                      COALESCE(SUM(u.cost_approximate), 0) AS "approximate!: i64"
                FROM b CROSS JOIN usage_entries u
                WHERE u.at >= b.s AND u.at < b.e
                GROUP BY b.s, u.provider, u.model, u.session_id"#,
@@ -371,6 +463,7 @@ struct SliceRow {
     cost_usd: f64,
     priced: i64,
     estimated: i64,
+    approximate: i64,
 }
 
 /// Slices summed into one set's totals; sessions are distinct per provider.
@@ -385,6 +478,7 @@ struct Tally<'a> {
     cost_usd: f64,
     priced: u64,
     estimated: bool,
+    approximate: u64,
     sessions: HashSet<(&'a str, &'a str)>,
 }
 
@@ -400,6 +494,7 @@ impl<'a> Tally<'a> {
         self.cost_usd += row.cost_usd;
         self.priced += count(row.priced)?;
         self.estimated |= row.estimated > 0;
+        self.approximate += count(row.approximate)?;
         self.sessions.insert((&row.provider, &row.session_id));
         Ok(())
     }
@@ -416,6 +511,7 @@ impl<'a> Tally<'a> {
             // Only a priced call makes it a cost.
             cost_usd: (self.priced > 0).then_some(self.cost_usd),
             unpriced_calls: self.calls.saturating_sub(self.priced),
+            approximate_calls: self.approximate,
             has_estimated_cost: self.estimated,
         }
     }

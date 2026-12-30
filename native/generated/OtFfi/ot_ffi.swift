@@ -67819,6 +67819,7 @@ public struct UsageScreenView: Equatable, Hashable {
     public var breakdowns: [UsageBreakdownChoiceView]
     public var headline: String
     public var headlineNote: String?
+    public var approximateNote: String?
     public var sessionsLabel: String
     public var estimated: Bool
     public var estimateNote: String?
@@ -67844,7 +67845,7 @@ public struct UsageScreenView: Equatable, Hashable {
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(range: UsageRange, ranges: [UsageRangeChoiceView], provider: String?, metric: UsageMetric, metrics: [UsageMetricChoiceView], breakdown: UsageBreakdown, breakdowns: [UsageBreakdownChoiceView], headline: String, headlineNote: String?, sessionsLabel: String, estimated: Bool, estimateNote: String?, providers: [UsageProviderRowView], chartTitle: String, chart: TimeSeriesChart, chartNote: String?, costBar: ProportionBar?, chartTooltip: UsageChartTooltipView?, costTooltip: UsageCostTooltipView?, costLegend: [UsageCostLegendView], tiles: [UsageTileView], breakdownTitle: String, breakdownRows: [UsageBreakdownRowView], emptyMessage: String?, banner: String?, bannerTone: Tone, loading: Bool, canRefresh: Bool, refreshDisabledReason: String?, lastScannedAtMs: Int64?, stale: Bool) {
+    public init(range: UsageRange, ranges: [UsageRangeChoiceView], provider: String?, metric: UsageMetric, metrics: [UsageMetricChoiceView], breakdown: UsageBreakdown, breakdowns: [UsageBreakdownChoiceView], headline: String, headlineNote: String?, approximateNote: String?, sessionsLabel: String, estimated: Bool, estimateNote: String?, providers: [UsageProviderRowView], chartTitle: String, chart: TimeSeriesChart, chartNote: String?, costBar: ProportionBar?, chartTooltip: UsageChartTooltipView?, costTooltip: UsageCostTooltipView?, costLegend: [UsageCostLegendView], tiles: [UsageTileView], breakdownTitle: String, breakdownRows: [UsageBreakdownRowView], emptyMessage: String?, banner: String?, bannerTone: Tone, loading: Bool, canRefresh: Bool, refreshDisabledReason: String?, lastScannedAtMs: Int64?, stale: Bool) {
         self.range = range
         self.ranges = ranges
         self.provider = provider
@@ -67854,6 +67855,7 @@ public struct UsageScreenView: Equatable, Hashable {
         self.breakdowns = breakdowns
         self.headline = headline
         self.headlineNote = headlineNote
+        self.approximateNote = approximateNote
         self.sessionsLabel = sessionsLabel
         self.estimated = estimated
         self.estimateNote = estimateNote
@@ -67903,6 +67905,7 @@ public struct FfiConverterTypeUsageScreenView: FfiConverterRustBuffer {
                 breakdowns: FfiConverterSequenceTypeUsageBreakdownChoiceView.read(from: &buf), 
                 headline: FfiConverterString.read(from: &buf), 
                 headlineNote: FfiConverterOptionString.read(from: &buf), 
+                approximateNote: FfiConverterOptionString.read(from: &buf), 
                 sessionsLabel: FfiConverterString.read(from: &buf), 
                 estimated: FfiConverterBool.read(from: &buf), 
                 estimateNote: FfiConverterOptionString.read(from: &buf), 
@@ -67938,6 +67941,7 @@ public struct FfiConverterTypeUsageScreenView: FfiConverterRustBuffer {
         FfiConverterSequenceTypeUsageBreakdownChoiceView.write(value.breakdowns, into: &buf)
         FfiConverterString.write(value.headline, into: &buf)
         FfiConverterOptionString.write(value.headlineNote, into: &buf)
+        FfiConverterOptionString.write(value.approximateNote, into: &buf)
         FfiConverterString.write(value.sessionsLabel, into: &buf)
         FfiConverterBool.write(value.estimated, into: &buf)
         FfiConverterOptionString.write(value.estimateNote, into: &buf)

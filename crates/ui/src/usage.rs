@@ -248,6 +248,9 @@ fn UsageMain(view: UsageScreenView) -> Element {
                         if let Some(note) = &view.headline_note {
                             div { class: "caption warn", "{note}" }
                         }
+                        if let Some(note) = &view.approximate_note {
+                            div { class: "caption", "{note}" }
+                        }
                         if show_estimate() && let Some(note) = &view.estimate_note {
                             div { class: "caption", "{note}" }
                         }

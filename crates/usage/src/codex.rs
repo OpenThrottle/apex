@@ -10,10 +10,10 @@
 
 use std::path::{Path, PathBuf};
 
-use ot_store::domain::{SkillCallPath, SkillEvent, UsageEntry};
+use ot_store::domain::{SkillCallPath, SkillEvent, UsageBilling, UsageEntry};
 use serde_json::Value;
 
-use crate::pricing::{CallTokens, Pricing};
+use crate::pricing::{CallCounts, Pricing};
 use crate::reader::{FileContext, TranscriptReader, count, file_stem, parse_timestamp};
 use crate::skills::{
     Place, Remotes, branch, clean_remote, injected_skill, outcome_reports, skill_file_reads,
@@ -74,14 +74,19 @@ fn entry(
         .model
         .clone()
         .unwrap_or_else(|| "unknown".to_owned());
-    let tokens = CallTokens {
+    let counts = CallCounts {
         input,
         output,
         cache_read: cached,
-        cache_write_5m: cache_write,
-        cache_write_1h: 0,
+        cache_write,
     };
-    let cost_usd = Pricing::standard().estimate(CODEX, &model, &tokens);
+    // Codex names no write lifetime, speed, tier or geography: every write counts as the short one.
+    let billing = UsageBilling {
+        cache_write_5m: Some(cache_write),
+        cache_write_1h: Some(0),
+        ..UsageBilling::default()
+    };
+    let cost_usd = Pricing::standard().price_call(CODEX, &model, counts, &billing);
     Some(UsageEntry {
         provider: CODEX.to_owned(),
         message_id: format!("{session}:{running_total}"),
@@ -95,6 +100,8 @@ fn entry(
         reasoning: count(usage.get("reasoning_output_tokens")),
         cost_usd,
         cost_estimated: cost_usd.is_some(),
+        cost_approximate: false,
+        billing: Some(billing),
     })
 }
 

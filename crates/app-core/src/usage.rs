@@ -234,10 +234,14 @@ pub struct UsageScreenView {
     pub headline: String,
     /// "Excludes 3 unpriced calls: gpt-6-luna", when part of the cost has no price. A warning.
     pub headline_note: Option<String>,
+    /// "Includes 489 calls with an approximate cost", when part of the cost is approximate. Not a
+    /// warning, and it can show together with `headline_note`.
+    pub approximate_note: Option<String>,
     /// "12 sessions".
     pub sessions_label: String,
     /// Some cost was estimated from list prices rather than reported: draw the marker.
     pub estimated: bool,
+    /// What the marker means, and what an approximate cost is when the total has any.
     pub estimate_note: Option<String>,
     /// Every provider with usage in the range, whatever the filter. Highest cost first.
     pub providers: Vec<UsageProviderRowView>,
@@ -502,15 +506,14 @@ impl UsageScreen {
             .collect(),
             headline: totals.map_or_else(|| "—".to_owned(), |t| self.value_text(t)),
             headline_note: summary.and_then(|s| self.headline_note(s)),
+            approximate_note: totals.and_then(|t| self.approximate_note(t)),
             sessions_label: count_of(
                 totals.map_or(0, |t| clamp_u32(t.sessions)),
                 "session",
                 "sessions",
             ),
             estimated: totals.is_some_and(|t| t.has_estimated_cost),
-            estimate_note: totals
-                .is_some_and(|t| t.has_estimated_cost)
-                .then(|| "Estimated at list price".to_owned()),
+            estimate_note: totals.and_then(estimate_note),
             providers: summary.map_or_else(Vec::new, |s| self.provider_rows(s)),
             chart_title: format!(
                 "{} per {unit_word}",
@@ -563,6 +566,16 @@ impl UsageScreen {
         } else {
             calls
         })
+    }
+
+    fn approximate_note(&self, totals: &UsageTotals) -> Option<String> {
+        if self.metric != UsageMetric::Cost || totals.approximate_calls == 0 {
+            return None;
+        }
+        Some(format!(
+            "Includes {} with an approximate cost",
+            count_of(clamp_u32(totals.approximate_calls), "call", "calls")
+        ))
     }
 
     fn provider_rows(&self, summary: &UsageSummary) -> Vec<UsageProviderRowView> {
@@ -829,6 +842,21 @@ fn row(id: &str, label: &str, totals: &UsageTotals) -> UsageBreakdownRowView {
         cache: compact_tokens(totals.cache_read.saturating_add(totals.cache_write)),
         cost: cost_text(totals),
         sessions: count_of(clamp_u32(totals.sessions), "session", "sessions"),
+    }
+}
+
+/// What the "est." marker means.
+fn estimate_note(totals: &UsageTotals) -> Option<String> {
+    let note = "Estimated at list price";
+    if !totals.has_estimated_cost {
+        None
+    } else if totals.approximate_calls == 0 {
+        Some(note.to_owned())
+    } else {
+        Some(format!(
+            "{note}. An approximate cost is for a call whose transcript is gone, so its price \
+             assumes standard speed and tier."
+        ))
     }
 }
 
@@ -1273,6 +1301,42 @@ mod tests {
         loaded(&mut screen, summary(Some("claude")));
         let view = screen.view();
         assert_eq!((view.headline_note, view.chart_note), (None, None));
+    }
+
+    #[test]
+    fn an_approximate_cost_is_noted_with_its_call_count() {
+        let mut screen = online();
+        screen.update(Event::Opened);
+        assert_eq!(screen.view().approximate_note, None, "nothing loaded");
+        for (calls, note) in [
+            (0, None),
+            (1, Some("Includes 1 call with an approximate cost")),
+            (489, Some("Includes 489 calls with an approximate cost")),
+        ] {
+            let mut some = summary(None);
+            some.totals.approximate_calls = calls;
+            loaded(&mut screen, some);
+            let view = screen.view();
+            assert_eq!(view.approximate_note.as_deref(), note);
+            // The unpriced warnings are the same with it and without.
+            assert_eq!(
+                view.headline_note.as_deref(),
+                Some("Excludes 3 unpriced calls")
+            );
+            assert!(view.chart_note.is_some_and(|n| n.starts_with("Incomplete")));
+            let estimate = view.estimate_note.unwrap_or_default();
+            assert!(estimate.starts_with("Estimated at list price"));
+            assert_eq!(estimate.contains("transcript is gone"), calls > 0);
+
+            screen.update(Event::SetMetric(UsageMetric::Tokens));
+            assert_eq!(screen.view().approximate_note, None);
+            screen.update(Event::SetMetric(UsageMetric::Cost));
+        }
+
+        // The filtered provider's own totals have none.
+        screen.update(Event::SetProvider(Some("claude".to_owned())));
+        loaded(&mut screen, summary(Some("claude")));
+        assert_eq!(screen.view().approximate_note, None);
     }
 
     #[test]

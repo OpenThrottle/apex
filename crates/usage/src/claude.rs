@@ -5,10 +5,10 @@
 
 use std::path::{Path, PathBuf};
 
-use ot_store::domain::{SkillCallPath, SkillEvent, SkillOutcome, UsageEntry};
+use ot_store::domain::{SkillCallPath, SkillEvent, SkillOutcome, UsageBilling, UsageEntry};
 use serde_json::Value;
 
-use crate::pricing::{CallTokens, Pricing};
+use crate::pricing::{CallCounts, Pricing};
 use crate::reader::{FileContext, TranscriptReader, count, file_stem, parse_timestamp};
 use crate::skills::{Place, Remotes, branch, is_skill_name, outcome_reports};
 
@@ -17,14 +17,6 @@ pub const CLAUDE: &str = "claude";
 
 /// The model Claude Code writes on lines it made up itself (an error notice), which cost nothing.
 const SYNTHETIC_MODEL: &str = "<synthetic>";
-
-/// The usage modes [`Pricing`] models; any other `speed` or `service_tier` is unpriced.
-const STANDARD: &str = "standard";
-/// `inference_geo` values billed at the global price.
-const STANDARD_GEOGRAPHIES: [&str; 2] = ["global", "not_available"];
-/// US-only inference is billed at 1.1× every token kind.
-const US_GEOGRAPHY: &str = "us";
-const US_GEOGRAPHY_MULTIPLIER: f64 = 1.1;
 
 /// The text Claude Code puts first in a skill's expanded instructions.
 const SKILL_BASE: &str = "Base directory for this skill:";
@@ -57,50 +49,32 @@ impl ClaudeReader {
     }
 }
 
-/// `field` is absent, null or `standard`.
-fn is_standard(value: Option<&Value>) -> bool {
-    value.is_none_or(|value| value.is_null() || value.as_str() == Some(STANDARD))
-}
-
-/// The price multiplier for `inference_geo`, or `None` for one the table does not model.
-fn geography(value: Option<&Value>) -> Option<f64> {
-    match value.and_then(Value::as_str) {
-        None => Some(1.0),
-        Some(US_GEOGRAPHY) => Some(US_GEOGRAPHY_MULTIPLIER),
-        Some(geo) if STANDARD_GEOGRAPHIES.contains(&geo) => Some(1.0),
-        Some(_) => None,
+/// A field as the transcript wrote it, or `None` when it is absent or null. A value that is not a
+/// string keeps its JSON form, so an unknown speed is never taken for none.
+fn as_written(value: Option<&Value>) -> Option<String> {
+    match value? {
+        Value::Null => None,
+        Value::String(text) => Some(text.clone()),
+        other => Some(other.to_string()),
     }
 }
 
-/// The list-price estimate for one call's raw usage, or `None` when it cannot be priced exactly:
-/// an unknown model, a non-standard speed or tier, an unknown geography, or cache writes without
-/// their 5-minute / 1-hour split.
-fn estimate(model: &str, usage: &Value, tokens: (u64, u64, u64, u64)) -> Option<f64> {
-    let (input, output, cache_read, cache_write) = tokens;
-    if !is_standard(usage.get("speed")) || !is_standard(usage.get("service_tier")) {
-        return None;
+/// The billing details in one call's `message.usage`.
+fn billing(usage: &Value) -> UsageBilling {
+    let split = usage
+        .get("cache_creation")
+        .filter(|split| split.is_object());
+    let writes = |name: &str| split.map(|split| count(split.get(name)));
+    UsageBilling {
+        cache_write_5m: writes("ephemeral_5m_input_tokens"),
+        cache_write_1h: writes("ephemeral_1h_input_tokens"),
+        speed: as_written(usage.get("speed")),
+        service_tier: as_written(usage.get("service_tier")),
+        inference_geo: usage
+            .get("inference_geo")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
     }
-    let multiplier = geography(usage.get("inference_geo"))?;
-    let (five_minute, one_hour) = match usage.get("cache_creation") {
-        Some(split) if split.is_object() => (
-            count(split.get("ephemeral_5m_input_tokens")),
-            count(split.get("ephemeral_1h_input_tokens")),
-        ),
-        _ if cache_write == 0 => (0, 0),
-        _ => return None,
-    };
-    if five_minute.saturating_add(one_hour) != cache_write {
-        return None;
-    }
-    let tokens = CallTokens {
-        input,
-        output,
-        cache_read,
-        cache_write_5m: five_minute,
-        cache_write_1h: one_hour,
-    };
-    let usd = Pricing::standard().estimate(CLAUDE, model, &tokens)?;
-    Some(usd * multiplier)
 }
 
 impl TranscriptReader for ClaudeReader {
@@ -164,12 +138,19 @@ impl TranscriptReader for ClaudeReader {
                 .get("output_tokens_details")
                 .and_then(|details| details.get("thinking_tokens")),
         );
+        let billing = billing(usage);
         // A cost the CLI reported wins over the estimate.
         let reported = line.get("costUSD").and_then(Value::as_f64);
         let (cost_usd, cost_estimated) = match reported {
             Some(cost) => (Some(cost), false),
             None => {
-                let cost = estimate(model, usage, (input, output, cache_read, cache_write));
+                let counts = CallCounts {
+                    input,
+                    output,
+                    cache_read,
+                    cache_write,
+                };
+                let cost = Pricing::standard().price_call(CLAUDE, model, counts, &billing);
                 (cost, cost.is_some())
             }
         };
@@ -186,6 +167,8 @@ impl TranscriptReader for ClaudeReader {
             reasoning,
             cost_usd,
             cost_estimated,
+            cost_approximate: false,
+            billing: Some(billing),
         }]
     }
 
@@ -380,6 +363,16 @@ mod tests {
             (1000, 500, 10000, 2000)
         );
         assert_eq!(entry.reasoning, 40);
+        assert_eq!(
+            entry.billing,
+            Some(UsageBilling {
+                cache_write_5m: Some(0),
+                cache_write_1h: Some(2000),
+                speed: Some("standard".to_owned()),
+                service_tier: Some("standard".to_owned()),
+                inference_geo: Some("global".to_owned()),
+            })
+        );
         assert!(entry.cost_estimated);
         // $4/M in, $20/M out, $0.20/M cache read, $8/M 1h write.
         let expected = (1000.0 * 4.0 + 500.0 * 20.0 + 10000.0 * 0.2 + 2000.0 * 8.0) / 1e6;
@@ -417,9 +410,24 @@ mod tests {
         assert_eq!(fast[0].cost_usd, None);
         let no_split = read(&assistant(
             "claude-opus-5-5",
-            &json!({ "input_tokens": 5, "cache_creation_input_tokens": 9 }),
+            &json!({
+                "input_tokens": 5, "cache_creation_input_tokens": 9, "service_tier": "standard",
+            }),
         ));
         assert_eq!(no_split[0].cost_usd, None);
+        // The rest is recorded, the split left out.
+        assert_eq!(
+            no_split[0].billing,
+            Some(UsageBilling {
+                service_tier: Some("standard".to_owned()),
+                ..UsageBilling::default()
+            })
+        );
+        let odd = read(&assistant(
+            "claude-opus-5-5",
+            &json!({ "input_tokens": 5, "speed": 2 }),
+        ));
+        assert_eq!(odd[0].cost_usd, None, "a speed that is not text is unknown");
     }
 
     #[test]

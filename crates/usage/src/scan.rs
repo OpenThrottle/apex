@@ -14,22 +14,34 @@
 //!
 //! then, when the shipped price table is not the one the stored calls were checked against:
 //!   the stored calls with no cost whose model now has a price ──▶ none: done
-//!   read again, from 0, each transcript modified since the oldest of them, until all are found
-//!   set only their cost (Store::price_usage_entries); no cursor, skill event or other call moves
-//!   remember the table (Store::set_usage_pricing_fingerprint) once every file was read
+//!   with billing details recorded ──▶ priced from the row alone, or left unpriced
+//!   without ──▶ read again, from 0, each transcript modified since the oldest of them, until all
+//!     are priced: set the cost and the details (Store::price_usage_entries)
+//!     found but not priceable (fast mode) in every one ──▶ save the details, no cost
+//!       (Store::save_usage_billing)
+//!     found only with other token counts ──▶ left unpriced
+//!     in no transcript, all of them read ──▶ estimated from the row's token counts and marked
+//!       approximate (Pricing::approximate_call); the assumed details are not saved
+//!     in no transcript, but one could not be read ──▶ left unpriced for the next scan
+//!   no cursor, skill event or other call moves
+//!   remember the table (Store::set_usage_pricing_fingerprint) once every file was read; stopped
+//!     early or with one unreadable, the next scan runs the pass again. A deleted file is not
+//!     unreadable: it is one of those that are gone
 //! ```
 //!
 //! The second pass exists because a call is priced when its line is read, and a cursor never goes
-//! back: without it, a model's calls from before its price was added would stay unpriced. It reads
-//! the transcript, not the stored row, because the row lacks what a price needs (the 5-minute and
-//! 1-hour cache writes apart, the speed, the tier).
+//! back: without it, a model's calls from before its price was added would stay unpriced. A row
+//! keeps what a price needs besides its tokens (the 5-minute and 1-hour cache writes apart, the
+//! speed, the tier, the geography), so the pass does not need the transcript, which its CLI may
+//! have deleted. Only a row from before those were stored is looked for in one, and gets them then,
+//! or an approximate cost when its transcript is gone.
 //!
 //! Safe to re-run at any point: the cursor moves with its entries, and the store ignores a call it
 //! already has.
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
-use std::io::{BufRead, BufReader, Seek, SeekFrom};
+use std::io::{BufRead, BufReader, ErrorKind, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::UNIX_EPOCH;
@@ -41,7 +53,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::claude::ClaudeReader;
 use crate::codex::CodexReader;
-use crate::pricing::Pricing;
+use crate::pricing::{CallCounts, Pricing};
 use crate::reader::{FileContext, TranscriptReader};
 
 /// The job kind.
@@ -83,8 +95,11 @@ pub struct ScanReport {
     pub skill_outcomes_added: u64,
     /// Files read again to price calls stored without a cost.
     pub files_reread: u64,
-    /// Stored calls that had no cost and now have one.
+    /// Stored calls that had no cost and now have one, the approximated ones included.
     pub entries_priced: u64,
+    /// Those of [`Self::entries_priced`] estimated from their token counts alone, their transcript
+    /// being gone.
+    pub entries_approximated: u64,
 }
 
 /// One file's new usage and where its cursor moves to.
@@ -120,30 +135,68 @@ fn mtime_of(meta: &std::fs::Metadata) -> i64 {
         })
 }
 
-/// Every `*.jsonl` under `roots`, sorted, stat'd as it is found. Symlinks are not followed, and a
-/// missing or unreadable folder or file is skipped.
+/// What a walk found, and what it could not look at.
+#[derive(Debug, Default)]
+struct Walk {
+    /// Sorted by path.
+    files: Vec<Found>,
+    /// The folders and files that exist but could not be read: transcripts may be missing from
+    /// `files` because of them.
+    unreadable: Vec<(PathBuf, std::io::Error)>,
+}
+
+impl Walk {
+    /// Note why `path` could not be read, unless it is simply not there.
+    fn skip(&mut self, path: &Path, source: std::io::Error) {
+        if source.kind() != ErrorKind::NotFound {
+            self.unreadable.push((path.to_owned(), source));
+        }
+    }
+}
+
+/// Every `*.jsonl` under `roots`, stat'd as it is found. Symlinks are not followed, and a missing or
+/// unreadable folder or file is skipped, the unreadable ones noted.
 ///
 /// Folders are always walked: appending to a transcript does not change its folder's mtime, so
 /// an unchanged folder can still hold a changed file.
-fn transcripts(roots: &[PathBuf]) -> Vec<Found> {
-    let mut found = Vec::new();
+fn transcripts(roots: &[PathBuf]) -> Walk {
+    let mut walk = Walk::default();
     let mut pending: Vec<PathBuf> = roots.to_vec();
     while let Some(dir) = pending.pop() {
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let Ok(kind) = entry.file_type() else {
+        let entries = match std::fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(source) => {
+                walk.skip(&dir, source);
                 continue;
+            }
+        };
+        for entry in entries {
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(source) => {
+                    walk.skip(&dir, source);
+                    continue;
+                }
             };
             let path = entry.path();
+            let kind = match entry.file_type() {
+                Ok(kind) => kind,
+                Err(source) => {
+                    walk.skip(&path, source);
+                    continue;
+                }
+            };
             if kind.is_dir() {
                 pending.push(path);
             } else if kind.is_file() && path.extension().is_some_and(|ext| ext == EXTENSION) {
-                let Ok(meta) = entry.metadata() else {
-                    continue;
+                let meta = match entry.metadata() {
+                    Ok(meta) => meta,
+                    Err(source) => {
+                        walk.skip(&path, source);
+                        continue;
+                    }
                 };
-                found.push(Found {
+                walk.files.push(Found {
                     path,
                     size: meta.len(),
                     mtime: mtime_of(&meta),
@@ -151,8 +204,8 @@ fn transcripts(roots: &[PathBuf]) -> Vec<Found> {
             }
         }
     }
-    found.sort_by(|a, b| a.path.cmp(&b.path));
-    found
+    walk.files.sort_by(|a, b| a.path.cmp(&b.path));
+    walk
 }
 
 /// Give `each` every complete JSON line of `path` from `offset`, and return the offset after the
@@ -179,8 +232,116 @@ fn read_lines(
     }
 }
 
-/// The stored calls still to price, by message id.
-type Unpriced = HashMap<String, UsageEntry>;
+/// What the transcripts say about a stored call without billing details. A call in none of them has
+/// no `Reread`. Ordered: a call can be on several lines and in several files, and the highest wins.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Reread {
+    /// Only with other token counts, so its cost would not be the stored tokens' cost.
+    OtherTokens,
+    /// With the stored tokens, but billed in a way the price table does not model.
+    Unpriceable,
+    /// With the stored tokens and a cost.
+    Priced,
+}
+
+/// The stored calls of one provider being looked for in its transcripts, by message id.
+#[derive(Debug, Default)]
+struct Search {
+    /// Not priced yet.
+    wanted: HashMap<String, UsageEntry>,
+    /// The best reading so far of each call found.
+    found: HashMap<String, (Reread, UsageEntry)>,
+}
+
+impl Search {
+    /// Note one call read from a transcript, if it is wanted.
+    fn note(&mut self, entry: UsageEntry) {
+        let Some(stored) = self.wanted.get(&entry.message_id) else {
+            return;
+        };
+        let reread = if !same_tokens(stored, &entry) {
+            Reread::OtherTokens
+        } else if entry.cost_usd.is_none() {
+            Reread::Unpriceable
+        } else {
+            Reread::Priced
+        };
+        if self
+            .found
+            .get(&entry.message_id)
+            .is_none_or(|(best, _)| reread > *best)
+        {
+            self.found.insert(entry.message_id.clone(), (reread, entry));
+        }
+    }
+
+    /// Move the calls whose best reading is `reread` out of the search.
+    fn take(&mut self, reread: Reread) -> Vec<UsageEntry> {
+        let taken: Vec<UsageEntry> = self
+            .found
+            .extract_if(|_, (best, _)| *best == reread)
+            .map(|(_, (_, entry))| entry)
+            .collect();
+        for entry in &taken {
+            self.wanted.remove(&entry.message_id);
+        }
+        taken
+    }
+
+    /// The calls no transcript had, in any reading.
+    fn into_missing(self) -> impl Iterator<Item = UsageEntry> {
+        let found = self.found;
+        self.wanted
+            .into_values()
+            .filter(move |entry| !found.contains_key(&entry.message_id))
+    }
+}
+
+/// How looking for one provider's calls ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Reprice {
+    /// Every candidate transcript was read, and every call dealt with.
+    Done,
+    /// A transcript exists but could not be read, so the calls not found may be in it.
+    Unreadable,
+    /// The scan was stopped first.
+    Stopped,
+}
+
+/// A stored call's tokens, as they are priced.
+const fn counts(entry: &UsageEntry) -> CallCounts {
+    CallCounts {
+        input: entry.input,
+        output: entry.output,
+        cache_read: entry.cache_read,
+        cache_write: entry.cache_write,
+    }
+}
+
+/// A stored call priced from its token counts alone, or `None` when its model has no price. The
+/// entry gets no billing details: they are assumed, not recorded.
+fn approximate_stored(mut entry: UsageEntry) -> Option<UsageEntry> {
+    let cost =
+        Pricing::standard().approximate_call(&entry.provider, &entry.model, counts(&entry))?;
+    entry.cost_usd = Some(cost);
+    entry.cost_estimated = true;
+    entry.cost_approximate = true;
+    Some(entry)
+}
+
+/// A stored call priced from its recorded billing details, or `None` when it has none or they
+/// cannot be priced.
+fn price_stored(mut entry: UsageEntry) -> Option<UsageEntry> {
+    let cost = Pricing::standard().price_call(
+        &entry.provider,
+        &entry.model,
+        counts(&entry),
+        entry.billing.as_ref()?,
+    )?;
+    entry.cost_usd = Some(cost);
+    entry.cost_estimated = true;
+    Some(entry)
+}
 
 /// Whether two readings of one call counted the same tokens. A streamed call can be written more
 /// than once with a growing count, and its cost must be the cost of the tokens that were stored.
@@ -189,27 +350,19 @@ fn same_tokens(a: &UsageEntry, b: &UsageEntry) -> bool {
         == (b.input, b.output, b.cache_read, b.cache_write)
 }
 
-/// Read all of `path` for the calls in `wanted`, moving each one found with a price out of it.
+/// Read all of `path` for the calls `search` wants. What was read before an error is kept.
 fn reread_file(
     reader: &dyn TranscriptReader,
     path: &Path,
-    wanted: &mut Unpriced,
-) -> Result<Vec<UsageEntry>, std::io::Error> {
+    search: &mut Search,
+) -> Result<(), std::io::Error> {
     let mut context = reader.start(path);
-    let mut priced = Vec::new();
     read_lines(path, 0, |value| {
         for entry in reader.read_line(&mut context, value) {
-            if entry.cost_usd.is_some()
-                && wanted
-                    .get(&entry.message_id)
-                    .is_some_and(|stored| same_tokens(stored, &entry))
-            {
-                wanted.remove(&entry.message_id);
-                priced.push(entry);
-            }
+            search.note(entry);
         }
     })?;
-    Ok(priced)
+    Ok(())
 }
 
 /// Read `path` from where `cursor` left it, or `None` when it has not changed. The walk already
@@ -297,9 +450,9 @@ impl UsageScanner {
             let cursors: BTreeMap<String, UsageCursor> =
                 self.store.usage_cursors(reader.provider()).await?;
             let roots = reader.roots().to_vec();
-            let files = tokio::task::spawn_blocking(move || transcripts(&roots)).await?;
-            for found in files {
-                if cancel.is_cancelled() || self.stop.is_cancelled() {
+            let walk = tokio::task::spawn_blocking(move || transcripts(&roots)).await?;
+            for found in walk.files {
+                if self.stopped(cancel) {
                     return Ok(report);
                 }
                 let cursor = cursors.get(&found.path.display().to_string()).cloned();
@@ -336,8 +489,8 @@ impl UsageScanner {
     }
 
     /// Price the stored calls the shipped table can price now and could not when they were read.
-    /// Does nothing when they were already checked against this table. Stopped early, it keeps
-    /// what it priced and the next scan starts it again.
+    /// Does nothing when they were already checked against this table. Stopped early, or with a
+    /// transcript it could not read, it keeps what it priced and the next scan starts it again.
     async fn reprice(
         &self,
         cancel: &CancellationToken,
@@ -347,58 +500,133 @@ impl UsageScanner {
         if self.store.usage_pricing_fingerprint().await?.as_deref() == Some(&fingerprint) {
             return Ok(());
         }
-        let mut unpriced: BTreeMap<String, Unpriced> = BTreeMap::new();
+        let mut recorded = Vec::new();
+        let mut searches: BTreeMap<String, Search> = BTreeMap::new();
         for entry in self.store.unpriced_usage_entries().await? {
             if Pricing::standard()
                 .lookup(&entry.provider, &entry.model)
-                .is_some()
+                .is_none()
             {
-                unpriced
+                continue;
+            }
+            if entry.billing.is_some() {
+                recorded.extend(price_stored(entry));
+            } else {
+                searches
                     .entry(entry.provider.clone())
                     .or_default()
+                    .wanted
                     .insert(entry.message_id.clone(), entry);
             }
         }
+        for chunk in recorded.chunks(INSERT_CHUNK) {
+            if self.stopped(cancel) {
+                return Ok(());
+            }
+            report.entries_priced += self.store.price_usage_entries(chunk).await?;
+        }
+        let mut all_read = true;
         for reader in self.readers.iter() {
-            let Some(mut wanted) = unpriced.remove(reader.provider()) else {
+            let Some(search) = searches.remove(reader.provider()) else {
                 continue;
             };
-            let oldest = wanted.values().map(|entry| entry.at.0).min().unwrap_or(0);
-            let roots = reader.roots().to_vec();
-            let files = tokio::task::spawn_blocking(move || transcripts(&roots)).await?;
-            // A file last written before the oldest call cannot hold any of them. Zero is a
-            // platform with no modification times.
-            for found in files
-                .into_iter()
-                .filter(|found| found.mtime == 0 || found.mtime >= oldest)
-            {
-                if wanted.is_empty() {
-                    break;
-                }
-                if cancel.is_cancelled() || self.stop.is_cancelled() {
-                    return Ok(());
-                }
-                let reader = Arc::clone(reader);
-                let (left, read) = tokio::task::spawn_blocking(move || {
-                    let read = reread_file(reader.as_ref(), &found.path, &mut wanted);
-                    if let Err(source) = &read {
-                        tracing::debug!(path = %found.path.display(), %source, "skipped a transcript");
-                    }
-                    (wanted, read)
-                })
-                .await?;
-                wanted = left;
-                let Ok(priced) = read else { continue };
-                report.files_reread += 1;
-                for chunk in priced.chunks(INSERT_CHUNK) {
-                    report.entries_priced += self.store.price_usage_entries(chunk).await?;
-                }
+            match self.reread(reader, search, cancel, report).await? {
+                Reprice::Done => {}
+                Reprice::Unreadable => all_read = false,
+                Reprice::Stopped => return Ok(()),
             }
+        }
+        if !all_read {
+            return Ok(());
         }
         self.store
             .set_usage_pricing_fingerprint(&fingerprint, UnixMillis::now())
             .await?;
         Ok(())
+    }
+
+    /// Look for `search`'s calls in `reader`'s transcripts, store what they say about them, and
+    /// approximate the calls in none of them once all were read.
+    async fn reread(
+        &self,
+        reader: &Arc<dyn TranscriptReader>,
+        mut search: Search,
+        cancel: &CancellationToken,
+        report: &mut ScanReport,
+    ) -> Result<Reprice, UsageError> {
+        let oldest = search.wanted.values().map(|entry| entry.at.0).min();
+        let oldest = oldest.unwrap_or(0);
+        let roots = reader.roots().to_vec();
+        let walk = tokio::task::spawn_blocking(move || transcripts(&roots)).await?;
+        for (path, source) in &walk.unreadable {
+            tracing::warn!(path = %path.display(), %source, "could not look for transcripts to price calls from");
+        }
+        let mut all_read = walk.unreadable.is_empty();
+        // A file last written before the oldest call cannot hold any of them. Zero is a platform
+        // with no modification times.
+        for found in walk
+            .files
+            .into_iter()
+            .filter(|found| found.mtime == 0 || found.mtime >= oldest)
+        {
+            if search.wanted.is_empty() {
+                break;
+            }
+            if self.stopped(cancel) {
+                return Ok(Reprice::Stopped);
+            }
+            let reader = Arc::clone(reader);
+            let path = found.path.clone();
+            let (left, read) = tokio::task::spawn_blocking(move || {
+                let read = reread_file(reader.as_ref(), &path, &mut search);
+                (search, read)
+            })
+            .await?;
+            search = left;
+            match read {
+                Ok(()) => report.files_reread += 1,
+                // Deleted since the walk: gone like any other.
+                Err(source) if source.kind() == ErrorKind::NotFound => {
+                    tracing::debug!(path = %found.path.display(), "a transcript is gone");
+                }
+                Err(source) => {
+                    all_read = false;
+                    tracing::warn!(path = %found.path.display(), %source, "could not read a transcript to price calls from");
+                }
+            }
+            for chunk in search.take(Reread::Priced).chunks(INSERT_CHUNK) {
+                report.entries_priced += self.store.price_usage_entries(chunk).await?;
+            }
+        }
+        // Only now: once a call has details no transcript is read for it again, and until the last
+        // file one could still hold a reading with a price.
+        for chunk in search.take(Reread::Unpriceable).chunks(INSERT_CHUNK) {
+            if self.stopped(cancel) {
+                return Ok(Reprice::Stopped);
+            }
+            self.store.save_usage_billing(chunk).await?;
+        }
+        if !all_read {
+            return Ok(Reprice::Unreadable);
+        }
+        let missing: Vec<UsageEntry> = search
+            .into_missing()
+            .filter_map(approximate_stored)
+            .collect();
+        for chunk in missing.chunks(INSERT_CHUNK) {
+            if self.stopped(cancel) {
+                return Ok(Reprice::Stopped);
+            }
+            let approximated = self.store.price_usage_entries(chunk).await?;
+            report.entries_priced += approximated;
+            report.entries_approximated += approximated;
+        }
+        Ok(Reprice::Done)
+    }
+
+    /// Whether the scan should stop, for this job or for the daemon.
+    fn stopped(&self, cancel: &CancellationToken) -> bool {
+        cancel.is_cancelled() || self.stop.is_cancelled()
     }
 
     /// Store one file's entries in chunks, the cursor moving with the last. A crash between
@@ -429,6 +657,7 @@ impl UsageScanner {
                     skill_outcomes = report.skill_outcomes_added,
                     reread = report.files_reread,
                     priced = report.entries_priced,
+                    approximated = report.entries_approximated,
                     "usage scan finished"
                 );
                 Ok(())

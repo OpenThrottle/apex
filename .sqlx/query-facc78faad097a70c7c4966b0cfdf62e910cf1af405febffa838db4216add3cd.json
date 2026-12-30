@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "WITH b AS (\n                   SELECT CAST(json_extract(value, '$[0]') AS INTEGER) AS s,\n                          CAST(json_extract(value, '$[1]') AS INTEGER) AS e\n                   FROM json_each(?1)\n               )\n               SELECT b.s AS \"start!: i64\", u.provider AS \"provider!: String\",\n                      u.model AS \"model!: String\", u.session_id AS \"session_id!: String\",\n                      COUNT(*) AS \"calls!: i64\",\n                      COALESCE(SUM(u.input), 0) AS \"input!: i64\", COALESCE(SUM(u.output), 0) AS \"output!: i64\",\n                      COALESCE(SUM(u.cache_read), 0) AS \"cache_read!: i64\",\n                      COALESCE(SUM(u.cache_write), 0) AS \"cache_write!: i64\",\n                      COALESCE(SUM(u.reasoning), 0) AS \"reasoning!: i64\",\n                      TOTAL(u.cost_usd) AS \"cost_usd!: f64\",\n                      COUNT(u.cost_usd) AS \"priced!: i64\",\n                      COALESCE(SUM(u.cost_estimated), 0) AS \"estimated!: i64\"\n               FROM b CROSS JOIN usage_entries u\n               WHERE u.at >= b.s AND u.at < b.e\n               GROUP BY b.s, u.provider, u.model, u.session_id",
+  "query": "WITH b AS (\n                   SELECT CAST(json_extract(value, '$[0]') AS INTEGER) AS s,\n                          CAST(json_extract(value, '$[1]') AS INTEGER) AS e\n                   FROM json_each(?1)\n               )\n               SELECT b.s AS \"start!: i64\", u.provider AS \"provider!: String\",\n                      u.model AS \"model!: String\", u.session_id AS \"session_id!: String\",\n                      COUNT(*) AS \"calls!: i64\",\n                      COALESCE(SUM(u.input), 0) AS \"input!: i64\", COALESCE(SUM(u.output), 0) AS \"output!: i64\",\n                      COALESCE(SUM(u.cache_read), 0) AS \"cache_read!: i64\",\n                      COALESCE(SUM(u.cache_write), 0) AS \"cache_write!: i64\",\n                      COALESCE(SUM(u.reasoning), 0) AS \"reasoning!: i64\",\n                      TOTAL(u.cost_usd) AS \"cost_usd!: f64\",\n                      COUNT(u.cost_usd) AS \"priced!: i64\",\n                      COALESCE(SUM(u.cost_estimated), 0) AS \"estimated!: i64\",\n                      COALESCE(SUM(u.cost_approximate), 0) AS \"approximate!: i64\"\n               FROM b CROSS JOIN usage_entries u\n               WHERE u.at >= b.s AND u.at < b.e\n               GROUP BY b.s, u.provider, u.model, u.session_id",
   "describe": {
     "columns": [
       {
@@ -95,6 +95,12 @@
         "ordinal": 12,
         "type_info": "Null",
         "origin": "Expression"
+      },
+      {
+        "name": "approximate!: i64",
+        "ordinal": 13,
+        "type_info": "Null",
+        "origin": "Expression"
       }
     ],
     "parameters": {
@@ -113,8 +119,9 @@
       null,
       null,
       null,
+      null,
       null
     ]
   },
-  "hash": "071a657ecf9b0f3c80f6fc184acb9559987a6625f6674e4a54c3282f024c1859"
+  "hash": "facc78faad097a70c7c4966b0cfdf62e910cf1af405febffa838db4216add3cd"
 }

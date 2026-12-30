@@ -19,7 +19,8 @@ pub struct UsageSummary {
     pub end: UnixMillis,
     pub bucket_unit: UsageBucketUnit,
     /// Everything in the window (for the filtered provider). Its `cost_usd` is `None` when
-    /// nothing was priced; `unpriced_calls` and `has_estimated_cost` qualify it.
+    /// nothing was priced; `unpriced_calls`, `approximate_calls` and `has_estimated_cost`
+    /// qualify it.
     pub totals: UsageTotals,
     /// What cache reads saved over uncached input at list price, over the priced models.
     pub cache_savings_usd: Option<f64>,

@@ -357,8 +357,8 @@ pub use thread_find::{
 };
 pub use time::UnixMillis;
 pub use usage::{
-    DAY_MILLIS, HOUR_MILLIS, UsageAggregate, UsageBucket, UsageBucketUnit, UsageCursor, UsageEntry,
-    UsageGroup, UsageRange, UsageTotals, UsageWindow,
+    DAY_MILLIS, HOUR_MILLIS, UsageAggregate, UsageBilling, UsageBucket, UsageBucketUnit,
+    UsageCursor, UsageEntry, UsageGroup, UsageRange, UsageTotals, UsageWindow,
 };
 pub use visual::{
     VISUAL_HTML_MAX_BYTES, VISUAL_RECORD_PREFIX, VISUAL_TITLE_MAX, VISUAL_TOOL, Visual,

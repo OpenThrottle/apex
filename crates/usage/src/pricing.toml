@@ -5,7 +5,8 @@
 #   read 2026-10-29 and carried over from v1's anthropic-list-price table; claude-fable-5-2 read
 #   2026-12-01; claude-opus-5-6, claude-sonnet-5-6, claude-opus-4-8, claude-fable-5 and
 #   claude-haiku-4-5 read 2026-12-28.
-# - Codex: OpenAI's Standard tier (https://developers.openai.com/api/docs/pricing), read 2026-12-01.
+# - Codex: OpenAI's Standard tier (https://developers.openai.com/api/docs/pricing), read 2026-12-01;
+#   gpt-5.6-luna read 2026-12-30.
 #   OpenAI's "30m write" fills `cache_write_5m` and its "12h write" `cache_write_1h`: the Codex reader
 #   books every cache write as the short one.
 # An ESTIMATE at list price: subscription plans do not pay per token, and server-tool fees (web
@@ -135,6 +136,25 @@ output = 10.0
 cache_read = 0.1
 cache_write_5m = 2.5
 cache_write_1h = 4.0
+
+# https://developers.openai.com/api/docs/pricing (Standard), read 2026-12-30. Over 272K input tokens,
+# as for gpt-5.6-terra.
+[[models]]
+id = "gpt-5.6-luna"
+provider = "codex"
+input = 0.2
+output = 1.2
+cache_read = 0.02
+cache_write_5m = 0.25
+cache_write_1h = 0.5
+threshold_tokens = 272000
+
+[models.above]
+input = 0.4
+output = 1.8
+cache_read = 0.04
+cache_write_5m = 0.5
+cache_write_1h = 1.0
 
 # https://developers.openai.com/api/docs/pricing (Standard) and
 # https://developers.openai.com/api/docs/models/gpt-5.6-terra, read 2026-12-01. A prompt over 272K
