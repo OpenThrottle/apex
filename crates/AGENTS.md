@@ -272,6 +272,8 @@ top-level `tests/*.rs` file: each of those is its own test binary (`cargo xtask 
   synchronous (no I/O, no async, no UI framework); `app-core` maps its own types into its inputs and both UIs
   render the result. Depends on `domain` only.
 - `ui`: views over `app-core`, in whichever framework the UI spike picks.
+  A panic while drawing stops at `crash::Guard`, around the shell: the screen offers Try again, and the app's
+  driver and window go on. Each panic is a line in `~/.openthrottle/apex/logs/app-panics.log`.
 - `design-tokens`: tokens as data (TOML), generated into CSS and Swift.
 - `ffi`: UniFFI bindings over `app-core` and `client` for Swift. After changing it, run
   `cargo xtask codegen` and commit `native/generated/`; CI fails on drift.

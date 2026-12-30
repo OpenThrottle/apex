@@ -531,6 +531,10 @@ button.row:hover:not(:disabled) { background: var(--ot-color-border); }
   font: var(--ot-font-size-mono) / var(--ot-line-height-code) ui-monospace, "SF Mono", Menlo, monospace;
 }
 
+/* In place of the shell after a panic (crash.rs). */
+.crash { display: flex; flex-direction: column; align-items: flex-start; gap: var(--ot-space-md); padding: var(--ot-space-xl); }
+.crash-reason { max-width: 100%; margin: 0; box-sizing: border-box; padding: var(--ot-space-md); border: 1px solid var(--ot-color-border); border-radius: var(--ot-radius-sm); background: var(--ot-color-surface); font-family: var(--ot-font-mono); font-size: var(--ot-font-size-caption); white-space: pre-wrap; overflow-wrap: anywhere; }
+.crash-actions { display: flex; flex-wrap: wrap; gap: var(--ot-space-sm); }
 .pairing { display: flex; flex-direction: column; gap: var(--ot-space-md); }
 .qr { align-self: center; width: 220px; height: 220px; border-radius: var(--ot-radius-md); overflow: hidden; background: white; }
 .qr svg { width: 100%; height: 100%; display: block; }
