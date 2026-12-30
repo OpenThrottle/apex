@@ -77,12 +77,12 @@ use ot_api::{
     SessionToolCall, SettingEntry, SettingsOverrides, SkillCatalog, SkillFileComparison,
     SkillFolder, SkillUsageDetail, SkillUsageSummary, SourceControlStatus, StorageReclaimed,
     StorageUsage, TerminalForeground, TerminalId, TerminalScreenText, TerminalSearchResult,
-    TerminalSummary, TextGenConfig, TextGenState, TextGenTest, TextGenUpdate, TurnSettings,
-    UpdateStatus, UsageSummary, Uuid, WakeSetting, WakeSettingUpdate, WebhookRelayStatus,
-    WebhookRelayUpdate, WorktreeCleanupEntry, WorktreeCleanupEvent, WorktreePrepared,
-    WorktreeRemoval, WorktreeSettingsState, chat_page_limit, chat_turns_limit, cleanup_log_limit,
-    feed_page_limit, id_resolve_limit, item_resolve_ids, plan_page_limit, schedule_runs_limit,
-    skill_calls_limit,
+    TerminalSummary, TerminalUrlTarget, TextGenConfig, TextGenState, TextGenTest, TextGenUpdate,
+    TurnSettings, UpdateStatus, UsageSummary, Uuid, WakeSetting, WakeSettingUpdate,
+    WebhookRelayStatus, WebhookRelayUpdate, WorktreeCleanupEntry, WorktreeCleanupEvent,
+    WorktreePrepared, WorktreeRemoval, WorktreeSettingsState, chat_page_limit, chat_turns_limit,
+    cleanup_log_limit, feed_page_limit, id_resolve_limit, item_resolve_ids, plan_page_limit,
+    schedule_runs_limit, skill_calls_limit,
 };
 use ot_api::{ChatContinuation, ContinueManifest, ContinueResult, ContinueTarget, ReceivedChat};
 use ot_api::{
@@ -8585,8 +8585,20 @@ impl OtApiServer for Service {
             .await
     }
 
-    async fn terminals_open(&self, checkout_id: Option<CheckoutId>) -> RpcResult<TerminalSummary> {
-        self.terminals_open_impl(checkout_id).await
+    async fn terminals_open(
+        &self,
+        checkout_id: Option<CheckoutId>,
+        chat_id: Option<ChatId>,
+    ) -> RpcResult<TerminalSummary> {
+        self.terminals_open_impl(checkout_id, chat_id).await
+    }
+
+    async fn terminals_open_url(
+        &self,
+        terminal_id: TerminalId,
+        url: String,
+    ) -> RpcResult<TerminalUrlTarget> {
+        self.terminals_open_url_impl(terminal_id, &url).await
     }
 
     async fn terminals_list(&self) -> RpcResult<Vec<TerminalSummary>> {

@@ -5753,6 +5753,7 @@ pub(crate) async fn perform<C: AppClient>(
         | Effect::LoadProjectConfig { .. }
         | Effect::WriteSharedAction { .. }
         | Effect::OpenTerminal { .. }
+        | Effect::FindCommandPage { .. }
         | Effect::LoadTerminals
         | Effect::TerminalInput { .. }
         | Effect::ResizeTerminal { .. }
@@ -5900,6 +5901,7 @@ pub(crate) async fn perform<C: AppClient>(
         | Effect::Notify { .. }
         | Effect::NewsToast(_)
         | Effect::OpenLink(_)
+        | Effect::RouteCommandPage(_)
         | Effect::OpenWindow(_)
         | Effect::MoveTab { .. }
         | Effect::CloseWindow

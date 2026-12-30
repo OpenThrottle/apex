@@ -32,6 +32,7 @@ mod skill_usage;
 mod step;
 mod storage;
 mod terminal;
+mod terminal_pages;
 mod thread;
 mod thread_changes;
 mod triage;

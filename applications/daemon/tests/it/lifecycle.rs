@@ -345,7 +345,7 @@ async fn sigterm_stops_it_and_its_open_shell() -> anyhow::Result<()> {
     let mut daemon =
         Daemon::start_with_env(dir.path(), TIMING, &[], &[("HOME", home.path())]).await?;
     let client = daemon.unix().await?;
-    let shell = client.terminals_open(None).await?;
+    let shell = client.terminals_open(None, None).await?;
     assert_eq!(shell.status, TerminalStatus::Running);
     // The shell says who it is, so the test can see it go.
     let pid_file = home.path().join("shell.pid");

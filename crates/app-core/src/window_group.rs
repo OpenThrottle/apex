@@ -12,6 +12,8 @@
 //!   are dropped. A toast goes to the front window, whichever window raised it, and a
 //!   notification is posted once. A toast caused by an action in a window (a failed write, a copy)
 //!   is not news: it shows in that window, as before.
+//! - **A page a terminal's command opened** (plan 01a2bf4e) reaches every window's driver too, and
+//!   one window reacts: the one showing the terminal's thread, else the front one.
 //! - **Going to something** (a toast's "Open chat", a notification clicked) goes to the window and
 //!   tab that already show it, which comes to the front, or opens it in the front window.
 //! - **The composer's and the commander's preferences** (`chat-prefs.json`,
@@ -43,9 +45,10 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
+use ot_client::domain::ChatId;
 use tokio::sync::mpsc::UnboundedSender;
 
-use crate::app::{Event, TabTarget};
+use crate::app::{CommandPage, Event, TabTarget};
 use crate::chat_prefs::{self, ChatPrefs};
 use crate::commander_prefs::{self, CommanderPrefs};
 use crate::link_prefs::LinkPrefs;
@@ -74,6 +77,8 @@ pub enum WindowEvent {
     OfflineQueue(QueueChange),
     /// Go to what `link` opens: the tab that shows it, else open it in the active tab.
     Show(ToastLink),
+    /// A terminal's command opened a page, and this window is the one to react to it.
+    CommandPage(CommandPage),
     /// The other open windows and their tabs, by key, whenever one of them changes: for the
     /// commander to mark a result open in another window.
     OtherWindows(Vec<(u64, SavedWindow)>),
@@ -191,6 +196,8 @@ struct Member {
     events: UnboundedSender<Event>,
     /// Its tabs as its driver last published them.
     tabs: SavedWindow,
+    /// The thread on its screen, whose Browser pane it can show.
+    thread: Option<ChatId>,
 }
 
 impl WindowGroup {
@@ -453,6 +460,7 @@ impl WindowGroup {
             window,
             events,
             tabs: SavedWindow::default(),
+            thread: None,
         });
     }
 
@@ -514,6 +522,36 @@ impl WindowGroup {
             let _ = member
                 .events
                 .send(Event::Window(WindowEvent::ShowToast(toast)));
+        }
+    }
+
+    fn publish_thread(&self, window: u64, thread: Option<ChatId>) {
+        let mut inner = lock(&self.inner);
+        if let Some(member) = inner.members.iter_mut().find(|m| m.window == window) {
+            member.thread = thread;
+        }
+    }
+
+    /// Give the page `from` heard of to one window, once: the one showing its thread (the front
+    /// one first), else the front one.
+    fn command_page(&self, from: u64, page: CommandPage, now: Instant) {
+        if !self.claim(from, &format!("command-page:{}", page.tab_id), now) {
+            return;
+        }
+        let inner = lock(&self.inner);
+        let front = front_of(&inner);
+        let shown = |m: &&Member| inner.places.get(&m.window).is_none_or(|place| place.shown);
+        let showing = |m: &&Member| m.thread == Some(page.chat_id) && shown(m);
+        let member = inner
+            .members
+            .iter()
+            .filter(showing)
+            .max_by_key(|m| Some(m.window) == front)
+            .or_else(|| inner.members.iter().find(|m| Some(m.window) == front));
+        if let Some(member) = member {
+            let _ = member
+                .events
+                .send(Event::Window(WindowEvent::CommandPage(page)));
         }
     }
 
@@ -708,6 +746,15 @@ impl WindowSeat {
         self.group.news(self.window, toast, Instant::now());
     }
 
+    pub(crate) fn command_page(&self, page: CommandPage) {
+        self.group.command_page(self.window, page, Instant::now());
+    }
+
+    /// The thread this window shows now ([`crate::App::pane_thread`]).
+    pub(crate) fn publish_thread(&self, thread: Option<ChatId>) {
+        self.group.publish_thread(self.window, thread);
+    }
+
     pub(crate) fn publish_tabs(&self, tabs: SavedWindow) {
         self.group.publish_tabs(self.window, tabs);
     }
@@ -859,7 +906,7 @@ fn front_of(inner: &Inner) -> Option<u64> {
 fn shows(tab: &SavedTab, link: &ToastLink) -> bool {
     let top = tab.stack.last();
     match link {
-        ToastLink::Chat(chat_id) => {
+        ToastLink::Chat(chat_id) | ToastLink::CommandPage(CommandPage { chat_id, .. }) => {
             matches!(top, Some(SavedRoute::Threads | SavedRoute::Thread))
                 && tab
                     .thread
@@ -894,9 +941,11 @@ fn shows(tab: &SavedTab, link: &ToastLink) -> bool {
 /// link that only navigates.
 pub(crate) fn tab_target(link: &ToastLink) -> Option<TabTarget> {
     Some(match link {
-        ToastLink::Chat(chat_id) => TabTarget::Thread {
-            chat_id: Some(chat_id.to_string()),
-        },
+        ToastLink::Chat(chat_id) | ToastLink::CommandPage(CommandPage { chat_id, .. }) => {
+            TabTarget::Thread {
+                chat_id: Some(chat_id.to_string()),
+            }
+        }
         ToastLink::Plan(plan_id) => TabTarget::Plan {
             plan_id: plan_id.to_string(),
         },
@@ -970,7 +1019,6 @@ pub(crate) fn pick<T: Clone + PartialEq>(base: &T, mine: &T, theirs: &T) -> T {
 
 #[cfg(test)]
 mod tests {
-    use ot_client::domain::ChatId;
     use tokio::sync::mpsc::{self, UnboundedReceiver};
 
     use super::*;
@@ -1072,6 +1120,40 @@ mod tests {
             .filter(|seat| seat.claim_notification("run-1"))
             .count();
         assert_eq!(posted, 1);
+    }
+
+    #[test]
+    fn a_commands_page_goes_to_the_window_showing_its_thread_else_the_front_one() {
+        let page = |url: &str| CommandPage {
+            terminal_id: ot_client::TerminalId("t".to_owned()),
+            chat_id: chat(),
+            tab_id: ot_client::domain::BrowserTabId::new_v7(),
+            url: url.to_owned(),
+        };
+        let group = WindowGroup::new();
+        let (_one, mut rx1, one) = member(&group, 0);
+        let (_two, mut rx2, two) = member(&group, 1);
+        let (_three, mut rx3, three) = member(&group, 2);
+        group.set_front(1);
+        let mut told = |page: &CommandPage| {
+            // Every window's stream brings it.
+            for seat in [&three, &one, &two] {
+                seat.command_page(page.clone());
+            }
+            [&mut rx1, &mut rx2, &mut rx3].map(|rx| drain(rx).len())
+        };
+        assert_eq!(told(&page("https://a.example/")), [0, 1, 0], "the front");
+        one.publish_thread(Some(chat()));
+        assert_eq!(told(&page("https://b.example/")), [1, 0, 0], "the thread's");
+        two.publish_thread(Some(chat()));
+        assert_eq!(told(&page("https://c.example/")), [0, 1, 0], "both: front");
+        two.publish_thread(None);
+        group.set_shown(0, false);
+        assert_eq!(
+            told(&page("https://d.example/")),
+            [0, 1, 0],
+            "one is hidden"
+        );
     }
 
     #[test]

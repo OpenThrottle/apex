@@ -124,6 +124,7 @@ mod add_to_chat;
 mod agent_tabs_wiring;
 mod browser_pane_wiring;
 mod browser_wiring;
+mod command_pages;
 mod context_wiring;
 mod devices_pane_wiring;
 mod dock;
@@ -142,6 +143,7 @@ mod thread_links;
 pub(crate) mod toasts;
 mod watch;
 mod window_tabs;
+pub use command_pages::CommandPage;
 pub use open_tabs::{OpenTabKind, OpenTabState, OpenTabView, OpenTabsView, SplitView};
 pub use tab_targets::TabTarget;
 use toasts::{copy_text_effects, image_copied_toast, sample_toasts};
@@ -1010,6 +1012,13 @@ pub enum Intent {
     },
     /// The terminal grid's size changed.
     ResizeTerminal {
+        terminal_id: String,
+        rows: u16,
+        cols: u16,
+    },
+    /// The terminal is being used here, with this grid: make it the terminal's size again, whatever
+    /// another client set since (plan 01a2bf4e, decision 11).
+    ClaimTerminalSize {
         terminal_id: String,
         rows: u16,
         cols: u16,
@@ -2417,6 +2426,13 @@ pub enum Event {
         url: Option<String>,
         outcome: Result<ChatId, ClientFailure>,
     },
+    /// `Effect::FindCommandPage` answered: the tabs of the page's thread, `None` when they could
+    /// not be read.
+    CommandPageFound {
+        page: CommandPage,
+        asked: bool,
+        tabs: Option<ot_client::BrowserTabs>,
+    },
     /// An agent's browser tabs or the watched one's stream, for one slot (plan 01a27bad).
     AgentTabs {
         slot: crate::agent_preview::AgentTabsSlot,
@@ -3803,6 +3819,9 @@ impl App {
             Event::BrowserPane(event) => self.browser_pane_event(event),
             Event::DevicesPane(event) => self.devices_pane_event(event),
             Event::BrowserPageCreated { url, outcome } => self.browser_page_created(url, outcome),
+            Event::CommandPageFound { page, asked, tabs } => {
+                self.command_page_found(page, asked, tabs)
+            }
             Event::AgentTabs { slot, event } => self.agent_tabs_event(slot, event),
             Event::Terminal(event) => {
                 let mut effects = self.terminals.update(event);
@@ -6688,11 +6707,12 @@ impl App {
             }
             Intent::OpenRunWorktree => {
                 let checkout = self.run_on_top().and_then(RunScreen::checkout_id);
-                checkout.map_or_else(Vec::new, |id| self.terminals.open_shell(Some(id)))
+                checkout.map_or_else(Vec::new, |id| self.terminals.open_shell(Some(id), None))
             }
             Intent::OpenThreadWorktree => {
                 let checkout = self.thread_targets().first().copied();
-                checkout.map_or_else(Vec::new, |id| self.terminals.open_shell(Some(id)))
+                let chat_id = self.run_thread();
+                checkout.map_or_else(Vec::new, |id| self.terminals.open_shell(Some(id), chat_id))
             }
             Intent::OpenUrl { url } => {
                 if crate::markdown::is_safe_link(&url) {
@@ -8050,6 +8070,7 @@ impl App {
             | Intent::FocusTerminal { .. }
             | Intent::TerminalInput { .. }
             | Intent::ResizeTerminal { .. }
+            | Intent::ClaimTerminalSize { .. }
             | Intent::ClearTerminal { .. }
             | Intent::StopTerminal { .. }
             | Intent::RestartTerminal { .. }
@@ -16302,7 +16323,7 @@ mod tests {
         assert!(
             effects.iter().any(|e| matches!(
                 e,
-                Effect::OpenTerminal { checkout_id: Some(c) } if *c == checkout_id
+                Effect::OpenTerminal { checkout_id: Some(c), .. } if *c == checkout_id
             )),
             "{effects:?}"
         );

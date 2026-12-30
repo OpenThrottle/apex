@@ -6,7 +6,9 @@ use ot_client::domain::{NewProjectAction, SettingKey, SettingsScope};
 use super::Out;
 use crate::actions::{self, ActionWrite, ConfigSources, SharedActionWrite};
 use crate::app::Event;
-use crate::client::{AppClient, ClientFailure, Fallible};
+use crate::client::{
+    AppClient, BrowserTabAnswer, BrowserTabCall, ClientFailure, FailureKind, Fallible,
+};
 use crate::effect::Effect;
 use crate::{settings, terminal, terminal_settings};
 
@@ -24,6 +26,15 @@ fn settle<T>(out: &Out, result: Fallible<T>) -> Result<T, ClientFailure> {
         out.failed(failure);
     }
     result
+}
+
+/// The daemon does not know something a call named. One made from a thread is then made again
+/// without it: a thread that was deleted, or is on a linked machine, must not keep a terminal from
+/// opening.
+fn not_found<T>(result: &Fallible<T>) -> bool {
+    result
+        .as_ref()
+        .is_err_and(|failure| failure.kind == FailureKind::NotFound)
 }
 
 /// Perform one of the actions' or terminals' effects that needs a client.
@@ -91,10 +102,11 @@ pub(super) async fn perform<C: AppClient>(client: &C, effect: Effect, out: &Out)
             checkout_id,
             chat_id,
         } => {
-            let outcome = settle(
-                out,
-                client.actions_run(action_id, checkout_id, chat_id).await,
-            );
+            let mut run = client.actions_run(action_id, checkout_id, chat_id).await;
+            if chat_id.is_some() && not_found(&run) {
+                run = client.actions_run(action_id, checkout_id, None).await;
+            }
+            let outcome = settle(out, run);
             let unapproved = outcome.as_ref().is_err_and(|failure| {
                 matches!(
                     failure.conflict.as_deref(),
@@ -164,9 +176,26 @@ pub(super) async fn perform<C: AppClient>(client: &C, effect: Effect, out: &Out)
                 outcome,
             }));
         }
-        Effect::OpenTerminal { checkout_id } => {
+        Effect::FindCommandPage { page, asked } => {
+            let call = BrowserTabCall::List {
+                chat_id: page.chat_id,
+            };
+            let tabs = match settle(out, client.browser_tab_call(call).await) {
+                Ok(BrowserTabAnswer::Tabs(tabs)) => Some(tabs),
+                _ => None,
+            };
+            out.send(Event::CommandPageFound { page, asked, tabs });
+        }
+        Effect::OpenTerminal {
+            checkout_id,
+            chat_id,
+        } => {
             tracing::debug!(target: "ot_timing", hop = "effect.open.sent");
-            let outcome = settle(out, client.terminals_open(checkout_id).await);
+            let mut opened = client.terminals_open(checkout_id, chat_id).await;
+            if chat_id.is_some() && not_found(&opened) {
+                opened = client.terminals_open(checkout_id, None).await;
+            }
+            let outcome = settle(out, opened);
             tracing::debug!(target: "ot_timing", hop = "effect.open.answered");
             out.send(terminal_event(terminal::Event::Opened(outcome)));
         }
@@ -267,11 +296,20 @@ pub(super) async fn perform<C: AppClient>(client: &C, effect: Effect, out: &Out)
                 (Ok(_), Ok(_)) => client.login_shell().await.ok().flatten(),
                 _ => None,
             };
+            // An older daemon does not know this one: its row is left out.
+            let pages = match (&shell, &args) {
+                (Ok(_), Ok(_)) => client
+                    .get_setting(SettingsScope::Global, SettingKey::TerminalOpenPagesIn)
+                    .await
+                    .ok(),
+                _ => None,
+            };
             let event = match (settle(out, shell), args) {
                 (Ok(shell), Ok(args)) => terminal_settings::Event::Loaded {
                     shell,
                     args,
                     login_shell,
+                    pages,
                 },
                 (Err(failure), _) => terminal_settings::Event::LoadFailed(failure),
                 (Ok(_), Err(failure)) => {

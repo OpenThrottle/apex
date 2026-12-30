@@ -91,6 +91,8 @@ pub struct TerminalSpec {
     pub cwd: PathBuf,
     /// The complete environment the shell starts with (nothing is inherited).
     pub env: BTreeMap<String, String>,
+    /// A variable added to `env` that holds the terminal's own id, which only exists once it starts.
+    pub id_env: Option<String>,
     /// The shell to use. `None` means `$SHELL` (from `env`, then this process), then `/bin/zsh`,
     /// then `/bin/sh`.
     pub shell: Option<PathBuf>,
@@ -122,6 +124,7 @@ impl TerminalSpec {
             launch,
             cwd,
             env: BTreeMap::new(),
+            id_env: None,
             shell: None,
             shell_args: vec!["-l".to_owned(), "-i".to_owned()],
             size: None,
@@ -347,6 +350,10 @@ impl Terminal {
         for (k, v) in &spec.env {
             cmd.env(k, v);
         }
+        let id = TerminalId::new();
+        if let Some(name) = &spec.id_env {
+            cmd.env(name, id.as_str());
+        }
         let mut child = pair.slave.spawn_command(cmd).map_err(|e| spawn_err(&e))?;
         // The slave must close in this process, or the reader never sees EOF.
         drop(pair.slave);
@@ -357,7 +364,7 @@ impl Terminal {
         let (live, _) = broadcast::channel(LIVE_CAPACITY);
         let (exit, _) = watch::channel(None);
         let inner = Arc::new(Inner {
-            id: TerminalId::new(),
+            id,
             key: key.into(),
             command,
             interactive,

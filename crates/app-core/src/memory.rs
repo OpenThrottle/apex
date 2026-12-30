@@ -4046,6 +4046,9 @@ impl AppClient for MemoryDaemon {
         self.reach()?;
         let mut state = self.state();
         let (call, revealed) = match call {
+            BrowserTabCall::List { chat_id } => {
+                return Ok(BrowserTabAnswer::Tabs(demo_browser_tabs(&state, chat_id)));
+            }
             BrowserTabCall::Reveal {
                 chat_id,
                 url,
@@ -4082,8 +4085,10 @@ impl AppClient for MemoryDaemon {
                 tabs.push(tab.clone());
                 Ok(BrowserTabAnswer::Opened(tab))
             }
-            // Turned into one of the two above.
-            BrowserTabCall::Reveal { .. } => Ok(BrowserTabAnswer::Done),
+            // Answered, or turned into another, above.
+            BrowserTabCall::List { .. } | BrowserTabCall::Reveal { .. } => {
+                Ok(BrowserTabAnswer::Done)
+            }
             BrowserTabCall::Close { tab_id } => {
                 let chat_id = chat_of(tabs, tab_id)?;
                 let mine: Vec<_> = tabs.iter().filter(|t| t.chat_id == chat_id).collect();
@@ -6689,10 +6694,11 @@ impl AppClient for MemoryDaemon {
     async fn terminals_open(
         &self,
         checkout_id: Option<CheckoutId>,
+        chat_id: Option<ChatId>,
     ) -> Fallible<ot_client::TerminalSummary> {
         self.reach()?;
         self.terminal_scope()?;
-        self.terminal_open_now(checkout_id)
+        self.terminal_open_now(checkout_id, chat_id)
     }
 
     async fn terminals_list(&self) -> Fallible<Vec<ot_client::TerminalSummary>> {

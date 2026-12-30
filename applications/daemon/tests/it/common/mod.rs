@@ -88,6 +88,8 @@ impl Daemon {
         let mut child = Command::new(env!("CARGO_BIN_EXE_otd"))
             // An ephemeral port, never the real 7421; a test's own `--sign-in` wins.
             .env("OTD_SIGN_IN", "127.0.0.1:0")
+            // The developer's own would be kept in the terminals a test opens.
+            .env_remove("BROWSER")
             .arg("--db")
             .arg(dir.join("otd.db"))
             .arg("--socket")

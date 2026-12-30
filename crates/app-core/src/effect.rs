@@ -2314,9 +2314,20 @@ pub enum Effect {
         slot: crate::agent_preview::AgentTabsSlot,
         command: crate::agent_preview::AgentTabsCommand,
     },
-    /// `terminals.open`: the login shell in this checkout's folder, or the home folder.
+    /// `terminals.open`: the login shell in this checkout's folder, or the home folder, opened
+    /// from this thread.
     OpenTerminal {
         checkout_id: Option<CheckoutId>,
+        chat_id: Option<ChatId>,
+    },
+    /// A command in a terminal opened a page (`crate::app::CommandPage`): in a window group the
+    /// driver hands it to the group, which gives it to one window as `WindowEvent::CommandPage`.
+    RouteCommandPage(crate::app::CommandPage),
+    /// Read the tabs of the page's thread, answered as `Event::CommandPageFound`.
+    FindCommandPage {
+        page: crate::app::CommandPage,
+        /// The user asked to see it (the toast's Open).
+        asked: bool,
     },
     /// `terminals.list`.
     LoadTerminals,

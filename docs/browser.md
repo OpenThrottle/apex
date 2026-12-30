@@ -408,6 +408,54 @@ A link opened from another app never goes back to the system browser, which is n
 A link clicked inside the app opens in the Browser page or thread pane on screen, and in the
 system browser when neither is.
 
+### Pages that commands open
+
+A command in a terminal can open a page too: `gh auth login --web`, a test report, a tool's sign-in.
+In a shell or project action started from a thread, that page opens as a new, selected tab of
+**that thread**, whichever thread is on screen, and is kept there when no app is connected.
+
+What each app does then, on the computer and on a paired device alike:
+
+- **A window showing that thread** shows its Browser pane, beside the chat, on the page.
+- **Any other** keeps its screen and gets a toast, such as "zsh · apex opened github.com", with
+  **Open**, which goes to the thread and the page. So does a narrow window or a phone, even on that
+  thread, since the pane would cover the chat. Several pages in a row from one terminal are one toast,
+  on the last one.
+- **With several windows** one reacts: the one showing the thread, else the front one.
+- A page whose tab was closed in the meantime does nothing.
+
+It works through the `BROWSER` variable, on macOS and Linux. `otd` gives its shells and project
+actions a `BROWSER` naming a launcher of its own, `ot-open-url` in the data folder
+(`~/.openthrottle/apex/bin/`), and their terminal's id in `OT_TERMINAL_ID`. The launcher prints the
+address in the terminal, asks `otd` (`terminals.openUrl`) and returns at once.
+
+Tried by hand on macOS (2026-12-29, zsh): `gh auth login --web` (gh 2.102.0) and
+`python3 -m webbrowser <url>` both use the launcher.
+
+The **computer's own browser** opens the page instead (`/usr/bin/open` on a Mac, `xdg-open` on Linux;
+"the computer" is the one `otd` runs on) when:
+
+- the terminal was not started from a thread, or its thread was archived or deleted;
+- no Chromium-based browser is installed, or the thread's profile is [open for signing in](#sign-in-once);
+- `otd` does not answer within two seconds;
+- the address is not `http` or `https` (`file:`, `vscode:`): such an address never reaches the pane;
+- **Settings › Terminal › Pages that commands open** is **The computer's browser** instead of **The
+  thread's browser** (the default), or `ot settings set terminal.openPagesIn computer` (or `thread`). It
+  is kept in `otd` for the whole computer and applies at once, to open terminals too.
+
+With OpenThrottle as the Mac's default browser, "the computer's own browser" is OpenThrottle, and the
+page lands as in [Where a link goes](#where-a-link-goes).
+
+What it does not cover:
+
+- **On a Mac, a command that runs `open` itself** ignores `BROWSER`, so its page goes to the default
+  browser as before. `otd` puts no stand-in for `open` or `xdg-open` on the PATH.
+- **A `BROWSER` of your own** is kept, even an empty one: one `otd` was started with, or one your
+  shell's startup files set.
+- **Commands agents run** do not get the launcher, and agents may not call `terminals.openUrl`.
+- A data folder whose path holds a space, a quote or another character with a meaning in a shell:
+  no `BROWSER` is set, since programs would misread it.
+
 ### Open in another browser
 
 A browser tab's right-click menu has **Open in <browser>**, with **Copy Address** and **Close

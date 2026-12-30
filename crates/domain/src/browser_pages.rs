@@ -110,6 +110,36 @@ impl OpenedLinkTarget {
     }
 }
 
+/// Where a page that a command in a terminal opens goes (plan 01a2bf4e): one opened through the
+/// `BROWSER` launcher `otd` gives its terminals.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum CommandPageTarget {
+    /// The Browser pane of the thread the terminal was opened from.
+    #[default]
+    Thread,
+    /// The browser of the computer `otd` runs on.
+    Computer,
+}
+
+impl CommandPageTarget {
+    pub const ALL: [Self; 2] = [Self::Thread, Self::Computer];
+
+    /// The stored form.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Thread => "thread",
+            Self::Computer => "computer",
+        }
+    }
+
+    /// The target a stored string names.
+    #[must_use]
+    pub fn parse(text: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|target| target.as_str() == text)
+    }
+}
+
 /// A built-in search engine: its stored id, its name and its address, `%s` standing for the
 /// query.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -306,6 +336,15 @@ pub fn opened_link_target(value: &Value) -> OpenedLinkTarget {
     value
         .as_str()
         .and_then(OpenedLinkTarget::parse)
+        .unwrap_or_default()
+}
+
+/// The typed form of a `terminal.openPagesIn` value.
+#[must_use]
+pub fn command_page_target(value: &Value) -> CommandPageTarget {
+    value
+        .as_str()
+        .and_then(CommandPageTarget::parse)
         .unwrap_or_default()
 }
 

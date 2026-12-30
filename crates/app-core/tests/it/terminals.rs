@@ -374,6 +374,20 @@ async fn input_resize_stop_and_restart_reach_the_daemon() -> anyhow::Result<()> 
         [(24, 80), (40, 120)]
     );
 
+    // Another client may have resized it since: using it here sends the same size again.
+    controller.intent(Intent::ClaimTerminalSize {
+        terminal_id: first.to_string(),
+        rows: 40,
+        cols: 120,
+    });
+    frames
+        .until("the size claimed", |_| daemon.terminal_resizes().len() == 3)
+        .await?;
+    assert_eq!(
+        daemon.terminal_resizes().last().map(|r| (r.1, r.2)),
+        Some((40, 120))
+    );
+
     controller.intent(Intent::StopTerminal {
         terminal_id: first.to_string(),
     });

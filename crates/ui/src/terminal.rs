@@ -1,6 +1,6 @@
 //! The terminal panel (plan 69db36ec): a resizable strip under the current page with one tab per
 //! terminal, drawn with xterm.js. Shell terminals (plan 74423800): the + button and the empty
-//! state open one; ⌘C, ⌘V and the line-editing chords (`terminal_chords`) work in the widget.
+//! state open one; ⌘C, ⌘V, ⌘A (`select_all_shortcut`) and the line-editing chords (`terminal_chords`) work in the widget.
 //!
 //! xterm.js, its fit addon and its WebGL renderer are vendored (`assets/vendor/xterm/`, MIT),
 //! compiled into the binary and put in the page's head as text (`head`), evaluated once when the
@@ -34,7 +34,9 @@ use base64::engine::general_purpose::STANDARD;
 use dioxus::prelude::*;
 use ot_app_core::dev_servers::terminal_link_intent;
 use ot_app_core::driver::Controller;
-use ot_app_core::terminal::{ChordAction, terminal_chords};
+use ot_app_core::terminal::{
+    ChordAction, TerminalMenuAction, apply_sticky_control, paste_disabled_reason, terminal_chords,
+};
 use ot_app_core::{
     AppearancePrefs, AppearanceScheme, Intent, StepDirection, TerminalAppearanceView,
     TerminalCloseConfirmView, TerminalPanelView, TerminalSearchHit, TerminalSearchView,
@@ -42,7 +44,8 @@ use ot_app_core::{
 };
 use tokio::sync::broadcast;
 
-use crate::common::{Banner, Dot, Icon, Modal, send};
+use crate::common::{Banner, Dot, ICON_REFRESH, Icon, Modal, copy, send};
+use crate::terminal_touch::{Held, KeyRow, LAYOUT, TOUCH, TextSheet, TextSnapshot, TouchMenu};
 
 const XTERM_JS: &str = include_str!("../assets/vendor/xterm/xterm.js");
 const FIT_JS: &str = include_str!("../assets/vendor/xterm/addon-fit.js");
@@ -123,8 +126,8 @@ const LOADER: &str = r"
 })();
 ";
 
-/// The drag handle: dragging the panel's top edge sets `--term-height` on the root (kept in
-/// `localStorage`), which the panel's CSS reads. Installed once per page.
+/// The drag handle: dragging the panel's top edge, with a mouse or a finger, sets `--term-height` on
+/// the root (kept in `localStorage`), which the panel's CSS reads. Installed once per page.
 const RESIZER: &str = r"
 if (!window.otTerminalResizer) {
   window.otTerminalResizer = true;
@@ -132,24 +135,30 @@ if (!window.otTerminalResizer) {
   const root = document.documentElement;
   const saved = Number(localStorage.getItem(key));
   if (saved > 0) root.style.setProperty('--term-height', saved + 'px');
-  document.addEventListener('mousedown', (event) => {
-    const handle = event.target.closest && event.target.closest('.term-resize');
+  const handleOf = (event) => event.target.closest && event.target.closest('.term-resize');
+  // No text selection starts from the handle.
+  document.addEventListener('mousedown', (event) => { if (handleOf(event)) event.preventDefault(); });
+  document.addEventListener('pointerdown', (event) => {
+    const handle = handleOf(event);
     const panel = document.getElementById('term-panel');
-    if (!handle || !panel) return;
-    event.preventDefault();
+    if (!handle || !panel || !event.isPrimary) return;
     const startY = event.clientY;
     const startHeight = panel.getBoundingClientRect().height;
     const move = (e) => {
+      if (e.pointerId !== event.pointerId) return;
       const height = Math.min(window.innerHeight * 0.8, Math.max(120, startHeight + startY - e.clientY));
       root.style.setProperty('--term-height', height + 'px');
     };
-    const up = () => {
-      document.removeEventListener('mousemove', move);
-      document.removeEventListener('mouseup', up);
+    const up = (e) => {
+      if (e.pointerId !== event.pointerId) return;
+      document.removeEventListener('pointermove', move);
+      document.removeEventListener('pointerup', up);
+      document.removeEventListener('pointercancel', up);
       localStorage.setItem(key, String(Math.round(panel.getBoundingClientRect().height)));
     };
-    document.addEventListener('mousemove', move);
-    document.addEventListener('mouseup', up);
+    document.addEventListener('pointermove', move);
+    document.addEventListener('pointerup', up);
+    document.addEventListener('pointercancel', up);
   });
 }
 ";
@@ -160,7 +169,11 @@ if (!window.otTerminalResizer) {
 /// `{k: 'find', hit}` (the find bar's current match as [`find_message`] words it, or `null` to
 /// drop the highlight) and
 /// `{k: 'look', ...}` when the terminal's font, size or theme changes; the widget sends
-/// `{k: 'data', d}`, `{k: 'size', rows, cols}` and `{k: 'clear'}` (⌘K). The look carries app-core's resolved
+/// `{k: 'data', d}`, `{k: 'size', rows, cols}`, `{k: 'claim', rows, cols}` (it is being used here) and
+/// `{k: 'clear'}` (⌘K). `{k: 'key', d, application}` is a key of the key row, in both cursor-key modes.
+/// A long-press sends `{k: 'menu', x, y, selected}`; `{k: 'copy'}` and `{k: 'text'}` ask for the selection and
+/// for the whole text ([`TextSnapshot`]), each answered with the same `k`.
+/// `__TOUCH__` is [`TOUCH`]. The look carries app-core's resolved
 /// `TerminalAppearanceView` for both schemes, which the widget only picks from, and app-core's line-editing
 /// chords (`chords`: `key`, `meta`, `alt` and either base64 `bytes` or a `scroll` of `top` or `bottom`).
 const PANE: &str = r"
@@ -312,7 +325,17 @@ const chordOf = (event) => {
   return look.chords.find((c) => c.key === event.key && c.meta === event.metaKey
     && c.alt === event.altKey);
 };
+// Select all: ⌘A on macOS and iPadOS, Ctrl+Shift+A elsewhere (Ctrl+A is the shell's). The page sees
+// the key before the Edit menu, so claiming it here keeps the menu's Select All off the page.
+const isSelectAll = (event) => event.key.toLowerCase() === 'a' && !event.altKey && (mac
+  ? event.metaKey && !event.ctrlKey && !event.shiftKey
+  : event.ctrlKey && event.shiftKey && !event.metaKey);
 term.attachCustomKeyEventHandler((event) => {
+  if (isSelectAll(event)) {
+    event.preventDefault();
+    if (event.type === 'keydown') term.selectAll();
+    return false;
+  }
   const chord = chordOf(event);
   if (chord) {
     event.preventDefault();
@@ -390,7 +413,9 @@ const watch = setInterval(() => {
   if (host.isConnected) return;
   clearInterval(watch);
   if (window.__otTerminalClear === clearScreen) delete window.__otTerminalClear;
+  if (window.__otTerminalPaste === paste) delete window.__otTerminalPaste;
   observer.disconnect();
+  window.removeEventListener('focus', returned);
   scheme.removeEventListener('change', retheme);
   // Give the GPU context back now, not when the garbage collector gets to it: a page out of contexts
   // takes one from a widget that is still drawing.
@@ -400,6 +425,7 @@ const watch = setInterval(() => {
   for (const gl of contexts) gl?.getExtension('WEBGL_lose_context')?.loseContext();
 }, 1000);
 measure();
+__TOUCH__
 while (true) {
   const message = await dioxus.recv();
   if (message.k === 'write') {
@@ -424,8 +450,11 @@ while (true) {
     active = true;
     // ⌘K clears the terminal that is shown.
     window.__otTerminalClear = clearScreen;
+    window.__otTerminalPaste = paste;
     unpainted = true;
     measure();
+    // Picking a tab is using it; a tab that comes up in a window nobody is in is not.
+    if (document.hasFocus()) { claimedAt = -Infinity; claim(); }
     term.refresh(0, term.rows - 1);
     focus();
   } else if (message.k === 'hide') {
@@ -459,6 +488,14 @@ while (true) {
     // Add to chat: the selection's text as xterm has it (no escape codes), then let it go.
     dioxus.send({ k: 'excerpt', text: term.getSelection() });
     term.clearSelection();
+  } else if (message.k === 'copy') {
+    dioxus.send({ k: 'copy', text: term.getSelection() });
+  } else if (message.k === 'text') {
+    dioxus.send(snapshot());
+  } else if (message.k === 'key') {
+    claim();
+    if (input) dioxus.send({ k: 'data', d: term.modes.applicationCursorKeysMode ? message.application : message.d });
+    term.scrollToBottom();
   } else if (message.k === 'urls') {
     urls = message.urls || [];
   }
@@ -534,6 +571,11 @@ enum Heard {
         rows: u16,
         cols: u16,
     },
+    /// The widget is being used, with this grid.
+    Claim {
+        rows: u16,
+        cols: u16,
+    },
     /// ⌘K while the widget had the keyboard.
     Clear,
     /// Whether the terminal has a selection.
@@ -542,6 +584,12 @@ enum Heard {
     Excerpt(String),
     /// A click on a link: an OSC 8 target or a local URL the daemon found.
     Link(String),
+    /// A long-press: open the menu there.
+    Menu(Held),
+    /// The selection's text, asked for by the menu's Copy.
+    Copy(String),
+    /// The whole text, asked for by Select Text.
+    Text(TextSnapshot),
     /// A hop the widget stamped (`OT_TERMINAL_TIMING`).
     Timing,
 }
@@ -556,10 +604,21 @@ fn heard(message: &serde_json::Value) -> Option<Heard> {
             rows: u16::try_from(message.get("rows")?.as_u64()?).ok()?,
             cols: u16::try_from(message.get("cols")?.as_u64()?).ok()?,
         }),
+        "claim" => Some(Heard::Claim {
+            rows: u16::try_from(message.get("rows")?.as_u64()?).ok()?,
+            cols: u16::try_from(message.get("cols")?.as_u64()?).ok()?,
+        }),
         "clear" => Some(Heard::Clear),
         "selected" => Some(Heard::Selected(message.get("on")?.as_bool()?)),
         "excerpt" => Some(Heard::Excerpt(message.get("text")?.as_str()?.to_owned())),
         "link" => Some(Heard::Link(message.get("url")?.as_str()?.to_owned())),
+        "menu" => Some(Heard::Menu(Held {
+            x: message.get("x")?.as_f64()?,
+            y: message.get("y")?.as_f64()?,
+            selected: message.get("selected")?.as_bool()?,
+        })),
+        "copy" => Some(Heard::Copy(message.get("text")?.as_str()?.to_owned())),
+        "text" => TextSnapshot::parse(message).map(Heard::Text),
         "timing" => {
             if timing() {
                 eprintln!(
@@ -635,6 +694,28 @@ pub fn TerminalPanel(panel: TerminalPanelView) -> Element {
     use_hook(|| {
         document::eval(RESIZER);
     });
+    let is_open = panel.open;
+    use_effect(use_reactive!(|is_open| {
+        let _ = is_open;
+        document::eval(LAYOUT);
+    }));
+    // A strip with more tabs than fit scrolls: a tab that takes the focus comes into view, and stays
+    // there when its title grows.
+    let focused_tab = panel.tabs.iter().find(|tab| tab.focused).map(|tab| {
+        (
+            tab.terminal_id.clone(),
+            tab.title.clone(),
+            tab.program.clone(),
+        )
+    });
+    use_effect(use_reactive!(|focused_tab, is_open| {
+        if focused_tab.is_some() && is_open {
+            document::eval(
+                "requestAnimationFrame(() => document.querySelector('.term-tab.focused')\
+                 ?.scrollIntoView({ block: 'nearest', inline: 'nearest' }));",
+            );
+        }
+    }));
     let live = use_hook(|| Rc::new(RefCell::new(LivePanes::default())));
     let open: Vec<&str> = panel.tabs.iter().map(|t| t.terminal_id.as_str()).collect();
     live.borrow_mut().update(&open, panel.terminal.as_ref());
@@ -940,8 +1021,11 @@ fn Controls(terminal: TerminalView) -> Element {
                 class: "btn",
                 disabled: !terminal.can_restart,
                 "data-tip": terminal.restart_disabled_reason.clone().unwrap_or_default(),
+                aria_label: "Restart",
                 onclick: move |_| send(Intent::RestartTerminal { terminal_id: restart_id.clone() }),
-                "Restart"
+                // A narrow window shows the icon, a wide one the word.
+                span { class: "term-restart-label", "Restart" }
+                Icon { d: ICON_REFRESH, class: "term-restart-icon" }
             }
         }
     }
@@ -995,7 +1079,7 @@ fn Ended(terminal: TerminalView, exit: String) -> Element {
 #[component]
 fn Status(terminal: TerminalView) -> Element {
     rsx! {
-        div { class: "term-status",
+        div { class: if terminal.stale { "term-status stale" } else { "term-status" },
             Dot { tone: terminal.tone, active: terminal.busy }
             span { class: "term-status-label", "{terminal.status_label}" }
             span { class: "term-status-command", title: "{terminal.cwd}", "{terminal.command}" }
@@ -1048,6 +1132,11 @@ fn TerminalPane(
     can_add: bool,
 ) -> Element {
     let mut selected = use_signal(|| false);
+    // The key row's Ctrl, pressed until the next key.
+    let mut control = use_signal(|| false);
+    // The long-press menu, and Select Text's sheet.
+    let mut menu = use_signal(|| None::<Held>);
+    let mut sheet = use_signal(|| None::<TextSnapshot>);
     let controller: Controller = use_context();
     let appearance = try_use_context::<Signal<AppearancePrefs>>();
     let current_look = appearance.map_or_else(|| look(&AppearancePrefs::default()), |a| look(&a()));
@@ -1057,6 +1146,7 @@ fn TerminalPane(
         // The id is a UUID and the look is JSON, so neither can break out of the script.
         document::eval(
             &PANE
+                .replace("__TOUCH__", TOUCH)
                 .replace("__ID__", &dom_id)
                 .replace("__LOOK__", &current_look.to_string())
                 .replace("__TIMING__", if timing() { "true" } else { "false" }),
@@ -1116,12 +1206,24 @@ fn TerminalPane(
                     match heard(&message) {
                         Some(Heard::Data(data)) => {
                             timing_log("input.heard", data.len());
+                            let data = if *control.peek() {
+                                let (data, held) = apply_sticky_control(data);
+                                control.set(held);
+                                data
+                            } else {
+                                data
+                            };
                             send(Intent::TerminalInput {
                                 terminal_id: id.clone(),
                                 data,
                             });
                         }
                         Some(Heard::Size { rows, cols }) => send(Intent::ResizeTerminal {
+                            terminal_id: id.clone(),
+                            rows,
+                            cols,
+                        }),
+                        Some(Heard::Claim { rows, cols }) => send(Intent::ClaimTerminalSize {
                             terminal_id: id.clone(),
                             rows,
                             cols,
@@ -1139,6 +1241,9 @@ fn TerminalPane(
                                 send(intent);
                             }
                         }
+                        Some(Heard::Menu(held)) => menu.set(Some(held)),
+                        Some(Heard::Copy(text)) => copy(&text, "selection"),
+                        Some(Heard::Text(snapshot)) => sheet.set(Some(snapshot)),
                         Some(Heard::Timing) | None => {}
                     }
                 }
@@ -1172,6 +1277,11 @@ fn TerminalPane(
     was_shown.set(shown);
     use_effect(use_reactive!(|shown| {
         let _ = widget.send(serde_json::json!({ "k": if shown { "show" } else { "hide" } }));
+        // Another tab was picked: neither waits behind it.
+        if !shown {
+            menu.set(None);
+            sheet.set(None);
+        }
     }));
     {
         // The highlight follows the current match (a new `seq` shows it again); closing the bar
@@ -1197,6 +1307,10 @@ fn TerminalPane(
             was_confirming.set(confirming);
         }));
     }
+    let select_all = ot_app_core::terminal::select_all_shortcut(cfg!(any(
+        target_os = "macos",
+        target_os = "ios"
+    )));
     rsx! {
         div { class: if shown { "term-body" } else { "term-body hidden" },
             if view.loading {
@@ -1205,18 +1319,55 @@ fn TerminalPane(
             if let Some(error) = &view.error {
                 div { class: "term-note error", "{error}" }
             }
-            div { id: "{dom_id}", class: "term-host" }
-            if can_add && selected() {
-                button {
-                    r#type: "button",
-                    class: "btn term-add",
-                    // The terminal keeps the keyboard and its selection through the press.
-                    onmousedown: move |event| event.prevent_default(),
-                    onclick: move |_| {
-                        let _ = widget.send(serde_json::json!({ "k": "excerpt" }));
-                    },
-                    "Add to chat"
+            div { class: "term-screen",
+                div { id: "{dom_id}", class: "term-host" }
+                if can_add && selected() {
+                    button {
+                        r#type: "button",
+                        class: "btn term-add",
+                        "data-tip": "Add the selection to the chat ({select_all} selects everything)",
+                        // The terminal keeps the keyboard and its selection through the press.
+                        onmousedown: move |event| event.prevent_default(),
+                        onclick: move |_| {
+                            let _ = widget.send(serde_json::json!({ "k": "excerpt" }));
+                        },
+                        "Add to chat"
+                    }
                 }
+            }
+            if let Some(at) = menu() {
+                TouchMenu {
+                    at,
+                    terminal: view.clone(),
+                    can_add,
+                    onclose: move |()| menu.set(None),
+                    onpick: move |action| {
+                        let ask = match action {
+                            TerminalMenuAction::Copy => "copy",
+                            TerminalMenuAction::AddToChat => "excerpt",
+                            TerminalMenuAction::SelectText => "text",
+                            // The page did it, in the tap.
+                            TerminalMenuAction::Paste => return,
+                        };
+                        let _ = widget.send(serde_json::json!({ "k": ask }));
+                    },
+                }
+            }
+            if let Some(snapshot) = sheet() {
+                TextSheet {
+                    snapshot,
+                    onclose: move |()| {
+                        sheet.set(None);
+                        let _ = widget.send(serde_json::json!({ "k": "focus" }));
+                    },
+                }
+            }
+            KeyRow {
+                control,
+                paste_off: paste_disabled_reason(&view),
+                onkey: move |message: serde_json::Value| {
+                    let _ = widget.send(message);
+                },
             }
         }
     }
@@ -1319,6 +1470,15 @@ mod tests {
     }
 
     #[test]
+    fn a_use_of_the_widget_claims_its_grid() {
+        let message = serde_json::json!({ "k": "claim", "rows": 20, "cols": 48 });
+        assert!(matches!(
+            heard(&message),
+            Some(Heard::Claim { rows: 20, cols: 48 })
+        ));
+    }
+
+    #[test]
     fn nonsense_is_ignored() {
         assert!(heard(&serde_json::json!({ "k": "data", "d": "***" })).is_none());
         assert!(heard(&serde_json::json!({ "k": "size", "rows": 70000, "cols": 1 })).is_none());
@@ -1372,6 +1532,24 @@ mod tests {
     }
 
     #[test]
+    fn the_select_all_key_is_claimed_before_the_shell_and_the_menu_see_it() {
+        let handler = PANE
+            .find("attachCustomKeyEventHandler")
+            .expect("key handler");
+        let claimed = PANE.find("if (isSelectAll(event))").expect("select all");
+        let catch_all = PANE
+            .find("mac && event.metaKey) return")
+            .expect("meta chords to the app");
+        assert!(handler < claimed && claimed < catch_all);
+        assert!(PANE.contains("term.selectAll()"));
+        assert_eq!(ot_app_core::terminal::select_all_shortcut(true), "⌘A");
+        assert_eq!(
+            ot_app_core::terminal::select_all_shortcut(false),
+            "Ctrl+Shift+A"
+        );
+    }
+
+    #[test]
     fn the_head_carries_the_scripts_as_text_that_cannot_end_its_own_block() {
         let head = head();
         for source in [XTERM_JS, FIT_JS, WEBGL_JS] {
@@ -1421,7 +1599,7 @@ mod tests {
 
     #[test]
     fn the_widget_reads_no_design_tokens() {
-        assert!(!PANE.contains("--ot-"));
+        assert!(!PANE.contains("--ot-") && !TOUCH.contains("--ot-"));
         assert!(PANE.contains("__LOOK__"));
     }
 

@@ -53,7 +53,7 @@ struct Meta {
     title: String,
     action_id: Option<ProjectActionId>,
     checkout_id: Option<CheckoutId>,
-    /// The thread `actions.run` was called from; `None` for a shell, or a run from no thread.
+    /// The thread `actions.run` or `terminals.open` was called from, if any.
     chat_id: Option<ChatId>,
     preview: Preview,
 }
@@ -100,12 +100,17 @@ impl Terminals {
         self.meta.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    #[cfg(test)]
+    pub(crate) fn follow(&self) -> broadcast::Receiver<TerminalEvent> {
+        self.events.subscribe()
+    }
+
     fn summary(&self, info: &TerminalInfo) -> TerminalSummary {
         let meta = self.meta().get(info.id.as_str()).cloned();
         summary_of(info, meta)
     }
 
-    fn summarize(&self, terminal: &Terminal) -> TerminalSummary {
+    pub(crate) fn summarize(&self, terminal: &Terminal) -> TerminalSummary {
         self.summary(&TerminalInfo::from(terminal))
     }
 
@@ -311,6 +316,7 @@ fn summary_of(info: &TerminalInfo, meta: Option<Meta>) -> TerminalSummary {
         program: info.program.clone(),
         action_id: meta.action_id,
         checkout_id: meta.checkout_id,
+        chat_id: meta.chat_id,
         command: info.command.clone(),
         cwd: info.cwd.to_string_lossy().into_owned(),
         started_at: info
@@ -434,7 +440,7 @@ impl Service {
     /// It reads the scopes the device holds now, not those its connection was opened with: a revoked
     /// or lowered device's connection takes a moment to close, and what arrives on it meanwhile must
     /// not reach a shell.
-    async fn terminal_access(&self, what: &str) -> RpcResult<()> {
+    pub(crate) async fn terminal_access(&self, what: &str) -> RpcResult<()> {
         let allowed = match self.caller {
             Caller::Local => true,
             Caller::Device(device) => self
@@ -453,14 +459,14 @@ impl Service {
         .into())
     }
 
-    fn terminal(&self, id: &TerminalId) -> RpcResult<Terminal> {
+    pub(crate) fn terminal(&self, id: &TerminalId) -> RpcResult<Terminal> {
         self.terminals
             .registry
             .get(&ot_terminal::TerminalId::from(id.0.clone()))
             .ok_or_else(|| ApiError::NotFound(format!("terminal {id}")).into())
     }
 
-    fn emit_terminal_event(&self, event: TerminalEvent) {
+    pub(crate) fn emit_terminal_event(&self, event: TerminalEvent) {
         // No subscribers is not an error.
         let _ = self.terminals.events.send(event);
     }
@@ -543,7 +549,24 @@ impl Service {
         chat_id: Option<ChatId>,
     ) -> RpcResult<TerminalSummary> {
         self.terminal_access("run an action").await?;
+        self.known_chat(chat_id).await?;
         self.run_action(action_id, checkout_id, chat_id).await
+    }
+
+    /// The thread a terminal is started from has to exist. A restart does not ask: its thread may
+    /// have been deleted since, and the terminal still restarts.
+    async fn known_chat(&self, chat_id: Option<ChatId>) -> RpcResult<()> {
+        if let Some(id) = chat_id
+            && self
+                .store
+                .get_chat(id)
+                .await
+                .map_err(store_error)?
+                .is_none_or(|chat| chat.deleted_at.is_some())
+        {
+            return Err(ApiError::NotFound("chat".to_owned()).into());
+        }
+        Ok(())
     }
 
     /// Starts the action in the checkout, or returns the terminal already running it, which keeps
@@ -597,6 +620,7 @@ impl Service {
             .map(|info| info.id);
         let mut spec = TerminalSpec::new(&action.command, &checkout.path);
         spec.env = terminal_env();
+        self.give_launcher(&mut spec);
         let terminal = match registry.start(&key, spec) {
             Ok(terminal) => terminal,
             // Another call started it between the check and now.
@@ -669,10 +693,12 @@ impl Service {
     pub(crate) async fn terminals_open_impl(
         &self,
         checkout_id: Option<CheckoutId>,
+        chat_id: Option<ChatId>,
     ) -> RpcResult<TerminalSummary> {
         // Plan a80e5bd0: the `ot_timing` debug events mark each hop of an open and of an echo.
         tracing::debug!(target: "ot_timing", hop = "rpc.open.received");
         self.terminal_access("open a terminal").await?;
+        self.known_chat(chat_id).await?;
         let cwd = match checkout_id {
             Some(id) => {
                 let checkout = self
@@ -687,7 +713,7 @@ impl Service {
                 ApiError::Invalid("there is no home folder to open a terminal in".to_owned())
             })?,
         };
-        self.open_shell(cwd, checkout_id).await
+        self.open_shell(cwd, checkout_id, chat_id).await
     }
 
     /// Run `line` (an interactive `ssh` sign-in) in a terminal the app shows (plan 01a2a1cb, R9). One
@@ -734,6 +760,7 @@ impl Service {
         &self,
         cwd: PathBuf,
         checkout_id: Option<CheckoutId>,
+        chat_id: Option<ChatId>,
     ) -> RpcResult<TerminalSummary> {
         if !cwd.is_dir() {
             return Err(ApiError::Invalid(format!("the folder {} is gone", cwd.display())).into());
@@ -763,6 +790,7 @@ impl Service {
         tracing::debug!(target: "ot_timing", hop = "rpc.open.settings_read");
         let mut spec = TerminalSpec::interactive(&cwd);
         spec.env = shell_env(shell.as_deref());
+        self.give_launcher(&mut spec);
         spec.shell = shell;
         spec.shell_args = args;
         let title = shell_title(&spec.resolve_shell(), &cwd, home_folder().as_deref());
@@ -777,7 +805,7 @@ impl Service {
             title,
             action_id: None,
             checkout_id,
-            chat_id: None,
+            chat_id,
             preview: Preview::default(),
         };
         Ok(self.announce(terminal, meta))
@@ -805,11 +833,11 @@ impl Service {
         self.terminal_access("restart a terminal").await?;
         let terminal = self.terminal(&terminal_id)?;
         if terminal.is_interactive() {
-            let checkout_id = self
+            let (checkout_id, chat_id) = self
                 .terminals
                 .meta()
                 .get(terminal.id().as_str())
-                .and_then(|m| m.checkout_id);
+                .map_or((None, None), |m| (m.checkout_id, m.chat_id));
             terminal.stop().await;
             // Shell keys are unique, so nothing replaces the old one: remove it here.
             if self.terminals.registry.dismiss(terminal.id()).is_ok() {
@@ -819,7 +847,7 @@ impl Service {
                 });
             }
             return self
-                .open_shell(terminal.cwd().to_path_buf(), checkout_id)
+                .open_shell(terminal.cwd().to_path_buf(), checkout_id, chat_id)
                 .await;
         }
         let (action, checkout) = terminal
@@ -1304,8 +1332,44 @@ mod tests {
             open_preview: false,
         };
         let action = service.actions_create_impl(action).await?;
-        let chat = ChatId::new_v7();
-        let chat_of = |id: &TerminalId| service.terminals.meta().get(&id.0).and_then(|m| m.chat_id);
+        let unknown = Some(ChatId::new_v7());
+        for refused in [
+            service
+                .actions_run_impl(action.id, checkout.id, unknown)
+                .await,
+            service.terminals_open_impl(None, unknown).await,
+        ] {
+            assert!(refused.is_err_and(|err| err.code() == ot_api::codes::NOT_FOUND));
+        }
+        assert!(service.terminals_list_impl().is_empty());
+        let chat = service
+            .store
+            .create_chat(ot_api::domain::NewChat {
+                id: None,
+                title: "c".to_owned(),
+                title_set_by_user: true,
+                driver: "claude".to_owned(),
+                model: None,
+                effort: None,
+                access: ot_api::domain::ChatAccess::Supervised,
+                targets: Vec::new(),
+            })
+            .await?
+            .id;
+        let chat_of = |id: &TerminalId| {
+            let listed = service.terminals_list_impl();
+            listed
+                .into_iter()
+                .find(|t| t.id == *id)
+                .and_then(|t| t.chat_id)
+        };
+        for from in [Some(chat), None] {
+            let shell = service.terminals_open_impl(Some(checkout.id), from).await?;
+            assert_eq!((shell.chat_id, chat_of(&shell.id)), (from, from));
+            let again = service.terminals_restart_impl(shell.id.clone()).await?;
+            assert_ne!(again.id, shell.id);
+            assert_eq!((again.chat_id, chat_of(&again.id)), (from, from));
+        }
         let first = service
             .actions_run_impl(action.id, checkout.id, Some(chat))
             .await?;

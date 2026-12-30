@@ -12,8 +12,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::browser_pages::{
-    DEFAULT_PAGE_ZOOM, DEFAULT_RECORDING_FRAME_RATE, NewWindowTarget, OpenedLinkTarget,
-    PAGE_ZOOM_LEVELS, PageColorScheme, RECORDING_FRAME_RATES, SEARCH_PRESETS,
+    CommandPageTarget, DEFAULT_PAGE_ZOOM, DEFAULT_RECORDING_FRAME_RATE, NewWindowTarget,
+    OpenedLinkTarget, PAGE_ZOOM_LEVELS, PageColorScheme, RECORDING_FRAME_RATES, SEARCH_PRESETS,
     check_search_template,
 };
 use crate::{
@@ -70,6 +70,8 @@ pub enum SettingType {
     NewWindowTarget,
     /// One of [`OpenedLinkTarget`]'s string forms.
     OpenedLinkTarget,
+    /// One of [`CommandPageTarget`]'s string forms.
+    CommandPageTarget,
     /// A [`SEARCH_PRESETS`] id, or an http or https address with `%s`.
     SearchEngine,
     /// Frames a second, one of [`RECORDING_FRAME_RATES`].
@@ -202,6 +204,9 @@ pub enum SettingKey {
     /// The arguments the terminal's shell starts with (global only): `null` is
     /// [`DEFAULT_SHELL_ARGS`].
     TerminalShellArgs,
+    /// Where a page that a terminal's command opens goes: the Browser pane of the terminal's thread
+    /// or the computer's own browser (global only, plan 01a2bf4e). Agents cannot write it.
+    TerminalOpenPagesIn,
     /// How many loops run at once (global only); a loop beyond it waits for a slot.
     LoopsMaxConcurrent,
     /// The permission mode a new thread starts in; `null` sets none, so the app's remembered one
@@ -275,7 +280,7 @@ pub enum SettingError {
 
 impl SettingKey {
     /// Every key, in a stable order.
-    pub const ALL: [Self; 46] = [
+    pub const ALL: [Self; 47] = [
         Self::ForgeGithubEnabled,
         Self::ForgeGitlabEnabled,
         Self::ForgeBitbucketEnabled,
@@ -306,6 +311,7 @@ impl SettingKey {
         Self::IssuesJiraProject,
         Self::TerminalShell,
         Self::TerminalShellArgs,
+        Self::TerminalOpenPagesIn,
         Self::LoopsMaxConcurrent,
         Self::ChatDefaultAccess,
         Self::ChatDefaultAgent,
@@ -358,6 +364,7 @@ impl SettingKey {
             Self::IssuesJiraProject => "issues.jira.project",
             Self::TerminalShell => "terminal.shell",
             Self::TerminalShellArgs => "terminal.shellArgs",
+            Self::TerminalOpenPagesIn => "terminal.openPagesIn",
             Self::LoopsMaxConcurrent => "loops.maxConcurrent",
             Self::ChatDefaultAccess => "chat.defaultAccess",
             Self::ChatDefaultAgent => "chat.defaultAgent",
@@ -424,6 +431,7 @@ impl SettingKey {
             Self::IssuesTracker => SettingType::OptionalIssueTracker,
             Self::TerminalShell => SettingType::OptionalExecutable,
             Self::TerminalShellArgs => SettingType::OptionalArguments,
+            Self::TerminalOpenPagesIn => SettingType::CommandPageTarget,
             Self::LoopsMaxConcurrent => SettingType::LoopSlots,
             Self::ChatDefaultAccess => SettingType::OptionalChatAccess,
             Self::ChatDefaultAgent => SettingType::OptionalAgent,
@@ -470,6 +478,7 @@ impl SettingKey {
                 | Self::AttachmentsLocation
                 | Self::TerminalShell
                 | Self::TerminalShellArgs
+                | Self::TerminalOpenPagesIn
                 | Self::LoopsMaxConcurrent
                 | Self::EnvironmentName
                 | Self::UpdatesTrack
@@ -567,6 +576,9 @@ impl SettingKey {
             }
             SettingType::OpenedLinkTarget => {
                 Value::String(OpenedLinkTarget::default().as_str().to_owned())
+            }
+            SettingType::CommandPageTarget => {
+                Value::String(CommandPageTarget::default().as_str().to_owned())
             }
             SettingType::SearchEngine => Value::String(SEARCH_PRESETS[0].id.to_owned()),
             SettingType::RecordingFrameRate => Value::from(DEFAULT_RECORDING_FRAME_RATE),
@@ -768,6 +780,12 @@ impl SettingKey {
                 OpenedLinkTarget::parse(&text)
                     .map(|target| Value::String(target.as_str().to_owned()))
                     .ok_or_else(|| bad("must be one of browserPage, threadPane"))
+            }
+            SettingType::CommandPageTarget => {
+                let text = text(value)?;
+                CommandPageTarget::parse(&text)
+                    .map(|target| Value::String(target.as_str().to_owned()))
+                    .ok_or_else(|| bad("must be one of thread, computer"))
             }
             SettingType::SearchEngine => {
                 let text = text(value)?;
@@ -1262,6 +1280,11 @@ mod tests {
         assert_eq!(opened.default_value(), json!("browserPage"));
         assert_eq!(opened.validate(&json!("threadPane"))?, json!("threadPane"));
         assert!(opened.validate(&json!("newThread")).is_err());
+        let pages = SettingKey::TerminalOpenPagesIn;
+        assert_eq!(pages.as_str(), "terminal.openPagesIn");
+        assert_eq!(pages.default_value(), json!("thread"));
+        assert_eq!(pages.validate(&json!("computer"))?, json!("computer"));
+        assert!(pages.validate(&json!("phone")).is_err());
         let search = SettingKey::BrowserSearchEngine;
         assert_eq!(search.default_value(), json!("google"));
         assert_eq!(search.validate(&json!("kagi"))?, json!("kagi"));
@@ -1279,7 +1302,9 @@ mod tests {
         let show_input = SettingKey::BrowserRecordingShowInput;
         assert_eq!(show_input.default_value(), json!(true));
         assert!(show_input.validate(&json!("yes")).is_err());
-        for key in [zoom, scheme, target, opened, search, rate, show_input] {
+        for key in [
+            zoom, scheme, target, opened, pages, search, rate, show_input,
+        ] {
             assert!(key.global_only(), "{}", key.as_str());
             assert!(
                 key.validate_for(&key.default_value(), repository())

@@ -272,9 +272,9 @@ pub use agent_models_settings::{
 };
 pub use agents::{AgentInstallView, AgentPathNoteView, AgentRowView, DriverChoiceView};
 pub use app::{
-    App, AppConfig, AppView, BesidePaneView, Event, Intent, OpenTabKind, OpenTabState, OpenTabView,
-    OpenTabsView, PageScrollView, SIDEBAR_HIDE_BELOW, SIDEBAR_MAX, SIDEBAR_MIN, ScreenView,
-    SplitView, Tab, TabEntry, TabTarget, WindowTabInput,
+    App, AppConfig, AppView, BesidePaneView, CommandPage, Event, Intent, OpenTabKind, OpenTabState,
+    OpenTabView, OpenTabsView, PageScrollView, SIDEBAR_HIDE_BELOW, SIDEBAR_MAX, SIDEBAR_MIN,
+    ScreenView, SplitView, Tab, TabEntry, TabTarget, WindowTabInput,
 };
 pub use appearance::{
     AppearancePageView, AppearancePrefs, AppearanceScheme, AppearanceView, FontChoice,
@@ -666,7 +666,8 @@ pub use terminal_appearance::{
     TerminalAppearanceView, TerminalFont, TerminalThemeSwatchView,
 };
 pub use terminal_settings::{
-    TerminalAppearancePageView, TerminalSettingsInput, TerminalSettingsView, TerminalShellRowView,
+    TerminalAppearancePageView, TerminalPagesRowView, TerminalSettingsInput, TerminalSettingsView,
+    TerminalShellRowView,
 };
 pub use text_scale::{TEXT_SCALE_STEPS, TextScale};
 pub use textgen_settings::{

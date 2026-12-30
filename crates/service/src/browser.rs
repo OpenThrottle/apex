@@ -78,6 +78,19 @@ impl Service {
             .clone()
     }
 
+    /// Whether `profile` (the default's for `None`) has a browser otd can show tabs with, running or
+    /// not. Starts nothing.
+    pub(crate) async fn browser_drivable(
+        &self,
+        profile: Option<BrowserProfileId>,
+    ) -> RpcResult<bool> {
+        let (_, folder) = self.browser_location(profile).await?;
+        let host = self.browser_host(&folder);
+        tokio::task::spawn_blocking(move || host.drivable(&folder))
+            .await
+            .map_err(|err| ApiError::Internal(err.to_string()).into())
+    }
+
     /// The profile a thread's browser uses: the one it picked, else the default (`None`).
     pub(crate) async fn chat_browser_profile(
         &self,

@@ -51,6 +51,11 @@ const RUN_POLL: Duration = Duration::from_secs(5);
 /// How long a "pull request opened" or "run completed" toast stays.
 const NEWS_FOR: Duration = Duration::from_secs(8);
 
+/// The same, for a toast.
+pub(super) const fn news_duration() -> ToastDuration {
+    ToastDuration::After(NEWS_FOR)
+}
+
 /// What the watch knows.
 #[derive(Debug, Default)]
 pub(super) struct Watch {

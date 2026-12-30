@@ -937,13 +937,16 @@ fn main() {
     // iOS: a thread link (`openthrottle://chat/<id>`) tapped in another app, at launch too, opens
     // the paired host's thread once the app and its connection are up.
     #[cfg(all(feature = "mobile", target_os = "ios"))]
-    let builder = builder.with_cfg(dioxus::mobile::Config::new().with_custom_event_handler(
-        |event, _| {
-            if let dioxus::mobile::tao::event::Event::Opened { urls } = event {
-                ot_ui::open_opened_links(urls.iter().map(ToString::to_string));
-            }
-        },
-    ));
+    let builder = builder.with_cfg(
+        dioxus::mobile::Config::new()
+            // xterm.js, as `window_config` does for the desktop: without it no terminal is drawn.
+            .with_custom_head(ot_ui::terminal_head())
+            .with_custom_event_handler(|event, _| {
+                if let dioxus::mobile::tao::event::Event::Opened { urls } = event {
+                    ot_ui::open_opened_links(urls.iter().map(ToString::to_string));
+                }
+            }),
+    );
     builder.launch(Root);
 }
 

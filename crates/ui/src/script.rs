@@ -499,6 +499,32 @@ fn page_code(step: &PageStep) -> String {
                 Gesture::FindKey => {
                     "el.focus(); el.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'f', code: 'KeyF', metaKey: mac, ctrlKey: !mac }));"
                 }
+                Gesture::TerminalSelectAll => {
+                    "el.focus(); el.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: mac ? 'a' : 'A', code: 'KeyA', keyCode: 65, metaKey: mac, ctrlKey: !mac, shiftKey: !mac }));"
+                }
+                Gesture::TerminalScrollTop => {
+                    "el.focus(); el.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'ArrowUp', code: 'ArrowUp', keyCode: 38, metaKey: true }));"
+                }
+                Gesture::TerminalTouch => {
+                    "window.otTerminalTouch = true; window.otTerminalLayout();"
+                }
+                // A Mac has no `TouchEvent` to make: an event with the fields the terminal reads.
+                Gesture::TouchHold => {
+                    "const touch = (type, touches) => el.dispatchEvent(Object.assign(new Event(type, { bubbles: true, cancelable: true }), { touches })); \
+                     touch('touchstart', [{ clientX: at.clientX, clientY: at.clientY }]); \
+                     await new Promise((resolve) => setTimeout(resolve, 700)); \
+                     touch('touchend', []);"
+                }
+                Gesture::TouchSwipe { pixels } => &format!(
+                    "const touch = (type, touches) => el.dispatchEvent(Object.assign(new Event(type, {{ bubbles: true, cancelable: true }}), {{ touches }})); \
+                     touch('touchstart', [{{ clientX: at.clientX, clientY: at.clientY }}]); \
+                     for (let n = 1; n <= 10; n++) {{ \
+                       await new Promise((resolve) => setTimeout(resolve, 80)); \
+                       touch('touchmove', [{{ clientX: at.clientX, clientY: at.clientY + {pixels} * n / 10 }}]); \
+                     }} \
+                     await new Promise((resolve) => setTimeout(resolve, 100)); \
+                     touch('touchend', []);"
+                ),
                 Gesture::PressFindKey => {
                     "document.activeElement?.blur(); el.dispatchEvent(new PointerEvent('pointerdown', { ...at, pointerId: 1, button: 0 })); document.body.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'f', code: 'KeyF', metaKey: mac, ctrlKey: !mac }));"
                 }

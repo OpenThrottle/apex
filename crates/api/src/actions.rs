@@ -4,7 +4,7 @@
 //! A terminal is a command, or an interactive login shell, under a pseudo-terminal that the daemon
 //! owns, so it survives a client closing. Bytes (output and input) travel as base64 strings ([`Base64Bytes`]).
 
-use ot_domain::{CheckoutId, ProjectActionId, UnixMillis};
+use ot_domain::{BrowserTabId, ChatId, CheckoutId, ProjectActionId, UnixMillis};
 use serde::{Deserialize, Serialize};
 
 use crate::Base64Bytes;
@@ -19,6 +19,9 @@ impl std::fmt::Display for TerminalId {
         f.write_str(&self.0)
     }
 }
+
+/// The variable that holds a terminal's id in the environment of what it runs.
+pub const TERMINAL_ID_ENV: &str = "OT_TERMINAL_ID";
 
 /// How a terminal's process ended.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -81,6 +84,10 @@ pub struct TerminalSummary {
     pub action_id: Option<ProjectActionId>,
     /// The checkout it runs in; null for a shell opened in the home folder.
     pub checkout_id: Option<CheckoutId>,
+    /// The thread it was started from (plan 01a2bf4e), kept through a restart; null when it was
+    /// started outside a thread. The thread may have been deleted since.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat_id: Option<ChatId>,
     /// The command line as it ran (the action's command when it started), or the shell's path.
     pub command: String,
     /// The working directory (the checkout's path, or the home folder).
@@ -249,11 +256,15 @@ pub enum TerminalOutput {
 }
 
 /// One item of `terminals.subscribe`: a terminal started, ended, was dismissed, flipped between
-/// busy and idle, changed its title or foreground program, printed a new local URL, or its preview
-/// answered. Starts from now:
+/// busy and idle, changed its title or foreground program, printed a new local URL, its preview
+/// answered, or its command opened a page. Starts from now:
 /// `terminals.list` first, then subscribe.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "camelCase")]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
 pub enum TerminalEvent {
     /// A terminal started (a run, an open, or a restart).
     Started { terminal: TerminalSummary },
@@ -276,11 +287,61 @@ pub enum TerminalEvent {
     /// Whether its preview URL answers ([`TerminalSummary::preview_ready`]): sent once after
     /// `actions.run`, with `ready` false when it did not within [`PREVIEW_WAIT`].
     Preview { id: TerminalId, ready: bool },
+    /// A command in it opened a page (`terminals.openUrl`), which is now a tab of the terminal's
+    /// thread, selected. The tab is kept whether or not a client sees this. Each client draws it
+    /// with the engine its address calls for, a page on this machine natively.
+    OpenedUrl {
+        id: TerminalId,
+        chat_id: ChatId,
+        tab_id: BrowserTabId,
+        url: String,
+    },
+}
+
+/// The answer to `terminals.openUrl`: where the page goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "target",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum TerminalUrlTarget {
+    /// It is open, in this tab of the terminal's thread.
+    Thread {
+        chat_id: ChatId,
+        tab_id: BrowserTabId,
+    },
+    /// Nothing was opened: the caller opens it in the computer's own browser.
+    Computer,
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_opened_page_goes_over_the_wire_in_camel_case() -> Result<(), serde_json::Error> {
+        let (chat_id, tab_id) = (ChatId::new_v7(), BrowserTabId::new_v7());
+        let event = TerminalEvent::OpenedUrl {
+            id: TerminalId("t".to_owned()),
+            chat_id,
+            tab_id,
+            url: "https://a.example/".to_owned(),
+        };
+        assert_eq!(
+            serde_json::to_value(&event)?,
+            serde_json::json!({
+                "type": "openedUrl", "id": "t", "chatId": chat_id, "tabId": tab_id,
+                "url": "https://a.example/",
+            })
+        );
+        let target = TerminalUrlTarget::Thread { chat_id, tab_id };
+        assert_eq!(
+            serde_json::to_value(target)?,
+            serde_json::json!({ "target": "thread", "chatId": chat_id, "tabId": tab_id })
+        );
+        Ok(())
+    }
 
     #[test]
     fn the_screen_text_drops_the_blank_bottom_but_keeps_blank_rows_between() {

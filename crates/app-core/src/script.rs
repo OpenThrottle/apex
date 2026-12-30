@@ -38,8 +38,13 @@
 //! plan; `task:<n>` its n-th task; `tasknext` steps to the next task (J); `newterm` opens a
 //! terminal, `termnext` focuses the next tab, `termsend:<text>` types into the focused one (`\n`
 //! is Return) and `panel:<px>` sets the terminal panel's height; `termtype:<text>` types into the
-//! focused terminal's own field, as a phone's keyboard does, `termtoggle` presses the Terminal
-//! button and `termclose` the focused tab's cross; `newaction:<name>=<command>` saves a project
+//! focused terminal's own field, as a phone's keyboard does, `termselectall` sends its select-all
+//! key (⌘A, Ctrl+Shift+A off macOS), `termscrolltop` its ⌘↑, `termaddchat` presses its Add to chat, `termtoggle` presses the Terminal
+//! button and `termclose` the focused tab's cross; `termtouch` shows the key row of a touch screen and
+//! `termkey:<esc|tab|ctrl|left|up|down|right>` presses a key of it; `termhold` rests a finger on the
+//! terminal until its menu opens, `termmenu:<copy|chat|paste|text>` picks an item of it,
+//! `termsheet:<copy|done>` presses a button of Select Text's sheet and `termswipe:<pixels>` drags a finger
+//! down that far (up when negative), for longer than a long-press takes; `newaction:<name>=<command>` saves a project
 //! action in the repository on show and `runaction:<n>` presses Run on the nth of the thread's;
 //! `newactionoptions:<name>=<command>` saves one with every settle and preview option on and
 //! `newpreviewaction:<name>=<url> <command>` one that opens its preview URL,
@@ -438,6 +443,17 @@ pub enum Gesture {
     NewWindowEnter,
     /// ⌘F (Ctrl+F off macOS) with the keyboard in the element: the window's find shortcut.
     FindKey,
+    /// ⌘A (Ctrl+Shift+A off macOS) with the keyboard in the element: the terminal's select all.
+    TerminalSelectAll,
+    /// ⌘↑ with the keyboard in the element: the terminal's oldest line (macOS only).
+    TerminalScrollTop,
+    /// The terminal's key row shown, as on a touch screen with no hardware keyboard (`termtouch`).
+    TerminalTouch,
+    /// A finger resting on the element until a long-press is over (`termhold`).
+    TouchHold,
+    /// A finger dragged down the element, or up, for longer than a long-press takes
+    /// (`termswipe:<pixels>`).
+    TouchSwipe { pixels: i32 },
     /// A press on the element (which focuses nothing), then ⌘F (Ctrl+F off macOS): the key as a
     /// reader's hands send it after clicking a diff's text.
     PressFindKey,
@@ -1744,6 +1760,99 @@ fn expand(raw: &str, shot_dir: &std::path::Path) -> Result<Vec<(String, Step)>, 
             Gesture::TerminalType {
                 text: arg.replace("\\n", "\n"),
             },
+        )),
+        // `commandpages:<thread|computer>`: Settings › Terminal's Pages that commands open.
+        "commandpages" => {
+            let option = match arg {
+                "thread" => 1,
+                "computer" => 2,
+                _ => return Err(format!("`{raw}`: thread or computer")),
+            };
+            one(Step::Gesture(
+                "[data-row=tm-pages] .seg".to_owned(),
+                option,
+                Gesture::Click,
+            ))
+        }
+        // The nth button of the toasts on screen, newest first.
+        "toastbutton" => match arg.parse::<usize>() {
+            Ok(n) if n > 0 => one(Step::Gesture(".toast-btn".to_owned(), n, Gesture::Click)),
+            _ => Err(format!("`{raw}`: toastbutton takes a number from 1")),
+        },
+        "termselectall" => one(Step::Gesture(
+            ".term-body:not(.hidden) .xterm-helper-textarea".to_owned(),
+            1,
+            Gesture::TerminalSelectAll,
+        )),
+        "termscrolltop" => one(Step::Gesture(
+            ".term-body:not(.hidden) .xterm-helper-textarea".to_owned(),
+            1,
+            Gesture::TerminalScrollTop,
+        )),
+        "termtouch" => one(Step::Gesture(
+            "#term-panel".to_owned(),
+            1,
+            Gesture::TerminalTouch,
+        )),
+        // `termkey:<esc|tab|ctrl|left|up|down|right>`: a key of the key row.
+        "termkey" => {
+            let name = match arg {
+                "esc" => "Escape",
+                "tab" => "Tab",
+                "ctrl" => "Control",
+                "left" => "Left arrow",
+                "up" => "Up arrow",
+                "down" => "Down arrow",
+                "right" => "Right arrow",
+                _ => {
+                    return Err(format!(
+                        "`{raw}`: esc, tab, ctrl, left, up, down or right"
+                    ));
+                }
+            };
+            one(Step::Gesture(
+                format!(".term-body:not(.hidden) .term-key[aria-label='{name}']"),
+                1,
+                Gesture::Click,
+            ))
+        }
+        "termhold" => one(Step::Gesture(
+            ".term-body:not(.hidden) .xterm-screen".to_owned(),
+            1,
+            Gesture::TouchHold,
+        )),
+        "termswipe" => match arg.parse::<i32>() {
+            Ok(pixels) if pixels != 0 => one(Step::Gesture(
+                ".term-body:not(.hidden) .xterm-screen".to_owned(),
+                1,
+                Gesture::TouchSwipe { pixels },
+            )),
+            _ => Err(format!("`{raw}`: termswipe takes a number of pixels")),
+        },
+        // `termmenu:<copy|chat|paste|text>`: an item of the long-press menu, by its place from the end
+        // for the two that are always there.
+        "termmenu" => {
+            let selector = match arg {
+                "copy" => ".term-menu-item:first-child:nth-last-child(n+3)",
+                "chat" => ".term-menu-item:nth-child(2):nth-last-child(3)",
+                "paste" => ".term-menu-item.term-paste",
+                "text" => ".term-menu-item:last-child",
+                _ => return Err(format!("`{raw}`: copy, chat, paste or text")),
+            };
+            one(Step::Gesture(selector.to_owned(), 1, Gesture::Click))
+        }
+        "termsheet" => match arg {
+            "copy" | "done" => one(Step::Gesture(
+                format!(".term-text-{arg}"),
+                1,
+                Gesture::Click,
+            )),
+            _ => Err(format!("`{raw}`: copy or done")),
+        },
+        "termaddchat" => one(Step::Gesture(
+            ".term-body:not(.hidden) .term-add".to_owned(),
+            1,
+            Gesture::Click,
         )),
         "termtoggle" => one(Step::Gesture(
             "[data-toggle=terminal]".to_owned(),
@@ -7227,6 +7336,33 @@ mod tests {
         );
         assert!(Script::parse("newaction:Greet").is_err());
         assert!(Script::parse("runaction:0").is_err());
+
+        let script = Script::parse("commandpages:computer,toastbutton:2").expect("parses");
+        assert_eq!(
+            script.steps[0].1,
+            Step::Gesture("[data-row=tm-pages] .seg".to_owned(), 2, Gesture::Click)
+        );
+        assert_eq!(
+            script.steps[1].1,
+            Step::Gesture(".toast-btn".to_owned(), 2, Gesture::Click)
+        );
+        assert!(Script::parse("commandpages:phone").is_err());
+        assert!(Script::parse("toastbutton:0").is_err());
+        let script = Script::parse("termselectall").unwrap_or_else(|err| panic!("{err}"));
+        assert!(matches!(
+            script.steps[0].1,
+            Step::Gesture(_, 1, Gesture::TerminalSelectAll)
+        ));
+
+        let script = Script::parse("termhold,termmenu:text,termsheet:done,termswipe:-300")
+            .unwrap_or_else(|err| panic!("{err}"));
+        assert!(matches!(
+            script.steps[3].1,
+            Step::Gesture(_, 1, Gesture::TouchSwipe { pixels: -300 })
+        ));
+        for wrong in ["termmenu:cut", "termsheet:close", "termswipe:0"] {
+            assert!(Script::parse(wrong).is_err(), "{wrong}");
+        }
 
         let script = Script::parse("termsend:ls\\n").unwrap_or_else(|err| panic!("{err}"));
         assert_eq!(script.steps[0].1, Step::TerminalSend("ls\n".to_owned()));

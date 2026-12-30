@@ -208,6 +208,7 @@ impl App {
             ToastAction::Navigate(link) if self.window_group && tab_target(&link).is_some() => {
                 vec![Effect::OpenLink(link)]
             }
+            ToastAction::Navigate(ToastLink::CommandPage(page)) => self.open_command_page(page),
             ToastAction::Navigate(link) => self.intent(link.intent()),
             ToastAction::Send(intent) => self.intent(*intent),
             ToastAction::RestoreDraft { token } => self.restore_discarded_draft(token),
@@ -292,7 +293,9 @@ impl App {
             WindowEvent::OfflineQueue(change) => self
                 .chat_list
                 .update(crate::chat_list::Event::QueueChanged(change)),
+            WindowEvent::Show(ToastLink::CommandPage(page)) => self.open_command_page(page),
             WindowEvent::Show(link) => self.show_link(link),
+            WindowEvent::CommandPage(page) => vec![Effect::FindCommandPage { page, asked: false }],
             WindowEvent::OtherWindows(others) => {
                 self.other_windows = others;
                 Vec::new()

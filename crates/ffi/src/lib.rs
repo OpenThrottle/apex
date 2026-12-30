@@ -217,8 +217,8 @@ use ot_app_core::{
     ChordAction, ChordKey, DockView, FontChoice, FontChoiceView, FontDesign, FontRowView,
     PageScrollView, PaletteSwatchView, PreviewLanguage, PreviewLanguageChoiceView,
     SchemeChoiceView, StepDirection, TerminalAppearancePageView, TerminalAppearanceView,
-    TerminalFont, TerminalSettingsInput, TerminalSettingsView, TerminalShellRowView,
-    TerminalThemeSwatchView,
+    TerminalFont, TerminalPagesRowView, TerminalSettingsInput, TerminalSettingsView,
+    TerminalShellRowView, TerminalThemeSwatchView,
 };
 use ot_app_core::{
     AssignYourselfView, ChipColorView, DuplicatePromptView, HideReasonChoiceView, IssueAction,
@@ -2416,6 +2416,11 @@ pub enum Intent {
         data: Vec<u8>,
     },
     ResizeTerminal {
+        terminal_id: String,
+        rows: u16,
+        cols: u16,
+    },
+    ClaimTerminalSize {
         terminal_id: String,
         rows: u16,
         cols: u16,
@@ -13696,6 +13701,7 @@ pub enum TerminalSettingsInput {
     SetArgs { text: String },
     SaveArgs,
     UseDefaultArgs,
+    SetPagesTarget { id: String },
 }
 
 #[uniffi::remote(Record)]
@@ -13712,6 +13718,15 @@ pub struct TerminalShellRowView {
     pub busy: bool,
 }
 
+#[uniffi::remote(Record)]
+pub struct TerminalPagesRowView {
+    pub label: String,
+    pub help: String,
+    pub options: Vec<BrowserChoiceView>,
+    pub error: Option<String>,
+    pub busy: bool,
+}
+
 /// Settings › Terminal's shell rows: see `ot_app_core::TerminalSettingsView`.
 #[uniffi::remote(Record)]
 pub struct TerminalSettingsView {
@@ -13719,6 +13734,7 @@ pub struct TerminalSettingsView {
     pub explanation: String,
     pub shell: TerminalShellRowView,
     pub args: TerminalShellRowView,
+    pub pages: Option<TerminalPagesRowView>,
     pub loaded: bool,
     pub load_error: Option<String>,
     pub can_change: bool,

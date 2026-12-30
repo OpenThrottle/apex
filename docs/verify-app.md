@@ -323,6 +323,23 @@ Some of the scenarios (`cargo xtask verify-app list` prints all of them):
   (`termtoggle`) and typed into at 390 × 844, a project action saved (`newaction:<name>=<command>`) and run
   (`runaction:<n>`); then the device lowered to Standard (`Sandbox::access_after`), with New terminal, Run
   and the action editor off and saying why.
+- `terminal-phone`: a paired client in a 390 × 844 window, its terminal over everything under the page's header and with
+  the key row of a touch screen (`termtouch` shows it; `termkey:<esc|tab|ctrl|left|up|down|right>` presses a key): Ctrl
+  then c stopping a command, Up at the prompt and in vim, three tabs, the chat once it is hidden (`termtoggle`), and the
+  bottom panel of a wide window with the same row, as on an iPad. A Mac has no on-screen keyboard and no touches: check those on a simulator.
+- `terminal-long-press`: a finger on the terminal of a paired client in a 390 × 844 window: resting (`termhold`) opens the menu,
+  whose items are `termmenu:<copy|chat|paste|text>`; Select Text's sheet over 5,000 lines (`termsheet:<copy|done>`), unmoved
+  by later output; a slow drag (`termswipe:<pixels>`, down when positive) that only scrolls; the menu with a selection; and
+  Paste off once an action has ended. `termsheet:copy`, `termmenu:copy` and `termmenu:paste` use the real clipboard, so the
+  scenario leaves them out. iOS's own Paste bubble and selection handles need a simulator.
+- `terminal-select-all`: a terminal that printed more than its 5,000 lines of scrollback, all of it selected with
+  the select-all key (`termselectall`, ⌘A or Ctrl+Shift+A), still selected at its oldest line (`termscrolltop`, ⌘↑),
+  then Add to chat pressed (`termaddchat`): a chip with the last 10,000 characters.
+- `terminal-pages`: pages that commands open with `"$BROWSER"`: from the terminal of the thread on screen, in its
+  Browser pane; from another thread's terminal, a toast whose Open (`toastbutton:<n>`, the nth button of the toasts)
+  goes to that thread and page; then Settings › Terminal's Pages that commands open
+  (`commandpages:<thread|computer>`). `terminal-pages-windows`: two windows, of which one reacts.
+  `terminal-pages-remote`: the first in a paired client, then the toast at 390 × 844.
 - `shared-actions`: the actions the fixture's `.openthrottle/project.json` shares: its page's block with the
   file's warnings, the drawer, Run asking first (`runaction:1`), the file changed before Approve and run
   (`sharedapprove`; `Sandbox::project_config_after` changes it), so the new text shows and nothing runs, then

@@ -11,3 +11,4 @@ mod loop_cmd;
 mod schedule_runs;
 mod skill_usage;
 mod step;
+mod terminal_pages;

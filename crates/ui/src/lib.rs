@@ -112,6 +112,7 @@ mod target_picker;
 mod task;
 mod task_rail;
 mod terminal;
+mod terminal_touch;
 mod text_menu;
 mod text_scale;
 mod thread_find;

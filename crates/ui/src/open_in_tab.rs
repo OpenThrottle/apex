@@ -94,20 +94,23 @@ requestAnimationFrame(() => {
   menu.dataset.fit = '1';
   const r = menu.getBoundingClientRect();
   const margin = 8;
+  // An on-screen keyboard covers the page without resizing it.
+  const view = window.visualViewport;
+  const floor = () => Math.min(window.innerHeight, view ? view.height * view.scale : Infinity) - margin;
   if (r.right > window.innerWidth - margin) {
     menu.style.left = Math.max(margin, window.innerWidth - margin - r.width) + 'px';
   }
   // No room below: above the point when it fits there, else as low as the window allows.
-  if (r.bottom > window.innerHeight - margin) {
+  if (r.bottom > floor()) {
     const above = r.top - r.height;
-    const top = above >= margin ? above : Math.max(margin, window.innerHeight - margin - r.height);
+    const top = above >= margin ? above : Math.max(margin, floor() - r.height);
     menu.style.top = top + 'px';
   }
-  menu.querySelector('[role=menuitem]:not(:disabled)')?.focus();
+  if (!menu.dataset.keepFocus) menu.querySelector('[role=menuitem]:not(:disabled)')?.focus();
   new ResizeObserver(() => {
     const now = menu.getBoundingClientRect();
-    if (now.bottom > window.innerHeight - margin) {
-      menu.style.top = Math.max(margin, window.innerHeight - margin - now.height) + 'px';
+    if (now.bottom > floor()) {
+      menu.style.top = Math.max(margin, floor() - now.height) + 'px';
     }
   }).observe(menu);
 });
@@ -356,16 +359,24 @@ pub(crate) fn RowMenuHost() -> Element {
 
 /// A menu at a point of the window (a right-click's pointer), over a backdrop that closes it on a
 /// click. Escape and Tab close it too; the arrow keys, Home and End move between its items.
+/// With `keep_focus` the keyboard stays where it is, so a phone's on-screen one stays up.
 #[component]
 pub(crate) fn ContextMenu(
     x: f64,
     y: f64,
     on_close: EventHandler<()>,
+    #[props(default)] keep_focus: bool,
     children: Element,
 ) -> Element {
+    let hold = move |event: MouseEvent| {
+        if keep_focus {
+            event.prevent_default();
+        }
+    };
     rsx! {
         div {
             class: "menu-backdrop",
+            onmousedown: hold,
             onclick: move |event: MouseEvent| {
                 event.stop_propagation();
                 on_close.call(());
@@ -380,6 +391,8 @@ pub(crate) fn ContextMenu(
             class: "menu context-menu",
             role: "menu",
             style: "left: {x}px; top: {y}px;",
+            "data-keep-focus": keep_focus.then_some("1"),
+            onmousedown: hold,
             onmounted: move |_| {
                 document::eval(FIT_MENU);
             },

@@ -193,6 +193,17 @@ const INDEX: &[Indexed] = &[
         "Arguments",
         "What the shell is started with.",
     ),
+    card(
+        P::Terminal,
+        "Pages",
+        "Where a page that a command opens goes.",
+    ),
+    row(
+        P::Terminal,
+        "Pages",
+        "Pages that commands open",
+        "The thread's browser or the computer's. BROWSER, open, links, sign-in.",
+    ),
     card(P::Terminal, "Appearance", "How the terminal looks."),
     row(P::Terminal, "Appearance", "Font", "The terminal's font."),
     row(
