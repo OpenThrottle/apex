@@ -24,6 +24,7 @@ pub fn FeedbackSheet(sheet: FeedbackSheetView) -> Element {
                 button {
                     r#type: "button",
                     class: "btn",
+                    "data-slot": "button",
                     onclick: |_| input(FeedbackInput::OpenInBrowser),
                     "Open in browser"
                 }
@@ -34,12 +35,14 @@ pub fn FeedbackSheet(sheet: FeedbackSheetView) -> Element {
                 button {
                     r#type: "button",
                     class: "btn",
+                    "data-slot": "button",
                     onclick: |_| input(FeedbackInput::Close),
                     "Cancel"
                 }
                 button {
                     r#type: "button",
                     class: "btn primary",
+                    "data-slot": "button",
                     disabled: !sheet.can_submit,
                     onclick: |_| input(FeedbackInput::Submit),
                     "Submit"

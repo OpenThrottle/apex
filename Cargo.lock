@@ -5170,6 +5170,7 @@ dependencies = [
  "ot-guard",
  "ot-import",
  "ot-permissions",
+ "ot-themes",
  "qrcode",
  "serde",
  "serde_json",
@@ -5256,9 +5257,12 @@ dependencies = [
  "ot-file-drop",
  "ot-markdown",
  "ot-preview",
+ "ot-themes",
  "ot-toast",
+ "regex",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tempfile",
  "tokio",
  "tracing",
@@ -5322,6 +5326,7 @@ dependencies = [
  "ot-api",
  "ot-ssh",
  "rcgen",
+ "reqwest",
  "ring",
  "rustls",
  "rustls-platform-verifier",
@@ -5570,6 +5575,7 @@ name = "ot-markdown"
 version = "0.0.0"
 dependencies = [
  "pulldown-cmark",
+ "pulldown-latex",
  "serde",
  "serde_json",
  "unicode-width",
@@ -5735,6 +5741,7 @@ dependencies = [
  "ot-store",
  "ot-terminal",
  "ot-textgen",
+ "ot-themes",
  "ot-update",
  "ot-usage",
  "ot-webhook",
@@ -5836,6 +5843,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "ot-themes"
+version = "0.0.0"
+dependencies = [
+ "cssparser",
+ "ot-design-tokens",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "ot-toast"
 version = "0.0.0"
 
@@ -5851,6 +5868,7 @@ dependencies = [
  "objc2-foundation",
  "objc2-ui-kit",
  "ot-app-core",
+ "ot-client",
  "ot-design-tokens",
  "ot-file-drop",
  "qrcode",
@@ -6608,6 +6626,15 @@ dependencies = [
  "bitflags 2.13.2",
  "memchr",
  "unicase",
+]
+
+[[package]]
+name = "pulldown-latex"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1cf850381ae0dbb131f36e31d6090f55363d079ab3e518ad0323b9cb6a96d115"
+dependencies = [
+ "bumpalo",
 ]
 
 [[package]]

@@ -17,6 +17,7 @@ mod multi_repo;
 mod offline_rest;
 mod project_context;
 mod project_pin;
+mod published_themes;
 mod repositories_onboarding;
 mod repository_skills;
 mod scheduling;

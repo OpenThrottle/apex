@@ -194,7 +194,19 @@
 //! selection) and `picktabrange:<n>` ⇧-clicks it (a range); `closekey` presses ⌘W and
 //! `maximizekey` ⌥⌘E on the page, as the keys do (plan 01a29ab9). `browsertabmenu:<n>` right-clicks the nth tab of the
 //! Browser pane or page on screen, for its menu (Open in the other browser, Copy Address, Close
-//! Tab). `settingspage:<n>` opens the nth page of Settings
+//! Tab). `themekey` presses ⌥⌘A and `appearancekey` ⌥⇧⌘A, on the page or from `:composer` or
+//! `:terminal`; in the theme picker `themefilter:<text>` types and
+//! `themepick:<down|up|enter|both|escape>` presses a key (plan 01a2c5ba). On the Appearance page
+//! `thememenu:<id>` opens a theme card's ⋯ menu, `themeeditor:<create|light|dark|haslight|hasdark|save|cancel|css|delete>`
+//! presses a button of the theme editor (`css` turns its CSS on again) or its Delete question, and
+//! `themefield:<name|css|token>=<text>` types a theme's name, its CSS or a colour.
+//! `themecss:<view|allow|allowcard>` presses View CSS of the first published theme whose CSS waits, the dialog's Allow, or the card's.
+//! `imagefile:<path>` chooses its background image, `imageoverlay:<percent>` moves the slider under it and `themeimage:remove` presses Remove image;
+//! `themeimage:<shown|same|none>` fails unless the page has an image, still the one it had at the last `shown`, or none. `accent:<hex>` picks the accent color.
+//! `themechange` presses Change theme on the Appearance page. `fitstouch:<selector>` fails unless that part of the page fits the window's
+//! width and every control in it is a 44 px target.
+//! `remoteblocked` puts remote images, a stylesheet and a font in the page and fails unless its policy blocks them. `issuefilter:<n>` presses the nth filter of the Issues page. `themeimport:<open|read|back|one|two|keep|replace|save|cancel>` presses a button of Import theme,
+//! `themefiles:<path>+<path>` chooses files in it and `themepaste:<text>` types in its text field. `settingspage:<n>` opens the nth page of Settings
 //! (8 is MCP & Skills, 17 Threads). `usagelimit:<resumenow|resumeat|snooze|cancel>` presses that
 //! button of the usage-limit card on screen, and `autoresume` the Settings › Threads switch.
 //! `agentsusedevices` presses Settings › Devices' Agents can use devices switch and `checkdevices` its Check again; `devicesource:<host>` writes in its Machine over SSH field, `devicesourcetest` and `devicesourceadd` press the buttons under it, and `devicesourceremove:<n>` the nth machine's Remove; `checkdeviceversions` presses its Check versions and `updatedevicehelper:<n>` the nth Update now or Install now.
@@ -213,6 +225,10 @@
 //! cannot hold a comma); `sendreview` sends the drafts; `reviewwait:<awaiting|requested|addressed>`
 //! waits until the task's review is at the gate, has changes requested, or has the agent's
 //! answer; `approve` lets the task through the gate.
+//!
+//! `rendermath` presses the Render math switch on Settings › Appearance. `panelms:<ms>` moves its Panel animations slider;
+//! `broadcast` presses its Broadcast mode switch, `broadcasting:<on|off>` fails unless the page hides something, or has nothing hidden left, and `pastecomposer:<text>` puts a text in the composer at once and waits until the field has just that.
+//! `panelwatch` counts the panels' slides from then on and `panelslid:<n>` fails unless `n` were seen to move and have ended. `plandetails` presses the details button of a plan, task or schedule.
 //!
 //! `selectpage` selects everything in the transcript on screen, or in the page's main column, so a
 //! screenshot shows which text is selectable.
@@ -281,6 +297,9 @@ const NARROW_TAB_ROW: &str = ".wtab-narrow-list .wtab-all-open";
 const NARROW_TAB_CLOSE: &str = ".wtab-narrow-list .wtab-close";
 /// A page of the Settings screen's picker, in the order the pages are listed.
 const SETTINGS_PAGE: &str = ".settings-pages .seg";
+
+/// The theme picker's filter.
+const THEME_FILTER: &str = "#theme-picker-filter";
 
 /// A tab of the window's strip.
 const STRIP_TAB: &str = ".wtab-list .wtab";
@@ -388,6 +407,16 @@ pub enum PageStep {
 const MORE_MENU: &str = ".pane.focused button[aria-label='More actions'], \
      body:not(:has(.split)) button[aria-label='More actions']";
 
+/// What `themeimage` expects of the image behind the conversation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ThemeImageCheck {
+    /// There is one; it is remembered.
+    Shown,
+    /// It is still the one remembered, not loaded again.
+    Same,
+    None,
+}
+
 /// What [`PageStep::Gesture`] does to its element.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Gesture {
@@ -492,6 +521,33 @@ pub enum Gesture {
     PinKey,
     /// ⌥⌘E (Ctrl+Alt+E off macOS) on the page (`maximizekey`): maximize the beside pane.
     MaximizeKey,
+    /// ⌥⌘A (Ctrl+Alt+A off macOS) with the element focused, or with ⇧ (`themekey`,
+    /// `appearancekey`).
+    ThemeKey { appearance: bool },
+    /// Images, a stylesheet and a font from the network put in the page (`remoteblocked`): the step
+    /// fails unless the page's policy blocks each one and still draws a `data:` image.
+    RemoteBlocked,
+    /// Put `text` in the field at once, as a paste does, with the page's own editing command.
+    InsertText { text: String },
+    /// Fail unless the field holds just `text`.
+    Holds { text: String },
+    /// Fail unless broadcast mode hides something in the page, or, with `on` false, has left nothing.
+    Broadcasting { on: bool },
+    /// The page's theme image, looked at: the step fails unless it is as `check` says.
+    ThemeImage { check: ThemeImageCheck },
+    /// Counts the panel slides from now on.
+    PanelWatch,
+    /// Fails unless this many slides ended since [`Gesture::PanelWatch`], each seen on the way.
+    PanelSlid { slides: u32 },
+    /// Fail unless the element fits the window's width with no sideways scrolling, and every control in
+    /// it can be hit 21 px from its middle each way: a 44 px target (`fitstouch:<selector>`).
+    FitsTouch,
+    /// Text put in the field, as typing it does.
+    Write { text: String },
+    /// A value picked in a control that tells its choice once it is made.
+    Change { value: String },
+    /// Files, by path, put in a file input, as its dialog does.
+    PickFiles { paths: Vec<String> },
 }
 
 /// What a UI does next.
@@ -2423,6 +2479,115 @@ fn expand(raw: &str, shot_dir: &std::path::Path) -> Result<Vec<(String, Step)>, 
         }
         "menuescape" => one(Step::Gesture(MENU_ITEM.to_owned(), 1, Gesture::Escape)),
         "reveal" if !arg.is_empty() => one(Step::Gesture(arg.to_owned(), 1, Gesture::Reveal)),
+        // Settings › Appearance's theme cards: `theme:<id>` presses a card, `themeside:<light|dark>:<id>`
+        // one of its previews.
+        "theme" if !arg.is_empty() => one(Step::Gesture(
+            format!(".theme-name[data-theme-id=\"{arg}\"]"),
+            1,
+            Gesture::Click,
+        )),
+        "themeside" => match arg.split_once(':') {
+            Some((side @ ("light" | "dark"), id)) if !id.is_empty() => one(Step::Gesture(
+                format!(".theme-side[data-side={side}][data-theme-id=\"{id}\"]"),
+                1,
+                Gesture::Click,
+            )),
+            _ => Err(format!("`{raw}`: use `themeside:light:<id>` or `dark:<id>`")),
+        },
+        // A card's ⋯ menu, whose items `menuitem:<n>` clicks, and the theme editor's controls.
+        "thememenu" if !arg.is_empty() => one(Step::Gesture(
+            format!(".theme-menu-btn[data-theme-id=\"{arg}\"]"),
+            1,
+            Gesture::Click,
+        )),
+        "themefield" => match arg.split_once('=') {
+            Some((field, text)) if !field.is_empty() => {
+                // The name's own field, the CSS, or the hex text of a colour.
+                let end = match field {
+                    "name" => "field",
+                    "css" => "text",
+                    _ => "hex",
+                };
+                one(Step::Gesture(
+                    format!("#te-{field}-{end}"),
+                    1,
+                    Gesture::Write {
+                        text: text.replace("\\n", "\n"),
+                    },
+                ))
+            }
+            _ => Err(format!("`{raw}`: use `themefield:<name|css|token>=<text>`")),
+        },
+        "themeeditor" => {
+            let selector = match arg {
+                "create" => ".theme-create",
+                "light" => "[data-edit-side=light]",
+                "dark" => "[data-edit-side=dark]",
+                "haslight" => "[data-has-side=light]",
+                "hasdark" => "[data-has-side=dark]",
+                "save" => ".theme-editor-save",
+                "cancel" => ".theme-editor-cancel",
+                "css" => ".theme-css-resume",
+                "delete" => ".theme-delete-confirm",
+                _ => {
+                    return Err(format!(
+                        "`{raw}`: use `create`, `light`, `dark`, `haslight`, `hasdark`, `save`, `cancel`, `css` or `delete`"
+                    ));
+                }
+            };
+            // These replace what they are on.
+            let gesture = match arg {
+                "create" | "save" | "cancel" | "delete" => Gesture::Toggle,
+                _ => Gesture::Click,
+            };
+            one(Step::Gesture(selector.to_owned(), 1, gesture))
+        }
+        // A published theme's CSS: a card's View CSS and Allow, and the dialog's Allow. Allow takes
+        // its own button away.
+        "themecss" => {
+            let (selector, gesture) = match arg {
+                "view" => (".theme-held-view", Gesture::Click),
+                "allowcard" => (".theme-held-allow", Gesture::Toggle),
+                "allow" => (".theme-css-allow", Gesture::Toggle),
+                _ => return Err(format!("`{raw}`: use `view`, `allow` or `allowcard`")),
+            };
+            one(Step::Gesture(selector.to_owned(), 1, gesture))
+        }
+        // Import theme: its files, its pasted text and its buttons.
+        "themefiles" if !arg.is_empty() => one(Step::Gesture(
+            ".theme-import-files".to_owned(),
+            1,
+            Gesture::PickFiles {
+                paths: arg.split('+').map(str::to_owned).collect(),
+            },
+        )),
+        "themepaste" => one(Step::Gesture(
+            ".theme-import-text".to_owned(),
+            1,
+            Gesture::Write {
+                text: arg.to_owned(),
+            },
+        )),
+        "themeimport" => {
+            let selector = match arg {
+                "open" => ".theme-import",
+                "read" => ".theme-import-read",
+                "back" => ".theme-import-back",
+                "one" => "[data-join=true]",
+                "two" => "[data-join=false]",
+                "keep" => "[data-replace=false]",
+                "replace" => "[data-replace=true]",
+                "save" => ".theme-import-save",
+                "cancel" => ".theme-import-cancel",
+                _ => {
+                    return Err(format!(
+                        "`{raw}`: use `open`, `read`, `back`, `one`, `two`, `keep`, `replace`, `save` or `cancel`"
+                    ));
+                }
+            };
+            // Each changes or closes the dialog it is in.
+            one(Step::Gesture(selector.to_owned(), 1, Gesture::Toggle))
+        }
         "hover" if !arg.is_empty() => one(Step::Gesture(arg.to_owned(), 1, Gesture::Hover)),
         // The split view's other pane, which a click only focuses (plan 01a2785b).
         "focuspane" => one(Step::Gesture(".pane-shield".to_owned(), 1, Gesture::Click)),
@@ -2588,6 +2753,146 @@ fn expand(raw: &str, shot_dir: &std::path::Path) -> Result<Vec<(String, Step)>, 
         )),
         "closekey" => one(Step::Gesture("body".to_owned(), 1, Gesture::CloseKey)),
         "maximizekey" => one(Step::Gesture("body".to_owned(), 1, Gesture::MaximizeKey)),
+        // A filter of the Issues page (1 is Assignees), whose people have pictures.
+        "issuefilter" => match arg.parse::<usize>() {
+            Ok(n) if n > 0 => one(Step::Gesture(
+                ".issues-filter-btn".to_owned(),
+                n,
+                Gesture::Click,
+            )),
+            _ => Err(format!("`{raw}`: give a filter by its number, from 1")),
+        },
+        "broadcast" => one(Step::Gesture(
+            "[aria-labelledby=ap-broadcast-title]".to_owned(),
+            1,
+            Gesture::Toggle,
+        )),
+        "broadcasting" => match arg {
+            "on" | "off" => one(Step::Gesture(
+                "body".to_owned(),
+                1,
+                Gesture::Broadcasting { on: arg == "on" },
+            )),
+            _ => Err(format!("`{raw}`: use `broadcasting:on` or `broadcasting:off`")),
+        },
+        "pastecomposer" if !arg.is_empty() => Ok(vec![
+            (
+                raw.to_owned(),
+                Step::Gesture(
+                    Field::Composer.selector().to_owned(),
+                    1,
+                    Gesture::InsertText {
+                        text: arg.to_owned(),
+                    },
+                ),
+            ),
+            // A while later, once the app has drawn the draft it was told of.
+            (
+                format!("{verb} (pause)"),
+                Step::Sleep(Duration::from_millis(500)),
+            ),
+            (
+                format!("{verb} (holds)"),
+                Step::Gesture(
+                    Field::Composer.selector().to_owned(),
+                    1,
+                    Gesture::Holds {
+                        text: arg.to_owned(),
+                    },
+                ),
+            ),
+        ]),
+        "fitstouch" if !arg.is_empty() => {
+            one(Step::Gesture(arg.to_owned(), 1, Gesture::FitsTouch))
+        }
+        "themechange" => one(Step::Gesture(".theme-change".to_owned(), 1, Gesture::Click)),
+        "remoteblocked" => one(Step::Gesture("body".to_owned(), 1, Gesture::RemoteBlocked)),
+        // A theme's image: its file, its slider and its button, then what the page has of it.
+        "imagefile" if !arg.is_empty() => one(Step::Gesture(
+            ".theme-image-file".to_owned(),
+            1,
+            Gesture::PickFiles {
+                paths: vec![arg.to_owned()],
+            },
+        )),
+        "imageoverlay" => match arg.parse::<u8>() {
+            Ok(percent) if percent <= 100 => one(Step::Gesture(
+                "#te-overlay-range".to_owned(),
+                1,
+                Gesture::Write {
+                    text: percent.to_string(),
+                },
+            )),
+            _ => Err(format!("`{raw}`: give a percentage, 0 to 100")),
+        },
+        "themeimage" => {
+            let check = match arg {
+                "remove" => {
+                    return one(Step::Gesture(
+                        ".theme-image-remove".to_owned(),
+                        1,
+                        Gesture::Click,
+                    ));
+                }
+                "shown" => ThemeImageCheck::Shown,
+                "same" => ThemeImageCheck::Same,
+                "none" => ThemeImageCheck::None,
+                _ => {
+                    return Err(format!(
+                        "`{raw}`: use `remove`, `shown`, `same` or `none`"
+                    ));
+                }
+            };
+            one(Step::Gesture(
+                "body".to_owned(),
+                1,
+                Gesture::ThemeImage { check },
+            ))
+        }
+        "accent" if !arg.is_empty() => one(Step::Gesture(
+            "[aria-labelledby=ap-accent-title]".to_owned(),
+            1,
+            Gesture::Change {
+                value: arg.to_owned(),
+            },
+        )),
+        "themekey" | "appearancekey" => {
+            let selector = match arg {
+                "" => "body",
+                "composer" => "#composer-input",
+                "terminal" => ".term-body:not(.hidden) .xterm-helper-textarea",
+                _ => return Err(format!("`{raw}`: from `composer` or `terminal`")),
+            };
+            one(Step::Gesture(
+                selector.to_owned(),
+                1,
+                Gesture::ThemeKey {
+                    appearance: verb == "appearancekey",
+                },
+            ))
+        }
+        "themepick" => {
+            let gesture = match arg {
+                "down" => Gesture::Arrow { up: false },
+                "up" => Gesture::Arrow { up: true },
+                "enter" => Gesture::Enter { new_tab: false },
+                "both" => Gesture::ShiftEnter,
+                "escape" => Gesture::Escape,
+                _ => {
+                    return Err(format!(
+                        "`{raw}`: press `down`, `up`, `enter`, `both` or `escape`"
+                    ));
+                }
+            };
+            one(Step::Gesture(THEME_FILTER.to_owned(), 1, gesture))
+        }
+        "themefilter" => one(Step::Gesture(
+            THEME_FILTER.to_owned(),
+            1,
+            Gesture::Write {
+                text: arg.to_owned(),
+            },
+        )),
         "tabsrow" | "tabsclose" => {
             let selector = if verb == "tabsrow" {
                 NARROW_TAB_ROW
@@ -2753,6 +3058,37 @@ fn expand(raw: &str, shot_dir: &std::path::Path) -> Result<Vec<(String, Step)>, 
                 "`{raw}`: use `announcements:status`, `messages` or `everything`"
             )),
         },
+        "panelms" => match arg.parse::<u16>() {
+            Ok(ms) if ms <= crate::PANEL_MS_MAX => one(Step::Gesture(
+                "#ap-panels-range".to_owned(),
+                1,
+                Gesture::Write {
+                    text: ms.to_string(),
+                },
+            )),
+            _ => Err(format!("`{raw}`: give milliseconds, 0 to 400")),
+        },
+        // The header's button for the details of a plan, a task or a schedule.
+        "plandetails" => one(Step::Gesture(
+            ".header button[aria-label='Hide details'], .header button[aria-label='Show details']"
+                .to_owned(),
+            1,
+            Gesture::Click,
+        )),
+        "panelwatch" => one(Step::Gesture("body".to_owned(), 1, Gesture::PanelWatch)),
+        "panelslid" => match arg.parse::<u32>() {
+            Ok(slides) => one(Step::Gesture(
+                "body".to_owned(),
+                1,
+                Gesture::PanelSlid { slides },
+            )),
+            Err(_) => Err(format!("`{raw}`: give how many slides")),
+        },
+        "rendermath" => one(Step::Gesture(
+            "[aria-labelledby=ap-render-math-title]".to_owned(),
+            1,
+            Gesture::Toggle,
+        )),
         "viewmenu" => one(Step::Gesture(".view-menu".to_owned(), 1, Gesture::Click)),
         "viewmenuitem" => match arg.parse::<usize>() {
             Ok(n) if n > 0 => one(Step::Gesture(
@@ -2846,6 +3182,7 @@ fn expand(raw: &str, shot_dir: &std::path::Path) -> Result<Vec<(String, Step)>, 
             path: arg.to_owned(),
         }])),
         "fileedit" => one(Step::Gesture(".file-edit".to_owned(), 1, Gesture::Click)),
+        "filedone" => one(Step::Gesture(".file-done".to_owned(), 1, Gesture::Click)),
         "filetype" => one(Step::Model(vec![Intent::Changes {
             input: ChangesInput::Files {
                 input: crate::chat_files::FilesInput::SetText {
@@ -6848,6 +7185,18 @@ mod tests {
             Step::Gesture("#settings-pages".to_owned(), 1, Gesture::Reveal)
         );
         assert!(Script::parse("pagedefault:zoom").is_err());
+        assert_eq!(
+            Script::parse("themeside:dark:nord")
+                .unwrap_or_else(|err| panic!("{err}"))
+                .steps[0]
+                .1,
+            Step::Gesture(
+                ".theme-side[data-side=dark][data-theme-id=\"nord\"]".to_owned(),
+                1,
+                Gesture::Click
+            )
+        );
+        assert!(Script::parse("themeside:nord").is_err());
         let script = Script::parse(
             "agentpreview:collapse,agentpreview:corner:top-left,agentpreview:select:2,\
              pagedefault:agenttabs:pane,agentpreview:take,agentpreview:handback",
@@ -7064,6 +7413,190 @@ mod tests {
         );
         assert!(Script::parse("sidebarwidth:wide").is_err());
         assert!(Script::parse("sidebar:half").is_err());
+    }
+
+    #[test]
+    fn the_theme_editor_steps_find_its_controls() {
+        let script = Script::parse(
+            "thememenu:nord,themeeditor:save,themefield:css=a { b: c },themefield:name=Late Dusk,themefield:syntax-text=#112233",
+        )
+        .unwrap_or_else(|err| panic!("{err}"));
+        assert_eq!(
+            steps_of(&script),
+            [
+                &Step::Gesture(
+                    ".theme-menu-btn[data-theme-id=\"nord\"]".to_owned(),
+                    1,
+                    Gesture::Click
+                ),
+                &Step::Gesture(".theme-editor-save".to_owned(), 1, Gesture::Toggle),
+                &Step::Gesture(
+                    "#te-css-text".to_owned(),
+                    1,
+                    Gesture::Write {
+                        text: "a { b: c }".to_owned()
+                    }
+                ),
+                &Step::Gesture(
+                    "#te-name-field".to_owned(),
+                    1,
+                    Gesture::Write {
+                        text: "Late Dusk".to_owned()
+                    }
+                ),
+                &Step::Gesture(
+                    "#te-syntax-text-hex".to_owned(),
+                    1,
+                    Gesture::Write {
+                        text: "#112233".to_owned()
+                    }
+                ),
+            ]
+        );
+        assert!(Script::parse("themeeditor:publish").is_err());
+        assert!(Script::parse("themefield:name").is_err());
+    }
+
+    #[test]
+    fn the_theme_css_steps_press_a_published_themes_buttons() {
+        let script =
+            Script::parse("themecss:view,themecss:allow").unwrap_or_else(|err| panic!("{err}"));
+        let steps: Vec<&Step> = script.steps.iter().map(|(_, step)| step).collect();
+        assert_eq!(
+            steps,
+            [
+                &Step::Gesture(".theme-held-view".to_owned(), 1, Gesture::Click),
+                &Step::Gesture(".theme-css-allow".to_owned(), 1, Gesture::Toggle),
+            ]
+        );
+        assert!(Script::parse("themecss:revoke").is_err());
+    }
+
+    #[test]
+    fn the_theme_image_steps_find_its_controls() {
+        let script =
+            Script::parse("imagefile:/a b.jpg,imageoverlay:40,themeimage:remove,themeimage:same")
+                .unwrap_or_else(|err| panic!("{err}"));
+        assert_eq!(
+            steps_of(&script),
+            [
+                &Step::Gesture(
+                    ".theme-image-file".to_owned(),
+                    1,
+                    Gesture::PickFiles {
+                        paths: vec!["/a b.jpg".to_owned()]
+                    }
+                ),
+                &Step::Gesture(
+                    "#te-overlay-range".to_owned(),
+                    1,
+                    Gesture::Write {
+                        text: "40".to_owned()
+                    }
+                ),
+                &Step::Gesture(".theme-image-remove".to_owned(), 1, Gesture::Click),
+                &Step::Gesture(
+                    "body".to_owned(),
+                    1,
+                    Gesture::ThemeImage {
+                        check: ThemeImageCheck::Same
+                    }
+                ),
+            ]
+        );
+        assert!(Script::parse("imageoverlay:101").is_err());
+        assert!(Script::parse("themeimage:publish").is_err());
+    }
+
+    #[test]
+    fn the_panel_steps_move_the_slider_and_count_the_slides() {
+        let script = Script::parse("panelms:200,panelwatch,panelslid:2")
+            .unwrap_or_else(|err| panic!("{err}"));
+        assert_eq!(
+            steps_of(&script),
+            [
+                &Step::Gesture(
+                    "#ap-panels-range".to_owned(),
+                    1,
+                    Gesture::Write {
+                        text: "200".to_owned()
+                    }
+                ),
+                &Step::Gesture("body".to_owned(), 1, Gesture::PanelWatch),
+                &Step::Gesture("body".to_owned(), 1, Gesture::PanelSlid { slides: 2 }),
+            ]
+        );
+        assert!(Script::parse("panelms:401").is_err());
+        assert!(Script::parse("panelslid:some").is_err());
+    }
+
+    #[test]
+    fn the_broadcast_steps_press_the_switch_and_paste() {
+        let script = Script::parse("broadcast,broadcasting:on,pastecomposer:a@b.co")
+            .unwrap_or_else(|err| panic!("{err}"));
+        let steps = steps_of(&script);
+        assert_eq!(steps.len(), 5);
+        assert!(matches!(
+            steps[4],
+            Step::Gesture(_, 1, Gesture::Holds { text }) if text == "a@b.co"
+        ));
+        assert!(Script::parse("broadcasting:maybe").is_err());
+    }
+
+    #[test]
+    fn the_theme_import_steps_find_its_controls() {
+        let script = Script::parse("themeimport:open,themefiles:/a b.json+/c.json,themepaste:{}")
+            .unwrap_or_else(|err| panic!("{err}"));
+        assert_eq!(
+            steps_of(&script),
+            [
+                &Step::Gesture(".theme-import".to_owned(), 1, Gesture::Toggle),
+                &Step::Gesture(
+                    ".theme-import-files".to_owned(),
+                    1,
+                    Gesture::PickFiles {
+                        paths: vec!["/a b.json".to_owned(), "/c.json".to_owned()]
+                    }
+                ),
+                &Step::Gesture(
+                    ".theme-import-text".to_owned(),
+                    1,
+                    Gesture::Write {
+                        text: "{}".to_owned()
+                    }
+                ),
+            ]
+        );
+        assert!(Script::parse("themeimport:publish").is_err());
+        assert!(Script::parse("themefiles:").is_err());
+    }
+
+    #[test]
+    fn the_theme_picker_steps_press_its_keys() {
+        let script =
+            Script::parse("themekey:terminal,appearancekey,themefilter:nord,themepick:both")
+                .unwrap_or_else(|err| panic!("{err}"));
+        assert_eq!(
+            steps_of(&script),
+            [
+                &Step::Gesture(
+                    ".term-body:not(.hidden) .xterm-helper-textarea".to_owned(),
+                    1,
+                    Gesture::ThemeKey { appearance: false }
+                ),
+                &Step::Gesture("body".to_owned(), 1, Gesture::ThemeKey { appearance: true }),
+                &Step::Gesture(
+                    THEME_FILTER.to_owned(),
+                    1,
+                    Gesture::Write {
+                        text: "nord".to_owned()
+                    }
+                ),
+                &Step::Gesture(THEME_FILTER.to_owned(), 1, Gesture::ShiftEnter),
+            ]
+        );
+        assert!(Script::parse("themekey:sidebar").is_err());
+        assert!(Script::parse("themepick:left").is_err());
     }
 
     #[test]

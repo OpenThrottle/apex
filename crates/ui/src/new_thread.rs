@@ -158,6 +158,7 @@ pub(crate) fn HostsBlock(view: RepositoryHostsView) -> Element {
                                     button {
                                         r#type: "button",
                                         class: "btn",
+                                        "data-slot": "button",
                                         aria_label: "Lower the weight of {row.name}",
                                         "data-row": "host-weight-down",
                                         disabled: row.weight == 0,
@@ -172,6 +173,7 @@ pub(crate) fn HostsBlock(view: RepositoryHostsView) -> Element {
                                     button {
                                         r#type: "button",
                                         class: "btn",
+                                        "data-slot": "button",
                                         aria_label: "Raise the weight of {row.name}",
                                         "data-row": "host-weight-up",
                                         disabled: row.weight >= max,

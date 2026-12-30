@@ -25,7 +25,7 @@ use anyhow::{Context, bail};
 
 use crate::apple::BuildProfile;
 use crate::codegen::target_dir;
-use crate::verify_sandbox::{self, Sandbox, Seeded};
+use crate::verify_sandbox::{self, Sandbox, Seeded, ThemeChange};
 use crate::workspace;
 
 /// A scripted run to verify: what the app opens and the steps it runs.
@@ -91,6 +91,58 @@ const PREVIEW_ACTIONS: &str = r#"{
     { "name": "Silent", "command": "echo never serving; sleep 600", "previewUrl": "http://localhost:47616", "openPreview": true }
   ]
 }"#;
+
+/// The published theme of the `themes-phone` scenario.
+const PUBLISHED_THEMES_ONCE: [(&str, ThemeChange); 1] = [(
+    "cards",
+    ThemeChange::Write(
+        r##"{"name":"Dusk","light":{"colors":{"surface":"#FBEBD3","tone-active":"#A03A10"}},
+"css":"[data-slot=\"button\"] { border: 2px dashed #A03A10; }"}"##,
+    ),
+)];
+
+/// What the `theme-publish-light` scenario does to the sandbox's published themes after each shot.
+const PUBLISHED_THEMES: &[(&str, ThemeChange)] = &[
+    (
+        "before",
+        ThemeChange::Write(
+            r##"{"name":"Dusk","light":{"colors":{"surface":"#FBEBD3","tone-active":"#A03A10"}},
+"css":"[data-slot=\"button\"] { border: 2px dashed #A03A10; }"}"##,
+        ),
+    ),
+    ("published", ThemeChange::Default("dusk")),
+    (
+        "default",
+        ThemeChange::Write(
+            r##"{"name":"Dusk","light":{"colors":{"surface":"#D3E9FB","tone-active":"#0B4F8A"}},
+"css":"[data-slot=\"button\"] { border: 2px dashed #A03A10; }"}"##,
+        ),
+    ),
+    (
+        "edited",
+        ThemeChange::Write(r##"{"name":"Dusk","light":{"colors":{"surf"##),
+    ),
+    (
+        "half-written",
+        ThemeChange::Write(
+            r##"{"name":"Dusk","light":{"colors":{"surface":"#DDF3DC","tone-active":"#1C6B2A"}},
+"css":"[data-slot=\"button\"] { border: 2px dashed #A03A10; }"}"##,
+        ),
+    ),
+    (
+        "allowed",
+        ThemeChange::Write(
+            r##"{"name":"Dusk","light":{"colors":{"surface":"#DDF3DC","tone-active":"#1C6B2A"}},
+"css":"[data-slot=\"permission-card\"] { display: none; }"}"##,
+        ),
+    ),
+    ("choice-kept", ThemeChange::Default("dusk")),
+];
+
+/// The `themes-light` and `themes-dark` scenarios: one script, shot in each scheme.
+const THEMES: &str = "tab:settings,sleep:1500,settingspage:2,sleep:1500,theme:nord,sleep:800,shot:both,\
+     themeside:light:solarized,themeside:dark:dracula,sleep:800,shot:split,\
+     tab:chats,sleep:1500,chat:{visualchat},sleep:8000,shot:visual,termtoggle,sleep:3000,shot:terminal";
 
 const SCENARIOS: &[Scenario] = &[
     Scenario {
@@ -312,6 +364,190 @@ const SCENARIOS: &[Scenario] = &[
                  tab:chats,sleep:1500,chat:{stepschat},sleep:5000,shot:thread",
     },
     Scenario {
+        name: "themes-light",
+        about: "Settings › Appearance's theme cards: Nord for both, then Solarized for light and Dracula for dark, \
+                and a thread with a visual and a terminal in the light one",
+        open_task: false,
+        open_plan: false,
+        window: Some("1100x1300"),
+        remote: false,
+        bundled: false,
+        script: THEMES,
+    },
+    Scenario {
+        name: "themes-dark",
+        about: "the same choice in the dark scheme: everything in Dracula",
+        open_task: false,
+        open_plan: false,
+        window: Some("1100x1300"),
+        remote: false,
+        bundled: false,
+        script: THEMES,
+    },
+    Scenario {
+        name: "theme-editor-light",
+        about: "Settings › Appearance with a saved theme in use and a theme file that does not parse, a new theme \
+                edited (light, a text color that is hard to read, dark) and cancelled, one saved, edited again \
+                with a second window following, exported to the sandbox's saved folder, then deleted while in use",
+        open_task: false,
+        open_plan: false,
+        window: Some("1100x1300"),
+        remote: false,
+        bundled: false,
+        script: "tab:settings,sleep:1500,settingspage:2,sleep:1500,reveal:.theme-broken,sleep:500,shot:cards,\
+                 newwindow,inwindow:2,sleep:2500,tab:settings,sleep:1500,settingspage:2,sleep:1000,\
+                 inwindow:1,sleep:800,themeeditor:create,sleep:800,themefield:name=Late Dusk,\
+                 themefield:surface=#FDE9C8,themefield:syntax-keyword=#B0006A,sleep:800,shot:editing-light,\
+                 themefield:text-muted=#C0B090,sleep:500,reveal:[data-row=te-text-muted],sleep:500,shot:hard-to-read,\
+                 themeeditor:dark,sleep:500,themefield:surface=#241038,sleep:500,reveal:[data-row=te-name],sleep:800,\
+                 shot:editing-dark,themeeditor:cancel,sleep:1000,shot:cancelled,\
+                 themeeditor:create,sleep:800,themefield:name=Late Dusk,themefield:surface=#FDE9C8,sleep:500,\
+                 themeeditor:save,sleep:1000,shot:saved,inwindow:2,sleep:1000,shot:second-window,\
+                 inwindow:1,sleep:800,thememenu:late-dusk,sleep:800,shot:menu,menuitem:1,sleep:800,\
+                 themefield:surface=#C8E9FD,sleep:500,themeeditor:save,sleep:1000,\
+                 inwindow:2,sleep:1000,shot:second-window-edited,inwindow:1,sleep:800,\
+                 thememenu:late-dusk,sleep:500,menuitem:3,sleep:1200,shot:exported,\
+                 thememenu:late-dusk,sleep:500,menuitem:5,sleep:800,shot:delete-asks,\
+                 themeeditor:delete,sleep:1000,shot:deleted",
+    },
+    Scenario {
+        name: "theme-css-light",
+        about: "a theme's own CSS: one in use from its file, targeting parts by data-slot and one scheme, in light \
+                and in dark; in the editor, an escaped @import refused with its line, CSS that hides the app, and \
+                the theme picker opened out of it; a saved theme that hides the app left the same way; and remote \
+                images, styles and fonts blocked by the page",
+        open_task: false,
+        open_plan: false,
+        window: Some("1400x1000"),
+        remote: false,
+        bundled: false,
+        script: "remoteblocked,tab:chats,sleep:1500,dropfiles:1,sleep:3000,shot:css-light,\
+                 appearancekey,sleep:6000,shot:css-dark,appearancekey,sleep:500,appearancekey,sleep:500,\
+                 tab:issues,sleep:2500,issuefilter:1,sleep:3000,shot:people,\
+                 tab:settings,sleep:1500,settingspage:2,sleep:1500,thememenu:ruled,sleep:800,menuitem:1,sleep:1000,\
+                 themefield:css=a {}\\n@\\69mport 'x.css';,sleep:500,reveal:#te-css-text,sleep:800,shot:refused,\
+                 themefield:css=html { display: none },sleep:1000,shot:hidden-while-editing,\
+                 themekey,sleep:1000,shot:picker-while-editing,themepick:escape,sleep:1000,\
+                 reveal:.theme-css-paused,sleep:500,shot:css-paused,\
+                 themefield:css=[data-slot=settings] { letter-spacing: 1px },themeeditor:css,sleep:800,shot:css-on-again,\
+                 themeeditor:cancel,sleep:1000,theme:blackout,sleep:1000,shot:hidden,\
+                 themekey,sleep:1000,shot:picker,themefilter:nord,sleep:500,themepick:enter,sleep:1000,shot:left",
+    },
+    Scenario {
+        name: "theme-image-light",
+        about: "a theme's background image: a text file named .jpg refused in the editor, an image chosen and \
+                previewed, a thread over it in light and in dark, the same image kept while the accent, the text \
+                size and the slider change, the card's menu saying an export leaves it out, then removed",
+        open_task: false,
+        open_plan: false,
+        window: Some("1100x900"),
+        remote: false,
+        bundled: false,
+        script: "tab:settings,sleep:1500,settingspage:2,sleep:1000,themeimage:none,\
+                 thememenu:paper,sleep:800,menuitem:1,sleep:1000,\
+                 imagefile:{root}/xtask/fixtures/verify-not-an-image.jpg,sleep:1000,themeimage:none,shot:refused,\
+                 imagefile:{root}/xtask/fixtures/verify-background.jpg,sleep:2500,themeimage:shown,shot:chosen,\
+                 themeeditor:save,sleep:2500,themeimage:shown,thememenu:paper,sleep:800,shot:menu,menuescape,sleep:500,\
+                 accent:#B0006A,sleep:800,textlarger,sleep:800,themeimage:same,\
+                 tab:chats,sleep:1000,chat:{editschat},sleep:4000,themeimage:same,shot:thread-light,\
+                 appearancekey,sleep:6000,themeimage:same,shot:thread-dark,\
+                 tab:settings,sleep:1500,settingspage:2,sleep:1000,thememenu:paper,sleep:800,menuitem:1,sleep:1000,\
+                 themeimage:shown,imageoverlay:40,sleep:800,themeimage:same,shot:slider-low,\
+                 themeimage:remove,sleep:500,themeimage:none,shot:removed,themeeditor:save,sleep:1000,\
+                 themeimage:none,tab:chats,sleep:1000,chat:{editschat},sleep:4000,shot:thread-without",
+    },
+    Scenario {
+        name: "theme-publish-light",
+        about: "a theme otd publishes, on Settings › Appearance: its file saved in the daemon's folder, made the \
+                machine's default, edited, half written and mended while the app is in it; its CSS viewed, allowed \
+                and asked about again after it changed; another theme chosen and kept over a daemon restart, then \
+                a new default",
+        open_task: false,
+        open_plan: false,
+        window: Some("1100x1300"),
+        remote: false,
+        bundled: false,
+        script: "tab:settings,sleep:1500,settingspage:2,sleep:1500,shot:before,sleep:2500,\
+                 reveal:.theme-card:has(.theme-held),sleep:500,shot:published,sleep:2500,shot:default,sleep:2500,shot:edited,\
+                 sleep:2500,reveal:.theme-broken,sleep:500,shot:half-written,sleep:2500,\
+                 themecss:view,sleep:800,shot:view-css,themecss:allow,sleep:1000,shot:allowed,sleep:2500,\
+                 reveal:.theme-card:has(.theme-held),sleep:500,shot:asks-again,theme:nord,sleep:800,\
+                 daemon:stop,sleep:1000,daemon:start,sleep:6000,shot:choice-kept,sleep:2500,shot:new-default",
+    },
+    Scenario {
+        name: "themes-phone",
+        about: "Settings › Appearance in a 390 px window: every control of the theme cards, a published theme's CSS, the ⋯ menu, \
+                the picker opened with Change theme, the editor with an image, Import theme, the CSS dialog and the \
+                Delete question measured as a touch target with nothing to scroll sideways, and an exported theme",
+        open_task: false,
+        open_plan: false,
+        window: Some("390x844"),
+        remote: false,
+        bundled: false,
+        script: "tab:settings,sleep:1500,settingspage:2,sleep:1500,fitstouch:.appearance-page,\
+                 reveal:[data-row=ap-theme],sleep:500,shot:cards,sleep:2500,\
+                 reveal:.theme-card:has(.theme-held),sleep:500,fitstouch:.appearance-page,\
+                 reveal:.theme-card:has(.theme-held),sleep:500,shot:published,\
+                 themecss:view,sleep:800,fitstouch:.modal,shot:view-css,themecss:allow,sleep:800,\
+                 themechange,sleep:800,fitstouch:.theme-picker,themefilter:drac,sleep:600,shot:picker,themepick:escape,sleep:600,\
+                 reveal:.theme-card:has([data-theme-id=paper]),sleep:500,thememenu:paper,sleep:800,shot:menu,fitstouch:.context-menu,menuitem:1,sleep:1000,\
+                 imagefile:{root}/xtask/fixtures/verify-background.jpg,sleep:2000,\
+                 themefield:text-muted=#C0B090,sleep:500,fitstouch:.appearance-page,\
+                 reveal:[data-row=te-name],sleep:500,shot:editor,reveal:[data-row=te-text-muted],sleep:500,shot:editor-colors,\
+                 reveal:#te-css-text,sleep:500,shot:editor-css,themeeditor:cancel,sleep:800,\
+                 themeimport:open,sleep:800,fitstouch:.modal,shot:import,\
+                 themefiles:{root}/crates/themes/fixtures/harbor-dark-color-theme.json+{root}/crates/themes/fixtures/harbor-light-color-theme.json,\
+                 sleep:1000,fitstouch:.modal,shot:import-preview,themeimport:save,sleep:1200,\
+                 reveal:.theme-card:has([data-theme-id=paper]),sleep:500,thememenu:paper,sleep:500,menuitem:3,sleep:1200,shot:exported,\
+                 thememenu:paper,sleep:500,menuitem:5,sleep:800,fitstouch:.modal,shot:delete-asks",
+    },
+    Scenario {
+        name: "theme-import-light",
+        about: "Import theme on Settings › Appearance: a file that is no theme refused, a VS Code light and dark pair \
+                previewed as two and imported as one, the same files again with Replace, a T3 Code theme, then \
+                the imported code colors in the Files view",
+        open_task: false,
+        open_plan: false,
+        window: Some("1100x1000"),
+        remote: false,
+        bundled: false,
+        script: "tab:settings,sleep:1500,settingspage:2,sleep:1000,themeimport:open,sleep:800,shot:choose,\
+                 themefiles:{root}/crates/themes/fixtures/not-a-theme.json,sleep:1000,shot:not-a-theme,\
+                 themepaste:hello,sleep:300,themeimport:read,sleep:500,shot:pasted-text,\
+                 themefiles:{root}/crates/themes/fixtures/harbor-dark-color-theme.json+{root}/crates/themes/fixtures/harbor-light-color-theme.json,\
+                 sleep:1000,shot:pair,themeimport:two,sleep:500,shot:pair-as-two,themeimport:one,sleep:300,\
+                 themeimport:save,sleep:1200,shot:imported,\
+                 themeimport:open,sleep:800,\
+                 themefiles:{root}/crates/themes/fixtures/harbor-dark-color-theme.json+{root}/crates/themes/fixtures/harbor-light-color-theme.json,\
+                 sleep:1000,shot:name-taken,themeimport:replace,sleep:500,shot:replace,themeimport:save,sleep:1000,\
+                 themeimport:open,sleep:800,themefiles:{root}/crates/themes/fixtures/t3-export.json,sleep:1000,\
+                 shot:t3-code,themeimport:cancel,sleep:500,\
+                 tab:chats,sleep:1000,chat:{editschat},sleep:4000,pane:files,sleep:2000,fileopen:src/lib.rs,sleep:2000,\
+                 fileedit,sleep:800,filetype:// Where a boat lies\\nfn berth() -> u32 {\\n    let _pier = \"north\";\\n    42\\n},\
+                 sleep:500,filesave,sleep:2500,filedone,sleep:1500,shot:file-preview-light,\
+                 appearancekey,sleep:6000,shot:file-preview-dark",
+    },
+    Scenario {
+        name: "theme-picker",
+        about: "Change theme and Change appearance: both in ⌘K, the picker opened from the composer and from \
+                the terminal with ⌥⌘A, a theme previewed and put back with Esc, one kept for the side on screen and \
+                one for both, then ⌥⇧⌘A from the composer and the terminal with its toast",
+        open_task: false,
+        open_plan: false,
+        window: Some("1400x1000"),
+        remote: false,
+        bundled: false,
+        script: "tab:chats,sleep:1500,chat:Fixture thread,sleep:2500,palettetype:change,sleep:1000,shot:palette,\
+                 palettekey:escape,sleep:500,termtoggle,sleep:4000,shot:before,\
+                 themekey:composer,sleep:800,themepick:down,sleep:300,themepick:down,sleep:800,shot:previewed,\
+                 themepick:escape,sleep:800,shot:restored,\
+                 themekey:terminal,sleep:800,themefilter:drac,sleep:800,shot:filtered,themepick:enter,sleep:800,\
+                 termtype:echo typed-after-the-picker\\n,sleep:1200,shot:kept,\
+                 themekey:composer,sleep:800,themefilter:nord,sleep:500,themepick:both,sleep:800,\
+                 appearancekey:composer,sleep:1000,shot:appearance-next,\
+                 appearancekey:terminal,sleep:1000,shot:appearance-after",
+    },
+    Scenario {
         name: "live-output",
         about: "a running turn's commands, opened: one that has printed nothing, showing only its \
                 time, then one whose latest output lines follow it while it runs",
@@ -337,6 +573,71 @@ const SCENARIOS: &[Scenario] = &[
         script: "tab:chats,sleep:1500,chat:{tableschat},sleep:5000,shot:tables,\
                  tabletext:1,sleep:600,shot:copied-text,sleep:2500,\
                  tableimage:2,sleep:700,shot:copied-image",
+    },
+    Scenario {
+        name: "render-math",
+        about: "a reply with math in every form, prices, a table and TeX that cannot be read: as text, then typeset \
+                once Settings › Appearance's Render math is on; a formula found by its TeX, and all of it selected",
+        open_task: false,
+        open_plan: false,
+        window: Some("1100x1100"),
+        remote: false,
+        bundled: false,
+        script: "tab:chats,sleep:1500,chat:{mathchat},sleep:4000,shot:math-off,\
+                 tab:settings,sleep:1500,settingspage:2,sleep:1500,reveal:[data-row=ap-render-math],rendermath,\
+                 sleep:800,shot:setting,tab:chats,sleep:1500,chat:{mathchat},sleep:2500,shot:math-on,\
+                 threadfindkey,sleep:600,threadfindtype:mc^2,sleep:2000,shot:found,threadfindesc,sleep:600,\
+                 selectpage,sleep:600,shot:selected",
+    },
+    Scenario {
+        name: "broadcast-mode",
+        about: "a thread titled, run and answered with made-up emails, addresses, keys and prices: as it is, then with \
+                Settings › Appearance's Broadcast mode on: the reply, the commands' output, the diff beside it, all of \
+                it selected, a pasted message, a narrow window, and off again from ⌘K with nothing left hidden",
+        open_task: false,
+        open_plan: false,
+        window: Some("1400x1000"),
+        remote: false,
+        bundled: false,
+        script: "tab:chats,sleep:1500,chat:{secretschat},sleep:5000,broadcasting:off,shot:before,\
+                 tab:settings,sleep:1500,settingspage:2,sleep:1500,reveal:[data-row=ap-broadcast],broadcast,\
+                 sleep:800,shot:setting,tab:chats,sleep:1500,broadcasting:on,shot:threads,\
+                 chat:{secretschat},sleep:2500,broadcasting:on,shot:reply,\
+                 activityline:1,sleep:800,activitystep:1,sleep:500,activitystep:2,sleep:800,shot:steps,\
+                 pastecomposer:Ask ada@example.com for password=hunter2 and pay $40.00 today,sleep:800,shot:composer,\
+                 pane:filessplit,sleep:2500,fileopen:src/config.py,sleep:2500,shot:file,\
+                 selectpage,sleep:600,shot:selected,\
+                 pane:changes,sleep:2500,shot:diff,\
+                 window:520x900,sleep:1200,shot:narrow,window:1400x1000,sleep:1200,\
+                 palettetype:broadcast,sleep:800,shot:palette,palettekey:enter,sleep:1500,broadcasting:off,shot:off-again",
+    },
+    Scenario {
+        name: "panel-animations",
+        about: "panel animations at 400 ms: the sidebar, the terminal, a plan's and a thread's details and a tab beside it slide open \
+                and closed, a quick double toggle ends where it began, and a command in the terminal counts one \
+                resize for each change of its size; then the same at 0 ms, with no slide",
+        open_task: false,
+        open_plan: true,
+        window: Some("1400x900"),
+        remote: false,
+        bundled: false,
+        script: "sleep:1000,newtab,sleep:800,tab:settings,sleep:1500,settingspage:2,sleep:1000,reveal:[data-row=ap-panels],panelms:400,sleep:500,\
+                 shot:setting,selecttab:1,sleep:1000,closetab:2,sleep:800,\
+                 panelwatch,plandetails,sleep:900,panelslid:1,shot:plan-details-closed,plandetails,sleep:900,panelslid:2,\
+                 tab:chats,sleep:1000,chat:Fixture thread,sleep:2000,newterm,sleep:4000,\
+                 termsend:clear; perl -E '$|=1;$SIG{WINCH}=sub{say \"resize \".++$n};sleep 9 while 1'\\n,sleep:1500,\
+                 panelwatch,sidebar:hide,sleep:900,panelslid:1,shot:sidebar-hidden,\
+                 sidebar:show,sleep:900,panelslid:2,termtoggle,sleep:900,panelslid:3,shot:terminal-hidden,\
+                 termtoggle,sleep:900,panelslid:4,termtoggle,termtoggle,sleep:1200,panelslid:5,\
+                 chatdrawer,sleep:900,panelslid:6,chatdrawer,sleep:900,panelslid:7,shot:slid,\
+                 termtoggle,sleep:900,sidebar:hide,sleep:900,termtoggle,sleep:900,panelslid:10,shot:terminal-opened-wider,\
+                 sidebar:show,sleep:900,\
+                 newtab,sleep:800,tab:usage,sleep:1500,selecttab:1,sleep:1500,panelwatch,\
+                 tabmenu:2,sleep:600,menuitem:2,sleep:900,panelslid:1,shot:split,\
+                 paneclose,sleep:900,panelslid:2,shot:split-closed,\
+                 selecttab:1,tab:settings,sleep:1500,settingspage:2,sleep:1000,panelms:0,sleep:500,tab:chats,sleep:1000,\
+                 chat:Fixture thread,sleep:1500,panelwatch,sidebar:hide,sleep:700,sidebar:show,sleep:700,\
+                 termtoggle,sleep:700,termtoggle,sleep:700,chatdrawer,sleep:700,chatdrawer,sleep:700,panelslid:0,shot:at-zero",
     },
     Scenario {
         name: "step-diff",
@@ -4342,6 +4643,14 @@ fn drive(
         let chat = scripted_chat(root, sandbox, false, "scripted-tables")?;
         script = script.replace("{tableschat}", &chat);
     }
+    if script.contains("{mathchat}") {
+        let chat = scripted_chat(root, sandbox, false, "scripted-math")?;
+        script = script.replace("{mathchat}", &chat);
+    }
+    if script.contains("{secretschat}") {
+        let chat = scripted_chat(root, sandbox, false, "scripted-secrets for ada@example.com")?;
+        script = script.replace("{secretschat}", &chat);
+    }
     if script.contains("{editschat}") {
         let chat = scripted_chat(root, sandbox, false, "scripted-edits")?;
         script = script.replace("{editschat}", &chat);
@@ -4482,6 +4791,13 @@ fn drive(
     if scenario.name == "remote-terminal" {
         sandbox.access_after = vec![("action-run", "standard")];
     }
+    if scenario.name == "theme-publish-light" {
+        sandbox.themes_after = PUBLISHED_THEMES;
+    }
+    if scenario.name == "themes-phone" {
+        // Published once the cards were looked at, and never made the default.
+        sandbox.themes_after = &PUBLISHED_THEMES_ONCE;
+    }
     if scenario.name == "pull-requests" {
         failing_repositories(root, sandbox)?;
     }
@@ -4560,7 +4876,56 @@ fn drive(
         .stdin(Stdio::null())
         .stdout(log.try_clone()?)
         .stderr(log);
-    if scenario.name == "file-download" {
+    if matches!(scenario.name, "theme-editor-light" | "themes-phone") {
+        // As a launch after a theme was saved: its file, the choice of it, and a file that broke.
+        let themes = sandbox.dir.join("app-themes");
+        fs::create_dir_all(&themes)?;
+        fs::write(
+            themes.join("paper.json"),
+            r##"{"name":"Paper","appearance":"light","canvas":"#F4F1EA","accent":"#8A3B12"}"##,
+        )?;
+        fs::write(themes.join("half-written.json"), r#"{"name": "Half wr"#)?;
+        fs::write(
+            sandbox.dir.join("app-prefs.json"),
+            r#"{"appearance": {"lightTheme": "paper"}}"#,
+        )?;
+    }
+    if scenario.name == "theme-image-light" {
+        let themes = sandbox.dir.join("app-themes");
+        fs::create_dir_all(&themes)?;
+        fs::write(
+            themes.join("paper.json"),
+            r##"{"name":"Paper","light":{"colors":{"surface":"#F4F1EA","tone-active":"#8A3B12"}},
+                "dark":{"colors":{"surface":"#1B1714","tone-active":"#F0A070"}}}"##,
+        )?;
+        fs::write(
+            sandbox.dir.join("app-prefs.json"),
+            r#"{"appearance": {"lightTheme": "paper", "darkTheme": "paper"}}"#,
+        )?;
+    }
+    if scenario.name == "theme-css-light" {
+        let themes = sandbox.dir.join("app-themes");
+        fs::create_dir_all(&themes)?;
+        fs::write(
+            themes.join("ruled.json"),
+            r##"{"name":"Ruled","light":{"colors":{"surface":"#F4F1EA","tone-active":"#8A3B12"}},
+                "dark":{"colors":{"surface":"#1B1714","tone-active":"#F0A070"}},
+                "css":"[data-slot=\"header\"] { border-bottom: 4px double var(--ot-color-tone-active); }\n[data-slot=\"button\"] { border-radius: 0; }\n[data-slot=\"composer\"] { outline: 2px dashed var(--ot-color-tone-active); }\n[data-appearance=\"dark\"] [data-slot=\"message\"][data-from=\"user\"] { font-style: italic; text-decoration: underline; }"}"##,
+        )?;
+        fs::write(
+            themes.join("blackout.json"),
+            r##"{"name":"Blackout","appearance":"light","canvas":"#FFFFFF","accent":"#0000FF",
+                "css":"html { display: none !important }"}"##,
+        )?;
+        fs::write(
+            sandbox.dir.join("app-prefs.json"),
+            r#"{"appearance": {"lightTheme": "ruled", "darkTheme": "ruled"}}"#,
+        )?;
+    }
+    if matches!(
+        scenario.name,
+        "file-download" | "theme-editor-light" | "themes-phone"
+    ) {
         launch.env("OT_APP_SAVE_DIR", sandbox.dir.join("saved"));
     }
     if scenario.name == "welcome" {
@@ -4694,6 +5059,9 @@ fn watch(
             }
             if let Some((_, icon)) = sandbox.icon_after.iter().find(|(shot, _)| shot == name) {
                 sandbox.write_icon(icon)?;
+            }
+            if let Some((_, change)) = sandbox.themes_after.iter().find(|(shot, _)| shot == name) {
+                sandbox.change_themes(*change)?;
             }
             if let Some((_, access)) = sandbox.access_after.iter().find(|(shot, _)| shot == name) {
                 set_device_access(root, sandbox, access)?;

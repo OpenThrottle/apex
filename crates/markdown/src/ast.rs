@@ -1,18 +1,33 @@
 //! The owned Markdown tree. Plain data: no lifetimes, no parser types, no UI framework types, so it
 //! crosses the FFI and the wire unchanged.
 
+use std::borrow::Cow;
+
 use serde::{Deserialize, Serialize};
 
 /// A parsed Markdown document: a sequence of blocks.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Document {
     pub blocks: Vec<Block>,
+    /// The Markdown this was parsed from, when it may hold math ([`crate::parse_for_view`]): what a
+    /// view that typesets math parses again ([`Document::with_math`]). `blocks` never hold math then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub math_source: Option<String>,
 }
 
 impl Document {
     /// True when the document has nothing to render.
     pub fn is_empty(&self) -> bool {
         self.blocks.is_empty()
+    }
+
+    /// The document with its math as [`Inline::Math`] and [`Block::Math`]. Itself when it has none.
+    pub fn with_math(&self) -> Cow<'_, Self> {
+        self.math_source
+            .as_deref()
+            .map_or(Cow::Borrowed(self), |source| {
+                Cow::Owned(crate::parse_with_math(source))
+            })
     }
 
     /// The ids of every [`Inline::Reference`] in the document, in order of appearance, each once.
@@ -39,7 +54,7 @@ fn block_refs<'a>(block: &'a Block, ids: &mut Vec<&'a str>) {
             inline_refs(summary, ids);
             children.iter().for_each(|b| block_refs(b, ids));
         }
-        Block::Code { .. } | Block::Rule => {}
+        Block::Code { .. } | Block::Math { .. } | Block::Rule => {}
     }
 }
 
@@ -55,7 +70,11 @@ fn inline_refs<'a>(inlines: &'a [Inline], ids: &mut Vec<&'a str>) {
             | Inline::Strong { content }
             | Inline::Strikethrough { content }
             | Inline::Link { content, .. } => inline_refs(content, ids),
-            Inline::Text { .. } | Inline::Code { .. } | Inline::SoftBreak | Inline::HardBreak => {}
+            Inline::Text { .. }
+            | Inline::Code { .. }
+            | Inline::Math { .. }
+            | Inline::SoftBreak
+            | Inline::HardBreak => {}
         }
     }
 }
@@ -98,6 +117,12 @@ pub enum Block {
     Collapsible {
         summary: Vec<Inline>,
         children: Vec<Block>,
+    },
+    /// Display math: `$$…$$`, `\[…\]` or a fenced `math` block. Only from [`crate::parse_with_math`].
+    /// `tex` is the raw TeX; `source` is it as written, delimiters and all, which is what a copy gets.
+    Math {
+        tex: String,
+        source: String,
     },
     /// A thematic break (`---`).
     Rule,
@@ -165,6 +190,12 @@ pub enum Inline {
         id: String,
         text: String,
         code: bool,
+    },
+    /// Inline math: `$…$` or `\(…\)`, and display math where no block fits (a table cell, a heading).
+    /// The fields are those of [`Block::Math`].
+    Math {
+        tex: String,
+        source: String,
     },
     /// A line break in the source that renders as a space.
     SoftBreak,

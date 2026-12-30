@@ -1,18 +1,21 @@
-//! Markdown, drawn from the `ot-markdown` tree the views carry (ADR-23): native elements, never
-//! `dangerous_inner_html`. Styles are the `.md` rules in `assets/app.css`.
+//! Markdown, drawn from the `ot-markdown` tree the views carry (ADR-23): native elements, and never
+//! `dangerous_inner_html` but for a formula's MathML, which `to_mathml` has checked to be nothing
+//! else. Styles are the `.md` rules in `assets/app.css`.
 //!
 //! A link is an `<a target="_blank">` only when `is_safe_link` says so; a click sends
 //! `Intent::OpenLink`, whose link router picks where it opens (a thread, a Browser pane tab, the
 //! system browser). Any other link is drawn as its text.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 use dioxus::prelude::*;
 use ot_app_core::markdown::{
-    Block, ColumnAlignment, Document, Inline, ListItem, is_safe_link, to_aligned_text,
+    Block, ColumnAlignment, Document, Inline, ListItem, is_safe_link, to_aligned_text, to_mathml,
 };
 use ot_app_core::{Intent, REMOVED_CAPTURE_LABEL, ReferenceView};
 
+use crate::appearance::RenderMath;
 use crate::common::send;
 use crate::open_in_tab::tab_attr;
 use crate::table_copy::TableFrame;
@@ -59,6 +62,14 @@ pub fn Markdown(doc: Document, references: Option<Vec<ReferenceView>>) -> Elemen
         .flatten()
         .map(|reference| (reference.id.as_str(), reference))
         .collect();
+    // Read only by a document that may hold math: the others do not change with the setting.
+    let math = doc.math_source.is_some()
+        && try_use_context::<RenderMath>().is_some_and(|render| (render.0)());
+    let doc = if math {
+        doc.with_math()
+    } else {
+        Cow::Borrowed(&doc)
+    };
     rsx! {
         div { class: "md", {blocks(&doc.blocks, &refs)} }
     }
@@ -151,7 +162,40 @@ fn block(block: &Block, refs: &Refs) -> Element {
                 div { class: "md-fold-body", {blocks(children, refs)} }
             }
         },
+        Block::Math { tex, source } => rsx! {
+            Formula { tex: tex.clone(), source: source.clone(), display: true }
+        },
         Block::Rule => rsx! { hr {} },
+    }
+}
+
+/// One formula: its MathML, under its own source, which nobody sees. The source is what a selection
+/// takes, a copy gives and Find in thread looks through; the MathML is what is drawn and read aloud.
+/// TeX that cannot be typeset is its source, as code, with the reason as a tooltip.
+#[component]
+fn Formula(tex: String, source: String, display: bool) -> Element {
+    let typeset = to_mathml(&tex, display);
+    match (typeset, display) {
+        (Ok(mathml), true) => rsx! {
+            div { class: "md-math-block",
+                div { class: "md-math",
+                    span { class: "md-math-drawn", dangerous_inner_html: "{mathml}" }
+                    span { class: "md-math-tex", aria_hidden: "true", "{source}" }
+                }
+            }
+        },
+        (Ok(mathml), false) => rsx! {
+            span { class: "md-math",
+                span { class: "md-math-drawn", dangerous_inner_html: "{mathml}" }
+                span { class: "md-math-tex", aria_hidden: "true", "{source}" }
+            }
+        },
+        (Err(reason), true) => rsx! {
+            pre { class: "md-math-error", "data-tip": "{reason}", code { "{source}" } }
+        },
+        (Err(reason), false) => rsx! {
+            code { class: "md-math-error", "data-tip": "{reason}", "{source}" }
+        },
     }
 }
 
@@ -288,7 +332,76 @@ fn inline(inline: &Inline, refs: &Refs) -> Element {
             None if *code => rsx! { code { "{text}" } },
             None => rsx! { "{text}" },
         },
+        Inline::Math { tex, source } => rsx! {
+            Formula { tex: tex.clone(), source: source.clone(), display: false }
+        },
         Inline::SoftBreak => rsx! { " " },
         Inline::HardBreak => rsx! { br {} },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use dioxus::core::{Mutation, VirtualDom};
+    use dioxus::prelude::*;
+    use ot_app_core::markdown::{Document, parse_for_view};
+
+    use super::Markdown;
+    use crate::appearance::RenderMath;
+
+    #[component]
+    fn Page(doc: Document, on: bool) -> Element {
+        let on = use_memo(move || on);
+        use_context_provider(|| RenderMath(on));
+        rsx! { Markdown { doc } }
+    }
+
+    /// The attribute values and the texts a page sets.
+    fn drawn(source: &str, on: bool) -> (Vec<String>, Vec<String>) {
+        let doc = parse_for_view(source);
+        let mut dom = VirtualDom::new_with_props(Page, PageProps { doc, on });
+        let (mut attributes, mut texts) = (Vec::new(), Vec::new());
+        for edit in dom.rebuild_to_vec().edits {
+            match edit {
+                Mutation::SetAttribute { name, value, .. } => {
+                    attributes.push(format!("{name}={value:?}"));
+                }
+                Mutation::CreateTextNode { value, .. } => texts.push(value),
+                _ => {}
+            }
+        }
+        (attributes, texts)
+    }
+
+    #[test]
+    fn math_is_drawn_over_its_source_only_when_it_is_on() {
+        let source = "So $E = mc^2$ holds";
+        let (attributes, texts) = drawn(source, false);
+        assert!(attributes.is_empty(), "{attributes:?}");
+        assert_eq!(texts, [source]);
+        let (attributes, texts) = drawn(source, true);
+        assert!(
+            attributes
+                .iter()
+                .any(|a| a.starts_with("dangerous_inner_html=") && a.contains("<math")),
+            "{attributes:?}"
+        );
+        assert!(texts.contains(&"$E = mc^2$".to_owned()), "{texts:?}");
+    }
+
+    #[test]
+    fn tex_that_cannot_be_typeset_is_its_source_with_the_reason() {
+        let (attributes, texts) = drawn("$\\nosuch{<b>}$", true);
+        assert!(texts.contains(&"$\\nosuch{<b>}$".to_owned()), "{texts:?}");
+        assert!(
+            attributes
+                .iter()
+                .any(|a| a.starts_with("data-tip=") && a.contains("cannot be typeset")),
+            "{attributes:?}"
+        );
+        assert!(
+            !attributes.iter().any(|a| a.contains("inner_html")),
+            "{attributes:?}"
+        );
     }
 }

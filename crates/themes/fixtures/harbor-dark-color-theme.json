@@ -1,0 +1,33 @@
+// A VS Code theme as people write them: comments, and commas after the last item.
+{
+  "$schema": "vscode://schemas/color-theme",
+  "name": "Harbor Dark",
+  "type": "dark",
+  "colors": {
+    /* the editor */
+    "editor.background": "#142230",
+    "editor.foreground": "#D8E3EC",
+    "editor.lineHighlightBackground": "#FFFFFF0A",
+    "editorLineNumber.foreground": "#4C6377",
+    "sideBar.background": "#101B27",
+    "panel.border": "#FFFFFF20",
+    "focusBorder": "#2A3F52",
+    "button.background": "#F2B34B", // the lamp
+    "button.foreground": "#142230",
+    "descriptionForeground": "#93A9BB",
+    "input.background": "#0D1721",
+    "editorError.foreground": "#FF8577",
+    "terminal.ansiGreen": "#7FD1A0",
+    "minimap.background": null,
+  },
+  "tokenColors": [
+    { "settings": { "foreground": "#D8E3EC" } },
+    { "scope": ["comment", "punctuation.definition.comment"], "settings": { "foreground": "#8199AC", "fontStyle": "italic" } },
+    { "scope": "string, constant.character", "settings": { "foreground": "#9BE08F" } },
+    { "scope": "constant", "settings": { "foreground": "#FF0000" } },
+    { "scope": "constant.numeric", "settings": { "foreground": "#FF9D76" } },
+    { "scope": ["keyword", "storage.type"], "settings": { "foreground": "#E58FEA" } },
+    { "scope": "source.css keyword", "settings": { "foreground": "#00FF00" } },
+    { "scope": "keyword.operator", "settings": { "foreground": "#00FFFF" } }, // not a keyword here
+  ],
+}

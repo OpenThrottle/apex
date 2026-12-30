@@ -897,7 +897,7 @@ fn card(status: &UpdateStatus) -> Option<UpdateCardView> {
 
 fn notes_doc(notes: &str) -> Option<Document> {
     let notes = notes.trim();
-    (!notes.is_empty()).then(|| ot_markdown::parse(notes))
+    (!notes.is_empty()).then(|| ot_markdown::parse_for_view(notes))
 }
 
 pub(crate) fn percent(received: u64, total: u64) -> u8 {

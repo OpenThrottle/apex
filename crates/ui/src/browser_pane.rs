@@ -769,6 +769,7 @@ pub fn BrowserPane(
                 if let Some(zoom) = view.zoom_label.clone() {
                     button {
                         class: "btn bp-zoom",
+                        "data-slot": "button",
                         aria_label: "{view.zoom_reset_label}",
                         "data-tip": "{view.zoom_reset_label}",
                         onclick: {
@@ -796,6 +797,7 @@ pub fn BrowserPane(
                     span { class: "bp-banner-text", "{error}" }
                     button {
                         class: "btn",
+                        "data-slot": "button",
                         onclick: {
                             let send = send.clone();
                             move |_| send(BrowserPaneInput::DismissError)
@@ -810,6 +812,7 @@ pub fn BrowserPane(
                     span { class: "bp-banner-text", "{check.message}" }
                     button {
                         class: "btn",
+                        "data-slot": "button",
                         onclick: {
                             let send = send.clone();
                             move |_| send(BrowserPaneInput::OpenSignInWindow)
@@ -827,6 +830,7 @@ pub fn BrowserPane(
                     }
                     button {
                         class: "btn",
+                        "data-slot": "button",
                         onclick: {
                             let send = send.clone();
                             move |_| send(BrowserPaneInput::TogglePicker)
@@ -847,6 +851,7 @@ pub fn BrowserPane(
                     }
                     button {
                         class: "btn",
+                        "data-slot": "button",
                         onclick: {
                             let send = send.clone();
                             move |_| send(BrowserPaneInput::ToggleAnnotator)
@@ -957,6 +962,7 @@ fn RecorderRow(recorder: BrowserRecorderView, chat_id: String) -> Element {
             if let Some(stop) = recorder.stop_label.clone() {
                 button {
                     class: "btn",
+                    "data-slot": "button",
                     onclick: move |_| send(BrowserPaneInput::ToggleRecording),
                     "{stop}"
                 }
@@ -1069,6 +1075,7 @@ fn AnnotationNote(note: BrowserAnnotationNoteView, chat_id: String, keys_id: Str
             div { class: "bp-note-actions",
                 button {
                     class: "btn",
+                    "data-slot": "button",
                     onclick: {
                         let done = done.clone();
                         move |_| done(BrowserPaneInput::DiscardAnnotation)
@@ -1077,6 +1084,7 @@ fn AnnotationNote(note: BrowserAnnotationNoteView, chat_id: String, keys_id: Str
                 }
                 button {
                     class: "btn primary",
+                    "data-slot": "button",
                     onclick: move |_| done(BrowserPaneInput::AddAnnotation),
                     "{note.add_label}"
                 }

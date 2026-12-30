@@ -46,6 +46,7 @@ pub fn Drawer(view: DrawerView, sheet: bool, copy: Vec<CopyActionView>) -> Eleme
                             button {
                                 key: "{action.label}",
                                 class: "btn",
+                                "data-slot": "button",
                                 "data-tip": "{action.text}",
                                 onclick: move |_| crate::common::copy(&action.text, &action.toast_label),
                                 "{action.label}"
@@ -376,6 +377,7 @@ fn Actions(rows: Vec<ActionRunRowView>) -> Element {
                             }
                             button {
                                 class: "btn",
+                                "data-slot": "button",
                                 disabled: !row.can_run,
                                 "data-tip": row.run_disabled_reason.clone().unwrap_or_default(),
                                 onclick: move |_| send(Intent::RunAction { action_id: id.clone() }),
@@ -561,7 +563,7 @@ fn Activity(activity: ActivityView) -> Element {
 pub fn DrawerSheet(view: DrawerView, copy: Vec<CopyActionView>) -> Element {
     rsx! {
         div { class: "drawer-backdrop", onclick: move |_| send(Intent::ToggleChatDrawer) }
-        aside { class: "drawer sheet", role: "dialog", aria_label: "Session details",
+        aside { class: "drawer sheet", "data-slot": "details", role: "dialog", aria_label: "Session details",
             Drawer { view, sheet: true, copy }
         }
     }

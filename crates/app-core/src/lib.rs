@@ -85,6 +85,7 @@ pub mod attachments;
 pub mod avatars;
 pub mod badge;
 mod branch_examples;
+pub mod broadcast;
 pub mod browser_engine;
 pub mod browser_pages;
 pub mod browser_pane;
@@ -178,6 +179,7 @@ pub mod projects;
 pub mod prompt_link_resolve;
 pub mod properties;
 pub mod publish;
+pub mod published_themes;
 pub mod pull_request_detail;
 pub mod pull_request_offline;
 pub mod pull_request_route;
@@ -235,6 +237,12 @@ mod testing;
 pub mod text_menu;
 pub mod text_scale;
 pub mod textgen_settings;
+pub mod theme_catalogue;
+pub mod theme_editor;
+pub mod theme_image;
+pub mod theme_import;
+pub mod theme_library;
+pub mod theme_picker;
 pub mod thread_chrome;
 pub mod thread_details;
 pub mod thread_repositories;
@@ -278,7 +286,8 @@ pub use app::{
 };
 pub use appearance::{
     AppearancePageView, AppearancePrefs, AppearanceScheme, AppearanceView, FontChoice,
-    FontChoiceView, FontDesign, FontRowView, PaletteSwatchView, SchemeChoiceView,
+    FontChoiceView, FontDesign, FontRowView, PANEL_MS_MAX, PaletteSwatchView, SchemeChoiceView,
+    ThemeSideView,
 };
 pub use appearance_preview::{AppearancePreviewView, PreviewLanguage, PreviewLanguageChoiceView};
 pub use attach_visual::{AttachPlanGroupView, AttachPlanView, AttachVisualInput, AttachVisualView};
@@ -454,6 +463,8 @@ pub use ot_client::domain::GoalAction;
 pub use ot_client::domain::{ContextKind, ContextSourceKind};
 pub use ot_markdown as markdown;
 pub use ot_preview as preview;
+/// The theme file format, for the theme editor.
+pub use ot_themes as themes;
 pub use pairing::{Credentials, PairScreen, PairView, WaitingView};
 pub use permission_settings::{
     PermissionModeOptionView, PermissionSettingsInput, PermissionSettingsView, RepositoryRuleView,
@@ -673,6 +684,8 @@ pub use text_scale::{TEXT_SCALE_STEPS, TextScale};
 pub use textgen_settings::{
     TextGenChoiceView, TextGenInput, TextGenRowView, TextGenSettingsView, TextGenTestView,
 };
+pub use theme_catalogue::{CatalogueTheme, ThemeCatalogue, ThemeImageLook, ThemeSide};
+pub use theme_image::{MAX_THEME_IMAGE_BYTES, ThemeImage};
 pub use thread_chrome::{
     AllowedRuleView, BranchRowView, CHANGED_FILES_SHOWN, ChangedFileRowView, PlanLink,
     ThreadPropertiesView, ThreadStatus, ThreadStatusView,

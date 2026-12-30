@@ -29,6 +29,7 @@ use crate::terminal_appearance::{
     TERMINAL_FONT_SIZE_MAX, TERMINAL_FONT_SIZE_MIN, TerminalFont, TerminalThemeSwatchView,
     default_terminal_font_size,
 };
+use crate::theme_catalogue::ThemeCatalogue;
 
 /// Under the section's title.
 const EXPLANATION: &str =
@@ -442,7 +443,7 @@ fn split_args(text: &str) -> Vec<String> {
 impl AppearancePrefs {
     /// The device's rows of Settings › Terminal.
     #[must_use]
-    pub fn terminal_page(&self) -> TerminalAppearancePageView {
+    pub fn terminal_page(&self, catalogue: &ThemeCatalogue) -> TerminalAppearancePageView {
         let prefs = self.clone().normalised();
         let default_size = default_terminal_font_size();
         let option = |font: TerminalFont, label: &str| FontChoiceView {
@@ -454,7 +455,7 @@ impl AppearancePrefs {
                 terminal_font: font,
                 ..prefs.clone()
             }
-            .terminal_view(false)
+            .terminal_view(catalogue, false)
             .font_stack,
         };
         let custom_name = match &prefs.terminal_font {
@@ -494,9 +495,9 @@ impl AppearancePrefs {
             default_font_size: default_size,
             theme_label: "Theme".to_owned(),
             theme_help:
-                "Follow the app's palette and accent, or pick a theme. Each has a light and a dark version."
+                "Follow the app's themes and accent, or pick a theme. Each has a light and a dark version."
                     .to_owned(),
-            themes: prefs.terminal_themes(),
+            themes: prefs.terminal_themes(catalogue),
         }
     }
 }
@@ -724,7 +725,7 @@ mod tests {
 
     #[test]
     fn the_appearance_rows_follow_the_prefs() {
-        let page = AppearancePrefs::default().terminal_page();
+        let page = AppearancePrefs::default().terminal_page(ThemeCatalogue::built_in());
         let ids: Vec<&str> = page.font.choices.iter().map(|c| c.id.as_str()).collect();
         assert_eq!(ids, ["app-mono", "system-mono", "custom"]);
         assert!(page.font.choices[0].selected);
@@ -736,7 +737,7 @@ mod tests {
             .with_terminal_font(TerminalFont::custom("Iosevka"))
             .with_terminal_font_size(i64::from(TERMINAL_FONT_SIZE_MAX))
             .with_terminal_theme(PRESETS[0].id)
-            .terminal_page();
+            .terminal_page(ThemeCatalogue::built_in());
         assert!(edited.font.choices[2].selected);
         assert_eq!(edited.font.custom_name, "Iosevka");
         assert!(!edited.can_increase_size && !edited.size_is_default);

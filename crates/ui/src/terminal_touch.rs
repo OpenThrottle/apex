@@ -88,7 +88,7 @@ window.otTerminalLayout();
 ";
 
 /// Part of a widget's script, after `measure`: it uses the script's `term`, `host`, `input`,
-/// `active` and `sized`. Everything but `claim` answers touch events only, so a mouse or a trackpad gets
+/// `active`, `sized`, `sliding` and `claimLater`. Everything but `claim` answers touch events only, so a mouse or a trackpad gets
 /// xterm's own behaviour.
 pub(crate) const TOUCH: &str = r"
 // The terminal has one size, shared by every client on it: the one being used sets it. A use says
@@ -96,6 +96,7 @@ pub(crate) const TOUCH: &str = r"
 let claimedAt = -Infinity;
 const claim = () => {
   if (!active || !sized() || performance.now() - claimedAt < 1000) return;
+  if (sliding()) { claimLater = true; return; }
   claimedAt = performance.now();
   dioxus.send({ k: 'claim', rows: term.rows, cols: term.cols });
 };
@@ -438,6 +439,7 @@ pub(crate) fn TextSheet(snapshot: TextSnapshot, onclose: EventHandler<()>) -> El
                 button {
                     r#type: "button",
                     class: "btn term-text-copy",
+                    "data-slot": "button",
                     disabled: empty,
                     onclick: {
                         let text = text.clone();
@@ -449,6 +451,7 @@ pub(crate) fn TextSheet(snapshot: TextSnapshot, onclose: EventHandler<()>) -> El
                 button {
                     r#type: "button",
                     class: "btn primary term-text-done",
+                    "data-slot": "button",
                     onclick: move |_| onclose.call(()),
                     "Done"
                 }

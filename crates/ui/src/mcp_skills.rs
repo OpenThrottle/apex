@@ -67,6 +67,7 @@ fn AddBox(
                 button {
                     r#type: "button",
                     class: "btn",
+                    "data-slot": "button",
                     disabled: !ready,
                     onclick: move |_| add(),
                     "{label}"
@@ -125,6 +126,7 @@ fn HiddenRow(row: HiddenSkillRowView) -> Element {
                 button {
                     r#type: "button",
                     class: "btn",
+                    "data-slot": "button",
                     disabled: !row.can_show,
                     onclick: move |_| skills(SkillsInput::Show { name: name.clone() }),
                     "{row.show_label}"

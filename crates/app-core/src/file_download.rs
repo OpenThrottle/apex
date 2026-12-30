@@ -1,5 +1,6 @@
 //! Save a copy of a file of a thread's checkout (`Effect::DownloadChatFile`): the platform says
 //! where, then the bytes come from otd piece by piece (`chat.files.bytes`) and are written there.
+//! [`deliver`] does the same with bytes the app has already (`Effect::SaveTextFile`).
 
 use std::path::{Path, PathBuf};
 
@@ -97,6 +98,16 @@ pub async fn run<C: AppClient>(
     path: &str,
     name: &str,
 ) -> Outcome {
+    deliver(platform, name, read_all(client, chat_id, checkout_id, path)).await
+}
+
+/// Ask where, then get the bytes and write them there: `bytes` is not awaited when the panel is
+/// cancelled.
+pub async fn deliver(
+    platform: Option<&dyn Platform>,
+    name: &str,
+    bytes: impl Future<Output = Fallible<Vec<u8>>>,
+) -> Outcome {
     let panel = platform.and_then(|platform| platform.save_file(name));
     let (destination, panelled) = match panel {
         Some(panel) => match panel.await {
@@ -105,7 +116,7 @@ pub async fn run<C: AppClient>(
         },
         None => (fallback_folder().join(name), false),
     };
-    let bytes = match read_all(client, chat_id, checkout_id, path).await {
+    let bytes = match bytes.await {
         Ok(bytes) => bytes,
         Err(failure) => return Outcome::Failed(failure),
     };

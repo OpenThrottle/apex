@@ -110,7 +110,9 @@ pub fn last_pr_url_in(doc: &Document) -> Option<String> {
     fn inlines(content: &[Inline], out: &mut String) {
         for inline in content {
             match inline {
-                Inline::Text { text } | Inline::Code { text } => {
+                Inline::Text { text }
+                | Inline::Code { text }
+                | Inline::Math { source: text, .. } => {
                     out.push_str(text);
                     out.push(' ');
                 }
@@ -136,7 +138,7 @@ pub fn last_pr_url_in(doc: &Document) -> Option<String> {
                     items.iter().for_each(|item| blocks(&item.blocks, out));
                 }
                 Block::Quote { blocks: inner } => blocks(inner, out),
-                Block::Code { text, .. } => {
+                Block::Code { text, .. } | Block::Math { source: text, .. } => {
                     out.push_str(text);
                     out.push(' ');
                 }

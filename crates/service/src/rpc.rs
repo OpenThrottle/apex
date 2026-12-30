@@ -1774,6 +1774,81 @@ impl OtApiServer for Service {
         }
     }
 
+    async fn themes_list(&self) -> RpcResult<ot_api::PublishedThemes> {
+        self.theme_reader()?;
+        self.published_themes().await
+    }
+
+    async fn themes_subscribe(&self, pending: PendingSubscriptionSink) -> SubscriptionResult {
+        if self.theme_reader().is_err() {
+            pending
+                .reject(ApiError::Forbidden("not authenticated".to_owned()))
+                .await;
+            return Ok(());
+        }
+        let sink = pending.accept().await?;
+        // Subscribe before reading, so no change between the two is lost.
+        let mut changed = self.themes.changes();
+        let mut sent = None;
+        loop {
+            let themes = self.published_themes().await?;
+            // Reading the folder can itself be what noticed the change.
+            if sent.as_ref() != Some(&themes) {
+                sink.send(serde_json::value::to_raw_value(&themes)?).await?;
+                sent = Some(themes);
+            }
+            tokio::select! {
+                changed = changed.changed() => if changed.is_err() { return Ok(()) },
+                () = sink.closed() => return Ok(()),
+            }
+        }
+    }
+
+    async fn themes_read(&self, id: String) -> RpcResult<ot_api::PublishedThemeFile> {
+        self.theme_reader()?;
+        self.themes_blocking(move |themes| themes.read(&id)).await
+    }
+
+    async fn themes_image(&self, id: String, offset: u64) -> RpcResult<ot_api::ThemeImageChunk> {
+        self.theme_reader()?;
+        self.themes_blocking(move |themes| themes.image(&id, offset))
+            .await
+    }
+
+    async fn themes_publish(
+        &self,
+        name: Option<String>,
+        json: String,
+        image: Option<ot_api::Base64Bytes>,
+    ) -> RpcResult<ot_api::PublishedTheme> {
+        self.theme_writer("publish a theme")?;
+        self.themes_blocking(move |themes| {
+            themes.publish(
+                name.as_deref(),
+                &json,
+                image.as_ref().map(|image| &*image.0),
+            )
+        })
+        .await
+    }
+
+    async fn themes_remove(&self, id: String) -> RpcResult<()> {
+        self.theme_writer("remove a theme")?;
+        self.themes_blocking(move |themes| themes.remove(&id)).await
+    }
+
+    async fn themes_set_default(&self, id: String) -> RpcResult<ot_api::ThemeDefault> {
+        self.theme_writer("set the default theme")?;
+        let now = self.now();
+        self.themes_blocking(move |themes| themes.set_default(&id, now))
+            .await
+    }
+
+    async fn themes_clear_default(&self) -> RpcResult<()> {
+        self.theme_writer("clear the default theme")?;
+        self.themes_blocking(|themes| themes.clear_default()).await
+    }
+
     async fn storage_usage(&self) -> RpcResult<StorageUsage> {
         if matches!(self.caller, Caller::Anonymous) {
             return Err(ApiError::Forbidden("not authenticated".to_owned()).into());
@@ -2697,6 +2772,7 @@ impl OtApiServer for Service {
             .await
             .map_err(store_error)?;
         tracing::info!("renamed this environment");
+        self.themes.announce();
         self.environment().await
     }
 

@@ -80,8 +80,8 @@ pub fn ScheduleDetailScreen(view: ScheduleDetailView) -> Element {
                 small: true,
                 onclose: move |()| send(Intent::CancelDeleteSchedule),
                 footer: rsx! {
-                    button { class: "btn", onclick: move |_| send(Intent::CancelDeleteSchedule), "Cancel" }
-                    button { class: "btn danger", onclick: move |_| send(Intent::ConfirmDeleteSchedule), "Delete" }
+                    button { class: "btn", "data-slot": "button", onclick: move |_| send(Intent::CancelDeleteSchedule), "Cancel" }
+                    button { class: "btn danger", "data-slot": "button", onclick: move |_| send(Intent::ConfirmDeleteSchedule), "Delete" }
                 },
                 p { class: "para", "{view.delete_confirm_message}" }
             }
@@ -170,6 +170,7 @@ fn RunsTab(view: ScheduleDetailView) -> Element {
             div { class: "list-footer",
                 button {
                     class: "btn",
+                    "data-slot": "button",
                     disabled: !view.can_load_more_runs,
                     onclick: move |_| send(Intent::LoadMoreScheduleRuns),
                     "Load more"
@@ -204,6 +205,7 @@ fn RunsWarning(warning: ScheduleRunsWarningView) -> Element {
                         key: "{at}",
                         // Approve is the way forward on the approval banner.
                         class: if action.intent == Intent::ApproveSchedule { "btn primary" } else { "btn" },
+                        "data-slot": "button",
                         disabled: !action.enabled(),
                         "data-tip": action.disabled_reason.clone().unwrap_or_default(),
                         onclick: {
@@ -314,6 +316,7 @@ fn WorktreesTab(tab: ScheduleWorktreesTabView) -> Element {
                 footer: rsx! {
                     button {
                         class: "btn",
+                        "data-slot": "button",
                         onclick: {
                             let cancel = confirm.cancel.intent.clone();
                             move |_| send(cancel.clone())
@@ -322,6 +325,7 @@ fn WorktreesTab(tab: ScheduleWorktreesTabView) -> Element {
                     }
                     button {
                         class: "btn danger",
+                        "data-slot": "button",
                         disabled: !confirm.confirm.enabled(),
                         onclick: {
                             let remove = confirm.confirm.intent.clone();
@@ -389,6 +393,7 @@ fn TabAction(action: ToolbarActionView) -> Element {
     rsx! {
         button {
             class: "btn toolbar-btn",
+            "data-slot": "button",
             disabled: !action.enabled(),
             "data-tip": action.disabled_reason.clone().unwrap_or_default(),
             onclick: move |_| send(intent.clone()),

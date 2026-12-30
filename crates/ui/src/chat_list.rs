@@ -222,6 +222,7 @@ pub fn ChatListScreen(view: ChatListView) -> Element {
                         if let Some(panel) = view.needs_you.as_ref().filter(|_| !wide || ny_collapsed()) {
                             button {
                                 class: "btn toolbar-btn",
+                                "data-slot": "button",
                                 aria_haspopup: if wide { "false" } else { "dialog" },
                                 aria_expanded: if wide { !ny_collapsed() } else { ny_sheet() },
                                 "data-tip": if wide && !ny_collapsed() { "Hide the Needs you panel" } else { "Show the Needs you panel" },
@@ -239,6 +240,7 @@ pub fn ChatListScreen(view: ChatListView) -> Element {
                             Tooltip { tip: write_reason.clone().map_or_else(|| control_tip(Control::NewGroup), Tip::new),
                                 button {
                                     class: "btn toolbar-btn icon",
+                                    "data-slot": "button",
                                     disabled: !can_write,
                                     aria_label: Control::NewGroup.label(),
                                     onclick: move |_| send(Intent::StartNewChatGroup { chat_id: None }),
@@ -250,6 +252,7 @@ pub fn ChatListScreen(view: ChatListView) -> Element {
                         Tooltip { tip: write_reason.clone().map_or_else(|| control_tip(Control::NewThread), Tip::new),
                             button {
                                 class: "btn primary toolbar-btn chat-new",
+                                "data-slot": "button",
                                 disabled: !can_write,
                                 aria_label: Control::NewThread.label(),
                                 onclick: move |_| open_chat(None),
@@ -411,6 +414,7 @@ pub fn ChatListScreen(view: ChatListView) -> Element {
                             div { class: "list-footer",
                                 button {
                                     class: "btn",
+                                    "data-slot": "button",
                                     disabled: !view.can_load_more,
                                     onclick: move |_| send(Intent::LoadMoreChats),
                                     "Load more"
@@ -470,9 +474,10 @@ pub fn ChatListScreen(view: ChatListView) -> Element {
                     focus: ".btn.danger".to_owned(),
                     onclose: move |()| send(Intent::CancelGroupArchive),
                     footer: rsx! {
-                        button { class: "btn", onclick: move |_| send(Intent::CancelGroupArchive), "Cancel" }
+                        button { class: "btn", "data-slot": "button", onclick: move |_| send(Intent::CancelGroupArchive), "Cancel" }
                         button {
                             class: "btn danger",
+                            "data-slot": "button",
                             onclick: move |_| send(Intent::ConfirmGroupArchive),
                             "{confirm.confirm_label}"
                         }
@@ -487,9 +492,10 @@ pub fn ChatListScreen(view: ChatListView) -> Element {
                     focus: ".btn.danger".to_owned(),
                     onclose: move |()| send(Intent::CancelBulkDelete),
                     footer: rsx! {
-                        button { class: "btn", onclick: move |_| send(Intent::CancelBulkDelete), "Cancel" }
+                        button { class: "btn", "data-slot": "button", onclick: move |_| send(Intent::CancelBulkDelete), "Cancel" }
                         button {
                             class: "btn danger",
+                            "data-slot": "button",
                             onclick: move |_| send(Intent::ConfirmBulkDelete),
                             "{confirm.confirm_label}"
                         }
@@ -565,6 +571,7 @@ fn BulkBar(bulk: ChatBulkView) -> Element {
                     div { class: "plans-sort",
                         button {
                             class: "btn toolbar-btn chat-bulk-btn",
+                            "data-slot": "button",
                             disabled: !can_rest,
                             aria_haspopup: "menu",
                             aria_expanded: "{snoozing()}",
@@ -601,6 +608,7 @@ fn BulkBar(bulk: ChatBulkView) -> Element {
                     div { class: "plans-sort",
                         button {
                             class: "btn toolbar-btn chat-bulk-btn",
+                            "data-slot": "button",
                             disabled: !enabled,
                             aria_haspopup: "menu",
                             aria_expanded: "{moving()}",
@@ -667,6 +675,7 @@ fn BulkButton(
     rsx! {
         button {
             class: if danger { "btn toolbar-btn chat-bulk-btn danger" } else { "btn toolbar-btn chat-bulk-btn" },
+            "data-slot": "button",
             disabled: !enabled,
             aria_label: label,
             "data-tip": "{tip}",
@@ -701,6 +710,7 @@ fn ThreadProjectFilter(
         div { class: "plans-project chat-project-filter",
             button {
                 class,
+                "data-slot": "button",
                 aria_haspopup: "dialog",
                 aria_expanded: "{open()}",
                 aria_label: "Project: {current}",
@@ -781,6 +791,7 @@ pub(crate) fn ChoiceButton(
         div { class: "plans-sort",
             button {
                 class: "btn toolbar-btn",
+                "data-slot": "button",
                 aria_haspopup: "menu",
                 aria_expanded: "{open()}",
                 onclick: move |_| open.toggle(),
@@ -849,6 +860,7 @@ fn IconChoiceButton(
         div { class: "plans-sort",
             button {
                 class,
+                "data-slot": "button",
                 aria_haspopup: "menu",
                 aria_expanded: "{open()}",
                 aria_label: "{name}",
@@ -904,6 +916,7 @@ fn RowDetailsButton(options: Vec<RowDetailOptionView>, active: bool) -> Element 
         div { class: "plans-sort",
             button {
                 class,
+                "data-slot": "button",
                 aria_haspopup: "menu",
                 aria_expanded: "{open()}",
                 aria_label: "Row details",
@@ -1275,6 +1288,7 @@ fn ParkedSection(
                     div { class: "list-footer",
                         button {
                             class: "btn",
+                            "data-slot": "button",
                             disabled: !section.can_load_more,
                             onclick: move |_| send(if snoozed {
                                 Intent::Snooze { input: SnoozeInput::LoadMore }
@@ -1932,6 +1946,7 @@ pub(crate) fn InlineAction(row: ChatRowView) -> Element {
     rsx! {
         button {
             class: "btn toolbar-btn",
+            "data-slot": "button",
             aria_label: "{action.label} {row.title}",
             onclick: {
                 let chat_id = action.chat_id.clone();
@@ -2125,10 +2140,11 @@ fn SnoozeDialog(dialog: SnoozeDialogView) -> Element {
             focus: focus.to_owned(),
             onclose: move |()| input(SnoozeInput::CloseDialog),
             footer: rsx! {
-                button { class: "btn", onclick: move |_| input(SnoozeInput::CloseDialog), "Cancel" }
+                button { class: "btn", "data-slot": "button", onclick: move |_| input(SnoozeInput::CloseDialog), "Cancel" }
                 if let Some(picker) = &picker {
                     button {
                         class: "btn primary",
+                        "data-slot": "button",
                         disabled: !picker.can_save,
                         onclick: move |_| input(SnoozeInput::Save),
                         "{picker.save_label}"

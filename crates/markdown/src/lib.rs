@@ -7,11 +7,17 @@
 //! The supported subset is CommonMark plus GFM tables, task lists and strikethrough, and bare
 //! `http(s)://` URLs are linked. Anything else degrades to text: raw HTML is shown literally, and
 //! images become links so a renderer never fetches anything. Parsing never fails and never panics.
+//!
+//! Math is off by default and a choice of each device (plan 01a2c5ba decision 14): [`parse`] leaves it
+//! as text, [`parse_with_math`] finds it, and [`to_mathml`] typesets one formula. A view's document
+//! comes from [`parse_for_view`], which keeps what [`Document::with_math`] needs.
 
 mod ast;
 mod collapsible;
 mod highlight;
 mod linkify;
+mod math;
+mod mathml;
 mod parse;
 mod plain;
 mod table;
@@ -22,7 +28,8 @@ pub use highlight::{
     list_marker_len,
 };
 pub use linkify::{UrlRun, split_url_runs};
-pub use parse::{MAX_BLOCK_DEPTH, MAX_INLINE_DEPTH, parse};
+pub use mathml::{MAX_MATH_DEPTH, MAX_TEX_BYTES, to_mathml};
+pub use parse::{MAX_BLOCK_DEPTH, MAX_INLINE_DEPTH, parse, parse_for_view, parse_with_math};
 pub use plain::{to_plain_text, to_spoken_text};
 pub use table::to_aligned_text;
 

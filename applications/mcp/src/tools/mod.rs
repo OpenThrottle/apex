@@ -27,6 +27,7 @@ mod system;
 mod task_outcomes;
 mod tasks;
 mod terminals;
+mod themes;
 mod threads;
 mod visuals;
 
@@ -69,6 +70,7 @@ const MODULES: &[(Option<Toolset>, Module)] = &[
     (Some(Toolset::Activity), task_outcomes::tools),
     (Some(Toolset::Activity), skill_usage::tools),
     (Some(Toolset::PullRequests), pull_requests::tools),
+    (Some(Toolset::Themes), themes::tools),
 ];
 
 /// Every core tool, and those of the optional `toolsets` that are on, in no particular order.

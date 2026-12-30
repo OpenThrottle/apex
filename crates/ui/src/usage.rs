@@ -168,6 +168,7 @@ fn UsageHead(view: UsageScreenView, wide: bool, onsheet: EventHandler<()>) -> El
                     button {
                         r#type: "button",
                         class: "btn toolbar-btn",
+                        "data-slot": "button",
                         aria_haspopup: "dialog",
                         onclick: move |_| onsheet.call(()),
                         "Providers"
@@ -176,6 +177,7 @@ fn UsageHead(view: UsageScreenView, wide: bool, onsheet: EventHandler<()>) -> El
                 button {
                     r#type: "button",
                     class: "btn toolbar-btn usage-rescan",
+                    "data-slot": "button",
                     disabled: !view.can_refresh || view.loading,
                     "data-tip": "{refresh_tip}",
                     aria_label: "Rescan",

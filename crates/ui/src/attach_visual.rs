@@ -30,6 +30,7 @@ pub fn AttachVisualDialog(view: AttachVisualView) -> Element {
                 span { class: "spacer" }
                 button {
                     class: "btn",
+                    "data-slot": "button",
                     onclick: move |_| attach(AttachVisualInput::Cancel),
                     "Cancel"
                 }

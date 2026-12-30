@@ -29,12 +29,14 @@ pub fn SharedActionDialog(view: SharedActionDialogView) -> Element {
             footer: rsx! {
                 button {
                     class: "btn shared-cancel",
+                    "data-slot": "button",
                     r#type: "button",
                     onclick: move |_| send(Intent::DismissSharedAction),
                     "{view.cancel_label}"
                 }
                 button {
                     class: "btn primary shared-approve",
+                    "data-slot": "button",
                     r#type: "button",
                     disabled: !view.can_approve,
                     "data-tip": view.disabled_reason.clone().unwrap_or_default(),
@@ -180,6 +182,7 @@ fn SharedRow(
                     button {
                         r#type: "button",
                         class: "btn shared-revoke",
+                        "data-slot": "button",
                         disabled: !row.can_change,
                         aria_label: "{row.revoke_name}",
                         onclick: move |_| config_input(&repository(), ProjectConfigInput::Revoke { name: name() }),
@@ -189,6 +192,7 @@ fn SharedRow(
                     button {
                         r#type: "button",
                         class: "btn primary shared-approve-row",
+                        "data-slot": "button",
                         disabled: !row.can_change,
                         aria_label: "{row.approve_name}",
                         onclick: move |_| {
@@ -206,6 +210,7 @@ fn SharedRow(
                 button {
                     r#type: "button",
                     class: "btn shared-hide",
+                    "data-slot": "button",
                     disabled: !row.can_change,
                     aria_label: "{row.hide_name}",
                     onclick: move |_| {
@@ -247,6 +252,7 @@ fn SharedRow(
                     button {
                         r#type: "button",
                         class: "btn shared-save-shortcut",
+                        "data-slot": "button",
                         disabled: !row.can_save_shortcut,
                         aria_label: "{row.save_shortcut_name}",
                         onclick: move |_| {

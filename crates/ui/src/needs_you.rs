@@ -137,6 +137,7 @@ pub(crate) fn NeedsYouPanel(panel: NeedsYouView, sheet: bool, onhide: EventHandl
                 div { class: "ny-actions",
                     button {
                         class: "btn",
+                        "data-slot": "button",
                         "data-tab": tab_attr(&open_thread),
                         onclick: move |_| send(open_thread.clone()),
                         "{panel.open_label}"
@@ -235,6 +236,7 @@ fn PermissionRequest(view: NeedsYouPermissionView) -> Element {
                 }
                 button {
                     class: "btn primary",
+                    "data-slot": "button",
                     disabled: !view.can_answer,
                     "data-key": "{view.allow_key}",
                     onclick: move |_| send(Intent::NeedsYouAllow { request_id: allow_id.clone() }),
@@ -244,6 +246,7 @@ fn PermissionRequest(view: NeedsYouPermissionView) -> Element {
                 if !view.always_label.is_empty() {
                     button {
                         class: "btn",
+                        "data-slot": "button",
                         disabled: !view.can_answer,
                         "data-key": "{view.always_key}",
                         onclick: move |_| send(Intent::NeedsYouAlwaysAllow { request_id: always_id.clone() }),
@@ -254,6 +257,7 @@ fn PermissionRequest(view: NeedsYouPermissionView) -> Element {
                 if !view.repository_label.is_empty() {
                     button {
                         class: "btn",
+                        "data-slot": "button",
                         disabled: !view.can_answer,
                         "data-key": "{view.repository_key}",
                         onclick: move |_| send(Intent::NeedsYouAlwaysAllowInRepository { request_id: repository_id.clone() }),
@@ -263,6 +267,7 @@ fn PermissionRequest(view: NeedsYouPermissionView) -> Element {
                 }
                 button {
                     class: "btn",
+                    "data-slot": "button",
                     disabled: !view.can_answer,
                     "data-key": "{view.deny_key}",
                     onclick: move |_| send(Intent::NeedsYouDeny { request_id: deny_id.clone() }),
@@ -300,6 +305,7 @@ fn ScheduleButton(request_id: String, schedule: NeedsYouScheduleView, can_answer
         div { class: "ny-schedule",
             button {
                 class: "btn ny-schedule-btn",
+                "data-slot": "button",
                 disabled: !enabled,
                 "data-key": if enabled { schedule.key.clone() } else { String::new() },
                 "data-tip": "{tip}",
@@ -364,6 +370,7 @@ fn Reply(reply: NeedsYouReplyView) -> Element {
         div { class: "ny-send",
             button {
                 class: "btn primary",
+                "data-slot": "button",
                 disabled: !can_send,
                 onclick: move |_| submit(),
                 "{reply.send_label}"

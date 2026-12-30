@@ -28,6 +28,7 @@ pub(super) fn Drawer(view: DeviceDrawerView, pane: Callback<DevicesPaneInput>) -
                     div { class: "dp-actions",
                         button {
                             class: "btn",
+                            "data-slot": "button",
                             onclick: move |_| drawer.call(DeviceDrawerInput::Reload),
                             "Try again"
                         }
@@ -40,6 +41,7 @@ pub(super) fn Drawer(view: DeviceDrawerView, pane: Callback<DevicesPaneInput>) -
                         span { class: "dp-app", {view.app.as_deref().unwrap_or("None")} }
                         button {
                             class: "btn dp-reload",
+                            "data-slot": "button",
                             disabled: !view.can_reload,
                             "data-tip": "Ask the device again how it stands",
                             onclick: move |_| drawer.call(DeviceDrawerInput::Reload),
@@ -73,6 +75,7 @@ pub(super) fn Drawer(view: DeviceDrawerView, pane: Callback<DevicesPaneInput>) -
                         span { class: "bp-banner-text", "{error}" }
                         button {
                             class: "btn",
+                            "data-slot": "button",
                             onclick: move |_| drawer.call(DeviceDrawerInput::DismissError),
                             "Dismiss"
                         }
@@ -96,6 +99,7 @@ fn Inspect(view: DeviceInspectView, drawer: Callback<DeviceDrawerInput>) -> Elem
         div { class: "dp-actions",
             button {
                 class: "btn dp-inspect",
+                "data-slot": "button",
                 disabled: !view.enabled,
                 onclick: move |_| drawer.call(DeviceDrawerInput::Inspect),
                 "{view.action_label}"
@@ -214,6 +218,7 @@ fn Location(view: DeviceLocationView, drawer: Callback<DeviceDrawerInput>) -> El
             div { class: "dp-actions",
                 button {
                     class: "btn",
+                    "data-slot": "button",
                     disabled: !view.can_set,
                     onclick: move |_| drawer.call(DeviceDrawerInput::SetLocation),
                     "Set location"
@@ -221,6 +226,7 @@ fn Location(view: DeviceLocationView, drawer: Callback<DeviceDrawerInput>) -> El
                 if view.can_clear {
                     button {
                         class: "btn",
+                        "data-slot": "button",
                         onclick: move |_| drawer.call(DeviceDrawerInput::ClearLocation),
                         "Clear"
                     }
@@ -231,6 +237,7 @@ fn Location(view: DeviceLocationView, drawer: Callback<DeviceDrawerInput>) -> El
                     button {
                         key: "{place}",
                         class: "btn dp-preset",
+                        "data-slot": "button",
                         disabled: !view.enabled,
                         onclick: move |_| drawer.call(DeviceDrawerInput::PickPlace { index }),
                         "{place}"
@@ -305,6 +312,7 @@ fn Push(view: DevicePushView, drawer: Callback<DeviceDrawerInput>) -> Element {
             div { class: "dp-actions",
                 button {
                     class: "btn",
+                    "data-slot": "button",
                     disabled: !view.enabled,
                     onclick: move |_| drawer.call(DeviceDrawerInput::SendPush),
                     "Send push"

@@ -484,6 +484,7 @@ fn CredentialEditor(forge: String, view: ForgeCredentialView, locked: bool) -> E
                 button {
                     r#type: "button",
                     class: "btn",
+                    "data-slot": "button",
                     disabled: !can_save,
                     onclick: move |_| {
                         input(SourceControlInput::CredentialSubmitted {
@@ -500,6 +501,7 @@ fn CredentialEditor(forge: String, view: ForgeCredentialView, locked: bool) -> E
                 button {
                     r#type: "button",
                     class: "btn danger",
+                    "data-slot": "button",
                     disabled: off || !view.can_clear,
                     onclick: move |_| {
                         input(SourceControlInput::CredentialCleared { forge: clear_forge.clone() });
@@ -545,6 +547,7 @@ fn HostMappingsCard(view: HostMappingsView, locked: bool) -> Element {
                             button {
                                 r#type: "button",
                                 class: "btn danger",
+                                "data-slot": "button",
                                 disabled: locked,
                                 onclick: move |_| {
                                     input(SourceControlInput::HostMappingRemoved {
@@ -582,6 +585,7 @@ fn HostMappingsCard(view: HostMappingsView, locked: bool) -> Element {
                 button {
                     r#type: "button",
                     class: "btn",
+                    "data-slot": "button",
                     disabled: !can_add,
                     onclick: move |_| {
                         input(SourceControlInput::HostMappingAdded {

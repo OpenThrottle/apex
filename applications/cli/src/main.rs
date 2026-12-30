@@ -33,6 +33,7 @@ mod step;
 mod storage;
 mod terminal;
 mod terminal_pages;
+mod theme;
 mod thread;
 mod thread_changes;
 mod triage;
@@ -161,6 +162,13 @@ enum Command {
     Terminal {
         #[command(subcommand)]
         action: terminal::Action,
+    },
+    /// The themes this machine offers its apps (plan 01a2c5ba): list, print, publish and remove
+    /// them, and set the one its desktop apps switch to.
+    #[command(after_long_help = theme::HELP)]
+    Theme {
+        #[command(subcommand)]
+        action: theme::Action,
     },
     /// Drive chats from a shell or script: list, read, start, send and wait (plan 01a23a7f), and
     /// see a chat's per-repository changes or rewind them (OT plan a2a61f62). A wait's exit code
@@ -393,6 +401,7 @@ fn main() -> anyhow::Result<()> {
             code => std::process::exit(i32::from(code)),
         },
         Command::Terminal { action } => terminal::run(action),
+        Command::Theme { action } => theme::run(action),
         Command::Thread { action } => match thread::run(action)? {
             0 => Ok(()),
             code => std::process::exit(i32::from(code)),

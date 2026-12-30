@@ -1,0 +1,7 @@
+{
+  "name": "Harbor Night",
+  "type": "dark",
+  "include": "./harbor-dark-color-theme.json",
+  "colors": { "button.background": "#6FB7E8" },
+  "tokenColors": "./night.tmTheme"
+}

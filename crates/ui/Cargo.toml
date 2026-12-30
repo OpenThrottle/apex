@@ -15,6 +15,7 @@ base64.workspace = true
 dioxus.workspace = true
 getrandom.workspace = true
 ot-app-core.workspace = true
+ot-client.workspace = true
 ot-design-tokens.workspace = true
 ot-file-drop = { workspace = true, features = ["decode"] }
 qrcode.workspace = true

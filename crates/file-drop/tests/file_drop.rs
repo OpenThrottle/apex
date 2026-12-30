@@ -421,3 +421,25 @@ fn only_an_oversized_picture_is_scaled_down() {
     assert_eq!((image.width(), image.height()), (100, 50));
     assert!(shrink_to(b"not a picture", 100, 1).is_err());
 }
+
+#[test]
+fn an_oversized_backdrop_is_a_jpeg_unless_it_is_see_through() {
+    use ot_file_drop::decode::{decode, shrink_backdrop};
+    let small = encoded(Codec::Png, 40, 20);
+    assert_eq!(shrink_backdrop(&small, 100, 1 << 20), Ok(None));
+    let shrunk = |input: &[u8]| {
+        shrink_backdrop(input, 100, 1 << 20)
+            .expect("decodes")
+            .expect("was too wide")
+    };
+    let scaled = shrunk(&encoded(Codec::Jpeg, 400, 200));
+    let image = decode(&scaled.bytes).expect("decodes");
+    assert_eq!((image.width(), image.height()), (100, 50));
+    assert_eq!(scaled.mime, "image/jpeg");
+    let mut clear = std::io::Cursor::new(Vec::new());
+    image::RgbaImage::from_pixel(400, 200, image::Rgba([200, 30, 30, 90]))
+        .write_to(&mut clear, Codec::Png)
+        .expect("encodes");
+    assert_eq!(shrunk(clear.get_ref()).mime, "image/png");
+    assert!(shrink_backdrop(b"not a picture", 100, 1).is_err());
+}

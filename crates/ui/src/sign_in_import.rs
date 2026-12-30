@@ -32,12 +32,14 @@ pub(crate) fn ImportSignInsSheet(view: BrowserImportView) -> Element {
                 button {
                     r#type: "button",
                     class: "btn",
+                    "data-slot": "button",
                     onclick: |_| browser(BrowserInput::CloseImport),
                     "{view.close_label}"
                 }
                 button {
                     r#type: "button",
                     class: "btn primary",
+                    "data-slot": "button",
                     disabled: !view.can_import,
                     onclick: |_| browser(BrowserInput::StartImport),
                     "{view.import_label}"

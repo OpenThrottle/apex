@@ -51,6 +51,10 @@
 //! Cmd+Option+Left / Right step to the next and previous. Off macOS Ctrl stands for Cmd, and a
 //! focused terminal keeps those Ctrl keys for its shell, as it keeps Ctrl+K.
 //!
+//! Change theme is Cmd+Option+A and Change appearance Cmd+Option+Shift+A (Ctrl+Alt elsewhere, plan
+//! 01a2c5ba): from anywhere, a text field and the terminal included, and off macOS too, since the first
+//! is the way out of a theme that hides the app.
+//!
 //! A number key (no modifier) presses the button of the newest permission or question card that
 //! carries it as `data-key` (app-core words the keys: 1 allows once, 2 always allows in the thread, 3 denies, 4 allows on
 //! every run of the schedule that started the turn, an option is its number), and stays out of text fields and the
@@ -133,6 +137,14 @@ window.addEventListener('keydown', (event) => {
   // Ctrl+Shift+` on every platform: a new terminal, before the terminal itself sees the key.
   if (event.ctrlKey && event.shiftKey && !event.metaKey && !event.altKey && event.code === 'Backquote') {
     if (!event.repeat) claim(event, 'new-terminal');
+    return;
+  }
+  // Cmd+Option+A opens the theme picker, with Shift the next appearance, wherever the keyboard is.
+  // By the key's code: Option changes the character. AltGr is Ctrl+Alt off macOS, and types.
+  if (cmd && !ctrl && event.altKey && event.code === 'KeyA'
+      && (mac || !event.getModifierState('AltGraph'))) {
+    if (!event.repeat) claim(event, event.shiftKey ? 'change-appearance' : 'change-theme');
+    else event.preventDefault();
     return;
   }
   // The slash key focuses the plans, threads, issues or schedules list filter, unless a field already has the keyboard.
@@ -389,6 +401,18 @@ pub fn toggle_sidebar() {
     send_once("sidebar", Intent::ToggleSidebar);
 }
 
+/// Opens the theme picker, or closes it, putting the theme back (Cmd+Option+A, View › Change
+/// Theme…). Safe to call twice for one press, like [`toggle_sidebar`].
+pub fn change_theme() {
+    send_once("change-theme", Intent::ToggleThemePicker);
+}
+
+/// Changes the color scheme to the next of System, Light and Dark (Cmd+Option+Shift+A, View ›
+/// Change Appearance). Safe to call twice for one press, like [`toggle_sidebar`].
+pub fn change_appearance() {
+    send_once("change-appearance", Intent::CycleAppearance);
+}
+
 /// Shows the Welcome page again (Help › Welcome); app-core ignores it where there is none.
 pub fn open_welcome() {
     send_once(
@@ -617,6 +641,8 @@ pub(crate) fn ShortcutKeys(chords: Vec<String>) -> Element {
             match key.as_str() {
                 "sidebar" => toggle_sidebar(),
                 "details" => toggle_session_details(),
+                "change-theme" => change_theme(),
+                "change-appearance" => change_appearance(),
                 "terminal" => toggle_terminal(),
                 "new-terminal" => new_terminal(),
                 "toggle-activity" => toggle_activity_groups(),

@@ -50,9 +50,55 @@ Some of the scenarios (`cargo xtask verify-app list` prints all of them):
   latest output lines follow it while it runs.
 - `announcements`: Settings › Appearance, Accessibility: the screen reader Announcements choice at
   Status only, then Everything (`announcements:<status|messages|everything>`), then a thread.
+- `themes-light`, `themes-dark`: Settings › Appearance's theme cards in each scheme: a card pressed (`theme:<id>`), which
+  sets both sides, then a preview of one theme for light and of another for dark (`themeside:<light|dark>:<id>`), and a
+  thread whose visual and terminal are in the theme of the scheme on screen.
+- `theme-editor-light`: Settings › Appearance with a saved theme in use and a theme file that does not parse, then the
+  theme editor (`themeeditor:<create|light|dark|haslight|hasdark|save|cancel|css|delete>`, `themefield:<name|css|token>=<text>`):
+  a new theme cancelled, one saved and used, edited from its card's menu (`thememenu:<id>`, `menuitem:<n>`) with a second
+  window following, exported to the sandbox's `saved` folder, and deleted while in use. The files are in the sandbox's
+  `app-themes`.
+- `theme-css-light`: a theme's own CSS ([themes.md](themes.md)): a saved theme's, in light and in dark
+  (`appearancekey`), on a thread with an attached picture, then the people of the Issues page's Assignees filter (`issuefilter:1`); in the editor
+  (`themefield:css=<text>`) an escaped `@import` refused with its line and CSS that hides the app, left with
+  ⌥⌘A (`themekey`) and turned on again (`themeeditor:css`); a saved theme that hides the app left the same way.
+  `remoteblocked` puts remote images, a stylesheet and a font in the page and fails unless its policy blocks each.
+- `theme-image-light`: a theme's background image ([themes.md](themes.md)): a text file named `.jpg` refused in the editor
+  (`imagefile:<path>`), an image chosen, its slider (`imageoverlay:<percent>`), a thread over it in light and in dark, the
+  card's menu, then Remove image (`themeimage:remove`). `themeimage:<shown|same|none>` fails unless the page has an image, has
+  the one of the last `shown` still, so nothing loaded it again after `accent:<hex>` and `textlarger`, or has none.
+- `theme-publish-light`: a theme the sandbox's otd publishes ([themes.md](themes.md)), on Settings › Appearance: its file
+  written in `data/themes` after a shot (`Sandbox::themes_after`), made the machine's default, edited, half written and
+  mended while the app is in it; its CSS viewed and allowed (`themecss:<view|allow|allowcard>`), and asked about again
+  after it changed; Nord chosen and kept over `daemon:stop` and `daemon:start`, then a new default.
+- `themes-phone`: Settings › Appearance in a 390 × 844 window: the cards, a published theme and its CSS dialog, the picker
+  opened with Change theme (`themechange`), the ⋯ menu, the editor with an image, Import theme, an export and the Delete
+  question. `fitstouch:<selector>` fails when that part of the page scrolls or sticks out sideways, or a control in it is
+  not a 44 px target, and names each one. Reveal a card before `thememenu`: a menu opened from a button out of view is too.
+- `theme-import-light`: Import theme (`themeimport:<open|read|back|one|two|keep|replace|save|cancel>`) with the hand-written
+  fixtures of `crates/themes/fixtures`, chosen by path (`themefiles:<path>+<path>`; `themepaste:<text>` types in the text
+  field instead): a file and a pasted text that are no theme refused, a VS Code light and dark pair as two themes and as one, the same pair
+  again with Keep both and Replace, a T3 Code export, then a file of a
+  thread in the imported code colours, light and dark (`filedone` leaves its editor).
+- `theme-picker`: Change theme and Change appearance in ⌘K, then ⌥⌘A from the composer and from the terminal
+  (`themekey:<composer|terminal>`; none is the page): a theme previewed (`themepick:<down|up|enter|both|escape>`) and put
+  back with Esc, one filtered (`themefilter:<text>`) and kept for the side on screen, one kept for both, then ⌥⇧⌘A
+  (`appearancekey:<composer|terminal>`) with its toast.
 - `copy-table`: a thread whose reply has a table of wide characters and emoji and one wider than
   the window (`{tableschat}`), the first copied as text (`tabletext:1`), the second as an image
   (`tableimage:2`). It writes to the real clipboard.
+- `render-math`: a thread whose reply has math in every form, prices, a table and TeX that cannot be read
+  (`{mathchat}`): as text, then typeset once Settings › Appearance's Render math is on (`rendermath`), a formula
+  found by its TeX, and the whole reply selected.
+- `panel-animations`: Settings › Appearance's Panel animations at 400 ms (`panelms:<ms>`), then a plan's details
+  (`plandetails`), the sidebar, the terminal, a thread's details and a tab beside it opened and closed, each checked to have slid (`panelwatch`,
+  `panelslid:<n>`), a quick double toggle, a command in the terminal counting how often it is resized, and the same at
+  0 ms, where nothing slides.
+- `broadcast-mode`: a thread with made-up emails, IP addresses, keys, passwords and prices in its title, commands,
+  file and reply (`{secretschat}`): as it is, then with Settings › Appearance's Broadcast mode on (`broadcast`): the
+  Threads list, the reply, the steps, a message pasted into the composer (`pastecomposer:<text>`, no commas), the file, all
+  of it selected, the diff and a narrow window, then off from ⌘K. `broadcasting:<on|off>` fails unless the page hides something, or
+  has nothing hidden left.
 - `changes-tab`: the seeded task's Changes tab and its first file's diff.
 - `step-diff`: a thread whose agent edited files: the activity line opened (`activityline:1`) with
   Open diff on each edit step, one on a file left unchanged (`stepdiff:4`) saying so, then one of a

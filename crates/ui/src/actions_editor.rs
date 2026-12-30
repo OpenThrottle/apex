@@ -121,6 +121,7 @@ fn SuggestionsPanel(repository_id: String, view: ActionSuggestionsView) -> Eleme
                                     button {
                                         r#type: "button",
                                         class: "btn",
+                                        "data-slot": "button",
                                         aria_label: "{row.add_label}",
                                         disabled: !view.can_add,
                                         "data-tip": "{add_tip}",
@@ -142,6 +143,7 @@ fn SuggestionsPanel(repository_id: String, view: ActionSuggestionsView) -> Eleme
                 button {
                     r#type: "button",
                     class: "btn",
+                    "data-slot": "button",
                     onclick: move |_| actions(&close_repo, ActionsInput::CloseSuggestions),
                     "{view.close_label}"
                 }
@@ -335,6 +337,7 @@ fn ActionForm(
             div { class: "actions",
                 button {
                     class: "btn primary",
+                    "data-slot": "button",
                     disabled: !form.can_save || working,
                     "data-tip": form.save_disabled_reason.clone().unwrap_or_default(),
                     onclick: move |_| actions(&save_repo, ActionsInput::Save),
@@ -342,6 +345,7 @@ fn ActionForm(
                 }
                 button {
                     class: "btn",
+                    "data-slot": "button",
                     onclick: move |_| actions(&cancel_repo, ActionsInput::Cancel),
                     "{labels.cancel}"
                 }

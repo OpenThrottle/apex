@@ -40,11 +40,13 @@ use ot_app_core::terminal::{
 use ot_app_core::{
     AppearancePrefs, AppearanceScheme, Intent, StepDirection, TerminalAppearanceView,
     TerminalCloseConfirmView, TerminalPanelView, TerminalSearchHit, TerminalSearchView,
-    TerminalTabView, TerminalView,
+    TerminalTabView, TerminalView, ThemeCatalogue,
 };
 use tokio::sync::broadcast;
 
+use crate::appearance::drawn_in;
 use crate::common::{Banner, Dot, ICON_REFRESH, Icon, Modal, copy, send};
+use crate::panels::use_panel;
 use crate::terminal_touch::{Held, KeyRow, LAYOUT, TOUCH, TextSheet, TextSnapshot, TouchMenu};
 
 const XTERM_JS: &str = include_str!("../assets/vendor/xterm/xterm.js");
@@ -361,8 +363,11 @@ term.onBinary((text) => {
 });
 let size = '';
 const sized = () => host.isConnected && host.clientWidth >= 8 && host.clientHeight >= 8;
+// While a panel slides (panels.rs) the room changes every frame, and each fit resizes the process's
+// terminal: it is fitted, and claimed, once the panels are still.
+const sliding = () => document.documentElement.hasAttribute('data-panels-moving');
 const measure = () => {
-  if (!sized()) return;
+  if (!sized() || sliding()) return;
   fit.fit();
   const now = term.rows + 'x' + term.cols;
   if (now !== size) {
@@ -394,6 +399,13 @@ const observer = new ResizeObserver(() => {
   requestAnimationFrame(() => { queued = false; if (active) measure(); });
 });
 observer.observe(host);
+let claimLater = false;
+const panelsSettled = () => {
+  if (!active) return;
+  measure();
+  if (claimLater) { claimLater = false; claim(); }
+};
+window.addEventListener('ot-panels-settled', panelsSettled);
 // Follow the look, and the system's light or dark scheme when the app follows it.
 const retheme = () => {
   const v = shown();
@@ -416,6 +428,7 @@ const watch = setInterval(() => {
   if (window.__otTerminalPaste === paste) delete window.__otTerminalPaste;
   observer.disconnect();
   window.removeEventListener('focus', returned);
+  window.removeEventListener('ot-panels-settled', panelsSettled);
   scheme.removeEventListener('change', retheme);
   // Give the GPU context back now, not when the garbage collector gets to it: a page out of contexts
   // takes one from a widget that is still drawing.
@@ -504,7 +517,7 @@ while (true) {
 
 /// The widget's look: the app's scheme (`light`, `dark` or `system`) and the terminal's resolved
 /// appearance in each, as app-core gives it.
-fn look(prefs: &AppearancePrefs) -> serde_json::Value {
+fn look(prefs: &AppearancePrefs, catalogue: &ThemeCatalogue) -> serde_json::Value {
     let side = |view: TerminalAppearanceView| {
         serde_json::json!({
             "fontStack": view.font_stack,
@@ -525,8 +538,8 @@ fn look(prefs: &AppearancePrefs) -> serde_json::Value {
         "k": "look",
         "chords": chords(),
         "scheme": scheme,
-        "light": side(prefs.terminal_view(false)),
-        "dark": side(prefs.terminal_view(true)),
+        "light": side(prefs.terminal_view(catalogue, false)),
+        "dark": side(prefs.terminal_view(catalogue, true)),
     })
 }
 
@@ -720,10 +733,11 @@ pub fn TerminalPanel(panel: TerminalPanelView) -> Element {
     let open: Vec<&str> = panel.tabs.iter().map(|t| t.terminal_id.as_str()).collect();
     live.borrow_mut().update(&open, panel.terminal.as_ref());
     let panes = live.borrow().views();
-    if !panel.open && panel.tabs.is_empty() {
+    let phase = use_panel(panel.open, "", true);
+    if !phase.drawn() && panel.tabs.is_empty() {
         return rsx! {};
     }
-    let class = if panel.open {
+    let class = if phase.drawn() {
         "term-panel"
     } else {
         "term-panel hidden"
@@ -741,7 +755,15 @@ pub fn TerminalPanel(panel: TerminalPanelView) -> Element {
         });
     let find_shortcut = ot_app_core::terminal::find_shortcut(cfg!(target_os = "macos"));
     rsx! {
-        section { id: "term-panel", class: "{class}", aria_label: "Terminal", aria_hidden: "{!panel.open}",
+        section {
+            id: "term-panel",
+            class: "{class}",
+            "data-slot": "terminal-panel",
+            aria_label: "Terminal",
+            aria_hidden: "{!panel.open}",
+            "data-panel": "bottom",
+            "data-panel-state": phase.name(),
+            "inert": phase.inert(),
             div { class: "term-resize", role: "separator", aria_orientation: "horizontal", title: "Drag to resize" }
             div { class: "term-bar",
                 div { class: "term-tabs", role: "tablist",
@@ -811,6 +833,7 @@ pub fn TerminalPanel(panel: TerminalPanelView) -> Element {
                         span { "{panel.empty_text}" }
                         button {
                             class: "btn primary",
+                            "data-slot": "button",
                             "data-tip": "{new_terminal_title}",
                             disabled: !panel.can_new_terminal,
                             onclick: move |_| send(Intent::NewTerminal),
@@ -847,12 +870,14 @@ fn CloseConfirm(confirm: TerminalCloseConfirmView) -> Element {
                 button {
                     r#type: "button",
                     class: "btn",
+                    "data-slot": "button",
                     onclick: move |_| send(Intent::CancelCloseTerminal { terminal_id: cancel_id.clone() }),
                     "{confirm.cancel_label}"
                 }
                 button {
                     r#type: "button",
                     class: "btn danger term-close-terminate",
+                    "data-slot": "button",
                     onclick: move |_| send(Intent::ConfirmCloseTerminal { terminal_id: confirm_id.clone() }),
                     "{confirm.confirm_label}"
                 }
@@ -923,6 +948,7 @@ fn SearchBar(search: TerminalSearchView) -> Element {
             span { class: "{status_class}", aria_live: "polite", "{status}" }
             button {
                 class: if case_on { "btn term-find-case pressed" } else { "btn term-find-case" },
+                "data-slot": "button",
                 aria_pressed: "{case_on}",
                 aria_label: "{search.case_label}",
                 "data-tip": "{search.case_label}",
@@ -1011,6 +1037,7 @@ fn Controls(terminal: TerminalView) -> Element {
             if !terminal.is_shell {
                 button {
                     class: "btn",
+                    "data-slot": "button",
                     disabled: !terminal.can_stop,
                     "data-tip": terminal.stop_disabled_reason.clone().unwrap_or_default(),
                     onclick: move |_| send(Intent::StopTerminal { terminal_id: stop_id.clone() }),
@@ -1019,6 +1046,7 @@ fn Controls(terminal: TerminalView) -> Element {
             }
             button {
                 class: "btn",
+                "data-slot": "button",
                 disabled: !terminal.can_restart,
                 "data-tip": terminal.restart_disabled_reason.clone().unwrap_or_default(),
                 aria_label: "Restart",
@@ -1040,6 +1068,7 @@ fn OpenPreview(terminal: TerminalView) -> Element {
     rsx! {
         button {
             class: "btn term-open-preview",
+            "data-slot": "button",
             "data-tip": open.tooltip.clone().unwrap_or_default(),
             onclick: move |_| send(open.intent.clone()),
             "{open.label}"
@@ -1059,6 +1088,7 @@ fn Ended(terminal: TerminalView, exit: String) -> Element {
                 OpenPreview { terminal: terminal.clone() }
                 button {
                     class: "btn",
+                    "data-slot": "button",
                     disabled: !terminal.can_restart,
                     "data-tip": terminal.restart_disabled_reason.clone().unwrap_or_default(),
                     onclick: move |_| send(Intent::RestartTerminal { terminal_id: restart_id.clone() }),
@@ -1066,6 +1096,7 @@ fn Ended(terminal: TerminalView, exit: String) -> Element {
                 }
                 button {
                     class: "btn",
+                    "data-slot": "button",
                     disabled: terminal.stale,
                     onclick: move |_| send(Intent::DismissTerminal { terminal_id: close_id.clone() }),
                     "Close"
@@ -1139,7 +1170,13 @@ fn TerminalPane(
     let mut sheet = use_signal(|| None::<TextSnapshot>);
     let controller: Controller = use_context();
     let appearance = try_use_context::<Signal<AppearancePrefs>>();
-    let current_look = appearance.map_or_else(|| look(&AppearancePrefs::default()), |a| look(&a()));
+    let current_look = {
+        let (prefs, catalogue) = appearance.map_or_else(
+            || drawn_in(&AppearancePrefs::default()),
+            |appearance| drawn_in(&appearance.read()),
+        );
+        look(&prefs, &catalogue)
+    };
     let dom_id = format!("term-{}", view.terminal_id);
     let widget = use_hook(|| {
         timing_log("pane.mounted", 0);
@@ -1325,6 +1362,7 @@ fn TerminalPane(
                     button {
                         r#type: "button",
                         class: "btn term-add",
+                        "data-slot": "button",
                         "data-tip": "Add the selection to the chat ({select_all} selects everything)",
                         // The terminal keeps the keyboard and its selection through the press.
                         onmousedown: move |event| event.prevent_default(),
@@ -1491,24 +1529,28 @@ mod tests {
         let prefs = AppearancePrefs::default()
             .with_scheme(AppearanceScheme::Dark)
             .with_terminal_font_size(16);
-        let look = look(&prefs);
+        let look = look(&prefs, ThemeCatalogue::built_in());
         assert_eq!(look["k"], "look");
         assert_eq!(look["scheme"], "dark");
         assert_eq!(look["dark"]["fontSize"], 16);
         assert_eq!(look["light"]["ansi"].as_array().map(Vec::len), Some(16));
         assert_eq!(
             look["dark"]["background"],
-            prefs.terminal_view(true).background
+            prefs
+                .terminal_view(ThemeCatalogue::built_in(), true)
+                .background
         );
         assert_eq!(
             look["light"]["selection"],
-            prefs.terminal_view(false).selection
+            prefs
+                .terminal_view(ThemeCatalogue::built_in(), false)
+                .selection
         );
     }
 
     #[test]
     fn the_look_carries_the_line_editing_chords() {
-        let look = look(&AppearancePrefs::default());
+        let look = look(&AppearancePrefs::default(), ThemeCatalogue::built_in());
         let chords = look["chords"].as_array().expect("chords");
         assert_eq!(chords.len(), terminal_chords().len());
         let left = chords

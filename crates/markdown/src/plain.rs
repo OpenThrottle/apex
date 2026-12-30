@@ -48,6 +48,7 @@ fn spoken_block(block: &Block, lines: &mut Vec<String>) {
             children.iter().for_each(|b| spoken_block(b, lines));
         }
         Block::Code { .. } => line.push_str("Code block"),
+        Block::Math { tex, .. } => line.push_str(tex),
         Block::Table { rows, .. } => {
             let plural = if rows.len() == 1 { "" } else { "s" };
             line = format!("Table with {} row{plural}", rows.len());
@@ -73,7 +74,7 @@ fn block_text(block: &Block, out: &mut String) {
             out.push('\n');
             children.iter().for_each(|b| block_text(b, out));
         }
-        Block::Code { text, .. } => {
+        Block::Code { text, .. } | Block::Math { source: text, .. } => {
             out.push_str(text);
             out.push('\n');
         }
@@ -95,9 +96,10 @@ fn block_text(block: &Block, out: &mut String) {
 pub(crate) fn inlines_text(inlines: &[Inline], out: &mut String) {
     for inline in inlines {
         match inline {
-            Inline::Text { text } | Inline::Code { text } | Inline::Reference { text, .. } => {
-                out.push_str(text)
-            }
+            Inline::Text { text }
+            | Inline::Code { text }
+            | Inline::Reference { text, .. }
+            | Inline::Math { source: text, .. } => out.push_str(text),
             Inline::Emphasis { content }
             | Inline::Strong { content }
             | Inline::Strikethrough { content }

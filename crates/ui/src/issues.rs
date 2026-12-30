@@ -28,6 +28,7 @@ use crate::open_in_tab::tab_attr;
 use crate::picker::{PickerShell, ViewRow};
 use crate::popover_list::UnderlineTabs;
 use crate::properties::Properties;
+use crate::remote_picture::RemotePicture;
 use crate::settings_rows::ScopePicker;
 use crate::task_rail::TaskRail;
 
@@ -369,6 +370,7 @@ fn TopBar(view: IssuesView, sheet: Signal<bool>) -> Element {
                 button {
                     r#type: "button",
                     class: "btn toolbar-btn icon",
+                    "data-slot": "button",
                     aria_label: "{view.refresh_label}",
                     "data-tip": "{view.refresh_label}",
                     disabled: !view.can_refresh,
@@ -398,6 +400,7 @@ fn TopBar(view: IssuesView, sheet: Signal<bool>) -> Element {
                 button {
                     r#type: "button",
                     class: "btn primary toolbar-btn",
+                    "data-slot": "button",
                     aria_keyshortcuts: "C",
                     disabled: !view.can_create,
                     "data-tip": if view.can_create { String::new() } else { view.create_disabled_reason.clone().unwrap_or_default() },
@@ -507,6 +510,7 @@ fn Notices(view: IssuesView) -> Element {
                 button {
                     r#type: "button",
                     class: "btn",
+                    "data-slot": "button",
                     onclick: move |_| input(unavailable.action.clone()),
                     "{unavailable.action_label}"
                 }
@@ -733,13 +737,16 @@ fn IssueRow(row: IssueRowView) -> Element {
 /// The assignee's picture, or their initial.
 #[component]
 fn Who(user: IssueUserView) -> Element {
+    let initial = rsx! {
+        span { class: "issue-who-initial",
+            "{user.login.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default()}"
+        }
+    };
     rsx! {
         if let Some(url) = &user.avatar_url {
-            img { class: "issue-who-img", src: "{url}", alt: "" }
+            RemotePicture { url: url.clone(), class: "issue-who-img", {initial} }
         } else {
-            span { class: "issue-who-initial",
-                "{user.login.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default()}"
-            }
+            {initial}
         }
     }
 }
@@ -835,6 +842,7 @@ fn IssueBody(
                     button {
                         r#type: "button",
                         class: "btn",
+                        "data-slot": "button",
                         onclick: move |_| onrail.call(()),
                         "{detail.rail_title}"
                     }
@@ -842,6 +850,7 @@ fn IssueBody(
                         button {
                             r#type: "button",
                             class: "btn",
+                            "data-slot": "button",
                             onclick: move |_| onprops.call(()),
                             "{detail.properties_heading}"
                         }
@@ -1169,6 +1178,7 @@ fn Work(detail: IssueDetailView) -> Element {
                 button {
                     r#type: "button",
                     class: "btn",
+                    "data-slot": "button",
                     disabled: !link_enabled,
                     "data-tip": "{link_tip}",
                     aria_haspopup: "menu",
@@ -1219,6 +1229,7 @@ fn Work(detail: IssueDetailView) -> Element {
             button {
                 r#type: "button",
                 class: "btn",
+                "data-slot": "button",
                 disabled: !detail.can_create_plan,
                 "data-tip": "{create_plan_tip}",
                 aria_busy: "{detail.creating_plan}",
@@ -1265,6 +1276,7 @@ pub(crate) fn StatusMenu(menu: IssueStatusMenuView) -> Element {
             button {
                 r#type: "button",
                 class: "btn toolbar-btn choice-btn",
+                "data-slot": "button",
                 "data-status-menu": "",
                 aria_haspopup: "menu",
                 aria_expanded: "{open()}",
@@ -1380,6 +1392,7 @@ fn IssueDock(dock: IssueDockView, key_label: String) -> Element {
                 button {
                     r#type: "button",
                     class: "btn primary issue-send",
+                    "data-slot": "button",
                     aria_label: "{dock.send_label}",
                     disabled: !dock.can_send,
                     "data-tip": "{tip}",
@@ -1675,6 +1688,7 @@ fn Editor(edit: IssueEditView) -> Element {
                 button {
                     r#type: "button",
                     class: "btn",
+                    "data-slot": "button",
                     disabled: edit.saving,
                     onclick: |_| input(IssuesInput::CancelEdit),
                     "{edit.cancel_label}"
@@ -1682,6 +1696,7 @@ fn Editor(edit: IssueEditView) -> Element {
                 button {
                     r#type: "button",
                     class: "btn primary",
+                    "data-slot": "button",
                     disabled: !edit.can_save,
                     "data-tip": "{tip}",
                     onclick: |_| input(IssuesInput::SaveEdit),
@@ -1713,12 +1728,14 @@ fn DeleteDialog(delete: IssueDeleteView) -> Element {
                 button {
                     r#type: "button",
                     class: "btn",
+                    "data-slot": "button",
                     onclick: |_| input(IssuesInput::CancelDelete),
                     "{delete.cancel_label}"
                 }
                 button {
                     r#type: "button",
                     class: "btn danger",
+                    "data-slot": "button",
                     disabled: !delete.can_confirm,
                     "data-tip": "{tip}",
                     onclick: |_| input(IssuesInput::ConfirmDelete),
@@ -1751,12 +1768,14 @@ fn DuplicateDialog(prompt: DuplicatePromptView) -> Element {
                 button {
                     r#type: "button",
                     class: "btn",
+                    "data-slot": "button",
                     onclick: |_| input(IssuesInput::CancelDuplicate),
                     "{prompt.cancel_label}"
                 }
                 button {
                     r#type: "button",
                     class: "btn primary",
+                    "data-slot": "button",
                     disabled: !prompt.can_submit,
                     "data-tip": "{tip}",
                     onclick: |_| input(IssuesInput::SubmitDuplicate),
@@ -1798,13 +1817,16 @@ fn DuplicateDialog(prompt: DuplicatePromptView) -> Element {
 /// A person's picture, or their initial where the tracker has none.
 #[component]
 fn Avatar(user: IssueUserView) -> Element {
+    let initial = rsx! {
+        span { class: "picker-avatar initial", title: "{user.login}",
+            "{user.login.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default()}"
+        }
+    };
     rsx! {
         if let Some(url) = &user.avatar_url {
-            img { class: "picker-avatar", src: "{url}", alt: "", title: "{user.login}" }
+            RemotePicture { url: url.clone(), class: "picker-avatar", title: user.login.clone(), {initial} }
         } else {
-            span { class: "picker-avatar initial", title: "{user.login}",
-                "{user.login.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default()}"
-            }
+            {initial}
         }
     }
 }
@@ -1942,6 +1964,7 @@ fn IssuePicker(picker: IssueChoicePickerView, inline: bool, end: bool) -> Elemen
                 button {
                     r#type: "button",
                     class: "btn",
+                    "data-slot": "button",
                     onclick: |_| input(IssuesInput::ClosePicker),
                     "Done"
                 }
@@ -1964,12 +1987,14 @@ fn NewIssueSheet(sheet: NewIssueSheetView, picker: Option<IssueChoicePickerView>
                 button {
                     r#type: "button",
                     class: "btn",
+                    "data-slot": "button",
                     onclick: |_| input(IssuesInput::CancelNewIssue),
                     "{sheet.cancel_label}"
                 }
                 button {
                     r#type: "button",
                     class: "btn primary",
+                    "data-slot": "button",
                     disabled: !sheet.can_submit,
                     onclick: |_| input(IssuesInput::SubmitNewIssue),
                     "{sheet.submit_label}"

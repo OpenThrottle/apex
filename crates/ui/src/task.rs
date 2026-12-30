@@ -88,6 +88,7 @@ pub fn TaskScreen(view: TaskDetailView, online: bool) -> Element {
                     if !inline {
                         button {
                             class: "btn run-bar-btn",
+                            "data-slot": "button",
                             onclick: move |_| send(Intent::SetTaskRailOpen { open: true }),
                             "Tasks"
                         }
@@ -288,6 +289,7 @@ fn ReviewActions(bar: TaskReviewBarView) -> Element {
         if bar.show_send {
             button {
                 class: if bar.show_approve { "btn" } else { "btn primary" },
+                "data-slot": "button",
                 disabled: !bar.can_send,
                 "data-tip": bar.send_disabled_reason.clone().unwrap_or_default(),
                 onclick: move |_| changes(TaskChangesInput::Send),
@@ -297,6 +299,7 @@ fn ReviewActions(bar: TaskReviewBarView) -> Element {
         if bar.show_approve {
             button {
                 class: "btn primary",
+                "data-slot": "button",
                 disabled: !bar.can_approve,
                 "data-tip": bar.approve_disabled_reason.clone().unwrap_or_default(),
                 onclick: move |_| changes(TaskChangesInput::Approve),
@@ -383,6 +386,7 @@ fn Notice(notice: PanelNoticeView) -> Element {
                     rsx! {
                         button {
                             class: "btn",
+                            "data-slot": "button",
                             disabled: !action.enabled(),
                             "data-tip": action.disabled_reason.clone().unwrap_or_default(),
                             onclick: move |_| send(intent.clone()),

@@ -79,6 +79,7 @@ const fn page_icon(page: SettingsPage) -> &'static str {
 pub(crate) fn SettingsSidebar(
     groups: Vec<SettingsGroupEntry>,
     sidebar_width: Option<u32>,
+    sidebar: crate::panels::Phase,
 ) -> Element {
     // The query is the field's own: it narrows the links and goes when Settings is left.
     let mut query = use_signal(String::new);
@@ -86,7 +87,13 @@ pub(crate) fn SettingsSidebar(
     let hits = search_settings(&query.read());
     let first = hits.first().cloned();
     rsx! {
-        nav { class: "tabs settings-nav", aria_label: "Settings",
+        nav {
+            class: "tabs settings-nav",
+            "data-slot": "sidebar",
+            aria_label: "Settings",
+            "data-panel": "left",
+            "data-panel-state": sidebar.name(),
+            "inert": sidebar.inert(),
             crate::sidebar_resize::SidebarGrip { width: sidebar_width }
             button {
                 class: "tab settings-back",

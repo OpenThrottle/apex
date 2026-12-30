@@ -5,25 +5,28 @@
 
 use dioxus::prelude::*;
 use ot_app_core::OpenLinksIn;
+use ot_app_core::chat_files::{FileSpanView, highlighted};
+use ot_app_core::theme_editor::ThemeDraft;
 use ot_app_core::{
     AgentModelsInput, AgentModelsSettingsView, AgentRowView, AnnouncementLevel,
     AppearancePreviewView, AppearanceScheme, BrowserChoiceRowView, BrowserInput, BrowserPagesView,
     BrowserProfileRowView, BrowserProfilesView, BrowserSettingsView, BrowserSitesView,
     DictationModelStatus, DictationSettingsView, ExtraPathView, FontChoice, FontRowView, Intent,
     LocalModelsInput, LocalModelsSettingsView, LoopsInput, LoopsView, NotificationsView,
-    PaletteSwatchView, PermissionsView, PreviewLanguage, ScheduledWorktreeInput,
-    ScheduledWorktreesView, SettingsPage, SettingsView, TerminalFont, TerminalPagesRowView,
-    TerminalSettingsInput, TerminalSettingsView, TerminalShellRowView, TextGenChoiceView,
-    TextGenInput, TextGenSettingsView, Tone, WakeView, WorktreeCommandsView, WorktreeField,
-    WorktreeGroup, WorktreeInput, WorktreeSettingsView,
+    PermissionsView, PreviewLanguage, ScheduledWorktreeInput, ScheduledWorktreesView, SettingsPage,
+    SettingsView, TerminalFont, TerminalPagesRowView, TerminalSettingsInput, TerminalSettingsView,
+    TerminalShellRowView, TextGenChoiceView, TextGenInput, TextGenSettingsView, Tone, WakeView,
+    WorktreeCommandsView, WorktreeField, WorktreeGroup, WorktreeInput, WorktreeSettingsView,
 };
 
 use crate::agent_clients::AgentClientsPage;
-use crate::appearance::{AppearancePrefs, update};
+use crate::appearance::{AppearancePrefs, SystemDark, Themes, catalogue, update};
 use crate::common::{
     ActionButton, Banner, Icon, Modal, Pill, Progress, Segmented, copy, date_time, open_url, send,
     tone,
 };
+use crate::files::token_class;
+use crate::machine_themes::HeldCss;
 use crate::markdown::Markdown;
 use crate::mcp::McpSection;
 use crate::model_download::ModelDownloadRow;
@@ -40,6 +43,10 @@ use crate::settings_rows::{
 use crate::sign_in_import::ImportSignInsSheet;
 use crate::source_control::SourceControlSection;
 use crate::text_scale::{TextScale, TextZoom, zoom};
+use crate::theme_actions::{BrokenThemes, DeleteTheme, ThemeAction, act};
+use crate::theme_cards::{ThemeCards, ThemePick};
+use crate::theme_editor::ThemeEditor;
+use crate::theme_import::ImportThemes;
 
 fn worktrees(input: WorktreeInput) {
     send(Intent::Worktrees { input });
@@ -106,7 +113,7 @@ pub fn SettingsScreen(view: SettingsView, loops: LoopsView) -> Element {
     crate::scope_bar::use_environments(view.environments.clone());
     let page = view.page;
     rsx! {
-        div { class: "screen settings",
+        div { class: "screen settings", "data-slot": "settings",
             PagePicker { view: view.clone() }
             SettingsPageColumn {
                 title: page.label().to_owned(),
@@ -436,9 +443,10 @@ fn StorageSection(view: ot_app_core::StorageView) -> Element {
                 small: true,
                 onclose: |()| send(Intent::CancelRetention),
                 footer: rsx! {
-                    button { class: "btn", onclick: |_| send(Intent::CancelRetention), "{confirm.cancel_label}" }
+                    button { class: "btn", "data-slot": "button", onclick: |_| send(Intent::CancelRetention), "{confirm.cancel_label}" }
                     button {
                         class: "btn danger",
+                        "data-slot": "button",
                         "data-action": "confirm-retention",
                         onclick: |_| send(Intent::ConfirmRetention),
                         "{confirm.confirm_label}"
@@ -1898,9 +1906,10 @@ fn BrowserSection(view: BrowserSettingsView, open_links_in: OpenLinksIn) -> Elem
                     small: true,
                     onclose: |()| browser(BrowserInput::CancelConfirm),
                     footer: rsx! {
-                        button { class: "btn", onclick: |_| browser(BrowserInput::CancelConfirm), "{confirm.cancel_label}" }
+                        button { class: "btn", "data-slot": "button", onclick: |_| browser(BrowserInput::CancelConfirm), "{confirm.cancel_label}" }
                         button {
                             class: "btn danger",
+                            "data-slot": "button",
                             onclick: |_| browser(BrowserInput::Confirm),
                             "{confirm.confirm_label}"
                         }
@@ -2110,6 +2119,7 @@ fn WorktreeCommands(view: WorktreeCommandsView) -> Element {
                                 if row.approved {
                                     button {
                                         class: "btn",
+                                        "data-slot": "button",
                                         disabled: !row.can_revoke || row.busy,
                                         "data-tip": "{tip}",
                                         aria_label: "Revoke approval of the {row.label}",
@@ -2119,6 +2129,7 @@ fn WorktreeCommands(view: WorktreeCommandsView) -> Element {
                                 } else {
                                     button {
                                         class: "btn primary",
+                                        "data-slot": "button",
                                         disabled: !row.can_approve || row.busy,
                                         "data-tip": "{tip}",
                                         aria_label: "Approve the {row.label}",
@@ -2220,6 +2231,7 @@ fn ScheduledWorktreeRow(row: ot_app_core::ScheduledWorktreeRowView) -> Element {
                 if row.confirming {
                     button {
                         class: "btn danger",
+                        "data-slot": "button",
                         onclick: move |_| {
                             scheduled(ScheduledWorktreeInput::Confirm {
                                 checkout_id: confirm_id.clone(),
@@ -2229,12 +2241,14 @@ fn ScheduledWorktreeRow(row: ot_app_core::ScheduledWorktreeRowView) -> Element {
                     }
                     button {
                         class: "btn",
+                        "data-slot": "button",
                         onclick: |_| scheduled(ScheduledWorktreeInput::CancelConfirm),
                         "Cancel"
                     }
                 } else {
                     button {
                         class: "btn",
+                        "data-slot": "button",
                         disabled: !row.can_remove,
                         "data-tip": row.remove_disabled_reason.clone().unwrap_or_default(),
                         onclick: move |_| {
@@ -2491,7 +2505,7 @@ fn ComposerSection(
     }
 }
 
-/// Appearance: the color scheme, palette, accent, fonts and text size, with a small live preview.
+/// Appearance: the color scheme, themes, accent, fonts and text size, with a small live preview.
 /// Everything applies at once: the page root and the sandboxed frames follow
 /// [`crate::use_appearance`]'s signal, the text size follows [`crate::use_text_scale`]'s.
 #[component]
@@ -2502,9 +2516,37 @@ fn AppearancePage(announcements: AnnouncementLevel) -> Element {
     ) else {
         return rsx! {};
     };
+    let (Some(mut themes), Some(system_dark)) =
+        (try_use_context::<Themes>(), try_use_context::<SystemDark>())
+    else {
+        return rsx! {};
+    };
+    // Files put in the folder, or fixed there, since it was read.
+    use_effect(move || {
+        let library = themes.peek_library().reloaded();
+        themes.set_library(library);
+    });
+    let mut deleting = use_signal(|| None::<String>);
+    let mut importing = use_signal(|| false);
+    let mut viewing_css = use_signal(|| None::<String>);
     let prefs = appearance();
-    let page = prefs.page(scale());
-    // The accent picker shows the colour the palette would use in the scheme the page is in now.
+    if themes.draft.read().is_some() {
+        return rsx! {
+            ThemeEditor {
+                themes,
+                appearance,
+                preview: rsx! { AppearancePreview { view: prefs.preview() } },
+            }
+        };
+    }
+    let library = themes.library();
+    let published = themes.published();
+    let machine_cards = prefs.machine_cards(&catalogue());
+    let viewed =
+        viewing_css().and_then(|id| machine_cards.iter().find(|card| card.id == id).cloned());
+    let allow_css = move |css: String| update(appearance, |p| p.with_css_allowed(&css));
+    let page = prefs.page(&catalogue(), scale());
+    // The accent picker shows the colour the theme would use in the scheme the page is in now.
     let accent_default = if prefs.scheme == AppearanceScheme::Dark {
         page.accent_default_dark.clone()
     } else {
@@ -2512,7 +2554,7 @@ fn AppearancePage(announcements: AnnouncementLevel) -> Element {
     };
     let accent_value = page.accent.clone().unwrap_or(accent_default);
     rsx! {
-        div { class: "ws-page",
+        div { class: "ws-page appearance-page",
             SettingsSection { title: "Color".to_owned(),
                 PlainRow {
                     id: "ap-scheme",
@@ -2537,14 +2579,39 @@ fn AppearancePage(announcements: AnnouncementLevel) -> Element {
                     }
                 }
                 PlainRow {
-                    id: "ap-palette",
+                    id: "ap-theme",
                     label: page.palette_label.clone(),
                     description: page.palette_help.clone(),
-                    ChipSelect {
-                        id: "ap-palette",
-                        choices: page.palettes.clone(),
-                        onchoose: move |id: String| update(appearance, |p| p.with_palette(&id)),
+                    ThemeCards {
+                        id: "ap-theme",
+                        themes: page.palettes.clone(),
+                        sides: page.theme_sides.clone(),
+                        onpick: move |pick: ThemePick| update(appearance, |p| match pick.side {
+                            Some(side) => p.with_side_theme(&catalogue(), side, &pick.id),
+                            None => p.with_theme(&catalogue(), &pick.id),
+                        }),
+                        own: library.themes().iter().map(|own| own.id.clone()).collect::<Vec<_>>(),
+                        with_image: library
+                            .themes()
+                            .iter()
+                            .filter(|own| own.image.is_some())
+                            .map(|own| own.id.clone())
+                            .collect::<Vec<_>>(),
+                        onaction: move |(id, action): (String, ThemeAction)| {
+                            act(&id, action, appearance, themes, system_dark, deleting);
+                        },
+                        oncreate: move |()| {
+                            let prefs = appearance.peek();
+                            let side = prefs.scheme.side(*system_dark.0.peek());
+                            themes.draft.set(Some(ThemeDraft::create(&prefs, &catalogue(), side)));
+                        },
+                        onimport: move |()| importing.set(true),
+                        machine: machine_cards.clone(),
+                        onviewcss: move |id| viewing_css.set(Some(id)),
+                        onallowcss: allow_css,
                     }
+                    BrokenThemes { files: library.broken().to_vec() }
+                    BrokenThemes { files: published.problems.clone(), machine: published.machine.clone() }
                 }
                 PlainRow {
                     id: "ap-accent",
@@ -2586,6 +2653,7 @@ fn AppearancePage(announcements: AnnouncementLevel) -> Element {
                         button {
                             r#type: "button",
                             class: "btn",
+                            "data-slot": "button",
                             aria_label: "Decrease text size",
                             disabled: !page.can_decrease_text,
                             onclick: move |_| zoom(scale, TextZoom::Decrease),
@@ -2595,6 +2663,7 @@ fn AppearancePage(announcements: AnnouncementLevel) -> Element {
                         button {
                             r#type: "button",
                             class: "btn",
+                            "data-slot": "button",
                             aria_label: "Increase text size",
                             disabled: !page.can_increase_text,
                             onclick: move |_| zoom(scale, TextZoom::Increase),
@@ -2602,7 +2671,27 @@ fn AppearancePage(announcements: AnnouncementLevel) -> Element {
                         }
                     }
                 }
+                PlainRow {
+                    id: "ap-render-math",
+                    label: "Render math".to_owned(),
+                    description: "Typeset formulas in replies and Markdown previews: $\u{2026}$, $$\u{2026}$$, \\(\u{2026}\\), \\[\u{2026}\\] and math code blocks. Copying one gives its TeX.".to_owned(),
+                    input {
+                        r#type: "checkbox",
+                        role: "switch",
+                        class: "ws-switch",
+                        checked: prefs.render_math,
+                        aria_checked: if prefs.render_math { "true" } else { "false" },
+                        aria_labelledby: "ap-render-math-title",
+                        aria_describedby: "ap-render-math-desc",
+                        onchange: move |event| {
+                            let on = event.checked();
+                            update(appearance, |p| p.with_render_math(on));
+                        },
+                    }
+                }
             }
+            crate::panels::MotionSection { appearance }
+            crate::broadcast_mode::ScreenSharingSection { appearance }
             SettingsSection { title: "Accessibility".to_owned(),
                 PlainRow {
                     id: "ap-announcements",
@@ -2623,6 +2712,15 @@ fn AppearancePage(announcements: AnnouncementLevel) -> Element {
                 }
             }
             AppearancePreview { view: prefs.preview() }
+            if let Some(id) = deleting() {
+                DeleteTheme { key: "{id}", id, onclose: move |()| deleting.set(None) }
+            }
+            if let Some(card) = viewed {
+                HeldCss { card, onallow: allow_css, onclose: move |()| viewing_css.set(None) }
+            }
+            if importing() {
+                ImportThemes { themes, appearance, onclose: move |()| importing.set(false) }
+            }
         }
     }
 }
@@ -2707,7 +2805,7 @@ fn TerminalAppearanceSection() -> Element {
     let Some(appearance) = try_use_context::<Signal<AppearancePrefs>>() else {
         return rsx! {};
     };
-    let page = appearance().terminal_page();
+    let page = appearance().terminal_page(&catalogue());
     let default_size = i64::from(page.default_font_size);
     let size = i64::from(page.font_size);
     rsx! {
@@ -2727,6 +2825,7 @@ fn TerminalAppearanceSection() -> Element {
                     button {
                         r#type: "button",
                         class: "btn",
+                        "data-slot": "button",
                         aria_label: "Smaller terminal text",
                         disabled: !page.can_decrease_size,
                         onclick: move |_| update(appearance, |p| p.with_terminal_font_size(size - 1)),
@@ -2736,6 +2835,7 @@ fn TerminalAppearanceSection() -> Element {
                     button {
                         r#type: "button",
                         class: "btn",
+                        "data-slot": "button",
                         aria_label: "Larger terminal text",
                         disabled: !page.can_increase_size,
                         onclick: move |_| update(appearance, |p| p.with_terminal_font_size(size + 1)),
@@ -2832,6 +2932,7 @@ fn ShellRow(
                     button {
                         r#type: "button",
                         class: "btn",
+                        "data-slot": "button",
                         disabled: !row.can_save,
                         onclick: move |_| onsave.call(()),
                         if row.busy { "Saving…" } else { "Save" }
@@ -2843,9 +2944,9 @@ fn ShellRow(
 }
 
 /// Settings › Appearance › Preview: an interface sample and a code sample drawn in the live tokens,
-/// so a change to the theme, palette, accent, fonts or size shows here as it is made. The samples
-/// are app-core's; only the chosen language is an input. The code is not syntax-highlighted: the
-/// app has no code highlighter yet (`ot-markdown` highlights Markdown source only).
+/// so a change to the theme, accent, fonts or size shows here as it is made. The samples
+/// are app-core's; only the chosen language is an input. The code is highlighted as the Files view
+/// highlights it, so a theme's syntax colours show too.
 #[component]
 fn AppearancePreview(view: AppearancePreviewView) -> Element {
     let Some(appearance) = try_use_context::<Signal<AppearancePrefs>>() else {
@@ -2859,11 +2960,12 @@ fn AppearancePreview(view: AppearancePreviewView) -> Element {
         .unwrap_or_default();
     // Numbers right-aligned to the widest, so the code starts in one column.
     let width = view.lines.len().to_string().len();
-    let lines: Vec<(String, String)> = view
-        .lines
-        .iter()
+    let extension = view.file_name.rsplit('.').next().unwrap_or_default();
+    let (code, _) = highlighted(extension, &view.lines.join("\n"));
+    let lines: Vec<(String, Vec<FileSpanView>)> = code
+        .into_iter()
         .enumerate()
-        .map(|(index, line)| (format!("{:>width$}", index + 1), line.clone()))
+        .map(|(index, line)| (format!("{:>width$}", index + 1), line.spans))
         .collect();
     rsx! {
         SettingsSection { title: view.title.clone(), description: Some(view.description.clone()),
@@ -2877,7 +2979,7 @@ fn AppearancePreview(view: AppearancePreviewView) -> Element {
                         }
                     }
                     span { class: "pill ap-preview-pill", "{view.row_status}" }
-                    span { class: "btn primary ap-preview-button", aria_hidden: "true", "{view.row_action}" }
+                    span { class: "btn primary ap-preview-button", "data-slot": "button", aria_hidden: "true", "{view.row_action}" }
                 }
             }
             div { class: "ap-code",
@@ -2903,10 +3005,14 @@ fn AppearancePreview(view: AppearancePreviewView) -> Element {
                     }
                 }
                 pre { class: "ap-code-body mono", aria_label: "Code sample in {view.file_name}",
-                    for (number, line) in lines.into_iter() {
+                    for (number, spans) in lines.into_iter() {
                         div { key: "{number}", class: "ap-code-line",
                             span { class: "ap-code-number", aria_hidden: "true", "{number}" }
-                            span { class: "ap-code-text", "{line}" }
+                            span { class: "ap-code-text",
+                                for (index, span) in spans.into_iter().enumerate() {
+                                    span { key: "{index}", class: token_class(span.class), "{span.text}" }
+                                }
+                            }
                         }
                     }
                 }
@@ -2915,7 +3021,7 @@ fn AppearancePreview(view: AppearancePreviewView) -> Element {
     }
 }
 
-/// One palette or terminal theme as a button: its name under a strip of its colours, light and dark
+/// One terminal theme as a button: its name under a strip of its colours, light and dark
 /// (the stylesheet shows the half that matches the scheme in force). The first colour is the
 /// strip's background, the rest its dots.
 #[component]
@@ -2940,9 +3046,9 @@ fn Swatch(
     }
 }
 
-/// A strip of a palette's colours from its own tokens: the first is the strip's background, the
+/// A strip of a theme's colours: the first is the strip's background, the
 /// rest its dots. `class` is `light` or `dark` (the stylesheet shows the one matching the scheme in
-/// force), plus `inline` for the small strip a [`ChipSelect`] draws.
+/// force).
 fn chips(colors: &[String], class: &str) -> Element {
     let frame = colors
         .first()
@@ -2953,142 +3059,6 @@ fn chips(colors: &[String], class: &str) -> Element {
         span { class: "ap-chips {class}", style: "{frame}", aria_hidden: "true",
             for (index, color) in dots.into_iter().enumerate() {
                 span { key: "{index}", class: "ap-chip", style: "background: {color};" }
-            }
-        }
-    }
-}
-
-/// A select of palettes that shows colour chips: the closed control carries the chosen palette's
-/// chips beside its name, and each menu item its own chips, with a check on the current one. The
-/// keyboard stays on the control (Up and Down open the menu and move through it, Return or Space
-/// chooses, Escape and Tab close it); the menu names the highlighted item as the active
-/// descendant. Its row's title (`{id}-title`) labels it.
-#[component]
-fn ChipSelect(
-    id: String,
-    choices: Vec<PaletteSwatchView>,
-    onchoose: EventHandler<String>,
-) -> Element {
-    let mut open = use_signal(|| false);
-    let mut highlight = use_signal(|| 0_usize);
-    let current_index = choices.iter().position(|c| c.selected).unwrap_or(0);
-    let current = choices.get(current_index).cloned();
-    let len = choices.len();
-    let list_id = format!("{id}-list");
-    let option_id = move |index: usize| format!("{list_id}-{index}");
-    let active = open().then(|| option_id(highlight()));
-    let key_choices = choices.clone();
-    let mut show = move |at: usize| {
-        highlight.set(at);
-        open.set(true);
-    };
-    rsx! {
-        div { class: "ap-chip-select",
-            button {
-                r#type: "button",
-                class: "ap-chip-trigger",
-                role: "combobox",
-                aria_haspopup: "listbox",
-                aria_expanded: "{open()}",
-                aria_controls: "{id}-list",
-                aria_labelledby: "{id}-title",
-                aria_describedby: "{id}-desc",
-                aria_activedescendant: active,
-                disabled: len == 0,
-                onclick: move |_| {
-                    if open() {
-                        open.set(false);
-                    } else {
-                        show(current_index);
-                    }
-                },
-                onkeydown: move |event| {
-                    let key = event.key();
-                    if !open() {
-                        if matches!(key, Key::ArrowDown | Key::ArrowUp) {
-                            event.prevent_default();
-                            show(current_index);
-                        }
-                        return;
-                    }
-                    match key {
-                        Key::ArrowDown => {
-                            event.prevent_default();
-                            highlight.set((highlight() + 1).min(len.saturating_sub(1)));
-                        }
-                        Key::ArrowUp => {
-                            event.prevent_default();
-                            highlight.set(highlight().saturating_sub(1));
-                        }
-                        Key::Home => {
-                            event.prevent_default();
-                            highlight.set(0);
-                        }
-                        Key::End => {
-                            event.prevent_default();
-                            highlight.set(len.saturating_sub(1));
-                        }
-                        Key::Enter => {
-                            event.prevent_default();
-                            open.set(false);
-                            if let Some(choice) = key_choices.get(highlight()) {
-                                onchoose.call(choice.id.clone());
-                            }
-                        }
-                        Key::Character(ref text) if text == " " => {
-                            event.prevent_default();
-                            open.set(false);
-                            if let Some(choice) = key_choices.get(highlight()) {
-                                onchoose.call(choice.id.clone());
-                            }
-                        }
-                        Key::Escape | Key::Tab => open.set(false),
-                        _ => {}
-                    }
-                },
-                if let Some(current) = &current {
-                    {chips(&current.light, "inline light")}
-                    {chips(&current.dark, "inline dark")}
-                    span { class: "ap-chip-name", "{current.label}" }
-                }
-                Chevron { down: true }
-            }
-            if open() {
-                div { class: "menu-backdrop", onclick: move |_| open.set(false) }
-                div {
-                    id: "{id}-list",
-                    class: "menu ap-chip-menu",
-                    role: "listbox",
-                    aria_labelledby: "{id}-title",
-                    for (index, choice) in choices.iter().enumerate() {
-                        {
-                            let choice_id = choice.id.clone();
-                            let class = if index == highlight() { "ap-chip-option highlighted" } else { "ap-chip-option" };
-                            rsx! {
-                                div {
-                                    key: "{choice.id}",
-                                    id: option_id(index),
-                                    class,
-                                    role: "option",
-                                    aria_selected: "{choice.selected}",
-                                    onmouseenter: move |_| highlight.set(index),
-                                    // Keep the keyboard on the control when the pointer picks.
-                                    onmousedown: move |event| event.prevent_default(),
-                                    onclick: move |_| {
-                                        open.set(false);
-                                        onchoose.call(choice_id.clone());
-                                    },
-                                    {chips(&choice.light, "inline light")}
-                                    {chips(&choice.dark, "inline dark")}
-                                    span { class: "menu-label", "{choice.label}" }
-                                    span { class: "menu-check", aria_hidden: "true",
-                                        if choice.selected { "\u{2713}" }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
             }
         }
     }

@@ -173,6 +173,10 @@ const SETS: &[(&str, &[&str])] = &[
             "review_pull_request",
         ],
     ),
+    (
+        "themes",
+        &["get_theme", "list_themes", "publish_theme", "set_theme"],
+    ),
 ];
 
 fn command(dir: &Path, toolsets: Option<&str>) -> Command {
@@ -303,7 +307,7 @@ async fn an_unknown_toolset_fails_the_start_and_lists_the_valid_names() -> anyho
     assert!(stderr.contains("unknown toolset \"blog\""), "{stderr}");
     assert!(
         stderr.contains(
-            "known: issues, projects, chats, delegation, scheduling, notes, terminals, activity, pullrequests, all, none"
+            "known: issues, projects, chats, delegation, scheduling, notes, terminals, activity, pullrequests, themes, all, none"
         ),
         "{stderr}"
     );

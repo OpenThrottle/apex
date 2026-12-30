@@ -106,6 +106,7 @@ fn check_inlines(inlines: &[Inline], in_link: bool) {
             Inline::Text { .. }
             | Inline::Code { .. }
             | Inline::Reference { .. }
+            | Inline::Math { .. }
             | Inline::SoftBreak
             | Inline::HardBreak => {}
         }
@@ -137,7 +138,7 @@ fn check_blocks(blocks: &[Block]) {
                 check_inlines(summary, false);
                 check_blocks(children);
             }
-            Block::Code { .. } | Block::Rule => {}
+            Block::Code { .. } | Block::Math { .. } | Block::Rule => {}
         }
     }
 }

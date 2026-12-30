@@ -197,11 +197,13 @@ fn CommitBar(view: ChangesView, group: Option<ChangeGroupView>) -> Element {
                 span { class: "spacer" }
                 button {
                     class: "btn",
+                    "data-slot": "button",
                     onclick: move |_| changes(ChangesInput::CancelPush),
                     "{ask.cancel_label}"
                 }
                 button {
                     class: "btn primary",
+                    "data-slot": "button",
                     onclick: move |_| changes(ChangesInput::ConfirmPush),
                     "{ask.confirm_label}"
                 }
@@ -215,6 +217,7 @@ fn CommitBar(view: ChangesView, group: Option<ChangeGroupView>) -> Element {
             }
             button {
                 class: "btn primary",
+                "data-slot": "button",
                 disabled: !view.can_ship_all,
                 "data-tip": "{ship_tip}",
                 onclick: move |_| changes(ChangesInput::ShipAll),
@@ -258,6 +261,7 @@ fn CommitControls(group: ChangeGroupView, several: bool) -> Element {
         }
         button {
             class: "btn",
+            "data-slot": "button",
             disabled: !group.can_commit,
             "data-tip": "{commit_tip}",
             onclick: {
@@ -268,6 +272,7 @@ fn CommitControls(group: ChangeGroupView, several: bool) -> Element {
         }
         button {
             class: "btn",
+            "data-slot": "button",
             disabled: !group.can_push,
             "data-tip": "{push_tip}",
             onclick: {
@@ -469,6 +474,7 @@ pub(crate) fn DiffOptionsMenu(options: DiffOptions) -> Element {
         div { class: "diff-options",
             button {
                 class: if open() { "btn toolbar-btn pressed" } else { "btn toolbar-btn" },
+                "data-slot": "button",
                 aria_haspopup: "true",
                 aria_expanded: "{open()}",
                 "data-tip": "How diffs are drawn",
@@ -523,7 +529,7 @@ fn tip(enabled: bool, reason: &Option<String>) -> String {
     }
 }
 
-/// One `@@` block. `on` takes the review's inputs (the chat's or a task's) and is absent where
+/// One ` "data-slot": "button",` block. `on` takes the review's inputs (the chat's or a task's) and is absent where
 /// lines cannot be picked. With the split layout the lines are drawn old beside new, and the same
 /// lines again as one column that a narrow pane shows instead (`.diff-unified-fallback`).
 #[component]
@@ -736,6 +742,7 @@ fn Comment(
             }
             button {
                 class: "btn toolbar-btn",
+                "data-slot": "button",
                 disabled: !comment.can_submit,
                 "data-tip": comment.submit_disabled_reason.clone().unwrap_or_default(),
                 onclick: move |_| on.call(ChangesInput::SubmitComment),
@@ -744,6 +751,7 @@ fn Comment(
             if let Some(drafts) = drafts.filter(|_| comment.editing) {
                 button {
                     class: "btn toolbar-btn",
+                    "data-slot": "button",
                     onclick: move |_| drafts.cancel.call(()),
                     "Cancel"
                 }
@@ -1181,6 +1189,7 @@ fn Diff(
                             rsx! {
                                 button {
                                     class: "btn toolbar-btn review-open-file",
+                                    "data-slot": "button",
                                     "data-tip": "Open this file in the Files view",
                                     onclick: move |_| on.call(ChangesInput::OpenFile { key: key.clone(), path: path.clone() }),
                                     "Open file"
@@ -1191,6 +1200,7 @@ fn Diff(
                     if (chat || file.can_mark) && review.commits.is_none() {
                         button {
                             class: if file.looked_at { "btn toolbar-btn review-mark looked" } else { "btn toolbar-btn review-mark" },
+                            "data-slot": "button",
                             "data-tip": "{file.mark_label} ({file.mark_shortcut})",
                             disabled: !file.can_mark,
                             onclick: {
@@ -1237,6 +1247,7 @@ fn Diff(
                                 rsx! {
                                     button {
                                         class: "btn toolbar-btn",
+                                        "data-slot": "button",
                                         aria_expanded: "{shown}",
                                         onclick: move |_| {
                                             let mut open = unfolded.write();
@@ -1255,11 +1266,13 @@ fn Diff(
                             span { class: "spacer" }
                             button {
                                 class: "btn toolbar-btn",
+                                "data-slot": "button",
                                 onclick: move |_| all_open.set(true),
                                 "Expand all"
                             }
                             button {
                                 class: "btn toolbar-btn",
+                                "data-slot": "button",
                                 onclick: move |_| {
                                     all_open.set(false);
                                     unfolded.write().clear();

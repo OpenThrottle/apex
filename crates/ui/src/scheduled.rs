@@ -125,6 +125,7 @@ pub fn ScheduleListScreen(view: ScheduledView) -> Element {
                     button {
                         r#type: "button",
                         class: "btn primary toolbar-btn",
+                        "data-slot": "button",
                         aria_keyshortcuts: "N",
                         disabled: !can_create,
                         "data-tip": "{create_tip}",
@@ -203,11 +204,13 @@ pub fn ScheduleListScreen(view: ScheduledView) -> Element {
                         span { class: "spacer" }
                         button {
                             class: "btn",
+                            "data-slot": "button",
                             onclick: move |_| list_input(ScheduledInput::CancelDelete),
                             "Cancel"
                         }
                         button {
                             class: "btn danger",
+                            "data-slot": "button",
                             onclick: move |_| list_input(ScheduledInput::ConfirmDelete),
                             "{confirm.confirm_label}"
                         }
@@ -308,6 +311,7 @@ pub(crate) fn EmptyState(
                             key: "{at}",
                             r#type: "button",
                             class: if at == 0 { "btn primary" } else { "btn" },
+                            "data-slot": "button",
                             disabled: !action.enabled(),
                             "data-tip": action.disabled_reason.clone().unwrap_or_default(),
                             onclick: {

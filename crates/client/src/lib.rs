@@ -30,6 +30,7 @@ pub mod access;
 mod endpoints;
 pub mod identity;
 pub mod machines;
+mod picture;
 pub mod relay;
 pub mod route;
 #[cfg(test)]
@@ -84,9 +85,10 @@ pub use ot_api::{
     OtApiClient, PAIR_PATH, PLAN_PAGE_DEFAULT, PLAN_PAGE_MAX, Page, PairedDevice, PairedDevices,
     PairingInvite, PairingPayload, PathInfo, PathSource, PathUpdate, PayloadError, Permission,
     PermissionState, PermissionStatus, PhoneAccess, PhoneAccessUpdate, PlanActivity, PlanContext,
-    PlanPage, ProjectAvatar, ProjectOverrides, ProjectSummary, PrunedBranch, PullOutcome,
-    PullResult, PushConfirmation, RECENT_LOOPS_DEFAULT, RECENT_LOOPS_MAX, RECENT_PROMPTS,
-    RelayAccess, RelayUpdate, RemovedScheduledWorktree, RepoActionResult, RepoChanges, RepoDiff,
+    PlanPage, ProjectAvatar, ProjectOverrides, ProjectSummary, PrunedBranch, PublishedTheme,
+    PublishedThemeFile, PublishedThemeImage, PublishedThemes, PullOutcome, PullResult,
+    PushConfirmation, RECENT_LOOPS_DEFAULT, RECENT_LOOPS_MAX, RECENT_PROMPTS, RelayAccess,
+    RelayUpdate, RemovedScheduledWorktree, RepoActionResult, RepoChanges, RepoDiff,
     RepositoryActivity, RepositoryGrantOffer, RepositoryOverrides, RepositoryPullStatus,
     RepositorySkills, Resolved, ResolvedItem, ResolvedKind, RetentionPreview, RewindConfirm,
     RewindPreview, RewindRepo, RewindResult, RewoundRepo, RunSettled, RunTarget, RunTargetSource,
@@ -107,14 +109,15 @@ pub use ot_api::{
     TerminalExit, TerminalForeground, TerminalId, TerminalKind, TerminalOutput, TerminalScreenText,
     TerminalSearchMatch, TerminalSearchResult, TerminalStatus, TerminalSummary, TerminalUrlTarget,
     TextGenConfig, TextGenKey, TextGenMode, TextGenProvider, TextGenState, TextGenTest,
-    TextGenUpdate, TextGeneration, TurnSettings, UpdateState, UpdateStatus, UsageCostByType,
-    UsageSummary, VcsRow, VcsState, WakeSetting, WakeSettingUpdate, WebhookCreated, WebhookInfo,
-    WebhookRelayGap, WebhookRelayStatus, WebhookRelayUpdate, WebhookRotated, WebhookSenderUpdate,
-    WebhookTestResult, WorktreeCleanupEntry, WorktreeCleanupEvent, WorktreePrepared,
-    WorktreeRemoval, WorktreeSettingsState, browser_modifiers, chat_page_limit, chat_turns_limit,
-    check_advertise, cleanup_log_limit, codes, domain, feed_page_limit, fingerprint_of,
-    http_host_port, id_resolve_limit, item_resolve_ids, normalize_fingerprint, parse_bind,
-    plan_page_limit, schedule_runs_limit, skill_calls_limit, summarize_scheduled_worktrees,
+    TextGenUpdate, TextGeneration, ThemeDefault, ThemeImageChunk, ThemeProblem, TurnSettings,
+    UpdateState, UpdateStatus, UsageCostByType, UsageSummary, VcsRow, VcsState, WakeSetting,
+    WakeSettingUpdate, WebhookCreated, WebhookInfo, WebhookRelayGap, WebhookRelayStatus,
+    WebhookRelayUpdate, WebhookRotated, WebhookSenderUpdate, WebhookTestResult,
+    WorktreeCleanupEntry, WorktreeCleanupEvent, WorktreePrepared, WorktreeRemoval,
+    WorktreeSettingsState, browser_modifiers, chat_page_limit, chat_turns_limit, check_advertise,
+    cleanup_log_limit, codes, domain, feed_page_limit, fingerprint_of, http_host_port,
+    id_resolve_limit, item_resolve_ids, normalize_fingerprint, parse_bind, plan_page_limit,
+    schedule_runs_limit, skill_calls_limit, summarize_scheduled_worktrees,
 };
 pub use ot_api::{
     COMMAND_LOG_PAGE_DEFAULT, COMMAND_LOG_PAGE_MAX, CommandLogEvent, CommandLogPage,
@@ -145,6 +148,7 @@ pub use ot_api::{
     SessionImportProgress, SessionImportRequest, SessionImportRow, SessionImportRowKind,
     SessionImportScan, SessionImportSkip, SessionImportSourceCount, SessionImportState,
 };
+pub use picture::{Picture, PictureError, fetch_picture};
 pub use trace::{Attempt, Cause, Stage, StageFailure, StageRecord, best, check_api};
 pub use tunnel::{PreviewTunnel, TunnelEndpoint, open_port_forward, open_preview_tunnel};
 pub use wait::{ChatWait, PendingInput, WaitError, pending_input, reply_text, wait_for_chat};

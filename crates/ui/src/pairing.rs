@@ -403,6 +403,7 @@ pub fn DevicesSection(view: SettingsView) -> Element {
                                 button {
                                     r#type: "button",
                                     class: "btn",
+                                    "data-slot": "button",
                                     "data-tip": "Disconnect this device and make it pair again",
                                     onclick: move |_| send(Intent::RevokeDevice { device_id: id.clone() }),
                                     "Revoke"
@@ -537,6 +538,7 @@ pub(crate) fn PairingCode(pairing: PairingView) -> Element {
             div { class: "actions",
                 button {
                     class: "btn",
+                    "data-slot": "button",
                     r#type: "button",
                     onclick: {
                         let payload = pairing.payload.clone();

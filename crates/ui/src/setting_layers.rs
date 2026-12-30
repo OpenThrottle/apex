@@ -190,6 +190,7 @@ fn LayersPopover(view: SettingInspectorView) -> Element {
                         button {
                             r#type: "button",
                             class: "btn",
+                            "data-slot": "button",
                             onclick: |_| input(SettingInspectorInput::CancelReset),
                             onmounted: move |event| async move {
                                 let _ = event.set_focus(true).await;
@@ -199,6 +200,7 @@ fn LayersPopover(view: SettingInspectorView) -> Element {
                         button {
                             r#type: "button",
                             class: "btn danger ws-layers-reset",
+                            "data-slot": "button",
                             onclick: |_| input(SettingInspectorInput::ConfirmReset),
                             "{confirm.confirm_label}"
                         }
@@ -209,6 +211,7 @@ fn LayersPopover(view: SettingInspectorView) -> Element {
                     button {
                         r#type: "button",
                         class: "btn ws-layers-reset",
+                        "data-slot": "button",
                         disabled: !view.can_reset,
                         "data-tip": "{reason}",
                         onclick: |_| input(SettingInspectorInput::ResetAll),
@@ -236,6 +239,7 @@ fn MachineValues(view: SettingInspectorView) -> Element {
                                 button {
                                     r#type: "button",
                                     class: "btn ws-apply-all",
+                                    "data-slot": "button",
                                     aria_label: "{view.apply_label}: {group.value}",
                                     onclick: move |_| input(SettingInspectorInput::ApplyToAll {
                                         environment: environment.clone(),

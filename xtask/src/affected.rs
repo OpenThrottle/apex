@@ -31,7 +31,7 @@ const GLOBAL_DIRS: &[&str] = &[".cargo/", ".github/workflows/"];
 /// project palette in `tokens.toml` is compiled into `ot-domain` (`project_color_for`). The install
 /// scripts are tested by `xtask`. `ot-ssh` asks for the archives `release-assets.sh` names, and a test
 /// there compares the two. The schemas of the committed `.openthrottle` files, and apex's own such
-/// files, are checked against the parsers by tests in `ot-git`. The patched Dioxus crates are outside the workspace, below `ot-ui`.
+/// files, are checked against the parsers by tests in `ot-git`; the theme schema by one in `ot-themes`. The patched Dioxus crates are outside the workspace, below `ot-ui`.
 const BORROWED_DIRS: &[(&str, &str)] = &[
     ("databases/", "ot-store"),
     (".sqlx/", "ot-store"),
@@ -39,6 +39,8 @@ const BORROWED_DIRS: &[(&str, &str)] = &[
     (".github/scripts/release-assets.sh", "ot-ssh"),
     ("vendor/", "ot-ui"),
     ("crates/design-tokens/tokens.toml", "ot-domain"),
+    // The first match counts, so the theme schema comes before its folder.
+    ("schemas/theme.schema.json", "ot-themes"),
     ("schemas/", "ot-git"),
     (".openthrottle/browser.json", "ot-git"),
     (".openthrottle/ot-loop.json", "ot-git"),
@@ -261,6 +263,13 @@ mod tests {
             let affected = affected(&crates, &BTreeMap::new(), &[file.to_owned()]);
             assert_eq!(affected.into_iter().collect::<Vec<_>>(), ["ot-git"]);
         }
+    }
+
+    #[test]
+    fn the_theme_schema_belongs_to_the_theme_parser() {
+        let files = ["schemas/theme.schema.json".to_owned()];
+        let affected = affected(&crates(), &BTreeMap::new(), &files);
+        assert_eq!(affected.into_iter().collect::<Vec<_>>(), ["ot-themes"]);
     }
 
     #[test]

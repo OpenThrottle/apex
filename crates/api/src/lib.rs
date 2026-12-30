@@ -60,6 +60,7 @@ mod storage;
 mod system;
 mod task_review;
 mod textgen;
+mod themes;
 mod updates;
 mod usage;
 pub mod version;
@@ -287,6 +288,10 @@ pub use task_review::{TaskChanges, TaskCommit, TaskReview};
 pub use textgen::{
     TextGenConfig, TextGenKey, TextGenMode, TextGenProvider, TextGenState, TextGenTest,
     TextGenUpdate, TextGeneration,
+};
+pub use themes::{
+    PublishedTheme, PublishedThemeFile, PublishedThemeImage, PublishedThemes, ThemeDefault,
+    ThemeImageChunk, ThemeProblem,
 };
 pub use updates::{UPDATE_TRACKS, UpdateState, UpdateStatus};
 pub use usage::{
@@ -621,6 +626,55 @@ pub trait OtApi {
         item = UpdateStatus
     )]
     async fn updates_subscribe(&self) -> SubscriptionResult;
+
+    /// The themes in `<data dir>/themes/`, the files there that cannot be used, and the machine's
+    /// default (plan 01a2c5ba).
+    #[method(name = "themes.list")]
+    async fn themes_list(&self) -> RpcResult<PublishedThemes>;
+
+    /// Follow the published themes: the first item is the list, then one per change of a theme, an
+    /// image, a problem, the default or the machine's name.
+    #[subscription(
+        name = "themes.subscribe" => "themes.event",
+        unsubscribe = "themes.unsubscribe",
+        item = PublishedThemes
+    )]
+    async fn themes_subscribe(&self) -> SubscriptionResult;
+
+    /// One published theme with its file's JSON. `NOT_FOUND` when there is none.
+    #[method(name = "themes.read", param_kind = map)]
+    async fn themes_read(&self, id: String) -> RpcResult<PublishedThemeFile>;
+
+    /// One piece of a published theme's background image from `offset`. `NOT_FOUND` when it has
+    /// none.
+    #[method(name = "themes.image", param_kind = map)]
+    async fn themes_image(&self, id: String, offset: u64) -> RpcResult<ThemeImageChunk>;
+
+    /// Publish a theme: `json` is a theme file in either form, and `name`, when given, replaces its
+    /// name. One already published under the same name is replaced; without `image` it keeps its
+    /// own. An image is a JPEG, PNG or WebP of at most 10 MiB. `INVALID` names the key or the line
+    /// that is wrong. A local client, an agent with full access or a device with `admin`.
+    #[method(name = "themes.publish", param_kind = map)]
+    async fn themes_publish(
+        &self,
+        name: Option<String>,
+        json: String,
+        image: Option<Base64Bytes>,
+    ) -> RpcResult<PublishedTheme>;
+
+    /// Delete a published theme and its image, and the default when it is this theme. Same callers
+    /// as `themes.publish`.
+    #[method(name = "themes.remove", param_kind = map)]
+    async fn themes_remove(&self, id: String) -> RpcResult<()>;
+
+    /// Make a published or built-in theme the machine's default, under a new revision: every
+    /// desktop client switches to it once. Same callers as `themes.publish`.
+    #[method(name = "themes.setDefault", param_kind = map)]
+    async fn themes_set_default(&self, id: String) -> RpcResult<ThemeDefault>;
+
+    /// Have no default. Clients keep the theme they are in. Same callers as `themes.publish`.
+    #[method(name = "themes.clearDefault")]
+    async fn themes_clear_default(&self) -> RpcResult<()>;
 
     /// What the database, its WAL, the turn snapshots, the attachments and the scheduled-run
     /// worktrees take on disk.

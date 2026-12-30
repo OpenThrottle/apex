@@ -134,6 +134,7 @@ pub const PRESETS: &[TerminalPreset] = &[
 mod tests {
     use super::*;
     use crate::appearance::AppearancePrefs;
+    use crate::theme_catalogue::ThemeCatalogue;
 
     fn channel(hex: &str, at: usize) -> f64 {
         let value = u8::from_str_radix(&hex[at..at + 2], 16).unwrap_or_default();
@@ -215,8 +216,8 @@ mod tests {
         for preset in PRESETS {
             let prefs = AppearancePrefs::default().with_terminal_theme(preset.id);
             assert_eq!(prefs.terminal_theme, preset.id);
-            let light = prefs.terminal_view(false);
-            let dark = prefs.terminal_view(true);
+            let light = prefs.terminal_view(ThemeCatalogue::built_in(), false);
+            let dark = prefs.terminal_view(ThemeCatalogue::built_in(), true);
             assert_eq!(light.background, preset.light.background);
             assert_eq!(light.selection, preset.light.selection);
             assert_eq!(dark.foreground, preset.dark.foreground);
@@ -230,7 +231,7 @@ mod tests {
         let view = AppearancePrefs::default()
             .with_accent(Some("#112233".into()))
             .with_terminal_theme(preset.id)
-            .terminal_view(false);
+            .terminal_view(ThemeCatalogue::built_in(), false);
         assert_eq!(view.cursor, preset.light.cursor);
     }
 }

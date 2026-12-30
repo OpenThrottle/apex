@@ -16,6 +16,7 @@ use crate::common::{
 use crate::drawer::{Drawer, DrawerSheet};
 use crate::drop_zone::{attach_to_chat, use_drop_zone};
 use crate::open_in_tab::tab_attr;
+use crate::panels::{Phase, use_panel};
 use crate::scheduled::ScheduledLayout;
 use crate::stepper::Stepper;
 use crate::tooltip::{Tooltip, use_tip_host};
@@ -451,9 +452,17 @@ fn Hotkeys(
 fn ChatsLayout(list: Option<ChatListView>, chat: Option<ChatView>, online: bool) -> Element {
     let wide: Wide = use_context();
     let wide = wide.0();
+    // The column of one thread slides; another thread's is there or not, as is the narrow sheet.
+    let shown = chat.as_ref().and_then(|chat| chat.chat_id.clone());
+    let column = use_panel(
+        chat.as_ref()
+            .is_some_and(|chat| chat.drawer_open && chat.drawer.is_some()),
+        &format!("{wide} {shown:?}"),
+        wide,
+    );
     let drawer = chat
         .as_ref()
-        .filter(|chat| chat.drawer_open)
+        .filter(|_| column.drawn())
         .and_then(|chat| Some((chat.drawer.clone()?, chat.copy_actions.clone())));
     rsx! {
         div { class: if wide { "chats wide" } else { "chats" },
@@ -465,7 +474,13 @@ fn ChatsLayout(list: Option<ChatListView>, chat: Option<ChatView>, online: bool)
                 }
                 if let Some((drawer, copy)) = drawer {
                     if wide {
-                        aside { class: "drawer", aria_label: "Session details",
+                        aside {
+                            class: "drawer",
+                            "data-slot": "details",
+                            aria_label: "Session details",
+                            "data-panel": "right",
+                            "data-panel-state": column.name(),
+                            "inert": column.inert(),
                             Drawer { view: drawer, sheet: false, copy }
                         }
                     } else {
@@ -480,7 +495,7 @@ fn ChatsLayout(list: Option<ChatListView>, chat: Option<ChatView>, online: bool)
 /// One page: its header and its screen. A split draws two (plan 01a2785b); each is built from
 /// its own tab's view, with the window's tabs from the focused one's.
 #[component]
-fn Pane(
+pub(crate) fn Pane(
     view: AppView,
     open_tabs: ot_app_core::OpenTabsView,
     /// The split's beside pane (its right one, plan 01a29ab9): its tab's id, for the header's
@@ -681,96 +696,6 @@ fn Pane(
     }
 }
 
-/// A split (plan 01a2785b): the window's two chosen tabs side by side, below the one strip, each
-/// with its own header. The focused pane is the live one (the app's active tab); the other is its
-/// tab as it stands, under a shield that focuses it on a click. A thread beside the focused one
-/// cannot be drawn (the app has one conversation), so it shows a card to click instead.
-/// The split's other pane as a whole app view: the window's, with that pane's page and header.
-fn beside_view(view: &AppView, beside: ot_app_core::BesidePaneView) -> AppView {
-    let mut other = view.clone();
-    other.screen = beside.screen;
-    other.title = beside.title;
-    other.can_go_back = beside.can_go_back;
-    other.can_go_history_back = beside.can_go_history_back;
-    other.can_go_forward = beside.can_go_forward;
-    other.problem = beside.problem;
-    other.toolbar = beside.toolbar;
-    // A refresh reads the focused pane's page again, never this one.
-    other.refreshing = false;
-    other.beside = None;
-    other
-}
-
-#[component]
-fn SplitPanes(view: AppView, split: ot_app_core::SplitView) -> Element {
-    let first_focused = split.focused == split.first;
-    let other_id = if first_focused {
-        split.second.clone()
-    } else {
-        split.first.clone()
-    };
-    let other_title = view
-        .open_tabs
-        .tabs
-        .iter()
-        .find(|tab| tab.id == other_id)
-        .map(|tab| tab.title.clone())
-        .unwrap_or_default();
-    // The right pane is the one shown beside: a subagent or side chat opens there.
-    let actions_on = |id: &String| (*id == split.second).then(|| id.clone());
-    let focused_actions = actions_on(&split.focused);
-    let other_actions = actions_on(&other_id);
-    let focused = rsx! {
-        div { class: "pane focused", "data-pane": "{split.focused}",
-            Pane { view: view.clone(), open_tabs: view.open_tabs.clone(), pane_actions: focused_actions }
-        }
-    };
-    let focus_id = other_id.clone();
-    let other = rsx! {
-        div { class: "pane", "data-pane": "{other_id}",
-            if let Some(beside) = view.beside.clone() {
-                Pane {
-                    view: beside_view(&view, *beside),
-                    open_tabs: view.open_tabs.clone(),
-                    pane_actions: other_actions,
-                }
-            } else {
-                div { class: "pane-card",
-                    div { class: "pane-card-head",
-                        h1 { class: "title", "{other_title}" }
-                        if let Some(id) = other_actions {
-                            crate::window_tabs::PaneActions { id }
-                        }
-                    }
-                    p { class: "muted", "Click to show this thread." }
-                }
-            }
-            button {
-                class: "pane-shield",
-                aria_label: "Focus {other_title}",
-                onclick: move |_| {
-                    send(Intent::WindowTab {
-                        input: ot_app_core::WindowTabInput::FocusPane { id: focus_id.clone() },
-                    });
-                },
-            }
-        }
-    };
-    rsx! {
-        div { class: "split",
-            if first_focused {
-                {focused}
-                div { class: "split-divider", role: "separator", aria_orientation: "vertical" }
-                {other}
-            } else {
-                {other}
-                div { class: "split-divider", role: "separator", aria_orientation: "vertical" }
-                {focused}
-            }
-        }
-    }
-}
-
 #[component]
 pub fn Shell(view: AppView) -> Element {
     use_tip_host();
@@ -828,6 +753,7 @@ pub fn Shell(view: AppView) -> Element {
         _ => false,
     };
     let commander = view.commander.clone();
+    let theme_picker = view.theme_picker;
     let context_attach = view.context_attach.clone();
     let feedback = view.feedback.clone();
     let host_stop = view.host_stop.clone();
@@ -848,11 +774,8 @@ pub fn Shell(view: AppView) -> Element {
     // In Settings, a wide window swaps the app sidebar for Settings' own (`settings_nav`); a
     // narrow one keeps its bottom tab bar and the page picker.
     let on_settings = matches!(view.screen, ScreenView::Settings { .. });
-    let app_class = match (
-        view.sidebar_hidden,
-        on_settings,
-        view.sidebar_width.is_some(),
-    ) {
+    let sidebar = use_panel(!view.sidebar_hidden, "", wide());
+    let app_class = match (!sidebar.drawn(), on_settings, view.sidebar_width.is_some()) {
         (true, true, false) => "app sidebar-hidden in-settings",
         (true, false, false) => "app sidebar-hidden",
         (false, true, false) => "app in-settings",
@@ -870,7 +793,7 @@ pub fn Shell(view: AppView) -> Element {
     rsx! {
         div { class: "{app_class}", style: "{app_style}",
             crate::sidebar_resize::SidebarResizeHost {}
-            if view.sidebar_hidden {
+            if !sidebar.drawn() {
                 crate::sidebar_resize::SidebarRestore {}
             }
             commander::CommanderHotkey {}
@@ -896,34 +819,18 @@ pub fn Shell(view: AppView) -> Element {
                 environments: view.environments.clone(),
                 connection: view.connection.clone(),
                 sidebar_width: view.sidebar_width,
+                sidebar,
             }
             if let ScreenView::Settings { view: settings } = &view.screen {
                 crate::settings_nav::SettingsSidebar {
                     groups: settings.groups.clone(),
                     sidebar_width: view.sidebar_width,
+                    sidebar,
                 }
             }
             div { class: "main",
                 crate::window_tabs::WindowTabStrip { view: view.open_tabs.clone() }
-                if let (true, Some(split)) = (wide(), view.open_tabs.split.clone()) {
-                    if split.maximized {
-                        // ⌥⌘E: the beside pane alone, the split kept (plan 01a29ab9).
-                        div { class: "split maximized",
-                            div { class: "pane focused", "data-pane": "{split.focused}",
-                                Pane {
-                                    view: view.clone(),
-                                    open_tabs: view.open_tabs.clone(),
-                                    pane_actions: Some(split.focused.clone()),
-                                    pane_maximized: true,
-                                }
-                            }
-                        }
-                    } else {
-                        SplitPanes { view: view.clone(), split }
-                    }
-                } else {
-                    Pane { view: view.clone(), open_tabs: view.open_tabs.clone() }
-                }
+                crate::split_panes::PageArea { view: view.clone() }
                 crate::terminal::TerminalPanel { panel: terminal_panel }
             }
             if let Some(view) = welcome {
@@ -949,6 +856,9 @@ pub fn Shell(view: AppView) -> Element {
             }
             if let Some(markup) = markup {
                 crate::markup::MarkupDialog { view: markup }
+            }
+            if theme_picker {
+                crate::theme_picker::ThemePicker {}
             }
             crate::open_in_tab::RowMenuHost {}
             crate::text_menu::TextMenuHost {}
@@ -1008,7 +918,7 @@ fn Header(
         Control::ShowSessionDetails
     };
     rsx! {
-        header { class: "header",
+        header { class: "header", "data-slot": "header",
             Tooltip { tip: control_tip(sidebar),
                 button {
                     class: "icon-btn sidebar-toggle",
@@ -1047,6 +957,7 @@ fn Header(
                 if open_tabs.split.is_some() {
                     crate::window_tabs::SplitSwitch { view: open_tabs.clone() }
                 }
+                crate::broadcast_mode::BroadcastBadge { narrow: true }
                 crate::window_tabs::NarrowTabsButton { view: open_tabs }
             }
             if let Some(open) = drawer {
@@ -1174,6 +1085,7 @@ fn RouteToolbar(toolbar: RouteToolbarView, title: String, extra: Option<Element>
                 // Past the first, they fold into the more menu on a narrow toolbar; on a tighter
                 // one (a stepper beside them) the first folds too.
                 class: if at == 0 { "btn toolbar-btn toolbar-fold-first" } else { "btn toolbar-btn toolbar-fold" },
+                "data-slot": "button",
                 disabled: !action.enabled(),
                 "data-tip": action.disabled_reason.clone().unwrap_or_default(),
                 onclick: {
@@ -1227,6 +1139,7 @@ fn ChoiceMenu(menu: ToolbarMenuView) -> Element {
             },
             button {
                 class: if choices { "btn toolbar-btn choice-btn view-menu" } else { "btn toolbar-btn choice-btn" },
+                "data-slot": "button",
                 aria_haspopup: "menu",
                 aria_expanded: "{open()}",
                 disabled: blocked,
@@ -1301,6 +1214,7 @@ fn MoreMenu(folded: Vec<ToolbarActionView>, entries: Vec<ToolbarActionView>) -> 
             },
             button {
                 class: "btn toolbar-btn",
+                "data-slot": "button",
                 aria_label: "More actions",
                 aria_haspopup: "menu",
                 aria_expanded: "{open()}",
@@ -1351,6 +1265,7 @@ fn PrimaryButton(primary: PrimaryActionView) -> Element {
             },
             button {
                 class: "btn primary toolbar-btn",
+                "data-slot": "button",
                 disabled: !action.enabled(),
                 "data-tip": action.disabled_reason.clone().or_else(|| action.tooltip.clone()).unwrap_or_default(),
                 onclick: {
@@ -1362,6 +1277,7 @@ fn PrimaryButton(primary: PrimaryActionView) -> Element {
             if split {
                 button {
                     class: "btn primary toolbar-btn split-more",
+                    "data-slot": "button",
                     aria_label: "More {action.label} options",
                     aria_haspopup: "menu",
                     aria_expanded: "{open()}",
@@ -1438,6 +1354,7 @@ fn TabBar(
     environments: Option<EnvironmentSwitcherView>,
     connection: ConnectionView,
     sidebar_width: Option<u32>,
+    sidebar: Phase,
 ) -> Element {
     let button = |tab: Tab| {
         let entry = tabs.iter().find(|e| e.tab == tab);
@@ -1456,7 +1373,13 @@ fn TabBar(
         }
     };
     rsx! {
-        nav { class: "tabs", aria_label: "Primary",
+        nav {
+            class: "tabs",
+            "data-slot": "sidebar",
+            aria_label: "Primary",
+            "data-panel": "left",
+            "data-panel-state": sidebar.name(),
+            "inert": sidebar.inert(),
             crate::sidebar_resize::SidebarGrip { width: sidebar_width }
             div { class: "brand",
                 // Decorative: the wordmark beside it names the app.
@@ -1956,6 +1879,7 @@ fn ConnectionRow(problem: Option<ScreenProblem>, connection: ConnectionView) -> 
                     if problem.can_retry {
                         button {
                             class: "btn conn-banner-action",
+                            "data-slot": "button",
                             onclick: move |_| send(Intent::Refresh),
                             "Retry"
                         }
@@ -1984,6 +1908,7 @@ fn ConnectionRow(problem: Option<ScreenProblem>, connection: ConnectionView) -> 
                     button {
                         key: "{action:?}",
                         class: "btn conn-banner-action",
+                        "data-slot": "button",
                         onclick: {
                             let diagnostics = diagnostics.clone();
                             move |_| match action {

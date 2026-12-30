@@ -131,6 +131,7 @@ pub(crate) fn ListToolbar(
                     button {
                         r#type: "button",
                         class: "{button_class}",
+                        "data-slot": "button",
                         aria_haspopup: "dialog",
                         aria_expanded: "{open()}",
                         aria_label: "{name}",

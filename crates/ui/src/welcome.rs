@@ -29,6 +29,7 @@ pub(crate) fn WelcomePage(view: WelcomeView) -> Element {
                                     key: "{entry.label}",
                                     r#type: "button",
                                     class: if entry.current { "btn primary" } else { "btn" },
+                                    "data-slot": "button",
                                     aria_current: if entry.current { "step" } else { "false" },
                                     onclick: move |_| welcome(WelcomeInput::Show { step }),
                                     "{number}. {entry.label}"
@@ -53,6 +54,7 @@ pub(crate) fn WelcomePage(view: WelcomeView) -> Element {
                 button {
                     r#type: "button",
                     class: "btn",
+                    "data-slot": "button",
                     "data-welcome": "close",
                     onclick: |_| welcome(WelcomeInput::Close),
                     "{view.skip_label}"
@@ -62,6 +64,7 @@ pub(crate) fn WelcomePage(view: WelcomeView) -> Element {
                     button {
                         r#type: "button",
                         class: "btn",
+                        "data-slot": "button",
                         onclick: |_| welcome(WelcomeInput::Back),
                         "Back"
                     }
@@ -69,6 +72,7 @@ pub(crate) fn WelcomePage(view: WelcomeView) -> Element {
                 button {
                     r#type: "button",
                     class: "btn primary",
+                    "data-slot": "button",
                     "data-welcome": "next",
                     onclick: |_| welcome(WelcomeInput::Next),
                     "{view.next_label}"
@@ -149,6 +153,7 @@ fn Tools(view: WelcomeView) -> Element {
                     button {
                         r#type: "button",
                         class: "btn primary",
+                        "data-slot": "button",
                         "data-welcome": "install",
                         disabled: tools.busy,
                         onclick: |_| welcome(WelcomeInput::InstallTools),
@@ -198,6 +203,7 @@ fn Phone(view: WelcomeView) -> Element {
                     button {
                         r#type: "button",
                         class: "btn primary",
+                        "data-slot": "button",
                         "data-welcome": "pair",
                         disabled: !can || settings.pairing_busy,
                         title: if can { String::new() } else { settings.pair_disabled_reason.clone().unwrap_or_default() },

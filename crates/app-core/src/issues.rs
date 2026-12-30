@@ -1048,7 +1048,7 @@ impl Docs {
             docs.clear();
         }
         docs.entry(text.to_owned())
-            .or_insert_with(|| ot_markdown::parse(text))
+            .or_insert_with(|| ot_markdown::parse_for_view(text))
             .clone()
     }
 }

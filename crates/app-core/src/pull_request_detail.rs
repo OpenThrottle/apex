@@ -2827,7 +2827,7 @@ fn comment_view(key: String, comment: &PullRequestComment, now_ms: i64) -> PullR
             .as_deref()
             .and_then(time_ms)
             .map(|at| crate::scheduled::relative_time(now_ms, at)),
-        body: ot_markdown::parse(&comment.body),
+        body: ot_markdown::parse_for_view(&comment.body),
     }
 }
 
@@ -2875,7 +2875,7 @@ fn overview(detail: &PullRequestDetail) -> PullRequestOverviewView {
             .description
             .as_deref()
             .filter(|d| !d.trim().is_empty())
-            .map(ot_markdown::parse),
+            .map(ot_markdown::parse_for_view),
         facts,
         reviewers: detail
             .reviewers

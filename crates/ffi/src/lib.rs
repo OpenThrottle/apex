@@ -218,7 +218,7 @@ use ot_app_core::{
     PageScrollView, PaletteSwatchView, PreviewLanguage, PreviewLanguageChoiceView,
     SchemeChoiceView, StepDirection, TerminalAppearancePageView, TerminalAppearanceView,
     TerminalFont, TerminalPagesRowView, TerminalSettingsInput, TerminalSettingsView,
-    TerminalShellRowView, TerminalThemeSwatchView,
+    TerminalShellRowView, TerminalThemeSwatchView, ThemeCatalogue, ThemeSideView,
 };
 use ot_app_core::{
     AssignYourselfView, ChipColorView, DuplicatePromptView, HideReasonChoiceView, IssueAction,
@@ -377,6 +377,7 @@ pub enum Tone {
 #[uniffi::remote(Record)]
 pub struct Document {
     pub blocks: Vec<Block>,
+    pub math_source: Option<String>,
 }
 
 #[uniffi::remote(Enum)]
@@ -408,6 +409,10 @@ pub enum Block {
     Collapsible {
         summary: Vec<Inline>,
         children: Vec<Block>,
+    },
+    Math {
+        tex: String,
+        source: String,
     },
     Rule,
 }
@@ -462,6 +467,10 @@ pub enum Inline {
         id: String,
         text: String,
         code: bool,
+    },
+    Math {
+        tex: String,
+        source: String,
     },
     SoftBreak,
     HardBreak,
@@ -2941,11 +2950,25 @@ pub enum Intent {
         text: String,
         label: String,
     },
+    SaveTextFile {
+        name: String,
+        text: String,
+    },
     CopyImage {
         png: Vec<u8>,
     },
     ImageCopied {
         error: Option<String>,
+    },
+    ToggleThemePicker,
+    CloseThemePicker,
+    CycleAppearance,
+    AppearanceCycled {
+        scheme: AppearanceScheme,
+    },
+    ToggleBroadcastMode,
+    BroadcastModeChanged {
+        on: bool,
     },
     SelectRunTask {
         task_id: String,
@@ -15216,6 +15239,7 @@ pub struct AppView {
     pub problem: Option<ScreenProblem>,
     pub import_card: Option<SessionImportCardView>,
     pub commander: Option<CommanderView>,
+    pub theme_picker: bool,
     pub sidebar_hidden: bool,
     pub sidebar_width: Option<u32>,
     pub window_title: String,
@@ -16044,7 +16068,8 @@ pub enum FontDesign {
 #[uniffi::remote(Record)]
 pub struct AppearancePrefs {
     pub scheme: AppearanceScheme,
-    pub palette: String,
+    pub light_theme: String,
+    pub dark_theme: String,
     pub accent: Option<String>,
     pub ui_font: FontChoice,
     pub mono_font: FontChoice,
@@ -16052,6 +16077,11 @@ pub struct AppearancePrefs {
     pub terminal_font_size: u16,
     pub terminal_theme: String,
     pub preview_language: PreviewLanguage,
+    pub render_math: bool,
+    pub panel_ms: u16,
+    pub broadcast_mode: bool,
+    pub theme_revision: u64,
+    pub allowed_css: Vec<String>,
 }
 
 /// The language of the Appearance preview's code sample: see `ot_app_core::PreviewLanguage`.
@@ -16133,6 +16163,9 @@ pub struct TerminalAppearanceView {
 #[uniffi::remote(Record)]
 pub struct AppearanceView {
     pub palette: String,
+    pub light_theme: String,
+    pub dark_theme: String,
+    pub theme_css: String,
     pub scheme_attribute: Option<String>,
     pub accent: Option<String>,
     pub focus_ring: Option<String>,
@@ -16156,6 +16189,8 @@ pub struct PaletteSwatchView {
     pub id: String,
     pub label: String,
     pub selected: bool,
+    pub selected_light: bool,
+    pub selected_dark: bool,
     pub light: Vec<String>,
     pub dark: Vec<String>,
 }
@@ -16180,6 +16215,13 @@ pub struct FontRowView {
 }
 
 #[uniffi::remote(Record)]
+pub struct ThemeSideView {
+    pub label: String,
+    pub theme: String,
+    pub missing: Option<String>,
+}
+
+#[uniffi::remote(Record)]
 pub struct AppearancePageView {
     pub scheme_label: String,
     pub scheme_help: String,
@@ -16187,6 +16229,7 @@ pub struct AppearancePageView {
     pub palette_label: String,
     pub palette_help: String,
     pub palettes: Vec<PaletteSwatchView>,
+    pub theme_sides: Vec<ThemeSideView>,
     pub accent_label: String,
     pub accent_help: String,
     pub accent: Option<String>,
@@ -16224,13 +16267,13 @@ pub fn appearance_prefs_to_json(prefs: AppearancePrefs) -> String {
 /// The prefs resolved to what the UI applies.
 #[uniffi::export]
 pub fn appearance_view(prefs: AppearancePrefs) -> AppearanceView {
-    prefs.view()
+    prefs.view(ThemeCatalogue::built_in())
 }
 
 /// The Appearance page's rows.
 #[uniffi::export]
 pub fn appearance_page_view(prefs: AppearancePrefs, text_scale: TextScale) -> AppearancePageView {
-    prefs.page(text_scale)
+    prefs.page(ThemeCatalogue::built_in(), text_scale)
 }
 
 #[uniffi::export]
@@ -16238,10 +16281,10 @@ pub fn appearance_with_scheme(prefs: AppearancePrefs, scheme: AppearanceScheme) 
     prefs.with_scheme(scheme)
 }
 
-/// An unknown palette id is the default palette.
+/// The palette for both schemes. An unknown id is kept and draws as the default palette.
 #[uniffi::export]
 pub fn appearance_with_palette(prefs: AppearancePrefs, palette: String) -> AppearancePrefs {
-    prefs.with_palette(&palette)
+    prefs.with_theme(ThemeCatalogue::built_in(), &palette)
 }
 
 /// `#RRGGBB`, or none for the palette's own; a bad hex is none.
@@ -16302,13 +16345,13 @@ pub struct TerminalAppearancePageView {
 /// Settings › Terminal's font, size and theme rows for these prefs.
 #[uniffi::export]
 pub fn appearance_terminal_page(prefs: AppearancePrefs) -> TerminalAppearancePageView {
-    prefs.terminal_page()
+    prefs.terminal_page(ThemeCatalogue::built_in())
 }
 
 /// The terminal's font, size and colours for the scheme showing (`dark`).
 #[uniffi::export]
 pub fn appearance_terminal_view(prefs: AppearancePrefs, dark: bool) -> TerminalAppearanceView {
-    prefs.terminal_view(dark)
+    prefs.terminal_view(ThemeCatalogue::built_in(), dark)
 }
 
 #[uniffi::export]

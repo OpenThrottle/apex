@@ -28,6 +28,24 @@ struct Harness {
     ms: Arc<AtomicI64>,
 }
 
+#[test]
+fn a_changed_appearance_is_said_in_one_toast() {
+    use ot_app_core::AppearanceScheme;
+    let mut h = Harness::new();
+    let mut scheme = AppearanceScheme::System;
+    for expected in ["Light", "Dark", "System"] {
+        scheme = scheme.next();
+        for effect in h.send(Intent::AppearanceCycled { scheme }) {
+            if let Effect::Toast(toast) = effect {
+                h.raise(toast);
+            }
+        }
+        let toasts = h.view().toasts;
+        let titles: Vec<&str> = toasts.iter().map(|t| t.title.as_str()).collect();
+        assert_eq!(titles, [format!("Appearance: {expected}")]);
+    }
+}
+
 impl Harness {
     fn new() -> Self {
         let ms = Arc::new(AtomicI64::new(1_000_000));

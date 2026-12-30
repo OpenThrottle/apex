@@ -1,0 +1,302 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://raw.githubusercontent.com/OpenThrottle/apex/main/schemas/theme.schema.json",
+  "title": "OpenThrottle theme",
+  "description": "A theme for OpenThrottle, at most 256 KiB. The full form has `light`, `dark` or both. The short form has `appearance`, `canvas` and `accent`, and OpenThrottle derives the other colours. Other keys are ignored.",
+  "type": "object",
+  "required": [
+    "name"
+  ],
+  "oneOf": [
+    {
+      "title": "Full form",
+      "anyOf": [
+        {
+          "required": [
+            "light"
+          ]
+        },
+        {
+          "required": [
+            "dark"
+          ]
+        }
+      ],
+      "not": {
+        "anyOf": [
+          {
+            "required": [
+              "appearance"
+            ]
+          },
+          {
+            "required": [
+              "canvas"
+            ]
+          },
+          {
+            "required": [
+              "accent"
+            ]
+          },
+          {
+            "required": [
+              "colors"
+            ]
+          },
+          {
+            "required": [
+              "syntax"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "title": "Short form",
+      "required": [
+        "appearance",
+        "canvas",
+        "accent"
+      ],
+      "not": {
+        "anyOf": [
+          {
+            "required": [
+              "light"
+            ]
+          },
+          {
+            "required": [
+              "dark"
+            ]
+          }
+        ]
+      }
+    }
+  ],
+  "properties": {
+    "$schema": {
+      "description": "The address of this schema, so that an editor completes and checks the file. OpenThrottle ignores it.",
+      "type": "string"
+    },
+    "name": {
+      "description": "The theme's name, as the app lists it.",
+      "type": "string",
+      "minLength": 1,
+      "pattern": "\\S"
+    },
+    "light": {
+      "$ref": "#/definitions/side"
+    },
+    "dark": {
+      "$ref": "#/definitions/side"
+    },
+    "appearance": {
+      "description": "Short form: which appearance the theme is for.",
+      "type": "string",
+      "enum": [
+        "light",
+        "dark"
+      ]
+    },
+    "canvas": {
+      "description": "Short form: the page's background.",
+      "type": "string",
+      "pattern": "^#[0-9A-Fa-f]{6}$"
+    },
+    "accent": {
+      "description": "Short form: the colour of links, selected controls and work in progress.",
+      "type": "string",
+      "pattern": "^#[0-9A-Fa-f]{6}$"
+    },
+    "colors": {
+      "$ref": "#/definitions/colors"
+    },
+    "syntax": {
+      "$ref": "#/definitions/syntax"
+    },
+    "css": {
+      "description": "CSS applied to the app's page while the theme is on screen: see docs/themes.md. At most 64 KiB, with no @import, no image-set() and no url() but data: or #id.",
+      "type": "string",
+      "maxLength": 65536
+    },
+    "imageOverlay": {
+      "description": "How much of the background colour covers the theme's background image, in percent. Left out, it is as much as text needs to read on any image. The image is not in this file: it is a JPEG, PNG or WebP file beside it with the same name.",
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 100
+    }
+  },
+  "definitions": {
+    "side": {
+      "description": "The theme's colours in this appearance. A theme with one side can be chosen only for that side.",
+      "type": "object",
+      "required": [
+        "colors"
+      ],
+      "properties": {
+        "colors": {
+          "$ref": "#/definitions/colors"
+        },
+        "syntax": {
+          "$ref": "#/definitions/syntax"
+        }
+      },
+      "allOf": [
+        {
+          "properties": {
+            "colors": {
+              "required": [
+                "surface",
+                "tone-active"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "colors": {
+      "description": "Colours by token name. One left out is derived from the background and the accent.",
+      "type": "object",
+      "properties": {
+        "surface": {
+          "description": "The page's background.",
+          "type": "string",
+          "pattern": "^#[0-9A-Fa-f]{6}$"
+        },
+        "surface-raised": {
+          "description": "The background of cards, menus and bars.",
+          "type": "string",
+          "pattern": "^#[0-9A-Fa-f]{6}$"
+        },
+        "text": {
+          "description": "Text.",
+          "type": "string",
+          "pattern": "^#[0-9A-Fa-f]{6}$"
+        },
+        "text-muted": {
+          "description": "Secondary text.",
+          "type": "string",
+          "pattern": "^#[0-9A-Fa-f]{6}$"
+        },
+        "border": {
+          "description": "Lines between and around things.",
+          "type": "string",
+          "pattern": "^#[0-9A-Fa-f]{6}$"
+        },
+        "log-background": {
+          "description": "The background of logs and command output.",
+          "type": "string",
+          "pattern": "^#[0-9A-Fa-f]{6}$"
+        },
+        "code-background": {
+          "description": "The background of code spans and blocks.",
+          "type": "string",
+          "pattern": "^#[0-9A-Fa-f]{6}$"
+        },
+        "quote-rule": {
+          "description": "The line beside a quote.",
+          "type": "string",
+          "pattern": "^#[0-9A-Fa-f]{6}$"
+        },
+        "input-background": {
+          "description": "The background of a text field.",
+          "type": "string",
+          "pattern": "^#[0-9A-Fa-f]{6}$"
+        },
+        "input-border": {
+          "description": "The border of a text field.",
+          "type": "string",
+          "pattern": "^#[0-9A-Fa-f]{6}$"
+        },
+        "input-border-focus": {
+          "description": "The border of the focused text field.",
+          "type": "string",
+          "pattern": "^#[0-9A-Fa-f]{6}$"
+        },
+        "tone-neutral": {
+          "description": "A status that is neither good nor bad.",
+          "type": "string",
+          "pattern": "^#[0-9A-Fa-f]{6}$"
+        },
+        "tone-active": {
+          "description": "The accent: links, selected controls and work in progress.",
+          "type": "string",
+          "pattern": "^#[0-9A-Fa-f]{6}$"
+        },
+        "tone-success": {
+          "description": "Success, and added lines.",
+          "type": "string",
+          "pattern": "^#[0-9A-Fa-f]{6}$"
+        },
+        "diff-added-alt": {
+          "description": "Added lines in the colourblind diff palette.",
+          "type": "string",
+          "pattern": "^#[0-9A-Fa-f]{6}$"
+        },
+        "diff-removed-alt": {
+          "description": "Removed lines in the colourblind diff palette.",
+          "type": "string",
+          "pattern": "^#[0-9A-Fa-f]{6}$"
+        },
+        "tone-warning": {
+          "description": "A warning.",
+          "type": "string",
+          "pattern": "^#[0-9A-Fa-f]{6}$"
+        },
+        "tone-danger": {
+          "description": "An error, and removed lines.",
+          "type": "string",
+          "pattern": "^#[0-9A-Fa-f]{6}$"
+        },
+        "on-accent": {
+          "description": "Text and icons on the accent.",
+          "type": "string",
+          "pattern": "^#[0-9A-Fa-f]{6}$"
+        },
+        "chart-claude": {
+          "description": "Claude in the usage charts.",
+          "type": "string",
+          "pattern": "^#[0-9A-Fa-f]{6}$"
+        },
+        "chart-codex": {
+          "description": "Codex in the usage charts.",
+          "type": "string",
+          "pattern": "^#[0-9A-Fa-f]{6}$"
+        },
+        "chart-other": {
+          "description": "Any other agent in the usage charts.",
+          "type": "string",
+          "pattern": "^#[0-9A-Fa-f]{6}$"
+        }
+      }
+    },
+    "syntax": {
+      "description": "The colours of highlighted code. One left out keeps the app's own.",
+      "type": "object",
+      "properties": {
+        "comment": {
+          "description": "Comments.",
+          "type": "string",
+          "pattern": "^#[0-9A-Fa-f]{6}$"
+        },
+        "text": {
+          "description": "Text in quotes.",
+          "type": "string",
+          "pattern": "^#[0-9A-Fa-f]{6}$"
+        },
+        "number": {
+          "description": "Numbers.",
+          "type": "string",
+          "pattern": "^#[0-9A-Fa-f]{6}$"
+        },
+        "keyword": {
+          "description": "Keywords.",
+          "type": "string",
+          "pattern": "^#[0-9A-Fa-f]{6}$"
+        }
+      }
+    }
+  }
+}

@@ -4,19 +4,30 @@
 //!
 //! Every frame of the app's web view can reach the page's native message handler, which the
 //! prelude takes away before the content runs. The page itself refuses frames any navigation
-//! ([`PAGE_POLICY`]), so the content cannot leave its document for one without the prelude.
+//! ([`PAGE_POLICY`]), so the content cannot leave its document for one without the prelude, and loads
+//! no style, image or font from the network itself.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use dioxus::prelude::*;
 use ot_app_core::sandbox;
 
-use crate::appearance::AppearancePrefs;
+use crate::appearance::{AppearancePrefs, catalogue, drawn_in};
 use crate::text_scale::TextScale;
 
-/// The app page's own policy: no frame may load or navigate to anything. A `srcdoc` document is
-/// not a load, so the sandboxed frames still render.
-pub(crate) const PAGE_POLICY: &str = "frame-src 'none'; child-src 'none'";
+/// The app page's own policy. No frame may load or navigate to anything: a `srcdoc` document is not
+/// a load, so the sandboxed frames still render.
+///
+/// Styles, images, fonts and media come from the page itself, so a theme's CSS reaches no server even
+/// if [`ot_app_core::themes::check_css`] let something through (plan 01a2c5ba decision 10). The page
+/// has its stylesheets inline or, under `dx serve`, as its own assets (`'self'`, and the scheme by
+/// name for a web view that has no origin for it); attachments, avatars, icons and streamed screens
+/// are `data:` URLs, and a tracker's pictures are fetched by the app
+/// ([`crate::remote_picture::RemotePicture`]). The frames inherit this, so it must allow what theirs
+/// does.
+pub(crate) const PAGE_POLICY: &str = "frame-src 'none'; child-src 'none'; \
+style-src 'self' dioxus: 'unsafe-inline'; img-src 'self' dioxus: data: blob:; \
+font-src 'self' dioxus: data:; media-src 'self' dioxus: data: blob:";
 
 static NEXT_FRAME: AtomicU64 = AtomicU64::new(1);
 
@@ -63,9 +74,14 @@ pub(crate) fn SandboxFrame(
 ) -> Element {
     let id = use_hook(|| format!("ot-sandbox-{}", NEXT_FRAME.fetch_add(1, Ordering::Relaxed)));
     let scale = try_use_context::<Signal<TextScale>>().map_or(1.0, |scale| scale().factor());
-    // The frame's root follows the page's palette, scheme, fonts and accent.
-    let appearance = try_use_context::<Signal<AppearancePrefs>>()
-        .map_or_else(|| AppearancePrefs::default().view(), |prefs| prefs().view());
+    // The frame's root follows the page's themes, scheme, fonts and accent.
+    let appearance = try_use_context::<Signal<AppearancePrefs>>().map_or_else(
+        || AppearancePrefs::default().view(&catalogue()),
+        |prefs| {
+            let (prefs, catalogue) = drawn_in(&prefs.read());
+            prefs.view(&catalogue)
+        },
+    );
     let srcdoc = use_memo(use_reactive!(|(content, scale, appearance)| {
         sandbox::themed_document(&content, scale, &appearance)
     }));
@@ -107,6 +123,48 @@ pub(crate) fn SandboxFrame(
             "referrerpolicy": "no-referrer",
             "srcdoc": "{srcdoc}",
             style: "height: {height}px",
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Each directive's name and sources.
+    fn directives(policy: &str) -> Vec<(&str, Vec<&str>)> {
+        policy
+            .split(';')
+            .filter_map(|directive| {
+                let mut words = directive.split_whitespace();
+                Some((words.next()?, words.collect()))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_page_loads_no_style_image_or_font_from_the_network() {
+        let page = directives(PAGE_POLICY);
+        for name in ["style-src", "img-src", "font-src", "media-src"] {
+            let (_, sources) = page
+                .iter()
+                .find(|(directive, _)| *directive == name)
+                .unwrap_or_else(|| panic!("no {name}"));
+            for source in sources {
+                assert!(
+                    ["'self'", "dioxus:", "data:", "blob:", "'unsafe-inline'"].contains(source),
+                    "{name} {source}"
+                );
+            }
+        }
+        // A frame's document is held to both policies.
+        for (name, sources) in directives(sandbox::CSP) {
+            let Some((_, allowed)) = page.iter().find(|(directive, _)| *directive == name) else {
+                continue;
+            };
+            for source in sources {
+                assert!(allowed.contains(&source), "{name} {source}");
+            }
         }
     }
 }

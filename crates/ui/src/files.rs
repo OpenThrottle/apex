@@ -25,7 +25,7 @@ fn files(input: FilesInput) {
 }
 
 /// The mark of a highlighted run, as the attachment previewer's.
-const fn token_class(class: CodeClass) -> &'static str {
+pub(crate) const fn token_class(class: CodeClass) -> &'static str {
     match class {
         CodeClass::Plain => "",
         CodeClass::Comment => "tok-comment",
@@ -80,11 +80,13 @@ fn DiscardPrompt() -> Element {
                 span { class: "spacer" }
                 button {
                     class: "btn",
+                    "data-slot": "button",
                     onclick: move |_| files(FilesInput::KeepEditing),
                     "Keep editing"
                 }
                 button {
                     class: "btn danger",
+                    "data-slot": "button",
                     onclick: move |_| files(FilesInput::ConfirmDiscard),
                     "Discard"
                 }
@@ -220,6 +222,7 @@ fn FileViewer(file: OpenFileView) -> Element {
                 if file.changed && !file.editing {
                     button {
                         class: "btn toolbar-btn",
+                        "data-slot": "button",
                         "data-tip": "Show this file's diff",
                         onclick: move |_| send(Intent::Changes { input: ChangesInput::OpenFileDiff }),
                         "View changes"
@@ -228,6 +231,7 @@ fn FileViewer(file: OpenFileView) -> Element {
                 if !file.editing {
                     button {
                         class: "btn toolbar-btn file-copy",
+                        "data-slot": "button",
                         "data-tip": "Save a copy of this file",
                         onclick: move |_| files(FilesInput::SaveCopy),
                         "Save a copy"
@@ -236,6 +240,7 @@ fn FileViewer(file: OpenFileView) -> Element {
                 if file.can_edit && !file.editing {
                     button {
                         class: "btn toolbar-btn file-edit",
+                        "data-slot": "button",
                         onclick: move |_| files(FilesInput::StartEdit),
                         "Edit"
                     }
@@ -243,6 +248,7 @@ fn FileViewer(file: OpenFileView) -> Element {
                 if file.editing {
                     button {
                         class: "btn primary file-save",
+                        "data-slot": "button",
                         disabled: !can_save,
                         title: save_reason.clone().unwrap_or_default(),
                         "data-tip": save_reason.clone().unwrap_or_else(|| {
@@ -253,6 +259,7 @@ fn FileViewer(file: OpenFileView) -> Element {
                     }
                     button {
                         class: "btn toolbar-btn file-done",
+                        "data-slot": "button",
                         onclick: move |_| files(FilesInput::StopEdit),
                         "Done"
                     }
@@ -300,12 +307,14 @@ fn SelectionBar(start: u32, end: u32, note: String) -> Element {
             }
             button {
                 class: "btn primary file-comment",
+                "data-slot": "button",
                 disabled: !has_note,
                 onclick: move |_| send(Intent::Changes { input: ChangesInput::SubmitFileComment }),
                 "Comment"
             }
             button {
                 class: "btn toolbar-btn file-quote",
+                "data-slot": "button",
                 "data-tip": "Quote these lines in the message",
                 onclick: move |_| send(Intent::Changes { input: ChangesInput::QuoteFileSelection }),
                 "Quote"
@@ -328,16 +337,19 @@ fn ConflictBar(path: String) -> Element {
             span { class: "file-conflict-text", "{path} changed on disk since you opened it." }
             button {
                 class: "btn primary file-reload",
+                "data-slot": "button",
                 onclick: move |_| files(FilesInput::Reload),
                 "Reload"
             }
             button {
                 class: "btn",
+                "data-slot": "button",
                 onclick: move |_| files(FilesInput::Overwrite),
                 "Overwrite"
             }
             button {
                 class: "btn",
+                "data-slot": "button",
                 onclick: move |_| files(FilesInput::CopyMine),
                 "Copy my edit"
             }
@@ -428,6 +440,7 @@ fn FileBody(file: OpenFileView) -> Element {
                 p { "An image · {size_label}" }
                 button {
                     class: "btn",
+                    "data-slot": "button",
                     onclick: move |_| files(FilesInput::Preview),
                     "Preview"
                 }
@@ -439,6 +452,7 @@ fn FileBody(file: OpenFileView) -> Element {
                 p { class: "caption", "{note}" }
                 button {
                     class: "btn",
+                    "data-slot": "button",
                     onclick: move |_| files(FilesInput::SaveCopy),
                     "Save a copy"
                 }

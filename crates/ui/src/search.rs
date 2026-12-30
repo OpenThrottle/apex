@@ -110,6 +110,7 @@ pub fn SearchScreen(view: SearchView) -> Element {
                                         if let Some(chat_id) = unarchive {
                                             button {
                                                 class: "btn search-unarchive",
+                                                "data-slot": "button",
                                                 onclick: move |_| send(Intent::UnarchiveChat { chat_id: chat_id.clone() }),
                                                 "Unarchive"
                                             }

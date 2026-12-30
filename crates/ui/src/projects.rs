@@ -94,6 +94,7 @@ pub fn ProjectsScreen(view: ProjectsView) -> Element {
                     button {
                         r#type: "button",
                         class: "btn toolbar-btn",
+                        "data-slot": "button",
                         disabled: !view.can_create,
                         "data-tip": if view.can_create { String::new() } else { view.create_disabled_reason.clone().unwrap_or_default() },
                         onclick: |_| {
@@ -108,6 +109,7 @@ pub fn ProjectsScreen(view: ProjectsView) -> Element {
                     button {
                         r#type: "button",
                         class: "btn primary toolbar-btn",
+                        "data-slot": "button",
                         aria_keyshortcuts: "N",
                         disabled: !view.can_create,
                         "data-tip": if view.can_create { String::new() } else { view.create_disabled_reason.clone().unwrap_or_default() },
@@ -341,6 +343,7 @@ pub fn ProjectDetailScreen(view: ProjectDetailView) -> Element {
                             button {
                                 r#type: "button",
                                 class: "btn toolbar-btn",
+                                "data-slot": "button",
                                 aria_pressed: "{view.selection.selecting}",
                                 "data-tip": "Pick several plans to queue at once",
                                 onclick: {
@@ -380,11 +383,13 @@ pub fn ProjectDetailScreen(view: ProjectDetailView) -> Element {
                         span { class: "spacer" }
                         button {
                             class: "btn",
+                            "data-slot": "button",
                             onclick: move |_| page_input(ProjectDetailInput::CancelArchive),
                             "Cancel"
                         }
                         button {
                             class: "btn primary project-archive",
+                            "data-slot": "button",
                             onclick: move |_| page_input(ProjectDetailInput::Archive),
                             "{confirm.confirm_label}"
                         }
@@ -402,11 +407,13 @@ pub fn ProjectDetailScreen(view: ProjectDetailView) -> Element {
                         span { class: "spacer" }
                         button {
                             class: "btn",
+                            "data-slot": "button",
                             onclick: move |_| page_input(ProjectDetailInput::CancelDelete),
                             "Cancel"
                         }
                         button {
                             class: "btn danger",
+                            "data-slot": "button",
                             onclick: move |_| send(Intent::DeleteProject),
                             "{confirm.confirm_label}"
                         }
@@ -530,6 +537,7 @@ fn SetupState(view: ProjectDetailView, setup: ProjectSetupView) -> Element {
                 button {
                     r#type: "button",
                     class: "btn toolbar-btn",
+                    "data-slot": "button",
                     disabled: !missing.can_delete,
                     "data-tip": missing.delete_disabled_reason.clone().unwrap_or_default(),
                     onclick: |_| page_input(ProjectDetailInput::AskDelete),
@@ -614,6 +622,7 @@ fn SetupStep(at: usize, step: ProjectSetupStepView, view: ProjectDetailView) -> 
                                 button {
                                     r#type: "button",
                                     class: "btn primary toolbar-btn",
+                                    "data-slot": "button",
                                     disabled: !step.available || picked.is_none(),
                                     onclick: move |_| {
                                         if let Some(id) = picked.clone() {
@@ -627,6 +636,7 @@ fn SetupStep(at: usize, step: ProjectSetupStepView, view: ProjectDetailView) -> 
                                 button {
                                     r#type: "button",
                                     class: "btn toolbar-btn",
+                                    "data-slot": "button",
                                     disabled: !step.available,
                                     onclick: {
                                         let uses_panel = view.folders.uses_panel;
@@ -637,6 +647,7 @@ fn SetupStep(at: usize, step: ProjectSetupStepView, view: ProjectDetailView) -> 
                                 button {
                                     r#type: "button",
                                     class: "btn toolbar-btn",
+                                    "data-slot": "button",
                                     disabled: !view.folders.can_import,
                                     onclick: {
                                         let uses_panel = view.folders.uses_panel;
@@ -649,6 +660,7 @@ fn SetupStep(at: usize, step: ProjectSetupStepView, view: ProjectDetailView) -> 
                                 button {
                                     r#type: "button",
                                     class: "btn primary toolbar-btn",
+                                    "data-slot": "button",
                                     disabled: !step.available,
                                     onclick: move |_| send(new_plan.clone()),
                                     "{step.action_label}"
@@ -921,6 +933,7 @@ pub fn ProjectEditorScreen(view: ProjectEditorView) -> Element {
                         }
                         button {
                             class: "btn",
+                            "data-slot": "button",
                             onclick: move |_| {
                                 colour_epoch += 1;
                                 send(Intent::ShuffleProjectColor { seed: seed() });
@@ -937,7 +950,7 @@ pub fn ProjectEditorScreen(view: ProjectEditorView) -> Element {
                 div { class: "form-field",
                     span { class: "field-label", "Picture" }
                     div { class: "colour-row",
-                        label { class: if view.can_set_avatar { "btn file" } else { "btn file disabled" },
+                        label { class: if view.can_set_avatar { "btn file" } else { "btn file disabled" }, "data-slot": "button",
                             "Choose image…"
                             input {
                                 r#type: "file",
@@ -965,6 +978,7 @@ pub fn ProjectEditorScreen(view: ProjectEditorView) -> Element {
                         }
                         button {
                             class: "btn",
+                            "data-slot": "button",
                             disabled: !view.can_remove_avatar,
                             onclick: move |_| {
                                 preview.set(None);
@@ -994,7 +1008,7 @@ pub fn ProjectEditorScreen(view: ProjectEditorView) -> Element {
                         reason: view.save_disabled_reason.clone(),
                         onclick: move |()| send(Intent::SaveProject),
                     }
-                    button { class: "btn", disabled: view.saving, onclick: move |_| send(Intent::Back), "Cancel" }
+                    button { class: "btn", "data-slot": "button", disabled: view.saving, onclick: move |_| send(Intent::Back), "Cancel" }
                 }
             }
         }

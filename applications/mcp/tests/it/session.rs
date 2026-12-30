@@ -94,6 +94,7 @@ pub(crate) const EXPECTED_TOOLS: &[&str] = &[
     "get_task",
     "get_task_outcomes",
     "get_tasks_by_plan_id",
+    "get_theme",
     "get_work_sessions",
     "health",
     "import_project_workspace",
@@ -113,10 +114,12 @@ pub(crate) const EXPECTED_TOOLS: &[&str] = &[
     "list_scheduled_jobs",
     "list_tasks_by_category",
     "list_terminals",
+    "list_themes",
     "merge_pull_request",
     "open_pull_request",
     "post_plan_message",
     "promote_plan_context_item",
+    "publish_theme",
     "read_terminal",
     "record_artifact",
     "register_plan_run",
@@ -133,6 +136,7 @@ pub(crate) const EXPECTED_TOOLS: &[&str] = &[
     "send_chat_message",
     "set_issue_assignees",
     "set_issue_labels",
+    "set_theme",
     "settle_plan_run",
     "show_visual",
     "transition_issue",
@@ -226,7 +230,7 @@ pub(crate) async fn connect_unnamed(
     )
 }
 
-fn command(socket: &Path, cwd: &Path) -> Command {
+pub(crate) fn command(socket: &Path, cwd: &Path) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_ot-mcp"));
     command
         .env("OTD_SOCKET", socket)
@@ -2906,13 +2910,18 @@ async fn every_tool() -> anyhow::Result<()> {
     // --- coverage: every tool on the list was called -----------------------------------------
     let called: BTreeSet<&str> = s.called.iter().map(String::as_str).collect();
     // The scheduling tools are exercised in `scheduling.rs`, against their own guardrails, and the
-    // pull request tools in `pull_requests.rs`, against the fake forge.
+    // pull request tools in `pull_requests.rs`, against the fake forge. The theme tools are in
+    // `themes.rs`.
     assert_eq!(
         called,
         EXPECTED_TOOLS
             .iter()
             .copied()
-            .filter(|name| !name.contains("_scheduled_job") && !name.contains("pull_request"))
+            .filter(|name| {
+                !["_scheduled_job", "pull_request", "_theme"]
+                    .iter()
+                    .any(|elsewhere| name.contains(elsewhere))
+            })
             .collect::<BTreeSet<_>>(),
         "every tool was exercised"
     );

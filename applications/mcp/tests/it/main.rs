@@ -12,4 +12,5 @@ mod pull_requests;
 mod scheduling;
 mod session;
 mod task_outcomes;
+mod themes;
 mod toolsets;

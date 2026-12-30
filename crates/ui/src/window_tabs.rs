@@ -502,6 +502,7 @@ pub(crate) fn WindowTabStrip(view: OpenTabsView) -> Element {
                     }
                 }
             }
+            crate::broadcast_mode::BroadcastBadge {}
             // What the page measures to know how many tabs fit (`FIT_LISTENER`).
             div { class: "wtab-probes", aria_hidden: "true",
                 div { class: "wtab-probe-min" }
@@ -800,6 +801,7 @@ pub(crate) fn PaneActions(id: String, #[props(default)] maximized: bool) -> Elem
                 button {
                     r#type: "button",
                     class: "btn pane-restore",
+                    "data-slot": "button",
                     "data-tip": "Show both panes ({crate::shortcuts::tab_key_hint(\"\u{2325}E\")})",
                     onclick: move |_| window_tab(WindowTabInput::ToggleMaximize),
                     "Show Split"
@@ -808,6 +810,7 @@ pub(crate) fn PaneActions(id: String, #[props(default)] maximized: bool) -> Elem
             button {
                 r#type: "button",
                 class: "btn pane-promote",
+                "data-slot": "button",
                 "data-tip": "Show this tab alone",
                 onclick: move |_| window_tab(WindowTabInput::Promote { id: id.clone() }),
                 "Promote"
@@ -815,6 +818,7 @@ pub(crate) fn PaneActions(id: String, #[props(default)] maximized: bool) -> Elem
             button {
                 r#type: "button",
                 class: "btn pane-close",
+                "data-slot": "button",
                 "data-tip": "Close this tab",
                 onclick: move |_| window_tab(WindowTabInput::Close { id: Some(close_id.clone()) }),
                 "Close"

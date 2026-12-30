@@ -16,6 +16,7 @@ use dioxus::prelude::*;
 use ot_app_core::Intent;
 
 use crate::common::{Icon, InspectorFold, Wide, send};
+use crate::panels::use_panel;
 
 const ICON_CLOSE: &str = "M6 6l12 12M18 6L6 18";
 
@@ -59,6 +60,12 @@ pub fn DetailLayout(
     let (mut folded, mut inspector_width) = (fold.folded, fold.width);
     let can_fold = onclose.is_none();
     let column = wide && !(can_fold && folded());
+    // Only the screens with a button for it slide: on the others the column comes with the page.
+    let phase = use_panel(
+        open,
+        if column { "column" } else { "sheet" },
+        column && can_fold,
+    );
     let close = move |()| match onclose {
         Some(handler) => handler.call(()),
         None => send(Intent::SetInspectorOpen { open: false }),
@@ -72,7 +79,7 @@ pub fn DetailLayout(
                 class: "detail-column",
                 onresize: move |event: Event<ResizeData>| {
                     let Ok(size) = event.get_border_box_size() else { return };
-                    let now = folds(size.width, column && open, inspector_width());
+                    let now = folds(size.width, column && phase.drawn(), inspector_width());
                     if can_fold && wide && now != folded() {
                         folded.set(now);
                         send(Intent::SetInspectorFolded { folded: now });
@@ -81,11 +88,15 @@ pub fn DetailLayout(
                 div { class: "detail-main", "data-pan": "", "data-text-menu": "true", {children} }
                 {dock}
             }
-            if open {
+            if phase.drawn() {
                 if column {
                     aside {
                         class: "drawer inspector",
+                        "data-slot": "details",
                         aria_label: "Details",
+                        "data-panel": "right",
+                        "data-panel-state": phase.name(),
+                        "inert": phase.inert(),
                         onresize: move |event: Event<ResizeData>| {
                             if let Ok(size) = event.get_border_box_size()
                                 && size.width > 0.0
@@ -100,7 +111,7 @@ pub fn DetailLayout(
                         class: "drawer-backdrop",
                         onclick: move |_| close(()),
                     }
-                    aside { class: "drawer inspector sheet", role: "dialog", aria_label: "Details",
+                    aside { class: "drawer inspector sheet", "data-slot": "details", role: "dialog", aria_label: "Details",
                         div { class: "drawer-body inspector-body",
                             div { class: "drawer-head",
                                 h2 { class: "h2", "Details" }

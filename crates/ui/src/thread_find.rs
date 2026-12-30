@@ -206,7 +206,13 @@ function (chatId, query, turnId, ordinal, expected, matches) {
     CSS.highlights.set('thread-find', new Highlight(...all));
     CSS.highlights.set('thread-find-current', new Highlight(...current));
   };
-  if (!query) { delete store[chatId]; paint(); return; }
+  if (!query) {
+    const root = document.querySelector('[data-thread-find="' + chatId + '"]');
+    for (const el of root ? root.querySelectorAll('[data-find]') : []) el.removeAttribute('data-find');
+    delete store[chatId];
+    paint();
+    return;
+  }
   const run = (attempt) => {
     const root = document.querySelector('[data-thread-find="' + chatId + '"]');
     if (!root) { return; }
@@ -214,6 +220,17 @@ function (chatId, query, turnId, ordinal, expected, matches) {
     const all = [];
     const current = [];
     let target = null;
+    for (const el of root.querySelectorAll('[data-find]')) el.removeAttribute('data-find');
+    // The TeX of a formula is not seen, so a match in it marks the formula as a whole.
+    const formulasOf = (range) => {
+      const at = range.commonAncestorContainer;
+      const within = (at.nodeType === 1 ? at : at.parentElement);
+      const own = within.closest('.md-math');
+      return own ? [own] : [...within.querySelectorAll('.md-math')].filter((el) => range.intersectsNode(el));
+    };
+    const mark = (range, kind) => {
+      for (const el of formulasOf(range)) if (el.dataset.find !== 'current') el.dataset.find = kind;
+    };
     for (const turn of root.querySelectorAll('[data-turn-id]')) {
       const found = [];
       // The text nodes of one block read as one string, so a match running into inline code
@@ -248,7 +265,8 @@ function (chatId, query, turnId, ordinal, expected, matches) {
       const walker = document.createTreeWalker(turn, NodeFilter.SHOW_TEXT);
       for (let node = walker.nextNode(); node; node = walker.nextNode()) {
         const parent = node.parentElement;
-        if (!parent || parent.closest('script, style, [aria-hidden="true"]')) continue;
+        // A formula is searched by its TeX, as the daemon does, not by the symbols drawn from it.
+        if (!parent || !parent.closest('.md-math-tex') && parent.closest('script, style, math, [aria-hidden="true"]')) continue;
         const block = blockOf(parent);
         if (group.block !== block) { scan(group); group = { block, nodes: [] }; }
         group.nodes.push(node);
@@ -258,6 +276,7 @@ function (chatId, query, turnId, ordinal, expected, matches) {
       const pick = isCurrent ? Math.min(ordinal, found.length - 1) : -1;
       found.forEach((range, i) => {
         if (i === pick) { current.push(range); target = range; } else { all.push(range); }
+        mark(range, i === pick ? 'current' : 'match');
       });
     }
     const entry = store[chatId] || {};

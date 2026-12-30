@@ -174,6 +174,7 @@ pub fn RewindDialog(view: RewindView) -> Element {
                     button {
                         key: "{closing}",
                         class: "btn",
+                        "data-slot": "button",
                         disabled: view.stage == RewindStage::Working,
                         onmounted: move |event| async move {
                             if closing {
@@ -187,6 +188,7 @@ pub fn RewindDialog(view: RewindView) -> Element {
                 if !done {
                     button {
                         class: "btn primary",
+                        "data-slot": "button",
                         disabled: !view.can_confirm || busy,
                         "data-tip": "{confirm_tip}",
                         onclick: move |_| rewind(RewindInput::Confirm),

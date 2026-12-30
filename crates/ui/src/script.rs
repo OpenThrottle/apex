@@ -18,11 +18,97 @@ use std::time::{Duration, Instant};
 use dioxus::prelude::*;
 use ot_app_core::AppView;
 use ot_app_core::driver::Controller;
-use ot_app_core::script::{Edge, Field, Gesture, Next, PageStep, Script};
+use ot_app_core::script::{Edge, Field, Gesture, Next, PageStep, Script, ThemeImageCheck};
 use tokio::sync::{Notify, mpsc, oneshot};
 
 use crate::app_windows::AppWindow;
 use crate::runtime;
+
+/// Counts the slides of the panels (`panels.rs`): `slides` that ended and, of those, the ones `moved`,
+/// drawn at three places or more.
+const PANEL_WATCH: &str = r"
+if (window.otPanelWatch) Object.assign(window.otPanelWatch, { slides: 0, moved: 0 });
+else {
+  const seen = window.otPanelWatch = { slides: 0, moved: 0 };
+  let places = new Set();
+  window.addEventListener('ot-panels-settled', () => {
+    seen.slides += 1;
+    if (places.size >= 3) seen.moved += 1;
+    places = new Set();
+  });
+  const look = () => {
+    for (const el of document.querySelectorAll('[data-panel-state=entering], [data-panel-state=leaving]')) {
+      const at = el.getBoundingClientRect();
+      if (at.width && document.documentElement.hasAttribute('data-panels-moving')) places.add(at.x + ' ' + at.y);
+    }
+    requestAnimationFrame(look);
+  };
+  look();
+}
+";
+
+/// What the page's policy ([`crate::sandbox::PAGE_POLICY`]) must block, as a theme's CSS or anything
+/// else might ask for it, and one image it must not. Nothing answers on that port; the policy speaks
+/// before any request is made.
+const REMOTE_BLOCKED: &str = r#"
+const host = 'http://127.0.0.1:9/';
+const blocked = new Set();
+const hear = (event) => blocked.add(event.effectiveDirective.replace('-elem', '') + ' ' + event.blockedURI);
+document.addEventListener('securitypolicyviolation', hear);
+const box = document.documentElement.appendChild(document.createElement('div'));
+box.innerHTML = `<style>@font-face { font-family: ot-remote; src: url(${host}font.woff2) }</style>
+  <link rel="stylesheet" href="${host}style.css"><img src="${host}image.png">
+  <p style="background: url(${host}background.png); font-family: ot-remote">x</p>`;
+const own = new Image();
+own.src = 'data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==';
+const drawn = await own.decode().then(() => true, () => false);
+const wanted = ['img-src image.png', 'img-src background.png', 'style-src style.css', 'font-src font.woff2']
+  .map((want) => want.replace(' ', ' ' + host));
+const started = performance.now();
+while (wanted.some((want) => !blocked.has(want)) && performance.now() - started < 3000) {
+  await new Promise((resolve) => setTimeout(resolve, 50));
+}
+document.removeEventListener('securitypolicyviolation', hear);
+box.remove();
+const missed = wanted.filter((want) => !blocked.has(want));
+if (missed.length || !drawn) {
+  dioxus.send(drawn ? 'not blocked: ' + missed.join(', ') + '; heard: ' + [...blocked].join(', ') : 'a data: image was not drawn');
+  return;
+}
+"#;
+
+/// Measures `el`: what sticks out of the window, and each control that is not a 44 px target. A control is
+/// hit where a finger would land, so a label or an invisible edge around it counts.
+const FITS_TOUCH: &str = r#"
+const problems = [];
+const name = (n) => (n.getAttribute('aria-label') || n.textContent.trim() || n.id || n.className || n.tagName).slice(0, 40);
+for (const n of [document.scrollingElement, el]) {
+  if (n.scrollWidth > n.clientWidth + 1) problems.push(`${name(n)} scrolls sideways: ${n.scrollWidth} in ${n.clientWidth}`);
+}
+const drawn = (n) => n.getClientRects().length > 0 && getComputedStyle(n).visibility !== 'hidden';
+const clipped = (n) => {
+  for (let p = n.parentElement; p && p !== el; p = p.parentElement) if (getComputedStyle(p).overflowX !== 'visible') return true;
+  return false;
+};
+for (const n of el.querySelectorAll('*')) {
+  if (!drawn(n) || clipped(n)) continue;
+  const b = n.getBoundingClientRect();
+  if (b.left < -1 || b.right > innerWidth + 1) problems.push(`${name(n)} is out of the window: ${Math.round(b.left)} to ${Math.round(b.right)}`);
+}
+for (const n of el.querySelectorAll('button, input, select, textarea, a[href], label.btn, [role=option]')) {
+  if (!drawn(n) || n.disabled) continue;
+  n.scrollIntoView({ block: 'center', behavior: 'instant' });
+  const b = n.getBoundingClientRect();
+  const [x, y] = [b.left + b.width / 2, b.top + b.height / 2];
+  for (const [dx, dy] of [[-21, 0], [21, 0], [0, -21], [0, 21]]) {
+    const hit = document.elementFromPoint(x + dx, y + dy);
+    if (hit && (n.contains(hit) || hit.closest('label')?.contains(n))) continue;
+    problems.push(`${name(n)}, ${b.width.toFixed(1)} by ${b.height.toFixed(1)} at ${b.left.toFixed(1)} ${b.top.toFixed(1)}, is a small target: ${dx} ${dy} from its middle is ${hit ? hit.className || hit.tagName : 'nothing'}`);
+    break;
+  }
+}
+if (problems.length) { dioxus.send(problems.length + ' problems: ' + problems.slice(0, 25).join('; ')); return; }
+"#;
 
 /// The exit status of a failed script.
 const FAILED: i32 = 3;
@@ -390,10 +476,72 @@ fn page_code(step: &PageStep) -> String {
                 Gesture::MaximizeKey => {
                     "document.body.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'e', code: 'KeyE', altKey: true, metaKey: mac, ctrlKey: !mac }));"
                 }
+                // The character Option makes of A, as macOS sends it.
+                Gesture::ThemeKey { appearance } => &format!(
+                    "if (el !== document.body) el.focus();
+                     el.dispatchEvent(new KeyboardEvent('keydown', {{ bubbles: true, cancelable: true, key: {appearance} ? 'Å' : 'å', code: 'KeyA', altKey: true, shiftKey: {appearance}, metaKey: mac, ctrlKey: !mac }}));"
+                ),
+                Gesture::Write { text } => &format!(
+                    "el.focus(); el.value = {}; el.dispatchEvent(new Event('input', {{ bubbles: true }}));",
+                    quote(text)
+                ),
+                Gesture::Change { value } => &format!(
+                    "el.value = {}; el.dispatchEvent(new Event('change', {{ bubbles: true }}));",
+                    quote(value)
+                ),
+                // An empty file named by its path is what the native dialog leaves in the input.
+                Gesture::PickFiles { paths } => &format!(
+                    "const data = new DataTransfer(); \
+                     for (const path of {}) data.items.add(new File([], path)); \
+                     el.files = data.files; el.dispatchEvent(new Event('change', {{ bubbles: true }}));",
+                    serde_json::to_string(paths).unwrap_or_default()
+                ),
                 Gesture::ActionKey { letter } => &format!(
                     "document.body.dispatchEvent(new KeyboardEvent('keydown', {{ bubbles: true, cancelable: true, key: '{letter}', code: 'Key{}', altKey: true, metaKey: mac, ctrlKey: !mac }}));",
                     letter.to_ascii_uppercase()
                 ),
+                Gesture::RemoteBlocked => REMOTE_BLOCKED,
+                Gesture::FitsTouch => FITS_TOUCH,
+                Gesture::InsertText { text } => &format!(
+                    "el.focus(); el.select(); document.execCommand('insertText', false, {});",
+                    serde_json::to_string(text).unwrap_or_else(|_| "''".to_owned())
+                ),
+                Gesture::Holds { text } => &format!(
+                    "if (el.value !== {}) {{ dioxus.send('the field holds ' + el.value); return; }}",
+                    serde_json::to_string(text).unwrap_or_else(|_| "''".to_owned())
+                ),
+                Gesture::Broadcasting { on } => &format!(
+                    "const bars = CSS.highlights.get('broadcast')?.size ?? 0;
+                     const whole = document.querySelectorAll('[data-broadcast-mask]').length;
+                     const root = document.documentElement.hasAttribute('data-broadcast');
+                     if (root !== {on} || (bars + whole > 0) !== {on}) {{
+                       dioxus.send(`broadcast mode {on} wanted; the page has it ${{root}}, ${{bars}} bars, ${{whole}} hidden whole`);
+                       return;
+                     }}"
+                ),
+                Gesture::PanelWatch => PANEL_WATCH,
+                Gesture::PanelSlid { slides } => &format!(
+                    "const seen = window.otPanelWatch;
+                     const still = document.documentElement.hasAttribute('data-panels-moving');
+                     if (still || !seen || seen.slides !== {slides} || seen.moved !== {slides}) {{
+                       dioxus.send('{slides} slides wanted, seen ' + JSON.stringify(seen) + (still ? ', one still moving' : ''));
+                       return;
+                     }}"
+                ),
+                Gesture::ThemeImage { check } => &{
+                    // A new image has a new address.
+                    let fails = match check {
+                        ThemeImageCheck::Shown => {
+                            "!(window.otScriptImage = shown).startsWith('url(\"blob:')"
+                        }
+                        ThemeImageCheck::Same => "!shown || shown !== window.otScriptImage",
+                        ThemeImageCheck::None => "shown",
+                    };
+                    format!(
+                        "const shown = document.documentElement.style.getPropertyValue('--ot-theme-background-image'); \
+                         if ({fails}) {{ dioxus.send('the theme image is `' + shown + '`, before it was `' + window.otScriptImage + '`'); return; }}"
+                    )
+                },
                 Gesture::NewWindowClick => {
                     "el.dispatchEvent(new MouseEvent('click', { ...at, button: 0, shiftKey: true, metaKey: mac, ctrlKey: !mac }));"
                 }

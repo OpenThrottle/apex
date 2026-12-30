@@ -124,6 +124,7 @@ pub fn PlansScreen(view: PlansView, loops: LoopsView) -> Element {
                         }
                         button {
                             class: "btn toolbar-btn",
+                            "data-slot": "button",
                             aria_pressed: "{grouped}",
                             "data-tip": if grouped { "Show one flat list" } else { "Group rows by status" },
                             onclick: move |_| send(Intent::SetPlansGrouped { grouped: !grouped }),
@@ -137,6 +138,7 @@ pub fn PlansScreen(view: PlansView, loops: LoopsView) -> Element {
                         div { class: "plans-sort",
                             button {
                                 class: "btn toolbar-btn",
+                                "data-slot": "button",
                                 aria_haspopup: "menu",
                                 aria_expanded: "{sort_open()}",
                                 onclick: move |_| sort_open.toggle(),
@@ -176,6 +178,7 @@ pub fn PlansScreen(view: PlansView, loops: LoopsView) -> Element {
                         }
                         button {
                             class: "btn toolbar-btn",
+                            "data-slot": "button",
                             aria_pressed: "{selecting}",
                             "data-tip": "Pick several plans to queue at once",
                             onclick: move |_| send(Intent::Loops {
@@ -189,6 +192,7 @@ pub fn PlansScreen(view: PlansView, loops: LoopsView) -> Element {
                         }
                         button {
                             class: "btn toolbar-btn",
+                            "data-slot": "button",
                             "data-tip": "Show the loops and chains",
                             "data-tab": tab_attr(&Intent::OpenTab { tab: Tab::Loops }),
                             onclick: move |_| send(Intent::OpenTab { tab: Tab::Loops }),
@@ -225,6 +229,7 @@ pub fn PlansScreen(view: PlansView, loops: LoopsView) -> Element {
                                 if !view.title.trim().is_empty() {
                                     button {
                                         class: "btn",
+                                        "data-slot": "button",
                                         onclick: move |_| {
                                             text.set(String::new());
                                             send(Intent::SetPlanTitleFilter { title: String::new() });
@@ -235,6 +240,7 @@ pub fn PlansScreen(view: PlansView, loops: LoopsView) -> Element {
                                 if view.project_filter.is_some() || view.no_project_filter {
                                     button {
                                         class: "btn",
+                                        "data-slot": "button",
                                         onclick: move |_| send(Intent::SetPlanProjectFilter { project_id: None }),
                                         "Show all projects"
                                     }
@@ -265,7 +271,7 @@ pub fn PlansScreen(view: PlansView, loops: LoopsView) -> Element {
                         }
                     } else if view.can_load_more {
                         div { class: "list-footer",
-                            button { class: "btn", onclick: move |_| send(Intent::LoadMorePlans),
+                            button { class: "btn", "data-slot": "button", onclick: move |_| send(Intent::LoadMorePlans),
                                 "Load more"
                             }
                         }
@@ -337,6 +343,7 @@ fn ProjectFilter(
         div { class: "plans-project",
             button {
                 class: "btn toolbar-btn",
+                "data-slot": "button",
                 aria_haspopup: "dialog",
                 aria_expanded: "{open()}",
                 aria_label: "Filter by project",
@@ -368,6 +375,7 @@ fn ProjectFilter(
                     footer: rsx! {
                         button {
                             class: "btn",
+                            "data-slot": "button",
                             onclick: move |_| {
                                 open.set(false);
                                 send(Intent::SetPlanNoProjectFilter { no_project: true });
@@ -376,6 +384,7 @@ fn ProjectFilter(
                         }
                         button {
                             class: "btn",
+                            "data-slot": "button",
                             onclick: move |_| {
                                 open.set(false);
                                 send(Intent::OpenTab { tab: Tab::Projects });
@@ -424,6 +433,7 @@ pub fn QueueBar(selection: PlanSelectionView) -> Element {
         div { class: "list-footer queue-bar", role: "toolbar", aria_label: "Queue plans",
             button {
                 class: "btn primary",
+                "data-slot": "button",
                 disabled: !selection.can_queue,
                 "data-tip": selection.queue_blocked.clone().unwrap_or_default(),
                 onclick: move |_| send(Intent::Loops { input: LoopsInput::QueueSelected }),
@@ -431,6 +441,7 @@ pub fn QueueBar(selection: PlanSelectionView) -> Element {
             }
             button {
                 class: "btn",
+                "data-slot": "button",
                 onclick: move |_| send(Intent::Loops { input: LoopsInput::SelectPlans { on: false } }),
                 "Cancel"
             }
