@@ -182,13 +182,13 @@ jobs:
             cache: intel-macos-26
             timeout: 240
     runs-on: ${{ matrix.os }}
-    # arm64, measured 2026-12-26 on macos-26 (build-only runs, plan 01a2a953): 59 min with no build cache
-    # (package 57), 28 min with a full one and no source change (package 26: dx bundle 7, helpers 17).
-    # Then only ot-app, otd, ot and ot-mcp compile. A change low in the workspace adds its dependents;
-    # one in crates/service is estimated at 37 min, not measured. The 120 min limit leaves room for a
-    # cold run that also builds dx (12 min) and for a slow runner: times vary by about 40 %.
+    # arm64 on macos-26, measured 2026-12-26 to 12-31 (plan 01a2a953, docs/release.md "Build timings"):
+    # 59 min with no build cache, 28 min with a full one and no source change (dx bundle 7, helpers 17;
+    # only ot-app, otd, ot and ot-mcp compile), 42 and 59 min for two releases that rebuilt ot-loop,
+    # ot-issues and ot-service too (helpers 26 and 44). 19 releases took 18 to 65 min, median 50. The 120 min
+    # limit leaves room for a cold run that also builds dx (12 min) and for a slow runner.
     # x86_64 compiles about 2.2 times slower: a cold run that also built dx (26 min) was cancelled at
-    # 120 min in its last crate, otd (run 52059451222).
+    # 120 min in its last crate, otd (run 52059451222). Its warm releases took 24 to 129 min, median 65.
     timeout-minutes: ${{ matrix.timeout }}
     permissions:
       contents: read
