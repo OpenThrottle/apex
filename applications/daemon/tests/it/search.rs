@@ -5,16 +5,27 @@
 use std::time::Duration;
 
 use crate::common::{Daemon, Timing, is_code};
+use anyhow::Context as _;
 use ot_client::domain::{
     NewNote, NewPlan, NewTask, NotePatch, Patch, PlanPatch, SearchMode, SearchResults,
     SearchSource, TaskPatch,
 };
-use ot_client::{Client, OtApiClient, codes};
+use ot_client::{Client, ClientError, OtApiClient, codes};
 
 const FAST: Timing = Timing {
     lease_ms: 5_000,
     stub_step_ms: 20,
 };
+
+/// How long the full-text tests poll. Indexing is a background job: a drain that hits a busy
+/// database retries after 5 s, so this allows several retries on a loaded machine.
+const INDEXED: Duration = Duration::from_secs(30);
+
+/// How long the model test waits for the model to load, then how long it polls for the index:
+/// embedding on a loaded CPU is slow. Together they stay under nextest's 5-minute kill, so the
+/// test's own message is what a failure shows.
+const MODEL_LOADED: Duration = Duration::from_secs(90);
+const EMBEDDED: Duration = Duration::from_secs(180);
 
 async fn search(
     client: &Client,
@@ -27,31 +38,62 @@ async fn search(
 }
 
 /// Poll `query` until `done` accepts its hits: indexing runs in a job, a moment after the write.
+/// Gives up after `patience`, saying what the last search answered.
 async fn search_until(
     client: &Client,
     query: &str,
     what: &str,
+    patience: Duration,
     done: impl Fn(&SearchResults) -> bool,
 ) -> anyhow::Result<SearchResults> {
-    // Indexing is a background job: a drain that hits a busy database retries after 5 s, so
-    // allow several retries before calling it a failure on a loaded machine.
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
-    while tokio::time::Instant::now() < deadline {
+    let deadline = tokio::time::Instant::now() + patience;
+    loop {
         let results = search(client, query, None).await?;
         if done(&results) {
             return Ok(results);
         }
+        if tokio::time::Instant::now() >= deadline {
+            let titles: Vec<&str> = results.hits.iter().map(|hit| hit.title.as_str()).collect();
+            anyhow::bail!(
+                "{query:?}: never {what} in {patience:?}; the last search: mode {:?}, reason {:?}, \
+                 model_loading {}, hits {titles:?}",
+                results.mode,
+                results.reason,
+                results.model_loading,
+            );
+        }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    anyhow::bail!("{query:?}: never {what}")
+}
+
+/// Search once the embedding model has loaded, or failed to. The client gives up on a request after
+/// 60 s, which a loaded machine can need: asking again joins the load already under way.
+async fn search_with_model(client: &Client, query: &str) -> anyhow::Result<SearchResults> {
+    let answer = async {
+        loop {
+            match client
+                .search_query(query.to_owned(), None, None, Some(true), None)
+                .await
+            {
+                Err(ClientError::RequestTimeout) => {}
+                answer => return answer,
+            }
+        }
+    };
+    Ok(tokio::time::timeout(MODEL_LOADED, answer)
+        .await
+        .with_context(|| format!("the embedding model did not load in {MODEL_LOADED:?}"))??)
 }
 
 async fn found(client: &Client, query: &str) -> anyhow::Result<SearchResults> {
-    search_until(client, query, "found anything", |r| !r.hits.is_empty()).await
+    search_until(client, query, "found anything", INDEXED, |r| {
+        !r.hits.is_empty()
+    })
+    .await
 }
 
 async fn gone(client: &Client, query: &str) -> anyhow::Result<()> {
-    search_until(client, query, "went away", |r| r.hits.is_empty()).await?;
+    search_until(client, query, "went away", INDEXED, |r| r.hits.is_empty()).await?;
     Ok(())
 }
 
@@ -158,7 +200,10 @@ async fn plans_tasks_and_notes_are_found_and_follow_their_changes() -> anyhow::R
             .task_create(NewTask::new(plan.id, format!("Pelican census {n}")))
             .await?;
     }
-    search_until(&client, "pelican", "found three", |r| r.hits.len() == 3).await?;
+    search_until(&client, "pelican", "found three", INDEXED, |r| {
+        r.hits.len() == 3
+    })
+    .await?;
     let two = client
         .search_query("pelican".to_owned(), Some(2), None, None, None)
         .await?;
@@ -197,7 +242,7 @@ async fn plans_tasks_and_notes_are_found_and_follow_their_changes() -> anyhow::R
             },
         )
         .await?;
-    let renamed = search_until(&client, "narwhal", "found plan and tasks", |r| {
+    let renamed = search_until(&client, "narwhal", "found plan and tasks", INDEXED, |r| {
         r.hits.len() == 5
     })
     .await?;
@@ -260,7 +305,12 @@ async fn with_the_model_search_is_hybrid_and_finds_by_meaning() -> anyhow::Resul
     let dir = tempfile::tempdir()?;
     let otd = Daemon::start_with(
         dir.path(),
-        FAST,
+        // Not FAST: a heartbeat starved while the model embeds would lose a 5 s lease, and the
+        // drain would start again.
+        Timing {
+            lease_ms: 60_000,
+            ..FAST
+        },
         &["--model-dir", &model, "--embedder-idle-ms", "600000"],
     )
     .await?;
@@ -284,7 +334,14 @@ async fn with_the_model_search_is_hybrid_and_finds_by_meaning() -> anyhow::Resul
         .await?;
 
     let query = "how do jobs recover after the daemon crashes?";
-    let results = search_until(&client, query, "found the lease task", |r| {
+    let loaded = search_with_model(&client, query).await?;
+    assert_eq!(
+        loaded.mode,
+        SearchMode::Hybrid,
+        "the model is not in use: {:?}",
+        loaded.reason
+    );
+    let results = search_until(&client, query, "found the lease task", EMBEDDED, |r| {
         r.hits.iter().any(|h| h.task_id == Some(lease.id))
     })
     .await?;
