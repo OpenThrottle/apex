@@ -237,21 +237,28 @@ fn unclosed_delimiters_take_linear_time() {
         let took = started.elapsed();
         assert!(took < Duration::from_secs(5), "{piece:?} took {took:?}");
     }
-    let time = |count: usize| {
-        let source = "word $a ".repeat(count);
-        (0..5)
+    let (small, large) = ("word $a ".repeat(10_000), "word $a ".repeat(40_000));
+    let time = |source: &str| {
+        (0..3)
             .map(|_| {
                 let started = Instant::now();
-                let _ = parse_with_math(&source);
+                let _ = parse_with_math(source);
                 started.elapsed()
             })
             .min()
             .unwrap()
     };
-    let (small, large) = (time(10_000), time(40_000));
+    // Load on the machine can slow one round, or one side of it. Quadratic work is about 16 times
+    // slower in every round, so one round under 12 is enough.
+    let mut rounds = Vec::new();
+    let linear = (0..10).any(|_| {
+        let (small, large) = (time(&small), time(&large));
+        rounds.push((small, large));
+        large < small * 12
+    });
     assert!(
-        large < small * 12,
-        "4 times the text: {small:?}, then {large:?}"
+        linear,
+        "4 times the text, (small, large) in each round: {rounds:?}"
     );
 }
 

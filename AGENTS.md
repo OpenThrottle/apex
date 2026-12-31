@@ -320,6 +320,10 @@ state, so those are left out, as are release, iOS and packaging output (21,000 f
 system CPU instead of 24 to 37 s). Measured on a 10-core Mac (OT plan 01a25cdf), a one-crate
 `cargo xtask validate-task` took 7 min 09 s in a fresh worktree and 4 min 55 s in a seeded one.
 
+A loop moves a finished worktree to reuse it, and cargo does not rebuild a binary with the old folder
+compiled in (`env!("CARGO_MANIFEST_DIR")`). The same script, on every OS, then touches the sources that
+use it, so they build again. After moving a worktree by hand, run it there yourself.
+
 sccache is optional. Switch it on per machine, in `~/.cargo/config.toml`
 (`[build] rustc-wrapper = "/opt/homebrew/bin/sccache"`), which also reaches cargo started by `otd`
 without restarting it; `RUSTC_WRAPPER=sccache` does the same for one shell, and an empty
