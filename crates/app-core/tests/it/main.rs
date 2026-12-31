@@ -23,6 +23,7 @@ mod repository_skills;
 mod scheduling;
 mod settings_environments;
 mod skill_library;
+mod snap_shots;
 mod terminals;
 mod toasts;
 mod usage;

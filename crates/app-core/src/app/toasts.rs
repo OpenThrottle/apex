@@ -275,6 +275,8 @@ impl App {
         match event {
             WindowEvent::ShowToast(toast) => vec![Effect::Toast(toast)],
             WindowEvent::ChatPrefs(prefs) => {
+                self.snap_shots
+                    .adopted(self.composer.snap_shots(), &prefs.snap_shots);
                 self.composer.adopt_prefs(&prefs);
                 if let Some(conversation) = &mut self.conversation {
                     conversation.set_visibility(self.composer.activity_visibility());

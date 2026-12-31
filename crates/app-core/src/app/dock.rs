@@ -41,7 +41,7 @@ impl App {
 
     /// The subject on screen, when the dock is on screen and drives the app's conversation: its
     /// sends go to the plan's chat.
-    fn dock_on_screen(&self) -> Option<ChatSubject> {
+    pub(super) fn dock_on_screen(&self) -> Option<ChatSubject> {
         self.dock_subject_on_screen()
             .filter(|subject| self.conversation_plan == Some(subject.plan_id))
             .filter(|subject| {

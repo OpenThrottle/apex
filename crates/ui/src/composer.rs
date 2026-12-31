@@ -25,7 +25,7 @@ use ot_app_core::{
 };
 
 use crate::attachment::{image_url, pasted_images};
-use crate::common::{Icon, send};
+use crate::common::{Icon, Modal, send};
 use crate::drop_zone::{read_files, use_drop_zone};
 use crate::file_icon::FileIcon;
 use crate::popover_list::SearchPopover;
@@ -50,6 +50,8 @@ const ICON_REMOVE: &str = "M6 6l12 12M18 6L6 18";
 const ICON_ELEMENT: &str = "M5 3l14 7-6 2-2 6z";
 /// A frame's four corners: a page region chip with no crop.
 const ICON_REGION: &str = "M4 8V4h4M16 4h4v4M20 16v4h-4M8 20H4v-4";
+/// A window with its title bar: a captured window with no picture.
+const ICON_WINDOW: &str = "M4 5h16v14H4zM4 9h16M7 7h.01";
 const ICON_COMMENT: &str = "M4 5h16v11H9l-5 4z";
 const ICON_PULL_REQUEST: &str = "M6 3a2 2 0 110 4 2 2 0 010-4zm0 4v10m0 0a2 2 0 110 4 2 2 0 010-4zm12 0a2 2 0 110 4 2 2 0 010-4zm0 0V9a3 3 0 00-3-3h-3m2-3l-3 3 3 3";
 const ICON_SEARCH: &str = "M11 4a7 7 0 100 14 7 7 0 000-14zM20 20l-4-4";
@@ -1937,12 +1939,18 @@ pub(crate) fn AttachmentChip(
 
 /// Whether the composer draws `chip`: a thread's compact row (beside the Changes or Files view)
 /// shows them all, so a comment or quote added from that view is seen; the dock's compact one shows only the pull requests its own `#`
-/// menu and paste add.
+/// menu and paste add, and captured windows, so a picture of the screen is never sent unseen.
 fn shown_in(compact: bool, thread_row: bool, chip: &ContextChipView) -> bool {
-    !compact || thread_row || chip.kind == ContextChipKind::PullRequest
+    !compact
+        || thread_row
+        || matches!(
+            chip.kind,
+            ContextChipKind::PullRequest | ContextChipKind::Window
+        )
 }
 
-/// A context chip: a page element or region, a review comment or a terminal excerpt. Its crop (or
+/// A context chip: a page element or region, a review comment, a terminal excerpt or a captured
+/// window, whose app text opens in a dialog. Its crop (or
 /// the kind's icon when it has none), its label and its comment or detail. Drawn like an image
 /// chip, and removed the same way.
 #[component]
@@ -1950,6 +1958,7 @@ fn ContextChip(chip: ContextChipView) -> Element {
     if chip.kind == ContextChipKind::Quote {
         return rsx! { QuoteChip { chip } };
     }
+    let mut reading = use_signal(|| false);
     // A review comment's own words say more than the line they are about.
     let line = match (&chip.kind, &chip.comment) {
         (ContextChipKind::ReviewComment, Some(comment)) => comment.clone(),
@@ -1972,6 +1981,7 @@ fn ContextChip(chip: ContextChipView) -> Element {
         ContextChipKind::Terminal => ("Terminal excerpt", crate::terminal::ICON_TERMINAL),
         ContextChipKind::Quote => ("Quote", ICON_COMMENT),
         ContextChipKind::PullRequest => ("Pull request", ICON_PULL_REQUEST),
+        ContextChipKind::Window => ("Window", ICON_WINDOW),
     };
     let title = chip.title.clone();
     let id = chip.id.clone();
@@ -2017,12 +2027,73 @@ fn ContextChip(chip: ContextChipView) -> Element {
                     "Work on PR"
                 }
             }
+            if let Some(retry) = chip.retry.clone() {
+                button {
+                    r#type: "button",
+                    class: "attachment-work attachment-retry",
+                    aria_label: "Upload the screenshot of {title} again",
+                    "data-tip": "Upload the screenshot again",
+                    onclick: move |_| send(retry.clone()),
+                    "Retry"
+                }
+            }
+            if let Some(text) = chip.app_text.clone() {
+                button {
+                    r#type: "button",
+                    class: "attachment-work attachment-app-text",
+                    aria_label: "Read the app text of {title}",
+                    aria_haspopup: "dialog",
+                    "data-tip": "Read the app text sent with this window",
+                    onclick: move |_| reading.set(true),
+                    "App text"
+                }
+                if reading() {
+                    AppTextDialog {
+                        title: title.clone(),
+                        app: chip.detail.clone(),
+                        text,
+                        onclose: move |()| {
+                            reading.set(false);
+                            focus_field();
+                        },
+                    }
+                }
+            }
             button {
                 class: "attachment-remove",
                 aria_label: "Remove {kind} {title}",
                 "data-tip": "Remove",
                 onclick: move |_| send(Intent::RemoveChatAttachment { attachment_id: id.clone() }),
                 Icon { d: ICON_REMOVE }
+            }
+        }
+    }
+}
+
+/// The app text a captured window sends, whole and as plain text.
+#[component]
+fn AppTextDialog(title: String, app: String, text: String, onclose: EventHandler<()>) -> Element {
+    rsx! {
+        // Escape closes the dialog and nothing around the composer.
+        div { onkeydown: move |event| event.stop_propagation(),
+            Modal {
+                title: "App text of {title}",
+                wide: true,
+                onclose: move |()| onclose.call(()),
+                footer: rsx! {
+                    span { class: "caption preview-detail", "{app}" }
+                    span { class: "spacer" }
+                    button {
+                        class: "btn primary",
+                        "data-slot": "button",
+                        onclick: move |_| onclose.call(()),
+                        "Close"
+                    }
+                },
+                div { class: "preview-body",
+                    p { class: "caption", "Sent with the message, marked as content from the app rather than your words." }
+                    pre { class: "preview-code app-text", "{text}" }
+                }
             }
         }
     }

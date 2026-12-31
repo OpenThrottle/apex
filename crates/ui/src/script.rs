@@ -481,6 +481,17 @@ fn page_code(step: &PageStep) -> String {
                     "if (el !== document.body) el.focus();
                      el.dispatchEvent(new KeyboardEvent('keydown', {{ bubbles: true, cancelable: true, key: {appearance} ? 'Å' : 'å', code: 'KeyA', altKey: true, shiftKey: {appearance}, metaKey: mac, ctrlKey: !mac }}));"
                 ),
+                Gesture::Chord { text } => &format!(
+                    "const held = {}.split('+');
+                     const key = held.pop();
+                     el.focus();
+                     el.dispatchEvent(new KeyboardEvent('keydown', {{ bubbles: true, cancelable: true,
+                       key: key === 'escape' ? 'Escape' : key,
+                       code: key.length === 1 ? 'Key' + key.toUpperCase() : key[0].toUpperCase() + key.slice(1),
+                       metaKey: held.includes('cmd'), ctrlKey: held.includes('ctrl'),
+                       altKey: held.includes('alt'), shiftKey: held.includes('shift') }}));",
+                    quote(text)
+                ),
                 Gesture::Write { text } => &format!(
                     "el.focus(); el.value = {}; el.dispatchEvent(new Event('input', {{ bubbles: true }}));",
                     quote(text)

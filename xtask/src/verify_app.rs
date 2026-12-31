@@ -140,7 +140,7 @@ const PUBLISHED_THEMES: &[(&str, ThemeChange)] = &[
 ];
 
 /// The `themes-light` and `themes-dark` scenarios: one script, shot in each scheme.
-const THEMES: &str = "tab:settings,sleep:1500,settingspage:2,sleep:1500,theme:nord,sleep:800,shot:both,\
+const THEMES: &str = "tab:settings,sleep:1500,settingspage:appearance,sleep:1500,theme:nord,sleep:800,shot:both,\
      themeside:light:solarized,themeside:dark:dracula,sleep:800,shot:split,\
      tab:chats,sleep:1500,chat:{visualchat},sleep:8000,shot:visual,termtoggle,sleep:3000,shot:terminal";
 
@@ -209,11 +209,11 @@ const SCENARIOS: &[Scenario] = &[
                  newthreadin,sleep:2000,shot:worktree-chosen,usecheckout,sleep:800,shot:checkout,\
                  tab:chats,sleep:1500,chat:Fixture thread,sleep:2000,tab:repositories,sleep:1500,\
                  openrepo:fixture,sleep:2000,newthreadin,sleep:2000,shot:checkout-kept,\
-                 tab:settings,sleep:800,settingspage:12,sleep:1500,worktreescope:1,sleep:1500,\
+                 tab:settings,sleep:800,settingspage:worktrees,sleep:1500,worktreescope:1,sleep:1500,\
                  shot:from-file,defaultthreadmode:checkout,sleep:1500,shot:overridden,\
                  tab:repositories,sleep:1500,openrepo:fixture,sleep:2000,\
                  reveal:#repository-shared-actions,sleep:800,shot:file-overridden,\
-                 tab:settings,sleep:800,settingspage:12,sleep:1500,defaultthreadmode:reset,\
+                 tab:settings,sleep:800,settingspage:worktrees,sleep:1500,defaultthreadmode:reset,\
                  sleep:1500,shot:reset",
     },
     Scenario {
@@ -359,7 +359,7 @@ const SCENARIOS: &[Scenario] = &[
         window: Some("1100x1100"),
         remote: false,
         bundled: false,
-        script: "tab:settings,sleep:1500,settingspage:2,sleep:1500,reveal:[data-row=ap-announcements],sleep:800,shot:status-only,\
+        script: "tab:settings,sleep:1500,settingspage:appearance,sleep:1500,reveal:[data-row=ap-announcements],sleep:800,shot:status-only,\
                  announcements:everything,sleep:800,shot:everything,\
                  tab:chats,sleep:1500,chat:{stepschat},sleep:5000,shot:thread",
     },
@@ -394,8 +394,8 @@ const SCENARIOS: &[Scenario] = &[
         window: Some("1100x1300"),
         remote: false,
         bundled: false,
-        script: "tab:settings,sleep:1500,settingspage:2,sleep:1500,reveal:.theme-broken,sleep:500,shot:cards,\
-                 newwindow,inwindow:2,sleep:2500,tab:settings,sleep:1500,settingspage:2,sleep:1000,\
+        script: "tab:settings,sleep:1500,settingspage:appearance,sleep:1500,reveal:.theme-broken,sleep:500,shot:cards,\
+                 newwindow,inwindow:2,sleep:2500,tab:settings,sleep:1500,settingspage:appearance,sleep:1000,\
                  inwindow:1,sleep:800,themeeditor:create,sleep:800,themefield:name=Late Dusk,\
                  themefield:surface=#FDE9C8,themefield:syntax-keyword=#B0006A,sleep:800,shot:editing-light,\
                  themefield:text-muted=#C0B090,sleep:500,reveal:[data-row=te-text-muted],sleep:500,shot:hard-to-read,\
@@ -424,7 +424,7 @@ const SCENARIOS: &[Scenario] = &[
         script: "remoteblocked,tab:chats,sleep:1500,dropfiles:1,sleep:3000,shot:css-light,\
                  appearancekey,sleep:6000,shot:css-dark,appearancekey,sleep:500,appearancekey,sleep:500,\
                  tab:issues,sleep:2500,issuefilter:1,sleep:3000,shot:people,\
-                 tab:settings,sleep:1500,settingspage:2,sleep:1500,thememenu:ruled,sleep:800,menuitem:1,sleep:1000,\
+                 tab:settings,sleep:1500,settingspage:appearance,sleep:1500,thememenu:ruled,sleep:800,menuitem:1,sleep:1000,\
                  themefield:css=a {}\\n@\\69mport 'x.css';,sleep:500,reveal:#te-css-text,sleep:800,shot:refused,\
                  themefield:css=html { display: none },sleep:1000,shot:hidden-while-editing,\
                  themekey,sleep:1000,shot:picker-while-editing,themepick:escape,sleep:1000,\
@@ -443,7 +443,7 @@ const SCENARIOS: &[Scenario] = &[
         window: Some("1100x900"),
         remote: false,
         bundled: false,
-        script: "tab:settings,sleep:1500,settingspage:2,sleep:1000,themeimage:none,\
+        script: "tab:settings,sleep:1500,settingspage:appearance,sleep:1000,themeimage:none,\
                  thememenu:paper,sleep:800,menuitem:1,sleep:1000,\
                  imagefile:{root}/xtask/fixtures/verify-not-an-image.jpg,sleep:1000,themeimage:none,shot:refused,\
                  imagefile:{root}/xtask/fixtures/verify-background.jpg,sleep:2500,themeimage:shown,shot:chosen,\
@@ -451,7 +451,7 @@ const SCENARIOS: &[Scenario] = &[
                  accent:#B0006A,sleep:800,textlarger,sleep:800,themeimage:same,\
                  tab:chats,sleep:1000,chat:{editschat},sleep:4000,themeimage:same,shot:thread-light,\
                  appearancekey,sleep:6000,themeimage:same,shot:thread-dark,\
-                 tab:settings,sleep:1500,settingspage:2,sleep:1000,thememenu:paper,sleep:800,menuitem:1,sleep:1000,\
+                 tab:settings,sleep:1500,settingspage:appearance,sleep:1000,thememenu:paper,sleep:800,menuitem:1,sleep:1000,\
                  themeimage:shown,imageoverlay:40,sleep:800,themeimage:same,shot:slider-low,\
                  themeimage:remove,sleep:500,themeimage:none,shot:removed,themeeditor:save,sleep:1000,\
                  themeimage:none,tab:chats,sleep:1000,chat:{editschat},sleep:4000,shot:thread-without",
@@ -467,7 +467,7 @@ const SCENARIOS: &[Scenario] = &[
         window: Some("1100x1300"),
         remote: false,
         bundled: false,
-        script: "tab:settings,sleep:1500,settingspage:2,sleep:1500,shot:before,sleep:2500,\
+        script: "tab:settings,sleep:1500,settingspage:appearance,sleep:1500,shot:before,sleep:2500,\
                  reveal:.theme-card:has(.theme-held),sleep:500,shot:published,sleep:2500,shot:default,sleep:2500,shot:edited,\
                  sleep:2500,reveal:.theme-broken,sleep:500,shot:half-written,sleep:2500,\
                  themecss:view,sleep:800,shot:view-css,themecss:allow,sleep:1000,shot:allowed,sleep:2500,\
@@ -484,7 +484,7 @@ const SCENARIOS: &[Scenario] = &[
         window: Some("390x844"),
         remote: false,
         bundled: false,
-        script: "tab:settings,sleep:1500,settingspage:2,sleep:1500,fitstouch:.appearance-page,\
+        script: "tab:settings,sleep:1500,settingspage:appearance,sleep:1500,fitstouch:.appearance-page,\
                  reveal:[data-row=ap-theme],sleep:500,shot:cards,sleep:2500,\
                  reveal:.theme-card:has(.theme-held),sleep:500,fitstouch:.appearance-page,\
                  reveal:.theme-card:has(.theme-held),sleep:500,shot:published,\
@@ -511,7 +511,7 @@ const SCENARIOS: &[Scenario] = &[
         window: Some("1100x1000"),
         remote: false,
         bundled: false,
-        script: "tab:settings,sleep:1500,settingspage:2,sleep:1000,themeimport:open,sleep:800,shot:choose,\
+        script: "tab:settings,sleep:1500,settingspage:appearance,sleep:1000,themeimport:open,sleep:800,shot:choose,\
                  themefiles:{root}/crates/themes/fixtures/not-a-theme.json,sleep:1000,shot:not-a-theme,\
                  themepaste:hello,sleep:300,themeimport:read,sleep:500,shot:pasted-text,\
                  themefiles:{root}/crates/themes/fixtures/harbor-dark-color-theme.json+{root}/crates/themes/fixtures/harbor-light-color-theme.json,\
@@ -584,7 +584,7 @@ const SCENARIOS: &[Scenario] = &[
         remote: false,
         bundled: false,
         script: "tab:chats,sleep:1500,chat:{mathchat},sleep:4000,shot:math-off,\
-                 tab:settings,sleep:1500,settingspage:2,sleep:1500,reveal:[data-row=ap-render-math],rendermath,\
+                 tab:settings,sleep:1500,settingspage:appearance,sleep:1500,reveal:[data-row=ap-render-math],rendermath,\
                  sleep:800,shot:setting,tab:chats,sleep:1500,chat:{mathchat},sleep:2500,shot:math-on,\
                  threadfindkey,sleep:600,threadfindtype:mc^2,sleep:2000,shot:found,threadfindesc,sleep:600,\
                  selectpage,sleep:600,shot:selected",
@@ -600,7 +600,7 @@ const SCENARIOS: &[Scenario] = &[
         remote: false,
         bundled: false,
         script: "tab:chats,sleep:1500,chat:{secretschat},sleep:5000,broadcasting:off,shot:before,\
-                 tab:settings,sleep:1500,settingspage:2,sleep:1500,reveal:[data-row=ap-broadcast],broadcast,\
+                 tab:settings,sleep:1500,settingspage:appearance,sleep:1500,reveal:[data-row=ap-broadcast],broadcast,\
                  sleep:800,shot:setting,tab:chats,sleep:1500,broadcasting:on,shot:threads,\
                  chat:{secretschat},sleep:2500,broadcasting:on,shot:reply,\
                  activityline:1,sleep:800,activitystep:1,sleep:500,activitystep:2,sleep:800,shot:steps,\
@@ -621,7 +621,7 @@ const SCENARIOS: &[Scenario] = &[
         window: Some("1400x900"),
         remote: false,
         bundled: false,
-        script: "sleep:1000,newtab,sleep:800,tab:settings,sleep:1500,settingspage:2,sleep:1000,reveal:[data-row=ap-panels],panelms:400,sleep:500,\
+        script: "sleep:1000,newtab,sleep:800,tab:settings,sleep:1500,settingspage:appearance,sleep:1000,reveal:[data-row=ap-panels],panelms:400,sleep:500,\
                  shot:setting,selecttab:1,sleep:1000,closetab:2,sleep:800,\
                  panelwatch,plandetails,sleep:900,panelslid:1,shot:plan-details-closed,plandetails,sleep:900,panelslid:2,\
                  tab:chats,sleep:1000,chat:Fixture thread,sleep:2000,newterm,sleep:4000,\
@@ -635,7 +635,7 @@ const SCENARIOS: &[Scenario] = &[
                  newtab,sleep:800,tab:usage,sleep:1500,selecttab:1,sleep:1500,panelwatch,\
                  tabmenu:2,sleep:600,menuitem:2,sleep:900,panelslid:1,shot:split,\
                  paneclose,sleep:900,panelslid:2,shot:split-closed,\
-                 selecttab:1,tab:settings,sleep:1500,settingspage:2,sleep:1000,panelms:0,sleep:500,tab:chats,sleep:1000,\
+                 selecttab:1,tab:settings,sleep:1500,settingspage:appearance,sleep:1000,panelms:0,sleep:500,tab:chats,sleep:1000,\
                  chat:Fixture thread,sleep:1500,panelwatch,sidebar:hide,sleep:700,sidebar:show,sleep:700,\
                  termtoggle,sleep:700,termtoggle,sleep:700,chatdrawer,sleep:700,chatdrawer,sleep:700,panelslid:0,shot:at-zero",
     },
@@ -877,13 +877,13 @@ const SCENARIOS: &[Scenario] = &[
         window: None,
         remote: false,
         bundled: false,
-        script: "tab:settings,sleep:800,settingspage:17,sleep:1500,shot:threads-global,scopepicker,sleep:500,scoperow:2,sleep:1500,\
+        script: "tab:settings,sleep:800,settingspage:threads,sleep:1500,shot:threads-global,scopepicker,sleep:500,scoperow:2,sleep:1500,\
                  defaultagent:codex,sleep:1000,defaulteffort:high,sleep:1000,settingsswitch:1,\
                  sleep:1200,shot:threads-project,scopepicker,sleep:500,scoperow:4,sleep:1500,\
                  shot:threads-repository,scopepicker,sleep:500,scoperow:2,sleep:1200,\
                  defaultagent:gone,sleep:1200,shot:threads-missing-agent,tab:repositories,\
                  sleep:1000,openrepo:fixture,sleep:1000,newthreadin,sleep:2000,shot:new-thread-fallback,\
-                 tab:settings,sleep:800,settingspage:17,sleep:1500,defaultagent:codex,sleep:1000,\
+                 tab:settings,sleep:800,settingspage:threads,sleep:1500,defaultagent:codex,sleep:1000,\
                  defaulteffort:high,sleep:1200,tab:repositories,sleep:1000,openrepo:fixture,sleep:1000,\
                  newthreadin,sleep:2000,modelpicker,sleep:800,shot:new-thread-default-agent",
     },
@@ -897,7 +897,7 @@ const SCENARIOS: &[Scenario] = &[
         window: None,
         remote: false,
         bundled: false,
-        script: "tab:settings,sleep:800,settingspage:6,sleep:3500,shot:agents-global,scopepicker,\
+        script: "tab:settings,sleep:800,settingspage:agent-clis,sleep:3500,shot:agents-global,scopepicker,\
                  sleep:500,scoperow:2,sleep:1500,settingsswitch:2,sleep:1500,shot:agents-project,\
                  scopepicker,sleep:500,scoperow:4,sleep:1500,shot:agents-repository,tab:chats,\
                  sleep:1500,chat:Fixture thread,sleep:2500,shot:thread-refused,modelpicker,\
@@ -917,12 +917,12 @@ const SCENARIOS: &[Scenario] = &[
                  projectsettings,sleep:1500,scopepicker,sleep:800,shot:scope-picker,scoperow:2,\
                  sleep:800,settingsswitch:1,sleep:1500,shot:project-worktrees,\
                  permissions,sleep:1200,defaultaccess:supervised,sleep:1200,\
-                 shot:project-permissions,settingspage:13,sleep:1500,settingsswitch:6,\
+                 shot:project-permissions,settingspage:source-control,sleep:1500,settingsswitch:6,\
                  sleep:1200,scopepicker,sleep:500,scoperow:4,sleep:1500,\
                  shot:repository-source-control,permissions,sleep:1500,\
-                 shot:repository-permissions,settingspage:12,sleep:1500,\
-                 shot:repository-worktrees,settingspage:14,sleep:1500,\
-                 shot:repository-issues,settingspage:12,sleep:1000,scopepicker,sleep:500,\
+                 shot:repository-permissions,settingspage:worktrees,sleep:1500,\
+                 shot:repository-worktrees,settingspage:issues,sleep:1500,\
+                 shot:repository-issues,settingspage:worktrees,sleep:1000,scopepicker,sleep:500,\
                  scoperow:2,sleep:1200,scopereset,sleep:1500,shot:project-reset",
     },
     Scenario {
@@ -965,15 +965,15 @@ const SCENARIOS: &[Scenario] = &[
         window: None,
         remote: false,
         bundled: false,
-        script: "tab:settings,sleep:800,settingspage:13,sleep:1500,settingsswitch:6,sleep:1200,\
+        script: "tab:settings,sleep:800,settingspage:source-control,sleep:1500,settingsswitch:6,sleep:1200,\
                  scopepicker,sleep:500,scoperow:2,sleep:1500,settingsswitch:6,sleep:1200,\
                  scopepicker,sleep:500,scoperow:4,sleep:1500,settingsswitch:6,sleep:1200,\
                  layers:sourceControl.draft,sleep:1000,shot:layers-repository,layersoverride:1,\
                  sleep:1500,shot:layers-scope-moved,layers:sourceControl.draft,sleep:1000,\
                  layersreset,sleep:800,shot:layers-reset-confirm,layersreset,sleep:1500,\
-                 shot:layers-reset-done,layersescape,sleep:500,settingspage:12,sleep:1500,\
+                 shot:layers-reset-done,layersescape,sleep:500,settingspage:worktrees,sleep:1500,\
                  settingsswitch:2,sleep:1200,layers:worktrees.deleteWithDeleted,sleep:1000,\
-                 shot:layers-worktree,layersescape,sleep:500,settingspage:17,sleep:1500,\
+                 shot:layers-worktree,layersescape,sleep:500,settingspage:threads,sleep:1500,\
                  layers:chat.defaultAgent,sleep:1000,shot:layers-threads",
     },
     Scenario {
@@ -987,7 +987,7 @@ const SCENARIOS: &[Scenario] = &[
         window: Some("1280x860"),
         remote: false,
         bundled: false,
-        script: "tab:settings,sleep:800,settingspage:12,sleep:1500,\
+        script: "tab:settings,sleep:800,settingspage:worktrees,sleep:1500,\
                  reveal:[data-setting=\"setting-branches\"],sleep:500,shot:generated,\
                  branchprefix:team,sleep:1200,shot:generated-own-prefix,\
                  branchnaming:custom,sleep:1200,shot:custom-empty,\
@@ -1009,7 +1009,7 @@ const SCENARIOS: &[Scenario] = &[
         window: Some("1280x860"),
         remote: false,
         bundled: false,
-        script: "tab:settings,sleep:800,settingspage:12,sleep:1500,worktreesadvanced,sleep:500,\
+        script: "tab:settings,sleep:800,settingspage:worktrees,sleep:1500,worktreesadvanced,sleep:500,\
                  startfromremote:off,sleep:800,sparsepatterns:../patterns,sleep:1200,\
                  reveal:.ws-layers-btn[data-setting-key=\"worktrees.sparsePatternsPath\"],sleep:500,shot:refused,\
                  sparsepatterns:.sparse-checkout,sleep:1200,shot:set,\
@@ -1017,7 +1017,7 @@ const SCENARIOS: &[Scenario] = &[
                  agent:scripted,sleep:800,worktreemenu,sleep:800,targetpick:1,sleep:800,\
                  worktreemenu,sleep:500,send:scripted-reply parser,sleep:9000,\
                  pane:filessplit,sleep:2500,shot:sparse-thread,\
-                 tab:settings,sleep:800,settingspage:12,sleep:1500,sparsepatterns:config/gone,sleep:1200,\
+                 tab:settings,sleep:800,settingspage:worktrees,sleep:1500,sparsepatterns:config/gone,sleep:1200,\
                  tab:repositories,sleep:1000,openrepo:fixture,sleep:1000,newthreadin,sleep:2500,\
                  agent:scripted,sleep:800,worktreemenu,sleep:800,targetpick:1,sleep:800,\
                  worktreemenu,sleep:500,send:scripted-reply parser,sleep:9000,\
@@ -1032,14 +1032,14 @@ const SCENARIOS: &[Scenario] = &[
         window: Some("1280x860"),
         remote: false,
         bundled: false,
-        script: "tab:settings,sleep:800,settingspage:12,sleep:1500,worktreesadvanced,sleep:500,\
+        script: "tab:settings,sleep:800,settingspage:worktrees,sleep:1500,worktreesadvanced,sleep:500,\
                  startfromremote:off,sleep:800,fastclone:on,sleep:1200,\
                  reveal:.ws-layers-btn[data-setting-key=\"worktrees.fastClone\"],sleep:500,shot:on,\
                  tab:repositories,sleep:1000,openrepo:fixture,sleep:1000,newthreadin,sleep:2500,\
                  agent:scripted,sleep:800,worktreemenu,sleep:800,targetpick:1,sleep:800,\
                  worktreemenu,sleep:500,send:scripted-reply parser,sleep:9000,\
                  pane:filessplit,sleep:2500,shot:cloned-thread,\
-                 tab:settings,sleep:800,settingspage:20,sleep:2000,shot:storage",
+                 tab:settings,sleep:800,settingspage:storage,sleep:2000,shot:storage",
     },
     Scenario {
         name: "prepare-worktree",
@@ -1051,7 +1051,7 @@ const SCENARIOS: &[Scenario] = &[
         window: Some("1280x860"),
         remote: false,
         bundled: false,
-        script: "tab:settings,sleep:800,settingspage:12,sleep:1500,worktreesadvanced,sleep:500,\
+        script: "tab:settings,sleep:800,settingspage:worktrees,sleep:1500,worktreesadvanced,sleep:500,\
                  startfromremote:off,sleep:800,preparetyping:on,sleep:1200,\
                  reveal:.ws-layers-btn[data-setting-key=\"worktrees.prepareWhileTyping\"],sleep:500,shot:on,\
                  tab:repositories,sleep:1000,openrepo:fixture,sleep:1000,newthreadin,sleep:2500,\
@@ -1071,7 +1071,7 @@ const SCENARIOS: &[Scenario] = &[
         bundled: false,
         script: "tab:repositories,sleep:1000,openrepo:fixture,sleep:2000,\
                  reveal:[data-section=\"default-branch\"],sleep:500,shot:before,\
-                 tab:settings,sleep:800,settingspage:13,sleep:1500,autopull:on,sleep:3000,\
+                 tab:settings,sleep:800,settingspage:source-control,sleep:1500,autopull:on,sleep:3000,\
                  reveal:.ws-layers-btn[data-setting-key=\"sourceControl.autoPull\"],sleep:500,shot:setting,\
                  tab:repositories,sleep:1000,openrepo:fixture,sleep:2000,\
                  reveal:[data-section=\"default-branch\"],sleep:500,shot:updated,\
@@ -1087,12 +1087,12 @@ const SCENARIOS: &[Scenario] = &[
         window: Some("1280x860"),
         remote: false,
         bundled: false,
-        script: "tab:settings,sleep:800,settingspage:12,sleep:1500,startfromremote:off,sleep:800,\
+        script: "tab:settings,sleep:800,settingspage:worktrees,sleep:1500,startfromremote:off,sleep:800,\
                  inactivedays:2,sleep:1000,\
                  tab:repositories,sleep:1000,openrepo:fixture,sleep:1000,newthreadin,sleep:2500,\
                  agent:scripted,sleep:800,worktreemenu,sleep:800,targetpick:1,sleep:800,\
                  worktreemenu,sleep:500,send:scripted-reply parser,sleep:9000,shot:thread-before,\
-                 tab:settings,sleep:800,settingspage:12,sleep:1500,cleanup:preview,sleep:2500,\
+                 tab:settings,sleep:800,settingspage:worktrees,sleep:1500,cleanup:preview,sleep:2500,\
                  reveal:.ws-preview-summary,sleep:500,shot:preview,\
                  cleanup:now,sleep:3000,reveal:.ws-preview-summary,sleep:500,shot:cleaned,\
                  tab:chats,sleep:1000,chat:scripted-reply,sleep:2500,shot:thread-notice",
@@ -1108,7 +1108,7 @@ const SCENARIOS: &[Scenario] = &[
         window: None,
         remote: false,
         bundled: false,
-        script: "tab:settings,sleep:800,settingspage:13,sleep:4000,envpicker,sleep:600,\
+        script: "tab:settings,sleep:800,settingspage:source-control,sleep:4000,envpicker,sleep:600,\
                  shot:environment-picker,envrow:3,sleep:2000,scopepicker,sleep:600,\
                  shot:studio-repositories,scopepicker,sleep:400,settingsswitch:6,sleep:1500,\
                  reveal:[data-key=\"sourceControl.draft\"],sleep:500,shot:studio-switch,envpicker,sleep:500,envrow:4,sleep:3000,\
@@ -1116,9 +1116,9 @@ const SCENARIOS: &[Scenario] = &[
                  scopepicker,sleep:400,\
                  reveal:[data-key=\"sourceControl.draft\"],sleep:500,shot:all-mixed-switch,\
                  layers:sourceControl.draft,sleep:1200,shot:machines-by-value,applytoall:1,\
-                 sleep:2500,shot:applied-to-all,layersescape,sleep:500,settingspage:17,sleep:2500,\
+                 sleep:2500,shot:applied-to-all,layersescape,sleep:500,settingspage:threads,sleep:2500,\
                  layers:chat.defaultAgent,sleep:1200,\
-                 shot:all-threads,layersescape,sleep:400,settingspage:12,sleep:2500,shot:all-worktrees",
+                 shot:all-threads,layersescape,sleep:400,settingspage:worktrees,sleep:2500,shot:all-worktrees",
     },
     Scenario {
         name: "repository-rules",
@@ -1214,7 +1214,7 @@ const SCENARIOS: &[Scenario] = &[
                  chat:{limitchat},sleep:2500,usagelimit:cancel,sleep:2500,shot:resume-cancelled,\
                  chat:{unknownlimitchat},sleep:3000,shot:limit-unknown,\
                  usagelimit:resumenow,sleep:5000,shot:resumed-now,\
-                 tab:settings,sleep:1500,settingspage:17,sleep:2500,shot:settings-threads,\
+                 tab:settings,sleep:1500,settingspage:threads,sleep:2500,shot:settings-threads,\
                  autoresume,sleep:2000,shot:settings-threads-on,\
                  chat:{unknownlimitchat},sleep:2500,send:scripted-limit 120,sleep:6000,shot:auto-resume",
     },
@@ -1256,14 +1256,14 @@ const SCENARIOS: &[Scenario] = &[
         window: Some("1100x900"),
         remote: false,
         bundled: false,
-        script: "sleep:2000,tab:settings,sleep:1500,settingspage:7,sleep:2500,modelagent:claude,modelrename:opus=Deep thinker,\
+        script: "sleep:2000,tab:settings,sleep:1500,settingspage:models,sleep:2500,modelagent:claude,modelrename:opus=Deep thinker,\
                  sleep:1500,modeladd:claude-opus-9-preview=Opus preview,sleep:2000,modeladd:-danger,sleep:1000,\
                  reveal:#settings-agent-models,sleep:800,shot:settings-added,reveal:#settings-agent-models .actions,sleep:800,shot:settings-refused,modelagent:scripted,\
                  modeladd:my-model=My model,sleep:2000,shot:settings-scripted,tab:chats,sleep:1500,chat:{visualchat},sleep:6000,\
                  choosemodel:my-model,sleep:800,send:scripted-reply hello,sleep:5000,modelpicker,sleep:1000,\
                  shot:thread-picker,tab:plans,sleep:1500,opentab:1,sleep:800,selecttab:2,sleep:2000,planagent:claude,sleep:2000,planmodel:claude-opus-9-preview,\
                  sleep:2000,shot:plan-run,tab:scheduled,sleep:1500,newschedule:new,sleep:2500,schedagent:claude,sleep:1000,\
-                 schedmodel:claude-opus-9-preview,sleep:1500,shot:schedule,tab:settings,sleep:1500,settingspage:7,sleep:1500,\
+                 schedmodel:claude-opus-9-preview,sleep:1500,shot:schedule,tab:settings,sleep:1500,settingspage:models,sleep:1500,\
                  modelagent:scripted,modelreset:my-model,sleep:2000,modelagent:claude,modelreset:opus,sleep:2000,\
                  shot:settings-reset,tab:chats,sleep:1500,chat:{visualchat},sleep:4000,shot:removed-model,\
                  send:scripted-reply again,sleep:5000,shot:still-works",
@@ -1367,7 +1367,7 @@ const SCENARIOS: &[Scenario] = &[
                  schedname:Review new pull requests,schedprompt:Review pull request {{payload.number}} titled {{payload.pull_request.title}} and report,\
                  schedrepo:fixture,sleep:800,schedwebhook:github,sleep:1500,reveal:.wh-preview,sleep:800,shot:editor,schedsave:now,sleep:3500,reveal:#schedule-name,sleep:500,shot:after-save,reveal:.wh-reveal,sleep:800,shot:created,\
                  schedwebhook:done,sleep:2500,shot:detail,schedtab:deliveries,sleep:1500,shot:deliveries,\
-                 tab:settings,sleep:1500,settingspage:16,sleep:2500,shot:settings-relay",
+                 tab:settings,sleep:1500,settingspage:scheduled-runs,sleep:2500,shot:settings-relay",
     },
     Scenario {
         name: "welcome",
@@ -1387,7 +1387,7 @@ const SCENARIOS: &[Scenario] = &[
         window: None,
         remote: false,
         bundled: false,
-        script: "tab:settings,sleep:1500,settingspage:20,sleep:1500,shot:storage,reclaimstorage,sleep:2000,shot:storage-reclaimed",
+        script: "tab:settings,sleep:1500,settingspage:storage,sleep:1500,shot:storage,reclaimstorage,sleep:2000,shot:storage-reclaimed",
     },
     Scenario {
         name: "retention",
@@ -1400,7 +1400,7 @@ const SCENARIOS: &[Scenario] = &[
         remote: false,
         bundled: false,
         script: "tab:chats,sleep:1500,chat:{recordingchat},sleep:3000,shot:thread-before,\
-                 tab:settings,sleep:800,settingspage:20,sleep:2000,shot:storage,\
+                 tab:settings,sleep:800,settingspage:storage,sleep:2000,shot:storage,\
                  keeprecordings:30,sleep:1200,shot:recordings-confirm,keepconfirm,sleep:2500,\
                  keeplogs:2,sleep:1200,shot:logs-confirm,keepconfirm,sleep:2500,shot:kept,\
                  tab:chats,sleep:1000,chat:{recordingchat},sleep:3000,shot:thread-after",
@@ -1413,7 +1413,7 @@ const SCENARIOS: &[Scenario] = &[
         window: None,
         remote: false,
         bundled: false,
-        script: "sleep:4000,shot:notice,tab:settings,sleep:1500,settingspage:20,sleep:2000,shot:storage",
+        script: "sleep:4000,shot:notice,tab:settings,sleep:1500,settingspage:storage,sleep:2000,shot:storage",
     },
     Scenario {
         name: "devices-settings",
@@ -1423,7 +1423,7 @@ const SCENARIOS: &[Scenario] = &[
         window: Some("1100x900"),
         remote: false,
         bundled: false,
-        script: "tab:settings,sleep:1500,settingspage:10,sleep:2500,shot:ready,agentsusedevices,sleep:1500,shot:agents-on,\
+        script: "tab:settings,sleep:1500,settingspage:devices,sleep:2500,shot:ready,agentsusedevices,sleep:1500,shot:agents-on,\
                  daemon:stop,sleep:2000,daemon:start,sleep:6000,checkdevices,sleep:2500,shot:no-android",
     },
     Scenario {
@@ -1434,7 +1434,7 @@ const SCENARIOS: &[Scenario] = &[
         window: Some("1100x1300"),
         remote: false,
         bundled: false,
-        script: "tab:settings,sleep:1500,settingspage:10,sleep:2500,devicesource:me@studio,sleep:400,devicesourcetest,sleep:1500,reveal:[data-setting=setting-add-source],sleep:500,shot:tested,\
+        script: "tab:settings,sleep:1500,settingspage:devices,sleep:2500,devicesource:me@studio,sleep:400,devicesourcetest,sleep:1500,reveal:[data-setting=setting-add-source],sleep:500,shot:tested,\
                  devicesourceadd,sleep:2500,devicesource:attic,sleep:400,devicesourceadd,sleep:3500,\
                  devicesource:locked,sleep:400,devicesourcetest,sleep:1500,checkdevices,sleep:5500,checkdevices,sleep:3000,reveal:[data-setting=setting-other-machines],sleep:500,shot:machines,\
                  tab:chats,sleep:1500,chat:Fixture thread,sleep:1000,pane:devices,sleep:3000,shot:list,\
@@ -1448,7 +1448,7 @@ const SCENARIOS: &[Scenario] = &[
         window: Some("1100x1300"),
         remote: false,
         bundled: false,
-        script: "tab:settings,sleep:1500,settingspage:10,sleep:2500,devicesource:me@studio,sleep:400,devicesourceadd,sleep:3000,\
+        script: "tab:settings,sleep:1500,settingspage:devices,sleep:2500,devicesource:me@studio,sleep:400,devicesourceadd,sleep:3000,\
                  devicesource:nowhere,sleep:400,devicesourceadd,sleep:2500,\
                  checkdeviceversions,sleep:3000,reveal:[data-setting=setting-versions],sleep:500,shot:stale,\
                  updatedevicehelper:1,sleep:3000,shot:updated,reveal:[data-machine=nowhere],sleep:500,shot:other-machines",
@@ -1462,7 +1462,7 @@ const SCENARIOS: &[Scenario] = &[
         remote: false,
         bundled: false,
         script: "tab:chats,sleep:1500,chat:Fixture thread,sleep:2000,hover:[data-switch=devices],sleep:1200,shot:setting-off,\
-                 tab:settings,sleep:1500,settingspage:10,sleep:2500,agentsusedevices,sleep:1500,\
+                 tab:settings,sleep:1500,settingspage:devices,sleep:2500,agentsusedevices,sleep:1500,\
                  tab:chats,sleep:1500,chat:Fixture thread,sleep:2000,threaddevices,sleep:1200,\
                  hover:[data-switch=devices],sleep:1200,shot:on",
     },
@@ -1554,7 +1554,7 @@ const SCENARIOS: &[Scenario] = &[
         window: None,
         remote: false,
         bundled: false,
-        script: "tab:settings,sleep:1500,settingspage:9,sleep:2500,reveal:#browser-pages,\
+        script: "tab:settings,sleep:1500,settingspage:browser,sleep:2500,reveal:#browser-pages,\
                  pagedefault:agenttabs:pane,sleep:1000,shot:setting,\
                  tab:chats,sleep:1500,chat:{devicechat},sleep:9000,shot:docked",
     },
@@ -1566,7 +1566,7 @@ const SCENARIOS: &[Scenario] = &[
         window: None,
         remote: false,
         bundled: false,
-        script: "tab:settings,sleep:1500,settingspage:6,sleep:4000,shot:agents",
+        script: "tab:settings,sleep:1500,settingspage:agent-clis,sleep:4000,shot:agents",
     },
     Scenario {
         name: "updates",
@@ -1576,7 +1576,7 @@ const SCENARIOS: &[Scenario] = &[
         window: None,
         remote: false,
         bundled: false,
-        script: "tab:settings,sleep:1500,settingspage:21,sleep:1500,shot:updates,updatetrack:nightly,sleep:2500,shot:updates-nightly,checkupdates,sleep:2500,shot:updates-checked",
+        script: "tab:settings,sleep:1500,settingspage:updates,sleep:1500,shot:updates,updatetrack:nightly,sleep:2500,shot:updates-nightly,checkupdates,sleep:2500,shot:updates-checked",
     },
     Scenario {
         name: "updates-waiting",
@@ -1586,7 +1586,7 @@ const SCENARIOS: &[Scenario] = &[
         window: None,
         remote: false,
         bundled: false,
-        script: "tab:settings,sleep:1500,settingspage:21,sleep:1500,reveal:[data-row=update-check],sleep:500,shot:updates-waiting",
+        script: "tab:settings,sleep:1500,settingspage:updates,sleep:1500,reveal:[data-row=update-check],sleep:500,shot:updates-waiting",
     },
     Scenario {
         name: "update-everything",
@@ -1596,7 +1596,7 @@ const SCENARIOS: &[Scenario] = &[
         window: Some("1200x1000"),
         remote: false,
         bundled: false,
-        script: "tab:settings,sleep:1500,settingspage:21,sleep:1500,updatetrack:nightly,sleep:5000,reveal:[data-row=update-everything],sleep:500,shot:track-sent,updateeverything,sleep:20000,reveal:[data-row=update-everything],sleep:500,shot:updated-everything,reveal:[data-key=this],sleep:500,shot:this-computer",
+        script: "tab:settings,sleep:1500,settingspage:updates,sleep:1500,updatetrack:nightly,sleep:5000,reveal:[data-row=update-everything],sleep:500,shot:track-sent,updateeverything,sleep:20000,reveal:[data-row=update-everything],sleep:500,shot:updated-everything,reveal:[data-key=this],sleep:500,shot:this-computer",
     },
     Scenario {
         name: "webhook-deliveries",
@@ -1622,7 +1622,7 @@ const SCENARIOS: &[Scenario] = &[
         window: None,
         remote: false,
         bundled: false,
-        script: "tab:settings,sleep:1500,settingspage:7,sleep:1500,reveal:#textgen-commit-instructions,sleep:500,shot:title-style",
+        script: "tab:settings,sleep:1500,settingspage:models,sleep:1500,reveal:#textgen-commit-instructions,sleep:500,shot:title-style",
     },
     Scenario {
         name: "sidebar-resize",
@@ -1772,7 +1772,7 @@ const SCENARIOS: &[Scenario] = &[
         window: None,
         remote: false,
         bundled: false,
-        script: "tab:settings,settingspage:8,sleep:1500,shot:mcp-servers",
+        script: "tab:settings,settingspage:mcp,sleep:1500,shot:mcp-servers",
     },
     Scenario {
         name: "mcp-import-merged",
@@ -2171,7 +2171,7 @@ const SCENARIOS: &[Scenario] = &[
         window: None,
         remote: false,
         bundled: true,
-        script: "tab:settings,sleep:1500,settingspage:9,sleep:2500,shot:default-browser,\
+        script: "tab:settings,sleep:1500,settingspage:browser,sleep:2500,shot:default-browser,\
                  openlinksin:system,sleep:1200,shot:links-in-system-browser,\
                  openlinksin:openthrottle,sleep:1200,\
                  openedlink:{page},sleep:4000,shot:opened-link",
@@ -2250,7 +2250,7 @@ const SCENARIOS: &[Scenario] = &[
         window: None,
         remote: false,
         bundled: true,
-        script: "tab:settings,sleep:1500,settingspage:9,sleep:2500,reveal:#browser-search-title,\
+        script: "tab:settings,sleep:1500,settingspage:browser,sleep:2500,reveal:#browser-search-title,\
                  sleep:800,shot:setting-default,pagedefault:openedlinks:threadPane,sleep:1200,\
                  shot:setting-pane,tab:chats,sleep:1500,chat:Fixture thread,sleep:1500,\
                  openedlink:{page},sleep:4500,shot:opened-in-pane,browsertabmenu:1,sleep:1000,\
@@ -2680,7 +2680,7 @@ const SCENARIOS: &[Scenario] = &[
     },
     Scenario {
         name: "pull-request-merge",
-        about: "a pull request's merge control on the fake forge (plan 01a2a1b0): the Overview tab's Merge section with only the methods the repository allows (the fake's repository has no rebase), the proposed squash message without the agent's Co-authored-by and Generated-with lines but with the human co-author and the Plan-Id and Task-Id footers, the title edited (`prdmergetitle`), another method picked (`prdmerge`), Auto-merge turned on (`prdautomerge:on`), then Settings › Threads' switch for leaving agent credits out (`settingspage:17`) turned off and the message back with the credits",
+        about: "a pull request's merge control on the fake forge (plan 01a2a1b0): the Overview tab's Merge section with only the methods the repository allows (the fake's repository has no rebase), the proposed squash message without the agent's Co-authored-by and Generated-with lines but with the human co-author and the Plan-Id and Task-Id footers, the title edited (`prdmergetitle`), another method picked (`prdmerge`), Auto-merge turned on (`prdautomerge:on`), then Settings › Threads' switch for leaving agent credits out (`settingspage:threads`) turned off and the message back with the credits",
         open_task: false,
         open_plan: false,
         window: Some("1280x1000"),
@@ -2690,7 +2690,7 @@ const SCENARIOS: &[Scenario] = &[
                  prdmergetitle:Fix the launch crash (#1),sleep:600,shot:title-edited,\
                  prdmerge:merge,sleep:600,shot:merge-commit,prdmerge:squash,sleep:600,\
                  prdautomerge:on,sleep:2500,shot:auto-merge-on,\
-                 tab:settings,sleep:1500,settingspage:17,sleep:1500,reveal:[data-row=threads-strip-agent-credits],sleep:500,shot:setting,stripcredits:off,sleep:600,shot:setting-off,\
+                 tab:settings,sleep:1500,settingspage:threads,sleep:1500,reveal:[data-row=threads-strip-agent-credits],sleep:500,shot:setting,stripcredits:off,sleep:600,shot:setting-off,\
                  tab:pullrequests,sleep:2000,propen:1,sleep:2500,shot:credits-kept",
     },
     Scenario {
@@ -2863,6 +2863,51 @@ const SCENARIOS: &[Scenario] = &[
                  pagechip:region,sleep:2500,shot:page-chips",
     },
     Scenario {
+        name: "window-chip",
+        about: "a scripted thread's composer with a captured window, its app text read in full, then stashed, brought back and sent; and one with no title or text",
+        open_task: false,
+        open_plan: false,
+        window: None,
+        remote: false,
+        bundled: false,
+        script: "tab:chats,sleep:1500,chat:{linkchat},sleep:6000,type:Why is the total wrong?,sleep:1000,\
+                 windowchip:cut,windowchip:plain,sleep:2500,shot:window-chips,windowtext,sleep:1500,\
+                 shot:app-text,previewescape,sleep:1000,stashkey,sleep:1500,stashkey,sleep:1500,\
+                 stashpick:1,sleep:2500,shot:from-stash,sendtap,sleep:6000,shot:sent",
+    },
+    Scenario {
+        name: "snap-shot",
+        about: "Take SnapShot with a made-up window: two from the Plans list, which open one new thread, one in the thread on screen, one with the daemon stopped, whose upload fails and is retried, and the commander's row",
+        open_task: false,
+        open_plan: false,
+        window: None,
+        remote: false,
+        bundled: false,
+        script: "tab:plans,sleep:1500,snapshots:on,sleep:500,takesnapshot,takesnapshot,sleep:2500,shot:new-thread,\
+                 tab:chats,sleep:1500,chat:Fixture thread,sleep:2000,takesnapshot,sleep:2000,shot:open-thread,\
+                 daemon:stop,connwait:offline,takesnapshot,sleep:1500,shot:offline,\
+                 daemon:start,connwait:online,sleep:3000,windowretry,sleep:2500,shot:retried,\
+                 palettetype:snapshot,sleep:1000,shot:commander",
+    },
+    Scenario {
+        name: "snap-shot-settings",
+        about: "Settings › SnapShots on a Mac that allows nothing yet: off, Screen Recording missing, ready once it is reset and Accessibility asked for, the recorder with a refused chord, one another app holds, one that works and one cancelled, the app text and feedback switches, and a test capture",
+        open_task: false,
+        open_plan: false,
+        window: Some("1100x1300"),
+        remote: false,
+        bundled: false,
+        script: "tab:settings,sleep:1500,settingspage:snap-shots,sleep:1500,shot:off,\
+                 snapshot:enabled,sleep:1000,shot:needs-permission,\
+                 snapshot:reset-ask,sleep:800,snapshot:ask,sleep:1000,shot:ready,\
+                 snapshot:record,sleep:600,shot:recording,snapshotkeys:cmd+c,sleep:600,shot:refused,\
+                 snapshotkeys:cmd+ctrl+u,sleep:800,shot:in-use,\
+                 snapshot:record,sleep:600,snapshotkeys:alt+cmd+s,sleep:800,shot:recorded,\
+                 snapshot:record,sleep:600,snapshotkeys:escape,sleep:600,shot:cancelled,\
+                 reveal:[data-row=snap-shot-animation],sleep:600,shot:text-and-feedback,\
+                 snapshot:test,sleep:1500,reveal:[data-row=snap-shot-test],sleep:600,shot:tested",
+    },
+    Scenario {
         name: "context-chips",
         about: "a scripted thread's composer with a terminal excerpt added from a selection (Add to chat), a review comment on a diff line and a page element chip; then stashed and brought back",
         open_task: false,
@@ -2928,7 +2973,7 @@ const SCENARIOS: &[Scenario] = &[
         window: None,
         remote: true,
         bundled: false,
-        script: "tab:settings,sleep:2000,settingspage:18,sleep:2500,shot:devices-full,\
+        script: "tab:settings,sleep:2000,settingspage:paired-devices,sleep:2500,shot:devices-full,\
                  pairaccess:1,sleep:600,shot:devices-new-read-only,\
                  pairaccess:2,sleep:600,shot:devices-new-standard",
     },
@@ -2940,7 +2985,7 @@ const SCENARIOS: &[Scenario] = &[
         window: None,
         remote: true,
         bundled: false,
-        script: "{accessrequest}tab:settings,sleep:2000,settingspage:18,sleep:3500,shot:wants-access,\
+        script: "{accessrequest}tab:settings,sleep:2000,settingspage:paired-devices,sleep:3500,shot:wants-access,\
                  approverequest:1,sleep:2500,shot:device-approved",
     },
     Scenario {
@@ -2951,7 +2996,7 @@ const SCENARIOS: &[Scenario] = &[
         window: None,
         remote: true,
         bundled: false,
-        script: "tab:settings,sleep:2000,settingspage:19,sleep:2500,shot:machines-empty,\
+        script: "tab:settings,sleep:2000,settingspage:machines,sleep:2500,shot:machines-empty,\
                  {linkmachine}sleep:3500,shot:machines-linked,\
                  renamemachine:studio=mini,sleep:2500,shot:machines-renamed,\
                  unlinkmachine:mini,sleep:3500,shot:machines-removed",
@@ -2964,7 +3009,7 @@ const SCENARIOS: &[Scenario] = &[
         window: None,
         remote: true,
         bundled: false,
-        script: "tab:settings,sleep:2000,settingspage:19,sleep:2500,shot:ssh-form,\
+        script: "tab:settings,sleep:2000,settingspage:machines,sleep:2500,shot:ssh-form,\
                  testssh:nobody@127.0.0.1:1,sleep:6000,shot:ssh-test-failed",
     },
     Scenario {
@@ -3016,7 +3061,7 @@ const SCENARIOS: &[Scenario] = &[
         window: None,
         remote: true,
         bundled: false,
-        script: "tab:settings,sleep:2000,settingspage:18,sleep:2500,shot:environment-default,\
+        script: "tab:settings,sleep:2000,settingspage:paired-devices,sleep:2500,shot:environment-default,\
                  renameenvironment:Studio Mac,sleep:2500,shot:environment-renamed,\
                  favoriteenvironment,sleep:800,shot:environment-favorite",
     },
@@ -3028,7 +3073,7 @@ const SCENARIOS: &[Scenario] = &[
         window: None,
         remote: true,
         bundled: false,
-        script: "tab:settings,sleep:2000,settingspage:18,sleep:2500,shot:connection-test-idle,\
+        script: "tab:settings,sleep:2000,settingspage:paired-devices,sleep:2500,shot:connection-test-idle,\
                  testconnection,sleep:3000,shot:connection-test-done",
     },
     Scenario {
@@ -3039,7 +3084,7 @@ const SCENARIOS: &[Scenario] = &[
         window: None,
         remote: true,
         bundled: false,
-        script: "tab:settings,sleep:2000,settingspage:18,sleep:2500,shot:source-switch",
+        script: "tab:settings,sleep:2000,settingspage:paired-devices,sleep:2500,shot:source-switch",
     },
     Scenario {
         name: "port-forward",
@@ -3049,7 +3094,7 @@ const SCENARIOS: &[Scenario] = &[
         window: None,
         remote: true,
         bundled: false,
-        script: "tab:settings,sleep:2000,settingspage:18,sleep:2500,shot:ports-empty,\
+        script: "tab:settings,sleep:2000,settingspage:paired-devices,sleep:2500,shot:ports-empty,\
                  forwardport:5173,sleep:2500,shot:ports-forwarded,\
                  forwardstop:1,sleep:1500,shot:ports-stopped",
     },
@@ -3061,7 +3106,7 @@ const SCENARIOS: &[Scenario] = &[
         window: None,
         remote: false,
         bundled: false,
-        script: "tab:settings,sleep:2000,settingspage:18,sleep:2000,shot:phone-access-off,\
+        script: "tab:settings,sleep:2000,settingspage:paired-devices,sleep:2000,shot:phone-access-off,\
                  phoneaccess,sleep:3000,shot:phone-access-on",
     },
     Scenario {
@@ -3072,7 +3117,7 @@ const SCENARIOS: &[Scenario] = &[
         window: None,
         remote: false,
         bundled: false,
-        script: "tab:settings,sleep:2000,settingspage:18,sleep:2000,\
+        script: "tab:settings,sleep:2000,settingspage:paired-devices,sleep:2000,\
                  shot:relay-off,relay,sleep:1500,shot:relay-needs-address",
     },
     Scenario {
@@ -3110,7 +3155,7 @@ const SCENARIOS: &[Scenario] = &[
         window: None,
         remote: false,
         bundled: false,
-        script: "tab:settings,sleep:1500,settingspage:9,sleep:1500,reveal:#browser-pages,sleep:500,\
+        script: "tab:settings,sleep:1500,settingspage:browser,sleep:1500,reveal:#browser-pages,sleep:500,\
                  shot:pages-defaults,\
                  pagedefault:scheme:dark,sleep:800,pagedefault:zoom:125,sleep:800,\
                  pagedefault:search:custom,sleep:800,shot:pages-changed,\
@@ -3126,7 +3171,7 @@ const SCENARIOS: &[Scenario] = &[
         window: None,
         remote: false,
         bundled: false,
-        script: "tab:settings,sleep:1500,settingspage:9,sleep:1500,reveal:#browser-profiles,sleep:500,\
+        script: "tab:settings,sleep:1500,settingspage:browser,sleep:1500,reveal:#browser-profiles,sleep:500,\
                  shot:profiles-one,profileadd:Work,sleep:1500,profileadd:Testing,sleep:1500,\
                  reveal:#browser-profiles,sleep:500,shot:profiles,\
                  tab:chats,sleep:1500,chat:Fixture thread,sleep:1500,shot:composer-profile,\
@@ -3141,7 +3186,7 @@ const SCENARIOS: &[Scenario] = &[
         window: None,
         remote: false,
         bundled: false,
-        script: "tab:settings,sleep:1500,settingspage:9,sleep:1500,reveal:#browser-profiles,sleep:500,\
+        script: "tab:settings,sleep:1500,settingspage:browser,sleep:1500,reveal:#browser-profiles,sleep:500,\
                  importopen:Default,sleep:2000,shot:import-sites,importsearch:sample,sleep:500,\
                  importtick:mail.sample.test,importtick:news.sample.test,sleep:500,shot:import-ticked,\
                  importrun,sleep:15000,shot:import-done,importsource:Safari,sleep:2000,\
@@ -3243,7 +3288,7 @@ const SCENARIOS: &[Scenario] = &[
                  termsend:sleep 6 && \"$BROWSER\" {page}docs\\n,sleep:500,\
                  openedlink:openthrottle://chat/{linkchat},sleep:7500,shot:another-thread,\
                  toastbutton:1,sleep:5000,shot:opened-from-toast,\
-                 tab:settings,sleep:1500,settingspage:3,sleep:1500,\
+                 tab:settings,sleep:1500,settingspage:terminal,sleep:1500,\
                  reveal:[data-row=tm-pages],sleep:500,commandpages:computer,sleep:1000,shot:setting,\
                  commandpages:thread,sleep:1000",
     },
@@ -5129,6 +5174,14 @@ fn drive(
     if scenario.name == "welcome" {
         // Never the user's own PATH folders or agent configuration.
         launch.env("OT_APP_CLI_DIR", sandbox.dir.join("cli-bin"));
+    }
+    if scenario.name == "snap-shot" {
+        // Made-up windows: a real capture would hold whatever is on this Mac's screen.
+        launch.env("OT_APP_SNAP_SHOTS", "sample");
+    }
+    if scenario.name == "snap-shot-settings" {
+        // The same, with permissions still to be given: this Mac's own are never asked for.
+        launch.env("OT_APP_SNAP_SHOTS", "asking");
     }
     if scenario.name == "updates-waiting" {
         // The app's demo: the sandbox's otd has no release to install.

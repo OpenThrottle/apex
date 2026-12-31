@@ -13,8 +13,8 @@
 //! (`model.status`, see [`crate::model_fetch`]) and fill `SettingsView::model`; `search_mode` is still
 //! how the last search was answered.
 //!
-//! Settings is split into 21 pages in 6 groups (OT plans a276701b and 01a253e4), [`SettingsPage`]
-//! and [`SettingsGroup`]: App (General, Appearance, Terminal, Dictation), Agents (Agent CLIs,
+//! Settings is split into 22 pages in 6 groups (OT plans a276701b and 01a253e4), [`SettingsPage`]
+//! and [`SettingsGroup`]: App (General, Appearance, Terminal, Dictation, SnapShots, Import), Agents (Agent CLIs,
 //! Models, MCP & Skills, Browser, Connected agents), Repositories (Worktrees, Source control,
 //! Issues), Automation (Scheduled runs) and Access (Devices). Identifiers from before the
 //! regrouping still resolve, to the page their rows moved to ([`SettingsPage::from_id`]). The page is part of the route; this screen keeps the one on show so that opening or
@@ -80,6 +80,9 @@ pub enum SettingsPage {
     Terminal,
     /// The speech model dictation runs on, its download and how dictation has been used.
     Dictation,
+    /// Capturing a window into the draft: the switch, permissions, shortcut and feedback (plan
+    /// 01a2bf4e). Listed only where an engine can capture.
+    SnapShots,
     /// Past agent sessions as chats: the picker, its progress (plan 01a29eb2).
     Import,
     /// The agent CLIs: versions, login and the billed account, and the folders agents are found
@@ -125,7 +128,7 @@ pub enum SettingsPage {
 /// order they are listed in.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum SettingsGroup {
-    /// This app: General, Appearance, Terminal and Dictation.
+    /// This app: General, Appearance, Terminal, Dictation, SnapShots and Import.
     #[default]
     App,
     /// What agents run with: their CLIs, models, MCP and skills, the browser, devices, and outside
@@ -177,11 +180,12 @@ impl SettingsGroup {
 
 impl SettingsPage {
     /// Every page, in the order they are listed: by group, in each group's order.
-    pub const ALL: [Self; 21] = [
+    pub const ALL: [Self; 22] = [
         Self::General,
         Self::Appearance,
         Self::Terminal,
         Self::Dictation,
+        Self::SnapShots,
         Self::Import,
         Self::AgentClis,
         Self::Models,
@@ -205,9 +209,12 @@ impl SettingsPage {
     #[must_use]
     pub const fn group(self) -> SettingsGroup {
         match self {
-            Self::General | Self::Appearance | Self::Terminal | Self::Dictation | Self::Import => {
-                SettingsGroup::App
-            }
+            Self::General
+            | Self::Appearance
+            | Self::Terminal
+            | Self::Dictation
+            | Self::SnapShots
+            | Self::Import => SettingsGroup::App,
             Self::AgentClis
             | Self::Models
             | Self::Mcp
@@ -232,6 +239,7 @@ impl SettingsPage {
             Self::Appearance => "Appearance",
             Self::Terminal => "Terminal",
             Self::Dictation => "Dictation",
+            Self::SnapShots => "SnapShots",
             Self::Import => "Import",
             Self::AgentClis => "Agent CLIs",
             Self::Models => "Models",
@@ -262,6 +270,9 @@ impl SettingsPage {
             }
             Self::Terminal => "The shell the integrated terminal runs, and how it looks.",
             Self::Dictation => "The speech model dictation runs on, and how much you have used it.",
+            Self::SnapShots => {
+                "Capture the window in front, in any app, into your draft with one shortcut."
+            }
             Self::Import => "Bring past agent sessions in as chats you can search and resume.",
             Self::AgentClis => {
                 "The agent CLIs on this Mac: versions, logins and the account each one bills."
@@ -311,6 +322,7 @@ impl SettingsPage {
             Self::Appearance => "appearance",
             Self::Terminal => "terminal",
             Self::Dictation => "dictation",
+            Self::SnapShots => "snap-shots",
             Self::Import => "import",
             Self::AgentClis => "agent-clis",
             Self::Models => "models",
@@ -372,27 +384,30 @@ impl SettingsPage {
         }
     }
 
-    /// The entries to list, with `selected` marked.
+    /// The entries to list, with `selected` marked. SnapShots is one only where windows can be
+    /// captured (`snap_shots`).
     #[must_use]
-    pub fn entries(selected: Self) -> Vec<SettingsPageEntry> {
+    pub fn entries(selected: Self, snap_shots: bool) -> Vec<SettingsPageEntry> {
         Self::ALL
             .into_iter()
+            .filter(|page| snap_shots || *page != Self::SnapShots)
             .map(|page| page.entry(selected))
             .collect()
     }
 
-    /// The entries under their group headings, with `selected` marked: the Settings sidebar.
+    /// [`Self::entries`] under their group headings: the Settings sidebar.
     #[must_use]
-    pub fn groups(selected: Self) -> Vec<SettingsGroupEntry> {
+    pub fn groups(selected: Self, snap_shots: bool) -> Vec<SettingsGroupEntry> {
+        let entries = Self::entries(selected, snap_shots);
         SettingsGroup::ALL
             .into_iter()
             .map(|group| SettingsGroupEntry {
                 group,
                 label: group.label().to_owned(),
-                pages: group
-                    .pages()
-                    .into_iter()
-                    .map(|page| page.entry(selected))
+                pages: entries
+                    .iter()
+                    .filter(|entry| entry.group == group)
+                    .cloned()
                     .collect(),
             })
             .collect()
@@ -1438,6 +1453,9 @@ pub struct SettingsView {
     /// Dictation: the speech model, its download, and how dictation has been used (see
     /// [`crate::dictation_settings`]).
     pub dictation: DictationSettingsView,
+    /// SnapShots: the switches, the shortcut and the permissions; not `available` with no engine.
+    /// The app fills it in (see [`crate::snap_shot`]).
+    pub snap_shots: crate::snap_shot::SnapShotsView,
     /// The embedding model that hybrid search needs: installed or not, and its download. The
     /// app fills it in (see [`crate::model_fetch`]); the screen model leaves it unknown.
     pub model: ModelDownloadView,
@@ -1605,6 +1623,8 @@ pub struct SettingsScreen {
     path_error: Option<String>,
     /// A dictation engine is configured.
     dictation_available: bool,
+    /// Windows can be captured here, so there is a SnapShots page.
+    snap_shots: bool,
     /// The speech model, as the app's `DictationModel` last reported it.
     dictation_model: DictationModelView,
     /// How dictation has been used, one line, for debugging: sessions, outcomes, words and how
@@ -1707,6 +1727,7 @@ impl SettingsScreen {
             path_error: None,
             path: None,
             dictation_available: false,
+            snap_shots: false,
             dictation_model: DictationModelView::default(),
             dictation_usage: None,
             reveal: None,
@@ -1770,6 +1791,11 @@ impl SettingsScreen {
     /// The notification setting as it is now.
     pub(crate) const fn notify_prefs(&self) -> Option<NotifyPrefs> {
         self.notify
+    }
+
+    /// Whether windows can be captured here.
+    pub(crate) fn set_snap_shots(&mut self, available: bool) {
+        self.snap_shots = available;
     }
 
     /// Whether a dictation engine is configured, and where its speech model stands.
@@ -3338,6 +3364,8 @@ impl SettingsScreen {
             SettingsPage::Terminal => self.terminal.update(terminal_settings::Event::Opened),
             // The speech model's state is the app's (`dictation_model`), checked as it opens.
             SettingsPage::Dictation => Vec::new(),
+            // The app looks at the permissions.
+            SettingsPage::SnapShots => Vec::new(),
             SettingsPage::AgentClis => {
                 let mut effects = vec![Effect::LoadAgents];
                 effects.extend(with_overrides(
@@ -3805,8 +3833,8 @@ impl SettingsScreen {
         let mut view = SettingsView {
             environments: None,
             page: self.page,
-            pages: SettingsPage::entries(self.page),
-            groups: SettingsPage::groups(self.page),
+            pages: SettingsPage::entries(self.page, self.snap_shots),
+            groups: SettingsPage::groups(self.page, self.snap_shots),
             socket_path: self.socket_path.clone(),
             connection_label: connection.0.to_owned(),
             connection_tone: connection.1,
@@ -3962,6 +3990,7 @@ impl SettingsScreen {
                 self.dictation_model.clone(),
                 self.dictation_usage.clone(),
             ),
+            snap_shots: crate::snap_shot::SnapShotsView::default(),
             model: ModelFetch::new().view(self.online),
             reveal: self.reveal.clone(),
             live_markdown: true,
@@ -4602,7 +4631,14 @@ mod tests {
             [
                 (
                     "Application",
-                    vec!["General", "Appearance", "Terminal", "Dictation", "Import"]
+                    vec![
+                        "General",
+                        "Appearance",
+                        "Terminal",
+                        "Dictation",
+                        "SnapShots",
+                        "Import"
+                    ]
                 ),
                 (
                     "Agents",
@@ -4631,6 +4667,20 @@ mod tests {
             .collect();
         assert_eq!(flat, SettingsPage::ALL);
         assert_eq!(SettingsPage::ALL[0], SettingsPage::default());
+    }
+
+    #[test]
+    fn snap_shots_is_listed_only_where_windows_can_be_captured() {
+        let listed = |available| {
+            let mut screen = SettingsScreen::new("/tmp/otd.sock".to_owned(), None);
+            screen.set_snap_shots(available);
+            let view = screen.view(("", Tone::Neutral, None));
+            let grouped: Vec<_> = view.groups.into_iter().flat_map(|g| g.pages).collect();
+            assert_eq!(grouped, view.pages);
+            view.pages.iter().any(|e| e.page == SettingsPage::SnapShots)
+        };
+        assert!(listed(true));
+        assert!(!listed(false));
     }
 
     #[test]
@@ -4782,6 +4832,7 @@ mod tests {
         let fresh = SettingsScreen::new("/tmp/otd.sock".to_owned(), None);
         assert_eq!(view(&fresh).page, SettingsPage::General);
         let mut screen = online();
+        screen.set_snap_shots(true);
         open(&mut screen, SettingsPage::Mcp);
         let view = view(&screen);
         assert_eq!(view.page, SettingsPage::Mcp);

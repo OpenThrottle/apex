@@ -63,6 +63,9 @@ irm https://github.com/OpenThrottle/apex/releases/latest/download/install.ps1 | 
   to plans.
 - **A browser for agents.** A separate browser profile lets an agent read pages you are signed in to,
   for the sites you allow ([docs/browser.md](docs/browser.md)).
+- **SnapShots.** On a Mac, press both Shift keys in any app to put its front window in your draft: the
+  picture, the app's name, the title and, if you allow it, its text
+  ([docs/snapshots.md](docs/snapshots.md)).
 - **Your phone.** Pair an iPhone or iPad with your Mac over your local network or Tailscale. No relay
   and no open router port ([docs/remote-access.md](docs/remote-access.md)). The released iPhone companion
   is coming soon; today you [build the app from source](#iphone-and-ipad).

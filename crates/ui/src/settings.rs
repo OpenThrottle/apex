@@ -1,4 +1,4 @@
-//! Settings, one page at a time (app-core's `SettingsPage`, 21 pages in 6 groups).
+//! Settings, one page at a time (app-core's `SettingsPage`, 22 pages in 6 groups).
 //! Every page is a centred 680px column under its title and one-line description
 //! (`SettingsPageColumn`). A wide window lists the pages under Settings in the sidebar; a narrow
 //! one shows them as a segmented control at the top of the screen.
@@ -138,6 +138,7 @@ fn SettingsPageBody(view: SettingsView, loops: LoopsView) -> Element {
                     TerminalAppearanceSection {}
                 },
                 SettingsPage::Dictation => rsx! { DictationSection { view: view.dictation } },
+                SettingsPage::SnapShots => rsx! { crate::snap_shot_settings::SnapShotsPage { view: view.snap_shots } },
                 SettingsPage::AgentClis => rsx! { AgentsPage { view } },
                 SettingsPage::Models => rsx! {
                     AgentModelsSection { view: view.agent_models }
@@ -204,6 +205,7 @@ fn PagePicker(view: SettingsView) -> Element {
                             key: "{entry.label}",
                             class: if entry.selected { "seg selected" } else { "seg" },
                             role: "tab",
+                            "data-page": page.id(),
                             aria_selected: "{entry.selected}",
                             onclick: move |_| send(Intent::OpenSettingsPage { page }),
                             "{entry.label}"

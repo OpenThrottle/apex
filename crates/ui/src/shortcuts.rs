@@ -413,6 +413,11 @@ pub fn change_appearance() {
     send_once("change-appearance", Intent::CycleAppearance);
 }
 
+/// Captures the window behind OpenThrottle into the draft (File › Take SnapShot).
+pub fn take_snap_shot() {
+    send_once("take-snapshot", Intent::TakeSnapShot);
+}
+
 /// Shows the Welcome page again (Help › Welcome); app-core ignores it where there is none.
 pub fn open_welcome() {
     send_once(

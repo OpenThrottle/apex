@@ -138,6 +138,7 @@ mod saved_tabs;
 mod schedules;
 mod side_chat;
 mod skills_wiring;
+mod snap_shot_wiring;
 mod tab_targets;
 mod thread_links;
 pub(crate) mod toasts;
@@ -818,7 +819,8 @@ pub enum Intent {
     /// On settings › General: **Reset and ask** for otd's Screen Recording permission.
     AskForScreenRecording,
     /// The window came to the front: read otd's permissions again if Settings › General shows them.
-    /// The user may have answered the macOS prompt or used System Settings meanwhile. The shared
+    /// The user may have answered the macOS prompt or used System Settings meanwhile. The app's own
+    /// permissions for SnapShots are read again too, while those are on. The shared
     /// actions on show are read from their file again too.
     CheckPermissions,
     /// On settings: turn notifications about scheduled runs on or off (this device only).
@@ -1501,6 +1503,12 @@ pub enum Intent {
     AttachPageChip {
         chip: PageChipInput,
     },
+    /// A captured window (plan 01a2bf4e): a chip in the draft on screen, or in a new thread's when
+    /// none can take it, with its picture, and its app, title and app text sent as untrusted
+    /// content.
+    AttachWindow {
+        window: crate::snap_shot::Capture,
+    },
     /// Add to chat on a terminal's selection: a chip on the thread's message, its token at the
     /// caret. `text` is the selection as the terminal widget gives it.
     AddTerminalExcerpt {
@@ -1521,6 +1529,10 @@ pub enum Intent {
     },
     /// A quote chip's comment field took the keyboard (`ContextChipView::focus_comment`).
     QuoteCommentFocused {
+        attachment_id: String,
+    },
+    /// Upload a captured window's picture again, after its upload failed (`ContextChipView::retry`).
+    RetryChatAttachment {
         attachment_id: String,
     },
     /// Take an image or page chip (`ComposerAttachmentView::id`, `ContextChipView::id`) out of the
@@ -1675,6 +1687,13 @@ pub enum Intent {
     CheckDictationModel,
     /// Download the speech model (Settings › Dictation).
     InstallDictationModel,
+    /// Settings › SnapShots: a switch, the shortcut or a permission (see [`crate::snap_shot`]).
+    SnapShots {
+        input: crate::snap_shot::SnapShotInput,
+    },
+    /// Take SnapShot: capture the window in front of all but this app's into the draft. Says why
+    /// when SnapShots are off; nothing without an engine.
+    TakeSnapShot,
     /// Open Settings at its Dictation section, on the General page: where the speech model is
     /// downloaded.
     OpenDictationSettings,
@@ -2388,6 +2407,8 @@ pub enum Event {
     DictationModel(dictation_model::ModelEvent),
     /// The driver logged a dictation session: fold it into settings' summary.
     DictationRecorded(DictationRecord),
+    /// What the SnapShots engine reported (see [`crate::snap_shot`]).
+    SnapShot(crate::snap_shot::Event),
     /// The ⌘K palette's timers and lookups.
     Commander(commander::Event),
     /// The embedding model's status and download (see [`crate::model_fetch`]).
@@ -2577,6 +2598,12 @@ pub struct AppConfig {
     /// A dictation engine is configured, so the composer offers the microphone. The driver sets it
     /// from `Options::dictation`.
     pub dictation_available: bool,
+    /// What the SnapShots engine can do; `None` with no engine, which hides the feature. The
+    /// driver sets it from `Options::snap_shots`.
+    pub snap_shots: Option<crate::snap_shot::SnapShotSupport>,
+    /// Where Settings › SnapShots' test capture keeps its picture for the UI to read
+    /// (`Controller::snap_shot_test_picture`).
+    pub snap_shot_test: crate::snap_shot::TestPicture,
     /// The dictation sessions logged so far, read by the driver at startup.
     pub dictation_usage: DictationUsage,
     /// This client runs on the machine the daemon runs on (its Unix socket), so it can pick a
@@ -2630,6 +2657,8 @@ impl Default for AppConfig {
             notifications_log_only: false,
             timezone: schedule_editor::device_timezone(),
             dictation_available: false,
+            snap_shots: None,
+            snap_shot_test: crate::snap_shot::TestPicture::default(),
             dictation_usage: DictationUsage::default(),
             same_host: true,
             welcome: false,
@@ -3112,6 +3141,8 @@ pub struct App {
     dictation_usage: DictationUsage,
     /// The dictation engine's speech model; the composer reads it to know whether it can start.
     dictation_model: DictationModel,
+    /// SnapShots' permissions, and the captures waiting for a draft.
+    snap_shots: crate::snap_shot::SnapShots,
     /// The embedding model: whether it is installed, and its download.
     model: ModelFetch,
     /// Projects and repositories: names, badges and pickers read them from here.
@@ -3362,6 +3393,11 @@ impl App {
         );
         settings.set_link_prefs(config.link_prefs);
         settings.set_environment_prefs(config.daemon_key.clone(), config.environment_prefs.clone());
+        let snap_shots = crate::snap_shot::SnapShots::with_picture(
+            config.snap_shots,
+            config.snap_shot_test.clone(),
+        );
+        settings.set_snap_shots(config.snap_shots.is_some());
         settings.set_dictation(config.dictation_available, dictation_model.view());
         settings.set_dictation_usage(dictation_usage_text(
             config.dictation_available,
@@ -3492,6 +3528,7 @@ impl App {
             settings,
             dictation_usage,
             dictation_model,
+            snap_shots,
             model: ModelFetch::new(),
             catalog,
             repositories: RepositoriesScreen::new(),
@@ -3669,6 +3706,7 @@ impl App {
         let mut effects = self.apply(event);
         self.route_new_thread_sends(&mut effects);
         effects.extend(self.prompt_links_due());
+        effects.extend(self.snap_shots_due());
         let (gone, left) = self.leave_gone_stacks();
         effects.extend(left);
         let (fell_back, left) = self.leave_missing_restored();
@@ -3676,6 +3714,7 @@ impl App {
         effects.extend(self.start_resumed());
         self.resolve_toasts(&mut effects);
         self.dock_after_event();
+        effects.extend(self.snap_shot_page_sync());
         effects.extend(self.previews_sync());
         effects.extend(self.actions_sync());
         effects.extend(self.composer_actions_sync());
@@ -4248,6 +4287,7 @@ impl App {
                     .set_dictation_usage(self.dictation_usage_line());
                 Vec::new()
             }
+            Event::SnapShot(event) => self.snap_shot_event(event),
             Event::Commander(event) => self.commander_event(event),
             Event::ChatSendFinished { token, result } => self.chat_send_finished(token, result),
             Event::PlanChatLoaded { plan_id, outcome } => self.plan_chat_loaded(plan_id, outcome),
@@ -6827,6 +6867,10 @@ impl App {
                 .update(settings::Event::ScreenRecordingAskTapped),
             Intent::CheckPermissions => {
                 let mut effects = self.settings.update(settings::Event::WindowFocused);
+                effects.extend(
+                    self.snap_shots
+                        .check_permissions(self.composer.snap_shots()),
+                );
                 effects.extend(self.shared_actions_reread());
                 // A project's picture may be a file in its repository, which nothing watches.
                 effects.extend(self.load_catalog());
@@ -7613,6 +7657,11 @@ impl App {
             Intent::AttachPageChip { chip } => {
                 self.composer.update(composer::Event::PageChipAdded(chip))
             }
+            Intent::AttachWindow { window } => self.attach_window(window),
+            Intent::RetryChatAttachment { attachment_id } => match attachment_id.parse::<u64>() {
+                Ok(local) => self.composer.retry_window(local),
+                Err(_) => Vec::new(),
+            },
             Intent::RemoveChatAttachment { attachment_id } => match attachment_id.parse::<u64>() {
                 Ok(local) => self
                     .composer
@@ -8014,6 +8063,8 @@ impl App {
             Intent::ToggleDictation => self.composer.update(composer::Event::DictationToggle),
             Intent::DownloadModel => self.model.download(),
             Intent::CancelModelDownload => self.model.cancel(),
+            Intent::SnapShots { input } => self.snap_shot_input(input),
+            Intent::TakeSnapShot => self.snap_shots.take(self.composer.snap_shots()),
             Intent::CheckDictationModel => self.dictation_model.check(),
             Intent::InstallDictationModel => {
                 let effects = self.dictation_model.install();
@@ -8178,6 +8229,7 @@ impl App {
             wide: self.width == WidthClass::Wide,
             welcome: self.welcome.enabled(),
             appearance_commands: self.config.appearance_commands,
+            snap_shot: self.snap_shots.command(self.composer.snap_shots()),
             sidebar_hidden: self.sidebar_hidden,
             visibility: self.composer.activity_visibility(),
             actions: self.action_commands(),
@@ -9024,12 +9076,23 @@ impl App {
                 }
                 effects
             }
-            Some(Route::Settings(page)) => {
+            Some(Route::Settings(mut page)) => {
+                if page == SettingsPage::SnapShots && !self.snap_shots.available() {
+                    // Restored, or asked for by name, where nothing can capture.
+                    page = SettingsPage::General;
+                    self.tab.stack = vec![Route::Settings(page)];
+                }
                 // Opened on its own it starts at the top; `open_dictation_settings` asks again.
                 self.settings.clear_reveal();
                 let mut effects = self.settings.update(settings::Event::Opened { page });
                 if page == SettingsPage::Dictation {
                     effects.extend(self.dictation_model.check());
+                }
+                if page == SettingsPage::SnapShots {
+                    effects.extend(
+                        self.snap_shots
+                            .check_permissions(self.composer.snap_shots()),
+                    );
                 }
                 effects
             }
@@ -10277,6 +10340,7 @@ impl App {
                 view.steer_follow_ups = self.composer.steer_follow_ups();
                 view.threads.auto_open_changes = self.composer.auto_open_changes();
                 view.threads.strip_agent_credits = !self.composer.keep_agent_credits();
+                view.snap_shots = self.snap_shots.view(self.composer.snap_shots());
                 view.model = self.model.view(self.online());
                 (ScreenView::Settings { view }, "Settings".to_owned())
             }

@@ -111,6 +111,7 @@ mod skill_library;
 mod skills_tab;
 #[cfg(test)]
 mod slots;
+mod snap_shot_settings;
 mod source_control;
 mod source_switch;
 mod split_panes;
@@ -168,6 +169,7 @@ pub use ot_app_core::driver;
 use ot_app_core::driver::{Controller, Options, Source, ViewSink};
 pub use ot_app_core::environments::configure as configure_environments;
 pub use ot_app_core::script::Script;
+pub use ot_app_core::snap_shot;
 /// What a launcher does with [`PairingScreen`]'s credentials: keep them, then connect.
 pub use ot_app_core::source::{
     SOURCE_DAEMON, SOURCE_REMOTE, can_use_this_mac, default_source, load_credentials_with,
@@ -184,9 +186,9 @@ pub use ot_app_core::{
     DictationEngine, DictationSink, FileInput, Intent, IssueCredentialInput, IssuePickerKind,
     IssueSettingsInput, IssuesInput, McpImportInput, McpInput, ModelAvailability, ModelSink,
     ProjectDetailInput, ProjectTab, PublishInput, RepositoryDetailInput, RepositorySkillsInput,
-    RepositoryTab, RewindInput, SettingsPage, SkillLibraryInput, SourceError, Tab, TaskTab,
-    ThreadRepositoriesInput, TokenStore, WidthClass, demo_tracker_intents, source_from_env,
-    source_from_env_with,
+    RepositoryTab, RewindInput, SettingsPage, SkillLibraryInput, SnapShotEngine, SourceError, Tab,
+    TaskTab, ThreadRepositoriesInput, TokenStore, WidthClass, demo_tracker_intents,
+    source_from_env, source_from_env_with,
 };
 pub use ot_app_core::{CliTools, CliToolsOutcome};
 pub use ot_app_core::{Notification, Notifier};
@@ -197,9 +199,9 @@ pub use shell::NARROW_MAX_WIDTH;
 pub use shortcuts::{
     change_appearance, change_theme, close_browser_tab, close_focused_terminal, close_window_tab,
     new_browser_tab, new_terminal, new_window_tab, next_window_tab, open_welcome,
-    previous_window_tab, reopen_window_tab, terminal_close_confirm_open, terminal_has_focus,
-    terminal_takes_commander_key, toggle_maximized_pane, toggle_session_details, toggle_sidebar,
-    toggle_terminal,
+    previous_window_tab, reopen_window_tab, take_snap_shot, terminal_close_confirm_open,
+    terminal_has_focus, terminal_takes_commander_key, toggle_maximized_pane,
+    toggle_session_details, toggle_sidebar, toggle_terminal,
 };
 pub use source_switch::{SourceHost, set_source_host};
 pub use table_copy::{CopyPng, ImageClipboard};
@@ -312,6 +314,8 @@ pub struct OptionsSpec {
     pub cache_dir: Option<std::path::PathBuf>,
     /// The platform's dictation engine; none hides the composer's mic.
     pub dictation: Option<Dictation>,
+    /// The platform's window capture; none hides SnapShots.
+    pub snap_shots: Option<SnapShotsHandle>,
     /// The platform's native folder panel (Add folder); none leaves the sheet to report it dismissed.
     pub folder_panel: Option<FolderPanel>,
     /// The platform's native file panel for a `.code-workspace` (Import workspace on a project).
@@ -379,6 +383,24 @@ impl Eq for Dictation {}
 impl std::fmt::Debug for Dictation {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("Dictation")
+    }
+}
+
+/// A SnapShots engine, compared by identity like [`Dictation`].
+#[derive(Clone)]
+pub struct SnapShotsHandle(pub Arc<dyn SnapShotEngine>);
+
+impl PartialEq for SnapShotsHandle {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for SnapShotsHandle {}
+
+impl std::fmt::Debug for SnapShotsHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SnapShotsHandle")
     }
 }
 
@@ -538,6 +560,7 @@ pub fn App(launch: Launch) -> Element {
             Options {
                 cache_dir: launch.options.cache_dir.clone(),
                 dictation: launch.options.dictation.as_ref().map(|d| Arc::clone(&d.0)),
+                snap_shots: launch.options.snap_shots.as_ref().map(|s| Arc::clone(&s.0)),
                 notifier: launch
                     .options
                     .notifier

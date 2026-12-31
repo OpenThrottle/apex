@@ -50,6 +50,7 @@
 //! | dictation into the composer | [`dictation::DictationScreen`], inside the composer, run by a [`DictationEngine`] | [`DictationView`] (`ComposerView::dictation`) |
 //! | the engine's speech model | [`dictation_model::DictationModel`], in the app, shared with the composer and settings | [`DictationModelView`] (`DictationView::model`) |
 //! | Settings › Dictation | built by [`dictation_settings::view`] | [`DictationSettingsView`] (`SettingsView::dictation`) |
+//! | SnapShots (capture a window into a draft) | [`snap_shot::SnapShots`], in the app, run by a [`SnapShotEngine`] | [`SnapShotsView`] (`SettingsView::snap_shots`) |
 //! | the embedding model's download | [`model_fetch::ModelFetch`], in the app | [`ModelDownloadView`] (`SettingsView::model`, and `model_download` on the palette's and Search's keyword-only notice) |
 //! | the ⌘K palette, over any screen | [`commander::CommanderScreen`] | [`CommanderView`] (`AppView::commander`) |
 //!
@@ -219,6 +220,7 @@ pub mod sign_in_import;
 pub mod skill_library;
 pub mod skills_settings;
 pub mod slash_commands;
+pub mod snap_shot;
 pub mod snooze;
 pub mod source;
 pub mod source_control;
@@ -353,7 +355,7 @@ pub use connection::{
 };
 pub use context_chips::{
     ContextChip, ContextChipKind, ContextChipView, PageChipInput, PageContext, PageRect,
-    ReplyQuote, ReviewNote, TerminalExcerpt,
+    ReplyQuote, ReviewNote, TerminalExcerpt, WindowContext,
 };
 pub use continue_on::{ContinueOnInput, ContinueOnView, ContinueTargetView, ContinuedBarView};
 pub use control_tip::{Control, shortcut_text};
@@ -646,6 +648,7 @@ pub use skills_settings::{
     SkillsView, skill_name_problem,
 };
 pub use slash_commands::SlashCommandView;
+pub use snap_shot::{SnapShotEngine, SnapShotInput, SnapShotPrefs, SnapShotSink, SnapShotsView};
 pub use snooze::{
     SnoozeDialogView, SnoozeInput, SnoozePickerView, SnoozePreset, SnoozePresetView, SnoozedBarView,
 };

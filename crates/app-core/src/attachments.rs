@@ -130,7 +130,8 @@ pub(crate) struct DraftAttachment {
     pub byte_size: u64,
     pub upload: Upload,
     /// Set on a context chip: a page element or region (its crop, if any, is this attachment's
-    /// image), a review comment or a terminal excerpt.
+    /// image), a review comment, a terminal excerpt or a captured window (its picture is this
+    /// attachment's image).
     pub context: Option<ContextChip>,
     /// Read back with a saved draft: its image is cached under the attachment's id.
     pub restored: bool,
@@ -219,6 +220,11 @@ impl DraftAttachment {
                         url: pull.url.clone(),
                     })
                 }
+                _ => None,
+            },
+            retry: None,
+            app_text: match context {
+                ContextChip::Window(window) => window.sent_text(),
                 _ => None,
             },
         })

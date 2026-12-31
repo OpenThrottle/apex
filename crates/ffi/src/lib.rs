@@ -69,6 +69,10 @@ use ot_app_core::setting_inspector::{
     SettingMachinesView, SettingOverrideView,
 };
 use ot_app_core::settings_environments::{SettingsEnvironmentOptionView, SettingsEnvironmentsView};
+use ot_app_core::snap_shot::{
+    Capture, SnapShotInput, SnapShotPermission, SnapShotPermissionAction, SnapShotPermissionStatus,
+    SnapShotStatusView, SnapShotSupport, SnapShotTestView, SnapShotsView,
+};
 use ot_app_core::thread_settings::{ThreadOptionView, ThreadSettingsInput, ThreadSettingsView};
 use ot_app_core::{
     AccessChoiceView, AccessRequestView, AccessShieldView, ActionFormView, ActionRunNoteView,
@@ -2760,6 +2764,9 @@ pub enum Intent {
     AttachPageChip {
         chip: PageChipInput,
     },
+    AttachWindow {
+        window: Capture,
+    },
     AddTerminalExcerpt {
         terminal_id: String,
         text: String,
@@ -2773,6 +2780,9 @@ pub enum Intent {
         comment: String,
     },
     QuoteCommentFocused {
+        attachment_id: String,
+    },
+    RetryChatAttachment {
         attachment_id: String,
     },
     RemoveChatAttachment {
@@ -2873,6 +2883,10 @@ pub enum Intent {
     ToggleDictation,
     CheckDictationModel,
     InstallDictationModel,
+    SnapShots {
+        input: SnapShotInput,
+    },
+    TakeSnapShot,
     OpenDictationSettings,
     OpenLocalModelsSettings,
     OpenMcpSettings,
@@ -6605,6 +6619,7 @@ pub enum ContextChipKind {
     Terminal,
     Quote,
     PullRequest,
+    Window,
 }
 
 #[uniffi::remote(Record)]
@@ -6641,6 +6656,8 @@ pub struct ContextChipView {
     pub focus_comment: bool,
     pub open: Option<Intent>,
     pub work: Option<Intent>,
+    pub retry: Option<Intent>,
+    pub app_text: Option<String>,
 }
 
 #[uniffi::remote(Record)]
@@ -11393,6 +11410,7 @@ pub enum SettingsPage {
     Appearance,
     Terminal,
     Dictation,
+    SnapShots,
     Import,
     AgentClis,
     Models,
@@ -11508,6 +11526,7 @@ pub struct SettingsView {
     pub scheduled_worktrees: ScheduledWorktreesView,
     pub mcp: McpSettingsView,
     pub dictation: DictationSettingsView,
+    pub snap_shots: SnapShotsView,
     pub model: ModelDownloadView,
     pub reveal: Option<SettingsReveal>,
     pub live_markdown: bool,
@@ -15453,6 +15472,115 @@ pub struct DictationSettingsView {
     pub action_label: Option<String>,
     pub language: Option<String>,
     pub usage: Option<String>,
+}
+
+/// A captured window: see `ot_app_core::snap_shot::Capture`.
+#[uniffi::remote(Record)]
+pub struct Capture {
+    pub png: Vec<u8>,
+    pub app_name: String,
+    pub window_title: String,
+    pub text: Option<String>,
+    pub text_cut: bool,
+}
+
+/// A setting of SnapShots: see `ot_app_core::snap_shot::SnapShotInput`.
+#[uniffi::remote(Enum)]
+pub enum SnapShotInput {
+    SetEnabled { on: bool },
+    SetIncludeText { on: bool },
+    SetSound { on: bool },
+    SetFlash { on: bool },
+    SetAnimation { on: bool },
+    SetShortcut { shortcut: String },
+    RecordShortcut { on: bool },
+    Recorded { shortcut: String },
+    CheckPermissions,
+    AskPermission { permission: SnapShotPermission },
+    OpenPermissionSettings { permission: SnapShotPermission },
+    TestCapture,
+    ResetScreenRecording,
+}
+
+/// A system permission SnapShots use: see `ot_app_core::snap_shot::SnapShotPermission`.
+#[uniffi::remote(Enum)]
+pub enum SnapShotPermission {
+    ScreenRecording,
+    Accessibility,
+}
+
+/// Where it stands: see `ot_app_core::snap_shot::SnapShotPermissionStatus`.
+#[uniffi::remote(Enum)]
+pub enum SnapShotPermissionStatus {
+    Unknown,
+    Granted,
+    NotGranted,
+    NeedsReopen,
+}
+
+/// What SnapShots can do here: see `ot_app_core::snap_shot::SnapShotSupport`.
+#[uniffi::remote(Record)]
+pub struct SnapShotSupport {
+    pub app_text: bool,
+    pub modifier_pairs: bool,
+}
+
+/// The button of a missing permission: see `ot_app_core::snap_shot::SnapShotPermissionAction`.
+#[uniffi::remote(Enum)]
+pub enum SnapShotPermissionAction {
+    Ask,
+    OpenSettings,
+}
+
+/// Whether SnapShots work: see `ot_app_core::snap_shot::SnapShotStatusView`.
+#[uniffi::remote(Record)]
+pub struct SnapShotStatusView {
+    pub label: String,
+    pub detail: String,
+    pub tone: Tone,
+}
+
+/// What a test capture took: see `ot_app_core::snap_shot::SnapShotTestView`.
+#[uniffi::remote(Record)]
+pub struct SnapShotTestView {
+    pub id: u64,
+    pub app_name: String,
+    pub window_title: String,
+    pub text: Option<String>,
+    pub text_note: Option<String>,
+}
+
+/// SnapShots, ready to draw: see `ot_app_core::snap_shot::SnapShotsView`. Never `available` in the
+/// Swift apps, which give no engine.
+#[uniffi::remote(Record)]
+pub struct SnapShotsView {
+    pub available: bool,
+    pub support: SnapShotSupport,
+    pub status: SnapShotStatusView,
+    pub enabled: bool,
+    pub include_text: bool,
+    pub sound: bool,
+    pub flash: bool,
+    pub animation: bool,
+    pub shortcut: String,
+    pub shortcut_label: String,
+    pub can_reset_shortcut: bool,
+    pub shortcut_warning: Option<String>,
+    pub shortcut_error: Option<String>,
+    pub recording: bool,
+    pub recorder_note: Option<String>,
+    pub screen_recording: SnapShotPermissionStatus,
+    pub accessibility: SnapShotPermissionStatus,
+    pub screen_recording_note: Option<String>,
+    pub accessibility_note: Option<String>,
+    pub screen_recording_action: Option<SnapShotPermissionAction>,
+    pub accessibility_action: Option<SnapShotPermissionAction>,
+    pub reset_warning: Option<String>,
+    pub reset_error: Option<String>,
+    pub testing: bool,
+    pub test_disabled_reason: Option<String>,
+    pub test_error: Option<String>,
+    pub tested: Option<SnapShotTestView>,
 }
 
 /// What an engine says about its speech model.

@@ -177,7 +177,7 @@ fn position_of(window: &DesktopService) -> Option<dioxus::desktop::LogicalPositi
 }
 
 /// Where `window` is and its size, in points.
-fn frame_of(window: &DesktopService) -> Option<SavedFrame> {
+pub(crate) fn frame_of(window: &DesktopService) -> Option<SavedFrame> {
     let scale = window.scale_factor();
     let at = position_of(window)?;
     let size = window.inner_size().to_logical::<f64>(scale);
@@ -337,7 +337,7 @@ fn last_used() -> Option<u64> {
     WINDOWS.with(|windows| windows.borrow().last().map(|e| e.key))
 }
 
-fn window_of(key: u64) -> Option<std::rc::Rc<DesktopService>> {
+pub(crate) fn window_of(key: u64) -> Option<std::rc::Rc<DesktopService>> {
     WINDOWS.with(|windows| {
         windows
             .borrow()
@@ -377,18 +377,22 @@ pub(crate) fn show(key: u64) {
     }
 }
 
-/// "Open OpenThrottle": focus the window used last that is still open, or bring back the hidden
-/// primary when none is. Never makes another window.
-pub(crate) fn show_last_used() {
-    let open = WINDOWS.with(|windows| {
+/// The window used last that is still open: the one a capture goes to.
+pub(crate) fn last_open() -> Option<u64> {
+    WINDOWS.with(|windows| {
         windows
             .borrow()
             .iter()
             .rev()
             .find(|e| e.is_open())
             .map(|e| e.key)
-    });
-    show(open.unwrap_or(PRIMARY));
+    })
+}
+
+/// "Open OpenThrottle": focus the window used last that is still open, or bring back the hidden
+/// primary when none is. Never makes another window.
+pub(crate) fn show_last_used() {
+    show(last_open().unwrap_or(PRIMARY));
 }
 
 /// ⌘W with no terminal in the way: the front window's active tab, or the window itself when it
@@ -511,7 +515,7 @@ fn open_window(
     let config = if cfg!(target_os = "macos") {
         config.with_menu(None)
     } else {
-        config.with_menu(crate::menu::menu_bar())
+        config.with_menu(crate::menu::menu_bar(crate::snap_shots().is_some()))
     };
     dioxus::desktop::window().new_window(dom, config);
     Some(key)

@@ -1223,6 +1223,10 @@ details > summary::-webkit-details-marker { display: none; }
 .attachment-remove { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 1.5rem; height: 1.5rem; padding: 0; border: 0; border-radius: var(--ot-radius-sm); background: none; color: var(--ot-color-text-muted); }
 .attachment-remove:hover { background: var(--ot-color-border); color: var(--ot-color-text); }
 .attachment-work { flex: none; padding: 0 var(--ot-space-sm); border: 0; border-radius: var(--ot-radius-sm); background: none; color: var(--ot-color-text-muted); font: inherit; font-size: 0.85em; cursor: pointer; }
+.attachment-app-text { white-space: nowrap; }
+/* Room for the title beside the App text button. */
+.attachment-chip:has(.attachment-app-text) { max-width: min(24rem, 100%); }
+.preview-code.app-text { white-space: pre-wrap; overflow-wrap: anywhere; }
 .attachment-work:hover { background: var(--ot-color-border); color: var(--ot-color-text); }
 .attachment-remove svg { width: 0.9em; height: 0.9em; }
 .attach-btn svg { width: 1em; height: 1em; }
@@ -1725,6 +1729,11 @@ input[type="checkbox"]:not(.ws-switch):focus-visible { outline: 2px solid var(--
 .ws-row.disabled .ws-row-title, .ws-row.disabled .ws-row-desc { opacity: var(--ot-opacity-disabled); }
 .ws-inline { display: flex; align-items: center; gap: var(--ot-space-sm); }
 .ws-unit { color: var(--ot-color-text-muted); }
+.ws-note.ws-error { color: var(--ot-color-tone-danger); }
+/* Settings › SnapShots: the shortcut in use, and the test's picture. */
+.snap-shot-keys { border: 1px solid var(--ot-color-input-border); border-radius: var(--ot-radius-sm); padding: var(--ot-space-xxs) var(--ot-space-sm); font: inherit; white-space: nowrap; }
+.ws-row[data-row="snap-shot-tested"] { align-items: stretch; }
+.snap-shot-picture { max-width: 100%; max-height: calc(360px * var(--ot-text-scale)); align-self: flex-start; border: 1px solid var(--ot-color-border); border-radius: var(--ot-radius-sm); }
 .ws-input { box-sizing: border-box; flex: none; width: calc(240px * var(--ot-text-scale)); max-width: 100%; color: var(--ot-color-text); }
 .ws-row-control:has(> .ws-area) { flex: none; width: 100%; max-width: none; }
 .ws-input.ws-area { flex: 1; width: 100%; }

@@ -20,7 +20,8 @@ pub fn shortcut_hint(shortcut: &ActionShortcut) -> String {
     text
 }
 
-fn key_label(key: &str) -> String {
+/// A key's name as a menu shows it: `bracketleft` as "[".
+pub(crate) fn key_label(key: &str) -> String {
     match key {
         "space" => "Space",
         "enter" => "↩",

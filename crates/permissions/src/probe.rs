@@ -1,5 +1,6 @@
-//! Reading a status in a process of its own: `otd` runs itself with [`PROBE_ARG`], the child
-//! prints the status and exits, and no answer an earlier read left in `otd` can be reused.
+//! Reading a status in a process of its own: `otd` or the app runs itself with
+//! [`PROBE_ARG`](crate::PROBE_ARG) (or the one for Accessibility), the child prints the status and
+//! exits, and no answer an earlier read left in the running process can be reused.
 
 use std::ffi::OsString;
 use std::io::Read as _;
@@ -7,9 +8,9 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use crate::{PROBE_ARG, Status};
+use crate::Status;
 
-/// How long the child may take. It does nothing but one CoreGraphics call.
+/// How long the child may take. It does nothing but one system call.
 const TIMEOUT: Duration = Duration::from_secs(5);
 /// How often a running child is looked at.
 const POLL: Duration = Duration::from_millis(5);
@@ -23,11 +24,11 @@ pub(crate) struct Probe {
 }
 
 impl Probe {
-    /// `otd`'s own executable, asked for the status only.
-    pub(crate) fn new(otd: PathBuf) -> Self {
+    /// The caller's own executable, asked with `arg` for one status only.
+    pub(crate) fn new(program: PathBuf, arg: &str) -> Self {
         Self {
-            program: otd,
-            args: vec![PROBE_ARG.into()],
+            program,
+            args: vec![arg.into()],
             timeout: TIMEOUT,
         }
     }
@@ -75,7 +76,8 @@ impl Probe {
         self.read().unwrap_or_else(|why| {
             tracing::warn!(
                 why,
-                "could not read Screen Recording in a new process; using otd's own answer, \
+                asked = ?self.args,
+                "could not read a permission in a new process; using this process's own answer, \
                  which may predate a new grant"
             );
             in_process()

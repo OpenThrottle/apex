@@ -72,6 +72,7 @@ mod skill_text;
 mod stash;
 mod suggest;
 mod thread_mode;
+mod window_chip;
 
 pub use mentions::{LinkedThreads, MentionSection, MentionThread};
 use mentions::{Mention, MentionEntry, MentionSources};
@@ -1163,6 +1164,9 @@ pub struct ComposerScreen {
     synced: bool,
     /// Files dropped on the row of the open thread, waiting for it to be synced.
     pending_drop: Vec<FileInput>,
+    /// The pictures of captured windows not uploaded yet, by chip, to upload again: a window
+    /// cannot be captured a second time.
+    window_pictures: HashMap<u64, Vec<u8>>,
     driver: String,
     /// The existing chat as the daemon last said it: what switching its agent starts from and
     /// what picking the same agent again restores.
@@ -1445,6 +1449,7 @@ impl ComposerScreen {
             chat_id: None,
             synced: true,
             pending_drop: Vec::new(),
+            window_pictures: HashMap::new(),
             origin: None,
             access_pick: None,
             model: None,
@@ -1692,6 +1697,25 @@ impl ComposerScreen {
             return Vec::new();
         }
         self.prefs.set_updates(updates);
+        vec![Effect::SaveChatPrefs {
+            prefs: self.prefs.clone(),
+        }]
+    }
+
+    /// This device's SnapShots settings.
+    pub(crate) const fn snap_shots(&self) -> &crate::snap_shot::SnapShotPrefs {
+        &self.prefs.snap_shots
+    }
+
+    /// Remember them; the effect saves the file.
+    pub(crate) fn remember_snap_shots(
+        &mut self,
+        prefs: crate::snap_shot::SnapShotPrefs,
+    ) -> Vec<Effect> {
+        if self.prefs.snap_shots == prefs {
+            return Vec::new();
+        }
+        self.prefs.set_snap_shots(prefs);
         vec![Effect::SaveChatPrefs {
             prefs: self.prefs.clone(),
         }]
@@ -3469,6 +3493,7 @@ impl ComposerScreen {
                     chip.settle(result);
                 }
                 self.upload_progress.remove(&local);
+                self.settle_window_picture(local);
                 self.note_stored_draft(local);
                 self.settle_markup(local);
                 Vec::new()
@@ -3791,7 +3816,11 @@ impl ComposerScreen {
             .any(|a| matches!(a.upload, Upload::Failed(_)))
         {
             return Some(Blocker::Reason(
-                "Remove the attachments that failed to upload".to_owned(),
+                if images.clone().any(|a| self.can_retry_window(a.local)) {
+                    "Retry or remove the attachments that failed to upload".to_owned()
+                } else {
+                    "Remove the attachments that failed to upload".to_owned()
+                },
             ));
         }
         if images.clone().any(|a| matches!(a.upload, Upload::InFlight)) {
@@ -3883,6 +3912,7 @@ impl ComposerScreen {
             self.remove_token(&token);
         }
         self.upload_progress.remove(&local);
+        self.window_pictures.remove(&local);
         if uploading {
             vec![Effect::CancelAttachmentUpload { local }]
         } else {
@@ -4796,7 +4826,7 @@ pub(crate) struct DiscardedDraft {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use ot_client::domain::{
         LoginStatus, ModelOption, RepositoryAccessDefault, RepositoryId, UnixMillis,
     };
@@ -4809,7 +4839,7 @@ mod tests {
     use crate::chat_list::tests::chat;
     use ot_client::{FileKind, FileMatch};
 
-    pub(super) fn caps() -> DriverCapabilities {
+    pub(crate) fn caps() -> DriverCapabilities {
         DriverCapabilities {
             id: "claude".to_owned(),
             name: "Claude Code".to_owned(),

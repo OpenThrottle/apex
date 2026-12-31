@@ -167,6 +167,9 @@ pub struct ChatPrefs {
     /// What "Update everything" left to retry, and machines still owed the release track.
     #[serde(default)]
     pub updates: crate::updates::UpdatesPrefs,
+    /// Settings › SnapShots (plan 01a2bf4e).
+    #[serde(default)]
+    pub snap_shots: crate::snap_shot::SnapShotPrefs,
 }
 
 impl ChatPrefs {
@@ -347,6 +350,12 @@ impl ChatPrefs {
         self.updates = updates;
     }
 
+    /// Remember the SnapShots settings.
+    pub fn set_snap_shots(&mut self, prefs: crate::snap_shot::SnapShotPrefs) {
+        self.version = VERSION;
+        self.snap_shots = prefs;
+    }
+
     /// Remember how much of a thread a screen reader is told.
     pub fn set_announcements(&mut self, level: AnnouncementLevel) {
         self.version = VERSION;
@@ -516,6 +525,11 @@ pub fn merge(base: &ChatPrefs, mine: &ChatPrefs, theirs: &ChatPrefs) -> ChatPref
         ),
         last_version: pick(&base.last_version, &mine.last_version, &theirs.last_version),
         updates: pick(&base.updates, &mine.updates, &theirs.updates),
+        snap_shots: crate::snap_shot::SnapShotPrefs::merge(
+            &base.snap_shots,
+            &mine.snap_shots,
+            &theirs.snap_shots,
+        ),
     }
 }
 
