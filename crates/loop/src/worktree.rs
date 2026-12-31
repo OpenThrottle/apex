@@ -4,7 +4,9 @@
 
 use std::path::{Path, PathBuf};
 
-use ot_store::domain::{RepositoryId, Submodules, TaskId, TaskReviewId, parse_commit_footers};
+use ot_store::domain::{
+    PlanId, RepositoryId, Submodules, TaskId, TaskReviewId, parse_commit_footers,
+};
 use tokio_util::sync::CancellationToken;
 
 use crate::forge::ResolvedForge;
@@ -41,8 +43,9 @@ pub(crate) struct Workspace {
     /// `origin/main`, say), or a stacked-on loop's branch.
     pub(crate) base: String,
     /// The commit `base` pointed at when the run first prepared its worktree (recorded on the run
-    /// row). Every merge-base and diff works from this, never from `base` by name, so the base
-    /// branch being deleted locally or on the remote cannot fail the run.
+    /// row). Every merge-base starts from this, and `base` by name only narrows it when it resolves
+    /// ([`Self::base_refs`]), so the base branch being deleted locally or on the remote cannot fail
+    /// the run.
     pub(crate) base_sha: String,
     /// Set when `base` is an earlier loop's branch (a chain's stacking): before the pull request
     /// opens, the runner checks whether that loop's pull request merged or its branch is gone,
@@ -346,15 +349,18 @@ pub(crate) async fn own(
 /// - behind the remote: fast-forwards it, in its worktree when one exists and is clean (a dirty
 ///   one is left as it is);
 /// - ahead of the remote: keeps it, those are commits an earlier run made after its last push;
-/// - diverged: fails, naming both shas and the worktree.
+/// - diverged only by the loop's own squash ([`only_resquashed`]): moves it to the remote tip, with
+///   the worktree's uncommitted changes kept, and returns what was done for the run's output;
+/// - diverged otherwise: fails, naming both shas and the worktree.
 ///
 /// The caller holds the repository's lock.
 pub(crate) async fn sync_open_branch(
     git: &Git,
     placement: &Placement<'_>,
+    plan: PlanId,
     remote: &str,
     cancel: &CancellationToken,
-) -> Result<(), GitError> {
+) -> Result<Option<String>, GitError> {
     let branch = placement.branch;
     let tracking = format!("refs/remotes/{remote}/{branch}");
     let refspec = format!("+refs/heads/{branch}:{tracking}");
@@ -367,7 +373,7 @@ pub(crate) async fn sync_open_branch(
         .await?;
     if !fetched.success {
         tracing::warn!(branch, remote, "could not fetch the open PR's branch");
-        return Ok(());
+        return Ok(None);
     }
     let tip = git
         .run(
@@ -382,7 +388,7 @@ pub(crate) async fn sync_open_branch(
     if !resolves(git, placement.primary, &local_ref, cancel).await {
         git.run(placement.primary, &["branch", branch, &tip], cancel)
             .await?;
-        return Ok(());
+        return Ok(None);
     }
     let local = git
         .run(
@@ -394,10 +400,18 @@ pub(crate) async fn sync_open_branch(
         .trim()
         .to_owned();
     if local == tip || is_ancestor(git, placement.primary, &tip, &local, cancel).await? {
-        return Ok(());
+        return Ok(None);
     }
     let checkout = own(git, placement, cancel).await?;
     if !is_ancestor(git, placement.primary, &local, &tip, cancel).await? {
+        if only_resquashed(git, placement.primary, plan, &local, &tip, cancel).await?
+            && move_to_same_tree(git, placement, checkout.as_deref(), &local, &tip, cancel).await?
+        {
+            return Ok(Some(format!(
+                "branch {branch} had diverged from {remote}/{branch} only by the loop's own \
+                 squash, with the same files: moved it from {local} to the pushed {tip}"
+            )));
+        }
         let at = checkout.as_deref().unwrap_or(placement.path);
         return Err(GitError::Failed(format!(
             "branch {branch} has diverged from {remote}/{branch}: local {local}, remote {tip}, \
@@ -417,7 +431,87 @@ pub(crate) async fn sync_open_branch(
                 .await?;
         }
     }
-    Ok(())
+    Ok(None)
+}
+
+/// Whether a diverged branch may go back to the remote's `tip` with nothing lost, as after a run
+/// that squashed pushed work again and stopped before its push: both commits have the same tree, and
+/// every commit only `local` has carries this plan's `Plan-Id:` footer, which the loop writes on all
+/// of its commits. One without it is a person's.
+async fn only_resquashed(
+    git: &Git,
+    primary: &Path,
+    plan: PlanId,
+    local: &str,
+    tip: &str,
+    cancel: &CancellationToken,
+) -> Result<bool, GitError> {
+    let trees = git
+        .run(
+            primary,
+            &[
+                "rev-parse",
+                &format!("{local}^{{tree}}"),
+                &format!("{tip}^{{tree}}"),
+            ],
+            cancel,
+        )
+        .await?;
+    let mut trees = trees.lines();
+    if trees.next() != trees.next() {
+        return Ok(false);
+    }
+    let log = git
+        .run(
+            primary,
+            &[
+                "log",
+                "--no-show-signature",
+                "--encoding=UTF-8",
+                "--format=%B%x1e",
+                "--end-of-options",
+                &format!("{tip}..{local}"),
+            ],
+            cancel,
+        )
+        .await?;
+    Ok(log
+        .trim_end()
+        .trim_end_matches(RECORD)
+        .split(RECORD)
+        .all(|message| parse_commit_footers(message).plan_ids.contains(&plan)))
+}
+
+/// Move the placement's branch from `local` to `tip`, which has the same tree. In its worktree that
+/// is a soft reset: neither the index nor a file is touched, so staged and unstaged changes both stay
+/// as they are. Returns false, with nothing moved, when git refuses: a merge is in progress there, or
+/// the branch is checked out in a worktree the run does not know.
+async fn move_to_same_tree(
+    git: &Git,
+    placement: &Placement<'_>,
+    checkout: Option<&Path>,
+    local: &str,
+    tip: &str,
+    cancel: &CancellationToken,
+) -> Result<bool, GitError> {
+    let branch = placement.branch;
+    let out = match checkout {
+        Some(dir) => git.output(dir, &["reset", "--soft", tip], cancel).await?,
+        None => {
+            git.output(placement.primary, &["branch", "-f", branch, tip], cancel)
+                .await?
+        }
+    };
+    if !out.success {
+        tracing::warn!(
+            branch,
+            local,
+            tip,
+            "could not move the diverged branch to the remote tip: {}",
+            out.combined.trim()
+        );
+    }
+    Ok(out.success)
 }
 
 /// Add a worktree for the placement's branch: the existing branch when an earlier run left one,
@@ -924,13 +1018,88 @@ impl Workspace {
             .to_owned())
     }
 
-    /// `git diff --stat` of the branch's changes since it left the base ([`Self::merge_base`]).
+    /// The base branch's name, without the remote (`main` for `origin/main`).
+    fn base_name(&self) -> &str {
+        self.base
+            .strip_prefix(self.forge.remote.as_str())
+            .and_then(|rest| rest.strip_prefix('/'))
+            .unwrap_or(&self.base)
+    }
+
+    /// The refs that say what the base branch has now: [`Self::base`] and its copy on the remote,
+    /// those that resolve here. Unlike [`Self::base_sha`] they move with it, so they also cover a
+    /// base merged into the branch by hand. None when the base is the branch itself.
+    async fn base_refs(&self, git: &Git, cancel: &CancellationToken) -> Vec<String> {
+        let name = self.base_name();
+        let mut refs = Vec::new();
+        if name.is_empty() || name == self.branch || self.base.starts_with('-') {
+            return refs;
+        }
+        for candidate in [self.base.clone(), format!("{}/{name}", self.forge.remote)] {
+            if !refs.contains(&candidate) && resolves(git, &self.path, &candidate, cancel).await {
+                refs.push(candidate);
+            }
+        }
+        refs
+    }
+
+    /// Fetch the base branch, so [`Self::base_refs`] know what it has now. The branch does not
+    /// move, and a failed fetch leaves what is local.
+    pub(crate) async fn fetch_base(
+        &self,
+        git: &Git,
+        cancel: &CancellationToken,
+    ) -> Result<(), GitError> {
+        let _locked = lock_repository(&self.primary, cancel).await?;
+        let remote = self.forge.remote.as_str();
+        match ot_git::base_ref(
+            git,
+            &self.primary,
+            Some(self.base_name()),
+            remote,
+            true,
+            cancel,
+        )
+        .await
+        {
+            Err(GitError::Cancelled) => Err(GitError::Cancelled),
+            Err(err) => {
+                tracing::warn!(base = self.base, %err, "could not fetch the base branch");
+                Ok(())
+            }
+            Ok(_) => Ok(()),
+        }
+    }
+
+    /// The last commit the branch shares with the base: [`Self::merge_base`], or the merge-base with
+    /// one of `bases` when that is further along the branch, as after a merge of the base into it.
+    async fn fork_point(
+        &self,
+        git: &Git,
+        bases: &[String],
+        cancel: &CancellationToken,
+    ) -> Result<String, GitError> {
+        let mut fork = self.merge_base(git, cancel).await?;
+        for base in bases {
+            let out = git
+                .output(&self.path, &["merge-base", "HEAD", base], cancel)
+                .await?;
+            let shared = out.stdout.trim();
+            if out.success && is_ancestor(git, &self.path, &fork, shared, cancel).await? {
+                shared.clone_into(&mut fork);
+            }
+        }
+        Ok(fork)
+    }
+
+    /// `git diff --stat` of the branch's changes since it left the base ([`Self::fork_point`]).
     pub(crate) async fn diff_stat(
         &self,
         git: &Git,
         cancel: &CancellationToken,
     ) -> Result<String, GitError> {
-        let base = self.merge_base(git, cancel).await?;
+        let bases = self.base_refs(git, cancel).await;
+        let base = self.fork_point(git, &bases, cancel).await?;
         let range = format!("{base}..HEAD");
         Ok(git
             .run(
@@ -1058,13 +1227,7 @@ impl Workspace {
         let remote = self.forge.remote.as_str();
         let (name, from_remote) = match &self.stacked {
             Some(stacked) => (stacked.branch.as_str(), false),
-            None => (
-                self.base
-                    .strip_prefix(remote)
-                    .and_then(|rest| rest.strip_prefix('/'))
-                    .unwrap_or(&self.base),
-                true,
-            ),
+            None => (self.base_name(), true),
         };
         // Fetching writes the primary checkout's refs and `FETCH_HEAD`: one loop at a time.
         let locked = lock_repository(&self.primary, cancel).await?;
@@ -1086,7 +1249,11 @@ impl Workspace {
         if is_ancestor(git, &self.path, &base_sha, &head, cancel).await? {
             return Ok((Refreshed::UpToDate { base, base_sha }, fetch_failure));
         }
-        let from = self.merge_base(git, cancel).await?;
+        // Commits the base already has, merged in by hand, are not replayed: a copy with a new sha
+        // would count as the branch's own.
+        let from = self
+            .fork_point(git, std::slice::from_ref(&base_sha), cancel)
+            .await?;
         Ok((
             match self
                 .rebase_onto_keeping(git, &base_sha, &from, keep_conflict, cancel)
@@ -1183,38 +1350,45 @@ impl Workspace {
         }
     }
 
-    /// The branch's own commits, oldest first.
+    /// The branch's own commits, oldest first: those neither the recorded base nor the base branch
+    /// as it is now ([`Self::base_refs`]) has. The recorded base alone is not enough: a branch with
+    /// an open pull request keeps it, and a later merge of the base would then bring in everyone
+    /// else's commits.
+    ///
+    /// A merge commit is left out, since what it merged is listed or on the base, unless it carries
+    /// a `Task-Id:`: the runner made that one, committing a task whose agent left a merge open.
     pub(crate) async fn commits(
         &self,
         git: &Git,
         cancel: &CancellationToken,
     ) -> Result<Vec<Commit>, GitError> {
         let base = self.merge_base(git, cancel).await?;
-        let range = format!("{base}..HEAD");
-        let log = git
-            .run(
-                &self.path,
-                &[
-                    "log",
-                    "--reverse",
-                    "--no-show-signature",
-                    "--encoding=UTF-8",
-                    "--format=%H%x1f%s%x1f%B%x1e",
-                    "--end-of-options",
-                    &range,
-                ],
-                cancel,
-            )
-            .await?;
+        let mut args = vec![
+            "log".to_owned(),
+            "--reverse".to_owned(),
+            "--no-show-signature".to_owned(),
+            "--encoding=UTF-8".to_owned(),
+            "--format=%H%x1f%P%x1f%s%x1f%B%x1e".to_owned(),
+            "--end-of-options".to_owned(),
+            format!("{base}..HEAD"),
+        ];
+        for known in self.base_refs(git, cancel).await {
+            args.push(format!("^{known}"));
+        }
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let log = git.run(&self.path, &args, cancel).await?;
         Ok(log
             .split(RECORD)
             .filter_map(|record| {
-                let mut fields = record.trim_start_matches('\n').splitn(3, FIELD);
-                let (Some(sha), Some(subject), Some(message)) =
-                    (fields.next(), fields.next(), fields.next())
+                let mut fields = record.trim_start_matches('\n').splitn(4, FIELD);
+                let (Some(sha), Some(parents), Some(subject), Some(message)) =
+                    (fields.next(), fields.next(), fields.next(), fields.next())
                 else {
                     return None;
                 };
+                if parents.contains(' ') && parse_commit_footers(message).task_ids.is_empty() {
+                    return None;
+                }
                 Some(Commit {
                     sha: sha.to_owned(),
                     subject: subject.to_owned(),
@@ -1345,42 +1519,87 @@ impl Workspace {
             .map_err(|err| GitError::Failed(format!("git rev-list --count {range}: {err}")))
     }
 
-    /// The commit the squash goes on: the run's recorded base ([`Self::base_sha`], moved by an
-    /// alignment or a kept rebase), when HEAD descends from it. With no base recorded, or one HEAD
-    /// does not descend from, it falls back to the merge-base, so the squash never rewrites the
-    /// tree back to a commit outside the branch's history.
+    /// The tip of the branch on its remote, as last fetched or pushed here; `None` when the
+    /// branch was never seen there.
+    async fn pushed_tip(
+        &self,
+        git: &Git,
+        cancel: &CancellationToken,
+    ) -> Result<Option<String>, GitError> {
+        let tracking = format!(
+            "refs/remotes/{}/{}^{{commit}}",
+            self.forge.remote, self.branch
+        );
+        let out = git
+            .output(
+                &self.path,
+                &["rev-parse", "--verify", "--quiet", &tracking],
+                cancel,
+            )
+            .await?;
+        Ok(out.success.then(|| out.stdout.trim().to_owned()))
+    }
+
+    /// Whether there is nothing to squash because the remote has it all: HEAD is the pushed tip
+    /// and nothing is staged on top. Squashing then would only give pushed commits a new sha, and
+    /// a run stopped before its push would leave the branch diverged from the remote.
+    pub(crate) async fn already_pushed(
+        &self,
+        git: &Git,
+        cancel: &CancellationToken,
+    ) -> Result<bool, GitError> {
+        let head = self.head(git, cancel).await?;
+        if self.pushed_tip(git, cancel).await?.as_deref() != Some(head.as_str()) {
+            return Ok(false);
+        }
+        let staged = git
+            .run(&self.path, &["diff", "--cached", "--name-only"], cancel)
+            .await?;
+        Ok(staged.trim().is_empty())
+    }
+
+    /// HEAD's whole commit message.
+    pub(crate) async fn head_message(
+        &self,
+        git: &Git,
+        cancel: &CancellationToken,
+    ) -> Result<String, GitError> {
+        let args = [
+            "log",
+            "-1",
+            "--no-show-signature",
+            "--encoding=UTF-8",
+            "--format=%B",
+        ];
+        Ok(git.run(&self.path, &args, cancel).await?.trim().to_owned())
+    }
+
+    /// The commit the squash goes on: the branch's pushed tip when that sits between the base
+    /// ([`Self::own_base`]) and HEAD, else the base. Commits already pushed are never squashed
+    /// away, since the push does not force.
     pub(crate) async fn squash_base(
         &self,
         git: &Git,
         cancel: &CancellationToken,
     ) -> Result<String, GitError> {
+        let base = self.own_base(git, cancel).await?;
+        if let Some(pushed) = self.pushed_tip(git, cancel).await?
+            && is_ancestor(git, &self.path, &base, &pushed, cancel).await?
+            && is_ancestor(git, &self.path, &pushed, "HEAD", cancel).await?
+        {
+            return Ok(pushed);
+        }
+        Ok(base)
+    }
+
+    /// Where the branch's own commits start: the run's recorded base ([`Self::base_sha`], moved by
+    /// an alignment or a kept rebase), when HEAD descends from it. With no base recorded, or one
+    /// HEAD does not descend from, it falls back to the merge-base, so the squash never rewrites
+    /// the tree back to a commit outside the branch's history.
+    async fn own_base(&self, git: &Git, cancel: &CancellationToken) -> Result<String, GitError> {
         let recorded = self.base_sha.trim();
         if !recorded.is_empty() {
-            let head = self.head(git, cancel).await?;
-            if is_ancestor(git, &self.path, recorded, &head, cancel).await? {
-                // Commits already pushed are never squashed away: the push does not force, so
-                // the squash goes on the remote's tip when that sits between the base and HEAD.
-                let tracking = format!("refs/remotes/{}/{}", self.forge.remote, self.branch);
-                let out = git
-                    .output(
-                        &self.path,
-                        &[
-                            "rev-parse",
-                            "--verify",
-                            "--quiet",
-                            &format!("{tracking}^{{commit}}"),
-                        ],
-                        cancel,
-                    )
-                    .await?;
-                let pushed = out.stdout.trim().to_owned();
-                if out.success
-                    && pushed != head
-                    && is_ancestor(git, &self.path, recorded, &pushed, cancel).await?
-                    && is_ancestor(git, &self.path, &pushed, &head, cancel).await?
-                {
-                    return Ok(pushed);
-                }
+            if is_ancestor(git, &self.path, recorded, "HEAD", cancel).await? {
                 return Ok(recorded.to_owned());
             }
             tracing::warn!(
@@ -1403,8 +1622,19 @@ impl Workspace {
         Ok(out.stdout.trim().to_owned())
     }
 
-    /// Squash the branch's commits into one with `message`: a soft reset to the run's recorded
-    /// base ([`Self::squash_base`]), then one commit. If the commit is refused, the branch is put
+    /// Whether HEAD is the only commit after the base ([`Self::own_base`]), merges and the base's own
+    /// commits counted: the branch already has the shape a squash gives it.
+    pub(crate) async fn is_one_commit(
+        &self,
+        git: &Git,
+        cancel: &CancellationToken,
+    ) -> Result<bool, GitError> {
+        let base = self.own_base(git, cancel).await?;
+        Ok(self.count(git, &base, "HEAD", cancel).await? == 1)
+    }
+
+    /// Squash the branch's commits into one with `message`: a soft reset to
+    /// [`Self::squash_base`], then one commit. If the commit is refused, the branch is put
     /// back as it was.
     pub(crate) async fn squash(
         &self,
@@ -1966,7 +2196,10 @@ mod tests {
         Ok(tip)
     }
 
-    async fn sync(f: &Fixture, path: &Path) -> Result<(), GitError> {
+    /// The plan [`sync`] runs for.
+    const SYNC_PLAN: &str = "9be2c046-27d7-4ba8-bf99-cb7f1dcb16d8";
+
+    async fn sync(f: &Fixture, path: &Path) -> Result<Option<String>, GitError> {
         sync_open_branch(
             &Git::new("git"),
             &Placement {
@@ -1979,6 +2212,9 @@ mod tests {
                 sparse: Sparse::Off,
                 fast_clone: None,
             },
+            SYNC_PLAN
+                .parse()
+                .map_err(|_| GitError::Failed("not a plan id".to_owned()))?,
             "origin",
             &CancellationToken::new(),
         )
@@ -2043,6 +2279,107 @@ mod tests {
         let err = err.unwrap_or_default();
         assert!(err.contains(&local) && err.contains(&remote), "{err}");
         assert!(err.contains(&made.display().to_string()), "{err}");
+        Ok(())
+    }
+
+    /// The worktree of `ot/pr` on its pushed tip, then that tip's commit made again under `message`,
+    /// as a run stopped between its squash and its push leaves it. Returns the worktree, the local
+    /// sha and the pushed one.
+    async fn resquashed(f: &Fixture, message: &str) -> anyhow::Result<(PathBuf, String, String)> {
+        identity(f)?;
+        let tip = push_branch(f, "pusher", "a.txt")?;
+        let path = f.root.join("wt").join("ot-pr");
+        sync(f, &path).await?;
+        let (made, _) = prepare_branch(f, "ot/pr").await?;
+        sh(&made, &["commit", "-q", "--amend", "-m", message])?;
+        let local = sh(&made, &["rev-parse", "HEAD"])?;
+        ensure!(local != tip);
+        Ok((made, local, tip))
+    }
+
+    fn loop_message() -> String {
+        format!("chore: squashed again\n\nPlan-Id: {SYNC_PLAN}")
+    }
+
+    /// The branch is refused as diverged and left at `local`.
+    async fn refused(f: &Fixture, made: &Path, local: &str, remote: &str) -> anyhow::Result<()> {
+        let err = sync(f, made).await.err().map(|e| e.to_string());
+        let err = err.unwrap_or_default();
+        assert!(err.contains("has diverged from origin/ot/pr"), "{err}");
+        assert!(err.contains(local) && err.contains(remote), "{err}");
+        assert!(err.contains(&made.display().to_string()), "{err}");
+        assert_eq!(sh(&f.repo, &["rev-parse", "ot/pr"])?, local);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_branch_squashed_again_goes_back_to_the_remote_tip_keeping_changes()
+    -> anyhow::Result<()> {
+        let f = fixture()?;
+        let (made, local, tip) = resquashed(&f, &loop_message()).await?;
+        // Staged, then changed again; and a file git does not know.
+        std::fs::write(made.join("a.txt"), "staged")?;
+        sh(&made, &["add", "a.txt"])?;
+        std::fs::write(made.join("a.txt"), "unstaged")?;
+        std::fs::write(made.join("new.txt"), "untracked")?;
+        let status = sh(&made, &["status", "--porcelain"])?;
+
+        let line = sync(&f, &made).await?.context("nothing was said")?;
+
+        assert!(line.contains(&local) && line.contains(&tip), "{line}");
+        assert_eq!(sh(&made, &["rev-parse", "HEAD"])?, tip);
+        assert_eq!(sh(&made, &["symbolic-ref", "--short", "HEAD"])?, "ot/pr");
+        assert_eq!(sh(&made, &["status", "--porcelain"])?, status);
+        assert_eq!(sh(&made, &["show", ":a.txt"])?, "staged");
+        assert_eq!(std::fs::read_to_string(made.join("a.txt"))?, "unstaged");
+        assert_eq!(std::fs::read_to_string(made.join("new.txt"))?, "untracked");
+        assert_eq!(sync(&f, &made).await?, None);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_branch_squashed_again_without_a_worktree_is_moved_too() -> anyhow::Result<()> {
+        let f = fixture()?;
+        let (made, _, tip) = resquashed(&f, &loop_message()).await?;
+        sh(
+            &f.repo,
+            &["worktree", "remove", "--force", &made.to_string_lossy()],
+        )?;
+        assert!(sync(&f, &made).await?.is_some());
+        assert_eq!(sh(&f.repo, &["rev-parse", "ot/pr"])?, tip);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_persons_commit_on_either_side_of_a_squash_is_refused() -> anyhow::Result<()> {
+        // Local, with the same files: only its message would be lost.
+        let f = fixture()?;
+        let (made, local, tip) = resquashed(&f, "chore: said by hand").await?;
+        refused(&f, &made, &local, &tip).await?;
+
+        // Local, on top of the loop's squash.
+        let f = fixture()?;
+        let (made, _, tip) = resquashed(&f, &loop_message()).await?;
+        let local = commit(&made, "c.txt", "by hand")?;
+        refused(&f, &made, &local, &tip).await?;
+
+        // Remote, on top of the pushed squash.
+        let f = fixture()?;
+        let (made, local, _) = resquashed(&f, &loop_message()).await?;
+        let remote = push_branch(&f, "pusher", "b.txt")?;
+        refused(&f, &made, &local, &remote).await
+    }
+
+    /// Git will not move a branch in the middle of a merge, and forcing it would drop the merge.
+    #[tokio::test]
+    async fn a_branch_squashed_again_with_a_merge_in_progress_is_refused() -> anyhow::Result<()> {
+        let f = fixture()?;
+        let (made, local, tip) = resquashed(&f, &loop_message()).await?;
+        commit(&f.repo, "m.txt", "main moved on")?;
+        sh(&made, &["merge", "--no-ff", "--no-commit", "main"])?;
+        refused(&f, &made, &local, &tip).await?;
+        assert!(made.join("m.txt").exists());
+        sh(&made, &["rev-parse", "--verify", "MERGE_HEAD"])?;
         Ok(())
     }
 
@@ -2315,6 +2652,112 @@ mod tests {
         assert_eq!(ws.squash_base(&git, &cancel).await?, pushed);
         ws.squash(&git, "feat: more", &cancel).await?;
         assert_eq!(sh(&path, &["rev-parse", "HEAD~1"])?, pushed);
+        Ok(())
+    }
+
+    /// `ot/x` with a task's commit, main merged in by hand after it moved on, and another plan's
+    /// commit main does not have. The recorded base is still the old one, as with an open pull
+    /// request. Returns the worktree, the old base and main's tip.
+    async fn base_merged_in(f: &Fixture) -> anyhow::Result<(PathBuf, String, String)> {
+        identity(f)?;
+        let old = sh(&f.repo, &["rev-parse", "HEAD"])?;
+        let (path, _) = prepare_branch(f, "ot/x").await?;
+        commit(&path, "task.txt", "own task")?;
+        let new = commit(&f.repo, "a.txt", "main moved on")?;
+        sh(&path, &["merge", "-q", "--no-ff", "--no-edit", "main"])?;
+        commit(&path, "other.txt", "another plan's")?;
+        Ok((path, old, new))
+    }
+
+    fn subjects(commits: &[Commit]) -> Vec<&str> {
+        commits.iter().map(|c| c.subject.as_str()).collect()
+    }
+
+    #[tokio::test]
+    async fn a_merged_in_bases_commits_are_not_the_branchs() -> anyhow::Result<()> {
+        let f = fixture()?;
+        let (path, old, _) = base_merged_in(&f).await?;
+        let git = Git::new("git");
+        let cancel = CancellationToken::new();
+        let mut ws = workspace(&f, &path, &old);
+        let own = ["own task", "another plan's"];
+        assert_eq!(subjects(&ws.commits(&git, &cancel).await?), own);
+        let stat = ws.diff_stat(&git, &cancel).await?;
+        assert!(
+            stat.contains("task.txt") && !stat.contains("a.txt"),
+            "{stat}"
+        );
+
+        // The local base is behind: the remote's copy has what was merged.
+        sh(&f.repo, &["push", "-q", "origin", "main"])?;
+        sh(&f.repo, &["reset", "-q", "--hard", &old])?;
+        assert_eq!(subjects(&ws.commits(&git, &cancel).await?), own);
+
+        // The branch itself as the base excludes nothing.
+        ws.base = "ot/x".to_owned();
+        assert_eq!(ws.commits(&git, &cancel).await?.len(), 3);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_branch_that_only_merged_its_base_has_no_commits_of_its_own() -> anyhow::Result<()> {
+        let f = fixture()?;
+        identity(&f)?;
+        let old = sh(&f.repo, &["rev-parse", "HEAD"])?;
+        let (path, _) = prepare_branch(&f, "ot/x").await?;
+        commit(&f.repo, "a.txt", "main moved on")?;
+        sh(&path, &["merge", "-q", "--no-ff", "--no-edit", "main"])?;
+        let ws = workspace(&f, &path, &old);
+        let commits = ws
+            .commits(&Git::new("git"), &CancellationToken::new())
+            .await?;
+        assert!(commits.is_empty(), "{:?}", subjects(&commits));
+        Ok(())
+    }
+
+    /// The runner's commit concludes a merge its agent left open, and is still the task's.
+    #[tokio::test]
+    async fn a_task_commit_that_concludes_a_merge_is_the_branchs() -> anyhow::Result<()> {
+        let f = fixture()?;
+        identity(&f)?;
+        let old = sh(&f.repo, &["rev-parse", "HEAD"])?;
+        let (path, _) = prepare_branch(&f, "ot/x").await?;
+        commit(&path, "task.txt", "own task")?;
+        commit(&f.repo, "a.txt", "main moved on")?;
+        sh(&path, &["merge", "--no-ff", "--no-commit", "main"])?;
+        let git = Git::new("git");
+        let cancel = CancellationToken::new();
+        let ws = workspace(&f, &path, &old);
+        let message = format!("feat: next\n\nTask-Id: {SYNC_PLAN}");
+        ws.commit(&git, &message, &cancel).await?;
+        let task = SYNC_PLAN
+            .parse()
+            .map_err(|_| GitError::Failed("not a task id".to_owned()))?;
+        assert!(ws.has_task_commit(&git, task, &cancel).await?);
+        assert_eq!(ws.commits(&git, &cancel).await?.len(), 2);
+        Ok(())
+    }
+
+    /// Main changed a line twice and only the first change was merged in: replaying that commit
+    /// onto main's tip would conflict.
+    #[tokio::test]
+    async fn a_refresh_does_not_replay_a_merged_in_bases_commits() -> anyhow::Result<()> {
+        let f = fixture()?;
+        let (path, old, merged) = base_merged_in(&f).await?;
+        commit(&f.repo, "a.txt", "main moved on again")?;
+        sh(&f.repo, &["push", "-q", "origin", "main"])?;
+        let git = Git::new("git");
+        let cancel = CancellationToken::new();
+        let mut ws = workspace(&f, &path, &old);
+        let Refreshed::Rebased { base_sha, from, .. } = ws.refresh(&git, &cancel).await? else {
+            anyhow::bail!("not rebased");
+        };
+        assert_eq!(from, merged);
+        ws.base_sha = base_sha;
+        assert_eq!(
+            subjects(&ws.commits(&git, &cancel).await?),
+            ["own task", "another plan's"]
+        );
         Ok(())
     }
 

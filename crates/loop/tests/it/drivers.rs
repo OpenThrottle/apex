@@ -2044,6 +2044,300 @@ async fn a_rerun_continues_on_the_open_pull_requests_branch_and_base() -> anyhow
     Ok(())
 }
 
+/// How the first run's squash commit got its message, or what a person did to it since.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum PushedHead {
+    /// The runner's own message.
+    Derived,
+    /// One the runner would not write, as a text generator's.
+    Generated,
+    /// A second commit on top.
+    Two,
+}
+
+/// [`plan_with_open_pull_request`] with its branch really pushed to a bare `origin`, which the fake
+/// forge does not do. Returns the plan, the branch and the pushed sha.
+async fn plan_with_pushed_branch(
+    fx: &Fixture,
+    forge: Arc<FakeForge>,
+    pushed: PushedHead,
+) -> anyhow::Result<(PlanId, String, String)> {
+    let repo = fx.root.join("repo");
+    let origin = fx.root.join("origin.git");
+    std::fs::create_dir_all(&origin)?;
+    git(&origin, &["init", "-q", "--bare", "-b", "main"])?;
+    git(
+        &repo,
+        &["remote", "add", "origin", origin.to_str().context("path")?],
+    )?;
+    git(&repo, &["push", "-q", "-u", "origin", "main"])?;
+    let (plan, first) = plan_with_open_pull_request(fx, forge).await?;
+    let branch = first.branch.context("no branch")?;
+    let extra: &[&str] = match pushed {
+        PushedHead::Derived => &[],
+        PushedHead::Generated => &["--amend", "-m", "chore: say it another way"],
+        PushedHead::Two => &["--allow-empty", "-m", "chore: one more"],
+    };
+    if !extra.is_empty() {
+        let worktree = worktree_of(&repo, &branch)?;
+        let mut args = vec!["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q"];
+        args.extend(extra);
+        git(&worktree, &args)?;
+    }
+    git(&repo, &["push", "-q", "origin", &branch])?;
+    let tip = git_out(&repo, &["rev-parse", &branch])?;
+    Ok((plan, branch, tip))
+}
+
+/// The worktree `branch` is checked out in.
+fn worktree_of(repo: &Path, branch: &str) -> anyhow::Result<PathBuf> {
+    let listed = git_out(repo, &["worktree", "list", "--porcelain"])?;
+    let wanted = format!("branch refs/heads/{branch}");
+    listed
+        .split("\n\n")
+        .find(|entry| entry.lines().any(|line| line == wanted))
+        .and_then(|entry| entry.lines().next()?.strip_prefix("worktree "))
+        .map(PathBuf::from)
+        .context("no worktree")
+}
+
+/// A re-run that adds nothing leaves the pushed head alone. Squashing it again gave the same tree a
+/// new sha, and a run cancelled before its push then blocked the next one as diverged.
+#[tokio::test]
+async fn a_rerun_with_no_new_commits_keeps_the_pushed_head() -> anyhow::Result<()> {
+    for pushed in [PushedHead::Derived, PushedHead::Generated, PushedHead::Two] {
+        let fx = Fixture::new().await?;
+        let forge = Arc::new(FakeForge::new(None));
+        let (plan, branch, tip) = plan_with_pushed_branch(&fx, forge.clone(), pushed).await?;
+
+        // The agent writes what the branch already has.
+        let second = run_during(&fx, plan, "", forge.clone()).await?;
+
+        assert_eq!(second.status, RunStatus::Completed, "{pushed:?} {second:?}");
+        assert_eq!(second.branch.as_deref(), Some(branch.as_str()));
+        let head = git_out(&fx.root.join("repo"), &["rev-parse", &branch])?;
+        assert_eq!(head, tip, "{pushed:?}");
+        assert_eq!(second.head_sha, Some(tip), "{pushed:?}");
+        assert_eq!(forge.opened().len(), 1, "{:?}", forge.opened());
+    }
+    Ok(())
+}
+
+/// A run stopped between its squash and its push: the pushed work again under a new sha, and an
+/// uncommitted fix. The next run goes on from the pushed head, with the fix in the stash every run
+/// makes of a tree that is not clean.
+#[tokio::test]
+async fn a_rerun_recovers_a_branch_squashed_again_but_not_pushed() -> anyhow::Result<()> {
+    let fx = Fixture::new().await?;
+    let forge = Arc::new(FakeForge::new(None));
+    let (plan, branch, tip) =
+        plan_with_pushed_branch(&fx, forge.clone(), PushedHead::Derived).await?;
+    let repo = fx.root.join("repo");
+    let worktree = worktree_of(&repo, &branch)?;
+    let again = format!("chore: squashed again\n\nPlan-Id: {plan}");
+    git(
+        &worktree,
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-q",
+            "--amend",
+            "-m",
+            &again,
+        ],
+    )?;
+    let diverged = git_out(&repo, &["rev-parse", &branch])?;
+    ensure!(diverged != tip);
+    std::fs::write(worktree.join("fix.txt"), "uncommitted\n")?;
+
+    let second = run_during(&fx, plan, "", forge).await?;
+
+    assert_eq!(second.status, RunStatus::Completed, "{second:?}");
+    assert_eq!(git_out(&repo, &["rev-parse", &branch])?, tip);
+    // An untracked file is in a stash's third parent.
+    assert_eq!(
+        git_out(&repo, &["show", "stash@{0}^3:fix.txt"])?,
+        "uncommitted"
+    );
+    let output = fx.store.list_output(plan, 0, None, 5_000).await?;
+    let said = output.iter().any(|chunk| {
+        let line = &chunk.content;
+        line.contains("[loop]") && line.contains(&diverged) && line.contains(&tip)
+    });
+    assert!(said, "{output:?}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_rerun_with_new_commits_squashes_them_onto_the_pushed_head() -> anyhow::Result<()> {
+    let fx = Fixture::new().await?;
+    let forge = Arc::new(FakeForge::new(None));
+    let (plan, branch, tip) =
+        plan_with_pushed_branch(&fx, forge.clone(), PushedHead::Generated).await?;
+    fx.store
+        .create_task(NewTask::new(plan, "Do even more"))
+        .await?;
+
+    // Each of the two tasks commits.
+    let second = run_during(&fx, plan, "echo more >> more.txt", forge).await?;
+
+    assert_eq!(second.status, RunStatus::Completed, "{second:?}");
+    let repo = fx.root.join("repo");
+    let parent = git_out(&repo, &["rev-parse", &format!("{branch}^")])?;
+    assert_eq!(parent, tip, "both commits are one on the pushed head");
+    assert_eq!(
+        git_out(&repo, &["show", &format!("{branch}:more.txt")])?,
+        "more\nmore"
+    );
+    Ok(())
+}
+
+/// `main`, with another plan's work, was merged into the pushed branch from another clone, as the
+/// forge's update button does, so this one has not fetched it; then a third plan's commit was made
+/// on the branch. The rerun keeps the old base, and its squash names only what `main` lacks.
+#[tokio::test]
+async fn a_squash_leaves_out_the_plans_of_a_base_merged_into_the_branch() -> anyhow::Result<()> {
+    const ON_MAIN: &str = "01a2c954-66f9-744b-9bfe-426f017d2483";
+    const ON_BRANCH: &str = "01a2aa8d-b0f2-7045-9591-64e1004a13fc";
+    let fx = Fixture::new().await?;
+    let forge = Arc::new(FakeForge::new(None));
+    let (plan, branch, _) =
+        plan_with_pushed_branch(&fx, forge.clone(), PushedHead::Derived).await?;
+    let repo = fx.root.join("repo");
+    let other = fx.root.join("other");
+    let origin = fx.root.join("origin.git");
+    git(
+        &fx.root,
+        &[
+            "clone",
+            "-q",
+            origin.to_str().context("path")?,
+            other.to_str().context("path")?,
+        ],
+    )?;
+    git(&other, &["config", "user.name", "t"])?;
+    git(&other, &["config", "user.email", "t@t"])?;
+    let work = |file: &str, subject: &str, id: &str| -> anyhow::Result<()> {
+        std::fs::write(other.join(file), subject)?;
+        git(&other, &["add", file])?;
+        let message = format!("{subject}\n\nPlan-Id: {id}\nTask-Id: {id}");
+        git(&other, &["commit", "-q", "-m", &message])
+    };
+    work("main.txt", "chore: landed on main", ON_MAIN)?;
+    git(&other, &["push", "-q", "origin", "main"])?;
+    git(&other, &["checkout", "-q", &branch])?;
+    git(&other, &["merge", "-q", "--no-ff", "--no-edit", "main"])?;
+    work("third.txt", "chore: only on the branch", ON_BRANCH)?;
+    git(&other, &["push", "-q", "origin", &branch])?;
+    let pushed = git_out(&other, &["rev-parse", "HEAD"])?;
+
+    let fake = Arc::new(FakeGenerator::new([Ok("chore: say it".to_owned())]));
+    PlanRuns::new(fx.store.clone(), fx.jobs.clone())
+        .start(
+            plan,
+            StartOptions {
+                driver: Some("codex".to_owned()),
+                ..StartOptions::default()
+            },
+        )
+        .await?;
+    let lease = fx.jobs.claim("test").await?.context("nothing to claim")?;
+    PlanRunner::new(
+        fx.store.clone(),
+        RunnerConfig {
+            textgen: TextGen::new(fake.clone()),
+            ..RunnerConfig::new(fx.worktrees())
+        },
+        Drivers::default().with("codex", Fake::codex_during("echo more >> more.txt")),
+        Arc::new(ForgeRegistry::fake_with(fx.store.clone(), forge)),
+    )
+    .with_account_resolver(AccountResolver::fixed(AgentAccount::unattributed(
+        UnattributedReason::Unsupported,
+    )))
+    .handle(lease.job, CancellationToken::new())
+    .await
+    .map_err(|err| anyhow::anyhow!("{err:?}"))?;
+
+    assert_eq!(
+        git_out(&repo, &["rev-parse", &format!("{branch}^")])?,
+        pushed
+    );
+    let message = git_out(&repo, &["log", "-1", "--format=%B", &branch])?;
+    assert!(message.starts_with("chore: say it"), "{message}");
+    assert!(message.contains(&format!("Plan-Id: {plan}")), "{message}");
+    for footer in ["Plan-Id", "Task-Id"] {
+        let kept = format!("{footer}: {ON_BRANCH}");
+        assert!(message.contains(&kept), "{message}");
+    }
+    assert!(!message.contains(ON_MAIN), "{message}");
+    // The commit message's prompt, then the pull request's.
+    let prompts = fake.prompts();
+    ensure!(!prompts.is_empty(), "nothing was generated");
+    for prompt in &prompts {
+        let asked = format!("{prompt:?}");
+        assert!(asked.contains("only on the branch"), "{asked}");
+        assert!(!asked.contains("landed on main"), "{asked}");
+        assert!(!asked.contains("Merge branch"), "{asked}");
+        assert!(!asked.contains("main.txt"), "{asked}");
+    }
+    Ok(())
+}
+
+/// Two fix turns, the first not enough: one commit on the pushed head, under the fix's message.
+#[tokio::test]
+async fn a_final_gate_fix_lands_on_top_of_the_pushed_head() -> anyhow::Result<()> {
+    let fx = Fixture::new().await?;
+    let forge = Arc::new(FakeForge::new(None));
+    let (plan, branch, tip) =
+        plan_with_pushed_branch(&fx, forge.clone(), PushedHead::Generated).await?;
+    let gate = json!({ "run": { "finalValidationCommands": [
+        "test \"$(cat fix.txt 2>/dev/null | wc -l)\" -ge 2"
+    ] } });
+    fx.store
+        .update_plan(
+            plan,
+            PlanPatch {
+                run_config: Patch::Set(gate),
+                ..PlanPatch::default()
+            },
+        )
+        .await?;
+
+    // The task's own turn (the first) changes nothing; each fix turn after it adds a line.
+    let turns = fx.root.join("turns");
+    let during: &'static str = Box::leak(
+        format!(
+            "if [ -e '{0}' ]; then echo fix >> fix.txt; fi; touch '{0}'",
+            turns.display()
+        )
+        .into_boxed_str(),
+    );
+    let second = run_during(&fx, plan, during, forge).await?;
+
+    assert_eq!(second.status, RunStatus::Completed, "{second:?}");
+    let repo = fx.root.join("repo");
+    assert_eq!(
+        git_out(&repo, &["rev-parse", &format!("{branch}^")])?,
+        tip,
+        "the fixes are one commit on the pushed head"
+    );
+    assert_eq!(
+        second.head_sha,
+        Some(git_out(&repo, &["rev-parse", &branch])?)
+    );
+    assert_eq!(
+        git_out(&repo, &["show", &format!("{branch}:fix.txt")])?,
+        "fix\nfix"
+    );
+    let message = git_out(&repo, &["log", "-1", "--format=%B", &branch])?;
+    assert!(message.starts_with("chore: do more"), "{message}");
+    assert!(!message.contains("say it another way"), "{message}");
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_rerun_fails_naming_the_pull_request_when_the_forge_cannot_say() -> anyhow::Result<()> {
     let fx = Fixture::new().await?;
