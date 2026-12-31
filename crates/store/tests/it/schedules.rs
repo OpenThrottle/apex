@@ -1,9 +1,10 @@
 //! Schedules and their runs against a real SQLite file (plan 9be2c046).
 
 use ot_api::domain::{
-    ChatAccess, ChatRunOutcome, CheckoutKind, Destination, IntervalUnit, MisfirePolicy,
-    NewCheckout, NewRepository, NewSchedule, Schedule, ScheduleDraft, ScheduleRunStatus,
-    ScheduleRunTrigger, ScheduleSpec, TurnStatus, UnixMillis, Weekday, Workspace,
+    AgentSessionEnd, ChatAccess, ChatRunOutcome, CheckoutKind, Destination, IntervalUnit,
+    MisfirePolicy, NewCheckout, NewRepository, NewSchedule, Schedule, ScheduleDraft,
+    ScheduleRunStatus, ScheduleRunTrigger, ScheduleSpec, TurnStatus, UnixMillis, Weekday,
+    Workspace,
 };
 use ot_api::domain::{CheckoutId, RepositoryId};
 use ot_schedule::ScheduleError;
@@ -999,6 +1000,207 @@ async fn a_run_with_nothing_to_report_is_quiet_and_settles_its_chat() -> anyhow:
             "{reply:?} {status:?}"
         );
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_settled_run_awaits_one_compaction_check() -> anyhow::Result<()> {
+    let (_dir, store) = store().await?;
+    let world = world(&store).await?;
+    let schedule = make(&store, every_30_minutes(&world)).await?;
+    let mut fired = Vec::new();
+    for n in 1..=2 {
+        let at = UnixMillis(NOW.0 + n);
+        let run = store
+            .fire_schedule(schedule.id, ScheduleRunTrigger::RunNow, at, at)
+            .await?;
+        store.start_chat_turn(run.turn.id).await?;
+        fired.push(run);
+    }
+    let awaiting = || async {
+        let runs = store.runs_awaiting_compact_check().await?;
+        Ok::<_, StoreError>(runs.iter().map(|r| r.id).collect::<Vec<_>>())
+    };
+    // Still running: nothing to decide.
+    assert_eq!(awaiting().await?, vec![]);
+
+    // A failed run is listed too (the scheduler decides), in the order they settled.
+    for (run, status) in [
+        (&fired[1], TurnStatus::Failed),
+        (&fired[0], TurnStatus::Completed),
+    ] {
+        store
+            .finish_chat_turn(run.turn.id, status, None, None)
+            .await?;
+        // `finished_at` is in milliseconds: keep the two apart.
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    assert_eq!(awaiting().await?, vec![fired[1].run.id, fired[0].run.id]);
+
+    store.mark_run_compact_checked(fired[1].run.id).await?;
+    assert_eq!(awaiting().await?, vec![fired[0].run.id]);
+    store.mark_run_compact_checked(fired[0].run.id).await?;
+    assert_eq!(awaiting().await?, vec![]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn turn_context_tokens_is_the_last_model_calls_prompt() -> anyhow::Result<()> {
+    let (_dir, store) = store().await?;
+    let world = world(&store).await?;
+    let schedule = make(&store, every_30_minutes(&world)).await?;
+    // (the turn's `finished` events, oldest first, and the tokens expected)
+    let cases = [
+        (vec![], None),
+        // Input plus both cache counts; output and the turn's total usage are not context.
+        (
+            vec![serde_json::json!({
+                "kind": "finished",
+                "lastCallUsage": {"input": 2, "cacheRead": 13_000, "cacheCreation": 14_000, "output": 9},
+                "usage": {"input": 900_000},
+            })],
+            Some(27_002),
+        ),
+        // A driver with no cache counts.
+        (
+            vec![serde_json::json!({"kind": "finished", "lastCallUsage": {"input": 500}})],
+            Some(500),
+        ),
+        // None reported.
+        (
+            vec![serde_json::json!({"kind": "finished", "usage": {"input": 500}})],
+            None,
+        ),
+        // The newest event wins.
+        (
+            vec![
+                serde_json::json!({"kind": "finished", "lastCallUsage": {"input": 1}}),
+                serde_json::json!({"kind": "finished", "lastCallUsage": {"input": 2}}),
+            ],
+            Some(2),
+        ),
+    ];
+    for (n, (events, expected)) in (1..).zip(cases) {
+        let at = UnixMillis(NOW.0 + n);
+        let fired = store
+            .fire_schedule(schedule.id, ScheduleRunTrigger::RunNow, at, at)
+            .await?;
+        store.start_chat_turn(fired.turn.id).await?;
+        for payload in &events {
+            store
+                .append_chat_event(fired.chat.id, Some(fired.turn.id), "finished", payload)
+                .await?;
+        }
+        assert_eq!(
+            store.turn_context_tokens(fired.turn.id).await?,
+            expected,
+            "{events:?}"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn session_conversation_bytes_counts_what_was_said_since_the_session_began()
+-> anyhow::Result<()> {
+    let (_dir, store) = store().await?;
+    let world = world(&store).await?;
+    let schedule = make(
+        &store,
+        ScheduleDraft {
+            destination: Destination::Chat,
+            ..every_30_minutes(&world)
+        },
+    )
+    .await?;
+    let run = |n: i64, events: Vec<serde_json::Value>| {
+        let store = &store;
+        let id = schedule.id;
+        async move {
+            let at = UnixMillis(NOW.0 + n);
+            let fired = store
+                .fire_schedule(id, ScheduleRunTrigger::RunNow, at, at)
+                .await?;
+            store.start_chat_turn(fired.turn.id).await?;
+            store.set_chat_resume_session(fired.chat.id, "s").await?;
+            for payload in &events {
+                let kind = payload["kind"].as_str().unwrap_or_default();
+                store
+                    .append_chat_event(fired.chat.id, Some(fired.turn.id), kind, payload)
+                    .await?;
+            }
+            store
+                .finish_chat_turn(fired.turn.id, TurnStatus::Completed, None, None)
+                .await?;
+            let prompt = u64::try_from(fired.turn.prompt.len())?;
+            Ok::<_, anyhow::Error>((fired.chat.id, prompt))
+        }
+    };
+    let text = |text: &str| serde_json::json!({"kind": "text", "text": text});
+
+    // Bytes, not characters; a call's input and its output; not the thinking, the result (the last
+    // text again) or the usage.
+    let (chat, prompt) = run(
+        1,
+        vec![
+            serde_json::json!({"kind": "thinking", "text": "hmm"}),
+            serde_json::json!({"kind": "toolCall", "id": "1", "name": "Bash", "input": {"a": 1}}),
+            serde_json::json!({"kind": "toolResult", "id": "1", "output": "12345", "isError": false}),
+            text("é"),
+            serde_json::json!({"kind": "finished", "result": "é", "lastCallUsage": {"input": 27_975}}),
+        ],
+    )
+    .await?;
+    let first = prompt + 7 + 5 + 2;
+    assert_eq!(store.session_conversation_bytes(chat).await?, first);
+
+    // A restart carries the driver's session on, and the conversation with it.
+    store
+        .begin_agent_session(chat, AgentSessionEnd::Restarted, true, None)
+        .await?;
+    let (_, prompt) = run(2, vec![text("1234")]).await?;
+    assert_eq!(
+        store.session_conversation_bytes(chat).await?,
+        first + prompt + 4
+    );
+
+    // The agent's own fork starts from a copy of it all; one through the handoff does not.
+    let fork = store.fork_chat(chat).await?;
+    assert_eq!(
+        store.session_conversation_bytes(fork.id).await?,
+        first + prompt + 4
+    );
+    let fork = store.fork_chat_with_history(chat).await?;
+    assert_eq!(store.session_conversation_bytes(fork.id).await?, 0);
+
+    // A compaction leaves its summary, though the driver's session goes on under the same id.
+    store
+        .begin_agent_session(chat, AgentSessionEnd::Compacted, true, Some("summary"))
+        .await?;
+    assert_eq!(store.session_conversation_bytes(chat).await?, 7);
+    let (_, prompt) = run(3, vec![text("123")]).await?;
+    assert_eq!(
+        store.session_conversation_bytes(chat).await?,
+        7 + prompt + 3
+    );
+
+    // The CLI compacted by itself mid-turn: its summary and what followed.
+    run(
+        4,
+        vec![
+            text("long gone"),
+            serde_json::json!({"kind": "compacted", "summary": "short"}),
+            text("12"),
+        ],
+    )
+    .await?;
+    assert_eq!(store.session_conversation_bytes(chat).await?, 5 + 2);
+
+    // `/clear`: nothing is left.
+    store
+        .begin_agent_session(chat, AgentSessionEnd::Cleared, false, None)
+        .await?;
+    assert_eq!(store.session_conversation_bytes(chat).await?, 0);
     Ok(())
 }
 

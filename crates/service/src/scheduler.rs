@@ -112,21 +112,28 @@ pub(crate) struct SchedulerState {
     pub(crate) commands_swept: Option<UnixMillis>,
 }
 
-/// The least context, in tokens, worth compacting between runs: below it the next run's cold start
-/// costs less than the summary.
+/// The least conversation, in tokens, worth compacting between runs: below it the next run's cold
+/// start costs less than the summary. The agent's fixed prompt (its instructions and tool
+/// definitions, 28,000 tokens for a bare Claude Code) does not count: a compaction leaves it as it is.
 pub(crate) const COMPACT_FLOOR_TOKENS: u64 = 20_000;
 
 /// Whether compacting right after a run pays: the next fire lands after the prompt cache is gone
-/// and the session holds more than the floor.
+/// and the conversation is over the floor. `context_tokens` is the last call's whole prompt, as the
+/// agent reported it; unknown, nothing is compacted. `conversation_bytes` is what the session holds
+/// of the conversation ([`ot_store::Store::session_conversation_bytes`]), counted as tokens the way
+/// a handoff is and never as more than the whole prompt.
 #[must_use]
 pub(crate) fn compaction_pays(
     now: UnixMillis,
     next_fire: UnixMillis,
     cache_lifetime: Duration,
     context_tokens: Option<u64>,
+    conversation_bytes: u64,
 ) -> bool {
     let gap = u128::try_from(next_fire.0.saturating_sub(now.0)).unwrap_or(0);
-    gap > cache_lifetime.as_millis() && context_tokens.is_some_and(|t| t > COMPACT_FLOOR_TOKENS)
+    let conversation = conversation_bytes / ot_chat::handoff::BYTES_PER_TOKEN as u64;
+    gap > cache_lifetime.as_millis()
+        && context_tokens.is_some_and(|context| context.min(conversation) > COMPACT_FLOOR_TOKENS)
 }
 
 impl Service {
@@ -168,7 +175,7 @@ impl Service {
 
     /// Compact between runs (plan 01a2a1b8, C1): once, for each run that settled, start the chat's
     /// compaction turn when its schedule continues one chat, asks for it, the next fire is further
-    /// off than the driver's prompt cache lasts and the session holds more than
+    /// off than the driver's prompt cache lasts and its conversation is over
     /// [`COMPACT_FLOOR_TOKENS`]. A driver with no known lifetime is skipped silently. A run that
     /// fires while the compaction runs queues behind it like any message.
     async fn compact_settled_runs(&self, now: UnixMillis) -> Result<(), StoreError> {
@@ -204,6 +211,7 @@ impl Service {
                 next,
                 lifetime,
                 self.store.turn_context_tokens(turn_id).await?,
+                self.store.session_conversation_bytes(chat_id).await?,
             ) {
                 continue;
             }
@@ -506,22 +514,52 @@ mod compact_tests {
 
     const CACHE: Duration = Duration::from_secs(300);
 
+    const NOW: UnixMillis = UnixMillis(1_000_000);
+    /// The bytes counted as one token over the floor.
+    const LARGE: u64 = (COMPACT_FLOOR_TOKENS + 1) * ot_chat::handoff::BYTES_PER_TOKEN as u64;
+
+    fn after(secs: i64) -> UnixMillis {
+        UnixMillis(NOW.0 + secs * 1000)
+    }
+
     #[test]
-    fn compaction_pays_only_past_the_cache_and_over_the_floor() {
-        let now = UnixMillis(1_000_000);
-        let after = |secs: i64| UnixMillis(now.0 + secs * 1000);
-        let big = Some(COMPACT_FLOOR_TOKENS + 1);
-        assert!(compaction_pays(now, after(3600), CACHE, big));
-        // Within the lifetime: the next run still reads the cache.
-        assert!(!compaction_pays(now, after(120), CACHE, big));
-        // Under the floor, at it, or unknown: not worth a summary.
-        assert!(!compaction_pays(now, after(3600), CACHE, Some(5_000)));
-        assert!(!compaction_pays(
-            now,
+    fn a_large_conversation_pays_only_past_the_cache_lifetime() {
+        assert!(compaction_pays(
+            NOW,
             after(3600),
             CACHE,
-            Some(COMPACT_FLOOR_TOKENS)
+            Some(90_000),
+            LARGE
         ));
-        assert!(!compaction_pays(now, after(3600), CACHE, None));
+        // Within the lifetime: the next run still reads the cache.
+        assert!(!compaction_pays(
+            NOW,
+            after(120),
+            CACHE,
+            Some(90_000),
+            LARGE
+        ));
+    }
+
+    /// Seen live: one one-word turn of Claude Code reported 27,975 tokens, all but a few of them its
+    /// own prompt.
+    #[test]
+    fn a_short_conversation_under_a_large_fixed_prompt_does_not_pay() {
+        for bytes in [0, 40, LARGE - 3] {
+            assert!(
+                !compaction_pays(NOW, after(3600), CACHE, Some(27_975), bytes),
+                "{bytes}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_small_or_unknown_context_does_not_pay_whatever_is_stored() {
+        for context in [None, Some(5_000), Some(COMPACT_FLOOR_TOKENS)] {
+            assert!(
+                !compaction_pays(NOW, after(3600), CACHE, context, 10 * LARGE),
+                "{context:?}"
+            );
+        }
     }
 }

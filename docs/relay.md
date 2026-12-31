@@ -60,6 +60,66 @@ requests that could not be recorded at all.
 An account otd has not signed a request for in 30 days is forgotten with its tokens (hourly alarm). A
 reinstalled or new otd registers a new account and gets new URLs (W5).
 
+## Checking it locally
+
+The real Worker runs on this machine under `cf dev`, with local Durable Objects and nothing created at
+Cloudflare. It needs the wasm target and `npm ci` (see *Deploying*; no account).
+
+```bash
+cd applications/relay
+npx cf dev --port 8799
+```
+
+Point an **isolated** otd at it, with its own data folder **and its own Keychain**. A data folder of its
+own already gives it a relay account of its own (see *otd's client*); the Keychain keeps the test's items
+out of yours. A temporary `HOME` does that and keeps them across restarts (`--secrets memory` does not, so
+every restart would be a new account). `HOME` also decides which data folder is the default one.
+
+```bash
+export HOME=/tmp/ot-relay-e2e/home          # in this shell only
+mkdir -p $HOME/Library/Preferences $HOME/Library/Keychains
+security create-keychain -p e2e e2e.keychain && security default-keychain -s e2e.keychain
+security list-keychains -s e2e.keychain && security unlock-keychain -p e2e e2e.keychain
+security set-keychain-settings e2e.keychain  # no auto-lock
+target.noindex/debug/otd --db /tmp/ot-relay-e2e/data/otd.db --socket /tmp/ot-relay-e2e/data/otd.sock \
+  --sign-in off --textgen off --forge fake --scripted-driver
+```
+
+After rebuilding otd, make the Keychain again (`security delete-keychain e2e.keychain` first): a new
+binary reading old items asks for permission in a dialog.
+
+Over the socket (JSON-RPC on a WebSocket): `webhookRelay.set` with
+`{"update":{"url":"http://127.0.0.1:8799"}}` (`http` is accepted for loopback only), then
+`repository.addFolder` for a scratch git repository and `scheduling.createWebhook` with driver
+`scripted`. Outcomes come from `scheduling.deliveries`, runs from `scheduling.runs`. `connected`
+turns true only after the first long poll returns, up to 25 s after connecting.
+
+Sign a `generic` request (`github` signs the body alone, into `X-Hub-Signature-256`, with an
+`X-GitHub-Delivery` id):
+
+```bash
+body='{"title":"hello"}'; ts=$(date +%s)
+sig=$(printf '%s.%s' "$ts" "$body" | openssl dgst -sha256 -hmac "$SECRET" | awk '{print $NF}')
+curl -i "$URL" -H "x-ot-timestamp: $ts" -H "x-ot-signature: sha256=$sig" -d "$body"
+```
+
+| Send | The sender gets | Outcome in `scheduling.deliveries` |
+| --- | --- | --- |
+| A signed request | 202 | `accepted`, one run |
+| The same request again (same `X-GitHub-Delivery` for `github`) | 202 | `duplicate` |
+| Wrong secret; a timestamp over 300 s old; a body that is not JSON | 202 | `badSignature`; `staleTimestamp`; `invalidJson` |
+| An event a condition does not match | 202 | `filtered` |
+| A burst inside `coalesceWindowSecs`; past `ratePerMinute` | 202 | `coalesced`; `rateLimited` |
+| Two at once while otd is stopped, then start it | 202 | `accepted`, `overlapping` |
+| A body over 1 MiB | 413 | `tooLarge`, no body kept |
+| Over 60 a minute to one URL | 429 | `rateLimited` |
+| Over 500 unacknowledged (otd stopped, 9 URLs) | 503 | none; `webhookRelay.get` shows the dropped count |
+| The old URL after `scheduling.rotateWebhookToken` | 404 | none |
+| The old secret after `scheduling.rotateWebhookSecret` | 202 | `badSignature` |
+
+The 24-hour expiry and the 30-day account sweep are not reachable this way; `ot-webhook-wire`'s
+tests cover them.
+
 ## Deploying (the user's step, never a loop's)
 
 You need a Cloudflare account with Workers and Durable Objects (the Free plan runs SQLite-backed
@@ -80,12 +140,12 @@ npm run smoke -- https://<the Worker's host>  # 14 checks with throwaway keys; e
 - With more than one Cloudflare account, set `CLOUDFLARE_ACCOUNT_ID` for the deploy.
 - With no domain in `cloudflare.config.ts`, the Worker is served at
   `https://openthrottle-relay.<your subdomain>.workers.dev`.
-- Then put that URL (or your own route) in otd's webhook relay setting; the default URL constant is
-  filled in once OpenThrottle's own instance is deployed. The remote-access setting takes the same host as
+- Then put that URL (or your own route) in otd's webhook relay setting. OpenThrottle's own instance,
+  `https://openthrottle-relay.openthrottle.workers.dev`, is the default (`DEFAULT_URL`). The remote-access
+  setting takes the same host as
   `wss://` ([release.md](release.md#deploying-the-relay)).
 
-As of 2026-12-29 this is proven up to the dry run, and the smoke check against `cf dev`. No real `cf deploy`
-has been done yet.
+First deployed on 2026-12-30, when all 14 smoke checks passed against the deployed Worker.
 
 **Trying it locally.** `npx cf dev --port 8787` runs the real Worker with local Durable Objects and
 creates nothing at Cloudflare; `npm run smoke -- http://localhost:8787` checks it.
@@ -119,16 +179,33 @@ Nothing in the repository deploys the Worker and nothing here creates a Cloudfla
 
 ## otd's client (`crates/service/src/webhook_relay.rs`)
 
-otd registers on first use: an Ed25519 seed and an X25519 secret in the Keychain (`webhook-relay/sign-seed`,
+otd registers when the first webhook schedule is made: an Ed25519 seed and an X25519 secret in the Keychain (`webhook-relay/sign-seed`,
 `webhook-relay/seal-secret`; a platform with no secret store refuses, no file fallback). It keeps one
 `GET /v1/deliveries?wait=25` going with backoff from 1 s to 60 s, opens each sealed request, writes it to
 `webhook_inbox` (keyed by relay URL, account and the relay's delivery id, so a repeat inserts nothing) and
 only then sends `DELETE /v1/deliveries/<id>`. A lost acknowledgement means the relay returns the delivery
 again and the inbox ignores it. The relay URL is `webhook-relay.json` beside the database, set over
-`webhookRelay.set`; `DEFAULT_URL` is a `.invalid` placeholder until OpenThrottle's instance is deployed,
-and while it is the placeholder otd opens no connection.
+`webhookRelay.set`; empty is `DEFAULT_URL`, the relay OpenThrottle runs.
 
-A new account is made when the keys are missing, the relay answers 401 "no account" (it forgot otd after 30
+**One account per data folder.** The Keychain belongs to the user, so two otds with different `--db` folders
+read the same items. The default data folder (`~/.openthrottle/apex`) uses the names above. Any other folder
+puts `folder/<hash of its real path>/` in front of them, and of its schedules' tokens and secrets, so a
+second otd never pulls the first one's deliveries, even on a copy of its data folder. Moving a folder that
+is not the default one therefore makes a new account, as losing the keys does. So did the update that
+introduced this: an otd run with `--db` elsewhere got a new account once, and its senders are flagged.
+The remote-access relay key follows the same rule ([remote-access.md](remote-access.md)).
+
+With no webhook schedule otd does not contact the relay at all: it registers when the first one is made,
+and stops polling once the last one is deleted and its token revoked (`webhookRelay.get` says `idle`). A
+disabled webhook schedule still counts, since its deliveries are recorded as refused.
+
+A `generic` delivery whose schedule reads no dedupe key from it is keyed by what it signed
+(timestamp and body), so a replay inside the 300 s window is a `duplicate`. A dedupe key taken from a
+header, `X-GitHub-Delivery` included, is not covered by the signature: a replay with that header
+changed is a new delivery.
+
+The first registration keeps the tokens and secrets of schedules made before the relay was ever
+reached. After that, a new account is made when the keys are missing, the relay answers 401 "no account" (it forgot otd after 30
 days) or the relay URL changed. Then every live webhook schedule gets a new token and HMAC secret (kept in
 the Keychain as `webhook/<schedule>/token` and `/secret`, so Settings can show them), is flagged
 `sender_update_needed` and listed in `webhookRelay.get` until `webhookRelay.dismiss` clears it. The old

@@ -29,6 +29,7 @@ impl Rig {
         let config = Config {
             model_dir: base.join("no-model"),
             secrets: Some(Arc::clone(&secrets) as Arc<dyn SecretStore>),
+            default_data_dir: Some(base.clone()),
             run_scheduler: false,
             ..Config::default()
         };

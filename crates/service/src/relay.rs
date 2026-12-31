@@ -9,7 +9,8 @@
 //! relay connection.
 //!
 //! The setting lives in `relay.json` beside the database. The key is in the secret store (the
-//! Keychain), or a 0600 file where there is none; the account is a hash of its public half.
+//! Keychain), or a 0600 file where there is none; the account is a hash of its public half. Each
+//! data folder has its own key (`folder_secrets`).
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -272,7 +273,8 @@ impl Service {
     pub(crate) fn relay_key(&self) -> Result<Ed25519KeyPair, String> {
         let file = self.db_path.parent().map(|dir| dir.join(KEY_FILE));
         let engine = base64::engine::general_purpose::STANDARD;
-        let stored = match self.mcp.secrets.get(KEY_SECRET) {
+        let name = self.folder_secrets.name(KEY_SECRET);
+        let stored = match self.mcp.secrets.get(&name) {
             Ok(Some(value)) => Some(value.expose().to_owned()),
             Ok(None) | Err(SecretError::Unsupported) => file
                 .as_ref()
@@ -291,7 +293,7 @@ impl Service {
         let der = Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new())
             .map_err(|_| "could not make a relay key".to_owned())?;
         let text = engine.encode(der.as_ref());
-        match self.mcp.secrets.put(KEY_SECRET, &SecretValue::new(&text)) {
+        match self.mcp.secrets.put(&name, &SecretValue::new(&text)) {
             Ok(()) => {}
             Err(SecretError::Unsupported) => {
                 let file = file.ok_or("no data folder to keep the relay key in")?;
@@ -490,4 +492,58 @@ async fn pump(
     }
     let _ = io.shutdown().await;
     let _ = out.send(Frame::close(id)).await;
+}
+
+#[cfg(test)]
+mod tests {
+    use ot_agents::secrets::{MemorySecretStore, SecretStore};
+
+    use super::*;
+    use crate::Config;
+
+    async fn open(
+        dir: &Path,
+        default: &Path,
+        secrets: &Arc<MemorySecretStore>,
+    ) -> anyhow::Result<Service> {
+        let config = Config {
+            model_dir: dir.join("no-model"),
+            secrets: Some(Arc::clone(secrets) as Arc<dyn SecretStore>),
+            default_data_dir: Some(default.to_owned()),
+            run_scheduler: false,
+            ..Config::default()
+        };
+        Ok(Service::open(&dir.join("otd.db"), config).await?)
+    }
+
+    fn account(service: &Service) -> anyhow::Result<String> {
+        let key = service.relay_key().map_err(anyhow::Error::msg)?;
+        Ok(account_id(key.public_key().as_ref()))
+    }
+
+    #[tokio::test]
+    async fn data_folders_on_one_keychain_have_relay_accounts_of_their_own() -> anyhow::Result<()> {
+        let (default, other) = (tempfile::tempdir()?, tempfile::tempdir()?);
+        let secrets = Arc::new(MemorySecretStore::new());
+        // The key of an install from before folders had their own.
+        let der = Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new())
+            .map_err(|_| anyhow::anyhow!("no key"))?;
+        let old = account_id(
+            Ed25519KeyPair::from_pkcs8(der.as_ref())
+                .map_err(|_| anyhow::anyhow!("a bad key"))?
+                .public_key()
+                .as_ref(),
+        );
+        let text = base64::engine::general_purpose::STANDARD.encode(der.as_ref());
+        secrets.put("relay/account-key", &SecretValue::new(text))?;
+
+        let first = open(default.path(), default.path(), &secrets).await?;
+        let second = open(other.path(), default.path(), &secrets).await?;
+        assert_eq!(account(&first)?, old);
+        let own = account(&second)?;
+        assert_ne!(own, old);
+        assert_eq!(account(&second)?, own, "kept once made");
+        assert_eq!(account(&first)?, old);
+        Ok(())
+    }
 }

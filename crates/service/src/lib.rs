@@ -52,6 +52,7 @@ mod dispatch;
 mod endpoints;
 mod feedback;
 mod files;
+mod folder_secrets;
 mod folders;
 mod forge;
 mod host_fs;
@@ -347,6 +348,9 @@ pub struct Config {
     /// Where MCP server secrets are kept (OT plan c95247a4); `None` is the platform's store: the
     /// macOS Keychain, or on Linux one that refuses to save. Tests pass a memory store.
     pub secrets: Option<Arc<dyn SecretStore>>,
+    /// The default data folder. A database in any other folder gets relay accounts of its own, so
+    /// two daemons on one Keychain never share one. `None` treats every folder as another.
+    pub default_data_dir: Option<PathBuf>,
     /// A folder of hand-made linked-machine files (`<name>.json`) to import into the database and
     /// delete (plan 01a2a1cb, R11). `None` imports nothing; `otd` passes the machines folder.
     pub machines_dir: Option<PathBuf>,
@@ -485,6 +489,7 @@ impl Default for Config {
             pr_watch_every: Some(Duration::from_secs(2 * 60)),
             pr_watch_max_age: ot_loop::PR_WATCH_MAX_AGE,
             secrets: None,
+            default_data_dir: path_env::home().map(|home| ot_api::domain::data_dir(&home)),
             machines_dir: None,
             builtin_mcp: None,
             oauth_sign_in_timeout: Duration::from_secs(10 * 60),
@@ -602,6 +607,8 @@ pub struct Service {
     receives: Arc<chat_continue::Receives>,
     phone: Arc<PhoneState>,
     relay: Arc<RelayState>,
+    /// What this data folder's relay keys and webhook secrets are called in the secret store.
+    folder_secrets: Arc<folder_secrets::FolderSecrets>,
     /// The webhook relay setting and its connection (plan 01a2a1b8).
     webhook_relay: Arc<WebhookRelayState>,
     /// The saved `extra_path`, and how the process PATH was resolved.
@@ -722,6 +729,8 @@ impl Service {
         let drivers = config.drivers.clone().unwrap_or_else(Drivers::standard);
         drivers.set_model_overrides(agent_models.load());
         let config_path = config.path.clone();
+        let folder_secrets =
+            folder_secrets::FolderSecrets::new(path, config.default_data_dir.as_deref());
         let secrets = config
             .secrets
             .clone()
@@ -849,6 +858,7 @@ impl Service {
             uploads: Arc::default(),
             receives: Arc::default(),
             phone: Arc::new(PhoneState::load(path.with_file_name(phone::FILE))),
+            folder_secrets: Arc::new(folder_secrets),
             relay: Arc::new(RelayState::load(path.with_file_name(relay::FILE))),
             webhook_relay: Arc::new(WebhookRelayState::load(
                 path.with_file_name(webhook_relay::FILE),

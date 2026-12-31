@@ -1089,7 +1089,7 @@ pub struct RelayView {
 /// Mac, and whether it is pulling from there (plan 01a2a1b8, W1 to W6).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WebhookRelayView {
-    /// "Connected", "Not connected: …", "No relay deployed yet".
+    /// "Connected", "Not connected: …", "Not in use: …".
     pub status: String,
     pub tone: Tone,
     /// The address in use, for its field.
@@ -3473,8 +3473,8 @@ impl SettingsScreen {
         let relay = self.webhook_relay.clone().unwrap_or_default();
         let (status, tone) = match &self.webhook_relay {
             None => ("Checking…".to_owned(), Tone::Neutral),
-            Some(_) if !relay.configured => (
-                "No relay is deployed at the default address yet; set one below".to_owned(),
+            Some(_) if relay.idle => (
+                "Not in use: this Mac connects once there is a webhook schedule".to_owned(),
                 Tone::Neutral,
             ),
             Some(_) if relay.connected => ("Connected".to_owned(), Tone::Success),

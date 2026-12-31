@@ -22,7 +22,6 @@ use ot_webhook_wire::SealedRequest;
 use crate::Service;
 use crate::command_events::WebhookCall;
 use crate::schedule_queue::Admission;
-use crate::webhook_relay::token_ref;
 
 impl Service {
     /// Decide every delivery in the inbox, oldest first. A store failure leaves the rest pending
@@ -159,7 +158,12 @@ impl Service {
         }
 
         let fired = if schedule.draft.command().is_some() {
-            let token = self.mcp.secrets.get(&token_ref(schedule.id)).ok().flatten();
+            let token = self
+                .mcp
+                .secrets
+                .get(&self.webhook_token_ref(schedule.id))
+                .ok()
+                .flatten();
             let call = WebhookCall::new(
                 Some(&request.method),
                 &request.headers,

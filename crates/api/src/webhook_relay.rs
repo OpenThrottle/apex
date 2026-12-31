@@ -40,9 +40,9 @@ pub struct WebhookRelayStatus {
     pub url: String,
     /// Whether `url` is the built-in default rather than one the user set.
     pub default_url: bool,
-    /// Whether a relay is deployed at that URL at all: `false` while the default is still the
-    /// placeholder, when `otd` does not connect.
-    pub configured: bool,
+    /// There is no webhook schedule, so `otd` does not contact the relay.
+    #[serde(default)]
+    pub idle: bool,
     /// This Mac's account on the relay, once registered.
     #[serde(default)]
     pub account: Option<String>,

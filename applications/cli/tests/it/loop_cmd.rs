@@ -38,6 +38,11 @@ impl Daemon {
         extra: &[&str],
     ) -> anyhow::Result<Self> {
         let socket = dir.join("otd.sock");
+        // A test's webhook schedule must not register at the hosted relay.
+        std::fs::write(
+            dir.join("webhook-relay.json"),
+            r#"{"url":"http://127.0.0.1:9"}"#,
+        )?;
         let mut command = Command::new(bins::otd()?);
         // A test whose chats run writes this stand-in for the agent's CLI first.
         let agent = dir.join("fake-claude");

@@ -237,7 +237,12 @@ router port opened and no private network. It is **off by default**.
 * **The account** is the hash of this Mac's own Ed25519 relay key (the Keychain, or a 0600 `relay-key`
   file beside the database where there is none). `otd` proves it holds the key by signing a challenge
   the relay sends; the relay keeps the public key the first time and refuses any other for that
-  account. Nothing else is stored there.
+  account. Nothing else is stored there. Each data folder has its own key (`relay/account-key` in the
+  Keychain for the default folder, `folder/<hash>/relay/account-key` for another). With one shared key,
+  as before 2026-12-30, two otds on a Mac with this on were one account: the relay keeps only the newest
+  `otd` connection (it closes the other with 4002), so they replaced each other in turn and a device could reach
+  the wrong one. An otd with `--db` elsewhere got a new account with that change: its paired devices need to
+  connect once by another route to learn the new address.
 * **Turn it on** in **Settings › Paired devices › Reach this Mac from anywhere**: the relay's address (the
   `wss://` URL of the Worker you deployed, shared with webhook delivery) and the switch. From a shell,
   `relay.set` is a local-only RPC (`{"enabled": true, "url": "wss://…"}`); a paired device cannot
