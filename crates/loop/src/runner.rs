@@ -1026,8 +1026,8 @@ fn wrap_body(message: &str) -> String {
     out
 }
 
-/// The squash commit's footers: every `Plan-Id:` and `Task-Id:` the task commits carried, after
-/// a blank line.
+/// The squash commit's footers: every `Plan-Id:` and `Task-Id:` the branch's own commits
+/// ([`Workspace::commits`]) carried, other plans' included, after a blank line.
 fn squash_footers(plan: &Plan, commits: &[worktree::Commit]) -> String {
     let mut message = String::new();
     let mut plan_ids = vec![plan.id];
@@ -2368,9 +2368,20 @@ impl Inner {
         // unsettled on it.
         let locked = ot_git::lock_repository(&primary, cancel).await?;
         if open_pr.is_some() {
-            worktree::sync_open_branch(&self.git, &placement, &forge.remote, cancel)
-                .await
-                .map_err(|err| Stop::Fail(err.to_string()))?;
+            let repaired = worktree::sync_open_branch(
+                &self.git,
+                &placement,
+                run.plan_id,
+                &forge.remote,
+                cancel,
+            )
+            .await
+            .map_err(|err| Stop::Fail(err.to_string()))?;
+            if let Some(repaired) = repaired {
+                PlanOutput::new(self.store.clone(), run.plan_id)
+                    .line(None, &format!("[loop] {repaired}"))
+                    .await;
+            }
         }
         let mut notices = Vec::new();
         let (path, created, taken) = match worktree::own(&self.git, &placement, cancel).await? {
@@ -5469,10 +5480,29 @@ impl Inner {
         // The squash leaves the tasks' commits behind: record any a crash kept from its row.
         self.record_landed(ctx, ws).await?;
         let derived = squash_message(&ctx.plan, &commits, &ctx.conventions);
-        let already = matches!(commits.as_slice(), [only] if only.message.trim() == derived.trim());
+        let already = matches!(commits.as_slice(), [only] if only.message.trim() == derived.trim())
+            && ws.is_one_commit(git, ctx.cancel).await?;
         let before = ws.head(git, ctx.cancel).await?;
         let mut message = derived.clone();
-        let mut head = if already {
+        // A re-run that did no new work: the remote has this very head, one commit or several.
+        let pushed = ws.already_pushed(git, ctx.cancel).await?;
+        let mut head = if pushed {
+            if let [only] = commits.as_slice() {
+                message.clone_from(&only.message);
+            }
+            ctx.out
+                .line(
+                    None,
+                    &format!(
+                        "[loop] {} is already pushed to {}/{}; keeping it as it is",
+                        short(&before),
+                        ws.forge.remote,
+                        ws.branch
+                    ),
+                )
+                .await;
+            before.clone()
+        } else if already {
             before.clone()
         } else {
             let generated = self
@@ -5525,8 +5555,10 @@ impl Inner {
             match self.run_list(ctx, &list, Stage::Final, None, None).await? {
                 ListEnd::Passed => {}
                 ListEnd::Failed(failure) => {
+                    // On a kept pushed head the fix is a commit of its own, not the squash again.
+                    let squash = (!pushed).then_some(message.as_str());
                     let (end, fixed_head) = self
-                        .fix_after_final(ctx, ws, &list, failure, &message)
+                        .fix_after_final(ctx, ws, &list, failure, squash)
                         .await?;
                     if let Some(fixed_head) = fixed_head {
                         head = fixed_head;
@@ -5794,6 +5826,12 @@ impl Inner {
                     ),
                 )
                 .await;
+            // Merged into the branch since (by hand, or with the forge's update button), the base's
+            // newer commits must not pass for the branch's own.
+            match ws.fetch_base(git, ctx.cancel).await {
+                Err(GitError::Cancelled) => return Err(Stop::LeaseLost),
+                other => other?,
+            }
             return Ok(FinishRefresh::Went(None));
         }
         let (refreshed, fetch_failure) = match ws.refresh_noting(git, true, ctx.cancel).await {
@@ -6042,7 +6080,9 @@ impl Inner {
     /// A red final gate: an agent gets up to [`FINAL_FIX_ATTEMPTS`] fix turns, all in one session
     /// (the last worked task's, see [`Self::gate_fixer`]), each with the gate's latest output.
     /// After a turn the fix is committed like that task's work (same `Plan-Id`/`Task-Id`
-    /// footers), the branch is squashed again into `message`, and the gate runs again. Returns how
+    /// footers), the branch is squashed again into `message`, and the gate runs again. With no
+    /// `message` the head was already pushed: the fixes become one commit on top of it, under the
+    /// latest fix's own message. Returns how
     /// the gate ended and the new head when one was made. When the gate stays red, or a turn
     /// cannot fix it (it failed, hit a usage limit, changed nothing, rebased, or the commit was
     /// refused), the latest failure comes back and the caller blocks the plan.
@@ -6052,7 +6092,7 @@ impl Inner {
         ws: &Workspace,
         list: &CommandList,
         mut failure: String,
-        message: &str,
+        message: Option<&str>,
     ) -> Result<(ListEnd, Option<String>), Stop> {
         let tasks = self.store.list_tasks(ctx.plan.id).await?;
         let done: Vec<Task> = tasks
@@ -6111,7 +6151,11 @@ impl Inner {
             }
             fixer.session_id = turn.session_id.clone().or(fixer.session_id);
             let squashing = Instant::now();
-            head = Some(ws.squash(&self.git, message, ctx.cancel).await?);
+            let message = match message {
+                Some(message) => message.to_owned(),
+                None => ws.head_message(&self.git, ctx.cancel).await?,
+            };
+            head = Some(ws.squash(&self.git, &message, ctx.cancel).await?);
             ctx.timings.add_squash(squashing.elapsed());
             ctx.out
                 .line(None, "[loop] final gate: validating the fixed head")
