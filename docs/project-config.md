@@ -14,6 +14,13 @@ describes `project.json` in full.
 The **primary checkout** is the repository folder itself, not a worktree of it. An agent that edits
 one of its files in a worktree changes nothing until the change reaches the primary checkout.
 
+The `setup` list of `worktree.json` runs when otd makes a worktree and again when a thread or a loop
+reuses one. A loop also runs it after its own rebase moved the branch, before the next task or the
+final validation, so that generated files match the new tree. Its commands must be safe to repeat.
+After a rebase, a list that is not approved or that fails is reported in the plan's output and the
+loop goes on; the final validation decides. The `setup` list of `ot-loop.json` runs once, when the
+loop starts or resumes.
+
 Each file may be at most 64 KiB, and a symlink that leads out of the checkout is refused.
 
 ## Schemas

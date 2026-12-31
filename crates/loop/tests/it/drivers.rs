@@ -20,10 +20,11 @@ use ot_loop::{
 
 use ot_api::{FeedItem, FeedKind};
 use ot_store::domain::{
-    AgentAccount, BranchNaming, CheckoutKind, ContextKind, ContextOverrideMode, NEEDS_REVIEW_TAG,
-    NewCheckout, NewContextItem, NewContextSource, NewPlan, NewProject, NewRepository, NewTask,
-    Patch, PlanId, PlanPatch, ProjectPatch, RunStatus, SettingKey, SettingsScope, TaskPatch,
-    UnattributedReason, WorkSession, WorkStatus, WorktreeSettingsPatch,
+    AgentAccount, BranchNaming, CheckoutKind, ContextKind, ContextOverrideMode, MessageKind,
+    NEEDS_REVIEW_TAG, NewCheckout, NewContextItem, NewContextSource, NewPlan, NewProject,
+    NewRepository, NewTask, Patch, PlanId, PlanPatch, ProjectPatch, RunStatus, SettingKey,
+    SettingsScope, TaskPatch, TaskTurnKind, TurnCheck, UnattributedReason, WorkSession, WorkStatus,
+    WorktreeCommandKind, WorktreeSettingsPatch,
 };
 use ot_store::{FeedFilter, Store};
 use ot_textgen::{FakeGenerator, GenError, GenFuture, Generator, Prompt, TextGen, TextKind};
@@ -4194,15 +4195,401 @@ async fn a_reported_block_then_a_red_final_gate_fails_the_run() -> anyhow::Resul
                 ("echo one > one.txt", "Did it."),
                 ("", "BLOCKED: no access"),
                 ("", "I could not fix it."),
+                ("", "I still could not fix it."),
             ],
             async |_| Ok(()),
         )
         .await?;
 
     ended.assert_draft("Second", "no access")?;
-    assert_eq!(ended.asked, 3, "the gate got its fix turn");
+    assert_eq!(ended.asked, 4, "the gate got its two fix turns");
     let reason = ended.run.settled_reason.unwrap_or_default();
     assert!(reason.contains("final validation failed"), "{reason}");
+    Ok(())
+}
+
+/// A final list that adds the head it checks to `heads` in the fixture's root, says which run of
+/// the gate it is (`gate-run-<n>`) and then runs `check`.
+fn head_logging_gate(fx: &Fixture, check: &str) -> serde_json::Value {
+    let heads = fx.root.join("heads");
+    let heads = heads.display();
+    json!({ "run": { "finalValidationCommands": [format!(
+        "git rev-parse HEAD >> '{heads}'; echo gate-run-$(grep -c . '{heads}'); {check}"
+    )] } })
+}
+
+/// The heads [`head_logging_gate`] checked, in order.
+fn gate_heads(fx: &Fixture) -> anyhow::Result<Vec<String>> {
+    let heads = std::fs::read_to_string(fx.root.join("heads"))?;
+    Ok(heads.lines().map(str::to_owned).collect())
+}
+
+/// A turn that writes `one.txt` while the base branch gets a commit with `later.txt`.
+const BASE_MOVES: &str = "echo one > one.txt; g=\"$(git rev-parse --git-common-dir)/..\"; \
+     echo later > \"$g/later.txt\"; git -C \"$g\" add later.txt; \
+     git -C \"$g\" -c user.name=t -c user.email=t@t commit -q -m 'chore: later'";
+
+impl Fixture {
+    /// Commit a worktree `setup` list of `command` on `main`, and approve it.
+    async fn worktree_setup(&self, command: &str) -> anyhow::Result<()> {
+        let repo = self.root.join("repo");
+        std::fs::create_dir_all(repo.join(".openthrottle"))?;
+        std::fs::write(
+            repo.join(".openthrottle/worktree.json"),
+            json!({ "setup": { "commands": [command] } }).to_string(),
+        )?;
+        git(&repo, &["add", ".openthrottle/worktree.json"])?;
+        git(&repo, &["commit", "-q", "-m", "chore: worktree setup"])?;
+        let repository = self.store.list_repositories(false).await?;
+        let repository = repository.first().context("no repository")?.id;
+        self.store
+            .approve_worktree_command(
+                repository,
+                WorktreeCommandKind::WorktreeSetup,
+                &ot_git::loop_config::list_hash(&[command.to_owned()]),
+                command,
+            )
+            .await?;
+        Ok(())
+    }
+
+    /// A command that adds `line` (expanded by the shell) to `order` in the fixture's root.
+    fn log(&self, line: &str) -> String {
+        format!("echo \"{line}\" >> '{}'", self.root.join("order").display())
+    }
+
+    fn logged(&self) -> anyhow::Result<Vec<String>> {
+        let order = std::fs::read_to_string(self.root.join("order"))?;
+        Ok(order.lines().map(|line| line.trim().to_owned()).collect())
+    }
+
+    /// A plan of `tasks` whose final gate logs `gate <commits on the branch>`.
+    async fn plan_logging_gate(&self, tasks: &[&str]) -> anyhow::Result<PlanId> {
+        let gate = self.log("gate $(git rev-list --count main..HEAD)");
+        self.plan_of(
+            tasks,
+            Some(json!({ "run": { "finalValidationCommands": [gate] } })),
+        )
+        .await
+    }
+}
+
+/// Logs `setup <the base's later file, when the tree has it>`.
+const SETUP_LINE: &str = "setup $(ls later.txt work.txt 2>/dev/null | xargs)";
+
+#[tokio::test]
+async fn a_finish_rebase_runs_the_worktree_setup_again_before_the_gate() -> anyhow::Result<()> {
+    let fx = Fixture::new().await?;
+    // It also leaves a file git does not ignore, which must not reach the pull request.
+    fx.worktree_setup(&format!("{}; date > stray.txt", fx.log(SETUP_LINE)))
+        .await?;
+    let plan = fx.plan_logging_gate(&["Only"]).await?;
+    let ended = fx
+        .run_plan_replies(plan, &[(BASE_MOVES, "Did it.")], async |_| Ok(()))
+        .await?;
+
+    assert_eq!(ended.run.status, RunStatus::Completed, "{:?}", ended.run);
+    assert_eq!(ended.plan_status, WorkStatus::Completed);
+    assert_eq!(fx.logged()?, ["setup", "setup later.txt", "gate 1"]);
+    let branch = ended.run.branch.context("no branch")?;
+    let files = git_out(
+        &fx.root.join("repo"),
+        &["diff", "--name-only", "main", &branch],
+    )?;
+    assert_eq!(files, "one.txt");
+    let text = fx.output_text(plan).await?;
+    assert!(text.contains("worktree setup leftover"), "{text}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_resolved_finish_conflict_runs_the_worktree_setup_again_before_the_gate()
+-> anyhow::Result<()> {
+    let fx = Fixture::new().await?;
+    fx.worktree_setup(&fx.log(SETUP_LINE)).await?;
+    let plan = fx.plan_logging_gate(&["Only"]).await?;
+    let first = conflicting_script("false");
+    let ended = fx
+        .run_plan_replies(
+            plan,
+            &[
+                (
+                    Box::leak(format!("echo work > work.txt; {first}").into_boxed_str()),
+                    "Did it.",
+                ),
+                (
+                    "echo both > work.txt; git add work.txt; GIT_EDITOR=true git \
+                     -c user.name=t -c user.email=t@t rebase --continue",
+                    "Resolved it.",
+                ),
+            ],
+            async |_| Ok(()),
+        )
+        .await?;
+
+    assert_eq!(ended.run.status, RunStatus::Completed, "{:?}", ended.run);
+    assert_eq!(ended.asked, 2, "one turn resolved the conflict");
+    assert_eq!(fx.logged()?, ["setup", "setup work.txt", "gate 1"]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_branch_already_on_the_base_does_not_run_the_worktree_setup_again() -> anyhow::Result<()>
+{
+    let fx = Fixture::new().await?;
+    fx.worktree_setup(&fx.log(SETUP_LINE)).await?;
+    let plan = fx.plan_logging_gate(&["Only"]).await?;
+    let ended = fx
+        .run_plan_replies(plan, &[("echo one > one.txt", "Did it.")], async |_| Ok(()))
+        .await?;
+
+    assert_eq!(ended.run.status, RunStatus::Completed, "{:?}", ended.run);
+    assert_eq!(fx.logged()?, ["setup", "gate 1"]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_worktree_setup_that_fails_after_the_rebase_is_reported_and_the_gate_runs()
+-> anyhow::Result<()> {
+    let fx = Fixture::new().await?;
+    // Passes until the base's later file is there.
+    fx.worktree_setup(&format!("{}; test ! -e later.txt", fx.log(SETUP_LINE)))
+        .await?;
+    let plan = fx.plan_logging_gate(&["Only"]).await?;
+    let ended = fx
+        .run_plan_replies(plan, &[(BASE_MOVES, "Did it.")], async |_| Ok(()))
+        .await?;
+
+    assert_eq!(ended.run.status, RunStatus::Completed, "{:?}", ended.run);
+    assert_eq!(ended.plan_status, WorkStatus::Completed);
+    assert_eq!(fx.logged()?, ["setup", "setup later.txt", "gate 1"]);
+    let text = fx.output_text(plan).await?;
+    let reported = "did not pass after the rebase; going on without it: worktree setup failed: ";
+    assert_eq!(text.matches(reported).count(), 1, "{text}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_unapproved_worktree_setup_after_the_rebase_is_reported_and_never_run()
+-> anyhow::Result<()> {
+    let fx = Fixture::new().await?;
+    fx.worktree_setup(&fx.log(SETUP_LINE)).await?;
+    let plan = fx.plan_logging_gate(&["Only"]).await?;
+    // The base's later commit changes the list to one nobody approved.
+    let changes = format!(
+        "echo one > one.txt; g=\"$(git rev-parse --git-common-dir)/..\"; \
+         echo '{}' > \"$g/.openthrottle/worktree.json\"; \
+         git -C \"$g\" -c user.name=t -c user.email=t@t commit -q -a -m 'chore: new list'",
+        json!({ "setup": { "commands": ["touch unapproved-ran"] } })
+    );
+    let ended = fx
+        .run_plan_replies(
+            plan,
+            &[(Box::leak(changes.into_boxed_str()), "Did it.")],
+            async |_| Ok(()),
+        )
+        .await?;
+
+    assert_eq!(ended.run.status, RunStatus::Completed, "{:?}", ended.run);
+    assert_eq!(ended.plan_status, WorkStatus::Completed);
+    assert_eq!(fx.logged()?, ["setup", "gate 1"]);
+    let text = fx.output_text(plan).await?;
+    let reported = "going on without it: the setup list in .openthrottle/worktree.json has not \
+                    been approved";
+    assert_eq!(text.matches(reported).count(), 1, "{text}");
+    assert!(!text.contains("unapproved-ran"), "{text}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_requested_rebase_runs_the_worktree_setup_again_before_the_task() -> anyhow::Result<()> {
+    let fx = Fixture::new().await?;
+    // The setup at the start of the run moves the base on, so the message finds it newer.
+    let moves_base = "test -e \"$OT_REPO_PATH/later.txt\" || (cd \"$OT_REPO_PATH\" && \
+         echo later > later.txt && git add later.txt && \
+         git -c user.name=t -c user.email=t@t commit -q -m 'chore: later')";
+    fx.worktree_setup(&format!("{}; {moves_base}", fx.log(SETUP_LINE)))
+        .await?;
+    let plan = fx.plan_logging_gate(&["Only"]).await?;
+    let work: &'static str =
+        Box::leak(format!("echo one > one.txt; {}", fx.log("task")).into_boxed_str());
+    let ended = fx
+        .run_plan_replies(plan, &[(work, "Did it.")], async |_| {
+            fx.store
+                .post_message(plan, MessageKind::Queue, "/rebase")
+                .await?;
+            Ok(())
+        })
+        .await?;
+
+    assert_eq!(ended.run.status, RunStatus::Completed, "{:?}", ended.run);
+    // Already on the base at finish, so not a third time.
+    assert_eq!(fx.logged()?, ["setup", "setup later.txt", "task", "gate 1"]);
+    Ok(())
+}
+
+/// Make git ignore `generated.txt` in the fixture's repository and its worktrees.
+fn ignore_generated(fx: &Fixture) -> anyhow::Result<()> {
+    let info = fx.root.join("repo/.git/info");
+    std::fs::create_dir_all(&info)?;
+    std::fs::write(info.join("exclude"), "generated.txt\n")?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_final_gate_fixed_only_through_an_ignored_file_completes_on_the_same_head()
+-> anyhow::Result<()> {
+    let fx = Fixture::new().await?;
+    ignore_generated(&fx)?;
+    let gate = head_logging_gate(&fx, "test -f generated.txt");
+    let plan = fx.plan_of(&["Only"], Some(gate)).await?;
+    let ended = fx
+        .run_plan_replies(
+            plan,
+            &[
+                ("echo one > one.txt", "Did it."),
+                ("echo ok > generated.txt", "Generated it again."),
+            ],
+            async |_| Ok(()),
+        )
+        .await?;
+
+    assert_eq!(ended.run.status, RunStatus::Completed, "{:?}", ended.run);
+    assert_eq!(ended.run.settled_reason.as_deref().unwrap_or_default(), "");
+    assert_eq!(ended.plan_status, WorkStatus::Completed);
+    assert_eq!(ended.statuses(), [WorkStatus::Completed]);
+    assert_eq!(ended.asked, 2, "one fix turn");
+    let repo = fx.root.join("repo");
+    let branch = ended.run.branch.clone().context("no branch")?;
+    let head = git_out(&repo, &["rev-parse", &branch])?;
+    assert_eq!(gate_heads(&fx)?, [head.clone(), head.clone()]);
+    assert_eq!(ended.run.head_sha, Some(head));
+    assert_eq!(
+        git_out(&repo, &["rev-list", "--count", &format!("main..{branch}")])?,
+        "1"
+    );
+    let turns = fx.store.task_turns_of_run(ended.run.id).await?;
+    let fix = turns.last().context("no turn")?;
+    assert_eq!(fix.kind, TaskTurnKind::FinalFix);
+    assert_eq!(fix.check, Some(TurnCheck::Passed));
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_ignored_fix_keeps_the_head_that_was_already_pushed() -> anyhow::Result<()> {
+    let fx = Fixture::new().await?;
+    let forge = Arc::new(FakeForge::new(None));
+    let (plan, branch, tip) =
+        plan_with_pushed_branch(&fx, forge.clone(), PushedHead::Generated).await?;
+    ignore_generated(&fx)?;
+    fx.store
+        .update_plan(
+            plan,
+            PlanPatch {
+                run_config: Patch::Set(head_logging_gate(&fx, "test -f generated.txt")),
+                ..PlanPatch::default()
+            },
+        )
+        .await?;
+    // The task's own turn (the first) changes nothing; the fix turn writes the ignored file.
+    let turns = fx.root.join("turns");
+    let during: &'static str = Box::leak(
+        format!(
+            "if [ -e '{0}' ]; then echo ok > generated.txt; fi; touch '{0}'",
+            turns.display()
+        )
+        .into_boxed_str(),
+    );
+    let second = run_during(&fx, plan, during, forge).await?;
+
+    assert_eq!(second.status, RunStatus::Completed, "{second:?}");
+    assert_eq!(second.settled_reason.as_deref().unwrap_or_default(), "");
+    assert_eq!(gate_heads(&fx)?, [tip.clone(), tip.clone()]);
+    assert_eq!(
+        git_out(&fx.root.join("repo"), &["rev-parse", &branch])?,
+        tip
+    );
+    assert_eq!(second.head_sha, Some(tip));
+    Ok(())
+}
+
+#[tokio::test]
+async fn fix_turns_that_change_nothing_use_up_the_attempts_and_block_the_plan() -> anyhow::Result<()>
+{
+    let fx = Fixture::new().await?;
+    let gate = head_logging_gate(&fx, "false");
+    let plan = fx.plan_of(&["Only"], Some(gate)).await?;
+    let ended = fx
+        .run_plan_replies(
+            plan,
+            &[
+                ("echo one > one.txt", "Did it."),
+                ("", "Nothing to change."),
+                ("", "Still nothing."),
+                ("", "One turn too many."),
+            ],
+            async |_| Ok(()),
+        )
+        .await?;
+
+    assert_eq!(ended.asked, 3, "exactly two fix turns");
+    assert_eq!(gate_heads(&fx)?.len(), 3, "the gate ran after each turn");
+    assert_eq!(ended.plan_status, WorkStatus::Blocked);
+    assert_eq!(
+        ended.statuses(),
+        [WorkStatus::Completed, WorkStatus::Blocked]
+    );
+    let summary = ended.tasks[1].summary.as_deref().unwrap_or_default();
+    assert!(
+        summary.contains("gate-run-3") && !summary.contains("gate-run-1"),
+        "the latest output: {summary}"
+    );
+    let turns = fx.store.task_turns_of_run(ended.run.id).await?;
+    let checks: Vec<_> = turns
+        .iter()
+        .filter(|t| t.kind == TaskTurnKind::FinalFix)
+        .map(|t| t.check)
+        .collect();
+    assert_eq!(checks, [Some(TurnCheck::Failed); 2]);
+    Ok(())
+}
+
+/// Each fix would turn the gate green, so a second gate run would show as a completed plan.
+#[tokio::test]
+async fn a_fix_turn_that_rebased_or_was_refused_blocks_without_another_gate() -> anyhow::Result<()>
+{
+    use std::os::unix::fs::PermissionsExt;
+
+    for fix in [
+        "echo ok > generated.txt; \
+         git update-ref refs/heads/main \"$(git commit-tree 'main^{tree}' -p main -m moved)\"; \
+         git rebase -q main",
+        "echo ok > generated.txt; echo no > refused.txt",
+    ] {
+        let fx = Fixture::new().await?;
+        ignore_generated(&fx)?;
+        let hook = fx.root.join("repo/.git/hooks/pre-commit");
+        std::fs::create_dir_all(hook.parent().context("no hooks folder")?)?;
+        std::fs::write(&hook, "#!/bin/sh\ntest ! -e refused.txt\n")?;
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755))?;
+        let gate = head_logging_gate(&fx, "test -f generated.txt");
+        let plan = fx.plan_of(&["Only"], Some(gate)).await?;
+        let ended = fx
+            .run_plan_replies(
+                plan,
+                &[
+                    ("echo one > one.txt", "Did it."),
+                    (fix, "Fixed it."),
+                    ("", "One turn too many."),
+                ],
+                async |_| Ok(()),
+            )
+            .await?;
+
+        assert_eq!(ended.asked, 2, "{fix}: one fix turn");
+        assert_eq!(gate_heads(&fx)?.len(), 1, "{fix}: no other gate run");
+        assert_eq!(ended.plan_status, WorkStatus::Blocked, "{fix}");
+    }
     Ok(())
 }
 

@@ -201,7 +201,7 @@ A new worktree needs neither once-per-clone command: the `setup` list in
 `.openthrottle/worktree.json` runs the skill sync and seeds `target.noindex/` (see Speed), and the git hooks
 already apply, since `core.hooksPath` is shared by every worktree of a clone. otd (once the list is
 approved in the app) and the `ot-worktree` skill run it when they create a worktree and again when
-they reuse or heal one, so every command in it must be safe to repeat. `.openthrottle/ot-loop.json`
+they reuse or heal one, and a loop also after its own rebase moved the branch, so every command in it must be safe to repeat. `.openthrottle/ot-loop.json`
 holds what only a loop needs: its `setup` runs after the worktree's. Its per-task `validation` is only
 `cargo fmt --all` (5 min), so a task that does not compile, fails clippy or fails its tests is first
 refused by the `finalValidation`, `cargo xtask ci --base origin/main` (45 min), after the last task.
