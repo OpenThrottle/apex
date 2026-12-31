@@ -2062,6 +2062,8 @@ pub enum Effect {
     },
     /// In a window group: close this window, whose last tab moved to another.
     CloseWindow,
+    /// In a window group: bring this window forward, shown and focused, and the app with it.
+    BringForward,
     /// In a window group: bring `window` forward on the tab that shows `target` (a commander
     /// result already open in another window).
     ShowInWindow {
@@ -2728,6 +2730,40 @@ pub enum Effect {
     RecordDictation {
         record: DictationRecord,
     },
+    // ----- SnapShots: the driver's own, the engine reports back with `snap_shot::Event`s -----
+    /// Watch `shortcut` from now on, or stop listening with `None`. In a window group the group's
+    /// newest settings decide.
+    WatchSnapShots {
+        shortcut: Option<crate::snap_shot::SnapShotShortcut>,
+    },
+    /// Watch nothing while the user records a shortcut, or go on: with `shortcut`, or in a window
+    /// group with the one that was watched.
+    PauseSnapShots {
+        on: bool,
+        shortcut: Option<crate::snap_shot::SnapShotShortcut>,
+    },
+    /// Capture the window in front, or the one behind this app's.
+    CaptureSnapShot {
+        request: crate::snap_shot::CaptureRequest,
+    },
+    /// Capture the window behind this app's for the settings page, whose window alone hears of it.
+    TestSnapShot {
+        request: crate::snap_shot::CaptureRequest,
+    },
+    /// Open the system's settings where a permission is switched on.
+    OpenSnapShotSettings {
+        permission: crate::snap_shot::SnapShotPermission,
+    },
+    /// Say where a permission stands, asking the user nothing.
+    CheckSnapShotPermission {
+        permission: crate::snap_shot::SnapShotPermission,
+    },
+    /// Have the system ask the user for a permission.
+    AskSnapShotPermission {
+        permission: crate::snap_shot::SnapShotPermission,
+    },
+    /// Clear this app's Screen Recording entry and have the system ask again.
+    ResetSnapShotScreenRecording,
 }
 
 impl Effect {

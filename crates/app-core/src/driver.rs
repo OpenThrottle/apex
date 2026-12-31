@@ -56,6 +56,7 @@ use crate::offline_queue::{self, Outbox};
 use crate::schedule_detail::CommandRunUpdate;
 use crate::scheduled;
 use crate::search;
+use crate::snap_shot::{SnapShotEngine, SnapShotSink};
 use crate::terminal::{self, TerminalBuffers, TerminalBytes};
 use crate::toasts::Platform;
 use crate::window_group::{WindowEvent, WindowSeat};
@@ -176,6 +177,8 @@ pub struct Options {
     /// The dictation engine, when the platform has one. With none, the composer offers no
     /// dictation and the driver ignores dictation effects.
     pub dictation: Option<Arc<dyn DictationEngine>>,
+    /// The SnapShots engine, shared by the app's windows. With none the feature is hidden.
+    pub snap_shots: Option<Arc<dyn SnapShotEngine>>,
     /// Posts scheduled-run notifications to the platform. With none the driver writes them to the
     /// log (`ot::notify`) and Settings says so; the rules are the same either way.
     pub notifier: Option<Arc<dyn Notifier>>,
@@ -213,6 +216,7 @@ impl std::fmt::Debug for Options {
             .field("failback_interval", &self.failback_interval)
             .field("persist_interval", &self.persist_interval)
             .field("dictation", &self.dictation.is_some())
+            .field("snap_shots", &self.snap_shots.is_some())
             .field("notifier", &self.notifier.is_some())
             .field("platform", &self.platform.is_some())
             .field("default_browser", &self.default_browser.is_some())
@@ -230,6 +234,7 @@ impl Default for Options {
             failback_interval: ot_client::route::PROBE_INTERVAL,
             persist_interval: Duration::from_secs(1),
             dictation: None,
+            snap_shots: None,
             notifier: None,
             welcome: false,
             cli_tools: None,
@@ -258,6 +263,7 @@ pub struct Controller {
     events: mpsc::UnboundedSender<Event>,
     avatars: Arc<AvatarCache>,
     images: Arc<AttachmentImages>,
+    snap_shot_test: crate::snap_shot::TestPicture,
     terminals: Arc<TerminalBuffers>,
     /// The active tab as of the last view pushed (see [`Controller::active_tab`]).
     active_tab: Arc<Mutex<Option<window_tabs_file::SavedTab>>>,
@@ -289,6 +295,13 @@ impl Controller {
     #[must_use]
     pub fn attachment_preview(&self, id: &str) -> Option<Arc<ot_preview::Preview>> {
         self.images.preview(id)
+    }
+
+    /// The picture of the test capture `id` ([`SnapShotTestView`](crate::snap_shot::SnapShotTestView)),
+    /// as a PNG file, while Settings › SnapShots shows it.
+    #[must_use]
+    pub fn snap_shot_test_picture(&self, id: u64) -> Option<Arc<Vec<u8>>> {
+        self.snap_shot_test.get(id)
     }
 
     /// The image of a composer chip or a sent turn's attachment (their `image_key` or `id`), or
@@ -442,6 +455,7 @@ pub fn spawn_with_environments<K: Connector>(
         events: tx.clone(),
         avatars: Arc::clone(&avatars),
         images: Arc::clone(&images),
+        snap_shot_test: config.snap_shot_test.clone(),
         terminals,
         active_tab: Arc::clone(&active_tab),
         _alive: Arc::new(Alive(Arc::clone(&stop))),
@@ -731,6 +745,14 @@ impl<K: Connector> Shared<K> {
             });
         } else {
             out.send(Event::DictationRecorded(record));
+        }
+    }
+
+    /// Where the SnapShots engine reports: this app, or whichever of its windows is concerned.
+    fn snap_shot_sink(&self) -> SnapShotSink {
+        match &self.options.window {
+            Some(seat) => seat.snap_shot_sink(),
+            None => SnapShotSink::new(self.out.0.clone()),
         }
     }
 
@@ -1210,6 +1232,58 @@ impl<K: Connector> Shared<K> {
                 }
             }
             Effect::RecordDictation { record } => self.record_dictation(record),
+            Effect::WatchSnapShots { shortcut } => {
+                let Some(engine) = &self.options.snap_shots else {
+                    return;
+                };
+                match (&self.options.window, shortcut) {
+                    (Some(seat), shortcut) => seat.watch_snap_shots(engine.as_ref(), shortcut),
+                    (None, Some(shortcut)) => engine.watch(&shortcut, self.snap_shot_sink()),
+                    (None, None) => engine.stop_watching(),
+                }
+            }
+            Effect::PauseSnapShots { on, shortcut } => {
+                let Some(engine) = &self.options.snap_shots else {
+                    return;
+                };
+                match (&self.options.window, shortcut) {
+                    (Some(seat), _) if on => seat.pause_snap_shots(engine),
+                    (Some(seat), _) => seat.resume_snap_shots(),
+                    (None, Some(_)) if on => engine.pause_watching(),
+                    (None, Some(shortcut)) => engine.watch(&shortcut, self.snap_shot_sink()),
+                    (None, None) => {}
+                }
+            }
+            Effect::CaptureSnapShot { request } => {
+                if let Some(engine) = &self.options.snap_shots {
+                    engine.capture(request, self.snap_shot_sink());
+                }
+            }
+            Effect::TestSnapShot { request } => {
+                if let Some(engine) = &self.options.snap_shots {
+                    engine.capture(request, SnapShotSink::for_test(self.out.0.clone()));
+                }
+            }
+            Effect::OpenSnapShotSettings { permission } => {
+                if let Some(engine) = &self.options.snap_shots {
+                    engine.open_settings(permission);
+                }
+            }
+            Effect::CheckSnapShotPermission { permission } => {
+                if let Some(engine) = &self.options.snap_shots {
+                    engine.check_permission(permission, self.snap_shot_sink());
+                }
+            }
+            Effect::AskSnapShotPermission { permission } => {
+                if let Some(engine) = &self.options.snap_shots {
+                    engine.ask_permission(permission, self.snap_shot_sink());
+                }
+            }
+            Effect::ResetSnapShotScreenRecording => {
+                if let Some(engine) = &self.options.snap_shots {
+                    engine.reset_screen_recording(self.snap_shot_sink());
+                }
+            }
             Effect::Subscribe { since } => {
                 let Some(client) = self.client() else { return };
                 if let Some(old) = lock(&self.subscription).take() {
@@ -1579,6 +1653,11 @@ impl<K: Connector> Shared<K> {
                     seat.close_window();
                 }
             }
+            Effect::BringForward => {
+                if let Some(seat) = &self.options.window {
+                    seat.bring_forward();
+                }
+            }
             Effect::ShowInWindow { window, target } => {
                 if let Some(seat) = &self.options.window {
                     seat.show_in(window, target);
@@ -1851,7 +1930,11 @@ impl<K: Connector> Shared<K> {
 impl<K: Connector> Shared<K> {
     /// Upload a composer attachment, keeping the flag that cancels it while it runs.
     fn upload(self: &Arc<Self>, upload: effects::AttachmentUpload) {
-        let Some(client) = self.client() else { return };
+        let Some(client) = self.client() else {
+            // Said, or the chip would wait for its upload for good.
+            effects::upload_unreachable(upload, &self.out, &self.images);
+            return;
+        };
         let local = upload.local;
         let cancelled = Arc::new(AtomicBool::new(false));
         lock(&self.uploads).insert(local, Arc::clone(&cancelled));
@@ -3056,6 +3139,7 @@ async fn run<K: Connector>(
     let mut config = config;
     config.window_group = options.window.is_some();
     config.dictation_available = options.dictation.is_some();
+    config.snap_shots = options.snap_shots.as_ref().map(|engine| engine.support());
     config.default_browser = options.default_browser;
     config.notifications_available = true;
     config.notifications_log_only = options.notifier.is_none();
@@ -3202,6 +3286,10 @@ async fn run<K: Connector>(
     }
     // Where the speech model stands, so the composer knows whether dictation can start.
     for effect in app.update(Event::Intent(Intent::CheckDictationModel)) {
+        shared.perform(effect);
+    }
+    // And the SnapShots shortcut, when the user turned them on.
+    for effect in app.start_snap_shots() {
         shared.perform(effect);
     }
     // What the cache held shows at once, stale, while the connection is made.
@@ -3384,6 +3472,13 @@ async fn run<K: Connector>(
         }
     }
     shared.stop_subscription();
+    // Alone, nobody is left to hear the shortcut. A window group's others still are.
+    if shared.options.window.is_none()
+        && let Some(engine) = &shared.options.snap_shots
+        && !app.start_snap_shots().is_empty()
+    {
+        engine.stop_watching();
+    }
     if let Some(dir) = cache_dir.as_deref() {
         // Quitting inside the wait still keeps the tabs as they were left.
         save_tabs(dir, &tabs_pending, &tabs_write);

@@ -412,6 +412,31 @@ top-level `tests/*.rs` file: each of those is its own test binary (`cargo xtask 
   do not, so a login item gets a "needs admin" error shown in Settings. Owns only wakes carrying `SCHEDULER_ID`.
   `service` decides when (`power.rs`) and saves the setting in `wake-for-schedules.json`; lid-closed and battery
   behaviour is in the crate's docs.
+- `snap-shot`: the macOS engine of SnapShots ([docs/snapshots.md](../docs/snapshots.md), plan 01a2bf4e), behind app-core's `SnapShotEngine`; `ot-app` passes
+  `ot_snap_shot::engine(permissions, chords, landing)`, which is `None` elsewhere. `window::choose` picks the window (pure; a full-screen browser's toolbar is a window of its own and gives way to the page); `engine.rs` reads the
+  window list as the capture is asked for, then takes pictures one at a time on its own thread, 5 s each; `mac.rs` has all
+  the `unsafe`. ScreenCaptureKit, in memory: no picture is written to disk, and none, nor a title, is logged.
+  With Include app text, `mac/tree.rs` reads the window's accessibility tree beside the picture, 3 s at most, and
+  `text.rs` (pure) matches the window by place and title and walks it. What an element is gets asked before its value, so
+  a password field is never read. With the toggle off no accessibility call is made, and OpenThrottle's own window
+  never has text. macOS 27.3 can allow Accessibility per app: the status is granted only for all of them.
+  Permissions go through `ot_permissions::from_app` on a thread of their own: a new process of `ot-app` says what macOS
+  allows now, and when this one cannot use it yet the status is `NeedsReopen`. Turning SnapShots on asks for Screen
+  Recording alone, Include app text for Accessibility alone. **Reset and ask** clears the entry shared with `otd`, so the
+  model offers it only once asking plainly has not helped, and runs it only on that button.
+  `watch.rs` listens for the shortcut on a thread that exists only while SnapShots are on; a refused shortcut leaves the
+  one before it. A pair of modifiers is polled every 50 ms (`pair.rs` decides, pure) from the modifier flags and a count of
+  typed keys, never which; that needs no permission. The sleep is a `NOTE_CRITICAL` kernel timer: macOS stretches a plain
+  one in a background app to some 200 ms. A chord goes through `Chords`, which `ot-app` implements with Dioxus's
+  registry (`chords.rs`), after `chord_taken` has asked macOS's own list and for an exclusive claim, as registering a taken
+  chord succeeds and then never fires. A chord another app holds without claiming it exclusively cannot be detected.
+  `mac/feedback.rs` shows a capture: the system's screenshot sound and a tint over the window once the frame is taken,
+  and, as the capture is handed over, the picture flying to the composer, which `ot-app` finds (`Landing`,
+  `landing.rs`). The panels ignore the mouse, never become key and are over full-screen apps. With Reduce Motion, or
+  with OpenThrottle's window in another Space or on another display, there is no flight; nothing waits for one.
+  Settings › SnapShots is app-core's `snap_shot::page`: `Test capture` goes through `SnapShotSink::for_test`, so it
+  reaches the window that asked and no draft, and its picture is read with `Controller::snap_shot_test_picture`. The
+  recorder and the test end with the page (`App::snap_shot_page_sync`).
 - `git`: running git (`Git`, a typed argv, never a shell) and creating a worktree (`slug`, `valid_branch`,
   `base_ref`, `prepare`). `sparse` (plan 01a2bf4f) is how every new worktree is added (`add_worktree`: full, or sparse
   by a pattern file read from the start commit) and has `init_submodules`. In a sparse worktree a plain `git add -A`

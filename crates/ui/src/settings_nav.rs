@@ -38,6 +38,8 @@ const fn page_icon(page: SettingsPage) -> &'static str {
         SettingsPage::Dictation => {
             "M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3zM19 11a7 7 0 0 1-14 0M12 18v3"
         }
+        // A window between the corners of a viewfinder.
+        SettingsPage::SnapShots => "M3 7V4h3M18 4h3v3M21 17v3h-3M6 20H3v-3M7 8h10v8H7zM7 11h10",
         // A tray with an arrow into it: sessions brought in.
         SettingsPage::Import => "M12 3v12M7 10l5 5 5-5M4 17v3h16v-3",
         // A prompt: the CLIs are run from one.
@@ -84,7 +86,12 @@ pub(crate) fn SettingsSidebar(
     // The query is the field's own: it narrows the links and goes when Settings is left.
     let mut query = use_signal(String::new);
     let searching = !query.read().trim().is_empty();
-    let hits = search_settings(&query.read());
+    let mut hits = search_settings(&query.read());
+    // A page that is not listed here (SnapShots with nothing to capture with) is not found either.
+    hits.retain(|hit| {
+        let mut listed = groups.iter().flat_map(|group| &group.pages);
+        listed.any(|entry| entry.page == hit.page)
+    });
     let first = hits.first().cloned();
     rsx! {
         nav {

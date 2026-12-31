@@ -47,6 +47,7 @@ ot-browser = { path = "crates/browser" }
 ot-cookie-import = { path = "crates/cookie-import" }
 ot-devices = { path = "crates/devices" }
 ot-power = { path = "crates/power" }
+ot-snap-shot = { path = "crates/snap-shot" }
 ot-host = { path = "crates/host" }
 ot-update = { path = "crates/update" }
 ot-permissions = { path = "crates/permissions" }
@@ -103,6 +104,7 @@ rfd = { version = "0.17.2", default-features = false }
 # macOS: the Dioxus app registers `otd` as a login item with SMAppService (ADR-12). The same objc2
 # generation wry already uses.
 objc2 = "0.6.5"
+dispatch2 = { version = "0.3.1", default-features = false, features = ["std"] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSString", "NSError"] }
 objc2-service-management = { version = "0.3.2", default-features = false, features = ["std", "SMAppService", "objc2", "objc2-foundation"] }
 # macOS: ot-mcp's render check (`check_visual`) snapshots a visual in an off-screen WKWebView. The
@@ -117,6 +119,11 @@ objc2-web-kit = { version = "0.3.2", default-features = false, features = ["std"
 # bitmap context. The same objc2 generation as above.
 objc2-image-io = { version = "0.3.2", default-features = false, features = ["std", "CGImageSource", "objc2-core-graphics"] }
 objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "CGImage", "CGContext", "CGBitmapContext", "CGColorSpace"] }
+# macOS: SnapShots take a window's picture with ScreenCaptureKit (`crates/snap-shot`). The same objc2
+# generation as above; the crate names the features it needs.
+objc2-screen-capture-kit = { version = "0.3.2", default-features = false, features = ["std"] }
+# macOS: SnapShots' flash and animation are Core Animation layers. The same objc2 generation as above.
+objc2-quartz-core = { version = "0.3.2", default-features = false, features = ["std", "objc2-core-foundation", "objc2-core-graphics"] }
 # macOS: the Dioxus app's desktop notifications (`applications/app/src/notifier.rs`), through
 # UNUserNotificationCenter. The same objc2 generation as above.
 objc2-user-notifications = { version = "0.3.2", default-features = false, features = ["std", "block2", "bitflags", "UNNotificationContent", "UNNotificationRequest", "UNNotificationResponse", "UNNotification", "UNNotificationSettings", "UNUserNotificationCenter", "UNNotificationTrigger", "UNNotificationSound"] }

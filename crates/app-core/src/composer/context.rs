@@ -30,7 +30,7 @@ impl ComposerScreen {
                     .as_ref()
                     .filter(|c| c.kind() == kind)
                     .map(|_| *number),
-                ContextChip::Page(_) => None,
+                ContextChip::Page(_) | ContextChip::Window(_) => None,
             })
             .max()
             .unwrap_or(0);
@@ -90,6 +90,11 @@ impl ComposerScreen {
             .filter_map(|a| {
                 let mut view = a.context_view()?;
                 view.focus_comment = self.quote_focus == Some(a.local);
+                view.retry = self.can_retry_window(a.local).then(|| {
+                    crate::app::Intent::RetryChatAttachment {
+                        attachment_id: a.local.to_string(),
+                    }
+                });
                 Some(view)
             })
             .collect()

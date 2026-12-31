@@ -789,6 +789,8 @@ pub(crate) enum Action {
     ChangeAppearance,
     /// Turn broadcast mode on or off.
     BroadcastMode,
+    /// Capture the window behind this app into the draft (plan 01a2bf4e).
+    TakeSnapShot,
 }
 
 const fn tab_slug(tab: Tab) -> &'static str {
@@ -901,6 +903,7 @@ impl Action {
             Self::ChangeTheme,
             Self::ChangeAppearance,
             Self::BroadcastMode,
+            Self::TakeSnapShot,
         ]);
         all.extend(ActivityVisibility::ALL.into_iter().map(Self::Activity));
         all
@@ -934,6 +937,7 @@ impl Action {
             Self::ChangeTheme => "change-theme".to_owned(),
             Self::ChangeAppearance => "change-appearance".to_owned(),
             Self::BroadcastMode => "broadcast-mode".to_owned(),
+            Self::TakeSnapShot => "take-snapshot".to_owned(),
         }
     }
 
@@ -960,6 +964,8 @@ pub(crate) struct Context<'a> {
     pub welcome: bool,
     /// This app has the theme picker and can change its color scheme.
     pub appearance_commands: bool,
+    /// Whether Take SnapShot works; `None` where windows cannot be captured, which leaves it out.
+    pub snap_shot: Option<Result<(), String>>,
     /// The navigation sidebar is hidden.
     pub sidebar_hidden: bool,
     /// How much of a turn's work threads show now.
@@ -1171,6 +1177,22 @@ pub(crate) fn catalogue(ctx: &Context<'_>) -> Vec<Command> {
         Section::Chat,
         Ok(()),
     );
+    if let Some(enabled) = ctx.snap_shot.clone() {
+        add(
+            Action::TakeSnapShot,
+            "Take SnapShot".to_owned(),
+            &[
+                "screenshot",
+                "capture",
+                "window",
+                "screen",
+                "picture",
+                "snap shot",
+            ],
+            Section::Chat,
+            enabled,
+        );
+    }
     add(
         Action::NewTerminal,
         crate::terminal::NEW_TERMINAL_LABEL.to_owned(),
@@ -1517,6 +1539,7 @@ pub(crate) fn intents(action: Action, screen: &ScreenView, on_plans_list: bool) 
         Action::ChangeTheme => vec![Intent::ToggleThemePicker],
         Action::ChangeAppearance => vec![Intent::CycleAppearance],
         Action::BroadcastMode => vec![Intent::ToggleBroadcastMode],
+        Action::TakeSnapShot => vec![Intent::TakeSnapShot],
         Action::ToggleSidebar => vec![Intent::ToggleSidebar],
         Action::Activity(visibility) => vec![Intent::SetActivityVisibility { visibility }],
         Action::NewTerminal => vec![Intent::NewTerminal],
@@ -1582,6 +1605,7 @@ mod tests {
             wide: true,
             welcome: false,
             appearance_commands: true,
+            snap_shot: None,
             sidebar_hidden: false,
             visibility: ActivityVisibility::default(),
             actions: Vec::new(),
@@ -1607,6 +1631,7 @@ mod tests {
             wide: true,
             welcome: false,
             appearance_commands: true,
+            snap_shot: None,
             sidebar_hidden: false,
             visibility: ActivityVisibility::default(),
             actions: Vec::new(),
@@ -1643,6 +1668,7 @@ mod tests {
             wide: true,
             welcome: false,
             appearance_commands: true,
+            snap_shot: None,
             sidebar_hidden: false,
             visibility: ActivityVisibility::default(),
             actions: Vec::new(),
@@ -2061,6 +2087,7 @@ mod tests {
             wide: true,
             welcome: false,
             appearance_commands: true,
+            snap_shot: None,
             sidebar_hidden: false,
             visibility: ActivityVisibility::default(),
             actions: Vec::new(),
@@ -2148,6 +2175,7 @@ mod tests {
                 wide,
                 welcome: false,
                 appearance_commands: true,
+                snap_shot: None,
                 sidebar_hidden,
                 visibility: ActivityVisibility::default(),
                 actions: Vec::new(),

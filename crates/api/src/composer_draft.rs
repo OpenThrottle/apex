@@ -34,7 +34,7 @@ pub enum ComposerDraftTarget {
 }
 
 /// What a context chip says: a page element or region, a line of a diff with its comment, an
-/// excerpt of a terminal, or a quote from a reply. `number` is the one in the chip's `[Comment 1]`,
+/// excerpt of a terminal, a quote from a reply, a pull request or a captured window. `number` is the one in the chip's `[Comment 1]`,
 /// `[Terminal 1]` or `[Quote 1]` token in the draft.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(
@@ -103,6 +103,17 @@ pub enum DraftContext {
         title: String,
         branch: String,
         url: String,
+    },
+    /// A captured window (plan 01a2bf4e); its picture is the chip's attachment.
+    Window {
+        app_name: String,
+        title: String,
+        /// Its accessibility text, when it was read.
+        #[serde(default)]
+        text: Option<String>,
+        /// The text was longer than what is kept.
+        #[serde(default)]
+        text_cut: bool,
     },
 }
 

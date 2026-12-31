@@ -23,6 +23,10 @@ mobile = ["dioxus/mobile"]
 dioxus.workspace = true
 # The release version, stamped first thing in `main` (`ot_api::version::stamp`).
 ot-api.workspace = true
+# SnapShots: the platform's window capture.
+ot-snap-shot.workspace = true
+# Its permissions, read by running the app again.
+ot-permissions.workspace = true
 ot-ui.workspace = true
 # Native Browser tabs (`src/native_browser.rs`): a page's reports from its webview.
 serde_json.workspace = true
@@ -37,13 +41,15 @@ rfd = { workspace = true, features = ["xdg-portal"] }
 
 # Registering `otd` as a login item in the packaged macOS app (`src/daemon_agent.rs`).
 [target.'cfg(target_os = "macos")'.dependencies]
+# SnapShots: registering a chord on the main thread (`src/chords.rs`).
+dispatch2.workspace = true
 objc2.workspace = true
 objc2-foundation = { workspace = true, features = ["NSArray", "NSBundle", "NSData", "NSDictionary", "NSError", "NSFileManager", "NSURL"] }
 # A native Browser tab's region snapshot for region annotations (`src/native_browser/snapshot.rs`).
 block2.workspace = true
 # The default browser: what opens web links, asking macOS to make it this app, and handing a
 # link to the browser before it (`src/default_browser.rs`).
-objc2-app-kit = { workspace = true, features = ["NSBitmapImageRep", "NSImage", "NSImageRep", "NSPasteboard", "NSRunningApplication", "NSWorkspace", "block2"] }
+objc2-app-kit = { workspace = true, features = ["NSApplication", "NSBitmapImageRep", "NSImage", "NSImageRep", "NSPasteboard", "NSResponder", "NSRunningApplication", "NSWindow", "NSWorkspace", "block2"] }
 objc2-core-foundation.workspace = true
 objc2-web-kit = { workspace = true, features = ["WKSnapshotConfiguration", "WKWebView"] }
 objc2-service-management.workspace = true

@@ -52,7 +52,7 @@ How it works: [docs/browser.md](docs/browser.md).
 | Folder | Holds |
 | --- | --- |
 | `applications/` | Binaries: `daemon` (`otd`), `app` (`ot-app`), `mcp` (`ot-mcp`), `cli` (`ot`); `relay` (`ot-relay`, the Cloudflare Worker: its own wasm32 workspace, outside the native gate) |
-| `crates/` | Libraries: `domain`, `markdown`, `commander`, `charts`, `toast`, `file-drop`, `preview`, `schedule`, `guard`, `api`, `store`, `jobs`, `search`, `file-index`, `git`, `import`, `session-import`, `agents`, `textgen`, `loop`, `issues`, `chat`, `usage`, `oauth`, `power`, `terminal`, `ssh`, `relay-wire`, `webhook-wire`, `webhook`, `browser`, `cookie-import`, `devices`, `update`, `service`, `client`, `app-core`, `ui`, `design-tokens`, `themes`, `ffi`, `ffi-bindgen` |
+| `crates/` | Libraries: `domain`, `markdown`, `commander`, `charts`, `toast`, `file-drop`, `preview`, `schedule`, `guard`, `api`, `store`, `jobs`, `search`, `file-index`, `git`, `import`, `session-import`, `agents`, `textgen`, `loop`, `issues`, `chat`, `usage`, `oauth`, `power`, `terminal`, `ssh`, `relay-wire`, `webhook-wire`, `webhook`, `browser`, `cookie-import`, `devices`, `update`, `service`, `client`, `app-core`, `snap-shot`, `ui`, `design-tokens`, `themes`, `ffi`, `ffi-bindgen` |
 | `databases/openthrottle/migrations/` | `sqlx` migrations |
 | `.openthrottle/` | What OpenThrottle reads from this repository: `ot-loop.json` (a loop's commands) and `browser.json` (the sites a loop run's browser may open); each counts only once the user approves it. Also `worktree.json` (a worktree's commands) and `project.json` (shared actions, each approved before it runs, and defaults). All four: [docs/project-config.md](docs/project-config.md) |
 | `schemas/` | The JSON schemas of those four files, written by hand; a test in `ot-git` fails when a key is in a parser and not its schema, or the reverse. Also `theme.schema.json`, the theme file ([docs/themes.md](docs/themes.md)), kept in step by a test in `ot-themes` |
@@ -86,7 +86,9 @@ api ← file-index ← service       (a folder's paths for `@` mentions: gitigno
 api ← host ← service              (memory, CPU, load and disks of the daemon's machine, on sysinfo: `host.stats`, plan 01a2a1c2)
 api ← update ← service            (the updater: a track's release feed, a verified download; no install logic, plan 01a2a1c2)
 power ← service                    (wake the Mac for a scheduled run, keep it awake mid-run; macOS IOKit, plan 9be2c046)
+app-core ← snap-shot ← app         (SnapShots: capture the front window with ScreenCaptureKit; macOS only, docs/snapshots.md, plan 01a2bf4e)
 permissions ← {service, loop, cli, daemon} (Screen Recording status in otd, read by running otd again; its fix text shared by the loop and `ot doctor`, plans 01a272da, 01a26879, 01a2b345)
+permissions ← {snap-shot, app}     (the app's own Screen Recording and Accessibility, read by running the app again, plan 01a2bf4e)
 browser ← service                  (the dedicated browser profile: find a Chromium-family browser, own its one process, plan 01a25310)
 cookie-import ← service            (a one-time copy of sign-ins from the user's own browsers, plan 01a27bad)
 devices ← service                  (iOS Simulators, Android emulators and phones over simctl, emulator and adb, here and over SSH, plan 01a2a1bd)

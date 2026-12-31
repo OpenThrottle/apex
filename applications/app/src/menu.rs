@@ -56,6 +56,7 @@ const REOPEN_TAB: &str = "ot-reopen-tab";
 const NEXT_TAB: &str = "ot-next-tab";
 const PREVIOUS_TAB: &str = "ot-previous-tab";
 const NEW_WINDOW: &str = "ot-new-window";
+const TAKE_SNAP_SHOT: &str = "ot-take-snapshot";
 const MOVE_TAB: &str = "ot-move-tab-to-new-window";
 /// A window's entry in the Window menu (off macOS): this prefix and the window's key.
 const SHOW_WINDOW: &str = "ot-show-window-";
@@ -113,8 +114,9 @@ fn optional_item(id: &str, label: &str, accelerator: Option<&str>) -> MenuItem {
     MenuItem::with_id(id, label, true, accelerator)
 }
 
-/// Dioxus's default Window and Edit menus.
-fn default_menus() -> Result<Menu, dioxus::desktop::muda::Error> {
+/// Dioxus's default Window and Edit menus, and File: New Window, and Take SnapShot where the app
+/// can capture windows (`snap_shots`).
+fn default_menus(snap_shots: bool) -> Result<Menu, dioxus::desktop::muda::Error> {
     let menu = Menu::new();
     let window = Submenu::new("Window", true);
     window.append_items(&[
@@ -157,6 +159,13 @@ fn default_menus() -> Result<Menu, dioxus::desktop::muda::Error> {
     ])?;
     let file = Submenu::new("File", true);
     file.append_items(&[&item(NEW_WINDOW, "New Window", "CmdOrCtrl+Shift+KeyN")])?;
+    if snap_shots {
+        // No key of its own here: the shortcut that works in every app is the setting's.
+        file.append_items(&[
+            &PredefinedMenuItem::separator(),
+            &MenuItem::with_id(TAKE_SNAP_SHOT, "Take SnapShot", true, None),
+        ])?;
+    }
     menu.append_items(&[&window, &file, &edit])?;
     #[cfg(target_os = "macos")]
     window.set_as_windows_menu_for_nsapp();
@@ -201,11 +210,11 @@ fn help_menu() -> Result<Submenu, dioxus::desktop::muda::Error> {
     Ok(help)
 }
 
-/// The menu bar: Window, File (New Window), Edit, View (Toggle Sidebar, Toggle Session Details, Toggle Terminal, New
+/// The menu bar: Window, File (New Window, Take SnapShot), Edit, View (Toggle Sidebar, Toggle Session Details, Toggle Terminal, New
 /// Terminal, Maximize Beside Pane, Change Theme…, Change Appearance, Increase / Decrease / Actual Size), Go (Back / Forward / Open Commander…), and Help
 /// (Welcome; Dioxus's items in debug builds).
-pub(crate) fn menu_bar() -> Menu {
-    let menu = default_menus().unwrap_or_else(|err| {
+pub(crate) fn menu_bar(snap_shots: bool) -> Menu {
+    let menu = default_menus(snap_shots).unwrap_or_else(|err| {
         eprintln!("ot-app: cannot build the default menus: {err}");
         Menu::new()
     });
@@ -368,7 +377,7 @@ pub(crate) fn is_close_tab(event: &MenuEvent) -> bool {
     event.id().as_ref() == CLOSE_TAB
 }
 
-/// The window-tab or theme action a Window or View menu event asks for, if it is one (Close Tab
+/// The window-tab, SnapShot or theme action a Window, File or View menu event asks for, if it is one (Close Tab
 /// aside).
 pub(crate) fn tab_action(event: &MenuEvent) -> Option<fn()> {
     match event.id().as_ref() {
@@ -377,6 +386,7 @@ pub(crate) fn tab_action(event: &MenuEvent) -> Option<fn()> {
         NEXT_TAB => Some(ot_ui::next_window_tab),
         PREVIOUS_TAB => Some(ot_ui::previous_window_tab),
         MOVE_TAB => Some(move_tab_to_new_window),
+        TAKE_SNAP_SHOT => Some(ot_ui::take_snap_shot),
         CHANGE_THEME => Some(ot_ui::change_theme),
         CHANGE_APPEARANCE => Some(ot_ui::change_appearance),
         MAXIMIZE_PANE => Some(ot_ui::toggle_maximized_pane),

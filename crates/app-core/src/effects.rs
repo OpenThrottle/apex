@@ -117,6 +117,24 @@ pub(crate) struct AttachmentUpload {
     pub bytes: Vec<u8>,
 }
 
+/// There is no daemon to upload to: the chip says so, with its picture.
+pub(crate) fn upload_unreachable(upload: AttachmentUpload, out: &Out, images: &AttachmentImages) {
+    let AttachmentUpload {
+        local, mime, bytes, ..
+    } = upload;
+    if mime.is_image() {
+        let mime = mime.as_str().to_owned();
+        images.put(
+            attachments::local_key(local),
+            AttachmentImage { mime, bytes },
+        );
+    }
+    out.send(Event::Composer(composer::Event::AttachmentUploaded {
+        local,
+        result: Err(ClientFailure::unreachable("OpenThrottle is not connected")),
+    }));
+}
+
 /// Upload a composer attachment, in chunks when it is large, until `cancelled` is set.
 pub(crate) async fn upload_attachment<C: AppClient>(
     client: &C,
@@ -5909,6 +5927,7 @@ pub(crate) async fn perform<C: AppClient>(
         | Effect::OpenWindow(_)
         | Effect::MoveTab { .. }
         | Effect::CloseWindow
+        | Effect::BringForward
         | Effect::ShowInWindow { .. }
         | Effect::PrepareNotifications
         | Effect::CommanderDebounce { .. }
@@ -5927,6 +5946,14 @@ pub(crate) async fn perform<C: AppClient>(
         | Effect::CheckDictationModel { .. }
         | Effect::InstallDictationModel { .. }
         | Effect::RecordDictation { .. }
+        | Effect::WatchSnapShots { .. }
+        | Effect::PauseSnapShots { .. }
+        | Effect::CaptureSnapShot { .. }
+        | Effect::TestSnapShot { .. }
+        | Effect::OpenSnapShotSettings { .. }
+        | Effect::CheckSnapShotPermission { .. }
+        | Effect::AskSnapShotPermission { .. }
+        | Effect::ResetSnapShotScreenRecording
         | Effect::RouteChat { .. } => {}
     }
 }

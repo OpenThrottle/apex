@@ -53,8 +53,8 @@ pub(crate) const LAYERS: &[(&str, &[&str])] = &[
     // Waking the Mac for a scheduled run and keeping it awake mid-run (plan 9be2c046): a leaf; the
     // only crate with IOKit FFI.
     ("ot-power", &[]),
-    // macOS privacy permissions otd needs, Screen Recording first (plan 01a272da): a leaf with the
-    // CoreGraphics FFI.
+    // macOS privacy permissions: Screen Recording for otd and the app (plan 01a272da), Accessibility for
+    // the app (plan 01a2bf4e). A leaf with the CoreGraphics and accessibility FFI.
     ("ot-permissions", &[]),
     // A daemon-hosted PTY terminal with bounded scrollback (plan 69db36ec): a leaf; the caller builds
     // the environment, so it reads no config.
@@ -201,7 +201,12 @@ pub(crate) const LAYERS: &[(&str, &[&str])] = &[
             "ot-file-drop",
         ],
     ),
-    ("ot-app", &["ot-ui"]),
+    // SnapShots (plan 01a2bf4e): the macOS engine behind app-core's `SnapShotEngine`, with the window list
+    // and ScreenCaptureKit FFI. Only the app uses it.
+    // It reads and asks for the app's own permissions through ot-permissions.
+    ("ot-snap-shot", &["ot-app-core", "ot-permissions"]),
+    // ot-permissions: the app runs itself to read a permission, as otd does.
+    ("ot-app", &["ot-ui", "ot-snap-shot", "ot-permissions"]),
     ("ot-ffi", &["ot-app-core", "ot-client", "ot-design-tokens"]),
     // Runs over the built ot-ffi library, and links none of it.
     ("ot-ffi-bindgen", &[]),

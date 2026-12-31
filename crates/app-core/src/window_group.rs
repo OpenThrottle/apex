@@ -22,6 +22,9 @@
 //!   handed to every other window, which picks it up. A window's older copy never undoes another's
 //!   change. Each window keeps its own layout (the drawer, the inspector and the dock).
 //!
+//! - **SnapShots** ([`crate::snap_shot`]): the windows share one engine, which watches the shortcut
+//!   once, as the newest settings any window saved say. A press and its capture go to the
+//!   window used last, a hidden one only when none is shown; where a permission stands goes to every window.
 //! - **Where web links open** (`link-prefs.json`): a window's change is handed to the others.
 //!
 //! - **The offline queue** (`offline-queue.json`, [`crate::offline_queue`]) is one for all
@@ -54,6 +57,7 @@ use crate::commander_prefs::{self, CommanderPrefs};
 use crate::link_prefs::LinkPrefs;
 use crate::notifications::Notification;
 use crate::offline_queue::{Outbox, QueueChange};
+use crate::snap_shot::{self, SnapShotEngine, SnapShotShortcut, SnapShotSink};
 use crate::toasts::{Toast, ToastLink};
 use crate::window_tabs_file::{self, SavedFrame, SavedRoute, SavedTab, SavedWindow, SavedWindows};
 
@@ -68,7 +72,7 @@ pub enum WindowEvent {
     ShowToast(Toast),
     /// The composer's preferences as the group now has them: take them, keeping this window's
     /// layout.
-    ChatPrefs(ChatPrefs),
+    ChatPrefs(Box<ChatPrefs>),
     /// Another window changed where web links open.
     LinkPrefs(LinkPrefs),
     /// The commander's recents as the group now has them.
@@ -135,6 +139,16 @@ pub struct WindowGroup {
     outboxes: Mutex<HashMap<String, Arc<Outbox>>>,
     /// Held while the windows file is written, so writes land in order.
     windows_write: Mutex<()>,
+    /// What the SnapShots engine was told, held while it is told.
+    snap_shot_watch: Mutex<SnapShotWatch>,
+}
+
+#[derive(Default)]
+struct SnapShotWatch {
+    /// The shortcut it was told to watch.
+    shortcut: Option<SnapShotShortcut>,
+    /// The window recording a shortcut, for which it is paused.
+    paused_by: Option<(u64, Arc<dyn SnapShotEngine>)>,
 }
 
 impl std::fmt::Debug for WindowGroup {
@@ -160,6 +174,8 @@ struct Inner {
     claims: HashMap<String, (u64, Instant)>,
     /// The newest composer preferences any window saved; `None` until one did.
     chat_prefs: Option<ChatPrefs>,
+    /// Why the SnapShots shortcut is not watched, when nothing is: for a window that opens later.
+    snap_shot_failed: Option<snap_shot::Event>,
     /// The same for the commander's recents.
     commander_prefs: Option<CommanderPrefs>,
     /// Each window's place, as the launcher last reported it, by key. Kept apart from the
@@ -213,6 +229,7 @@ impl WindowGroup {
             commander_writes: Latest::default(),
             outboxes: Mutex::default(),
             windows_write: Mutex::new(()),
+            snap_shot_watch: Mutex::default(),
         })
     }
 
@@ -451,10 +468,15 @@ impl WindowGroup {
         // A window that opens while another's save is still being written starts from the
         // group's newest, not from the file.
         if let Some(newest) = &inner.chat_prefs {
-            let _ = events.send(Event::Window(WindowEvent::ChatPrefs(newest.clone())));
+            let _ = events.send(Event::Window(WindowEvent::ChatPrefs(Box::new(
+                newest.clone(),
+            ))));
         }
         if let Some(newest) = &inner.commander_prefs {
             let _ = events.send(Event::Window(WindowEvent::CommanderPrefs(newest.clone())));
+        }
+        if let Some(failed) = &inner.snap_shot_failed {
+            let _ = events.send(Event::SnapShot(failed.clone()));
         }
         inner.members.push(Member {
             window,
@@ -611,10 +633,88 @@ impl WindowGroup {
             if member.window != from || prefs.adopt(&merged) != *prefs {
                 let _ = member
                     .events
-                    .send(Event::Window(WindowEvent::ChatPrefs(merged.clone())));
+                    .send(Event::Window(WindowEvent::ChatPrefs(Box::new(
+                        merged.clone(),
+                    ))));
             }
         }
         merged
+    }
+
+    /// Have `engine` watch what the newest settings say: `wanted`, a window's own, only until one
+    /// saved. A window that opens or lags behind so never turns on what another turned off.
+    fn watch_snap_shots(
+        self: &Arc<Self>,
+        engine: &dyn SnapShotEngine,
+        wanted: Option<SnapShotShortcut>,
+    ) {
+        let mut watched = lock(&self.snap_shot_watch);
+        let newest = lock(&self.inner)
+            .chat_prefs
+            .as_ref()
+            .map(|prefs| prefs.snap_shots.watched(engine.support()).cloned());
+        let wanted = newest.unwrap_or(wanted);
+        // Also while a window records: a window that opens then does not end the pause.
+        if watched.shortcut == wanted {
+            return;
+        }
+        lock(&self.inner).snap_shot_failed = None;
+        match &wanted {
+            Some(shortcut) => {
+                engine.watch(shortcut, SnapShotSink::for_windows(Arc::clone(self)));
+            }
+            None => engine.stop_watching(),
+        }
+        *watched = SnapShotWatch {
+            shortcut: wanted,
+            paused_by: None,
+        };
+    }
+
+    /// Have `engine` watch nothing while `window` records a shortcut.
+    fn pause_snap_shots(&self, window: u64, engine: &Arc<dyn SnapShotEngine>) {
+        let mut watched = lock(&self.snap_shot_watch);
+        if watched.shortcut.is_some() {
+            engine.pause_watching();
+            watched.paused_by = Some((window, Arc::clone(engine)));
+        }
+    }
+
+    /// `window` is done recording, or gone: watch again, unless a new shortcut already is.
+    fn resume_snap_shots(self: &Arc<Self>, window: u64) {
+        let mut watched = lock(&self.snap_shot_watch);
+        if let Some((_, engine)) = watched.paused_by.take_if(|(by, _)| *by == window)
+            && let Some(shortcut) = &watched.shortcut
+        {
+            engine.watch(shortcut, SnapShotSink::for_windows(Arc::clone(self)));
+        }
+    }
+
+    /// The SnapShots engine reported `event`.
+    pub(crate) fn snap_shot(&self, event: snap_shot::Event) {
+        let mut inner = lock(&self.inner);
+        if event.for_every_window() {
+            if matches!(event, snap_shot::Event::WatchFailed { kept: None, .. }) {
+                inner.snap_shot_failed = Some(event.clone());
+            }
+            for member in &inner.members {
+                let _ = member.events.send(Event::SnapShot(event.clone()));
+            }
+            return;
+        }
+        // The one the launcher would bring forward (`Effect::BringForward`): the front window, but
+        // not the hidden primary while another is open.
+        let front = front_of(&inner);
+        let shown = |m: &&Member| inner.places.get(&m.window).is_none_or(|place| place.shown);
+        let member = inner
+            .members
+            .iter()
+            .filter(shown)
+            .max_by_key(|m| Some(m.window) == front)
+            .or_else(|| inner.members.iter().find(|m| Some(m.window) == front));
+        if let Some(member) = member {
+            let _ = member.events.send(Event::SnapShot(event));
+        }
     }
 
     /// `from` changed where web links open: every other window takes it.
@@ -682,6 +782,7 @@ pub(crate) struct Joined(WindowSeat);
 
 impl Drop for Joined {
     fn drop(&mut self) {
+        self.0.group.resume_snap_shots(self.0.window);
         self.0.group.leave(self.0.window);
     }
 }
@@ -778,6 +879,11 @@ impl WindowSeat {
         self.group.move_tab(self.window, tab, to);
     }
 
+    /// Bring this window forward.
+    pub(crate) fn bring_forward(&self) {
+        self.group.focus(self.window);
+    }
+
     /// This window's last tab moved out: close it.
     pub(crate) fn close_window(&self) {
         self.group.close_window(self.window);
@@ -793,6 +899,30 @@ impl WindowSeat {
         let merged = self.group.share_chat_prefs(self.window, &bases.chat, prefs);
         bases.chat = prefs.adopt(&merged);
         merged
+    }
+
+    /// Watch the SnapShots shortcut, or stop, once for all windows.
+    pub(crate) fn watch_snap_shots(
+        &self,
+        engine: &dyn SnapShotEngine,
+        wanted: Option<SnapShotShortcut>,
+    ) {
+        self.group.watch_snap_shots(engine, wanted);
+    }
+
+    /// Watch nothing while this window records a shortcut.
+    pub(crate) fn pause_snap_shots(&self, engine: &Arc<dyn SnapShotEngine>) {
+        self.group.pause_snap_shots(self.window, engine);
+    }
+
+    /// This window is done recording.
+    pub(crate) fn resume_snap_shots(&self) {
+        self.group.resume_snap_shots(self.window);
+    }
+
+    /// Where the SnapShots engine reports for this app's windows.
+    pub(crate) fn snap_shot_sink(&self) -> SnapShotSink {
+        SnapShotSink::for_windows(Arc::clone(&self.group))
     }
 
     /// This window's app changed where web links open.
@@ -1309,6 +1439,108 @@ mod tests {
             self.commander.record_command(id);
             self.seat.share_commander_prefs(&self.commander)
         }
+    }
+
+    #[test]
+    fn the_windows_share_one_snap_shot_watch_and_a_press_goes_to_the_front_one() {
+        use crate::snap_shot::{
+            Event as SnapShot, FakeSnapShotEngine, SnapShotPermission, SnapShotPermissionStatus,
+        };
+        let group = WindowGroup::new();
+        let mut one = Window::open(&group, 0);
+        let mut two = Window::open(&group, 1);
+        let engine = FakeSnapShotEngine::default();
+        let shortcut = Some(SnapShotShortcut::default());
+
+        one.save(|p| p.snap_shots.enabled = true);
+        one.seat.watch_snap_shots(&engine, shortcut.clone());
+        two.seat.watch_snap_shots(&engine, shortcut.clone());
+        assert_eq!(engine.calls(), ["watch both-shift"], "told once");
+
+        let reports = |window: &mut Window| {
+            let mut out = Vec::new();
+            while let Ok(event) = window.rx.try_recv() {
+                window.seat.taking(&event);
+                if let Event::SnapShot(event) = event {
+                    out.push(event);
+                }
+            }
+            out
+        };
+        group.set_front(0);
+        let sink = engine.sink().expect("a sink");
+        sink.pressed();
+        assert_eq!(reports(&mut one), [SnapShot::Pressed]);
+        assert_eq!(reports(&mut two), []);
+        sink.permission(
+            SnapShotPermission::Accessibility,
+            SnapShotPermissionStatus::Granted,
+        );
+        assert_eq!(reports(&mut one).len(), 1);
+        assert_eq!(reports(&mut two).len(), 1);
+
+        // Off in one window: another that still has them on does not turn the watch on again.
+        one.save(|p| p.snap_shots.enabled = false);
+        one.seat.watch_snap_shots(&engine, None);
+        two.seat.watch_snap_shots(&engine, shortcut);
+        assert_eq!(engine.calls(), ["watch both-shift", "stop"]);
+    }
+
+    #[test]
+    fn recording_a_shortcut_pauses_the_watch_until_that_window_is_done_or_gone() {
+        use crate::snap_shot::{FakeSnapShotEngine, SnapShotModifier};
+        let group = WindowGroup::new();
+        let mut one = Window::open(&group, 0);
+        let two = Window::open(&group, 1);
+        let fake = Arc::new(FakeSnapShotEngine::default());
+        let engine: Arc<dyn SnapShotEngine> = fake.clone();
+        let shortcut = Some(SnapShotShortcut::default());
+        one.seat.pause_snap_shots(&engine);
+        assert_eq!(fake.calls(), [""; 0], "off: nothing to pause");
+
+        one.save(|p| p.snap_shots.enabled = true);
+        one.seat.watch_snap_shots(engine.as_ref(), shortcut.clone());
+        one.seat.pause_snap_shots(&engine);
+        two.seat.watch_snap_shots(engine.as_ref(), shortcut);
+        two.seat.resume_snap_shots();
+        assert_eq!(fake.calls(), ["watch both-shift", "pause"]);
+        one.seat.resume_snap_shots();
+        one.seat.resume_snap_shots();
+        assert_eq!(fake.calls()[2..], ["watch both-shift"]);
+
+        // The new shortcut ends the pause itself.
+        one.seat.pause_snap_shots(&engine);
+        one.save(|p| p.snap_shots.shortcut = SnapShotShortcut::Pair(SnapShotModifier::Option));
+        one.seat.watch_snap_shots(engine.as_ref(), None);
+        one.seat.resume_snap_shots();
+        assert_eq!(fake.calls()[3..], ["pause", "watch both-option"]);
+
+        // A window closed while it records.
+        two.seat.pause_snap_shots(&engine);
+        drop(Joined(two.seat.clone()));
+        assert_eq!(fake.calls()[5..], ["pause", "watch both-option"]);
+    }
+
+    #[test]
+    fn a_window_that_opens_later_hears_why_no_shortcut_is_watched() {
+        use crate::snap_shot::{Event as SnapShot, FakeSnapShotEngine};
+        let group = WindowGroup::new();
+        let mut one = Window::open(&group, 0);
+        let engine = FakeSnapShotEngine::default();
+        one.save(|p| p.snap_shots.enabled = true);
+        one.seat
+            .watch_snap_shots(&engine, Some(SnapShotShortcut::default()));
+        let failed = |window: &mut Window| {
+            std::iter::from_fn(|| window.rx.try_recv().ok())
+                .any(|event| matches!(event, Event::SnapShot(SnapShot::WatchFailed { .. })))
+        };
+        let sink = engine.sink().expect("a sink");
+        sink.watch_failed(SnapShotShortcut::default(), None, "Taken.".to_owned());
+        assert!(failed(&mut one));
+        assert!(failed(&mut Window::open(&group, 1)));
+        one.save(|p| p.snap_shots.enabled = false);
+        one.seat.watch_snap_shots(&engine, None);
+        assert!(!failed(&mut Window::open(&group, 2)));
     }
 
     #[test]

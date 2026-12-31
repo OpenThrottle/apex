@@ -86,6 +86,9 @@
 //! - `OT_DEMO_MODEL=missing|downloading|failed` stages the embedding model's download in the demo: search
 //!   answers keyword-only, and the palette notice and Settings › General › Search offer the download
 //!   (screenshots).
+//! - `OT_APP_SNAP_SHOTS=sample` answers each SnapShot with a made-up window, in a debug build only
+//!   (`verify-app`). `asking` does so on a Mac that allows nothing yet: Screen Recording comes only
+//!   with Reset and ask, and ⌃⌘U is another app's.
 //! - `OT_DEMO_UPDATE=waiting` shows an update that waits for running commands in Settings › Updates.
 //! - `OT_DEMO_AUTOSTART`, `OT_DEMO_LINES_PER_SECOND`, `OT_DEMO_START_ON_RUN` shape the demo.
 //! - `OT_APP_SCRIPT=<step>,<step>…` drives the app step by step once it starts (profiling:
@@ -137,7 +140,11 @@ mod notifier;
 mod native_browser;
 
 #[cfg(all(feature = "desktop", target_os = "macos"))]
+mod chords;
+#[cfg(all(feature = "desktop", target_os = "macos"))]
 mod daemon_agent;
+#[cfg(all(feature = "desktop", target_os = "macos"))]
+mod landing;
 #[cfg(feature = "desktop")]
 mod source_switch;
 
@@ -560,7 +567,7 @@ fn start_intents() -> Vec<Intent> {
                 intents.push(Intent::OpenSettingsPage { page });
             }
             (other, None) => eprintln!(
-                "ot-app: unknown OT_APP_SETTINGS_SECTION {other:?}; try general, appearance, terminal, dictation, agent-clis, models, local-models, mcp, browser, devices, connected-agents, worktrees, source-control, issues, scheduled-runs or paired-devices"
+                "ot-app: unknown OT_APP_SETTINGS_SECTION {other:?}; try general, appearance, terminal, dictation, snap-shots, import, agent-clis, models, local-models, mcp, browser, devices, connected-agents, worktrees, source-control, issues, scheduled-runs or paired-devices"
             ),
         }
     }
@@ -794,8 +801,62 @@ fn main_window(restored: Option<&ot_ui::SavedWindow>) -> dioxus::desktop::Window
 const APP_ICON: &[u8] =
     include_bytes!("../../../native/apple/Assets.xcassets/AppIcon.appiconset/AppIcon.png");
 
+/// How SnapShots register a global chord; none where they have no engine.
+fn snap_shot_chords() -> Option<std::sync::Arc<dyn ot_snap_shot::Chords>> {
+    #[cfg(all(feature = "desktop", target_os = "macos"))]
+    {
+        Some(std::sync::Arc::new(chords::AppChords))
+    }
+    #[cfg(not(all(feature = "desktop", target_os = "macos")))]
+    {
+        None
+    }
+}
+
+/// Where a capture's picture flies to; nowhere without an engine.
+fn snap_shot_landing() -> Option<std::sync::Arc<dyn ot_snap_shot::Landing>> {
+    #[cfg(all(feature = "desktop", target_os = "macos"))]
+    {
+        Some(std::sync::Arc::new(landing::AppLanding))
+    }
+    #[cfg(not(all(feature = "desktop", target_os = "macos")))]
+    {
+        None
+    }
+}
+
+/// The app's one SnapShots engine: the platform's, or the sample one a debug build can be asked
+/// for. With none, SnapShots stay hidden.
+fn snap_shots() -> Option<ot_ui::SnapShotsHandle> {
+    static ENGINE: std::sync::OnceLock<Option<ot_ui::SnapShotsHandle>> = std::sync::OnceLock::new();
+    ENGINE
+        .get_or_init(|| {
+            let made_up = env_var("OT_APP_SNAP_SHOTS").filter(|_| cfg!(debug_assertions));
+            let made_up = match made_up.as_deref() {
+                Some("sample") => Some(ot_ui::snap_shot::FakeSnapShotEngine::sampling()),
+                Some("asking") => Some(ot_ui::snap_shot::FakeSnapShotEngine::asking()),
+                _ => None,
+            };
+            if let Some(engine) = made_up {
+                return Some(ot_ui::SnapShotsHandle(std::sync::Arc::new(engine)));
+            }
+            // Read by running this executable again: see the top of `main`.
+            let permissions = std::env::current_exe()
+                .map_or_else(|_| ot_permissions::system(), ot_permissions::from_app);
+            ot_snap_shot::engine(permissions, snap_shot_chords(), snap_shot_landing())
+                .map(ot_ui::SnapShotsHandle)
+        })
+        .clone()
+}
+
 /// The entry point on every platform: iOS starts the binary here too.
 fn main() {
+    // The app runs itself to read its own privacy permissions: answered before anything else, so
+    // no window opens and nothing is touched.
+    if let Some(status) = ot_permissions::answer_probe(std::env::args_os().skip(1)) {
+        println!("{status}");
+        return;
+    }
     ot_api::version::stamp(option_env!("OT_VERSION"), option_env!("OT_TRACK"));
     // Beside otd's logs: opened from the Dock, the app has no stderr anyone can read.
     ot_ui::log_panics(prefs_path().with_file_name("logs").join("app-panics.log"));
@@ -880,6 +941,7 @@ fn main() {
         options: OptionsSpec {
             cache_dir: Some(cache_dir()),
             dictation: dictation::engine().map(Dictation),
+            snap_shots: snap_shots(),
             folder_panel: folder_panel(),
             workspace_panel: workspace_panel(),
             image_clipboard: image_clipboard(),
@@ -926,7 +988,7 @@ fn main() {
         feature = "desktop",
         any(target_os = "macos", target_os = "windows", target_os = "linux")
     ))]
-    let config = config.with_menu(menu::menu_bar());
+    let config = config.with_menu(menu::menu_bar(snap_shots().is_some()));
     // macOS: closing the first window (its button or Cmd+W) hides it and the app stays in the menu
     // bar, as an app with a status item does there; Cmd+Q and the status item's Quit end it.
     // Windows and Linux keep quitting on close, once no other window is open (`windows`).

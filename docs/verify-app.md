@@ -144,11 +144,11 @@ Some of the scenarios (`cargo xtask verify-app list` prints all of them):
 - `default-access`: Settings › Permissions (`permissions`), a repository picked in its scope bar
   (`permissionscope:<n>`) and given Auto (`defaultaccess:<mode>`), then a new thread's (`newthread`) access
   popover (`accessmenu`) saying where the mode came from.
-- `thread-defaults`: Settings › Threads (`settingspage:17`) at All repositories, a project given a
+- `thread-defaults`: Settings › Threads (`settingspage:threads`) at All repositories, a project given a
   default agent (`defaultagent:<id>`, `defaultmodel:<id>`, `defaulteffort:<id>`) and automatic resume,
   its repository inheriting them, a new thread there starting on that agent, then a default agent this
   computer does not have and the new thread's line saying it starts on the device's choice.
-- `agent-switches`: Settings › Agents (`settingspage:6`) at All repositories, Claude Code turned
+- `agent-switches`: Settings › Agents (`settingspage:agent-clis`) at All repositories, Claude Code turned
   off for a project (`settingsswitch:2`) and its repository following it, then a thread on that agent
   saying why it cannot send, with Continue with another agent, and the model picker without it.
 - `project-settings`: a project's page with its Settings link (`projectsettings`), which opens the
@@ -182,7 +182,7 @@ Some of the scenarios (`cargo xtask verify-app list` prints all of them):
   note and Mark all read, Settle all and Archive all, then Archive all asking with the count
   (`groupmenuitem:3`) and confirmed (`grouparchiveconfirm`).
 - `threads-regenerate-title`: a thread with a finished turn, its row menu with Regenerate title (`E`), chosen with no generator signed in: the failure toast with its reason and Retry.
-- `updates`: Settings › Updates (`settingspage:21`): the app and otd versions, the track picker and the update card
+- `updates`: Settings › Updates (`settingspage:updates`): the app and otd versions, the track picker and the update card
   (`shot:updates`), Nightly picked (`updatetrack:nightly`, which writes `updates.track` and re-checks), then Check now
   (`checkupdates`). The sandbox's otd is an unstamped dev build, so its feed is never reached: the card shows the
   failure a check gets, not a release.
@@ -198,8 +198,8 @@ Some of the scenarios (`cargo xtask verify-app list` prints all of them):
 - `retention`: a thread that names two recordings, one 40 days old (`{recordingchat}` starts it), then Settings › Storage
   with recordings kept 30 days (`keeprecordings:<days|off>`) and logs 2 (`keeplogs:<days>`), each asking first with what
   it deletes (`keepconfirm`), and the thread saying the old recording was removed.
-- `storage-reclaim`: Settings › Storage (`settingspage:20`): the sizes (`shot:storage`), then Reclaim pressed (`reclaimstorage`) and its toast.
-- `devices-settings`: Settings › Devices (`settingspage:10`) on the sandbox's made-up devices (`otd --devices fake`):
+- `storage-reclaim`: Settings › Storage (`settingspage:storage`): the sizes (`shot:storage`), then Reclaim pressed (`reclaimstorage`) and its toast.
+- `devices-settings`: Settings › Devices (`settingspage:devices`) on the sandbox's made-up devices (`otd --devices fake`):
   each kind ready, Agents can use devices turned on (`agentsusedevices`), then the daemon back (`daemon:stop`,
   `daemon:start`) as on a machine with no Android SDK: the switch still on, what to install, and Check again (`checkdevices`).
 - `devices-ssh`: Settings › Devices' other machines on made-up ones (`crates/devices/src/fake.rs`): `me@studio` written into the
@@ -234,7 +234,7 @@ Some of the scenarios (`cargo xtask verify-app list` prints all of them):
   collapsed (`devicefloat:collapse`), docked (`devicefloat:dock`), floated with the toolbar (`devicetool:float`) and
   closed (`devicefloat:close`); then a 390 × 844 window with the button above the composer (`devicebutton`) and the device.
 - `device-docked`: the same thread with Settings › Browser's Agent tabs on the pane: the Devices pane opens by itself.
-- `agents-update`: Settings › Agents (`settingspage:6`): each CLI's version, how it was installed, its update line and an Update button, or how to update it where apex has no command (the real agents on this machine; the button is not pressed).
+- `agents-update`: Settings › Agents (`settingspage:agent-clis`): each CLI's version, how it was installed, its update line and an Update button, or how to update it where apex has no command (the real agents on this machine; the button is not pressed).
 - `title-style`: Settings › Models, Background text with its Title style field.
 - `threads-project`: the Threads list grouped by Project (`grouping:project`): the project's section
   with its badge, thread count and New thread button, then collapsed (`projecttoggle:1`).
@@ -254,7 +254,7 @@ Some of the scenarios (`cargo xtask verify-app list` prints all of them):
   Resume at and Snooze until the reset, Resume at pressed (`usagelimit:<resumenow|resumeat|snooze|cancel>`)
   showing Resumes at with Cancel, the Threads row saying when it resumes, then Cancel; a thread
   with no reset time (`{unknownlimitchat}`) offering only Resume now and Snooze…, resumed now;
-  Settings › Threads (`settingspage:17`) with its switch turned on (`autoresume`), and a new
+  Settings › Threads (`settingspage:threads`) with its switch turned on (`autoresume`), and a new
   limited turn getting its resume without a click.
 - `threads-row-details`: the Threads list's Row details checklist (`rowdetails`), then Branch, Agent and
   model, Pull request and Activity turned on and Status off (`rowdetailitem:<n>`, the tenth is Reset to
@@ -461,6 +461,17 @@ Some of the scenarios (`cargo xtask verify-app list` prints all of them):
   `markup:undo`, `redo`, `clear`, `actual`, `done`, reopened, `revert`ed and sent.
 - `page-chips`: the fixture thread's composer with a page element chip and a page region chip
   (`pagechip:element`, `pagechip:region`), each with its crop.
+- `window-chip`: a scripted thread's composer with a captured window whose app text was cut
+  (`windowchip:<text|cut|plain>`) and one with no title or text: the app text opened (`windowtext`), then
+  the draft stashed, brought back and sent.
+- `snap-shot`: Take SnapShot (`takesnapshot`, after `snapshots:on`) with a made-up window (`OT_APP_SNAP_SHOTS=sample`):
+  two from the Plans list, both in one new thread, one in the thread on screen, one with the daemon stopped, whose
+  failed upload is retried once it is back (`windowretry`), then the command in ⌘K.
+- `snap-shot-settings`: Settings › SnapShots with a made-up engine that allows nothing yet (`OT_APP_SNAP_SHOTS=asking`):
+  off, turned on with Screen Recording missing (`snapshot:<enabled|text|sound|flash|animation|ask|reset-ask|record|reset|test>`
+  presses that control), ready after Reset and ask and Accessibility's Ask for access, then the recorder with chords
+  pressed in it (`snapshotkeys:<chord>`): one refused, one another app holds, one that works and Esc, the app text and
+  feedback switches, and Test capture.
 - `context-chips`: a scripted thread with a terminal open: output selected by dragging
   (`termdrag:<x>x<y>-<x>x<y>`, percent of the shown terminal) and added with Add to chat
   (`termadd`), a review comment on the first added line of the thread's diff (`askline:<comment>`)

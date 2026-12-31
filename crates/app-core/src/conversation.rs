@@ -2217,6 +2217,13 @@ impl ConversationScreen {
         self.not_found
     }
 
+    /// Whether a message can be written here: not in an archived thread (its composer is the
+    /// archived bar), nor in one that is gone or could not be read.
+    pub(crate) fn has_composer(&self) -> bool {
+        let unread = self.chat_id.is_some() && self.chat.is_none() && self.error.is_some();
+        !self.not_found && !unread && !self.archived()
+    }
+
     #[must_use]
     pub const fn chat_id(&self) -> Option<ChatId> {
         self.chat_id

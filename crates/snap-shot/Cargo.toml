@@ -1,0 +1,31 @@
+[package]
+name = "ot-snap-shot"
+description = "Captures the window in front, in any app, for SnapShots. macOS only; no engine elsewhere."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+ot-app-core.workspace = true
+ot-permissions.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+block2.workspace = true
+dispatch2.workspace = true
+libc.workspace = true
+objc2.workspace = true
+objc2-app-kit = { workspace = true, features = ["NSAccessibility", "NSColor", "NSGraphics", "NSPanel", "NSResponder", "NSRunningApplication", "NSScreen", "NSView", "NSWindow", "NSWorkspace", "libc", "objc2-core-graphics", "objc2-quartz-core"] }
+objc2-core-foundation = { workspace = true, features = ["CFArray", "CFData", "CFDate", "CFDictionary", "CFNumber", "CFString", "CFURL"] }
+objc2-core-graphics = { workspace = true, features = ["CGEventSource", "CGEventTypes", "CGRemoteOperation", "CGWindow"] }
+objc2-foundation = { workspace = true, features = ["NSArray", "NSError", "NSGeometry", "NSValue"] }
+objc2-quartz-core = { workspace = true, features = ["CAAnimation", "CALayer", "CAMediaTiming", "CAMediaTimingFunction", "CATransaction", "block2"] }
+objc2-image-io = { workspace = true, features = ["CGImageDestination"] }
+objc2-screen-capture-kit = { workspace = true, features = ["SCShareableContent", "SCStream", "SCScreenshotManager", "SCError", "block2", "objc2-core-foundation", "objc2-core-graphics"] }

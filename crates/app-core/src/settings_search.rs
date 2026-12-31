@@ -285,6 +285,101 @@ const INDEX: &[Indexed] = &[
         "Usage",
         "How much you have dictated.",
     ),
+    // SnapShots
+    card(
+        P::SnapShots,
+        "SnapShots",
+        "Capture the window in front, in any app, into the draft. Screenshot, screen capture.",
+    ),
+    row(
+        P::SnapShots,
+        "SnapShots",
+        "Turn on SnapShots",
+        "Listen for the capture shortcut. While off, nothing listens to the keyboard.",
+    ),
+    row(
+        P::SnapShots,
+        "SnapShots",
+        "Status",
+        "Whether SnapShots are ready, and what is missing.",
+    ),
+    card(
+        P::SnapShots,
+        "Setup",
+        "The macOS permissions SnapShots need.",
+    ),
+    row(
+        P::SnapShots,
+        "Setup",
+        "Screen Recording",
+        "The permission to take a window's picture.",
+    ),
+    row(
+        P::SnapShots,
+        "Setup",
+        "Accessibility",
+        "The permission to read a window's text.",
+    ),
+    card(
+        P::SnapShots,
+        "Shortcut",
+        "The keys that capture a window. Hotkey, keybinding.",
+    ),
+    row(
+        P::SnapShots,
+        "Shortcut",
+        "Capture shortcut",
+        "The shortcut in use, and resetting it to both Shift keys.",
+    ),
+    row(
+        P::SnapShots,
+        "Shortcut",
+        "Key pair",
+        "Both Shift, Command, Control or Option keys, pressed together.",
+    ),
+    row(
+        P::SnapShots,
+        "Shortcut",
+        "Key combination",
+        "Record a chord of your own.",
+    ),
+    card(P::SnapShots, "App text", "The text of the captured window."),
+    row(
+        P::SnapShots,
+        "App text",
+        "Include app text",
+        "Send the window's text with its picture. Accessibility tree; password fields are skipped.",
+    ),
+    card(
+        P::SnapShots,
+        "Capture feedback",
+        "What you hear and see when a window is captured.",
+    ),
+    row(
+        P::SnapShots,
+        "Capture feedback",
+        "Sound",
+        "Play a sound at each capture.",
+    ),
+    row(
+        P::SnapShots,
+        "Capture feedback",
+        "Flash",
+        "Flash the captured window.",
+    ),
+    row(
+        P::SnapShots,
+        "Capture feedback",
+        "Animation",
+        "Move the picture into OpenThrottle. Reduce Motion turns it off.",
+    ),
+    card(P::SnapShots, "Try it", "A capture that goes in no draft."),
+    row(
+        P::SnapShots,
+        "Try it",
+        "Test capture",
+        "Capture the window behind OpenThrottle and show it on this page.",
+    ),
     // Agent CLIs
     card(
         P::AgentClis,

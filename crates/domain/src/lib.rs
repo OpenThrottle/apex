@@ -212,7 +212,8 @@ pub use output_tail::{MAX_TAIL_BYTES, MAX_TAIL_LINES, OutputTail};
 pub use page_annotate::{ANNOTATE_SCRIPT, AnnotatedRegion, annotate_expression};
 pub use page_content::{
     UNTRUSTED_DEVICE_NOTE, UNTRUSTED_NOTE, UNTRUSTED_PULL_REQUEST_NOTE, UNTRUSTED_TERMINAL_NOTE,
-    untrusted, untrusted_device, untrusted_from, untrusted_pull_request, untrusted_terminal,
+    UNTRUSTED_WINDOW_NOTE, untrusted, untrusted_device, untrusted_from, untrusted_pull_request,
+    untrusted_terminal, untrusted_window,
 };
 pub use page_pick::{
     MAX_SELECTOR_STEPS, PICK_SCRIPT, PickHover, PickRect, PickStep, PickedElement, css_selector,
