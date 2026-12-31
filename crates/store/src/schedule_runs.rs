@@ -9,10 +9,10 @@
 
 use ot_api::domain::{
     ApprovalState, Chat, ChatRunOutcome, ChatTurn, ChatTurnId, CheckoutId, CommandRun,
-    DeliveryOutcome, Destination, NewChat, NewChatTurn, NewWebhookDelivery, QUIET_PREAMBLE,
-    RESUME_PROMPT, Schedule, ScheduleId, ScheduleRun, ScheduleRunId, ScheduleRunStatus,
-    ScheduleRunTrigger, ScheduleSpec, TurnStatus, UnixMillis, Workspace, WorktreeRequest,
-    reply_is_quiet, with_preamble,
+    DeliveryOutcome, Destination, MAX_REFUSED_COMMANDS, NewChat, NewChatTurn, NewWebhookDelivery,
+    PermissionRequest, QUIET_PREAMBLE, RESUME_PROMPT, Schedule, ScheduleId, ScheduleRun,
+    ScheduleRunId, ScheduleRunStatus, ScheduleRunTrigger, ScheduleSpec, TurnStatus, UnixMillis,
+    Workspace, WorktreeRequest, reply_is_quiet, with_preamble,
 };
 use ot_schedule::{
     ChatState, Decision, Limited, ScheduleError, ScheduleState, check_access, decide,
@@ -21,6 +21,7 @@ use ot_schedule::{
 use sqlx::SqliteConnection;
 
 use crate::chat_hub::KIND_TURN_ADDED;
+use crate::chat_permissions::{blocking_request_in, unanswered_requests_in};
 use crate::chats::{
     JobWhen, append_turn_in, append_turn_with_job_in, chat_running_in, get_chat_in, get_turn_in,
     insert_chat_in, mark_app_sent_in, turn_event_in,
@@ -178,6 +179,8 @@ impl TryFrom<RunRow> for ScheduleRun {
                 .map_err(StoreError::corrupt)?,
             held_reason: row.held_reason,
             permission_denials: u32::try_from(row.permission_denials).unwrap_or(u32::MAX),
+            // Read apart, for the few runs that have any ([`runs_in`]).
+            refused_commands: Vec::new(),
             cost_usd: row.cost_usd,
             quiet: row.quiet,
             queued_reason: row.queued_reason,
@@ -214,7 +217,7 @@ async fn runs_in(
     let open_only = i64::from(filter.open_only);
     let undecided = i64::from(filter.undecided_limited);
     let limit = filter.limit.unwrap_or(i64::MAX);
-    sqlx::query_as!(
+    let mut runs = sqlx::query_as!(
         RunRow,
         r#"SELECT id AS "id!", schedule_id AS "schedule_id!", trigger AS "trigger!",
                   status AS "status!", chat_id, turn_id, checkout_id, checkout_path,
@@ -251,11 +254,21 @@ async fn runs_in(
         limit,
         undecided,
     )
-    .fetch_all(conn)
+    .fetch_all(&mut *conn)
     .await?
     .into_iter()
     .map(ScheduleRun::try_from)
-    .collect()
+    .collect::<Result<Vec<_>, _>>()?;
+    for run in &mut runs {
+        if run.permission_denials > 0
+            && let Some(turn) = run.turn_id
+        {
+            let refused =
+                unanswered_requests_in(conn, &turn.to_string(), MAX_REFUSED_COMMANDS).await?;
+            run.refused_commands = refused.iter().map(PermissionRequest::asked_for).collect();
+        }
+    }
+    Ok(runs)
 }
 
 pub(crate) async fn get_run_in(
@@ -446,6 +459,46 @@ pub(crate) async fn start_run_in(
     changed_in(conn, schedule, now).await
 }
 
+/// How many tool calls and questions of the turn were refused: those the CLI reports
+/// (`permissionDenied`) and those otd refused because nobody answered. A CLI may report the second
+/// kind too, right after it and for the same tool: that is the same refusal, counted once.
+async fn denials_in(conn: &mut SqliteConnection, turn_id: &str) -> Result<i64, StoreError> {
+    let rows = sqlx::query!(
+        r#"SELECT e.kind AS "kind!",
+                  CASE e.kind WHEN 'toolCall' THEN NULL
+                              WHEN 'permissionDenied' THEN json_extract(e.payload, '$.tool')
+                              ELSE r.tool END AS "tool: String"
+           FROM chat_events e
+           LEFT JOIN chat_permission_requests r
+             ON e.kind IN ('permissionResolved', 'questionAnswered')
+                AND r.turn_id = e.turn_id
+                AND r.request_id = json_extract(e.payload, '$.requestId')
+           WHERE e.turn_id = ?1
+             AND (e.kind IN ('toolCall', 'permissionDenied') OR r.decided_by = 'unanswered')
+           ORDER BY e.id"#,
+        turn_id,
+    )
+    .fetch_all(conn)
+    .await?;
+    let mut denials = 0;
+    // The tools refused since the last tool call that the CLI has not reported.
+    let mut unreported: Vec<Option<String>> = Vec::new();
+    for row in rows {
+        match row.kind.as_str() {
+            "toolCall" => unreported.clear(),
+            "permissionDenied" => match unreported.iter().position(|tool| *tool == row.tool) {
+                Some(at) => drop(unreported.remove(at)),
+                None => denials += 1,
+            },
+            _ => {
+                denials += 1;
+                unreported.push(row.tool);
+            }
+        }
+    }
+    Ok(denials)
+}
+
 /// The turn settled as `status`: its open run settles with it, in the caller's transaction. A
 /// `FAILED` turn that ended on a usage limit settles `USAGE_LIMITED`, keeping the window and reset
 /// time. Returns the run's change for the caller to publish after the commit; `None` when the
@@ -485,16 +538,10 @@ pub(crate) async fn settle_run_in(
     let run_status = run_status.as_str();
     // The CLI reports success whatever it was refused, so the count is what shows a run that
     // could not do its work.
-    let denials = sqlx::query_scalar!(
-        r#"SELECT COUNT(*) AS "denials!: i64" FROM chat_events
-           WHERE turn_id = ?1 AND kind = 'permissionDenied'"#,
-        turn_id,
-    )
-    .fetch_one(&mut *conn)
-    .await?;
+    let denials = denials_in(conn, &turn_id).await?;
     // A clean completion with an empty reply, or only the quiet token, has nothing to report.
     // Failures, usage limits, questions (the turn is not `COMPLETED` while one is open) and runs
-    // the CLI refused tool calls in are never quiet.
+    // that were refused a tool call or an answer are never quiet.
     let mut quiet = false;
     if run_status == ScheduleRunStatus::Completed.as_str() && denials == 0 {
         let reply = sqlx::query_scalar!(
@@ -1114,7 +1161,8 @@ impl Store {
     }
 
     /// D10: a `RUNNING` run has run past its schedule's timeout. Writes "timed out after N
-    /// minutes" as its outcome, then asks its chat's turn to stop; the runner kills the agent and
+    /// minutes" as its outcome, with the permission or answer it was waiting for if there is one
+    /// ("…, waiting for permission to run `git fetch`"), then asks its chat's turn to stop; the runner kills the agent and
     /// settles the turn `CANCELLED`, and the run settles `FAILED` with that line (see
     /// `settle_run_in`). A command run has no chat: its caller stops the process and settles it.
     /// Returns the run, or `None` when it is not `RUNNING` or was already timed
@@ -1126,20 +1174,34 @@ impl Store {
     ) -> Result<Option<ScheduleRun>, StoreError> {
         let id = run_id.to_string();
         let unit = if minutes == 1 { "minute" } else { "minutes" };
-        let line = format!("timed out after {minutes} {unit}");
-        let chat = sqlx::query_scalar!(
-            r#"UPDATE schedule_runs SET outcome = ?2
-               WHERE id = ?1 AND status = 'RUNNING' AND outcome IS NULL
-               RETURNING chat_id"#,
+        // `settle_run_in` finds the run by how this line starts.
+        let mut line = format!("timed out after {minutes} {unit}");
+        let mut tx = self.begin().await?;
+        let run = sqlx::query!(
+            "SELECT chat_id, turn_id, started_at FROM schedule_runs
+             WHERE id = ?1 AND status = 'RUNNING' AND outcome IS NULL",
+            id,
+        )
+        .fetch_optional(&mut *tx)
+        .await?;
+        let Some(run) = run else {
+            return Ok(None);
+        };
+        if let (Some(chat), Some(turn)) = (&run.chat_id, &run.turn_id) {
+            let since = run.started_at.unwrap_or_default();
+            if let Some(request) = blocking_request_in(&mut tx, chat, turn, since).await? {
+                line = format!("{line}, {}", request.waiting_for());
+            }
+        }
+        sqlx::query!(
+            "UPDATE schedule_runs SET outcome = ?2 WHERE id = ?1",
             id,
             line,
         )
-        .fetch_optional(&self.pool)
+        .execute(&mut *tx)
         .await?;
-        let Some(chat) = chat else {
-            return Ok(None);
-        };
-        if let Some(chat) = chat {
+        tx.commit().await?;
+        if let Some(chat) = run.chat_id {
             let chat = chat.parse().map_err(StoreError::corrupt)?;
             self.request_chat_cancel(chat).await?;
         }

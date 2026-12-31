@@ -697,11 +697,17 @@ pub struct ScheduleRun {
     /// For a `USAGE_LIMITED` run that was left as it is: why it was not resumed.
     #[serde(default)]
     pub held_reason: Option<String>,
-    /// How many tool calls the CLI refused for lack of permission while the run went. A run that
-    /// settled `COMPLETED` with some did not do what it was asked to: the agent reports success
-    /// either way, so apps warn on it.
+    /// How many tool calls were refused for lack of permission while the run went: by the CLI, or
+    /// by otd because nobody answered (questions included). A run that settled `COMPLETED` with
+    /// some did not do what it was asked to: the agent reports success either way, so apps warn
+    /// on it.
     #[serde(default)]
     pub permission_denials: u32,
+    /// What the first [`MAX_REFUSED_COMMANDS`] requests nobody answered asked for, oldest first,
+    /// each on one short line ([`crate::PermissionRequest::asked_for`]). `permission_denials` counts these and
+    /// the rest; a refusal by the CLI is only counted, as it does not say what the call was.
+    #[serde(default)]
+    pub refused_commands: Vec<String>,
     /// What its turn cost in US dollars, once the agent reported it. Carried on the run so a
     /// schedule's history shows costs without reading each turn (plan f7745a8b).
     #[serde(default)]
@@ -719,7 +725,36 @@ pub struct ScheduleRun {
     pub command: Option<CommandRun>,
 }
 
+/// The most [`ScheduleRun::refused_commands`] holds.
+pub const MAX_REFUSED_COMMANDS: u32 = 3;
+
 impl ScheduleRun {
+    /// How many refusals [`ScheduleRun::refused_commands`] does not name.
+    #[must_use]
+    pub fn refused_unnamed(&self) -> u32 {
+        let named = u32::try_from(self.refused_commands.len()).unwrap_or(u32::MAX);
+        self.permission_denials.saturating_sub(named)
+    }
+
+    /// The refused commands in a line: "`git fetch`, `gh pr list` and 2 more". `None` when there
+    /// is none to name.
+    #[must_use]
+    pub fn refused_line(&self) -> Option<String> {
+        if self.refused_commands.is_empty() {
+            return None;
+        }
+        let named: Vec<String> = self
+            .refused_commands
+            .iter()
+            .map(|command| format!("`{command}`"))
+            .collect();
+        let named = named.join(", ");
+        Some(match self.refused_unnamed() {
+            0 => named,
+            rest => format!("{named} and {rest} more"),
+        })
+    }
+
     /// How long it has run by `now`, in milliseconds, leaving out the time it waited on questions
     /// (C8): what its timeout is compared with. `None` before it starts.
     #[must_use]
@@ -1166,6 +1201,28 @@ mod tests {
     }
 
     #[test]
+    fn a_run_names_its_refused_commands_and_counts_the_rest() -> Result<(), serde_json::Error> {
+        // As an otd from before `refusedCommands` sends it.
+        let mut run: ScheduleRun = serde_json::from_value(serde_json::json!({
+            "id": ScheduleRunId::new_v7(), "scheduleId": ScheduleId::new_v7(),
+            "trigger": "schedule", "status": "COMPLETED", "scheduledFor": 0, "createdAt": 0,
+            "permissionDenials": 2,
+        }))?;
+        assert_eq!(run.refused_line(), None, "the CLI's refusals have no name");
+        run.refused_commands = vec!["git fetch".to_owned(), "gh pr list".to_owned()];
+        assert_eq!(
+            run.refused_line().as_deref(),
+            Some("`git fetch`, `gh pr list`")
+        );
+        run.permission_denials = 5;
+        assert_eq!(
+            run.refused_line().as_deref(),
+            Some("`git fetch`, `gh pr list` and 3 more")
+        );
+        Ok(())
+    }
+
+    #[test]
     fn time_waiting_on_a_question_is_not_running_time() {
         let mut run = ScheduleRun {
             id: ScheduleRunId::new_v7(),
@@ -1186,6 +1243,7 @@ mod tests {
             resume_of: None,
             held_reason: None,
             permission_denials: 0,
+            refused_commands: Vec::new(),
             cost_usd: None,
             quiet: false,
             queued_reason: None,

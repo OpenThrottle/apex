@@ -19,6 +19,8 @@ Some of the scenarios (`cargo xtask verify-app list` prints all of them):
   script starts it): its card with Always allow in this repository, the scopes that row opens
   (`permissionrow:3`), the rule saved (`permissionkey:5`), the agent's second request answered by
   it, and the rule listed with Revoke in Settings › Permissions.
+- `unanswered-request`: a scripted thread's permission request (`{unansweredchat}`) and another's question
+  (`{unansweredquestion}`), closed in the sandbox's database as a scheduled run's are when nobody answers: the line each leaves.
 - `branch-naming`: Settings › Worktrees' branch naming: the examples under each mode (`branchnaming:<generated|semantic|custom|staticPrefix>`),
   a prefix (`branchprefix:<text>`) and the custom instructions (`branchinstructions:<text>`), then a thread started in a
   new worktree (`worktreemenu`, `targetpick:1`) whose details show the `fix/` branch the scripted text model named.
@@ -601,6 +603,9 @@ Some of the scenarios (`cargo xtask verify-app list` prints all of them):
   while it grows, a step's output (`cmdrun:step=<name>`), its question in the run and in Needs you,
   answered with a real number key (`numberkey:<k>`) and gone, the failed run with Resume and Start over,
   the resume that a changed step stops (only Start over, naming the step), and a new run cancelled.
+- `schedule-refused`: a schedule (`{refusedrun}` writes its runs into the sandbox's database) whose newest run was
+  refused four commands nobody allowed in time: the warning naming three and counting the rest, and an older run
+  that timed out waiting for permission.
 - `schedule-run-phone`: the same run in a paired client at 390 × 844: its page, its question there and in
   the Needs you sheet (`cmdrun:sheet`), answered with a note, then the failed run.
 - `schedule-webhook`: the schedule editor's On webhook kind (`schedkind:webhook`) with a name and a prompt

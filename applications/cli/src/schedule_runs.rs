@@ -77,11 +77,23 @@ fn describe(run: &ScheduleRun) -> String {
         .or(run.queued_reason.as_ref())
         .map_or_else(String::new, |text| format!("  {}", printable(text)));
     format!(
-        "{}  {}  {}{outcome}",
+        "{}  {}  {}{outcome}{}",
         run.id,
         run.created_at.to_iso(),
-        run.status
+        run.status,
+        refusals(run),
     )
+}
+
+/// The line under a run that was refused tool calls: how many, and the commands nobody allowed.
+pub(crate) fn refusals(run: &ScheduleRun) -> String {
+    if run.permission_denials == 0 {
+        return String::new();
+    }
+    let named = run
+        .refused_line()
+        .map_or_else(String::new, |line| format!(": {}", printable(&line)));
+    format!("\n  {} refused{named}", run.permission_denials)
 }
 
 fn describe_detail(detail: &CommandRunDetail, now: UnixMillis) -> String {
@@ -238,4 +250,26 @@ pub(crate) async fn run(action: Action) -> anyhow::Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use ot_client::domain::ScheduleId;
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn a_run_says_what_it_was_refused() -> Result<(), serde_json::Error> {
+        let mut run: ScheduleRun = serde_json::from_value(json!({
+            "id": ScheduleRunId::new_v7(), "scheduleId": ScheduleId::new_v7(),
+            "trigger": "schedule", "status": "COMPLETED", "scheduledFor": 0, "createdAt": 0,
+        }))?;
+        assert!(!describe(&run).contains("refused"));
+        run.permission_denials = 2;
+        assert!(describe(&run).ends_with("COMPLETED\n  2 refused"));
+        run.refused_commands = vec!["git \u{1b}[31mfetch".to_owned()];
+        assert!(describe(&run).ends_with("\n  2 refused: `git  [31mfetch` and 1 more"));
+        Ok(())
+    }
 }

@@ -302,10 +302,10 @@ pub use schedule::{
 };
 pub use schedule::{
     ApprovalState, DEFAULT_KEEP_WORKTREES, Destination, IntervalUnit, MAX_KEEP_DAYS,
-    MAX_KEEP_WORKTREES, MisfirePolicy, NewSchedule, QUIET_PREAMBLE, QUIET_TOKEN, Schedule,
-    ScheduleCreatedVia, ScheduleDraft, ScheduleParseError, ScheduleRun, ScheduleRunStatus,
-    ScheduleRunTrigger, ScheduleSpec, Weekday, WhenBusy, Workspace, WorktreeRepository,
-    WorktreeRequest, describe, describe_in_zone, reply_is_quiet,
+    MAX_KEEP_WORKTREES, MAX_REFUSED_COMMANDS, MisfirePolicy, NewSchedule, QUIET_PREAMBLE,
+    QUIET_TOKEN, Schedule, ScheduleCreatedVia, ScheduleDraft, ScheduleParseError, ScheduleRun,
+    ScheduleRunStatus, ScheduleRunTrigger, ScheduleSpec, Weekday, WhenBusy, Workspace,
+    WorktreeRepository, WorktreeRequest, describe, describe_in_zone, reply_is_quiet,
 };
 pub use schedule::{
     DeliveryOutcome, NewWebhookDelivery, WEBHOOK_BODY_RETENTION_MILLIS, WEBHOOK_DEFAULT_PER_HOUR,

@@ -124,7 +124,7 @@ fn Header(view: ScheduleDetailView) -> Element {
     }
 }
 
-/// The Runs tab: the blocked-tool-calls warning, then the runs as a table. A row with a thread
+/// The Runs tab: the blocked-tool-calls warning with the refused commands, then the runs as a table. A row with a thread
 /// opens it.
 #[component]
 fn RunsTab(view: ScheduleDetailView) -> Element {

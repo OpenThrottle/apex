@@ -893,8 +893,22 @@ pub(crate) fn last_run_view(run: &ScheduleRun, now: i64) -> LastRunView {
     }
 }
 
-/// What to say under a run: a skipped run's reason, a failed run's cause, a usage limit's window.
+/// What to say under a run: a skipped run's reason, a failed run's cause, a usage limit's window,
+/// and the commands it was refused.
 pub(crate) fn run_reason(run: &ScheduleRun) -> Option<String> {
+    let reason = run_cause(run);
+    // A completed run's warning names them already.
+    if run.status == ScheduleRunStatus::Completed || run.status.is_open() {
+        return reason;
+    }
+    match (reason, run.refused_line()) {
+        (Some(reason), Some(refused)) => Some(format!("{reason}. Refused: {refused}")),
+        (None, Some(refused)) => Some(format!("Refused: {refused}")),
+        (reason, None) => reason,
+    }
+}
+
+fn run_cause(run: &ScheduleRun) -> Option<String> {
     match run.status {
         ScheduleRunStatus::Skipped | ScheduleRunStatus::Failed => run.outcome.clone(),
         ScheduleRunStatus::Completed => run_warning(run),
@@ -925,8 +939,11 @@ pub(crate) fn run_warning(run: &ScheduleRun) -> Option<String> {
         1 => "1 tool call was".to_owned(),
         n => format!("{n} tool calls were"),
     };
+    let named = run
+        .refused_line()
+        .map_or_else(String::new, |refused| format!(": {refused}"));
     Some(format!(
-        "Reported success, but {calls} blocked by permissions. Add the command to the schedule's allowed commands, or give it more access."
+        "Reported success, but {calls} blocked by permissions{named}. Add the command to the schedule's allowed commands, or give it more access."
     ))
 }
 
@@ -1114,6 +1131,7 @@ pub(crate) mod tests {
             resume_of: None,
             held_reason: None,
             permission_denials: 0,
+            refused_commands: Vec::new(),
             cost_usd: None,
             quiet: false,
             queued_reason: None,
@@ -1729,11 +1747,26 @@ pub(crate) mod tests {
 
         blocked.permission_denials = 1;
         assert!(run_warning(&blocked).is_some_and(|w| w.contains("1 tool call was blocked")));
+        blocked.permission_denials = 3;
+        blocked.refused_commands = vec!["git fetch".to_owned(), "gh pr list".to_owned()];
+        let named = "blocked by permissions: `git fetch`, `gh pr list` and 1 more. Add";
+        assert!(run_warning(&blocked).is_some_and(|w| w.contains(named)));
         // A failure already says so; the count adds nothing.
         let mut failed = run(id, ScheduleRunStatus::Failed, Some("boom"));
         failed.permission_denials = 3;
         assert_eq!(run_warning(&failed), None);
         assert_eq!(run_tone(&failed), Tone::Danger);
+        assert_eq!(run_reason(&failed).as_deref(), Some("boom"));
+        failed.refused_commands = vec!["git fetch".to_owned()];
+        assert_eq!(
+            run_reason(&failed).as_deref(),
+            Some("boom. Refused: `git fetch` and 2 more")
+        );
+        failed.status = ScheduleRunStatus::Cancelled;
+        assert_eq!(
+            run_reason(&failed).as_deref(),
+            Some("Refused: `git fetch` and 2 more")
+        );
     }
 
     // ----- the list's tabs, filters, groups, sort and row menu -----

@@ -167,7 +167,12 @@ fn describe_schedule(item: &ScheduleListItem) -> String {
         None => format!("prompts {}", printable(&schedule.draft.driver)),
     };
     let last = item.last_run.as_ref().map_or_else(String::new, |run| {
-        format!("\n  last run {} {}", run.id, run.status)
+        format!(
+            "\n  last run {} {}{}",
+            run.id,
+            run.status,
+            crate::schedule_runs::refusals(run)
+        )
     });
     format!(
         "{}  {}\n  {}, {state}, {does}{last}",

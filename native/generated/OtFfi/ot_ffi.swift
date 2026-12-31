@@ -91771,6 +91771,7 @@ public enum PermissionOutcome: Equatable, Hashable {
     case denied
     case cancelled
     case interrupted
+    case unanswered
 
 
 
@@ -91806,6 +91807,8 @@ public struct FfiConverterTypePermissionOutcome: FfiConverterRustBuffer {
         
         case 7: return .interrupted
         
+        case 8: return .unanswered
+        
         default: throw UniffiInternalError.unexpectedEnumCase
         }
     }
@@ -91840,6 +91843,10 @@ public struct FfiConverterTypePermissionOutcome: FfiConverterRustBuffer {
         
         case .interrupted:
             writeInt(&buf, Int32(7))
+        
+        
+        case .unanswered:
+            writeInt(&buf, Int32(8))
         
         }
     }
@@ -94889,6 +94896,7 @@ public enum QuestionOutcome: Equatable, Hashable {
     case declined
     case cancelled
     case interrupted
+    case unanswered
 
 
 
@@ -94918,6 +94926,8 @@ public struct FfiConverterTypeQuestionOutcome: FfiConverterRustBuffer {
         
         case 4: return .interrupted
         
+        case 5: return .unanswered
+        
         default: throw UniffiInternalError.unexpectedEnumCase
         }
     }
@@ -94940,6 +94950,10 @@ public struct FfiConverterTypeQuestionOutcome: FfiConverterRustBuffer {
         
         case .interrupted:
             writeInt(&buf, Int32(4))
+        
+        
+        case .unanswered:
+            writeInt(&buf, Int32(5))
         
         }
     }

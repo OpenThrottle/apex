@@ -214,11 +214,12 @@ pub struct ScheduleRunsWarningView {
     pub title: String,
     pub message: String,
     pub tone: Tone,
-    /// The whole command an approval is for, in code type.
+    /// The whole command an approval is for, or the commands the run was refused, one per line, in
+    /// code type.
     pub command: Option<String>,
     /// What else that approval covers: the folder, the trigger and what its agents may do.
     pub rows: Vec<PropertyRowView>,
-    /// Under them: what approving does not cover.
+    /// Under them: what approving does not cover, or how many refused calls are not named.
     pub note: Option<String>,
     /// Blocked calls: Open thread (when the run has one), then Edit allowed commands. Approval:
     /// Read the prompt (not for a command, which the banner shows), Approve (primary) and Delete.
@@ -1348,15 +1349,30 @@ impl ScheduleDetailScreen {
             Some(reason) => edit.disabled(reason),
             None => edit,
         });
+        let refused = &last.refused_commands;
+        let message = if refused.is_empty() {
+            "The agent was refused permission, so part of the work did not happen, whatever the \
+             run reported. Open the thread to see which command, then add it to the schedule's \
+             allowed commands or give it more access."
+        } else {
+            "Nobody answered these in time, so they were refused and part of the work did not \
+             happen, whatever the run reported. Add what the run needs to the schedule's allowed \
+             commands or give it more access."
+        };
+        let note = match last.refused_unnamed() {
+            _ if refused.is_empty() => None,
+            0 => None,
+            1 => Some("1 more call was refused. Open the thread to see it.".to_owned()),
+            n => Some(format!(
+                "{n} more calls were refused. Open the thread to see them."
+            )),
+        };
         Some(ScheduleRunsWarningView {
-            command: None,
+            command: (!refused.is_empty()).then(|| refused.join("\n")),
             rows: Vec::new(),
-            note: None,
+            note,
             title: format!("The last run had {calls} blocked"),
-            message: "The agent was refused permission, so part of the work did not happen, \
-                      whatever the run reported. Open the thread to see which command, then add \
-                      it to the schedule's allowed commands or give it more access."
-                .to_owned(),
+            message: message.to_owned(),
             tone: Tone::Warning,
             actions,
         })
@@ -2340,6 +2356,18 @@ mod tests {
                 chat_id: Some(chat.to_string())
             }
         );
+
+        assert_eq!((warning.command, warning.note), (None, None), "no names");
+
+        // The commands nobody answered for are named, the rest counted.
+        let mut named = item("Named", NOW - HOUR, true);
+        let mut last = run(named.schedule.id, ScheduleRunStatus::Completed, None);
+        last.permission_denials = 3;
+        last.refused_commands = vec!["git fetch".to_owned(), "gh pr list".to_owned()];
+        named.last_run = Some(last);
+        let warning = view(&screen(Some(named))).runs_warning.expect("a warning");
+        assert_eq!(warning.command.as_deref(), Some("git fetch\ngh pr list"));
+        assert!(warning.note.is_some_and(|n| n.starts_with("1 more call")));
 
         let one = with_last(ScheduleRunStatus::Failed, 1, None)
             .runs_warning

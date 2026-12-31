@@ -1,0 +1,33 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT e.kind AS \"kind!\",\n                  CASE e.kind WHEN 'toolCall' THEN NULL\n                              WHEN 'permissionDenied' THEN json_extract(e.payload, '$.tool')\n                              ELSE r.tool END AS \"tool: String\"\n           FROM chat_events e\n           LEFT JOIN chat_permission_requests r\n             ON e.kind IN ('permissionResolved', 'questionAnswered')\n                AND r.turn_id = e.turn_id\n                AND r.request_id = json_extract(e.payload, '$.requestId')\n           WHERE e.turn_id = ?1\n             AND (e.kind IN ('toolCall', 'permissionDenied') OR r.decided_by = 'unanswered')\n           ORDER BY e.id",
+  "describe": {
+    "columns": [
+      {
+        "name": "kind!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chat_events",
+            "name": "kind"
+          }
+        }
+      },
+      {
+        "name": "tool: String",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      true
+    ]
+  },
+  "hash": "9c3cef9ccdd169ad81a0bf608c8222c60695d1e6d8b616d35e43125a51220eb1"
+}

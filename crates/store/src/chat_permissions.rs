@@ -192,6 +192,69 @@ async fn get_request_in(
     .transpose()
 }
 
+/// The first requests of a turn that were refused because nobody answered, oldest first.
+pub(crate) async fn unanswered_requests_in(
+    conn: &mut sqlx::SqliteConnection,
+    turn_id: &str,
+    limit: u32,
+) -> Result<Vec<PermissionRequest>, StoreError> {
+    sqlx::query_as!(
+        RequestRow,
+        r#"SELECT turn_id AS "turn_id!", request_id AS "request_id!", tool AS "tool!",
+                  input_json AS "input_json!", description, blocked_path,
+                  requested_at AS "requested_at!", decision, deny_message, decided_by, decided_at,
+                  questions_json, answers_json, answer_files_json
+           FROM chat_permission_requests
+           WHERE turn_id = ?1 AND decided_by = 'unanswered'
+           ORDER BY requested_at, rowid
+           LIMIT ?2"#,
+        turn_id,
+        limit,
+    )
+    .fetch_all(conn)
+    .await?
+    .into_iter()
+    .map(PermissionRequest::try_from)
+    .collect()
+}
+
+/// The request `turn_id` is stuck on: its own oldest open one, else the oldest that a thread below
+/// its chat opened since `since` (the turn waits for the agents it delegated to).
+pub(crate) async fn blocking_request_in(
+    conn: &mut sqlx::SqliteConnection,
+    chat_id: &str,
+    turn_id: &str,
+    since: i64,
+) -> Result<Option<PermissionRequest>, StoreError> {
+    sqlx::query_as!(
+        RequestRow,
+        r#"WITH RECURSIVE below (id, depth) AS (
+               SELECT id, 1 FROM chats WHERE parent_chat_id = ?1
+               UNION
+               SELECT c.id, below.depth + 1 FROM chats c JOIN below ON c.parent_chat_id = below.id
+               WHERE below.depth < 32
+           )
+           SELECT r.turn_id AS "turn_id!", r.request_id AS "request_id!", r.tool AS "tool!",
+                  r.input_json AS "input_json!", r.description, r.blocked_path,
+                  r.requested_at AS "requested_at!", r.decision, r.deny_message, r.decided_by,
+                  r.decided_at, r.questions_json, r.answers_json, r.answer_files_json
+           FROM chat_permission_requests r JOIN chat_turns t ON t.id = r.turn_id
+           WHERE r.decision IS NULL
+             AND (r.turn_id = ?2
+                  OR (t.status = 'RUNNING' AND r.requested_at >= ?3
+                      AND t.chat_id IN (SELECT id FROM below)))
+           ORDER BY r.turn_id = ?2 DESC, r.requested_at, r.rowid
+           LIMIT 1"#,
+        chat_id,
+        turn_id,
+        since,
+    )
+    .fetch_optional(conn)
+    .await?
+    .map(PermissionRequest::try_from)
+    .transpose()
+}
+
 /// How far up a child's request is mirrored, and how far `chat.cancel` and the archive guard look
 /// down: deeper chains are cut, never looped.
 const MAX_DEPTH: usize = 32;

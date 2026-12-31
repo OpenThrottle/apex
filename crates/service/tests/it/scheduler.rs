@@ -633,6 +633,54 @@ async fn scheduler_cancels_a_run_past_its_timeout_and_it_settles_failed() -> any
     Ok(())
 }
 
+/// A run that was refused one command and times out on the next: what an app and
+/// `list_scheduled_jobs` read (`scheduling.list`).
+#[tokio::test]
+async fn a_run_stuck_on_a_permission_says_so_in_the_list() -> anyhow::Result<()> {
+    use ot_api::domain::{PermissionAnswer, PermissionResolvedBy};
+
+    let rig = Rig::start("hang").await?;
+    rig.start_workers().await?;
+    let mut draft = rig.draft("Nightly audit", every_five_minutes());
+    draft["timeoutMinutes"] = json!(1);
+    let item = rig.create(draft).await?;
+    let fire = item
+        .schedule
+        .next_fire_at
+        .ok_or_else(|| anyhow::anyhow!("no fire"))?;
+    let report = rig.tick_at(fire).await?;
+    let running = rig
+        .wait_for(&report.fired[0], ScheduleRunStatus::Running)
+        .await?;
+    let turn = running.turn_id.ok_or_else(|| anyhow::anyhow!("no turn"))?;
+    let store = rig.service.store();
+    for (id, command) in [("a", "gh pr list"), ("b", "git fetch")] {
+        store
+            .record_permission_request(turn, id, "Bash", &json!({"command": command}), None, None)
+            .await?;
+    }
+    let refused = PermissionAnswer::Deny { message: None };
+    store
+        .answer_permission_request(turn, "a", refused, PermissionResolvedBy::Unanswered)
+        .await?;
+
+    let started = running
+        .started_at
+        .ok_or_else(|| anyhow::anyhow!("no start"))?;
+    rig.tick_at(UnixMillis(started.0 + 61_000)).await?;
+    rig.wait_for(&running, ScheduleRunStatus::Failed).await?;
+
+    let listed: Value = rig.call("scheduling.list", json!({})).await?;
+    let last = &listed[0]["lastRun"];
+    assert_eq!(
+        last["outcome"],
+        "timed out after 1 minute, waiting for permission to run `git fetch`"
+    );
+    assert_eq!(last["permissionDenials"], 1);
+    assert_eq!(last["refusedCommands"], json!(["gh pr list"]));
+    Ok(())
+}
+
 #[tokio::test]
 async fn scheduler_records_a_usage_limited_run_as_such() -> anyhow::Result<()> {
     let rig = Rig::start("usage").await?;

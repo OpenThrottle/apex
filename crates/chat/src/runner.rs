@@ -2,7 +2,7 @@
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ot_agents::Steer;
 use ot_agents::device_grant::DeviceGrant;
@@ -21,7 +21,7 @@ use ot_jobs::{Handler, HandlerError, Job};
 use ot_store::domain::{
     AttachmentMime, BUILTIN_MCP_NAME, CONTEXT_TEXT_MAX_BYTES, Chat, ChatAccess, ChatAgentEvent,
     ChatId, ChatRunOutcome, ChatTurn, ChatTurnId, ChildState, DriverCapabilities, McpToolset,
-    McpToolsets, NewChatTurn, PermissionAnswer, PermissionResolvedBy, PlanId,
+    McpToolsets, NewChatTurn, PermissionAnswer, PermissionRequest, PermissionResolvedBy, PlanId,
     ProjectWorktreeDefaults, QuestionAnswers, QuestionFiles, RESTART_RESUME_PROMPT,
     RESTART_RESUME_WINDOW_MS, RepositoryId, SUBAGENT_ENDED_EVENT, SUBAGENT_STARTED_EVENT,
     SettingKey, SettingsScope, SubagentEnded, SubagentStarted, TaskId, TurnPrUrl, TurnStatus,
@@ -44,6 +44,20 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
+/// How long a request in a turn a schedule started waits for an answer before it is refused.
+const UNATTENDED_WAIT: Duration = Duration::from_secs(10 * 60);
+
+/// What the agent is told when nobody answered its permission request.
+const UNANSWERED_REQUEST: &str = "Nobody answered this permission request: this is an unattended \
+    scheduled run. Do not retry the same command. Use only the allowed commands, each as its own \
+    plain command, not combined with others. If the work cannot be done that way, finish and say \
+    what could not be done.";
+
+/// What the agent is told when nobody answered its question.
+const UNANSWERED_QUESTION: &str = "No answer came: this is an unattended scheduled run. Do not ask \
+    again. Go on without the answer where that is safe, using only the allowed commands, each as \
+    its own plain command, or finish and say what could not be done.";
+
 /// A `chat_turn` job's payload, as the store writes it.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -59,6 +73,9 @@ pub struct ChatConfig {
     pub cancel_poll: Duration,
     /// How often a turn waiting behind a running turn of its chat looks again.
     pub busy_poll: Duration,
+    /// How long a turn a schedule started waits for an answer to a permission request or a
+    /// question before it is refused. A turn a person started waits with no limit.
+    pub unattended_wait: Duration,
     /// New worktrees for scheduled turns are created here (the plan runs' root).
     pub worktrees_root: PathBuf,
     /// The built-in worktree settings: where the first repository's location setting resolves
@@ -86,6 +103,7 @@ impl Default for ChatConfig {
         Self {
             cancel_poll: Duration::from_millis(250),
             busy_poll: Duration::from_millis(250),
+            unattended_wait: UNATTENDED_WAIT,
             worktrees_root: std::env::temp_dir().join("ot-worktrees"),
             worktree_defaults: WorktreeSettings::built_in(
                 std::env::temp_dir().join("ot-worktrees").to_string_lossy(),
@@ -163,6 +181,53 @@ enum Ended {
     LeaseLost,
 }
 
+/// A request recorded and not yet answered to the agent.
+struct Waiting {
+    request_id: String,
+    since: Instant,
+    /// Recorded after an earlier request had expired: refused without a wait of its own.
+    at_once: bool,
+}
+
+/// Whether anyone answers a turn's requests, and so how long one waits. Kept over a turn's retry.
+#[derive(Clone, Copy, Default)]
+struct Attendance {
+    /// How long a request waits; `None` is no limit (a turn a person started).
+    wait: Option<Duration>,
+    /// A request expired, and the user has answered none since.
+    absent: bool,
+    /// When the user last answered a request: the ones still open wait in full from then.
+    answered: Option<Instant>,
+}
+
+impl Attendance {
+    fn waiting(&self, request_id: String) -> Waiting {
+        Waiting {
+            request_id,
+            since: Instant::now(),
+            at_once: self.absent,
+        }
+    }
+
+    fn user_answered(&mut self) {
+        self.absent = false;
+        self.answered = Some(Instant::now());
+    }
+
+    fn expired(&self, waiting: &Waiting) -> bool {
+        let Some(wait) = self.wait else {
+            return false;
+        };
+        if waiting.at_once && self.absent {
+            return true;
+        }
+        let since = self
+            .answered
+            .map_or(waiting.since, |at| at.max(waiting.since));
+        since.elapsed() >= wait
+    }
+}
+
 /// What a run's events added up to.
 #[derive(Default)]
 struct Seen {
@@ -173,7 +238,9 @@ struct Seen {
     compacted: Option<Option<String>>,
     /// Permission requests recorded and not yet answered to the agent, oldest first. The answer
     /// is read back from the store on each cancel poll.
-    waiting: Vec<String>,
+    waiting: Vec<Waiting>,
+    /// Whether anyone is answering them.
+    attendance: Attendance,
     /// Requests the store could not record: refused to the agent on the next poll, so it is
     /// never left waiting on a prompt nobody can see.
     unrecorded: Vec<String>,
@@ -752,6 +819,7 @@ impl ChatRunner {
         let mut overflow: Option<String> = None;
         let mut total_cost: Option<f64> = None;
         let mut seen = Seen::default();
+        seen.attendance.wait = unattended.then_some(self.config.unattended_wait);
         let ended = loop {
             // The command with the run's environment, its prompt moved to a file when the
             // arguments would be more than a process can be started with.
@@ -880,7 +948,10 @@ impl ChatRunner {
                     Recovery::Retry => {
                         retried = true;
                         resumed = false;
-                        seen = Seen::default();
+                        seen = Seen {
+                            attendance: seen.attendance,
+                            ..Seen::default()
+                        };
                         continue;
                     }
                     Recovery::Stop(message) => overflow = Some(message),
@@ -1791,7 +1862,7 @@ impl ChatRunner {
                             self.goal_waits(turn, "the agent is waiting for a permission")
                                 .await;
                         }
-                        seen.waiting.push(request_id);
+                        seen.waiting.push(seen.attendance.waiting(request_id));
                     }
                     Err(err) => {
                         tracing::warn!(%err, turn = %turn.id, request_id, "could not record a permission request");
@@ -1814,7 +1885,7 @@ impl ChatRunner {
                 {
                     Ok(_) => {
                         self.goal_waits(turn, "the agent asked a question").await;
-                        seen.waiting.push(request_id);
+                        seen.waiting.push(seen.attendance.waiting(request_id));
                     }
                     Err(err) => {
                         tracing::warn!(%err, turn = %turn.id, request_id, "could not record a question");
@@ -2185,8 +2256,42 @@ impl ChatRunner {
         }
     }
 
+    /// Refuse a request nobody answered in time. `None` leaves it waiting: the user's own answer
+    /// came first and is read on the next poll, or the refusal could not be stored.
+    async fn refuse_unanswered(
+        &self,
+        turn: &ChatTurn,
+        request: &PermissionRequest,
+    ) -> Option<PermissionRequest> {
+        let message = if request.is_question() {
+            UNANSWERED_QUESTION
+        } else {
+            UNANSWERED_REQUEST
+        };
+        let answer = PermissionAnswer::Deny {
+            message: Some(message.to_owned()),
+        };
+        match self
+            .store
+            .answer_permission_request(
+                turn.id,
+                &request.request_id,
+                answer,
+                PermissionResolvedBy::Unanswered,
+            )
+            .await
+        {
+            Ok(refused) => Some(refused),
+            Err(StoreError::Refused(Refusal::PermissionAlreadyAnswered { .. })) => None,
+            Err(err) => {
+                tracing::warn!(%err, turn = %turn.id, "could not refuse an unanswered request");
+                None
+            }
+        }
+    }
+
     /// Send the agent the answer to every waiting request (tool prompt or question) that has one, and a refusal for each
-    /// request that could not be recorded.
+    /// request that could not be recorded. In a scheduled turn, one that waited too long is refused here.
     async fn deliver_answers(
         &self,
         driver: &dyn AgentDriver,
@@ -2214,12 +2319,24 @@ impl ChatRunner {
             );
         }
         let mut still_waiting = Vec::with_capacity(seen.waiting.len());
-        for request_id in std::mem::take(&mut seen.waiting) {
-            match self
+        for waiting in std::mem::take(&mut seen.waiting) {
+            let mut found = self
                 .store
-                .get_permission_request(turn.id, &request_id)
-                .await
-            {
+                .get_permission_request(turn.id, &waiting.request_id)
+                .await;
+            if let Ok(Some(request)) = &found {
+                if request.decided_by == Some(PermissionResolvedBy::User) {
+                    seen.attendance.user_answered();
+                } else if request.answer.is_none()
+                    && seen.attendance.expired(&waiting)
+                    && let Some(refused) = self.refuse_unanswered(turn, request).await
+                {
+                    seen.attendance.absent = true;
+                    found = Ok(Some(refused));
+                }
+            }
+            let request_id = waiting.request_id.clone();
+            match found {
                 Ok(Some(request)) => match request.answer {
                     // An answered question goes back with its answers; a driver that cannot carry
                     // them is told no answer came rather than left waiting.
@@ -2254,12 +2371,12 @@ impl ChatRunner {
                     Some(PermissionAnswer::Deny { message }) => {
                         send(&request_id, &PermissionDecision::Deny { message });
                     }
-                    None => still_waiting.push(request_id),
+                    None => still_waiting.push(waiting),
                 },
                 Ok(None) => tracing::warn!(request_id, "a permission request vanished"),
                 Err(err) => {
                     tracing::warn!(%err, request_id, "could not read a permission request");
-                    still_waiting.push(request_id);
+                    still_waiting.push(waiting);
                 }
             }
         }
@@ -2587,8 +2704,10 @@ impl ChatRunner {
             .any(|other| other.id != turn.id && other.status == TurnStatus::Running))
     }
 
-    /// Whether a schedule started the turn, so no one is watching it. A lookup that fails counts as
-    /// unattended: a turn that cannot prompt never waits forever.
+    /// Whether a schedule started the turn, so no one may be watching it. Under full access such a
+    /// turn never prompts; in any other mode it does, and a request nobody answers is refused after
+    /// [`ChatConfig::unattended_wait`]. A lookup that fails counts as unattended, so no turn waits
+    /// forever because of one.
     async fn unattended(&self, id: ChatTurnId) -> bool {
         match self.store.schedule_run_for_turn(id).await {
             Ok(run) => run.is_some(),
@@ -2802,6 +2921,41 @@ mod handoff_tests {
         let mut seeded = session(2, 3, None);
         seeded.summary = Some("s".to_owned());
         assert!(!wants_handoff(&[session(1, 0, compacted), seeded]));
+    }
+}
+
+#[cfg(test)]
+mod attendance_tests {
+    use std::time::{Duration, Instant};
+
+    use super::Attendance;
+
+    #[test]
+    fn a_users_answer_restores_the_full_wait_after_an_expiry() {
+        const WAIT: Duration = Duration::from_secs(600);
+        let ago = |secs| Instant::now().checked_sub(Duration::from_secs(secs));
+        let mut attendance = Attendance {
+            wait: Some(WAIT),
+            ..Attendance::default()
+        };
+        let mut asked = attendance.waiting("a".to_owned());
+        assert!(!attendance.expired(&asked));
+        asked.since = ago(601).expect("an uptime of ten minutes");
+        assert!(attendance.expired(&asked));
+
+        attendance.absent = true;
+        let next = attendance.waiting("b".to_owned());
+        assert!(attendance.expired(&next), "refused at once");
+
+        // Everything still open waits in full again, and so does what comes next.
+        attendance.user_answered();
+        assert!(!attendance.expired(&asked) && !attendance.expired(&next));
+        assert!(!attendance.expired(&attendance.waiting("c".to_owned())));
+
+        // A turn a person started has no limit.
+        attendance.wait = None;
+        attendance.answered = None;
+        assert!(!attendance.expired(&asked));
     }
 }
 

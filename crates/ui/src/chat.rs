@@ -65,6 +65,7 @@ const fn outcome_mark(outcome: PermissionOutcome) -> (&'static str, &'static str
         PermissionOutcome::Denied => ("Denied", ICON_REMOVE),
         PermissionOutcome::Cancelled => ("Cancelled", ICON_STOP),
         PermissionOutcome::Interrupted => ("Interrupted", ICON_CLOCK),
+        PermissionOutcome::Unanswered => ("Refused", ICON_CLOCK),
     }
 }
 
@@ -1279,6 +1280,7 @@ fn Item(turn_id: String, item: TurnItemView, fullscreen_call: Option<String>) ->
                 QuestionOutcome::Declined => ("Skipped", ICON_REMOVE),
                 QuestionOutcome::Cancelled => ("Cancelled", ICON_STOP),
                 QuestionOutcome::Interrupted => ("Interrupted", ICON_CLOCK),
+                QuestionOutcome::Unanswered => ("Nobody answered", ICON_CLOCK),
             };
             rsx! {
                 ResolvedCard { key: "{id}", id, icon, line, open,
