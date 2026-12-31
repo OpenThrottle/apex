@@ -8,7 +8,8 @@
 //! affect and their dependents, the drift checks the changed files call for (the same as
 //! `cargo xtask validate-task`), and the Swift smoke build when `ot-ffi` is affected or `native/`
 //! changed. A change the scope cannot reason about (see [`UNSCOPED`]) runs the whole gate. The
-//! whole gate still runs on `main` (AGENTS.md § Commands).
+//! whole gate still runs on `main` (AGENTS.md § Commands). There, `cargo xtask nightly` runs it
+//! through [`run_every_test`], whose test step does not stop at the first failing test.
 //!
 //! Once every step has passed, it sweeps dead build units from this worktree's target dirs
 //! (`cargo xtask sweep`). The sweep never fails the gate: an error is printed as a warning.
@@ -123,11 +124,36 @@ pub(crate) fn run_command(root: &Path, program: &str, args: &[&str]) -> anyhow::
     workspace::run(command.current_dir(root).args(args))
 }
 
+/// How far the whole gate's test step goes once a test has failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Tests {
+    /// Nextest's default: stop, so a red gate is red early.
+    StopAtFailure,
+    /// The nightly: run the rest, so one night reports every failure.
+    RunAll,
+}
+
+impl Tests {
+    fn argv(self) -> &'static [&'static str] {
+        match self {
+            Self::StopAtFailure => &["cargo", "nextest", "run", "--workspace", "--locked"],
+            Self::RunAll => &[
+                "cargo",
+                "nextest",
+                "run",
+                "--workspace",
+                "--locked",
+                "--no-fail-fast",
+            ],
+        }
+    }
+}
+
 /// The whole gate's steps, cheapest first. A gate stops at its first failure, so a check that takes
 /// seconds must not wait behind the test run: 7 of 49 red loop gates in December 2026 failed on a
 /// drift check after every test had passed, 5 to 16 minutes in. fmt and the checks that only read
 /// files come first, then clippy, then the two drift checks that compile, then the tests.
-fn steps() -> Vec<(&'static str, Step)> {
+fn steps(tests: Tests) -> Vec<(&'static str, Step)> {
     let mut steps = vec![
         ("fmt", Step::Command(&["cargo", "fmt", "--all", "--check"])),
         ("check-boundaries", Step::Xtask(boundaries::run)),
@@ -190,10 +216,7 @@ fn steps() -> Vec<(&'static str, Step)> {
             "sqlx-prepare --check",
             Step::Xtask(|root| sqlx_prepare::run(root, Mode::Check)),
         ),
-        (
-            "nextest",
-            Step::Command(&["cargo", "nextest", "run", "--workspace", "--locked"]),
-        ),
+        ("nextest", Step::Command(tests.argv())),
     ];
     if cfg!(target_os = "macos") {
         steps.push(("swift-smoke", Step::Xtask(codegen::swift_smoke)));
@@ -203,6 +226,17 @@ fn steps() -> Vec<(&'static str, Step)> {
 
 /// The whole gate, or with `base` the gate scoped to what changed since its merge-base.
 pub(crate) fn run(root: &Path, base: Option<&str>) -> anyhow::Result<()> {
+    gate(root, base, Tests::StopAtFailure)
+}
+
+/// The whole gate for the nightly: it still stops at the first failing step, but its test step runs
+/// every test.
+pub(crate) fn run_every_test(root: &Path) -> anyhow::Result<()> {
+    gate(root, None, Tests::RunAll)
+}
+
+/// [`run`] and [`run_every_test`]; `tests` applies to the whole gate, the only one the nightly runs.
+fn gate(root: &Path, base: Option<&str>, tests: Tests) -> anyhow::Result<()> {
     let started = Instant::now();
     let scoped = match base {
         Some(base) => {
@@ -241,7 +275,7 @@ pub(crate) fn run(root: &Path, base: Option<&str>) -> anyhow::Result<()> {
             println!("── scoped local gate passed in {:.0?}", started.elapsed());
         }
         None => {
-            for (name, step) in steps() {
+            for (name, step) in steps(tests) {
                 run_step(root, name, &step)?;
             }
             println!("── local gate passed in {:.0?}", started.elapsed());
@@ -272,7 +306,10 @@ mod tests {
 
     #[test]
     fn what_only_reads_files_runs_before_what_compiles_and_the_tests_come_last() {
-        let names: Vec<&str> = steps().iter().map(|(name, _)| *name).collect();
+        let names: Vec<&str> = steps(Tests::StopAtFailure)
+            .iter()
+            .map(|(name, _)| *name)
+            .collect();
         let at = |name: &str| names.iter().position(|step| *step == name);
         assert_eq!(at("fmt"), Some(0));
         for cheap in [
@@ -286,6 +323,21 @@ mod tests {
         for compiles in ["clippy", "codegen --check", "sqlx-prepare --check"] {
             assert!(at(compiles) < at("nextest"), "{compiles}");
         }
+    }
+
+    #[test]
+    fn only_the_nightly_runs_the_tests_past_a_failure() {
+        let nextest = |tests| {
+            steps(tests)
+                .into_iter()
+                .find_map(|(name, step)| match step {
+                    Step::Command(argv) if name == "nextest" => Some(argv),
+                    _ => None,
+                })
+                .unwrap()
+        };
+        assert!(!nextest(Tests::StopAtFailure).contains(&"--no-fail-fast"));
+        assert!(nextest(Tests::RunAll).contains(&"--no-fail-fast"));
     }
 
     #[test]

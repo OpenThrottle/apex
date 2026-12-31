@@ -541,11 +541,15 @@ async fn deliveries_sent_while_otd_is_stopped_arrive_when_it_starts() -> anyhow:
     assert!(inbox.iter().all(|d| d.status == "accepted"));
     let body: serde_json::Value = serde_json::from_slice(&inbox[0].request)?;
     assert_eq!(body["method"], "POST");
-    let status = rig.status().await?;
+    // The intake marks a delivery handled after the relay's copy is dropped. Both are unsigned,
+    // so it refuses them: neither may be left waiting.
+    let status = until("both deliveries decided", || async {
+        let status = rig.status().await?;
+        Ok((status.inbox_pending == 0).then_some(status))
+    })
+    .await?;
     assert!(status.connected);
     assert!(status.last_pull_at.is_some());
-    // Both were decided at once (unsigned, so refused): none waits for the intake.
-    assert_eq!(status.inbox_pending, 0);
     second.stop().await
 }
 

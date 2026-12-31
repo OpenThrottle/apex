@@ -11,8 +11,8 @@ use clap::Parser;
 use ot_service::TextGenMode;
 use ot_service::path_env;
 use ot_service::{
-    BuiltinMcp, Config, Drivers, ForgeChoice, HookConfig, Listeners, MemorySecretStore,
-    ModelSource, ScriptedDriver, SecretStore, Service, TcpListen,
+    AssumeRoom, BuiltinMcp, Config, DiskCheck, Drivers, ForgeChoice, HookConfig, Listeners,
+    MemorySecretStore, ModelSource, ScriptedDriver, SecretStore, Service, TcpListen,
 };
 use tokio::sync::watch;
 
@@ -154,6 +154,11 @@ struct Args {
     /// For `cargo xtask verify-app`'s sandbox.
     #[arg(long, hide = true, default_value_t = 0)]
     session_import_pause_ms: u64,
+    /// Start plan runs without looking at the disks' free space. For tests and `cargo xtask
+    /// verify-app`'s sandbox, which must run on a full machine too. No environment variable, so
+    /// nobody turns the check off by accident.
+    #[arg(long, hide = true)]
+    assume_disk_room: bool,
 }
 
 /// The `name` binary beside this one, if there is one; else `name` from PATH. The running binary
@@ -554,6 +559,9 @@ async fn run(
         secrets: (args.secrets == "memory")
             .then(|| Arc::new(MemorySecretStore::new()) as Arc<dyn SecretStore>),
         path,
+        disk_check: args
+            .assume_disk_room
+            .then(|| Arc::new(AssumeRoom) as Arc<dyn DiskCheck>),
         permissions: match std::env::current_exe() {
             Ok(otd) => ot_permissions::from_otd(otd),
             Err(error) => {

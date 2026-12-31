@@ -36,9 +36,10 @@ pub trait DiskCheck: fmt::Debug + Send + Sync {
     fn refusal(&self) -> BoxFuture<'_, Option<String>>;
 }
 
-/// Takes it that there is room: the default (tests).
+/// Takes it that there is room: the runner's default, and what tests give the daemon so that
+/// they never depend on this machine's free space.
 #[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct AssumeRoom;
+pub struct AssumeRoom;
 
 impl DiskCheck for AssumeRoom {
     fn refusal(&self) -> BoxFuture<'_, Option<String>> {
