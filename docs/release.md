@@ -129,9 +129,9 @@ v1 shares stay.
   cancel-in-progress: false }`. The running release is never cancelled, so no draft is left half
   filled. GitHub keeps only the newest waiting run and cancels older waiting ones, so the newest
   merge wins and the ones it replaced get no release of their own (their changes ship in it). A
-  release's build takes about 28 minutes when the build cache is current and no library crate changed,
-  longer when one did, and about an hour without a cache (build-only runs on macos-26, 2026-12-26), so
-  expect it to trail the merge. See *Build timings* for the parts.
+  release's arm64 build takes about 28 minutes when the build cache is current and no library crate
+  changed, about 40 to 65 when one did, and about an hour without a cache. The Intel build usually takes
+  longer (median 65 minutes) and the release waits for both, so expect it to trail the merge. See *Build timings* for the parts.
 - **A minor or major release:** push the tag by hand, from the commit to release.
 
   ```bash
@@ -227,13 +227,21 @@ gh run download <run id> -n cargo-timings-macos-arm64-<run id>-1 -D /tmp/timings
 `dx bundle`'s own build is not in it. Locally, `OT_CARGO_TIMINGS=1 cargo xtask package-dioxus` does
 the same, into `target.noindex/cargo-timings/`.
 
-The arm64 build measured on macos-26 with build-only runs on 2026-12-26 (plan 01a2a953), against 41 to 53 min for a warm
-release before it:
+The arm64 build measured on macos-26 (plan 01a2a953), against 41 to 53 min for a warm release before it.
+The first two are build-only runs of 2026-12-26, the last two real releases whose lowest rebuilt crate
+was `ot-loop`, just below `ot-service`:
 
 | Run | Whole job | Package step | dx bundle | Helper build | Units compiled (dx / helpers) |
 | --- | --- | --- | --- | --- | --- |
 | 51991149934, no build cache | 58m48 | 57m27 | 20m00 | 32m16 | everything |
 | 52000658663, same commit, new version | 27m34 | 25m32 | 7m12 | 16m50 | 1 (`ot-app`) / 3 (`otd`, `ot`, `ot-mcp`) |
+| 52687581124, v0.1.33 (#364) | 41m51 | 39m32 | 11m45 | 25m52 | 2 (`ot-ui`, `ot-app`) / 6 (`ot-loop`, `ot-issues`, `ot-service` and the three) |
+| 52885772656, v0.1.39 (#372) | 59m14 | 56m20 | 9m55 | 44m20 | 1 (`ot-app`) / the same 6 |
+
+The last two compiled the same helper units, so the gap between them is most likely the runner. `ot-service` and then
+`otd`, one after the other, are nearly all of the helper build (24m23 of 25m52, and 41m51 of 44m20). A
+change in a crate near the bottom, such as `ot-domain` or `ot-api`, rebuilds almost the whole workspace:
+19 successful macos-26 releases from 2026-12-27 to 12-31 took 18 to 65 min, median 50.
 
 The four binaries compile on every run: the cache leaves them out, since each carries the version. `gh run
 view --log` can drop lines from these long logs; read the whole log with
