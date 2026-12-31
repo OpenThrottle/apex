@@ -49,7 +49,8 @@ use serde::{Deserialize, Serialize};
 use sqlx::SqliteConnection;
 
 pub use availability::{
-    BrowserCheck, DiskCheck, DriverCheck, PermissionCheck, RegistryCheck, screen_recording_refusal,
+    AssumeRoom, BrowserCheck, DiskCheck, DriverCheck, PermissionCheck, RegistryCheck,
+    screen_recording_refusal,
 };
 pub use browser_sites::{BrowserSitesError, LoopBrowserSites, loop_browser_sites};
 pub use commands::{

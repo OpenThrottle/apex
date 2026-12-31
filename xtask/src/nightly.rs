@@ -6,12 +6,24 @@
 //! credits left) counts as skipped too, without a retry. All of them run even when `ci` failed, and
 //! the report keeps their failures apart from `ci`'s, so a broken driver is easy to tell from a
 //! provider outage. The otd live tests stay manual.
+//!
+//! A red night has to be readable in the morning, from the worktree alone. So the gate's nextest
+//! runs every test (`--no-fail-fast`), and `cargo xtask nightly` runs the night as a child of itself
+//! ([`run`]) with the child's stdout and stderr in one pipe, copied to the terminal and to
+//! `<target>/nightly/nightly.log`: that catches what the in-process checks print and what every
+//! command they start prints, in order. The gate's `junit.xml` is copied beside the log before the
+//! live tests overwrite it, and the free disk space at both ends is reported, never judged.
 
 use std::env;
-use std::fs;
+use std::fs::{self, File};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use std::process::{Command, ExitStatus};
+use std::sync::mpsc;
+use std::thread;
+use std::time::Duration;
 
-use anyhow::bail;
+use anyhow::{Context, bail};
 
 use crate::{ci, workspace};
 
@@ -327,8 +339,146 @@ fn run_live(root: &Path, cli: &Cli) -> LiveRun {
     }
 }
 
-pub(crate) fn run(root: &Path) -> anyhow::Result<()> {
-    let ci_error = ci::run(root, None).err().map(|e| format!("{e:#}"));
+/// Where nextest writes the gate's and every live run's `junit.xml`, from the workspace root: the
+/// store dir in `.config/nextest.toml`, which does not follow `CARGO_TARGET_DIR`.
+const JUNIT: &str = "target.noindex/nextest/default/junit.xml";
+
+/// How long the log waits, once the night has ended, for output still in the pipe. A process the
+/// night left behind holds the pipe open, and must not keep the nightly from ending.
+const DRAIN_GRACE: Duration = Duration::from_secs(5);
+
+/// The folder under the target directory that holds the log and the gate's `junit.xml`.
+fn kept_dir(root: &Path) -> anyhow::Result<PathBuf> {
+    let target = workspace::metadata_no_deps(root)?.target_directory;
+    Ok(target.into_std_path_buf().join("nightly"))
+}
+
+/// `cargo xtask nightly`: the night itself when `logged`, else this program again as `logged`, with
+/// everything it prints copied into the log.
+pub(crate) fn run(root: &Path, logged: bool) -> anyhow::Result<()> {
+    let dir = kept_dir(root)?;
+    let log_path = dir.join("nightly.log");
+    if logged {
+        return night(root, &dir, &log_path);
+    }
+    fs::create_dir_all(&dir).with_context(|| format!("could not create {}", dir.display()))?;
+    let mut log = File::create(&log_path)
+        .with_context(|| format!("could not create {}", log_path.display()))?;
+    let start = format!("── nightly log: {}", log_path.display());
+    println!("{start}");
+    writeln!(log, "{start}")?;
+    let program = env::current_exe().context("could not find the running xtask")?;
+    let mut command = Command::new(program);
+    command.current_dir(root).args(["nightly", "--logged"]);
+    let status = tee(command, log, DRAIN_GRACE)?;
+    if !status.success() {
+        bail!(
+            "the nightly ended with {status}; its log is {}",
+            log_path.display()
+        );
+    }
+    Ok(())
+}
+
+/// Run `command` with its stdout and stderr in one pipe, copying what comes through to stdout and to
+/// `log`. Returns when it has exited and the pipe is closed, or `grace` after it exited.
+fn tee(mut command: Command, mut log: File, grace: Duration) -> anyhow::Result<ExitStatus> {
+    let (mut reader, writer) = io::pipe().context("could not make a pipe")?;
+    command.stdout(writer.try_clone()?).stderr(writer);
+    let mut child = command
+        .spawn()
+        .with_context(|| format!("could not start {command:?}"))?;
+    // The command holds our copies of the write end: the pipe cannot close while they are open.
+    drop(command);
+    let (done, drained) = mpsc::channel();
+    thread::spawn(move || {
+        let mut chunk = [0; 8192];
+        let mut log_failed = false;
+        loop {
+            let read = match reader.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(read) => &chunk[..read],
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) => {
+                    eprintln!("could not read the night's output: {e}");
+                    break;
+                }
+            };
+            // Both are best effort: the pipe must keep draining, or the night blocks on it.
+            let _ = io::stdout().write_all(read);
+            if let Err(e) = log.write_all(read)
+                && !log_failed
+            {
+                log_failed = true;
+                eprintln!("the nightly log is incomplete: {e}");
+            }
+        }
+        let _ = done.send(());
+    });
+    let status = child.wait().context("could not wait for the night")?;
+    let _ = drained.recv_timeout(grace);
+    Ok(status)
+}
+
+/// The free space of the disk `path` is on, as the report words it. Information only.
+fn free_space(path: &Path) -> String {
+    workspace::output(Command::new("df").arg("-Pk").arg(path))
+        .ok()
+        .and_then(|output| available_kib(&output))
+        .map_or_else(
+            || "unknown".to_owned(),
+            |kib| format!("{:.1} GiB", kib as f64 / (1024.0 * 1024.0)),
+        )
+}
+
+/// The `Available` column of `df -Pk` for one path: the number before the capacity's `%`, since a
+/// file system's name may hold spaces.
+fn available_kib(df: &str) -> Option<u64> {
+    let columns: Vec<&str> = df.lines().nth(1)?.split_whitespace().collect();
+    let capacity = columns.iter().position(|column| column.ends_with('%'))?;
+    columns.get(capacity.checked_sub(1)?)?.parse().ok()
+}
+
+/// Remove a `junit.xml` an earlier run left, so one found after the gate is the gate's own.
+fn forget(path: &Path) -> anyhow::Result<()> {
+    match fs::remove_file(path) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => {
+            Err(e).with_context(|| format!("could not remove {}", path.display()))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Copy the gate's `junit.xml` to `kept`: what the report says about it.
+fn keep_junit(junit: &Path, kept: &Path) -> String {
+    if !junit.is_file() {
+        return "none: the gate wrote none".to_owned();
+    }
+    match fs::copy(junit, kept) {
+        Ok(_) => kept.display().to_string(),
+        Err(e) => format!("not copied: {e}"),
+    }
+}
+
+/// The report's last section: what the night kept, and the disk it ran on.
+fn kept_section(log: &Path, junit: &str, free_at_start: &str, free_at_end: &str) -> String {
+    format!(
+        "kept\n  log: {}\n  gate junit.xml: {junit}\n\n\
+         free disk\n  at the start: {free_at_start}\n  at the end: {free_at_end}\n",
+        log.display()
+    )
+}
+
+fn night(root: &Path, dir: &Path, log_path: &Path) -> anyhow::Result<()> {
+    let free_at_start = free_space(root);
+    println!("── free disk: {free_at_start}");
+    let junit = root.join(JUNIT);
+    let kept_junit = dir.join("junit.xml");
+    forget(&junit)?;
+    forget(&kept_junit)?;
+    let ci_error = ci::run_every_test(root).err().map(|e| format!("{e:#}"));
+    // Before the live tests, whose nextest runs write the same file.
+    let junit = keep_junit(&junit, &kept_junit);
     let mut live = Vec::new();
     for cli in CLIS {
         println!("── live: {}", cli.name);
@@ -340,6 +490,10 @@ pub(crate) fn run(root: &Path) -> anyhow::Result<()> {
     }
     let report = report(ci_error.as_deref(), &live);
     println!("{}", report.text);
+    println!(
+        "{}",
+        kept_section(log_path, &junit, &free_at_start, &free_space(root))
+    );
     if report.failed {
         bail!("nightly failed");
     }
@@ -526,6 +680,79 @@ mod tests {
         assert!(report.text.contains("live drivers\n  passed: pi"));
         assert!(report.text.contains("failed after retry: codex"));
         assert!(report.text.contains("skipped: grok (not installed)"));
+    }
+
+    #[test]
+    fn the_log_holds_both_streams_and_the_exit_status_comes_through() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("night.log");
+        let mut command = Command::new("sh");
+        command.args(["-c", "echo out; echo err >&2; sh -c 'echo child'; exit 3"]);
+        let status = tee(command, File::create(&path).unwrap(), DRAIN_GRACE).unwrap();
+        assert_eq!(status.code(), Some(3));
+        assert_eq!(fs::read_to_string(&path).unwrap(), "out\nerr\nchild\n");
+    }
+
+    #[test]
+    fn a_process_left_behind_does_not_hold_the_nightly_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("night.log");
+        let mut command = Command::new("sh");
+        command.args(["-c", "sleep 30 & echo done"]);
+        let started = std::time::Instant::now();
+        let grace = Duration::from_millis(500);
+        let status = tee(command, File::create(&path).unwrap(), grace).unwrap();
+        assert!(status.success());
+        assert!(started.elapsed() < Duration::from_secs(20));
+        assert_eq!(fs::read_to_string(&path).unwrap(), "done\n");
+    }
+
+    #[test]
+    fn the_free_space_is_the_available_column_of_df() {
+        let df = "Filesystem 1024-blocks Used Available Capacity Mounted on\n\
+                  map auto home 1000 400 600 40% /System/Volumes/Data\n";
+        assert_eq!(available_kib(df), Some(600));
+        assert_eq!(available_kib("df: no such file"), None);
+        assert!(free_space(Path::new("/")).ends_with(" GiB"));
+    }
+
+    #[test]
+    fn only_the_junit_of_this_gate_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let (junit, kept) = (dir.path().join("junit.xml"), dir.path().join("kept.xml"));
+        fs::write(&junit, "an earlier run").unwrap();
+        forget(&junit).unwrap();
+        forget(&kept).unwrap();
+        assert_eq!(keep_junit(&junit, &kept), "none: the gate wrote none");
+        fs::write(&junit, "the gate").unwrap();
+        assert_eq!(keep_junit(&junit, &kept), kept.display().to_string());
+        fs::write(&junit, "a live run").unwrap();
+        assert_eq!(fs::read_to_string(&kept).unwrap(), "the gate");
+    }
+
+    #[test]
+    fn the_junit_path_is_where_nextest_writes_it() {
+        let root = workspace::root().unwrap();
+        let config = fs::read_to_string(root.join(".config/nextest.toml")).unwrap();
+        let config: toml::Table = config.parse().unwrap();
+        let store = config["store"]["dir"].as_str().unwrap();
+        let file = config["profile"]["default"]["junit"]["path"]
+            .as_str()
+            .unwrap();
+        assert_eq!(JUNIT, format!("{store}/default/{file}"));
+    }
+
+    #[test]
+    fn the_report_names_the_log_and_the_disk_at_both_ends() {
+        let text = kept_section(
+            Path::new("/t/nightly.log"),
+            "/t/junit.xml",
+            "40.0 GiB",
+            "2.5 GiB",
+        );
+        assert!(text.contains("log: /t/nightly.log"));
+        assert!(text.contains("gate junit.xml: /t/junit.xml"));
+        assert!(text.contains("at the start: 40.0 GiB\n  at the end: 2.5 GiB"));
     }
 
     #[test]

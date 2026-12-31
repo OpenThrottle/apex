@@ -8,6 +8,7 @@
 //! cancelled), `MODE_BLOCK` reports its task blocked, `MODE_SLOW` succeeds after a second, anything else succeeds at once.
 
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::process::Command;
 use std::sync::Arc;
 use std::time::Duration;
@@ -21,7 +22,9 @@ use ot_api::domain::{
 };
 use ot_api::{ChainDetail, ChainItem, DelegatedWork};
 use ot_power::FakePower;
-use ot_service::{Config, Drivers, ForgeChoice, STOPPED_REASON, Service, UsageSources};
+use ot_service::{
+    AssumeRoom, Config, DiskCheck, Drivers, ForgeChoice, STOPPED_REASON, Service, UsageSources,
+};
 use ot_store::NewChain;
 use tokio::sync::watch;
 
@@ -81,6 +84,11 @@ struct Rig {
 impl Rig {
     /// A data folder with a repository (`work`, on `main`, with `remote.git` as `origin`).
     async fn new() -> anyhow::Result<Self> {
+        Self::with_disk_check(Arc::new(AssumeRoom)).await
+    }
+
+    /// [`Rig::new`] with `disk` as the service's disk check.
+    async fn with_disk_check(disk: Arc<dyn DiskCheck>) -> anyhow::Result<Self> {
         let dir = tempfile::tempdir()?;
         let base = dir.path().canonicalize()?;
         let work = base.join("work");
@@ -100,7 +108,7 @@ impl Rig {
         )?;
         git_in(&work, &["fetch", "-q", "origin"])?;
         let power = FakePower::default();
-        let service = Self::open(&base, &power).await?;
+        let service = Self::open(&base, &power, disk).await?;
         let repository = service
             .store()
             .register_repository(NewRepository {
@@ -132,7 +140,11 @@ impl Rig {
     }
 
     /// A service over the data folder, as `otd` opens it at startup.
-    async fn open(base: &Path, power: &FakePower) -> anyhow::Result<Service> {
+    async fn open(
+        base: &Path,
+        power: &FakePower,
+        disk: Arc<dyn DiskCheck>,
+    ) -> anyhow::Result<Service> {
         let program = stand_in(base)?;
         let config = Config {
             model_dir: base.join("no-model"),
@@ -157,6 +169,7 @@ impl Rig {
                 ..ot_jobs::WorkerConfig::default()
             },
             loop_poll: Duration::from_millis(50),
+            disk_check: Some(disk),
             ..Config::default()
         };
         Ok(Service::open(&base.join("otd.db"), config).await?)
@@ -474,6 +487,39 @@ async fn stacked_plans_branch_and_target_the_previous_completed_entry() -> anyho
     // The queue's effort reached every turn; the Mac is let go once the queue is idle.
     assert_eq!(rig.calls().matches("--effort high").count(), 3);
     rig.wait_holds(0).await?;
+    Ok(())
+}
+
+/// A disk check that always refuses.
+#[derive(Debug)]
+struct NoRoom;
+
+impl DiskCheck for NoRoom {
+    fn refusal(&self) -> Pin<Box<dyn Future<Output = Option<String>> + Send + '_>> {
+        Box::pin(async { Some("Disk space is low. No room here.".to_owned()) })
+    }
+}
+
+#[tokio::test]
+async fn a_refused_disk_check_fails_the_run_with_its_reason_and_starts_no_agent()
+-> anyhow::Result<()> {
+    let rig = Rig::with_disk_check(Arc::new(NoRoom)).await?;
+    let a = rig.plan("First", "Write one").await?;
+    let id = rig.chain(&[a], false, OnFailure::Stop).await?;
+    rig.start_workers().await?;
+    rig.service.store().start_chain(id).await?;
+    let queue = rig
+        .wait_until(id, "the chain to stop", |q| {
+            q.chain.state == ChainState::Stopped
+        })
+        .await?;
+
+    assert_eq!(rig.last_run(a).await?.status, RunStatus::Failed);
+    let refused = entry(&queue, a)?;
+    assert_eq!(refused.entry.state, ChainEntryState::Failed);
+    let reason = refused.entry.failure_reason.as_deref().unwrap_or_default();
+    assert!(reason.contains("No room here."), "{reason}");
+    assert_eq!(rig.calls(), "", "no agent started");
     Ok(())
 }
 
@@ -1146,7 +1192,7 @@ async fn a_restart_mid_chain_pauses_every_chain_and_never_reruns_an_entry() -> a
     }
 
     // The next otd opens the same data folder and starts its workers.
-    let service = Rig::open(&rig.base, &rig.power).await?;
+    let service = Rig::open(&rig.base, &rig.power, Arc::new(AssumeRoom)).await?;
     let (shutdown, _) = watch::channel(false);
     service.spawn_worker(shutdown.subscribe()).await?;
     let store = service.store();
@@ -1221,7 +1267,7 @@ async fn a_restart_mid_run_recovers_every_running_entry() -> anyhow::Result<()> 
     }
     assert_eq!(state(&before, c), Some(ChainEntryState::Queued));
 
-    let service = Rig::open(&rig.base, &rig.power).await?;
+    let service = Rig::open(&rig.base, &rig.power, Arc::new(AssumeRoom)).await?;
     let (shutdown, _) = watch::channel(false);
     service.spawn_worker(shutdown.subscribe()).await?;
     let store = service.store();

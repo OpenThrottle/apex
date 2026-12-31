@@ -164,7 +164,7 @@ pub use ot_agents::mcp::BuiltinMcp;
 use ot_agents::mcp::McpContext;
 pub use ot_agents::secrets::{MemorySecretStore, SecretStore};
 pub use ot_api::TextGenMode;
-pub use ot_loop::{Drivers, HookConfig, ScriptedDriver};
+pub use ot_loop::{AssumeRoom, DiskCheck, Drivers, HookConfig, ScriptedDriver};
 pub use publish::PublishRequest;
 pub use repository_pull::REPOSITORY_PULL;
 pub use scheduler::{Clock, ManualClock, SystemClock, TickReport};
@@ -391,6 +391,10 @@ pub struct Config {
     pub session_import_pause: Duration,
     /// The release feed and where updates go (plan 01a2a1c2).
     pub updates: UpdatesConfig,
+    /// Whether there is room on disk for a plan run; `None` is the real check, this machine's
+    /// data and worktree disks against `host.noticeThresholds`. Tests and
+    /// `otd --assume-disk-room` pass [`AssumeRoom`].
+    pub disk_check: Option<Arc<dyn DiskCheck>>,
 }
 
 /// Which transcripts the usage scan reads.
@@ -497,6 +501,7 @@ impl Default for Config {
             session_import_home: None,
             session_import_pause: Duration::ZERO,
             updates: UpdatesConfig::default(),
+            disk_check: None,
         }
     }
 }
@@ -1223,7 +1228,12 @@ impl Service {
                 service: self.clone(),
                 registry: ot_loop::RegistryCheck(self.drivers.clone()),
             }))
-            .with_disk_check(Arc::new(host_notices::DiskRoom(self.clone())))
+            .with_disk_check(
+                self.config
+                    .disk_check
+                    .clone()
+                    .unwrap_or_else(|| Arc::new(host_notices::DiskRoom(self.clone()))),
+            )
             .with_browser_check(Arc::new(browser::Installed(self.config.browser.clone())))
             .with_visual_renderer(Arc::new(ot_loop::McpVisualRenderer {
                 command: self

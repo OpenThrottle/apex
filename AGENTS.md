@@ -221,7 +221,9 @@ webhook. The nightly gate below is a prompt, because a red night needs an agent 
 `create_scheduled_job`, which `ot-mcp` offers by default; it runs only once the user approves it in
 the app). It covers (plan 01a2678b):
 
-- The whole `cargo xtask ci`.
+- The whole `cargo xtask ci`, except that its nextest step runs with `--no-fail-fast`, so one night
+  reports every failing test. `cargo xtask ci` itself, with or without `--base`, still stops early.
+  A failing step still ends the gate: nothing after it runs.
 - Then, even when `ci` failed, the `#[ignore]`d live tests of the CLIs in `CLIS`
   (`xtask/src/nightly.rs`), one CLI at a time. They run real turns on the user's own logins, so `ci`
   never runs them. A CLI that is not installed is skipped, as is codex, grok or copilot when not signed
@@ -231,6 +233,12 @@ the app). It covers (plan 01a2678b):
   a missing login the report does not recognise included.
 - A report with `ci` and `live drivers` apart, so a broken driver or a provider outage is not taken
   for a red gate. Either one failing fails the command.
+- A log of everything it prints, the steps' output included, in `target.noindex/nightly/nightly.log`
+  (the target directory `cargo metadata` reports), named at the start and in the report. Read a red
+  night there; do not redirect the command elsewhere or run it again to get its output.
+- The gate's `junit.xml`, copied to `target.noindex/nightly/junit.xml` before the live tests overwrite
+  nextest's own. There is none when the gate failed before its tests.
+- The free space of the worktree's disk, at the start and in the report. It never fails the night.
 
 The `live_acp` probes and otd's own live tests stay manual. The schedule:
 

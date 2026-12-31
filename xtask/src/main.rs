@@ -59,8 +59,14 @@ enum Command {
     },
     /// Run the whole `ci` gate, then, even if it failed, the agent drivers' live tests (real
     /// turns on the local logins), one CLI at a time. A CLI that is not installed or not signed in
-    /// is skipped; a failure is retried once. Reports `ci` and the live drivers apart.
-    Nightly,
+    /// is skipped; a failure is retried once. Reports `ci` and the live drivers apart. The gate
+    /// runs every test even after one fails. Everything printed is also written to
+    /// `<target>/nightly/nightly.log`, with the gate's `junit.xml` kept beside it.
+    Nightly {
+        /// The night itself, its output already going to the log: how `nightly` runs itself.
+        #[arg(long, hide = true)]
+        logged: bool,
+    },
     /// The narrow check while you work: clippy, then the tests of the crates you name (or of those
     /// with uncommitted changes). Prints a line per step, or the end of a failing step's output,
     /// and exits non-zero on a failure; the whole output is in a log in the target folder.
@@ -339,7 +345,7 @@ fn main() -> anyhow::Result<()> {
     let root = workspace::root()?;
     match Cli::parse().command {
         Command::Ci { base } => ci::run(&root, base.as_deref()),
-        Command::Nightly => nightly::run(&root),
+        Command::Nightly { logged } => nightly::run(&root, logged),
         Command::ValidateTask { base } => validate_task::run(&root, &base),
         Command::Check { crates, test } => check::run(&root, &crates, test.as_deref()),
         Command::CheckBoundaries => boundaries::run(&root),

@@ -102,6 +102,8 @@ impl Daemon {
             .args(["--secrets", "memory"])
             // No agent runs for a title or a branch name unless a test asks for one.
             .args(["--textgen", "off"])
+            // Plan runs never depend on how full this machine's disk is.
+            .arg("--assume-disk-room")
             // A stand-in `ot-mcp`, so whether the built-in server resolves never depends on what
             // the build or PATH holds.
             .arg("--mcp-bin")

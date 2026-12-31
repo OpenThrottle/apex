@@ -424,6 +424,8 @@ fn launch(
         // Phones on a loopback port only: a `remote` scenario pairs the app as one.
         &[
             "--scripted-driver",
+            // Its loop scenarios run on a full machine too.
+            "--assume-disk-room",
             "--model-dir",
             &model_dir,
             "--tcp",

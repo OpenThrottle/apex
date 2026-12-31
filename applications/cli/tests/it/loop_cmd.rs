@@ -55,6 +55,8 @@ impl Daemon {
             .arg("--model-dir")
             .arg(dir.join("no-model"))
             .args(["--secrets", "memory", "--textgen", "off"])
+            // Plan runs never depend on how full this machine's disk is.
+            .arg("--assume-disk-room")
             .args(extra)
             .env("RUST_LOG", "warn")
             .stdout(Stdio::piped())
