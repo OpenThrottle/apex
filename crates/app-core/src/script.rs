@@ -216,6 +216,7 @@
 //! (`mcp`, `threads`, `snap-shots`). `usagelimit:<resumenow|resumeat|snooze|cancel>` presses that
 //! button of the usage-limit card on screen, and `autoresume` the Settings › Threads switch.
 //! `agentsusedevices` presses Settings › Devices' Agents can use devices switch and `checkdevices` its Check again; `devicesource:<host>` writes in its Machine over SSH field, `devicesourcetest` and `devicesourceadd` press the buttons under it, and `devicesourceremove:<n>` the nth machine's Remove; `checkdeviceversions` presses its Check versions and `updatedevicehelper:<n>` the nth Update now or Install now.
+//! `keepawake` presses Settings › General's Keep this Mac awake switch.
 //! `threaddevices` presses the message box's Devices switch.
 //! In a thread's Devices pane, `devicepick:<n>` presses the nth row of its list, `devicenew` the strip's +, `devicetab:<n>` and `deviceclose:<n>` its nth tab and that tab's cross, and `deviceconnect` the button beside its message;
 //! `devicedrag:<x>x<y>-<x>x<y>` drags across the area the screen is in, in percent of it, and `devicetype:<characters>` types that many characters on the device. `devicetool:<name>` presses a button of the device toolbar (`home`, `back`, `recents`, `rotateLeft`, `rotateRight`, `fold`, `unfold`, `threeD`, `tools`, `float`, `powerOff`) and `devicepoweroff:<yes|no>` answers the question Power off asks.
@@ -3571,6 +3572,11 @@ fn expand(raw: &str, shot_dir: &std::path::Path) -> Result<Vec<(String, Step)>, 
         }
         "agentsusedevices" => one(Step::Gesture(
             "[data-row=devices-agents] .ws-switch".to_owned(),
+            1,
+            Gesture::Click,
+        )),
+        "keepawake" => one(Step::Gesture(
+            "[data-row=general-keep-awake] .switch".to_owned(),
             1,
             Gesture::Click,
         )),

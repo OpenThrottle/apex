@@ -990,6 +990,40 @@ async fn pairing_needs_phone_access_and_settings_offers_the_switch() -> anyhow::
 }
 
 #[tokio::test]
+async fn keep_awake_is_set_on_the_daemon_and_a_refusal_is_shown() -> anyhow::Result<()> {
+    let daemon = MemoryDaemon::empty();
+    let (controller, frames) = start(&daemon, options(None));
+    controller.intent(Intent::OpenSettingsPage {
+        page: SettingsPage::General,
+    });
+    let keep_awake = |v: &ot_app_core::AppView| settings(v).and_then(|s| s.keep_awake.clone());
+    frames
+        .until("keep awake read, off", |v| {
+            keep_awake(v).is_some_and(|k| k.can_change && !k.enabled)
+        })
+        .await?;
+
+    controller.intent(Intent::SetKeepAwake { enabled: true });
+    frames
+        .until("keep awake on", |v| {
+            keep_awake(v).is_some_and(|k| k.enabled && !k.busy && k.status == "On")
+        })
+        .await?;
+    assert!(daemon.keep_awake_now().enabled);
+
+    daemon.refuse_keep_awake(Some("not allowed".to_owned()));
+    controller.intent(Intent::SetKeepAwake { enabled: false });
+    let view = frames
+        .until("the refusal", |v| {
+            keep_awake(v).is_some_and(|k| k.error.is_some())
+        })
+        .await?;
+    assert!(keep_awake(&view).is_some_and(|k| k.enabled && !k.busy && k.can_change));
+    assert!(daemon.keep_awake_now().enabled);
+    Ok(())
+}
+
+#[tokio::test]
 async fn worktree_settings_save_refresh_on_another_clients_change_and_go_read_only_offline()
 -> anyhow::Result<()> {
     use ot_app_core::domain::{Patch, SettingsScope, WorktreeSettingsPatch};

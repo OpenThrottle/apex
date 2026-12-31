@@ -21,7 +21,9 @@ use ot_client::domain::{
     ATTACHMENT_CHUNK_BYTES, Attachment, AttachmentMime, ChatId, Patch, PlanId, PlanPatch,
     ProjectPatch, Repository, SearchResults, SettingKey, SettingsScope,
 };
-use ot_client::{McpInstanceRef, PathUpdate, ProjectSummary, WakeSettingUpdate};
+use ot_client::{
+    KeepAwakeSettingUpdate, McpInstanceRef, PathUpdate, ProjectSummary, WakeSettingUpdate,
+};
 
 use crate::mcp_import::McpImportEvent;
 use crate::mcp_merge::McpMergeEvent;
@@ -2654,6 +2656,35 @@ pub(crate) async fn perform<C: AppClient>(
                 Err(failure) => {
                     out.failed(&failure);
                     settings::Event::WakeChangeFailed {
+                        message: failure.display(),
+                    }
+                }
+            };
+            out.send(Event::Settings(event));
+        })
+        .await,
+        Effect::LoadKeepAwake => Box::pin(async {
+            let event = match client.keep_awake_setting().await {
+                Ok(state) => settings::Event::KeepAwakeLoaded(state),
+                Err(failure) => {
+                    out.failed(&failure);
+                    settings::Event::KeepAwakeFailed {
+                        message: failure.display(),
+                    }
+                }
+            };
+            out.send(Event::Settings(event));
+        })
+        .await,
+        Effect::SetKeepAwake { enabled } => Box::pin(async {
+            let update = KeepAwakeSettingUpdate {
+                enabled: Some(enabled),
+            };
+            let event = match client.set_keep_awake_setting(update).await {
+                Ok(state) => settings::Event::KeepAwakeChanged(state),
+                Err(failure) => {
+                    out.failed(&failure);
+                    settings::Event::KeepAwakeChangeFailed {
                         message: failure.display(),
                     }
                 }

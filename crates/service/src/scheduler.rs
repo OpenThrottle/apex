@@ -142,6 +142,8 @@ impl Service {
     /// clean up after runs that settled. An automation that cannot be handled is logged and left for
     /// the next tick; the store error that stops the whole tick is returned.
     pub async fn scheduler_tick(&self, now: UnixMillis) -> Result<TickReport, StoreError> {
+        // First, so it is in force from startup and nothing below can keep it from its turn.
+        self.sync_keep_awake();
         let mut report = TickReport::default();
         // Before anything else looks at the open runs.
         if let Err(err) = self.recover_commands(now).await {

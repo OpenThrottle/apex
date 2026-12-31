@@ -100,6 +100,13 @@ const INDEX: &[Indexed] = &[
         "Saved",
         "When the offline copy was last saved.",
     ),
+    card(P::General, "Power", "Whether this Mac stays awake."),
+    row(
+        P::General,
+        "Power",
+        "Keep this Mac awake",
+        "Stop idle sleep, display off and the lock screen while OpenThrottle runs, with caffeinate.",
+    ),
     card(P::General, "Loops", "How many loops run at once."),
     row(
         P::General,
@@ -1258,6 +1265,18 @@ mod tests {
                 Some(page),
                 "{query}: {:?}",
                 titles(&hits)
+            );
+        }
+    }
+
+    #[test]
+    fn keep_awake_is_found_by_what_it_stops() {
+        for query in ["awake", "sleep", "lock", "caffeinate"] {
+            assert!(
+                search_settings(query).iter().any(|hit| {
+                    hit.page == SettingsPage::General && hit.title == "Keep this Mac awake"
+                }),
+                "{query}"
             );
         }
     }

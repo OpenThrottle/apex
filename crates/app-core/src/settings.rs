@@ -30,8 +30,8 @@ use ot_client::domain::{
     SearchMode, SettingKey, SettingsScope,
 };
 use ot_client::{
-    EndpointKind, PairingInvite, PathInfo, Permission, PermissionState, PermissionStatus,
-    PhoneAccess, PhoneAccessUpdate, TailscaleState, WakeSetting,
+    EndpointKind, KeepAwakeSetting, PairingInvite, PathInfo, Permission, PermissionState,
+    PermissionStatus, PhoneAccess, PhoneAccessUpdate, TailscaleState, WakeSetting,
 };
 
 use crate::agent_clients_settings::{self, AgentClientsSettings, AgentClientsSettingsView};
@@ -704,6 +704,20 @@ pub enum Event {
     WakeFailed {
         message: Option<String>,
     },
+    /// The daemon said how "keep this Mac awake" stands.
+    KeepAwakeLoaded(KeepAwakeSetting),
+    KeepAwakeFailed {
+        message: Option<String>,
+    },
+    /// The keep-awake switch was tapped.
+    KeepAwakeTapped {
+        enabled: bool,
+    },
+    /// The daemon applied a change; this is how it stands now.
+    KeepAwakeChanged(KeepAwakeSetting),
+    KeepAwakeChangeFailed {
+        message: Option<String>,
+    },
     /// The daemon said how its macOS permissions stand.
     PermissionsLoaded(Vec<PermissionStatus>),
     PermissionsFailed {
@@ -1032,6 +1046,28 @@ pub struct WakeView {
     pub error: Option<String>,
     /// What the setting does, with the lid-closed and battery caveats.
     pub explanation: String,
+}
+
+/// What the keep-awake setting does, costs and leaves alone, shown under its title.
+const KEEP_AWAKE_EXPLANATION: &str = "While OpenThrottle is running, this Mac does not go to sleep, turn off its display or lock when idle. It uses more battery, and anyone nearby can use the Mac while you are away. Closing the lid, locking it yourself or a lock set by your administrator still works.";
+
+/// The "Keep this Mac awake" switch (General page).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeepAwakeView {
+    pub title: String,
+    /// What the setting does, its cost and what it does not stop.
+    pub explanation: String,
+    pub enabled: bool,
+    /// "Off", "On", a change in flight, or what is wrong.
+    pub status: String,
+    pub tone: Tone,
+    /// Whether the switch works now.
+    pub can_change: bool,
+    pub change_disabled_reason: Option<String>,
+    /// A change is in flight.
+    pub busy: bool,
+    /// Why the last change was refused, or why the Mac is not kept awake although it is on.
+    pub error: Option<String>,
 }
 
 /// What Screen Recording is for, shown in the Permissions section.
@@ -1379,6 +1415,8 @@ pub struct SettingsView {
     pub webhook_relay: Option<WebhookRelayView>,
     /// Waking the Mac for scheduled runs. `None` on a phone, which cannot change it.
     pub wake: Option<WakeView>,
+    /// Keeping the Mac awake while otd runs. `None` on a phone, which cannot change it.
+    pub keep_awake: Option<KeepAwakeView>,
     /// otd's macOS permissions. `None` on a phone, which cannot ask for them.
     pub permissions: Option<PermissionsView>,
     /// Notifying about automation runs on this device. `None` when the app has no notifications.
@@ -1566,6 +1604,11 @@ pub struct SettingsScreen {
     wake: Option<WakeSetting>,
     wake_busy: bool,
     wake_error: Option<String>,
+    /// What the daemon said about the keep-awake setting; `None` until it has.
+    keep_awake: Option<KeepAwakeSetting>,
+    /// The change in flight: what was asked for.
+    keep_awake_change: Option<bool>,
+    keep_awake_error: Option<String>,
     /// Screen Recording as otd reports it; `None` until it has.
     screen_recording: Option<PermissionState>,
     permission_busy: bool,
@@ -1687,6 +1730,9 @@ impl SettingsScreen {
             permission_busy: false,
             permission_error: None,
             wake_error: None,
+            keep_awake: None,
+            keep_awake_change: None,
+            keep_awake_error: None,
             notify: None,
             links: LinkPrefs::default(),
             environment: None,
@@ -2094,6 +2140,7 @@ impl SettingsScreen {
             self.pairing = None;
             self.busy = false;
             self.phone_busy = false;
+            self.keep_awake_change = None;
             self.agents_refreshing = false;
             self.poll_generation += 1;
             self.requests_generation += 1;
@@ -2969,6 +3016,35 @@ impl SettingsScreen {
                 self.wake_error = message;
                 Vec::new()
             }
+            Event::KeepAwakeLoaded(state) => {
+                // A refused change stays on show: this read follows it.
+                self.keep_awake = Some(state);
+                Vec::new()
+            }
+            Event::KeepAwakeFailed { message } => {
+                self.keep_awake_error = message;
+                Vec::new()
+            }
+            Event::KeepAwakeTapped { enabled } => {
+                if !self.can_change_keep_awake() {
+                    return Vec::new();
+                }
+                self.keep_awake_change = Some(enabled);
+                self.keep_awake_error = None;
+                vec![Effect::SetKeepAwake { enabled }]
+            }
+            Event::KeepAwakeChanged(state) => {
+                self.keep_awake_change = None;
+                self.keep_awake_error = None;
+                self.keep_awake = Some(state);
+                Vec::new()
+            }
+            Event::KeepAwakeChangeFailed { message } => {
+                self.keep_awake_change = None;
+                self.keep_awake_error = message;
+                // What is on screen may be out of date.
+                vec![Effect::LoadKeepAwake]
+            }
             Event::PermissionsLoaded(statuses) => {
                 self.screen_recording = statuses
                     .iter()
@@ -3346,6 +3422,8 @@ impl SettingsScreen {
                 let mut effects = vec![Effect::Ping];
                 if self.pairing_unavailable.is_none() {
                     effects.push(Effect::LoadPermissions);
+                    self.keep_awake_error = None;
+                    effects.push(Effect::LoadKeepAwake);
                 }
                 effects
             }
@@ -3642,6 +3720,57 @@ impl SettingsScreen {
             && self.wake.as_ref().is_some_and(|wake| wake.supported)
     }
 
+    fn can_change_keep_awake(&self) -> bool {
+        self.online
+            && self.pairing_unavailable.is_none()
+            && self.keep_awake_change.is_none()
+            && self.keep_awake.as_ref().is_some_and(|s| s.supported)
+    }
+
+    fn keep_awake_view(&self) -> Option<KeepAwakeView> {
+        // A paired phone may not change it (the daemon refuses), so it is not shown there.
+        if self.pairing_unavailable.is_some() {
+            return None;
+        }
+        let (status, tone) = match (self.keep_awake_change, &self.keep_awake) {
+            (Some(true), _) => ("Turning on…", Tone::Neutral),
+            (Some(false), _) => ("Turning off…", Tone::Neutral),
+            (None, None) => ("Checking…", Tone::Neutral),
+            (None, Some(s)) if !s.supported => ("Not available on this platform", Tone::Neutral),
+            (None, Some(s)) if !s.enabled => ("Off", Tone::Neutral),
+            (None, Some(s)) if s.active => ("On", Tone::Success),
+            (None, Some(_)) => ("On, but not working", Tone::Danger),
+        };
+        let change_disabled_reason = if !self.online {
+            Some(OFFLINE_REASON.to_owned())
+        } else if self.keep_awake_change.is_some() {
+            Some("Saving…".to_owned())
+        } else {
+            match &self.keep_awake {
+                None => Some("Waiting for the daemon".to_owned()),
+                Some(s) if !s.supported => {
+                    Some("Keeping a computer awake is only possible on macOS".to_owned())
+                }
+                Some(_) => None,
+            }
+        };
+        let setting = self.keep_awake.as_ref();
+        Some(KeepAwakeView {
+            title: "Keep this Mac awake".to_owned(),
+            explanation: KEEP_AWAKE_EXPLANATION.to_owned(),
+            enabled: setting.is_some_and(|s| s.enabled),
+            status: status.to_owned(),
+            tone,
+            can_change: self.can_change_keep_awake(),
+            change_disabled_reason,
+            busy: self.keep_awake_change.is_some(),
+            error: self
+                .keep_awake_error
+                .clone()
+                .or_else(|| setting.and_then(|s| s.error.clone())),
+        })
+    }
+
     fn can_ask_screen_recording(&self) -> bool {
         self.online
             && self.pairing_unavailable.is_none()
@@ -3910,6 +4039,7 @@ impl SettingsScreen {
             webhook_relay: self.webhook_relay_view(),
             permissions: self.permissions_view(),
             wake: self.wake_view(),
+            keep_awake: self.keep_awake_view(),
             notifications: self.notifications_view(),
             open_links_in: self.links.open_links_in,
             agents: self.agents.as_deref().map_or_else(Vec::new, |a| {
@@ -4223,7 +4353,7 @@ mod tests {
         screen.set_online(true);
         assert_eq!(
             open(&mut screen, SettingsPage::General),
-            [Effect::Ping, Effect::LoadPermissions]
+            [Effect::Ping, Effect::LoadPermissions, Effect::LoadKeepAwake]
         );
         assert_eq!(open(&mut screen, SettingsPage::Appearance), []);
         assert_eq!(
@@ -4600,6 +4730,105 @@ mod tests {
         let mut phone = online();
         phone.set_pairing_unavailable(Some("This app is a phone".to_owned()));
         assert!(view(&phone).wake.is_none());
+    }
+
+    fn keep_awake(enabled: bool, active: bool, error: Option<&str>) -> KeepAwakeSetting {
+        KeepAwakeSetting {
+            enabled,
+            supported: true,
+            active,
+            error: error.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn keep_awake_is_off_until_turned_on_and_is_busy_until_the_daemon_answers() {
+        let mut screen = online();
+        let before = view(&screen).keep_awake.expect("shown");
+        assert!(!before.can_change && !before.enabled && before.status == "Checking…");
+        assert_eq!(screen.update(Event::KeepAwakeTapped { enabled: true }), []);
+
+        screen.update(Event::KeepAwakeLoaded(keep_awake(false, false, None)));
+        let off = view(&screen).keep_awake.expect("shown");
+        assert!(off.can_change && !off.enabled && off.status == "Off");
+        assert_eq!(off.title, "Keep this Mac awake");
+        for said in ["battery", "anyone nearby", "lid", "administrator"] {
+            assert!(off.explanation.contains(said), "{said}");
+        }
+
+        assert_eq!(
+            screen.update(Event::KeepAwakeTapped { enabled: true }),
+            [Effect::SetKeepAwake { enabled: true }]
+        );
+        let busy = view(&screen).keep_awake.expect("shown");
+        assert!(busy.busy && !busy.can_change && busy.status == "Turning on…");
+        assert_eq!(screen.update(Event::KeepAwakeTapped { enabled: true }), []);
+
+        screen.update(Event::KeepAwakeChanged(keep_awake(true, true, None)));
+        let on = view(&screen).keep_awake.expect("shown");
+        assert!(on.enabled && on.can_change && !on.busy && on.error.is_none());
+        assert_eq!((on.status.as_str(), on.tone), ("On", Tone::Success));
+    }
+
+    #[test]
+    fn keep_awake_shows_a_failed_start_and_a_refused_change_and_reads_again() {
+        let mut screen = online();
+        screen.update(Event::KeepAwakeLoaded(keep_awake(
+            true,
+            false,
+            Some("cannot start caffeinate"),
+        )));
+        let broken = view(&screen).keep_awake.expect("shown");
+        assert!(broken.enabled && broken.can_change);
+        assert_eq!(
+            (broken.status.as_str(), broken.tone),
+            ("On, but not working", Tone::Danger)
+        );
+        assert_eq!(broken.error.as_deref(), Some("cannot start caffeinate"));
+
+        screen.update(Event::KeepAwakeTapped { enabled: false });
+        let effects = screen.update(Event::KeepAwakeChangeFailed {
+            message: Some("not allowed".to_owned()),
+        });
+        assert_eq!(effects, [Effect::LoadKeepAwake]);
+        // The read that follows does not hide why the change was refused.
+        screen.update(Event::KeepAwakeLoaded(keep_awake(true, true, None)));
+        let refused = view(&screen).keep_awake.expect("shown");
+        assert!(!refused.busy && refused.enabled);
+        assert_eq!(refused.error.as_deref(), Some("not allowed"));
+
+        // Opening the page again starts clean.
+        open(&mut screen, SettingsPage::General);
+        assert_eq!(view(&screen).keep_awake.expect("shown").error, None);
+    }
+
+    #[test]
+    fn keep_awake_is_disabled_offline_and_off_macos_and_hidden_on_a_phone() {
+        let mut screen = online();
+        screen.update(Event::KeepAwakeLoaded(keep_awake(false, false, None)));
+        screen.update(Event::KeepAwakeTapped { enabled: true });
+        screen.set_online(false);
+        let offline = view(&screen).keep_awake.expect("shown");
+        assert!(!offline.can_change && !offline.busy);
+        assert_eq!(
+            offline.change_disabled_reason.as_deref(),
+            Some(OFFLINE_REASON)
+        );
+
+        let mut elsewhere = online();
+        elsewhere.update(Event::KeepAwakeLoaded(KeepAwakeSetting::default()));
+        let unsupported = view(&elsewhere).keep_awake.expect("shown");
+        assert!(!unsupported.can_change && unsupported.change_disabled_reason.is_some());
+        assert_eq!(unsupported.status, "Not available on this platform");
+        assert_eq!(
+            elsewhere.update(Event::KeepAwakeTapped { enabled: true }),
+            []
+        );
+
+        let mut phone = online();
+        phone.set_pairing_unavailable(Some("This app is a phone".to_owned()));
+        assert!(view(&phone).keep_awake.is_none());
+        assert!(!open(&mut phone, SettingsPage::General).contains(&Effect::LoadKeepAwake));
     }
 
     #[test]

@@ -58,6 +58,7 @@ mod forge;
 mod former_methods;
 mod host_fs;
 mod issues;
+mod keep_awake;
 mod local_discovery;
 mod local_models;
 mod machines;
@@ -616,6 +617,8 @@ pub struct Service {
     path: Arc<path_env::PathState>,
     /// The "wake this Mac for automation runs" setting and the wake and hold in force.
     power_state: Arc<PowerState>,
+    /// The "keep this Mac awake" setting and its hold.
+    keep_awake: Arc<keep_awake::KeepAwakeState>,
     /// The machine's latest reading and its sampler (`host.stats`).
     host_state: Arc<host::HostState>,
     /// The updater's state (`updates.*`).
@@ -871,6 +874,9 @@ impl Service {
                 config_path,
             )),
             power_state: Arc::new(PowerState::load(path.with_file_name(power::FILE))),
+            keep_awake: Arc::new(keep_awake::KeepAwakeState::load(
+                path.with_file_name(keep_awake::FILE),
+            )),
             host_state: Arc::default(),
             updates: Arc::default(),
             themes: Arc::new(themes::Themes::new(path)),

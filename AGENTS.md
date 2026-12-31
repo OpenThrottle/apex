@@ -85,7 +85,7 @@ loop ← issues ← service            (issue trackers: the forges' issues, Line
 api ← file-index ← service       (a folder's paths for `@` mentions: gitignore-aware walk, fuzzy search)
 api ← host ← service              (memory, CPU, load and disks of the daemon's machine, on sysinfo: `host.stats`, plan 01a2a1c2)
 api ← update ← service            (the updater: a track's release feed, a verified download; no install logic, plan 01a2a1c2)
-power ← service                    (wake the Mac for a scheduled run, keep it awake mid-run; macOS IOKit, plan 9be2c046)
+power ← service                    (wake the Mac for a scheduled run, keep it awake mid-run, or awake and unlocked while otd runs, a setting; macOS IOKit and `caffeinate`, plans 9be2c046, 01a2cdeb)
 app-core ← snap-shot ← app         (SnapShots: capture the front window with ScreenCaptureKit; macOS only, docs/snapshots.md, plan 01a2bf4e)
 permissions ← {service, loop, cli, daemon} (Screen Recording status in otd, read by running otd again; its fix text shared by the loop and `ot doctor`, plans 01a272da, 01a26879, 01a2b345)
 permissions ← {snap-shot, app}     (the app's own Screen Recording and Accessibility, read by running the app again, plan 01a2bf4e)

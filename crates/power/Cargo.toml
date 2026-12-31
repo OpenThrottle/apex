@@ -1,6 +1,6 @@
 [package]
 name = "ot-power"
-description = "Power management for scheduled runs: wake the Mac for the next fire and keep it awake mid-run. macOS only; a no-op elsewhere."
+description = "Power management: wake the Mac for the next scheduled run, keep it awake mid-run, and keep it awake with its display on while otd runs, when that setting is on. macOS only; a no-op elsewhere."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

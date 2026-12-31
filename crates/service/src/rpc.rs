@@ -62,27 +62,28 @@ use ot_api::{
     DaemonInfo, DelegateTarget, DirectoryListing, Endpoints, FeedKind, FeedPage, FileSearchParams,
     FileSearchResult, ForgeCredentialStatus, ForgeCredentialUpdate, HostStats, IdMatch,
     IssueCredentialStatus, IssueCredentialUpdate, IssueList, IssuedAgentClient, IssuesStatus,
-    LocalEndpointConfig, LocalEndpointState, LocalEndpointUpdate, LocalModelsTest, LoopChildren,
-    LoopDelegated, LoopSettingsPatch, LoopStartOutcome, LoopStarted, LoopsOverview,
-    McpCatalogEntry, McpDuplicates, McpImportPick, McpImportScan, McpImported, McpInstancePatch,
-    McpInstanceRef, McpInstanceState, McpOAuthStarted, McpResolved, McpSecretSaved, ModelCacheInfo,
-    ModelFetchEvent, ModelFetchStart, ModelStatus, NewAgentClient, NewBrowserProfile,
-    NewMcpInstance, NewWorktree, NextTask, OtApiServer, Page, PairedDevice, PairedDevices,
-    PairingInvite, PathInfo, PathUpdate, Permission, PermissionStatus, PhoneAccess,
-    PhoneAccessUpdate, PlanContext, PlanPage, ProjectAvatar, ProjectSummary, PrunedBranch,
-    PushConfirmation, RecordedVisual, RelayAccess, RelayUpdate, RepositoryActivity,
-    RepositoryGrantOffer, RepositoryPullStatus, RepositorySkills, ResolvedItem, RetentionPreview,
-    RpcResult, RunSettled, RunTarget, SKILL_USAGE_MAX_DAYS, ScreenshotData, SessionActivity,
-    SessionContext, SessionCost, SessionImportProgress, SessionImportRequest, SessionImportScan,
-    SessionSettings, SessionTarget, SessionToolCall, SettingEntry, SettingsOverrides, SkillCatalog,
-    SkillFileComparison, SkillFolder, SkillUsageDetail, SkillUsageSummary, SourceControlStatus,
-    StorageReclaimed, StorageUsage, TerminalForeground, TerminalId, TerminalScreenText,
-    TerminalSearchResult, TerminalSummary, TerminalUrlTarget, TextGenConfig, TextGenState,
-    TextGenTest, TextGenUpdate, TurnSettings, UpdateStatus, UsageSummary, Uuid, WakeSetting,
-    WakeSettingUpdate, WebhookRelayStatus, WebhookRelayUpdate, WorktreeCleanupEntry,
-    WorktreeCleanupEvent, WorktreePrepared, WorktreeRemoval, WorktreeSettingsState,
-    automation_runs_limit, chat_page_limit, chat_turns_limit, cleanup_log_limit, feed_page_limit,
-    id_resolve_limit, item_resolve_ids, plan_page_limit, skill_calls_limit,
+    KeepAwakeSetting, KeepAwakeSettingUpdate, LocalEndpointConfig, LocalEndpointState,
+    LocalEndpointUpdate, LocalModelsTest, LoopChildren, LoopDelegated, LoopSettingsPatch,
+    LoopStartOutcome, LoopStarted, LoopsOverview, McpCatalogEntry, McpDuplicates, McpImportPick,
+    McpImportScan, McpImported, McpInstancePatch, McpInstanceRef, McpInstanceState,
+    McpOAuthStarted, McpResolved, McpSecretSaved, ModelCacheInfo, ModelFetchEvent, ModelFetchStart,
+    ModelStatus, NewAgentClient, NewBrowserProfile, NewMcpInstance, NewWorktree, NextTask,
+    OtApiServer, Page, PairedDevice, PairedDevices, PairingInvite, PathInfo, PathUpdate,
+    Permission, PermissionStatus, PhoneAccess, PhoneAccessUpdate, PlanContext, PlanPage,
+    ProjectAvatar, ProjectSummary, PrunedBranch, PushConfirmation, RecordedVisual, RelayAccess,
+    RelayUpdate, RepositoryActivity, RepositoryGrantOffer, RepositoryPullStatus, RepositorySkills,
+    ResolvedItem, RetentionPreview, RpcResult, RunSettled, RunTarget, SKILL_USAGE_MAX_DAYS,
+    ScreenshotData, SessionActivity, SessionContext, SessionCost, SessionImportProgress,
+    SessionImportRequest, SessionImportScan, SessionSettings, SessionTarget, SessionToolCall,
+    SettingEntry, SettingsOverrides, SkillCatalog, SkillFileComparison, SkillFolder,
+    SkillUsageDetail, SkillUsageSummary, SourceControlStatus, StorageReclaimed, StorageUsage,
+    TerminalForeground, TerminalId, TerminalScreenText, TerminalSearchResult, TerminalSummary,
+    TerminalUrlTarget, TextGenConfig, TextGenState, TextGenTest, TextGenUpdate, TurnSettings,
+    UpdateStatus, UsageSummary, Uuid, WakeSetting, WakeSettingUpdate, WebhookRelayStatus,
+    WebhookRelayUpdate, WorktreeCleanupEntry, WorktreeCleanupEvent, WorktreePrepared,
+    WorktreeRemoval, WorktreeSettingsState, automation_runs_limit, chat_page_limit,
+    chat_turns_limit, cleanup_log_limit, feed_page_limit, id_resolve_limit, item_resolve_ids,
+    plan_page_limit, skill_calls_limit,
 };
 use ot_api::{
     AutomationField, FieldError, WebhookCreated, WebhookDeliveriesChanged, WebhookInfo,
@@ -1889,6 +1890,18 @@ impl OtApiServer for Service {
     async fn wake_set(&self, update: WakeSettingUpdate) -> RpcResult<WakeSetting> {
         self.local_only("change the wake setting")?;
         Ok(self.wake_update(update).await?)
+    }
+
+    async fn keep_awake_get(&self) -> RpcResult<KeepAwakeSetting> {
+        if matches!(self.caller, Caller::Anonymous) {
+            return Err(ApiError::Forbidden("not authenticated".to_owned()).into());
+        }
+        Ok(self.keep_awake_setting())
+    }
+
+    async fn keep_awake_set(&self, update: KeepAwakeSettingUpdate) -> RpcResult<KeepAwakeSetting> {
+        self.local_only("change the keep-awake setting")?;
+        Ok(self.keep_awake_update(&update)?)
     }
 
     async fn permissions_get(&self) -> RpcResult<Vec<PermissionStatus>> {

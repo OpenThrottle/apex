@@ -1393,6 +1393,18 @@ const SCENARIOS: &[Scenario] = &[
         script: "sleep:5000,shot:agents,welcomenext,sleep:3000,shot:projects,welcomenext,sleep:1500,welcomeinstall,sleep:3000,shot:tools,welcomenext,sleep:2500,welcomepair,sleep:4000,shot:phone,welcomenext,sleep:2000,shot:finished",
     },
     Scenario {
+        name: "keep-awake",
+        about: "Settings › General's Keep this Mac awake: off, turned on (the sandbox's otd runs the real caffeinate until it stops), disabled while the daemon is away, on again once it is back, and turned off",
+        open_task: false,
+        open_plan: false,
+        window: Some("1100x900"),
+        remote: false,
+        bundled: false,
+        script: "tab:settings,sleep:1500,settingspage:general,sleep:1500,reveal:[data-row=general-keep-awake],sleep:500,shot:off,\
+                 keepawake,sleep:2000,shot:on,daemon:stop,sleep:2500,shot:offline,daemon:start,sleep:6000,shot:back,\
+                 keepawake,sleep:2000,shot:off-again",
+    },
+    Scenario {
         name: "storage-reclaim",
         about: "Settings › Storage: the database, WAL, snapshot, attachment and worktree sizes, then Reclaim pressed and its result",
         open_task: false,

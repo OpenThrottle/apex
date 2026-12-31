@@ -36,15 +36,15 @@ use ot_client::{
     AgentSessionChange, AttachmentData, AutomationListItem, AutomationPreview,
     AutomationRunStarted, Base64Bytes, Change, ChangesBase, ChatChanges, ChatSent, ChatSession,
     ChatTurnsPage, Conflict, Cursor, DirectoryListing, EntityChanged, FileKind, FileMatch,
-    FileSearchParams, FileSearchResult, IdMatch, McpCatalogEntry, McpDuplicates, McpImportPick,
-    McpImportScan, McpImported, McpInstancePatch, McpInstanceRef, McpInstanceState,
-    McpOAuthStarted, McpSecretSaved, ModelFetchStart, ModelStatus, NewMcpInstance, Page,
-    Permission, PermissionState, PermissionStatus, PhoneAccess, PhoneAccessUpdate, PlanPage,
-    ProjectAvatar, ProjectSummary, RepoActionResult, ResolvedItem, ResolvedKind, RewindConfirm,
-    RewindPreview, RewindResult, RunSettled, ShipMessages, SkillEntry, SkillUsageSummary,
-    TaskStatusChanged, TurnSettings, UsageSummary, WakeSetting, WakeSettingUpdate,
-    WorktreeCleanupEntry, WorktreeCleanupEvent, WorktreeSettingsState, cleanup_log_limit,
-    id_resolve_limit, plan_page_limit,
+    FileSearchParams, FileSearchResult, IdMatch, KeepAwakeSetting, KeepAwakeSettingUpdate,
+    McpCatalogEntry, McpDuplicates, McpImportPick, McpImportScan, McpImported, McpInstancePatch,
+    McpInstanceRef, McpInstanceState, McpOAuthStarted, McpSecretSaved, ModelFetchStart,
+    ModelStatus, NewMcpInstance, Page, Permission, PermissionState, PermissionStatus, PhoneAccess,
+    PhoneAccessUpdate, PlanPage, ProjectAvatar, ProjectSummary, RepoActionResult, ResolvedItem,
+    ResolvedKind, RewindConfirm, RewindPreview, RewindResult, RunSettled, ShipMessages, SkillEntry,
+    SkillUsageSummary, TaskStatusChanged, TurnSettings, UsageSummary, WakeSetting,
+    WakeSettingUpdate, WorktreeCleanupEntry, WorktreeCleanupEvent, WorktreeSettingsState,
+    cleanup_log_limit, id_resolve_limit, plan_page_limit,
 };
 use ot_client::{ScreenshotData, TaskChanges, TaskReview};
 use tokio::sync::mpsc;
@@ -163,6 +163,9 @@ struct State {
     /// The wake setting, as the daemon would report it, and what refuses a wake (no admin rights).
     wake: WakeSetting,
     wake_refusal: Option<String>,
+    /// The keep-awake setting, as the daemon would report it, and why the next change is refused.
+    keep_awake: KeepAwakeSetting,
+    keep_awake_refusal: Option<String>,
     /// Screen Recording as otd reports it, and what it becomes once asked.
     screen_recording: PermissionState,
     screen_recording_after_ask: PermissionState,
@@ -538,6 +541,11 @@ impl MemoryDaemon {
                         ..WakeSetting::default()
                     },
                     wake_refusal: None,
+                    keep_awake: KeepAwakeSetting {
+                        supported: true,
+                        ..KeepAwakeSetting::default()
+                    },
+                    keep_awake_refusal: None,
                     screen_recording: PermissionState::NotGranted,
                     screen_recording_after_ask: PermissionState::Granted,
                     textgen: demo_textgen(),
@@ -1184,6 +1192,17 @@ impl MemoryDaemon {
     /// Make the next "wake" the user turns on come back with this error, as a non-root `otd` does.
     pub fn refuse_wake(&self, reason: Option<String>) {
         self.state().wake_refusal = reason;
+    }
+
+    /// Refuse the changes to the keep-awake setting that follow, with this reason.
+    pub fn refuse_keep_awake(&self, reason: Option<String>) {
+        self.state().keep_awake_refusal = reason;
+    }
+
+    /// The keep-awake setting as the daemon holds it now.
+    #[must_use]
+    pub fn keep_awake_now(&self) -> KeepAwakeSetting {
+        self.state().keep_awake.clone()
     }
 
     /// Set Screen Recording as otd reports it, and what asking for it turns it into.
@@ -4353,6 +4372,27 @@ impl AppClient for MemoryDaemon {
             state.wake.error = state.wake_refusal.clone().filter(|_| enabled);
         }
         Ok(state.wake.clone())
+    }
+
+    async fn keep_awake_setting(&self) -> Fallible<KeepAwakeSetting> {
+        self.reach()?;
+        Ok(self.state().keep_awake.clone())
+    }
+
+    async fn set_keep_awake_setting(
+        &self,
+        update: KeepAwakeSettingUpdate,
+    ) -> Fallible<KeepAwakeSetting> {
+        self.reach()?;
+        let mut state = self.state();
+        if let Some(reason) = state.keep_awake_refusal.clone() {
+            return Err(ClientFailure::new(FailureKind::Forbidden, reason));
+        }
+        if let Some(enabled) = update.enabled {
+            state.keep_awake.enabled = enabled;
+            state.keep_awake.active = enabled;
+        }
+        Ok(state.keep_awake.clone())
     }
 
     async fn environment_get(&self) -> Fallible<ot_client::Environment> {
