@@ -15,6 +15,7 @@ use hyper::body::{Bytes, Incoming};
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper_util::rt::TokioIo;
+use ot_agents::secrets::SecretValue;
 use ot_api::OtApiServer as _;
 use ot_api::domain::{
     ChatAccess, CheckoutKind, DeliveryOutcome, Destination, NewCheckout, NewRepository,
@@ -42,6 +43,8 @@ struct TestRelay {
     clock: Arc<ManualClock>,
     /// How many acknowledgements to lose: the relay does not act on them and answers 500.
     drop_acks: Arc<AtomicUsize>,
+    /// Requests served over HTTP, so all of them otd's.
+    served: Arc<AtomicUsize>,
 }
 
 impl TestRelay {
@@ -52,6 +55,7 @@ impl TestRelay {
             accounts: Arc::default(),
             clock,
             drop_acks: Arc::default(),
+            served: Arc::default(),
         };
         let serving = relay.clone();
         tokio::spawn(async move {
@@ -111,6 +115,7 @@ impl TestRelay {
         &self,
         request: hyper::Request<Incoming>,
     ) -> Result<hyper::Response<Full<Bytes>>, Infallible> {
+        self.served.fetch_add(1, Ordering::SeqCst);
         let (parts, body) = request.into_parts();
         let body = body
             .collect()
@@ -186,6 +191,10 @@ impl TestRelay {
         .status
     }
 
+    fn requests(&self) -> usize {
+        self.served.load(Ordering::SeqCst)
+    }
+
     /// Deliveries a mailbox still holds.
     fn pending(&self, account: &str) -> usize {
         self.accounts
@@ -227,6 +236,7 @@ impl Rig {
             worktrees_root: base.join("worktrees"),
             clock: Arc::clone(&clock) as _,
             secrets: Some(Arc::clone(&secrets) as Arc<dyn SecretStore>),
+            default_data_dir: Some(base.clone()),
             run_scheduler: false,
             ..Config::default()
         };
@@ -554,6 +564,36 @@ async fn deliveries_sent_while_otd_is_stopped_arrive_when_it_starts() -> anyhow:
 }
 
 #[tokio::test]
+async fn a_webhook_made_before_the_first_registration_keeps_its_url_and_secret()
+-> anyhow::Result<()> {
+    let rig = Rig::start().await?;
+    let draft = rig.schedule("template").await?.draft;
+    let created = rig
+        .service
+        .scheduling_create_webhook(
+            NewSchedule {
+                id: None,
+                draft,
+                enabled: true,
+                imported_cron: None,
+                idempotency_key: None,
+            },
+            WebhookConfig::default(),
+        )
+        .await?;
+    let schedule = created.item.schedule;
+
+    let client = rig.client();
+    rig.registered(&[&schedule]).await?;
+
+    assert!(created.url.ends_with(&rig.token(&schedule)?));
+    assert_eq!(created.secret, rig.secret(&schedule)?);
+    assert_eq!(rig.relay.post(&rig.token(&schedule)?, b"{}"), 202);
+    assert!(rig.status().await?.sender_updates.is_empty());
+    client.stop().await
+}
+
+#[tokio::test]
 async fn an_acknowledgement_lost_in_flight_does_not_deliver_twice() -> anyhow::Result<()> {
     let rig = Rig::start().await?;
     let schedule = rig.schedule("on push").await?;
@@ -665,24 +705,110 @@ async fn losing_the_keys_makes_a_new_account_and_flags_every_webhook_schedule() 
     second.stop().await
 }
 
+/// Two otds on one Keychain, the second on a copy of the first's data folder: the worst case, as
+/// the schedule ids are the same too.
 #[tokio::test]
-async fn the_default_relay_is_a_placeholder_otd_does_not_dial() -> anyhow::Result<()> {
+async fn a_second_data_folder_on_the_same_keychain_is_another_account() -> anyhow::Result<()> {
     let rig = Rig::start().await?;
-    rig.service
+    // The names an install from before folders had their own: they stay the default folder's.
+    let seed = "11".repeat(32);
+    let old_keys = [
+        ("webhook-relay/sign-seed", seed.clone()),
+        ("webhook-relay/seal-secret", "22".repeat(32)),
+    ];
+    for (name, value) in &old_keys {
+        rig.secrets.put(name, &SecretValue::new(value.as_str()))?;
+    }
+    let schedule = rig.schedule("on push").await?;
+    let client = rig.client();
+    let account = rig.registered(&[&schedule]).await?;
+    let key: [u8; 32] = from_hex(&seed)
+        .and_then(|bytes| bytes.try_into().ok())
+        .expect("a seed");
+    assert_eq!(
+        account,
+        account_id(&ot_webhook_wire::sign::public_key(&key))
+    );
+    let (token, secret) = (rig.token(&schedule)?, rig.secret(&schedule)?);
+    client.stop().await?;
+
+    let copy = tempfile::tempdir()?;
+    let db = copy.path().join("otd.db");
+    sqlx::query("VACUUM INTO ?")
+        .bind(db.display().to_string())
+        .execute(rig.service.store().pool())
+        .await?;
+    let config = Config {
+        model_dir: copy.path().join("no-model"),
+        clock: Arc::clone(&rig.clock) as _,
+        secrets: Some(Arc::clone(&rig.secrets) as Arc<dyn SecretStore>),
+        default_data_dir: Some(rig.dir.path().to_owned()),
+        run_scheduler: false,
+        ..Config::default()
+    };
+    let second = Service::open(&db, config).await?;
+    second
+        .webhook_relay_set(WebhookRelayUpdate {
+            url: Some(rig.relay.url()),
+        })
+        .await?;
+    let (stop, shutdown) = watch::channel(false);
+    let second_client = Client {
+        stop,
+        task: second.spawn_webhook_relay(shutdown),
+    };
+    let status = until("the second otd's own account", || async {
+        let status = second.webhook_relay_get().await?;
+        let own = status.account.as_ref().is_some_and(|own| *own != account);
+        Ok((own && status.connected).then_some(status))
+    })
+    .await?;
+    assert_eq!(
+        status.sender_updates.len(),
+        1,
+        "the copy has a URL of its own"
+    );
+    let copied_url = status.sender_updates[0].url.clone().unwrap_or_default();
+    assert!(!copied_url.is_empty() && !copied_url.ends_with(&token));
+
+    // The first otd's delivery waits for it while only the second one runs.
+    assert_eq!(rig.token(&schedule)?, token);
+    assert_eq!(rig.secret(&schedule)?, secret);
+    for (name, value) in &old_keys {
+        let kept = rig.secrets.get(name)?.expect("the key");
+        assert_eq!(kept.expose(), value);
+    }
+    assert_eq!(rig.post_signed(&schedule, r#"{"ref":"a"}"#)?, 202);
+    let polled = rig.relay.requests();
+    until("the second otd polls again", || async {
+        Ok((rig.relay.requests() >= polled + 2).then_some(()))
+    })
+    .await?;
+    assert_eq!(rig.relay.pending(&account), 1);
+    assert_eq!(second.store().webhook_inbox_all().await?.len(), 0);
+
+    let client = rig.client();
+    let deliveries = rig.deliveries(&schedule, 1).await?;
+    assert_eq!(deliveries[0].outcome, DeliveryOutcome::Accepted);
+    assert_eq!(rig.registered(&[&schedule]).await?, account);
+    assert!(rig.status().await?.sender_updates.is_empty());
+    client.stop().await?;
+    second_client.stop().await
+}
+
+#[tokio::test]
+async fn an_empty_address_is_the_hosted_relay_and_a_bad_one_is_refused() -> anyhow::Result<()> {
+    let rig = Rig::start().await?;
+    // No client runs here, so nothing is dialed.
+    let status = rig
+        .service
         .webhook_relay_set(WebhookRelayUpdate {
             url: Some(String::new()),
         })
         .await?;
-    let client = rig.client();
-    let status = until("the notice", || async {
-        let status = rig.status().await?;
-        Ok(status.error.is_some().then_some(status))
-    })
-    .await?;
     assert!(status.default_url);
-    assert!(!status.configured);
-    assert!(!status.connected);
     assert_eq!(status.url, ot_service::DEFAULT_WEBHOOK_RELAY_URL);
+    assert!(status.url.starts_with("https://"));
     // An address that is not https, or not a URL, is refused.
     let refused = rig
         .service
@@ -691,6 +817,52 @@ async fn the_default_relay_is_a_placeholder_otd_does_not_dial() -> anyhow::Resul
         })
         .await;
     assert!(refused.is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn otd_contacts_the_relay_only_while_a_webhook_schedule_needs_it() -> anyhow::Result<()> {
+    let rig = Rig::start().await?;
+    let client = rig.client();
+    // Long enough for a client that dials at once to have registered.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(rig.relay.requests(), 0);
+    let status = rig.status().await?;
+    assert!(status.idle && status.account.is_none() && status.error.is_none());
+
+    // A webhook made while otd runs wakes the client.
+    let draft = rig.schedule("template").await?;
+    let created = rig
+        .service
+        .scheduling_create_webhook(
+            NewSchedule {
+                id: None,
+                draft: draft.draft.clone(),
+                enabled: true,
+                imported_cron: None,
+                idempotency_key: None,
+            },
+            WebhookConfig::default(),
+        )
+        .await?;
+    let schedule = created.item.schedule;
+    rig.registered(&[&schedule]).await?;
+    assert!(!rig.status().await?.idle);
+    let token = rig.token(&schedule)?;
+
+    // The last one deleted: its URL is revoked at the relay, then the polling stops.
+    let store = rig.service.store();
+    store.delete_schedule(draft.id, rig.clock.now()).await?;
+    store.delete_schedule(schedule.id, rig.clock.now()).await?;
+    until("the relay left alone", || async {
+        let status = rig.status().await?;
+        Ok((status.idle && !status.connected).then_some(()))
+    })
+    .await?;
+    assert_eq!(rig.relay.post(&token, b"{}"), 404);
+    let before = rig.relay.requests();
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    assert_eq!(rig.relay.requests(), before);
     client.stop().await
 }
 

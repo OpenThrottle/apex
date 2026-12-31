@@ -641,8 +641,11 @@ impl ScheduleEditorScreen {
         let config_error = draft.config().err();
         let (relay_status, relay_tone) = match &draft.relay {
             None => ("Checking the relay…".to_owned(), Tone::Neutral),
-            Some(r) if !r.configured => (
-                "No relay is deployed yet: the URL is a placeholder until one is set in Settings › Scheduled runs".to_owned(),
+            Some(r) if r.idle => (
+                format!(
+                    "This Mac connects to the relay once this is saved: {}",
+                    r.url
+                ),
                 Tone::Neutral,
             ),
             Some(r) if r.connected => (format!("Relay connected: {}", r.url), Tone::Success),

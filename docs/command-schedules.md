@@ -73,9 +73,9 @@ A resumed run gets the same file. A run started over gets a copy with its own `r
 
 ### Webhooks
 
-Only you can set up a webhook schedule, in the app. The signature is always checked. **A real webhook
-needs the relay deployed ([relay.md](relay.md)), and the hosted one is not yet.** Until then, fire the
-schedule yourself with a sample body:
+Only you can set up a webhook schedule, in the app. The signature is always checked. Deliveries
+arrive through a relay ([relay.md](relay.md)), OpenThrottle's unless you set your own in Settings ›
+Scheduled runs. To try the schedule without a sender, fire it yourself with a sample body:
 
 ```bash
 ot schedule fire "Triage" --payload sample.json

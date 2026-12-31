@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT COALESCE(SUM(length(CAST(CASE e.kind\n                          WHEN 'toolCall' THEN json_extract(e.payload, '$.input')\n                          WHEN 'toolResult' THEN json_extract(e.payload, '$.output')\n                          WHEN 'compacted' THEN json_extract(e.payload, '$.summary')\n                          ELSE json_extract(e.payload, '$.text')\n                      END AS BLOB))), 0) AS \"bytes!: i64\"\n               FROM chat_turns t JOIN chat_events e ON e.chat_id = t.chat_id AND e.turn_id = t.id\n               WHERE t.chat_id = ?1 AND t.seq >= ?2 AND t.rewound_by IS NULL AND e.id >= ?3\n                 AND e.kind IN ('text', 'steered', 'toolCall', 'toolResult', 'compacted')",
+  "describe": {
+    "columns": [
+      {
+        "name": "bytes!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "01937b0e1464ec4d8b98ef5ab15a0eddc75666b9f769f3a9f95fd90512cd053c"
+}

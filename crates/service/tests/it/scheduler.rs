@@ -104,7 +104,7 @@ fn stand_in(dir: &Path) -> anyhow::Result<PathBuf> {
     use std::os::unix::fs::PermissionsExt as _;
     let script = dir.join("fake-claude");
     let body = format!(
-        "#!/bin/sh\nmode=$(cat '{dir}/mode')\ncase \"$mode\" in\n  usage) printf '%s\\n' '{LIMIT_EVENT}' '{LIMIT_RESULT}' ;;\n  hang) exec sleep 120 ;;\n  *) printf '%s\\n' '{SUCCESS}' ;;\nesac\n",
+        "#!/bin/sh\nmode=$(cat '{dir}/mode')\ncase \"$mode\" in\n  usage) printf '%s\\n' '{LIMIT_EVENT}' '{LIMIT_RESULT}' ;;\n  hang) exec sleep 120 ;;\n  stream) cat '{dir}/stream' ;;\n  *) printf '%s\\n' '{SUCCESS}' ;;\nesac\n",
         dir = dir.display(),
     );
     std::fs::write(&script, body)?;
@@ -1000,5 +1000,60 @@ async fn the_mac_is_held_from_the_wake_until_the_fire() -> anyhow::Result<()> {
     // The Mac woke a minute early: keep it up until the fire.
     rig.tick_at(UnixMillis(fire.0 - MINUTE)).await?;
     assert_eq!(rig.power.holds(), 1);
+    Ok(())
+}
+
+/// Compaction between runs (plan 01a2aa8d): both chats report the 27,975 tokens a one-word Claude
+/// Code turn did live, nearly all of them its own prompt; only the one that talked is compacted.
+#[tokio::test]
+async fn only_a_large_conversation_is_compacted_between_runs() -> anyhow::Result<()> {
+    for (words, compacted) in [(1, false), (20_000, true)] {
+        let rig = Rig::start("stream").await?;
+        let init = json!({
+            "type": "system", "subtype": "init", "session_id": "s", "model": "claude-sonnet-5",
+            "cwd": "/", "permissionMode": "acceptEdits", "claude_code_version": "2.1.0",
+        });
+        let reply = json!({
+            "type": "assistant", "session_id": "s", "parent_tool_use_id": null,
+            "message": {
+                "id": "m", "type": "message", "role": "assistant", "model": "claude-sonnet-5",
+                "content": [{"type": "text", "text": "word ".repeat(words)}],
+                "usage": {"input_tokens": 3, "cache_read_input_tokens": 13_000,
+                          "cache_creation_input_tokens": 14_972, "output_tokens": 5},
+            },
+        });
+        std::fs::write(
+            rig.base().join("stream"),
+            format!("{init}\n{reply}\n{SUCCESS}\n"),
+        )?;
+        rig.start_workers().await?;
+        let mut draft = rig.draft(
+            "Digest",
+            json!({"kind": "interval", "every": 1, "unit": "hours"}),
+        );
+        draft["destination"] = json!("chat");
+        let schedule = rig.create(draft).await?.schedule;
+        let due = schedule
+            .next_fire_at
+            .ok_or_else(|| anyhow::anyhow!("no next fire"))?;
+        let report = rig.tick_at(due).await?;
+        let run = rig
+            .wait_for(&report.fired[0], ScheduleRunStatus::Completed)
+            .await?;
+        let (Some(chat), Some(turn)) = (run.chat_id, run.turn_id) else {
+            anyhow::bail!("the run has no turn");
+        };
+        let store = rig.service.store();
+        assert_eq!(store.turn_context_tokens(turn).await?, Some(27_975));
+
+        rig.tick_at(UnixMillis(due.0 + 60_000)).await?;
+        let started = store
+            .agent_sessions(chat)
+            .await?
+            .iter()
+            .any(|session| session.compact_turn_seq.is_some());
+        assert_eq!(started, compacted, "{words} words");
+        rig.shutdown.send(true)?;
+    }
     Ok(())
 }

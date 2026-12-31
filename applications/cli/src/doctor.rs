@@ -6,13 +6,15 @@ use std::collections::BTreeMap;
 
 use clap::Parser;
 use ot_client::domain::{
-    AgentAccount, AgentStatus, CredentialKind, ForgeKind, LoginStatus, UnattributedReason,
+    AgentAccount, AgentStatus, CredentialKind, ForgeKind, LoginStatus, ScheduleId, ScheduleSpec,
+    UnattributedReason,
 };
 use ot_client::{
     DaemonInfo, ForgeAuth, ForgeRow, OtApiClient, PathInfo, PathSource, Permission,
-    PermissionState, PermissionStatus, ScheduledWorktreeSummary, ShellFailure,
-    summarize_scheduled_worktrees,
+    PermissionState, PermissionStatus, ScheduledWorktreeSummary, ShellFailure, WebhookRelayGap,
+    WebhookRelayStatus, summarize_scheduled_worktrees,
 };
+use serde::Serialize;
 use serde_json::json;
 
 use crate::cli_tools::{self, CliStatus, LinkState, LinkStatus};
@@ -28,9 +30,11 @@ pub(crate) struct Args {
     /// `daemon` (the daemon's `system.info`, or null) and `agents` (`agents.list`: empty when the
     /// daemon is unreachable), `service` (which service manager runs `otd`), `forges` (one entry per forge: its `sourceControl.status` row and
     /// the number of repositories that use it), `cli` (`ot cli status`), `mcp` (`ot mcp
-    /// status`) and `scheduledWorktrees` (the worktrees scheduled runs left: counts and size, or
-    /// null when the daemon cannot say); `git` and `gh` are inside `daemon`. `cli` and `mcp` are
-    /// null when they could not be gathered.
+    /// status`), `scheduledWorktrees` (the worktrees scheduled runs left: counts and size, or
+    /// null when the daemon cannot say) and `webhookRelay` (the relay, whether otd is connected,
+    /// lost deliveries and the schedules whose senders need a new URL, never the URL or secret
+    /// itself; null when the daemon cannot say); `git` and `gh` are inside `daemon`. `cli` and
+    /// `mcp` are null when they could not be gathered.
     #[arg(long)]
     json: bool,
 }
@@ -564,6 +568,68 @@ async fn scheduled_worktrees(socket: &Path) -> Option<ScheduledWorktreeSummary> 
     tokio::time::timeout(AGENTS_WAIT, call).await.ok().flatten()
 }
 
+/// What `ot doctor` keeps of `webhookRelay.get`. A flagged schedule's URL (which holds its
+/// token) and secret are left behind here, so no output can print them.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RelayReport {
+    url: String,
+    /// No webhook schedule exists, so otd does not contact the relay.
+    idle: bool,
+    connected: bool,
+    error: Option<String>,
+    gap: Option<WebhookRelayGap>,
+    /// Enabled schedules that a webhook fires.
+    webhook_schedules: usize,
+    sender_updates: Vec<SenderUpdate>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SenderUpdate {
+    schedule_id: ScheduleId,
+    name: String,
+}
+
+fn relay_report(status: WebhookRelayStatus, webhook_schedules: usize) -> RelayReport {
+    RelayReport {
+        url: status.url,
+        idle: status.idle,
+        connected: status.connected,
+        error: status.error,
+        gap: status.gap,
+        webhook_schedules,
+        sender_updates: status
+            .sender_updates
+            .into_iter()
+            .map(|update| SenderUpdate {
+                schedule_id: update.schedule_id,
+                name: update.name,
+            })
+            .collect(),
+    }
+}
+
+/// The relay (`webhookRelay.get`) and how many schedules depend on it (`scheduling.list`); `None`
+/// when the daemon cannot say. Never a failure of the check.
+async fn webhook_relay(socket: &Path) -> Option<RelayReport> {
+    let call = async {
+        let client = ot_client::connect_unix(socket).await.ok()?;
+        let status = client.webhook_relay_get().await.ok()?;
+        let webhooks = client
+            .scheduling_list()
+            .await
+            .ok()?
+            .iter()
+            .filter(|item| {
+                item.schedule.enabled && item.schedule.draft.spec == ScheduleSpec::Webhook
+            })
+            .count();
+        Some(relay_report(status, webhooks))
+    };
+    tokio::time::timeout(AGENTS_WAIT, call).await.ok().flatten()
+}
+
 /// The database and the rest of the data (`storage.usage`); `None` when the daemon cannot say.
 async fn storage_usage(socket: &Path) -> Option<ot_client::StorageUsage> {
     let call = async {
@@ -571,6 +637,63 @@ async fn storage_usage(socket: &Path) -> Option<ot_client::StorageUsage> {
         client.storage_usage().await.ok()
     };
     tokio::time::timeout(AGENTS_WAIT, call).await.ok().flatten()
+}
+
+fn webhook_schedules_note(count: usize) -> String {
+    match count {
+        0 => "no webhook schedules".to_owned(),
+        1 => "1 webhook schedule".to_owned(),
+        n => format!("{n} webhook schedules"),
+    }
+}
+
+/// `connected to https://…, 2 webhook schedules`.
+fn relay_line(relay: &RelayReport) -> String {
+    let state = if relay.idle {
+        format!("not in use ({})", relay.url)
+    } else if relay.connected {
+        format!("connected to {}", relay.url)
+    } else {
+        match &relay.error {
+            Some(error) => format!("not connected to {}: {error}", relay.url),
+            // `connected` turns true when the first long poll returns, up to 25 s in.
+            None => format!("connecting to {}", relay.url),
+        }
+    };
+    format!(
+        "{state}, {}",
+        webhook_schedules_note(relay.webhook_schedules)
+    )
+}
+
+/// Warnings only. A relay that is unreachable matters only while a webhook schedule
+/// waits on it; lost deliveries and stale senders are told regardless.
+fn relay_findings(relay: &RelayReport) -> Vec<String> {
+    let mut warnings = Vec::new();
+    if relay.webhook_schedules > 0
+        && !relay.connected
+        && let Some(error) = &relay.error
+    {
+        let waiting = webhook_schedules_note(relay.webhook_schedules);
+        warnings.push(format!(
+            "otd is not connected to the webhook relay, which {waiting} depend on: {error}"
+        ));
+    }
+    if let Some(gap) = &relay.gap {
+        warnings.push(format!(
+            "webhook deliveries were lost before otd pulled them ({} expired, {} dropped by a \
+             full mailbox); dismiss this in Settings › Scheduled runs",
+            gap.expired, gap.dropped
+        ));
+    }
+    warnings.extend(relay.sender_updates.iter().map(|update| {
+        format!(
+            "schedule \"{}\" has a new webhook URL and secret: open it in the app, give them to \
+             its sender, then dismiss the notice",
+            update.name
+        )
+    }));
+    warnings
 }
 
 /// The free-page share of the database above which `ot doctor` suggests Reclaim.
@@ -685,6 +808,10 @@ pub(crate) fn run(args: &Args) -> anyhow::Result<()> {
         Some(_) => runtime.block_on(screen_recording(&socket)),
         None => None,
     };
+    let relay = match info {
+        Some(_) => runtime.block_on(webhook_relay(&socket)),
+        None => None,
+    };
     let mut gathered = gather(info.as_ref(), agents);
     gathered.service = crate::home()
         .ok()
@@ -697,6 +824,7 @@ pub(crate) fn run(args: &Args) -> anyhow::Result<()> {
         screen
             .and_then(|(state, approved_verify)| screen_recording_finding(state, approved_verify)),
     );
+    found.warnings.extend(relay.iter().flat_map(relay_findings));
     found
         .warnings
         .extend(storage.as_ref().and_then(storage_warning));
@@ -721,6 +849,7 @@ pub(crate) fn run(args: &Args) -> anyhow::Result<()> {
             "cli": gathered.cli,
             "mcp": gathered.mcp,
             "scheduledWorktrees": worktrees.map(worktrees_json),
+            "webhookRelay": relay,
             "storage": storage,
         });
         println!("{}", serde_json::to_string_pretty(&report)?);
@@ -730,8 +859,11 @@ pub(crate) fn run(args: &Args) -> anyhow::Result<()> {
             info.as_ref(),
             &gathered,
             &forges,
-            worktrees.as_ref(),
-            storage.as_ref(),
+            &DaemonReports {
+                worktrees: worktrees.as_ref(),
+                relay: relay.as_ref(),
+                storage: storage.as_ref(),
+            },
             &found,
         );
     }
@@ -790,15 +922,26 @@ fn gather(info: Option<&DaemonInfo>, agents: Vec<AgentStatus>) -> Gathered {
     }
 }
 
+/// What the daemon says of its own data; each is `None` when it cannot say.
+struct DaemonReports<'a> {
+    worktrees: Option<&'a ScheduledWorktreeSummary>,
+    relay: Option<&'a RelayReport>,
+    storage: Option<&'a ot_client::StorageUsage>,
+}
+
 fn print_report(
     socket: &Path,
     info: Option<&DaemonInfo>,
     gathered: &Gathered,
     forges: &[ForgeReport],
-    worktrees: Option<&ScheduledWorktreeSummary>,
-    storage: Option<&ot_client::StorageUsage>,
+    reports: &DaemonReports<'_>,
     found: &Findings,
 ) {
+    let DaemonReports {
+        worktrees,
+        relay,
+        storage,
+    } = *reports;
     println!("ot doctor");
     match info {
         Some(info) => {
@@ -882,6 +1025,9 @@ fn print_report(
             if let Some(worktrees) = worktrees {
                 println!("  scheduled runs: {}", worktree_line(worktrees));
             }
+            if let Some(relay) = relay {
+                println!("  webhook relay:  {}", relay_line(relay));
+            }
         }
         None => {
             println!("  daemon:         not reachable at {}", socket.display());
@@ -964,7 +1110,10 @@ pub(crate) fn bytes(n: u64) -> String {
 #[cfg(test)]
 mod tests {
     use ot_client::domain::{AgentAccountIdentity, SettingSource};
-    use ot_client::{Resolved, ScheduledWorktree, ScheduledWorktreeSize, ShadowKind, ShellShadow};
+    use ot_client::{
+        Resolved, ScheduledWorktree, ScheduledWorktreeSize, ShadowKind, ShellShadow,
+        WebhookSenderUpdate,
+    };
 
     use crate::mcp_register::Client;
 
@@ -1703,6 +1852,76 @@ mod tests {
         assert!(worktree_line(&partial).starts_with("3 worktrees, at least 1.0 GB"));
         let clean = summarize_scheduled_worktrees(&rows[..1], &sizes[..1]);
         assert_eq!(worktree_line(&clean), "1 worktree, 500.0 MB, all clean");
+    }
+
+    fn relay_status(connected: bool) -> WebhookRelayStatus {
+        WebhookRelayStatus {
+            url: "https://relay.example".to_owned(),
+            connected,
+            error: (!connected).then(|| "the relay could not be reached".to_owned()),
+            ..WebhookRelayStatus::default()
+        }
+    }
+
+    #[test]
+    fn an_idle_or_disconnected_relay_is_quiet_without_webhook_schedules() {
+        let down = relay_report(relay_status(false), 0);
+        assert!(relay_findings(&down).is_empty(), "{down:?}");
+        assert!(relay_line(&down).ends_with("no webhook schedules"));
+        let idle = relay_report(
+            WebhookRelayStatus {
+                idle: true,
+                error: None,
+                ..relay_status(false)
+            },
+            0,
+        );
+        assert!(relay_findings(&idle).is_empty(), "{idle:?}");
+        assert_eq!(
+            relay_line(&idle),
+            "not in use (https://relay.example), no webhook schedules"
+        );
+    }
+
+    #[test]
+    fn a_webhook_schedule_warns_on_a_disconnected_relay() {
+        let down = relay_findings(&relay_report(relay_status(false), 2));
+        assert!(down[0].contains("could not be reached"), "{down:?}");
+        assert!(relay_findings(&relay_report(relay_status(true), 2)).is_empty());
+        // The first pull is still open: not yet a fault.
+        let mut starting = relay_status(false);
+        starting.error = None;
+        let starting = relay_report(starting, 1);
+        assert!(relay_findings(&starting).is_empty());
+        assert!(relay_line(&starting).starts_with("connecting to"));
+    }
+
+    #[test]
+    fn the_relay_report_names_schedules_and_gaps_but_no_token_or_secret() {
+        let mut status = relay_status(true);
+        status.gap = Some(WebhookRelayGap {
+            expired: 3,
+            dropped: 4,
+            at: None,
+        });
+        status.sender_updates = vec![WebhookSenderUpdate {
+            schedule_id: ScheduleId::new_v7(),
+            name: "Triage issues".to_owned(),
+            url: Some("https://relay.example/h/TOKEN-VALUE".to_owned()),
+            secret: Some("SECRET-VALUE".to_owned()),
+        }];
+        let relay = relay_report(status, 1);
+        let warnings = relay_findings(&relay);
+        assert!(warnings[0].contains("3 expired, 4 dropped"), "{warnings:?}");
+        assert!(warnings[1].contains("Triage issues"), "{warnings:?}");
+
+        // Everything `run` prints of the relay: the line, the warnings and the JSON value.
+        let json = serde_json::to_string(&relay).expect("json");
+        assert!(json.contains("Triage issues"), "{json}");
+        let printed = format!("{}\n{}\n{json}", relay_line(&relay), warnings.join("\n"));
+        for hidden in ["TOKEN-VALUE", "SECRET-VALUE", "/h/"] {
+            assert!(!printed.contains(hidden), "{hidden} in {printed}");
+        }
     }
 
     #[test]

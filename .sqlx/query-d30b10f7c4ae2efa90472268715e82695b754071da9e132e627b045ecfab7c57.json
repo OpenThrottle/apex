@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT e.id AS \"id!\", t.seq AS \"seq!\"\n               FROM chat_turns t JOIN chat_events e ON e.chat_id = t.chat_id AND e.turn_id = t.id\n               WHERE t.chat_id = ?1 AND t.seq > ?2 AND t.rewound_by IS NULL\n                 AND e.kind = 'compacted'\n               ORDER BY e.id DESC LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "chat_events",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "seq!",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "chat_turns",
+            "name": "seq"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "d30b10f7c4ae2efa90472268715e82695b754071da9e132e627b045ecfab7c57"
+}

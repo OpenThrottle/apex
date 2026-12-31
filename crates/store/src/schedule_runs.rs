@@ -8,11 +8,11 @@
 //! policy about misfires or overlap: it writes what the scheduler decides and answers its queries.
 
 use ot_api::domain::{
-    ApprovalState, Chat, ChatRunOutcome, ChatTurn, ChatTurnId, CheckoutId, CommandRun,
-    DeliveryOutcome, Destination, MAX_REFUSED_COMMANDS, NewChat, NewChatTurn, NewWebhookDelivery,
-    PermissionRequest, QUIET_PREAMBLE, RESUME_PROMPT, Schedule, ScheduleId, ScheduleRun,
-    ScheduleRunId, ScheduleRunStatus, ScheduleRunTrigger, ScheduleSpec, TurnStatus, UnixMillis,
-    Workspace, WorktreeRequest, reply_is_quiet, with_preamble,
+    AgentSessionEnd, ApprovalState, Chat, ChatId, ChatRunOutcome, ChatTurn, ChatTurnId, CheckoutId,
+    CommandRun, DeliveryOutcome, Destination, MAX_REFUSED_COMMANDS, NewChat, NewChatTurn,
+    NewWebhookDelivery, PermissionRequest, QUIET_PREAMBLE, RESUME_PROMPT, Schedule, ScheduleId,
+    ScheduleRun, ScheduleRunId, ScheduleRunStatus, ScheduleRunTrigger, ScheduleSpec, TurnStatus,
+    UnixMillis, Workspace, WorktreeRequest, reply_is_quiet, with_preamble,
 };
 use ot_schedule::{
     ChatState, Decision, Limited, ScheduleError, ScheduleState, check_access, decide,
@@ -1292,6 +1292,80 @@ impl Store {
         .await?
         .flatten();
         Ok(tokens.and_then(|t| u64::try_from(t).ok()))
+    }
+
+    /// How many bytes of conversation the chat's agent session holds: the summary it began from,
+    /// then its prompts, replies and tool traffic. Unlike [`Store::turn_context_tokens`] it leaves
+    /// out what the CLI sends whatever was said (its system prompt and tool definitions), which no
+    /// compaction shrinks.
+    pub async fn session_conversation_bytes(&self, chat_id: ChatId) -> Result<u64, StoreError> {
+        let chat = chat_id.to_string();
+        let mut tx = self.pool.begin().await?;
+        let mut sessions = crate::agent_sessions::agent_sessions_in(&mut tx, &chat).await?;
+        let mut session = sessions.pop();
+        // A restart carries the driver's session on under a new row; a compaction does too, but
+        // leaves only its summary. An agent's own fork starts from a copy of everything before it.
+        while let (Some(open), Some(before)) = (&session, sessions.pop()) {
+            let goes_on = match before.end_reason {
+                Some(AgentSessionEnd::Compacted) => false,
+                Some(AgentSessionEnd::Forked) => true,
+                _ => open.session_id.is_some() && before.session_id == open.session_id,
+            };
+            if !goes_on {
+                break;
+            }
+            session = Some(before);
+        }
+        let after_seq = session.as_ref().map_or(0, |s| s.after_turn_seq);
+        // The CLI may also have compacted by itself in the middle of a turn: only what came since
+        // is left, with the summary that event holds.
+        let compacted = sqlx::query!(
+            r#"SELECT e.id AS "id!", t.seq AS "seq!"
+               FROM chat_turns t JOIN chat_events e ON e.chat_id = t.chat_id AND e.turn_id = t.id
+               WHERE t.chat_id = ?1 AND t.seq > ?2 AND t.rewound_by IS NULL
+                 AND e.kind = 'compacted'
+               ORDER BY e.id DESC LIMIT 1"#,
+            chat,
+            after_seq,
+        )
+        .fetch_optional(&mut *tx)
+        .await?;
+        let summary = match (&compacted, &session) {
+            (None, Some(session)) => session.summary.as_ref().map_or(0, String::len),
+            _ => 0,
+        };
+        // The turn the CLI compacted in counts from that event on; its prompt is in the summary.
+        let first_seq = compacted.as_ref().map_or(after_seq + 1, |c| c.seq);
+        let (from_event, after_seq) = compacted.map_or((0, after_seq), |c| (c.id, c.seq));
+        let prompts = sqlx::query_scalar!(
+            r#"SELECT COALESCE(SUM(length(CAST(prompt AS BLOB))), 0) AS "bytes!: i64"
+               FROM chat_turns
+               WHERE chat_id = ?1 AND seq > ?2 AND started_at IS NOT NULL
+                 AND rewound_by IS NULL"#,
+            chat,
+            after_seq,
+        )
+        .fetch_one(&mut *tx)
+        .await?;
+        let events = sqlx::query_scalar!(
+            r#"SELECT COALESCE(SUM(length(CAST(CASE e.kind
+                          WHEN 'toolCall' THEN json_extract(e.payload, '$.input')
+                          WHEN 'toolResult' THEN json_extract(e.payload, '$.output')
+                          WHEN 'compacted' THEN json_extract(e.payload, '$.summary')
+                          ELSE json_extract(e.payload, '$.text')
+                      END AS BLOB))), 0) AS "bytes!: i64"
+               FROM chat_turns t JOIN chat_events e ON e.chat_id = t.chat_id AND e.turn_id = t.id
+               WHERE t.chat_id = ?1 AND t.seq >= ?2 AND t.rewound_by IS NULL AND e.id >= ?3
+                 AND e.kind IN ('text', 'steered', 'toolCall', 'toolResult', 'compacted')"#,
+            chat,
+            first_seq,
+            from_event,
+        )
+        .fetch_one(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        let stored = u64::try_from(prompts + events).map_err(StoreError::corrupt)?;
+        Ok(stored + u64::try_from(summary).map_err(StoreError::corrupt)?)
     }
 
     /// The run that wraps a chat turn, if the turn is a scheduled one.

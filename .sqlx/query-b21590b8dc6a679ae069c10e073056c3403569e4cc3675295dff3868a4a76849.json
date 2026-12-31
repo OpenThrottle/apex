@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT COALESCE(SUM(length(CAST(prompt AS BLOB))), 0) AS \"bytes!: i64\"\n               FROM chat_turns\n               WHERE chat_id = ?1 AND seq > ?2 AND started_at IS NOT NULL\n                 AND rewound_by IS NULL",
+  "describe": {
+    "columns": [
+      {
+        "name": "bytes!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "b21590b8dc6a679ae069c10e073056c3403569e4cc3675295dff3868a4a76849"
+}
