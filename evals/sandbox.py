@@ -50,7 +50,9 @@ def make_template(variant, source, tools):
             (repo / n).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(REPO / n, repo / n, follow_symlinks=False)
     else:
-        sh("git", "checkout", "-q", source, "--", *SURFACES, cwd=repo)
+        # Resolved here: in the clone, origin/main is this repository's local main, which may be behind, and HEAD is BASE.
+        commit = sh("git", "rev-parse", "--verify", f"{source}^{{commit}}", cwd=REPO).strip()
+        sh("git", "checkout", "-q", commit, "--", *SURFACES, cwd=repo)
     sh("git", "add", "-A", cwd=repo)
     if sh("git", "status", "--porcelain", cwd=repo).strip():
         sh(*GIT, "commit", "-qm", "chore(repo): update agent guidance", cwd=repo)

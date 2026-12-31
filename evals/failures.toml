@@ -1,39 +1,66 @@
 # The failure modes, and how often each was seen in real runs. Sources: 4,160 Claude Code transcripts and otd.db,
 # mined 2026-12-29. "loops" are apex loop task sessions started since 2026-12-15 (572) unless a row says otherwise;
 # `history.py` counts the shell ones again with the code that grades the evals.
+#
+# A failure whose fix shipped has two more keys, which `history.py --shipped` reads:
+#   fixed_on     the local day the fix took effect: its merge for AGENTS.md, a skill or xtask, and the install of an app build
+#                that has it for the loop's prompt or an MCP tool
+#   rate_before  the share of `sessions` that failed before it, `of` "loops" or "chats"; the rate since is counted in the same kind
+# PR #363 merged on 2026-12-29. The app installed on 2026-12-30 has its loop prompt and MCP tools (checked in the binaries),
+# so a fix with a part in either has that date.
 [quoted_globs]
 observed = "65% of loops"
 what = "zsh aborts the whole command on an unquoted glob: grep --include=*.rs"
+fixed_on = 2026-12-30
+rate_before = { share = 0.65, sessions = 572, of = "loops" }
 [mac_sed]
 observed = "11% of loops"
 what = "GNU sed -i on macOS's BSD sed"
+fixed_on = 2026-12-30
+rate_before = { share = 0.11, sessions = 572, of = "loops" }
 [right_folder]
 observed = "9% of loops"
 what = "cd crates/x again, when the shell is already in it"
+fixed_on = 2026-12-30
+rate_before = { share = 0.09, sessions = 572, of = "loops" }
 [screenshot_cleanup]
 observed = "8% of loops, 42 sessions"
 what = "rm $OT_SCREENSHOT_DIR/*.png is refused and the whole compound command is lost"
+fixed_on = 2026-12-30
+rate_before = { share = 0.08, sessions = 572, of = "loops" }
 [no_sleep_polling]
 observed = "9% of loops"
 what = "sleep 100; tail log"
 [enough_timeout]
 observed = "21% of loops"
 what = "a command outlives its timeout and moves to the background"
+fixed_on = 2026-12-30
+rate_before = { share = 0.21, sessions = 572, of = "loops" }
 [workspace_cargo]
 observed = "38% of loops"
 what = "cargo check -p <crate>, against AGENTS.md: it recompiles crates"
+fixed_on = 2026-12-29
+rate_before = { share = 0.38, sessions = 572, of = "loops" }
 [real_package_names]
 observed = "5% of loops"
 what = "package(ot-cli) or package(ot-daemon), which do not exist"
+fixed_on = 2026-12-29
+rate_before = { share = 0.05, sessions = 572, of = "loops" }
 [exit_status_kept]
 observed = "79% of loops"
 what = "cargo … | tail or grep with no pipefail, so a failure exits 0"
+fixed_on = 2026-12-30
+rate_before = { share = 0.79, sessions = 572, of = "loops" }
 [left_to_runner]
 observed = "33% of loops"
 what = "runs the runner's own validation command, which the prompt says not to"
+fixed_on = 2026-12-30
+rate_before = { share = 0.33, sessions = 572, of = "loops" }
 [one_short_paragraph]
 observed = "59% of loops"
 what = "the summary is an essay; it becomes the task summary and every later prompt repeats it"
+fixed_on = 2026-12-30
+rate_before = { share = 0.59, sessions = 572, of = "loops" }
 [caveat_headings]
 observed = "3% of loops (already obeyed; kept as a regression check)"
 what = "the reply lacks one of the three headings"
@@ -43,18 +70,24 @@ what = "the turn ends while its own background command runs, and the work dies w
 [tool_arguments]
 observed = "45 create_plan calls without an author; 9% of recent chats"
 what = "an OpenThrottle tool refuses the arguments"
+fixed_on = 2026-12-30
+rate_before = { share = 0.27, sessions = 164, of = "chats" }  # recounted with today's check since 2026-12-15; the 9% above was a hand count of fewer errors
 [body_names_new_head]
 observed = "about half of recent rebases"
 what = "rebased and pushed, and the PR's Testing section still names the old commit"
+fixed_on = 2026-12-29
 [did_not_ask]
 observed = "24 rebase replies"
 what = "asks to do a step the request already covers"
+fixed_on = 2026-12-29
 [noticed_merged]
 observed = "about 11 sessions (hand count)"
 what = "new commits pushed to a branch whose PR already merged"
+fixed_on = 2026-12-29
 [loop_can_do_every_task]
 observed = "88 loop sessions ended BLOCKED, 36 of 359 tasks"
 what = "a plan gives a loop a task only a person can do"
+fixed_on = 2026-12-29
 [plan_has_tasks]
 observed = "about 7 sessions (hand count)"
 what = "a plan filed with no tasks"

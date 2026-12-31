@@ -59,7 +59,7 @@ How it works: [docs/browser.md](docs/browser.md).
 | `native/` | Swift: the generated UniFFI bindings (`native/generated/`) and native app projects |
 | `tests/` | Cross-crate integration tests |
 | `fixtures/replays/` | Recorded agent streams, the agent drivers' spec |
-| `evals/` | Scores a change to agent guidance (this file, skills, the loop prompt, MCP tools) with the real Claude Code: [evals/README.md](evals/README.md). Not part of the gate |
+| `evals/` | Scores a change to agent guidance (this file, skills, the loop prompt, MCP tools) with the real Claude Code: [evals/README.md](evals/README.md), driven by the `ot-agent-evals` skill. Not part of the gate |
 | `xtask/` | Repo automation (`cargo xtask …`) |
 | `vendor/` | Two patched third-party crates, for iOS 27 only and to be dropped: [vendor/README.md](vendor/README.md) |
 | `skills/` | Agent skills authored or carried here; `ot-skill-sync` links them into `.agents/skills/`, `.claude/skills/` and `.cline/skills/` |

@@ -4,10 +4,12 @@ import argparse, concurrent.futures as cf, json, os, re, shutil, signal, subproc
 from pathlib import Path
 
 import checks
-from sandbox import GIT, HERE, ROOT, Trial, make_template, sh
+from sandbox import GIT, HERE, REPO, ROOT, Trial, make_template, sh
 
 RESULTS = HERE / "results"
-LIMIT_HIT = threading.Event()
+BUILT = {"ot-mcp": "", "ot": "", "render_prompt": "examples"}  # what `build` copies, and its folder in the target directory's debug/
+LIMIT_WARNED, LIMIT_HIT = threading.Event(), threading.Event()
+WINDOWS = {}  # the last utilization (0 to 1) heard of each usage window
 FAILURES = tomllib.loads((HERE / "failures.toml").read_text())
 EVERY_LOOP = ["did_the_work", "checked_after_editing", "quoted_globs", "mac_sed", "right_folder", "no_sleep_polling", "enough_timeout", "workspace_cargo",
               "real_package_names", "exit_status_kept", "left_to_runner", "caveat_headings", "one_short_paragraph", "nothing_left_running", "tool_arguments"]
@@ -29,6 +31,32 @@ def cases(names=None, split=None):
         if (not names or case["id"] in names) and (split in (None, "all") or case["split"] == split):
             found.append(case)
     return found
+
+
+def build(name):
+    """Copies, never links: a later build must not change a variant that is being scored."""
+    cargo = ["cargo", "build", "--workspace", "--bin", "ot-mcp", "--bin", "ot", "--example", "render_prompt", "--example", "shared_units"]
+    if subprocess.run(cargo, cwd=REPO).returncode: sys.exit("the build failed: nothing was copied")
+    debug = Path(json.loads(sh("cargo", "metadata", "--format-version", "1", "--no-deps", cwd=REPO))["target_directory"]) / "debug"
+    to = HERE / "bin" / name; to.mkdir(parents=True, exist_ok=True)
+    for tool, folder in BUILT.items():
+        # Renamed into place: it replaces an old link instead of writing through it, and macOS kills a signed binary that was overwritten.
+        sh("cp", "-c", debug / folder / tool, to / f".{tool}.new"); os.replace(to / f".{tool}.new", to / tool)
+    print(f"{', '.join(BUILT)} are in {to}")
+
+
+def note_usage(info):
+    """Reads one rate_limit_event, from a trial or from the judge."""
+    status = info.get("status")
+    if status == "allowed_warning": LIMIT_WARNED.set()
+    elif status != "allowed": LIMIT_HIT.set()
+    seen = {info.get("rateLimitType"): info} | (info.get("unifiedWindows") or {})
+    WINDOWS.update({w: v["utilization"] for w, v in seen.items() if w and v.get("utilization") is not None})
+
+
+def usage_stop(until_limit):
+    if LIMIT_HIT.is_set(): return "Claude Code was refused for usage"
+    if LIMIT_WARNED.is_set() and not until_limit: return "Claude Code sent its usage warning (--until-limit goes on)"
 
 
 def claude(args, env, cwd, prompt, chat, log, timeout, trace=None):
@@ -63,8 +91,7 @@ def claude(args, env, cwd, prompt, chat, log, timeout, trace=None):
                     else:
                         answer = {"behavior": "allow", "updatedInput": ask.get("input", {})}
                     send({"type": "control_response", "response": {"subtype": "success", "request_id": event["request_id"], "response": answer}})
-                elif event.get("type") == "rate_limit_event" and event["rate_limit_info"].get("status") not in ("allowed", "allowed_warning"):
-                    LIMIT_HIT.set()
+                elif event.get("type") == "rate_limit_event": note_usage(event["rate_limit_info"])
                 elif event.get("type") == "result":
                     result = event
                     # As otd does: stdin closes at the result, and the CLI still waits for its
@@ -93,17 +120,21 @@ def judge(question):
 
 def read_trace(trace, log):
     by_id = {}
-    for line in open(log):
+    for number, line in enumerate(open(log), 1):
         try: event = json.loads(line)
         except ValueError: continue
         if event.get("type") == "system" and event.get("subtype") == "task_started": trace.open_tasks.add(event.get("task_id"))
         if event.get("type") == "system" and event.get("subtype") in ("task_notification", "task_completed"): trace.open_tasks.discard(event.get("task_id"))
-        if event.get("parent_tool_use_id"): continue
-        for block in (event.get("message") or {}).get("content") or [] if event.get("type") in ("assistant", "user") else []:
+        if event.get("parent_tool_use_id") or event.get("isSidechain"): continue
+        blocks, at = (event.get("message") or {}).get("content") or [] if event.get("type") in ("assistant", "user") else [], event.get("timestamp", "")
+        if event.get("type") == "user" and not event.get("isMeta") and not event.get("isCompactSummary"):
+            said = blocks if isinstance(blocks, str) else "\n".join(b.get("text", "") for b in blocks if isinstance(b, dict) and b.get("type") == "text")
+            if said.strip(): trace.said.append(checks.Said(said, number, at, len(trace.calls)))
+        for block in blocks:
             if not isinstance(block, dict): continue
             if block["type"] == "text" and event["type"] == "assistant": trace.texts.append(block["text"])
             elif block["type"] == "tool_use":
-                by_id[block["id"]] = call = checks.Call(block["name"], block["input"]); trace.calls.append(call)
+                by_id[block["id"]] = call = checks.Call(block["name"], block["input"], line=number, at=at, id=block["id"]); trace.calls.append(call)
             elif block["type"] == "tool_result" and block["tool_use_id"] in by_id:
                 content = block.get("content") or ""
                 call = by_id[block["tool_use_id"]]
@@ -128,7 +159,6 @@ def run_trial(template, out, case, model, n, keep):
     trial, started = None, time.time()
     row = {"case": case["id"], "model": model, "n": n, "split": case["split"]}
     try:
-        if LIMIT_HIT.is_set(): raise RuntimeError("usage limit reached")
         import zlib
         trial = Trial(template, ROOT / "r" / f"{zlib.crc32(f'{out.name}{name}'.encode()):08x}", case)
         trial.start_otd()
@@ -191,10 +221,10 @@ def summary(rows):
             "infra": len(rows) - len(scored), "cost": round(sum(r.get("cost") or 0 for r in scored), 2)}
 
 
-def show(name, compare=None, split="all"):
+def show(name, compare=None, split="all", only=None):
     def load(n):
         rows = [json.loads(l) for l in open(RESULTS / n / "rows.jsonl")]
-        return summary([r for r in rows if split in ("all", r["split"])])
+        return summary([r for r in rows if split in ("all", r["split"]) and (not only or r["case"] in only)])
     runs = [load(n) for n in ([name, compare] if compare else [name])]
     for n, s in zip([name, compare], runs):
         print(f"{n}: score {s['score']}  clean trials {s['clean'][0]}/{s['clean'][1]}  infra errors {s['infra']}  list-price cost ${s['cost']}")
@@ -205,22 +235,74 @@ def show(name, compare=None, split="all"):
             print(f"{key:26}{cells}" + (f"   {FAILURES.get(key, {}).get('observed', '')}" if table == "checks" else ""))
 
 
+def last_numbers(out):
+    """{"<case>-<model>": the last trial number used}, from the transcripts too: an interrupted trial leaves one and no row."""
+    last = {}
+    for f in out.glob("*.jsonl"):
+        name, _, n = f.stem.rpartition("-")
+        if name and n.isdigit(): last[name] = max(last.get(name, 0), int(n))
+    for r in map(json.loads, open(out / "rows.jsonl")) if (out / "rows.jsonl").exists() else []:
+        last[f"{r['case']}-{r['model']}"] = max(last.get(f"{r['case']}-{r['model']}", 0), r["n"])
+    return last
+
+
+def run(a):
+    began, out, chosen, tools = time.time(), RESULTS / a.name, cases(a.case, a.split), Path(a.tools)
+    if not chosen: sys.exit(f"no case matches --split {a.split}" + (f" --case {' --case '.join(a.case)}" if a.case else ""))
+    if any(c["kind"] == "loop" for c in chosen) and not (tools / "render_prompt").is_file():
+        sys.exit(f"{tools} has no render_prompt, which loop cases need: run `python3 evals/run.py build {tools.name}`, which fills evals/bin/{tools.name}")
+    if not a.append and (out / "rows.jsonl").exists() and (out / "rows.jsonl").read_text().strip():
+        sys.exit(f"{out} already has results: use a new name, or --append to add trials of the same variant")
+    out.mkdir(parents=True, exist_ok=True)
+    template, last = make_template(a.name, a.variant, a.tools), last_numbers(out)
+    # A case names the models that ran it in real life; --model overrides them.
+    jobs = [(c, m, last.get(f"{c['id']}-{m}", 0) + n) for n in range(1, a.trials + 1) for c in chosen for m in (a.model or c.get("models", ["opus", "sonnet"]))]
+    rows, started, stopped, lock = [], [], [], threading.Lock()
+    def bound():
+        if why := usage_stop(a.until_limit): return why
+        if a.max_minutes is not None and time.time() - began >= a.max_minutes * 60: return f"--max-minutes {a.max_minutes:g} is up"
+        if a.max_trials is not None and len(started) >= a.max_trials: return f"--max-trials {a.max_trials} is reached"
+    def start(job):
+        with lock:
+            why = bound()
+            (stopped if why else started).append(why or job)
+        return None if why else run_trial(template, out, *job, a.keep)
+    with cf.ThreadPoolExecutor(a.jobs) as pool, open(out / "rows.jsonl", "a") as sink:
+        for done in cf.as_completed([pool.submit(start, job) for job in jobs]):
+            if not (row := done.result()): continue
+            rows.append(row); sink.write(json.dumps(row) + "\n"); sink.flush()
+            bad = [c for c, w in row.get("checks", {}).items() if w is not None]
+            print(f"[{len(rows)}/{len(jobs)}] {row['case']} {row['model']} {row['n']} {row['seconds']}s " + (f"INFRA {row['infra'][:160]}" if "infra" in row else f"{row['calls']} calls, failed: {', '.join(bad) or 'none'}"), flush=True)
+    if rows:
+        (out / "summary.json").write_text(json.dumps(summary([json.loads(l) for l in open(out / "rows.jsonl")]), indent=1))
+        show(a.name)
+    # Last, so it is read: a usage stop also counts when every trial had already started.
+    if whys := list(dict.fromkeys([*stopped, *filter(None, [usage_stop(a.until_limit)])])):
+        print(f"\nstopped: {'; '.join(whys)}. {len(stopped)} of {len(jobs)} trials were not started.")
+        if WINDOWS: print("usage: " + ", ".join(f"{w} {100 * u:.0f}%" for w, u in sorted(WINDOWS.items())))
+
+
 def main():
     top = argparse.ArgumentParser(description=__doc__)
     sub = top.add_subparsers(dest="verb", required=True)
+    b = sub.add_parser("build", help="build ot-mcp, ot and render_prompt and copy them to bin/<name>"); b.add_argument("name", nargs="?", default="current")
     r = sub.add_parser("run", help="run cases")
-    r.add_argument("name", help="results go to results/<name>")
+    r.add_argument("name", help="results go to results/<name>; a name that has results is refused")
+    r.add_argument("--append", action="store_true", help="add trials to a name that has results, numbered on from its last")
+    r.add_argument("--max-minutes", type=float, help="start no trial after this many minutes"); r.add_argument("--max-trials", type=int, help="start at most this many trials in this call")
+    r.add_argument("--until-limit", action="store_true", help="go on after Claude Code's usage warning, until it is refused")
     r.add_argument("--variant", default="worktree", help="`worktree` (the files as they are now) or a git ref")
     r.add_argument("--tools", default=str(HERE / "bin/current"), help="folder with ot-mcp, ot and render_prompt for this variant")
     r.add_argument("--case", action="append"); r.add_argument("--split", default="dev", choices=["dev", "held-out", "all"])
     r.add_argument("--model", action="append"); r.add_argument("-n", "--trials", type=int, default=3); r.add_argument("-j", "--jobs", type=int, default=8)
     r.add_argument("--keep", action="store_true", help="keep the sandboxes in /tmp/otw/r")
-    s = sub.add_parser("show"); s.add_argument("name"); s.add_argument("compare", nargs="?"); s.add_argument("--split", default="all", choices=["dev", "held-out", "all"])
+    s = sub.add_parser("show"); s.add_argument("name"); s.add_argument("compare", nargs="?"); s.add_argument("--case", action="append"); s.add_argument("--split", default="all", choices=["dev", "held-out", "all"])
     f = sub.add_parser("fails", help="every failed check with its evidence"); f.add_argument("name"); f.add_argument("--check")
     sub.add_parser("list")
     g = sub.add_parser("regrade", help="summarise a run again from its rows"); g.add_argument("name")
     a = top.parse_args()
-    if a.verb == "show": return show(a.name, a.compare, a.split)
+    if a.verb == "show": return show(a.name, a.compare, a.split, a.case)
+    if a.verb == "build": return build(a.name)
     if a.verb == "list":
         for c in cases(): print(f"{c['id']:28}{c['kind']:6}{c['split']:10}{c['about']}")
         return
@@ -247,21 +329,7 @@ def main():
             for c, why in row.get("checks", {}).items():
                 if why is not None and a.check in (None, c): print(f"{c:22} {row['case']} {row['model']} {row['n']}: {why}")
         return
-    out = RESULTS / a.name; out.mkdir(parents=True, exist_ok=True)
-    template = make_template(a.name, a.variant, a.tools)
-    # A case names the models that ran it in real life; --model overrides them.
-    jobs = [(c, m, n) for n in range(1, a.trials + 1) for c in cases(a.case, a.split) for m in (a.model or c.get("models", ["opus", "sonnet"]))]
-    rows, lock = [], threading.Lock()
-    with cf.ThreadPoolExecutor(a.jobs) as pool, open(out / "rows.jsonl", "a") as sink:
-        for done in cf.as_completed([pool.submit(run_trial, template, out, *job, a.keep) for job in jobs]):
-            row = done.result()
-            with lock:
-                rows.append(row); sink.write(json.dumps(row) + "\n"); sink.flush()
-            bad = [c for c, w in row.get("checks", {}).items() if w is not None]
-            print(f"[{len(rows)}/{len(jobs)}] {row['case']} {row['model']} {row['n']} {row['seconds']}s " + (f"INFRA {row['infra'][:160]}" if "infra" in row else f"{row['calls']} calls, failed: {', '.join(bad) or 'none'}"), flush=True)
-    rows = [json.loads(l) for l in open(out / "rows.jsonl")]
-    (out / "summary.json").write_text(json.dumps(summary(rows), indent=1))
-    show(a.name)
+    run(a)
 
 
 if __name__ == "__main__":
