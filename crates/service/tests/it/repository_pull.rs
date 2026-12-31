@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ot_api::domain::{
     ChatAccess, CheckoutKind, NewChat, NewChatTurn, NewCheckout, NewProject, NewRepository,
@@ -13,7 +13,15 @@ use ot_api::domain::{
 use ot_api::{OtApiServer as _, PullOutcome, PullResult, RepositoryPullStatus};
 use ot_service::{Config, Service, stop_worker};
 use serde_json::json;
+use tokio::net::TcpListener;
 use tokio::sync::watch;
+
+/// How long a test waits for something that is bound to happen. It only bounds a real failure, so it
+/// is far longer than a loaded machine needs.
+const PATIENCE: Duration = Duration::from_secs(2 * 60);
+
+/// A fetch timeout that cannot fire during a test: longer than nextest lets one run.
+const NEVER: Duration = Duration::from_secs(10 * 60);
 
 fn git(dir: &Path, args: &[&str]) -> anyhow::Result<String> {
     let out = Command::new("git")
@@ -107,15 +115,15 @@ async fn wait_for(
     what: &str,
     wanted: impl Fn(&RepositoryPullStatus) -> bool,
 ) -> anyhow::Result<RepositoryPullStatus> {
-    for _ in 0..600 {
+    let deadline = Instant::now() + PATIENCE;
+    loop {
         let status = service.repository_pull_status(id).await?;
         if wanted(&status) {
             return Ok(status);
         }
+        anyhow::ensure!(Instant::now() < deadline, "{what}: {status:?}");
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    let status = service.repository_pull_status(id).await?;
-    anyhow::bail!("{what}: {status:?}")
 }
 
 /// Press Pull now and wait for its result.
@@ -316,10 +324,10 @@ async fn a_skip_says_why_and_pull_now_follows_the_same_rules() -> anyhow::Result
     Ok(())
 }
 
-/// Point the repository at a remote that accepts the connection and never answers, for as long as
-/// the listener lives.
-fn hang(repo: &Repo) -> anyhow::Result<std::net::TcpListener> {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+/// Point the repository at a remote that takes the connection and never answers, for as long as the
+/// listener, and any connection accepted from it, lives.
+async fn hang(repo: &Repo) -> anyhow::Result<TcpListener> {
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
     let url = format!("http://{}/repo.git", listener.local_addr()?);
     git(&repo.mine, &["remote", "set-url", "origin", &url])?;
     Ok(listener)
@@ -328,9 +336,9 @@ fn hang(repo: &Repo) -> anyhow::Result<std::net::TcpListener> {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_hung_remote_holds_up_nobody() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
-    // Far longer than `wait_for` waits: the others arrive only if they did not wait for it.
+    // The hung fetch never ends, so the others arrive only if they did not wait for it.
     let config = Config {
-        pull_fetch_timeout: Duration::from_secs(60 * 60),
+        pull_fetch_timeout: NEVER,
         ..config(dir.path())
     };
     let service = Service::open(&dir.path().join("otd.db"), config).await?;
@@ -338,24 +346,24 @@ async fn a_hung_remote_holds_up_nobody() -> anyhow::Result<()> {
     let hung = repo(&service, dir.path(), "a-hung").await?;
     let fine = repo(&service, dir.path(), "b-fine").await?;
     let also = repo(&service, dir.path(), "c-fine").await?;
-    let _listener = hang(&hung)?;
+    let listener = hang(&hung).await?;
     let tips = [fine.publish("a")?, also.publish("a")?];
     auto_pull(&service, SettingsScope::Global, true).await?;
     let (stop, shutdown) = watch::channel(false);
     let worker = service.spawn_worker(shutdown).await?;
 
-    wait_for(&service, also.id, "held up", |_| {
-        [&fine, &also]
-            .iter()
-            .zip(&tips)
-            .all(|(repo, tip)| repo.head().is_ok_and(|head| head == *tip))
-    })
-    .await?;
-    wait_for(&service, hung.id, "not being fetched", |status| {
-        status.running && status.last.is_none()
-    })
-    .await?;
+    for (repo, tip) in [&fine, &also].into_iter().zip(&tips) {
+        wait_for(&service, repo.id, "held up", |_| {
+            repo.head().is_ok_and(|head| head == *tip)
+        })
+        .await?;
+    }
+    // Kept open and never answered: the hung fetch has started and cannot end.
+    let _connection = tokio::time::timeout(PATIENCE, listener.accept()).await??;
+    let status = service.repository_pull_status(hung.id).await?;
+    assert_eq!((status.last, status.running), (None, true));
 
+    // Stopping drops the fetch rather than waiting for its timeout.
     stop.send(true)?;
     stop_worker(worker).await?;
     Ok(())
@@ -365,22 +373,23 @@ async fn a_hung_remote_holds_up_nobody() -> anyhow::Result<()> {
 async fn a_hung_remote_is_given_up_on_and_backed_off() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let db = dir.path().join("otd.db");
-    // Long enough that the backoff outlasts the test.
+    // The backoff is twice this, so it outlasts the test.
     let pull_every = Duration::from_secs(60 * 60);
+    // Only the hung repository is pulled under the short timeout.
     let short = Config {
         pull_every,
-        pull_fetch_timeout: Duration::from_secs(4),
+        pull_fetch_timeout: Duration::from_secs(1),
         ..config(dir.path())
     };
     let service = Service::open(&db, short).await?;
     let hung = repo(&service, dir.path(), "a-hung").await?;
-    let _listener = hang(&hung)?;
-    auto_pull(&service, SettingsScope::Global, true).await?;
+    let _listener = hang(&hung).await?;
+    auto_pull(&service, SettingsScope::Repository(hung.id), true).await?;
     let (stop, shutdown) = watch::channel(false);
     let worker = service.spawn_worker(shutdown).await?;
 
     let failed = wait_for(&service, hung.id, "never gave up", |status| {
-        status.last.is_some() && !status.running
+        status.last.is_some()
     })
     .await?;
     let last = failed
@@ -388,21 +397,23 @@ async fn a_hung_remote_is_given_up_on_and_backed_off() -> anyhow::Result<()> {
         .clone()
         .ok_or_else(|| anyhow::anyhow!("no result"))?;
     assert_eq!(last.outcome, PullOutcome::Failed);
-    assert_eq!(last.reason.as_deref(), Some("no answer within 4 seconds"));
+    assert_eq!(last.reason.as_deref(), Some("no answer within 1 seconds"));
     assert!(failed.retry_at.is_some_and(|at| at > last.at));
     stop.send(true)?;
     stop_worker(worker).await?;
     drop(service);
 
-    // The next pass leaves it alone, and pulls the others. A restart, so that their fetches do not
-    // have to beat the short timeout; a hung one tried again would now stay running.
+    // The backoff is in the database, so a pass after a restart leaves the repository alone and
+    // pulls another. Were the hung one tried again, it would now stay running.
     let patient = Config {
         pull_every,
+        pull_fetch_timeout: NEVER,
         ..config(dir.path())
     };
     let service = Service::open(&db, patient).await?;
     let fine = repo(&service, dir.path(), "b-fine").await?;
     let tip = fine.publish("a")?;
+    auto_pull(&service, SettingsScope::Repository(fine.id), true).await?;
     let (stop, shutdown) = watch::channel(false);
     let worker = service.spawn_worker(shutdown).await?;
     wait_for(&service, fine.id, "not pulled", |_| {
@@ -410,7 +421,7 @@ async fn a_hung_remote_is_given_up_on_and_backed_off() -> anyhow::Result<()> {
     })
     .await?;
     let after = service.repository_pull_status(hung.id).await?;
-    assert_eq!((after.last, after.running), (failed.last, false));
+    assert_eq!((after.last, after.running), (Some(last), false));
 
     stop.send(true)?;
     stop_worker(worker).await?;
