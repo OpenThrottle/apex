@@ -83,6 +83,7 @@ pub use details::{PullRequestView, RowDetail, RowDetailOptionView, RowDetails, R
 pub use range::{ChatRangeInput, ChatRangeView, RowQuickActionView};
 
 use crate::app::Intent;
+use crate::automations::relative_time;
 use crate::badge::ProjectBadge;
 use crate::catalog::Catalog;
 use crate::chat_ref::{self, ChatRefView, CopyActionView};
@@ -94,7 +95,6 @@ use crate::offline_queue::{QueueChange, QueuedAction, RestAction, RestOutcome};
 use crate::project_picker::{ProjectChoice, project_choices};
 use crate::route_toolbar::UnderlineTabView;
 use crate::run_question::{OpenRunQuestion, needs_you_label};
-use crate::scheduled::relative_time;
 use crate::search::DEBOUNCE as FILTER_DEBOUNCE;
 use crate::snooze::{self, SnoozeDialogView, SnoozePreset, SnoozePresetView, is_snoozed};
 use crate::stepper::StepDirection;
@@ -981,20 +981,20 @@ pub struct ChatRowView {
     pub inline_action: Option<ChatInlineActionView>,
     /// A turn finished since the chat was last read, or it was marked unread.
     pub unread: bool,
-    /// A schedule made this chat (D3): draw a small "Scheduled" marker.
-    pub scheduled: bool,
-    /// The schedule that made it; open it with `Intent::OpenSchedule`.
-    pub schedule_id: Option<String>,
-    /// The schedule's name, for the marker's hover text and secondary line. `None` until the
-    /// schedules list has loaded: say just "Scheduled".
-    pub schedule_name: Option<String>,
+    /// An automation made this chat (D3): draw a small "Automation" marker.
+    pub from_automation: bool,
+    /// The automation that made it; open it with `Intent::OpenAutomation`.
+    pub automation_id: Option<String>,
+    /// The automation's name, for the marker's hover text and secondary line. `None` until the
+    /// automations list has loaded: say just "Automation".
+    pub automation_name: Option<String>,
     /// The agent whose session files this chat was imported from (plan 01a29eb2): its driver id.
     /// [`details::apply`] turns it into [`Self::imported_label`].
     pub imported_driver: Option<String>,
     /// "Imported from Claude Code", named from the driver list; `None` for a chat made in apex.
     pub imported_label: Option<String>,
     /// The plan whose chat this is (plan 43854e09): draw its title as a marker, the way a
-    /// scheduled chat is marked. Open the plan with `Intent::OpenPlan`.
+    /// automation chat is marked. Open the plan with `Intent::OpenPlan`.
     pub plan_id: Option<String>,
     /// The plan's title, for the marker. `None` until the app knows the plan: draw no marker yet.
     pub plan_title: Option<String>,
@@ -1774,9 +1774,9 @@ pub(crate) fn read_only_row(item: &ChatListItem, now: i64, zone: &TimeZone) -> C
         running: item.running,
         updated_at_ms: item.chat.updated_at.0,
         unread: item.chat.unread,
-        scheduled: item.chat.schedule_id.is_some(),
-        schedule_id: item.chat.schedule_id.map(|id| id.to_string()),
-        schedule_name: None,
+        from_automation: item.chat.automation_id.is_some(),
+        automation_id: item.chat.automation_id.map(|id| id.to_string()),
+        automation_name: None,
         imported_driver: item.chat.imported.as_ref().map(|i| i.driver.clone()),
         imported_label: None,
         plan_id: item.chat.plan_id.map(|id| id.to_string()),
@@ -4418,9 +4418,9 @@ impl ChatListScreen {
                             details: RowDetailsView::default(),
                             inline_action: None,
                             unread: false,
-                            scheduled: false,
-                            schedule_id: None,
-                            schedule_name: None,
+                            from_automation: false,
+                            automation_id: None,
+                            automation_name: None,
                             imported_driver: None,
                             imported_label: None,
                             plan_id: None,
@@ -4933,7 +4933,7 @@ pub(crate) mod tests {
             access: ChatAccess::Supervised,
             targets: Vec::new(),
             resume_session_id: None,
-            schedule_id: None,
+            automation_id: None,
             deleted_at: None,
             archived_at: None,
             settled_at: None,
@@ -6148,7 +6148,7 @@ pub(crate) mod tests {
             None,
         );
         let mut thread = item("from a script", NOW, false, true);
-        thread.chat.command_run_id = Some(ot_client::domain::ScheduleRunId::new_v7());
+        thread.chat.command_run_id = Some(ot_client::domain::AutomationRunId::new_v7());
         let mut change = |item: &ChatListItem| {
             let effects = screen.update(Event::Changed {
                 generation: screen.sub_generation,

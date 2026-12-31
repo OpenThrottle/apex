@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE automation_webhooks SET sender_update_needed = ?2 WHERE automation_id = ?1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "a6a5d80428f65323d5788e6dae52afc0afecc90d843c2e64d77d8ef79d0ba8d5"
+}

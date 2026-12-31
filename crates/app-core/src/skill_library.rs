@@ -915,7 +915,7 @@ impl SkillLibraryScreen {
             .map_or_else(
                 || "not scanned yet".to_owned(),
                 |at| {
-                    let ago = crate::scheduled::relative_time(now, at.0.min(now - 1));
+                    let ago = crate::automations::relative_time(now, at.0.min(now - 1));
                     format!("scanned {ago}")
                 },
             );

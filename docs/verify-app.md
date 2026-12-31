@@ -20,7 +20,7 @@ Some of the scenarios (`cargo xtask verify-app list` prints all of them):
   (`permissionrow:3`), the rule saved (`permissionkey:5`), the agent's second request answered by
   it, and the rule listed with Revoke in Settings › Permissions.
 - `unanswered-request`: a scripted thread's permission request (`{unansweredchat}`) and another's question
-  (`{unansweredquestion}`), closed in the sandbox's database as a scheduled run's are when nobody answers: the line each leaves.
+  (`{unansweredquestion}`), closed in the sandbox's database as an automation run's are when nobody answers: the line each leaves.
 - `branch-naming`: Settings › Worktrees' branch naming: the examples under each mode (`branchnaming:<generated|semantic|custom|staticPrefix>`),
   a prefix (`branchprefix:<text>`) and the custom instructions (`branchinstructions:<text>`), then a thread started in a
   new worktree (`worktreemenu`, `targetpick:1`) whose details show the `fix/` branch the scripted text model named.
@@ -160,7 +160,7 @@ Some of the scenarios (`cargo xtask verify-app list` prints all of them):
   on the Projects list's nth row) in the Plans project filter (`projectfilter`, `poparrow:<n>` and
   `poppick:<n>` in it), then first under Pinned in the Projects list, ⌘K, the Threads filter and
   its Project sections; the fixture project's More actions (`moremenu`, `moreitem:<n>`) with Archive,
-  the dialog counting the schedule that keeps running (`archiveproject`), the lists without it, its
+  the dialog counting the automation that keeps running (`archiveproject`), the lists without it, its
   thread still open, the Archived tab (`projectstab:4`) and Unarchive (`unarchiveproject`).
 - `setting-layers`: the inheritance inspector of a scoped setting's layers button (`layers:<key>`, as
   `layers:sourceControl.draft` or `layers:worktrees.deleteMerged`): draft pull requests set at All
@@ -186,7 +186,7 @@ Some of the scenarios (`cargo xtask verify-app list` prints all of them):
   (`shot:updates`), Nightly picked (`updatetrack:nightly`, which writes `updates.track` and re-checks), then Check now
   (`checkupdates`). The sandbox's otd is an unstamped dev build, so its feed is never reached: the card shows the
   failure a check gets, not a release.
-- `updates-waiting`: the same page while an update waits for the commands of schedules that are running: the card names
+- `updates-waiting`: the same page while an update waits for the commands of automations that are running: the card names
   them and offers Install now anyway. It shows the app's demo data (`OT_DEMO_UPDATE=waiting`), as installing needs a
   signed release.
 - `welcome`: the Welcome page on a data folder that has not dealt with it: the agents, projects with past sessions, the command-line tools linked into the sandbox (`welcomeinstall`; `OT_APP_CLI_DIR` keeps the real PATH and agent configs untouched), the pairing code (`welcomepair`), then Finish (`welcomenext`, `welcomeclose` skips). The daemon sees only a stub `cline` and no sign-ins, so the agents step shows installed and missing ones.
@@ -440,7 +440,7 @@ Some of the scenarios (`cargo xtask verify-app list` prints all of them):
   has the same list.
 - `agent-models`: Settings › Models › Agent models: a built-in renamed, models added and a flag-like
   id refused; the added ones picked in the model picker, a thread (sent), a plan's run settings and a
-  new schedule; then one removed with its thread still on its id, and the rename reset.
+  new automation; then one removed with its thread still on its id, and the rename reset.
 - `composer-suggest`: Settings › Composer's Suggest the next message, off and then on
   (`suggestions`), a scripted turn and the grey suggestion in the empty composer, Tab putting it in
   the draft (`tabkey`) and Esc dropping the next one (`esckey`). Background text is set to the
@@ -597,35 +597,38 @@ Some of the scenarios (`cargo xtask verify-app list` prints all of them):
   (`focuspane`) and part of its reply selected (`selectreply:2`) and added on its own, the sent
   message, then the parent archived from the Threads list and Add to chat disabled in the side
   chat's More actions menu (`moremenu`) and under its reply.
-- `schedule-when-busy`: the schedule editor (`newschedule:new`): no "When the chat is busy" row for a
+- `automations`: the Automations list, an automation's page and its editor (`tab:automations`, `sched`, `schedit`), ⌘K
+  finding Automations by its old name (`palettetype:schedule`) and opening it, then Settings › Automations opened by the
+  page's old id (`settingspage:scheduled-runs`).
+- `automation-when-busy`: the automation editor (`newautomation:new`): no "When the chat is busy" row for a
   new thread each run, then Continue one thread (`scheddest:chat`) shows it at Queue, and Steer
   picked (`schedbusy:steer`). Continue one thread also shows the "Compact between runs" switch, on.
-- `schedule-command`: the editor's Run a command ([command-schedules.md](command-schedules.md); `schedaction:<prompt|command>`, `schedcommand:<line>`): its folder,
+- `automation-command`: the editor's Run a command ([command-automations.md](command-automations.md); `schedaction:<prompt|command>`, `schedcommand:<line>`): its folder,
   timeout, When already running (`schedoverlap:<skip|queue|parallel>`), where Run several at once is off on an
   existing checkout and says why, then on in a new worktree (`schedwhere:<worktree|checkout id>`), If interrupted and
   Agents it starts may use; then the prompt again, as it was typed, and the command on a webhook.
-- `schedule-command-approval`: a command schedule an agent made (`{agentschedule}` makes it through `ot-mcp`): its page
+- `automation-command-approval`: a command automation an agent made (`{agentautomation}` makes it through `ot-mcp`): its page
   with the whole command, the folder, the trigger and what approving does not cover, its Command tab
   (`schedtab:prompt`), then approved (`schedapprove:now`).
-- `schedule-command-phone`: the same schedule in a paired client at 390 × 844: read-only, saying where it is edited,
-  and a new schedule that offers only a prompt.
-- `schedule-run`: one command run (`{commandrun}` writes `nightly.sh` in the fixture and schedules it with
+- `automation-command-phone`: the same automation in a paired client at 390 × 844: read-only, saying where it is edited,
+  and a new automation that offers only a prompt.
+- `automation-run`: one command run (`{commandrun}` writes `nightly.sh` in the fixture and has an automation run it, made with
   `ot verify-command`), run by hand (`cmdrun:now`) and opened (`cmdrun:open`): the log at two moments
   while it grows, a step's output (`cmdrun:step=<name>`), its question in the run and in Needs you,
   answered with a real number key (`numberkey:<k>`) and gone, the failed run with Resume and Start over,
   the resume that a changed step stops (only Start over, naming the step), and a new run cancelled.
-- `schedule-refused`: a schedule (`{refusedrun}` writes its runs into the sandbox's database) whose newest run was
+- `automation-refused`: an automation (`{refusedrun}` writes its runs into the sandbox's database) whose newest run was
   refused four commands nobody allowed in time: the warning naming three and counting the rest, and an older run
   that timed out waiting for permission.
-- `schedule-run-phone`: the same run in a paired client at 390 × 844: its page, its question there and in
+- `automation-run-phone`: the same run in a paired client at 390 × 844: its page, its question there and in
   the Needs you sheet (`cmdrun:sheet`), answered with a note, then the failed run.
-- `schedule-webhook`: the schedule editor's On webhook kind (`schedkind:webhook`) with a name and a prompt
+- `automation-webhook`: the automation editor's On webhook kind (`schedkind:webhook`) with a name and a prompt
   template (`schedname:`, `schedprompt:`), the GitHub preset (`schedwebhook:github`;
   `condition`, `rotate-token`, `rotate-secret`, `confirm`, `cancel` and `done` are the other
   actions), saved (`schedsave:now`): the URL and secret reveal; Done opening the detail, whose Deliveries tab
   (`schedtab:deliveries`) is empty because the sandbox's relay address answers nothing; then Settings ›
-  Scheduled runs with its Webhooks relay section.
-- `webhook-deliveries`: a webhook schedule seeded with `ot verify-seed --webhook` (fired once, so it
+  Automations with its Webhooks relay section.
+- `webhook-deliveries`: a webhook automation seeded with `ot verify-seed --webhook` (fired once, so it
   has a run) and six deliveries written straight into the sandbox's database, since there is no
   relay: one accepted and linked to the run, and refusals for a bad signature, the filter, a
   duplicate, the rate cap and size. The Deliveries tab (`schedtab:deliveries`) with each picked
@@ -649,7 +652,7 @@ the seeded task on its Changes tab (`open_task`) or the seeded plan (`open_plan`
 (`remote`), whether it runs from the `dev-app` bundle instead of the bare binary, for what needs a
 bundle id (`bundled`), and a comma-separated `OT_APP_SCRIPT`. The steps are
 parsed by `ot_app_core::script`; besides the existing ones there are `comment:<file>:<line>:<text>` (no
-commas in the text), `sendreview`, `modelagent:<driver>`, `modeladd:<id>=<name>`, `modelrename:<id>=<name>` and `modelreset:<id>` (Settings › Models › Agent models), `choosemodel:<id>`, `planagent:<driver>`, `planmodel:<id>`, `newschedule:new`, `schedagent:<driver>` and `schedmodel:<id>` (pick in the composer, the plan's run settings and the schedule editor), `reviewwait:<awaiting|requested|addressed>`, `approve`,
+commas in the text), `sendreview`, `modelagent:<driver>`, `modeladd:<id>=<name>`, `modelrename:<id>=<name>` and `modelreset:<id>` (Settings › Models › Agent models), `choosemodel:<id>`, `planagent:<driver>`, `planmodel:<id>`, `newautomation:new`, `schedagent:<driver>` and `schedmodel:<id>` (pick in the composer, the plan's run settings and the automation editor), `reviewwait:<awaiting|requested|addressed>`, `approve`,
 `activityline:<n>` and `stepdiff:<n>` (open or close the nth activity line; press the nth Open diff button), `modelpicker`, `activitystep:<n>` (open or close the nth step row of an open activity line), `linkmenu:<n>`, `linkmenukey:<n>`, `selectmenu:<n>` and `selectmenukey:<n>` (the text menu on the nth transcript link or sent message), `selectpage` (select the transcript or the page's main column), `pick:<n>` and `pickrange:<n>` (tick the threads list's nth row; a range is a shift-click), `dropfiles:<n>` (sample files dropped on the nth row), `pinrow:<n>`, `unpinrow:<n>` and `placerow:<n>:<m>` (pin or unpin the nth row; drop the nth on the mth), `grouping:<yourGroups|status|project>` and `projecttoggle:<n>` (the list's grouping; collapse the nth project), `newgroup:<name>`, `rowgroup:<n>:<g>`, `pingroup:<g>`, `groupmenu:<g>`, `groupmenuitem:<n>` and `grouparchiveconfirm` (thread groups: make one, put the nth row in the gth, pin it, open its menu, pick its item, answer Archive all),
 `snoozemenu`, `snoozepick:<n>` and `snoozedsection` (open the snooze presets of the row whose menu is open, pick the nth one shown, and open or close the Snoozed section), `settledsection` (the same for Settled), `daemon:stop` and `daemon:start` (take the sandbox's daemon away and bring it back on the same data, once each in a script; `connwait:<offline|online>` waits until the app has seen it),
 `rangedrag:<from>-<to>`, `rangeover:<n>`, `rangeout`, `rangedrop` and `rangeescape` (press a

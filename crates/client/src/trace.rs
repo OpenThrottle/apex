@@ -298,6 +298,16 @@ mod tests {
     }
 
     #[test]
+    fn a_call_the_daemon_does_not_know_says_what_to_update() {
+        use jsonrpsee::types::ErrorObjectOwned;
+        let unknown = ErrorObjectOwned::owned(-32601, "Method not found", None::<()>);
+        let said = crate::refusal_text(&unknown);
+        assert!(said.contains("needs an update"), "{said}");
+        let other = ErrorObjectOwned::owned(-32004, "automation not found", None::<()>);
+        assert_eq!(crate::refusal_text(&other), "automation not found");
+    }
+
+    #[test]
     fn the_best_attempt_is_the_one_that_got_furthest() {
         let mut refused = Attempt::new("10.0.0.1:7420");
         refused.passed(Stage::Resolve, Duration::ZERO);

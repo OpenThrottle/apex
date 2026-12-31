@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT id AS \"id!\" FROM automation_runs\n               WHERE automation_id = ?1 AND id <> ?2 AND finished_at >= ?3\n                 AND status IN ('COMPLETED', 'FAILED', 'INTERRUPTED', 'USAGE_LIMITED')\n               ORDER BY finished_at DESC, id DESC\n               LIMIT ?4",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "automation_runs",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "885edfec57ba6dd7ba21354dabca2a7970f6cf68c111d974f2d8913bb8dc8da7"
+}

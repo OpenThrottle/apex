@@ -49,7 +49,7 @@ pub(crate) struct Seeded {
     pub(crate) plan: String,
     pub(crate) task: String,
     pub(crate) repository: String,
-    /// The accepted delivery's prompt, when the webhook schedule was seeded.
+    /// The accepted delivery's prompt, when the webhook automation was seeded.
     pub(crate) webhook_prompt: Option<String>,
 }
 
@@ -336,7 +336,7 @@ pub(crate) fn start(binaries: &Binaries, fresh: bool, extra: &[&str]) -> anyhow:
     }
     fs::create_dir_all(dir.join("data")).context("creating the sandbox")?;
     let repo = fixture_repo(&dir.join("fixture"))?;
-    // A webhook schedule would register at the hosted relay: point the sandbox at nothing.
+    // A webhook automation would register at the hosted relay: point the sandbox at nothing.
     fs::write(
         dir.join("data/webhook-relay.json"),
         r#"{"url":"http://127.0.0.1:9"}"#,
@@ -779,10 +779,10 @@ fn seed(
     })
 }
 
-/// The webhook schedule `ot verify-seed --webhook` makes.
-const WEBHOOK_SCHEDULE: &str = "01a2b000-0000-7000-8000-000000000006";
+/// The webhook automation `ot verify-seed --webhook` makes.
+const WEBHOOK_AUTOMATION: &str = "01a2b000-0000-7000-8000-000000000006";
 
-/// Write the webhook schedule's deliveries into the sandbox's database: the sandbox reaches no relay,
+/// Write the webhook automation's deliveries into the sandbox's database: the sandbox reaches no relay,
 /// and only a pulled delivery is recorded. One accepted, linked to the seeded run, and five refused,
 /// with the reasons the intake gives and headers as it redacts them.
 fn webhook_deliveries(data: &Path, prompt: &str) -> anyhow::Result<()> {
@@ -856,14 +856,14 @@ fn webhook_deliveries(data: &Path, prompt: &str) -> anyhow::Result<()> {
         let at = now - ago * 60_000;
         let accepted = outcome == "accepted";
         let run = if accepted {
-            format!("(SELECT id FROM schedule_runs WHERE schedule_id = '{WEBHOOK_SCHEDULE}')")
+            format!("(SELECT id FROM automation_runs WHERE automation_id = '{WEBHOOK_AUTOMATION}')")
         } else {
             "NULL".to_owned()
         };
         sql.push_str(&format!(
-            "INSERT INTO webhook_deliveries (id, schedule_id, relay_delivery_id, received_at, \
+            "INSERT INTO webhook_deliveries (id, automation_id, relay_delivery_id, received_at, \
              outcome, reason, headers, body, rendered_prompt, run_id, created_at) VALUES \
-             ('01a2b000-0000-7000-8000-0000000002{n:02}', '{WEBHOOK_SCHEDULE}', 'verify:{n}', {at}, \
+             ('01a2b000-0000-7000-8000-0000000002{n:02}', '{WEBHOOK_AUTOMATION}', 'verify:{n}', {at}, \
              '{outcome}', {reason}, {headers}, CAST({body} AS BLOB), {prompt}, {run}, {at});\n",
             reason = reason.map_or("NULL".to_owned(), quote),
             headers = quote(&headers),

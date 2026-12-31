@@ -169,16 +169,16 @@ id_type!(
     AgentAccountId
 );
 id_type!(
-    /// A schedule's id.
-    ScheduleId
+    /// An automation's id.
+    AutomationId
 );
 id_type!(
     /// An MCP server instance's id: a row of `mcp_instances` (OT plan c95247a4).
     McpInstanceId
 );
 id_type!(
-    /// A schedule run's id: a row of `schedule_runs`.
-    ScheduleRunId
+    /// An automation run's id: a row of `automation_runs`.
+    AutomationRunId
 );
 id_type!(
     /// A webhook delivery's id: a row of `webhook_deliveries` (plan 01a2a1b8).

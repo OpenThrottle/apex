@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE automation_runs SET compact_checked = 1 WHERE id = ?1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "cc6bcc17091acf9c9c8071cf55a35ad6dc95f183fbf45a4b1edc4e69103da2fd"
+}

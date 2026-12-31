@@ -9,7 +9,7 @@
 use std::time::Duration;
 
 use ot_agents::process::STOP_GRACE;
-use ot_api::domain::{CommandStepFailure, ScheduleRunId};
+use ot_api::domain::{AutomationRunId, CommandStepFailure};
 use ot_api::{Base64Bytes, CommandStepCall, CommandStepEnd, CommandStepStart};
 use ot_store::StoreError;
 
@@ -91,7 +91,7 @@ impl Service {
 
     /// Wait until a stopped run's processes are gone, so that an answer never lets its script take
     /// another line first.
-    pub(crate) async fn stopped(&self, run_id: ScheduleRunId) {
+    pub(crate) async fn stopped(&self, run_id: AutomationRunId) {
         let _ = tokio::time::timeout(STOP_GRACE + DRAIN_LIMIT, async {
             while self.commands.is_live(run_id) {
                 tokio::time::sleep(Duration::from_millis(20)).await;

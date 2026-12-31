@@ -1,5 +1,5 @@
 //! A 5-field cron expression read into the sets of values it allows (plan 9be2c046, the `cron`
-//! schedule kind). Pure data: finding the next fire is `ot-schedule`'s, describing is
+//! schedule kind). Pure data: finding the next fire is `ot-automation`'s, describing is
 //! [`describe`](crate::describe)'s.
 //!
 //! Fields are `minute hour day-of-month month day-of-week`. Each is a comma list of `*`, a value,

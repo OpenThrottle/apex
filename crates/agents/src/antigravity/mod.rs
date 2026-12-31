@@ -36,7 +36,7 @@
 //! A run that asks the app ([`acp::asks_the_app`]: supervised or auto-accept edits, with
 //! [`RunRequest::permission_prompts`]) runs `agy acp --add-dir <dir>…` instead ([`crate::acp`]),
 //! so each shell command, edit or MCP call reaches the app as a permission request, and the app
-//! answers one its schedule or thread allows. Its mode is set over ACP (`default`, or
+//! answers one its automation or thread allows. Its mode is set over ACP (`default`, or
 //! `accept-edits`) and its model as agy's ACP id, which names the effort
 //! (`gemini-4-hydrogen-medium`). A full-access run, and one that cannot ask, keep `agy -p`.
 //! Measured on 1.6.1 (plan 01a2804e): `session/request_permission` came for `touch` and agy
@@ -280,7 +280,7 @@ impl AgentDriver for AntigravityDriver {
             permission_prompts: true,
             steer: true,
             native_compact: false,
-            // The app answers a request its schedule allows (over ACP); live-tested on 1.6.0 and
+            // The app answers a request its automation allows (over ACP); live-tested on 1.6.0 and
             // 1.6.1 (plan 01a2804e): see the module docs.
             allowed_commands: true,
             hide_skills: false,

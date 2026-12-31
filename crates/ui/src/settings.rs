@@ -9,14 +9,15 @@ use ot_app_core::chat_files::{FileSpanView, highlighted};
 use ot_app_core::theme_editor::ThemeDraft;
 use ot_app_core::{
     AgentModelsInput, AgentModelsSettingsView, AgentRowView, AnnouncementLevel,
-    AppearancePreviewView, AppearanceScheme, BrowserChoiceRowView, BrowserInput, BrowserPagesView,
-    BrowserProfileRowView, BrowserProfilesView, BrowserSettingsView, BrowserSitesView,
-    DictationModelStatus, DictationSettingsView, ExtraPathView, FontChoice, FontRowView, Intent,
-    LocalModelsInput, LocalModelsSettingsView, LoopsInput, LoopsView, NotificationsView,
-    PermissionsView, PreviewLanguage, ScheduledWorktreeInput, ScheduledWorktreesView, SettingsPage,
-    SettingsView, TerminalFont, TerminalPagesRowView, TerminalSettingsInput, TerminalSettingsView,
-    TerminalShellRowView, TextGenChoiceView, TextGenInput, TextGenSettingsView, Tone, WakeView,
-    WorktreeCommandsView, WorktreeField, WorktreeGroup, WorktreeInput, WorktreeSettingsView,
+    AppearancePreviewView, AppearanceScheme, AutomationWorktreeInput, AutomationWorktreesView,
+    BrowserChoiceRowView, BrowserInput, BrowserPagesView, BrowserProfileRowView,
+    BrowserProfilesView, BrowserSettingsView, BrowserSitesView, DictationModelStatus,
+    DictationSettingsView, ExtraPathView, FontChoice, FontRowView, Intent, LocalModelsInput,
+    LocalModelsSettingsView, LoopsInput, LoopsView, NotificationsView, PermissionsView,
+    PreviewLanguage, SettingsPage, SettingsView, TerminalFont, TerminalPagesRowView,
+    TerminalSettingsInput, TerminalSettingsView, TerminalShellRowView, TextGenChoiceView,
+    TextGenInput, TextGenSettingsView, Tone, WakeView, WorktreeCommandsView, WorktreeField,
+    WorktreeGroup, WorktreeInput, WorktreeSettingsView,
 };
 
 use crate::agent_clients::AgentClientsPage;
@@ -52,8 +53,8 @@ fn worktrees(input: WorktreeInput) {
     send(Intent::Worktrees { input });
 }
 
-fn scheduled(input: ScheduledWorktreeInput) {
-    send(Intent::ScheduledWorktrees { input });
+fn automation_worktrees(input: AutomationWorktreeInput) {
+    send(Intent::AutomationWorktrees { input });
 }
 
 fn textgen(input: TextGenInput) {
@@ -150,7 +151,7 @@ fn SettingsPageBody(view: SettingsView, loops: LoopsView) -> Element {
                 },
                 SettingsPage::Devices => rsx! { crate::devices_settings::DevicesSettingsPage { view: view.host_devices } },
                 SettingsPage::Worktrees => rsx! { WorktreesSection { view: view.worktrees } },
-                SettingsPage::ScheduledRuns => rsx! {
+                SettingsPage::Automations => rsx! {
                     if let Some(wake) = view.wake.clone() {
                         WakeSection { view: wake }
                     }
@@ -160,7 +161,7 @@ fn SettingsPageBody(view: SettingsView, loops: LoopsView) -> Element {
                     if let Some(notifications) = view.notifications.clone() {
                         NotificationsSection { view: notifications }
                     }
-                    ScheduledWorktreesSection { view: view.scheduled_worktrees }
+                    AutomationWorktreesSection { view: view.automation_worktrees }
                 },
                 SettingsPage::SourceControl => rsx! { SourceControlSection { view: view.source_control } },
                 SettingsPage::Issues => rsx! { crate::issue_settings::IssueSettingsSection { view: view.issues } },
@@ -400,7 +401,7 @@ fn WakeSection(view: WakeView) -> Element {
                     enabled: view.can_change,
                     reason: view.change_disabled_reason.clone(),
                     kind: if enabled { RowButtonKind::Danger } else { RowButtonKind::Primary },
-                    onclick: move |()| send(Intent::SetWakeForSchedules { enabled: !enabled }),
+                    onclick: move |()| send(Intent::SetWakeForAutomations { enabled: !enabled }),
                 }
             }
             if let Some(error) = &view.error {
@@ -785,7 +786,7 @@ fn PermissionsSection(view: PermissionsView) -> Element {
     }
 }
 
-/// "Notify about scheduled runs": this device's switch and whether successes count too. app-core
+/// "Notify about automation runs": this device's switch and whether successes count too. app-core
 /// decides when and what; this app has no system delivery yet, so its view says they are logged.
 #[component]
 fn NotificationsSection(view: NotificationsView) -> Element {
@@ -799,7 +800,7 @@ fn NotificationsSection(view: NotificationsView) -> Element {
                     tone: if enabled { Tone::Success } else { Tone::Neutral },
                 }
                 span { class: "muted",
-                    if every_run { "Every scheduled run" } else { "Failures only" }
+                    if every_run { "Every automation run" } else { "Failures only" }
                 }
             }
             p { class: "para", "{view.explanation}" }
@@ -2151,10 +2152,10 @@ fn WorktreeCommands(view: WorktreeCommandsView) -> Element {
     }
 }
 
-/// The worktrees scheduled runs left, by schedule: size, run, state, and removing them. Removing
+/// The worktrees automation runs left, by automation: size, run, state, and removing them. Removing
 /// one with uncommitted or unpushed work asks in its row first.
 #[component]
-fn ScheduledWorktreesSection(view: ScheduledWorktreesView) -> Element {
+fn AutomationWorktreesSection(view: AutomationWorktreesView) -> Element {
     rsx! {
         h3 { class: "ws-heading", "{view.title}" }
         div { class: "ws-page",
@@ -2171,21 +2172,21 @@ fn ScheduledWorktreesSection(view: ScheduledWorktreesView) -> Element {
                     enabled: !view.loading,
                     reason: view.disabled_reason.clone(),
                     primary: false,
-                    onclick: |()| scheduled(ScheduledWorktreeInput::Refresh),
+                    onclick: |()| automation_worktrees(AutomationWorktreeInput::Refresh),
                 }
                 ActionButton {
                     label: view.remove_clean_label.clone(),
                     enabled: view.can_remove_clean,
                     reason: view.disabled_reason.clone(),
                     primary: false,
-                    onclick: |()| scheduled(ScheduledWorktreeInput::RemoveClean),
+                    onclick: |()| automation_worktrees(AutomationWorktreeInput::RemoveClean),
                 }
                 ActionButton {
                     label: view.prune_label.clone(),
                     enabled: view.can_prune,
                     reason: view.disabled_reason.clone(),
                     primary: false,
-                    onclick: |()| scheduled(ScheduledWorktreeInput::PruneBranches),
+                    onclick: |()| automation_worktrees(AutomationWorktreeInput::PruneBranches),
                 }
             }
             if view.busy {
@@ -2198,12 +2199,12 @@ fn ScheduledWorktreesSection(view: ScheduledWorktreesView) -> Element {
                 div { class: "subtitle", "{message}" }
             }
             for group in view.groups.iter() {
-                section { key: "{group.schedule_id}", class: "ws-section",
+                section { key: "{group.automation_id}", class: "ws-section",
                     h4 { class: "ws-subheading", "{group.title}" }
                     div { class: "subtitle", "{group.subtitle}" }
                     div { class: "ws-card",
                         for row in group.rows.iter() {
-                            ScheduledWorktreeRow { key: "{row.checkout_id}", row: row.clone() }
+                            AutomationWorktreeRow { key: "{row.checkout_id}", row: row.clone() }
                         }
                     }
                 }
@@ -2213,7 +2214,7 @@ fn ScheduledWorktreesSection(view: ScheduledWorktreesView) -> Element {
 }
 
 #[component]
-fn ScheduledWorktreeRow(row: ot_app_core::ScheduledWorktreeRowView) -> Element {
+fn AutomationWorktreeRow(row: ot_app_core::AutomationWorktreeRowView) -> Element {
     let remove_id = row.checkout_id.clone();
     let confirm_id = row.checkout_id.clone();
     rsx! {
@@ -2235,7 +2236,7 @@ fn ScheduledWorktreeRow(row: ot_app_core::ScheduledWorktreeRowView) -> Element {
                         class: "btn danger",
                         "data-slot": "button",
                         onclick: move |_| {
-                            scheduled(ScheduledWorktreeInput::Confirm {
+                            automation_worktrees(AutomationWorktreeInput::Confirm {
                                 checkout_id: confirm_id.clone(),
                             });
                         },
@@ -2244,7 +2245,7 @@ fn ScheduledWorktreeRow(row: ot_app_core::ScheduledWorktreeRowView) -> Element {
                     button {
                         class: "btn",
                         "data-slot": "button",
-                        onclick: |_| scheduled(ScheduledWorktreeInput::CancelConfirm),
+                        onclick: |_| automation_worktrees(AutomationWorktreeInput::CancelConfirm),
                         "Cancel"
                     }
                 } else {
@@ -2254,7 +2255,7 @@ fn ScheduledWorktreeRow(row: ot_app_core::ScheduledWorktreeRowView) -> Element {
                         disabled: !row.can_remove,
                         "data-tip": row.remove_disabled_reason.clone().unwrap_or_default(),
                         onclick: move |_| {
-                            scheduled(ScheduledWorktreeInput::Remove {
+                            automation_worktrees(AutomationWorktreeInput::Remove {
                                 checkout_id: remove_id.clone(),
                             });
                         },

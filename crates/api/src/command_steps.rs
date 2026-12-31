@@ -1,7 +1,7 @@
-//! Wire types of the `commandRuns.*` methods: the steps of a schedule's command run, as `ot step`
+//! Wire types of the `commandRuns.*` methods: the steps of an automation's command run, as `ot step`
 //! starts and ends them (plan 735b50a9).
 
-use ot_domain::ScheduleRunId;
+use ot_domain::AutomationRunId;
 use serde::{Deserialize, Serialize};
 
 use crate::Base64Bytes;
@@ -10,7 +10,7 @@ use crate::Base64Bytes;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CommandStepCall {
-    pub run_id: ScheduleRunId,
+    pub run_id: AutomationRunId,
     /// Unique in the run.
     pub name: String,
     /// The program and its arguments as one shell-quoted line: a finished step's is compared with

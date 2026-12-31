@@ -77,9 +77,9 @@ pub enum Event {
     CancelDelete,
     /// Pin the project (`true`) or unpin it.
     PinTapped(bool),
-    /// Ask before archiving. `schedules`: how many enabled ones keep running, when known.
+    /// Ask before archiving. `automations`: how many enabled ones keep running, when known.
     AskArchive {
-        schedules: Option<u32>,
+        automations: Option<u32>,
     },
     CancelArchive,
     ArchiveTapped,
@@ -129,8 +129,8 @@ pub struct RepositoryChoiceView {
     pub id: String,
     pub name: String,
     pub remote_url: Option<String>,
-    /// Every checkout of it is gone from disk (only the schedule editor can show one, as the
-    /// schedule's current selection).
+    /// Every checkout of it is gone from disk (only the automation editor can show one, as the
+    /// automation's current selection).
     pub missing: bool,
 }
 
@@ -266,24 +266,24 @@ pub struct ProjectDeleteConfirmView {
 pub struct ProjectArchiveConfirmView {
     pub title: String,
     pub message: String,
-    /// "2 enabled schedules keep running."
-    pub schedules: String,
+    /// "2 enabled automations keep running."
+    pub automations: String,
     pub confirm_label: String,
 }
 
 impl ProjectArchiveConfirmView {
-    fn new(schedules: Option<u32>) -> Self {
+    fn new(automations: Option<u32>) -> Self {
         Self {
             title: "Archive this project?".to_owned(),
             message: "It leaves the project lists, pickers, filters and \u{2318}K. Its threads, \
                       plans, settings, context and repositories stay, and its settings still \
                       apply to its repositories. The Archived tab brings it back."
                 .to_owned(),
-            schedules: match schedules {
-                None => "Its enabled schedules keep running.".to_owned(),
-                Some(0) => "It has no enabled schedule.".to_owned(),
-                Some(1) => "1 enabled schedule keeps running.".to_owned(),
-                Some(n) => format!("{n} enabled schedules keep running."),
+            automations: match automations {
+                None => "Its enabled automations keep running.".to_owned(),
+                Some(0) => "It has no enabled automation.".to_owned(),
+                Some(1) => "1 enabled automation keeps running.".to_owned(),
+                Some(n) => format!("{n} enabled automations keep running."),
             },
             confirm_label: "Archive project".to_owned(),
         }
@@ -488,11 +488,11 @@ impl ProjectDetailScreen {
                 self.confirming_delete = false;
                 Vec::new()
             }
-            Event::AskArchive { schedules } => {
+            Event::AskArchive { automations } => {
                 self.archive_confirm = self
                     .write_block(exists)
                     .is_none()
-                    .then(|| ProjectArchiveConfirmView::new(schedules));
+                    .then(|| ProjectArchiveConfirmView::new(automations));
                 Vec::new()
             }
             Event::CancelArchive => {

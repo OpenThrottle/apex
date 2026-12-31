@@ -1,4 +1,4 @@
-//! Command runs (plan 735b50a9): a schedule's shell line run by `otd` in the login shell, without
+//! Command runs (plan 735b50a9): an automation's shell line run by `otd` in the login shell, without
 //! an agent. The lines are real processes; the clock is the scheduler tests' manual one.
 
 use std::os::unix::fs::PermissionsExt as _;
@@ -6,9 +6,9 @@ use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
 
-use ot_api::ScheduleRunStarted;
+use ot_api::AutomationRunStarted;
 use ot_api::domain::{
-    CheckoutKind, ScheduleRun, ScheduleRunStatus, UnixMillis, WorktreeCommandKind,
+    AutomationRun, AutomationRunStatus, CheckoutKind, UnixMillis, WorktreeCommandKind,
 };
 use ot_git::loop_config::list_hash;
 use ot_service::Clock as _;
@@ -31,16 +31,16 @@ fn command(rig: &Rig, line: &str) -> Value {
 }
 
 /// Run now, as the app does.
-async fn run_now(rig: &Rig, draft: Value) -> anyhow::Result<ScheduleRun> {
+async fn run_now(rig: &Rig, draft: Value) -> anyhow::Result<AutomationRun> {
     let item = rig.create(draft).await?;
-    let started: ScheduleRunStarted = rig
-        .call("scheduling.runNow", json!({"id": item.schedule.id}))
+    let started: AutomationRunStarted = rig
+        .call("automation.runNow", json!({"id": item.automation.id}))
         .await?;
     assert!(started.chat.is_none() && started.turn.is_none() && !started.queued);
     Ok(started.run)
 }
 
-fn log_of(run: &ScheduleRun) -> anyhow::Result<String> {
+fn log_of(run: &AutomationRun) -> anyhow::Result<String> {
     let path = run
         .command
         .as_ref()
@@ -94,10 +94,10 @@ async fn a_scheduled_pipe_and_a_python_script_run_in_the_folder_and_settle_with_
         .await?;
     let mut python = command(&rig, "python3 job.py");
     python["name"] = json!("Script");
-    let fire = piped.schedule.next_fire_at.expect("a fire time");
+    let fire = piped.automation.next_fire_at.expect("a fire time");
     let report = rig.tick_at(fire).await?;
     let done = rig
-        .wait_for(&report.fired[0], ScheduleRunStatus::Completed)
+        .wait_for(&report.fired[0], AutomationRunStatus::Completed)
         .await?;
     assert_eq!(done.outcome, None);
     assert_eq!(done.command.as_ref().and_then(|c| c.exit_code), Some(0));
@@ -105,7 +105,7 @@ async fn a_scheduled_pipe_and_a_python_script_run_in_the_folder_and_settle_with_
     assert_eq!(std::fs::read_to_string(work.join("sorted.txt"))?, "a\nb\n");
 
     let run = run_now(&rig, python).await?;
-    let failed = rig.wait_for(&run, ScheduleRunStatus::Failed).await?;
+    let failed = rig.wait_for(&run, AutomationRunStatus::Failed).await?;
     assert_eq!(failed.outcome.as_deref(), Some("exited with code 3"));
     assert_eq!(failed.command.as_ref().and_then(|c| c.exit_code), Some(3));
     let log = log_of(&failed)?;
@@ -133,7 +133,7 @@ async fn a_scheduled_pipe_and_a_python_script_run_in_the_folder_and_settle_with_
 async fn a_command_knows_its_run_and_no_chat() -> anyhow::Result<()> {
     let rig = Rig::start("success").await?;
     let run = run_now(&rig, command(&rig, "env")).await?;
-    let done = rig.wait_for(&run, ScheduleRunStatus::Completed).await?;
+    let done = rig.wait_for(&run, AutomationRunStatus::Completed).await?;
     let log = log_of(&done)?;
     let has = |name: &str| log.lines().any(|line| line.starts_with(name));
     assert!(
@@ -155,23 +155,26 @@ async fn every_trigger_writes_an_event_file_that_goes_a_week_later_once_its_run_
     const DAY: i64 = 24 * 60 * MINUTE;
     let rig = Rig::start("success").await?;
     let events = rig.base().join("command-events");
-    let file = |run: &ScheduleRun| events.join(format!("{}.json", run.id));
+    let file = |run: &AutomationRun| events.join(format!("{}.json", run.id));
 
     let line = "cat \"$OT_EVENT_FILE\"";
     let mut draft = command(&rig, line);
     draft["timeoutMinutes"] = json!(1440);
     let item = rig.create(draft).await?;
-    let due = item.schedule.next_fire_at.expect("a fire time");
+    let due = item.automation.next_fire_at.expect("a fire time");
     let report = rig.tick_at(UnixMillis(due.0 + 1_000)).await?;
     let done = rig
-        .wait_for(&report.fired[0], ScheduleRunStatus::Completed)
+        .wait_for(&report.fired[0], AutomationRunStatus::Completed)
         .await?;
     let event: Value = serde_json::from_str(&log_of(&done)?)?;
     assert_eq!(
         event,
         json!({
             "trigger": "schedule",
-            "scheduleId": item.schedule.id,
+            "automationId": item.automation.id,
+            "automationName": "Build",
+            // Their former names, which a script written before the rename reads.
+            "scheduleId": item.automation.id,
             "scheduleName": "Build",
             "runId": done.id,
             "dueAt": due.to_iso(),
@@ -187,16 +190,16 @@ async fn every_trigger_writes_an_event_file_that_goes_a_week_later_once_its_run_
     waits["name"] = json!("Waits");
     let running = run_now(&rig, waits).await?;
     let store = rig.service.store();
-    for schedule in store.list_schedules().await? {
+    for automation in store.list_automations().await? {
         store
-            .set_schedule_enabled(schedule.id, false, rig.clock.now())
+            .set_automation_enabled(automation.id, false, rig.clock.now())
             .await?;
     }
     // Waiting on a question, which no timeout counts.
-    rig.wait_for(&running, ScheduleRunStatus::Running).await?;
+    rig.wait_for(&running, AutomationRunStatus::Running).await?;
     let pool = ot_store::open_pool(&rig.base().join("otd.db")).await?;
     sqlx::query(
-        "UPDATE schedule_runs SET status = 'WAITING', waiting_since = started_at WHERE id = ?1",
+        "UPDATE automation_runs SET status = 'WAITING', waiting_since = started_at WHERE id = ?1",
     )
     .bind(running.id.to_string())
     .execute(&pool)
@@ -210,7 +213,8 @@ async fn every_trigger_writes_an_event_file_that_goes_a_week_later_once_its_run_
     assert!(file(&running).exists(), "its run has not ended");
 
     std::fs::write(rig.base().join("work/go"), "")?;
-    rig.wait_for(&running, ScheduleRunStatus::Completed).await?;
+    rig.wait_for(&running, AutomationRunStatus::Completed)
+        .await?;
     rig.tick_at(UnixMillis(week_over + 60 * MINUTE)).await?;
     assert!(!file(&running).exists());
     Ok(())
@@ -231,9 +235,9 @@ async fn cancelling_a_command_ends_the_child_it_started() -> anyhow::Result<()> 
     rig.tick_at(rig.clock.now()).await?;
     assert_eq!(rig.power.holds(), 1);
 
-    rig.call::<ScheduleRun>("scheduling.cancelRun", json!({"runId": run.id}))
+    rig.call::<AutomationRun>("automation.cancelRun", json!({"runId": run.id}))
         .await?;
-    let ended = rig.wait_for(&run, ScheduleRunStatus::Cancelled).await?;
+    let ended = rig.wait_for(&run, AutomationRunStatus::Cancelled).await?;
     assert_gone(&child).await?;
     assert_eq!(ended.command.as_ref().and_then(|c| c.exit_code), None);
     assert!(!log_of(&ended)?.contains("survived"));
@@ -253,14 +257,14 @@ async fn a_command_past_its_timeout_is_killed_with_a_child_that_ignores_the_poli
     draft["timeoutMinutes"] = json!(1);
     let run = run_now(&rig, draft).await?;
     let child = written(&work, "child.pid").await?;
-    let running = rig.wait_for(&run, ScheduleRunStatus::Running).await?;
+    let running = rig.wait_for(&run, AutomationRunStatus::Running).await?;
     let started = running.started_at.expect("a start");
 
     let early = rig.tick_at(UnixMillis(started.0 + MINUTE - 1_000)).await?;
     assert!(early.timed_out.is_empty());
     let report = rig.tick_at(UnixMillis(started.0 + MINUTE + 1_000)).await?;
     assert_eq!(report.timed_out, vec![run.id]);
-    let settled = rig.wait_for(&run, ScheduleRunStatus::Failed).await?;
+    let settled = rig.wait_for(&run, AutomationRunStatus::Failed).await?;
     assert_eq!(settled.outcome.as_deref(), Some("timed out after 1 minute"));
     assert_gone(&child).await
 }
@@ -274,12 +278,12 @@ async fn a_shutdown_stops_the_command_and_leaves_its_run_open() -> anyhow::Resul
     let child = written(&work, "child.pid").await?;
     rig.service.stop_commands().await;
     assert_gone(&child).await?;
-    let left = rig.wait_for(&run, ScheduleRunStatus::Running).await?;
+    let left = rig.wait_for(&run, AutomationRunStatus::Running).await?;
     assert_eq!(left.finished_at, None);
     // With no process of this otd's behind it, a cancel still settles it.
-    rig.call::<ScheduleRun>("scheduling.cancelRun", json!({"runId": run.id}))
+    rig.call::<AutomationRun>("automation.cancelRun", json!({"runId": run.id}))
         .await?;
-    rig.wait_for(&run, ScheduleRunStatus::Cancelled).await?;
+    rig.wait_for(&run, AutomationRunStatus::Cancelled).await?;
     Ok(())
 }
 
@@ -329,10 +333,11 @@ async fn a_new_worktree_is_made_for_each_run_and_cleaned_up_but_never_while_it_r
         "kind": "newWorktree", "repositoryId": rig.repository, "baseBranch": null,
     });
     draft["keepWorktrees"] = json!(1);
-    let id = rig.create(draft).await?.schedule.id;
-    let run_now = async || -> anyhow::Result<ScheduleRun> {
+    let id = rig.create(draft).await?.automation.id;
+    let run_now = async || -> anyhow::Result<AutomationRun> {
         rig.clock.set(UnixMillis(rig.clock.now().0 + MINUTE));
-        let started: ScheduleRunStarted = rig.call("scheduling.runNow", json!({"id": id})).await?;
+        let started: AutomationRunStarted =
+            rig.call("automation.runNow", json!({"id": id})).await?;
         Ok(started.run)
     };
     let worktrees = async || -> anyhow::Result<Vec<String>> {
@@ -356,17 +361,17 @@ async fn a_new_worktree_is_made_for_each_run_and_cleaned_up_but_never_while_it_r
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    let held = rig.wait_for(&held, ScheduleRunStatus::Running).await?;
+    let held = rig.wait_for(&held, AutomationRunStatus::Running).await?;
     let folder = held.checkout_path.clone().expect("its worktree");
     for _ in 0..2 {
         let next = run_now().await?;
-        rig.wait_for(&next, ScheduleRunStatus::Completed).await?;
+        rig.wait_for(&next, AutomationRunStatus::Completed).await?;
     }
     rig.tick_at(rig.clock.now()).await?;
     assert!(Path::new(&folder).is_dir(), "in use, so kept");
 
     std::fs::remove_file(&hold)?;
-    let done = rig.wait_for(&held, ScheduleRunStatus::Completed).await?;
+    let done = rig.wait_for(&held, AutomationRunStatus::Completed).await?;
     assert_eq!(log_of(&done)?, format!("a{folder}\n"));
     rig.tick_at(rig.clock.now()).await?;
     assert!(!Path::new(&folder).exists(), "the oldest goes");

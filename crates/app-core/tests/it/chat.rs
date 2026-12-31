@@ -818,7 +818,7 @@ async fn settled_is_collapsed_until_opened_and_loads_newest_settled_first() -> a
     assert_eq!(
         rows,
         [
-            ("Move the schedule editor to tokens", None),
+            ("Move the automation editor to tokens", None),
             ("Ship the usage chart", Some("Settled · PR merged")),
             ("Spike: SQLite WAL on iOS", Some("Settled · idle 7 days")),
         ]

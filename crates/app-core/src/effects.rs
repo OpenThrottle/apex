@@ -37,6 +37,10 @@ use crate::agents;
 use crate::app::{ConnectionEvent, Event};
 use crate::attach_visual;
 use crate::attachments::{self, AttachmentImage, AttachmentImages};
+use crate::automation_detail::{self, CommandRunUpdate, CommandRunWrite};
+use crate::automation_editor::{self, AutomationSave};
+use crate::automation_worktrees;
+use crate::automations::{self, AutomationWrite, AutomationWritten};
 use crate::avatars::{self, AvatarCache, AvatarImage};
 use crate::browser_settings;
 use crate::catalog;
@@ -64,10 +68,6 @@ use crate::repository_pull;
 use crate::repository_skills;
 use crate::run_config;
 use crate::run_screen::{self, TaskSnapshot};
-use crate::schedule_detail::{self, CommandRunUpdate, CommandRunWrite};
-use crate::schedule_editor::{self, ScheduleSave};
-use crate::scheduled::{self, ScheduleWrite, ScheduleWritten};
-use crate::scheduled_worktrees;
 use crate::scoped_chats;
 use crate::search;
 use crate::session_commands::SessionCommand;
@@ -80,19 +80,20 @@ use crate::task_panel;
 use crate::textgen_settings;
 use crate::usage;
 use crate::worktree_settings::{self as worktrees, WorktreeField};
-use ot_client::domain::ScheduleRunId;
+use ot_client::domain::AutomationRunId;
 
-/// An answer about scheduled-run worktrees, to the list that asked: Settings › Worktrees, or one
-/// schedule's Worktrees tab.
-fn scheduled_worktrees_event(
-    scope: Option<ot_client::domain::ScheduleId>,
-    event: scheduled_worktrees::Event,
+/// An answer about automation-run worktrees, to the list that asked: Settings › Worktrees, or one
+/// automation's Worktrees tab.
+fn automation_worktrees_event(
+    scope: Option<ot_client::domain::AutomationId>,
+    event: automation_worktrees::Event,
 ) -> Event {
     match scope {
-        None => Event::Settings(settings::Event::ScheduledWorktrees(event)),
-        Some(schedule_id) => {
-            Event::ScheduleDetail(schedule_detail::Event::Worktrees { schedule_id, event })
-        }
+        None => Event::Settings(settings::Event::AutomationWorktrees(event)),
+        Some(automation_id) => Event::AutomationDetail(automation_detail::Event::Worktrees {
+            automation_id,
+            event,
+        }),
     }
 }
 
@@ -261,7 +262,7 @@ impl Out {
 
     /// An unreachable daemon is the connection's business, not the screen's. A call that timed
     /// out is both: the screen says so, and the connection is checked.
-    pub(crate) fn command_run(&self, run_id: ScheduleRunId, update: CommandRunUpdate) {
+    pub(crate) fn command_run(&self, run_id: AutomationRunId, update: CommandRunUpdate) {
         self.send(Event::CommandRun { run_id, update });
     }
 
@@ -2024,8 +2025,8 @@ pub(crate) async fn perform<C: AppClient>(
             out.send(Event::Settings(event));
         })
         .await,
-        Effect::DismissWebhookRelay { schedule_id } => Box::pin(async {
-            let event = match client.dismiss_webhook_relay(schedule_id).await {
+        Effect::DismissWebhookRelay { automation_id } => Box::pin(async {
+            let event = match client.dismiss_webhook_relay(automation_id).await {
                 Ok(state) => settings::Event::WebhookRelayChanged(state),
                 Err(failure) => {
                     out.failed(&failure);
@@ -3205,63 +3206,63 @@ pub(crate) async fn perform<C: AppClient>(
             out.send(Event::Settings(settings::Event::SourceControl(event)));
         })
         .await,
-        Effect::LoadScheduledWorktrees { token, scope } => Box::pin(async {
-            let event = match client.scheduled_worktrees().await {
-                Ok(rows) => scheduled_worktrees::Event::Loaded { token, rows },
+        Effect::LoadAutomationWorktrees { token, scope } => Box::pin(async {
+            let event = match client.automation_worktrees().await {
+                Ok(rows) => automation_worktrees::Event::Loaded { token, rows },
                 Err(failure) => {
                     out.failed(&failure);
-                    scheduled_worktrees::Event::LoadFailed { token, failure }
+                    automation_worktrees::Event::LoadFailed { token, failure }
                 }
             };
-            out.send(scheduled_worktrees_event(scope, event));
+            out.send(automation_worktrees_event(scope, event));
         })
         .await,
-        Effect::LoadScheduledWorktreeSizes { token, ids, scope } => Box::pin(async {
+        Effect::LoadAutomationWorktreeSizes { token, ids, scope } => Box::pin(async {
             // A size that cannot be had is just left as "Calculating".
-            if let Ok(sizes) = client.scheduled_worktree_sizes(ids).await {
-                out.send(scheduled_worktrees_event(
+            if let Ok(sizes) = client.automation_worktree_sizes(ids).await {
+                out.send(automation_worktrees_event(
                     scope,
-                    scheduled_worktrees::Event::SizesLoaded { token, sizes },
+                    automation_worktrees::Event::SizesLoaded { token, sizes },
                 ));
             }
         })
         .await,
-        Effect::RemoveScheduledWorktrees {
+        Effect::RemoveAutomationWorktrees {
             token,
             ids,
             force,
             scope,
         } => Box::pin(async {
-            let event = match client.remove_scheduled_worktrees(ids, force).await {
-                Ok(report) => scheduled_worktrees::Event::Removed { token, report },
+            let event = match client.remove_automation_worktrees(ids, force).await {
+                Ok(report) => automation_worktrees::Event::Removed { token, report },
                 Err(failure) => {
                     out.failed(&failure);
-                    scheduled_worktrees::Event::ActionFailed { token, failure }
+                    automation_worktrees::Event::ActionFailed { token, failure }
                 }
             };
-            out.send(scheduled_worktrees_event(scope, event));
+            out.send(automation_worktrees_event(scope, event));
         })
         .await,
-        Effect::RemoveCleanScheduledWorktrees { token, scope } => Box::pin(async {
-            let event = match client.remove_clean_scheduled_worktrees(scope).await {
-                Ok(report) => scheduled_worktrees::Event::Removed { token, report },
+        Effect::RemoveCleanAutomationWorktrees { token, scope } => Box::pin(async {
+            let event = match client.remove_clean_automation_worktrees(scope).await {
+                Ok(report) => automation_worktrees::Event::Removed { token, report },
                 Err(failure) => {
                     out.failed(&failure);
-                    scheduled_worktrees::Event::ActionFailed { token, failure }
+                    automation_worktrees::Event::ActionFailed { token, failure }
                 }
             };
-            out.send(scheduled_worktrees_event(scope, event));
+            out.send(automation_worktrees_event(scope, event));
         })
         .await,
-        Effect::PruneScheduleBranches { token } => Box::pin(async {
-            let event = match client.prune_schedule_branches().await {
-                Ok(branches) => scheduled_worktrees::Event::Pruned { token, branches },
+        Effect::PruneAutomationBranches { token } => Box::pin(async {
+            let event = match client.prune_automation_branches().await {
+                Ok(branches) => automation_worktrees::Event::Pruned { token, branches },
                 Err(failure) => {
                     out.failed(&failure);
-                    scheduled_worktrees::Event::ActionFailed { token, failure }
+                    automation_worktrees::Event::ActionFailed { token, failure }
                 }
             };
-            out.send(Event::Settings(settings::Event::ScheduledWorktrees(event)));
+            out.send(Event::Settings(settings::Event::AutomationWorktrees(event)));
         })
         .await,
         Effect::LoadMcpServers => Box::pin(async {
@@ -4157,14 +4158,14 @@ pub(crate) async fn perform<C: AppClient>(
             out.send(Event::ChatList(chat_list::Event::NeedsYou(event)));
         })
         .await,
-        Effect::LoadScheduleOffer {
+        Effect::LoadAutomationOffer {
             chat_id,
             turn_id,
             request_id,
         } => Box::pin(async {
             // A failed read offers nothing: the card keeps its other answers.
             let offer = client
-                .chat_permission_schedule_offer(chat_id, turn_id, request_id.clone())
+                .chat_permission_automation_offer(chat_id, turn_id, request_id.clone())
                 .await
                 .ok()
                 .flatten();
@@ -4177,7 +4178,7 @@ pub(crate) async fn perform<C: AppClient>(
                 },
             )));
             out.send(Event::Conversation(
-                conversation::Event::ScheduleOfferLoaded {
+                conversation::Event::AutomationOfferLoaded {
                     turn_id,
                     request_id,
                     offer,
@@ -5279,52 +5280,52 @@ pub(crate) async fn perform<C: AppClient>(
                 out.send(Event::Avatar(avatars::Event::Failed((project_id, version))));
             }
         },
-        Effect::LoadSchedules { generation } => Box::pin(async {
-            let event = match client.scheduling_list().await {
-                Ok(items) => scheduled::Event::Loaded { generation, items },
+        Effect::LoadAutomations { generation } => Box::pin(async {
+            let event = match client.automation_list().await {
+                Ok(items) => automations::Event::Loaded { generation, items },
                 Err(failure) => {
                     out.failed(&failure);
-                    scheduled::Event::LoadFailed {
+                    automations::Event::LoadFailed {
                         generation,
                         failure,
                     }
                 }
             };
-            out.send(Event::Scheduled(event));
+            out.send(Event::Automations(event));
         })
         .await,
-        Effect::LoadSchedule { schedule_id } => Box::pin(async {
-            let outcome = client.scheduling_get(schedule_id).await;
+        Effect::LoadAutomation { automation_id } => Box::pin(async {
+            let outcome = client.automation_get(automation_id).await;
             if let Err(failure) = &outcome {
                 out.failed(failure);
             }
-            out.send(Event::ScheduleLoaded {
-                schedule_id,
+            out.send(Event::AutomationLoaded {
+                automation_id,
                 outcome,
             });
         })
         .await,
-        Effect::LoadScheduleRuns {
-            schedule_id,
+        Effect::LoadAutomationRuns {
+            automation_id,
             after,
             generation,
         } => Box::pin(async {
             let more = after.is_some();
-            let event = match client.scheduling_runs(schedule_id, after, None).await {
-                Ok(page) => schedule_detail::Event::RunsLoaded {
+            let event = match client.automation_runs(automation_id, after, None).await {
+                Ok(page) => automation_detail::Event::RunsLoaded {
                     generation,
                     more,
                     page,
                 },
                 Err(failure) => {
                     out.failed(&failure);
-                    schedule_detail::Event::RunsFailed {
+                    automation_detail::Event::RunsFailed {
                         generation,
                         failure,
                     }
                 }
             };
-            out.send(Event::ScheduleDetail(event));
+            out.send(Event::AutomationDetail(event));
         })
         .await,
         Effect::LoadCommandRun { run_id } => Box::pin(async {
@@ -5352,7 +5353,7 @@ pub(crate) async fn perform<C: AppClient>(
         .await,
         Effect::WriteCommandRun { run_id, write } => Box::pin(async {
             let outcome = match write {
-                CommandRunWrite::Cancel => client.cancel_schedule_run(run_id).await,
+                CommandRunWrite::Cancel => client.cancel_automation_run(run_id).await,
                 CommandRunWrite::Resume => client.resume_command_run(run_id).await,
                 CommandRunWrite::StartOver => client.start_command_run_over(run_id).await,
             }
@@ -5391,7 +5392,7 @@ pub(crate) async fn perform<C: AppClient>(
             });
         })
         .await,
-        Effect::LoadScheduleSetup => {
+        Effect::LoadAutomationSetup => {
             let loaded = async {
                 let capabilities = client.chat_capabilities().await?;
                 let checkouts = client.checkout_list(None).await?;
@@ -5400,67 +5401,67 @@ pub(crate) async fn perform<C: AppClient>(
             }
             .await;
             out.send(match loaded {
-                Ok((capabilities, checkouts)) => Event::ScheduleSetupLoaded {
+                Ok((capabilities, checkouts)) => Event::AutomationSetupLoaded {
                     capabilities,
                     checkouts,
                 },
                 Err(failure) => {
                     out.failed(&failure);
-                    Event::ScheduleSetupFailed { failure }
+                    Event::AutomationSetupFailed { failure }
                 }
             });
         }
-        Effect::WriteSchedule { schedule_id, write } => Box::pin(async {
-            let outcome: Fallible<ScheduleWritten> = match write {
-                ScheduleWrite::SetEnabled(enabled) => client
-                    .scheduling_set_enabled(schedule_id, enabled)
+        Effect::WriteAutomation { automation_id, write } => Box::pin(async {
+            let outcome: Fallible<AutomationWritten> = match write {
+                AutomationWrite::SetEnabled(enabled) => client
+                    .automation_set_enabled(automation_id, enabled)
                     .await
-                    .map(ScheduleWritten::Item),
-                ScheduleWrite::Approve => client
-                    .scheduling_approve(schedule_id)
+                    .map(AutomationWritten::Item),
+                AutomationWrite::Approve => client
+                    .automation_approve(automation_id)
                     .await
-                    .map(ScheduleWritten::Item),
-                ScheduleWrite::Duplicate => client
-                    .scheduling_duplicate(schedule_id)
+                    .map(AutomationWritten::Item),
+                AutomationWrite::Duplicate => client
+                    .automation_duplicate(automation_id)
                     .await
-                    .map(ScheduleWritten::Duplicated),
-                ScheduleWrite::Delete => client
-                    .scheduling_delete(schedule_id)
+                    .map(AutomationWritten::Duplicated),
+                AutomationWrite::Delete => client
+                    .automation_delete(automation_id)
                     .await
-                    .map(|_| ScheduleWritten::Deleted),
-                ScheduleWrite::RunNow => client
-                    .scheduling_run_now(schedule_id)
+                    .map(|_| AutomationWritten::Deleted),
+                AutomationWrite::RunNow => client
+                    .automation_run_now(automation_id)
                     .await
-                    .map(|_| ScheduleWritten::RunStarted),
+                    .map(|_| AutomationWritten::RunStarted),
             };
             if let Err(failure) = &outcome {
                 out.failed(failure);
             }
-            out.send(Event::ScheduleWritten {
-                schedule_id,
+            out.send(Event::AutomationWritten {
+                automation_id,
                 outcome,
             });
         })
         .await,
-        Effect::PreviewSchedule {
+        Effect::PreviewAutomation {
             spec,
             timezone,
             generation,
         } => Box::pin(async {
-            let event = match client.scheduling_preview(spec, timezone).await {
-                Ok(preview) => schedule_editor::Event::PreviewLoaded {
+            let event = match client.automation_preview(spec, timezone).await {
+                Ok(preview) => automation_editor::Event::PreviewLoaded {
                     generation,
                     preview,
                 },
                 Err(failure) => {
                     out.failed(&failure);
-                    schedule_editor::Event::PreviewFailed {
+                    automation_editor::Event::PreviewFailed {
                         generation,
                         failure,
                     }
                 }
             };
-            out.send(Event::ScheduleEditor(event));
+            out.send(Event::AutomationEditor(event));
         })
         .await,
         Effect::AllowedCommandForms {
@@ -5469,169 +5470,169 @@ pub(crate) async fn perform<C: AppClient>(
             generation,
         } => Box::pin(async {
             let event = match client
-                .scheduling_allowed_command_forms(driver, commands)
+                .automation_allowed_command_forms(driver, commands)
                 .await
             {
                 Ok(forms) => {
-                    schedule_editor::Event::AllowedCommandFormsLoaded { generation, forms }
+                    automation_editor::Event::AllowedCommandFormsLoaded { generation, forms }
                 }
                 Err(failure) => {
                     out.failed(&failure);
-                    schedule_editor::Event::AllowedCommandFormsFailed { generation }
+                    automation_editor::Event::AllowedCommandFormsFailed { generation }
                 }
             };
-            out.send(Event::ScheduleEditor(event));
+            out.send(Event::AutomationEditor(event));
         })
         .await,
-        Effect::PreviewScheduleRuns {
-            schedule_id: _,
+        Effect::PreviewAutomationRuns {
+            automation_id: _,
             spec,
             timezone,
         } => Box::pin(async {
             let event = match client
-                .scheduling_preview(spec.clone(), timezone.clone())
+                .automation_preview(spec.clone(), timezone.clone())
                 .await
             {
-                Ok(preview) => schedule_detail::Event::NextRunsLoaded {
+                Ok(preview) => automation_detail::Event::NextRunsLoaded {
                     spec,
                     timezone,
                     fires: preview.next_fires.into_iter().map(|t| t.0).collect(),
                 },
                 Err(failure) => {
                     out.failed(&failure);
-                    schedule_detail::Event::NextRunsFailed { spec, timezone }
+                    automation_detail::Event::NextRunsFailed { spec, timezone }
                 }
             };
-            out.send(Event::ScheduleDetail(event));
+            out.send(Event::AutomationDetail(event));
         })
         .await,
-        Effect::LoadWebhookEditor { schedule_id } => Box::pin(async {
+        Effect::LoadWebhookEditor { automation_id } => Box::pin(async {
             let relay = client.webhook_relay().await.ok();
-            let event = match schedule_id {
-                Some(id) => match client.scheduling_webhook(id).await {
-                    Ok(info) => schedule_editor::WebhookEvent::Loaded {
-                        schedule_id,
+            let event = match automation_id {
+                Some(id) => match client.automation_webhook(id).await {
+                    Ok(info) => automation_editor::WebhookEvent::Loaded {
+                        automation_id,
                         info: info.map(Box::new),
                         relay: relay.map(Box::new),
                     },
                     Err(failure) => {
                         out.failed(&failure);
-                        schedule_editor::WebhookEvent::LoadFailed {
+                        automation_editor::WebhookEvent::LoadFailed {
                             message: failure.display(),
                         }
                     }
                 },
-                None => schedule_editor::WebhookEvent::Loaded {
-                    schedule_id,
+                None => automation_editor::WebhookEvent::Loaded {
+                    automation_id,
                     info: None,
                     relay: relay.map(Box::new),
                 },
             };
-            out.send(Event::ScheduleEditor(schedule_editor::Event::Webhook(Box::new(event))));
+            out.send(Event::AutomationEditor(automation_editor::Event::Webhook(Box::new(event))));
         })
         .await,
         Effect::RotateWebhook {
-            schedule_id,
+            automation_id,
             rotation,
         } => Box::pin(async {
             let result = match rotation {
-                schedule_editor::WebhookRotation::Token => {
-                    client.scheduling_rotate_webhook_token(schedule_id).await
+                automation_editor::WebhookRotation::Token => {
+                    client.automation_rotate_webhook_token(automation_id).await
                 }
-                schedule_editor::WebhookRotation::Secret => {
-                    client.scheduling_rotate_webhook_secret(schedule_id).await
+                automation_editor::WebhookRotation::Secret => {
+                    client.automation_rotate_webhook_secret(automation_id).await
                 }
             };
             let event = match result {
-                Ok(rotated) => schedule_editor::WebhookEvent::Rotated { rotation, rotated },
+                Ok(rotated) => automation_editor::WebhookEvent::Rotated { rotation, rotated },
                 Err(failure) => {
                     out.failed(&failure);
-                    schedule_editor::WebhookEvent::RotateFailed { rotation, failure }
+                    automation_editor::WebhookEvent::RotateFailed { rotation, failure }
                 }
             };
-            out.send(Event::ScheduleEditor(schedule_editor::Event::Webhook(Box::new(event))));
+            out.send(Event::AutomationEditor(automation_editor::Event::Webhook(Box::new(event))));
         })
         .await,
         Effect::TestWebhookDelivery {
-            schedule_id,
+            automation_id,
             headers,
             payload,
             generation,
         } => Box::pin(async {
             let event = match client
-                .scheduling_test_delivery(schedule_id, headers, payload)
+                .automation_test_delivery(automation_id, headers, payload)
                 .await
             {
-                Ok(result) => schedule_editor::WebhookEvent::TestLoaded { generation, result },
-                Err(failure) => schedule_editor::WebhookEvent::TestFailed {
+                Ok(result) => automation_editor::WebhookEvent::TestLoaded { generation, result },
+                Err(failure) => automation_editor::WebhookEvent::TestFailed {
                     generation,
                     message: failure.display(),
                 },
             };
-            out.send(Event::ScheduleEditor(schedule_editor::Event::Webhook(Box::new(event))));
+            out.send(Event::AutomationEditor(automation_editor::Event::Webhook(Box::new(event))));
         })
         .await,
-        Effect::LoadDeliveries { schedule_id } => Box::pin(async {
-            let event = match client.scheduling_deliveries(schedule_id).await {
-                Ok(rows) => schedule_detail::Event::DeliveriesLoaded { rows },
+        Effect::LoadDeliveries { automation_id } => Box::pin(async {
+            let event = match client.automation_deliveries(automation_id).await {
+                Ok(rows) => automation_detail::Event::DeliveriesLoaded { rows },
                 Err(failure) => {
                     out.failed(&failure);
-                    schedule_detail::Event::DeliveriesFailed { failure }
+                    automation_detail::Event::DeliveriesFailed { failure }
                 }
             };
-            out.send(Event::ScheduleDetail(event));
+            out.send(Event::AutomationDetail(event));
         })
         .await,
-        Effect::SaveSchedule { save } => {
+        Effect::SaveAutomation { save } => {
             let saved = match save {
-                ScheduleSave::CreateWebhook { new, webhook } => {
-                    let event = match client.scheduling_create_webhook(new, webhook).await {
-                        Ok(created) => schedule_editor::Event::WebhookCreated {
+                AutomationSave::CreateWebhook { new, webhook } => {
+                    let event = match client.automation_create_webhook(new, webhook).await {
+                        Ok(created) => automation_editor::Event::WebhookCreated {
                             item: Box::new(created.item),
                             url: created.url,
                             secret: created.secret,
                         },
                         Err(failure) => {
                             out.failed(&failure);
-                            schedule_editor::Event::SaveFailed { failure }
+                            automation_editor::Event::SaveFailed { failure }
                         }
                     };
-                    out.send(Event::ScheduleEditor(event));
+                    out.send(Event::AutomationEditor(event));
                     return;
                 }
-                ScheduleSave::Create(new) => client.scheduling_create(new).await,
-                ScheduleSave::Update { id, draft, enabled } => {
-                    match client.scheduling_update(id, draft).await {
+                AutomationSave::Create(new) => client.automation_create(new).await,
+                AutomationSave::Update { id, draft, enabled } => {
+                    match client.automation_update(id, draft).await {
                         Ok(item) => match enabled {
-                            Some(enabled) => client.scheduling_set_enabled(id, enabled).await,
+                            Some(enabled) => client.automation_set_enabled(id, enabled).await,
                             None => Ok(item),
                         },
                         Err(failure) => Err(failure),
                     }
                 }
-                ScheduleSave::UpdateWebhook {
+                AutomationSave::UpdateWebhook {
                     id,
                     draft,
                     webhook,
                     enabled,
-                } => match client.scheduling_update_webhook(id, draft, webhook).await {
+                } => match client.automation_update_webhook(id, draft, webhook).await {
                     Ok(item) => match enabled {
-                        Some(enabled) => client.scheduling_set_enabled(id, enabled).await,
+                        Some(enabled) => client.automation_set_enabled(id, enabled).await,
                         None => Ok(item),
                     },
                     Err(failure) => Err(failure),
                 },
             };
             let event = match saved {
-                Ok(item) => schedule_editor::Event::Saved {
+                Ok(item) => automation_editor::Event::Saved {
                     item: Box::new(item),
                 },
                 Err(failure) => {
                     out.failed(&failure);
-                    schedule_editor::Event::SaveFailed { failure }
+                    automation_editor::Event::SaveFailed { failure }
                 }
             };
-            out.send(Event::ScheduleEditor(event));
+            out.send(Event::AutomationEditor(event));
         }
         // The driver's own: streams and files.
         Effect::LoadForges { flow } => Box::pin(async {
@@ -5902,7 +5903,7 @@ pub(crate) async fn perform<C: AppClient>(
         | Effect::SendPullRequestQueue(_)
         | Effect::Subscribe { .. }
         | Effect::SubscribeChatList { .. }
-        | Effect::SubscribeScheduleList { .. }
+        | Effect::SubscribeAutomationList { .. }
         | Effect::SubscribeDeliveries { .. }
         | Effect::FollowRunLog { .. }
         | Effect::UnfollowRunLog

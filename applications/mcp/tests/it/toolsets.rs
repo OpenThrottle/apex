@@ -130,13 +130,13 @@ const SETS: &[(&str, &[&str])] = &[
         ],
     ),
     (
-        "scheduling",
+        "automations",
         &[
-            "create_scheduled_job",
-            "delete_scheduled_job",
-            "list_scheduled_jobs",
-            "run_scheduled_job_now",
-            "update_scheduled_job",
+            "create_automation",
+            "delete_automation",
+            "list_automations",
+            "run_automation_now",
+            "update_automation",
         ],
     ),
     (
@@ -240,7 +240,7 @@ fn core_and_the_sets_partition_every_tool() {
 }
 
 /// The binary's own default (no `--toolsets`), as the user's own registration and app threads
-/// and scheduled runs get it: every tool, and no set named as missing.
+/// and automation runs get it: every tool, and no set named as missing.
 #[tokio::test]
 async fn the_default_serves_every_tool() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
@@ -274,7 +274,7 @@ async fn none_serves_the_core_only() -> anyhow::Result<()> {
         );
     }
     assert!(instructions.contains("--toolsets"), "{instructions}");
-    assert!(!instructions.contains("Scheduling: create_scheduled_job"));
+    assert!(!instructions.contains("Automations: create_automation"));
     Ok(())
 }
 
@@ -307,7 +307,7 @@ async fn an_unknown_toolset_fails_the_start_and_lists_the_valid_names() -> anyho
     assert!(stderr.contains("unknown toolset \"blog\""), "{stderr}");
     assert!(
         stderr.contains(
-            "known: issues, projects, chats, delegation, scheduling, notes, terminals, activity, pullrequests, themes, all, none"
+            "known: issues, projects, chats, delegation, automations, notes, terminals, activity, pullrequests, themes, all, none"
         ),
         "{stderr}"
     );

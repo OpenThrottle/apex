@@ -88,10 +88,10 @@ pub(crate) struct Report {
     pub(crate) steps: Vec<Step>,
     /// The links need administrator rights (a directory is not writable by this user).
     pub(crate) needs_admin: bool,
-    /// Agent runs (plan runs and scheduled runs) that are queued or running; with `--dry-run`
+    /// Agent runs (plan runs and automation runs) that are queued or running; with `--dry-run`
     /// only, and null when the daemon is not reachable.
     pub(crate) live_runs: Option<u64>,
-    /// Enabled schedules; with `--dry-run` only, and null when the daemon is not reachable.
+    /// Enabled automations; with `--dry-run` only, and null when the daemon is not reachable.
     pub(crate) live_jobs: Option<u64>,
     pub(crate) exit_code: i32,
     /// Why nothing was done, when the launchd guard refused.
@@ -461,8 +461,8 @@ fn data_step(home: &Path, daemon_stopped: bool, dry_run: bool) -> Step {
 /// `(live runs, live jobs)` from the daemon, or `None` when it cannot be asked.
 ///
 /// There is no single count in the API, so: runs are the plan runs that are not settled (one
-/// `run.list` per plan) plus the schedules whose newest run is queued or running; jobs are the
-/// enabled schedules.
+/// `run.list` per plan) plus the automations whose newest run is queued or running; jobs are the
+/// enabled automations.
 async fn live_counts(socket: &Path) -> Option<(u64, u64)> {
     let ask = async {
         let client = connect(socket).await.ok()?;
@@ -491,9 +491,9 @@ async fn live_counts(socket: &Path) -> Option<(u64, u64)> {
                 None => break,
             }
         }
-        let schedules = client.scheduling_list().await.ok()?;
-        let jobs = schedules.iter().filter(|s| s.schedule.enabled).count() as u64;
-        runs += schedules
+        let automations = client.automation_list().await.ok()?;
+        let jobs = automations.iter().filter(|s| s.automation.enabled).count() as u64;
+        runs += automations
             .iter()
             .filter(|s| s.last_run.as_ref().is_some_and(|r| r.status.is_open()))
             .count() as u64;

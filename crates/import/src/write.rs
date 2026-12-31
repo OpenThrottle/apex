@@ -13,16 +13,16 @@ use anyhow::Context;
 use ot_search::{Chunk, DIMS, Entity, Index, plain_text};
 use ot_store::Store;
 use ot_store::domain::{
-    AgentAccountId, AgentAccountRecord, CHAT_GROUP_NAME_MAX, ChatAccess, ChatGroupId, ChatId,
-    ChatTurn, ChatTurnId, ScheduleRunStatus, SearchSource, TagDimension, TagSource, TurnStatus,
+    AgentAccountId, AgentAccountRecord, AutomationRunStatus, CHAT_GROUP_NAME_MAX, ChatAccess,
+    ChatGroupId, ChatId, ChatTurn, ChatTurnId, SearchSource, TagDimension, TagSource, TurnStatus,
     UnixMillis, check_tag, project_color_for,
 };
 use sqlx::SqliteConnection;
 
+use crate::automation;
 use crate::chat;
 use crate::primaries::{self, Checkouts, Unusable};
 use crate::rows::{self, Shipped};
-use crate::schedule;
 use crate::summary::{Summary, TableSummary};
 use crate::v1::{self, Snapshot};
 
@@ -1426,28 +1426,28 @@ async fn chats(
     Ok((chats, messages))
 }
 
-/// v1 scheduled agent jobs and their runs onto `schedules` and `schedule_runs` (plan 9be2c046, D14).
+/// v1 scheduled agent jobs and their runs onto `automations` and `automation_runs` (plan 9be2c046, D14).
 ///
 /// - A job keeps its v1 id. Name, prompt, driver, model, timestamps and the timezone (UTC when v1
 ///   has none or v2 cannot read it) are copied; `misfire_policy` `skip` stays `skip` and
 ///   `catch_up_once` becomes `runOnce`; `timeout_ms` becomes minutes, rounded up into 1 to 240
-///   (15 when unset). The cron pattern is mapped by [`schedule`]: to a structured kind when one
+///   (15 when unset). The cron pattern is mapped by [`automation`]: to a structured kind when one
 ///   fits, else to a `cron` spec; only what apex refuses (every minute, seconds, a bad field)
 ///   gets a placeholder spec and the original pattern in `imported_cron`.
-/// - **Every schedule imports disabled** (`enabled = 0`, `next_fire_at` NULL) so v1's server and
+/// - **Every automation imports disabled** (`enabled = 0`, `next_fire_at` NULL) so v1's server and
 ///   `otd` never both fire a job, and the anchor is the job's v1 creation time. The destination is
 ///   `newChat` and access is `supervised` (v1 has no access setting), which D4 allows anywhere.
 /// - The workspace is v1's `repository_checkout_id`, as the v2 checkout it became and that
 ///   checkout's repository. A job with no checkout (only the deprecated `cwd`, or nothing), or
-///   whose checkout was not imported, is skipped and says why: a schedule needs a repository.
+///   whose checkout was not imported, is skipped and says why: an automation needs a repository.
 /// - Jobs soft-deleted in v1 are skipped. A job with a webhook trigger imports as a `webhook`
-///   schedule, disabled, its settings kept in `schedule_webhook_imports` (never v1's token or
+///   automation, disabled, its settings kept in `automation_webhook_imports` (never v1's token or
 ///   secret); enabling it issues a new URL and secret.
 /// - Runs are history only: no chat or turn is invented (`chat_id` and `turn_id` are NULL). The
-///   status maps as in [`schedule::run_status`]; a run still `queued` or `running` in v1 becomes
+///   status maps as in [`automation::run_status`]; a run still `queued` or `running` in v1 becomes
 ///   `INTERRUPTED`. `resume` and `webhook` triggers become `schedule`.
 /// - A re-run upserts every v1-owned column, `enabled = 0` included, so it never leaves a v1
-///   schedule armed; `deleted_at` is left alone, so a copy deleted in apex stays deleted.
+///   automation armed; `deleted_at` is left alone, so a copy deleted in apex stays deleted.
 async fn scheduled_jobs(
     conn: &mut SqliteConnection,
     snapshot: &Snapshot,
@@ -1469,7 +1469,7 @@ async fn scheduled_jobs(
             jobs.skip("deleted in v1");
             continue;
         }
-        if job.id.parse::<ot_store::domain::ScheduleId>().is_err() {
+        if job.id.parse::<ot_store::domain::AutomationId>().is_err() {
             jobs.skip("id is not a UUID");
             continue;
         }
@@ -1495,14 +1495,14 @@ async fn scheduled_jobs(
             continue;
         };
 
-        let webhook = job.webhook.as_ref().map(schedule::map_webhook);
+        let webhook = job.webhook.as_ref().map(automation::map_webhook);
         let mapped = match &webhook {
-            // A webhook trigger replaces the clock: the schedule is a webhook schedule.
-            Some(_) => schedule::Mapped {
-                spec: ot_store::domain::ScheduleSpec::Webhook,
+            // A webhook trigger replaces the clock: the automation is a webhook automation.
+            Some(_) => automation::Mapped {
+                spec: ot_store::domain::AutomationSpec::Webhook,
                 imported: None,
             },
-            None => schedule::map_job(job),
+            None => automation::map_job(job),
         };
         if mapped.imported.is_some() {
             unmapped += 1;
@@ -1519,7 +1519,8 @@ async fn scheduled_jobs(
             .filter(|zone| !zone.is_empty())
             .unwrap_or("UTC")
             .to_owned();
-        if ot_schedule::next_fire(&mapped.spec, &timezone, UnixMillis(0), UnixMillis(1)).is_err() {
+        if ot_automation::next_fire(&mapped.spec, &timezone, UnixMillis(0), UnixMillis(1)).is_err()
+        {
             bad_zones += 1;
             "UTC".clone_into(&mut timezone);
         }
@@ -1531,18 +1532,18 @@ async fn scheduled_jobs(
         } else {
             "skip"
         };
-        let spec = serde_json::to_string(&mapped.spec).context("serialising a schedule spec")?;
+        let spec = serde_json::to_string(&mapped.spec).context("serialising an automation spec")?;
         if job.enabled {
             was_enabled += 1;
         }
 
         let existed: bool =
-            sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM schedules WHERE id = ?1)")
+            sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM automations WHERE id = ?1)")
                 .bind(&job.id)
                 .fetch_one(&mut *conn)
                 .await?;
         sqlx::query(
-            "INSERT INTO schedules (id, name, prompt, driver, model, effort, access, destination,
+            "INSERT INTO automations (id, name, prompt, driver, model, effort, access, destination,
                  chat_id, repository_id, checkout_id, new_worktree, base_branch, spec, timezone,
                  anchor_at, misfire, timeout_minutes, enabled, next_fire_at, last_fired_at,
                  imported_cron, created_at, updated_at)
@@ -1582,21 +1583,21 @@ async fn scheduled_jobs(
         .bind(job.updated_at)
         .execute(&mut *conn)
         .await
-        .with_context(|| format!("schedule {}", job.id))?;
+        .with_context(|| format!("automation {}", job.id))?;
         if let Some(webhook) = &webhook {
-            // Settings only: v1's token and secret are never imported. Enabling the schedule
+            // Settings only: v1's token and secret are never imported. Enabling the automation
             // issues a new relay URL and secret.
-            let schedule_id = job.id.parse::<ot_store::domain::ScheduleId>()?;
+            let automation_id = job.id.parse::<ot_store::domain::AutomationId>()?;
             sqlx::query(
-                "INSERT INTO schedule_webhook_imports (schedule_id, config) VALUES (?1, ?2)
-                 ON CONFLICT (schedule_id) DO UPDATE SET config = excluded.config
-                 WHERE NOT EXISTS (SELECT 1 FROM schedule_webhooks WHERE schedule_id = ?1)",
+                "INSERT INTO automation_webhook_imports (automation_id, config) VALUES (?1, ?2)
+                 ON CONFLICT (automation_id) DO UPDATE SET config = excluded.config
+                 WHERE NOT EXISTS (SELECT 1 FROM automation_webhooks WHERE automation_id = ?1)",
             )
-            .bind(schedule_id.to_string())
+            .bind(automation_id.to_string())
             .bind(serde_json::to_string(&webhook.config).context("serialising a webhook config")?)
             .execute(&mut *conn)
             .await
-            .with_context(|| format!("webhook settings of schedule {}", job.id))?;
+            .with_context(|| format!("webhook settings of automation {}", job.id))?;
         }
         jobs.imported += 1;
         if existed {
@@ -1610,21 +1611,21 @@ async fn scheduled_jobs(
     let (mut interrupted, mut folded) = (0usize, 0usize);
     for run in &snapshot.scheduled_job_runs {
         if !imported.contains(run.job_id.as_str()) {
-            runs.skip("its schedule was not imported");
+            runs.skip("its automation was not imported");
             continue;
         }
-        if run.id.parse::<ot_store::domain::ScheduleRunId>().is_err() {
+        if run.id.parse::<ot_store::domain::AutomationRunId>().is_err() {
             runs.skip("id is not a UUID");
             continue;
         }
-        let status = schedule::run_status(&run.status);
+        let status = automation::run_status(&run.status);
         if matches!(run.status.as_str(), "queued" | "running" | "stalled") {
             interrupted += 1;
         }
         if matches!(run.trigger.as_str(), "resume" | "webhook") {
             folded += 1;
         }
-        let trigger = schedule::run_trigger(&run.trigger);
+        let trigger = automation::run_trigger(&run.trigger);
         let outcome = run
             .error_message
             .as_deref()
@@ -1632,13 +1633,13 @@ async fn scheduled_jobs(
             .filter(|message| !message.is_empty())
             .map(str::to_owned)
             .or_else(|| match (status, run.exit_code) {
-                (ScheduleRunStatus::Failed, Some(code)) => {
+                (AutomationRunStatus::Failed, Some(code)) => {
                     Some(format!("the agent exited with code {code}"))
                 }
-                (ScheduleRunStatus::Interrupted, _) => {
+                (AutomationRunStatus::Interrupted, _) => {
                     Some(format!("still {} in v1 when it was imported", run.status))
                 }
-                (ScheduleRunStatus::Skipped, _) => {
+                (AutomationRunStatus::Skipped, _) => {
                     Some("missed while v1 was not running".to_owned())
                 }
                 _ => None,
@@ -1648,11 +1649,11 @@ async fn scheduled_jobs(
             .as_deref()
             .and_then(|id| known.checkouts.get(id));
         sqlx::query(
-            "INSERT INTO schedule_runs (id, schedule_id, trigger, status, chat_id, turn_id,
+            "INSERT INTO automation_runs (id, automation_id, trigger, status, chat_id, turn_id,
                  checkout_id, checkout_path, scheduled_for, outcome, usage_limit_window,
                  usage_limit_resets_at, created_at, started_at, finished_at)
              VALUES (?1, ?2, ?3, ?4, NULL, NULL, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
-             ON CONFLICT (id) DO UPDATE SET schedule_id = excluded.schedule_id,
+             ON CONFLICT (id) DO UPDATE SET automation_id = excluded.automation_id,
                  trigger = excluded.trigger, status = excluded.status, chat_id = NULL,
                  turn_id = NULL, checkout_id = excluded.checkout_id,
                  checkout_path = excluded.checkout_path, scheduled_for = excluded.scheduled_for,
@@ -1676,12 +1677,12 @@ async fn scheduled_jobs(
         .bind(run.finished_at)
         .execute(&mut *conn)
         .await
-        .with_context(|| format!("schedule run {}", run.id))?;
+        .with_context(|| format!("automation run {}", run.id))?;
         runs.imported += 1;
     }
 
     jobs.detail = Some(format!(
-        "imported {} schedules ({created} new, {updated} updated), all disabled; \
+        "imported {} automations ({created} new, {updated} updated), all disabled; \
          enable them in apex once v1's copies are off",
         jobs.imported
     ));
@@ -1692,17 +1693,17 @@ async fn scheduled_jobs(
     }
     if unmapped > 0 {
         jobs.warnings.push(format!(
-            "{unmapped} schedules have a schedule apex cannot express (a once job, an odd interval, or a cron it refuses: every minute, seconds, malformed); they imported with a placeholder spec and the original pattern as imported_cron"
+            "{unmapped} automations have a schedule apex cannot express (a once job, an odd interval, or a cron it refuses: every minute, seconds, malformed); they imported with a placeholder spec and the original pattern as imported_cron"
         ));
     }
     if webhooks > 0 {
         jobs.warnings.push(format!(
-            "{webhooks} jobs have a webhook trigger in v1; they imported as webhook schedules, disabled, with their preset, filters, dedupe, coalescing and rate cap. v1's URL token and secret are never imported: enabling a schedule in apex issues a new relay URL and secret to paste into its sender"
+            "{webhooks} jobs have a webhook trigger in v1; they imported as webhook automations, disabled, with their preset, filters, dedupe, coalescing and rate cap. v1's URL token and secret are never imported: enabling an automation in apex issues a new relay URL and secret to paste into its sender"
         ));
     }
     if dropped_filters > 0 {
         jobs.warnings.push(format!(
-            "{dropped_filters} webhook filters use an operator apex has no counterpart for (not equals, prefix, several values, not exists) and were left out; review each webhook schedule's filters before enabling it"
+            "{dropped_filters} webhook filters use an operator apex has no counterpart for (not equals, prefix, several values, not exists) and were left out; review each webhook automation's filters before enabling it"
         ));
     }
     if custom_presets > 0 {
@@ -1712,7 +1713,7 @@ async fn scheduled_jobs(
     }
     if bad_zones > 0 {
         jobs.warnings.push(format!(
-            "{bad_zones} schedules had a time zone apex cannot read; they use UTC"
+            "{bad_zones} automations had a time zone apex cannot read; they use UTC"
         ));
     }
     if interrupted > 0 {

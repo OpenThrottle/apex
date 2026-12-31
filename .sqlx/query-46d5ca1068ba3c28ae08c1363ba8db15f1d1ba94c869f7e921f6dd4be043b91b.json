@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT w.automation_id AS \"id!\" FROM automation_webhooks w\n               JOIN automations s ON s.id = w.automation_id AND s.deleted_at IS NULL\n               WHERE w.token_hash = ?1",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "automation_webhooks",
+            "name": "automation_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "46d5ca1068ba3c28ae08c1363ba8db15f1d1ba94c869f7e921f6dd4be043b91b"
+}

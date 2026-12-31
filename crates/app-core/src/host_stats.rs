@@ -7,8 +7,8 @@
 
 use ot_client::{HostDisk, HostStats, MemoryPressure};
 
+use crate::automation_worktrees::format_bytes;
 use crate::common::Tone;
-use crate::scheduled_worktrees::format_bytes;
 
 /// The section's heading.
 pub const MACHINE_TITLE: &str = "Machine";

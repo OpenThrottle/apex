@@ -61,6 +61,9 @@ mod loop_commands;
 mod machines;
 pub use device_sources::DeviceSourceRow;
 pub use machines::MachineRecord;
+mod automation_queue;
+mod automation_runs;
+mod automations;
 mod loops;
 mod mcp;
 mod messages;
@@ -81,9 +84,6 @@ mod repositories;
 mod repository_pulls;
 mod run_target;
 mod runs;
-mod schedule_queue;
-mod schedule_runs;
-mod schedules;
 mod search;
 mod sessions;
 mod setting_inspection;
@@ -114,6 +114,9 @@ use tokio::sync::{Notify, broadcast, watch};
 
 pub use agent_clients::NewAgentClient;
 pub use attachments::StoredAttachment;
+pub use automation_queue::{AutomationLoad, WaitingFire};
+pub use automation_runs::{AutomationRunPageKey, AutomationRunsPage, FiredRun, LimitResolution};
+pub use automations::AGENT_AUTOMATION_CAP;
 pub use chains::{ChainEntryBegin, ChainEntryStart, NewChain};
 pub use chat_hub::{
     BufferedText, ChatJoin, ChatStreamItem, KIND_AGENT_SESSION_STARTED, KIND_TEXT, KIND_TURN_ADDED,
@@ -128,7 +131,7 @@ pub use chats::{
 pub use command_resume::ResumedBy;
 pub use command_runs::{CommandEnd, FiredCommand};
 pub use db::open_pool;
-pub use error::{ProjectActionRefusal, Refusal, ScheduleGuard, StoreError};
+pub use error::{AutomationGuard, ProjectActionRefusal, Refusal, StoreError};
 pub use events::{EVENT_RETENTION_DAYS, FeedFilter, FeedRead};
 pub use loops::{INTERRUPTED_REASON, LoopChildren, NewLoop};
 pub use mcp::{
@@ -147,9 +150,6 @@ pub use projects::ProjectAvatar;
 pub use repositories::RemoteSet;
 pub use repository_pulls::RepositoryPull;
 pub use runs::{NewRun, RunSettle, StackedRunPullRequest, UnmergedRunPullRequest};
-pub use schedule_queue::{ScheduleLoad, WaitingFire};
-pub use schedule_runs::{FiredRun, LimitResolution, ScheduleRunPageKey, ScheduleRunsPage};
-pub use schedules::AGENT_SCHEDULE_CAP;
 pub use search::{DirtyEntity, SearchText};
 pub use shared_actions::SharedActionState;
 pub use skill_usage::{SkillCallPageKey, SkillCallsPage, SkillEventsAdded, SkillUsageOf};

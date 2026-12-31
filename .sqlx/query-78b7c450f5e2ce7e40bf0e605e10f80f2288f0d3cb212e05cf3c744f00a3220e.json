@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM automation_run_step_failures\n             WHERE run_id IN (SELECT value FROM json_each(?1))",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "78b7c450f5e2ce7e40bf0e605e10f80f2288f0d3cb212e05cf3c744f00a3220e"
+}

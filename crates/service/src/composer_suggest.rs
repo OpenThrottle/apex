@@ -77,7 +77,7 @@ impl Service {
             return Ok(None);
         }
         let chat = self.require_chat(turn.chat_id).await?;
-        if chat.schedule_id.is_some()
+        if chat.automation_id.is_some()
             || chat.parent_chat_id.is_some()
             || chat.native_subagent
             || chat.deleted_at.is_some()

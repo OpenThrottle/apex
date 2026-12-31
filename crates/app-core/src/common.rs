@@ -291,7 +291,7 @@ pub fn conflict_message(conflict: &ot_client::Conflict) -> String {
             "This plan has no repository to run in. Set one on the plan or its project.".to_owned()
         }
         Conflict::AllowedCommandsFull { max } => format!(
-            "This schedule already allows {max} commands. Remove one in the schedule editor."
+            "This automation already allows {max} commands. Remove one in the automation editor."
         ),
         Conflict::CannotSteer { why, .. } => format!("{why}. The message stays queued."),
         Conflict::PermissionAlreadyAnswered { .. } => {

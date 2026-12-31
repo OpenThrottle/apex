@@ -1,6 +1,6 @@
 //! The tabs kept between launches (plan 01a2785b): turning the window's tabs into the file's
 //! shape ([`crate::window_tabs_file`]) and back, and sending a restored tab whose plan, thread,
-//! schedule, project or repository turns out gone back to the list it belonged to.
+//! automation, project or repository turns out gone back to the list it belonged to.
 
 use std::str::FromStr;
 
@@ -70,21 +70,21 @@ fn save_route(route: &Route) -> Option<SavedRoute> {
         },
         Route::Chats => SavedRoute::Threads,
         Route::Chat => SavedRoute::Thread,
-        Route::Scheduled => SavedRoute::Scheduled,
-        Route::Schedule(id) => SavedRoute::Schedule {
-            schedule_id: id.to_string(),
+        Route::Automations => SavedRoute::Automations,
+        Route::Automation(id) => SavedRoute::Automation {
+            automation_id: id.to_string(),
         },
-        Route::ScheduleRun {
-            schedule_id,
+        Route::AutomationRun {
+            automation_id,
             run_id,
-        } => SavedRoute::ScheduleRun {
-            schedule_id: schedule_id.to_string(),
+        } => SavedRoute::AutomationRun {
+            automation_id: automation_id.to_string(),
             run_id: run_id.to_string(),
         },
         Route::Browser(id) => SavedRoute::Browser {
             page_id: id.to_string(),
         },
-        Route::ProjectEditor | Route::ScheduleEditor => return None,
+        Route::ProjectEditor | Route::AutomationEditor => return None,
     })
 }
 
@@ -146,13 +146,13 @@ fn load_route(saved: &SavedRoute) -> Option<Route> {
         ),
         SavedRoute::Threads => Route::Chats,
         SavedRoute::Thread => Route::Chat,
-        SavedRoute::Scheduled => Route::Scheduled,
-        SavedRoute::Schedule { schedule_id } => Route::Schedule(parse(schedule_id)?),
-        SavedRoute::ScheduleRun {
-            schedule_id,
+        SavedRoute::Automations => Route::Automations,
+        SavedRoute::Automation { automation_id } => Route::Automation(parse(automation_id)?),
+        SavedRoute::AutomationRun {
+            automation_id,
             run_id,
-        } => Route::ScheduleRun {
-            schedule_id: parse(schedule_id)?,
+        } => Route::AutomationRun {
+            automation_id: parse(automation_id)?,
             run_id: parse(run_id)?,
         },
         SavedRoute::Browser { page_id } => Route::Browser(parse(page_id)?),
@@ -433,12 +433,12 @@ impl App {
             | Route::PullRequest {
                 repository_id: id, ..
             } => catalog_says && self.catalog.repository(*id).is_none(),
-            Route::Schedule(id) => self
-                .schedule
+            Route::Automation(id) => self
+                .automation
                 .as_ref()
-                .is_some_and(|s| s.schedule_id() == *id && s.is_not_found()),
-            Route::ScheduleRun { run_id, .. } => self
-                .schedule_run
+                .is_some_and(|s| s.automation_id() == *id && s.is_not_found()),
+            Route::AutomationRun { run_id, .. } => self
+                .automation_run
                 .as_ref()
                 .is_some_and(|r| r.run_id() == *run_id && r.is_not_found()),
             _ => false,
@@ -866,8 +866,8 @@ mod tests {
         let stack = [Route::Projects, Route::ProjectEditor];
         assert_eq!(super::save_stack(&stack), [SavedRoute::Projects]);
         assert_eq!(
-            super::save_stack(&[Route::ScheduleEditor]),
-            [SavedRoute::Scheduled]
+            super::save_stack(&[Route::AutomationEditor]),
+            [SavedRoute::Automations]
         );
         let loaded = super::load_stack(&[
             SavedRoute::Projects,

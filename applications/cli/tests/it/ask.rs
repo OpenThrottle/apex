@@ -1,12 +1,12 @@
-//! `ot ask` and what answers it (OT plan 735b50a9): the real `ot` in scripts a real `otd` runs as a
-//! schedule's command.
+//! `ot ask` and what answers it (OT plan 735b50a9): the real `ot` in scripts a real `otd` runs as an
+//! automation's command.
 
 use std::process::{Output, Stdio};
 use std::time::Duration;
 
 use anyhow::ensure;
 use ot_client::OtApiClient as _;
-use ot_client::domain::ScheduleRun;
+use ot_client::domain::AutomationRun;
 
 use crate::bins;
 use crate::loop_cmd::PATIENCE;
@@ -31,7 +31,7 @@ pub(crate) fn err(out: &Output) -> String {
 }
 
 /// Wait until the run waits on a question.
-pub(crate) async fn asking(rig: &Rig, run: &ScheduleRun) -> anyhow::Result<()> {
+pub(crate) async fn asking(rig: &Rig, run: &AutomationRun) -> anyhow::Result<()> {
     let deadline = tokio::time::Instant::now() + PATIENCE;
     loop {
         let now = rig.now(run).await?;
@@ -58,14 +58,21 @@ answer=$("$OT" ask ship "Ship it?" --choices yes,no --timeout 2d); echo "got $? 
         )
         .await?;
     asking(&rig, &run).await?;
-    let listed = ot(&rig, &["schedule", "questions"], &[]).await?;
+    let listed = ot(&rig, &["automation", "questions"], &[]).await?;
     let listed = String::from_utf8_lossy(&listed.stdout).into_owned();
     assert!(
         listed.contains("ship  Ship it?") && listed.contains("yes, no"),
         "{listed}"
     );
 
-    let yes = ["schedule", "answer", "ship", "yes", "--note", "after lunch"];
+    let yes = [
+        "automation",
+        "answer",
+        "ship",
+        "yes",
+        "--note",
+        "after lunch",
+    ];
     for name in ["OT_CHAT_ID", "OT_RUN_ID"] {
         let refused = ot(&rig, &yes, &[(name, "x")]).await?;
         assert_eq!(refused.status.code(), Some(1));
@@ -122,7 +129,7 @@ echo "$answer" > answer
     asking(&rig, &run).await?;
     // The same question, with the deadline it had.
     assert_eq!(rig.client.command_runs_open_questions().await?, before);
-    let answered = ot(&rig, &["schedule", "answer", "ship", "no"], &[]).await?;
+    let answered = ot(&rig, &["automation", "answer", "ship", "no"], &[]).await?;
     assert!(answered.status.success(), "{}", err(&answered));
     let (run, log) = rig.ended(&run).await?;
     assert_eq!(run.status.as_str(), "COMPLETED", "{:?}: {log}", run.outcome);
@@ -150,7 +157,7 @@ async fn a_timeout_a_cancel_and_changed_choices_each_end_it_their_way() -> anyho
         .run("trap '' TERM\n(trap - TERM; exec \"$OT\" ask ship Ship --choices a,b); echo $? > code\n")
         .await?;
     asking(&rig, &run).await?;
-    rig.client.scheduling_cancel_run(run.id).await?;
+    rig.client.automation_cancel_run(run.id).await?;
     assert_eq!(rig.file("code").await?, "130");
     let (run, _) = rig.ended(&run).await?;
     assert_eq!(run.status.as_str(), "CANCELLED");

@@ -803,21 +803,21 @@ const INDEX: &[Indexed] = &[
         "Project",
         "Issues are listed from this project and filed in it.",
     ),
-    // Scheduled runs
+    // Automations
     card(
-        P::ScheduledRuns,
+        P::Automations,
         "Wake",
         "Wake this Mac from sleep for scheduled runs.",
     ),
     card(
-        P::ScheduledRuns,
+        P::Automations,
         "Notifications",
-        "Notify about scheduled runs: failures only, or every run.",
+        "Notify about automation runs: failures only, or every run.",
     ),
     card(
-        P::ScheduledRuns,
-        "Scheduled runs",
-        "The worktrees scheduled runs left behind, and pruning their branches.",
+        P::Automations,
+        "Automations",
+        "The worktrees automation runs left behind, and pruning their branches.",
     ),
     // Import
     card(
@@ -939,7 +939,7 @@ const INDEX: &[Indexed] = &[
     card(
         P::Storage,
         "Storage",
-        "How much disk the database, snapshots, attachments, logs, recordings and scheduled-run worktrees take.",
+        "How much disk the database, snapshots, attachments, logs, recordings and automation-run worktrees take.",
     ),
     card(
         P::Storage,
@@ -1006,6 +1006,15 @@ pub struct SettingsSearchHit {
     pub key: Option<String>,
 }
 
+/// Words a page is still found by after its name changed: Automations was "Scheduled runs" before
+/// plan 73054dd5.
+const fn former_words(page: SettingsPage) -> &'static str {
+    match page {
+        P::Automations => "schedule schedules scheduled runs",
+        _ => "",
+    }
+}
+
 /// Search settings for `query`, best first (see the module docs). A blank query has no results:
 /// the sidebar lists the pages instead.
 #[must_use]
@@ -1022,6 +1031,7 @@ pub fn search_settings(query: &str) -> Vec<SettingsSearchHit> {
             page.label(),
             page.group().label(),
             page.description(),
+            former_words(page),
         )
     });
     let rows = INDEX.iter().map(|entry| {
@@ -1031,6 +1041,7 @@ pub fn search_settings(query: &str) -> Vec<SettingsSearchHit> {
             entry.title,
             entry.page.label(),
             entry.description,
+            "",
         )
     });
     // The pages in their order, each followed by its rows: a page before what is on it.
@@ -1041,10 +1052,10 @@ pub fn search_settings(query: &str) -> Vec<SettingsSearchHit> {
     });
     let mut hits: Vec<(u8, SettingsSearchHit)> = candidates
         .into_iter()
-        .filter_map(|(page, card, title, place, description)| {
+        .filter_map(|(page, card, title, place, description, former)| {
             let lower_title = title.to_lowercase();
             let haystack = format!(
-                "{lower_title} {} {} {}",
+                "{lower_title} {} {} {} {former}",
                 card.unwrap_or_default().to_lowercase(),
                 place.to_lowercase(),
                 description.to_lowercase()
@@ -1130,6 +1141,18 @@ mod tests {
         assert_eq!(hit.title, "Dry run");
         assert_eq!(hit.location, "Worktrees › Cleanup");
         assert_eq!(hit.key.as_deref(), Some("setting-dry-run"));
+    }
+
+    #[test]
+    fn the_automations_page_is_still_found_by_its_old_name() {
+        for query in ["schedule", "schedules", "scheduled runs"] {
+            let hits = search_settings(query);
+            assert!(
+                hits.iter()
+                    .any(|hit| hit.page == SettingsPage::Automations && hit.key.is_none()),
+                "{query}: {hits:?}"
+            );
+        }
     }
 
     #[test]
@@ -1226,7 +1249,7 @@ mod tests {
             ("speech model", SettingsPage::Dictation),
             ("allowed sites", SettingsPage::Browser),
             ("local models", SettingsPage::Models),
-            ("wake", SettingsPage::ScheduledRuns),
+            ("wake", SettingsPage::Automations),
             ("shell", SettingsPage::Terminal),
         ] {
             let hits = search_settings(query);

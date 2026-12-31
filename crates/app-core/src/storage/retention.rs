@@ -9,10 +9,10 @@
 use ot_client::domain::{MAX_CAPTURE_RETENTION_DAYS, MAX_LOG_RETENTION_DAYS, SettingKey};
 use ot_client::{RetentionPreview, StorageRetention};
 
+use crate::automation_worktrees::format_bytes;
 use crate::client::ClientFailure;
 use crate::common::OFFLINE_REASON;
 use crate::effect::Effect;
-use crate::scheduled_worktrees::format_bytes;
 use crate::toasts::Toast;
 
 /// The days the captures row starts at when it is switched on.

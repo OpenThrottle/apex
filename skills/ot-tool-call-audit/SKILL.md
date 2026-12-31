@@ -1,6 +1,6 @@
 ---
 name: ot-tool-call-audit
-description: Measure how long agents waited on tool calls in the apex repository, find the causes, and open draft PRs for proven speed-ups, ranked by size of win and risk. USE WHEN the user runs /ot-tool-call-audit, asks which tool calls or commands are slow, how much time agents spend waiting, what can be sped up 10x, or for "tool call wins", for one slow command too, or when a schedule starts the audit. Not for reviewing one plan run (ot-beta-loop-review).
+description: Measure how long agents waited on tool calls in the apex repository, find the causes, and open draft PRs for proven speed-ups, ranked by size of win and risk. USE WHEN the user runs /ot-tool-call-audit, asks which tool calls or commands are slow, how much time agents spend waiting, what can be sped up 10x, or for "tool call wins", for one slow command too, or when an automation starts the audit. Not for reviewing one plan run (ot-beta-loop-review).
 compatibility: The apex repository on macOS, with Python 3.11+, `gh` signed in, and the OpenThrottle app running with its MCP server (openthrottle-apex)
 metadata:
   author: openthrottle
@@ -21,7 +21,7 @@ root, unless a step says otherwise.
 
 ## Which kind of run
 
-| | Unattended (the prompt says so, or a schedule started it) | By hand (everything else) |
+| | Unattended (the prompt says so, or an automation started it) | By hand (everything else) |
 | --- | --- | --- |
 | New PRs | at most 3 | no limit |
 | High-risk PRs | at most 1 | no limit |
@@ -35,8 +35,8 @@ Everything else on this page holds for both, the limit of one wording PR include
 
 **Unattended:** write plain single commands, with no pipe, `&&` or variable where one command will do. When
 a command is refused, do not look for another way to run it: note it for the reply and go on with what does
-not need it. The weekly schedule's values, for the user who sets it up, are in
-[references/scheduled-run.md](references/scheduled-run.md).
+not need it. The weekly automation's values, for the user who sets it up, are in
+[references/weekly-run.md](references/weekly-run.md).
 
 ## Rules for every win
 
@@ -141,7 +141,7 @@ How to read it:
 - An hour in a loop counts the same as an hour in a chat.
 
 **Done when** you can write: hours waiting, their share of session time, the groups they went on, the split
-between loops, schedules and chats, and the agents without timings.
+between loops, automations and chats, and the agents without timings.
 
 ### 3. Check earlier wins
 

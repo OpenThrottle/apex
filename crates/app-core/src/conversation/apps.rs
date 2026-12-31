@@ -539,7 +539,7 @@ impl Apps {
         let outcome = match choice {
             PermissionChoice::Allow
             | PermissionChoice::AlwaysAllow
-            | PermissionChoice::AllowOnSchedule
+            | PermissionChoice::AllowOnAutomation
             | PermissionChoice::AlwaysAllowInRepository => PermissionOutcome::Allowed,
             PermissionChoice::Deny => PermissionOutcome::Denied,
         };

@@ -15,10 +15,10 @@ use ot_client::{UpdateState, UpdateStatus};
 use ot_markdown::Document;
 use serde::{Deserialize, Serialize};
 
+use crate::automation_worktrees::format_bytes;
 use crate::client::ClientFailure;
 use crate::common::OFFLINE_REASON;
 use crate::effect::Effect;
-use crate::scheduled_worktrees::format_bytes;
 use crate::toasts::Toast;
 use crate::update_everything::{
     MachineProgress, agent_failure, agent_needs_update, cannot_install,
@@ -872,7 +872,7 @@ fn card(status: &UpdateStatus) -> Option<UpdateCardView> {
         UpdateState::Installing { version, .. } if !status.waiting_for.is_empty() => {
             view.headline = format!("Version {version} waits for running commands");
             view.detail = Some(format!(
-                "Installs when these finish: {}. No other scheduled command starts until then. Installing now stops them.",
+                "Installs when these finish: {}. No other automation command starts until then. Installing now stops them.",
                 status.waiting_for.join(", ")
             ));
             view.can_install = true;

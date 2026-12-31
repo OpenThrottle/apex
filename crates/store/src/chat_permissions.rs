@@ -27,10 +27,10 @@ use ot_api::domain::{
     Question, QuestionAnswers, QuestionAttachments, QuestionFiles, TurnStatus, UnixMillis,
 };
 
+use crate::automation_runs::turn_allowed_commands_in;
 use crate::chat_rules::rules_in;
 use crate::chats::{get_chat_in, get_turn_in, insert_chat_event_in};
 use crate::repository_rules::{repository_rules_in, thread_checkouts_in};
-use crate::schedule_runs::turn_allowed_commands_in;
 use crate::{Refusal, Store, StoreError};
 
 struct RequestRow {
@@ -107,10 +107,10 @@ pub const DECLINED: &str =
 /// The tool a shell command is asked for with.
 const SHELL_TOOL: &str = "Bash";
 
-/// Whether a scheduled turn's `allowed` commands cover a request of `tool` with `input`: a shell
+/// Whether an automation turn's `allowed` commands cover a request of `tool` with `input`: a shell
 /// command, inside the thread's folders and the sandbox, every part of which some entry matches
-/// (`ot_schedule::command_matches`). Never for a turn with no allowed commands.
-fn schedule_allows(
+/// (`ot_automation::command_matches`). Never for a turn with no allowed commands.
+fn automation_allows(
     allowed: &[String],
     tool: &str,
     input: &serde_json::Value,
@@ -126,7 +126,7 @@ fn schedule_allows(
         && input
             .get("command")
             .and_then(serde_json::Value::as_str)
-            .is_some_and(|command| ot_schedule::command_matches(allowed, command))
+            .is_some_and(|command| ot_automation::command_matches(allowed, command))
 }
 
 /// Whether a rule of a repository the turn works in covers a request.
@@ -437,22 +437,22 @@ impl Store {
         let by_repository_rule = !by_rule
             && questions.is_none()
             && repository_allows(&mut tx, &turn.targets, tool, input, blocked_path).await?;
-        // A shell command the schedule that started the turn allows is answered the same way
-        // (plan 01a2804e, Q9). Only a scheduled turn carries the schedule's commands, so a
+        // A shell command the automation that started the turn allows is answered the same way
+        // (plan 01a2804e, Q9). Only an automation turn carries the automation's commands, so a
         // follow-up the user sends in the thread is never answered from them (Q7).
         let by = if by_rule {
             Some(PermissionResolvedBy::Rule)
         } else if by_repository_rule {
             Some(PermissionResolvedBy::RepositoryRule)
         } else if questions.is_none()
-            && schedule_allows(
+            && automation_allows(
                 &turn_allowed_commands_in(&mut tx, &turn_key).await?,
                 tool,
                 input,
                 blocked_path,
             )
         {
-            Some(PermissionResolvedBy::Schedule)
+            Some(PermissionResolvedBy::Automation)
         } else {
             None
         };

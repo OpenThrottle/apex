@@ -26,10 +26,10 @@ use ot_client::domain::{AgentClient, AgentClientId, AgentClientKind, AgentTier};
 use ot_client::{IssuedAgentClient, NewAgentClient};
 
 use crate::app::toasts::copy_text_effects;
+use crate::automations::relative_time;
 use crate::client::ClientFailure;
 use crate::common::{Clock, OFFLINE_REASON, Tone};
 use crate::effect::Effect;
-use crate::scheduled::relative_time;
 
 /// What the page is for, under its title.
 const EXPLANATION: &str = "Agents outside OpenThrottle, such as Claude Code and Codex, can read and update your plans, tasks and chats. Each one signs in with its own token, and you choose what it may do.";
@@ -357,7 +357,7 @@ const fn tier_detail(tier: AgentTier) -> &'static str {
     match tier {
         AgentTier::ReadOnly => "Read plans, tasks, chats and notes. Change nothing.",
         AgentTier::Launch => "Also create and update plans, tasks and notes, and start chats.",
-        AgentTier::Full => "Also schedule runs and delete things.",
+        AgentTier::Full => "Also create automations and delete things.",
     }
 }
 

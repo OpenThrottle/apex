@@ -175,10 +175,15 @@ impl ServerHandler for Server {
         _context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
         let Some(def) = self.tools.get(request.name.as_ref()) else {
-            return Err(ErrorData::invalid_params(
-                format!("unknown tool: {}", request.name),
-                None,
-            ));
+            let message = match tools::renamed(&request.name) {
+                Some(now) => format!(
+                    "{} is now called {now}: call that, and update any saved prompt or tool \
+                     permission that names the old one",
+                    request.name
+                ),
+                None => format!("unknown tool: {}", request.name),
+            };
+            return Err(ErrorData::invalid_params(message, None));
         };
         let result = def
             .call(
@@ -236,20 +241,20 @@ to taskId).
 - Use semantic_search to read the knowledge base before searching ad hoc.
 - Before starting a heavy build or test run, call get_machine_load and follow its guidance.";
 
-/// Added when the `scheduling` toolset is on.
-const SCHEDULING_INSTRUCTIONS: &str = "\
-- Scheduling: create_scheduled_job needs an idempotencyKey (reuse it when retrying). What you \
+/// Added when the `automations` toolset is on.
+const AUTOMATION_INSTRUCTIONS: &str = "\
+- Automations: create_automation needs an idempotencyKey (reuse it when retrying). What you \
 create stays disabled and \"pending\" until the user approves it in the OpenThrottle app; you \
-cannot approve, enable or run it before, so tell the user to approve it there. You may change, delete or run now only schedules you \
+cannot approve, enable or run it before, so tell the user to approve it there. You may change, delete or run now only automations you \
 created (createdVia \"mcp\"), and a change needs approval again.";
 
-/// The server's instructions for these toolsets: the rules, scheduling's when it is on, and the
+/// The server's instructions for these toolsets: the rules, automations' when it is on, and the
 /// optional toolsets that are not loaded with how to turn them on.
 fn instructions(toolsets: Toolsets) -> String {
     let mut text = INSTRUCTIONS.to_owned();
-    if toolsets.has(Toolset::Scheduling) {
+    if toolsets.has(Toolset::Automations) {
         text.push('\n');
-        text.push_str(SCHEDULING_INSTRUCTIONS);
+        text.push_str(AUTOMATION_INSTRUCTIONS);
     }
     let off: Vec<Toolset> = toolsets.off().collect();
     if !off.is_empty() {
@@ -360,14 +365,14 @@ mod tests {
     #[test]
     fn every_set_on_names_none_as_missing() {
         let text = instructions(Toolsets::all());
-        assert!(text.contains("Scheduling: create_scheduled_job"));
+        assert!(text.contains("Automations: create_automation"));
         assert!(!text.contains("not loaded"));
     }
 
     #[test]
     fn core_only_names_every_set_and_how_to_turn_it_on() {
         let text = instructions(Toolsets::none());
-        assert!(!text.contains("Scheduling: create_scheduled_job"));
+        assert!(!text.contains("Automations: create_automation"));
         assert!(text.contains("Toolsets not loaded in this session"));
         for set in Toolset::ALL {
             assert!(
@@ -376,7 +381,7 @@ mod tests {
             );
         }
         assert!(text.contains(
-            "`none,issues,projects,chats,delegation,scheduling,notes,terminals,activity,pullrequests,themes`"
+            "`none,issues,projects,chats,delegation,automations,notes,terminals,activity,pullrequests,themes`"
         ));
         assert!(text.contains("`mcpToolsets` in its run config"));
         assert!(text.contains("give a child chat sets with `toolsets`"));

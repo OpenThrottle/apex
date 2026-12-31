@@ -30,7 +30,7 @@ pub enum DeviceScope {
     Operate,
     /// Project actions and terminals.
     Terminal,
-    /// Settings, schedules and their approvals, pairing, devices, machines.
+    /// Settings, automations and their approvals, pairing, devices, machines.
     Admin,
 }
 
@@ -190,7 +190,7 @@ impl DevicePreset {
         match self {
             Self::ReadOnly => "Can look at everything and change nothing",
             Self::Standard => "Can also send messages, answer approvals and start or stop runs",
-            Self::Full => "Can also use terminals and change settings, schedules and devices",
+            Self::Full => "Can also use terminals and change settings, automations and devices",
         }
     }
 }

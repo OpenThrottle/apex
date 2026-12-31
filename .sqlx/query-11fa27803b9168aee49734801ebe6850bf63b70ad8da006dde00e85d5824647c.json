@@ -1,0 +1,50 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT chat_id, turn_id, started_at FROM automation_runs\n             WHERE id = ?1 AND status = 'RUNNING' AND outcome IS NULL",
+  "describe": {
+    "columns": [
+      {
+        "name": "chat_id",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "automation_runs",
+            "name": "chat_id"
+          }
+        }
+      },
+      {
+        "name": "turn_id",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "automation_runs",
+            "name": "turn_id"
+          }
+        }
+      },
+      {
+        "name": "started_at",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "automation_runs",
+            "name": "started_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "11fa27803b9168aee49734801ebe6850bf63b70ad8da006dde00e85d5824647c"
+}

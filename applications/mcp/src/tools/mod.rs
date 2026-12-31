@@ -1,6 +1,7 @@
 //! The tool surface, one module per area.
 
 mod activity;
+mod automations;
 mod chat_changes;
 mod chats;
 mod delegate;
@@ -19,7 +20,6 @@ mod projects;
 mod pull_requests;
 mod repositories;
 mod runs;
-mod scheduling;
 mod search;
 mod sessions;
 mod skill_usage;
@@ -62,7 +62,7 @@ const MODULES: &[(Option<Toolset>, Module)] = &[
     (Some(Toolset::Chats), threads::tools),
     (Some(Toolset::Delegation), delegate::tools),
     (Some(Toolset::Delegation), delegate_loops::tools),
-    (Some(Toolset::Scheduling), scheduling::tools),
+    (Some(Toolset::Automations), automations::tools),
     (Some(Toolset::Notes), notes::tools),
     (Some(Toolset::Terminals), terminals::tools),
     (Some(Toolset::Activity), activity::tools),
@@ -80,4 +80,16 @@ pub(crate) fn all(toolsets: Toolsets) -> Vec<ToolDef> {
         .filter(|(set, _)| set.is_none_or(|set| toolsets.has(set)))
         .flat_map(|(_, tools)| tools())
         .collect()
+}
+
+/// What a tool renamed by plan 73054dd5 is called now, for an agent whose prompt still names it.
+pub(crate) fn renamed(former: &str) -> Option<&'static str> {
+    Some(match former {
+        "create_scheduled_job" => "create_automation",
+        "list_scheduled_jobs" => "list_automations",
+        "update_scheduled_job" => "update_automation",
+        "delete_scheduled_job" => "delete_automation",
+        "run_scheduled_job_now" => "run_automation_now",
+        _ => return None,
+    })
 }

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO automation_webhook_imports (automation_id, config) VALUES (?1, ?2)\n             ON CONFLICT (automation_id) DO UPDATE SET config = excluded.config",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "2cfcf4db72317db40a73ebd1d31ad7ea847ddca8f5a4d3a073deb94029a855a8"
+}

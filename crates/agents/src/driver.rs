@@ -88,7 +88,7 @@ pub struct RunRequest {
     /// (`pnpm run social:x-post *`). Only a driver whose
     /// [`DriverCapabilities::allowed_commands`] is true renders them; each is its own argument
     /// value, never joined into a shell string, and an empty list changes nothing. The caller
-    /// has checked them (`ot_schedule::check_allowed_commands`).
+    /// has checked them (`ot_automation::check_allowed_commands`).
     pub allowed_commands: Vec<String>,
     /// Skills the CLI must not load, by name (OT plan 01a23a7f). Only a driver whose
     /// [`DriverCapabilities::hide_skills`](ot_api::domain::DriverCapabilities::hide_skills) is
@@ -749,7 +749,7 @@ pub trait AgentDriver: Send + Sync {
         self.traits().duplex
     }
 
-    /// How this driver's CLI takes `entry`, one of a schedule's allowed commands in OT's format
+    /// How this driver's CLI takes `entry`, one of an automation's allowed commands in OT's format
     /// (literal words, optionally followed by ` *`), in its own native allow-list. Used only when
     /// the driver cannot ask the app ([`DriverCapabilities::permission_prompts`] false); read it
     /// through [`crate::express_allowed_command`], which also refuses a widened form that is no
@@ -820,7 +820,7 @@ pub trait AgentDriver: Send + Sync {
     /// How long the vendor keeps a prompt cached after its last use, so a message sent later
     /// starts from a cold, full-price context (plan 01a2a1b8, C1). `None` is unknown: only a
     /// lifetime the vendor documents is filled in, and a driver without one is never compacted
-    /// between scheduled runs to save the cache.
+    /// between automation runs to save the cache.
     ///
     /// Unknown for every other driver (checked 2026-12-24). Cursor, Copilot, OpenCode, Pi, Goose,
     /// Cline, Hermes and `local` run whichever model or endpoint the user picks, and no one figure
@@ -835,7 +835,7 @@ pub trait AgentDriver: Send + Sync {
     }
 
     /// Whether a run of this driver in `access` can be steered ([`Decoder::steer`]), when it was
-    /// started by a schedule (`unattended`) or by a person. Only a driver whose
+    /// started by an automation (`unattended`) or by a person. Only a driver whose
     /// [`DriverCapabilities::steer`] is true says so for any.
     fn steers_run(&self, _access: PermissionMode, _unattended: bool) -> bool {
         false

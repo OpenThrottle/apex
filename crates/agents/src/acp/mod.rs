@@ -5,8 +5,8 @@
 //! `copilot --acp`, `cursor-agent acp`, `goose acp`, `opencode acp`, `grok agent stdio`, Cline's
 //! ACP mode). What it gives a driver that its CLI's headless mode does not is
 //! `session/request_permission`: the agent asks the client before it runs a tool, so the app
-//! answers, exactly as it answers Claude's control-protocol prompts. App-side enforcement of a
-//! schedule's allowed commands, thread rules and "Allow on every run of <schedule>" then work
+//! answers, exactly as it answers Claude's control-protocol prompts. App-side enforcement of an
+//! automation's allowed commands, thread rules and "Allow on every run of <automation>" then work
 //! unchanged, because the request reaches the app in the same shape: a shell command is a `Bash`
 //! request with a `command`, a file edit an `Edit` with a `file_path` ([`tools`]).
 //!
@@ -32,7 +32,7 @@
 //! A request reaches the app only on a run that prompts ([`Asking::App`]). The app's allow picks
 //! the agent's `allow_once` option and its deny `reject_once` (else `reject_always`); with no such
 //! option the request is answered `cancelled`. `allow_always` is never picked: the agent would
-//! then stop asking, and the app could no longer enforce the schedule's list or the thread's
+//! then stop asking, and the app could no longer enforce the automation's list or the thread's
 //! rules. "Always allow" is the app's own rule instead, which answers the next request. ACP has
 //! no message for a reject, so a deny's text does not reach the model. The options travel in the
 //! request id ([`AgentEvent::PermissionRequested::request_id`]), so the driver needs no state to

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE automation_runs SET waits_turn = 1, waiting_prompt = ?2, queued_reason = ?3\n             WHERE id = ?1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "e5059d3477b52fe9b0f28572b20d339be71492f6c5d08203a183767ef61779f3"
+}

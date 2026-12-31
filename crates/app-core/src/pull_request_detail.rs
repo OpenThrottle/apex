@@ -1087,7 +1087,7 @@ impl PullRequestPage {
             format!(
                 "Written for {short} by {}, {}",
                 g.generator,
-                crate::scheduled::relative_time(now_ms, g.created_at.0)
+                crate::automations::relative_time(now_ms, g.created_at.0)
             )
         });
         let generate_label = if self.guide_writing {
@@ -2593,7 +2593,7 @@ impl PullRequestPage {
             if let Some(at) = detail.updated_at.as_deref().and_then(time_ms) {
                 parts.push(format!(
                     "updated {}",
-                    crate::scheduled::relative_time(now_ms, at)
+                    crate::automations::relative_time(now_ms, at)
                 ));
             }
             (!parts.is_empty()).then(|| parts.join(" · "))
@@ -2794,7 +2794,10 @@ impl PullRequestPage {
 /// "Fetched 3 min ago": when what a screen shows was read from the forge.
 #[must_use]
 pub fn fetched_label(now_ms: i64, at: UnixMillis) -> String {
-    format!("Fetched {}", crate::scheduled::relative_time(now_ms, at.0))
+    format!(
+        "Fetched {}",
+        crate::automations::relative_time(now_ms, at.0)
+    )
 }
 
 fn count_u32(n: usize) -> u32 {
@@ -2826,7 +2829,7 @@ fn comment_view(key: String, comment: &PullRequestComment, now_ms: i64) -> PullR
             .created_at
             .as_deref()
             .and_then(time_ms)
-            .map(|at| crate::scheduled::relative_time(now_ms, at)),
+            .map(|at| crate::automations::relative_time(now_ms, at)),
         body: ot_markdown::parse_for_view(&comment.body),
     }
 }

@@ -470,8 +470,8 @@ downloads in the background once a newer release is on the track. `updates.statu
 `updates.subscribe` follows it, `updates.check` reads the feed now (`ot update`, `--track` to switch;
 an explicit track also offers an older release, Nightly to Stable) and `updates.apply` installs
 (`ot update apply`). The states are `UpToDate`, `Available`, `Downloading`, `Ready`, `Installing` and
-`Failed`. Applying waits for the commands of schedules that are running (not for one that waits on a question): the state
-is `Installing` with `waitingFor` naming the schedules, and no other command starts until it is done. "Install now anyway"
+`Failed`. Applying waits for the commands of automations that are running (not for one that waits on a question): the state
+is `Installing` with `waitingFor` naming the automations, and no other command starts until it is done. "Install now anyway"
 in the app, or `ot update apply --now`, stops them instead. The download's SHA-256 and the signature on `SHA256SUMS` are checked before it is kept.
 
 How an install was made (`system.info`'s `installMethod`) decides what apply does:

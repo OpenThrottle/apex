@@ -77,7 +77,7 @@ pub(crate) fn tools() -> Vec<ToolDef> {
              abbreviation (1-3 uppercase letters or digits; null un-pins it so it is derived from \
              the name again), color (#RRGGBB), pinned (true puts it first in every list and \
              picker, false unpins it), archived (true hides it from lists and pickers, false \
-             brings it back; its plans, threads, settings and repositories stay and its schedules \
+             brings it back; its plans, threads, settings and repositories stay and its automations \
              keep running). Omitted fields are left unchanged. Errors when the project does not \
              exist. Avatars are set in the app, not here.",
             update_project,

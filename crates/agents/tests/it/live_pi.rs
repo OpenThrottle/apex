@@ -163,7 +163,7 @@ async fn a_supervised_run_runs_only_its_allowed_commands() -> anyhow::Result<()>
     for (command, refused) in &calls {
         assert_eq!(
             !refused,
-            ot_schedule::command_matches(&allowed, command),
+            ot_automation::command_matches(&allowed, command),
             "{command:?}"
         );
     }

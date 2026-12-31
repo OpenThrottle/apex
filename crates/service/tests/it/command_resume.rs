@@ -4,9 +4,9 @@
 
 use std::time::Duration;
 
-use ot_api::domain::{ScheduleRun, ScheduleRunStatus as Status, UnixMillis};
+use ot_api::domain::{AutomationRun, AutomationRunStatus as Status, UnixMillis};
 use ot_api::version::InstallMethod;
-use ot_api::{ScheduleRunStarted, UpdateState, UpdateStatus};
+use ot_api::{AutomationRunStarted, UpdateState, UpdateStatus};
 use ot_service::Clock as _;
 use serde_json::{Value, json};
 
@@ -29,18 +29,18 @@ fn command(rig: &Rig, line: &str) -> Value {
     })
 }
 
-async fn run_now(rig: &Rig, draft: Value) -> anyhow::Result<ScheduleRun> {
-    let id = rig.create(draft).await?.schedule.id;
-    let started: ScheduleRunStarted = rig.call("scheduling.runNow", json!({"id": id})).await?;
+async fn run_now(rig: &Rig, draft: Value) -> anyhow::Result<AutomationRun> {
+    let id = rig.create(draft).await?.automation.id;
+    let started: AutomationRunStarted = rig.call("automation.runNow", json!({"id": id})).await?;
     Ok(started.run)
 }
 
-async fn again(rig: &Rig, method: &str, run: &ScheduleRun) -> anyhow::Result<ScheduleRun> {
-    rig.call(&format!("scheduling.{method}"), json!({"runId": run.id}))
+async fn again(rig: &Rig, method: &str, run: &AutomationRun) -> anyhow::Result<AutomationRun> {
+    rig.call(&format!("automation.{method}"), json!({"runId": run.id}))
         .await
 }
 
-async fn refused(rig: &Rig, method: &str, run: &ScheduleRun) -> String {
+async fn refused(rig: &Rig, method: &str, run: &AutomationRun) -> String {
     match again(rig, method, run).await {
         Ok(run) => panic!("{method} was not refused: {run:?}"),
         Err(err) => err.to_string(),
@@ -65,9 +65,9 @@ async fn tick(rig: &Rig) -> anyhow::Result<()> {
 }
 
 /// As `ot ask` leaves the run.
-async fn ask(rig: &Rig, run: &ScheduleRun) -> anyhow::Result<()> {
+async fn ask(rig: &Rig, run: &AutomationRun) -> anyhow::Result<()> {
     let pool = ot_store::open_pool(&rig.base().join("otd.db")).await?;
-    sqlx::query("UPDATE schedule_runs SET status = 'WAITING', waiting_since = ?2 WHERE id = ?1")
+    sqlx::query("UPDATE automation_runs SET status = 'WAITING', waiting_since = ?2 WHERE id = ?1")
         .bind(run.id.to_string())
         .bind(rig.clock.now().0)
         .execute(&pool)
@@ -75,7 +75,7 @@ async fn ask(rig: &Rig, run: &ScheduleRun) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn resumes(run: &ScheduleRun) -> Option<u32> {
+fn resumes(run: &AutomationRun) -> Option<u32> {
     run.command.as_ref().map(|command| command.resume_count)
 }
 
@@ -125,13 +125,13 @@ async fn an_interrupted_run_is_resumed_with_its_steps_or_started_over_without() 
         (run.trigger, run.scheduled_for, run.checkout_path)
     );
     assert!(store.get_command_step(over.id, "one").await?.is_none());
-    let event = |run: &ScheduleRun| -> anyhow::Result<Value> {
+    let event = |run: &AutomationRun| -> anyhow::Result<Value> {
         let file = rig.base().join(format!("command-events/{}.json", run.id));
         Ok(serde_json::from_slice(&std::fs::read(file)?)?)
     };
     let mut same = event(&failed)?;
     same["runId"] = json!(over.id);
-    let new = rig.service.store().get_schedule_run(over.id).await?;
+    let new = rig.service.store().get_automation_run(over.id).await?;
     assert_eq!(event(&new.expect("the run"))?, same);
     Ok(())
 }
@@ -151,7 +151,7 @@ async fn running_again_is_refused_with_a_reason() -> anyhow::Result<()> {
     }
 
     let pool = ot_store::open_pool(&rig.base().join("otd.db")).await?;
-    sqlx::query("UPDATE schedule_runs SET changed_step = 'deploy' WHERE id = ?1")
+    sqlx::query("UPDATE automation_runs SET changed_step = 'deploy' WHERE id = ?1")
         .bind(run.id.to_string())
         .execute(&pool)
         .await?;
@@ -213,9 +213,10 @@ async fn a_restart_while_only_waiting_on_a_question_uses_up_no_resume() -> anyho
 async fn a_resumed_run_waits_for_the_run_in_its_folder() -> anyhow::Result<()> {
     let rig = Rig::start("success").await?;
     let line = format!("[ -e fine ] || exit 1; {WAITS}");
-    let id = rig.create(command(&rig, &line)).await?.schedule.id;
-    let run = async || -> anyhow::Result<ScheduleRun> {
-        let started: ScheduleRunStarted = rig.call("scheduling.runNow", json!({"id": id})).await?;
+    let id = rig.create(command(&rig, &line)).await?.automation.id;
+    let run = async || -> anyhow::Result<AutomationRun> {
+        let started: AutomationRunStarted =
+            rig.call("automation.runNow", json!({"id": id})).await?;
         Ok(started.run)
     };
     let failed = rig.wait_for(&run().await?, Status::Failed).await?;
@@ -279,7 +280,7 @@ async fn an_update_waits_for_a_running_command_and_holds_back_the_next() -> anyh
     let mut next = command(&rig, "true");
     next["name"] = json!("Next");
     let next = run_now(&rig, next).await?;
-    let held = rig.service.store().get_schedule_run(next.id).await?;
+    let held = rig.service.store().get_automation_run(next.id).await?;
     let why = held.and_then(|run| run.queued_reason).unwrap_or_default();
     assert!(why.contains("install an update"), "{why}");
     tick(&rig).await?;

@@ -1,7 +1,7 @@
 //! The decisions between a delivery arriving and a run starting (W9), as pure functions.
 //!
-//! [`screen`] is everything that needs only the delivery and the schedule's settings: the
-//! signature, the JSON body and the filter. [`admit`] is what needs the schedule's history, which
+//! [`screen`] is everything that needs only the delivery and the automation's settings: the
+//! signature, the JSON body and the filter. [`admit`] is what needs the automation's history, which
 //! the caller reads from the store and passes as [`Facts`]: a duplicate key, the coalescing
 //! window, the rate caps and an open run. Each returns the one [`DeliveryOutcome`] a refused
 //! delivery gets, with the reason the deliveries view shows; only a delivery both let through is
@@ -64,12 +64,12 @@ pub fn relay_refusal(status: &str, received_at_ms: i64, now_ms: i64) -> Option<R
 #[derive(Clone, Debug, PartialEq)]
 pub struct Screened {
     pub payload: Value,
-    /// The value of the schedule's dedupe key, when it has one and the delivery carries it. A
+    /// The value of the automation's dedupe key, when it has one and the delivery carries it. A
     /// `generic` delivery without one is keyed by what it signed, so a replay is a duplicate.
     pub key: Option<String>,
 }
 
-/// The dedupe key in force: the schedule's own, or for `github` the `X-GitHub-Delivery` header.
+/// The dedupe key in force: the automation's own, or for `github` the `X-GitHub-Delivery` header.
 #[must_use]
 pub fn effective_dedupe_key(config: &WebhookConfig) -> Option<WebhookKeyPath> {
     config.dedupe_key.clone().or_else(|| {
@@ -170,7 +170,7 @@ pub fn screen(
     Ok(Screened { payload, key })
 }
 
-/// What the store knows about the schedule at the moment a delivery is judged.
+/// What the store knows about the automation at the moment a delivery is judged.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Facts {
     /// An accepted delivery carried this key within the last 7 days.
@@ -180,7 +180,7 @@ pub struct Facts {
     pub accepted_last_hour: u32,
     /// When the last accepted delivery arrived (unix ms).
     pub last_accepted_at: Option<i64>,
-    /// Why the schedule cannot start a run now: its previous run is still going.
+    /// Why the automation cannot start a run now: its previous run is still going.
     pub overlap: Option<String>,
 }
 

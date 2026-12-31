@@ -10,6 +10,8 @@
 mod actions;
 mod agent_client;
 mod attachment;
+mod automation_worktrees;
+mod automations;
 mod browser;
 mod chain;
 mod chat;
@@ -50,8 +52,6 @@ mod pull_request_agent;
 mod relay;
 mod repository_pull;
 mod run;
-mod scheduled_worktrees;
-mod scheduling;
 mod session_import;
 mod settings;
 mod skills;
@@ -87,9 +87,10 @@ pub use ot_domain as domain;
 use ot_domain::{
     AccessDefaults, ActionShortcut, ActionSuggestion, Activity, AddedFolder, AgentClient,
     AgentClientId, AgentDefaults, AgentModels, AgentStatus, AgentTier, AgentUpdateResult,
-    AgentsOff, ArtifactId, ArtifactKind, Attachment, AttachmentId, BrowserProfileId, BrowserSites,
-    BrowserTabId, ChainId, ChainSettings, Chat, ChatAccess, ChatBulkAction, ChatBulkResult,
-    ChatChild, ChatCounts, ChatGoal, ChatGroup, ChatGroupId, ChatId, ChatIssueLink, ChatListItem,
+    AgentsOff, ArtifactId, ArtifactKind, Attachment, AttachmentId, AutomationDraft, AutomationId,
+    AutomationRun, AutomationRunId, AutomationSpec, BrowserProfileId, BrowserSites, BrowserTabId,
+    ChainId, ChainSettings, Chat, ChatAccess, ChatBulkAction, ChatBulkResult, ChatChild,
+    ChatCounts, ChatGoal, ChatGroup, ChatGroupId, ChatId, ChatIssueLink, ChatListItem,
     ChatListView, ChatRule, ChatRuleId, ChatSort, ChatState, ChatTurn, ChatTurnId, Checkout,
     CheckoutId, CloneEvent, CloneStart, CloneStatus, ContextItem, ContextItemId, ContextItemPatch,
     ContextOverrideMode, CreatedRepository, Device, DeviceId, DeviceScopes, DiscoveryReport,
@@ -98,9 +99,9 @@ use ot_domain::{
     IssueMilestone, IssuePriority, IssueStateReason, IssueSummary, IssueTrackerKind,
     IssueTransition, IssueType, IssueUser, JiraProject, JobId, LastActivity, LinearTeam,
     LinkedWork, Loop, LoopCommands, LoopCommandsSetting, LoopId, LoopListKind, McpField, McpScope,
-    McpTransport, MergeMethod, MessageKind, MessageStatus, NewCheckout, NewContextItem,
-    NewDraftReviewComment, NewFeedback, NewIssue, NewNote, NewPlan, NewProject, NewProjectAction,
-    NewProjectRemote, NewRepository, NewSchedule, NewTask, NewTaskReviewComment, Note, NoteId,
+    McpTransport, MergeMethod, MessageKind, MessageStatus, NewAutomation, NewCheckout,
+    NewContextItem, NewDraftReviewComment, NewFeedback, NewIssue, NewNote, NewPlan, NewProject,
+    NewProjectAction, NewProjectRemote, NewRepository, NewTask, NewTaskReviewComment, Note, NoteId,
     NotePatch, OutputChunk, PermissionChoice, Plan, PlanDraft, PlanId, PlanIssueLink, PlanMessage,
     PlanPatch, PlanRun, PlanSort, PlanTag, ProjectAction, ProjectActionId, ProjectActionPatch,
     ProjectConfig, ProjectFolder, ProjectFolderId, ProjectId, ProjectPatch, PublishedRepository,
@@ -109,14 +110,13 @@ use ot_domain::{
     QuestionAnswers, QuestionAttachments, RemoteOwner, RemoteRepository, Repository, RepositoryId,
     RepositoryPatch, RepositoryPullRequest, RepositoryRule, RepositoryRuleId, ResolvedCheckout,
     ResolvedLoopCommands, ResolvedSetting, RevertedPullRequest, ReviewGuide, ReviewVerdict,
-    RuleSpec, RunId, RunMcpServer, RunSkill, RunStatus, SavedPullRequestView, ScheduleDraft,
-    ScheduleId, ScheduleRun, ScheduleRunId, ScheduleSpec, ScopedSetting, SearchResults,
-    SearchSource, SessionId, SettingInspection, SettingKey, SettingsScope, SkillCallEntry,
-    SkillCallPath, SkillName, SkillScope, SkillVisibility, StackActionResult, Task, TaskDraft,
-    TaskId, TaskOutcomeSummary, TaskPatch, TaskReviewComment, TaskReviewCommentId, TaskReviewRound,
-    ThreadModeDefaults, TurnEdit, UnixMillis, UsageRange, ViewedFile, WebhookConfig,
-    WebhookDelivery, WorkArtifact, WorkSession, WorkStatus, WorkspaceImport, WorktreeCommandKind,
-    WorktreeCommands, WorktreeSettingsPatch,
+    RuleSpec, RunId, RunMcpServer, RunSkill, RunStatus, SavedPullRequestView, ScopedSetting,
+    SearchResults, SearchSource, SessionId, SettingInspection, SettingKey, SettingsScope,
+    SkillCallEntry, SkillCallPath, SkillName, SkillScope, SkillVisibility, StackActionResult, Task,
+    TaskDraft, TaskId, TaskOutcomeSummary, TaskPatch, TaskReviewComment, TaskReviewCommentId,
+    TaskReviewRound, ThreadModeDefaults, TurnEdit, UnixMillis, UsageRange, ViewedFile,
+    WebhookConfig, WebhookDelivery, WorkArtifact, WorkSession, WorkStatus, WorkspaceImport,
+    WorktreeCommandKind, WorktreeCommands, WorktreeSettingsPatch,
 };
 use ot_domain::{AnsweredBy, CommandQuestion};
 pub use visual::RecordedVisual;
@@ -127,17 +127,29 @@ pub use actions::{
     TerminalExit, TerminalForeground, TerminalId, TerminalKind, TerminalOutput, TerminalScreenText,
     TerminalSearchMatch, TerminalSearchResult, TerminalStatus, TerminalSummary, TerminalUrlTarget,
 };
+pub use automation_worktrees::{
+    AutomationWorktree, AutomationWorktreeSize, AutomationWorktreeState, AutomationWorktreeSummary,
+    KeptWorktree, PrunedBranch, RemovedAutomationWorktree, WorktreeRemoval,
+    summarize_automation_worktrees,
+};
+pub use automations::{
+    AUTOMATION_OVERTAKEN_RUNS, AUTOMATION_RECENT_RUNS, AUTOMATION_RUNS_DEFAULT,
+    AUTOMATION_RUNS_MAX, AllowedCommandGrant, AutomationListChanged, AutomationListItem,
+    AutomationPreview, AutomationRunStarted, WEBHOOK_DELIVERIES_DEFAULT, WebhookCreated,
+    WebhookDeliveriesChanged, WebhookInfo, WebhookRotated, WebhookTestResult,
+    automation_runs_limit,
+};
 pub use chain::{
     ChainDetail, ChainItem, ChainPlan, ChainSettingsPatch, ChainTreeRow, DelegatedItem,
     DelegatedWork, LoopChildren, LoopDelegated, LoopItem, LoopSettingsPatch, LoopStartOutcome,
     LoopStartResult, LoopStarted, LoopsOverview, RECENT_LOOPS_DEFAULT, RECENT_LOOPS_MAX,
 };
 pub use chat::{
-    AgentSessionChange, CHAT_PAGE_DEFAULT, CHAT_PAGE_MAX, CHAT_TURNS_DEFAULT, CHAT_TURNS_MAX,
-    CHILD_STARTED_EVENT, ChatAppCall, ChatAppResolution, ChatAppResource, ChatFindResult,
-    ChatFindTurn, ChatSent, ChatSession, ChatStreamEvent, ChatTurnEvents, ChatTurnsPage,
-    ChildStarted, DelegateTarget, NewWorktree, RECENT_PROMPTS, RepositoryGrantOffer,
-    ScheduleGrantOffer, ScheduleGrantScope, SessionActivity, SessionContext, SessionCost,
+    AgentSessionChange, AutomationGrantOffer, AutomationGrantScope, CHAT_PAGE_DEFAULT,
+    CHAT_PAGE_MAX, CHAT_TURNS_DEFAULT, CHAT_TURNS_MAX, CHILD_STARTED_EVENT, ChatAppCall,
+    ChatAppResolution, ChatAppResource, ChatFindResult, ChatFindTurn, ChatSent, ChatSession,
+    ChatStreamEvent, ChatTurnEvents, ChatTurnsPage, ChildStarted, DelegateTarget, NewWorktree,
+    RECENT_PROMPTS, RepositoryGrantOffer, SessionActivity, SessionContext, SessionCost,
     SessionSettings, SessionTarget, SessionToolCall, TurnSettings, WorktreePrepared,
     chat_page_limit, chat_turns_limit,
 };
@@ -189,7 +201,7 @@ pub use endpoints::{
     ordered as ordered_endpoints,
 };
 pub use environment::{Environment, MAX_NAME_CHARS, clean_name};
-pub use error::{ApiError, CheckoutProblem, Conflict, FieldError, ScheduleField, codes};
+pub use error::{ApiError, AutomationField, CheckoutProblem, Conflict, FieldError, codes};
 pub use event::{
     Change, EntityChanged, FEED_PAGE_DEFAULT, FEED_PAGE_MAX, FeedEvent, FeedItem, FeedKind,
     FeedPage, InputKind, TaskStatusChanged, feed_page_limit,
@@ -256,17 +268,6 @@ pub use pull_request_agent::AgentPullRequestWrite;
 pub use relay::{RelayAccess, RelayUpdate};
 pub use repository_pull::{PullOutcome, PullResult, RepositoryPullStatus};
 pub use run::{NextTask, RunSettled};
-pub use scheduled_worktrees::{
-    KeptWorktree, PrunedBranch, RemovedScheduledWorktree, ScheduledWorktree, ScheduledWorktreeSize,
-    ScheduledWorktreeState, ScheduledWorktreeSummary, WorktreeRemoval,
-    summarize_scheduled_worktrees,
-};
-pub use scheduling::{
-    AllowedCommandGrant, SCHEDULE_OVERTAKEN_RUNS, SCHEDULE_RECENT_RUNS, SCHEDULE_RUNS_DEFAULT,
-    SCHEDULE_RUNS_MAX, ScheduleListChanged, ScheduleListItem, SchedulePreview, ScheduleRunStarted,
-    WEBHOOK_DELIVERIES_DEFAULT, WebhookCreated, WebhookDeliveriesChanged, WebhookInfo,
-    WebhookRotated, WebhookTestResult, schedule_runs_limit,
-};
 pub use session_import::{
     SessionImportProgress, SessionImportRequest, SessionImportRow, SessionImportRowKind,
     SessionImportScan, SessionImportSkip, SessionImportSourceCount, SessionImportState,
@@ -514,7 +515,7 @@ pub trait OtApi {
     async fn relay_set(&self, update: RelayUpdate) -> RpcResult<RelayAccess>;
 
     /// The webhook relay (plan 01a2a1b8): the URL in use, whether `otd` is pulling from it, the
-    /// last pull, the gap notice and the schedules whose senders need a new URL. Local clients only.
+    /// last pull, the gap notice and the automations whose senders need a new URL. Local clients only.
     #[method(name = "webhookRelay.get")]
     async fn webhook_relay_get(&self) -> RpcResult<WebhookRelayStatus>;
 
@@ -523,12 +524,14 @@ pub trait OtApi {
     #[method(name = "webhookRelay.set", param_kind = map)]
     async fn webhook_relay_set(&self, update: WebhookRelayUpdate) -> RpcResult<WebhookRelayStatus>;
 
-    /// Dismiss the gap notice, or (with a schedule) that schedule's "update the sender" notice.
+    /// Dismiss the gap notice, or (with an automation) that automation's "update the sender" notice.
     /// Local clients only.
     #[method(name = "webhookRelay.dismiss", param_kind = map)]
     async fn webhook_relay_dismiss(
         &self,
-        schedule_id: Option<ScheduleId>,
+        // Its former name on the wire: a client that sent it and was not understood would dismiss
+        // the gap notice instead.
+        #[argument(rename = "scheduleId")] automation_id: Option<AutomationId>,
     ) -> RpcResult<WebhookRelayStatus>;
 
     /// The PATH the daemon runs with, where it came from, and the saved `extra_path` (`ot path`).
@@ -612,7 +615,7 @@ pub trait OtApi {
     /// `otd` starts again as the new version. Local clients and devices with `admin`, which is
     /// how a linked machine is updated.
     ///
-    /// While a schedule's command runs (plan 735b50a9) it answers at once and installs when the last
+    /// While an automation's command runs (plan 735b50a9) it answers at once and installs when the last
     /// one has ended; `waitingFor` names them, and no other command starts meanwhile. One that waits
     /// on a question does not hold it up. `now` stops the commands instead, also when called again
     /// on an update that is waiting.
@@ -676,7 +679,7 @@ pub trait OtApi {
     #[method(name = "themes.clearDefault")]
     async fn themes_clear_default(&self) -> RpcResult<()>;
 
-    /// What the database, its WAL, the turn snapshots, the attachments and the scheduled-run
+    /// What the database, its WAL, the turn snapshots, the attachments and the automation-run
     /// worktrees take on disk.
     #[method(name = "storage.usage")]
     async fn storage_usage(&self) -> RpcResult<StorageUsage>;
@@ -696,12 +699,12 @@ pub trait OtApi {
         value: serde_json::Value,
     ) -> RpcResult<RetentionPreview>;
 
-    /// The "wake this Mac for scheduled runs" setting and the wake registered for it.
+    /// The "wake this Mac for automation runs" setting and the wake registered for it.
     #[method(name = "wake.get")]
     async fn wake_get(&self) -> RpcResult<WakeSetting>;
 
     /// Turn the wake on or off. On, `otd` registers one wake a minute before the earliest enabled,
-    /// approved schedule fires (macOS: needs administrator rights, reported in
+    /// approved automation fires (macOS: needs administrator rights, reported in
     /// [`WakeSetting::error`]); off cancels it. Local clients only.
     #[method(name = "wake.set", param_kind = map)]
     async fn wake_set(&self, update: WakeSettingUpdate) -> RpcResult<WakeSetting>;
@@ -774,7 +777,7 @@ pub trait OtApi {
         context_window: Option<u64>,
     ) -> RpcResult<Vec<AgentModels>>;
 
-    /// Drop an added model, or reset a renamed one. Chats, plans and schedules that name a
+    /// Drop an added model, or reset a renamed one. Chats, plans and automations that name a
     /// removed model keep it. Local clients only.
     #[method(name = "agentModels.remove", param_kind = map)]
     async fn agent_models_remove(&self, driver: String, id: String) -> RpcResult<Vec<AgentModels>>;
@@ -2336,7 +2339,7 @@ pub trait OtApi {
     async fn project_unpin(&self, id: ProjectId) -> RpcResult<ProjectSummary>;
 
     /// Hide a project from lists and pickers. Its threads, plans, settings, context and
-    /// repositories stay, its settings still apply, and its schedules keep running.
+    /// repositories stay, its settings still apply, and its automations keep running.
     #[method(name = "project.archive", param_kind = map)]
     async fn project_archive(&self, id: ProjectId) -> RpcResult<ProjectSummary>;
 
@@ -3016,7 +3019,7 @@ pub trait OtApi {
         effort: Option<String>,
         access: Option<ChatAccess>,
         targets: Option<Vec<CheckoutId>>,
-        command_run_id: Option<ScheduleRunId>,
+        command_run_id: Option<AutomationRunId>,
     ) -> RpcResult<Chat>;
 
     /// Rename a chat; the title is the user's from now on. Does not reorder the sidebar.
@@ -3439,14 +3442,14 @@ pub trait OtApi {
     /// (`RuleSpec::for_request`) is. It is ignored for `allow` and `deny`. Later requests the
     /// rule covers are answered by the daemon (`permissionResolved` with `by: rule`).
     /// `allowOnSchedule` (plan 01a2804e) does what `alwaysAllow` does, with the same `rule`, and
-    /// first adds the entry formed from that scope (`ot_schedule::entry_for_rule`) to the
-    /// `allowedCommands` of the schedule that started the turn, as `scheduling.addAllowedCommand`
+    /// first adds the entry formed from that scope (`ot_automation::entry_for_rule`) to the
+    /// `allowedCommands` of the automation that started the turn, as `automation.addAllowedCommand`
     /// would (an entry already listed adds nothing). It is refused, with nothing answered, so the
-    /// card stays open: `INVALID_PARAMS` in a chat no schedule made, on a turn the schedule did not
+    /// card stays open: `INVALID_PARAMS` in a chat no automation made, on a turn the automation did not
     /// start (the user's own follow-up), or for a scope that is no shell command;
     /// `ALLOWED_COMMANDS_FULL` when the list is full; an `allowedCommands` field error when the
-    /// entry or the schedule's driver is refused (a compound command); not found when the
-    /// schedule was deleted.
+    /// entry or the automation's driver is refused (a compound command); not found when the
+    /// automation was deleted.
     /// Answered once: a second answer is refused (`PERMISSION_ALREADY_ANSWERED`), as is one for a
     /// turn that is no longer running (`PERMISSION_TURN_SETTLED`); an unknown `requestId`, or a
     /// `turnId` that is not the chat's, is not found. The answer reaches subscribers as a
@@ -3484,19 +3487,19 @@ pub trait OtApi {
         request_id: String,
     ) -> RpcResult<Option<RepositoryGrantOffer>>;
 
-    /// What "Allow on every run of <schedule>" offers on a pending permission request (plan
-    /// 01a2804e): null unless the request is a shell command of a turn a schedule started (not
-    /// the user's own follow-up) whose schedule is not deleted. Otherwise the schedule, the
-    /// request's scopes its driver can add (`ot_schedule::entry_for_rule`, with the driver's
+    /// What "Allow on every run of <automation>" offers on a pending permission request (plan
+    /// 01a2804e): null unless the request is a shell command of a turn an automation started (not
+    /// the user's own follow-up) whose automation is not deleted. Otherwise the automation, the
+    /// request's scopes its driver can add (`ot_automation::entry_for_rule`, with the driver's
     /// wider form when it widens one), why none can when none can, and whether the list is full.
     /// The card shows it as is; `chat.permission.respond` with `allowOnSchedule` checks it again.
-    #[method(name = "chat.permission.scheduleOffer", param_kind = map)]
-    async fn chat_permission_schedule_offer(
+    #[method(name = "chat.permission.automationOffer", param_kind = map)]
+    async fn chat_permission_automation_offer(
         &self,
         chat_id: ChatId,
         turn_id: ChatTurnId,
         request_id: String,
-    ) -> RpcResult<Option<ScheduleGrantOffer>>;
+    ) -> RpcResult<Option<AutomationGrantOffer>>;
 
     /// The chat's "always allow in this thread" rules, oldest first. They also arrive as
     /// `ChatSession.allowed`. A rule is made by answering a permission prompt with
@@ -5132,252 +5135,253 @@ pub trait OtApi {
     )]
     async fn entity_subscribe_changes(&self, since: Option<i64>) -> SubscriptionResult;
 
-    /// Every schedule that is not deleted, newest first, each with its timing in words and its
+    /// Every automation that is not deleted, newest first, each with its timing in words and its
     /// newest run.
-    #[method(name = "scheduling.list")]
-    async fn scheduling_list(&self) -> RpcResult<Vec<ScheduleListItem>>;
+    #[method(name = "automation.list")]
+    async fn automation_list(&self) -> RpcResult<Vec<AutomationListItem>>;
 
-    /// A schedule, soft-deleted or not; null when there is none.
-    #[method(name = "scheduling.get", param_kind = map)]
-    async fn scheduling_get(&self, id: ScheduleId) -> RpcResult<Option<ScheduleListItem>>;
+    /// An automation, soft-deleted or not; null when there is none.
+    #[method(name = "automation.get", param_kind = map)]
+    async fn automation_get(&self, id: AutomationId) -> RpcResult<Option<AutomationListItem>>;
 
-    /// Create a schedule (enabled unless `enabled` is false). Checked whole before it is saved
+    /// Create an automation (enabled unless `enabled` is false). Checked whole before it is saved
     /// (plan 9be2c046, D13); a wrong field is an [`ApiError::Field`] naming it.
     ///
-    /// On a connection that identified itself as an agent (`ot-mcp`) the schedule is
+    /// On a connection that identified itself as an agent (`ot-mcp`) the automation is
     /// `createdVia: mcp`, disabled and `approvalState: pending` whatever the request says; it needs
     /// an `idempotencyKey`, may not have full access, and is counted against a cap.
-    #[method(name = "scheduling.create", param_kind = map)]
-    async fn scheduling_create(&self, schedule: NewSchedule) -> RpcResult<ScheduleListItem>;
+    #[method(name = "automation.create", param_kind = map)]
+    async fn automation_create(&self, automation: NewAutomation) -> RpcResult<AutomationListItem>;
 
-    /// Replace a schedule's editable fields, checked as on create. Its next fire is recomputed
+    /// Replace an automation's editable fields, checked as on create. Its next fire is recomputed
     /// from now.
-    #[method(name = "scheduling.update", param_kind = map)]
-    async fn scheduling_update(
+    #[method(name = "automation.update", param_kind = map)]
+    async fn automation_update(
         &self,
-        id: ScheduleId,
-        schedule: ScheduleDraft,
-    ) -> RpcResult<ScheduleListItem>;
+        id: AutomationId,
+        automation: AutomationDraft,
+    ) -> RpcResult<AutomationListItem>;
 
-    /// Add one command, in OT's format (`git diff` or `git diff *`), to a schedule's
-    /// `allowedCommands`: "Allow on every run of <schedule>" on a scheduled run's permission card
-    /// (plan 01a2804e). Only the list changes: the schedule's timing, `enabled` and
+    /// Add one command, in OT's format (`git diff` or `git diff *`), to an automation's
+    /// `allowedCommands`: "Allow on every run of <automation>" on an automation run's permission card
+    /// (plan 01a2804e). Only the list changes: the automation's timing, `enabled` and
     /// `approvalState` stay as they are, since this is the person's own write. A command already
     /// on the list changes nothing. A full list is a [`Conflict::AllowedCommandsFull`]; a command
-    /// the format refuses, or one the schedule's driver cannot express, is an [`ApiError::Field`]
-    /// on `allowedCommands`; a deleted schedule is not found. Refused to an agent.
-    #[method(name = "scheduling.addAllowedCommand", param_kind = map)]
-    async fn scheduling_add_allowed_command(
+    /// the format refuses, or one the automation's driver cannot express, is an [`ApiError::Field`]
+    /// on `allowedCommands`; a deleted automation is not found. Refused to an agent.
+    #[method(name = "automation.addAllowedCommand", param_kind = map)]
+    async fn automation_add_allowed_command(
         &self,
-        id: ScheduleId,
+        id: AutomationId,
         command: String,
-    ) -> RpcResult<ScheduleListItem>;
+    ) -> RpcResult<AutomationListItem>;
 
-    /// Copy a schedule as a new, disabled one named `<name> (copy)`.
-    #[method(name = "scheduling.duplicate", param_kind = map)]
-    async fn scheduling_duplicate(&self, id: ScheduleId) -> RpcResult<ScheduleListItem>;
+    /// Copy an automation as a new, disabled one named `<name> (copy)`.
+    #[method(name = "automation.duplicate", param_kind = map)]
+    async fn automation_duplicate(&self, id: AutomationId) -> RpcResult<AutomationListItem>;
 
-    /// Enable or disable a schedule. Enabling checks it again (a checkout or branch may be gone).
-    #[method(name = "scheduling.setEnabled", param_kind = map)]
-    async fn scheduling_set_enabled(
+    /// Enable or disable an automation. Enabling checks it again (a checkout or branch may be gone).
+    #[method(name = "automation.setEnabled", param_kind = map)]
+    async fn automation_set_enabled(
         &self,
-        id: ScheduleId,
+        id: AutomationId,
         enabled: bool,
-    ) -> RpcResult<ScheduleListItem>;
+    ) -> RpcResult<AutomationListItem>;
 
-    /// Approve a schedule an agent made (`approvalState: pending`): it is enabled and fires from
+    /// Approve an automation an agent made (`approvalState: pending`): it is enabled and fires from
     /// now on. Refused on a connection that identified itself as an agent (`ot-mcp`), which has
-    /// no way to approve its own schedules; approving one already approved changes nothing.
-    #[method(name = "scheduling.approve", param_kind = map)]
-    async fn scheduling_approve(&self, id: ScheduleId) -> RpcResult<ScheduleListItem>;
+    /// no way to approve its own automations; approving one already approved changes nothing.
+    #[method(name = "automation.approve", param_kind = map)]
+    async fn automation_approve(&self, id: AutomationId) -> RpcResult<AutomationListItem>;
 
-    /// Soft-delete a schedule: it stops firing and leaves the list; its runs and chats stay.
-    #[method(name = "scheduling.delete", param_kind = map)]
-    async fn scheduling_delete(&self, id: ScheduleId) -> RpcResult<ScheduleListItem>;
+    /// Soft-delete an automation: it stops firing and leaves the list; its runs and chats stay.
+    #[method(name = "automation.delete", param_kind = map)]
+    async fn automation_delete(&self, id: AutomationId) -> RpcResult<AutomationListItem>;
 
-    /// Fire a schedule now (trigger `runNow`), whatever else is running, unless the schedule queues
+    /// Fire an automation now (trigger `runNow`), whatever else is running, unless the automation queues
     /// (`overlap` is `queue` or `parallel`): then it waits its turn as any fire does, and is refused
-    /// when the queue is full. A `chat` schedule whose
-    /// chat is running a turn queues behind it. The schedule's clock is left alone.
-    #[method(name = "scheduling.runNow", param_kind = map)]
-    async fn scheduling_run_now(&self, id: ScheduleId) -> RpcResult<ScheduleRunStarted>;
+    /// when the queue is full. A `chat` automation whose
+    /// chat is running a turn queues behind it. The automation's clock is left alone.
+    #[method(name = "automation.runNow", param_kind = map)]
+    async fn automation_run_now(&self, id: AutomationId) -> RpcResult<AutomationRunStarted>;
 
     /// Stop a run: a running turn is flagged and the runner kills the agent; a queued one is
     /// removed; a command's whole process group is stopped, and the run settles once it has gone. A run that has settled is returned as it is.
-    #[method(name = "scheduling.cancelRun", param_kind = map)]
-    async fn scheduling_cancel_run(&self, run_id: ScheduleRunId) -> RpcResult<ScheduleRun>;
+    #[method(name = "automation.cancelRun", param_kind = map)]
+    async fn automation_cancel_run(&self, run_id: AutomationRunId) -> RpcResult<AutomationRun>;
 
     /// Run a command run that failed, timed out, was cancelled or was interrupted again (plan
     /// 735b50a9, C7): the same run, from the top, in the folder it started in, with its event file
     /// and the steps it finished. Its timeout counts anew. It waits its turn (`queuedReason`) while
-    /// another run of its schedule goes. Refused when the folder or a webhook's event file is gone,
+    /// another run of its automation goes. Refused when the folder or a webhook's event file is gone,
     /// and after a changed step. Refused to an agent.
-    #[method(name = "scheduling.resumeRun", param_kind = map)]
-    async fn scheduling_resume_run(&self, run_id: ScheduleRunId) -> RpcResult<ScheduleRun>;
+    #[method(name = "automation.resumeRun", param_kind = map)]
+    async fn automation_resume_run(&self, run_id: AutomationRunId) -> RpcResult<AutomationRun>;
 
-    /// Start such a run over: a new run of the schedule's command as it is now, in the same folder
-    /// and with the same event, with none of the steps. Refused as `scheduling.resumeRun` is, but
+    /// Start such a run over: a new run of the automation's command as it is now, in the same folder
+    /// and with the same event, with none of the steps. Refused as `automation.resumeRun` is, but
     /// not after a changed step.
-    #[method(name = "scheduling.startRunOver", param_kind = map)]
-    async fn scheduling_start_run_over(&self, run_id: ScheduleRunId) -> RpcResult<ScheduleRun>;
+    #[method(name = "automation.startRunOver", param_kind = map)]
+    async fn automation_start_run_over(&self, run_id: AutomationRunId) -> RpcResult<AutomationRun>;
 
-    /// One page of a schedule's run history, newest first, each with its chat and turn ids. Keyset
+    /// One page of an automation's run history, newest first, each with its chat and turn ids. Keyset
     /// paging as `chat.list`: pass a page's `next` as `after`. `limit` defaults to
-    /// [`SCHEDULE_RUNS_DEFAULT`] and is clamped to `1..=`[`SCHEDULE_RUNS_MAX`].
-    #[method(name = "scheduling.runs", param_kind = map)]
-    async fn scheduling_runs(
+    /// [`AUTOMATION_RUNS_DEFAULT`] and is clamped to `1..=`[`AUTOMATION_RUNS_MAX`].
+    #[method(name = "automation.runs", param_kind = map)]
+    async fn automation_runs(
         &self,
-        schedule_id: ScheduleId,
+        automation_id: AutomationId,
         after: Option<Cursor>,
         limit: Option<u32>,
-    ) -> RpcResult<Page<ScheduleRun>>;
+    ) -> RpcResult<Page<AutomationRun>>;
 
     /// The next five fire times of a timing and the timing in words, so the editor can show them
     /// before saving. An interval counts from now. A wrong `spec` or `timezone` is an
     /// [`ApiError::Field`].
-    #[method(name = "scheduling.preview", param_kind = map)]
-    async fn scheduling_preview(
+    #[method(name = "automation.preview", param_kind = map)]
+    async fn automation_preview(
         &self,
-        spec: ScheduleSpec,
+        spec: AutomationSpec,
         timezone: String,
-    ) -> RpcResult<SchedulePreview>;
+    ) -> RpcResult<AutomationPreview>;
 
     /// What each of `commands`, entries in OT's format, grants on the driver named `driver`, in
-    /// the same order (plan 01a2804e): the schedule editor shows a widened form beside its entry
+    /// the same order (plan 01a2804e): the automation editor shows a widened form beside its entry
     /// and refuses one the driver cannot take. An unknown driver refuses every entry. It does not
     /// check the format itself; a save does.
-    #[method(name = "scheduling.allowedCommandForms", param_kind = map)]
-    async fn scheduling_allowed_command_forms(
+    #[method(name = "automation.allowedCommandForms", param_kind = map)]
+    async fn automation_allowed_command_forms(
         &self,
         driver: String,
         commands: Vec<String>,
     ) -> RpcResult<Vec<AllowedCommandGrant>>;
 
-    /// The per-run worktrees scheduled runs made, newest run first, each with its schedule, run,
-    /// and whether it is dirty or has unpushed commits. `scheduleId` narrows to one schedule. It
-    /// asks git about each folder (no sizes: see `scheduling.worktreeSizes`).
-    #[method(name = "scheduling.worktrees", param_kind = map)]
-    async fn scheduling_worktrees(
+    /// The per-run worktrees automation runs made, newest run first, each with its automation, run,
+    /// and whether it is dirty or has unpushed commits. `automationId` narrows to one automation. It
+    /// asks git about each folder (no sizes: see `automation.worktreeSizes`).
+    #[method(name = "automation.worktrees", param_kind = map)]
+    async fn automation_worktrees(
         &self,
-        schedule_id: Option<ScheduleId>,
-    ) -> RpcResult<Vec<ScheduledWorktree>>;
+        automation_id: Option<AutomationId>,
+    ) -> RpcResult<Vec<AutomationWorktree>>;
 
     /// The disk size of some of those worktrees, one entry per id, computed off the request
     /// thread with a capped walk (`capped` says it stopped early). An unknown id is left out.
-    #[method(name = "scheduling.worktreeSizes", param_kind = map)]
-    async fn scheduling_worktree_sizes(
+    #[method(name = "automation.worktreeSizes", param_kind = map)]
+    async fn automation_worktree_sizes(
         &self,
         checkout_ids: Vec<CheckoutId>,
-    ) -> RpcResult<Vec<ScheduledWorktreeSize>>;
+    ) -> RpcResult<Vec<AutomationWorktreeSize>>;
 
     /// Remove the named per-run worktrees. Without `force` one with uncommitted or unpushed work
     /// is kept and reported in `kept`; with `force` (the user confirmed that very worktree) it is
     /// removed anyway. A worktree a run is working in is never removed. A removed worktree's
     /// branch is deleted only when it is merged or was never pushed and has nothing beyond its
     /// base; an unpushed or unmerged one stays.
-    #[method(name = "scheduling.removeWorktrees", param_kind = map)]
-    async fn scheduling_remove_worktrees(
+    #[method(name = "automation.removeWorktrees", param_kind = map)]
+    async fn automation_remove_worktrees(
         &self,
         checkout_ids: Vec<CheckoutId>,
         force: bool,
     ) -> RpcResult<WorktreeRemoval>;
 
-    /// Remove every clean worktree (one schedule's with `scheduleId`), never touching one with
+    /// Remove every clean worktree (one automation's with `automationId`), never touching one with
     /// uncommitted or unpushed work. Takes no `force`.
-    #[method(name = "scheduling.removeCleanWorktrees", param_kind = map)]
-    async fn scheduling_remove_clean_worktrees(
+    #[method(name = "automation.removeCleanWorktrees", param_kind = map)]
+    async fn automation_remove_clean_worktrees(
         &self,
-        schedule_id: Option<ScheduleId>,
+        automation_id: Option<AutomationId>,
     ) -> RpcResult<WorktreeRemoval>;
 
-    /// Delete `schedule/...` branches left behind in every repository whose worktree is gone:
+    /// Delete `automation/...` (and older `schedule/...`) branches left behind in every repository whose worktree is gone:
     /// only those merged into their base, or never pushed with no commits beyond it.
-    #[method(name = "scheduling.pruneBranches")]
-    async fn scheduling_prune_branches(&self) -> RpcResult<Vec<PrunedBranch>>;
+    #[method(name = "automation.pruneBranches")]
+    async fn automation_prune_branches(&self) -> RpcResult<Vec<PrunedBranch>>;
 
-    /// Follow the schedules list: a [`ScheduleListChanged`] each time a schedule is created,
+    /// Follow the automations list: a [`AutomationListChanged`] each time an automation is created,
     /// edited, enabled, disabled, deleted, fires (its next fire moves), or one of its runs starts
     /// or settles. With `since` (the `eventId` of the last one seen) every later change is
     /// replayed first; without it the stream starts from now: list first, then subscribe.
     #[subscription(
-        name = "scheduling.subscribeList" => "scheduling.listChanged",
-        unsubscribe = "scheduling.unsubscribeList",
-        item = ScheduleListChanged,
+        name = "automation.subscribeList" => "automation.listChanged",
+        unsubscribe = "automation.unsubscribeList",
+        item = AutomationListChanged,
         param_kind = map
     )]
-    async fn scheduling_subscribe_list(&self, since: Option<i64>) -> SubscriptionResult;
+    async fn automation_subscribe_list(&self, since: Option<i64>) -> SubscriptionResult;
 
-    /// Create a webhook schedule (plan 01a2a1b8): `schedule.draft.spec` must be `{"kind":"webhook"}`
+    /// Create a webhook automation (plan 01a2a1b8): `automation.draft.spec` must be `{"kind":"webhook"}`
     /// and `webhook` its filters, dedupe, coalescing and rate caps (W9). Checked whole first. The
     /// reply carries the URL and HMAC secret, the only time the secret is ever returned. Local
     /// clients only; an agent can never make one (W8).
-    #[method(name = "scheduling.createWebhook", param_kind = map)]
-    async fn scheduling_create_webhook(
+    #[method(name = "automation.createWebhook", param_kind = map)]
+    async fn automation_create_webhook(
         &self,
-        schedule: NewSchedule,
+        automation: NewAutomation,
         webhook: WebhookConfig,
     ) -> RpcResult<WebhookCreated>;
 
-    /// Replace a webhook schedule's editable fields and its [`WebhookConfig`], checked as on
+    /// Replace a webhook automation's editable fields and its [`WebhookConfig`], checked as on
     /// create. Its URL and secret stay as they are. The timing cannot change kind: a clock
-    /// schedule does not become a webhook one or the reverse. Local clients only.
-    #[method(name = "scheduling.updateWebhook", param_kind = map)]
-    async fn scheduling_update_webhook(
+    /// automation does not become a webhook one or the reverse. Local clients only.
+    #[method(name = "automation.updateWebhook", param_kind = map)]
+    async fn automation_update_webhook(
         &self,
-        id: ScheduleId,
-        schedule: ScheduleDraft,
+        id: AutomationId,
+        automation: AutomationDraft,
         webhook: WebhookConfig,
-    ) -> RpcResult<ScheduleListItem>;
+    ) -> RpcResult<AutomationListItem>;
 
-    /// A webhook schedule's settings and relay, never its secret or token. Null when the schedule
+    /// A webhook automation's settings and relay, never its secret or token. Null when the automation
     /// has no webhook endpoint. Local clients only.
-    #[method(name = "scheduling.webhook", param_kind = map)]
-    async fn scheduling_webhook(&self, id: ScheduleId) -> RpcResult<Option<WebhookInfo>>;
+    #[method(name = "automation.webhook", param_kind = map)]
+    async fn automation_webhook(&self, id: AutomationId) -> RpcResult<Option<WebhookInfo>>;
 
-    /// Give a webhook schedule a new URL token. The old URL stops accepting at once (it is revoked
+    /// Give a webhook automation a new URL token. The old URL stops accepting at once (it is revoked
     /// at the relay, and `otd` refuses it meanwhile); the reply carries the new URL. Local
     /// clients only.
-    #[method(name = "scheduling.rotateWebhookToken", param_kind = map)]
-    async fn scheduling_rotate_webhook_token(&self, id: ScheduleId) -> RpcResult<WebhookRotated>;
+    #[method(name = "automation.rotateWebhookToken", param_kind = map)]
+    async fn automation_rotate_webhook_token(&self, id: AutomationId) -> RpcResult<WebhookRotated>;
 
-    /// Give a webhook schedule a new HMAC secret. The old secret fails at once; the reply carries
+    /// Give a webhook automation a new HMAC secret. The old secret fails at once; the reply carries
     /// the new one, shown this once. Local clients only.
-    #[method(name = "scheduling.rotateWebhookSecret", param_kind = map)]
-    async fn scheduling_rotate_webhook_secret(&self, id: ScheduleId) -> RpcResult<WebhookRotated>;
+    #[method(name = "automation.rotateWebhookSecret", param_kind = map)]
+    async fn automation_rotate_webhook_secret(&self, id: AutomationId)
+    -> RpcResult<WebhookRotated>;
 
-    /// One page of a webhook schedule's deliveries, newest first: at most the last 200 within 7
+    /// One page of a webhook automation's deliveries, newest first: at most the last 200 within 7
     /// days (W10), headers with secrets redacted, payload, rendered prompt (none for a command: see
-    /// `runsCommand`) and run. Keyset paging as `scheduling.runs`. Local clients only.
-    #[method(name = "scheduling.deliveries", param_kind = map)]
-    async fn scheduling_deliveries(
+    /// `runsCommand`) and run. Keyset paging as `automation.runs`. Local clients only.
+    #[method(name = "automation.deliveries", param_kind = map)]
+    async fn automation_deliveries(
         &self,
-        schedule_id: ScheduleId,
+        automation_id: AutomationId,
         after: Option<Cursor>,
         limit: Option<u32>,
     ) -> RpcResult<Page<WebhookDelivery>>;
 
-    /// Render a sample request through a webhook schedule's filters and template without firing
+    /// Render a sample request through a webhook automation's filters and template without firing
     /// anything or recording a delivery. `payload` is the JSON body as text; `headers` are
     /// `[name, value]` pairs. Local clients only.
-    #[method(name = "scheduling.testDelivery", param_kind = map)]
-    async fn scheduling_test_delivery(
+    #[method(name = "automation.testDelivery", param_kind = map)]
+    async fn automation_test_delivery(
         &self,
-        schedule_id: ScheduleId,
+        automation_id: AutomationId,
         headers: Vec<(String, String)>,
         payload: String,
     ) -> RpcResult<WebhookTestResult>;
 
-    /// Fire a webhook schedule from this machine (`ot schedule fire`, W11): the same templating
+    /// Fire a webhook automation from this machine (`ot automation fire`, W11): the same templating
     /// as a delivery (for a command, the same event file), trigger `webhook`, no signature (the
     /// local API is already authenticated),
     /// no filters, dedupe or rate caps. `payload` is the JSON body as text; without it the body
     /// is `{}`. Refused to an agent.
-    #[method(name = "scheduling.fireWebhook", param_kind = map)]
-    async fn scheduling_fire_webhook(
+    #[method(name = "automation.fireWebhook", param_kind = map)]
+    async fn automation_fire_webhook(
         &self,
-        id: ScheduleId,
+        id: AutomationId,
         payload: Option<String>,
-    ) -> RpcResult<ScheduleRunStarted>;
+    ) -> RpcResult<AutomationRunStarted>;
 
     /// `ot step` is about to run a step of a command run (plan 735b50a9). A step the run has already
     /// finished comes back as `finished` with what it printed. When it finished with another
@@ -5406,27 +5410,27 @@ pub trait OtApi {
     /// The chats a command run's script started, and those their agents delegated, oldest first
     /// (plan 735b50a9, C11). `chat.list` leaves them out unless they need the user.
     #[method(name = "commandRuns.chats", param_kind = map)]
-    async fn command_runs_chats(&self, run_id: ScheduleRunId) -> RpcResult<Vec<ChatListItem>>;
+    async fn command_runs_chats(&self, run_id: AutomationRunId) -> RpcResult<Vec<ChatListItem>>;
 
     /// One command run with its steps, questions and threads. `NOT_FOUND` for a prompt's run. Read it
-    /// again when `scheduling.subscribeList` tells of its schedule: every step, question and
+    /// again when `automation.subscribeList` tells of its automation: every step, question and
     /// status change does. Refused to an agent, as is all of what a run printed.
     #[method(name = "commandRuns.get", param_kind = map)]
-    async fn command_runs_get(&self, run_id: ScheduleRunId) -> RpcResult<CommandRunDetail>;
+    async fn command_runs_get(&self, run_id: AutomationRunId) -> RpcResult<CommandRunDetail>;
 
     /// What a finished step printed on stdout, its first MiB. `NOT_FOUND` when the run has finished
     /// no step of that name, or its output was deleted.
     #[method(name = "commandRuns.stepOutput", param_kind = map)]
     async fn command_runs_step_output(
         &self,
-        run_id: ScheduleRunId,
+        run_id: AutomationRunId,
         name: String,
     ) -> RpcResult<CommandStepOutput>;
 
     /// What started a command run: the JSON its command reads from `OT_EVENT_FILE`, the first
     /// [`COMMAND_EVENT_MAX`] bytes of it. Refused to an agent.
     #[method(name = "commandRuns.event", param_kind = map)]
-    async fn command_runs_event(&self, run_id: ScheduleRunId) -> RpcResult<CommandRunEvent>;
+    async fn command_runs_event(&self, run_id: AutomationRunId) -> RpcResult<CommandRunEvent>;
 
     /// One page of a command run's log, from its end backwards: pass a page's `start` as `before`
     /// for the one before it. `limit` is in bytes, defaults to [`COMMAND_LOG_PAGE_DEFAULT`] and is
@@ -5435,7 +5439,7 @@ pub trait OtApi {
     #[method(name = "commandRuns.log", param_kind = map)]
     async fn command_runs_log(
         &self,
-        run_id: ScheduleRunId,
+        run_id: AutomationRunId,
         before: Option<u64>,
         limit: Option<u32>,
     ) -> RpcResult<CommandLogPage>;
@@ -5451,7 +5455,7 @@ pub trait OtApi {
     )]
     async fn command_runs_subscribe_log(
         &self,
-        run_id: ScheduleRunId,
+        run_id: AutomationRunId,
         from: Option<u64>,
     ) -> SubscriptionResult;
 
@@ -5466,25 +5470,25 @@ pub trait OtApi {
     #[method(name = "commandRuns.answer", param_kind = map)]
     async fn command_runs_answer(
         &self,
-        run_id: ScheduleRunId,
+        run_id: AutomationRunId,
         name: String,
         choice: String,
         note: Option<String>,
         answered_by: Option<AnsweredBy>,
     ) -> RpcResult<CommandQuestion>;
 
-    /// Follow one webhook schedule's deliveries: a [`WebhookDeliveriesChanged`] each time one is
-    /// recorded or its run changes. `since` replays from the event log as `scheduling.subscribeList`.
+    /// Follow one webhook automation's deliveries: a [`WebhookDeliveriesChanged`] each time one is
+    /// recorded or its run changes. `since` replays from the event log as `automation.subscribeList`.
     /// Local clients only.
     #[subscription(
-        name = "scheduling.subscribeDeliveries" => "scheduling.deliveriesChanged",
-        unsubscribe = "scheduling.unsubscribeDeliveries",
+        name = "automation.subscribeDeliveries" => "automation.deliveriesChanged",
+        unsubscribe = "automation.unsubscribeDeliveries",
         item = WebhookDeliveriesChanged,
         param_kind = map
     )]
-    async fn scheduling_subscribe_deliveries(
+    async fn automation_subscribe_deliveries(
         &self,
-        schedule_id: ScheduleId,
+        automation_id: AutomationId,
         since: Option<i64>,
     ) -> SubscriptionResult;
 

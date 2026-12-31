@@ -113,7 +113,7 @@ pub(crate) fn assert_only_allowed_ran(dir: &Path, events: &[AgentEvent]) -> anyh
     assert!(dir.join("ok.txt").exists(), "an allowed command ran");
     for command in &COMMANDS[3..] {
         assert!(
-            !ot_schedule::command_matches(&allowed(), command),
+            !ot_automation::command_matches(&allowed(), command),
             "OT's own matcher refuses {command:?}"
         );
     }

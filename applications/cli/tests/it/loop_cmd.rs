@@ -38,7 +38,7 @@ impl Daemon {
         extra: &[&str],
     ) -> anyhow::Result<Self> {
         let socket = dir.join("otd.sock");
-        // A test's webhook schedule must not register at the hosted relay.
+        // A test's webhook automation must not register at the hosted relay.
         std::fs::write(
             dir.join("webhook-relay.json"),
             r#"{"url":"http://127.0.0.1:9"}"#,

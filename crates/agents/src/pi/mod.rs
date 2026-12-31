@@ -28,7 +28,7 @@
 //!
 //! A supervised or accept-edits run with allowed commands ([`RunRequest::allowed_commands`], plan
 //! 01a2804e) also gets `bash`, and the extension refuses a `bash` call unless OT's own matcher
-//! (`ot_schedule::command_matches`, ported line for line to the extension) allows its command: every
+//! (`ot_automation::command_matches`, ported line for line to the extension) allows its command: every
 //! part of a compound command must match an entry, and a substitution or a file redirection never
 //! does. So every entry is exact on Pi. The matcher sees the command Pi runs, except for a
 //! `commandPrefix` or `shellPath` in the user's own Pi settings, and an extension of the user's that

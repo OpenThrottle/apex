@@ -49,7 +49,7 @@ pub async fn open_pool(path: &Path) -> Result<SqlitePool, StoreError> {
     if from_template {
         renew_random_ids(&pool).await?;
     }
-    crate::schedules::migrate_allowed_commands(&pool).await?;
+    crate::automations::migrate_allowed_commands(&pool).await?;
     Ok(pool)
 }
 

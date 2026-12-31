@@ -6,8 +6,8 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use ot_api::domain::{
-    ChatAccess, CheckoutKind, NewChat, NewChatTurn, NewCheckout, NewProject, NewRepository,
-    ProjectId, RepositoryId, ScheduleRunId, ScheduleRunStatus, ScheduleRunTrigger, SettingKey,
+    AutomationRunId, AutomationRunStatus, AutomationRunTrigger, ChatAccess, CheckoutKind, NewChat,
+    NewChatTurn, NewCheckout, NewProject, NewRepository, ProjectId, RepositoryId, SettingKey,
     SettingsScope, TurnStatus, UnixMillis,
 };
 use ot_api::{OtApiServer as _, PullOutcome, PullResult, RepositoryPullStatus};
@@ -273,7 +273,7 @@ async fn a_skip_says_why_and_pull_now_follows_the_same_rules() -> anyhow::Result
         .finish_chat_turn(turn, TurnStatus::Completed, None, None)
         .await?;
 
-    // So does a scheduled command, which has no thread.
+    // So does an automation command, which has no thread.
     let new = serde_json::from_value(json!({
         "name": "Build",
         "action": {"kind": "command", "command": "make"},
@@ -283,20 +283,20 @@ async fn a_skip_says_why_and_pull_now_follows_the_same_rules() -> anyhow::Result
         "enabled": true,
     }))?;
     let now = UnixMillis::now();
-    let schedule = service.store().create_schedule(new, now).await?;
-    let run = ScheduleRunId::new_v7();
-    let trigger = ScheduleRunTrigger::RunNow;
+    let automation = service.store().create_automation(new, now).await?;
+    let run = AutomationRunId::new_v7();
+    let trigger = AutomationRunTrigger::RunNow;
     service
         .store()
-        .fire_command(schedule.id, run, trigger, now, now)
+        .fire_command(automation.id, run, trigger, now, now)
         .await?;
     let result = pulled(&service, repo.id).await?;
     assert_eq!(
         result.reason.as_deref(),
-        Some("a scheduled command is running in it")
+        Some("an automation command is running in it")
     );
     let end = ot_store::CommandEnd {
-        status: ScheduleRunStatus::Completed,
+        status: AutomationRunStatus::Completed,
         exit_code: Some(0),
         outcome: None,
     };

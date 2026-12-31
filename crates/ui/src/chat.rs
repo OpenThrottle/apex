@@ -11,11 +11,11 @@ use ot_app_core::{
 };
 use ot_app_core::{
     ActivityDetailView, ActivityGroupView, ActivityKind, ActivityState, ActivityStepView,
-    AddToChatView, AppSurfaceView, ArchivedBarView, ChangesInput, ChatView, ComposerStyle,
-    HiddenView, Intent, LinkedIssueChipView, NativeSubagentBarView, PermissionOutcome,
-    QuestionOutcome, ScheduleGrantedView, SessionDividerView, SideChatOfView, SidePane,
-    SnoozeInput, SnoozedBarView, StatusStripView, StepFileView, StripState, ThreadPane, Tone,
-    TurnItemView, TurnView, UsageLimitAction, UsageLimitView,
+    AddToChatView, AppSurfaceView, ArchivedBarView, AutomationGrantedView, ChangesInput, ChatView,
+    ComposerStyle, HiddenView, Intent, LinkedIssueChipView, NativeSubagentBarView,
+    PermissionOutcome, QuestionOutcome, SessionDividerView, SideChatOfView, SidePane, SnoozeInput,
+    SnoozedBarView, StatusStripView, StepFileView, StripState, ThreadPane, Tone, TurnItemView,
+    TurnView, UsageLimitAction, UsageLimitView,
 };
 
 use crate::agent_preview::{AgentTabsWatch, FloatingPreview};
@@ -58,7 +58,7 @@ const fn outcome_mark(outcome: PermissionOutcome) -> (&'static str, &'static str
     match outcome {
         PermissionOutcome::Allowed => ("Allowed", ICON_CHECK),
         PermissionOutcome::AllowedByRule => ("Allowed by rule", ICON_CHECK),
-        PermissionOutcome::AllowedBySchedule => ("Allowed by the schedule", ICON_CHECK),
+        PermissionOutcome::AllowedByAutomation => ("Allowed by the automation", ICON_CHECK),
         PermissionOutcome::AllowedByRepositoryRule => {
             ("Allowed by a rule for this repository", ICON_CHECK)
         }
@@ -120,7 +120,7 @@ pub fn ChatScreen(view: ChatView, online: bool) -> Element {
             .collect::<Vec<_>>();
         return rsx! {
             div { class: "chat missing",
-                crate::scheduled::EmptyState {
+                crate::automations::EmptyState {
                     icon: None,
                     title: missing.title,
                     message: missing.message,
@@ -638,7 +638,7 @@ fn PromptBubble(segments: Vec<PromptSegment>) -> Element {
 /// A prompt's text, with each `@path` mention drawn as a pill showing the type icon and the
 /// filename, the full path as its tooltip. Copying a selection yields the prompt as written: the
 /// pill's label is not selectable and a visually hidden `@path` stands in for it. Shared by the
-/// thread's bubbles and a schedule's Prompt tab.
+/// thread's bubbles and an automation's Prompt tab.
 #[component]
 pub(crate) fn PromptText(
     segments: Vec<PromptSegment>,
@@ -1347,11 +1347,11 @@ fn Item(turn_id: String, item: TurnItemView, fullscreen_call: Option<String>) ->
             message,
             line,
             open,
-            schedule,
+            automation,
         } => {
             let (verb, icon) = outcome_mark(outcome);
             rsx! {
-                ResolvedCard { key: "{id}", id, icon, line, open, schedule,
+                ResolvedCard { key: "{id}", id, icon, line, open, automation,
                     div { class: "resolved-reply",
                         div { class: "question-text", "{verb} {tool}" }
                         pre { class: "code", "{summary}" }
@@ -1373,10 +1373,10 @@ fn ResolvedCard(
     icon: &'static str,
     line: String,
     open: bool,
-    /// Allowed on every run of a schedule: a link beside the line opens its editor, where the
+    /// Allowed on every run of an automation: a link beside the line opens its editor, where the
     /// entry is removed (plan 01a2804e, Q18).
     #[props(default)]
-    schedule: Option<ScheduleGrantedView>,
+    automation: Option<AutomationGrantedView>,
     children: Element,
 ) -> Element {
     rsx! {
@@ -1390,13 +1390,13 @@ fn ResolvedCard(
                     Icon { d: icon }
                     span { class: "perm-done-text", "{line}" }
                 }
-                if let Some(granted) = schedule {
+                if let Some(granted) = automation {
                     button {
                         r#type: "button",
                         class: "link caption resolved-link",
-                        "data-tip": "Remove allowed commands in the schedule editor",
-                        onclick: move |_| send(Intent::OpenScheduleEditor {
-                            schedule_id: Some(granted.schedule_id.clone()),
+                        "data-tip": "Remove allowed commands in the automation editor",
+                        onclick: move |_| send(Intent::OpenAutomationEditor {
+                            automation_id: Some(granted.automation_id.clone()),
                         }),
                         "{granted.link_label}"
                     }

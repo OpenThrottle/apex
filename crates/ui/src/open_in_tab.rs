@@ -146,7 +146,7 @@ fn section_name(tab: Tab) -> &'static str {
         Tab::Plans => "plans",
         Tab::Loops => "loops",
         Tab::Chats => "chats",
-        Tab::Scheduled => "scheduled",
+        Tab::Automations => "automations",
         Tab::Projects => "projects",
         Tab::Repositories => "repositories",
         Tab::Skills => "skills",
@@ -177,11 +177,11 @@ fn encode(target: &TabTarget) -> String {
             parts.extend(chat_id.as_deref());
             parts
         }
-        TabTarget::Schedule { schedule_id } => vec!["schedule", schedule_id],
-        TabTarget::ScheduleRun {
-            schedule_id,
+        TabTarget::Automation { automation_id } => vec!["automation", automation_id],
+        TabTarget::AutomationRun {
+            automation_id,
             run_id,
-        } => vec!["schedule-run", schedule_id, run_id],
+        } => vec!["automation-run", automation_id, run_id],
         TabTarget::Loop { stack_id } => vec!["loop", stack_id],
         TabTarget::Project { project_id } => vec!["project", project_id],
         TabTarget::Repository { repository_id } => vec!["repository", repository_id],
@@ -221,11 +221,11 @@ fn decode(text: &str) -> Option<TabTarget> {
             run_id: next(),
         },
         "thread" => TabTarget::Thread { chat_id: next() },
-        "schedule" => TabTarget::Schedule {
-            schedule_id: next()?,
+        "automation" => TabTarget::Automation {
+            automation_id: next()?,
         },
-        "schedule-run" => TabTarget::ScheduleRun {
-            schedule_id: next()?,
+        "automation-run" => TabTarget::AutomationRun {
+            automation_id: next()?,
             run_id: next()?,
         },
         "loop" => TabTarget::Loop { stack_id: next()? },
@@ -261,12 +261,12 @@ fn open_here(target: &TabTarget) -> Option<Intent> {
         TabTarget::Task { plan_id, task_id } => Intent::OpenTask { plan_id, task_id },
         TabTarget::Run { plan_id, run_id } => Intent::OpenRun { plan_id, run_id },
         TabTarget::Thread { chat_id } => Intent::OpenChat { chat_id },
-        TabTarget::Schedule { schedule_id } => Intent::OpenSchedule { schedule_id },
-        TabTarget::ScheduleRun {
-            schedule_id,
+        TabTarget::Automation { automation_id } => Intent::OpenAutomation { automation_id },
+        TabTarget::AutomationRun {
+            automation_id,
             run_id,
-        } => Intent::OpenScheduleRun {
-            schedule_id,
+        } => Intent::OpenAutomationRun {
+            automation_id,
             run_id,
         },
         TabTarget::Loop { stack_id } => Intent::Loops {
@@ -520,8 +520,8 @@ mod tests {
             TabTarget::Thread {
                 chat_id: Some("c".into()),
             },
-            TabTarget::Schedule {
-                schedule_id: "s".into(),
+            TabTarget::Automation {
+                automation_id: "s".into(),
             },
             TabTarget::Loop {
                 stack_id: "l:1".into(),

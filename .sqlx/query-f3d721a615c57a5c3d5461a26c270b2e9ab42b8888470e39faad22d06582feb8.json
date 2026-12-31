@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE automation_runs SET changed_step = ?2, outcome = ?3\n             WHERE id = ?1 AND command IS NOT NULL AND status IN ('RUNNING', 'WAITING')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "f3d721a615c57a5c3d5461a26c270b2e9ab42b8888470e39faad22d06582feb8"
+}

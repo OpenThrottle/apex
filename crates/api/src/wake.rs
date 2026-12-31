@@ -1,5 +1,5 @@
-//! "Wake this Mac for scheduled runs" (plan 9be2c046): whether `otd` registers a wake shortly
-//! before the earliest schedule fires, and what it has registered.
+//! "Wake this Mac for automation runs" (plan 9be2c046): whether `otd` registers a wake shortly
+//! before the earliest automation fires, and what it has registered.
 //!
 //! The setting is saved in the data folder. Registering a wake needs administrator rights on
 //! macOS, so [`WakeSetting::error`] says when that failed; holding the Mac awake during a run does

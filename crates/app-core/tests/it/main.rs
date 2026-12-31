@@ -2,6 +2,7 @@
 
 mod actions;
 mod app;
+mod automations;
 mod chat;
 mod chat_states;
 mod commander;
@@ -20,7 +21,6 @@ mod project_pin;
 mod published_themes;
 mod repositories_onboarding;
 mod repository_skills;
-mod scheduling;
 mod settings_environments;
 mod skill_library;
 mod snap_shots;

@@ -14,15 +14,14 @@ use std::time::Duration;
 
 use ot_client::domain::{
     AgentAccount, AgentAccountIdentity, AgentInstall, AgentSession, AgentSessionEnd, AgentStatus,
-    Attachment, AttachmentId, AttachmentMime, Chat, ChatAccess, ChatActivity, ChatAttention,
-    ChatChild, ChatCounts, ChatEvent, ChatFindFields, ChatGroup, ChatGroupId, ChatId,
-    ChatListFilter, ChatListItem, ChatListView as ChatListKind, ChatPlace, ChatRowDetail, ChatRule,
-    ChatRuleId, ChatSettledBy, ChatSort, ChatState as ChatStateKind, ChatTurn, ChatTurnId,
-    Checkout, CheckoutId, CheckoutKind, ChildState, ComposerStashId, CredentialKind,
+    Attachment, AttachmentId, AttachmentMime, AutomationId, Chat, ChatAccess, ChatActivity,
+    ChatAttention, ChatChild, ChatCounts, ChatEvent, ChatFindFields, ChatGroup, ChatGroupId,
+    ChatId, ChatListFilter, ChatListItem, ChatListView as ChatListKind, ChatPlace, ChatRowDetail,
+    ChatRule, ChatRuleId, ChatSettledBy, ChatSort, ChatState as ChatStateKind, ChatTurn,
+    ChatTurnId, Checkout, CheckoutId, CheckoutKind, ChildState, ComposerStashId, CredentialKind,
     DriverCapabilities, JobId, LoginStatus, ModelOption, PermissionChoice, PlanId, ProjectId,
     Repository, RepositoryId, RepositoryRule, RepositoryRuleId, RepositoryScopes, RuleSpec,
-    ScheduleId, ThreadCheckout, TokenUsage, TurnEdit, TurnStatus, UnattributedReason, UnixMillis,
-    derive_title,
+    ThreadCheckout, TokenUsage, TurnEdit, TurnStatus, UnattributedReason, UnixMillis, derive_title,
 };
 use ot_client::{
     AgentSessionChange, AttachmentData, Base64Bytes, ChatSent, ChatSession, ChatStreamEvent,
@@ -222,7 +221,7 @@ fn in_view(chat: &Chat, view: ChatListKind) -> bool {
 }
 
 impl ChatState {
-    /// The registered checkouts (the composer's, and a schedule's, targets).
+    /// The registered checkouts (the composer's, and an automation's, targets).
     pub(super) fn checkouts(&self) -> &[Checkout] {
         &self.checkouts
     }
@@ -294,19 +293,19 @@ impl ChatState {
         &self.turns
     }
 
-    /// Mark chats as made by `schedule` (the sidebar's "Scheduled" marker).
-    pub(super) fn mark_scheduled(&mut self, chats: &[ChatId], schedule: ScheduleId) {
+    /// Mark chats as made by `automation` (the sidebar's "Automations" marker).
+    pub(super) fn mark_automations(&mut self, chats: &[ChatId], automation: AutomationId) {
         for chat in self.chats.iter_mut().filter(|c| chats.contains(&c.id)) {
-            chat.schedule_id = Some(schedule);
+            chat.automation_id = Some(automation);
         }
     }
 
-    /// A chat and a finished turn, as a fired schedule writes them.
-    pub(super) fn scheduled_turn(
+    /// A chat and a finished turn, as a fired automation writes them.
+    pub(super) fn automation_turn(
         &mut self,
         name: &str,
         prompt: &str,
-        schedule: ScheduleId,
+        automation: AutomationId,
         now: UnixMillis,
     ) -> (Chat, ChatTurn) {
         self.next_event += 1;
@@ -322,7 +321,7 @@ impl ChatState {
             access: ChatAccess::AutoAcceptEdits,
             targets: Vec::new(),
             resume_session_id: None,
-            schedule_id: Some(schedule),
+            automation_id: Some(automation),
             deleted_at: None,
             archived_at: None,
             settled_at: None,
@@ -564,7 +563,7 @@ impl ChatState {
             access: ChatAccess::AutoAcceptEdits,
             targets: targets.to_vec(),
             resume_session_id: Some("demo-session-multi".to_owned()),
-            schedule_id: None,
+            automation_id: None,
             deleted_at: None,
             archived_at: None,
             settled_at: None,
@@ -965,7 +964,7 @@ fn other_capabilities(id: &str, name: &str, models: &[(&str, &str)]) -> DriverCa
         steer: false,
         native_compact: false,
         // The demo's Antigravity widens an allowed command (`allowed_command_forms_now`), as its
-        // native rules would, so the schedule editor's note has data (the real one asks the app).
+        // native rules would, so the automation editor's note has data (the real one asks the app).
         allowed_commands: id == "antigravity",
         hide_skills: false,
         no_tools: false,
@@ -1117,7 +1116,7 @@ impl MemoryDaemon {
                 access: ChatAccess::Supervised,
                 targets,
                 resume_session_id: None,
-                schedule_id: None,
+                automation_id: None,
                 deleted_at: None,
                 archived_at: None,
                 settled_at: None,
@@ -1692,7 +1691,7 @@ impl MemoryDaemon {
         }
         // Three settled threads, one each by the user, by a merged PR and by going idle.
         let settled: Vec<(ChatId, ChatSettledBy)> = [
-            ("Move the schedule editor to tokens", ChatSettledBy::User),
+            ("Move the automation editor to tokens", ChatSettledBy::User),
             ("Ship the usage chart", ChatSettledBy::PrMerged),
             ("Spike: SQLite WAL on iOS", ChatSettledBy::Idle),
         ]
@@ -2330,7 +2329,7 @@ impl MemoryDaemon {
             access: ChatAccess::Supervised,
             targets,
             resume_session_id: None,
-            schedule_id: None,
+            automation_id: None,
             deleted_at: None,
             archived_at: None,
             settled_at: None,
@@ -3345,7 +3344,7 @@ impl MemoryDaemon {
                         access: ChatAccess::Supervised,
                         targets,
                         resume_session_id: None,
-                        schedule_id: None,
+                        automation_id: None,
                         deleted_at: None,
                         archived_at: None,
                         settled_at: None,
@@ -3511,7 +3510,7 @@ impl MemoryDaemon {
 
     /// `chat.permission.respond`: the demo agent never waits on the answer, but "always allow"
     /// makes the rule its pending prompt would, so the thread's list shows it, and "allow on every
-    /// run" also adds the entry to the schedule that started `turn_id` (plan 01a2804e).
+    /// run" also adds the entry to the automation that started `turn_id` (plan 01a2804e).
     pub(super) fn chat_permission_respond_now(
         &self,
         chat_id: ChatId,
@@ -3544,7 +3543,7 @@ impl MemoryDaemon {
         }
         if !matches!(
             choice,
-            PermissionChoice::AlwaysAllow | PermissionChoice::AllowOnSchedule
+            PermissionChoice::AlwaysAllow | PermissionChoice::AllowOnAutomation
         ) {
             return Ok(());
         }
@@ -3562,24 +3561,28 @@ impl MemoryDaemon {
                 }
                 None => RuleSpec::for_request(&tool, &input, None),
             };
-            if choice == PermissionChoice::AllowOnSchedule {
+            if choice == PermissionChoice::AllowOnAutomation {
                 let invalid = |message: &str| ClientFailure::new(FailureKind::Invalid, message);
-                let schedule_id = state
-                    .schedule
-                    .schedule_of_turn(turn_id)
+                let automation_id = state
+                    .automation
+                    .automation_of_turn(turn_id)
                     .map(|s| s.id)
                     .ok_or_else(|| {
-                        invalid("only a turn the schedule started can allow a command on every run")
+                        invalid(
+                            "only a turn the automation started can allow a command on every run",
+                        )
                     })?;
-                let entry = match spec.as_ref().and_then(super::scheduling::demo_entry) {
+                let entry = match spec.as_ref().and_then(super::automations::demo_entry) {
                     Some(Ok(entry)) => entry,
                     Some(Err(reason)) => return Err(invalid(&reason)),
                     None => {
                         return Err(invalid("only a shell command can be allowed on every run"));
                     }
                 };
-                state.schedule.add_allowed_command(schedule_id, &entry)?;
-                Self::schedule_changed(&mut state, schedule_id);
+                state
+                    .automation
+                    .add_allowed_command(automation_id, &entry)?;
+                Self::automation_changed(&mut state, automation_id);
             }
             if let Some(spec) = spec {
                 state.chat.add_spec(chat_id, spec);
@@ -3589,13 +3592,13 @@ impl MemoryDaemon {
         Ok(())
     }
 
-    /// `chat.permission.scheduleOffer`: the demo chat's pending shell prompt, on a turn a schedule
+    /// `chat.permission.automationOffer`: the demo chat's pending shell prompt, on a turn an automation
     /// started.
-    pub(super) fn schedule_offer_now(
+    pub(super) fn automation_offer_now(
         &self,
         chat_id: ChatId,
         turn_id: ChatTurnId,
-    ) -> Option<ot_client::ScheduleGrantOffer> {
+    ) -> Option<ot_client::AutomationGrantOffer> {
         let state = self.state();
         let Some(DemoAsk::Approval { tool, input }) = state.chat.asks.get(&chat_id) else {
             return None;
@@ -3603,8 +3606,8 @@ impl MemoryDaemon {
         if tool != "Bash" {
             return None;
         }
-        let schedule = state.schedule.schedule_of_turn(turn_id)?;
-        Some(super::scheduling::demo_offer(schedule, tool, input))
+        let automation = state.automation.automation_of_turn(turn_id)?;
+        Some(super::automations::demo_offer(automation, tool, input))
     }
 
     /// `chat.permission.repositoryOffer`: the demo chat's pending prompt, in the repository of
@@ -4137,7 +4140,7 @@ mod tests {
     }
 
     #[test]
-    fn the_scheduled_demo_prompt_offers_and_takes_allow_on_every_run() -> anyhow::Result<()> {
+    fn the_automation_demo_prompt_offers_and_takes_allow_on_every_run() -> anyhow::Result<()> {
         let daemon = MemoryDaemon::new(Demo::default());
         let (asking, turn) = {
             let state = daemon.state();
@@ -4153,13 +4156,13 @@ mod tests {
                 .iter()
                 .find(|t| t.chat_id == chat.id)
                 .ok_or_else(|| anyhow::anyhow!("no turn"))?;
-            anyhow::ensure!(chat.schedule_id.is_some(), "a schedule made it");
+            anyhow::ensure!(chat.automation_id.is_some(), "an automation made it");
             (chat.id, turn.id)
         };
         let offer = daemon
-            .schedule_offer_now(asking, turn)
+            .automation_offer_now(asking, turn)
             .ok_or_else(|| anyhow::anyhow!("no offer"))?;
-        assert_eq!(offer.schedule_name, "Release notes");
+        assert_eq!(offer.automation_name, "Release notes");
         let entries: Vec<&str> = offer.scopes.iter().map(|s| s.entry.as_str()).collect();
         assert_eq!(
             entries,
@@ -4172,7 +4175,7 @@ mod tests {
         // Another turn of the thread (the user's own) is offered nothing.
         assert!(
             daemon
-                .schedule_offer_now(asking, ChatTurnId::new_v7())
+                .automation_offer_now(asking, ChatTurnId::new_v7())
                 .is_none()
         );
 
@@ -4181,14 +4184,14 @@ mod tests {
             .chat_permission_respond_now(
                 asking,
                 turn,
-                PermissionChoice::AllowOnSchedule,
+                PermissionChoice::AllowOnAutomation,
                 Some(family),
             )
             .map_err(|e| anyhow::anyhow!("{e:?}"))?;
         let item = daemon
-            .schedule_get_now(offer.schedule_id)
-            .ok_or_else(|| anyhow::anyhow!("schedule"))?;
-        assert_eq!(item.schedule.draft.allowed_commands, ["cargo xtask *"]);
+            .automation_get_now(offer.automation_id)
+            .ok_or_else(|| anyhow::anyhow!("automation"))?;
+        assert_eq!(item.automation.draft.allowed_commands, ["cargo xtask *"]);
         let rules: Vec<String> = daemon
             .chat_session_now(asking)
             .map_err(|e| anyhow::anyhow!("{e:?}"))?

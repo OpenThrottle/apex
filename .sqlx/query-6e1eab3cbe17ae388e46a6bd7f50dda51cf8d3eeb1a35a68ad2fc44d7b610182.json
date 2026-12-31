@@ -1,0 +1,28 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT COUNT(CASE WHEN waits_turn = 0 THEN 1 END) AS \"going!: i64\",\n                      COUNT(CASE WHEN waits_turn = 1 THEN 1 END) AS \"waiting!: i64\"\n               FROM automation_runs\n               WHERE automation_id = ?1\n                 AND (status IN ('QUEUED', 'RUNNING', 'WAITING')\n                      OR (status = 'USAGE_LIMITED' AND held_reason IS NULL\n                          AND NOT EXISTS (SELECT 1 FROM automation_runs c\n                                          WHERE c.resume_of_run_id = automation_runs.id)))",
+  "describe": {
+    "columns": [
+      {
+        "name": "going!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "waiting!: i64",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "6e1eab3cbe17ae388e46a6bd7f50dda51cf8d3eeb1a35a68ad2fc44d7b610182"
+}

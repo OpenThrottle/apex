@@ -256,7 +256,7 @@ mod tests {
                 Err(VerifyError::StaleTimestamp)
             );
         }
-        // The schedule's own tolerance applies.
+        // The automation's own tolerance applies.
         let headers = generic(b"k", NOW - 600, b"x");
         assert_eq!(
             verify(WebhookPreset::Generic, b"k", &headers, b"x", NOW, 900),

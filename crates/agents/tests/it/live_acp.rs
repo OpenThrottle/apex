@@ -293,7 +293,7 @@ async fn cursor() -> anyhow::Result<()> {
 /// Goose's ACP mode starts in its `auto` mode, which runs every tool unasked, so the probe sets
 /// `approve`. Goose's shell request is `kind: "other"` (the tool's name is only in its `_meta`),
 /// so it reaches the app as `shell · …`, not `Bash`, and this probe fails on that: no thread rule
-/// or schedule entry could answer it. With `GOOSE_PROVIDER`/`GOOSE_MODEL` set (2026-12-18 it ran
+/// or automation entry could answer it. With `GOOSE_PROVIDER`/`GOOSE_MODEL` set (2026-12-18 it ran
 /// on local `ollama`/`qwen3.5:latest`, since the configured provider had no credits).
 #[tokio::test]
 #[ignore = "runs the real goose CLI and spends a little usage"]

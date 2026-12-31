@@ -7,7 +7,8 @@ use std::str::FromStr;
 
 use ot_store::Store;
 use ot_store::domain::{
-    ChatAccess, IfInterrupted, Overlap, ScheduleAction, ScheduleRunStatus, ScheduleSpec, UnixMillis,
+    AutomationAction, AutomationRunStatus, AutomationSpec, ChatAccess, IfInterrupted, Overlap,
+    UnixMillis,
 };
 use sqlx::migrate::Migrator;
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
@@ -100,11 +101,11 @@ async fn stored_schedules_and_runs_read_back_as_prompts() -> anyhow::Result<()> 
     migrator.run(&pool).await?;
     let store = Store::from_pool(pool);
     let schedule = store
-        .get_schedule(SCHEDULE.parse()?)
+        .get_automation(SCHEDULE.parse()?)
         .await?
         .expect("the schedule is there");
     let draft = &schedule.draft;
-    assert_eq!(draft.action, ScheduleAction::Prompt);
+    assert_eq!(draft.action, AutomationAction::Prompt);
     assert_eq!(draft.overlap, Overlap::Skip, "a webhook one too");
     assert_eq!(draft.if_interrupted, IfInterrupted::Fail);
     assert_eq!(draft.agent_access, ChatAccess::Supervised);
@@ -114,7 +115,7 @@ async fn stored_schedules_and_runs_read_back_as_prompts() -> anyhow::Result<()> 
     );
     assert_eq!(draft.model.as_deref(), Some("opus"));
     assert_eq!(draft.access, ChatAccess::Auto);
-    assert_eq!(draft.spec, ScheduleSpec::Webhook);
+    assert_eq!(draft.spec, AutomationSpec::Webhook);
     assert_eq!(draft.timezone, "Europe/London");
     assert_eq!(draft.timeout_minutes, 240);
     assert_eq!(draft.misfire.as_str(), "skip");
@@ -132,11 +133,11 @@ async fn stored_schedules_and_runs_read_back_as_prompts() -> anyhow::Result<()> 
     );
 
     let limited = store
-        .get_schedule_run(LIMITED.parse()?)
+        .get_automation_run(LIMITED.parse()?)
         .await?
         .expect("the limited run is there");
     assert_eq!(limited.command, None);
-    assert_eq!(limited.status, ScheduleRunStatus::UsageLimited);
+    assert_eq!(limited.status, AutomationRunStatus::UsageLimited);
     assert_eq!(limited.trigger.as_str(), "webhook");
     assert_eq!(limited.checkout_path.as_deref(), Some("/work"));
     assert_eq!(limited.outcome.as_deref(), Some("limit"));
@@ -150,7 +151,7 @@ async fn stored_schedules_and_runs_read_back_as_prompts() -> anyhow::Result<()> 
     assert_eq!(limited.finished_at, Some(UnixMillis(13)));
     assert!(limited.chat_id.is_some());
     let resumed = store
-        .get_schedule_run(RESUMED.parse()?)
+        .get_automation_run(RESUMED.parse()?)
         .await?
         .expect("the resumed run is there");
     assert_eq!(resumed.resume_of, Some(limited.id));

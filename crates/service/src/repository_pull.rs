@@ -427,7 +427,7 @@ impl Service {
         } else if usage.open_plan_runs > 0 {
             Some("a run is working in it")
         } else if usage.open_command_runs > 0 {
-            Some("a scheduled command is running in it")
+            Some("an automation command is running in it")
         } else {
             None
         })

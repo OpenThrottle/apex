@@ -176,7 +176,7 @@ pub struct SavedThread {
     pub chat_id: Option<String>,
 }
 
-/// One screen of a tab. The editors (project, schedule) are never saved: a tab on one is saved
+/// One screen of a tab. The editors (project, automation) are never saved: a tab on one is saved
 /// as the screen under it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "route", rename_all = "kebab-case")]
@@ -230,13 +230,19 @@ pub enum SavedRoute {
     },
     Threads,
     Thread,
-    Scheduled,
-    Schedule {
-        schedule_id: String,
+    // Before plan 73054dd5 an automation was a schedule: the aliases read tabs saved then.
+    #[serde(alias = "scheduled")]
+    Automations,
+    #[serde(alias = "schedule")]
+    Automation {
+        #[serde(alias = "schedule_id")]
+        automation_id: String,
     },
-    /// A command run of a schedule.
-    ScheduleRun {
-        schedule_id: String,
+    /// A command run of an automation.
+    #[serde(alias = "schedule-run")]
+    AutomationRun {
+        #[serde(alias = "schedule_id")]
+        automation_id: String,
         run_id: String,
     },
     /// A standalone Browser page (plan 01a27bad), by its page id: its browser tabs are otd's.
@@ -355,6 +361,31 @@ mod tests {
             saved.windows.get(1)
         );
         Ok(())
+    }
+
+    #[test]
+    fn tabs_saved_before_schedules_became_automations_still_read() {
+        let json = br#"{"version":1,"windows":[{"active":0,"tabs":[{"stack":[{"route":"scheduled"},
+            {"route":"schedule","schedule_id":"s"},
+            {"route":"schedule-run","schedule_id":"s","run_id":"r"}]}]}]}"#;
+        let read: SavedWindows = serde_json::from_slice(json).expect("reads");
+        let stack = &read.windows[0].tabs[0].stack;
+        let automation_id = "s".to_owned();
+        assert_eq!(
+            *stack,
+            [
+                SavedRoute::Automations,
+                SavedRoute::Automation {
+                    automation_id: automation_id.clone()
+                },
+                SavedRoute::AutomationRun {
+                    automation_id,
+                    run_id: "r".to_owned()
+                },
+            ]
+        );
+        let written = serde_json::to_string(stack).expect("writes");
+        assert!(!written.contains("schedule"), "{written}");
     }
 
     #[test]

@@ -53,7 +53,7 @@
 //!
 //! ## Allowed commands
 //!
-//! A schedule's allowed commands are not passed (`allowed_commands: false`, plan 01a2804e), though
+//! An automation's allowed commands are not passed (`allowed_commands: false`, plan 01a2804e), though
 //! the `.cursor/cli.json` above could carry them as `Shell(<words>)` allow rules. Measured on
 //! 2026.12.04 with such a file in the process cwd (and `composer-2.5`):
 //!

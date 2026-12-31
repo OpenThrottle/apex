@@ -132,7 +132,7 @@ fn every_driver_that_steers_has_a_recording_of_a_turn_taking_the_message() -> an
 }
 
 #[test]
-fn a_scheduled_run_with_full_access_cannot_be_steered() {
+fn an_automation_run_with_full_access_cannot_be_steered() {
     let claude = ClaudeDriver::default();
     assert!(!claude.steers_run(PermissionMode::Bypass, true));
     assert!(claude.steers_run(PermissionMode::Bypass, false));

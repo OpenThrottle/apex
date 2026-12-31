@@ -59,7 +59,7 @@ pub(crate) enum Action {
         force: bool,
         /// What the agent may do: `read-only` (read plans, tasks, chats and notes), `launch` (also
         /// create and update them, and start or message chats) or `full` (also delete, and
-        /// schedules). Change it later in the app's Connected agents. otd must be running.
+        /// automations). Change it later in the app's Connected agents. otd must be running.
         #[arg(long, value_enum, default_value_t = Tier::Launch)]
         tier: Tier,
     },

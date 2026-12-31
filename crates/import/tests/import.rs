@@ -1691,7 +1691,7 @@ fn job_run(n: u32, job: u32, status: &str, trigger: &str) -> v1::ScheduledJobRun
 
 /// The repository and checkout of [`snapshot`] plus one job per cron mapping and the ways a job is
 /// left out.
-fn schedule_snapshot() -> Snapshot {
+fn automation_snapshot() -> Snapshot {
     let daily = job(2_000, "Daily digest", "30 9 * * *", Some(910));
     let weekdays = job(2_001, "Weekday close", "0 17 * * 1-5", Some(910));
     let mut every_15 = job(2_002, "Poll", "*/15 * * * *", Some(910));
@@ -1743,8 +1743,8 @@ fn schedule_snapshot() -> Snapshot {
     }
 }
 
-async fn schedule_row(store: &Store, n: u32) -> anyhow::Result<sqlx::sqlite::SqliteRow> {
-    Ok(sqlx::query("SELECT * FROM schedules WHERE id = ?1")
+async fn automation_row(store: &Store, n: u32) -> anyhow::Result<sqlx::sqlite::SqliteRow> {
+    Ok(sqlx::query("SELECT * FROM automations WHERE id = ?1")
         .bind(id(n))
         .fetch_one(store.pool())
         .await?)
@@ -1753,7 +1753,7 @@ async fn schedule_row(store: &Store, n: u32) -> anyhow::Result<sqlx::sqlite::Sql
 #[tokio::test]
 async fn v1_scheduled_jobs_import_disabled_with_their_cron_mapped_and_runs_as_history() -> Result {
     let (_dir, store) = open().await?;
-    let summary = import(&store, &schedule_snapshot()).await?;
+    let summary = import(&store, &automation_snapshot()).await?;
     assert_accounted(&summary);
 
     let jobs = summary
@@ -1769,7 +1769,7 @@ async fn v1_scheduled_jobs_import_disabled_with_their_cron_mapped_and_runs_as_hi
     assert!(summary.to_string().contains("all disabled"));
 
     // The v1 id, the repository of the checkout, and disabled with nothing to fire.
-    let daily = schedule_row(&store, 2_000).await?;
+    let daily = automation_row(&store, 2_000).await?;
     assert_eq!(daily.get::<String, _>("repository_id"), id(900));
     assert_eq!(daily.get::<Option<String>, _>("checkout_id"), Some(id(910)));
     assert_eq!(daily.get::<i64, _>("new_worktree"), 0);
@@ -1798,11 +1798,11 @@ async fn v1_scheduled_jobs_import_disabled_with_their_cron_mapped_and_runs_as_hi
             "weekdays": ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]})
     );
     assert_eq!(
-        spec(&schedule_row(&store, 2_001).await?),
+        spec(&automation_row(&store, 2_001).await?),
         serde_json::json!({"kind": "atTime", "time": "17:00",
             "weekdays": ["mon", "tue", "wed", "thu", "fri"]})
     );
-    let poll = schedule_row(&store, 2_002).await?;
+    let poll = automation_row(&store, 2_002).await?;
     assert_eq!(
         spec(&poll),
         serde_json::json!({"kind": "interval", "every": 15, "unit": "minutes"})
@@ -1810,12 +1810,12 @@ async fn v1_scheduled_jobs_import_disabled_with_their_cron_mapped_and_runs_as_hi
     assert_eq!(poll.get::<String, _>("misfire"), "runOnce");
     assert_eq!(poll.get::<i64, _>("timeout_minutes"), 10);
     assert_eq!(
-        spec(&schedule_row(&store, 2_003).await?),
+        spec(&automation_row(&store, 2_003).await?),
         serde_json::json!({"kind": "interval", "every": 6, "unit": "hours"})
     );
     // A pattern the kinds cannot say imports as a real cron spec (still disabled), and UTC stands
     // in for a zone apex cannot read.
-    let monthly = schedule_row(&store, 2_004).await?;
+    let monthly = automation_row(&store, 2_004).await?;
     assert_eq!(monthly.get::<Option<String>, _>("imported_cron"), None);
     assert_eq!(
         spec(&monthly),
@@ -1825,7 +1825,7 @@ async fn v1_scheduled_jobs_import_disabled_with_their_cron_mapped_and_runs_as_hi
     assert_eq!(monthly.get::<i64, _>("enabled"), 0);
     assert_eq!(monthly.get::<Option<i64>, _>("next_fire_at"), None);
     // The fallback, for a cron apex refuses: a placeholder spec and the original pattern.
-    let busy = schedule_row(&store, 2_008).await?;
+    let busy = automation_row(&store, 2_008).await?;
     assert_eq!(
         busy.get::<Option<String>, _>("imported_cron").as_deref(),
         Some("* * * * *")
@@ -1836,7 +1836,7 @@ async fn v1_scheduled_jobs_import_disabled_with_their_cron_mapped_and_runs_as_hi
     );
     assert_eq!(busy.get::<i64, _>("enabled"), 0);
     for left_out in [2_005, 2_006, 2_007] {
-        let n: i64 = sqlx::query_scalar("SELECT count(*) FROM schedules WHERE id = ?1")
+        let n: i64 = sqlx::query_scalar("SELECT count(*) FROM automations WHERE id = ?1")
             .bind(id(left_out))
             .fetch_one(store.pool())
             .await?;
@@ -1850,7 +1850,7 @@ async fn v1_scheduled_jobs_import_disabled_with_their_cron_mapped_and_runs_as_hi
     assert_eq!((runs.v1, runs.imported, runs.skipped_total()), (8, 7, 1));
     assert!(runs.warnings.iter().any(|w| w.contains("INTERRUPTED")));
     let history: Vec<(String, String, String, Option<String>)> =
-        sqlx::query("SELECT id, status, trigger, outcome FROM schedule_runs ORDER BY id")
+        sqlx::query("SELECT id, status, trigger, outcome FROM automation_runs ORDER BY id")
             .fetch_all(store.pool())
             .await?
             .iter()
@@ -1886,7 +1886,7 @@ async fn v1_scheduled_jobs_import_disabled_with_their_cron_mapped_and_runs_as_hi
     assert_eq!(status(3_005).map(|r| r.0), Some("SKIPPED"));
     assert_eq!(status(3_006), Some(("COMPLETED", "schedule", None)));
     assert_eq!(status(3_007), None);
-    let limited = sqlx::query("SELECT * FROM schedule_runs WHERE id = ?1")
+    let limited = sqlx::query("SELECT * FROM automation_runs WHERE id = ?1")
         .bind(id(3_002))
         .fetch_one(store.pool())
         .await?;
@@ -1917,30 +1917,30 @@ async fn v1_scheduled_jobs_import_disabled_with_their_cron_mapped_and_runs_as_hi
 #[tokio::test]
 async fn importing_scheduled_jobs_twice_is_stable_and_v1_rearms_nothing() -> Result {
     let (_dir, store) = open().await?;
-    let first = import(&store, &schedule_snapshot()).await?;
+    let first = import(&store, &automation_snapshot()).await?;
     let counts = |store: &Store| {
         let pool = store.pool().clone();
         async move {
-            let schedules: i64 = sqlx::query_scalar("SELECT count(*) FROM schedules")
+            let automations: i64 = sqlx::query_scalar("SELECT count(*) FROM automations")
                 .fetch_one(&pool)
                 .await?;
-            let runs: i64 = sqlx::query_scalar("SELECT count(*) FROM schedule_runs")
+            let runs: i64 = sqlx::query_scalar("SELECT count(*) FROM automation_runs")
                 .fetch_one(&pool)
                 .await?;
-            anyhow::Ok((schedules, runs))
+            anyhow::Ok((automations, runs))
         }
     };
     assert_eq!(counts(&store).await?, (6, 7));
 
-    // Someone enabled an imported schedule in apex; the next run puts v1's state back.
-    sqlx::query("UPDATE schedules SET enabled = 1, next_fire_at = 9_999 WHERE id = ?1")
+    // Someone enabled an imported automation in apex; the next run puts v1's state back.
+    sqlx::query("UPDATE automations SET enabled = 1, next_fire_at = 9_999 WHERE id = ?1")
         .bind(id(2_000))
         .execute(store.pool())
         .await?;
-    let second = import(&store, &schedule_snapshot()).await?;
+    let second = import(&store, &automation_snapshot()).await?;
     assert_eq!(counts(&store).await?, (6, 7));
     assert_accounted(&second);
-    let row = schedule_row(&store, 2_000).await?;
+    let row = automation_row(&store, 2_000).await?;
     assert_eq!(row.get::<i64, _>("enabled"), 0);
     assert_eq!(row.get::<Option<i64>, _>("next_fire_at"), None);
     let detail = |summary: &Summary| {
@@ -2065,7 +2065,7 @@ async fn v1_chat_groups_and_each_chats_group_are_imported() -> Result {
 }
 
 #[tokio::test]
-async fn a_v1_webhook_trigger_imports_as_a_disabled_webhook_schedule_without_secrets() -> Result {
+async fn a_v1_webhook_trigger_imports_as_a_disabled_webhook_automation_without_secrets() -> Result {
     let (_dir, store) = open().await?;
     let mut hook = job(2_000, "On push", "30 9 * * *", Some(910));
     hook.webhook = Some(v1::WebhookTrigger {
@@ -2093,14 +2093,14 @@ async fn a_v1_webhook_trigger_imports_as_a_disabled_webhook_schedule_without_sec
             .any(|w| w.contains("filters use an operator"))
     );
 
-    let row = schedule_row(&store, 2_000).await?;
+    let row = automation_row(&store, 2_000).await?;
     assert_eq!(row.get::<i64, _>("enabled"), 0);
     assert_eq!(row.get::<Option<i64>, _>("next_fire_at"), None);
     assert_eq!(
         serde_json::from_str::<serde_json::Value>(&row.get::<String, _>("spec"))?,
         serde_json::json!({"kind": "webhook"})
     );
-    let config: String = sqlx::query_scalar("SELECT config FROM schedule_webhook_imports")
+    let config: String = sqlx::query_scalar("SELECT config FROM automation_webhook_imports")
         .fetch_one(store.pool())
         .await?;
     let config: serde_json::Value = serde_json::from_str(&config)?;
@@ -2110,20 +2110,20 @@ async fn a_v1_webhook_trigger_imports_as_a_disabled_webhook_schedule_without_sec
     assert_eq!(config["coalesceWindowSecs"], 30);
     assert_eq!(config["ratePerMinute"], 5);
     // No endpoint, token or secret came across.
-    let endpoints: i64 = sqlx::query_scalar("SELECT count(*) FROM schedule_webhooks")
+    let endpoints: i64 = sqlx::query_scalar("SELECT count(*) FROM automation_webhooks")
         .fetch_one(store.pool())
         .await?;
     assert_eq!(endpoints, 0);
 
     // A second run adds nothing.
     import(&store, &snap).await?;
-    let imports: i64 = sqlx::query_scalar("SELECT count(*) FROM schedule_webhook_imports")
+    let imports: i64 = sqlx::query_scalar("SELECT count(*) FROM automation_webhook_imports")
         .fetch_one(store.pool())
         .await?;
-    let schedules: i64 = sqlx::query_scalar("SELECT count(*) FROM schedules WHERE id = ?1")
+    let automations: i64 = sqlx::query_scalar("SELECT count(*) FROM automations WHERE id = ?1")
         .bind(id(2_000))
         .fetch_one(store.pool())
         .await?;
-    assert_eq!((imports, schedules), (1, 1));
+    assert_eq!((imports, automations), (1, 1));
     Ok(())
 }

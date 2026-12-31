@@ -8,47 +8,49 @@ use ot_api::OpenCommandQuestion;
 use ot_api::domain::{
     AccessDefaults, ActionShortcut, Activity, AddedFolder, AgentClient, AgentClientId,
     AgentDefaults, AgentModels, AgentSessionEnd, AgentStatus, AgentTier, AgentUpdateResult,
-    AgentsOff, ArtifactId, ArtifactKind, Attachment, AttachmentId, BrowserProfileId, BrowserSites,
-    BrowserTabId, ChainId, ChainSettings, Chat, ChatAccess, ChatAgentEvent, ChatBulkAction,
-    ChatBulkFailure, ChatBulkResult, ChatChild, ChatCounts, ChatGoal, ChatGroup, ChatGroupId,
-    ChatId, ChatIssueLink, ChatListItem, ChatListView, ChatRule, ChatRuleId, ChatSettledBy,
-    ChatSort, ChatState, ChatSubject, ChatTurn, ChatTurnId, Checkout, CheckoutId, CheckoutKind,
-    CloneEvent, CloneStart, CloneStatus, ContextCreator, ContextItem, ContextItemId,
-    ContextItemPatch, ContextOverrideMode, CreatedRepository, DEFAULT_GOAL_TURNS, Destination,
-    Device, DeviceId, DeviceScope, DeviceScopes, DiscoveryReport, DraftReviewComment,
-    DraftReviewCommentId, DriverCapabilities, FiledFeedback, ForgeKind, GoalAction, HideReason,
-    IdQuery, Issue, IssueComment, IssueCounts, IssueFilter, IssueLabel, IssueMilestone,
-    IssuePriority, IssueStateReason, IssueSummary, IssueTrackerKind, IssueTransition, IssueType,
-    IssueUser, JiraProject, JobId, LastActivity, LinearTeam, LinkedWork, Loop, LoopCommands,
-    LoopCommandsSetting, LoopId, LoopListKind, LoopOverrides, MAX_GOAL_TURNS, MAX_TURN_ATTACHMENTS,
-    McpField, McpScope, McpToolsets, McpTransport, MergeMethod, MessageKind, MessageStatus,
-    NewArtifact, NewChat, NewChatTurn, NewCheckout, NewContextItem, NewDraftReviewComment,
-    NewFeedback, NewIssue, NewNote, NewPlan, NewProject, NewProjectAction, NewProjectRemote,
-    NewRepository, NewSchedule, NewTask, Note, NoteId, NotePatch, OutputChunk, PermissionAnswer,
-    PermissionChoice, PermissionRequest, PermissionResolvedBy, Plan, PlanDraft, PlanId,
-    PlanIssueLink, PlanMessage, PlanPatch, PlanRun, PlanSort, PlanTag, ProjectAction,
-    ProjectActionId, ProjectActionPatch, ProjectConfig, ProjectFolder, ProjectFolderId,
-    ProjectFolderKind, ProjectId, ProjectPatch, ProjectWorktreeDefaults, PublishedRepository,
-    PullRequestCapabilities, PullRequestDetail, PullRequestFilter, PullRequestSearch,
-    PullRequestSort, PullRequestSortOrder, PullRequestStack, PullRequestViewId, PullRequestWrite,
-    QuestionAnswers, QuestionAttachments, RemoteOwner, RemoteRepository, Repository, RepositoryId,
-    RepositoryPatch, RepositoryPullRequest, RepositoryRule, RepositoryRuleId, RepositoryScopes,
-    ResolvedCheckout, ResolvedLoopCommands, ResolvedSetting, ReviewGuide, ReviewVerdict, RuleSpec,
-    RunId, RunMcpServer, RunSkill, RunStatus, SavedPullRequestView, Schedule, ScheduleDraft,
-    ScheduleId, ScheduleRun, ScheduleRunId, ScheduleRunStatus, ScheduleRunTrigger, ScheduleSpec,
-    ScopedSetting, SearchResults, SearchSource, SessionId, SettingInspection, SettingKey,
-    SettingsScope, SkillCallEntry, SkillCallPath, SkillName, SkillScope, SkillUsageFilter,
-    SkillUsageWindow, SkillVisibility, StackActionResult, Task, TaskDraft, TaskId,
-    TaskOutcomeSummary, TaskPatch, ThreadModeDefaults, TurnEdit, TurnStatus, UnixMillis,
-    UsageRange, ViewedFile, WhenBusy, WorkArtifact, WorkSession, WorkStatus, WorkspaceImport,
-    WorktreeCommandKind, WorktreeCommands, WorktreeRequest, WorktreeSettingsPatch, activity_window,
-    derive_title, describe_in_zone, prompt_length_refusal,
+    AgentsOff, ArtifactId, ArtifactKind, Attachment, AttachmentId, Automation, AutomationDraft,
+    AutomationId, AutomationRun, AutomationRunId, AutomationRunStatus, AutomationRunTrigger,
+    AutomationSpec, BrowserProfileId, BrowserSites, BrowserTabId, ChainId, ChainSettings, Chat,
+    ChatAccess, ChatAgentEvent, ChatBulkAction, ChatBulkFailure, ChatBulkResult, ChatChild,
+    ChatCounts, ChatGoal, ChatGroup, ChatGroupId, ChatId, ChatIssueLink, ChatListItem,
+    ChatListView, ChatRule, ChatRuleId, ChatSettledBy, ChatSort, ChatState, ChatSubject, ChatTurn,
+    ChatTurnId, Checkout, CheckoutId, CheckoutKind, CloneEvent, CloneStart, CloneStatus,
+    ContextCreator, ContextItem, ContextItemId, ContextItemPatch, ContextOverrideMode,
+    CreatedRepository, DEFAULT_GOAL_TURNS, Destination, Device, DeviceId, DeviceScope,
+    DeviceScopes, DiscoveryReport, DraftReviewComment, DraftReviewCommentId, DriverCapabilities,
+    FiledFeedback, ForgeKind, GoalAction, HideReason, IdQuery, Issue, IssueComment, IssueCounts,
+    IssueFilter, IssueLabel, IssueMilestone, IssuePriority, IssueStateReason, IssueSummary,
+    IssueTrackerKind, IssueTransition, IssueType, IssueUser, JiraProject, JobId, LastActivity,
+    LinearTeam, LinkedWork, Loop, LoopCommands, LoopCommandsSetting, LoopId, LoopListKind,
+    LoopOverrides, MAX_GOAL_TURNS, MAX_TURN_ATTACHMENTS, McpField, McpScope, McpToolsets,
+    McpTransport, MergeMethod, MessageKind, MessageStatus, NewArtifact, NewAutomation, NewChat,
+    NewChatTurn, NewCheckout, NewContextItem, NewDraftReviewComment, NewFeedback, NewIssue,
+    NewNote, NewPlan, NewProject, NewProjectAction, NewProjectRemote, NewRepository, NewTask, Note,
+    NoteId, NotePatch, OutputChunk, PermissionAnswer, PermissionChoice, PermissionRequest,
+    PermissionResolvedBy, Plan, PlanDraft, PlanId, PlanIssueLink, PlanMessage, PlanPatch, PlanRun,
+    PlanSort, PlanTag, ProjectAction, ProjectActionId, ProjectActionPatch, ProjectConfig,
+    ProjectFolder, ProjectFolderId, ProjectFolderKind, ProjectId, ProjectPatch,
+    ProjectWorktreeDefaults, PublishedRepository, PullRequestCapabilities, PullRequestDetail,
+    PullRequestFilter, PullRequestSearch, PullRequestSort, PullRequestSortOrder, PullRequestStack,
+    PullRequestViewId, PullRequestWrite, QuestionAnswers, QuestionAttachments, RemoteOwner,
+    RemoteRepository, Repository, RepositoryId, RepositoryPatch, RepositoryPullRequest,
+    RepositoryRule, RepositoryRuleId, RepositoryScopes, ResolvedCheckout, ResolvedLoopCommands,
+    ResolvedSetting, ReviewGuide, ReviewVerdict, RuleSpec, RunId, RunMcpServer, RunSkill,
+    RunStatus, SavedPullRequestView, ScopedSetting, SearchResults, SearchSource, SessionId,
+    SettingInspection, SettingKey, SettingsScope, SkillCallEntry, SkillCallPath, SkillName,
+    SkillScope, SkillUsageFilter, SkillUsageWindow, SkillVisibility, StackActionResult, Task,
+    TaskDraft, TaskId, TaskOutcomeSummary, TaskPatch, ThreadModeDefaults, TurnEdit, TurnStatus,
+    UnixMillis, UsageRange, ViewedFile, WhenBusy, WorkArtifact, WorkSession, WorkStatus,
+    WorkspaceImport, WorktreeCommandKind, WorktreeCommands, WorktreeRequest, WorktreeSettingsPatch,
+    activity_window, derive_title, describe_in_zone, prompt_length_refusal,
 };
 use ot_api::domain::{
     AnsweredBy, CommandQuestion, ResolvedWorktreeSettings, WebhookConfig, WebhookDelivery,
 };
 use ot_api::{
-    AgentSessionChange, AgentWork, AllowedCommandGrant, ApiError, AttachmentData, Base64Bytes,
+    AgentSessionChange, AgentWork, AllowedCommandGrant, ApiError, AttachmentData,
+    AutomationGrantOffer, AutomationListChanged, AutomationListItem, AutomationPreview,
+    AutomationRunStarted, AutomationWorktree, AutomationWorktreeSize, Base64Bytes,
     BrowserAgentOwner, BrowserAgentTabReport, BrowserAgentTabs, BrowserEndpoint, BrowserFound,
     BrowserImportSites, BrowserImportSource, BrowserImported, BrowserInput, BrowserOpened,
     BrowserProfile, BrowserStatus, BrowserTab, BrowserTabs, BrowserViewport, CHILD_STARTED_EVENT,
@@ -70,39 +72,37 @@ use ot_api::{
     PhoneAccessUpdate, PlanContext, PlanPage, ProjectAvatar, ProjectSummary, PrunedBranch,
     PushConfirmation, RecordedVisual, RelayAccess, RelayUpdate, RepositoryActivity,
     RepositoryGrantOffer, RepositoryPullStatus, RepositorySkills, ResolvedItem, RetentionPreview,
-    RpcResult, RunSettled, RunTarget, SKILL_USAGE_MAX_DAYS, ScheduleGrantOffer,
-    ScheduleListChanged, ScheduleListItem, SchedulePreview, ScheduleRunStarted, ScheduledWorktree,
-    ScheduledWorktreeSize, ScreenshotData, SessionActivity, SessionContext, SessionCost,
-    SessionImportProgress, SessionImportRequest, SessionImportScan, SessionSettings, SessionTarget,
-    SessionToolCall, SettingEntry, SettingsOverrides, SkillCatalog, SkillFileComparison,
-    SkillFolder, SkillUsageDetail, SkillUsageSummary, SourceControlStatus, StorageReclaimed,
-    StorageUsage, TerminalForeground, TerminalId, TerminalScreenText, TerminalSearchResult,
-    TerminalSummary, TerminalUrlTarget, TextGenConfig, TextGenState, TextGenTest, TextGenUpdate,
-    TurnSettings, UpdateStatus, UsageSummary, Uuid, WakeSetting, WakeSettingUpdate,
-    WebhookRelayStatus, WebhookRelayUpdate, WorktreeCleanupEntry, WorktreeCleanupEvent,
-    WorktreePrepared, WorktreeRemoval, WorktreeSettingsState, chat_page_limit, chat_turns_limit,
-    cleanup_log_limit, feed_page_limit, id_resolve_limit, item_resolve_ids, plan_page_limit,
-    schedule_runs_limit, skill_calls_limit,
+    RpcResult, RunSettled, RunTarget, SKILL_USAGE_MAX_DAYS, ScreenshotData, SessionActivity,
+    SessionContext, SessionCost, SessionImportProgress, SessionImportRequest, SessionImportScan,
+    SessionSettings, SessionTarget, SessionToolCall, SettingEntry, SettingsOverrides, SkillCatalog,
+    SkillFileComparison, SkillFolder, SkillUsageDetail, SkillUsageSummary, SourceControlStatus,
+    StorageReclaimed, StorageUsage, TerminalForeground, TerminalId, TerminalScreenText,
+    TerminalSearchResult, TerminalSummary, TerminalUrlTarget, TextGenConfig, TextGenState,
+    TextGenTest, TextGenUpdate, TurnSettings, UpdateStatus, UsageSummary, Uuid, WakeSetting,
+    WakeSettingUpdate, WebhookRelayStatus, WebhookRelayUpdate, WorktreeCleanupEntry,
+    WorktreeCleanupEvent, WorktreePrepared, WorktreeRemoval, WorktreeSettingsState,
+    automation_runs_limit, chat_page_limit, chat_turns_limit, cleanup_log_limit, feed_page_limit,
+    id_resolve_limit, item_resolve_ids, plan_page_limit, skill_calls_limit,
+};
+use ot_api::{
+    AutomationField, FieldError, WebhookCreated, WebhookDeliveriesChanged, WebhookInfo,
+    WebhookRotated, WebhookTestResult,
 };
 use ot_api::{ChatContinuation, ContinueManifest, ContinueResult, ContinueTarget, ReceivedChat};
 use ot_api::{
     ComposerDraft, ComposerDraftItem, ComposerDraftTarget, ComposerStash, ComposerStashContent,
 };
-use ot_api::{
-    FieldError, ScheduleField, WebhookCreated, WebhookDeliveriesChanged, WebhookInfo,
-    WebhookRotated, WebhookTestResult,
-};
 use ot_chat::apps::{AppError, ServerSpec, server_spec};
 use ot_git::Git;
 use ot_loop::{LoopError, ReapError, ReapMode, SearchError};
 use ot_store::{
-    AccessCeiling, ChatPageKey, ChatPageQuery, ChatRest, ChatSettingsUpdate, ChatStreamItem,
-    FeedFilter, LiveOutput, NewChain, PlanKey, PlanPageQuery, ProjectActionRefusal,
-    Refusal as StoreRefusal, ScheduleGuard, StoreError,
+    AccessCeiling, AutomationGuard, ChatPageKey, ChatPageQuery, ChatRest, ChatSettingsUpdate,
+    ChatStreamItem, FeedFilter, LiveOutput, NewChain, PlanKey, PlanPageQuery, ProjectActionRefusal,
+    Refusal as StoreRefusal, StoreError,
 };
 use tokio::sync::broadcast::error::RecvError;
 
-use crate::agent_switches::schedule_repositories;
+use crate::agent_switches::automation_repositories;
 use crate::command_runs::{Fired, Stop};
 use crate::loops::{LoopRequest, check_request};
 use crate::pairing::{Refusal, new_token};
@@ -293,15 +293,15 @@ fn refusal_error(refusal: StoreRefusal) -> ApiError {
         }
         StoreRefusal::Loop(refusal) => ApiError::Conflict(Conflict::Loop(refusal)),
         StoreRefusal::Chain(refusal) => ApiError::Conflict(Conflict::Chain(refusal)),
-        StoreRefusal::Schedule(err) => crate::scheduling::schedule_error(err),
-        StoreRefusal::ScheduleGuard(guard) => match guard {
-            ScheduleGuard::KeyRequired => ApiError::Invalid(guard.to_string()),
-            ScheduleGuard::ApprovalPending => ApiError::Invalid(guard.to_string()),
-            ScheduleGuard::FullAccess
-            | ScheduleGuard::Auto
-            | ScheduleGuard::CapReached { .. }
-            | ScheduleGuard::NotAgentOwned => ApiError::Forbidden(guard.to_string()),
-            ScheduleGuard::AllowedCommandsFull { max } => {
+        StoreRefusal::Automation(err) => crate::automations::automation_error(err),
+        StoreRefusal::AutomationGuard(guard) => match guard {
+            AutomationGuard::KeyRequired => ApiError::Invalid(guard.to_string()),
+            AutomationGuard::ApprovalPending => ApiError::Invalid(guard.to_string()),
+            AutomationGuard::FullAccess
+            | AutomationGuard::Auto
+            | AutomationGuard::CapReached { .. }
+            | AutomationGuard::NotAgentOwned => ApiError::Forbidden(guard.to_string()),
+            AutomationGuard::AllowedCommandsFull { max } => {
                 ApiError::Conflict(Conflict::AllowedCommandsFull {
                     max: u32::try_from(max).unwrap_or(u32::MAX),
                 })
@@ -715,7 +715,7 @@ impl Service {
     }
 
     /// The permission ceiling of `chat`: the lowest mode of the chats above it (plan 01a2344c) and
-    /// of the schedules whose scripts started them (plan 735b50a9), or none.
+    /// of the automations whose scripts started them (plan 735b50a9), or none.
     async fn access_ceiling(&self, chat: ChatId) -> RpcResult<Option<AccessCeiling>> {
         self.store.access_ceiling(chat).await.map_err(store_error)
     }
@@ -729,9 +729,9 @@ impl Service {
         match ceiling {
             Some(ceiling) if explicit && access.exceeds(ceiling.access) => {
                 let most = ceiling.access.as_str();
-                invalid(&match &ceiling.schedule {
+                invalid(&match &ceiling.automation {
                     Some(name) => format!(
-                        "{} access is more than the schedule {name:?} allows the agents its script \
+                        "{} access is more than the automation {name:?} allows the agents its script \
                          starts ({most})",
                         access.as_str()
                     ),
@@ -769,7 +769,10 @@ impl Service {
 
     /// The ceiling a command run sets on what its script starts, when `run` is one that this local
     /// caller's script runs in.
-    async fn script_ceiling(&self, run: Option<ScheduleRunId>) -> RpcResult<Option<AccessCeiling>> {
+    async fn script_ceiling(
+        &self,
+        run: Option<AutomationRunId>,
+    ) -> RpcResult<Option<AccessCeiling>> {
         let Some(run) = run else {
             return Ok(None);
         };
@@ -1185,14 +1188,14 @@ impl Service {
         }
         let unattended = self
             .store
-            .schedule_run_for_turn(running.id)
+            .automation_run_for_turn(running.id)
             .await
             .map_err(store_error)?
             .is_some();
         if !driver.steers_run(ot_agents::PermissionMode::from(running.access), unattended) {
             return Ok(Some(format!(
-                "{name} cannot take a message during a {}{} turn",
-                if unattended { "scheduled " } else { "" },
+                "{name} cannot take a message during {} {} turn",
+                if unattended { "an automation's" } else { "a" },
                 running.access.as_str()
             )));
         }
@@ -1212,12 +1215,16 @@ impl Service {
         Ok(None)
     }
 
-    /// A fire of a schedule set to Steer (plan 01a2a1b8, S1): when its prompt waited behind a
+    /// A fire of an automation set to Steer (plan 01a2a1b8, S1): when its prompt waited behind a
     /// running turn, hand it to that turn instead. When it cannot be steered it stays queued and
     /// the run records why. Never fails the fire: the prompt is queued either way.
-    pub(crate) async fn steer_fired_run(&self, schedule: &Schedule, fired: &ot_store::FiredRun) {
-        if schedule.draft.when_busy != WhenBusy::Steer
-            || schedule.draft.destination != Destination::Chat
+    pub(crate) async fn steer_fired_run(
+        &self,
+        automation: &Automation,
+        fired: &ot_store::FiredRun,
+    ) {
+        if automation.draft.when_busy != WhenBusy::Steer
+            || automation.draft.destination != Destination::Chat
             || fired.turn.job_id.is_some()
             || fired.turn.status != TurnStatus::Queued
         {
@@ -1316,38 +1323,40 @@ impl Service {
         ))
     }
 
-    /// "Allow on every run of <schedule>" (plan 01a2804e, Q4 to Q7): add the entry formed from
+    /// "Allow on every run of <automation>" (plan 01a2804e, Q4 to Q7): add the entry formed from
     /// `spec`, the scope the daemon formed from the stored `request`, to the `allowedCommands` of
-    /// the schedule that started `turn`. Only a pending prompt of a running turn the schedule
-    /// started, in a chat a schedule made; an entry already listed adds nothing. An error answers
-    /// nothing, so the card stays open: an unscheduled chat or the user's own follow-up turn is
+    /// the automation that started `turn`. Only a pending prompt of a running turn the automation
+    /// started, in a chat an automation made; an entry already listed adds nothing. An error answers
+    /// nothing, so the card stays open: a chat no automation made or the user's own follow-up turn is
     /// invalid, a scope that is no shell command is invalid, a refused entry or driver is a field
-    /// error on `allowedCommands`, a full list is `ALLOWED_COMMANDS_FULL`, and a deleted schedule
+    /// error on `allowedCommands`, a full list is `ALLOWED_COMMANDS_FULL`, and a deleted automation
     /// is not found.
-    async fn allow_on_schedule(
+    async fn allow_on_automation(
         &self,
         chat: &Chat,
         turn: &ChatTurn,
         request: &PermissionRequest,
         spec: &RuleSpec,
     ) -> RpcResult<()> {
-        if chat.schedule_id.is_none() {
-            return invalid("this thread was not started by a schedule; allow it in this thread");
+        if chat.automation_id.is_none() {
+            return invalid(
+                "this thread was not started by an automation; allow it in this thread",
+            );
         }
-        // The turn records its origin as the schedule run that wraps it: the user's own follow-up
+        // The turn records its origin as the automation run that wraps it: the user's own follow-up
         // in the thread has none (Q7).
         let Some(run) = self
             .store
-            .schedule_run_for_turn(turn.id)
+            .automation_run_for_turn(turn.id)
             .await
             .map_err(store_error)?
         else {
             return invalid(
-                "only a turn the schedule started can allow a command on every run; \
+                "only a turn the automation started can allow a command on every run; \
                  allow it in this thread",
             );
         };
-        // Refused here as the answer would be, so a settled prompt never widens the schedule.
+        // Refused here as the answer would be, so a settled prompt never widens the automation.
         if request.answer.is_some() {
             return Err(store_error(
                 StoreRefusal::PermissionAlreadyAnswered {
@@ -1362,7 +1371,7 @@ impl Service {
                 StoreRefusal::PermissionTurnSettled { turn_id: turn.id }.into(),
             ));
         }
-        let entry = match ot_schedule::entry_for_rule(spec) {
+        let entry = match ot_automation::entry_for_rule(spec) {
             Some(Ok(entry)) => entry,
             Some(Err(err)) => return Err(store_error(err.into())),
             None => {
@@ -1371,7 +1380,7 @@ impl Service {
                 );
             }
         };
-        OtApiServer::scheduling_add_allowed_command(self, run.schedule_id, entry).await?;
+        OtApiServer::automation_add_allowed_command(self, run.automation_id, entry).await?;
         Ok(())
     }
 }
@@ -1434,7 +1443,7 @@ impl Service {
                 }
                 _ => None,
             });
-        // The agent worked in the turn's first target (a scheduled turn's new worktree), else the
+        // The agent worked in the turn's first target (an automation turn's new worktree), else the
         // chat's.
         let target = turn
             .targets
@@ -1482,14 +1491,14 @@ impl Service {
 }
 
 impl Service {
-    /// Refuse a paired device a change to a schedule that runs a command, before or after it (plan
-    /// 735b50a9, C17): `drafts` are the schedule as it is and as it would be. An agent may propose
-    /// one, which waits for approval, and is held to its own schedules by the store.
-    fn may_change_command(&self, drafts: &[&ScheduleDraft], verb: &str) -> RpcResult<()> {
+    /// Refuse a paired device a change to an automation that runs a command, before or after it (plan
+    /// 735b50a9, C17): `drafts` are the automation as it is and as it would be. An agent may propose
+    /// one, which waits for approval, and is held to its own automations by the store.
+    fn may_change_command(&self, drafts: &[&AutomationDraft], verb: &str) -> RpcResult<()> {
         if self.caller.is_agent() || drafts.iter().all(|draft| draft.command().is_none()) {
             return Ok(());
         }
-        self.local_only(&format!("{verb} a schedule that runs a command"))
+        self.local_only(&format!("{verb} an automation that runs a command"))
     }
 
     /// Who may write the setting `key`: a local client, and for the keys
@@ -1625,10 +1634,10 @@ impl OtApiServer for Service {
 
     async fn webhook_relay_dismiss(
         &self,
-        schedule_id: Option<ScheduleId>,
+        automation_id: Option<AutomationId>,
     ) -> RpcResult<WebhookRelayStatus> {
         self.local_only("dismiss a webhook relay notice")?;
-        Ok(self.dismiss_webhook_notice(schedule_id).await?)
+        Ok(self.dismiss_webhook_notice(automation_id).await?)
     }
 
     async fn phone_access_set(&self, update: PhoneAccessUpdate) -> RpcResult<PhoneAccess> {
@@ -4889,7 +4898,7 @@ impl OtApiServer for Service {
         effort: Option<String>,
         access: Option<ChatAccess>,
         targets: Option<Vec<CheckoutId>>,
-        command_run_id: Option<ScheduleRunId>,
+        command_run_id: Option<AutomationRunId>,
     ) -> RpcResult<Chat> {
         let ceiling = self.script_ceiling(command_run_id).await?;
         let driver = driver.unwrap_or_else(|| DEFAULT_CHAT_DRIVER.to_owned());
@@ -5886,7 +5895,7 @@ impl OtApiServer for Service {
         let ceiling = AccessCeiling::lower(
             Some(AccessCeiling {
                 access: parent.access,
-                schedule: None,
+                automation: None,
             }),
             self.access_ceiling(parent.id).await?,
         );
@@ -6105,7 +6114,7 @@ impl OtApiServer for Service {
         // client sent, and only for a pending prompt: a refusal here answers nothing.
         let saves_rule = matches!(
             decision,
-            PermissionChoice::AlwaysAllow | PermissionChoice::AllowOnSchedule
+            PermissionChoice::AlwaysAllow | PermissionChoice::AllowOnAutomation
         );
         let rule = if saves_rule {
             let request = self
@@ -6137,8 +6146,8 @@ impl OtApiServer for Service {
                 )
                 .unwrap_or_else(|| scopes[0].clone()),
             };
-            if decision == PermissionChoice::AllowOnSchedule {
-                self.allow_on_schedule(&chat, &turn, &request, &spec)
+            if decision == PermissionChoice::AllowOnAutomation {
+                self.allow_on_automation(&chat, &turn, &request, &spec)
                     .await?;
             }
             Some(spec)
@@ -6219,14 +6228,14 @@ impl OtApiServer for Service {
         }))
     }
 
-    async fn chat_permission_schedule_offer(
+    async fn chat_permission_automation_offer(
         &self,
         chat_id: ChatId,
         turn_id: ChatTurnId,
         request_id: String,
-    ) -> RpcResult<Option<ScheduleGrantOffer>> {
+    ) -> RpcResult<Option<AutomationGrantOffer>> {
         let chat = self.require_chat(chat_id).await?;
-        if chat.schedule_id.is_none() {
+        if chat.automation_id.is_none() {
             return Ok(None);
         }
         let Some(turn) = self
@@ -6238,10 +6247,10 @@ impl OtApiServer for Service {
         else {
             return Err(ApiError::NotFound("turn".to_owned()).into());
         };
-        // Only a turn the schedule started: the user's own follow-up has no run row (Q7).
+        // Only a turn the automation started: the user's own follow-up has no run row (Q7).
         let Some(run) = self
             .store
-            .schedule_run_for_turn(turn.id)
+            .automation_run_for_turn(turn.id)
             .await
             .map_err(store_error)?
         else {
@@ -6256,16 +6265,16 @@ impl OtApiServer for Service {
         if request.is_question() || request.tool != "Bash" {
             return Ok(None);
         }
-        let Some(schedule) = self
+        let Some(automation) = self
             .store
-            .get_schedule(run.schedule_id)
+            .get_automation(run.automation_id)
             .await
             .map_err(store_error)?
-            .filter(|schedule| schedule.deleted_at.is_none())
+            .filter(|automation| automation.deleted_at.is_none())
         else {
             return Ok(None);
         };
-        Ok(Some(self.schedule_grant_offer(&schedule, &request)))
+        Ok(Some(self.automation_grant_offer(&automation, &request)))
     }
 
     async fn chat_rules_list(&self, chat_id: ChatId) -> RpcResult<Vec<ChatRule>> {
@@ -7981,127 +7990,135 @@ impl OtApiServer for Service {
         }
     }
 
-    async fn scheduling_list(&self) -> RpcResult<Vec<ScheduleListItem>> {
-        let schedules = self.store.list_schedules().await.map_err(store_error)?;
-        let mut items = Vec::with_capacity(schedules.len());
-        for schedule in schedules {
-            items.push(self.schedule_item(schedule).await?);
+    async fn automation_list(&self) -> RpcResult<Vec<AutomationListItem>> {
+        let automations = self.store.list_automations().await.map_err(store_error)?;
+        let mut items = Vec::with_capacity(automations.len());
+        for automation in automations {
+            items.push(self.automation_item(automation).await?);
         }
         Ok(items)
     }
 
-    async fn scheduling_get(&self, id: ScheduleId) -> RpcResult<Option<ScheduleListItem>> {
-        match self.store.get_schedule(id).await.map_err(store_error)? {
-            Some(schedule) => Ok(Some(self.schedule_item(schedule).await?)),
+    async fn automation_get(&self, id: AutomationId) -> RpcResult<Option<AutomationListItem>> {
+        match self.store.get_automation(id).await.map_err(store_error)? {
+            Some(automation) => Ok(Some(self.automation_item(automation).await?)),
             None => Ok(None),
         }
     }
 
-    async fn scheduling_create(&self, schedule: NewSchedule) -> RpcResult<ScheduleListItem> {
-        if schedule.draft.spec == ScheduleSpec::Webhook {
+    async fn automation_create(&self, automation: NewAutomation) -> RpcResult<AutomationListItem> {
+        if automation.draft.spec == AutomationSpec::Webhook {
             // An agent may never make one (W8); a person makes one with its endpoint.
             return Err(webhook_spec_refusal(self.caller.is_agent(), "create"));
         }
-        self.may_change_command(&[&schedule.draft], "create")?;
+        self.may_change_command(&[&automation.draft], "create")?;
         let now = self.now();
-        self.validate_schedule(&schedule.draft, now).await?;
+        self.validate_automation(&automation.draft, now).await?;
         let created = if self.caller.is_agent() {
-            self.store.create_schedule_as_agent(schedule, now).await
+            self.store.create_automation_as_agent(automation, now).await
         } else {
-            self.store.create_schedule(schedule, now).await
+            self.store.create_automation(automation, now).await
         }
         .map_err(store_error)?;
-        self.schedule_changed.notify_one();
-        self.schedule_item(created).await
+        self.automation_changed.notify_one();
+        self.automation_item(created).await
     }
 
-    async fn scheduling_update(
+    async fn automation_update(
         &self,
-        id: ScheduleId,
-        schedule: ScheduleDraft,
-    ) -> RpcResult<ScheduleListItem> {
-        let current = require_schedule(&self.store, id).await?;
-        if schedule.spec == ScheduleSpec::Webhook || current.draft.spec == ScheduleSpec::Webhook {
+        id: AutomationId,
+        automation: AutomationDraft,
+    ) -> RpcResult<AutomationListItem> {
+        let current = require_automation(&self.store, id).await?;
+        if automation.spec == AutomationSpec::Webhook
+            || current.draft.spec == AutomationSpec::Webhook
+        {
             return Err(webhook_spec_refusal(self.caller.is_agent(), "change"));
         }
-        self.may_change_command(&[&current.draft, &schedule], "change")?;
+        self.may_change_command(&[&current.draft, &automation], "change")?;
         let now = self.now();
-        self.validate_schedule(&schedule, now).await?;
+        self.validate_automation(&automation, now).await?;
         let updated = if self.caller.is_agent() {
-            self.store.update_schedule_as_agent(id, schedule, now).await
+            self.store
+                .update_automation_as_agent(id, automation, now)
+                .await
         } else {
-            self.store.update_schedule(id, schedule, now).await
+            self.store.update_automation(id, automation, now).await
         }
         .map_err(store_error)?;
-        self.schedule_changed.notify_one();
-        self.schedule_item(updated).await
+        self.automation_changed.notify_one();
+        self.automation_item(updated).await
     }
 
-    async fn scheduling_create_webhook(
+    async fn automation_create_webhook(
         &self,
-        schedule: NewSchedule,
+        automation: NewAutomation,
         webhook: WebhookConfig,
     ) -> RpcResult<WebhookCreated> {
-        self.local_only("create a webhook schedule")?;
-        self.create_webhook_schedule(schedule, webhook).await
+        self.local_only("create a webhook automation")?;
+        self.create_webhook_automation(automation, webhook).await
     }
 
-    async fn scheduling_update_webhook(
+    async fn automation_update_webhook(
         &self,
-        id: ScheduleId,
-        schedule: ScheduleDraft,
+        id: AutomationId,
+        automation: AutomationDraft,
         webhook: WebhookConfig,
-    ) -> RpcResult<ScheduleListItem> {
-        self.local_only("change a webhook schedule")?;
-        self.update_webhook_schedule(id, schedule, webhook).await
+    ) -> RpcResult<AutomationListItem> {
+        self.local_only("change a webhook automation")?;
+        self.update_webhook_automation(id, automation, webhook)
+            .await
     }
 
-    async fn scheduling_webhook(&self, id: ScheduleId) -> RpcResult<Option<WebhookInfo>> {
-        self.local_only("read a webhook schedule")?;
+    async fn automation_webhook(&self, id: AutomationId) -> RpcResult<Option<WebhookInfo>> {
+        self.local_only("read a webhook automation")?;
         self.webhook_info(id).await
     }
 
-    async fn scheduling_rotate_webhook_token(&self, id: ScheduleId) -> RpcResult<WebhookRotated> {
+    async fn automation_rotate_webhook_token(&self, id: AutomationId) -> RpcResult<WebhookRotated> {
         self.local_only("rotate a webhook's URL")?;
         self.rotate_webhook(id, true).await
     }
 
-    async fn scheduling_rotate_webhook_secret(&self, id: ScheduleId) -> RpcResult<WebhookRotated> {
+    async fn automation_rotate_webhook_secret(
+        &self,
+        id: AutomationId,
+    ) -> RpcResult<WebhookRotated> {
         self.local_only("rotate a webhook's secret")?;
         self.rotate_webhook(id, false).await
     }
 
-    async fn scheduling_deliveries(
+    async fn automation_deliveries(
         &self,
-        schedule_id: ScheduleId,
+        automation_id: AutomationId,
         after: Option<Cursor>,
         limit: Option<u32>,
     ) -> RpcResult<Page<WebhookDelivery>> {
         self.local_only("read a webhook's deliveries")?;
-        self.webhook_deliveries_page(schedule_id, after, limit)
+        self.webhook_deliveries_page(automation_id, after, limit)
             .await
     }
 
-    async fn scheduling_test_delivery(
+    async fn automation_test_delivery(
         &self,
-        schedule_id: ScheduleId,
+        automation_id: AutomationId,
         headers: Vec<(String, String)>,
         payload: String,
     ) -> RpcResult<WebhookTestResult> {
         self.local_only("test a webhook")?;
-        self.webhook_test(schedule_id, headers, &payload).await
+        self.webhook_test(automation_id, headers, &payload).await
     }
 
-    async fn scheduling_fire_webhook(
+    async fn automation_fire_webhook(
         &self,
-        id: ScheduleId,
+        id: AutomationId,
         payload: Option<String>,
-    ) -> RpcResult<ScheduleRunStarted> {
-        // Firing a webhook schedule by hand is the person's: an agent could otherwise start one
+    ) -> RpcResult<AutomationRunStarted> {
+        // Firing a webhook automation by hand is the person's: an agent could otherwise start one
         // with a payload of its own choosing.
         if matches!(self.caller, Caller::Agent { .. } | Caller::Anonymous) {
             return Err(ApiError::Forbidden(
-                "only a person may fire a webhook schedule".to_owned(),
+                "only a person may fire a webhook automation".to_owned(),
             )
             .into());
         }
@@ -8127,29 +8144,29 @@ impl OtApiServer for Service {
         Ok(self.ask(&ask).await.map_err(store_error)?)
     }
 
-    async fn command_runs_chats(&self, run_id: ScheduleRunId) -> RpcResult<Vec<ChatListItem>> {
+    async fn command_runs_chats(&self, run_id: AutomationRunId) -> RpcResult<Vec<ChatListItem>> {
         self.command_chats(run_id).await
     }
 
-    async fn command_runs_get(&self, run_id: ScheduleRunId) -> RpcResult<CommandRunDetail> {
+    async fn command_runs_get(&self, run_id: AutomationRunId) -> RpcResult<CommandRunDetail> {
         self.command_detail(run_id).await
     }
 
     async fn command_runs_step_output(
         &self,
-        run_id: ScheduleRunId,
+        run_id: AutomationRunId,
         name: String,
     ) -> RpcResult<CommandStepOutput> {
         self.command_step_output(run_id, &name).await
     }
 
-    async fn command_runs_event(&self, run_id: ScheduleRunId) -> RpcResult<CommandRunEvent> {
+    async fn command_runs_event(&self, run_id: AutomationRunId) -> RpcResult<CommandRunEvent> {
         self.command_event_text(run_id).await
     }
 
     async fn command_runs_log(
         &self,
-        run_id: ScheduleRunId,
+        run_id: AutomationRunId,
         before: Option<u64>,
         limit: Option<u32>,
     ) -> RpcResult<CommandLogPage> {
@@ -8159,7 +8176,7 @@ impl OtApiServer for Service {
     async fn command_runs_subscribe_log(
         &self,
         pending: PendingSubscriptionSink,
-        run_id: ScheduleRunId,
+        run_id: AutomationRunId,
         from: Option<u64>,
     ) -> SubscriptionResult {
         self.follow_command_log(pending, run_id, from).await
@@ -8175,7 +8192,7 @@ impl OtApiServer for Service {
 
     async fn command_runs_answer(
         &self,
-        run_id: ScheduleRunId,
+        run_id: AutomationRunId,
         name: String,
         choice: String,
         note: Option<String>,
@@ -8198,10 +8215,10 @@ impl OtApiServer for Service {
             .map_err(store_error)?)
     }
 
-    async fn scheduling_subscribe_deliveries(
+    async fn automation_subscribe_deliveries(
         &self,
         pending: PendingSubscriptionSink,
-        schedule_id: ScheduleId,
+        automation_id: AutomationId,
         since: Option<i64>,
     ) -> SubscriptionResult {
         self.local_only("follow a webhook's deliveries")?;
@@ -8222,8 +8239,8 @@ impl OtApiServer for Service {
                 let mut last = None;
                 for event in page {
                     cursor = event.event_id;
-                    if let Change::ScheduleRunChanged(id) = event.change
-                        && id == schedule_id
+                    if let Change::AutomationRunChanged(id) = event.change
+                        && id == automation_id
                     {
                         last = Some(event.event_id);
                     }
@@ -8231,7 +8248,7 @@ impl OtApiServer for Service {
                 if let Some(event_id) = last {
                     let changed = WebhookDeliveriesChanged {
                         event_id,
-                        schedule_id,
+                        automation_id,
                     };
                     sink.send(serde_json::value::to_raw_value(&changed)?)
                         .await?;
@@ -8251,103 +8268,103 @@ impl OtApiServer for Service {
         }
     }
 
-    async fn scheduling_add_allowed_command(
+    async fn automation_add_allowed_command(
         &self,
-        id: ScheduleId,
+        id: AutomationId,
         command: String,
-    ) -> RpcResult<ScheduleListItem> {
+    ) -> RpcResult<AutomationListItem> {
         // The grant is the person's answer on a permission card: an agent widening what its own
-        // schedule may run would skip the approval that guards it. Not in the agent's method set
+        // automation may run would skip the approval that guards it. Not in the agent's method set
         // either; this is the second lock.
         if matches!(self.caller, Caller::Agent { .. } | Caller::Anonymous) {
             return Err(ApiError::Forbidden(
-                "only a person may add an allowed command to a schedule".to_owned(),
+                "only a person may add an allowed command to an automation".to_owned(),
             )
             .into());
         }
-        let current = require_schedule(&self.store, id).await?;
+        let current = require_automation(&self.store, id).await?;
         self.may_change_command(&[&current.draft], "change")?;
         let updated = self
             .store
-            .add_schedule_allowed_command(id, &command, self.now(), |driver| {
+            .add_automation_allowed_command(id, &command, self.now(), |driver| {
                 self.check_driver_allows(driver, &command)
             })
             .await
             .map_err(store_error)?;
-        self.schedule_changed.notify_one();
-        self.schedule_item(updated).await
+        self.automation_changed.notify_one();
+        self.automation_item(updated).await
     }
 
-    async fn scheduling_duplicate(&self, id: ScheduleId) -> RpcResult<ScheduleListItem> {
-        let source = require_schedule(&self.store, id).await?;
+    async fn automation_duplicate(&self, id: AutomationId) -> RpcResult<AutomationListItem> {
+        let source = require_automation(&self.store, id).await?;
         self.may_change_command(&[&source.draft], "duplicate")?;
-        if source.draft.spec == ScheduleSpec::Webhook {
+        if source.draft.spec == AutomationSpec::Webhook {
             return Err(ApiError::Field(FieldError::new(
-                ScheduleField::Spec,
-                "a copy would share no URL or secret: make a new webhook schedule instead",
+                AutomationField::Spec,
+                "a copy would share no URL or secret: make a new webhook automation instead",
             ))
             .into());
         }
         let copy = self
             .store
-            .duplicate_schedule(id, self.now())
+            .duplicate_automation(id, self.now())
             .await
             .map_err(store_error)?;
-        self.schedule_changed.notify_one();
-        self.schedule_item(copy).await
+        self.automation_changed.notify_one();
+        self.automation_item(copy).await
     }
 
-    async fn scheduling_set_enabled(
+    async fn automation_set_enabled(
         &self,
-        id: ScheduleId,
+        id: AutomationId,
         enabled: bool,
-    ) -> RpcResult<ScheduleListItem> {
+    ) -> RpcResult<AutomationListItem> {
         let now = self.now();
         if enabled {
             // A checkout, branch or driver may have changed since it was saved.
-            let current = require_schedule(&self.store, id).await?;
+            let current = require_automation(&self.store, id).await?;
             // Turning one off only stops it, as cancelling a run does.
             self.may_change_command(&[&current.draft], "turn on")?;
-            self.validate_schedule(&current.draft, now).await?;
+            self.validate_automation(&current.draft, now).await?;
             self.issue_imported_webhook(id, &current.draft.spec).await?;
         }
         let updated = self
             .store
-            .set_schedule_enabled(id, enabled, now)
+            .set_automation_enabled(id, enabled, now)
             .await
             .map_err(store_error)?;
-        self.schedule_changed.notify_one();
-        self.schedule_item(updated).await
+        self.automation_changed.notify_one();
+        self.automation_item(updated).await
     }
 
-    async fn scheduling_approve(&self, id: ScheduleId) -> RpcResult<ScheduleListItem> {
-        // Approval is a person's decision, on the Mac or a paired phone: `scheduling.approve` is
+    async fn automation_approve(&self, id: AutomationId) -> RpcResult<AutomationListItem> {
+        // Approval is a person's decision, on the Mac or a paired phone: `automation.approve` is
         // not in the agent's method set, and this refuses an agent again should that change.
         if matches!(self.caller, Caller::Agent { .. } | Caller::Anonymous) {
             return Err(
-                ApiError::Forbidden("only a person may approve a schedule".to_owned()).into(),
+                ApiError::Forbidden("only a person may approve an automation".to_owned()).into(),
             );
         }
         let now = self.now();
-        let current = require_schedule(&self.store, id).await?;
+        let current = require_automation(&self.store, id).await?;
         self.may_change_command(&[&current.draft], "approve")?;
-        self.validate_schedule(&current.draft, now).await?;
+        self.validate_automation(&current.draft, now).await?;
         let approved = self
             .store
-            .approve_schedule(id, now)
+            .approve_automation(id, now)
             .await
             .map_err(store_error)?;
-        self.schedule_changed.notify_one();
-        self.schedule_item(approved).await
+        self.automation_changed.notify_one();
+        self.automation_item(approved).await
     }
 
-    async fn scheduling_delete(&self, id: ScheduleId) -> RpcResult<ScheduleListItem> {
-        let current = require_schedule(&self.store, id).await?;
+    async fn automation_delete(&self, id: AutomationId) -> RpcResult<AutomationListItem> {
+        let current = require_automation(&self.store, id).await?;
         self.may_change_command(&[&current.draft], "delete")?;
         let deleted = if self.caller.is_agent() {
-            self.store.delete_schedule_as_agent(id, self.now()).await
+            self.store.delete_automation_as_agent(id, self.now()).await
         } else {
-            self.store.delete_schedule(id, self.now()).await
+            self.store.delete_automation(id, self.now()).await
         }
         .map_err(store_error)?;
         // What its runs left goes with it. The scheduler's sweep does it later if this fails, and
@@ -8355,38 +8372,38 @@ impl OtApiServer for Service {
         if current.draft.command().is_some()
             && let Err(err) = self.clean_command_runs(self.now()).await
         {
-            tracing::warn!(%err, schedule = %id, "could not delete what a schedule's runs left");
+            tracing::warn!(%err, automation = %id, "could not delete what an automation's runs left");
         }
-        self.schedule_changed.notify_one();
-        self.schedule_item(deleted).await
+        self.automation_changed.notify_one();
+        self.automation_item(deleted).await
     }
 
-    async fn scheduling_run_now(&self, id: ScheduleId) -> RpcResult<ScheduleRunStarted> {
-        let schedule = require_schedule(&self.store, id).await?;
+    async fn automation_run_now(&self, id: AutomationId) -> RpcResult<AutomationRunStarted> {
+        let automation = require_automation(&self.store, id).await?;
         self.refuse_agent_off(
-            &schedule.draft.driver,
-            &schedule_repositories(&schedule.draft),
+            &automation.draft.driver,
+            &automation_repositories(&automation.draft),
         )
         .await?;
-        if schedule.draft.spec == ScheduleSpec::Webhook {
-            // Its prompt is a template: only a delivery (or `ot schedule fire`) fills it in.
+        if automation.draft.spec == AutomationSpec::Webhook {
+            // Its prompt is a template: only a delivery (or `ot automation fire`) fills it in.
             return Err(ApiError::Field(FieldError::new(
-                ScheduleField::Spec,
-                "a webhook schedule starts from a delivery: use `ot schedule fire` to start it here",
+                AutomationField::Spec,
+                "a webhook automation starts from a delivery: use `ot automation fire` to start it here",
             ))
             .into());
         }
         let now = self.now();
-        // An agent runs only an approved schedule an agent made, never the user's own.
+        // An agent runs only an approved automation an agent made, never the user's own.
         let as_agent = self.caller.is_agent();
-        let trigger = ScheduleRunTrigger::RunNow;
+        let trigger = AutomationRunTrigger::RunNow;
         let starting = self.start_lock().await;
-        let fired = match self.wait_by_hand(&schedule).await? {
+        let fired = match self.wait_by_hand(&automation).await? {
             Some(why) => {
-                self.fire_later(&schedule, trigger, now, now, as_agent, &why)
+                self.fire_later(&automation, trigger, now, now, as_agent, &why)
                     .await
             }
-            None => self.fire(&schedule, trigger, now, now, as_agent).await,
+            None => self.fire(&automation, trigger, now, now, as_agent).await,
         }
         .map_err(store_error)?;
         drop(starting);
@@ -8397,12 +8414,12 @@ impl OtApiServer for Service {
         };
         let run = self
             .store
-            .get_schedule_run(run.id)
+            .get_automation_run(run.id)
             .await
             .map_err(store_error)?
             .unwrap_or(run);
-        self.schedule_changed.notify_one();
-        Ok(ScheduleRunStarted {
+        self.automation_changed.notify_one();
+        Ok(AutomationRunStarted {
             queued: waits || turn.as_ref().is_some_and(|turn| turn.job_id.is_none()),
             run,
             chat,
@@ -8410,22 +8427,22 @@ impl OtApiServer for Service {
         })
     }
 
-    async fn scheduling_cancel_run(&self, run_id: ScheduleRunId) -> RpcResult<ScheduleRun> {
+    async fn automation_cancel_run(&self, run_id: AutomationRunId) -> RpcResult<AutomationRun> {
         // One that waits its turn has nothing to stop. It may start until this line, not after.
         let waited = self
             .store
-            .settle_waiting_run(run_id, ScheduleRunStatus::Cancelled, None, self.now())
+            .settle_waiting_run(run_id, AutomationRunStatus::Cancelled, None, self.now())
             .await
             .map_err(store_error)?;
         if waited {
-            self.schedule_changed.notify_one();
+            self.automation_changed.notify_one();
         }
         let run = self
             .store
-            .get_schedule_run(run_id)
+            .get_automation_run(run_id)
             .await
             .map_err(store_error)?
-            .ok_or_else(|| ApiError::NotFound("schedule run".to_owned()))?;
+            .ok_or_else(|| ApiError::NotFound("automation run".to_owned()))?;
         if run.status.is_open() && run.command.is_some() {
             self.stop_command(run_id, Stop::Cancelled)
                 .await
@@ -8451,38 +8468,38 @@ impl OtApiServer for Service {
                     .await
                     .map_err(store_error)?;
             }
-            self.schedule_changed.notify_one();
+            self.automation_changed.notify_one();
         }
         self.store
-            .get_schedule_run(run_id)
+            .get_automation_run(run_id)
             .await
             .map_err(store_error)?
-            .ok_or_else(|| ApiError::NotFound("schedule run".to_owned()).into())
+            .ok_or_else(|| ApiError::NotFound("automation run".to_owned()).into())
     }
 
-    async fn scheduling_resume_run(&self, run_id: ScheduleRunId) -> RpcResult<ScheduleRun> {
+    async fn automation_resume_run(&self, run_id: AutomationRunId) -> RpcResult<AutomationRun> {
         self.approver("resume a run")?;
         Ok(self.resume_command(run_id).await.map_err(store_error)?)
     }
 
-    async fn scheduling_start_run_over(&self, run_id: ScheduleRunId) -> RpcResult<ScheduleRun> {
+    async fn automation_start_run_over(&self, run_id: AutomationRunId) -> RpcResult<AutomationRun> {
         self.approver("start a run over")?;
         Ok(self.start_command_over(run_id).await.map_err(store_error)?)
     }
 
-    async fn scheduling_runs(
+    async fn automation_runs(
         &self,
-        schedule_id: ScheduleId,
+        automation_id: AutomationId,
         after: Option<Cursor>,
         limit: Option<u32>,
-    ) -> RpcResult<Page<ScheduleRun>> {
-        require_schedule(&self.store, schedule_id).await?;
+    ) -> RpcResult<Page<AutomationRun>> {
+        require_automation(&self.store, automation_id).await?;
         let after = after
-            .map(|cursor| cursor.decode::<ScheduleRunId>())
+            .map(|cursor| cursor.decode::<AutomationRunId>())
             .transpose()?;
         let page = self
             .store
-            .page_schedule_runs(schedule_id, after, schedule_runs_limit(limit))
+            .page_automation_runs(automation_id, after, automation_runs_limit(limit))
             .await
             .map_err(store_error)?;
         Ok(Page {
@@ -8491,50 +8508,50 @@ impl OtApiServer for Service {
         })
     }
 
-    async fn scheduling_worktrees(
+    async fn automation_worktrees(
         &self,
-        schedule_id: Option<ScheduleId>,
-    ) -> RpcResult<Vec<ScheduledWorktree>> {
-        ot_chat::scheduled_worktrees::list(&self.store, &Git::new("git"), schedule_id)
+        automation_id: Option<AutomationId>,
+    ) -> RpcResult<Vec<AutomationWorktree>> {
+        ot_chat::automation_worktrees::list(&self.store, &Git::new("git"), automation_id)
             .await
             .map_err(store_error)
     }
 
-    async fn scheduling_worktree_sizes(
+    async fn automation_worktree_sizes(
         &self,
         checkout_ids: Vec<CheckoutId>,
-    ) -> RpcResult<Vec<ScheduledWorktreeSize>> {
-        ot_chat::scheduled_worktrees::sizes(&self.store, &checkout_ids)
+    ) -> RpcResult<Vec<AutomationWorktreeSize>> {
+        ot_chat::automation_worktrees::sizes(&self.store, &checkout_ids)
             .await
             .map_err(store_error)
     }
 
-    async fn scheduling_remove_worktrees(
+    async fn automation_remove_worktrees(
         &self,
         checkout_ids: Vec<CheckoutId>,
         force: bool,
     ) -> RpcResult<WorktreeRemoval> {
-        ot_chat::scheduled_worktrees::remove(&self.store, &Git::new("git"), &checkout_ids, force)
+        ot_chat::automation_worktrees::remove(&self.store, &Git::new("git"), &checkout_ids, force)
             .await
             .map_err(store_error)
     }
 
-    async fn scheduling_remove_clean_worktrees(
+    async fn automation_remove_clean_worktrees(
         &self,
-        schedule_id: Option<ScheduleId>,
+        automation_id: Option<AutomationId>,
     ) -> RpcResult<WorktreeRemoval> {
-        ot_chat::scheduled_worktrees::remove_clean(&self.store, &Git::new("git"), schedule_id)
+        ot_chat::automation_worktrees::remove_clean(&self.store, &Git::new("git"), automation_id)
             .await
             .map_err(store_error)
     }
 
-    async fn scheduling_prune_branches(&self) -> RpcResult<Vec<PrunedBranch>> {
-        ot_chat::scheduled_worktrees::prune_branches(&self.store, &Git::new("git"))
+    async fn automation_prune_branches(&self) -> RpcResult<Vec<PrunedBranch>> {
+        ot_chat::automation_worktrees::prune_branches(&self.store, &Git::new("git"))
             .await
             .map_err(store_error)
     }
 
-    async fn scheduling_allowed_command_forms(
+    async fn automation_allowed_command_forms(
         &self,
         driver: String,
         commands: Vec<String>,
@@ -8545,27 +8562,27 @@ impl OtApiServer for Service {
             .collect())
     }
 
-    async fn scheduling_preview(
+    async fn automation_preview(
         &self,
-        spec: ScheduleSpec,
+        spec: AutomationSpec,
         timezone: String,
-    ) -> RpcResult<SchedulePreview> {
+    ) -> RpcResult<AutomationPreview> {
         const PREVIEW_FIRES: usize = 5;
         let now = self.now();
-        ot_schedule::validate(&spec, &timezone, now).map_err(crate::scheduling::rejected)?;
+        ot_automation::validate(&spec, &timezone, now).map_err(crate::automations::rejected)?;
         let mut next_fires = Vec::with_capacity(PREVIEW_FIRES);
         let mut after = now;
         while next_fires.len() < PREVIEW_FIRES {
-            // An interval counts from now, as a schedule saved this moment would.
-            let Some(at) = ot_schedule::next_fire(&spec, &timezone, now, after)
-                .map_err(crate::scheduling::rejected)?
+            // An interval counts from now, as an automation saved this moment would.
+            let Some(at) = ot_automation::next_fire(&spec, &timezone, now, after)
+                .map_err(crate::automations::rejected)?
             else {
                 break;
             };
             next_fires.push(at);
             after = at;
         }
-        Ok(SchedulePreview {
+        Ok(AutomationPreview {
             next_fires,
             description: describe_in_zone(&spec, &timezone),
         })
@@ -8748,13 +8765,13 @@ impl OtApiServer for Service {
         self.terminals_subscribe_impl(pending).await
     }
 
-    async fn scheduling_subscribe_list(
+    async fn automation_subscribe_list(
         &self,
         pending: PendingSubscriptionSink,
         since: Option<i64>,
     ) -> SubscriptionResult {
         // As `entity_subscribe_changes`: subscribe first, replay from the durable table, and treat
-        // every wake as "read the rows above the cursor". Each batch sends a schedule once, as it
+        // every wake as "read the rows above the cursor". Each batch sends an automation once, as it
         // is after the whole batch.
         let mut wake = self.store.subscribe_changes();
         let mut cursor = match since {
@@ -8770,31 +8787,31 @@ impl OtApiServer for Service {
                     .await
                     .map_err(|err| err.to_string())?;
                 let full = page.len() as i64 >= REPLAY_PAGE;
-                let mut touched: Vec<(ScheduleId, i64)> = Vec::new();
+                let mut touched: Vec<(AutomationId, i64)> = Vec::new();
                 for event in page {
                     cursor = event.event_id;
-                    if let Change::ScheduleChanged(id)
-                    | Change::ScheduleDeleted(id)
-                    | Change::ScheduleRunChanged(id) = event.change
+                    if let Change::AutomationChanged(id)
+                    | Change::AutomationDeleted(id)
+                    | Change::AutomationRunChanged(id) = event.change
                     {
                         touched.retain(|(seen, _)| *seen != id);
                         touched.push((id, event.event_id));
                     }
                 }
                 for (id, event_id) in touched {
-                    let Some(schedule) = self
+                    let Some(automation) = self
                         .store
-                        .get_schedule(id)
+                        .get_automation(id)
                         .await
                         .map_err(|err| err.to_string())?
                     else {
                         continue;
                     };
                     let item = self
-                        .schedule_item(schedule)
+                        .automation_item(automation)
                         .await
                         .map_err(|err| err.message().to_owned())?;
-                    let changed = ScheduleListChanged { event_id, item };
+                    let changed = AutomationListChanged { event_id, item };
                     sink.send(serde_json::value::to_raw_value(&changed)?)
                         .await?;
                 }
@@ -8806,7 +8823,7 @@ impl OtApiServer for Service {
                 wakeup = wake.recv() => match wakeup {
                     Ok(_) => {}
                     Err(RecvError::Lagged(missed)) => {
-                        tracing::debug!(missed, "schedule list subscriber lagged; re-reading events");
+                        tracing::debug!(missed, "automation list subscriber lagged; re-reading events");
                     }
                     Err(RecvError::Closed) => return Ok(()),
                 },
@@ -8816,31 +8833,31 @@ impl OtApiServer for Service {
     }
 }
 
-/// Why the generic schedule methods refuse a webhook timing: it needs its own endpoint (the URL
+/// Why the generic automation methods refuse a webhook timing: it needs its own endpoint (the URL
 /// and secret), which only a person makes.
 fn webhook_spec_refusal(agent: bool, verb: &str) -> jsonrpsee::types::ErrorObjectOwned {
     if agent {
-        ApiError::Forbidden(format!("an agent may not {verb} a webhook schedule")).into()
+        ApiError::Forbidden(format!("an agent may not {verb} a webhook automation")).into()
     } else {
         ApiError::Field(FieldError::new(
-            ScheduleField::Spec,
-            format!("{verb} a webhook schedule with scheduling.createWebhook or scheduling.updateWebhook"),
+            AutomationField::Spec,
+            format!("{verb} a webhook automation with automation.createWebhook or automation.updateWebhook"),
         ))
         .into()
     }
 }
 
-/// A schedule that is not soft-deleted, or `NOT_FOUND`.
-async fn require_schedule(
+/// An automation that is not soft-deleted, or `NOT_FOUND`.
+async fn require_automation(
     store: &ot_store::Store,
-    id: ScheduleId,
-) -> RpcResult<ot_api::domain::Schedule> {
+    id: AutomationId,
+) -> RpcResult<ot_api::domain::Automation> {
     store
-        .get_schedule(id)
+        .get_automation(id)
         .await
         .map_err(store_error)?
-        .filter(|schedule| schedule.deleted_at.is_none())
-        .ok_or_else(|| ApiError::NotFound("schedule".to_owned()).into())
+        .filter(|automation| automation.deleted_at.is_none())
+        .ok_or_else(|| ApiError::NotFound("automation".to_owned()).into())
 }
 
 /// The attachments one `chat.send` may carry: at most [`MAX_TURN_ATTACHMENTS`], each once. Whether

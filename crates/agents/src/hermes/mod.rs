@@ -44,7 +44,7 @@
 //!
 //! ## Allowed commands
 //!
-//! A run with a schedule's allowed commands is the exception (plan 01a2804e, Q13): it is not
+//! A run with an automation's allowed commands is the exception (plan 01a2804e, Q13): it is not
 //! `--yolo` ([`GATED_ENV`]), and the thread's `config.yaml` lists them as `command_allowlist`
 //! ([`allowlist`]) with approvals set to ask a person ([`approvals`]). Hermes asks only for a
 //! command that matches one of its dangerous patterns (`git reset --hard`, `chmod 777`,
@@ -256,7 +256,7 @@ fn plain_start(c: char) -> bool {
     c.is_ascii_alphanumeric() || matches!(c, '.' | '/' | '_' | '~')
 }
 
-/// The `command_allowlist` patterns for `entry`, one of a schedule's allowed commands in OT's
+/// The `command_allowlist` patterns for `entry`, one of an automation's allowed commands in OT's
 /// format: the words, with the first letter as a one-letter class so no pattern is also the key
 /// of a dangerous pattern, and for `x *` both `x` and `x *`. `None` for an entry Hermes would
 /// read otherwise: one holding a glob character (`*`, `?`, `[`, `]`) other than the final ` *`, a
@@ -284,7 +284,7 @@ pub fn allowlist_pattern(entry: &str) -> Option<Vec<String>> {
 }
 
 /// The `command_allowlist` of a run allowed `entries`. An entry Hermes cannot take is left out,
-/// which only narrows the run; the schedule refuses one when it is saved.
+/// which only narrows the run; the automation refuses one when it is saved.
 #[must_use]
 pub fn allowlist(entries: &[String]) -> Vec<String> {
     entries

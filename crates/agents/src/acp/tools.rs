@@ -1,11 +1,11 @@
 //! An ACP tool call in the app's tool vocabulary, which is Claude Code's: what thread rules, the
-//! permission card and a schedule's allowed commands match on.
+//! permission card and an automation's allowed commands match on.
 //!
 //! ACP describes a call by its `kind` (`execute`, `edit`, `read`, `fetch`, …), a title and the
 //! agent's own `rawInput`, whose fields no spec fixes. A call is mapped only when it is clear:
 //! - `execute` with a string `command` (Antigravity: `CommandLine`) and nothing else that changes
 //!   what runs becomes `Bash` with that `command`. Any other field (an `env`, say, which could do what a `VAR=…` prefix
-//!   does) leaves it unmapped, so no shell rule or schedule entry can answer it. A working
+//!   does) leaves it unmapped, so no shell rule or automation entry can answer it. A working
 //!   directory field outside the run's folder is reported as the blocked path, which no rule
 //!   answers either.
 //! - `edit` and `read` naming one absolute path (one location, or a `file_path`/`filePath`/`path`

@@ -1,10 +1,10 @@
-//! What a command run left goes 30 days after it ended, or with its schedule (plan 735b50a9, C13).
+//! What a command run left goes 30 days after it ended, or with its automation (plan 735b50a9, C13).
 
 use std::path::PathBuf;
 
-use ot_api::domain::{ScheduleRun, ScheduleRunStatus as Status, UnixMillis};
+use ot_api::domain::{AutomationRun, AutomationRunStatus as Status, UnixMillis};
 use ot_api::{
-    CommandAskState, CommandLogPage, CommandRunDetail, ScheduleListItem, ScheduleRunStarted,
+    AutomationListItem, AutomationRunStarted, CommandAskState, CommandLogPage, CommandRunDetail,
 };
 use ot_service::Clock as _;
 use serde_json::{Value, json};
@@ -13,8 +13,8 @@ use crate::scheduler::{Rig, every_five_minutes};
 
 const DAY: i64 = 24 * 60 * 60 * 1000;
 
-/// Run `line` now, on a schedule that never fires by itself.
-async fn run(rig: &Rig, line: &str) -> anyhow::Result<ScheduleRun> {
+/// Run `line` now, on an automation that never fires by itself.
+async fn run(rig: &Rig, line: &str) -> anyhow::Result<AutomationRun> {
     let item = rig
         .create(json!({
             "name": "Build",
@@ -27,24 +27,24 @@ async fn run(rig: &Rig, line: &str) -> anyhow::Result<ScheduleRun> {
             "enabled": false,
         }))
         .await?;
-    let started: ScheduleRunStarted = rig
-        .call("scheduling.runNow", json!({"id": item.schedule.id}))
+    let started: AutomationRunStarted = rig
+        .call("automation.runNow", json!({"id": item.automation.id}))
         .await?;
     Ok(started.run)
 }
 
 /// The run's log and the file beside it that says how much of the log was dropped.
-fn files(rig: &Rig, run: &ScheduleRun) -> [PathBuf; 2] {
+fn files(rig: &Rig, run: &AutomationRun) -> [PathBuf; 2] {
     let logs = rig.base().join("command-runs");
     ["log", "start"].map(|kind| logs.join(format!("{}.{kind}", run.id)))
 }
 
-async fn detail(rig: &Rig, run: &ScheduleRun) -> anyhow::Result<CommandRunDetail> {
+async fn detail(rig: &Rig, run: &AutomationRun) -> anyhow::Result<CommandRunDetail> {
     rig.call("commandRuns.get", json!({"runId": run.id})).await
 }
 
 /// Give the run a step, and the `.start` file of a log that was cut.
-async fn leave_things(rig: &Rig, run: &ScheduleRun) -> anyhow::Result<()> {
+async fn leave_things(rig: &Rig, run: &AutomationRun) -> anyhow::Result<()> {
     let now = rig.clock.now();
     let store = rig.service.store();
     store
@@ -103,20 +103,20 @@ async fn a_finished_run_is_cleaned_after_thirty_days_and_an_open_one_never() -> 
     // Its finished step would run again, so it can only be started over.
     let args = json!({"runId": done.id});
     let resumed = rig
-        .call::<Value>("scheduling.resumeRun", args.clone())
+        .call::<Value>("automation.resumeRun", args.clone())
         .await;
     let said = resumed.expect_err("it was resumed").to_string();
     assert!(said.contains("only be started over"), "{said}");
     // It would wait for the other run, which works in the same folder.
     std::fs::write(rig.base().join("work/go"), "")?;
     rig.wait_for(&open, Status::Completed).await?;
-    let again: ScheduleRun = rig.call("scheduling.startRunOver", args).await?;
+    let again: AutomationRun = rig.call("automation.startRunOver", args).await?;
     rig.wait_for(&again, Status::Failed).await?;
     Ok(())
 }
 
 #[tokio::test]
-async fn deleting_a_schedule_deletes_what_its_runs_left() -> anyhow::Result<()> {
+async fn deleting_an_automation_deletes_what_its_runs_left() -> anyhow::Result<()> {
     let rig = Rig::start("success").await?;
     let gone = run(&rig, "echo gone").await?;
     let kept = run(&rig, "echo kept").await?;
@@ -124,8 +124,8 @@ async fn deleting_a_schedule_deletes_what_its_runs_left() -> anyhow::Result<()> 
         rig.wait_for(run, Status::Completed).await?;
         leave_things(&rig, run).await?;
     }
-    let id = json!({"id": gone.schedule_id});
-    let _: ScheduleListItem = rig.call("scheduling.delete", id).await?;
+    let id = json!({"id": gone.automation_id});
+    let _: AutomationListItem = rig.call("automation.delete", id).await?;
     assert!(!files(&rig, &gone).iter().any(|file| file.exists()));
     let step = rig.service.store().get_command_step(gone.id, "one").await?;
     assert_eq!(step, None);

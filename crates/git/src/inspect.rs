@@ -1,5 +1,5 @@
 //! Asking git about a repository's state: ancestry, remote copies of a branch, uncommitted and
-//! unpushed work. Shared by the worktree reaper and the scheduled-run worktree cleanup, so both
+//! unpushed work. Shared by the worktree reaper and the automation-run worktree cleanup, so both
 //! judge "is anything lost if this goes" the same way. Every command is a typed argv through
 //! [`Git`], with `--` before any path.
 

@@ -18,10 +18,10 @@ use hyper_util::rt::TokioIo;
 use ot_agents::secrets::SecretValue;
 use ot_api::OtApiServer as _;
 use ot_api::domain::{
-    ChatAccess, CheckoutKind, DeliveryOutcome, Destination, NewCheckout, NewRepository,
-    NewSchedule, Overlap, Schedule, ScheduleAction, ScheduleDraft, ScheduleRun, ScheduleRunStatus,
-    ScheduleRunTrigger, ScheduleSpec, TurnStatus, UnixMillis, WebhookConfig, WebhookPreset,
-    Workspace,
+    Automation, AutomationAction, AutomationDraft, AutomationRun, AutomationRunStatus,
+    AutomationRunTrigger, AutomationSpec, ChatAccess, CheckoutKind, DeliveryOutcome, Destination,
+    NewAutomation, NewCheckout, NewRepository, Overlap, TurnStatus, UnixMillis, WebhookConfig,
+    WebhookPreset, Workspace,
 };
 use ot_api::{WebhookRelayStatus, WebhookRelayUpdate};
 use ot_relay_wire::{account_id, from_hex};
@@ -264,7 +264,7 @@ impl Rig {
         }
     }
 
-    async fn schedule(&self, name: &str) -> anyhow::Result<Schedule> {
+    async fn automation(&self, name: &str) -> anyhow::Result<Automation> {
         let store = self.service.store();
         let now = self.clock.now().0;
         let repository = store
@@ -286,7 +286,7 @@ impl Rig {
                 managed: false,
             })
             .await?;
-        let draft = ScheduleDraft {
+        let draft = AutomationDraft {
             name: name.to_owned(),
             prompt: "A push: {{payload.ref}}".to_owned(),
             driver: "claude".to_owned(),
@@ -300,7 +300,7 @@ impl Rig {
                 repository_id: repository.id,
                 checkout_id: checkout.id,
             },
-            spec: ScheduleSpec::Webhook,
+            spec: AutomationSpec::Webhook,
             timezone: "UTC".to_owned(),
             misfire: Default::default(),
             action: Default::default(),
@@ -313,26 +313,26 @@ impl Rig {
             keep_worktrees: 5,
             keep_days: None,
         };
-        let new = NewSchedule {
+        let new = NewAutomation {
             id: None,
             draft,
             enabled: true,
             imported_cron: None,
             idempotency_key: None,
         };
-        Ok(store.create_schedule(new, UnixMillis(now)).await?)
+        Ok(store.create_automation(new, UnixMillis(now)).await?)
     }
 
-    /// A webhook schedule that runs `line` in a folder of its own, which comes back with it.
-    async fn command(&self, line: &str) -> anyhow::Result<(Schedule, PathBuf)> {
-        let mut schedule = self.schedule("command").await?;
+    /// A webhook automation that runs `line` in a folder of its own, which comes back with it.
+    async fn command(&self, line: &str) -> anyhow::Result<(Automation, PathBuf)> {
+        let mut automation = self.automation("command").await?;
         let store = self.service.store();
         let folder = self.dir.path().canonicalize()?.join("work");
         std::fs::create_dir_all(&folder)?;
         let Workspace::Checkout {
             repository_id,
             checkout_id,
-        } = &mut schedule.draft.workspace
+        } = &mut automation.draft.workspace
         else {
             anyhow::bail!("not a checkout");
         };
@@ -348,20 +348,20 @@ impl Rig {
             })
             .await?
             .id;
-        schedule.draft.action = ScheduleAction::Command {
+        automation.draft.action = AutomationAction::Command {
             command: line.to_owned(),
         };
-        let schedule = store
-            .update_schedule(schedule.id, schedule.draft, self.clock.now())
+        let automation = store
+            .update_automation(automation.id, automation.draft, self.clock.now())
             .await?;
-        Ok((schedule, folder))
+        Ok((automation, folder))
     }
 
-    /// The schedule's only run, once it has completed.
-    async fn completed(&self, schedule: &Schedule) -> anyhow::Result<ScheduleRun> {
+    /// The automation's only run, once it has completed.
+    async fn completed(&self, automation: &Automation) -> anyhow::Result<AutomationRun> {
         let page = async || {
             let store = self.service.store();
-            store.page_schedule_runs(schedule.id, None, 10).await
+            store.page_automation_runs(automation.id, None, 10).await
         };
         let run = until("the command ended", || async {
             let runs = page().await?.items;
@@ -369,7 +369,7 @@ impl Rig {
             Ok(runs.into_iter().find(|run| !run.status.is_open()))
         })
         .await?;
-        assert_eq!(run.status, ScheduleRunStatus::Completed, "{run:?}");
+        assert_eq!(run.status, AutomationRunStatus::Completed, "{run:?}");
         Ok(run)
     }
 
@@ -377,26 +377,26 @@ impl Rig {
         Ok(self.service.webhook_relay_get().await?)
     }
 
-    /// The URL's token of a schedule, from the secret store.
-    fn token(&self, schedule: &Schedule) -> anyhow::Result<String> {
+    /// The URL's token of an automation, from the secret store.
+    fn token(&self, automation: &Automation) -> anyhow::Result<String> {
         Ok(self
             .secrets
-            .get(&format!("webhook/{}/token", schedule.id))?
+            .get(&format!("webhook/{}/token", automation.id))?
             .ok_or_else(|| anyhow::anyhow!("no token was issued"))?
             .expose()
             .to_owned())
     }
 
-    /// Wait until the client has an account and a token for every schedule given.
-    async fn registered(&self, schedules: &[&Schedule]) -> anyhow::Result<String> {
+    /// Wait until the client has an account and a token for every automation given.
+    async fn registered(&self, automations: &[&Automation]) -> anyhow::Result<String> {
         until("registered", || async {
             let status = self.status().await?;
             let mut ready = status.account.is_some() && status.connected;
-            for schedule in schedules {
+            for automation in automations {
                 ready &= self
                     .service
                     .store()
-                    .get_schedule_webhook(schedule.id)
+                    .get_automation_webhook(automation.id)
                     .await?
                     .is_some();
             }
@@ -405,9 +405,9 @@ impl Rig {
         .await
     }
 
-    /// A `generic` delivery signed with the schedule's secret at the clock's time.
-    fn post_signed(&self, schedule: &Schedule, body: &str) -> anyhow::Result<u16> {
-        let secret = self.secret(schedule)?;
+    /// A `generic` delivery signed with the automation's secret at the clock's time.
+    fn post_signed(&self, automation: &Automation, body: &str) -> anyhow::Result<u16> {
+        let secret = self.secret(automation)?;
         let at = self.clock.now().0 / 1000;
         let headers = vec![
             ("x-ot-timestamp".to_owned(), at.to_string()),
@@ -418,34 +418,34 @@ impl Rig {
         ];
         Ok(self
             .relay
-            .post_with(&self.token(schedule)?, headers, body.as_bytes()))
+            .post_with(&self.token(automation)?, headers, body.as_bytes()))
     }
 
-    fn secret(&self, schedule: &Schedule) -> anyhow::Result<String> {
+    fn secret(&self, automation: &Automation) -> anyhow::Result<String> {
         Ok(self
             .secrets
-            .get(&format!("webhook/{}/secret", schedule.id))?
+            .get(&format!("webhook/{}/secret", automation.id))?
             .ok_or_else(|| anyhow::anyhow!("no secret was issued"))?
             .expose()
             .to_owned())
     }
 
-    /// Change a schedule's webhook settings, keeping its token and secret.
+    /// Change an automation's webhook settings, keeping its token and secret.
     async fn configure(
         &self,
-        schedule: &Schedule,
+        automation: &Automation,
         change: impl FnOnce(&mut WebhookConfig),
     ) -> anyhow::Result<()> {
         let store = self.service.store();
         let endpoint = store
-            .get_schedule_webhook(schedule.id)
+            .get_automation_webhook(automation.id)
             .await?
             .ok_or_else(|| anyhow::anyhow!("no endpoint"))?;
         let mut config = endpoint.config;
         change(&mut config);
         store
-            .set_schedule_webhook(
-                schedule.id,
+            .set_automation_webhook(
+                automation.id,
                 NewWebhookEndpoint {
                     relay_endpoint_id: endpoint.relay_endpoint_id,
                     token_hash: endpoint.token_hash,
@@ -458,37 +458,37 @@ impl Rig {
         Ok(())
     }
 
-    /// Wait until the schedule has `count` recorded deliveries; they come back newest first.
+    /// Wait until the automation has `count` recorded deliveries; they come back newest first.
     async fn deliveries(
         &self,
-        schedule: &Schedule,
+        automation: &Automation,
         count: usize,
     ) -> anyhow::Result<Vec<ot_api::domain::WebhookDelivery>> {
         until("deliveries decided", || async {
             let all = self
                 .service
                 .store()
-                .list_webhook_deliveries(schedule.id, self.clock.now())
+                .list_webhook_deliveries(automation.id, self.clock.now())
                 .await?;
             Ok((all.len() >= count).then_some(all))
         })
         .await
     }
 
-    async fn runs(&self, schedule: &Schedule) -> anyhow::Result<usize> {
+    async fn runs(&self, automation: &Automation) -> anyhow::Result<usize> {
         Ok(self
             .service
             .store()
-            .page_schedule_runs(schedule.id, None, 50)
+            .page_automation_runs(automation.id, None, 50)
             .await?
             .items
             .len())
     }
 
-    /// Finish the schedule's open run, so the next delivery does not overlap it.
-    async fn settle(&self, schedule: &Schedule) -> anyhow::Result<()> {
+    /// Finish the automation's open run, so the next delivery does not overlap it.
+    async fn settle(&self, automation: &Automation) -> anyhow::Result<()> {
         let store = self.service.store();
-        if let Some(run) = store.open_schedule_run(schedule.id).await? {
+        if let Some(run) = store.open_automation_run(automation.id).await? {
             let turn = run.turn_id.ok_or_else(|| anyhow::anyhow!("no turn"))?;
             store
                 .finish_chat_turn(turn, TurnStatus::Completed, None, None)
@@ -496,7 +496,7 @@ impl Rig {
         }
         until("the run settled", || async {
             Ok(store
-                .open_schedule_run(schedule.id)
+                .open_automation_run(automation.id)
                 .await?
                 .is_none()
                 .then_some(()))
@@ -527,12 +527,12 @@ where
 #[tokio::test]
 async fn deliveries_sent_while_otd_is_stopped_arrive_when_it_starts() -> anyhow::Result<()> {
     let rig = Rig::start().await?;
-    let schedule = rig.schedule("on push").await?;
+    let automation = rig.automation("on push").await?;
     let first = rig.client();
-    let account = rig.registered(&[&schedule]).await?;
+    let account = rig.registered(&[&automation]).await?;
     first.stop().await?;
 
-    let token = rig.token(&schedule)?;
+    let token = rig.token(&automation)?;
     assert_eq!(rig.relay.post(&token, br#"{"ref":"a"}"#), 202);
     assert_eq!(rig.relay.post(&token, br#"{"ref":"b"}"#), 202);
     assert_eq!(rig.inbox().await?, 0, "nothing arrives while otd is off");
@@ -567,11 +567,11 @@ async fn deliveries_sent_while_otd_is_stopped_arrive_when_it_starts() -> anyhow:
 async fn a_webhook_made_before_the_first_registration_keeps_its_url_and_secret()
 -> anyhow::Result<()> {
     let rig = Rig::start().await?;
-    let draft = rig.schedule("template").await?.draft;
+    let draft = rig.automation("template").await?.draft;
     let created = rig
         .service
-        .scheduling_create_webhook(
-            NewSchedule {
+        .automation_create_webhook(
+            NewAutomation {
                 id: None,
                 draft,
                 enabled: true,
@@ -581,14 +581,14 @@ async fn a_webhook_made_before_the_first_registration_keeps_its_url_and_secret()
             WebhookConfig::default(),
         )
         .await?;
-    let schedule = created.item.schedule;
+    let automation = created.item.automation;
 
     let client = rig.client();
-    rig.registered(&[&schedule]).await?;
+    rig.registered(&[&automation]).await?;
 
-    assert!(created.url.ends_with(&rig.token(&schedule)?));
-    assert_eq!(created.secret, rig.secret(&schedule)?);
-    assert_eq!(rig.relay.post(&rig.token(&schedule)?, b"{}"), 202);
+    assert!(created.url.ends_with(&rig.token(&automation)?));
+    assert_eq!(created.secret, rig.secret(&automation)?);
+    assert_eq!(rig.relay.post(&rig.token(&automation)?, b"{}"), 202);
     assert!(rig.status().await?.sender_updates.is_empty());
     client.stop().await
 }
@@ -596,12 +596,12 @@ async fn a_webhook_made_before_the_first_registration_keeps_its_url_and_secret()
 #[tokio::test]
 async fn an_acknowledgement_lost_in_flight_does_not_deliver_twice() -> anyhow::Result<()> {
     let rig = Rig::start().await?;
-    let schedule = rig.schedule("on push").await?;
+    let automation = rig.automation("on push").await?;
     let client = rig.client();
-    let account = rig.registered(&[&schedule]).await?;
+    let account = rig.registered(&[&automation]).await?;
 
     rig.relay.drop_acks.store(1, Ordering::SeqCst);
-    assert_eq!(rig.relay.post(&rig.token(&schedule)?, b"{}"), 202);
+    assert_eq!(rig.relay.post(&rig.token(&automation)?, b"{}"), 202);
     until("the delivery in the inbox", || async {
         Ok((rig.inbox().await? == 1).then_some(()))
     })
@@ -623,12 +623,12 @@ async fn an_acknowledgement_lost_in_flight_does_not_deliver_twice() -> anyhow::R
 #[tokio::test]
 async fn a_delivery_that_expires_unseen_shows_as_a_gap_until_dismissed() -> anyhow::Result<()> {
     let rig = Rig::start().await?;
-    let schedule = rig.schedule("on push").await?;
+    let automation = rig.automation("on push").await?;
     let first = rig.client();
-    rig.registered(&[&schedule]).await?;
+    rig.registered(&[&automation]).await?;
     first.stop().await?;
 
-    assert_eq!(rig.relay.post(&rig.token(&schedule)?, b"{}"), 202);
+    assert_eq!(rig.relay.post(&rig.token(&automation)?, b"{}"), 202);
     rig.clock
         .advance(Duration::from_millis(u64::try_from(25 * HOUR_MS)?));
 
@@ -651,17 +651,17 @@ async fn a_delivery_that_expires_unseen_shows_as_a_gap_until_dismissed() -> anyh
 }
 
 #[tokio::test]
-async fn losing_the_keys_makes_a_new_account_and_flags_every_webhook_schedule() -> anyhow::Result<()>
-{
+async fn losing_the_keys_makes_a_new_account_and_flags_every_webhook_automation()
+-> anyhow::Result<()> {
     let rig = Rig::start().await?;
-    let one = rig.schedule("one").await?;
-    let two = rig.schedule("two").await?;
+    let one = rig.automation("one").await?;
+    let two = rig.automation("two").await?;
     let first = rig.client();
     let old_account = rig.registered(&[&one, &two]).await?;
     first.stop().await?;
     let store = rig.service.store();
     let old_hash = store
-        .get_schedule_webhook(one.id)
+        .get_automation_webhook(one.id)
         .await?
         .expect("endpoint")
         .token_hash;
@@ -688,7 +688,10 @@ async fn losing_the_keys_makes_a_new_account_and_flags_every_webhook_schedule() 
         assert!(url.starts_with(&format!("{}/h/", rig.relay.url())), "{url}");
         assert_eq!(update.secret.as_deref().map(str::len), Some(64));
     }
-    let new = store.get_schedule_webhook(one.id).await?.expect("endpoint");
+    let new = store
+        .get_automation_webhook(one.id)
+        .await?
+        .expect("endpoint");
     assert_ne!(new.token_hash, old_hash);
     assert_ne!(rig.token(&one)?, old_token);
     // The old account is not reachable without its key, so the old URL lives on in a mailbox
@@ -698,15 +701,15 @@ async fn losing_the_keys_makes_a_new_account_and_flags_every_webhook_schedule() 
     assert_eq!(rig.relay.pending(&account), 0);
     assert_eq!(rig.relay.post(&rig.token(&one)?, b"{}"), 202);
 
-    // Dismissing one clears only that schedule.
+    // Dismissing one clears only that automation.
     let after = rig.service.webhook_relay_dismiss(Some(one.id)).await?;
     assert_eq!(after.sender_updates.len(), 1);
-    assert_eq!(after.sender_updates[0].schedule_id, two.id);
+    assert_eq!(after.sender_updates[0].automation_id, two.id);
     second.stop().await
 }
 
 /// Two otds on one Keychain, the second on a copy of the first's data folder: the worst case, as
-/// the schedule ids are the same too.
+/// the automation ids are the same too.
 #[tokio::test]
 async fn a_second_data_folder_on_the_same_keychain_is_another_account() -> anyhow::Result<()> {
     let rig = Rig::start().await?;
@@ -719,9 +722,9 @@ async fn a_second_data_folder_on_the_same_keychain_is_another_account() -> anyho
     for (name, value) in &old_keys {
         rig.secrets.put(name, &SecretValue::new(value.as_str()))?;
     }
-    let schedule = rig.schedule("on push").await?;
+    let automation = rig.automation("on push").await?;
     let client = rig.client();
-    let account = rig.registered(&[&schedule]).await?;
+    let account = rig.registered(&[&automation]).await?;
     let key: [u8; 32] = from_hex(&seed)
         .and_then(|bytes| bytes.try_into().ok())
         .expect("a seed");
@@ -729,7 +732,7 @@ async fn a_second_data_folder_on_the_same_keychain_is_another_account() -> anyho
         account,
         account_id(&ot_webhook_wire::sign::public_key(&key))
     );
-    let (token, secret) = (rig.token(&schedule)?, rig.secret(&schedule)?);
+    let (token, secret) = (rig.token(&automation)?, rig.secret(&automation)?);
     client.stop().await?;
 
     let copy = tempfile::tempdir()?;
@@ -772,13 +775,13 @@ async fn a_second_data_folder_on_the_same_keychain_is_another_account() -> anyho
     assert!(!copied_url.is_empty() && !copied_url.ends_with(&token));
 
     // The first otd's delivery waits for it while only the second one runs.
-    assert_eq!(rig.token(&schedule)?, token);
-    assert_eq!(rig.secret(&schedule)?, secret);
+    assert_eq!(rig.token(&automation)?, token);
+    assert_eq!(rig.secret(&automation)?, secret);
     for (name, value) in &old_keys {
         let kept = rig.secrets.get(name)?.expect("the key");
         assert_eq!(kept.expose(), value);
     }
-    assert_eq!(rig.post_signed(&schedule, r#"{"ref":"a"}"#)?, 202);
+    assert_eq!(rig.post_signed(&automation, r#"{"ref":"a"}"#)?, 202);
     let polled = rig.relay.requests();
     until("the second otd polls again", || async {
         Ok((rig.relay.requests() >= polled + 2).then_some(()))
@@ -788,9 +791,9 @@ async fn a_second_data_folder_on_the_same_keychain_is_another_account() -> anyho
     assert_eq!(second.store().webhook_inbox_all().await?.len(), 0);
 
     let client = rig.client();
-    let deliveries = rig.deliveries(&schedule, 1).await?;
+    let deliveries = rig.deliveries(&automation, 1).await?;
     assert_eq!(deliveries[0].outcome, DeliveryOutcome::Accepted);
-    assert_eq!(rig.registered(&[&schedule]).await?, account);
+    assert_eq!(rig.registered(&[&automation]).await?, account);
     assert!(rig.status().await?.sender_updates.is_empty());
     client.stop().await?;
     second_client.stop().await
@@ -821,7 +824,7 @@ async fn an_empty_address_is_the_hosted_relay_and_a_bad_one_is_refused() -> anyh
 }
 
 #[tokio::test]
-async fn otd_contacts_the_relay_only_while_a_webhook_schedule_needs_it() -> anyhow::Result<()> {
+async fn otd_contacts_the_relay_only_while_a_webhook_automation_needs_it() -> anyhow::Result<()> {
     let rig = Rig::start().await?;
     let client = rig.client();
     // Long enough for a client that dials at once to have registered.
@@ -831,11 +834,11 @@ async fn otd_contacts_the_relay_only_while_a_webhook_schedule_needs_it() -> anyh
     assert!(status.idle && status.account.is_none() && status.error.is_none());
 
     // A webhook made while otd runs wakes the client.
-    let draft = rig.schedule("template").await?;
+    let draft = rig.automation("template").await?;
     let created = rig
         .service
-        .scheduling_create_webhook(
-            NewSchedule {
+        .automation_create_webhook(
+            NewAutomation {
                 id: None,
                 draft: draft.draft.clone(),
                 enabled: true,
@@ -845,15 +848,17 @@ async fn otd_contacts_the_relay_only_while_a_webhook_schedule_needs_it() -> anyh
             WebhookConfig::default(),
         )
         .await?;
-    let schedule = created.item.schedule;
-    rig.registered(&[&schedule]).await?;
+    let automation = created.item.automation;
+    rig.registered(&[&automation]).await?;
     assert!(!rig.status().await?.idle);
-    let token = rig.token(&schedule)?;
+    let token = rig.token(&automation)?;
 
     // The last one deleted: its URL is revoked at the relay, then the polling stops.
     let store = rig.service.store();
-    store.delete_schedule(draft.id, rig.clock.now()).await?;
-    store.delete_schedule(schedule.id, rig.clock.now()).await?;
+    store.delete_automation(draft.id, rig.clock.now()).await?;
+    store
+        .delete_automation(automation.id, rig.clock.now())
+        .await?;
     until("the relay left alone", || async {
         let status = rig.status().await?;
         Ok((status.idle && !status.connected).then_some(()))
@@ -874,15 +879,15 @@ fn outcomes(deliveries: &[ot_api::domain::WebhookDelivery]) -> Vec<DeliveryOutco
 #[tokio::test]
 async fn a_signed_delivery_starts_a_run_with_the_wrapped_prompt() -> anyhow::Result<()> {
     let rig = Rig::start().await?;
-    let schedule = rig.schedule("on push").await?;
+    let automation = rig.automation("on push").await?;
     let client = rig.client();
-    rig.registered(&[&schedule]).await?;
+    rig.registered(&[&automation]).await?;
 
     assert_eq!(
-        rig.post_signed(&schedule, r#"{"ref":"refs/heads/main"}"#)?,
+        rig.post_signed(&automation, r#"{"ref":"refs/heads/main"}"#)?,
         202
     );
-    let deliveries = rig.deliveries(&schedule, 1).await?;
+    let deliveries = rig.deliveries(&automation, 1).await?;
     assert_eq!(deliveries[0].outcome, DeliveryOutcome::Accepted);
     let prompt = deliveries[0].rendered_prompt.clone().unwrap_or_default();
     assert!(prompt.contains("<webhook-data-"), "{prompt}");
@@ -890,10 +895,10 @@ async fn a_signed_delivery_starts_a_run_with_the_wrapped_prompt() -> anyhow::Res
     let runs = rig
         .service
         .store()
-        .page_schedule_runs(schedule.id, None, 10)
+        .page_automation_runs(automation.id, None, 10)
         .await?;
     assert_eq!(runs.items.len(), 1);
-    assert_eq!(runs.items[0].trigger, ScheduleRunTrigger::Webhook);
+    assert_eq!(runs.items[0].trigger, AutomationRunTrigger::Webhook);
     assert_eq!(deliveries[0].run_id, Some(runs.items[0].id));
     client.stop().await
 }
@@ -901,12 +906,12 @@ async fn a_signed_delivery_starts_a_run_with_the_wrapped_prompt() -> anyhow::Res
 #[tokio::test]
 async fn an_unsigned_delivery_is_refused_with_its_reason_and_writes_no_run() -> anyhow::Result<()> {
     let rig = Rig::start().await?;
-    let schedule = rig.schedule("on push").await?;
+    let automation = rig.automation("on push").await?;
     let client = rig.client();
-    rig.registered(&[&schedule]).await?;
+    rig.registered(&[&automation]).await?;
 
-    assert_eq!(rig.relay.post(&rig.token(&schedule)?, b"{}"), 202);
-    let deliveries = rig.deliveries(&schedule, 1).await?;
+    assert_eq!(rig.relay.post(&rig.token(&automation)?, b"{}"), 202);
+    let deliveries = rig.deliveries(&automation, 1).await?;
     assert_eq!(deliveries[0].outcome, DeliveryOutcome::BadSignature);
     assert!(
         deliveries[0]
@@ -914,21 +919,21 @@ async fn an_unsigned_delivery_is_refused_with_its_reason_and_writes_no_run() -> 
             .as_deref()
             .is_some_and(|r| !r.is_empty())
     );
-    assert_eq!(rig.runs(&schedule).await?, 0);
+    assert_eq!(rig.runs(&automation).await?, 0);
     client.stop().await
 }
 
 #[tokio::test]
 async fn a_github_redelivery_is_a_duplicate() -> anyhow::Result<()> {
     let rig = Rig::start().await?;
-    let schedule = rig.schedule("on push").await?;
+    let automation = rig.automation("on push").await?;
     let client = rig.client();
-    rig.registered(&[&schedule]).await?;
-    rig.configure(&schedule, |config| config.preset = WebhookPreset::Github)
+    rig.registered(&[&automation]).await?;
+    rig.configure(&automation, |config| config.preset = WebhookPreset::Github)
         .await?;
 
     let body = r#"{"ref":"refs/heads/main"}"#;
-    let secret = rig.secret(&schedule)?;
+    let secret = rig.secret(&automation)?;
     let signature = format!(
         "sha256={}",
         ot_webhook::hmac_sha256(secret.as_bytes(), body.as_bytes())
@@ -940,38 +945,41 @@ async fn a_github_redelivery_is_a_duplicate() -> anyhow::Result<()> {
         ("x-hub-signature-256".to_owned(), signature),
         ("x-github-delivery".to_owned(), "guid-1".to_owned()),
     ];
-    let token = rig.token(&schedule)?;
+    let token = rig.token(&automation)?;
     assert_eq!(
         rig.relay
             .post_with(&token, headers.clone(), body.as_bytes()),
         202
     );
-    rig.deliveries(&schedule, 1).await?;
-    rig.settle(&schedule).await?;
+    rig.deliveries(&automation, 1).await?;
+    rig.settle(&automation).await?;
     // GitHub sends the same delivery again, with the same GUID.
     assert_eq!(rig.relay.post_with(&token, headers, body.as_bytes()), 202);
-    let deliveries = rig.deliveries(&schedule, 2).await?;
+    let deliveries = rig.deliveries(&automation, 2).await?;
     assert_eq!(
         outcomes(&deliveries),
         [DeliveryOutcome::Accepted, DeliveryOutcome::Duplicate]
     );
-    assert_eq!(rig.runs(&schedule).await?, 1);
+    assert_eq!(rig.runs(&automation).await?, 1);
     client.stop().await
 }
 
 #[tokio::test]
 async fn a_burst_inside_a_coalescing_window_fires_once() -> anyhow::Result<()> {
     let rig = Rig::start().await?;
-    let schedule = rig.schedule("on push").await?;
+    let automation = rig.automation("on push").await?;
     let client = rig.client();
-    rig.registered(&[&schedule]).await?;
-    rig.configure(&schedule, |config| config.coalesce_window_secs = 60)
+    rig.registered(&[&automation]).await?;
+    rig.configure(&automation, |config| config.coalesce_window_secs = 60)
         .await?;
 
     for n in 0..4 {
-        assert_eq!(rig.post_signed(&schedule, &format!(r#"{{"n":{n}}}"#))?, 202);
+        assert_eq!(
+            rig.post_signed(&automation, &format!(r#"{{"n":{n}}}"#))?,
+            202
+        );
     }
-    let deliveries = rig.deliveries(&schedule, 4).await?;
+    let deliveries = rig.deliveries(&automation, 4).await?;
     assert_eq!(
         outcomes(&deliveries),
         [
@@ -981,25 +989,28 @@ async fn a_burst_inside_a_coalescing_window_fires_once() -> anyhow::Result<()> {
             DeliveryOutcome::Coalesced,
         ]
     );
-    assert_eq!(rig.runs(&schedule).await?, 1);
+    assert_eq!(rig.runs(&automation).await?, 1);
     client.stop().await
 }
 
 #[tokio::test]
 async fn the_rate_cap_resets_after_its_window() -> anyhow::Result<()> {
     let rig = Rig::start().await?;
-    let schedule = rig.schedule("on push").await?;
+    let automation = rig.automation("on push").await?;
     let client = rig.client();
-    rig.registered(&[&schedule]).await?;
-    rig.configure(&schedule, |config| config.rate_per_minute = 2)
+    rig.registered(&[&automation]).await?;
+    rig.configure(&automation, |config| config.rate_per_minute = 2)
         .await?;
 
     for n in 0..3 {
-        assert_eq!(rig.post_signed(&schedule, &format!(r#"{{"n":{n}}}"#))?, 202);
-        rig.deliveries(&schedule, n + 1).await?;
-        rig.settle(&schedule).await?;
+        assert_eq!(
+            rig.post_signed(&automation, &format!(r#"{{"n":{n}}}"#))?,
+            202
+        );
+        rig.deliveries(&automation, n + 1).await?;
+        rig.settle(&automation).await?;
     }
-    let deliveries = rig.deliveries(&schedule, 3).await?;
+    let deliveries = rig.deliveries(&automation, 3).await?;
     assert_eq!(
         outcomes(&deliveries),
         [
@@ -1008,56 +1019,56 @@ async fn the_rate_cap_resets_after_its_window() -> anyhow::Result<()> {
             DeliveryOutcome::RateLimited,
         ]
     );
-    assert_eq!(rig.runs(&schedule).await?, 2);
+    assert_eq!(rig.runs(&automation).await?, 2);
 
     rig.clock.advance(Duration::from_secs(61));
-    assert_eq!(rig.post_signed(&schedule, r#"{"n":3}"#)?, 202);
-    let deliveries = rig.deliveries(&schedule, 4).await?;
+    assert_eq!(rig.post_signed(&automation, r#"{"n":3}"#)?, 202);
+    let deliveries = rig.deliveries(&automation, 4).await?;
     assert_eq!(deliveries[0].outcome, DeliveryOutcome::Accepted);
-    assert_eq!(rig.runs(&schedule).await?, 3);
+    assert_eq!(rig.runs(&automation).await?, 3);
     client.stop().await
 }
 
 #[tokio::test]
 async fn a_delivery_while_the_previous_run_is_open_is_overlapping() -> anyhow::Result<()> {
     let rig = Rig::start().await?;
-    let schedule = rig.schedule("on push").await?;
+    let automation = rig.automation("on push").await?;
     let client = rig.client();
-    rig.registered(&[&schedule]).await?;
+    rig.registered(&[&automation]).await?;
 
-    assert_eq!(rig.post_signed(&schedule, r#"{"n":1}"#)?, 202);
-    rig.deliveries(&schedule, 1).await?;
-    assert_eq!(rig.post_signed(&schedule, r#"{"n":2}"#)?, 202);
-    let deliveries = rig.deliveries(&schedule, 2).await?;
+    assert_eq!(rig.post_signed(&automation, r#"{"n":1}"#)?, 202);
+    rig.deliveries(&automation, 1).await?;
+    assert_eq!(rig.post_signed(&automation, r#"{"n":2}"#)?, 202);
+    let deliveries = rig.deliveries(&automation, 2).await?;
     assert_eq!(
         outcomes(&deliveries),
         [DeliveryOutcome::Accepted, DeliveryOutcome::Overlapping]
     );
-    assert_eq!(rig.runs(&schedule).await?, 1);
+    assert_eq!(rig.runs(&automation).await?, 1);
     client.stop().await
 }
 
 #[tokio::test]
-async fn deliveries_to_a_queueing_schedule_are_all_accepted_and_send_their_own_prompts()
+async fn deliveries_to_a_queueing_automation_are_all_accepted_and_send_their_own_prompts()
 -> anyhow::Result<()> {
     let rig = Rig::start().await?;
-    let mut schedule = rig.schedule("on push").await?;
-    schedule.draft.overlap = Overlap::Queue;
+    let mut automation = rig.automation("on push").await?;
+    automation.draft.overlap = Overlap::Queue;
     let store = rig.service.store();
-    let schedule = store
-        .update_schedule(schedule.id, schedule.draft, rig.clock.now())
+    let automation = store
+        .update_automation(automation.id, automation.draft, rig.clock.now())
         .await?;
     let client = rig.client();
-    rig.registered(&[&schedule]).await?;
+    rig.registered(&[&automation]).await?;
 
     for n in 1..=5 {
         assert_eq!(
-            rig.post_signed(&schedule, &format!(r#"{{"ref":"r{n}"}}"#))?,
+            rig.post_signed(&automation, &format!(r#"{{"ref":"r{n}"}}"#))?,
             202
         );
-        rig.deliveries(&schedule, n).await?;
+        rig.deliveries(&automation, n).await?;
     }
-    let deliveries = rig.deliveries(&schedule, 5).await?;
+    let deliveries = rig.deliveries(&automation, 5).await?;
     assert!(
         deliveries
             .iter()
@@ -1073,7 +1084,7 @@ async fn deliveries_to_a_queueing_schedule_are_all_accepted_and_send_their_own_p
             .and_then(|delivery| delivery.run_id)
             .ok_or_else(|| anyhow::anyhow!("no run"))?;
         let run = store
-            .get_schedule_run(run)
+            .get_automation_run(run)
             .await?
             .ok_or_else(|| anyhow::anyhow!("no run"))?;
         let turn = run
@@ -1084,7 +1095,7 @@ async fn deliveries_to_a_queueing_schedule_are_all_accepted_and_send_their_own_p
             .await?
             .ok_or_else(|| anyhow::anyhow!("no turn"))?;
         assert!(turn.prompt.contains(&format!("r{n}")), "{}", turn.prompt);
-        assert_eq!(store.waiting_schedule_runs().await?.len(), 5 - n);
+        assert_eq!(store.waiting_automation_runs().await?.len(), 5 - n);
         store
             .finish_chat_turn(turn.id, TurnStatus::Completed, None, None)
             .await?;
@@ -1097,16 +1108,16 @@ async fn deliveries_to_a_queueing_schedule_are_all_accepted_and_send_their_own_p
 #[tokio::test]
 async fn a_body_over_the_relay_cap_is_recorded_as_metadata_only() -> anyhow::Result<()> {
     let rig = Rig::start().await?;
-    let schedule = rig.schedule("on push").await?;
+    let automation = rig.automation("on push").await?;
     let client = rig.client();
-    rig.registered(&[&schedule]).await?;
+    rig.registered(&[&automation]).await?;
 
     let big = vec![b'a'; 1024 * 1024 + 1];
-    assert_eq!(rig.relay.post(&rig.token(&schedule)?, &big), 413);
-    let deliveries = rig.deliveries(&schedule, 1).await?;
+    assert_eq!(rig.relay.post(&rig.token(&automation)?, &big), 413);
+    let deliveries = rig.deliveries(&automation, 1).await?;
     assert_eq!(deliveries[0].outcome, DeliveryOutcome::TooLarge);
     assert_eq!(deliveries[0].body, None);
-    assert_eq!(rig.runs(&schedule).await?, 0);
+    assert_eq!(rig.runs(&automation).await?, 0);
     client.stop().await
 }
 
@@ -1134,15 +1145,15 @@ fn event_in(folder: &std::path::Path) -> anyhow::Result<serde_json::Value> {
 #[tokio::test]
 async fn a_signed_delivery_reaches_a_command_whole_and_none_of_it_is_run() -> anyhow::Result<()> {
     let rig = Rig::start().await?;
-    let (schedule, folder) = rig.command(COPY_EVENT).await?;
+    let (automation, folder) = rig.command(COPY_EVENT).await?;
     let client = rig.client();
-    rig.registered(&[&schedule]).await?;
+    rig.registered(&[&automation]).await?;
 
     let long = "0123456789".repeat(ot_webhook::MAX_TOTAL_CHARS);
     let sent = serde_json::json!({"title": HOSTILE, "long": long});
     // As a sender may write it: the spaces are the sender's own.
     let body = format!(" {}\n", serde_json::to_string_pretty(&sent)?);
-    let (secret, token) = (rig.secret(&schedule)?, rig.token(&schedule)?);
+    let (secret, token) = (rig.secret(&automation)?, rig.token(&automation)?);
     let at = rig.clock.now().0 / 1000;
     let signature = ot_webhook::sign_generic(secret.as_bytes(), at, body.as_bytes());
     let headers = vec![
@@ -1153,15 +1164,15 @@ async fn a_signed_delivery_reaches_a_command_whole_and_none_of_it_is_run() -> an
         ("X-Url".to_owned(), format!("/h/{token}")),
     ];
     assert_eq!(rig.relay.post_with(&token, headers, body.as_bytes()), 202);
-    let run = rig.completed(&schedule).await?;
-    assert_eq!(run.trigger, ScheduleRunTrigger::Webhook);
+    let run = rig.completed(&automation).await?;
+    assert_eq!(run.trigger, AutomationRunTrigger::Webhook);
     assert_eq!((run.chat_id, run.turn_id), (None, None));
 
     let event = event_in(&folder)?;
     assert_eq!(event["trigger"], "webhook");
     assert_eq!(event["runId"], run.id.to_string());
-    assert_eq!(event["scheduleId"], schedule.id.to_string());
-    assert_eq!(event["scheduleName"], "command");
+    assert_eq!(event["automationId"], automation.id.to_string());
+    assert_eq!(event["automationName"], "command");
     assert_eq!(event["method"], "POST");
     assert_eq!(event["body"], body);
     assert_eq!(event["payload"], sent);
@@ -1172,7 +1183,7 @@ async fn a_signed_delivery_reaches_a_command_whole_and_none_of_it_is_run() -> an
         assert!(!text.contains(hidden.as_str()), "{hidden} is in the file");
     }
 
-    let deliveries = rig.deliveries(&schedule, 1).await?;
+    let deliveries = rig.deliveries(&automation, 1).await?;
     assert_eq!(deliveries[0].outcome, DeliveryOutcome::Accepted);
     assert_eq!(deliveries[0].run_id, Some(run.id));
     assert_eq!(deliveries[0].rendered_prompt, None);
@@ -1183,10 +1194,10 @@ async fn a_signed_delivery_reaches_a_command_whole_and_none_of_it_is_run() -> an
 #[tokio::test]
 async fn a_command_starts_only_from_a_delivery_that_passes_every_check() -> anyhow::Result<()> {
     let rig = Rig::start().await?;
-    let (schedule, folder) = rig.command("echo ran >> ran.txt").await?;
+    let (automation, folder) = rig.command("echo ran >> ran.txt").await?;
     let client = rig.client();
-    rig.registered(&[&schedule]).await?;
-    rig.configure(&schedule, |config| config.rate_per_minute = 1)
+    rig.registered(&[&automation]).await?;
+    rig.configure(&automation, |config| config.rate_per_minute = 1)
         .await?;
 
     let forged = vec![
@@ -1200,22 +1211,22 @@ async fn a_command_starts_only_from_a_delivery_that_passes_every_check() -> anyh
         ),
     ];
     assert_eq!(
-        rig.relay.post_with(&rig.token(&schedule)?, forged, b"{}"),
+        rig.relay.post_with(&rig.token(&automation)?, forged, b"{}"),
         202
     );
-    let refused = rig.deliveries(&schedule, 1).await?;
+    let refused = rig.deliveries(&automation, 1).await?;
     assert_eq!(refused[0].outcome, DeliveryOutcome::BadSignature);
     assert!(!refused[0].runs_command);
-    assert_eq!(rig.runs(&schedule).await?, 0);
+    assert_eq!(rig.runs(&automation).await?, 0);
     assert!(!folder.join("ran.txt").exists());
     let events = rig.dir.path().join("command-events");
     assert!(!events.exists(), "nor is an event file written");
 
-    assert_eq!(rig.post_signed(&schedule, "{}")?, 202);
-    rig.deliveries(&schedule, 2).await?;
-    rig.completed(&schedule).await?;
-    assert_eq!(rig.post_signed(&schedule, r#"{"n":2}"#)?, 202);
-    let deliveries = rig.deliveries(&schedule, 3).await?;
+    assert_eq!(rig.post_signed(&automation, "{}")?, 202);
+    rig.deliveries(&automation, 2).await?;
+    rig.completed(&automation).await?;
+    assert_eq!(rig.post_signed(&automation, r#"{"n":2}"#)?, 202);
+    let deliveries = rig.deliveries(&automation, 3).await?;
     assert_eq!(
         outcomes(&deliveries),
         [
@@ -1224,7 +1235,7 @@ async fn a_command_starts_only_from_a_delivery_that_passes_every_check() -> anyh
             DeliveryOutcome::RateLimited,
         ]
     );
-    assert_eq!(rig.runs(&schedule).await?, 1);
+    assert_eq!(rig.runs(&automation).await?, 1);
     assert_eq!(std::fs::read_dir(events)?.count(), 1);
     client.stop().await
 }
@@ -1233,28 +1244,28 @@ async fn a_command_starts_only_from_a_delivery_that_passes_every_check() -> anyh
 async fn firing_a_command_by_hand_gives_it_the_payload_and_a_sample_says_it_has_no_prompt()
 -> anyhow::Result<()> {
     let rig = Rig::start().await?;
-    let (schedule, folder) = rig.command(COPY_EVENT).await?;
+    let (automation, folder) = rig.command(COPY_EVENT).await?;
     let client = rig.client();
-    rig.registered(&[&schedule]).await?;
+    rig.registered(&[&automation]).await?;
 
     let sent = serde_json::json!({"title": HOSTILE});
     let sample = rig
         .service
-        .scheduling_test_delivery(schedule.id, Vec::new(), sent.to_string())
+        .automation_test_delivery(automation.id, Vec::new(), sent.to_string())
         .await?;
     assert_eq!(sample.outcome, DeliveryOutcome::Accepted);
     assert_eq!((sample.prompt, sample.runs_command), (None, true));
-    assert_eq!(rig.runs(&schedule).await?, 0);
+    assert_eq!(rig.runs(&automation).await?, 0);
 
     let started = rig
         .service
-        .scheduling_fire_webhook(schedule.id, Some(sent.to_string()))
+        .automation_fire_webhook(automation.id, Some(sent.to_string()))
         .await?;
     assert!(started.chat.is_none() && started.turn.is_none() && !started.queued);
-    let run = rig.completed(&schedule).await?;
+    let run = rig.completed(&automation).await?;
     assert_eq!(
         (run.id, run.trigger),
-        (started.run.id, ScheduleRunTrigger::Webhook)
+        (started.run.id, AutomationRunTrigger::Webhook)
     );
     let event = event_in(&folder)?;
     assert_eq!(event["payload"], sent);

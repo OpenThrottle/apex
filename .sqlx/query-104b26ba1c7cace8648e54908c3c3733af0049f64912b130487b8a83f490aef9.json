@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE automations SET deleted_at = ?2, enabled = 0, next_fire_at = NULL, updated_at = ?2\n             WHERE id = ?1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "104b26ba1c7cace8648e54908c3c3733af0049f64912b130487b8a83f490aef9"
+}

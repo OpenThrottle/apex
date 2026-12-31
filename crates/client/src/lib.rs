@@ -45,16 +45,20 @@ pub use jsonrpsee::core::ClientError;
 pub use jsonrpsee::core::client::Subscription;
 pub use ot_api::version;
 pub use ot_api::{
-    AGENT_PATH, AGENT_TOKEN_ENV, AccessOutcome, AccessRequest, AccessTicket, AgentPullRequestWrite,
-    AgentSessionChange, AgentWork, AllowedCommandGrant, AttachmentData, BROWSER_GRANT_ENV,
-    Base64Bytes, BrowserAgentOwner, BrowserAgentPresence, BrowserAgentTab, BrowserAgentTabReport,
-    BrowserAgentTabs, BrowserCaptured, BrowserColorScheme, BrowserFound, BrowserImportSite,
-    BrowserImportSites, BrowserImportSource, BrowserImported, BrowserInput, BrowserInstall,
-    BrowserKeyKind, BrowserLocation, BrowserMouseButton, BrowserMouseKind, BrowserOpened,
-    BrowserPickAction, BrowserPickHover, BrowserPicked, BrowserPickedElement, BrowserProfile,
-    BrowserRecording, BrowserRecordingStarted, BrowserStatus, BrowserTab, BrowserTabLive,
-    BrowserTabStream, BrowserTabs, BrowserViewport, CHAT_FILE_TEXT_MAX, CHAT_PAGE_DEFAULT,
-    CHAT_PAGE_MAX, CHAT_TURNS_DEFAULT, CHAT_TURNS_MAX, CHECKOUT_FILES_MAX, CHILD_STARTED_EVENT,
+    AGENT_PATH, AGENT_TOKEN_ENV, AUTOMATION_OVERTAKEN_RUNS, AUTOMATION_RECENT_RUNS, AccessOutcome,
+    AccessRequest, AccessTicket, AgentPullRequestWrite, AgentSessionChange, AgentWork,
+    AllowedCommandGrant, AttachmentData, AutomationField, AutomationGrantOffer,
+    AutomationGrantScope, AutomationListChanged, AutomationListItem, AutomationPreview,
+    AutomationRunStarted, AutomationWorktree, AutomationWorktreeSize, AutomationWorktreeState,
+    AutomationWorktreeSummary, BROWSER_GRANT_ENV, Base64Bytes, BrowserAgentOwner,
+    BrowserAgentPresence, BrowserAgentTab, BrowserAgentTabReport, BrowserAgentTabs,
+    BrowserCaptured, BrowserColorScheme, BrowserFound, BrowserImportSite, BrowserImportSites,
+    BrowserImportSource, BrowserImported, BrowserInput, BrowserInstall, BrowserKeyKind,
+    BrowserLocation, BrowserMouseButton, BrowserMouseKind, BrowserOpened, BrowserPickAction,
+    BrowserPickHover, BrowserPicked, BrowserPickedElement, BrowserProfile, BrowserRecording,
+    BrowserRecordingStarted, BrowserStatus, BrowserTab, BrowserTabLive, BrowserTabStream,
+    BrowserTabs, BrowserViewport, CHAT_FILE_TEXT_MAX, CHAT_PAGE_DEFAULT, CHAT_PAGE_MAX,
+    CHAT_TURNS_DEFAULT, CHAT_TURNS_MAX, CHECKOUT_FILES_MAX, CHILD_STARTED_EVENT,
     CLEANUP_LOG_DEFAULT, CLEANUP_LOG_MAX, CatalogSkill, ChainDetail, ChainItem, ChainPlan,
     ChainSettingsPatch, ChainTreeRow, Change, ChangesBase, ChatAppCall, ChatAppResolution,
     ChatAppResource, ChatChanges, ChatCommit, ChatCommits, ChatFileChunk, ChatFileContent,
@@ -88,18 +92,15 @@ pub use ot_api::{
     PlanPage, ProjectAvatar, ProjectOverrides, ProjectSummary, PrunedBranch, PublishedTheme,
     PublishedThemeFile, PublishedThemeImage, PublishedThemes, PullOutcome, PullResult,
     PushConfirmation, RECENT_LOOPS_DEFAULT, RECENT_LOOPS_MAX, RECENT_PROMPTS, RelayAccess,
-    RelayUpdate, RemovedScheduledWorktree, RepoActionResult, RepoChanges, RepoDiff,
+    RelayUpdate, RemovedAutomationWorktree, RepoActionResult, RepoChanges, RepoDiff,
     RepositoryActivity, RepositoryGrantOffer, RepositoryOverrides, RepositoryPullStatus,
     RepositorySkills, Resolved, ResolvedItem, ResolvedKind, RetentionPreview, RewindConfirm,
     RewindPreview, RewindRepo, RewindResult, RewoundRepo, RunSettled, RunTarget, RunTargetSource,
-    SCHEDULE_OVERTAKEN_RUNS, SCHEDULE_RECENT_RUNS, SKILL_CALLS_DEFAULT, SKILL_CALLS_MAX,
-    SKILL_DEPTH_MAX, SKILL_FILE_MAX_BYTES, SKILL_FILES_MAX, SKILL_USAGE_DEFAULT_DAYS,
-    SKILL_USAGE_MAX_DAYS, STATIC_PATH, ScheduleField, ScheduleGrantOffer, ScheduleGrantScope,
-    ScheduleListChanged, ScheduleListItem, SchedulePreview, ScheduleRunStarted, ScheduledWorktree,
-    ScheduledWorktreeSize, ScheduledWorktreeState, ScheduledWorktreeSummary, ScreenshotData,
-    SessionActivity, SessionContext, SessionCost, SessionSettings, SessionTarget, SessionToolCall,
-    SettingEntry, SettingsOverrides, ShadowKind, ShellFailure, ShellShadow, ShipMessages,
-    SkillCatalog, SkillCopy, SkillCopyDifference, SkillDifferences, SkillEntry, SkillFileBody,
+    SKILL_CALLS_DEFAULT, SKILL_CALLS_MAX, SKILL_DEPTH_MAX, SKILL_FILE_MAX_BYTES, SKILL_FILES_MAX,
+    SKILL_USAGE_DEFAULT_DAYS, SKILL_USAGE_MAX_DAYS, STATIC_PATH, ScreenshotData, SessionActivity,
+    SessionContext, SessionCost, SessionSettings, SessionTarget, SessionToolCall, SettingEntry,
+    SettingsOverrides, ShadowKind, ShellFailure, ShellShadow, ShipMessages, SkillCatalog,
+    SkillCopy, SkillCopyDifference, SkillDifferences, SkillEntry, SkillFileBody,
     SkillFileComparison, SkillFileContent, SkillFileDifference, SkillFileEntry, SkillFolder,
     SkillFrontmatterField, SkillLineDifference, SkillSource, SkillUsageDetail, SkillUsageSummary,
     SourceControlStatus, StorageReclaimed, StorageRetention, StorageUsage,
@@ -114,10 +115,10 @@ pub use ot_api::{
     WakeSettingUpdate, WebhookCreated, WebhookInfo, WebhookRelayGap, WebhookRelayStatus,
     WebhookRelayUpdate, WebhookRotated, WebhookSenderUpdate, WebhookTestResult,
     WorktreeCleanupEntry, WorktreeCleanupEvent, WorktreePrepared, WorktreeRemoval,
-    WorktreeSettingsState, browser_modifiers, chat_page_limit, chat_turns_limit, check_advertise,
-    cleanup_log_limit, codes, domain, feed_page_limit, fingerprint_of, http_host_port,
-    id_resolve_limit, item_resolve_ids, normalize_fingerprint, parse_bind, plan_page_limit,
-    schedule_runs_limit, skill_calls_limit, summarize_scheduled_worktrees,
+    WorktreeSettingsState, automation_runs_limit, browser_modifiers, chat_page_limit,
+    chat_turns_limit, check_advertise, cleanup_log_limit, codes, domain, feed_page_limit,
+    fingerprint_of, http_host_port, id_resolve_limit, item_resolve_ids, normalize_fingerprint,
+    parse_bind, plan_page_limit, skill_calls_limit, summarize_automation_worktrees,
 };
 pub use ot_api::{
     COMMAND_LOG_PAGE_DEFAULT, COMMAND_LOG_PAGE_MAX, CommandLogEvent, CommandLogPage,
@@ -156,6 +157,18 @@ pub use wait::{ChatWait, PendingInput, WaitError, pending_input, reply_text, wai
 /// How long reaching a daemon over TCP (connect, TLS, WebSocket upgrade) may take before giving
 /// up: a phone away from its network should fail fast, not hang.
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// What the daemon said of a refused call, for a person. A daemon that does not know the call
+/// answers "Method not found", which says nothing about what to do.
+#[must_use]
+pub fn refusal_text(refused: &jsonrpsee::types::ErrorObjectOwned) -> String {
+    if refused.code() == codes::METHOD_NOT_FOUND {
+        return "The OpenThrottle daemon does not offer this: it is older than this copy of \
+                OpenThrottle and needs an update, or this device or agent may not use it."
+            .to_owned();
+    }
+    refused.message().to_owned()
+}
 
 /// Why a connection could not be made.
 #[derive(Debug, thiserror::Error)]

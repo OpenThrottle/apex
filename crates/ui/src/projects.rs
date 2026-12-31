@@ -395,7 +395,7 @@ pub fn ProjectDetailScreen(view: ProjectDetailView) -> Element {
                         }
                     },
                     p { class: "para", "{confirm.message}" }
-                    p { class: "para", "{confirm.schedules}" }
+                    p { class: "para", "{confirm.automations}" }
                 }
             }
             if let Some(confirm) = &view.delete_confirm {

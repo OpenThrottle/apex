@@ -6,15 +6,15 @@ use ot_client::{ComposerDraftItem, ComposerDraftTarget, ComposerStashContent};
 use std::time::Duration;
 
 use ot_client::domain::{
-    ArtifactId, AttachmentId, AttachmentMime, ChatBulkAction, ChatGroupId, ChatId, ChatRuleId,
-    ChatTurnId, CheckoutId, ContextItemId, ContextOverrideMode, DeviceId, DevicePreset, ForgeKind,
-    IssueFilter, IssueTrackerKind, JobId, LoopCommandsSetting, LoopListKind, McpField,
-    McpInstanceId, McpScope, McpTransport, NewContextItem, NewIssue, NewPlan, NewProjectRemote,
-    NewTaskReviewComment, PermissionChoice, PlanId, PlanSort, ProjectActionId, ProjectFolderId,
-    ProjectId, QuestionAnswers, QuestionAttachments, RepositoryId, RepositoryRuleId, RuleSpec,
-    RunId, RunStatus, ScheduleId, ScheduleRunId, ScheduleSpec, SettingKey, SettingsScope,
-    SkillName, SkillScope, TaskId, TaskReviewCommentId, ThreadMode, UsageRange, WorkStatus,
-    WorktreeCommandKind, WorktreeSettingsPatch,
+    ArtifactId, AttachmentId, AttachmentMime, AutomationId, AutomationRunId, AutomationSpec,
+    ChatBulkAction, ChatGroupId, ChatId, ChatRuleId, ChatTurnId, CheckoutId, ContextItemId,
+    ContextOverrideMode, DeviceId, DevicePreset, ForgeKind, IssueFilter, IssueTrackerKind, JobId,
+    LoopCommandsSetting, LoopListKind, McpField, McpInstanceId, McpScope, McpTransport,
+    NewContextItem, NewIssue, NewPlan, NewProjectRemote, NewTaskReviewComment, PermissionChoice,
+    PlanId, PlanSort, ProjectActionId, ProjectFolderId, ProjectId, QuestionAnswers,
+    QuestionAttachments, RepositoryId, RepositoryRuleId, RuleSpec, RunId, RunStatus, SettingKey,
+    SettingsScope, SkillName, SkillScope, TaskId, TaskReviewCommentId, ThreadMode, UsageRange,
+    WorkStatus, WorktreeCommandKind, WorktreeSettingsPatch,
 };
 use ot_client::{
     ChangesBase, Cursor, ForgeCredentialUpdate, IssueCredentialUpdate, McpImportPick,
@@ -24,6 +24,8 @@ use ot_client::{
 use uuid::Uuid;
 
 use crate::actions::{ActionWrite, SharedActionWrite};
+use crate::automation_editor::AutomationSave;
+use crate::automations::AutomationWrite;
 use crate::chat_prefs::ChatPrefs;
 use crate::client::{CloneSource, PublishTarget};
 use crate::commander_prefs::CommanderPrefs;
@@ -37,8 +39,6 @@ use crate::project_editor::{AvatarChange, ProjectSave};
 use crate::projects::ProjectWrite;
 use crate::repositories::RepositoryWrite;
 use crate::run_config::RunSettings;
-use crate::schedule_editor::ScheduleSave;
-use crate::scheduled::ScheduleWrite;
 use crate::session_commands::SessionCommand;
 use crate::worktree_settings::WorktreeField;
 
@@ -491,10 +491,10 @@ pub enum Effect {
     SetWebhookRelay {
         update: ot_client::WebhookRelayUpdate,
     },
-    /// Dismiss the relay's gap notice, or one schedule's sender-update notice
+    /// Dismiss the relay's gap notice, or one automation's sender-update notice
     /// (`webhookRelay.dismiss`). Answered as a relay status either way.
     DismissWebhookRelay {
-        schedule_id: Option<ScheduleId>,
+        automation_id: Option<AutomationId>,
     },
     /// Read the embedding model's state (`model.status`).
     LoadModelStatus,
@@ -1083,35 +1083,35 @@ pub enum Effect {
     NotifyUpdate {
         version: String,
     },
-    /// Read the per-run worktrees scheduled runs left (`scheduling.worktrees`). `token` is
+    /// Read the per-run worktrees automation runs left (`automation.worktrees`). `token` is
     /// echoed back, so an older answer is dropped. `scope` names whose list asked: `None` is
-    /// Settings › Worktrees, a schedule is that schedule's Worktrees tab (the answer goes back to
+    /// Settings › Worktrees, an automation is that automation's Worktrees tab (the answer goes back to
     /// it, and the same holds for the other worktree effects).
-    LoadScheduledWorktrees {
+    LoadAutomationWorktrees {
         token: u64,
-        scope: Option<ScheduleId>,
+        scope: Option<AutomationId>,
     },
-    /// Measure some of them (`scheduling.worktreeSizes`).
-    LoadScheduledWorktreeSizes {
+    /// Measure some of them (`automation.worktreeSizes`).
+    LoadAutomationWorktreeSizes {
         token: u64,
         ids: Vec<CheckoutId>,
-        scope: Option<ScheduleId>,
+        scope: Option<AutomationId>,
     },
     /// Remove worktrees. `force` is set only for a worktree the user confirmed by name.
-    RemoveScheduledWorktrees {
+    RemoveAutomationWorktrees {
         token: u64,
         ids: Vec<CheckoutId>,
         force: bool,
-        scope: Option<ScheduleId>,
+        scope: Option<AutomationId>,
     },
-    /// Remove every clean worktree (of `scope`'s schedule, or of every schedule), never one with
+    /// Remove every clean worktree (of `scope`'s automation, or of every automation), never one with
     /// uncommitted or unpushed work.
-    RemoveCleanScheduledWorktrees {
+    RemoveCleanAutomationWorktrees {
         token: u64,
-        scope: Option<ScheduleId>,
+        scope: Option<AutomationId>,
     },
-    /// Delete merged or empty `schedule/...` branches nothing uses.
-    PruneScheduleBranches {
+    /// Delete merged or empty `automation/...` branches nothing uses.
+    PruneAutomationBranches {
         token: u64,
     },
     /// Read the MCP servers and the preset catalog (OT plan c95247a4).
@@ -1398,7 +1398,7 @@ pub enum Effect {
     },
 
     /// `chat.permission.pushHooks` for a prompt that asks to `git push` (plan 01a29438).
-    /// Answered as [`Self::LoadScheduleOffer`].
+    /// Answered as [`Self::LoadAutomationOffer`].
     LoadPushHooks {
         chat_id: ChatId,
         turn_id: ChatTurnId,
@@ -1699,16 +1699,16 @@ pub enum Effect {
         /// for allow and deny.
         rule: Option<RuleSpec>,
     },
-    /// Read what "Allow on every run of <schedule>" offers on a pending permission request
-    /// (`chat.permission.scheduleOffer`, plan 01a2804e). The answer goes to the thread and to the
+    /// Read what "Allow on every run of <automation>" offers on a pending permission request
+    /// (`chat.permission.automationOffer`, plan 01a2804e). The answer goes to the thread and to the
     /// Needs-you panel, which each keep it only when they asked.
-    LoadScheduleOffer {
+    LoadAutomationOffer {
         chat_id: ChatId,
         turn_id: ChatTurnId,
         request_id: String,
     },
     /// Read what "Always allow in this repository" offers on a pending permission request
-    /// (`chat.permission.repositoryOffer`, plan 01a29438). Answered as [`Self::LoadScheduleOffer`].
+    /// (`chat.permission.repositoryOffer`, plan 01a29438). Answered as [`Self::LoadAutomationOffer`].
     LoadRepositoryOffer {
         chat_id: ChatId,
         turn_id: ChatTurnId,
@@ -2044,7 +2044,7 @@ pub enum Effect {
     /// driver never sees it.
     Toast(crate::toasts::Toast),
     /// Show a toast for something the daemon did (a run settled, a pull request opened or merged,
-    /// a scheduled run's news): every window's app sees the same event. Alone, `App` takes it as
+    /// an automation run's news): every window's app sees the same event. Alone, `App` takes it as
     /// a toast; in a window group (`AppConfig::window_group`) the driver hands it to the group,
     /// which shows it once, in the front window (plan 01a2785b).
     NewsToast(crate::toasts::Toast),
@@ -2129,8 +2129,8 @@ pub enum Effect {
     /// Turn broadcast mode on this device on or off (`Platform::toggle_broadcast_mode`): the UI keeps
     /// it.
     ToggleBroadcastMode,
-    // ----- scheduled runs (plan 9be2c046) -----
-    /// Tell the user a scheduled run settled or asks a question: the shell posts a local notification (or the driver
+    // ----- automation runs (plan 9be2c046) -----
+    /// Tell the user an automation run settled or asks a question: the shell posts a local notification (or the driver
     /// logs it) and, when it is tapped, sends `Intent::OpenChat` with `chat_id`. `id` names
     /// the notification, so posting it again replaces it.
     Notify {
@@ -2159,49 +2159,49 @@ pub enum Effect {
     SaveNotifyPrefs {
         prefs: NotifyPrefs,
     },
-    /// `scheduling.list`. `generation` is echoed back so an answer to an older load is dropped.
-    LoadSchedules {
+    /// `automation.list`. `generation` is echoed back so an answer to an older load is dropped.
+    LoadAutomations {
         generation: u64,
     },
-    /// After `delay`, follow the schedules list (`scheduling.subscribeList`), replacing any earlier
+    /// After `delay`, follow the automations list (`automation.subscribeList`), replacing any earlier
     /// follow.
-    SubscribeScheduleList {
+    SubscribeAutomationList {
         generation: u64,
         delay: Duration,
     },
-    /// One schedule (`scheduling.get`).
-    LoadSchedule {
-        schedule_id: ScheduleId,
+    /// One automation (`automation.get`).
+    LoadAutomation {
+        automation_id: AutomationId,
     },
-    /// A page of a schedule's runs: the newest, or the page `after` a cursor. `generation` is
+    /// A page of an automation's runs: the newest, or the page `after` a cursor. `generation` is
     /// echoed back.
-    LoadScheduleRuns {
-        schedule_id: ScheduleId,
+    LoadAutomationRuns {
+        automation_id: AutomationId,
         after: Option<Cursor>,
         generation: u64,
     },
     /// One command run, whole (`commandRuns.get`, plan 735b50a9).
     LoadCommandRun {
-        run_id: ScheduleRunId,
+        run_id: AutomationRunId,
     },
     /// What started it (`commandRuns.event`).
     LoadCommandRunEvent {
-        run_id: ScheduleRunId,
+        run_id: AutomationRunId,
     },
     /// What its finished step `name` printed (`commandRuns.stepOutput`).
     LoadStepOutput {
-        run_id: ScheduleRunId,
+        run_id: AutomationRunId,
         name: String,
     },
     /// The page of its log that ends at `before` (`commandRuns.log`).
     LoadRunLogBefore {
-        run_id: ScheduleRunId,
+        run_id: AutomationRunId,
         before: u64,
     },
     /// After `delay`, follow its log from the offset `from` (`commandRuns.subscribeLog`),
     /// replacing any earlier follow. `token` is echoed with every message.
     FollowRunLog {
-        run_id: ScheduleRunId,
+        run_id: AutomationRunId,
         from: Option<u64>,
         token: u64,
         delay: Duration,
@@ -2209,78 +2209,78 @@ pub enum Effect {
     UnfollowRunLog,
     /// Cancel it, resume it or start it over.
     WriteCommandRun {
-        run_id: ScheduleRunId,
-        write: crate::schedule_detail::CommandRunWrite,
+        run_id: AutomationRunId,
+        write: crate::automation_detail::CommandRunWrite,
     },
     /// After `delay`, report that an open run's duration has moved.
     TickCommandRun {
-        run_id: ScheduleRunId,
+        run_id: AutomationRunId,
         token: u64,
         delay: Duration,
     },
     /// Answer a run's question (`commandRuns.answer`).
     AnswerCommandQuestion {
-        run_id: ScheduleRunId,
+        run_id: AutomationRunId,
         name: String,
         choice: String,
         note: Option<String>,
     },
-    /// The drivers' capabilities and every registered checkout, for the schedule screens.
-    LoadScheduleSetup,
-    WriteSchedule {
-        schedule_id: ScheduleId,
-        write: ScheduleWrite,
+    /// The drivers' capabilities and every registered checkout, for the automation screens.
+    LoadAutomationSetup,
+    WriteAutomation {
+        automation_id: AutomationId,
+        write: AutomationWrite,
     },
-    /// `scheduling.preview`. `generation` is echoed back so a stale answer is ignored.
-    PreviewSchedule {
-        spec: ScheduleSpec,
+    /// `automation.preview`. `generation` is echoed back so a stale answer is ignored.
+    PreviewAutomation {
+        spec: AutomationSpec,
         timezone: String,
         generation: u64,
     },
-    /// `scheduling.allowedCommandForms` for the schedule editor (plan 01a2804e): what each typed
+    /// `automation.allowedCommandForms` for the automation editor (plan 01a2804e): what each typed
     /// allowed command grants on `driver`. `generation` is echoed back so a stale answer is ignored.
     AllowedCommandForms {
         driver: String,
         commands: Vec<String>,
         generation: u64,
     },
-    /// `scheduling.preview` for a saved schedule's detail: its next runs. The answer echoes
-    /// `spec` and `timezone`, so one for a timing the schedule no longer has is ignored.
-    PreviewScheduleRuns {
-        schedule_id: ScheduleId,
-        spec: ScheduleSpec,
+    /// `automation.preview` for a saved automation's detail: its next runs. The answer echoes
+    /// `spec` and `timezone`, so one for a timing the automation no longer has is ignored.
+    PreviewAutomationRuns {
+        automation_id: AutomationId,
+        spec: AutomationSpec,
         timezone: String,
     },
-    /// A webhook schedule's endpoint and the relay's state for the editor (`scheduling.webhook`
-    /// and `webhookRelay.get`); the endpoint only for a saved schedule.
+    /// A webhook automation's endpoint and the relay's state for the editor (`automation.webhook`
+    /// and `webhookRelay.get`); the endpoint only for a saved automation.
     LoadWebhookEditor {
-        schedule_id: Option<ScheduleId>,
+        automation_id: Option<AutomationId>,
     },
-    /// Rotate a webhook schedule's URL token or HMAC secret (`scheduling.rotateWebhook*`).
+    /// Rotate a webhook automation's URL token or HMAC secret (`automation.rotateWebhook*`).
     RotateWebhook {
-        schedule_id: ScheduleId,
-        rotation: crate::schedule_editor::WebhookRotation,
+        automation_id: AutomationId,
+        rotation: crate::automation_editor::WebhookRotation,
     },
-    /// Render a sample request through the schedule's filters and template
-    /// (`scheduling.testDelivery`); `generation` is echoed so a stale answer is dropped.
+    /// Render a sample request through the automation's filters and template
+    /// (`automation.testDelivery`); `generation` is echoed so a stale answer is dropped.
     TestWebhookDelivery {
-        schedule_id: ScheduleId,
+        automation_id: AutomationId,
         headers: Vec<(String, String)>,
         payload: String,
         generation: u64,
     },
-    /// Read a webhook schedule's deliveries (`scheduling.deliveries`).
+    /// Read a webhook automation's deliveries (`automation.deliveries`).
     LoadDeliveries {
-        schedule_id: ScheduleId,
+        automation_id: AutomationId,
     },
-    /// Follow a webhook schedule's deliveries (`scheduling.subscribeDeliveries`), replacing any
-    /// earlier follow; each change is a [`crate::schedule_detail::Event::DeliveriesChanged`].
+    /// Follow a webhook automation's deliveries (`automation.subscribeDeliveries`), replacing any
+    /// earlier follow; each change is a [`crate::automation_detail::Event::DeliveriesChanged`].
     SubscribeDeliveries {
-        schedule_id: ScheduleId,
+        automation_id: AutomationId,
     },
-    /// Create or update a schedule (and, for an update, switch it on or off).
-    SaveSchedule {
-        save: ScheduleSave,
+    /// Create or update an automation (and, for an update, switch it on or off).
+    SaveAutomation {
+        save: AutomationSave,
     },
     // ----- project actions and their terminals (plan 69db36ec) -----
     /// `actions.list` for a repository. Reports `actions::Event::Loaded`.
@@ -2811,7 +2811,7 @@ impl Effect {
             Self::CancelChat { chat_id, .. } => Some(*chat_id),
             Self::LoadNeedsYou { chat_id, .. } => Some(*chat_id),
             Self::RespondPermission { chat_id, .. } => Some(*chat_id),
-            Self::LoadScheduleOffer { chat_id, .. } => Some(*chat_id),
+            Self::LoadAutomationOffer { chat_id, .. } => Some(*chat_id),
             Self::LoadRepositoryOffer { chat_id, .. } => Some(*chat_id),
             Self::RevokeChatRule { chat_id, .. } => Some(*chat_id),
             Self::AnswerQuestion { chat_id, .. } => Some(*chat_id),

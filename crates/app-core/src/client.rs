@@ -29,16 +29,16 @@ use ot_client::domain::{
     WorkspaceImport, WorktreeCommandKind, WorktreeCommands, WorktreeSettingsPatch,
 };
 use ot_client::domain::{
-    AgentClient, AgentClientId, AgentStatus, AgentTier, Attachment, AttachmentId, AvatarMime,
-    BrowserProfileId, ChainId, Chat, ChatBulkAction, ChatBulkResult, ChatChild, ChatCounts,
-    ChatGroup, ChatGroupId, ChatId, ChatIssueLink, ChatListFilter, ChatListItem,
-    ChatListView as ChatListKind, ChatRuleId, ChatTurn, ChatTurnId, Checkout, CheckoutId, Device,
-    DeviceId, DevicePreset, DriverCapabilities, Loop, LoopId, NewPlan, NewProject, NewSchedule,
-    OutputChunk, PermissionChoice, Plan, PlanId, PlanIssueLink, PlanMessage, PlanPatch, PlanRun,
-    PlanSort, ProjectId, ProjectPatch, QuestionAnswers, QuestionAttachments, Repository,
-    RepositoryId, RepositoryPatch, RepositoryRule, RepositoryRuleId, RuleSpec, RunId, RunStatus,
-    ScheduleDraft, ScheduleId, ScheduleRun, ScheduleRunId, ScheduleSpec, SearchResults, Task,
-    TaskId, TaskPatch, TurnEdit, UsageRange, WorkStatus,
+    AgentClient, AgentClientId, AgentStatus, AgentTier, Attachment, AttachmentId, AutomationDraft,
+    AutomationId, AutomationRun, AutomationRunId, AutomationSpec, AvatarMime, BrowserProfileId,
+    ChainId, Chat, ChatBulkAction, ChatBulkResult, ChatChild, ChatCounts, ChatGroup, ChatGroupId,
+    ChatId, ChatIssueLink, ChatListFilter, ChatListItem, ChatListView as ChatListKind, ChatRuleId,
+    ChatTurn, ChatTurnId, Checkout, CheckoutId, Device, DeviceId, DevicePreset, DriverCapabilities,
+    Loop, LoopId, NewAutomation, NewPlan, NewProject, OutputChunk, PermissionChoice, Plan, PlanId,
+    PlanIssueLink, PlanMessage, PlanPatch, PlanRun, PlanSort, ProjectId, ProjectPatch,
+    QuestionAnswers, QuestionAttachments, Repository, RepositoryId, RepositoryPatch,
+    RepositoryRule, RepositoryRuleId, RuleSpec, RunId, RunStatus, SearchResults, Task, TaskId,
+    TaskPatch, TurnEdit, UsageRange, WorkStatus,
 };
 use ot_client::domain::{ArtifactId, ArtifactKind, PreparedWorktreeId, WorkArtifact};
 use ot_client::domain::{
@@ -46,24 +46,25 @@ use ot_client::domain::{
 };
 use ot_client::domain::{LoopCommands, LoopCommandsSetting, LoopListKind, SkillCallPath};
 use ot_client::{
-    AgentSessionChange, AllowedCommandGrant, AttachmentData, Base64Bytes, ChainDetail,
-    ChainSettingsPatch, ChangesBase, ChatAppCall, ChatAppResolution, ChatChanges, ChatCommits,
-    ChatSent, ChatSession, ChatStreamEvent, ChatTurnsPage, Conflict, ContextImage,
-    ContextItemSummary, Cursor, DirectoryListing, EditFromResult, EntityChanged, FieldError,
-    FileSearchParams, FileSearchResult, ForgeCredentialStatus, ForgeCredentialUpdate, IdMatch,
-    IssueCredentialStatus, IssueCredentialUpdate, IssueList, IssuesStatus, LoopDelegated,
-    LoopSettingsPatch, LoopStarted, LoopsOverview, McpCatalogEntry, McpDuplicates, McpImportPick,
-    McpImportScan, McpImported, McpInstancePatch, McpInstanceRef, McpInstanceState,
-    McpOAuthStarted, McpSecretSaved, ModelFetchEvent, ModelFetchStart, ModelStatus, NewMcpInstance,
-    NewWorktree, OtApiClient, Page, PairingInvite, PathInfo, PathUpdate, Permission,
-    PermissionStatus, PhoneAccess, PhoneAccessUpdate, PlanContext, PlanPage, ProjectAvatar,
-    ProjectSummary, RepoActionResult, ResolvedItem, RewindConfirm, RewindPreview, RewindResult,
-    RunSettled, ScheduleListChanged, ScheduleListItem, SchedulePreview, ScheduleRunStarted,
-    ScheduledWorktree, ScheduledWorktreeSize, ScreenshotData, SettingEntry, SettingsOverrides,
-    ShipMessages, SkillEntry, SkillUsageSummary, SourceControlStatus, TaskStatusChanged,
-    TerminalEvent, TerminalForeground, TerminalId, TerminalOutput, TerminalSearchResult,
-    TerminalSummary, TurnSettings, UsageSummary, WakeSetting, WakeSettingUpdate,
-    WorktreeCleanupEntry, WorktreeCleanupEvent, WorktreeRemoval, WorktreeSettingsState, codes,
+    AgentSessionChange, AllowedCommandGrant, AttachmentData, AutomationListChanged,
+    AutomationListItem, AutomationPreview, AutomationRunStarted, AutomationWorktree,
+    AutomationWorktreeSize, Base64Bytes, ChainDetail, ChainSettingsPatch, ChangesBase, ChatAppCall,
+    ChatAppResolution, ChatChanges, ChatCommits, ChatSent, ChatSession, ChatStreamEvent,
+    ChatTurnsPage, Conflict, ContextImage, ContextItemSummary, Cursor, DirectoryListing,
+    EditFromResult, EntityChanged, FieldError, FileSearchParams, FileSearchResult,
+    ForgeCredentialStatus, ForgeCredentialUpdate, IdMatch, IssueCredentialStatus,
+    IssueCredentialUpdate, IssueList, IssuesStatus, LoopDelegated, LoopSettingsPatch, LoopStarted,
+    LoopsOverview, McpCatalogEntry, McpDuplicates, McpImportPick, McpImportScan, McpImported,
+    McpInstancePatch, McpInstanceRef, McpInstanceState, McpOAuthStarted, McpSecretSaved,
+    ModelFetchEvent, ModelFetchStart, ModelStatus, NewMcpInstance, NewWorktree, OtApiClient, Page,
+    PairingInvite, PathInfo, PathUpdate, Permission, PermissionStatus, PhoneAccess,
+    PhoneAccessUpdate, PlanContext, PlanPage, ProjectAvatar, ProjectSummary, RepoActionResult,
+    ResolvedItem, RewindConfirm, RewindPreview, RewindResult, RunSettled, ScreenshotData,
+    SettingEntry, SettingsOverrides, ShipMessages, SkillEntry, SkillUsageSummary,
+    SourceControlStatus, TaskStatusChanged, TerminalEvent, TerminalForeground, TerminalId,
+    TerminalOutput, TerminalSearchResult, TerminalSummary, TurnSettings, UsageSummary, WakeSetting,
+    WakeSettingUpdate, WorktreeCleanupEntry, WorktreeCleanupEvent, WorktreeRemoval,
+    WorktreeSettingsState, codes,
 };
 use ot_client::{TaskChanges, TaskReview};
 use tokio::sync::mpsc;
@@ -94,7 +95,7 @@ pub enum FailureKind {
     /// The daemon has no such method for this connection: it is older than the method, or the
     /// paired device lacks the scope that holds it (only a device's own methods are registered).
     MethodNotFound,
-    /// One field of a schedule is wrong: [`ClientFailure::field`] says which.
+    /// One field of an automation is wrong: [`ClientFailure::field`] says which.
     Field,
     Other,
 }
@@ -104,7 +105,7 @@ pub enum FailureKind {
 pub struct ClientFailure {
     pub kind: FailureKind,
     pub message: String,
-    /// For [`FailureKind::Field`]: the schedule field at fault, so an editor shows `message`
+    /// For [`FailureKind::Field`]: the automation field at fault, so an editor shows `message`
     /// beside it.
     pub field: Option<FieldError>,
     /// For [`FailureKind::Conflict`]: the typed conflict, so a model can act on it (a folder that
@@ -134,7 +135,7 @@ impl ClientFailure {
         }
     }
 
-    /// A schedule field the daemon refused.
+    /// An automation field the daemon refused.
     #[must_use]
     pub fn field(error: FieldError) -> Self {
         Self {
@@ -231,8 +232,8 @@ pub type ModelFetchStream = mpsc::UnboundedReceiver<ModelFetchEvent>;
 
 /// The sidebar's live changes. The channel closing means the stream ended.
 pub type ChatListStream = mpsc::UnboundedReceiver<ChatListItem>;
-/// The schedules list's live changes. The channel closing means the stream ended.
-pub type ScheduleListStream = mpsc::UnboundedReceiver<ScheduleListChanged>;
+/// The automations list's live changes. The channel closing means the stream ended.
+pub type AutomationListStream = mpsc::UnboundedReceiver<AutomationListChanged>;
 /// A command run's log as it is written (`commandRuns.subscribeLog`). The channel closing without
 /// a [`CommandLogEvent::Ended`](ot_client::CommandLogEvent::Ended) means the stream was cut.
 pub type RunLogStream = mpsc::UnboundedReceiver<ot_client::CommandLogEvent>;
@@ -1845,28 +1846,31 @@ pub trait AppClient: Send + Sync + 'static {
     /// Prune, checkpoint and vacuum (`storage.reclaim`).
     fn storage_reclaim(&self)
     -> impl Future<Output = Fallible<ot_client::StorageReclaimed>> + Send;
-    /// The per-run worktrees scheduled runs left, with git's view of each
-    /// (`scheduling.worktrees`).
-    fn scheduled_worktrees(&self) -> impl Future<Output = Fallible<Vec<ScheduledWorktree>>> + Send;
-    /// Sizes of some of them, measured by the daemon (`scheduling.worktreeSizes`).
-    fn scheduled_worktree_sizes(
+    /// The per-run worktrees automation runs left, with git's view of each
+    /// (`automation.worktrees`).
+    fn automation_worktrees(
+        &self,
+    ) -> impl Future<Output = Fallible<Vec<AutomationWorktree>>> + Send;
+    /// Sizes of some of them, measured by the daemon (`automation.worktreeSizes`).
+    fn automation_worktree_sizes(
         &self,
         ids: Vec<CheckoutId>,
-    ) -> impl Future<Output = Fallible<Vec<ScheduledWorktreeSize>>> + Send;
+    ) -> impl Future<Output = Fallible<Vec<AutomationWorktreeSize>>> + Send;
     /// Remove worktrees; `force` only for ones the user confirmed by name
-    /// (`scheduling.removeWorktrees`).
-    fn remove_scheduled_worktrees(
+    /// (`automation.removeWorktrees`).
+    fn remove_automation_worktrees(
         &self,
         ids: Vec<CheckoutId>,
         force: bool,
     ) -> impl Future<Output = Fallible<WorktreeRemoval>> + Send;
-    /// Remove every clean one (`scheduling.removeCleanWorktrees`).
-    fn remove_clean_scheduled_worktrees(
+    /// Remove every clean one (`automation.removeCleanWorktrees`).
+    fn remove_clean_automation_worktrees(
         &self,
-        schedule: Option<ScheduleId>,
+        automation: Option<AutomationId>,
     ) -> impl Future<Output = Fallible<WorktreeRemoval>> + Send;
-    /// Delete merged or empty `schedule/...` branches nothing uses (`scheduling.pruneBranches`).
-    fn prune_schedule_branches(&self) -> impl Future<Output = Fallible<Vec<PrunedBranch>>> + Send;
+    /// Delete merged or empty `automation/...` branches nothing uses (`automation.pruneBranches`).
+    fn prune_automation_branches(&self)
+    -> impl Future<Output = Fallible<Vec<PrunedBranch>>> + Send;
     /// Every MCP server with where it is enabled (`mcp.list`, OT plan c95247a4).
     fn mcp_list_servers(&self) -> impl Future<Output = Fallible<Vec<McpInstanceState>>> + Send;
     /// The built-in MCP presets and which runtimes this machine lacks (`mcp.catalog`).
@@ -2460,14 +2464,14 @@ pub trait AppClient: Send + Sync + 'static {
         &self,
         chat_id: ChatId,
     ) -> impl Future<Output = Fallible<Option<ChatTurn>>> + Send;
-    /// What "Allow on every run of <schedule>" offers on a pending permission request
-    /// (`chat.permission.scheduleOffer`, plan 01a2804e); none when the turn is not the schedule's.
-    fn chat_permission_schedule_offer(
+    /// What "Allow on every run of <automation>" offers on a pending permission request
+    /// (`chat.permission.automationOffer`, plan 01a2804e); none when the turn is not the automation's.
+    fn chat_permission_automation_offer(
         &self,
         chat_id: ChatId,
         turn_id: ChatTurnId,
         request_id: String,
-    ) -> impl Future<Output = Fallible<Option<ot_client::ScheduleGrantOffer>>> + Send;
+    ) -> impl Future<Output = Fallible<Option<ot_client::AutomationGrantOffer>>> + Send;
     /// The hooks a pending permission request's `git push` would run
     /// (`chat.permission.pushHooks`, plan 01a29438).
     fn chat_permission_push_hooks(
@@ -2568,162 +2572,164 @@ pub trait AppClient: Send + Sync + 'static {
         since: Option<i64>,
     ) -> impl Future<Output = Fallible<EntityStream>> + Send;
 
-    // ----- scheduled runs (plan 9be2c046) -----
+    // ----- automation runs (plan 9be2c046) -----
 
-    /// Every schedule that is not deleted, newest first (`scheduling.list`).
-    fn scheduling_list(&self) -> impl Future<Output = Fallible<Vec<ScheduleListItem>>> + Send;
-    fn scheduling_get(
+    /// Every automation that is not deleted, newest first (`automation.list`).
+    fn automation_list(&self) -> impl Future<Output = Fallible<Vec<AutomationListItem>>> + Send;
+    fn automation_get(
         &self,
-        id: ScheduleId,
-    ) -> impl Future<Output = Fallible<Option<ScheduleListItem>>> + Send;
-    fn scheduling_create(
+        id: AutomationId,
+    ) -> impl Future<Output = Fallible<Option<AutomationListItem>>> + Send;
+    fn automation_create(
         &self,
-        schedule: NewSchedule,
-    ) -> impl Future<Output = Fallible<ScheduleListItem>> + Send;
-    fn scheduling_update(
+        automation: NewAutomation,
+    ) -> impl Future<Output = Fallible<AutomationListItem>> + Send;
+    fn automation_update(
         &self,
-        id: ScheduleId,
-        schedule: ScheduleDraft,
-    ) -> impl Future<Output = Fallible<ScheduleListItem>> + Send;
-    fn scheduling_duplicate(
+        id: AutomationId,
+        automation: AutomationDraft,
+    ) -> impl Future<Output = Fallible<AutomationListItem>> + Send;
+    fn automation_duplicate(
         &self,
-        id: ScheduleId,
-    ) -> impl Future<Output = Fallible<ScheduleListItem>> + Send;
-    fn scheduling_set_enabled(
+        id: AutomationId,
+    ) -> impl Future<Output = Fallible<AutomationListItem>> + Send;
+    fn automation_set_enabled(
         &self,
-        id: ScheduleId,
+        id: AutomationId,
         enabled: bool,
-    ) -> impl Future<Output = Fallible<ScheduleListItem>> + Send;
-    fn scheduling_approve(
+    ) -> impl Future<Output = Fallible<AutomationListItem>> + Send;
+    fn automation_approve(
         &self,
-        id: ScheduleId,
-    ) -> impl Future<Output = Fallible<ScheduleListItem>> + Send;
-    fn scheduling_delete(
+        id: AutomationId,
+    ) -> impl Future<Output = Fallible<AutomationListItem>> + Send;
+    fn automation_delete(
         &self,
-        id: ScheduleId,
-    ) -> impl Future<Output = Fallible<ScheduleListItem>> + Send;
-    fn scheduling_run_now(
+        id: AutomationId,
+    ) -> impl Future<Output = Fallible<AutomationListItem>> + Send;
+    fn automation_run_now(
         &self,
-        id: ScheduleId,
-    ) -> impl Future<Output = Fallible<ScheduleRunStarted>> + Send;
-    /// One page of a schedule's run history, newest first.
-    fn scheduling_runs(
+        id: AutomationId,
+    ) -> impl Future<Output = Fallible<AutomationRunStarted>> + Send;
+    /// One page of an automation's run history, newest first.
+    fn automation_runs(
         &self,
-        schedule_id: ScheduleId,
+        automation_id: AutomationId,
         after: Option<Cursor>,
         limit: Option<u32>,
-    ) -> impl Future<Output = Fallible<Page<ScheduleRun>>> + Send;
+    ) -> impl Future<Output = Fallible<Page<AutomationRun>>> + Send;
     /// The next fire times of a timing, for the editor.
-    fn scheduling_preview(
+    fn automation_preview(
         &self,
-        spec: ScheduleSpec,
+        spec: AutomationSpec,
         timezone: String,
-    ) -> impl Future<Output = Fallible<SchedulePreview>> + Send;
-    /// What each allowed command grants on `driver` (`scheduling.allowedCommandForms`, plan
-    /// 01a2804e), for the schedule editor.
-    fn scheduling_allowed_command_forms(
+    ) -> impl Future<Output = Fallible<AutomationPreview>> + Send;
+    /// What each allowed command grants on `driver` (`automation.allowedCommandForms`, plan
+    /// 01a2804e), for the automation editor.
+    fn automation_allowed_command_forms(
         &self,
         driver: String,
         commands: Vec<String>,
     ) -> impl Future<Output = Fallible<Vec<AllowedCommandGrant>>> + Send;
-    /// Follow the schedules list (`scheduling.subscribeList`).
-    fn subscribe_schedule_list(&self) -> impl Future<Output = Fallible<ScheduleListStream>> + Send;
+    /// Follow the automations list (`automation.subscribeList`).
+    fn subscribe_automation_list(
+        &self,
+    ) -> impl Future<Output = Fallible<AutomationListStream>> + Send;
 
-    // ----- a schedule's command runs (plan 735b50a9) -----
+    // ----- an automation's command runs (plan 735b50a9) -----
 
     /// One command run with its steps, questions and threads (`commandRuns.get`).
     fn command_run(
         &self,
-        run_id: ScheduleRunId,
+        run_id: AutomationRunId,
     ) -> impl Future<Output = Fallible<ot_client::CommandRunDetail>> + Send;
     /// What started it (`commandRuns.event`).
     fn command_run_event(
         &self,
-        run_id: ScheduleRunId,
+        run_id: AutomationRunId,
     ) -> impl Future<Output = Fallible<ot_client::CommandRunEvent>> + Send;
     fn command_step_output(
         &self,
-        run_id: ScheduleRunId,
+        run_id: AutomationRunId,
         name: String,
     ) -> impl Future<Output = Fallible<ot_client::CommandStepOutput>> + Send;
     /// The page of its log that ends at the offset `before`.
     fn command_run_log(
         &self,
-        run_id: ScheduleRunId,
+        run_id: AutomationRunId,
         before: u64,
     ) -> impl Future<Output = Fallible<ot_client::CommandLogPage>> + Send;
     /// Follow its log from the offset `from`, or from its last page.
     fn follow_command_run_log(
         &self,
-        run_id: ScheduleRunId,
+        run_id: AutomationRunId,
         from: Option<u64>,
     ) -> impl Future<Output = Fallible<RunLogStream>> + Send;
-    fn cancel_schedule_run(
+    fn cancel_automation_run(
         &self,
-        run_id: ScheduleRunId,
-    ) -> impl Future<Output = Fallible<ScheduleRun>> + Send;
+        run_id: AutomationRunId,
+    ) -> impl Future<Output = Fallible<AutomationRun>> + Send;
     fn resume_command_run(
         &self,
-        run_id: ScheduleRunId,
-    ) -> impl Future<Output = Fallible<ScheduleRun>> + Send;
+        run_id: AutomationRunId,
+    ) -> impl Future<Output = Fallible<AutomationRun>> + Send;
     /// Start a run over: answers with the new run.
     fn start_command_run_over(
         &self,
-        run_id: ScheduleRunId,
-    ) -> impl Future<Output = Fallible<ScheduleRun>> + Send;
+        run_id: AutomationRunId,
+    ) -> impl Future<Output = Fallible<AutomationRun>> + Send;
     /// Answer a run's question with one of its choices (`commandRuns.answer`).
     fn answer_command_question(
         &self,
-        run_id: ScheduleRunId,
+        run_id: AutomationRunId,
         name: String,
         choice: String,
         note: Option<String>,
     ) -> impl Future<Output = Fallible<()>> + Send;
 
-    // ----- webhook schedules (plan 01a2a1b8) -----
+    // ----- webhook automations (plan 01a2a1b8) -----
 
-    /// `scheduling.createWebhook`: the schedule, and the one time its URL and secret show.
-    fn scheduling_create_webhook(
+    /// `automation.createWebhook`: the automation, and the one time its URL and secret show.
+    fn automation_create_webhook(
         &self,
-        schedule: NewSchedule,
+        automation: NewAutomation,
         webhook: ot_client::domain::WebhookConfig,
     ) -> impl Future<Output = Fallible<ot_client::WebhookCreated>> + Send;
-    /// `scheduling.updateWebhook`.
-    fn scheduling_update_webhook(
+    /// `automation.updateWebhook`.
+    fn automation_update_webhook(
         &self,
-        id: ScheduleId,
-        schedule: ScheduleDraft,
+        id: AutomationId,
+        automation: AutomationDraft,
         webhook: ot_client::domain::WebhookConfig,
-    ) -> impl Future<Output = Fallible<ScheduleListItem>> + Send;
-    /// `scheduling.webhook`: the settings and relay, never the secret or token.
-    fn scheduling_webhook(
+    ) -> impl Future<Output = Fallible<AutomationListItem>> + Send;
+    /// `automation.webhook`: the settings and relay, never the secret or token.
+    fn automation_webhook(
         &self,
-        id: ScheduleId,
+        id: AutomationId,
     ) -> impl Future<Output = Fallible<Option<ot_client::WebhookInfo>>> + Send;
-    fn scheduling_rotate_webhook_token(
+    fn automation_rotate_webhook_token(
         &self,
-        id: ScheduleId,
+        id: AutomationId,
     ) -> impl Future<Output = Fallible<ot_client::WebhookRotated>> + Send;
-    fn scheduling_rotate_webhook_secret(
+    fn automation_rotate_webhook_secret(
         &self,
-        id: ScheduleId,
+        id: AutomationId,
     ) -> impl Future<Output = Fallible<ot_client::WebhookRotated>> + Send;
-    /// The schedule's recorded deliveries, newest first (`scheduling.deliveries`).
-    fn scheduling_deliveries(
+    /// The automation's recorded deliveries, newest first (`automation.deliveries`).
+    fn automation_deliveries(
         &self,
-        schedule_id: ScheduleId,
+        automation_id: AutomationId,
     ) -> impl Future<Output = Fallible<Vec<ot_client::domain::WebhookDelivery>>> + Send;
-    /// `scheduling.testDelivery`: a sample through the filters and template.
-    fn scheduling_test_delivery(
+    /// `automation.testDelivery`: a sample through the filters and template.
+    fn automation_test_delivery(
         &self,
-        schedule_id: ScheduleId,
+        automation_id: AutomationId,
         headers: Vec<(String, String)>,
         payload: String,
     ) -> impl Future<Output = Fallible<ot_client::WebhookTestResult>> + Send;
-    /// A ping each time the schedule's deliveries change (`scheduling.subscribeDeliveries`).
+    /// A ping each time the automation's deliveries change (`automation.subscribeDeliveries`).
     fn subscribe_deliveries(
         &self,
-        schedule_id: ScheduleId,
+        automation_id: AutomationId,
     ) -> impl Future<Output = Fallible<mpsc::UnboundedReceiver<()>>> + Send;
     /// The webhook relay setting and connection (`webhookRelay.get`).
     fn webhook_relay(&self)
@@ -2733,10 +2739,10 @@ pub trait AppClient: Send + Sync + 'static {
         &self,
         update: ot_client::WebhookRelayUpdate,
     ) -> impl Future<Output = Fallible<ot_client::WebhookRelayStatus>> + Send;
-    /// Dismiss the gap notice, or one schedule's sender-update notice (`webhookRelay.dismiss`).
+    /// Dismiss the gap notice, or one automation's sender-update notice (`webhookRelay.dismiss`).
     fn dismiss_webhook_relay(
         &self,
-        schedule_id: Option<ScheduleId>,
+        automation_id: Option<AutomationId>,
     ) -> impl Future<Output = Fallible<ot_client::WebhookRelayStatus>> + Send;
 
     // ----- project actions and their terminals (plan 69db36ec) -----
@@ -3241,9 +3247,6 @@ pub(crate) fn cursor_too_old_failure() -> ClientFailure {
 /// What a screen says of [`FailureKind::TimedOut`]. The call may have been carried out.
 const TIMED_OUT: &str = "OpenThrottle took too long to answer. It may still be working on it.";
 
-/// JSON-RPC's "method not found".
-const METHOD_NOT_FOUND: i32 = -32601;
-
 /// What a failed call means to a screen.
 pub(crate) fn failure_of(err: &ot_client::ClientError) -> ClientFailure {
     use ot_client::ClientError;
@@ -3252,7 +3255,7 @@ pub(crate) fn failure_of(err: &ot_client::ClientError) -> ClientFailure {
             if let Some(field) = FieldError::from_error(call) {
                 return ClientFailure::field(field);
             }
-            let message = call.message().to_owned();
+            let message = ot_client::refusal_text(call);
             if let Some(conflict) = Conflict::from_error(call) {
                 return ClientFailure::conflict(conflict);
             }
@@ -3261,7 +3264,7 @@ pub(crate) fn failure_of(err: &ot_client::ClientError) -> ClientFailure {
                 codes::FORBIDDEN => FailureKind::Forbidden,
                 codes::EVENT_CURSOR_TOO_OLD => FailureKind::CursorTooOld,
                 codes::INVALID => FailureKind::Invalid,
-                METHOD_NOT_FOUND => FailureKind::MethodNotFound,
+                codes::METHOD_NOT_FOUND => FailureKind::MethodNotFound,
                 _ => FailureKind::Other,
             };
             ClientFailure::new(kind, message)
@@ -5621,42 +5624,42 @@ impl AppClient for ot_client::Client {
             .map_err(failure)
     }
 
-    async fn scheduled_worktrees(&self) -> Fallible<Vec<ScheduledWorktree>> {
-        OtApiClient::scheduling_worktrees(self, None)
+    async fn automation_worktrees(&self) -> Fallible<Vec<AutomationWorktree>> {
+        OtApiClient::automation_worktrees(self, None)
             .await
             .map_err(failure)
     }
 
-    async fn scheduled_worktree_sizes(
+    async fn automation_worktree_sizes(
         &self,
         ids: Vec<CheckoutId>,
-    ) -> Fallible<Vec<ScheduledWorktreeSize>> {
-        OtApiClient::scheduling_worktree_sizes(self, ids)
+    ) -> Fallible<Vec<AutomationWorktreeSize>> {
+        OtApiClient::automation_worktree_sizes(self, ids)
             .await
             .map_err(failure)
     }
 
-    async fn remove_scheduled_worktrees(
+    async fn remove_automation_worktrees(
         &self,
         ids: Vec<CheckoutId>,
         force: bool,
     ) -> Fallible<WorktreeRemoval> {
-        OtApiClient::scheduling_remove_worktrees(self, ids, force)
+        OtApiClient::automation_remove_worktrees(self, ids, force)
             .await
             .map_err(failure)
     }
 
-    async fn remove_clean_scheduled_worktrees(
+    async fn remove_clean_automation_worktrees(
         &self,
-        schedule: Option<ScheduleId>,
+        automation: Option<AutomationId>,
     ) -> Fallible<WorktreeRemoval> {
-        OtApiClient::scheduling_remove_clean_worktrees(self, schedule)
+        OtApiClient::automation_remove_clean_worktrees(self, automation)
             .await
             .map_err(failure)
     }
 
-    async fn prune_schedule_branches(&self) -> Fallible<Vec<PrunedBranch>> {
-        OtApiClient::scheduling_prune_branches(self)
+    async fn prune_automation_branches(&self) -> Fallible<Vec<PrunedBranch>> {
+        OtApiClient::automation_prune_branches(self)
             .await
             .map_err(failure)
     }
@@ -6570,13 +6573,13 @@ impl AppClient for ot_client::Client {
         .map_err(failure)
     }
 
-    async fn chat_permission_schedule_offer(
+    async fn chat_permission_automation_offer(
         &self,
         chat_id: ChatId,
         turn_id: ChatTurnId,
         request_id: String,
-    ) -> Fallible<Option<ot_client::ScheduleGrantOffer>> {
-        OtApiClient::chat_permission_schedule_offer(self, chat_id, turn_id, request_id)
+    ) -> Fallible<Option<ot_client::AutomationGrantOffer>> {
+        OtApiClient::chat_permission_automation_offer(self, chat_id, turn_id, request_id)
             .await
             .map_err(failure)
     }
@@ -6739,97 +6742,97 @@ impl AppClient for ot_client::Client {
         Ok(rx)
     }
 
-    async fn scheduling_list(&self) -> Fallible<Vec<ScheduleListItem>> {
-        OtApiClient::scheduling_list(self).await.map_err(failure)
+    async fn automation_list(&self) -> Fallible<Vec<AutomationListItem>> {
+        OtApiClient::automation_list(self).await.map_err(failure)
     }
 
-    async fn scheduling_get(&self, id: ScheduleId) -> Fallible<Option<ScheduleListItem>> {
-        OtApiClient::scheduling_get(self, id).await.map_err(failure)
+    async fn automation_get(&self, id: AutomationId) -> Fallible<Option<AutomationListItem>> {
+        OtApiClient::automation_get(self, id).await.map_err(failure)
     }
 
-    async fn scheduling_create(&self, schedule: NewSchedule) -> Fallible<ScheduleListItem> {
-        OtApiClient::scheduling_create(self, schedule)
+    async fn automation_create(&self, automation: NewAutomation) -> Fallible<AutomationListItem> {
+        OtApiClient::automation_create(self, automation)
             .await
             .map_err(failure)
     }
 
-    async fn scheduling_update(
+    async fn automation_update(
         &self,
-        id: ScheduleId,
-        schedule: ScheduleDraft,
-    ) -> Fallible<ScheduleListItem> {
-        OtApiClient::scheduling_update(self, id, schedule)
+        id: AutomationId,
+        automation: AutomationDraft,
+    ) -> Fallible<AutomationListItem> {
+        OtApiClient::automation_update(self, id, automation)
             .await
             .map_err(failure)
     }
 
-    async fn scheduling_duplicate(&self, id: ScheduleId) -> Fallible<ScheduleListItem> {
-        OtApiClient::scheduling_duplicate(self, id)
+    async fn automation_duplicate(&self, id: AutomationId) -> Fallible<AutomationListItem> {
+        OtApiClient::automation_duplicate(self, id)
             .await
             .map_err(failure)
     }
 
-    async fn scheduling_set_enabled(
+    async fn automation_set_enabled(
         &self,
-        id: ScheduleId,
+        id: AutomationId,
         enabled: bool,
-    ) -> Fallible<ScheduleListItem> {
-        OtApiClient::scheduling_set_enabled(self, id, enabled)
+    ) -> Fallible<AutomationListItem> {
+        OtApiClient::automation_set_enabled(self, id, enabled)
             .await
             .map_err(failure)
     }
 
-    async fn scheduling_approve(&self, id: ScheduleId) -> Fallible<ScheduleListItem> {
-        OtApiClient::scheduling_approve(self, id)
+    async fn automation_approve(&self, id: AutomationId) -> Fallible<AutomationListItem> {
+        OtApiClient::automation_approve(self, id)
             .await
             .map_err(failure)
     }
 
-    async fn scheduling_delete(&self, id: ScheduleId) -> Fallible<ScheduleListItem> {
-        OtApiClient::scheduling_delete(self, id)
+    async fn automation_delete(&self, id: AutomationId) -> Fallible<AutomationListItem> {
+        OtApiClient::automation_delete(self, id)
             .await
             .map_err(failure)
     }
 
-    async fn scheduling_run_now(&self, id: ScheduleId) -> Fallible<ScheduleRunStarted> {
-        OtApiClient::scheduling_run_now(self, id)
+    async fn automation_run_now(&self, id: AutomationId) -> Fallible<AutomationRunStarted> {
+        OtApiClient::automation_run_now(self, id)
             .await
             .map_err(failure)
     }
 
-    async fn scheduling_runs(
+    async fn automation_runs(
         &self,
-        schedule_id: ScheduleId,
+        automation_id: AutomationId,
         after: Option<Cursor>,
         limit: Option<u32>,
-    ) -> Fallible<Page<ScheduleRun>> {
-        OtApiClient::scheduling_runs(self, schedule_id, after, limit)
+    ) -> Fallible<Page<AutomationRun>> {
+        OtApiClient::automation_runs(self, automation_id, after, limit)
             .await
             .map_err(failure)
     }
 
-    async fn scheduling_preview(
+    async fn automation_preview(
         &self,
-        spec: ScheduleSpec,
+        spec: AutomationSpec,
         timezone: String,
-    ) -> Fallible<SchedulePreview> {
-        OtApiClient::scheduling_preview(self, spec, timezone)
+    ) -> Fallible<AutomationPreview> {
+        OtApiClient::automation_preview(self, spec, timezone)
             .await
             .map_err(failure)
     }
 
-    async fn scheduling_allowed_command_forms(
+    async fn automation_allowed_command_forms(
         &self,
         driver: String,
         commands: Vec<String>,
     ) -> Fallible<Vec<AllowedCommandGrant>> {
-        OtApiClient::scheduling_allowed_command_forms(self, driver, commands)
+        OtApiClient::automation_allowed_command_forms(self, driver, commands)
             .await
             .map_err(failure)
     }
 
-    async fn subscribe_schedule_list(&self) -> Fallible<ScheduleListStream> {
-        let mut changes = OtApiClient::scheduling_subscribe_list(self, None)
+    async fn subscribe_automation_list(&self) -> Fallible<AutomationListStream> {
+        let mut changes = OtApiClient::automation_subscribe_list(self, None)
             .await
             .map_err(failure)?;
         let (tx, rx) = mpsc::unbounded_channel();
@@ -6843,62 +6846,65 @@ impl AppClient for ot_client::Client {
         Ok(rx)
     }
 
-    async fn scheduling_create_webhook(
+    async fn automation_create_webhook(
         &self,
-        schedule: NewSchedule,
+        automation: NewAutomation,
         webhook: ot_client::domain::WebhookConfig,
     ) -> Fallible<ot_client::WebhookCreated> {
-        OtApiClient::scheduling_create_webhook(self, schedule, webhook)
+        OtApiClient::automation_create_webhook(self, automation, webhook)
             .await
             .map_err(failure)
     }
 
-    async fn scheduling_update_webhook(
+    async fn automation_update_webhook(
         &self,
-        id: ScheduleId,
-        schedule: ScheduleDraft,
+        id: AutomationId,
+        automation: AutomationDraft,
         webhook: ot_client::domain::WebhookConfig,
-    ) -> Fallible<ScheduleListItem> {
-        OtApiClient::scheduling_update_webhook(self, id, schedule, webhook)
+    ) -> Fallible<AutomationListItem> {
+        OtApiClient::automation_update_webhook(self, id, automation, webhook)
             .await
             .map_err(failure)
     }
 
-    async fn scheduling_webhook(&self, id: ScheduleId) -> Fallible<Option<ot_client::WebhookInfo>> {
-        OtApiClient::scheduling_webhook(self, id)
-            .await
-            .map_err(failure)
-    }
-
-    async fn scheduling_rotate_webhook_token(
+    async fn automation_webhook(
         &self,
-        id: ScheduleId,
+        id: AutomationId,
+    ) -> Fallible<Option<ot_client::WebhookInfo>> {
+        OtApiClient::automation_webhook(self, id)
+            .await
+            .map_err(failure)
+    }
+
+    async fn automation_rotate_webhook_token(
+        &self,
+        id: AutomationId,
     ) -> Fallible<ot_client::WebhookRotated> {
-        OtApiClient::scheduling_rotate_webhook_token(self, id)
+        OtApiClient::automation_rotate_webhook_token(self, id)
             .await
             .map_err(failure)
     }
 
-    async fn scheduling_rotate_webhook_secret(
+    async fn automation_rotate_webhook_secret(
         &self,
-        id: ScheduleId,
+        id: AutomationId,
     ) -> Fallible<ot_client::WebhookRotated> {
-        OtApiClient::scheduling_rotate_webhook_secret(self, id)
+        OtApiClient::automation_rotate_webhook_secret(self, id)
             .await
             .map_err(failure)
     }
 
-    async fn scheduling_deliveries(
+    async fn automation_deliveries(
         &self,
-        schedule_id: ScheduleId,
+        automation_id: AutomationId,
     ) -> Fallible<Vec<ot_client::domain::WebhookDelivery>> {
         let mut all = Vec::new();
         let mut after = None;
         // The daemon keeps at most 200, a few pages.
         for _ in 0..8 {
-            let page = OtApiClient::scheduling_deliveries(
+            let page = OtApiClient::automation_deliveries(
                 self,
-                schedule_id,
+                automation_id,
                 after.take(),
                 Some(ot_client::domain::WEBHOOK_VIEW_LIMIT),
             )
@@ -6913,31 +6919,31 @@ impl AppClient for ot_client::Client {
         Ok(all)
     }
 
-    async fn scheduling_test_delivery(
+    async fn automation_test_delivery(
         &self,
-        schedule_id: ScheduleId,
+        automation_id: AutomationId,
         headers: Vec<(String, String)>,
         payload: String,
     ) -> Fallible<ot_client::WebhookTestResult> {
-        OtApiClient::scheduling_test_delivery(self, schedule_id, headers, payload)
+        OtApiClient::automation_test_delivery(self, automation_id, headers, payload)
             .await
             .map_err(failure)
     }
 
-    async fn command_run(&self, run_id: ScheduleRunId) -> Fallible<ot_client::CommandRunDetail> {
+    async fn command_run(&self, run_id: AutomationRunId) -> Fallible<ot_client::CommandRunDetail> {
         self.command_runs_get(run_id).await.map_err(failure)
     }
 
     async fn command_run_event(
         &self,
-        run_id: ScheduleRunId,
+        run_id: AutomationRunId,
     ) -> Fallible<ot_client::CommandRunEvent> {
         self.command_runs_event(run_id).await.map_err(failure)
     }
 
     async fn command_step_output(
         &self,
-        run_id: ScheduleRunId,
+        run_id: AutomationRunId,
         name: String,
     ) -> Fallible<ot_client::CommandStepOutput> {
         self.command_runs_step_output(run_id, name)
@@ -6947,7 +6953,7 @@ impl AppClient for ot_client::Client {
 
     async fn command_run_log(
         &self,
-        run_id: ScheduleRunId,
+        run_id: AutomationRunId,
         before: u64,
     ) -> Fallible<ot_client::CommandLogPage> {
         self.command_runs_log(run_id, Some(before), None)
@@ -6957,7 +6963,7 @@ impl AppClient for ot_client::Client {
 
     async fn follow_command_run_log(
         &self,
-        run_id: ScheduleRunId,
+        run_id: AutomationRunId,
         from: Option<u64>,
     ) -> Fallible<RunLogStream> {
         let mut events = self
@@ -6975,23 +6981,23 @@ impl AppClient for ot_client::Client {
         Ok(rx)
     }
 
-    async fn cancel_schedule_run(&self, run_id: ScheduleRunId) -> Fallible<ScheduleRun> {
-        self.scheduling_cancel_run(run_id).await.map_err(failure)
+    async fn cancel_automation_run(&self, run_id: AutomationRunId) -> Fallible<AutomationRun> {
+        self.automation_cancel_run(run_id).await.map_err(failure)
     }
 
-    async fn resume_command_run(&self, run_id: ScheduleRunId) -> Fallible<ScheduleRun> {
-        self.scheduling_resume_run(run_id).await.map_err(failure)
+    async fn resume_command_run(&self, run_id: AutomationRunId) -> Fallible<AutomationRun> {
+        self.automation_resume_run(run_id).await.map_err(failure)
     }
 
-    async fn start_command_run_over(&self, run_id: ScheduleRunId) -> Fallible<ScheduleRun> {
-        self.scheduling_start_run_over(run_id)
+    async fn start_command_run_over(&self, run_id: AutomationRunId) -> Fallible<AutomationRun> {
+        self.automation_start_run_over(run_id)
             .await
             .map_err(failure)
     }
 
     async fn answer_command_question(
         &self,
-        run_id: ScheduleRunId,
+        run_id: AutomationRunId,
         name: String,
         choice: String,
         note: Option<String>,
@@ -7004,9 +7010,9 @@ impl AppClient for ot_client::Client {
 
     async fn subscribe_deliveries(
         &self,
-        schedule_id: ScheduleId,
+        automation_id: AutomationId,
     ) -> Fallible<mpsc::UnboundedReceiver<()>> {
-        let mut changes = OtApiClient::scheduling_subscribe_deliveries(self, schedule_id, None)
+        let mut changes = OtApiClient::automation_subscribe_deliveries(self, automation_id, None)
             .await
             .map_err(failure)?;
         let (tx, rx) = mpsc::unbounded_channel();
@@ -7035,9 +7041,9 @@ impl AppClient for ot_client::Client {
 
     async fn dismiss_webhook_relay(
         &self,
-        schedule_id: Option<ScheduleId>,
+        automation_id: Option<AutomationId>,
     ) -> Fallible<ot_client::WebhookRelayStatus> {
-        OtApiClient::webhook_relay_dismiss(self, schedule_id)
+        OtApiClient::webhook_relay_dismiss(self, automation_id)
             .await
             .map_err(failure)
     }

@@ -1,7 +1,7 @@
-//! How each agent takes one of a schedule's allowed commands (plan 01a2804e, decisions Q3, Q9,
+//! How each agent takes one of an automation's allowed commands (plan 01a2804e, decisions Q3, Q9,
 //! Q10 and Q16).
 //!
-//! An entry is in OT's own format (`ot_schedule::check_allowed_commands`): literal words,
+//! An entry is in OT's own format (`ot_automation::check_allowed_commands`): literal words,
 //! optionally followed by ` *`. A driver that can ask the app
 //! ([`DriverCapabilities::permission_prompts`](ot_api::domain::DriverCapabilities::permission_prompts))
 //! has every entry enforced by the app's own matcher, so the entry means exactly what it says. A
@@ -16,7 +16,7 @@ pub enum AllowedCommandForm {
     /// Exactly the entry, as OT's matcher reads it.
     Exact,
     /// More than the entry: the CLI can only express `effective`, also in OT's format, which the
-    /// card and the schedule editor show ("On Copilot this allows every `npm run` command").
+    /// card and the automation editor show ("On Copilot this allows every `npm run` command").
     Widened { effective: String },
     /// The driver cannot grant the entry, so it is refused for this agent.
     Unsupported,
@@ -25,7 +25,7 @@ pub enum AllowedCommandForm {
 /// What `entry` grants on `driver`: [`AllowedCommandForm::Exact`] when the driver can ask the app,
 /// which enforces the entry itself; otherwise its CLI's native form
 /// ([`AgentDriver::native_allowed_command`]), where a widened form that is no longer a safe
-/// allowed command (`ot_schedule::check_allowed_commands`), or no wider than the entry, becomes
+/// allowed command (`ot_automation::check_allowed_commands`), or no wider than the entry, becomes
 /// [`AllowedCommandForm::Unsupported`] or [`AllowedCommandForm::Exact`] respectively.
 ///
 /// The caller has checked `entry` itself; the store refuses a bad one before it gets here.
@@ -38,7 +38,7 @@ pub fn express_allowed_command(driver: &dyn AgentDriver, entry: &str) -> Allowed
             AllowedCommandForm::Exact
         }
         AllowedCommandForm::Widened { effective } => {
-            if ot_schedule::check_allowed_commands(std::slice::from_ref(&effective)).is_ok() {
+            if ot_automation::check_allowed_commands(std::slice::from_ref(&effective)).is_ok() {
                 AllowedCommandForm::Widened { effective }
             } else {
                 AllowedCommandForm::Unsupported

@@ -29,7 +29,7 @@
 //! ([`crate::acp`]). Its inline config is the headless one with each denied `edit` and `bash`
 //! set to `ask` instead ([`OpencodeDriver::acp_rules`]), and the model in it, since `opencode acp`
 //! takes no `-m`. Each shell command (and, supervised, each edit) then reaches the app as a
-//! permission request, and the app answers one its schedule or thread allows, so the schedule's
+//! permission request, and the app answers one its automation or thread allows, so the automation's
 //! allowed commands are not rendered as `bash` patterns there. Measured on 2.4.1 (plan 01a2804e):
 //! `session/request_permission` came for `touch` and OpenCode waited 5 s for the answer, an
 //! allow ran it and a reject did not; `opencode acp` starts its own private server (`serve

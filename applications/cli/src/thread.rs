@@ -152,8 +152,8 @@ pub(crate) struct StartArgs {
     /// The driver's effort. Default: the driver's.
     #[arg(long)]
     effort: Option<String>,
-    /// What the agent may do without asking. Default: supervised. In a script a schedule runs, no
-    /// more than the schedule allows.
+    /// What the agent may do without asking. Default: supervised. In a script an automation runs, no
+    /// more than the automation allows.
     #[arg(long, value_enum)]
     access: Option<Mode>,
     /// Give the thread's agent the browser: the dedicated profile's signed-in pages (`ot browser

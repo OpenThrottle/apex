@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE automation_runs SET pid = ?2, process_started_at = ?3\n             WHERE id = ?1 AND command IS NOT NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "77a6fced6691a2e96714dfabbd5fe8df590d15de2b6281da982bf55aac6dc6be"
+}

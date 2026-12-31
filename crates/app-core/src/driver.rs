@@ -26,6 +26,8 @@ use crate::add_repository;
 use crate::agent_preview::{AgentTabsCommand, AgentTabsEvent, AgentTabsSlot, FRAME_INTERVAL};
 use crate::app::{App, AppConfig, AppView, ConnectionEvent, Event, Intent};
 use crate::attachments::{AttachmentImage, AttachmentImages};
+use crate::automation_detail::CommandRunUpdate;
+use crate::automations;
 use crate::avatars::{self, AvatarCache, AvatarImage};
 use crate::browser_pane::{BrowserPaneCommand, BrowserPaneEvent};
 use crate::cache;
@@ -53,8 +55,6 @@ use crate::memory::MemoryDaemon;
 use crate::model_fetch;
 use crate::notifications::{self, LogNotifier, Notification, Notifier};
 use crate::offline_queue::{self, Outbox};
-use crate::schedule_detail::CommandRunUpdate;
-use crate::scheduled;
 use crate::search;
 use crate::snap_shot::{SnapShotEngine, SnapShotSink};
 use crate::terminal::{self, TerminalBuffers, TerminalBytes};
@@ -179,7 +179,7 @@ pub struct Options {
     pub dictation: Option<Arc<dyn DictationEngine>>,
     /// The SnapShots engine, shared by the app's windows. With none the feature is hidden.
     pub snap_shots: Option<Arc<dyn SnapShotEngine>>,
-    /// Posts scheduled-run notifications to the platform. With none the driver writes them to the
+    /// Posts automation-run notifications to the platform. With none the driver writes them to the
     /// log (`ot::notify`) and Settings says so; the rules are the same either way.
     pub notifier: Option<Arc<dyn Notifier>>,
     /// Show the Welcome page when this app drives its own daemon (the desktop app).
@@ -510,9 +510,9 @@ struct Shared<K: Connector> {
     /// The sidebar's stream and the open conversation's.
     chat_list_stream: Mutex<Option<AbortHandle>>,
     chat_stream: Mutex<Option<AbortHandle>>,
-    /// The schedules list's stream.
-    schedule_list_stream: Mutex<Option<AbortHandle>>,
-    /// The open webhook schedule's deliveries (plan 01a2a1b8).
+    /// The automations list's stream.
+    automation_list_stream: Mutex<Option<AbortHandle>>,
+    /// The open webhook automation's deliveries (plan 01a2a1b8).
     deliveries_stream: Mutex<Option<AbortHandle>>,
     /// The log of the command run on screen (plan 735b50a9).
     run_log_stream: Mutex<Option<AbortHandle>>,
@@ -620,7 +620,7 @@ impl<K: Connector> Shared<K> {
             &self.subscription,
             &self.chat_list_stream,
             &self.chat_stream,
-            &self.schedule_list_stream,
+            &self.automation_list_stream,
             &self.deliveries_stream,
             &self.run_log_stream,
             &self.terminal_list_stream,
@@ -1369,38 +1369,39 @@ impl<K: Connector> Shared<K> {
                     old.abort();
                 }
             }
-            Effect::SubscribeScheduleList { generation, delay } => {
+            Effect::SubscribeAutomationList { generation, delay } => {
                 let Some(client) = self.client() else { return };
                 let out = self.out.clone();
                 let handle = tokio::spawn(async move {
                     if !delay.is_zero() {
                         tokio::time::sleep(delay).await;
                     }
-                    match client.subscribe_schedule_list().await {
+                    match client.subscribe_automation_list().await {
                         Err(failure) => {
                             out.unanswered(&failure);
-                            out.send(Event::Scheduled(scheduled::Event::SubscribeFailed {
+                            out.send(Event::Automations(automations::Event::SubscribeFailed {
                                 generation,
                                 failure,
                             }));
                         }
                         Ok(mut changes) => {
-                            out.send(Event::Scheduled(scheduled::Event::Subscribed {
+                            out.send(Event::Automations(automations::Event::Subscribed {
                                 generation,
                             }));
                             while let Some(change) = changes.recv().await {
-                                out.send(Event::Scheduled(scheduled::Event::Changed {
+                                out.send(Event::Automations(automations::Event::Changed {
                                     generation,
                                     change,
                                 }));
                             }
-                            out.send(Event::Scheduled(scheduled::Event::StreamEnded {
+                            out.send(Event::Automations(automations::Event::StreamEnded {
                                 generation,
                             }));
                         }
                     }
                 });
-                if let Some(old) = lock(&self.schedule_list_stream).replace(handle.abort_handle()) {
+                if let Some(old) = lock(&self.automation_list_stream).replace(handle.abort_handle())
+                {
                     old.abort();
                 }
             }
@@ -1525,16 +1526,18 @@ impl<K: Connector> Shared<K> {
                     old.abort();
                 }
             }
-            Effect::SubscribeDeliveries { schedule_id } => {
+            Effect::SubscribeDeliveries { automation_id } => {
                 let Some(client) = self.client() else { return };
                 let out = self.out.clone();
                 let handle = tokio::spawn(async move {
                     // A failed follow is not an error to show: the list is read once with the
                     // tab, and the next visit follows again.
-                    if let Ok(mut changes) = client.subscribe_deliveries(schedule_id).await {
+                    if let Ok(mut changes) = client.subscribe_deliveries(automation_id).await {
                         while changes.recv().await.is_some() {
-                            out.send(Event::ScheduleDetail(
-                                crate::schedule_detail::Event::DeliveriesChanged { schedule_id },
+                            out.send(Event::AutomationDetail(
+                                crate::automation_detail::Event::DeliveriesChanged {
+                                    automation_id,
+                                },
                             ));
                         }
                     }
@@ -3214,7 +3217,7 @@ async fn run<K: Connector>(
         subscription: Mutex::new(None),
         chat_list_stream: Mutex::new(None),
         chat_stream: Mutex::new(None),
-        schedule_list_stream: Mutex::new(None),
+        automation_list_stream: Mutex::new(None),
         deliveries_stream: Mutex::new(None),
         run_log_stream: Mutex::new(None),
         terminal_list_stream: Mutex::new(None),

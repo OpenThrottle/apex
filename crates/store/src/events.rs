@@ -1,7 +1,7 @@
 //! The durable `events` table: replay for subscribers that were away, and pruning.
 
 use ot_api::domain::{
-    ChainId, ChatId, LoopId, PlanId, ProjectId, RepositoryId, ScheduleId, TaskId, UnixMillis,
+    AutomationId, ChainId, ChatId, LoopId, PlanId, ProjectId, RepositoryId, TaskId, UnixMillis,
 };
 pub(crate) use ot_api::{Change, EntityChanged};
 use ot_api::{FeedEvent, FeedItem, FeedKind, TaskStatusChanged};
@@ -23,9 +23,9 @@ const PROJECT_CONTEXT_CHANGED: &str = "project.contextChanged";
 const REPOSITORY_CHANGED: &str = "repository.changed";
 const REPOSITORY_DELETED: &str = "repository.deleted";
 const WORKTREE_SETTINGS_CHANGED: &str = "settings.worktreesChanged";
-const SCHEDULE_CHANGED: &str = "schedule.changed";
-const SCHEDULE_DELETED: &str = "schedule.deleted";
-const SCHEDULE_RUN_CHANGED: &str = "schedule.runChanged";
+const AUTOMATION_CHANGED: &str = "automation.changed";
+const AUTOMATION_DELETED: &str = "automation.deleted";
+const AUTOMATION_RUN_CHANGED: &str = "automation.runChanged";
 const MCP_SERVERS_CHANGED: &str = "mcp.serversChanged";
 /// The `entity_id` of a change to the MCP servers, which names no one entity.
 const MCP_ENTITY: &str = "mcp";
@@ -53,9 +53,9 @@ fn change_parts(change: Change) -> (&'static str, String) {
         Change::RepositoryChanged(id) => (REPOSITORY_CHANGED, id.to_string()),
         Change::RepositoryDeleted(id) => (REPOSITORY_DELETED, id.to_string()),
         Change::WorktreeSettingsChanged(scope) => (WORKTREE_SETTINGS_CHANGED, scope_text(scope)),
-        Change::ScheduleChanged(id) => (SCHEDULE_CHANGED, id.to_string()),
-        Change::ScheduleDeleted(id) => (SCHEDULE_DELETED, id.to_string()),
-        Change::ScheduleRunChanged(id) => (SCHEDULE_RUN_CHANGED, id.to_string()),
+        Change::AutomationChanged(id) => (AUTOMATION_CHANGED, id.to_string()),
+        Change::AutomationDeleted(id) => (AUTOMATION_DELETED, id.to_string()),
+        Change::AutomationRunChanged(id) => (AUTOMATION_RUN_CHANGED, id.to_string()),
         Change::McpServersChanged => (MCP_SERVERS_CHANGED, MCP_ENTITY.to_owned()),
         Change::SkillsChanged => (SKILLS_CHANGED, SKILLS_ENTITY.to_owned()),
         Change::ProjectActionsChanged(id) => (PROJECT_ACTIONS_CHANGED, id.to_string()),
@@ -72,7 +72,7 @@ fn change_parts(change: Change) -> (&'static str, String) {
 fn parse_change(kind: &str, id: &str) -> Result<Change, StoreError> {
     let project = || id.parse::<ProjectId>().map_err(StoreError::corrupt);
     let repository = || id.parse::<RepositoryId>().map_err(StoreError::corrupt);
-    let schedule = || id.parse::<ScheduleId>().map_err(StoreError::corrupt);
+    let automation = || id.parse::<AutomationId>().map_err(StoreError::corrupt);
     Ok(match kind {
         PROJECT_CHANGED => Change::ProjectChanged(project()?),
         PROJECT_DELETED => Change::ProjectDeleted(project()?),
@@ -81,9 +81,9 @@ fn parse_change(kind: &str, id: &str) -> Result<Change, StoreError> {
         REPOSITORY_CHANGED => Change::RepositoryChanged(repository()?),
         REPOSITORY_DELETED => Change::RepositoryDeleted(repository()?),
         WORKTREE_SETTINGS_CHANGED => Change::WorktreeSettingsChanged(parse_scope(id)?),
-        SCHEDULE_CHANGED => Change::ScheduleChanged(schedule()?),
-        SCHEDULE_DELETED => Change::ScheduleDeleted(schedule()?),
-        SCHEDULE_RUN_CHANGED => Change::ScheduleRunChanged(schedule()?),
+        AUTOMATION_CHANGED => Change::AutomationChanged(automation()?),
+        AUTOMATION_DELETED => Change::AutomationDeleted(automation()?),
+        AUTOMATION_RUN_CHANGED => Change::AutomationRunChanged(automation()?),
         MCP_SERVERS_CHANGED => Change::McpServersChanged,
         SKILLS_CHANGED => Change::SkillsChanged,
         PROJECT_ACTIONS_CHANGED => Change::ProjectActionsChanged(repository()?),
@@ -261,7 +261,7 @@ impl Store {
         .collect()
     }
 
-    /// Up to `limit` project, repository, schedule, MCP server, skill, settings, plan-run,
+    /// Up to `limit` project, repository, automation, MCP server, skill, settings, plan-run,
     /// project-context, plan-status, task-review and loop-queue change events with an id above `after`, oldest
     /// first.
     pub async fn changes_after(
@@ -272,7 +272,7 @@ impl Store {
         sqlx::query!(
             r#"SELECT id AS "id!", kind AS "kind!", entity_id, at AS "at!"
                FROM events
-               WHERE id > ?1 AND (kind LIKE 'project.%' OR kind LIKE 'repository.%' OR kind LIKE 'schedule.%' OR kind LIKE 'settings.%' OR kind LIKE 'mcp.%' OR kind = 'skills.changed' OR kind = 'plan.runsChanged' OR kind = 'plan.contextChanged' OR kind = 'plan.statusChanged' OR kind = 'loop.changed' OR kind = 'chain.changed' OR kind = 'task.reviewChanged')
+               WHERE id > ?1 AND (kind LIKE 'project.%' OR kind LIKE 'repository.%' OR kind LIKE 'automation.%' OR kind LIKE 'settings.%' OR kind LIKE 'mcp.%' OR kind = 'skills.changed' OR kind = 'plan.runsChanged' OR kind = 'plan.contextChanged' OR kind = 'plan.statusChanged' OR kind = 'loop.changed' OR kind = 'chain.changed' OR kind = 'task.reviewChanged')
                ORDER BY id
                LIMIT ?2"#,
             after,

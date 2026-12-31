@@ -110,8 +110,8 @@ pub(super) fn sample_toasts() -> Vec<Effect> {
         Effect::Toast(pr),
         Effect::Toast(merged),
         Effect::Toast(Toast::error(
-            "Could not update the schedule",
-            "that time has already passed: a one-off schedule cannot be turned back on after its time",
+            "Could not update the automation",
+            "that time has already passed: a one-off automation cannot be turned back on after its time",
         )),
     ]
 }
@@ -339,11 +339,11 @@ impl App {
             }
             RetryTarget::Repository(id) => matches!(top, Some(Route::Repository(on)) if *on == id),
             RetryTarget::Project(id) => matches!(top, Some(Route::Project(on)) if *on == id),
-            RetryTarget::Schedule(id) => matches!(top, Some(Route::Schedule(on)) if *on == id),
-            RetryTarget::ScheduledList => {
+            RetryTarget::Automation(id) => matches!(top, Some(Route::Automation(on)) if *on == id),
+            RetryTarget::AutomationsList => {
                 matches!(
                     top,
-                    Some(Route::Scheduled | Route::Schedule(_) | Route::ScheduleRun { .. })
+                    Some(Route::Automations | Route::Automation(_) | Route::AutomationRun { .. })
                 )
             }
             RetryTarget::ProjectEditor(token) => {
@@ -354,10 +354,10 @@ impl App {
             RetryTarget::Issues(id) => {
                 matches!(top, Some(Route::Issues)) && self.issues.repository_id() == Some(id)
             }
-            RetryTarget::ScheduleEditor(token) => {
-                matches!(top, Some(Route::ScheduleEditor))
+            RetryTarget::AutomationEditor(token) => {
+                matches!(top, Some(Route::AutomationEditor))
                     && self
-                        .schedule_editor
+                        .automation_editor
                         .as_ref()
                         .is_some_and(|e| e.token() == token)
             }

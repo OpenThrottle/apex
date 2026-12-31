@@ -59,7 +59,7 @@ struct ApplyArgs {
     /// Check this track first, instead of the setting.
     #[arg(long, value_enum)]
     track: Option<Track>,
-    /// Do not wait for the commands of schedules that are running: they are stopped.
+    /// Do not wait for the commands of automations that are running: they are stopped.
     #[arg(long)]
     now: bool,
     /// The result as JSON.

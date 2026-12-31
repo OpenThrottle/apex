@@ -1,4 +1,4 @@
-//! `ot step <name> -- <command…>` (plan 735b50a9): a step of a script a schedule runs.
+//! `ot step <name> -- <command…>` (plan 735b50a9): a step of a script an automation runs.
 //!
 //! In a command run (`OT_COMMAND_RUN_ID`, set by `otd`) a step that has finished is not run again:
 //! what it printed is printed again. Otherwise the command runs here, in the script's folder and
@@ -13,7 +13,7 @@ use std::process::ExitStatus;
 use std::time::Duration;
 
 use anyhow::Context as _;
-use ot_client::domain::{MAX_STEP_OUTPUT_BYTES, ScheduleRunId};
+use ot_client::domain::{AutomationRunId, MAX_STEP_OUTPUT_BYTES};
 use ot_client::{
     Base64Bytes, Client, ClientError, CommandStepCall, CommandStepEnd, CommandStepStart,
     OtApiClient,
@@ -25,7 +25,7 @@ use tokio::sync::{mpsc, watch};
 
 use crate::daemon::Where;
 
-/// Set by `otd` on a schedule's command: the run it belongs to.
+/// Set by `otd` on an automation's command: the run it belongs to.
 pub(crate) const RUN_ENV: &str = "OT_COMMAND_RUN_ID";
 /// `ot step` or `ot ask` itself failed. Like `env` and `nohup`, out of the way of most commands' own codes.
 pub(crate) const OWN_FAILURE: i32 = 125;
@@ -37,7 +37,7 @@ const DRAIN_LIMIT: Duration = Duration::from_secs(2);
 
 /// Printed by `ot step --help`.
 pub(crate) const HELP: &str = "\
-In a script a schedule runs, a step that finished is skipped when the run is resumed: its saved
+In a script an automation runs, a step that finished is skipped when the run is resumed: its saved
 output is printed instead. Only stdout is saved, up to 1 MB, and only when the command exits 0.
 A step is known by its name. If a finished step's name comes back with another command, the whole
 run is stopped and has to be started over.
@@ -45,7 +45,7 @@ run is stopped and has to be started over.
 Send the output of anything a step leaves in the background to a file: the step stops reading it
 soon after its command exits.
 
-Outside a scheduled run the command just runs, and nothing is saved.
+Outside an automation run the command just runs, and nothing is saved.
 
 EXIT CODES
   The command's own (128 + n when signal n ended it).
@@ -168,13 +168,13 @@ pub(crate) async fn connect(at: &Where) -> anyhow::Result<Client> {
 /// What `otd` said, without the protocol around it.
 pub(crate) fn refusal(err: ClientError) -> anyhow::Error {
     match err {
-        ClientError::Call(call) => anyhow::anyhow!("{}", call.message()),
+        ClientError::Call(call) => anyhow::anyhow!("{}", ot_client::refusal_text(&call)),
         other => other.into(),
     }
 }
 
 /// The run a value of [`RUN_ENV`] names.
-pub(crate) fn run_id(value: &OsStr) -> anyhow::Result<ScheduleRunId> {
+pub(crate) fn run_id(value: &OsStr) -> anyhow::Result<AutomationRunId> {
     value
         .to_string_lossy()
         .trim()
@@ -183,7 +183,7 @@ pub(crate) fn run_id(value: &OsStr) -> anyhow::Result<ScheduleRunId> {
 }
 
 /// The command run this process is part of, if any.
-pub(crate) fn current_run() -> anyhow::Result<Option<ScheduleRunId>> {
+pub(crate) fn current_run() -> anyhow::Result<Option<AutomationRunId>> {
     std::env::var_os(RUN_ENV)
         .filter(|id| !id.is_empty())
         .map(|id| run_id(&id))

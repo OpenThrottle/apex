@@ -134,7 +134,7 @@ async fn an_archived_project_leaves_the_lists_and_unarchive_brings_it_back() -> 
         .and_then(|p| p.archive_confirm.clone())
         .ok_or_else(|| anyhow::anyhow!("dialog"))?;
     assert!(
-        confirm.schedules.contains("enabled schedule"),
+        confirm.automations.contains("enabled automation"),
         "{confirm:?}"
     );
 

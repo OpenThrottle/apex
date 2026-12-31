@@ -1,16 +1,16 @@
 //! What becomes of a pulled delivery (plan 01a2a1b8, W8 to W10): verify → filter → dedupe →
-//! coalesce → rate cap → overlap → render → fire, or wait its turn (`schedule_queue`). A command
-//! schedule has no prompt to render: its command gets the original request in its event file
+//! coalesce → rate cap → overlap → render → fire, or wait its turn (`automation_queue`). A command
+//! automation has no prompt to render: its command gets the original request in its event file
 //! instead (plan 735b50a9, C4).
 //!
 //! The rules are pure functions in `ot-webhook`; this reads what they need from the store and the
 //! secret store, and writes exactly one outcome per delivery. Only `accepted` writes a run, in the
-//! same transaction as the delivery's row (`Store::fire_webhook_schedule`). A delivery nothing is
-//! left to decide for (its schedule was deleted, its token revoked) is marked handled and logged.
+//! same transaction as the delivery's row (`Store::fire_webhook_automation`). A delivery nothing is
+//! left to decide for (its automation was deleted, its token revoked) is marked handled and logged.
 
 use ot_api::domain::{
-    DeliveryOutcome, NewWebhookDelivery, Schedule, ScheduleRun, ScheduleRunId, ScheduleRunTrigger,
-    UnixMillis, WebhookEndpoint,
+    Automation, AutomationRun, AutomationRunId, AutomationRunTrigger, DeliveryOutcome,
+    NewWebhookDelivery, UnixMillis, WebhookEndpoint,
 };
 use ot_store::{InboxDelivery, StoreError, WaitingFire};
 use ot_webhook::{
@@ -20,8 +20,8 @@ use ot_webhook::{
 use ot_webhook_wire::SealedRequest;
 
 use crate::Service;
+use crate::automation_queue::Admission;
 use crate::command_events::WebhookCall;
-use crate::schedule_queue::Admission;
 
 impl Service {
     /// Decide every delivery in the inbox, oldest first. A store failure leaves the rest pending
@@ -60,20 +60,20 @@ impl Service {
         &self,
         delivery: &InboxDelivery,
     ) -> Result<Option<DeliveryOutcome>, StoreError> {
-        let Some(schedule_id) = self
+        let Some(automation_id) = self
             .store
-            .webhook_schedule_for_token(&delivery.token_hash)
+            .webhook_automation_for_token(&delivery.token_hash)
             .await?
         else {
             tracing::info!(
                 id = delivery.relay_delivery_id,
-                "a webhook delivery's schedule is gone"
+                "a webhook delivery's automation is gone"
             );
             return Ok(None);
         };
-        let (Some(schedule), Some(endpoint)) = (
-            self.store.get_schedule(schedule_id).await?,
-            self.store.get_schedule_webhook(schedule_id).await?,
+        let (Some(automation), Some(endpoint)) = (
+            self.store.get_automation(automation_id).await?,
+            self.store.get_automation_webhook(automation_id).await?,
         ) else {
             return Ok(None);
         };
@@ -100,7 +100,7 @@ impl Service {
                 record.body = None;
             }
             return self
-                .refuse_delivery(&schedule, record, refusal.outcome, refusal.reason)
+                .refuse_delivery(&automation, record, refusal.outcome, refusal.reason)
                 .await;
         }
 
@@ -110,7 +110,7 @@ impl Service {
             Ok(None) | Err(_) => {
                 let reason = "the webhook's secret is missing from the Keychain".to_owned();
                 return self
-                    .refuse_delivery(&schedule, record, DeliveryOutcome::BadSignature, reason)
+                    .refuse_delivery(&automation, record, DeliveryOutcome::BadSignature, reason)
                     .await;
             }
         };
@@ -124,21 +124,21 @@ impl Service {
             Ok(screened) => screened,
             Err(refusal) => {
                 return self
-                    .refuse_delivery(&schedule, record, refusal.outcome, refusal.reason)
+                    .refuse_delivery(&automation, record, refusal.outcome, refusal.reason)
                     .await;
             }
         };
         record.dedupe_key.clone_from(&screened.key);
 
         let _starting = self.start_lock().await;
-        let (overlap, wait) = match self.admission(&schedule).await? {
+        let (overlap, wait) = match self.admission(&automation).await? {
             Admission::Start => (None, None),
             Admission::Wait(why) => (None, Some(why)),
             Admission::Skip(why) => (Some(why), None),
         };
         let facts = self
             .webhook_facts(
-                &schedule,
+                &automation,
                 &endpoint,
                 &screened,
                 delivery.received_at,
@@ -147,21 +147,21 @@ impl Service {
             .await?;
         if let Err(refusal) = admit(&endpoint.config, &screened, &facts, delivery.received_at.0) {
             return self
-                .refuse_delivery(&schedule, record, refusal.outcome, refusal.reason)
+                .refuse_delivery(&automation, record, refusal.outcome, refusal.reason)
                 .await;
         }
 
-        if let Some(why) = self.schedule_agent_refusal(&schedule).await? {
+        if let Some(why) = self.automation_agent_refusal(&automation).await? {
             return self
-                .refuse_delivery(&schedule, record, DeliveryOutcome::Filtered, why)
+                .refuse_delivery(&automation, record, DeliveryOutcome::Filtered, why)
                 .await;
         }
 
-        let fired = if schedule.draft.command().is_some() {
+        let fired = if automation.draft.command().is_some() {
             let token = self
                 .mcp
                 .secrets
-                .get(&self.webhook_token_ref(schedule.id))
+                .get(&self.webhook_token_ref(automation.id))
                 .ok()
                 .flatten();
             let call = WebhookCall::new(
@@ -176,14 +176,14 @@ impl Service {
                 Some(&screened.payload),
             );
             let fired = self
-                .fire_webhook_command(&schedule, call, Some(&record), wait.as_deref(), now)
+                .fire_webhook_command(&automation, call, Some(&record), wait.as_deref(), now)
                 .await;
             // The scheduler keeps the Mac awake while it runs.
-            self.schedule_changed().notify_one();
+            self.automation_changed().notify_one();
             fired.map(drop)
         } else {
             let prompt = render_prompt(
-                &schedule.draft.prompt,
+                &automation.draft.prompt,
                 &RenderInput {
                     payload: &screened.payload,
                     headers: &request.headers,
@@ -192,12 +192,12 @@ impl Service {
             );
             match &wait {
                 Some(reason) => self
-                    .queue_webhook_prompt(&schedule, &prompt, Some(&record), reason, now)
+                    .queue_webhook_prompt(&automation, &prompt, Some(&record), reason, now)
                     .await
                     .map(drop),
                 None => self
                     .store
-                    .fire_webhook_schedule(schedule.id, &prompt, Some(&record), now)
+                    .fire_webhook_automation(automation.id, &prompt, Some(&record), now)
                     .await
                     .map(drop),
             }
@@ -208,7 +208,7 @@ impl Service {
             Err(StoreError::Invalid(message)) if message.contains("already recorded") => Ok(None),
             Err(StoreError::Invalid(message)) => {
                 let reason = format!("could not start a run: {message}");
-                self.refuse_delivery(&schedule, record, DeliveryOutcome::Filtered, reason)
+                self.refuse_delivery(&automation, record, DeliveryOutcome::Filtered, reason)
                     .await
             }
             Err(err) => Err(err),
@@ -218,27 +218,27 @@ impl Service {
     /// Record a webhook run that waits its turn, with the prompt it will send.
     pub(crate) async fn queue_webhook_prompt(
         &self,
-        schedule: &Schedule,
+        automation: &Automation,
         prompt: &str,
         delivery: Option<&NewWebhookDelivery>,
         reason: &str,
         now: UnixMillis,
-    ) -> Result<ScheduleRun, StoreError> {
+    ) -> Result<AutomationRun, StoreError> {
         let fire = WaitingFire {
-            run_id: ScheduleRunId::new_v7(),
-            trigger: ScheduleRunTrigger::Webhook,
+            run_id: AutomationRunId::new_v7(),
+            trigger: AutomationRunTrigger::Webhook,
             scheduled_for: now,
             prompt: Some(prompt),
             delivery,
             reason,
             as_agent: false,
         };
-        self.queue_run(schedule, fire, None, now).await
+        self.queue_run(automation, fire, None, now).await
     }
 
     async fn webhook_facts(
         &self,
-        schedule: &Schedule,
+        automation: &Automation,
         endpoint: &WebhookEndpoint,
         screened: &Screened,
         received: UnixMillis,
@@ -248,7 +248,7 @@ impl Service {
             Some(key) => {
                 self.store
                     .webhook_key_seen(
-                        schedule.id,
+                        automation.id,
                         key,
                         UnixMillis(received.0 - DEDUPE_MEMORY_MILLIS),
                     )
@@ -258,16 +258,16 @@ impl Service {
         };
         let (last_minute, _) = self
             .store
-            .webhook_accepted_since(schedule.id, UnixMillis(received.0 - MINUTE_MILLIS))
+            .webhook_accepted_since(automation.id, UnixMillis(received.0 - MINUTE_MILLIS))
             .await?;
         let (last_hour, _) = self
             .store
-            .webhook_accepted_since(schedule.id, UnixMillis(received.0 - HOUR_MILLIS))
+            .webhook_accepted_since(automation.id, UnixMillis(received.0 - HOUR_MILLIS))
             .await?;
         let window = i64::from(endpoint.config.coalesce_window_secs) * 1000;
         let last_accepted_at = if window > 0 {
             self.store
-                .webhook_accepted_since(schedule.id, UnixMillis(received.0 - window))
+                .webhook_accepted_since(automation.id, UnixMillis(received.0 - window))
                 .await?
                 .1
                 .map(|at| at.0)
@@ -285,7 +285,7 @@ impl Service {
 
     async fn refuse_delivery(
         &self,
-        schedule: &Schedule,
+        automation: &Automation,
         mut record: NewWebhookDelivery,
         outcome: DeliveryOutcome,
         reason: String,
@@ -294,7 +294,7 @@ impl Service {
         record.reason = Some(reason);
         match self
             .store
-            .record_webhook_delivery(schedule.id, &record, self.now())
+            .record_webhook_delivery(automation.id, &record, self.now())
             .await
         {
             Ok(_) => Ok(Some(outcome)),

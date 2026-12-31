@@ -11,12 +11,12 @@
 //! The menu: the health line (disabled, `daemon_health`), the registration error under it when
 //! registering the login item failed, what needs you (only while something does; it opens Threads,
 //! whose panel answers it), New Thread, New Repository ▸ Add Folder… / Clone… / New
-//! Project…, New Scheduled Run…, Open Login Items Settings… (only while the login item waits for
+//! Project…, New Automation…, Open Login Items Settings… (only while the login item waits for
 //! approval), Claude Code not found (only while the bundled `ot doctor` says the daemon cannot find
 //! it: `claude_code`), Open OpenThrottle, Restart Daemon (only in the packaged macOS app, which runs the
 //! daemon as its login item: `daemon_agent`), Quit OpenThrottle. Every quick action brings the window
 //! forward first, so its result is on screen. The ones that change something (New Repository, New
-//! Scheduled Run) are disabled while the daemon is offline, as the same buttons in the window are.
+//! Automation) are disabled while the daemon is offline, as the same buttons in the window are.
 //! With no agent (`cargo run`, `dx serve`, Windows, Linux) the health line is the connection's alone.
 //!
 //! Clicks: the app menu and the status item's menu share muda's one global event handler, and the
@@ -42,7 +42,7 @@ const NEW_THREAD: &str = "ot-tray-new-thread";
 const ADD_FOLDER: &str = "ot-tray-add-folder";
 const CLONE: &str = "ot-tray-clone";
 const NEW_PROJECT: &str = "ot-tray-new-project";
-const NEW_SCHEDULED_RUN: &str = "ot-tray-new-scheduled-run";
+const NEW_AUTOMATION: &str = "ot-tray-new-automation";
 const OPEN: &str = "ot-tray-open";
 const LOGIN_ITEMS: &str = "ot-tray-login-items";
 const RESTART: &str = "ot-tray-restart-daemon";
@@ -80,7 +80,7 @@ pub(crate) struct StatusItem {
     /// Why registering the login item failed; in the menu only while it has.
     error: MenuItem,
     new_repository: Submenu,
-    new_scheduled_run: MenuItem,
+    new_automation: MenuItem,
     /// Open Login Items Settings…; in the menu only while approval is needed.
     login_items: MenuItem,
     /// Claude Code not found; in the menu only while the daemon cannot find it.
@@ -120,7 +120,7 @@ impl StatusItem {
             self.error.set_text(reason);
         }
         self.new_repository.set_enabled(connection.online);
-        self.new_scheduled_run.set_enabled(connection.online);
+        self.new_automation.set_enabled(connection.online);
         let want = Shown {
             error: error.is_some(),
             login_items: health == Health::NeedsApproval,
@@ -253,13 +253,13 @@ fn build(app_icon: &[u8], restart: bool) -> Result<StatusItem, BuildError> {
             &item(NEW_PROJECT, "New Project…", None),
         ])
         .build()?;
-    let new_scheduled_run = item(NEW_SCHEDULED_RUN, "New Scheduled Run…", None);
+    let new_automation = item(NEW_AUTOMATION, "New Automation…", None);
     let menu = Menu::with_items(&[
         &health,
         &PredefinedMenuItem::separator(),
         &item(NEW_THREAD, "New Thread", Some("CmdOrCtrl+KeyN")),
         &new_repository,
-        &new_scheduled_run,
+        &new_automation,
         &PredefinedMenuItem::separator(),
         &item(OPEN, "Open OpenThrottle", None),
     ])?;
@@ -285,7 +285,7 @@ fn build(app_icon: &[u8], restart: bool) -> Result<StatusItem, BuildError> {
         health,
         error,
         new_repository,
-        new_scheduled_run,
+        new_automation,
         login_items,
         claude_code,
         update,
@@ -319,12 +319,14 @@ fn intents_for(id: &str) -> Option<Vec<Intent>> {
         ADD_FOLDER => add(AddAction::AddFolder),
         CLONE => add(AddAction::Clone),
         NEW_PROJECT => add(AddAction::NewProject),
-        // The editor is drawn over the Scheduled tab, which carries the list beside it.
-        NEW_SCHEDULED_RUN => vec![
+        // The editor is drawn over the Automations tab, which carries the list beside it.
+        NEW_AUTOMATION => vec![
             Intent::OpenTab {
-                tab: Tab::Scheduled,
+                tab: Tab::Automations,
             },
-            Intent::OpenScheduleEditor { schedule_id: None },
+            Intent::OpenAutomationEditor {
+                automation_id: None,
+            },
         ],
         OPEN => Vec::new(),
         NEEDS_YOU => vec![Intent::OpenTab { tab: Tab::Chats }],
@@ -522,12 +524,14 @@ mod tests {
             );
         }
         assert_eq!(
-            intents_for(NEW_SCHEDULED_RUN),
+            intents_for(NEW_AUTOMATION),
             Some(vec![
                 Intent::OpenTab {
-                    tab: Tab::Scheduled
+                    tab: Tab::Automations
                 },
-                Intent::OpenScheduleEditor { schedule_id: None },
+                Intent::OpenAutomationEditor {
+                    automation_id: None
+                },
             ])
         );
         assert_eq!(intents_for(OPEN), Some(Vec::new()));

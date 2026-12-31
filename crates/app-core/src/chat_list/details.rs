@@ -13,7 +13,7 @@ use crate::common::Tone;
 pub enum RowDetail {
     Project,
     Plan,
-    Schedule,
+    Automation,
     Status,
     LastActivity,
     Branch,
@@ -27,7 +27,7 @@ impl RowDetail {
     pub const ALL: [Self; 9] = [
         Self::Project,
         Self::Plan,
-        Self::Schedule,
+        Self::Automation,
         Self::Status,
         Self::LastActivity,
         Self::Branch,
@@ -41,7 +41,7 @@ impl RowDetail {
         match self {
             Self::Project => "Project",
             Self::Plan => "Plan",
-            Self::Schedule => "Schedule",
+            Self::Automation => "Automation",
             Self::Status => "Status",
             Self::LastActivity => "Last activity",
             Self::Branch => "Branch",
@@ -58,7 +58,8 @@ impl RowDetail {
 pub struct RowDetails {
     pub project: bool,
     pub plan: bool,
-    pub schedule: bool,
+    #[serde(alias = "schedule")]
+    pub automation: bool,
     pub status: bool,
     pub last_activity: bool,
     pub branch: bool,
@@ -72,7 +73,7 @@ impl Default for RowDetails {
         Self {
             project: true,
             plan: true,
-            schedule: true,
+            automation: true,
             status: true,
             last_activity: true,
             branch: false,
@@ -89,7 +90,7 @@ impl RowDetails {
         match detail {
             RowDetail::Project => self.project,
             RowDetail::Plan => self.plan,
-            RowDetail::Schedule => self.schedule,
+            RowDetail::Automation => self.automation,
             RowDetail::Status => self.status,
             RowDetail::LastActivity => self.last_activity,
             RowDetail::Branch => self.branch,
@@ -103,7 +104,7 @@ impl RowDetails {
         match detail {
             RowDetail::Project => self.project = on,
             RowDetail::Plan => self.plan = on,
-            RowDetail::Schedule => self.schedule = on,
+            RowDetail::Automation => self.automation = on,
             RowDetail::Status => self.status = on,
             RowDetail::LastActivity => self.last_activity = on,
             RowDetail::Branch => self.branch = on,
@@ -181,9 +182,9 @@ pub(crate) fn apply(row: &mut ChatRowView, on: &RowDetails, capabilities: &[Driv
     if !on.plan {
         row.plan_title = None;
     }
-    if !on.schedule {
-        row.scheduled = false;
-        row.schedule_name = None;
+    if !on.automation {
+        row.from_automation = false;
+        row.automation_name = None;
     }
     row.imported_label = row.imported_driver.as_deref().map(|id| {
         let name = capabilities
@@ -285,21 +286,27 @@ mod tests {
     }
 
     #[test]
-    fn project_plan_and_schedule_go_when_turned_off() {
+    fn a_choice_saved_before_schedules_became_automations_is_kept() {
+        let read: RowDetails = serde_json::from_str(r#"{"schedule":false}"#).expect("reads");
+        assert!(!read.automation && read.plan);
+    }
+
+    #[test]
+    fn project_plan_and_automation_go_when_turned_off() {
         let mut row = read_only_row(&item("one", NOW - 1000, false, false), NOW, &TimeZone::UTC);
         row.project = Some("Apex".to_owned());
         row.plan_title = Some("A plan".to_owned());
-        row.scheduled = true;
+        row.from_automation = true;
         let off = RowDetails {
             project: false,
             plan: false,
-            schedule: false,
+            automation: false,
             status: false,
             last_activity: false,
             ..RowDetails::default()
         };
         apply(&mut row, &off, &[]);
-        assert!(row.project.is_none() && row.plan_title.is_none() && !row.scheduled);
+        assert!(row.project.is_none() && row.plan_title.is_none() && !row.from_automation);
         assert!(!row.details.show_status && !row.details.show_time);
     }
 

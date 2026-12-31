@@ -13,45 +13,46 @@ use std::time::Duration;
 
 use ot_client::domain::{
     AddedFolder, AgentAccountId, AgentAccountRecord, AgentSessionEnd, AgentStatus, Attachment,
-    AttachmentId, AvatarMime, Chat, ChatBulkAction, ChatBulkFailure, ChatBulkResult, ChatChild,
-    ChatCounts, ChatGroup, ChatGroupId, ChatId, ChatListFilter, ChatListItem,
-    ChatListView as ChatListKind, ChatRuleId, ChatTurn, ChatTurnId, Checkout, CheckoutId,
-    CheckoutKind, CloneStart, CloneStatus, ContextItem, ContextItemId, ContextItemPatch,
-    CreatedRepository, Device, DeviceId, DevicePreset, DiscoveryReport, DriverCapabilities,
-    ForgeKind, IdQuery, JobId, LoopCommands, LoopCommandsSetting, LoopListKind, MAX_AVATAR_BYTES,
-    McpField, McpScope, NewContextItem, NewPlan, NewProject, NewProjectRemote, NewSchedule,
-    NewTaskReviewComment, Note, NoteId, OutputChunk, Patch, PermissionChoice, Plan, PlanId,
-    PlanIssueLink, PlanLatestRun, PlanListItem, PlanMessage, PlanPatch, PlanRun, PlanSort, Project,
-    ProjectFolder, ProjectFolderId, ProjectId, ProjectPatch, PublishedRepository, QuestionAnswers,
-    QuestionAttachments, RemoteOwner, RemoteRepository, Repository, RepositoryId, RepositoryPatch,
-    RepositoryRule, RepositoryRuleId, RuleSpec, RunId, RunStatus, ScheduleDraft, ScheduleId,
-    ScheduleRun, ScheduleRunId, ScheduleSpec, SearchHit, SearchMode, SearchResults, SearchSource,
-    SettingsScope, Task, TaskId, TaskReviewComment, TaskReviewCommentId, TaskReviewRound, TurnEdit,
-    UnixMillis, UsageEntry, UsageRange, WorkStatus, WorkspaceImport, WorktreeCommandKind,
-    WorktreeCommands, WorktreeLayers, WorktreeOverrides, WorktreeSettings, WorktreeSettingsPatch,
-    project_color_for, resolve_worktree_settings,
+    AttachmentId, AutomationDraft, AutomationId, AutomationRun, AutomationRunId, AutomationSpec,
+    AvatarMime, Chat, ChatBulkAction, ChatBulkFailure, ChatBulkResult, ChatChild, ChatCounts,
+    ChatGroup, ChatGroupId, ChatId, ChatListFilter, ChatListItem, ChatListView as ChatListKind,
+    ChatRuleId, ChatTurn, ChatTurnId, Checkout, CheckoutId, CheckoutKind, CloneStart, CloneStatus,
+    ContextItem, ContextItemId, ContextItemPatch, CreatedRepository, Device, DeviceId,
+    DevicePreset, DiscoveryReport, DriverCapabilities, ForgeKind, IdQuery, JobId, LoopCommands,
+    LoopCommandsSetting, LoopListKind, MAX_AVATAR_BYTES, McpField, McpScope, NewAutomation,
+    NewContextItem, NewPlan, NewProject, NewProjectRemote, NewTaskReviewComment, Note, NoteId,
+    OutputChunk, Patch, PermissionChoice, Plan, PlanId, PlanIssueLink, PlanLatestRun, PlanListItem,
+    PlanMessage, PlanPatch, PlanRun, PlanSort, Project, ProjectFolder, ProjectFolderId, ProjectId,
+    ProjectPatch, PublishedRepository, QuestionAnswers, QuestionAttachments, RemoteOwner,
+    RemoteRepository, Repository, RepositoryId, RepositoryPatch, RepositoryRule, RepositoryRuleId,
+    RuleSpec, RunId, RunStatus, SearchHit, SearchMode, SearchResults, SearchSource, SettingsScope,
+    Task, TaskId, TaskReviewComment, TaskReviewCommentId, TaskReviewRound, TurnEdit, UnixMillis,
+    UsageEntry, UsageRange, WorkStatus, WorkspaceImport, WorktreeCommandKind, WorktreeCommands,
+    WorktreeLayers, WorktreeOverrides, WorktreeSettings, WorktreeSettingsPatch, project_color_for,
+    resolve_worktree_settings,
 };
 use ot_client::domain::{ArtifactId, WorkArtifact};
 use ot_client::{
-    AgentSessionChange, AttachmentData, Base64Bytes, Change, ChangesBase, ChatChanges, ChatSent,
-    ChatSession, ChatTurnsPage, Conflict, Cursor, DirectoryListing, EntityChanged, FileKind,
-    FileMatch, FileSearchParams, FileSearchResult, IdMatch, McpCatalogEntry, McpDuplicates,
-    McpImportPick, McpImportScan, McpImported, McpInstancePatch, McpInstanceRef, McpInstanceState,
+    AgentSessionChange, AttachmentData, AutomationListItem, AutomationPreview,
+    AutomationRunStarted, Base64Bytes, Change, ChangesBase, ChatChanges, ChatSent, ChatSession,
+    ChatTurnsPage, Conflict, Cursor, DirectoryListing, EntityChanged, FileKind, FileMatch,
+    FileSearchParams, FileSearchResult, IdMatch, McpCatalogEntry, McpDuplicates, McpImportPick,
+    McpImportScan, McpImported, McpInstancePatch, McpInstanceRef, McpInstanceState,
     McpOAuthStarted, McpSecretSaved, ModelFetchStart, ModelStatus, NewMcpInstance, Page,
     Permission, PermissionState, PermissionStatus, PhoneAccess, PhoneAccessUpdate, PlanPage,
     ProjectAvatar, ProjectSummary, RepoActionResult, ResolvedItem, ResolvedKind, RewindConfirm,
-    RewindPreview, RewindResult, RunSettled, ScheduleListItem, SchedulePreview, ScheduleRunStarted,
-    ShipMessages, SkillEntry, SkillUsageSummary, TaskStatusChanged, TurnSettings, UsageSummary,
-    WakeSetting, WakeSettingUpdate, WorktreeCleanupEntry, WorktreeCleanupEvent,
-    WorktreeSettingsState, cleanup_log_limit, id_resolve_limit, plan_page_limit,
+    RewindPreview, RewindResult, RunSettled, ShipMessages, SkillEntry, SkillUsageSummary,
+    TaskStatusChanged, TurnSettings, UsageSummary, WakeSetting, WakeSettingUpdate,
+    WorktreeCleanupEntry, WorktreeCleanupEvent, WorktreeSettingsState, cleanup_log_limit,
+    id_resolve_limit, plan_page_limit,
 };
 use ot_client::{ScreenshotData, TaskChanges, TaskReview};
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
 use crate::client::{
-    AppClient, ChatListStream, ChatStream, ClientFailure, CloneSource, CloneStream, Connector,
-    EntityStream, FailureKind, Fallible, ModelFetchStream, PublishTarget, ScheduleListStream,
+    AppClient, AutomationListStream, ChatListStream, ChatStream, ClientFailure, CloneSource,
+    CloneStream, Connector, EntityStream, FailureKind, Fallible, ModelFetchStream, PublishTarget,
     StatusStream, TerminalEventStream, TerminalOutputStream,
 };
 use crate::offline_queue::RestAction;
@@ -69,7 +70,7 @@ mod multi_repo;
 mod onboarding;
 mod project_context;
 pub use onboarding::DemoOnboarding;
-mod scheduling;
+mod automations;
 mod skills;
 mod source_control;
 mod task_review;
@@ -213,7 +214,7 @@ struct State {
     project_context: Vec<ContextItem>,
     /// The plans' exceptions to it.
     plan_context: Vec<(PlanId, ot_client::domain::PlanContextOverride)>,
-    schedule: scheduling::ScheduleState,
+    automation: automations::AutomationState,
     /// Project actions and their terminals (plan 69db36ec).
     actions_state: actions::ActionState,
     /// The loops and chains.
@@ -573,7 +574,7 @@ impl MemoryDaemon {
                     multi: multi_repo::MultiRepoState::default(),
                     loop_commands: loop_commands::LoopCommandsState::default(),
                     browser_sites: browser_sites::BrowserSitesState::default(),
-                    schedule: scheduling::ScheduleState::default(),
+                    automation: automations::AutomationState::default(),
                     actions_state: actions::ActionState::default(),
                     loops: loops::LoopsFake::default(),
                     mcp: mcp::McpState::default(),
@@ -626,7 +627,7 @@ impl MemoryDaemon {
         browser_sites::seed(&mut daemon.state());
         project_context::seed(&mut daemon.state());
         skills::seed(&mut daemon.state());
-        daemon.seed_schedules();
+        daemon.seed_automations();
         daemon.seed_mcp();
         onboarding::seed(&mut daemon.state());
         onboarding::stage(&mut daemon.state(), &demo.onboarding);
@@ -1025,7 +1026,7 @@ impl MemoryDaemon {
                 state.entity_watchers.clear();
             }
             self.drop_chat_watchers();
-            self.drop_schedule_watchers();
+            self.drop_automation_watchers();
             self.drop_action_watchers();
         }
     }
@@ -3299,39 +3300,39 @@ impl AppClient for MemoryDaemon {
         })
     }
 
-    async fn scheduled_worktrees(&self) -> Fallible<Vec<ot_client::ScheduledWorktree>> {
+    async fn automation_worktrees(&self) -> Fallible<Vec<ot_client::AutomationWorktree>> {
         self.reach()?;
-        Ok(self.scheduled_worktrees_now())
+        Ok(self.automation_worktrees_now())
     }
 
-    async fn scheduled_worktree_sizes(
+    async fn automation_worktree_sizes(
         &self,
         ids: Vec<ot_client::domain::CheckoutId>,
-    ) -> Fallible<Vec<ot_client::ScheduledWorktreeSize>> {
+    ) -> Fallible<Vec<ot_client::AutomationWorktreeSize>> {
         self.reach()?;
-        Ok(self.scheduled_worktree_sizes_now(&ids))
+        Ok(self.automation_worktree_sizes_now(&ids))
     }
 
-    async fn remove_scheduled_worktrees(
+    async fn remove_automation_worktrees(
         &self,
         ids: Vec<ot_client::domain::CheckoutId>,
         force: bool,
     ) -> Fallible<ot_client::WorktreeRemoval> {
         self.reach()?;
-        Ok(self.remove_scheduled_worktrees_now(&ids, force))
+        Ok(self.remove_automation_worktrees_now(&ids, force))
     }
 
-    async fn remove_clean_scheduled_worktrees(
+    async fn remove_clean_automation_worktrees(
         &self,
-        schedule: Option<ot_client::domain::ScheduleId>,
+        automation: Option<ot_client::domain::AutomationId>,
     ) -> Fallible<ot_client::WorktreeRemoval> {
         self.reach()?;
-        Ok(self.remove_clean_scheduled_worktrees_now(schedule))
+        Ok(self.remove_clean_automation_worktrees_now(automation))
     }
 
-    async fn prune_schedule_branches(&self) -> Fallible<Vec<ot_client::PrunedBranch>> {
+    async fn prune_automation_branches(&self) -> Fallible<Vec<ot_client::PrunedBranch>> {
         self.reach()?;
-        Ok(self.prune_schedule_branches_now())
+        Ok(self.prune_automation_branches_now())
     }
 
     async fn mcp_list_servers(&self) -> Fallible<Vec<McpInstanceState>> {
@@ -6213,14 +6214,14 @@ impl AppClient for MemoryDaemon {
         self.chat_permission_respond_now(chat_id, turn_id, decision, rule)
     }
 
-    async fn chat_permission_schedule_offer(
+    async fn chat_permission_automation_offer(
         &self,
         chat_id: ChatId,
         turn_id: ChatTurnId,
         _request_id: String,
-    ) -> Fallible<Option<ot_client::ScheduleGrantOffer>> {
+    ) -> Fallible<Option<ot_client::AutomationGrantOffer>> {
         self.reach()?;
-        Ok(self.schedule_offer_now(chat_id, turn_id))
+        Ok(self.automation_offer_now(chat_id, turn_id))
     }
 
     async fn chat_permission_push_hooks(
@@ -6341,79 +6342,79 @@ impl AppClient for MemoryDaemon {
         Ok(self.subscribe_chat_list_now())
     }
 
-    async fn scheduling_list(&self) -> Fallible<Vec<ScheduleListItem>> {
+    async fn automation_list(&self) -> Fallible<Vec<AutomationListItem>> {
         self.reach()?;
-        Ok(self.schedules_now())
+        Ok(self.automations_now())
     }
 
-    async fn scheduling_get(&self, id: ScheduleId) -> Fallible<Option<ScheduleListItem>> {
+    async fn automation_get(&self, id: AutomationId) -> Fallible<Option<AutomationListItem>> {
         self.reach()?;
-        Ok(self.schedule_get_now(id))
+        Ok(self.automation_get_now(id))
     }
 
-    async fn scheduling_create(&self, schedule: NewSchedule) -> Fallible<ScheduleListItem> {
+    async fn automation_create(&self, automation: NewAutomation) -> Fallible<AutomationListItem> {
         self.reach()?;
-        self.schedule_create_now(schedule)
+        self.automation_create_now(automation)
     }
 
-    async fn scheduling_update(
+    async fn automation_update(
         &self,
-        id: ScheduleId,
-        schedule: ScheduleDraft,
-    ) -> Fallible<ScheduleListItem> {
+        id: AutomationId,
+        automation: AutomationDraft,
+    ) -> Fallible<AutomationListItem> {
         self.reach()?;
-        self.schedule_update_now(id, schedule)
+        self.automation_update_now(id, automation)
     }
 
-    async fn scheduling_duplicate(&self, id: ScheduleId) -> Fallible<ScheduleListItem> {
+    async fn automation_duplicate(&self, id: AutomationId) -> Fallible<AutomationListItem> {
         self.reach()?;
-        self.schedule_duplicate_now(id)
+        self.automation_duplicate_now(id)
     }
 
-    async fn scheduling_set_enabled(
+    async fn automation_set_enabled(
         &self,
-        id: ScheduleId,
+        id: AutomationId,
         enabled: bool,
-    ) -> Fallible<ScheduleListItem> {
+    ) -> Fallible<AutomationListItem> {
         self.reach()?;
-        self.schedule_set_enabled_now(id, enabled)
+        self.automation_set_enabled_now(id, enabled)
     }
 
-    async fn scheduling_approve(&self, id: ScheduleId) -> Fallible<ScheduleListItem> {
+    async fn automation_approve(&self, id: AutomationId) -> Fallible<AutomationListItem> {
         self.reach()?;
-        self.schedule_approve_now(id)
+        self.automation_approve_now(id)
     }
 
-    async fn scheduling_delete(&self, id: ScheduleId) -> Fallible<ScheduleListItem> {
+    async fn automation_delete(&self, id: AutomationId) -> Fallible<AutomationListItem> {
         self.reach()?;
-        self.schedule_delete_now(id)
+        self.automation_delete_now(id)
     }
 
-    async fn scheduling_run_now(&self, id: ScheduleId) -> Fallible<ScheduleRunStarted> {
+    async fn automation_run_now(&self, id: AutomationId) -> Fallible<AutomationRunStarted> {
         self.reach()?;
-        self.schedule_run_now_now(id)
+        self.automation_run_now_now(id)
     }
 
-    async fn scheduling_runs(
+    async fn automation_runs(
         &self,
-        schedule_id: ScheduleId,
+        automation_id: AutomationId,
         after: Option<Cursor>,
         limit: Option<u32>,
-    ) -> Fallible<Page<ScheduleRun>> {
+    ) -> Fallible<Page<AutomationRun>> {
         self.reach()?;
-        self.schedule_runs_page(schedule_id, after, limit)
+        self.automation_runs_page(automation_id, after, limit)
     }
 
-    async fn scheduling_preview(
+    async fn automation_preview(
         &self,
-        spec: ScheduleSpec,
+        spec: AutomationSpec,
         timezone: String,
-    ) -> Fallible<SchedulePreview> {
+    ) -> Fallible<AutomationPreview> {
         self.reach()?;
-        self.schedule_preview_now(&spec, &timezone)
+        self.automation_preview_now(&spec, &timezone)
     }
 
-    async fn scheduling_allowed_command_forms(
+    async fn automation_allowed_command_forms(
         &self,
         driver: String,
         commands: Vec<String>,
@@ -6422,18 +6423,18 @@ impl AppClient for MemoryDaemon {
         Ok(self.allowed_command_forms_now(&driver, commands))
     }
 
-    async fn subscribe_schedule_list(&self) -> Fallible<ScheduleListStream> {
+    async fn subscribe_automation_list(&self) -> Fallible<AutomationListStream> {
         self.reach()?;
-        Ok(self.subscribe_schedule_list_now())
+        Ok(self.subscribe_automation_list_now())
     }
 
-    async fn scheduling_create_webhook(
+    async fn automation_create_webhook(
         &self,
-        schedule: NewSchedule,
+        automation: NewAutomation,
         _webhook: ot_client::domain::WebhookConfig,
     ) -> Fallible<ot_client::WebhookCreated> {
         self.reach()?;
-        let item = self.schedule_create_now(schedule)?;
+        let item = self.automation_create_now(automation)?;
         Ok(ot_client::WebhookCreated {
             item,
             url: "https://relay.example/h/memory-token".to_owned(),
@@ -6441,27 +6442,27 @@ impl AppClient for MemoryDaemon {
         })
     }
 
-    async fn scheduling_update_webhook(
+    async fn automation_update_webhook(
         &self,
-        id: ScheduleId,
-        schedule: ScheduleDraft,
+        id: AutomationId,
+        automation: AutomationDraft,
         _webhook: ot_client::domain::WebhookConfig,
-    ) -> Fallible<ScheduleListItem> {
+    ) -> Fallible<AutomationListItem> {
         self.reach()?;
-        self.schedule_update_now(id, schedule)
+        self.automation_update_now(id, automation)
     }
 
-    async fn scheduling_webhook(
+    async fn automation_webhook(
         &self,
-        _id: ScheduleId,
+        _id: AutomationId,
     ) -> Fallible<Option<ot_client::WebhookInfo>> {
         self.reach()?;
         Ok(None)
     }
 
-    async fn scheduling_rotate_webhook_token(
+    async fn automation_rotate_webhook_token(
         &self,
-        _id: ScheduleId,
+        _id: AutomationId,
     ) -> Fallible<ot_client::WebhookRotated> {
         self.reach()?;
         Ok(ot_client::WebhookRotated {
@@ -6470,9 +6471,9 @@ impl AppClient for MemoryDaemon {
         })
     }
 
-    async fn scheduling_rotate_webhook_secret(
+    async fn automation_rotate_webhook_secret(
         &self,
-        _id: ScheduleId,
+        _id: AutomationId,
     ) -> Fallible<ot_client::WebhookRotated> {
         self.reach()?;
         Ok(ot_client::WebhookRotated {
@@ -6481,17 +6482,17 @@ impl AppClient for MemoryDaemon {
         })
     }
 
-    async fn scheduling_deliveries(
+    async fn automation_deliveries(
         &self,
-        _schedule_id: ScheduleId,
+        _automation_id: AutomationId,
     ) -> Fallible<Vec<ot_client::domain::WebhookDelivery>> {
         self.reach()?;
         Ok(Vec::new())
     }
 
-    async fn scheduling_test_delivery(
+    async fn automation_test_delivery(
         &self,
-        _schedule_id: ScheduleId,
+        _automation_id: AutomationId,
         _headers: Vec<(String, String)>,
         payload: String,
     ) -> Fallible<ot_client::WebhookTestResult> {
@@ -6504,15 +6505,15 @@ impl AppClient for MemoryDaemon {
         })
     }
 
-    // The demo's schedules send prompts, so it has no command run to read.
-    async fn command_run(&self, _run_id: ScheduleRunId) -> Fallible<ot_client::CommandRunDetail> {
+    // The demo's automations send prompts, so it has no command run to read.
+    async fn command_run(&self, _run_id: AutomationRunId) -> Fallible<ot_client::CommandRunDetail> {
         self.reach()?;
         Err(no_command_run())
     }
 
     async fn command_run_event(
         &self,
-        _run_id: ScheduleRunId,
+        _run_id: AutomationRunId,
     ) -> Fallible<ot_client::CommandRunEvent> {
         self.reach()?;
         Err(no_command_run())
@@ -6520,7 +6521,7 @@ impl AppClient for MemoryDaemon {
 
     async fn command_step_output(
         &self,
-        _run_id: ScheduleRunId,
+        _run_id: AutomationRunId,
         _name: String,
     ) -> Fallible<ot_client::CommandStepOutput> {
         self.reach()?;
@@ -6529,7 +6530,7 @@ impl AppClient for MemoryDaemon {
 
     async fn command_run_log(
         &self,
-        _run_id: ScheduleRunId,
+        _run_id: AutomationRunId,
         _before: u64,
     ) -> Fallible<ot_client::CommandLogPage> {
         self.reach()?;
@@ -6538,31 +6539,31 @@ impl AppClient for MemoryDaemon {
 
     async fn follow_command_run_log(
         &self,
-        _run_id: ScheduleRunId,
+        _run_id: AutomationRunId,
         _from: Option<u64>,
     ) -> Fallible<crate::client::RunLogStream> {
         self.reach()?;
         Err(no_command_run())
     }
 
-    async fn cancel_schedule_run(&self, _run_id: ScheduleRunId) -> Fallible<ScheduleRun> {
+    async fn cancel_automation_run(&self, _run_id: AutomationRunId) -> Fallible<AutomationRun> {
         self.reach()?;
         Err(no_command_run())
     }
 
-    async fn resume_command_run(&self, _run_id: ScheduleRunId) -> Fallible<ScheduleRun> {
+    async fn resume_command_run(&self, _run_id: AutomationRunId) -> Fallible<AutomationRun> {
         self.reach()?;
         Err(no_command_run())
     }
 
-    async fn start_command_run_over(&self, _run_id: ScheduleRunId) -> Fallible<ScheduleRun> {
+    async fn start_command_run_over(&self, _run_id: AutomationRunId) -> Fallible<AutomationRun> {
         self.reach()?;
         Err(no_command_run())
     }
 
     async fn answer_command_question(
         &self,
-        _run_id: ScheduleRunId,
+        _run_id: AutomationRunId,
         _name: String,
         _choice: String,
         _note: Option<String>,
@@ -6573,7 +6574,7 @@ impl AppClient for MemoryDaemon {
 
     async fn subscribe_deliveries(
         &self,
-        _schedule_id: ScheduleId,
+        _automation_id: AutomationId,
     ) -> Fallible<tokio::sync::mpsc::UnboundedReceiver<()>> {
         self.reach()?;
         let (_tx, rx) = tokio::sync::mpsc::unbounded_channel();
@@ -6598,7 +6599,7 @@ impl AppClient for MemoryDaemon {
 
     async fn dismiss_webhook_relay(
         &self,
-        _schedule_id: Option<ScheduleId>,
+        _automation_id: Option<AutomationId>,
     ) -> Fallible<ot_client::WebhookRelayStatus> {
         self.reach()?;
         Ok(ot_client::WebhookRelayStatus::default())

@@ -1,9 +1,9 @@
 //! The webhook relay as `otd` sees it (plan 01a2a1b8, W3 to W6): the setting, the connection, the
-//! gap notice and the schedules whose senders need a new URL. For Settings and `ot doctor`.
+//! gap notice and the automations whose senders need a new URL. For Settings and `ot doctor`.
 
 use serde::{Deserialize, Serialize};
 
-use crate::domain::{ScheduleId, UnixMillis};
+use crate::domain::{AutomationId, UnixMillis};
 
 /// Deliveries the relay dropped before `otd` could pull them.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -17,14 +17,15 @@ pub struct WebhookRelayGap {
     pub at: Option<UnixMillis>,
 }
 
-/// A webhook schedule whose URL and secret changed because `otd` registered a new account: the
+/// A webhook automation whose URL and secret changed because `otd` registered a new account: the
 /// sender (GitHub, a script) must be given the new ones until this is dismissed.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WebhookSenderUpdate {
-    pub schedule_id: ScheduleId,
+    #[serde(flatten, with = "ot_domain::former_names::automation_id")]
+    pub automation_id: AutomationId,
     pub name: String,
-    /// The schedule's URL on the relay; `None` when its token is not in the secret store.
+    /// The automation's URL on the relay; `None` when its token is not in the secret store.
     #[serde(default)]
     pub url: Option<String>,
     /// The HMAC secret to paste into the sender.
@@ -40,7 +41,7 @@ pub struct WebhookRelayStatus {
     pub url: String,
     /// Whether `url` is the built-in default rather than one the user set.
     pub default_url: bool,
-    /// There is no webhook schedule, so `otd` does not contact the relay.
+    /// There is no webhook automation, so `otd` does not contact the relay.
     #[serde(default)]
     pub idle: bool,
     /// This Mac's account on the relay, once registered.
@@ -59,7 +60,7 @@ pub struct WebhookRelayStatus {
     pub gap: Option<WebhookRelayGap>,
     /// Deliveries written down and waiting for the intake.
     pub inbox_pending: u64,
-    /// Schedules whose senders need the new URL and secret.
+    /// Automations whose senders need the new URL and secret.
     #[serde(default)]
     pub sender_updates: Vec<WebhookSenderUpdate>,
 }

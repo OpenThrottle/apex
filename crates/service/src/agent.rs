@@ -88,8 +88,8 @@ pub(crate) const AGENT_READ: &[&str] = &[
     "terminals.readScreen",
     // Where a setting's value comes from (plan 01a2bf4f): an agent may read it, and change none.
     "settings.inspect",
-    "scheduling.list",
-    "scheduling.get",
+    "automation.list",
+    "automation.get",
     // The pull requests toolset's reads (plan 01a2a1b0): search, one in full, what the forge can do.
     "pullRequests.search",
     "pullRequests.get",
@@ -192,18 +192,18 @@ pub(crate) const AGENT_LAUNCH: &[&str] = &[
     "chain.delegate",
 ];
 
-/// What the full tier adds to [`AGENT_LAUNCH`]: deletes and schedules. Anything that changes the
-/// machine or the daemon's reach (pairing, phone access, wake, worktree cleanup, approving a
-/// schedule, MCP servers, settings, agent clients) is in no tier.
+/// What the full tier adds to [`AGENT_LAUNCH`]: deletes and automations. Anything that changes the
+/// machine or the daemon's reach (pairing, phone access, wake, worktree cleanup, approving an
+/// automation, MCP servers, settings, agent clients) is in no tier.
 pub(crate) const AGENT_FULL: &[&str] = &[
     "plan.delete",
     "task.delete",
     "output.delete",
     "note.delete",
-    "scheduling.create",
-    "scheduling.update",
-    "scheduling.delete",
-    "scheduling.runNow",
+    "automation.create",
+    "automation.update",
+    "automation.delete",
+    "automation.runNow",
     // Rewinding a chat discards the work since a turn (OT plan a2a61f62); `ot-mcp` asks for the
     // token of a fresh preview first.
     "chat.rewind",
@@ -471,7 +471,7 @@ pub(crate) const AGENT_DENIED: &[&str] = &[
     "chat.permission.pushHooks",
     "chat.permission.repositoryOffer",
     "chat.permission.respond",
-    "chat.permission.scheduleOffer",
+    "chat.permission.automationOffer",
     "chat.pin",
     "chat.pinReorder",
     "chat.push",
@@ -674,33 +674,33 @@ pub(crate) const AGENT_DENIED: &[&str] = &[
     "commandRuns.unsubscribeLog",
     // A webhook trigger is the user's to make, read and rotate (plan 01a2a1b8, W8): an agent could
     // otherwise point an outside sender at its own prompt.
-    "scheduling.createWebhook",
-    "scheduling.deliveries",
-    "scheduling.fireWebhook",
-    "scheduling.rotateWebhookSecret",
-    "scheduling.rotateWebhookToken",
-    "scheduling.subscribeDeliveries",
-    "scheduling.testDelivery",
-    "scheduling.unsubscribeDeliveries",
-    "scheduling.updateWebhook",
-    "scheduling.webhook",
-    "scheduling.addAllowedCommand",
-    "scheduling.allowedCommandForms",
-    "scheduling.approve",
-    "scheduling.cancelRun",
-    "scheduling.resumeRun",
-    "scheduling.startRunOver",
-    "scheduling.duplicate",
-    "scheduling.preview",
-    "scheduling.pruneBranches",
-    "scheduling.removeCleanWorktrees",
-    "scheduling.removeWorktrees",
-    "scheduling.runs",
-    "scheduling.setEnabled",
-    "scheduling.subscribeList",
-    "scheduling.unsubscribeList",
-    "scheduling.worktreeSizes",
-    "scheduling.worktrees",
+    "automation.createWebhook",
+    "automation.deliveries",
+    "automation.fireWebhook",
+    "automation.rotateWebhookSecret",
+    "automation.rotateWebhookToken",
+    "automation.subscribeDeliveries",
+    "automation.testDelivery",
+    "automation.unsubscribeDeliveries",
+    "automation.updateWebhook",
+    "automation.webhook",
+    "automation.addAllowedCommand",
+    "automation.allowedCommandForms",
+    "automation.approve",
+    "automation.cancelRun",
+    "automation.resumeRun",
+    "automation.startRunOver",
+    "automation.duplicate",
+    "automation.preview",
+    "automation.pruneBranches",
+    "automation.removeCleanWorktrees",
+    "automation.removeWorktrees",
+    "automation.runs",
+    "automation.setEnabled",
+    "automation.subscribeList",
+    "automation.unsubscribeList",
+    "automation.worktreeSizes",
+    "automation.worktrees",
     "settings.clear",
     "settings.clearOverrides",
     "settings.get",
@@ -862,7 +862,7 @@ pub(crate) const DEVICE_READ: &[&str] = &[
     "entity.unsubscribeChanges",
     "model.unsubscribeFetch",
     "repository.unsubscribeClone",
-    "scheduling.unsubscribeList",
+    "automation.unsubscribeList",
     "storage.usage",
     "task.unsubscribeStatus",
     "actions.get",
@@ -916,7 +916,7 @@ pub(crate) const DEVICE_READ: &[&str] = &[
     "chat.list",
     "chat.permission.pushHooks",
     "chat.permission.repositoryOffer",
-    "chat.permission.scheduleOffer",
+    "chat.permission.automationOffer",
     "chat.rewindPreview",
     "chat.rules.list",
     "chat.session",
@@ -1006,14 +1006,14 @@ pub(crate) const DEVICE_READ: &[&str] = &[
     "commandRuns.stepOutput",
     "commandRuns.subscribeLog",
     "commandRuns.unsubscribeLog",
-    "scheduling.allowedCommandForms",
-    "scheduling.get",
-    "scheduling.list",
-    "scheduling.preview",
-    "scheduling.runs",
-    "scheduling.subscribeList",
-    "scheduling.worktreeSizes",
-    "scheduling.worktrees",
+    "automation.allowedCommandForms",
+    "automation.get",
+    "automation.list",
+    "automation.preview",
+    "automation.runs",
+    "automation.subscribeList",
+    "automation.worktreeSizes",
+    "automation.worktrees",
     "search.query",
     "session.list",
     "settings.get",
@@ -1294,7 +1294,7 @@ pub(crate) const DEVICE_TERMINAL: &[&str] = &[
     "terminals.subscribeOutput",
 ];
 
-/// `admin`: settings, schedules and their approvals, pairing, devices, machines, folders, secrets.
+/// `admin`: settings, automations and their approvals, pairing, devices, machines, folders, secrets.
 pub(crate) const DEVICE_ADMIN: &[&str] = &[
     "themes.clearDefault",
     "themes.publish",
@@ -1435,30 +1435,30 @@ pub(crate) const DEVICE_ADMIN: &[&str] = &[
     "commandRuns.ask",
     "commandRuns.endStep",
     "commandRuns.startStep",
-    "scheduling.createWebhook",
-    "scheduling.deliveries",
-    "scheduling.fireWebhook",
-    "scheduling.rotateWebhookSecret",
-    "scheduling.rotateWebhookToken",
-    "scheduling.subscribeDeliveries",
-    "scheduling.testDelivery",
-    "scheduling.unsubscribeDeliveries",
-    "scheduling.updateWebhook",
-    "scheduling.webhook",
-    "scheduling.addAllowedCommand",
-    "scheduling.approve",
-    "scheduling.cancelRun",
-    "scheduling.resumeRun",
-    "scheduling.startRunOver",
-    "scheduling.create",
-    "scheduling.delete",
-    "scheduling.duplicate",
-    "scheduling.pruneBranches",
-    "scheduling.removeCleanWorktrees",
-    "scheduling.removeWorktrees",
-    "scheduling.runNow",
-    "scheduling.setEnabled",
-    "scheduling.update",
+    "automation.createWebhook",
+    "automation.deliveries",
+    "automation.fireWebhook",
+    "automation.rotateWebhookSecret",
+    "automation.rotateWebhookToken",
+    "automation.subscribeDeliveries",
+    "automation.testDelivery",
+    "automation.unsubscribeDeliveries",
+    "automation.updateWebhook",
+    "automation.webhook",
+    "automation.addAllowedCommand",
+    "automation.approve",
+    "automation.cancelRun",
+    "automation.resumeRun",
+    "automation.startRunOver",
+    "automation.create",
+    "automation.delete",
+    "automation.duplicate",
+    "automation.pruneBranches",
+    "automation.removeCleanWorktrees",
+    "automation.removeWorktrees",
+    "automation.runNow",
+    "automation.setEnabled",
+    "automation.update",
     "session.beginTask",
     "session.end",
     "sessionImport.cancel",
@@ -1554,6 +1554,14 @@ mod tests {
         Ok((dir, service))
     }
 
+    /// The names of `methods` that do something: the former ones only say to update.
+    fn working(methods: &jsonrpsee::Methods) -> Vec<&'static str> {
+        methods
+            .method_names()
+            .filter(|name| !crate::former_methods::FORMER.contains(name))
+            .collect()
+    }
+
     fn tiered() -> impl Iterator<Item = &'static str> {
         AGENT_READ
             .iter()
@@ -1567,7 +1575,7 @@ mod tests {
         let (_dir, service) = service().await?;
         let local = service.methods_for(Caller::Local)?;
         let mut unclassified = Vec::new();
-        for name in local.method_names() {
+        for name in working(&local) {
             let tiers = [AGENT_READ, AGENT_LAUNCH, AGENT_FULL]
                 .iter()
                 .filter(|list| list.contains(&name))
@@ -1585,7 +1593,7 @@ mod tests {
             "classify these methods in a tier list or AGENT_DENIED: {unclassified:?}"
         );
         // And no list names a method that no longer exists.
-        let names: Vec<&str> = local.method_names().collect();
+        let names = working(&local);
         for name in tiered().chain(AGENT_DENIED.iter().copied()) {
             anyhow::ensure!(names.contains(&name), "{name} is not a method");
         }
@@ -1619,7 +1627,7 @@ mod tests {
     async fn every_method_is_classified_for_devices() -> anyhow::Result<()> {
         let (_dir, service) = service().await?;
         let local = service.methods_for(Caller::Local)?;
-        let names: Vec<&str> = local.method_names().collect();
+        let names = working(&local);
         let mut unclassified = Vec::new();
         for name in &names {
             let scopes: Vec<&str> = device_lists_all()
@@ -1654,7 +1662,7 @@ mod tests {
         let (_dir, service) = service().await?;
         for preset in DevicePreset::ALL {
             let methods = service.methods_for_device(DeviceId::new_v7(), preset.scopes());
-            let mut got: Vec<&str> = methods.method_names().collect();
+            let mut got = working(&methods);
             let mut want: Vec<&str> = device_lists_all()
                 .iter()
                 .filter(|(scope, _)| {
@@ -1679,11 +1687,11 @@ mod tests {
 
     #[tokio::test]
     async fn a_command_runs_steps_are_refused_to_every_device() -> anyhow::Result<()> {
-        use ot_api::domain::{DeviceId, DevicePreset, ScheduleRunId};
+        use ot_api::domain::{AutomationRunId, DeviceId, DevicePreset};
         let (_dir, service) = service().await?;
         let full = service.methods_for_device(DeviceId::new_v7(), DevicePreset::Full.scopes());
         let step = serde_json::json!({
-            "runId": ScheduleRunId::new_v7(), "name": "a", "command": "b", "pid": 1,
+            "runId": AutomationRunId::new_v7(), "name": "a", "command": "b", "pid": 1,
         });
         let end = serde_json::json!({"kind": "failed", "exitCode": 1});
         for (method, params) in [
@@ -1760,7 +1768,7 @@ mod tests {
             "terminals.openUrl",
             "actions.run",
             "settings.set",
-            "scheduling.create",
+            "automation.create",
             "device.setScopes",
         ] {
             anyhow::ensure!(
@@ -1826,7 +1834,7 @@ mod tests {
         ] {
             let caller = Caller::Agent { client: None, tier };
             let methods = service.methods_for(caller)?;
-            let mut got: Vec<&str> = methods.method_names().collect();
+            let mut got = working(&methods);
             let mut want: Vec<&str> = lists.concat();
             got.sort_unstable();
             want.sort_unstable();
@@ -1854,10 +1862,10 @@ mod tests {
             "webhookRelay.get",
             "webhookRelay.set",
             "wake.set",
-            "scheduling.approve",
-            "scheduling.addAllowedCommand",
-            "scheduling.removeWorktrees",
-            "scheduling.pruneBranches",
+            "automation.approve",
+            "automation.addAllowedCommand",
+            "automation.removeWorktrees",
+            "automation.pruneBranches",
             "project.removeFolder",
             "project.context.delete",
             "project.context.update",
@@ -1914,7 +1922,7 @@ mod tests {
             assert!(!allows(AgentTier::ReadOnly, write), "{write} is read-only");
             assert!(allows(AgentTier::Launch, write), "{write} needs launch");
         }
-        for full in ["plan.delete", "scheduling.create", "scheduling.runNow"] {
+        for full in ["plan.delete", "automation.create", "automation.runNow"] {
             assert!(!allows(AgentTier::Launch, full), "{full} is launch");
             assert!(allows(AgentTier::Full, full), "{full} needs full");
         }

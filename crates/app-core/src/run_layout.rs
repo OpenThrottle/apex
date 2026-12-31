@@ -5,13 +5,13 @@
 
 use ot_client::domain::{PlanRun, RunMcpServer, RunStatus, UnixMillis};
 
+use crate::automations::relative_time;
 use crate::common::Tone;
 use crate::plan_layout::primary_label;
 use crate::route_toolbar::{
     BreadcrumbView, CrumbView, PrimaryActionView, RouteToolbarView, ToolbarActionView,
 };
 use crate::run_output::BlockNoticeView;
-use crate::scheduled::relative_time;
 use crate::{Intent, Tab};
 
 /// A heartbeat older than this on a live run reads as a warning.

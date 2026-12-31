@@ -26,7 +26,7 @@ function real(target) {
 }
 
 // OT's allowed-command matcher, rule for rule the same as `command_matches` in
-// crates/schedule/src/command.rs (a test in crates/agents/src/pi/tests.rs runs both on one list).
+// crates/automation/src/command.rs (a test in crates/agents/src/pi/tests.rs runs both on one list).
 // An entry is literal words, optionally followed by a last word `*`, which also matches the bare
 // command. A compound command is split at `&&`, `||`, `;`, `|`, `&` and line breaks outside quotes,
 // and every part must match. A substitution, a file redirection or an unclosed quote never matches.

@@ -6,7 +6,7 @@
 //! - **The offline cache** (`app-cache.json`) is written by the primary window only: the one that
 //!   joined first among those still open. When it closes, the next oldest takes over, and writes
 //!   at its next cache tick.
-//! - **Daemon news** (a run settled, a pull request opened or merged, a scheduled run's
+//! - **Daemon news** (a run settled, a pull request opened or merged, an automation run's
 //!   notification, the daemon replaced) reaches every window's driver, each from its own
 //!   stream. The first window to raise a piece of news claims it by its key; the others' copies
 //!   are dropped. A toast goes to the front window, whichever window raised it, and a
@@ -1055,9 +1055,9 @@ fn shows(tab: &SavedTab, link: &ToastLink) -> bool {
         ToastLink::Run { plan_id, .. } => {
             matches!(top, Some(SavedRoute::Run { plan_id: id, .. }) if *id == plan_id.to_string())
         }
-        ToastLink::Schedule(schedule_id) => matches!(
+        ToastLink::Automation(automation_id) => matches!(
             top,
-            Some(SavedRoute::Schedule { schedule_id: id }) if *id == schedule_id.to_string()
+            Some(SavedRoute::Automation { automation_id: id }) if *id == automation_id.to_string()
         ),
         ToastLink::Project(project_id) => matches!(
             top,
@@ -1087,8 +1087,8 @@ pub(crate) fn tab_target(link: &ToastLink) -> Option<TabTarget> {
             plan_id: plan_id.to_string(),
             run_id: run_id.map(|id| id.to_string()),
         },
-        ToastLink::Schedule(schedule_id) => TabTarget::Schedule {
-            schedule_id: schedule_id.to_string(),
+        ToastLink::Automation(automation_id) => TabTarget::Automation {
+            automation_id: automation_id.to_string(),
         },
         ToastLink::Project(project_id) => TabTarget::Project {
             project_id: project_id.to_string(),

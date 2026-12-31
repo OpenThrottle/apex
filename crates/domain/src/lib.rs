@@ -10,6 +10,7 @@ mod agent_command;
 mod agent_models;
 mod agent_switches;
 mod attachment;
+mod automation;
 mod browser_pages;
 mod browser_sites;
 mod chain;
@@ -23,6 +24,7 @@ mod default_agent;
 mod device;
 mod feedback;
 mod forge;
+pub mod former_names;
 mod goal;
 mod id_query;
 mod ids;
@@ -63,7 +65,6 @@ mod repositories_layout;
 mod repository;
 mod repository_rule;
 mod run;
-mod schedule;
 mod search;
 mod session;
 mod setting_inspection;
@@ -107,6 +108,26 @@ pub use attachment::{
     MAX_ATTACHMENT_BYTES, MAX_ATTACHMENT_NAME_CHARS, MAX_INLINE_ATTACHMENT_BYTES,
     MAX_SCREENSHOT_BYTES, MAX_TURN_ATTACHMENTS, TURN_STAGING_PREFIX, attachment_file_name,
     attachment_name,
+};
+pub use automation::{
+    AnsweredBy, AutomationAction, COMMAND_RUN_RETENTION_MILLIS, CommandAnswer, CommandQuestion,
+    CommandRun, CommandStep, CommandStepFailure, IfInterrupted, MAX_AUTO_RESUMES,
+    MAX_STEP_OUTPUT_BYTES, NewCommandQuestion, Overlap,
+};
+pub use automation::{
+    ApprovalState, Automation, AutomationCreatedVia, AutomationDraft, AutomationParseError,
+    AutomationRun, AutomationRunStatus, AutomationRunTrigger, AutomationSpec,
+    DEFAULT_KEEP_WORKTREES, Destination, IntervalUnit, MAX_KEEP_DAYS, MAX_KEEP_WORKTREES,
+    MAX_REFUSED_COMMANDS, MisfirePolicy, NewAutomation, QUIET_PREAMBLE, QUIET_TOKEN, Weekday,
+    WhenBusy, Workspace, WorktreeRepository, WorktreeRequest, describe, describe_in_zone,
+    reply_is_quiet,
+};
+pub use automation::{
+    DeliveryOutcome, NewWebhookDelivery, WEBHOOK_BODY_RETENTION_MILLIS, WEBHOOK_DEFAULT_PER_HOUR,
+    WEBHOOK_DEFAULT_PER_MINUTE, WEBHOOK_DEFAULT_TOLERANCE_SECS, WEBHOOK_MAX_CONDITIONS,
+    WEBHOOK_ROW_RETENTION_MILLIS, WEBHOOK_VIEW_LIMIT, WebhookCondition, WebhookConfig,
+    WebhookDelivery, WebhookEndpoint, WebhookKeyPath, WebhookOperator, WebhookPreset,
+    WebhookSource,
 };
 pub use browser_pages::{
     CommandPageTarget, DEFAULT_PAGE_ZOOM, DEFAULT_RECORDING_FRAME_RATE, NewWindowTarget,
@@ -154,12 +175,12 @@ pub use goal::{
 };
 pub use id_query::{ID_FRAGMENT_MIN, IdQuery, IdRange, fragment_range};
 pub use ids::{
-    AgentAccountId, AgentClientId, ArtifactId, AttachmentId, BrowserProfileId, BrowserTabId,
-    ChainId, ChatGroupId, ChatId, ChatRuleId, ChatTurnId, CheckoutId, ComposerStashId,
-    ContextItemId, DeviceId, DraftReviewCommentId, IdParseError, JobId, LoopId, McpInstanceId,
-    MessageId, NoteId, PlanId, PreparedWorktreeId, ProjectActionId, ProjectFolderId, ProjectId,
-    PullRequestViewId, RepositoryId, RepositoryRuleId, RunId, ScheduleId, ScheduleRunId, SessionId,
-    TaskCommitId, TaskId, TaskReviewCommentId, TaskReviewId, WebhookDeliveryId,
+    AgentAccountId, AgentClientId, ArtifactId, AttachmentId, AutomationId, AutomationRunId,
+    BrowserProfileId, BrowserTabId, ChainId, ChatGroupId, ChatId, ChatRuleId, ChatTurnId,
+    CheckoutId, ComposerStashId, ContextItemId, DeviceId, DraftReviewCommentId, IdParseError,
+    JobId, LoopId, McpInstanceId, MessageId, NoteId, PlanId, PreparedWorktreeId, ProjectActionId,
+    ProjectFolderId, ProjectId, PullRequestViewId, RepositoryId, RepositoryRuleId, RunId,
+    SessionId, TaskCommitId, TaskId, TaskReviewCommentId, TaskReviewId, WebhookDeliveryId,
 };
 pub use issue::{
     ChatIssueLink, HideReason, ISSUE_LIST_LIMIT_DEFAULT, ISSUE_LIST_LIMIT_MAX, Issue,
@@ -295,25 +316,6 @@ pub use repository_rule::{RepositoryRule, RepositoryScopes, ThreadCheckout};
 pub use run::{
     CommandOutcome, FinalGate, GateCommand, GateRecord, GateScope, PlanRun, RunMcpServer, RunSkill,
     RunStatus, TaskCheck, TaskCheckOutcome,
-};
-pub use schedule::{
-    AnsweredBy, COMMAND_RUN_RETENTION_MILLIS, CommandAnswer, CommandQuestion, CommandRun,
-    CommandStep, CommandStepFailure, IfInterrupted, MAX_AUTO_RESUMES, MAX_STEP_OUTPUT_BYTES,
-    NewCommandQuestion, Overlap, ScheduleAction,
-};
-pub use schedule::{
-    ApprovalState, DEFAULT_KEEP_WORKTREES, Destination, IntervalUnit, MAX_KEEP_DAYS,
-    MAX_KEEP_WORKTREES, MAX_REFUSED_COMMANDS, MisfirePolicy, NewSchedule, QUIET_PREAMBLE,
-    QUIET_TOKEN, Schedule, ScheduleCreatedVia, ScheduleDraft, ScheduleParseError, ScheduleRun,
-    ScheduleRunStatus, ScheduleRunTrigger, ScheduleSpec, Weekday, WhenBusy, Workspace,
-    WorktreeRepository, WorktreeRequest, describe, describe_in_zone, reply_is_quiet,
-};
-pub use schedule::{
-    DeliveryOutcome, NewWebhookDelivery, WEBHOOK_BODY_RETENTION_MILLIS, WEBHOOK_DEFAULT_PER_HOUR,
-    WEBHOOK_DEFAULT_PER_MINUTE, WEBHOOK_DEFAULT_TOLERANCE_SECS, WEBHOOK_MAX_CONDITIONS,
-    WEBHOOK_ROW_RETENTION_MILLIS, WEBHOOK_VIEW_LIMIT, WebhookCondition, WebhookConfig,
-    WebhookDelivery, WebhookEndpoint, WebhookKeyPath, WebhookOperator, WebhookPreset,
-    WebhookSource,
 };
 pub use search::{SearchHit, SearchMode, SearchResults, SearchSource, SearchSourceParseError};
 pub use session::WorkSession;

@@ -465,7 +465,7 @@ fn a_question_in_an_unexpected_shape_is_still_asked_as_a_prompt() {
 }
 
 /// A headless run refused a shell command the settings do not allow, and still ended in success:
-/// the recording a schedule's "blocked" warning is built on. The same command named in
+/// the recording an automation's "blocked" warning is built on. The same command named in
 /// `allowed_commands` runs, with nothing denied.
 #[test]
 fn a_refused_command_still_ends_in_success_and_an_allowed_one_runs() -> anyhow::Result<()> {

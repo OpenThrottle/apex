@@ -798,7 +798,7 @@ async fn another_window_starts_on_its_own_tab_and_never_writes_the_tabs_file() -
         Options {
             start_window: Some(SavedWindow {
                 tabs: vec![SavedTab {
-                    stack: vec![SavedRoute::Scheduled],
+                    stack: vec![SavedRoute::Automations],
                     ..SavedTab::default()
                 }],
                 active: 0,
@@ -809,12 +809,12 @@ async fn another_window_starts_on_its_own_tab_and_never_writes_the_tabs_file() -
     );
     frames
         .until("on the tab it was given", |v| {
-            v.connection.online && v.tab == Tab::Scheduled && v.open_tabs.count == 1
+            v.connection.online && v.tab == Tab::Automations && v.open_tabs.count == 1
         })
         .await?;
     assert_eq!(
         controller.active_tab().map(|tab| tab.stack),
-        Some(vec![SavedRoute::Scheduled]),
+        Some(vec![SavedRoute::Automations]),
         "what a window opened from this one would start on"
     );
     controller.intent(Intent::WindowTab {

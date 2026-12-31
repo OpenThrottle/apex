@@ -57,8 +57,8 @@
 //!
 //! A number key (no modifier) presses the button of the newest permission or question card that
 //! carries it as `data-key` (app-core words the keys: 1 allows once, 2 always allows in the thread, 3 denies, 4 allows on
-//! every run of the schedule that started the turn, an option is its number), and stays out of text fields and the
-//! terminal. A choice that cannot be made now (a full schedule list) carries no key.
+//! every run of the automation that started the turn, an option is its number), and stays out of text fields and the
+//! terminal. A choice that cannot be made now (a full automation list) carries no key.
 //!
 //! The text fields here are plain (`input`, `textarea`): Cmd+B and Cmd+I are not bold or italic
 //! in any of them.
@@ -147,13 +147,13 @@ window.addEventListener('keydown', (event) => {
     else event.preventDefault();
     return;
   }
-  // The slash key focuses the plans, threads, issues or schedules list filter, unless a field already has the keyboard.
+  // The slash key focuses the plans, threads, issues or automations list filter, unless a field already has the keyboard.
   if (event.key === '/' && !event.metaKey && !event.ctrlKey && !event.altKey && !event.repeat) {
     const active = document.activeElement;
     const typing = active && active.closest
       && active.closest('input, textarea, select, [contenteditable]:not([contenteditable=false])');
     const field = document.getElementById('plans-filter') || document.getElementById('chat-filter')
-      || document.getElementById('issues-filter') || document.getElementById('projects-filter') || document.getElementById('repositories-filter') || document.getElementById('skills-filter') || document.getElementById('skill-library-filter') || document.getElementById('scheduled-filter') || document.getElementById('loops-filter');
+      || document.getElementById('issues-filter') || document.getElementById('projects-filter') || document.getElementById('repositories-filter') || document.getElementById('skills-filter') || document.getElementById('skill-library-filter') || document.getElementById('automations-filter') || document.getElementById('loops-filter');
     if (!typing && field) {
       event.preventDefault();
       event.stopPropagation();

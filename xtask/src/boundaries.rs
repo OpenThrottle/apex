@@ -39,18 +39,18 @@ pub(crate) const LAYERS: &[(&str, &[&str])] = &[
     ("ot-file-drop", &["ot-domain"]),
     // The command palette's catalogue, scoring and ranking (plan e563d222): pure client-side logic.
     ("ot-commander", &["ot-domain"]),
-    // Schedule rules (plan 9be2c046): the next fire of a schedule spec and its validation. Pure.
-    ("ot-schedule", &["ot-domain"]),
+    // Automation rules (plan 9be2c046): the next fire of an automation spec and its validation. Pure.
+    ("ot-automation", &["ot-domain"]),
     // The unattended-run guard (plan 01a28f12): one driver-neutral rule set and matcher for secret
     // reads and destructive commands. A leaf; each driver's form of it lives in ot-agents.
     ("ot-guard", &[]),
     // Running git, creating worktrees and reading `.openthrottle/` files, shared by ot-loop and
-    // ot-chat. `ot-domain` for how a site entry is normalized (plan 01a2631d), `ot-schedule` for
+    // ot-chat. `ot-domain` for how a site entry is normalized (plan 01a2631d), `ot-automation` for
     // the allowed-command rules a verify command is checked by (plan 01a26879).
-    ("ot-git", &["ot-domain", "ot-schedule"]),
+    ("ot-git", &["ot-domain", "ot-automation"]),
     // The OAuth client otd signs in to MCP servers with (plan c95247a4): HTTP, no internal deps.
     ("ot-oauth", &[]),
-    // Waking the Mac for a scheduled run and keeping it awake mid-run (plan 9be2c046): a leaf; the
+    // Waking the Mac for an automation run and keeping it awake mid-run (plan 9be2c046): a leaf; the
     // only crate with IOKit FFI.
     ("ot-power", &[]),
     // macOS privacy permissions: Screen Recording for otd and the app (plan 01a272da), Accessibility for
@@ -86,22 +86,22 @@ pub(crate) const LAYERS: &[(&str, &[&str])] = &[
     // The updater (plan 01a2a1c2): reads a track's release feed, verifies and downloads an update. No
     // install logic; the caller passes the HTTP client.
     ("ot-update", &["ot-api"]),
-    ("ot-store", &["ot-api", "ot-schedule"]),
+    ("ot-store", &["ot-api", "ot-automation"]),
     ("ot-jobs", &["ot-api"]),
     ("ot-search", &["ot-api", "ot-markdown"]),
     // The v1 importer (ADR-18) writes the SQLite file and its search index directly; retired at
     // cutover. Only `ot` may use it. It asks git whether each primary checkout is one.
     (
         "ot-import",
-        &["ot-store", "ot-search", "ot-schedule", "ot-git"],
+        &["ot-store", "ot-search", "ot-automation", "ot-git"],
     ),
     // Past sessions of the user's agents as chats (plan 01a29eb2): one reader per agent behind a
     // trait, one shared writer. Read-only on the agents' files; `service` uses it.
     ("ot-session-import", &["ot-store", "ot-git"]),
-    // `ot-schedule` for the allowed-command rules a driver's widened native form must pass too
+    // `ot-automation` for the allowed-command rules a driver's widened native form must pass too
     // (plan 01a2804e).
     // `ot-guard` for each driver's form of the guard's rules (plan 01a28f12).
-    ("ot-agents", &["ot-api", "ot-schedule", "ot-guard"]),
+    ("ot-agents", &["ot-api", "ot-automation", "ot-guard"]),
     // A folder's paths for `@` mentions: walked with .gitignore, fuzzy-matched, kept live by a watcher.
     ("ot-file-index", &["ot-api"]),
     // Background text generation (plan 01a23a7f): titles, branch names, commit and PR text.
@@ -131,7 +131,7 @@ pub(crate) const LAYERS: &[(&str, &[&str])] = &[
             "ot-jobs",
             "ot-agents",
             "ot-git",
-            "ot-schedule",
+            "ot-automation",
             "ot-textgen",
         ],
     ),

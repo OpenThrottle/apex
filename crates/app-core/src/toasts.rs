@@ -22,7 +22,7 @@ use crate::effect::Effect;
 use crate::settings::SettingsPage;
 use ot_client::Conflict;
 use ot_client::domain::{
-    ChatId, LoopRefusal, PlanId, ProjectId, RepositoryId, RunId, ScheduleId, TaskId,
+    AutomationId, ChatId, LoopRefusal, PlanId, ProjectId, RepositoryId, RunId, TaskId,
 };
 
 /// How long a toast's detail runs before it is cut; the full text stays on the copy button.
@@ -56,7 +56,7 @@ pub enum ToastLink {
         chat_id: ChatId,
         machine: String,
     },
-    Schedule(ScheduleId),
+    Automation(AutomationId),
     Settings(SettingsPage),
     Project(ProjectId),
     /// A repository's page, at its Browser sites block.
@@ -89,8 +89,8 @@ impl ToastLink {
             Self::ChatOn { chat_id, machine } => Intent::OpenLink {
                 url: format!("{}?machine={machine}", crate::chat_ref::chat_link(chat_id)),
             },
-            Self::Schedule(schedule_id) => Intent::OpenSchedule {
-                schedule_id: schedule_id.to_string(),
+            Self::Automation(automation_id) => Intent::OpenAutomation {
+                automation_id: automation_id.to_string(),
             },
             Self::Settings(page) => Intent::OpenSettingsPage { page: *page },
             Self::Project(id) => Intent::OpenProject {
@@ -114,14 +114,14 @@ pub enum RetryTarget {
     Run(PlanId),
     Repository(RepositoryId),
     Project(ProjectId),
-    Schedule(ScheduleId),
-    /// The Scheduled list, or a schedule's detail beside it (the list's rows toggle by id).
-    ScheduledList,
+    Automation(AutomationId),
+    /// The Automations list, or an automation's detail beside it (the list's rows toggle by id).
+    AutomationsList,
     /// One project editor, told apart by [`next_screen_token`], so a new editor opened later is not
     /// the one that failed.
     ProjectEditor(u64),
-    /// One schedule editor, like [`ProjectEditor`](Self::ProjectEditor).
-    ScheduleEditor(u64),
+    /// One automation editor, like [`ProjectEditor`](Self::ProjectEditor).
+    AutomationEditor(u64),
     /// The Issues list of a repository: a change made from one of its rows.
     Issues(RepositoryId),
     /// A thread: the intent names it, so a retry is right from any screen.
@@ -136,10 +136,10 @@ impl RetryTarget {
             Self::Run(_) => "the run",
             Self::Repository(_) => "the repository",
             Self::Project(_) => "the project",
-            Self::Schedule(_) => "the schedule",
-            Self::ScheduledList => "the Scheduled list",
+            Self::Automation(_) => "the automation",
+            Self::AutomationsList => "the Automations list",
             Self::ProjectEditor(_) => "the project editor",
-            Self::ScheduleEditor(_) => "the schedule editor",
+            Self::AutomationEditor(_) => "the automation editor",
             Self::Issues(_) => "the Issues list",
             Self::Chat(_) => "the thread",
         }
@@ -147,7 +147,7 @@ impl RetryTarget {
 }
 
 /// A fresh token for one editor screen, for [`RetryTarget::ProjectEditor`] and
-/// [`RetryTarget::ScheduleEditor`]. Only compared for equality.
+/// [`RetryTarget::AutomationEditor`]. Only compared for equality.
 pub(crate) fn next_screen_token() -> u64 {
     static NEXT: AtomicU64 = AtomicU64::new(1);
     NEXT.fetch_add(1, Ordering::Relaxed)

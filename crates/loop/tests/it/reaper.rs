@@ -782,7 +782,7 @@ async fn a_running_chat_turn_refuses_removal() -> anyhow::Result<()> {
 }
 
 #[tokio::test]
-async fn a_scheduled_commands_worktree_is_left_to_its_schedule() -> anyhow::Result<()> {
+async fn an_automation_commands_worktree_is_left_to_its_automation() -> anyhow::Result<()> {
     let fx = fixture().await?;
     fx.settings(on(true, false, None)).await?;
     let wt = fx.worktree("command", true).await?;
@@ -797,7 +797,7 @@ async fn a_scheduled_commands_worktree_is_left_to_its_schedule() -> anyhow::Resu
     let entry = only(&entries)?;
     assert_eq!(entry.action, CleanupAction::Refused);
     assert!(
-        entry.reason.contains("scheduled command"),
+        entry.reason.contains("automation command"),
         "{}",
         entry.reason
     );
@@ -807,8 +807,11 @@ async fn a_scheduled_commands_worktree_is_left_to_its_schedule() -> anyhow::Resu
     Ok(())
 }
 
-/// A scheduled command run in `wt` that has not settled.
-async fn command_in(fx: &Fixture, wt: &Checkout) -> anyhow::Result<ot_api::domain::ScheduleRunId> {
+/// An automation command run in `wt` that has not settled.
+async fn command_in(
+    fx: &Fixture,
+    wt: &Checkout,
+) -> anyhow::Result<ot_api::domain::AutomationRunId> {
     let new = serde_json::from_value(serde_json::json!({
         "name": "Build",
         "action": {"kind": "command", "command": "make"},
@@ -820,18 +823,18 @@ async fn command_in(fx: &Fixture, wt: &Checkout) -> anyhow::Result<ot_api::domai
         "enabled": true,
     }))?;
     let now = UnixMillis::now();
-    let schedule = fx.store.create_schedule(new, now).await?;
-    let run = ot_api::domain::ScheduleRunId::new_v7();
-    let trigger = ot_store::domain::ScheduleRunTrigger::RunNow;
+    let automation = fx.store.create_automation(new, now).await?;
+    let run = ot_api::domain::AutomationRunId::new_v7();
+    let trigger = ot_store::domain::AutomationRunTrigger::RunNow;
     fx.store
-        .fire_command(schedule.id, run, trigger, now, now)
+        .fire_command(automation.id, run, trigger, now, now)
         .await?;
     Ok(run)
 }
 
-async fn end_command(fx: &Fixture, run: ot_api::domain::ScheduleRunId) -> anyhow::Result<()> {
+async fn end_command(fx: &Fixture, run: ot_api::domain::AutomationRunId) -> anyhow::Result<()> {
     let end = ot_store::CommandEnd {
-        status: ot_store::domain::ScheduleRunStatus::Completed,
+        status: ot_store::domain::AutomationRunStatus::Completed,
         exit_code: Some(0),
         outcome: None,
     };
@@ -1900,7 +1903,7 @@ async fn a_worktree_in_use_or_that_no_policy_picked_is_not_slimmed() -> anyhow::
     );
     assert!(untouched(&wt));
 
-    // A scheduled command, in a worktree that is dirty too.
+    // An automation command, in a worktree that is dirty too.
     let commanded = edited(&fx, "commanded").await?;
     let command = command_in(&fx, &commanded).await?;
     fx.apply_at(2 * DAY).await?;

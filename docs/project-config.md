@@ -86,8 +86,8 @@ repository's page says for each one whether it is in use or overridden.
 
 `defaultThreadMode` only fills in the composer's worktree picker for a new thread; what you pick
 there wins. With several repositories the first one's value decides, and a repository that cannot
-take a worktree stays on its checkout. Threads started by agents, schedules and loops do not use it.
-The two `worktree` values apply to every worktree otd makes: for threads, schedules and loops.
+take a worktree stays on its checkout. Threads started by agents, automations and loops do not use it.
+The two `worktree` values apply to every worktree otd makes: for threads, automations and loops.
 
 The other worktree settings are personal, so the file cannot set them: where worktrees go, how their
 branches are named, sparse checkout, fast clone, preparing a worktree while you type, and when

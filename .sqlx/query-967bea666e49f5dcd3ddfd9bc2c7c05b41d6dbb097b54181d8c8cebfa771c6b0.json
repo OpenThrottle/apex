@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO automation_run_step_failures (run_id, name, command, exit_code, failed_at)\n             VALUES (?1, ?2, ?3, ?4, ?5)\n             ON CONFLICT (run_id, name) DO UPDATE\n             SET command = excluded.command, exit_code = excluded.exit_code,\n                 failed_at = excluded.failed_at",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": []
+  },
+  "hash": "967bea666e49f5dcd3ddfd9bc2c7c05b41d6dbb097b54181d8c8cebfa771c6b0"
+}

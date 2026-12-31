@@ -22,6 +22,7 @@ use super::{
     IssuesScreen, parse_time, state_text, state_tone, tracker_name, user_names,
 };
 use crate::Intent;
+use crate::automations::relative_time;
 use crate::chat_ref::{CopyActionView, pr_label};
 use crate::common::{OFFLINE_REASON, Tone, work_label};
 use crate::effect::Effect;
@@ -31,7 +32,6 @@ use crate::route_toolbar::{
     BreadcrumbView, CrumbView, PrimaryActionView, RouteToolbarView, ToolbarActionView,
     UnderlineTabView,
 };
-use crate::scheduled::relative_time;
 use crate::stepper::{StepDirection, StepperView};
 
 // ----- the panel's tabs and the dock's modes -----

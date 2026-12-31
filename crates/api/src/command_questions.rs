@@ -1,13 +1,13 @@
-//! Wire types of the questions a schedule's command run asks (`ot ask`, plan 735b50a9).
+//! Wire types of the questions an automation's command run asks (`ot ask`, plan 735b50a9).
 
-use ot_domain::{CommandAnswer, CommandQuestion, ScheduleId, ScheduleRunId, UnixMillis};
+use ot_domain::{AutomationId, AutomationRunId, CommandAnswer, CommandQuestion, UnixMillis};
 use serde::{Deserialize, Serialize};
 
 /// A question as `ot ask` puts it to `otd`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CommandAsk {
-    pub run_id: ScheduleRunId,
+    pub run_id: AutomationRunId,
     /// Unique in the run.
     pub name: String,
     pub title: String,
@@ -38,12 +38,14 @@ pub enum CommandAskState {
     Stopped,
 }
 
-/// A question that waits for a person, and the schedule whose run asked it.
+/// A question that waits for a person, and the automation whose run asked it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OpenCommandQuestion {
     #[serde(flatten)]
     pub question: CommandQuestion,
-    pub schedule_id: ScheduleId,
-    pub schedule_name: String,
+    #[serde(flatten, with = "ot_domain::former_names::automation_id")]
+    pub automation_id: AutomationId,
+    #[serde(flatten, with = "ot_domain::former_names::automation_name")]
+    pub automation_name: String,
 }

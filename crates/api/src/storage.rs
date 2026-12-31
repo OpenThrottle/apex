@@ -19,7 +19,7 @@ pub struct StorageUsage {
     pub snapshot_count: u64,
     /// The chat attachments' files.
     pub attachment_bytes: u64,
-    /// The worktrees scheduled runs left; a lower bound when `worktrees_capped`.
+    /// The worktrees automation runs left; a lower bound when `worktrees_capped`.
     pub worktree_bytes: u64,
     /// The walk of the worktrees stopped early or missed one.
     #[serde(default)]

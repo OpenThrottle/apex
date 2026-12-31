@@ -1,0 +1,494 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT id AS \"id!\", name AS \"name!\", action AS \"action!\", command, prompt AS \"prompt!\", driver AS \"driver!\", model,\n                  effort, access AS \"access!\", agent_access AS \"agent_access!\", destination AS \"destination!\", when_busy AS \"when_busy!\",\n                  compact_between_runs AS \"compact_between_runs!: bool\", chat_id,\n                  repository_id AS \"repository_id!\", checkout_id,\n                  new_worktree AS \"new_worktree!: bool\", base_branch,\n                  additional_repositories AS \"additional_repositories!\", spec AS \"spec!\",\n                  timezone AS \"timezone!\", anchor_at AS \"anchor_at!\", misfire AS \"misfire!\",\n                  overlap AS \"overlap!\", overlap_limit, if_interrupted AS \"if_interrupted!\",\n                  timeout_minutes AS \"timeout_minutes!\",\n                  notify_on_success AS \"notify_on_success!: bool\",\n                  allowed_commands AS \"allowed_commands!\",\n                  keep_worktrees AS \"keep_worktrees!\", keep_days, enabled AS \"enabled!: bool\",\n                  next_fire_at, last_fired_at, imported_cron, deleted_at,\n                  created_via AS \"created_via!\", approval_state AS \"approval_state!\",\n                  created_at AS \"created_at!\", updated_at AS \"updated_at!\"\n           FROM automations\n           WHERE ((?1 IS NULL AND deleted_at IS NULL) OR id = ?1)\n             AND (?2 IS NULL OR (enabled = 1 AND next_fire_at <= ?2))\n           ORDER BY created_at DESC, id DESC",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "automations",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "name!",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "automations",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "name": "action!",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "automations",
+            "name": "action"
+          }
+        }
+      },
+      {
+        "name": "command",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "automations",
+            "name": "command"
+          }
+        }
+      },
+      {
+        "name": "prompt!",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "automations",
+            "name": "prompt"
+          }
+        }
+      },
+      {
+        "name": "driver!",
+        "ordinal": 5,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "automations",
+            "name": "driver"
+          }
+        }
+      },
+      {
+        "name": "model",
+        "ordinal": 6,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "automations",
+            "name": "model"
+          }
+        }
+      },
+      {
+        "name": "effort",
+        "ordinal": 7,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "automations",
+            "name": "effort"
+          }
+        }
+      },
+      {
+        "name": "access!",
+        "ordinal": 8,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "automations",
+            "name": "access"
+          }
+        }
+      },
+      {
+        "name": "agent_access!",
+        "ordinal": 9,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "automations",
+            "name": "agent_access"
+          }
+        }
+      },
+      {
+        "name": "destination!",
+        "ordinal": 10,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "automations",
+            "name": "destination"
+          }
+        }
+      },
+      {
+        "name": "when_busy!",
+        "ordinal": 11,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "automations",
+            "name": "when_busy"
+          }
+        }
+      },
+      {
+        "name": "compact_between_runs!: bool",
+        "ordinal": 12,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "automations",
+            "name": "compact_between_runs"
+          }
+        }
+      },
+      {
+        "name": "chat_id",
+        "ordinal": 13,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "automations",
+            "name": "chat_id"
+          }
+        }
+      },
+      {
+        "name": "repository_id!",
+        "ordinal": 14,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "automations",
+            "name": "repository_id"
+          }
+        }
+      },
+      {
+        "name": "checkout_id",
+        "ordinal": 15,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "automations",
+            "name": "checkout_id"
+          }
+        }
+      },
+      {
+        "name": "new_worktree!: bool",
+        "ordinal": 16,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "automations",
+            "name": "new_worktree"
+          }
+        }
+      },
+      {
+        "name": "base_branch",
+        "ordinal": 17,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "automations",
+            "name": "base_branch"
+          }
+        }
+      },
+      {
+        "name": "additional_repositories!",
+        "ordinal": 18,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "automations",
+            "name": "additional_repositories"
+          }
+        }
+      },
+      {
+        "name": "spec!",
+        "ordinal": 19,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "automations",
+            "name": "spec"
+          }
+        }
+      },
+      {
+        "name": "timezone!",
+        "ordinal": 20,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "automations",
+            "name": "timezone"
+          }
+        }
+      },
+      {
+        "name": "anchor_at!",
+        "ordinal": 21,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "automations",
+            "name": "anchor_at"
+          }
+        }
+      },
+      {
+        "name": "misfire!",
+        "ordinal": 22,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "automations",
+            "name": "misfire"
+          }
+        }
+      },
+      {
+        "name": "overlap!",
+        "ordinal": 23,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "automations",
+            "name": "overlap"
+          }
+        }
+      },
+      {
+        "name": "overlap_limit",
+        "ordinal": 24,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "automations",
+            "name": "overlap_limit"
+          }
+        }
+      },
+      {
+        "name": "if_interrupted!",
+        "ordinal": 25,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "automations",
+            "name": "if_interrupted"
+          }
+        }
+      },
+      {
+        "name": "timeout_minutes!",
+        "ordinal": 26,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "automations",
+            "name": "timeout_minutes"
+          }
+        }
+      },
+      {
+        "name": "notify_on_success!: bool",
+        "ordinal": 27,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "automations",
+            "name": "notify_on_success"
+          }
+        }
+      },
+      {
+        "name": "allowed_commands!",
+        "ordinal": 28,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "automations",
+            "name": "allowed_commands"
+          }
+        }
+      },
+      {
+        "name": "keep_worktrees!",
+        "ordinal": 29,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "automations",
+            "name": "keep_worktrees"
+          }
+        }
+      },
+      {
+        "name": "keep_days",
+        "ordinal": 30,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "automations",
+            "name": "keep_days"
+          }
+        }
+      },
+      {
+        "name": "enabled!: bool",
+        "ordinal": 31,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "automations",
+            "name": "enabled"
+          }
+        }
+      },
+      {
+        "name": "next_fire_at",
+        "ordinal": 32,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "automations",
+            "name": "next_fire_at"
+          }
+        }
+      },
+      {
+        "name": "last_fired_at",
+        "ordinal": 33,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "automations",
+            "name": "last_fired_at"
+          }
+        }
+      },
+      {
+        "name": "imported_cron",
+        "ordinal": 34,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "automations",
+            "name": "imported_cron"
+          }
+        }
+      },
+      {
+        "name": "deleted_at",
+        "ordinal": 35,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "automations",
+            "name": "deleted_at"
+          }
+        }
+      },
+      {
+        "name": "created_via!",
+        "ordinal": 36,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "automations",
+            "name": "created_via"
+          }
+        }
+      },
+      {
+        "name": "approval_state!",
+        "ordinal": 37,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "automations",
+            "name": "approval_state"
+          }
+        }
+      },
+      {
+        "name": "created_at!",
+        "ordinal": 38,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "automations",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "name": "updated_at!",
+        "ordinal": 39,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "automations",
+            "name": "updated_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      true,
+      false,
+      false,
+      true,
+      true,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      true,
+      false,
+      true,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      true,
+      true,
+      true,
+      true,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "819bc5a583114704ded60fc89f1978be1da0914361d9a6bd8259c5e4a773c418"
+}

@@ -6,7 +6,7 @@
 //! tray all count that one list, so they cannot disagree: every thread [`needs_user`] says, whether
 //! the list's filters show it or not, and every open run question, the longest wait first (the
 //! order does not move while the list is re-sorted). A run's question arrives whole with the
-//! schedules list and is answered through it ([`crate::run_question`]). What a thread's request says
+//! automations list and is answered through it ([`crate::run_question`]). What a thread's request says
 //! is not on a row (a row has one line), so the panel reads the thread's newest turn with
 //! `chat.turns` (a window of one) and finds the request its events leave unanswered. Nothing new
 //! is asked of the daemon.
@@ -32,18 +32,18 @@
 use std::collections::{HashMap, HashSet};
 
 use ot_client::domain::{
-    ChatActivity, ChatAgentEvent, ChatAttention, ChatEvent, ChatId, ChatListItem, ChatTurnId,
-    PermissionChoice, Question, QuestionAnswers, QuestionAttachments, ScheduleRunId, TurnStatus,
+    AutomationRunId, ChatActivity, ChatAgentEvent, ChatAttention, ChatEvent, ChatId, ChatListItem,
+    ChatTurnId, PermissionChoice, Question, QuestionAnswers, QuestionAttachments, TurnStatus,
 };
-use ot_client::{ChatTurnsPage, PushConfirmation, RepositoryGrantOffer, ScheduleGrantOffer};
+use ot_client::{AutomationGrantOffer, ChatTurnsPage, PushConfirmation, RepositoryGrantOffer};
 use serde_json::Value;
 
 use crate::chat_list::{ChatRowState, row_state};
 use crate::common::OFFLINE_REASON;
 use crate::conversation::{
-    PermissionCardView, QuestionCardView, REPOSITORY_KEY, SCHEDULE_KEY, asks_to_push, option_key,
-    permission_card, permission_summary, push_hooks_line, question_card, schedule_choice,
-    schedule_default_scope,
+    AUTOMATION_KEY, PermissionCardView, QuestionCardView, REPOSITORY_KEY, asks_to_push,
+    automation_choice, automation_default_scope, option_key, permission_card, permission_summary,
+    push_hooks_line, question_card,
 };
 use crate::effect::Effect;
 use crate::run_question::{self, CommandQuestionView, OpenRunQuestion, needs_you_label};
@@ -68,8 +68,8 @@ pub enum Event {
     },
     /// The read failed.
     LoadFailed { chat_id: ChatId, token: u64 },
-    /// Allow once, always allow in this thread, allow on every run of the schedule (with the
-    /// default scope the schedule's agent can take, decision Q8), or deny, the permission request
+    /// Allow once, always allow in this thread, allow on every run of the automation (with the
+    /// default scope the automation's agent can take, decision Q8), or deny, the permission request
     /// `request_id`.
     Permission {
         request_id: String,
@@ -81,13 +81,13 @@ pub enum Event {
     Reply { request_id: String, text: String },
     /// The daemon refused an answer (or it never arrived): offer the request again.
     AnswerFailed { chat_id: ChatId, request_id: String },
-    /// What "Allow on every run of <schedule>" offers on `request_id`, read with
-    /// [`Effect::LoadScheduleOffer`] (plan 01a2804e).
+    /// What "Allow on every run of <automation>" offers on `request_id`, read with
+    /// [`Effect::LoadAutomationOffer`] (plan 01a2804e).
     OfferLoaded {
         chat_id: ChatId,
         turn_id: ChatTurnId,
         request_id: String,
-        offer: Option<ScheduleGrantOffer>,
+        offer: Option<AutomationGrantOffer>,
     },
     /// The answer to [`Effect::LoadPushHooks`] (plan 01a29438).
     PushHooksLoaded {
@@ -136,8 +136,8 @@ struct Pending {
     before: Option<String>,
     /// An answer was sent and the thread has not reported it yet.
     in_flight: bool,
-    /// What "Allow on every run of <schedule>" offers on it, once read (plan 01a2804e).
-    offer: Option<Box<ScheduleGrantOffer>>,
+    /// What "Allow on every run of <automation>" offers on it, once read (plan 01a2804e).
+    offer: Option<Box<AutomationGrantOffer>>,
     /// What "Always allow in this repository" offers on it, once read (plan 01a29438).
     repository: Option<Box<RepositoryGrantOffer>>,
     /// The hooks its `git push` would run, once read (plan 01a29438).
@@ -186,7 +186,7 @@ pub(crate) enum Candidate<'a> {
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Key {
     Thread(ChatId),
-    Question(ScheduleRunId, String),
+    Question(AutomationRunId, String),
 }
 
 impl<'a> Candidate<'a> {
@@ -347,20 +347,20 @@ impl NeedsYou {
                     && matches!(entry.load, Load::Loading(t) if t == token)
                 {
                     let pending = pending_of(&page);
-                    // In a thread a schedule made, a shell prompt may be allowed on every run: the
-                    // daemon says whether this turn is the schedule's own.
-                    let scheduled =
-                        find(candidates, chat_id).is_some_and(|i| i.chat.schedule_id.is_some());
+                    // In a thread an automation made, a shell prompt may be allowed on every run: the
+                    // daemon says whether this turn is the automation's own.
+                    let automated =
+                        find(candidates, chat_id).is_some_and(|i| i.chat.automation_id.is_some());
                     if let (
                         true,
                         Some(turn_id),
                         Request::Permission {
                             request_id, tool, ..
                         },
-                    ) = (scheduled && online, pending.turn_id, &pending.request)
+                    ) = (automated && online, pending.turn_id, &pending.request)
                         && tool == "Bash"
                     {
-                        effects.push(Effect::LoadScheduleOffer {
+                        effects.push(Effect::LoadAutomationOffer {
                             chat_id,
                             turn_id,
                             request_id: request_id.clone(),
@@ -476,15 +476,15 @@ impl NeedsYou {
                     };
                     // "Allow on every run" adds the default scope its offer lists, and only while
                     // it can be chosen.
-                    let rule = if choice == PermissionChoice::AllowOnSchedule {
+                    let rule = if choice == PermissionChoice::AllowOnAutomation {
                         let offer = pending.offer.as_deref()?;
-                        if !schedule_choice(offer).can_choose {
+                        if !automation_choice(offer).can_choose {
                             return None;
                         }
                         Some(
                             offer
                                 .scopes
-                                .get(schedule_default_scope(offer)?)?
+                                .get(automation_default_scope(offer)?)?
                                 .rule
                                 .clone(),
                         )
@@ -694,11 +694,11 @@ impl NeedsYou {
     }
 }
 
-/// A run's question as the panel shows it: the schedule's name over the question and its choices.
+/// A run's question as the panel shows it: the automation's name over the question and its choices.
 fn question_view(question: &OpenRunQuestion, now_ms: i64, online: bool) -> NeedsYouView {
     let view = run_question::view(
         &question.question,
-        &question.schedule_name,
+        &question.automation_name,
         true,
         question.sending,
         online,
@@ -706,11 +706,11 @@ fn question_view(question: &OpenRunQuestion, now_ms: i64, online: bool) -> Needs
     );
     NeedsYouView {
         run: Some(NeedsYouRunView {
-            schedule_id: question.schedule_id.to_string(),
+            automation_id: question.automation_id.to_string(),
             run_id: question.run_id().to_string(),
         }),
-        thread_title: question.schedule_name.clone(),
-        agent: "Scheduled command".to_owned(),
+        thread_title: question.automation_name.clone(),
+        agent: "Automation command".to_owned(),
         ..NeedsYouView::of(NeedsYouRequestView::RunQuestion { view }, "Open run")
     }
 }
@@ -825,7 +825,7 @@ fn request_view(
                 always_key: card.always_key,
                 deny_label: card.deny_label,
                 deny_key: card.deny_key,
-                schedule: pending.offer.as_deref().map(schedule_button),
+                automation: pending.offer.as_deref().map(automation_button),
                 repository_label: repository_label(pending.repository.as_deref()),
                 repository_key: pending
                     .repository
@@ -1102,12 +1102,12 @@ pub struct NeedsYouView {
     /// The chat that delegated this one, when an agent did (plan 01a29ab9): its Open thread
     /// shows it beside that parent (`Intent::OpenChatBeside`) instead.
     pub parent_chat_id: Option<String>,
-    /// The command run that asks, in place of a thread; `Intent::OpenScheduleRun` opens it.
+    /// The command run that asks, in place of a thread; `Intent::OpenAutomationRun` opens it.
     pub run: Option<NeedsYouRunView>,
-    /// The thread's title, or the name of the run's schedule.
+    /// The thread's title, or the name of the run's automation.
     pub thread_title: String,
     pub project: Option<String>,
-    /// The agent's name ("Claude Code"); "Scheduled command" for a run.
+    /// The agent's name ("Claude Code"); "Automation command" for a run.
     pub agent: String,
     pub branch: Option<String>,
     pub request: NeedsYouRequestView,
@@ -1122,7 +1122,7 @@ pub struct NeedsYouView {
 /// The command run a question of the panel belongs to.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NeedsYouRunView {
-    pub schedule_id: String,
+    pub automation_id: String,
     pub run_id: String,
 }
 
@@ -1203,9 +1203,9 @@ pub struct NeedsYouPermissionView {
     pub always_key: String,
     pub deny_label: String,
     pub deny_key: String,
-    /// "Allow on every run of <schedule>" (plan 01a2804e): only on a turn a schedule started,
-    /// once read. Sends `NeedsYouAllowOnSchedule`, which adds the scope it names, with no picker.
-    pub schedule: Option<NeedsYouScheduleView>,
+    /// "Allow on every run of <automation>" (plan 01a2804e): only on a turn an automation started,
+    /// once read. Sends `NeedsYouAllowOnAutomation`, which adds the scope it names, with no picker.
+    pub automation: Option<NeedsYouAutomationView>,
     /// "Always allow cargo test in this repository", once otd's offer is read; empty, with
     /// `repository_key`, when there is none. Sends `NeedsYouAlwaysAllowInRepository`.
     pub repository_label: String,
@@ -1224,17 +1224,17 @@ fn repository_label(offer: Option<&RepositoryGrantOffer>) -> String {
         .unwrap_or_default()
 }
 
-/// The Needs-you button that allows a request on every run of its schedule.
+/// The Needs-you button that allows a request on every run of its automation.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct NeedsYouScheduleView {
+pub struct NeedsYouAutomationView {
     /// "Allow on every run of Daily poster".
     pub label: String,
     /// The entry it adds, in code type beside the label: `git log *`. Empty when none can be.
     pub entry: String,
-    /// What the schedule's agent actually allows when it widens the entry: "On Copilot this
+    /// What the automation's agent actually allows when it widens the entry: "On Copilot this
     /// allows every `npm run` command".
     pub widened: Option<String>,
-    /// [`SCHEDULE_KEY`]; empty while it cannot be pressed.
+    /// [`AUTOMATION_KEY`]; empty while it cannot be pressed.
     pub key: String,
     /// It can be pressed (the panel's own `can_answer` still applies).
     pub can_choose: bool,
@@ -1245,17 +1245,17 @@ pub struct NeedsYouScheduleView {
 }
 
 /// The Needs-you button for `offer`: the choice's default scope, since the panel has no picker.
-fn schedule_button(offer: &ScheduleGrantOffer) -> NeedsYouScheduleView {
-    let choice = schedule_choice(offer);
+fn automation_button(offer: &AutomationGrantOffer) -> NeedsYouAutomationView {
+    let choice = automation_choice(offer);
     let scope = choice
         .scopes
         .get(usize::try_from(choice.default_scope).unwrap_or_default());
-    NeedsYouScheduleView {
+    NeedsYouAutomationView {
         label: choice.label,
         entry: scope.map(|s| s.entry.clone()).unwrap_or_default(),
         widened: scope.and_then(|s| s.widened.clone()),
         key: if choice.can_choose {
-            SCHEDULE_KEY.to_owned()
+            AUTOMATION_KEY.to_owned()
         } else {
             String::new()
         },

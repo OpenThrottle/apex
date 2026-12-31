@@ -1,6 +1,6 @@
 //! Desktop notifications (plan 01a2a1c2): what `Effect::Notify` shows.
 //!
-//! `app-core` decides what notifies (settled scheduled runs today; update and host-health
+//! `app-core` decides what notifies (settled automation runs today; update and host-health
 //! notices later) and hands a [`Notification`] to the [`Notifier`] this module makes. macOS posts
 //! through `UNUserNotificationCenter` (permission is asked on first use), Linux through the
 //! freedesktop notification spec and Windows through toasts (`notify-rust`).

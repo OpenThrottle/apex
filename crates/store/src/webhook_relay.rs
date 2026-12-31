@@ -1,11 +1,11 @@
 //! otd's end of the webhook relay (plan 01a2a1b8, W4 to W6): the account it registered, the
-//! deliveries it pulled, and which schedules' senders need a new URL.
+//! deliveries it pulled, and which automations' senders need a new URL.
 //!
 //! A pulled delivery is written to the inbox before otd tells the relay to drop its copy. The inbox
 //! key is the relay's, so a pull repeated after a lost acknowledgement inserts nothing: the intake
 //! pipeline sees each delivery once.
 
-use ot_api::domain::{ScheduleId, UnixMillis, WEBHOOK_BODY_RETENTION_MILLIS};
+use ot_api::domain::{AutomationId, UnixMillis, WEBHOOK_BODY_RETENTION_MILLIS};
 
 use crate::{Store, StoreError};
 
@@ -275,10 +275,10 @@ impl Store {
         .collect())
     }
 
-    /// Every live webhook schedule, with its name: those that need a URL at the relay.
-    pub async fn webhook_schedules(&self) -> Result<Vec<(ScheduleId, String)>, StoreError> {
+    /// Every live webhook automation, with its name: those that need a URL at the relay.
+    pub async fn webhook_automations(&self) -> Result<Vec<(AutomationId, String)>, StoreError> {
         sqlx::query!(
-            r#"SELECT id AS "id!", name FROM schedules
+            r#"SELECT id AS "id!", name FROM automations
                WHERE deleted_at IS NULL AND json_extract(spec, '$.kind') = 'webhook'
                ORDER BY created_at, id"#
         )
@@ -289,15 +289,15 @@ impl Store {
         .collect()
     }
 
-    /// Mark a webhook schedule's sender as needing the new URL (or clear it).
+    /// Mark a webhook automation's sender as needing the new URL (or clear it).
     pub async fn set_webhook_sender_update(
         &self,
-        schedule_id: ScheduleId,
+        automation_id: AutomationId,
         needed: bool,
     ) -> Result<(), StoreError> {
-        let id = schedule_id.to_string();
+        let id = automation_id.to_string();
         sqlx::query!(
-            "UPDATE schedule_webhooks SET sender_update_needed = ?2 WHERE schedule_id = ?1",
+            "UPDATE automation_webhooks SET sender_update_needed = ?2 WHERE automation_id = ?1",
             id,
             needed,
         )
@@ -306,12 +306,12 @@ impl Store {
         Ok(())
     }
 
-    /// The live schedules whose senders need updating, with their names.
-    pub async fn webhook_sender_updates(&self) -> Result<Vec<(ScheduleId, String)>, StoreError> {
+    /// The live automations whose senders need updating, with their names.
+    pub async fn webhook_sender_updates(&self) -> Result<Vec<(AutomationId, String)>, StoreError> {
         sqlx::query!(
-            r#"SELECT w.schedule_id AS "id!", s.name AS "name!"
-               FROM schedule_webhooks w
-               JOIN schedules s ON s.id = w.schedule_id AND s.deleted_at IS NULL
+            r#"SELECT w.automation_id AS "id!", s.name AS "name!"
+               FROM automation_webhooks w
+               JOIN automations s ON s.id = w.automation_id AND s.deleted_at IS NULL
                WHERE w.sender_update_needed = 1
                ORDER BY s.created_at, s.id"#
         )

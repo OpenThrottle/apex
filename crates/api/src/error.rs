@@ -76,7 +76,7 @@ pub mod codes {
     /// A root folder of the project already covers the folder: `data` is a
     /// [`Conflict::FolderCoveredByRoot`] naming the root.
     pub const FOLDER_COVERED_BY_ROOT: i32 = -32037;
-    /// The schedule already allows as many commands as it may, so another cannot be added: `data`
+    /// The automation already allows as many commands as it may, so another cannot be added: `data`
     /// is a [`Conflict::AllowedCommandsFull`] (plan 01a2804e).
     pub const ALLOWED_COMMANDS_FULL: i32 = -32038;
     pub const CANNOT_STEER: i32 = -32039;
@@ -84,6 +84,11 @@ pub mod codes {
     pub const TURN_RUNNING: i32 = -32040;
     /// The file changed on disk since it was read, so the save is refused (plan 01a29eaa).
     pub const CHANGED_ON_DISK: i32 = -32041;
+    /// The call was renamed or removed since this client was built: update the client.
+    pub const CLIENT_OUTDATED: i32 = -32042;
+    /// JSON-RPC's "method not found": the daemon is older than the client, or does not offer the
+    /// call to this device or agent.
+    pub const METHOD_NOT_FOUND: i32 = -32601;
     pub const INVALID: i32 = -32602;
     pub const INTERNAL: i32 = -32603;
 }
@@ -248,9 +253,9 @@ pub enum Conflict {
     /// whose discovery already finds and links it: a second, external folder would only duplicate it.
     #[error("{path} is already covered by the project's root folder {root}")]
     FolderCoveredByRoot { path: String, root: String },
-    /// The schedule's `allowedCommands` already holds `max` entries, so "Allow on every run" is
-    /// refused until one is removed in the schedule editor (plan 01a2804e).
-    #[error("this schedule already allows {max} commands; remove one in the schedule editor")]
+    /// The automation's `allowedCommands` already holds `max` entries, so "Allow on every run" is
+    /// refused until one is removed in the automation editor (plan 01a2804e).
+    #[error("this automation already allows {max} commands; remove one in the automation editor")]
     AllowedCommandsFull { max: u32 },
     /// A loop's rules refused the request.
     #[error("{0}")]
@@ -391,13 +396,13 @@ impl Conflict {
     }
 }
 
-/// The field of a schedule an [`ApiError::Field`] is about, so an editor shows the message beside it.
+/// The field of an automation an [`ApiError::Field`] is about, so an editor shows the message beside it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub enum ScheduleField {
+pub enum AutomationField {
     Name,
     Prompt,
-    /// The shell line a schedule runs instead of a prompt.
+    /// The shell line an automation runs instead of a prompt.
     Command,
     /// What it does when it fires while already running.
     Overlap,
@@ -421,7 +426,7 @@ pub enum ScheduleField {
     KeepDays,
 }
 
-impl ScheduleField {
+impl AutomationField {
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -452,13 +457,13 @@ impl ScheduleField {
 #[error("{}: {message}", field.as_str())]
 #[serde(rename_all = "camelCase")]
 pub struct FieldError {
-    pub field: ScheduleField,
+    pub field: AutomationField,
     pub message: String,
 }
 
 impl FieldError {
     #[must_use]
-    pub fn new(field: ScheduleField, message: impl Into<String>) -> Self {
+    pub fn new(field: AutomationField, message: impl Into<String>) -> Self {
         Self {
             field,
             message: message.into(),
@@ -494,6 +499,10 @@ pub enum ApiError {
     /// The event cursor a subscription resumes from is older than the events kept.
     #[error("event cursor too old: {0}")]
     EventCursorTooOld(String),
+    /// The client calls something by the name an older daemon knew it under. The message is the
+    /// whole sentence, since that client shows it as it is.
+    #[error("{0}")]
+    ClientOutdated(String),
     #[error("internal error: {0}")]
     Internal(String),
 }
@@ -507,6 +516,7 @@ impl From<ApiError> for ErrorObjectOwned {
             ApiError::Conflict(conflict) => conflict.code(),
             ApiError::Field(_) => codes::INVALID_FIELD,
             ApiError::EventCursorTooOld(_) => codes::EVENT_CURSOR_TOO_OLD,
+            ApiError::ClientOutdated(_) => codes::CLIENT_OUTDATED,
             ApiError::Internal(_) => codes::INTERNAL,
         };
         match err {
@@ -591,7 +601,7 @@ mod tests {
 
     #[test]
     fn a_field_error_round_trips_through_the_error_object() {
-        let field = FieldError::new(ScheduleField::BaseBranch, "no such branch");
+        let field = FieldError::new(AutomationField::BaseBranch, "no such branch");
         let object: ErrorObjectOwned = ApiError::Field(field.clone()).into();
         assert_eq!(object.code(), codes::INVALID_FIELD);
         assert_eq!(FieldError::from_error(&object), Some(field));

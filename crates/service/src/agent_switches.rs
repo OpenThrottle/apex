@@ -4,7 +4,7 @@
 
 use jsonrpsee::core::RpcResult;
 use ot_api::ApiError;
-use ot_api::domain::{CheckoutId, RepositoryId, Schedule, ScheduleDraft, Workspace};
+use ot_api::domain::{Automation, AutomationDraft, CheckoutId, RepositoryId, Workspace};
 use ot_store::StoreError;
 
 use crate::Service;
@@ -52,23 +52,23 @@ impl Service {
         Ok(repositories)
     }
 
-    /// Why a run of `schedule` may not start now for its agent being switched off. One that runs a
+    /// Why a run of `automation` may not start now for its agent being switched off. One that runs a
     /// command has no agent.
-    pub(crate) async fn schedule_agent_refusal(
+    pub(crate) async fn automation_agent_refusal(
         &self,
-        schedule: &Schedule,
+        automation: &Automation,
     ) -> Result<Option<String>, StoreError> {
-        let draft = &schedule.draft;
+        let draft = &automation.draft;
         if draft.command().is_some() {
             return Ok(None);
         }
-        self.agent_refusal(&draft.driver, &schedule_repositories(draft))
+        self.agent_refusal(&draft.driver, &automation_repositories(draft))
             .await
     }
 }
 
-/// Every repository a run of the schedule works in.
-pub(crate) fn schedule_repositories(draft: &ScheduleDraft) -> Vec<RepositoryId> {
+/// Every repository a run of the automation works in.
+pub(crate) fn automation_repositories(draft: &AutomationDraft) -> Vec<RepositoryId> {
     let mut repositories = vec![draft.workspace.repository_id()];
     if let Workspace::NewWorktree {
         additional_repositories,

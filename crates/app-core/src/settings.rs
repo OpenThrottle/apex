@@ -16,7 +16,7 @@
 //! Settings is split into 22 pages in 6 groups (OT plans a276701b and 01a253e4), [`SettingsPage`]
 //! and [`SettingsGroup`]: App (General, Appearance, Terminal, Dictation, SnapShots, Import), Agents (Agent CLIs,
 //! Models, MCP & Skills, Browser, Connected agents), Repositories (Worktrees, Source control,
-//! Issues), Automation (Scheduled runs) and Access (Devices). Identifiers from before the
+//! Issues), Automation (Automation runs) and Access (Devices). Identifiers from before the
 //! regrouping still resolve, to the page their rows moved to ([`SettingsPage::from_id`]). The page is part of the route; this screen keeps the one on show so that opening or
 //! refreshing a page loads only what that page shows, and so the pairing poll runs only while
 //! Devices is showing. The Worktrees (OT plan 4ae66d2c) and MCP servers sections are sub-models of
@@ -40,6 +40,7 @@ use crate::agent_switch_settings::{
     self, AgentSwitchInput, AgentSwitchSettings, AgentSwitchesView,
 };
 use crate::agents::{self, AgentPathNoteView, AgentRowView};
+use crate::automation_worktrees::{self, AutomationWorktrees, AutomationWorktreesView};
 use crate::browser_settings::{self, BrowserSettings, BrowserSettingsView};
 use crate::client::ClientFailure;
 use crate::common::{OFFLINE_REASON, Tone};
@@ -56,7 +57,6 @@ use crate::notifications::{NotifyPrefs, NotifyScope};
 use crate::permission_settings::{
     self, PermissionSettings, PermissionSettingsInput, PermissionSettingsView,
 };
-use crate::scheduled_worktrees::{self, ScheduledWorktrees, ScheduledWorktreesView};
 use crate::session_import::{self, SessionImport, SessionImportInput, SessionImportView};
 use crate::setting_inspector::{self, SettingInspector, SettingInspectorView};
 use crate::settings_environments::{self, SettingsEnvironments, SettingsEnvironmentsView};
@@ -110,9 +110,9 @@ pub enum SettingsPage {
     Permissions,
     /// What threads do by themselves: resume after a usage limit (plan 01a29ab9).
     Threads,
-    /// Waking the Mac, notifying about runs and the worktrees scheduled runs left behind. Was
+    /// Waking the Mac, notifying about runs and the worktrees automation runs left behind. Was
     /// split over "General" and "Worktrees".
-    ScheduledRuns,
+    Automations,
     /// Phone access, pairing and the paired devices. Was "Devices".
     PairedDevices,
     /// The other machines this one is linked to (plan 01a2a1cb, R11).
@@ -136,7 +136,7 @@ pub enum SettingsGroup {
     Agents,
     /// Per repository, with defaults: worktrees, source control and issues.
     Repositories,
-    /// Runs that start on their own: scheduled runs, and threads that resume by themselves.
+    /// Runs that start on their own: automation runs, and threads that resume by themselves.
     Automation,
     /// Who else reaches this daemon: phones.
     Access,
@@ -197,7 +197,7 @@ impl SettingsPage {
         Self::SourceControl,
         Self::Issues,
         Self::Permissions,
-        Self::ScheduledRuns,
+        Self::Automations,
         Self::Threads,
         Self::PairedDevices,
         Self::Machines,
@@ -224,7 +224,7 @@ impl SettingsPage {
             Self::Worktrees | Self::SourceControl | Self::Issues | Self::Permissions => {
                 SettingsGroup::Repositories
             }
-            Self::ScheduledRuns | Self::Threads => SettingsGroup::Automation,
+            Self::Automations | Self::Threads => SettingsGroup::Automation,
             Self::PairedDevices | Self::Machines => SettingsGroup::Access,
             Self::Storage | Self::Updates => SettingsGroup::Data,
         }
@@ -251,7 +251,7 @@ impl SettingsPage {
             Self::SourceControl => "Source control",
             Self::Issues => "Issues",
             Self::Permissions => "Permissions",
-            Self::ScheduledRuns => "Scheduled runs",
+            Self::Automations => "Automations",
             Self::PairedDevices => "Paired devices",
             Self::Machines => "Machines",
             Self::Storage => "Storage",
@@ -292,8 +292,8 @@ impl SettingsPage {
             Self::SourceControl => "Version control, forges and pull request defaults.",
             Self::Issues => "Where each repository's issues come from, and tracker logins.",
             Self::Permissions => "What a new thread may do without asking.",
-            Self::ScheduledRuns => {
-                "Waking this Mac, notifications, and the worktrees scheduled runs leave behind."
+            Self::Automations => {
+                "Waking this Mac, notifications, and the worktrees automation runs leave behind."
             }
             Self::PairedDevices => "Phone access, pairing and the devices you have paired.",
             Self::Storage => "What the database and its files take on disk, and how to shrink it.",
@@ -334,7 +334,7 @@ impl SettingsPage {
             Self::SourceControl => "source-control",
             Self::Issues => "issues",
             Self::Permissions => "permissions",
-            Self::ScheduledRuns => "scheduled-runs",
+            Self::Automations => "automations",
             Self::PairedDevices => "paired-devices",
             Self::Machines => "machines",
             Self::Storage => "storage",
@@ -343,7 +343,7 @@ impl SettingsPage {
     }
 
     /// The page an identifier names: a page's [`Self::id`], or one from before the regrouping
-    /// (`agents`, `local-models`, `scheduled-worktrees` …), which lands on the page its rows
+    /// (`agents`, `local-models`, `scheduled-runs` …), which lands on the page its rows
     /// moved to.
     #[must_use]
     pub fn from_id(id: &str) -> Option<Self> {
@@ -355,7 +355,9 @@ impl SettingsPage {
             "local-models" | "textgen" | "background-text" => Self::Models,
             "mcp-servers" | "skills" => Self::Mcp,
             "shell" => Self::Terminal,
-            "scheduled-worktrees" | "wake" | "notifications" => Self::ScheduledRuns,
+            "scheduled-runs" | "scheduled-worktrees" | "wake" | "notifications" => {
+                Self::Automations
+            }
             _ => return None,
         })
     }
@@ -739,8 +741,8 @@ pub enum Event {
     },
     /// Something in the Worktrees section.
     Worktrees(worktree_settings::Event),
-    /// Something in the scheduled-run worktrees list under it.
-    ScheduledWorktrees(scheduled_worktrees::Event),
+    /// Something in the automation-run worktrees list under it.
+    AutomationWorktrees(automation_worktrees::Event),
     Storage(crate::storage::Event),
     Updates(crate::updates::Event),
     /// Something in the MCP servers section.
@@ -1062,12 +1064,12 @@ pub struct PermissionRowView {
 }
 
 /// What the notification setting does, shown under its switch.
-const NOTIFY_EXPLANATION: &str = "Tells you when a scheduled run fails, is interrupted, or hits a usage limit that was not resumed, and opens the run's chat when you click it. Every run adds the ones that complete; a schedule can also ask for its own successes in its editor. This is a setting of this device only.";
+const NOTIFY_EXPLANATION: &str = "Tells you when an automation run fails, is interrupted, or hits a usage limit that was not resumed, and opens the run's chat when you click it. Every run adds the ones that complete; an automation can also ask for its own successes in its editor. This is a setting of this device only.";
 
 /// Where a notification ends up when the app cannot post to the system.
 const NOTIFY_LOG_ONLY: &str = "This app cannot show system notifications yet: they are written to the log. The Mac app shows them.";
 
-/// The "Notify about scheduled runs" section (General page): this device's setting.
+/// The "Notify about automation runs" section (General page): this device's setting.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NotificationsView {
     pub enabled: bool,
@@ -1100,7 +1102,7 @@ pub struct RelayView {
     pub explanation: String,
 }
 
-/// The webhook relay section (Scheduled runs page): where webhook deliveries are held for this
+/// The webhook relay section (Automation runs page): where webhook deliveries are held for this
 /// Mac, and whether it is pulling from there (plan 01a2a1b8, W1 to W6).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WebhookRelayView {
@@ -1379,7 +1381,7 @@ pub struct SettingsView {
     pub wake: Option<WakeView>,
     /// otd's macOS permissions. `None` on a phone, which cannot ask for them.
     pub permissions: Option<PermissionsView>,
-    /// Notifying about scheduled runs on this device. `None` when the app has no notifications.
+    /// Notifying about automation runs on this device. `None` when the app has no notifications.
     pub notifications: Option<NotificationsView>,
     /// Where web links clicked in the app open on this device (Settings › Browser).
     pub open_links_in: OpenLinksIn,
@@ -1444,8 +1446,8 @@ pub struct SettingsView {
     /// theme rows sit on the same page, from the device's prefs:
     /// [`crate::AppearancePrefs::terminal_page`].
     pub terminal: TerminalSettingsView,
-    /// The worktrees scheduled runs left behind: size, run, dirty or unpushed, and removing them.
-    pub scheduled_worktrees: ScheduledWorktreesView,
+    /// The worktrees automation runs left behind: size, run, dirty or unpushed, and removing them.
+    pub automation_worktrees: AutomationWorktreesView,
     pub storage: crate::storage::StorageView,
     pub updates: crate::updates::UpdatesView,
     /// The MCP servers agent runs can use: what is on, where, and how to add and manage them.
@@ -1595,7 +1597,7 @@ pub struct SettingsScreen {
     catalog: crate::catalog::Catalog,
     import: SessionImport,
     terminal: TerminalSettings,
-    scheduled_worktrees: ScheduledWorktrees,
+    automation_worktrees: AutomationWorktrees,
     storage: crate::storage::Storage,
     updates: crate::updates::Updates,
     mcp: McpSettings,
@@ -1703,7 +1705,7 @@ impl SettingsScreen {
             catalog: crate::catalog::Catalog::default(),
             import: SessionImport::new(),
             terminal: TerminalSettings::new(),
-            scheduled_worktrees: ScheduledWorktrees::new(),
+            automation_worktrees: AutomationWorktrees::new(),
             storage: crate::storage::Storage::new(),
             updates: crate::updates::Updates::new(),
             mcp: McpSettings::new(),
@@ -2075,7 +2077,7 @@ impl SettingsScreen {
         self.agent_switches.set_online(online);
         self.import.set_online(online);
         self.terminal.set_online(online);
-        self.scheduled_worktrees.set_online(online);
+        self.automation_worktrees.set_online(online);
         self.storage.set_online(online);
         self.updates.set_online(online);
         self.textgen.set_online(online);
@@ -2824,7 +2826,9 @@ impl SettingsScreen {
                     return Vec::new();
                 }
                 self.webhook_relay_busy = true;
-                vec![Effect::DismissWebhookRelay { schedule_id: None }]
+                vec![Effect::DismissWebhookRelay {
+                    automation_id: None,
+                }]
             }
             Event::WebhookRelayChanged(state) => {
                 self.webhook_relay_busy = false;
@@ -3124,7 +3128,7 @@ impl SettingsScreen {
                 self.import.update(event, on_page)
             }
             Event::Terminal(event) => self.terminal.update(event),
-            Event::ScheduledWorktrees(event) => self.scheduled_worktrees.update(event),
+            Event::AutomationWorktrees(event) => self.automation_worktrees.update(event),
             Event::Storage(event) => self.storage.update(event),
             Event::Updates(event) => self.updates.update(event),
             Event::TextGen(event) => self.textgen.update(event),
@@ -3395,15 +3399,15 @@ impl SettingsScreen {
                 self.worktrees.update(worktree_settings::Event::Opened),
                 self.online,
             ),
-            SettingsPage::ScheduledRuns => {
+            SettingsPage::Automations => {
                 let mut effects = Vec::new();
                 if self.pairing_unavailable.is_none() {
                     effects.push(Effect::LoadWake);
                     effects.push(Effect::LoadWebhookRelay);
                 }
                 effects.extend(
-                    self.scheduled_worktrees
-                        .update(scheduled_worktrees::Event::Opened),
+                    self.automation_worktrees
+                        .update(automation_worktrees::Event::Opened),
                 );
                 effects
             }
@@ -3502,7 +3506,7 @@ impl SettingsScreen {
         let (status, tone) = match &self.webhook_relay {
             None => ("Checking…".to_owned(), Tone::Neutral),
             Some(_) if relay.idle => (
-                "Not in use: this Mac connects once there is a webhook schedule".to_owned(),
+                "Not in use: this Mac connects once there is a webhook automation".to_owned(),
                 Tone::Neutral,
             ),
             Some(_) if relay.connected => ("Connected".to_owned(), Tone::Success),
@@ -3548,7 +3552,7 @@ impl SettingsScreen {
             change_disabled_reason,
             busy: self.webhook_relay_busy,
             error: self.webhook_relay_error.clone(),
-            explanation: "A webhook schedule's URL points at a relay, which holds each delivery for up to 24 hours, sealed so only this Mac can read it. This Mac pulls them from there, so nothing listens on a public port and a delivery sent while this Mac is off still arrives. Leave the address empty to use OpenThrottle's relay, or run your own (docs/relay.md).".to_owned(),
+            explanation: "A webhook automation's URL points at a relay, which holds each delivery for up to 24 hours, sealed so only this Mac can read it. This Mac pulls them from there, so nothing listens on a public port and a delivery sent while this Mac is off still arrives. Leave the address empty to use OpenThrottle's relay, or run your own (docs/relay.md).".to_owned(),
         })
     }
 
@@ -3981,7 +3985,7 @@ impl SettingsScreen {
             },
             import: self.import.view(&self.capabilities),
             terminal: self.terminal.view(),
-            scheduled_worktrees: self.scheduled_worktrees.view(),
+            automation_worktrees: self.automation_worktrees.view(),
             storage: self.storage.view(!self.is_remote()),
             updates: self.updates.view(),
             mcp: self.mcp.view(),
@@ -4279,11 +4283,11 @@ mod tests {
             ]
         );
         assert_eq!(
-            open(&mut screen, SettingsPage::ScheduledRuns),
+            open(&mut screen, SettingsPage::Automations),
             [
                 Effect::LoadWake,
                 Effect::LoadWebhookRelay,
-                Effect::LoadScheduledWorktrees {
+                Effect::LoadAutomationWorktrees {
                     token: 1,
                     scope: None
                 }
@@ -4655,7 +4659,7 @@ mod tests {
                     "Repositories",
                     vec!["Worktrees", "Source control", "Issues", "Permissions"]
                 ),
-                ("Automation", vec!["Scheduled runs", "Threads"]),
+                ("Automation", vec!["Automations", "Threads"]),
                 ("Access", vec!["Paired devices", "Machines"]),
                 ("Data", vec!["Storage", "Updates"]),
             ]
@@ -4800,7 +4804,8 @@ mod tests {
             ("shell", SettingsPage::Terminal),
             ("dictation", SettingsPage::Dictation),
             ("browser", SettingsPage::Browser),
-            ("scheduled-worktrees", SettingsPage::ScheduledRuns),
+            ("scheduled-worktrees", SettingsPage::Automations),
+            ("scheduled-runs", SettingsPage::Automations),
             ("worktrees", SettingsPage::Worktrees),
             ("source-control", SettingsPage::SourceControl),
             ("issues", SettingsPage::Issues),

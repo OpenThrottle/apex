@@ -1,0 +1,110 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT q.run_id, q.name, q.title, q.choices, q.asked_at, q.deadline,\n                      s.id AS \"automation_id!\", s.name AS automation_name\n               FROM automation_run_questions q\n               JOIN automation_runs r ON r.id = q.run_id\n               JOIN automations s ON s.id = r.automation_id\n               WHERE q.answer IS NULL AND (q.deadline IS NULL OR q.deadline > ?1)\n                 AND r.status IN ('QUEUED', 'RUNNING', 'WAITING')\n                 AND (?2 IS NULL OR r.automation_id = ?2)\n               ORDER BY q.asked_at, q.run_id, q.name",
+  "describe": {
+    "columns": [
+      {
+        "name": "run_id",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "automation_run_questions",
+            "name": "run_id"
+          }
+        }
+      },
+      {
+        "name": "name",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "automation_run_questions",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "name": "title",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "automation_run_questions",
+            "name": "title"
+          }
+        }
+      },
+      {
+        "name": "choices",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "automation_run_questions",
+            "name": "choices"
+          }
+        }
+      },
+      {
+        "name": "asked_at",
+        "ordinal": 4,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "automation_run_questions",
+            "name": "asked_at"
+          }
+        }
+      },
+      {
+        "name": "deadline",
+        "ordinal": 5,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "automation_run_questions",
+            "name": "deadline"
+          }
+        }
+      },
+      {
+        "name": "automation_id!",
+        "ordinal": 6,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "automations",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "automation_name",
+        "ordinal": 7,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "automations",
+            "name": "name"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      false
+    ]
+  },
+  "hash": "fc15242bc336e19f9b5ee5acdf018d2af42d189c2a368df147c55411561ff531"
+}
