@@ -16,9 +16,9 @@ use anyhow::{Context, bail};
 use clap::Args as ClapArgs;
 use ot_client::OtApiClient;
 use ot_client::domain::{
-    CheckoutId, ContextKind, NewContextItem, NewContextSource, NewPlan, NewProject, NewRepository,
-    NewSchedule, NewTask, PlanId, ProjectId, RepositoryId, RunStatus, ScheduleId, ScheduleSpec,
-    SettingKey, SettingsScope, TaskId, WebhookCondition, WebhookConfig, WebhookOperator,
+    AutomationId, AutomationSpec, CheckoutId, ContextKind, NewAutomation, NewContextItem,
+    NewContextSource, NewPlan, NewProject, NewRepository, NewTask, PlanId, ProjectId, RepositoryId,
+    RunStatus, SettingKey, SettingsScope, TaskId, WebhookCondition, WebhookConfig, WebhookOperator,
     WebhookPreset, WebhookSource, Workspace,
 };
 use serde_json::json;
@@ -30,8 +30,8 @@ const PROJECT: &str = "01a2b000-0000-7000-8000-000000000001";
 const PLAN: &str = "01a2b000-0000-7000-8000-000000000002";
 const TASK: &str = "01a2b000-0000-7000-8000-000000000003";
 const REPOSITORY: &str = "01a2b000-0000-7000-8000-000000000004";
-/// The webhook schedule of `--webhook`; xtask writes its deliveries by this id.
-const WEBHOOK_SCHEDULE: &str = "01a2b000-0000-7000-8000-000000000006";
+/// The webhook automation of `--webhook`; xtask writes its deliveries by this id.
+const WEBHOOK_AUTOMATION: &str = "01a2b000-0000-7000-8000-000000000006";
 /// The fixture's remote: a host the forge table knows, never contacted (the forge is fake). A
 /// repository is one remote, so it pins the id.
 const REMOTE: &str = "https://github.com/ot-verify/fixture.git";
@@ -58,7 +58,7 @@ pub(crate) struct Args {
     /// (the `plans-queued` scenario).
     #[arg(long)]
     queued: bool,
-    /// Also make a webhook schedule and fire it once (the `webhook-deliveries` scenario); its
+    /// Also make a webhook automation and fire it once (the `webhook-deliveries` scenario); its
     /// rendered prompt is printed as `webhookPrompt`.
     #[arg(long)]
     webhook: bool,
@@ -68,13 +68,13 @@ pub(crate) struct Args {
 pub(crate) struct CommandArgs {
     #[command(flatten)]
     at: Where,
-    /// The schedule's name.
+    /// The automation's name.
     name: String,
     /// The shell line it runs, in the fixture repository's checkout.
     command: String,
 }
 
-/// `ot verify-command`: an approved schedule that runs a command, as the user makes one in the app.
+/// `ot verify-command`: an approved automation that runs a command, as the user makes one in the app.
 /// A paired client cannot make one, so the phone scenario needs it made here. It fires at 03:00;
 /// a scenario runs it by hand.
 pub(crate) fn command(args: &CommandArgs) -> anyhow::Result<()> {
@@ -108,11 +108,11 @@ pub(crate) fn command(args: &CommandArgs) -> anyhow::Result<()> {
             "timeoutMinutes": 15,
             "enabled": true,
         }))
-        .context("the schedule's draft")?;
+        .context("the automation's draft")?;
         client
-            .scheduling_create(new)
+            .automation_create(new)
             .await
-            .context("creating the schedule")?;
+            .context("creating the automation")?;
         Ok(())
     })
 }
@@ -309,7 +309,7 @@ pub(crate) fn run(args: &Args) -> anyhow::Result<()> {
     })
 }
 
-/// A GitHub webhook schedule with two filter conditions, fired once by hand so it has a run with
+/// A GitHub webhook automation with two filter conditions, fired once by hand so it has a run with
 /// a thread. The sandbox has no relay, so the deliveries themselves are written by xtask; the
 /// prompt returned is the one the daemon renders for the accepted one.
 async fn seed_webhook(
@@ -317,25 +317,25 @@ async fn seed_webhook(
     repository_id: RepositoryId,
     checkout_id: CheckoutId,
 ) -> anyhow::Result<String> {
-    let id: ScheduleId = WEBHOOK_SCHEDULE.parse()?;
+    let id: AutomationId = WEBHOOK_AUTOMATION.parse()?;
     let condition = |source, path: &str, value: &str| WebhookCondition {
         source,
         path: path.to_owned(),
         operator: WebhookOperator::Equals,
         value: Some(value.to_owned()),
     };
-    let schedule: NewSchedule = serde_json::from_value(json!({
+    let automation: NewAutomation = serde_json::from_value(json!({
         "id": id,
         "name": "Review new pull requests",
         "prompt": "Review pull request {{payload.number}} titled {{payload.pull_request.title}} and report.",
         "driver": "scripted",
         "workspace": Workspace::Checkout { repository_id, checkout_id },
-        "spec": ScheduleSpec::Webhook,
+        "spec": AutomationSpec::Webhook,
         "timezone": "Europe/London",
     }))?;
     client
-        .scheduling_create_webhook(
-            schedule,
+        .automation_create_webhook(
+            automation,
             WebhookConfig {
                 preset: WebhookPreset::Github,
                 conditions: vec![
@@ -346,7 +346,7 @@ async fn seed_webhook(
             },
         )
         .await
-        .context("creating the webhook schedule")?;
+        .context("creating the webhook automation")?;
     let payload = json!({
         "action": "opened",
         "number": 42,
@@ -354,11 +354,11 @@ async fn seed_webhook(
     })
     .to_string();
     client
-        .scheduling_fire_webhook(id, Some(payload.clone()))
+        .automation_fire_webhook(id, Some(payload.clone()))
         .await
-        .context("firing the webhook schedule")?;
+        .context("firing the webhook automation")?;
     let rendered = client
-        .scheduling_test_delivery(
+        .automation_test_delivery(
             id,
             vec![("X-GitHub-Event".to_owned(), "pull_request".to_owned())],
             payload,

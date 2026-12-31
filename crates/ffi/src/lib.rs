@@ -87,26 +87,44 @@ use ot_app_core::{
     AgentTestView, AllowedCommandNoteView, AlreadyClonedView, AlwaysInRepositoryView,
     AnnouncementLevel, AnswerRowView, AppAskView, AppDecidedView, AppSurfaceView, AppView,
     ArchivedBarView, AttachmentImage, AttachmentKind, AttachmentPreviewView, AttachmentState,
-    AvatarImage, AvatarRef, AvatarState, BannerAction, BreadcrumbView, BrowserAccessView,
-    BrowserChoiceRowView, BrowserChoiceView, BrowserConfirmView, BrowserCustomSearchView,
-    BrowserImportSiteView, BrowserImportSourceView, BrowserImportView, BrowserInput,
-    BrowserPageRow, BrowserPagesView, BrowserProfileChoiceView, BrowserProfilePickerView,
-    BrowserProfileRowView, BrowserProfilesView, BrowserSettingsView, BrowserSitesView,
-    BrowserToggleView, BulkAction, CardDiffLine, ChainCardState, ChainCardView, ChainInput,
-    ChainPanelView, ChainPhase, ChainRowView, ChainSegmentView, ChainSettingsView,
-    ChatBulkConfirmView, ChatBulkView, ChatDropTarget, ChatGrouping, ChatGroupingOptionView,
-    ChatInlineAction, ChatInlineActionView, ChatListView, ChatPhase, ChatRowState, ChatRowView,
-    ChatSectionKind, ChatSectionView, ChatSortOptionView, ChatTab, ChatView, CheckoutRowView,
-    ChildAgentRowView, ChoiceView, CloneProgressView, CloneView, CloseOutView, CommanderGroupView,
-    CommanderHintView, CommanderOpenTabView, CommanderRowKind, CommanderRowView, CommanderView,
-    ComposerAttachmentView, ComposerView, ConnectionAction, ConnectionBanner, ConnectionStatus,
-    ConnectionTestView, ConnectionView, ContextChipKind, ContextChipView, ContextView, CostView,
-    Credentials, CrumbView, DaemonLifecycle, DeviceRowView, DevicesToggleView,
-    DictationModelStatus, DictationModelView, DictationPhase, DictationSettingsView, DictationView,
-    DrawerView, DriverChoiceView, EffortSliderView, EffortStopView, EnvironmentChoiceView,
-    EnvironmentRow, EnvironmentSwitcherView, EnvironmentView, ExtraPathView, FileInput,
-    FileMentionKind, FileMentionView, FilterChipView, FolderBrowserView, FolderEntryView,
-    ForgeTabView, ForwardRowView, ForwardsView, GroupActionsView, GroupBulkAction, GroupTargetKind,
+    AutomationAccessChoiceView, AutomationActionChoiceView, AutomationActionKind,
+    AutomationAdditionalRepositoryView, AutomationChoiceView, AutomationCommandInput,
+    AutomationCommandView, AutomationDeleteConfirmView, AutomationDeliveriesTabView,
+    AutomationDeliveryDetailView, AutomationDeliveryHeaderView, AutomationDeliveryRowView,
+    AutomationDestinationChoiceView, AutomationDetailInput, AutomationDetailTab,
+    AutomationDetailView, AutomationDetailWorktreeRowView, AutomationEditorView, AutomationExample,
+    AutomationExampleView, AutomationGrantedView, AutomationGroupView, AutomationHistoryCellView,
+    AutomationInspectorSectionView, AutomationInterruptedChoiceView, AutomationMentionedFileView,
+    AutomationNoteView, AutomationOverlapChoiceView, AutomationOverlapKind, AutomationPromptView,
+    AutomationRowView, AutomationRunRowView, AutomationRunsEmptyView, AutomationRunsWarningView,
+    AutomationScopeView, AutomationTimeoutUnit, AutomationTimeoutUnitChoiceView,
+    AutomationTriggerKind, AutomationTriggerKindChoiceView, AutomationWhenBusyChoiceView,
+    AutomationWorkspaceChoiceView, AutomationWorktreeConfirmView, AutomationWorktreeGroupView,
+    AutomationWorktreeInput, AutomationWorktreeRowView, AutomationWorktreesTabView,
+    AutomationWorktreesView, AutomationsEmptyKind, AutomationsEmptyView,
+    AutomationsFilterChoiceView, AutomationsFilterKind, AutomationsFilterView, AutomationsGroup,
+    AutomationsGroupBy, AutomationsGroupChoiceView, AutomationsInput, AutomationsSort,
+    AutomationsSortChoiceView, AutomationsTab, AutomationsView, AvatarImage, AvatarRef,
+    AvatarState, BannerAction, BreadcrumbView, BrowserAccessView, BrowserChoiceRowView,
+    BrowserChoiceView, BrowserConfirmView, BrowserCustomSearchView, BrowserImportSiteView,
+    BrowserImportSourceView, BrowserImportView, BrowserInput, BrowserPageRow, BrowserPagesView,
+    BrowserProfileChoiceView, BrowserProfilePickerView, BrowserProfileRowView, BrowserProfilesView,
+    BrowserSettingsView, BrowserSitesView, BrowserToggleView, BulkAction, CardDiffLine,
+    ChainCardState, ChainCardView, ChainInput, ChainPanelView, ChainPhase, ChainRowView,
+    ChainSegmentView, ChainSettingsView, ChatBulkConfirmView, ChatBulkView, ChatDropTarget,
+    ChatGrouping, ChatGroupingOptionView, ChatInlineAction, ChatInlineActionView, ChatListView,
+    ChatPhase, ChatRowState, ChatRowView, ChatSectionKind, ChatSectionView, ChatSortOptionView,
+    ChatTab, ChatView, CheckoutRowView, ChildAgentRowView, ChoiceView, CloneProgressView,
+    CloneView, CloseOutView, CommanderGroupView, CommanderHintView, CommanderOpenTabView,
+    CommanderRowKind, CommanderRowView, CommanderView, ComposerAttachmentView, ComposerView,
+    ConnectionAction, ConnectionBanner, ConnectionStatus, ConnectionTestView, ConnectionView,
+    ContextChipKind, ContextChipView, ContextView, CostView, Credentials, CrumbView,
+    DaemonLifecycle, DeviceRowView, DevicesToggleView, DictationModelStatus, DictationModelView,
+    DictationPhase, DictationSettingsView, DictationView, DrawerView, DriverChoiceView,
+    EffortSliderView, EffortStopView, EnvironmentChoiceView, EnvironmentRow,
+    EnvironmentSwitcherView, EnvironmentView, ExtraPathView, FileInput, FileMentionKind,
+    FileMentionView, FilterChipView, FolderBrowserView, FolderEntryView, ForgeTabView,
+    ForwardRowView, ForwardsView, GroupActionsView, GroupBulkAction, GroupTargetKind,
     GroupTargetView, HiddenView, HighlightRange, HostChoiceView, HostPickerView, HostWeightRowView,
     InFlightView, InitialiseView, Intent, IntervalUnitChoiceView, IssuedTokenView, LastRunView,
     LinkPullTone, LinkPullView, LinkStatus, LivePlanView, LiveThreadView, LocalChoiceView,
@@ -117,8 +135,8 @@ use ot_app_core::{
     LoopsScopeGroupView, LoopsView, MachineOfferView, MachineRowView, MachinesView,
     McpAddByUrlView, MentionKey, MentionSection, MisfireChoiceView, ModelChipView,
     ModelDownloadState, ModelDownloadView, ModelGroupView, ModelPickerAgentView, ModelPickerView,
-    ModelRowView, NativeSubagentBarView, NeedsYouOptionView, NeedsYouPermissionView,
-    NeedsYouQuestionView, NeedsYouReplyView, NeedsYouRequestView, NeedsYouScheduleView,
+    ModelRowView, NativeSubagentBarView, NeedsYouAutomationView, NeedsYouOptionView,
+    NeedsYouPermissionView, NeedsYouQuestionView, NeedsYouReplyView, NeedsYouRequestView,
     NeedsYouView, NewGroupView, NewProjectView, NewThreadIssueView, NewThreadIssuesView,
     NewThreadView, OpenLinkView, OwnerChoiceView, PageChipInput, PageContext, PageRect, PairView,
     PairingView, PanelNoticeView, PendingLinkView, PermissionCardView, PermissionOutcome,
@@ -150,39 +168,22 @@ use ot_app_core::{
     RepositorySkillsInput, RepositorySkillsView, RepositoryTab, RepositoryTabView,
     RetentionConfirmView, RetentionKind, RetentionRowView, RouteToolbarView, RowAction,
     RowActionView, RowDetail, RowDetailOptionView, RowDetailsView, RuleScopeView, RunBannerView,
-    RunConfigView, RunRowView, RunView, ScheduleAccessChoiceView, ScheduleActionChoiceView,
-    ScheduleActionKind, ScheduleAdditionalRepositoryView, ScheduleChoiceView, ScheduleCommandInput,
-    ScheduleCommandView, ScheduleDeleteConfirmView, ScheduleDeliveriesTabView,
-    ScheduleDeliveryDetailView, ScheduleDeliveryHeaderView, ScheduleDeliveryRowView,
-    ScheduleDestinationChoiceView, ScheduleDetailInput, ScheduleDetailTab, ScheduleDetailView,
-    ScheduleEditorView, ScheduleExample, ScheduleExampleView, ScheduleGrantedView,
-    ScheduleGroupView, ScheduleHistoryCellView, ScheduleInspectorSectionView,
-    ScheduleInterruptedChoiceView, ScheduleKind, ScheduleKindChoiceView, ScheduleMentionedFileView,
-    ScheduleNoteView, ScheduleOverlapChoiceView, ScheduleOverlapKind, SchedulePromptView,
-    ScheduleRowView, ScheduleRunRowView, ScheduleRunsEmptyView, ScheduleRunsWarningView,
-    ScheduleScopeView, ScheduleTimeoutUnit, ScheduleTimeoutUnitChoiceView,
-    ScheduleWhenBusyChoiceView, ScheduleWorkspaceChoiceView, ScheduleWorktreeConfirmView,
-    ScheduleWorktreeRowView, ScheduleWorktreesTabView, ScheduledEmptyKind, ScheduledEmptyView,
-    ScheduledFilterChoiceView, ScheduledFilterKind, ScheduledFilterView, ScheduledGroup,
-    ScheduledGroupBy, ScheduledGroupChoiceView, ScheduledInput, ScheduledSort,
-    ScheduledSortChoiceView, ScheduledTab, ScheduledView, ScheduledWorktreeGroupView,
-    ScheduledWorktreeInput, ScheduledWorktreeRowView, ScheduledWorktreesView, ScopedChatsView,
-    ScreenProblem, ScreenView, SearchGroupView, SearchHitView, SearchView, SegmentView,
-    SessionActionView, SessionCommand, SessionDividerKind, SessionDividerView, SessionView,
-    SettingsGroup, SettingsGroupEntry, SettingsPage, SettingsPageEntry, SettingsReveal,
-    SettingsView, SetupCell, SetupCellView, SharedActionDialogView, SharedActionRowView,
-    SideChatOfView, SkillActivityView, SkillAgentBadgeView, SkillAgentCountView,
-    SkillAgentUsageView, SkillAttentionView, SkillCallRowView, SkillCallsTabView, SkillCallsView,
-    SkillChartView, SkillChip, SkillChipChoiceView, SkillChipView, SkillChoiceBlockView,
-    SkillCompareView, SkillComparedFileView, SkillContentKind, SkillContentView,
-    SkillCopyDifferenceView, SkillCountView, SkillDayBarView, SkillDaySegmentView, SkillFieldView,
-    SkillFileRowView, SkillFileView, SkillFlagView, SkillGroupKind, SkillGroupView,
-    SkillInsertView, SkillLegendView, SkillLibraryGroupBy, SkillLibraryGroupChoiceView,
-    SkillLibraryGroupView, SkillLibraryInput, SkillLibraryInspectorView, SkillLibraryRowView,
-    SkillLibrarySort, SkillLibrarySortChoiceView, SkillLibraryTab, SkillLibraryTabView,
-    SkillLibraryView, SkillLocationView, SkillModeChoiceView, SkillOutcomeRowView,
-    SkillPageInspectorView, SkillPageMetaView, SkillPageTab, SkillPageTabView, SkillPageView,
-    SkillRange, SkillRangeChoiceView, SkillReaderView, SkillRepositoriesView,
+    RunConfigView, RunRowView, RunView, ScopedChatsView, ScreenProblem, ScreenView,
+    SearchGroupView, SearchHitView, SearchView, SegmentView, SessionActionView, SessionCommand,
+    SessionDividerKind, SessionDividerView, SessionView, SettingsGroup, SettingsGroupEntry,
+    SettingsPage, SettingsPageEntry, SettingsReveal, SettingsView, SetupCell, SetupCellView,
+    SharedActionDialogView, SharedActionRowView, SideChatOfView, SkillActivityView,
+    SkillAgentBadgeView, SkillAgentCountView, SkillAgentUsageView, SkillAttentionView,
+    SkillCallRowView, SkillCallsTabView, SkillCallsView, SkillChartView, SkillChip,
+    SkillChipChoiceView, SkillChipView, SkillChoiceBlockView, SkillCompareView,
+    SkillComparedFileView, SkillContentKind, SkillContentView, SkillCopyDifferenceView,
+    SkillCountView, SkillDayBarView, SkillDaySegmentView, SkillFieldView, SkillFileRowView,
+    SkillFileView, SkillFlagView, SkillGroupKind, SkillGroupView, SkillInsertView, SkillLegendView,
+    SkillLibraryGroupBy, SkillLibraryGroupChoiceView, SkillLibraryGroupView, SkillLibraryInput,
+    SkillLibraryInspectorView, SkillLibraryRowView, SkillLibrarySort, SkillLibrarySortChoiceView,
+    SkillLibraryTab, SkillLibraryTabView, SkillLibraryView, SkillLocationView, SkillModeChoiceView,
+    SkillOutcomeRowView, SkillPageInspectorView, SkillPageMetaView, SkillPageTab, SkillPageTabView,
+    SkillPageView, SkillRange, SkillRangeChoiceView, SkillReaderView, SkillRepositoriesView,
     SkillRepositoryRowView, SkillRowView, SkillSourceLineView, SkillSourceView, SkillTileView,
     SkillsCardView, SkillsSummaryView, SlashCommandView, SortOptionView, SourceKind, SshCheckView,
     SshStepView, StackAction, StackActionView, StackAddSlotView, StackCountsView, StackFilterState,
@@ -682,7 +683,7 @@ pub enum OpenTabKind {
     Thread,
     Plan,
     Loop,
-    Schedule,
+    Automation,
     Browser,
     Section { section: Tab },
 }
@@ -782,7 +783,7 @@ pub enum Tab {
     Plans,
     Loops,
     Chats,
-    Scheduled,
+    Automations,
     Projects,
     Repositories,
     Skills,
@@ -808,7 +809,7 @@ pub enum PermissionChoice {
     Allow,
     AlwaysAllow,
     Deny,
-    AllowOnSchedule,
+    AllowOnAutomation,
     AlwaysAllowInRepository,
 }
 
@@ -1809,8 +1810,8 @@ pub struct WorktreeCommandRowView {
 
 #[uniffi::remote(Enum)]
 pub enum Intent {
-    Scheduled {
-        input: ScheduledInput,
+    Automations {
+        input: AutomationsInput,
     },
     Projects {
         input: ProjectsInput,
@@ -2289,7 +2290,7 @@ pub enum Intent {
     CancelMachineLink {
         id: String,
     },
-    SetWakeForSchedules {
+    SetWakeForAutomations {
         enabled: bool,
     },
     AskForScreenRecording,
@@ -2349,8 +2350,8 @@ pub enum Intent {
         key: String,
     },
     CopyUpdateCommand,
-    ScheduledWorktrees {
-        input: ScheduledWorktreeInput,
+    AutomationWorktrees {
+        input: AutomationWorktreeInput,
     },
     TerminalSettings {
         input: TerminalSettingsInput,
@@ -2602,7 +2603,7 @@ pub enum Intent {
     NeedsYouAlwaysAllow {
         request_id: String,
     },
-    NeedsYouAllowOnSchedule {
+    NeedsYouAllowOnAutomation {
         request_id: String,
     },
     NeedsYouAlwaysAllowInRepository {
@@ -3034,11 +3035,11 @@ pub enum Intent {
     LinkNotOpened {
         reason: String,
     },
-    OpenSchedule {
-        schedule_id: String,
+    OpenAutomation {
+        automation_id: String,
     },
-    OpenScheduleRun {
-        schedule_id: String,
+    OpenAutomationRun {
+        automation_id: String,
         run_id: String,
     },
     CommandRun {
@@ -3050,133 +3051,133 @@ pub enum Intent {
         choice: String,
         note: Option<String>,
     },
-    OpenScheduleEditor {
-        schedule_id: Option<String>,
+    OpenAutomationEditor {
+        automation_id: Option<String>,
     },
-    OpenScheduleExample {
-        example: ScheduleExample,
+    OpenAutomationExample {
+        example: AutomationExample,
     },
-    SetScheduleEnabled {
-        schedule_id: String,
+    SetAutomationEnabled {
+        automation_id: String,
         enabled: bool,
     },
-    ApproveSchedule,
-    RunScheduleNow,
-    DuplicateSchedule,
-    DeleteSchedule,
-    ConfirmDeleteSchedule,
-    CancelDeleteSchedule,
-    LoadMoreScheduleRuns,
-    ScheduleDetail {
-        input: ScheduleDetailInput,
+    ApproveAutomation,
+    RunAutomationNow,
+    DuplicateAutomation,
+    DeleteAutomation,
+    ConfirmDeleteAutomation,
+    CancelDeleteAutomation,
+    LoadMoreAutomationRuns,
+    AutomationDetail {
+        input: AutomationDetailInput,
     },
     SetDeviceTimezone {
         timezone: String,
     },
-    SetScheduleName {
+    SetAutomationName {
         name: String,
     },
-    SetSchedulePrompt {
+    SetAutomationPrompt {
         prompt: String,
     },
-    SetScheduleDestination {
+    SetAutomationDestination {
         destination: Destination,
     },
-    SetScheduleWhenBusy {
+    SetAutomationWhenBusy {
         when_busy: WhenBusy,
     },
-    SetScheduleProject {
+    SetAutomationProject {
         project_id: Option<String>,
     },
-    SetScheduleRepository {
+    SetAutomationRepository {
         repository_id: String,
     },
-    ToggleScheduleAdditionalRepository {
+    ToggleAutomationAdditionalRepository {
         repository_id: String,
     },
-    SetScheduleWorkspace {
+    SetAutomationWorkspace {
         checkout_id: Option<String>,
     },
-    SetScheduleBaseBranch {
+    SetAutomationBaseBranch {
         branch: String,
     },
-    SetScheduleDriver {
+    SetAutomationDriver {
         driver: String,
     },
-    SetScheduleModel {
+    SetAutomationModel {
         model: String,
     },
-    SetScheduleEffort {
+    SetAutomationEffort {
         effort: String,
     },
-    SetScheduleAccess {
+    SetAutomationAccess {
         access: ChatAccess,
     },
-    SetScheduleKind {
-        kind: ScheduleKind,
+    SetAutomationTriggerKind {
+        kind: AutomationTriggerKind,
     },
-    ScheduleWebhook {
+    AutomationWebhook {
         input: WebhookInput,
     },
-    ScheduleCommand {
-        input: ScheduleCommandInput,
+    AutomationCommand {
+        input: AutomationCommandInput,
     },
     SetWebhookRelayUrl {
         url: String,
     },
     DismissWebhookGap,
-    SetScheduleTime {
+    SetAutomationTime {
         time: String,
     },
-    ToggleScheduleWeekday {
+    ToggleAutomationWeekday {
         weekday: Weekday,
     },
-    SetScheduleOnceDate {
+    SetAutomationOnceDate {
         date: String,
     },
-    SetScheduleOnceTime {
+    SetAutomationOnceTime {
         time: String,
     },
-    SetScheduleInterval {
+    SetAutomationInterval {
         every: String,
     },
-    SetScheduleIntervalUnit {
+    SetAutomationIntervalUnit {
         unit: IntervalUnit,
     },
-    SetScheduleCron {
+    SetAutomationCron {
         expression: String,
     },
-    SetScheduleTimezone {
+    SetAutomationTimezone {
         timezone: String,
     },
-    SetScheduleMisfire {
+    SetAutomationMisfire {
         policy: MisfirePolicy,
     },
-    SetScheduleTimeout {
+    SetAutomationTimeout {
         minutes: String,
     },
-    SetScheduleNotifyOnSuccess {
+    SetAutomationNotifyOnSuccess {
         enabled: bool,
     },
-    SetScheduleCompactBetweenRuns {
+    SetAutomationCompactBetweenRuns {
         enabled: bool,
     },
-    SetScheduleAllowedCommands {
+    SetAutomationAllowedCommands {
         text: String,
     },
-    SetScheduleKeepWorktrees {
+    SetAutomationKeepWorktrees {
         text: String,
     },
-    SetScheduleKeepDays {
+    SetAutomationKeepDays {
         text: String,
     },
-    SetScheduleDraftEnabled {
+    SetAutomationDraftEnabled {
         enabled: bool,
     },
-    SaveSchedule,
+    SaveAutomation,
 }
 
-/// When a scheduled run fires with nobody watching (plan 9be2c046): see `Weekday`, `IntervalUnit`,
+/// When an automation run fires with nobody watching (plan 9be2c046): see `Weekday`, `IntervalUnit`,
 /// `Destination` and `MisfirePolicy` below.
 #[uniffi::remote(Enum)]
 pub enum Weekday {
@@ -3215,30 +3216,30 @@ pub enum IfInterrupted {
 }
 
 #[uniffi::remote(Enum)]
-pub enum ScheduleActionKind {
+pub enum AutomationActionKind {
     Prompt,
     Command,
 }
 
 #[uniffi::remote(Enum)]
-pub enum ScheduleOverlapKind {
+pub enum AutomationOverlapKind {
     Skip,
     Queue,
     Parallel,
 }
 
 #[uniffi::remote(Enum)]
-pub enum ScheduleTimeoutUnit {
+pub enum AutomationTimeoutUnit {
     Minutes,
     Hours,
 }
 
 #[uniffi::remote(Enum)]
-pub enum ScheduleCommandInput {
-    ActionSelected(ScheduleActionKind),
+pub enum AutomationCommandInput {
+    ActionSelected(AutomationActionKind),
     CommandChanged(String),
-    TimeoutUnitSelected(ScheduleTimeoutUnit),
-    OverlapSelected(ScheduleOverlapKind),
+    TimeoutUnitSelected(AutomationTimeoutUnit),
+    OverlapSelected(AutomationOverlapKind),
     OverlapLimitChanged(String),
     IfInterruptedSelected(IfInterrupted),
     AgentAccessSelected(ChatAccess),
@@ -3251,14 +3252,14 @@ pub enum MisfirePolicy {
 }
 
 #[uniffi::remote(Enum)]
-pub enum ScheduleExample {
+pub enum AutomationExample {
     MorningBriefing,
     DependencyCheck,
     NightlyTests,
 }
 
 #[uniffi::remote(Enum)]
-pub enum ScheduleKind {
+pub enum AutomationTriggerKind {
     AtTime,
     Once,
     Interval,
@@ -3275,10 +3276,10 @@ pub struct LastRunView {
 }
 
 #[uniffi::remote(Record)]
-pub struct ScheduleRowView {
+pub struct AutomationRowView {
     pub id: String,
     pub name: String,
-    pub schedule_label: String,
+    pub trigger_label: String,
     pub next_run_label: String,
     pub next_run_ms: Option<i64>,
     pub last_run: Option<LastRunView>,
@@ -3290,13 +3291,13 @@ pub struct ScheduleRowView {
     pub approval_pending: bool,
     pub toggle_locked: bool,
     pub made_by_agent: bool,
-    pub group: ScheduledGroup,
+    pub group: AutomationsGroup,
     pub dot_tone: Tone,
     pub meta_label: String,
     pub repository_label: String,
     pub agent_label: String,
-    pub last_run_note: ScheduleNoteView,
-    pub history: Vec<ScheduleHistoryCellView>,
+    pub last_run_note: AutomationNoteView,
+    pub history: Vec<AutomationHistoryCellView>,
     pub menu: Vec<ToolbarActionView>,
     pub toggle_key: Option<Intent>,
     pub run_now_key: Option<Intent>,
@@ -3304,7 +3305,7 @@ pub struct ScheduleRowView {
 }
 
 #[uniffi::remote(Enum)]
-pub enum ScheduledTab {
+pub enum AutomationsTab {
     All,
     NeedsYou,
     Enabled,
@@ -3312,7 +3313,7 @@ pub enum ScheduledTab {
 }
 
 #[uniffi::remote(Enum)]
-pub enum ScheduledGroup {
+pub enum AutomationsGroup {
     NeedsYou,
     Running,
     UpNext,
@@ -3320,105 +3321,105 @@ pub enum ScheduledGroup {
 }
 
 #[uniffi::remote(Enum)]
-pub enum ScheduledGroupBy {
+pub enum AutomationsGroupBy {
     Status,
     None,
 }
 
 #[uniffi::remote(Enum)]
-pub enum ScheduledSort {
+pub enum AutomationsSort {
     NextRun,
     Name,
     LastRun,
 }
 
 #[uniffi::remote(Enum)]
-pub enum ScheduledInput {
-    SetTab { tab: ScheduledTab },
+pub enum AutomationsInput {
+    SetTab { tab: AutomationsTab },
     SetFilter { text: String },
-    SetGroupBy { group_by: ScheduledGroupBy },
-    SetSort { sort: ScheduledSort },
+    SetGroupBy { group_by: AutomationsGroupBy },
+    SetSort { sort: AutomationsSort },
     SetRepository { repository_id: Option<String> },
     SetAgent { driver: Option<String> },
     SetMadeByAgent { on: bool },
     ClearFilters,
-    RunNow { schedule_id: String },
-    Duplicate { schedule_id: String },
-    Delete { schedule_id: String },
+    RunNow { automation_id: String },
+    Duplicate { automation_id: String },
+    Delete { automation_id: String },
     ConfirmDelete,
     CancelDelete,
 }
 
 #[uniffi::remote(Record)]
-pub struct ScheduleNoteView {
+pub struct AutomationNoteView {
     pub text: String,
     pub tone: Tone,
 }
 
 #[uniffi::remote(Record)]
-pub struct ScheduleHistoryCellView {
+pub struct AutomationHistoryCellView {
     pub label: String,
     pub tone: Option<Tone>,
 }
 
 #[uniffi::remote(Record)]
-pub struct ScheduleGroupView {
-    pub group: Option<ScheduledGroup>,
+pub struct AutomationGroupView {
+    pub group: Option<AutomationsGroup>,
     pub label: String,
     pub show_header: bool,
     pub tone: Tone,
     pub count: u32,
-    pub rows: Vec<ScheduleRowView>,
+    pub rows: Vec<AutomationRowView>,
 }
 
 #[uniffi::remote(Record)]
-pub struct ScheduledGroupChoiceView {
-    pub group_by: ScheduledGroupBy,
+pub struct AutomationsGroupChoiceView {
+    pub group_by: AutomationsGroupBy,
     pub label: String,
     pub selected: bool,
 }
 
 #[uniffi::remote(Record)]
-pub struct ScheduledSortChoiceView {
-    pub sort: ScheduledSort,
+pub struct AutomationsSortChoiceView {
+    pub sort: AutomationsSort,
     pub label: String,
     pub selected: bool,
 }
 
 #[uniffi::remote(Enum)]
-pub enum ScheduledFilterKind {
+pub enum AutomationsFilterKind {
     Repository,
     Agent,
     MadeByAgent,
 }
 
 #[uniffi::remote(Record)]
-pub struct ScheduledFilterChoiceView {
+pub struct AutomationsFilterChoiceView {
     pub label: String,
     pub selected: bool,
-    pub input: ScheduledInput,
+    pub input: AutomationsInput,
 }
 
 #[uniffi::remote(Record)]
-pub struct ScheduledFilterView {
-    pub kind: ScheduledFilterKind,
+pub struct AutomationsFilterView {
+    pub kind: AutomationsFilterKind,
     pub label: String,
     pub value: Option<String>,
     pub active: bool,
-    pub toggle: Option<ScheduledInput>,
-    pub choices: Vec<ScheduledFilterChoiceView>,
+    pub toggle: Option<AutomationsInput>,
+    pub choices: Vec<AutomationsFilterChoiceView>,
 }
 
 #[uniffi::remote(Record)]
-pub struct ScheduleDeleteConfirmView {
-    pub schedule_id: String,
+pub struct AutomationDeleteConfirmView {
+    pub automation_id: String,
     pub title: String,
     pub message: String,
     pub confirm_label: String,
 }
 
 #[uniffi::remote(Enum)]
-pub enum ScheduledEmptyKind {
+pub enum AutomationsEmptyKind {
     FirstRun,
     NoMatch,
     EmptyTab,
@@ -3427,7 +3428,7 @@ pub enum ScheduledEmptyKind {
 }
 
 #[uniffi::remote(Record)]
-pub struct ScheduleExampleView {
+pub struct AutomationExampleView {
     pub title: String,
     pub timing_label: String,
     pub summary: String,
@@ -3435,31 +3436,31 @@ pub struct ScheduleExampleView {
 }
 
 #[uniffi::remote(Record)]
-pub struct ScheduledEmptyView {
-    pub kind: ScheduledEmptyKind,
+pub struct AutomationsEmptyView {
+    pub kind: AutomationsEmptyKind,
     pub title: String,
     pub message: String,
     pub actions: Vec<ToolbarActionView>,
     pub examples_title: String,
-    pub examples: Vec<ScheduleExampleView>,
+    pub examples: Vec<AutomationExampleView>,
 }
 
 #[uniffi::remote(Record)]
-pub struct ScheduledView {
-    pub rows: Vec<ScheduleRowView>,
-    pub groups: Vec<ScheduleGroupView>,
+pub struct AutomationsView {
+    pub rows: Vec<AutomationRowView>,
+    pub groups: Vec<AutomationGroupView>,
     pub toolbar: RouteToolbarView,
     pub tabs: Vec<UnderlineTabView>,
-    pub tab: ScheduledTab,
+    pub tab: AutomationsTab,
     pub filter: String,
     pub filter_placeholder: String,
-    pub group_by: ScheduledGroupBy,
-    pub sort: ScheduledSort,
-    pub group_choices: Vec<ScheduledGroupChoiceView>,
-    pub sort_choices: Vec<ScheduledSortChoiceView>,
-    pub filters: Vec<ScheduledFilterView>,
+    pub group_by: AutomationsGroupBy,
+    pub sort: AutomationsSort,
+    pub group_choices: Vec<AutomationsGroupChoiceView>,
+    pub sort_choices: Vec<AutomationsSortChoiceView>,
+    pub filters: Vec<AutomationsFilterView>,
     pub can_clear_filters: bool,
-    pub delete_confirm: Option<ScheduleDeleteConfirmView>,
+    pub delete_confirm: Option<AutomationDeleteConfirmView>,
     pub key_hints: Vec<ProjectKeyHintView>,
     pub footer_note: String,
     pub footer_link: ToolbarActionView,
@@ -3468,14 +3469,14 @@ pub struct ScheduledView {
     pub can_create: bool,
     pub create_disabled_reason: Option<String>,
     pub empty_message: Option<String>,
-    pub empty: Option<ScheduledEmptyView>,
+    pub empty: Option<AutomationsEmptyView>,
     pub stale: bool,
     pub banner: Option<String>,
     pub banner_tone: Tone,
 }
 
 #[uniffi::remote(Enum)]
-pub enum ScheduleDetailTab {
+pub enum AutomationDetailTab {
     Runs,
     Prompt,
     Worktrees,
@@ -3483,16 +3484,16 @@ pub enum ScheduleDetailTab {
 }
 
 #[uniffi::remote(Enum)]
-pub enum ScheduleDetailInput {
-    SetTab { tab: ScheduleDetailTab },
-    Worktrees { input: ScheduledWorktreeInput },
+pub enum AutomationDetailInput {
+    SetTab { tab: AutomationDetailTab },
+    Worktrees { input: AutomationWorktreeInput },
     OpenWorktreeTerminal { checkout_id: String },
     RevealWorktree { checkout_id: String },
     SelectDelivery { id: String },
 }
 
 #[uniffi::remote(Record)]
-pub struct ScheduleWorktreesTabView {
+pub struct AutomationWorktreesTabView {
     pub keep_rule: String,
     pub summary: Option<String>,
     pub remove_all: ToolbarActionView,
@@ -3500,13 +3501,13 @@ pub struct ScheduleWorktreesTabView {
     pub loading: bool,
     pub notice: Option<String>,
     pub error: Option<String>,
-    pub rows: Vec<ScheduleWorktreeRowView>,
-    pub confirm: Option<ScheduleWorktreeConfirmView>,
+    pub rows: Vec<AutomationDetailWorktreeRowView>,
+    pub confirm: Option<AutomationWorktreeConfirmView>,
 }
 
 #[uniffi::remote(Record)]
-pub struct ScheduleWorktreeRowView {
-    pub worktree: ScheduledWorktreeRowView,
+pub struct AutomationDetailWorktreeRowView {
+    pub worktree: AutomationWorktreeRowView,
     pub run_when_label: String,
     pub flagged: bool,
     pub removal_label: String,
@@ -3515,7 +3516,7 @@ pub struct ScheduleWorktreeRowView {
 }
 
 #[uniffi::remote(Record)]
-pub struct ScheduleWorktreeConfirmView {
+pub struct AutomationWorktreeConfirmView {
     pub checkout_id: String,
     pub title: String,
     pub message: String,
@@ -3524,7 +3525,7 @@ pub struct ScheduleWorktreeConfirmView {
 }
 
 #[uniffi::remote(Record)]
-pub struct ScheduleRunsWarningView {
+pub struct AutomationRunsWarningView {
     pub title: String,
     pub message: String,
     pub tone: Tone,
@@ -3535,14 +3536,14 @@ pub struct ScheduleRunsWarningView {
 }
 
 #[uniffi::remote(Record)]
-pub struct ScheduleRunsEmptyView {
+pub struct AutomationRunsEmptyView {
     pub title: String,
     pub message: String,
     pub action: Option<ToolbarActionView>,
 }
 
 #[uniffi::remote(Record)]
-pub struct SchedulePromptView {
+pub struct AutomationPromptView {
     pub title: String,
     pub command: Option<String>,
     pub segments: Vec<PromptSegment>,
@@ -3550,23 +3551,23 @@ pub struct SchedulePromptView {
     pub copy: ToolbarActionView,
     pub edit: ToolbarActionView,
     pub files_title: String,
-    pub files: Vec<ScheduleMentionedFileView>,
+    pub files: Vec<AutomationMentionedFileView>,
 }
 
 #[uniffi::remote(Record)]
-pub struct ScheduleMentionedFileView {
+pub struct AutomationMentionedFileView {
     pub path: String,
     pub icon: FileIconKind,
 }
 
 #[uniffi::remote(Record)]
-pub struct ScheduleInspectorSectionView {
+pub struct AutomationInspectorSectionView {
     pub title: String,
     pub rows: Vec<PropertyRowView>,
 }
 
 #[uniffi::remote(Record)]
-pub struct ScheduleRunRowView {
+pub struct AutomationRunRowView {
     pub id: String,
     pub status_label: String,
     pub tone: Tone,
@@ -3644,9 +3645,9 @@ pub struct CommandRunNoticeView {
 
 #[uniffi::remote(Record)]
 pub struct CommandRunView {
-    pub schedule_id: String,
+    pub automation_id: String,
     pub run_id: String,
-    pub schedule_name: String,
+    pub automation_name: String,
     pub toolbar: RouteToolbarView,
     pub status_label: String,
     pub tone: Tone,
@@ -3676,21 +3677,21 @@ pub struct CommandRunView {
 }
 
 #[uniffi::remote(Record)]
-pub struct ScheduleDetailView {
-    pub schedule_id: String,
+pub struct AutomationDetailView {
+    pub automation_id: String,
     pub run: Option<CommandRunView>,
     pub toolbar: RouteToolbarView,
     pub name: String,
-    pub next_run_pill: ScheduleNoteView,
+    pub next_run_pill: AutomationNoteView,
     pub meta: Vec<String>,
     pub tabs: Vec<UnderlineTabView>,
-    pub tab: ScheduleDetailTab,
-    pub runs_warning: Option<ScheduleRunsWarningView>,
+    pub tab: AutomationDetailTab,
+    pub runs_warning: Option<AutomationRunsWarningView>,
     pub read_only_note: Option<String>,
-    pub prompt_tab: SchedulePromptView,
-    pub worktrees_tab: ScheduleWorktreesTabView,
-    pub deliveries_tab: Option<ScheduleDeliveriesTabView>,
-    pub inspector: Vec<ScheduleInspectorSectionView>,
+    pub prompt_tab: AutomationPromptView,
+    pub worktrees_tab: AutomationWorktreesTabView,
+    pub deliveries_tab: Option<AutomationDeliveriesTabView>,
+    pub inspector: Vec<AutomationInspectorSectionView>,
     pub inspector_open: bool,
     pub enabled: bool,
     pub description: String,
@@ -3717,15 +3718,15 @@ pub struct ScheduleDetailView {
     pub created_by_label: Option<String>,
     pub approval_pending: bool,
     pub approval_note: Option<String>,
-    pub approval_banner: Option<ScheduleRunsWarningView>,
+    pub approval_banner: Option<AutomationRunsWarningView>,
     pub can_approve: bool,
     pub approve_disabled_reason: Option<String>,
-    pub runs: Vec<ScheduleRunRowView>,
+    pub runs: Vec<AutomationRunRowView>,
     pub runs_loading: bool,
     pub has_more_runs: bool,
     pub can_load_more_runs: bool,
     pub runs_empty_message: Option<String>,
-    pub runs_empty: Option<ScheduleRunsEmptyView>,
+    pub runs_empty: Option<AutomationRunsEmptyView>,
     pub can_run_now: bool,
     pub run_now_disabled_reason: Option<String>,
     pub can_edit: bool,
@@ -3747,7 +3748,7 @@ pub struct ScheduleDetailView {
 }
 
 #[uniffi::remote(Record)]
-pub struct ScheduleDestinationChoiceView {
+pub struct AutomationDestinationChoiceView {
     pub destination: Destination,
     pub label: String,
     pub description: String,
@@ -3755,7 +3756,7 @@ pub struct ScheduleDestinationChoiceView {
 }
 
 #[uniffi::remote(Record)]
-pub struct ScheduleWhenBusyChoiceView {
+pub struct AutomationWhenBusyChoiceView {
     pub when_busy: WhenBusy,
     pub label: String,
     pub description: String,
@@ -3763,8 +3764,8 @@ pub struct ScheduleWhenBusyChoiceView {
 }
 
 #[uniffi::remote(Record)]
-pub struct ScheduleKindChoiceView {
-    pub kind: ScheduleKind,
+pub struct AutomationTriggerKindChoiceView {
+    pub kind: AutomationTriggerKind,
     pub label: String,
     pub selected: bool,
 }
@@ -3792,7 +3793,7 @@ pub struct MisfireChoiceView {
 }
 
 #[uniffi::remote(Record)]
-pub struct ScheduleAdditionalRepositoryView {
+pub struct AutomationAdditionalRepositoryView {
     pub id: String,
     pub name: String,
     pub selected: bool,
@@ -3800,7 +3801,7 @@ pub struct ScheduleAdditionalRepositoryView {
 }
 
 #[uniffi::remote(Record)]
-pub struct ScheduleWorkspaceChoiceView {
+pub struct AutomationWorkspaceChoiceView {
     pub checkout_id: Option<String>,
     pub label: String,
     pub detail: String,
@@ -3810,7 +3811,7 @@ pub struct ScheduleWorkspaceChoiceView {
 }
 
 #[uniffi::remote(Record)]
-pub struct ScheduleAccessChoiceView {
+pub struct AutomationAccessChoiceView {
     pub access: ChatAccess,
     pub label: String,
     pub description: String,
@@ -3833,15 +3834,15 @@ pub struct PreviewFireView {
 }
 
 #[uniffi::remote(Record)]
-pub struct ScheduleActionChoiceView {
-    pub action: ScheduleActionKind,
+pub struct AutomationActionChoiceView {
+    pub action: AutomationActionKind,
     pub label: String,
     pub selected: bool,
 }
 
 #[uniffi::remote(Record)]
-pub struct ScheduleOverlapChoiceView {
-    pub overlap: ScheduleOverlapKind,
+pub struct AutomationOverlapChoiceView {
+    pub overlap: AutomationOverlapKind,
     pub label: String,
     pub description: String,
     pub selected: bool,
@@ -3850,7 +3851,7 @@ pub struct ScheduleOverlapChoiceView {
 }
 
 #[uniffi::remote(Record)]
-pub struct ScheduleInterruptedChoiceView {
+pub struct AutomationInterruptedChoiceView {
     pub if_interrupted: IfInterrupted,
     pub label: String,
     pub description: String,
@@ -3858,48 +3859,48 @@ pub struct ScheduleInterruptedChoiceView {
 }
 
 #[uniffi::remote(Record)]
-pub struct ScheduleTimeoutUnitChoiceView {
-    pub unit: ScheduleTimeoutUnit,
+pub struct AutomationTimeoutUnitChoiceView {
+    pub unit: AutomationTimeoutUnit,
     pub label: String,
     pub selected: bool,
 }
 
 #[uniffi::remote(Record)]
-pub struct ScheduleCommandView {
+pub struct AutomationCommandView {
     pub command: String,
     pub command_error: Option<String>,
     pub permissions_note: String,
     pub event_note: String,
     pub event_example: String,
-    pub timeout_units: Vec<ScheduleTimeoutUnitChoiceView>,
-    pub if_interrupted_choices: Vec<ScheduleInterruptedChoiceView>,
-    pub agent_access_choices: Vec<ScheduleAccessChoiceView>,
+    pub timeout_units: Vec<AutomationTimeoutUnitChoiceView>,
+    pub if_interrupted_choices: Vec<AutomationInterruptedChoiceView>,
+    pub agent_access_choices: Vec<AutomationAccessChoiceView>,
     pub agent_access_note: String,
     pub agent_access_error: Option<String>,
 }
 
 #[uniffi::remote(Record)]
-pub struct ScheduleEditorView {
-    pub schedule_id: Option<String>,
+pub struct AutomationEditorView {
+    pub automation_id: Option<String>,
     pub is_new: bool,
     pub name: String,
     pub name_error: Option<String>,
-    pub action_choices: Vec<ScheduleActionChoiceView>,
+    pub action_choices: Vec<AutomationActionChoiceView>,
     pub action_note: Option<String>,
-    pub command: Option<ScheduleCommandView>,
+    pub command: Option<AutomationCommandView>,
     pub read_only_reason: Option<String>,
     pub prompt: String,
     pub prompt_error: Option<String>,
-    pub destination_choices: Vec<ScheduleDestinationChoiceView>,
+    pub destination_choices: Vec<AutomationDestinationChoiceView>,
     pub destination_error: Option<String>,
-    pub when_busy_choices: Vec<ScheduleWhenBusyChoiceView>,
+    pub when_busy_choices: Vec<AutomationWhenBusyChoiceView>,
     pub compact_between_runs: Option<bool>,
     pub projects: Vec<ProjectChoiceView>,
     pub no_project_selected: bool,
     pub repositories: Vec<RepositoryChoiceView>,
     pub selected_repository_id: Option<String>,
-    pub additional_repositories: Vec<ScheduleAdditionalRepositoryView>,
-    pub workspaces: Vec<ScheduleWorkspaceChoiceView>,
+    pub additional_repositories: Vec<AutomationAdditionalRepositoryView>,
+    pub workspaces: Vec<AutomationWorkspaceChoiceView>,
     pub workspace_error: Option<String>,
     pub show_base_branch: bool,
     pub base_branch: String,
@@ -3911,11 +3912,11 @@ pub struct ScheduleEditorView {
     pub model_error: Option<String>,
     pub efforts: Vec<ChoiceView>,
     pub effort_error: Option<String>,
-    pub access_modes: Vec<ScheduleAccessChoiceView>,
+    pub access_modes: Vec<AutomationAccessChoiceView>,
     pub access_error: Option<String>,
     pub access_warning: Option<String>,
-    pub kinds: Vec<ScheduleKindChoiceView>,
-    pub kind: ScheduleKind,
+    pub kinds: Vec<AutomationTriggerKindChoiceView>,
+    pub kind: AutomationTriggerKind,
     pub webhook: Option<WebhookEditorView>,
     pub time: String,
     pub weekdays: Vec<WeekdayChipView>,
@@ -3932,7 +3933,7 @@ pub struct ScheduleEditorView {
     pub preview_description: Option<String>,
     pub preview_loading: bool,
     pub misfire_choices: Vec<MisfireChoiceView>,
-    pub overlap_choices: Vec<ScheduleOverlapChoiceView>,
+    pub overlap_choices: Vec<AutomationOverlapChoiceView>,
     pub overlap_limit: Option<String>,
     pub overlap_error: Option<String>,
     pub timeout: String,
@@ -4006,7 +4007,7 @@ pub enum ChatTab {
 pub enum RowDetail {
     Project,
     Plan,
-    Schedule,
+    Automation,
     Status,
     LastActivity,
     Branch,
@@ -4324,9 +4325,9 @@ pub struct ChatRowView {
     pub details: RowDetailsView,
     pub inline_action: Option<ChatInlineActionView>,
     pub unread: bool,
-    pub scheduled: bool,
-    pub schedule_id: Option<String>,
-    pub schedule_name: Option<String>,
+    pub from_automation: bool,
+    pub automation_id: Option<String>,
+    pub automation_name: Option<String>,
     pub imported_driver: Option<String>,
     pub imported_label: Option<String>,
     pub plan_id: Option<String>,
@@ -4446,7 +4447,7 @@ pub struct NeedsYouView {
 
 #[uniffi::remote(Record)]
 pub struct NeedsYouRunView {
-    pub schedule_id: String,
+    pub automation_id: String,
     pub run_id: String,
 }
 
@@ -4495,7 +4496,7 @@ pub struct NeedsYouPermissionView {
     pub always_key: String,
     pub deny_label: String,
     pub deny_key: String,
-    pub schedule: Option<NeedsYouScheduleView>,
+    pub automation: Option<NeedsYouAutomationView>,
     pub repository_label: String,
     pub repository_key: String,
     pub in_flight: bool,
@@ -4504,7 +4505,7 @@ pub struct NeedsYouPermissionView {
 }
 
 #[uniffi::remote(Record)]
-pub struct NeedsYouScheduleView {
+pub struct NeedsYouAutomationView {
     pub label: String,
     pub entry: String,
     pub widened: Option<String>,
@@ -4762,7 +4763,7 @@ pub enum TurnItemView {
         message: Option<String>,
         line: String,
         open: bool,
-        schedule: Option<ScheduleGrantedView>,
+        automation: Option<AutomationGrantedView>,
     },
     QuestionPrompt {
         request_id: String,
@@ -4806,7 +4807,7 @@ pub enum TurnItemView {
 pub enum PermissionOutcome {
     Allowed,
     AllowedByRule,
-    AllowedBySchedule,
+    AllowedByAutomation,
     AllowedByRepositoryRule,
     Denied,
     Cancelled,
@@ -4863,7 +4864,7 @@ pub struct PermissionCardView {
     pub always_key: String,
     pub deny_label: String,
     pub deny_key: String,
-    pub schedule: Option<ScheduleChoiceView>,
+    pub automation: Option<AutomationChoiceView>,
     pub repository: Option<AlwaysInRepositoryView>,
 }
 
@@ -4877,12 +4878,12 @@ pub struct AlwaysInRepositoryView {
 }
 
 #[uniffi::remote(Record)]
-pub struct ScheduleChoiceView {
-    pub schedule_id: String,
+pub struct AutomationChoiceView {
+    pub automation_id: String,
     pub label: String,
     pub detail: String,
     pub key: String,
-    pub scopes: Vec<ScheduleScopeView>,
+    pub scopes: Vec<AutomationScopeView>,
     pub default_scope: u32,
     pub can_choose: bool,
     pub disabled_reason: Option<String>,
@@ -4890,7 +4891,7 @@ pub struct ScheduleChoiceView {
 }
 
 #[uniffi::remote(Record)]
-pub struct ScheduleScopeView {
+pub struct AutomationScopeView {
     pub label: String,
     pub pattern: String,
     pub entry: String,
@@ -4898,9 +4899,9 @@ pub struct ScheduleScopeView {
 }
 
 #[uniffi::remote(Record)]
-pub struct ScheduleGrantedView {
-    pub schedule_id: String,
-    pub schedule_name: String,
+pub struct AutomationGrantedView {
+    pub automation_id: String,
+    pub automation_name: String,
     pub entry: String,
     pub link_label: String,
 }
@@ -7308,7 +7309,7 @@ pub struct ScopedChatsView {
 pub struct ProjectArchiveConfirmView {
     pub title: String,
     pub message: String,
-    pub schedules: String,
+    pub automations: String,
     pub confirm_label: String,
 }
 
@@ -8189,11 +8190,11 @@ pub enum TabTarget {
     Thread {
         chat_id: Option<String>,
     },
-    Schedule {
-        schedule_id: String,
+    Automation {
+        automation_id: String,
     },
-    ScheduleRun {
-        schedule_id: String,
+    AutomationRun {
+        automation_id: String,
         run_id: String,
     },
     Loop {
@@ -11174,7 +11175,7 @@ pub struct WebhookEditorView {
 }
 
 #[uniffi::remote(Record)]
-pub struct ScheduleDeliveryRowView {
+pub struct AutomationDeliveryRowView {
     pub id: String,
     pub when_label: String,
     pub when_ms: i64,
@@ -11185,18 +11186,18 @@ pub struct ScheduleDeliveryRowView {
 }
 
 #[uniffi::remote(Record)]
-pub struct ScheduleDeliveryHeaderView {
+pub struct AutomationDeliveryHeaderView {
     pub name: String,
     pub value: String,
 }
 
 #[uniffi::remote(Record)]
-pub struct ScheduleDeliveryDetailView {
+pub struct AutomationDeliveryDetailView {
     pub outcome_label: String,
     pub tone: Tone,
     pub reason: Option<String>,
     pub received_label: String,
-    pub headers: Vec<ScheduleDeliveryHeaderView>,
+    pub headers: Vec<AutomationDeliveryHeaderView>,
     pub payload: Option<String>,
     pub payload_note: Option<String>,
     pub prompt: Option<String>,
@@ -11206,9 +11207,9 @@ pub struct ScheduleDeliveryDetailView {
 }
 
 #[uniffi::remote(Record)]
-pub struct ScheduleDeliveriesTabView {
-    pub rows: Vec<ScheduleDeliveryRowView>,
-    pub detail: Option<ScheduleDeliveryDetailView>,
+pub struct AutomationDeliveriesTabView {
+    pub rows: Vec<AutomationDeliveryRowView>,
+    pub detail: Option<AutomationDeliveryDetailView>,
     pub loading: bool,
     pub empty_message: Option<String>,
     pub error: Option<String>,
@@ -11422,7 +11423,7 @@ pub enum SettingsPage {
     SourceControl,
     Issues,
     Permissions,
-    ScheduledRuns,
+    Automations,
     Threads,
     PairedDevices,
     Machines,
@@ -11523,7 +11524,7 @@ pub struct SettingsView {
     pub environments: Option<SettingsEnvironmentsView>,
     pub import: SessionImportView,
     pub terminal: TerminalSettingsView,
-    pub scheduled_worktrees: ScheduledWorktreesView,
+    pub automation_worktrees: AutomationWorktreesView,
     pub mcp: McpSettingsView,
     pub dictation: DictationSettingsView,
     pub snap_shots: SnapShotsView,
@@ -14734,7 +14735,7 @@ pub struct AgentClientsSettingsView {
 }
 
 #[uniffi::remote(Enum)]
-pub enum ScheduledWorktreeInput {
+pub enum AutomationWorktreeInput {
     Refresh,
     RemoveClean,
     Remove { checkout_id: String },
@@ -14745,7 +14746,7 @@ pub enum ScheduledWorktreeInput {
 }
 
 #[uniffi::remote(Record)]
-pub struct ScheduledWorktreeRowView {
+pub struct AutomationWorktreeRowView {
     pub checkout_id: String,
     pub title: String,
     pub path: String,
@@ -14769,15 +14770,15 @@ pub struct ScheduledWorktreeRowView {
 }
 
 #[uniffi::remote(Record)]
-pub struct ScheduledWorktreeGroupView {
-    pub schedule_id: String,
+pub struct AutomationWorktreeGroupView {
+    pub automation_id: String,
     pub title: String,
     pub subtitle: String,
-    pub rows: Vec<ScheduledWorktreeRowView>,
+    pub rows: Vec<AutomationWorktreeRowView>,
 }
 
 #[uniffi::remote(Record)]
-pub struct ScheduledWorktreesView {
+pub struct AutomationWorktreesView {
     pub title: String,
     pub note: String,
     pub loaded: bool,
@@ -14787,7 +14788,7 @@ pub struct ScheduledWorktreesView {
     pub disabled_reason: Option<String>,
     pub empty_message: Option<String>,
     pub summary: Option<String>,
-    pub groups: Vec<ScheduledWorktreeGroupView>,
+    pub groups: Vec<AutomationWorktreeGroupView>,
     pub remove_clean_label: String,
     pub can_remove_clean: bool,
     pub prune_label: String,
@@ -15011,17 +15012,17 @@ pub enum ScreenView {
         view: ChatView,
         list: ChatListView,
     },
-    Scheduled {
-        view: ScheduledView,
+    Automations {
+        view: AutomationsView,
     },
-    ScheduleDetail {
-        view: ScheduleDetailView,
-        list: ScheduledView,
+    AutomationDetail {
+        view: AutomationDetailView,
+        list: AutomationsView,
     },
-    ScheduleEditor {
-        view: ScheduleEditorView,
-        list: ScheduledView,
-        detail: Option<ScheduleDetailView>,
+    AutomationEditor {
+        view: AutomationEditorView,
+        list: AutomationsView,
+        detail: Option<AutomationDetailView>,
     },
     Browser {
         page_id: String,
@@ -15701,7 +15702,7 @@ impl CoreDictationEngine for EngineAdapter {
     }
 }
 
-/// A scheduled run that settled, for the platform to show: see `ot_app_core::Notification`.
+/// An automation run that settled, for the platform to show: see `ot_app_core::Notification`.
 #[derive(Clone, Debug, uniffi::Record)]
 pub struct RunNotification {
     /// Stable per run: posting twice replaces rather than stacks.
@@ -15876,7 +15877,7 @@ impl AppHandle {
 impl AppHandle {
     /// The whole app over a real daemon's Unix socket. `cache_dir` is where the offline cache
     /// lives (created if missing); pass nil to run without one. `dictation` is the engine behind
-    /// the composer's microphone; nil hides it. `notifier` shows scheduled-run notifications; nil
+    /// the composer's microphone; nil hides it. `notifier` shows automation-run notifications; nil
     /// writes them to the log. `platform` copies text and opens links for toasts; nil logs them.
     #[uniffi::constructor(default(dictation = None, notifier = None, platform = None))]
     pub fn daemon(

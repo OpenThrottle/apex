@@ -8,11 +8,11 @@
 use ot_client::ProjectSummary;
 use ot_client::domain::Repository;
 
+use crate::automations::relative_time;
 use crate::badge::{ProjectBadge, badge_of};
 use crate::catalog::Catalog;
 use crate::common::{OFFLINE_REASON, Tone, count_of};
 use crate::remote::owner_of;
-use crate::scheduled::relative_time;
 
 /// One of the list's four tabs. Archived projects are only in [`Self::Archived`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]

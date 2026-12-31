@@ -17,7 +17,7 @@
 //! A run that asks the app ([`acp::asks_the_app`]: supervised or auto-accept edits, with
 //! [`RunRequest::permission_prompts`]) runs `copilot --acp` with the same access, MCP, folder and
 //! model flags ([`CopilotDriver::acp_args`]) and goes over ACP ([`crate::acp`]): each tool call no
-//! rule approves reaches the app as a permission request, and the app answers one its schedule
+//! rule approves reaches the app as a permission request, and the app answers one its automation
 //! or thread allows. A full-access run, and one that cannot ask, keep `-p`. Measured on 1.0.129
 //! (plan 01a2804e): `session/request_permission` came for `touch` and Copilot waited 5 s for the
 //! answer, an allow ran it and a reject did not; under `--allow-tool=write` a file was written
@@ -31,7 +31,7 @@
 //!
 //! ## Allowed commands
 //!
-//! A schedule's allowed commands are enforced by the app over ACP (above), not passed natively: a
+//! An automation's allowed commands are enforced by the app over ACP (above), not passed natively: a
 //! `--allow-tool=shell(…)` rule lets the agent run any program. Measured on 1.0.123, Copilot names
 //! a command by its program, plus the first subcommand for git, gh, npm, npx, pnpm, yarn, cargo,
 //! go, pip, mvn, gradle, dotnet, swift, bundle, poetry, composer and conda (`git tag`, `touch`), and
@@ -382,7 +382,7 @@ impl AgentDriver for CopilotDriver {
             permission_prompts: true,
             steer: false,
             native_compact: false,
-            // Enforced by the app, which answers a request its schedule allows (over ACP). The
+            // Enforced by the app, which answers a request its automation allows (over ACP). The
             // native `shell(…)` rules stay unused: see the module docs.
             allowed_commands: true,
             hide_skills: false,

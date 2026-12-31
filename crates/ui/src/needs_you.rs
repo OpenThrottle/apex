@@ -9,8 +9,8 @@
 
 use dioxus::prelude::*;
 use ot_app_core::{
-    Intent, NeedsYouOptionView, NeedsYouPermissionView, NeedsYouQuestionView, NeedsYouReplyView,
-    NeedsYouRequestView, NeedsYouScheduleView, NeedsYouView, StepDirection,
+    Intent, NeedsYouAutomationView, NeedsYouOptionView, NeedsYouPermissionView,
+    NeedsYouQuestionView, NeedsYouReplyView, NeedsYouRequestView, NeedsYouView, StepDirection,
 };
 
 use crate::command_run::RunQuestionCard;
@@ -30,8 +30,8 @@ pub(crate) fn NeedsYouPanel(panel: NeedsYouView, sheet: bool, onhide: EventHandl
     // A run's question opens the run; a delegated chat's request opens it beside its parent (plan
     // 01a29ab9).
     let open_thread = match (panel.run.clone(), panel.parent_chat_id.clone()) {
-        (Some(run), _) => Intent::OpenScheduleRun {
-            schedule_id: run.schedule_id,
+        (Some(run), _) => Intent::OpenAutomationRun {
+            automation_id: run.automation_id,
             run_id: run.run_id,
         },
         (None, Some(parent)) => Intent::OpenChatBeside {
@@ -205,7 +205,7 @@ fn QuestionOption(request_id: String, option: NeedsYouOptionView, enabled: bool)
 
 #[component]
 fn PermissionRequest(view: NeedsYouPermissionView) -> Element {
-    let (allow_id, always_id, deny_id, schedule_id) = (
+    let (allow_id, always_id, deny_id, automation_id) = (
         view.request_id.clone(),
         view.request_id.clone(),
         view.request_id.clone(),
@@ -275,10 +275,10 @@ fn PermissionRequest(view: NeedsYouPermissionView) -> Element {
                     kbd { class: "key-hint", "{view.deny_key}" }
                 }
             }
-            if let Some(schedule) = &view.schedule {
-                ScheduleButton {
-                    request_id: schedule_id,
-                    schedule: schedule.clone(),
+            if let Some(automation) = &view.automation {
+                AutomationButton {
+                    request_id: automation_id,
+                    automation: automation.clone(),
                     can_answer: view.can_answer,
                 }
             }
@@ -286,41 +286,47 @@ fn PermissionRequest(view: NeedsYouPermissionView) -> Element {
     }
 }
 
-/// "Allow on every run of <schedule>" (plan 01a2804e): one button with the entry it adds, no
+/// "Allow on every run of <automation>" (plan 01a2804e): one button with the entry it adds, no
 /// picker. A full list shows it disabled with why; a command no entry can be made of shows only
 /// the quiet reason.
 #[component]
-fn ScheduleButton(request_id: String, schedule: NeedsYouScheduleView, can_answer: bool) -> Element {
-    if let Some(reason) = &schedule.refused_reason {
+fn AutomationButton(
+    request_id: String,
+    automation: NeedsYouAutomationView,
+    can_answer: bool,
+) -> Element {
+    if let Some(reason) = &automation.refused_reason {
         return rsx! {
-            div { class: "caption perm-schedule-refused", role: "note", "{reason}" }
+            div { class: "caption perm-automation-refused", role: "note", "{reason}" }
         };
     }
-    let enabled = can_answer && schedule.can_choose;
-    let tip = schedule
-        .disabled_reason
-        .clone()
-        .unwrap_or_else(|| format!("Add {} to the schedule's allowed commands", schedule.entry));
+    let enabled = can_answer && automation.can_choose;
+    let tip = automation.disabled_reason.clone().unwrap_or_else(|| {
+        format!(
+            "Add {} to the automation's allowed commands",
+            automation.entry
+        )
+    });
     rsx! {
-        div { class: "ny-schedule",
+        div { class: "ny-automation",
             button {
-                class: "btn ny-schedule-btn",
+                class: "btn ny-automation-btn",
                 "data-slot": "button",
                 disabled: !enabled,
-                "data-key": if enabled { schedule.key.clone() } else { String::new() },
+                "data-key": if enabled { automation.key.clone() } else { String::new() },
                 "data-tip": "{tip}",
-                onclick: move |_| send(Intent::NeedsYouAllowOnSchedule { request_id: request_id.clone() }),
-                span { class: "ny-schedule-label", "{schedule.label}" }
-                if !schedule.entry.is_empty() {
-                    code { class: "scope-pattern", "{schedule.entry}" }
+                onclick: move |_| send(Intent::NeedsYouAllowOnAutomation { request_id: request_id.clone() }),
+                span { class: "ny-automation-label", "{automation.label}" }
+                if !automation.entry.is_empty() {
+                    code { class: "scope-pattern", "{automation.entry}" }
                 }
-                if !schedule.key.is_empty() {
-                    kbd { class: "key-hint", "{schedule.key}" }
+                if !automation.key.is_empty() {
+                    kbd { class: "key-hint", "{automation.key}" }
                 }
             }
-            if let Some(reason) = &schedule.disabled_reason {
+            if let Some(reason) = &automation.disabled_reason {
                 span { class: "caption", "{reason}" }
-            } else if let Some(widened) = &schedule.widened {
+            } else if let Some(widened) = &automation.widened {
                 span { class: "caption", Ticked { text: widened.clone() } }
             }
         }

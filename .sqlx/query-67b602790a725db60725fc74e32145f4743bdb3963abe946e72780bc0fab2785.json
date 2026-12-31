@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM automation_webhooks WHERE automation_id = ?1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "67b602790a725db60725fc74e32145f4743bdb3963abe946e72780bc0fab2785"
+}

@@ -4,7 +4,7 @@
 //! transaction. A turn that ends first clears the mark, so the message is delivered once: into
 //! the running turn, or later from the queue.
 
-use ot_api::domain::{ChatAgentEvent, ChatTurn, ChatTurnId, ScheduleId, TurnStatus, UnixMillis};
+use ot_api::domain::{AutomationId, ChatAgentEvent, ChatTurn, ChatTurnId, TurnStatus, UnixMillis};
 use sqlx::SqliteConnection;
 
 use crate::chat_hub::{KIND_TURN_REMOVED, KIND_TURN_UPDATED};
@@ -136,13 +136,13 @@ impl Store {
         let chat_id = turn.chat_id.to_string();
         let added =
             insert_chat_event_in(&mut tx, &chat_id, Some(&into), steered.kind(), &payload).await?;
-        // A scheduled run whose prompt this was now follows the turn it joined, and settles with it.
+        // An automation run whose prompt this was now follows the turn it joined, and settles with it.
         let at = UnixMillis::now();
         let joined = sqlx::query_scalar!(
-            r#"UPDATE schedule_runs
+            r#"UPDATE automation_runs
                SET turn_id = ?2, status = 'RUNNING', started_at = COALESCE(started_at, ?3)
                WHERE turn_id = ?1 AND status = 'QUEUED'
-               RETURNING schedule_id AS "schedule_id!""#,
+               RETURNING automation_id AS "automation_id!""#,
             id,
             into,
             at.0,
@@ -150,9 +150,9 @@ impl Store {
         .fetch_optional(&mut *tx)
         .await?;
         let run_change = match joined {
-            Some(schedule) => {
-                let schedule: ScheduleId = schedule.parse().map_err(StoreError::corrupt)?;
-                Some(record_change(&mut tx, Change::ScheduleRunChanged(schedule), at).await?)
+            Some(automation) => {
+                let automation: AutomationId = automation.parse().map_err(StoreError::corrupt)?;
+                Some(record_change(&mut tx, Change::AutomationRunChanged(automation), at).await?)
             }
             None => None,
         };

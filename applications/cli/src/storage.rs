@@ -16,7 +16,7 @@ const RECLAIM_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 #[derive(Debug, Subcommand)]
 pub(crate) enum Action {
     /// The database, its WAL, the turn snapshots, the attachments, the logs, the Browser pane's
-    /// recordings, the scheduled worktrees and the fast worktree clone cache. How long logs and
+    /// recordings, the automation worktrees and the fast worktree clone cache. How long logs and
     /// recordings are kept is `ot settings set logs.retentionDays` and `captures.retentionDays`.
     Usage(Args),
     /// Prune old events and unsent attachments, then checkpoint the WAL and VACUUM the database

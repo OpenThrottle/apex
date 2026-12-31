@@ -16,12 +16,12 @@
 
 use ot_client::domain::{ChatListItem, IssueSummary, RepositoryId};
 
+use crate::automations::relative_time;
 use crate::chat_list::{ChatRowState, row_state};
 use crate::client::ClientFailure;
 use crate::common::OFFLINE_REASON;
 use crate::composer::ComposerView;
 use crate::effect::Effect;
-use crate::scheduled::relative_time;
 
 /// The open issues the card lists.
 pub const ISSUES_MAX: usize = 4;

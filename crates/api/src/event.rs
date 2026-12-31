@@ -1,8 +1,8 @@
 //! Events pushed to subscribers.
 
 use ot_domain::{
-    ChainId, ChatId, ChatTurnId, LoopId, PlanId, ProjectId, RepositoryId, RunId, RunStatus,
-    ScheduleId, SettingsScope, TaskId, TurnStatus, UnixMillis, WorkStatus,
+    AutomationId, ChainId, ChatId, ChatTurnId, LoopId, PlanId, ProjectId, RepositoryId, RunId,
+    RunStatus, SettingsScope, TaskId, TurnStatus, UnixMillis, WorkStatus,
 };
 use serde::{Deserialize, Serialize};
 
@@ -18,7 +18,7 @@ pub struct TaskStatusChanged {
     pub at: UnixMillis,
 }
 
-/// What changed about a project, a repository, a schedule, an MCP server or the settings (ADR-25, OT plan 4ae66d2c). A client refreshes the entity named; it
+/// What changed about a project, a repository, an automation, an MCP server or the settings (ADR-25, OT plan 4ae66d2c). A client refreshes the entity named; it
 /// is not a diff.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "id", rename_all = "camelCase")]
@@ -36,12 +36,17 @@ pub enum Change {
     RepositoryDeleted(RepositoryId),
     /// A scope's worktree settings (OT plan 4ae66d2c) were saved or reset; refetch `settings.worktrees.get`.
     WorktreeSettingsChanged(SettingsScope),
-    /// Created, edited, enabled or disabled, fired, or duplicated.
-    ScheduleChanged(ScheduleId),
+    /// Created, edited, enabled or disabled, fired, or duplicated. This and the two below keep
+    /// their former `kind` on the wire: a client from before plan 73054dd5 reads this stream too,
+    /// and one unknown `kind` would end it.
+    #[serde(rename = "scheduleChanged", alias = "automationChanged")]
+    AutomationChanged(AutomationId),
     /// Soft-deleted.
-    ScheduleDeleted(ScheduleId),
-    /// One of the schedule's runs was written or settled: its history changed.
-    ScheduleRunChanged(ScheduleId),
+    #[serde(rename = "scheduleDeleted", alias = "automationDeleted")]
+    AutomationDeleted(AutomationId),
+    /// One of the automation's runs was written or settled: its history changed.
+    #[serde(rename = "scheduleRunChanged", alias = "automationRunChanged")]
+    AutomationRunChanged(AutomationId),
     /// An MCP server (OT plan c95247a4) was added, edited, removed, enabled or disabled, or had a
     /// secret saved; refetch `mcp.list`.
     McpServersChanged,
@@ -268,6 +273,35 @@ mod tests {
         assert_eq!(json["change"]["kind"], "planRunsChanged");
         assert_eq!(json["change"]["id"], plan_id.to_string());
         assert_eq!(serde_json::from_value::<EntityChanged>(json)?, event);
+        Ok(())
+    }
+
+    #[test]
+    fn an_automation_change_keeps_the_kind_older_clients_read() -> Result<(), serde_json::Error> {
+        let id = AutomationId::new_v7();
+        for (change, kind, name) in [
+            (
+                Change::AutomationChanged(id),
+                "scheduleChanged",
+                "automationChanged",
+            ),
+            (
+                Change::AutomationDeleted(id),
+                "scheduleDeleted",
+                "automationDeleted",
+            ),
+            (
+                Change::AutomationRunChanged(id),
+                "scheduleRunChanged",
+                "automationRunChanged",
+            ),
+        ] {
+            let json = serde_json::to_value(change)?;
+            assert_eq!(json["kind"], kind);
+            assert_eq!(serde_json::from_value::<Change>(json)?, change);
+            let named = serde_json::json!({ "kind": name, "id": id });
+            assert_eq!(serde_json::from_value::<Change>(named)?, change);
+        }
         Ok(())
     }
 

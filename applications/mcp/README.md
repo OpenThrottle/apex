@@ -176,7 +176,7 @@ lists the valid ones. When a set is off, the server's instructions name it and s
 | `projects` (16) | `list_projects`, `get_project`, `create_project`, `update_project`, `add_plan_to_project`, `remove_plan_from_project`, `get_project_plans`, `add_project_folder`, `list_project_folders`, `import_project_workspace`, `rescan_project_folders`, `list_repositories`, `list_host_directories`, `add_repository_folder`, `clone_repository`, `create_repository` |
 | `chats` (7) | `list_chats`, `get_chat`, `get_chat_changes`, `rewind_chat_preview`, `rewind_chat`, `send_chat_message`, `wait_for_chat` |
 | `delegation` (4) | `delegate_chat`, `delegate_task`, `delegate_plan`, `delegate_chain` |
-| `scheduling` (5) | `create_scheduled_job`, `list_scheduled_jobs`, `update_scheduled_job`, `delete_scheduled_job`, `run_scheduled_job_now` |
+| `automations` (5) | `create_automation`, `list_automations`, `update_automation`, `delete_automation`, `run_automation_now` |
 | `notes` (5) | `create_note`, `get_note`, `list_notes`, `update_note`, `delete_note` |
 | `terminals` (2) | `list_terminals`, `read_terminal` |
 | `activity` (5) | `get_activity_by_date`, `get_last_activity`, `get_events`, `get_task_outcomes`, `get_skill_usage` |
@@ -187,7 +187,7 @@ The groups are `MODULES` in `src/tools/mod.rs`; `tests/it/toolsets.rs` pins each
 their grammar are `McpToolsets` in `ot-domain`, which otd reads too.
 
 What otd passes to the built-in server (always as `--toolsets`, since it never hands a server an
-`OPENTHROTTLE_` variable): nothing for a thread or a scheduled run's chat, so every set; `none` for a loop run,
+`OPENTHROTTLE_` variable): nothing for a thread or an automation run's chat, so every set; `none` for a loop run,
 widened by the plan's `run.mcpToolsets` (`"issues,activity"`, applied after `none`); and `none` for a
 delegated chat, widened by the `toolsets` argument of `delegate_chat` / `delegate_task`, which may only name
 sets the parent has. A loop run's output says which it got (`[mcp] OpenThrottle tools: …`).
@@ -226,19 +226,19 @@ acts with the forge sign-in it holds: the agent never sees a token.
 
 `tests/it/pull_requests.rs` runs every tool against `otd --forge fake`.
 
-**`scheduling`** (plan 9be2c046): `create_scheduled_job`, `list_scheduled_jobs`, `update_scheduled_job`,
-`delete_scheduled_job`, `run_scheduled_job_now`, each a call on `scheduling.*`. The guardrails are `otd`'s, not
+**`automations`** (plan 9be2c046): `create_automation`, `list_automations`, `update_automation`,
+`delete_automation`, `run_automation_now`, each a call on `automation.*`. The guardrails are `otd`'s, not
 this binary's: `ot-mcp` connects on the daemon's agent path (`/agent` on the Unix socket), and `otd` then
 
-- requires an `idempotencyKey` on create (a retry returns the first schedule);
+- requires an `idempotencyKey` on create (a retry returns the first automation);
 - holds what an agent creates **disabled** with `approvalState: pending` (`createdVia: mcp`) until the user
-  approves it in an app; a pending schedule cannot be enabled or run, "run now" included, and an agent's edit
+  approves it in an app; a pending automation cannot be enabled or run, "run now" included, and an agent's edit
   takes an approved one back to pending;
 - serves an agent only the methods `ot-mcp` calls (an allowlist, `crates/service/src/agent.rs`), so pairing,
   phone access, wake, worktree cleanup and the like are not reachable from it;
-- lets "run now" start only an approved schedule an agent created, never one of the user's own;
-- refuses full access, and caps agent-made schedules at 10 live ones;
-- lets an agent change, delete or run only schedules it created; `scheduling.approve`, `setEnabled`,
+- lets "run now" start only an approved automation an agent created, never one of the user's own;
+- refuses full access, and caps agent-made automations at 10 live ones;
+- lets an agent change, delete or run only automations it created; `automation.approve`, `setEnabled`,
   `duplicate` and `cancelRun` are not in its method set. There is no approve tool.
 
 The socket's file mode is still the only authentication, so this limits what the MCP can send; it is not a

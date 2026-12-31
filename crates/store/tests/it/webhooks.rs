@@ -1,8 +1,8 @@
-//! Webhook schedules against a real SQLite file (plan 01a2a1b8, W7 to W10).
+//! Webhook automations against a real SQLite file (plan 01a2a1b8, W7 to W10).
 
 use ot_api::domain::{
-    ChatAccess, CheckoutKind, DeliveryOutcome, Destination, NewCheckout, NewRepository,
-    NewSchedule, NewWebhookDelivery, Schedule, ScheduleDraft, ScheduleRunTrigger, ScheduleSpec,
+    Automation, AutomationDraft, AutomationRunTrigger, AutomationSpec, ChatAccess, CheckoutKind,
+    DeliveryOutcome, Destination, NewAutomation, NewCheckout, NewRepository, NewWebhookDelivery,
     UnixMillis, WEBHOOK_BODY_RETENTION_MILLIS, WEBHOOK_ROW_RETENTION_MILLIS, WebhookConfig,
     Workspace,
 };
@@ -17,7 +17,7 @@ async fn store() -> anyhow::Result<(tempfile::TempDir, Store)> {
     Ok((dir, store))
 }
 
-async fn webhook_schedule(store: &Store) -> anyhow::Result<Schedule> {
+async fn webhook_automation(store: &Store) -> anyhow::Result<Automation> {
     let repository = store
         .register_repository(NewRepository {
             id: None,
@@ -37,7 +37,7 @@ async fn webhook_schedule(store: &Store) -> anyhow::Result<Schedule> {
             managed: false,
         })
         .await?;
-    let draft = ScheduleDraft {
+    let draft = AutomationDraft {
         name: "On push".to_owned(),
         prompt: "A push happened: {{payload.ref}}".to_owned(),
         driver: "claude".to_owned(),
@@ -51,7 +51,7 @@ async fn webhook_schedule(store: &Store) -> anyhow::Result<Schedule> {
             repository_id: repository.id,
             checkout_id: checkout.id,
         },
-        spec: ScheduleSpec::Webhook,
+        spec: AutomationSpec::Webhook,
         timezone: "UTC".to_owned(),
         misfire: Default::default(),
         action: Default::default(),
@@ -64,14 +64,14 @@ async fn webhook_schedule(store: &Store) -> anyhow::Result<Schedule> {
         keep_worktrees: 5,
         keep_days: None,
     };
-    let new = NewSchedule {
+    let new = NewAutomation {
         id: None,
         draft,
         enabled: true,
         imported_cron: None,
         idempotency_key: None,
     };
-    Ok(store.create_schedule(new, NOW).await?)
+    Ok(store.create_automation(new, NOW).await?)
 }
 
 fn endpoint(token: char) -> NewWebhookEndpoint {
@@ -96,29 +96,37 @@ fn delivery(id: &str, at: UnixMillis, outcome: DeliveryOutcome) -> NewWebhookDel
 }
 
 #[tokio::test]
-async fn a_webhook_schedule_has_no_next_fire_and_stays_enabled_after_a_delivery()
+async fn a_webhook_automation_has_no_next_fire_and_stays_enabled_after_a_delivery()
 -> anyhow::Result<()> {
     let (_dir, store) = store().await?;
-    let schedule = webhook_schedule(&store).await?;
-    assert_eq!(schedule.next_fire_at, None);
-    assert!(schedule.enabled);
+    let automation = webhook_automation(&store).await?;
+    assert_eq!(automation.next_fire_at, None);
+    assert!(automation.enabled);
     assert_eq!(store.earliest_next_fire().await?, None);
-    assert!(store.due_schedules(UnixMillis(i64::MAX)).await?.is_empty());
+    assert!(
+        store
+            .due_automations(UnixMillis(i64::MAX))
+            .await?
+            .is_empty()
+    );
 
     store
-        .set_schedule_webhook(schedule.id, endpoint('a'), NOW)
+        .set_automation_webhook(automation.id, endpoint('a'), NOW)
         .await?;
     let d = delivery("d1", NOW, DeliveryOutcome::Accepted);
     let fired = store
-        .fire_webhook_schedule(schedule.id, "A push happened: main", Some(&d), NOW)
+        .fire_webhook_automation(automation.id, "A push happened: main", Some(&d), NOW)
         .await?;
-    assert_eq!(fired.run.trigger, ScheduleRunTrigger::Webhook);
+    assert_eq!(fired.run.trigger, AutomationRunTrigger::Webhook);
     assert!(fired.turn.prompt.contains("A push happened: main"));
 
-    let after = store.get_schedule(schedule.id).await?.expect("schedule");
+    let after = store
+        .get_automation(automation.id)
+        .await?
+        .expect("automation");
     assert!(
         after.enabled,
-        "a delivery must not turn a webhook schedule off"
+        "a delivery must not turn a webhook automation off"
     );
     assert_eq!(after.next_fire_at, None);
     Ok(())
@@ -128,13 +136,13 @@ async fn a_webhook_schedule_has_no_next_fire_and_stays_enabled_after_a_delivery(
 async fn an_accepted_delivery_and_its_run_land_together_and_a_repeat_is_refused()
 -> anyhow::Result<()> {
     let (_dir, store) = store().await?;
-    let schedule = webhook_schedule(&store).await?;
+    let automation = webhook_automation(&store).await?;
     let d = delivery("relay-1", NOW, DeliveryOutcome::Accepted);
     let fired = store
-        .fire_webhook_schedule(schedule.id, "prompt one", Some(&d), NOW)
+        .fire_webhook_automation(automation.id, "prompt one", Some(&d), NOW)
         .await?;
 
-    let listed = store.list_webhook_deliveries(schedule.id, NOW).await?;
+    let listed = store.list_webhook_deliveries(automation.id, NOW).await?;
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].outcome, DeliveryOutcome::Accepted);
     assert_eq!(listed[0].run_id, Some(fired.run.id));
@@ -143,27 +151,27 @@ async fn an_accepted_delivery_and_its_run_land_together_and_a_repeat_is_refused(
 
     // The same relay delivery again: refused, and no second run is left behind.
     let err = store
-        .fire_webhook_schedule(schedule.id, "prompt one", Some(&d), NOW)
+        .fire_webhook_automation(automation.id, "prompt one", Some(&d), NOW)
         .await
         .expect_err("a repeat is refused");
     assert!(matches!(err, StoreError::Invalid(_)), "{err:?}");
-    let runs = store.page_schedule_runs(schedule.id, None, 50).await?;
+    let runs = store.page_automation_runs(automation.id, None, 50).await?;
     assert_eq!(runs.items.len(), 1);
 
     // A refused delivery is recorded without a run, and also only once.
     let bad = delivery("relay-2", NOW, DeliveryOutcome::BadSignature);
     store
-        .record_webhook_delivery(schedule.id, &bad, NOW)
+        .record_webhook_delivery(automation.id, &bad, NOW)
         .await?;
     assert!(
         store
-            .record_webhook_delivery(schedule.id, &bad, NOW)
+            .record_webhook_delivery(automation.id, &bad, NOW)
             .await
             .is_err()
     );
     assert_eq!(
         store
-            .page_schedule_runs(schedule.id, None, 50)
+            .page_automation_runs(automation.id, None, 50)
             .await?
             .items
             .len(),
@@ -173,18 +181,18 @@ async fn an_accepted_delivery_and_its_run_land_together_and_a_repeat_is_refused(
 }
 
 #[tokio::test]
-async fn only_a_webhook_schedule_fires_from_a_delivery_and_only_that_way() -> anyhow::Result<()> {
+async fn only_a_webhook_automation_fires_from_a_delivery_and_only_that_way() -> anyhow::Result<()> {
     let (_dir, store) = store().await?;
-    let schedule = webhook_schedule(&store).await?;
+    let automation = webhook_automation(&store).await?;
     let err = store
-        .fire_schedule(schedule.id, ScheduleRunTrigger::Schedule, NOW, NOW)
+        .fire_automation(automation.id, AutomationRunTrigger::Schedule, NOW, NOW)
         .await
-        .expect_err("a clock cannot fire a webhook schedule");
+        .expect_err("a clock cannot fire a webhook automation");
     assert!(matches!(err, StoreError::Invalid(_)), "{err:?}");
 
     let accepted = delivery("x", NOW, DeliveryOutcome::Accepted);
     let err = store
-        .record_webhook_delivery(schedule.id, &accepted, NOW)
+        .record_webhook_delivery(automation.id, &accepted, NOW)
         .await
         .expect_err("accepted goes with a run");
     assert!(matches!(err, StoreError::Invalid(_)), "{err:?}");
@@ -192,15 +200,16 @@ async fn only_a_webhook_schedule_fires_from_a_delivery_and_only_that_way() -> an
 }
 
 #[tokio::test]
-async fn deleting_a_schedule_leaves_no_webhook_rows_and_queues_its_token() -> anyhow::Result<()> {
+async fn deleting_an_automation_leaves_no_webhook_rows_and_queues_its_token() -> anyhow::Result<()>
+{
     let (_dir, store) = store().await?;
-    let schedule = webhook_schedule(&store).await?;
+    let automation = webhook_automation(&store).await?;
     store
-        .set_schedule_webhook(schedule.id, endpoint('b'), NOW)
+        .set_automation_webhook(automation.id, endpoint('b'), NOW)
         .await?;
     store
-        .fire_webhook_schedule(
-            schedule.id,
+        .fire_webhook_automation(
+            automation.id,
             "p",
             Some(&delivery("d1", NOW, DeliveryOutcome::Accepted)),
             NOW,
@@ -208,23 +217,23 @@ async fn deleting_a_schedule_leaves_no_webhook_rows_and_queues_its_token() -> an
         .await?;
     store
         .record_webhook_delivery(
-            schedule.id,
+            automation.id,
             &delivery("d2", NOW, DeliveryOutcome::Filtered),
             NOW,
         )
         .await?;
 
-    store.delete_schedule(schedule.id, NOW).await?;
+    store.delete_automation(automation.id, NOW).await?;
 
-    assert_eq!(store.get_schedule_webhook(schedule.id).await?, None);
+    assert_eq!(store.get_automation_webhook(automation.id).await?, None);
     assert!(
         store
-            .list_webhook_deliveries(schedule.id, NOW)
+            .list_webhook_deliveries(automation.id, NOW)
             .await?
             .is_empty()
     );
     assert_eq!(
-        store.webhook_schedule_for_token(&"b".repeat(64)).await?,
+        store.webhook_automation_for_token(&"b".repeat(64)).await?,
         None
     );
     let pending = store.pending_webhook_revocations().await?;
@@ -240,28 +249,28 @@ async fn deleting_a_schedule_leaves_no_webhook_rows_and_queues_its_token() -> an
 #[tokio::test]
 async fn rotating_the_token_queues_the_old_one() -> anyhow::Result<()> {
     let (_dir, store) = store().await?;
-    let schedule = webhook_schedule(&store).await?;
+    let automation = webhook_automation(&store).await?;
     store
-        .set_schedule_webhook(schedule.id, endpoint('a'), NOW)
+        .set_automation_webhook(automation.id, endpoint('a'), NOW)
         .await?;
     // The same token again is not a rotation.
     store
-        .set_schedule_webhook(schedule.id, endpoint('a'), NOW)
+        .set_automation_webhook(automation.id, endpoint('a'), NOW)
         .await?;
     assert!(store.pending_webhook_revocations().await?.is_empty());
 
     store
-        .set_schedule_webhook(schedule.id, endpoint('c'), NOW)
+        .set_automation_webhook(automation.id, endpoint('c'), NOW)
         .await?;
     let pending = store.pending_webhook_revocations().await?;
     assert_eq!(pending.len(), 1);
     assert_eq!(pending[0].token_hash, "a".repeat(64));
     assert_eq!(
-        store.webhook_schedule_for_token(&"c".repeat(64)).await?,
-        Some(schedule.id)
+        store.webhook_automation_for_token(&"c".repeat(64)).await?,
+        Some(automation.id)
     );
     assert_eq!(
-        store.webhook_schedule_for_token(&"a".repeat(64)).await?,
+        store.webhook_automation_for_token(&"a".repeat(64)).await?,
         None
     );
     Ok(())
@@ -271,13 +280,13 @@ async fn rotating_the_token_queues_the_old_one() -> anyhow::Result<()> {
 async fn pruning_empties_bodies_after_seven_days_and_deletes_rows_after_thirty()
 -> anyhow::Result<()> {
     let (_dir, store) = store().await?;
-    let schedule = webhook_schedule(&store).await?;
+    let automation = webhook_automation(&store).await?;
     let day = 24 * 60 * 60 * 1000;
     let at = |days_ago: i64| UnixMillis(NOW.0 - days_ago * day);
     for (id, days) in [("fresh", 1), ("week", 8), ("old", 31)] {
         store
             .record_webhook_delivery(
-                schedule.id,
+                automation.id,
                 &delivery(id, at(days), DeliveryOutcome::Filtered),
                 at(days),
             )
@@ -289,11 +298,13 @@ async fn pruning_empties_bodies_after_seven_days_and_deletes_rows_after_thirty()
     assert_eq!((emptied, deleted), (1, 1));
 
     // The view shows the last 7 days: the 8-day-old row is out of it, but its outcome row is kept.
-    let listed = store.list_webhook_deliveries(schedule.id, NOW).await?;
+    let listed = store.list_webhook_deliveries(automation.id, NOW).await?;
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].relay_delivery_id, "fresh");
     assert!(listed[0].body.is_some());
-    let listed = store.list_webhook_deliveries(schedule.id, at(-30)).await?;
+    let listed = store
+        .list_webhook_deliveries(automation.id, at(-30))
+        .await?;
     assert_eq!(listed.len(), 0);
     Ok(())
 }
@@ -301,12 +312,12 @@ async fn pruning_empties_bodies_after_seven_days_and_deletes_rows_after_thirty()
 #[tokio::test]
 async fn dedupe_and_rate_queries_read_accepted_deliveries() -> anyhow::Result<()> {
     let (_dir, store) = store().await?;
-    let schedule = webhook_schedule(&store).await?;
+    let automation = webhook_automation(&store).await?;
     let before = UnixMillis(NOW.0 - 1);
-    assert!(!store.webhook_key_seen(schedule.id, "k1", before).await?);
+    assert!(!store.webhook_key_seen(automation.id, "k1", before).await?);
     store
-        .fire_webhook_schedule(
-            schedule.id,
+        .fire_webhook_automation(
+            automation.id,
             "p",
             Some(&NewWebhookDelivery {
                 dedupe_key: Some("k1".to_owned()),
@@ -315,33 +326,33 @@ async fn dedupe_and_rate_queries_read_accepted_deliveries() -> anyhow::Result<()
             NOW,
         )
         .await?;
-    assert!(store.webhook_key_seen(schedule.id, "k1", before).await?);
-    assert!(!store.webhook_key_seen(schedule.id, "k2", before).await?);
+    assert!(store.webhook_key_seen(automation.id, "k1", before).await?);
+    assert!(!store.webhook_key_seen(automation.id, "k2", before).await?);
     assert!(
         !store
-            .webhook_key_seen(schedule.id, "k1", UnixMillis(NOW.0 + 1))
+            .webhook_key_seen(automation.id, "k1", UnixMillis(NOW.0 + 1))
             .await?
     );
     assert_eq!(
-        store.webhook_accepted_since(schedule.id, before).await?,
+        store.webhook_accepted_since(automation.id, before).await?,
         (1, Some(NOW))
     );
     Ok(())
 }
 
 #[tokio::test]
-async fn an_agent_cannot_make_a_webhook_schedule() -> anyhow::Result<()> {
+async fn an_agent_cannot_make_a_webhook_automation() -> anyhow::Result<()> {
     let (_dir, store) = store().await?;
-    let schedule = webhook_schedule(&store).await?;
-    let mut draft = schedule.draft.clone();
+    let automation = webhook_automation(&store).await?;
+    let mut draft = automation.draft.clone();
     draft.name = "Agent made".to_owned();
-    let new = NewSchedule {
+    let new = NewAutomation {
         id: None,
         draft,
         enabled: false,
         imported_cron: None,
         idempotency_key: Some("key-1".to_owned()),
     };
-    assert!(store.create_schedule_as_agent(new, NOW).await.is_err());
+    assert!(store.create_automation_as_agent(new, NOW).await.is_err());
     Ok(())
 }

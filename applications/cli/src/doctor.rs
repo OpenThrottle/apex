@@ -6,13 +6,13 @@ use std::collections::BTreeMap;
 
 use clap::Parser;
 use ot_client::domain::{
-    AgentAccount, AgentStatus, CredentialKind, ForgeKind, LoginStatus, ScheduleId, ScheduleSpec,
-    UnattributedReason,
+    AgentAccount, AgentStatus, AutomationId, AutomationSpec, CredentialKind, ForgeKind,
+    LoginStatus, UnattributedReason,
 };
 use ot_client::{
-    DaemonInfo, ForgeAuth, ForgeRow, OtApiClient, PathInfo, PathSource, Permission,
-    PermissionState, PermissionStatus, ScheduledWorktreeSummary, ShellFailure, WebhookRelayGap,
-    WebhookRelayStatus, summarize_scheduled_worktrees,
+    AutomationWorktreeSummary, DaemonInfo, ForgeAuth, ForgeRow, OtApiClient, PathInfo, PathSource,
+    Permission, PermissionState, PermissionStatus, ShellFailure, WebhookRelayGap,
+    WebhookRelayStatus, summarize_automation_worktrees,
 };
 use serde::Serialize;
 use serde_json::json;
@@ -30,9 +30,9 @@ pub(crate) struct Args {
     /// `daemon` (the daemon's `system.info`, or null) and `agents` (`agents.list`: empty when the
     /// daemon is unreachable), `service` (which service manager runs `otd`), `forges` (one entry per forge: its `sourceControl.status` row and
     /// the number of repositories that use it), `cli` (`ot cli status`), `mcp` (`ot mcp
-    /// status`), `scheduledWorktrees` (the worktrees scheduled runs left: counts and size, or
+    /// status`), `automationWorktrees` (the worktrees automation runs left: counts and size, or
     /// null when the daemon cannot say) and `webhookRelay` (the relay, whether otd is connected,
-    /// lost deliveries and the schedules whose senders need a new URL, never the URL or secret
+    /// lost deliveries and the automations whose senders need a new URL, never the URL or secret
     /// itself; null when the daemon cannot say); `git` and `gh` are inside `daemon`. `cli` and
     /// `mcp` are null when they could not be gathered.
     #[arg(long)]
@@ -542,7 +542,7 @@ fn forge_line(report: &ForgeReport) -> (String, Option<String>) {
 
 const AGENTS_WAIT: std::time::Duration = std::time::Duration::from_secs(25);
 
-fn worktrees_json(summary: ScheduledWorktreeSummary) -> serde_json::Value {
+fn worktrees_json(summary: AutomationWorktreeSummary) -> serde_json::Value {
     json!({
         "total": summary.total,
         "dirty": summary.dirty,
@@ -552,77 +552,77 @@ fn worktrees_json(summary: ScheduledWorktreeSummary) -> serde_json::Value {
     })
 }
 
-/// The scheduled-run worktrees (`scheduling.worktrees` and `.worktreeSizes`); `None` when the
+/// The automation-run worktrees (`automation.worktrees` and `.worktreeSizes`); `None` when the
 /// daemon cannot say. Never a failure of the check.
-async fn scheduled_worktrees(socket: &Path) -> Option<ScheduledWorktreeSummary> {
+async fn automation_worktrees(socket: &Path) -> Option<AutomationWorktreeSummary> {
     let call = async {
         let client = ot_client::connect_unix(socket).await.ok()?;
-        let worktrees = client.scheduling_worktrees(None).await.ok()?;
+        let worktrees = client.automation_worktrees(None).await.ok()?;
         let ids = worktrees.iter().map(|w| w.checkout_id).collect();
         let sizes = client
-            .scheduling_worktree_sizes(ids)
+            .automation_worktree_sizes(ids)
             .await
             .unwrap_or_default();
-        Some(summarize_scheduled_worktrees(&worktrees, &sizes))
+        Some(summarize_automation_worktrees(&worktrees, &sizes))
     };
     tokio::time::timeout(AGENTS_WAIT, call).await.ok().flatten()
 }
 
-/// What `ot doctor` keeps of `webhookRelay.get`. A flagged schedule's URL (which holds its
+/// What `ot doctor` keeps of `webhookRelay.get`. A flagged automation's URL (which holds its
 /// token) and secret are left behind here, so no output can print them.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct RelayReport {
     url: String,
-    /// No webhook schedule exists, so otd does not contact the relay.
+    /// No webhook automation exists, so otd does not contact the relay.
     idle: bool,
     connected: bool,
     error: Option<String>,
     gap: Option<WebhookRelayGap>,
-    /// Enabled schedules that a webhook fires.
-    webhook_schedules: usize,
+    /// Enabled automations that a webhook fires.
+    webhook_automations: usize,
     sender_updates: Vec<SenderUpdate>,
 }
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct SenderUpdate {
-    schedule_id: ScheduleId,
+    automation_id: AutomationId,
     name: String,
 }
 
-fn relay_report(status: WebhookRelayStatus, webhook_schedules: usize) -> RelayReport {
+fn relay_report(status: WebhookRelayStatus, webhook_automations: usize) -> RelayReport {
     RelayReport {
         url: status.url,
         idle: status.idle,
         connected: status.connected,
         error: status.error,
         gap: status.gap,
-        webhook_schedules,
+        webhook_automations,
         sender_updates: status
             .sender_updates
             .into_iter()
             .map(|update| SenderUpdate {
-                schedule_id: update.schedule_id,
+                automation_id: update.automation_id,
                 name: update.name,
             })
             .collect(),
     }
 }
 
-/// The relay (`webhookRelay.get`) and how many schedules depend on it (`scheduling.list`); `None`
+/// The relay (`webhookRelay.get`) and how many automations depend on it (`automation.list`); `None`
 /// when the daemon cannot say. Never a failure of the check.
 async fn webhook_relay(socket: &Path) -> Option<RelayReport> {
     let call = async {
         let client = ot_client::connect_unix(socket).await.ok()?;
         let status = client.webhook_relay_get().await.ok()?;
         let webhooks = client
-            .scheduling_list()
+            .automation_list()
             .await
             .ok()?
             .iter()
             .filter(|item| {
-                item.schedule.enabled && item.schedule.draft.spec == ScheduleSpec::Webhook
+                item.automation.enabled && item.automation.draft.spec == AutomationSpec::Webhook
             })
             .count();
         Some(relay_report(status, webhooks))
@@ -639,15 +639,15 @@ async fn storage_usage(socket: &Path) -> Option<ot_client::StorageUsage> {
     tokio::time::timeout(AGENTS_WAIT, call).await.ok().flatten()
 }
 
-fn webhook_schedules_note(count: usize) -> String {
+fn webhook_automations_note(count: usize) -> String {
     match count {
-        0 => "no webhook schedules".to_owned(),
-        1 => "1 webhook schedule".to_owned(),
-        n => format!("{n} webhook schedules"),
+        0 => "no webhook automations".to_owned(),
+        1 => "1 webhook automation".to_owned(),
+        n => format!("{n} webhook automations"),
     }
 }
 
-/// `connected to https://…, 2 webhook schedules`.
+/// `connected to https://…, 2 webhook automations`.
 fn relay_line(relay: &RelayReport) -> String {
     let state = if relay.idle {
         format!("not in use ({})", relay.url)
@@ -662,19 +662,19 @@ fn relay_line(relay: &RelayReport) -> String {
     };
     format!(
         "{state}, {}",
-        webhook_schedules_note(relay.webhook_schedules)
+        webhook_automations_note(relay.webhook_automations)
     )
 }
 
-/// Warnings only. A relay that is unreachable matters only while a webhook schedule
+/// Warnings only. A relay that is unreachable matters only while a webhook automation
 /// waits on it; lost deliveries and stale senders are told regardless.
 fn relay_findings(relay: &RelayReport) -> Vec<String> {
     let mut warnings = Vec::new();
-    if relay.webhook_schedules > 0
+    if relay.webhook_automations > 0
         && !relay.connected
         && let Some(error) = &relay.error
     {
-        let waiting = webhook_schedules_note(relay.webhook_schedules);
+        let waiting = webhook_automations_note(relay.webhook_automations);
         warnings.push(format!(
             "otd is not connected to the webhook relay, which {waiting} depend on: {error}"
         ));
@@ -682,13 +682,13 @@ fn relay_findings(relay: &RelayReport) -> Vec<String> {
     if let Some(gap) = &relay.gap {
         warnings.push(format!(
             "webhook deliveries were lost before otd pulled them ({} expired, {} dropped by a \
-             full mailbox); dismiss this in Settings › Scheduled runs",
+             full mailbox); dismiss this in Settings › Automations",
             gap.expired, gap.dropped
         ));
     }
     warnings.extend(relay.sender_updates.iter().map(|update| {
         format!(
-            "schedule \"{}\" has a new webhook URL and secret: open it in the app, give them to \
+            "automation \"{}\" has a new webhook URL and secret: open it in the app, give them to \
              its sender, then dismiss the notice",
             update.name
         )
@@ -720,7 +720,7 @@ fn storage_warning(usage: &ot_client::StorageUsage) -> Option<String> {
 }
 
 /// `none`, or `5 worktrees, 120.0 MB, 1 with uncommitted changes, 2 unpushed`.
-fn worktree_line(summary: &ScheduledWorktreeSummary) -> String {
+fn worktree_line(summary: &AutomationWorktreeSummary) -> String {
     if summary.total == 0 {
         return "none".to_owned();
     }
@@ -797,7 +797,7 @@ pub(crate) fn run(args: &Args) -> anyhow::Result<()> {
         None => Vec::new(),
     };
     let worktrees = match info {
-        Some(_) => runtime.block_on(scheduled_worktrees(&socket)),
+        Some(_) => runtime.block_on(automation_worktrees(&socket)),
         None => None,
     };
     let storage = match info {
@@ -848,7 +848,7 @@ pub(crate) fn run(args: &Args) -> anyhow::Result<()> {
                 .collect::<Vec<_>>(),
             "cli": gathered.cli,
             "mcp": gathered.mcp,
-            "scheduledWorktrees": worktrees.map(worktrees_json),
+            "automationWorktrees": worktrees.map(worktrees_json),
             "webhookRelay": relay,
             "storage": storage,
         });
@@ -924,7 +924,7 @@ fn gather(info: Option<&DaemonInfo>, agents: Vec<AgentStatus>) -> Gathered {
 
 /// What the daemon says of its own data; each is `None` when it cannot say.
 struct DaemonReports<'a> {
-    worktrees: Option<&'a ScheduledWorktreeSummary>,
+    worktrees: Option<&'a AutomationWorktreeSummary>,
     relay: Option<&'a RelayReport>,
     storage: Option<&'a ot_client::StorageUsage>,
 }
@@ -1023,7 +1023,7 @@ fn print_report(
                 println!("  storage:        {}", storage_line(storage));
             }
             if let Some(worktrees) = worktrees {
-                println!("  scheduled runs: {}", worktree_line(worktrees));
+                println!("  automation runs: {}", worktree_line(worktrees));
             }
             if let Some(relay) = relay {
                 println!("  webhook relay:  {}", relay_line(relay));
@@ -1111,7 +1111,7 @@ pub(crate) fn bytes(n: u64) -> String {
 mod tests {
     use ot_client::domain::{AgentAccountIdentity, SettingSource};
     use ot_client::{
-        Resolved, ScheduledWorktree, ScheduledWorktreeSize, ShadowKind, ShellShadow,
+        AutomationWorktree, AutomationWorktreeSize, Resolved, ShadowKind, ShellShadow,
         WebhookSenderUpdate,
     };
 
@@ -1793,23 +1793,24 @@ mod tests {
         assert_eq!(found.problems.len(), 2, "{:?}", found.problems);
     }
 
-    fn worktree(dirty: bool, unpushed: bool) -> ScheduledWorktree {
+    fn worktree(dirty: bool, unpushed: bool) -> AutomationWorktree {
         use ot_client::domain::{
-            CheckoutId, RepositoryId, ScheduleId, ScheduleRunId, ScheduleRunStatus, UnixMillis,
+            AutomationId, AutomationRunId, AutomationRunStatus, CheckoutId, RepositoryId,
+            UnixMillis,
         };
-        ScheduledWorktree {
+        AutomationWorktree {
             checkout_id: CheckoutId::new_v7(),
             path: "/w".to_owned(),
             branch: None,
             repository_id: RepositoryId::new_v7(),
             repository_name: "apex".to_owned(),
-            schedule_id: ScheduleId::new_v7(),
-            schedule_name: None,
-            run_id: ScheduleRunId::new_v7(),
-            run_status: ScheduleRunStatus::Completed,
+            automation_id: AutomationId::new_v7(),
+            automation_name: None,
+            run_id: AutomationRunId::new_v7(),
+            run_status: AutomationRunStatus::Completed,
             run_at: UnixMillis(0),
             chat_id: None,
-            state: ot_client::ScheduledWorktreeState::Clean,
+            state: ot_client::AutomationWorktreeState::Clean,
             dirty,
             unpushed,
             in_use: false,
@@ -1818,22 +1819,22 @@ mod tests {
     }
 
     #[test]
-    fn scheduled_worktrees_are_counted_with_their_size_and_unsafe_work() {
-        assert_eq!(worktree_line(&ScheduledWorktreeSummary::default()), "none");
+    fn automation_worktrees_are_counted_with_their_size_and_unsafe_work() {
+        assert_eq!(worktree_line(&AutomationWorktreeSummary::default()), "none");
         let rows = [
             worktree(false, false),
             worktree(true, false),
             worktree(false, true),
         ];
-        let sizes: Vec<ScheduledWorktreeSize> = rows
+        let sizes: Vec<AutomationWorktreeSize> = rows
             .iter()
-            .map(|w| ScheduledWorktreeSize {
+            .map(|w| AutomationWorktreeSize {
                 checkout_id: w.checkout_id,
                 bytes: Some(500_000_000),
                 capped: false,
             })
             .collect();
-        let summary = summarize_scheduled_worktrees(&rows, &sizes);
+        let summary = summarize_automation_worktrees(&rows, &sizes);
         assert_eq!(
             (
                 summary.total,
@@ -1848,9 +1849,9 @@ mod tests {
             "3 worktrees, 1.5 GB, 1 with uncommitted changes, 1 with unpushed commits"
         );
         // A size that was not measured makes the total a lower bound.
-        let partial = summarize_scheduled_worktrees(&rows, &sizes[..2]);
+        let partial = summarize_automation_worktrees(&rows, &sizes[..2]);
         assert!(worktree_line(&partial).starts_with("3 worktrees, at least 1.0 GB"));
-        let clean = summarize_scheduled_worktrees(&rows[..1], &sizes[..1]);
+        let clean = summarize_automation_worktrees(&rows[..1], &sizes[..1]);
         assert_eq!(worktree_line(&clean), "1 worktree, 500.0 MB, all clean");
     }
 
@@ -1864,10 +1865,10 @@ mod tests {
     }
 
     #[test]
-    fn an_idle_or_disconnected_relay_is_quiet_without_webhook_schedules() {
+    fn an_idle_or_disconnected_relay_is_quiet_without_webhook_automations() {
         let down = relay_report(relay_status(false), 0);
         assert!(relay_findings(&down).is_empty(), "{down:?}");
-        assert!(relay_line(&down).ends_with("no webhook schedules"));
+        assert!(relay_line(&down).ends_with("no webhook automations"));
         let idle = relay_report(
             WebhookRelayStatus {
                 idle: true,
@@ -1879,12 +1880,12 @@ mod tests {
         assert!(relay_findings(&idle).is_empty(), "{idle:?}");
         assert_eq!(
             relay_line(&idle),
-            "not in use (https://relay.example), no webhook schedules"
+            "not in use (https://relay.example), no webhook automations"
         );
     }
 
     #[test]
-    fn a_webhook_schedule_warns_on_a_disconnected_relay() {
+    fn a_webhook_automation_warns_on_a_disconnected_relay() {
         let down = relay_findings(&relay_report(relay_status(false), 2));
         assert!(down[0].contains("could not be reached"), "{down:?}");
         assert!(relay_findings(&relay_report(relay_status(true), 2)).is_empty());
@@ -1897,7 +1898,7 @@ mod tests {
     }
 
     #[test]
-    fn the_relay_report_names_schedules_and_gaps_but_no_token_or_secret() {
+    fn the_relay_report_names_automations_and_gaps_but_no_token_or_secret() {
         let mut status = relay_status(true);
         status.gap = Some(WebhookRelayGap {
             expired: 3,
@@ -1905,7 +1906,7 @@ mod tests {
             at: None,
         });
         status.sender_updates = vec![WebhookSenderUpdate {
-            schedule_id: ScheduleId::new_v7(),
+            automation_id: AutomationId::new_v7(),
             name: "Triage issues".to_owned(),
             url: Some("https://relay.example/h/TOKEN-VALUE".to_owned()),
             secret: Some("SECRET-VALUE".to_owned()),

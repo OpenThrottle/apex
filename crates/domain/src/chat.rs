@@ -7,9 +7,8 @@ use std::str::FromStr;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AgentAccountRecord, Attachment, AttachmentId, BrowserProfileId, ChatGroupId, ChatId,
-    ChatTurnId, CheckoutId, JobId, PlanId, RepositoryId, ScheduleId, ScheduleRunId, TaskId,
-    UnixMillis,
+    AgentAccountRecord, Attachment, AttachmentId, AutomationId, AutomationRunId, BrowserProfileId,
+    ChatGroupId, ChatId, ChatTurnId, CheckoutId, JobId, PlanId, RepositoryId, TaskId, UnixMillis,
 };
 
 /// A stored chat value that is not one of the known names.
@@ -300,7 +299,7 @@ pub struct ModelOption {
     /// reports the real one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_window: Option<u64>,
-    /// A model the user added and then removed: kept so that a chat, plan or schedule using it
+    /// A model the user added and then removed: kept so that a chat, plan or automation using it
     /// stays valid and shows its id. No picker offers it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub removed: bool,
@@ -440,7 +439,7 @@ pub struct DriverCapabilities {
     pub native_compact: bool,
     /// Whether the driver can pre-allow specific shell commands for a run (Claude's
     /// `--allowedTools "Bash(<pattern>)"`), so a headless run does not refuse them. Only a driver
-    /// that has it is handed [`RunRequest::allowed_commands`]; a schedule naming commands is
+    /// that has it is handed [`RunRequest::allowed_commands`]; an automation naming commands is
     /// refused at save for one that has not.
     #[serde(default)]
     pub allowed_commands: bool,
@@ -473,7 +472,7 @@ pub struct DriverCapabilities {
 }
 
 impl DriverCapabilities {
-    /// The model a new chat, turn or schedule starts with: the preselected one, else the first
+    /// The model a new chat, turn or automation starts with: the preselected one, else the first
     /// that was not removed.
     #[must_use]
     pub fn default_model(&self) -> Option<&ModelOption> {
@@ -482,7 +481,7 @@ impl DriverCapabilities {
         models.find(|model| model.is_default).or(first)
     }
 
-    /// The effort a new chat, turn or schedule starts with: [`Self::default_effort`], or none for a
+    /// The effort a new chat, turn or automation starts with: [`Self::default_effort`], or none for a
     /// driver that lists no efforts.
     #[must_use]
     pub fn preselected_effort(&self) -> Option<String> {
@@ -568,9 +567,10 @@ pub struct Chat {
     /// has reported one. None for a chat that has not run yet, and after `/clear` until the next
     /// turn starts a session.
     pub resume_session_id: Option<String>,
-    /// The schedule that made this chat, when one did (the sidebar marks it "Scheduled").
+    /// The automation that made this chat, when one did.
     #[serde(default)]
-    pub schedule_id: Option<ScheduleId>,
+    #[serde(alias = "scheduleId")]
+    pub automation_id: Option<AutomationId>,
     /// Set while the chat is soft-deleted.
     pub deleted_at: Option<UnixMillis>,
     /// Set while the chat is archived: out of the default list, in the archived one. Archiving
@@ -632,9 +632,9 @@ pub struct Chat {
     pub parent_chat_id: Option<ChatId>,
     /// The command run whose script started this chat (plan 735b50a9, C11), or started the chat
     /// that delegated it. Such a chat shows under its run, stays out of the thread list and its
-    /// counts unless it needs the user, and has the access its schedule allows at most.
+    /// counts unless it needs the user, and has the access its automation allows at most.
     #[serde(default)]
-    pub command_run_id: Option<ScheduleRunId>,
+    pub command_run_id: Option<AutomationRunId>,
     /// Whether this chat is one of its parent's agent's own subagents (OT plan 95d8cd91, P8): a
     /// read-only thread of what the CLI ran inside the parent's turn, not a delegated chat.
     /// Nothing can be sent to it; it stays out of the thread list, the unread counts, the archive
@@ -675,7 +675,7 @@ pub const RESTART_RESUME_PROMPT: &str =
 /// How long after a turn was cut off otd may still continue it.
 pub const RESTART_RESUME_WINDOW_MS: i64 = 24 * 60 * 60 * 1000;
 
-/// What a resume after a usage limit asks the agent: a scheduled run's continuation and an
+/// What a resume after a usage limit asks the agent: an automation run's continuation and an
 /// interactive thread's Resume (plan 01a29ab9, decision 7) send the same text.
 pub const RESUME_PROMPT: &str = "The usage limit has reset. Continue the previous run from where it stopped, and finish the task.";
 
@@ -1491,7 +1491,7 @@ pub struct ChatTurn {
     #[serde(default)]
     pub kind: ChatTurnKind,
     /// The prompt is not one the user wrote: otd or an agent sent it (a compaction, a delegated or
-    /// scheduled run, an agent's `chat.send`). Recalling sent prompts skips it (plan 01a29437).
+    /// automation run, an agent's `chat.send`). Recalling sent prompts skips it (plan 01a29437).
     #[serde(default)]
     pub app_sent: bool,
     /// Which turn of the thread's goal this is (`/goal`, plan 01a29437): its prompt is the goal's,
@@ -1597,10 +1597,12 @@ pub enum PermissionChoice {
     AlwaysAllow,
     Deny,
     /// Allow this one, save the thread rule as [`Self::AlwaysAllow`] does, and add the picked
-    /// scope as an entry to the `allowedCommands` of the schedule that started the turn, so every
+    /// scope as an entry to the `allowedCommands` of the automation that started the turn, so every
     /// later run of it is allowed the command too (plan 01a2804e, decisions Q4 to Q7). Only a shell
-    /// command, only on a turn a schedule started; refused otherwise, with nothing answered.
-    AllowOnSchedule,
+    /// command, only on a turn an automation started; refused otherwise, with nothing answered.
+    // Its name before automations had theirs (plan 73054dd5), which older peers still send.
+    #[serde(rename = "allowOnSchedule", alias = "allowOnAutomation")]
+    AllowOnAutomation,
     /// Allow this one, and every later request of any thread of the request's repository that the
     /// rule formed from it covers ([`crate::RepositoryScopes`], plan 01a29438). Refused when no
     /// safe rule can be formed or the repository cannot be told, with nothing answered.
@@ -1632,7 +1634,7 @@ impl PermissionAnswer {
         match choice {
             PermissionChoice::Allow
             | PermissionChoice::AlwaysAllow
-            | PermissionChoice::AllowOnSchedule
+            | PermissionChoice::AllowOnAutomation
             | PermissionChoice::AlwaysAllowInRepository => Self::Allow,
             PermissionChoice::Deny => Self::Deny {
                 message: message.filter(|m| !m.trim().is_empty()),
@@ -1664,12 +1666,14 @@ pub enum PermissionResolvedBy {
     Interrupted,
     /// An "always allow in this thread" rule covered it: nobody was asked.
     Rule,
-    /// The allowed commands of the schedule that started the turn covered it: nobody was asked
-    /// (plan 01a2804e, decision Q9). Only a shell command of a turn the schedule started.
-    Schedule,
+    /// The allowed commands of the automation that started the turn covered it: nobody was asked
+    /// (plan 01a2804e, decision Q9). Only a shell command of a turn the automation started.
+    /// Stored and sent as `schedule`, its name before plan 73054dd5.
+    #[serde(rename = "schedule")]
+    Automation,
     /// An "always allow in this repository" rule covered it: nobody was asked (plan 01a29438).
     RepositoryRule,
-    /// Nobody answered it in time in a turn a schedule started, so otd refused it.
+    /// Nobody answered it in time in a turn an automation started, so otd refused it.
     Unanswered,
 }
 
@@ -1681,7 +1685,7 @@ impl PermissionResolvedBy {
             Self::Cancel => "cancel",
             Self::Interrupted => "interrupted",
             Self::Rule => "rule",
-            Self::Schedule => "schedule",
+            Self::Automation => "schedule",
             Self::RepositoryRule => "repositoryRule",
             Self::Unanswered => "unanswered",
         }
@@ -1697,7 +1701,7 @@ impl FromStr for PermissionResolvedBy {
             "cancel" => Ok(Self::Cancel),
             "interrupted" => Ok(Self::Interrupted),
             "rule" => Ok(Self::Rule),
-            "schedule" => Ok(Self::Schedule),
+            "schedule" => Ok(Self::Automation),
             "repositoryRule" => Ok(Self::RepositoryRule),
             "unanswered" => Ok(Self::Unanswered),
             _ => Err(ChatParseError {

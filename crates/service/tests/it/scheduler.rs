@@ -12,10 +12,10 @@ use jsonrpsee::RpcModule;
 use jsonrpsee::core::params::ObjectParams;
 use ot_agents::claude::ClaudeDriver;
 use ot_api::domain::{
-    CheckoutId, CheckoutKind, NewCheckout, NewRepository, RepositoryId, ScheduleId, ScheduleRun,
-    ScheduleRunStatus, ScheduleRunTrigger, UnixMillis,
+    AutomationId, AutomationRun, AutomationRunStatus, AutomationRunTrigger, CheckoutId,
+    CheckoutKind, NewCheckout, NewRepository, RepositoryId, UnixMillis,
 };
-use ot_api::{OtApiServer as _, ScheduleListItem, WakeSetting};
+use ot_api::{AutomationListItem, OtApiServer as _, WakeSetting};
 use ot_power::FakePower;
 use ot_service::{Clock as _, Config, Drivers, ManualClock, Service, UpdatesConfig, UsageSources};
 use serde::de::DeserializeOwned;
@@ -248,27 +248,27 @@ impl Rig {
         })
     }
 
-    pub(crate) async fn create(&self, draft: Value) -> anyhow::Result<ScheduleListItem> {
-        self.call("scheduling.create", json!({"schedule": draft}))
+    pub(crate) async fn create(&self, draft: Value) -> anyhow::Result<AutomationListItem> {
+        self.call("automation.create", json!({"automation": draft}))
             .await
     }
 
-    pub(crate) async fn schedule(
+    pub(crate) async fn automation(
         &self,
-        id: ScheduleId,
-    ) -> anyhow::Result<ot_api::domain::Schedule> {
+        id: AutomationId,
+    ) -> anyhow::Result<ot_api::domain::Automation> {
         self.service
             .store()
-            .get_schedule(id)
+            .get_automation(id)
             .await?
-            .ok_or_else(|| anyhow::anyhow!("no such schedule"))
+            .ok_or_else(|| anyhow::anyhow!("no such automation"))
     }
 
-    pub(crate) async fn runs(&self, id: ScheduleId) -> anyhow::Result<Vec<ScheduleRun>> {
+    pub(crate) async fn runs(&self, id: AutomationId) -> anyhow::Result<Vec<AutomationRun>> {
         Ok(self
             .service
             .store()
-            .page_schedule_runs(id, None, 100)
+            .page_automation_runs(id, None, 100)
             .await?
             .items)
     }
@@ -282,15 +282,15 @@ impl Rig {
     /// Wait for the run to reach `status`.
     pub(crate) async fn wait_for(
         &self,
-        run: &ScheduleRun,
-        status: ScheduleRunStatus,
-    ) -> anyhow::Result<ScheduleRun> {
+        run: &AutomationRun,
+        status: AutomationRunStatus,
+    ) -> anyhow::Result<AutomationRun> {
         let deadline = tokio::time::Instant::now() + PATIENCE;
         loop {
             let now = self
                 .service
                 .store()
-                .get_schedule_run(run.id)
+                .get_automation_run(run.id)
                 .await?
                 .ok_or_else(|| anyhow::anyhow!("run gone"))?;
             if now.status == status {
@@ -317,15 +317,15 @@ fn at(rig: &Rig, minutes: u64) -> UnixMillis {
 }
 
 #[tokio::test]
-async fn scheduler_fires_an_at_time_schedule_once_at_its_time() -> anyhow::Result<()> {
+async fn scheduler_fires_an_at_time_automation_once_at_its_time() -> anyhow::Result<()> {
     let rig = Rig::start("success").await?;
     rig.start_workers().await?;
     let item = rig
         .create(rig.draft("Morning", at_time_spec(at(&rig, 10))))
         .await?;
-    let id = item.schedule.id;
+    let id = item.automation.id;
     let fire = item
-        .schedule
+        .automation
         .next_fire_at
         .ok_or_else(|| anyhow::anyhow!("no next fire"))?;
     assert!(fire > at(&rig, 9) && fire <= at(&rig, 11));
@@ -336,18 +336,18 @@ async fn scheduler_fires_an_at_time_schedule_once_at_its_time() -> anyhow::Resul
 
     let report = rig.tick_at(fire).await?;
     assert_eq!(report.fired.len(), 1);
-    assert_eq!(report.fired[0].trigger, ScheduleRunTrigger::Schedule);
+    assert_eq!(report.fired[0].trigger, AutomationRunTrigger::Schedule);
     assert_eq!(report.fired[0].scheduled_for, fire);
     let done = rig
-        .wait_for(&report.fired[0], ScheduleRunStatus::Completed)
+        .wait_for(&report.fired[0], AutomationRunStatus::Completed)
         .await?;
     assert_eq!(done.outcome, None);
 
-    // The same instant again fires nothing; the schedule moved to tomorrow.
+    // The same instant again fires nothing; the automation moved to tomorrow.
     let again = rig.tick_at(UnixMillis(fire.0 + 1_000)).await?;
     assert!(again.fired.is_empty() && again.skipped.is_empty());
     assert_eq!(rig.runs(id).await?.len(), 1);
-    let next = rig.schedule(id).await?.next_fire_at;
+    let next = rig.automation(id).await?.next_fire_at;
     assert_eq!(next, Some(UnixMillis(fire.0 + 24 * 60 * 60_000)));
     Ok(())
 }
@@ -367,16 +367,16 @@ async fn scheduler_skips_a_fire_whose_agent_is_turned_off_and_says_why() -> anyh
 
     let report = rig.tick_at(at(&rig, 6)).await?;
     assert!(report.fired.is_empty(), "{:?}", report.fired);
-    let runs = rig.runs(item.schedule.id).await?;
+    let runs = rig.runs(item.automation.id).await?;
     assert_eq!(runs.len(), 1);
-    assert_eq!(runs[0].status, ScheduleRunStatus::Skipped);
+    assert_eq!(runs[0].status, AutomationRunStatus::Skipped);
     let why = format!("{:?}", runs[0]);
     assert!(
         why.contains("is turned off for the repository apex"),
         "{why}"
     );
     let now: anyhow::Result<Value> = rig
-        .call("scheduling.runNow", json!({"id": item.schedule.id}))
+        .call("automation.runNow", json!({"id": item.automation.id}))
         .await;
     let refused = format!("{:?}", now.err());
     assert!(refused.contains("is turned off"), "{refused}");
@@ -391,34 +391,34 @@ async fn scheduler_skips_a_fire_whose_agent_is_turned_off_and_says_why() -> anyh
 }
 
 #[tokio::test]
-async fn scheduler_never_fires_a_disabled_schedule() -> anyhow::Result<()> {
+async fn scheduler_never_fires_a_disabled_automation() -> anyhow::Result<()> {
     let rig = Rig::start("success").await?;
     let mut draft = rig.draft("Off", every_five_minutes());
     draft["enabled"] = json!(false);
     let item = rig.create(draft).await?;
-    assert_eq!(item.schedule.next_fire_at, None);
+    assert_eq!(item.automation.next_fire_at, None);
     for days in [1, 2, 30] {
         let report = rig.tick_at(at(&rig, days * 24 * 60)).await?;
         assert!(report.fired.is_empty() && report.skipped.is_empty());
     }
-    assert!(rig.runs(item.schedule.id).await?.is_empty());
+    assert!(rig.runs(item.automation.id).await?.is_empty());
     Ok(())
 }
 
 #[tokio::test]
-async fn scheduler_fires_a_once_schedule_and_disables_it() -> anyhow::Result<()> {
+async fn scheduler_fires_a_once_automation_and_disables_it() -> anyhow::Result<()> {
     let rig = Rig::start("success").await?;
     let item = rig
         .create(rig.draft("Once", once_spec(at(&rig, 10))))
         .await?;
-    let id = item.schedule.id;
+    let id = item.automation.id;
     let fire = item
-        .schedule
+        .automation
         .next_fire_at
         .ok_or_else(|| anyhow::anyhow!("no next fire"))?;
     let report = rig.tick_at(fire).await?;
     assert_eq!(report.fired.len(), 1);
-    let after = rig.schedule(id).await?;
+    let after = rig.automation(id).await?;
     assert!(!after.enabled);
     assert_eq!(after.next_fire_at, None);
     let again = rig.tick_at(at(&rig, 1_000)).await?;
@@ -431,9 +431,9 @@ async fn scheduler_fires_a_once_schedule_and_disables_it() -> anyhow::Result<()>
 async fn scheduler_runs_one_catch_up_after_a_restart_within_the_hour() -> anyhow::Result<()> {
     let rig = Rig::start("success").await?;
     let item = rig.create(rig.draft("Often", every_five_minutes())).await?;
-    let id = item.schedule.id;
+    let id = item.automation.id;
     let fire = item
-        .schedule
+        .automation
         .next_fire_at
         .ok_or_else(|| anyhow::anyhow!("no fire"))?;
     let base = rig.base();
@@ -453,15 +453,15 @@ async fn scheduler_runs_one_catch_up_after_a_restart_within_the_hour() -> anyhow
     let report = service.scheduler_tick(clock.now()).await?;
     assert_eq!(report.fired.len(), 1);
     assert!(report.skipped.is_empty());
-    assert_eq!(report.fired[0].trigger, ScheduleRunTrigger::CatchUp);
+    assert_eq!(report.fired[0].trigger, AutomationRunTrigger::CatchUp);
     assert_eq!(report.fired[0].scheduled_for, fire);
-    let schedule = service
+    let automation = service
         .store()
-        .get_schedule(id)
+        .get_automation(id)
         .await?
         .ok_or_else(|| anyhow::anyhow!("gone"))?;
     assert!(
-        schedule
+        automation
             .next_fire_at
             .is_some_and(|next| next.0 > fire.0 + 50 * 60_000)
     );
@@ -474,9 +474,9 @@ async fn scheduler_runs_one_catch_up_after_a_restart_within_the_hour() -> anyhow
 async fn scheduler_skips_a_long_gap_with_one_skipped_run() -> anyhow::Result<()> {
     let rig = Rig::start("success").await?;
     let item = rig.create(rig.draft("Often", every_five_minutes())).await?;
-    let id = item.schedule.id;
+    let id = item.automation.id;
     let fire = item
-        .schedule
+        .automation
         .next_fire_at
         .ok_or_else(|| anyhow::anyhow!("no fire"))?;
     let late = UnixMillis(fire.0 + 2 * 60 * 60_000);
@@ -484,11 +484,11 @@ async fn scheduler_skips_a_long_gap_with_one_skipped_run() -> anyhow::Result<()>
     assert!(report.fired.is_empty());
     assert_eq!(report.skipped.len(), 1);
     let run = &report.skipped[0];
-    assert_eq!(run.status, ScheduleRunStatus::Skipped);
+    assert_eq!(run.status, AutomationRunStatus::Skipped);
     assert_eq!(run.scheduled_for, fire);
     assert!(run.outcome.as_deref().is_some_and(|o| o.contains("missed")));
     assert!(
-        rig.schedule(id)
+        rig.automation(id)
             .await?
             .next_fire_at
             .is_some_and(|next| next > late)
@@ -504,7 +504,7 @@ async fn scheduler_skips_a_missed_fire_under_the_skip_policy() -> anyhow::Result
     draft["misfire"] = json!("skip");
     let item = rig.create(draft).await?;
     let fire = item
-        .schedule
+        .automation
         .next_fire_at
         .ok_or_else(|| anyhow::anyhow!("no fire"))?;
     // Five minutes late is past the on-time minute, so it is a miss, and `skip` never catches up.
@@ -519,21 +519,21 @@ async fn scheduler_skips_a_fire_while_the_previous_run_is_still_running() -> any
     let rig = Rig::start("hang").await?;
     rig.start_workers().await?;
     let item = rig.create(rig.draft("Slow", every_five_minutes())).await?;
-    let id = item.schedule.id;
+    let id = item.automation.id;
     let fire = item
-        .schedule
+        .automation
         .next_fire_at
         .ok_or_else(|| anyhow::anyhow!("no fire"))?;
     let first = rig.tick_at(fire).await?;
     assert_eq!(first.fired.len(), 1);
     let running = rig
-        .wait_for(&first.fired[0], ScheduleRunStatus::Running)
+        .wait_for(&first.fired[0], AutomationRunStatus::Running)
         .await?;
 
     let second = rig.tick_at(UnixMillis(fire.0 + 5 * 60_000)).await?;
     assert!(second.fired.is_empty());
     assert_eq!(second.skipped.len(), 1);
-    assert_eq!(second.skipped[0].status, ScheduleRunStatus::Skipped);
+    assert_eq!(second.skipped[0].status, AutomationRunStatus::Skipped);
     assert!(
         second.skipped[0]
             .outcome
@@ -541,56 +541,58 @@ async fn scheduler_skips_a_fire_while_the_previous_run_is_still_running() -> any
             .is_some_and(|o| o.contains("previous run"))
     );
     // The first run is untouched.
-    let still = rig.service.store().get_schedule_run(running.id).await?;
+    let still = rig.service.store().get_automation_run(running.id).await?;
     assert_eq!(
         still.map(|run| run.status),
-        Some(ScheduleRunStatus::Running)
+        Some(AutomationRunStatus::Running)
     );
     assert_eq!(rig.runs(id).await?.len(), 2);
 
     // Stop it so the stand-in does not outlive the test.
-    rig.call::<ScheduleRun>("scheduling.cancelRun", json!({"runId": running.id}))
+    rig.call::<AutomationRun>("automation.cancelRun", json!({"runId": running.id}))
         .await?;
-    rig.wait_for(&running, ScheduleRunStatus::Cancelled).await?;
+    rig.wait_for(&running, AutomationRunStatus::Cancelled)
+        .await?;
     Ok(())
 }
 
 #[tokio::test]
-async fn scheduler_skips_a_fire_whose_checkout_another_schedule_is_using() -> anyhow::Result<()> {
+async fn scheduler_skips_a_fire_whose_checkout_another_automation_is_using() -> anyhow::Result<()> {
     let rig = Rig::start("hang").await?;
     rig.start_workers().await?;
     let first = rig.create(rig.draft("First", every_five_minutes())).await?;
     let fire = first
-        .schedule
+        .automation
         .next_fire_at
         .ok_or_else(|| anyhow::anyhow!("no fire"))?;
     let report = rig.tick_at(fire).await?;
     let running = rig
-        .wait_for(&report.fired[0], ScheduleRunStatus::Running)
+        .wait_for(&report.fired[0], AutomationRunStatus::Running)
         .await?;
 
     let second = rig
         .create(rig.draft("Second", every_five_minutes()))
         .await?;
     let due = second
-        .schedule
+        .automation
         .next_fire_at
         .ok_or_else(|| anyhow::anyhow!("no fire"))?;
     let report = rig.tick_at(due.max(UnixMillis(fire.0 + 1_000))).await?;
     assert!(report.fired.is_empty());
-    // The first schedule's own fire is skipped as overlapping; the second one's names the checkout.
+    // The first automation's own fire is skipped as overlapping; the second one's names the checkout.
     assert_eq!(report.skipped.len(), 2);
     let line = report
         .skipped
         .iter()
         .filter_map(|run| run.outcome.clone())
-        .find(|line| line.contains("another schedule"))
+        .find(|line| line.contains("another automation"))
         .unwrap_or_default();
     assert!(line.contains("work"), "{line}");
 
-    rig.call::<ScheduleRun>("scheduling.cancelRun", json!({"runId": running.id}))
+    rig.call::<AutomationRun>("automation.cancelRun", json!({"runId": running.id}))
         .await?;
-    rig.wait_for(&running, ScheduleRunStatus::Cancelled).await?;
+    rig.wait_for(&running, AutomationRunStatus::Cancelled)
+        .await?;
     Ok(())
 }
 
@@ -602,12 +604,12 @@ async fn scheduler_cancels_a_run_past_its_timeout_and_it_settles_failed() -> any
     draft["timeoutMinutes"] = json!(1);
     let item = rig.create(draft).await?;
     let fire = item
-        .schedule
+        .automation
         .next_fire_at
         .ok_or_else(|| anyhow::anyhow!("no fire"))?;
     let report = rig.tick_at(fire).await?;
     let running = rig
-        .wait_for(&report.fired[0], ScheduleRunStatus::Running)
+        .wait_for(&report.fired[0], AutomationRunStatus::Running)
         .await?;
 
     // The run started a moment ago in real time; the clock says it has run for longer than a minute.
@@ -617,7 +619,7 @@ async fn scheduler_cancels_a_run_past_its_timeout_and_it_settles_failed() -> any
     let report = rig.tick_at(UnixMillis(started.0 + 61_000)).await?;
     assert_eq!(report.timed_out, vec![running.id]);
 
-    let settled = rig.wait_for(&running, ScheduleRunStatus::Failed).await?;
+    let settled = rig.wait_for(&running, AutomationRunStatus::Failed).await?;
     assert_eq!(settled.outcome.as_deref(), Some("timed out after 1 minute"));
     let turn = rig
         .service
@@ -634,7 +636,7 @@ async fn scheduler_cancels_a_run_past_its_timeout_and_it_settles_failed() -> any
 }
 
 /// A run that was refused one command and times out on the next: what an app and
-/// `list_scheduled_jobs` read (`scheduling.list`).
+/// `list_automations` read (`automation.list`).
 #[tokio::test]
 async fn a_run_stuck_on_a_permission_says_so_in_the_list() -> anyhow::Result<()> {
     use ot_api::domain::{PermissionAnswer, PermissionResolvedBy};
@@ -645,12 +647,12 @@ async fn a_run_stuck_on_a_permission_says_so_in_the_list() -> anyhow::Result<()>
     draft["timeoutMinutes"] = json!(1);
     let item = rig.create(draft).await?;
     let fire = item
-        .schedule
+        .automation
         .next_fire_at
         .ok_or_else(|| anyhow::anyhow!("no fire"))?;
     let report = rig.tick_at(fire).await?;
     let running = rig
-        .wait_for(&report.fired[0], ScheduleRunStatus::Running)
+        .wait_for(&report.fired[0], AutomationRunStatus::Running)
         .await?;
     let turn = running.turn_id.ok_or_else(|| anyhow::anyhow!("no turn"))?;
     let store = rig.service.store();
@@ -668,9 +670,9 @@ async fn a_run_stuck_on_a_permission_says_so_in_the_list() -> anyhow::Result<()>
         .started_at
         .ok_or_else(|| anyhow::anyhow!("no start"))?;
     rig.tick_at(UnixMillis(started.0 + 61_000)).await?;
-    rig.wait_for(&running, ScheduleRunStatus::Failed).await?;
+    rig.wait_for(&running, AutomationRunStatus::Failed).await?;
 
-    let listed: Value = rig.call("scheduling.list", json!({})).await?;
+    let listed: Value = rig.call("automation.list", json!({})).await?;
     let last = &listed[0]["lastRun"];
     assert_eq!(
         last["outcome"],
@@ -689,12 +691,12 @@ async fn scheduler_records_a_usage_limited_run_as_such() -> anyhow::Result<()> {
         .create(rig.draft("Limited", every_five_minutes()))
         .await?;
     let fire = item
-        .schedule
+        .automation
         .next_fire_at
         .ok_or_else(|| anyhow::anyhow!("no fire"))?;
     let report = rig.tick_at(fire).await?;
     let run = rig
-        .wait_for(&report.fired[0], ScheduleRunStatus::UsageLimited)
+        .wait_for(&report.fired[0], AutomationRunStatus::UsageLimited)
         .await?;
     assert_eq!(run.usage_limit_window.as_deref(), Some("five_hour"));
     assert_eq!(run.usage_limit_resets_at, Some(1_796_065_200));
@@ -715,20 +717,20 @@ async fn scheduler_records_a_usage_limited_run_as_such() -> anyhow::Result<()> {
 }
 
 #[tokio::test]
-async fn scheduler_loop_fires_when_told_a_schedule_changed() -> anyhow::Result<()> {
+async fn scheduler_loop_fires_when_told_an_automation_changed() -> anyhow::Result<()> {
     let rig = Rig::start("success").await?;
     let (stop, shutdown) = watch::channel(false);
     let handle = rig.service.spawn_scheduler(shutdown);
     let item = rig.create(rig.draft("Woken", every_five_minutes())).await?;
-    let id = item.schedule.id;
+    let id = item.automation.id;
     let fire = item
-        .schedule
+        .automation
         .next_fire_at
         .ok_or_else(|| anyhow::anyhow!("no fire"))?;
 
     // The loop sleeps until the fire (a minute at most); moving the clock and saying so wakes it.
     rig.clock.set(fire);
-    rig.service.schedule_changed().notify_one();
+    rig.service.automation_changed().notify_one();
     let deadline = tokio::time::Instant::now() + PATIENCE;
     while rig.runs(id).await?.is_empty() {
         anyhow::ensure!(
@@ -768,15 +770,15 @@ async fn scheduler_cleans_up_old_worktrees_after_runs_settle() -> anyhow::Result
         "kind": "newWorktree", "repositoryId": rig.repository, "baseBranch": null,
     });
     let item = rig.create(draft).await?;
-    let id = item.schedule.id;
+    let id = item.automation.id;
     let mut fire = item
-        .schedule
+        .automation
         .next_fire_at
         .ok_or_else(|| anyhow::anyhow!("no fire"))?;
     for _ in 0..7 {
         let report = rig.tick_at(fire).await?;
         assert_eq!(report.fired.len(), 1, "{report:?}");
-        rig.wait_for(&report.fired[0], ScheduleRunStatus::Completed)
+        rig.wait_for(&report.fired[0], AutomationRunStatus::Completed)
             .await?;
         fire = UnixMillis(fire.0 + 5 * 60_000);
     }
@@ -796,8 +798,8 @@ async fn scheduler_cleans_up_old_worktrees_after_runs_settle() -> anyhow::Result
 }
 
 #[tokio::test]
-async fn a_schedules_own_limit_and_the_worktree_methods_guard_unpushed_work() -> anyhow::Result<()>
-{
+async fn an_automations_own_limit_and_the_worktree_methods_guard_unpushed_work()
+-> anyhow::Result<()> {
     let rig = Rig::start("success").await?;
     let base = rig.base();
     let origin = base.join("origin.git");
@@ -820,28 +822,28 @@ async fn a_schedules_own_limit_and_the_worktree_methods_guard_unpushed_work() ->
     });
     draft["keepWorktrees"] = json!(2);
     let item = rig.create(draft).await?;
-    assert_eq!(item.schedule.draft.keep_worktrees, 2);
-    let id = item.schedule.id;
+    assert_eq!(item.automation.draft.keep_worktrees, 2);
+    let id = item.automation.id;
     let mut fire = item
-        .schedule
+        .automation
         .next_fire_at
         .ok_or_else(|| anyhow::anyhow!("no fire"))?;
     for _ in 0..4 {
         let report = rig.tick_at(fire).await?;
-        rig.wait_for(&report.fired[0], ScheduleRunStatus::Completed)
+        rig.wait_for(&report.fired[0], AutomationRunStatus::Completed)
             .await?;
         fire = UnixMillis(fire.0 + 5 * MINUTE);
     }
     rig.tick_at(UnixMillis(fire.0 - MINUTE)).await?;
 
-    let listed: Vec<ot_api::ScheduledWorktree> = rig
-        .call("scheduling.worktrees", json!({"scheduleId": id}))
+    let listed: Vec<ot_api::AutomationWorktree> = rig
+        .call("automation.worktrees", json!({"automationId": id}))
         .await?;
     assert_eq!(listed.len(), 2, "its own limit of 2, not the default 5");
     assert!(
         listed
             .iter()
-            .all(|w| w.state == ot_api::ScheduledWorktreeState::Clean)
+            .all(|w| w.state == ot_api::AutomationWorktreeState::Clean)
     );
 
     // Make the older one dirty: removing it needs the confirm flag.
@@ -849,24 +851,27 @@ async fn a_schedules_own_limit_and_the_worktree_methods_guard_unpushed_work() ->
     std::fs::write(std::path::Path::new(&dirty.path).join("wip.txt"), "wip")?;
     let refused: ot_api::WorktreeRemoval = rig
         .call(
-            "scheduling.removeWorktrees",
+            "automation.removeWorktrees",
             json!({"checkoutIds": [dirty.checkout_id], "force": false}),
         )
         .await?;
     assert!(refused.removed.is_empty() && refused.kept.len() == 1);
     let clean: ot_api::WorktreeRemoval = rig
-        .call("scheduling.removeCleanWorktrees", json!({"scheduleId": id}))
+        .call(
+            "automation.removeCleanWorktrees",
+            json!({"automationId": id}),
+        )
         .await?;
     assert_eq!(clean.removed.len(), 1);
     let forced: ot_api::WorktreeRemoval = rig
         .call(
-            "scheduling.removeWorktrees",
+            "automation.removeWorktrees",
             json!({"checkoutIds": [dirty.checkout_id], "force": true}),
         )
         .await?;
     assert_eq!(forced.removed.len(), 1);
-    let left: Vec<ot_api::ScheduledWorktree> = rig
-        .call("scheduling.worktrees", json!({"scheduleId": id}))
+    let left: Vec<ot_api::AutomationWorktree> = rig
+        .call("automation.worktrees", json!({"automationId": id}))
         .await?;
     assert!(left.is_empty());
     Ok(())
@@ -887,7 +892,7 @@ async fn wake_is_off_by_default_and_registers_nothing() -> anyhow::Result<()> {
     let item = rig
         .create(rig.draft("Morning", at_time_spec(at(&rig, 30))))
         .await?;
-    assert!(item.schedule.next_fire_at.is_some());
+    assert!(item.automation.next_fire_at.is_some());
     rig.tick_at(rig.clock.now()).await?;
     assert_eq!(rig.power.wake(), None);
     Ok(())
@@ -905,15 +910,15 @@ async fn wake_follows_the_earliest_fire_a_minute_ahead_and_is_cancelled_when_tur
     let later = rig
         .create(rig.draft("Later", at_time_spec(at(&rig, 30))))
         .await?;
-    let later_fire = later.schedule.next_fire_at.expect("a fire time").0;
+    let later_fire = later.automation.next_fire_at.expect("a fire time").0;
     rig.tick_at(rig.clock.now()).await?;
     assert_eq!(rig.power.wake(), Some(later_fire - MINUTE));
 
-    // An earlier schedule replaces it: one pending wake, the earliest.
+    // An earlier automation replaces it: one pending wake, the earliest.
     let sooner = rig
         .create(rig.draft("Sooner", at_time_spec(at(&rig, 10))))
         .await?;
-    let sooner_fire = sooner.schedule.next_fire_at.expect("a fire time").0;
+    let sooner_fire = sooner.automation.next_fire_at.expect("a fire time").0;
     assert!(sooner_fire < later_fire);
     rig.tick_at(rig.clock.now()).await?;
     assert_eq!(rig.power.wake(), Some(sooner_fire - MINUTE));
@@ -933,7 +938,7 @@ async fn wake_follows_the_earliest_fire_a_minute_ahead_and_is_cancelled_when_tur
 }
 
 #[tokio::test]
-async fn wake_ignores_a_disabled_schedule() -> anyhow::Result<()> {
+async fn wake_ignores_a_disabled_automation() -> anyhow::Result<()> {
     let rig = Rig::start("success").await?;
     wake_set(&rig, true).await?;
     let mut draft = rig.draft("Off", at_time_spec(at(&rig, 30)));
@@ -966,20 +971,21 @@ async fn the_mac_is_held_awake_while_a_run_is_going() -> anyhow::Result<()> {
     let rig = Rig::start("hang").await?;
     rig.start_workers().await?;
     let item = rig.create(rig.draft("Slow", every_five_minutes())).await?;
-    let fire = item.schedule.next_fire_at.expect("a fire time");
+    let fire = item.automation.next_fire_at.expect("a fire time");
     assert_eq!(rig.power.holds(), 0);
 
     let report = rig.tick_at(fire).await?;
     let running = rig
-        .wait_for(&report.fired[0], ScheduleRunStatus::Running)
+        .wait_for(&report.fired[0], AutomationRunStatus::Running)
         .await?;
     // Held even with the wake setting off: a run must not be put to sleep.
     rig.tick_at(UnixMillis(fire.0 + MINUTE)).await?;
     assert_eq!(rig.power.holds(), 1);
 
-    rig.call::<ScheduleRun>("scheduling.cancelRun", json!({"runId": running.id}))
+    rig.call::<AutomationRun>("automation.cancelRun", json!({"runId": running.id}))
         .await?;
-    rig.wait_for(&running, ScheduleRunStatus::Cancelled).await?;
+    rig.wait_for(&running, AutomationRunStatus::Cancelled)
+        .await?;
     // The interval's next fire is 4 minutes off: no run, no lead-in, so the hold is let go.
     rig.tick_at(UnixMillis(fire.0 + MINUTE)).await?;
     assert_eq!(rig.power.holds(), 0);
@@ -993,7 +999,7 @@ async fn the_mac_is_held_from_the_wake_until_the_fire() -> anyhow::Result<()> {
     let item = rig
         .create(rig.draft("Morning", at_time_spec(at(&rig, 30))))
         .await?;
-    let fire = item.schedule.next_fire_at.expect("a fire time");
+    let fire = item.automation.next_fire_at.expect("a fire time");
 
     rig.tick_at(UnixMillis(fire.0 - 10 * MINUTE)).await?;
     assert_eq!(rig.power.holds(), 0);
@@ -1032,13 +1038,13 @@ async fn only_a_large_conversation_is_compacted_between_runs() -> anyhow::Result
             json!({"kind": "interval", "every": 1, "unit": "hours"}),
         );
         draft["destination"] = json!("chat");
-        let schedule = rig.create(draft).await?.schedule;
-        let due = schedule
+        let automation = rig.create(draft).await?.automation;
+        let due = automation
             .next_fire_at
             .ok_or_else(|| anyhow::anyhow!("no next fire"))?;
         let report = rig.tick_at(due).await?;
         let run = rig
-            .wait_for(&report.fired[0], ScheduleRunStatus::Completed)
+            .wait_for(&report.fired[0], AutomationRunStatus::Completed)
             .await?;
         let (Some(chat), Some(turn)) = (run.chat_id, run.turn_id) else {
             anyhow::bail!("the run has no turn");

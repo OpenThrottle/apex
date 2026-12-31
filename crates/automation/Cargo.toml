@@ -1,0 +1,16 @@
+[package]
+name = "ot-automation"
+description = "Automation rules: the next fire time of an automation spec, and validation. Pure, no I/O."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+jiff.workspace = true
+ot-domain.workspace = true
+thiserror.workspace = true

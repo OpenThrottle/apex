@@ -53,10 +53,10 @@ irm https://github.com/OpenThrottle/apex/releases/latest/download/install.ps1 | 
   end. Runs can be queued, chained, and bounded by time and cost.
 - **Threads.** Chat with any installed agent in a repository or worktree, see what it changed, and
   rewind it. Permission requests from every run land in one place.
-- **Scheduled runs.** Run a prompt on a schedule, with a list of the commands it may use. An agent
-  can propose a schedule; only you can approve one. A schedule can also run a command or script, with
+- **Automations.** Run a prompt on a schedule or on a webhook, with a list of the commands it may use. An
+  agent can propose one; only you can approve it. An automation can also run a command or script, with
   steps that survive a restart and questions you answer from anywhere
-  ([docs/command-schedules.md](docs/command-schedules.md)).
+  ([docs/command-automations.md](docs/command-automations.md)).
 - **Search.** Semantic search over plans, tasks, notes and chats, with an embedding model that runs
   locally.
 - **Issues.** Read and update issues on GitHub and other forges, Linear and Jira Cloud, and link them

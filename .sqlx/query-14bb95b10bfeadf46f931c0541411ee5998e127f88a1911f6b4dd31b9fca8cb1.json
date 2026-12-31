@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT COUNT(*) AS \"live!: i64\" FROM automations\n                   WHERE created_via = 'mcp' AND deleted_at IS NULL",
+  "describe": {
+    "columns": [
+      {
+        "name": "live!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "14bb95b10bfeadf46f931c0541411ee5998e127f88a1911f6b4dd31b9fca8cb1"
+}

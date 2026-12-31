@@ -12,7 +12,8 @@ use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
 use ot_api::domain::{
-    Schedule, ScheduleId, ScheduleRun, ScheduleRunId, ScheduleRunTrigger, UnixMillis,
+    Automation, AutomationId, AutomationRun, AutomationRunId, AutomationRunTrigger, UnixMillis,
+    former_names,
 };
 use ot_store::StoreError;
 use ot_webhook::event_headers;
@@ -41,7 +42,7 @@ pub(crate) struct WebhookCall<'a> {
 }
 
 impl<'a> WebhookCall<'a> {
-    /// `secrets` are the schedule's own (its signing secret and URL token): a header holding one is
+    /// `secrets` are the automation's own (its signing secret and URL token): a header holding one is
     /// blanked, as every credential header is.
     pub(crate) fn new(
         method: Option<&'a str>,
@@ -73,10 +74,13 @@ impl<'a> WebhookCall<'a> {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Event<'a> {
-    trigger: ScheduleRunTrigger,
-    schedule_id: ScheduleId,
-    schedule_name: &'a str,
-    pub(crate) run_id: ScheduleRunId,
+    trigger: AutomationRunTrigger,
+    /// Under its former name too, as the next: a script written before plan 73054dd5 reads that.
+    #[serde(flatten, serialize_with = "former_names::automation_id::serialize")]
+    automation_id: AutomationId,
+    #[serde(flatten, serialize_with = "former_names::automation_name::serialize")]
+    automation_name: &'a str,
+    pub(crate) run_id: AutomationRunId,
     /// ISO 8601 in UTC: the fire time, or when a delivery arrived.
     due_at: String,
     #[serde(flatten)]
@@ -85,15 +89,15 @@ pub(crate) struct Event<'a> {
 
 impl<'a> Event<'a> {
     pub(crate) fn new(
-        schedule: &'a Schedule,
-        run_id: ScheduleRunId,
-        trigger: ScheduleRunTrigger,
+        automation: &'a Automation,
+        run_id: AutomationRunId,
+        trigger: AutomationRunTrigger,
         due: UnixMillis,
     ) -> Self {
         Self {
             trigger,
-            schedule_id: schedule.id,
-            schedule_name: &schedule.draft.name,
+            automation_id: automation.id,
+            automation_name: &automation.draft.name,
             run_id,
             due_at: due.to_iso(),
             webhook: None,
@@ -117,7 +121,7 @@ impl<'a> Event<'a> {
 
 /// Write the event at `from` to `to` for the run `run_id`, which starts another one over. Only the
 /// run's id differs.
-fn copy(from: &Path, to: &Path, run_id: ScheduleRunId) -> io::Result<()> {
+fn copy(from: &Path, to: &Path, run_id: AutomationRunId) -> io::Result<()> {
     let mut event: serde_json::Map<String, Value> = serde_json::from_slice(&std::fs::read(from)?)?;
     event.insert("runId".to_owned(), Value::String(run_id.to_string()));
     let mut json = serde_json::to_vec_pretty(&event)?;
@@ -140,7 +144,7 @@ impl Service {
     }
 
     /// Where a run's event file is.
-    pub(crate) fn command_event(&self, run_id: ScheduleRunId) -> PathBuf {
+    pub(crate) fn command_event(&self, run_id: AutomationRunId) -> PathBuf {
         self.command_events().join(format!("{run_id}.json"))
     }
 
@@ -149,21 +153,25 @@ impl Service {
     ///
     /// # Errors
     /// Why there is none, for the user.
-    pub(crate) fn keep_event(&self, schedule: &Schedule, run: &ScheduleRun) -> Result<(), String> {
+    pub(crate) fn keep_event(
+        &self,
+        automation: &Automation,
+        run: &AutomationRun,
+    ) -> Result<(), String> {
         let path = self.command_event(run.id);
         if path.exists() {
             return Ok(());
         }
-        if run.trigger == ScheduleRunTrigger::Webhook {
+        if run.trigger == AutomationRunTrigger::Webhook {
             return Err("its event file is gone: they are deleted after 7 days".to_owned());
         }
-        Event::new(schedule, run.id, run.trigger, run.scheduled_for)
+        Event::new(automation, run.id, run.trigger, run.scheduled_for)
             .write(&path)
             .map_err(|err| format!("could not write its event file: {err}"))
     }
 
     /// Give `to`, a new run that starts `from` over, the same event.
-    pub(crate) fn copy_event(&self, from: ScheduleRunId, to: ScheduleRunId) -> io::Result<()> {
+    pub(crate) fn copy_event(&self, from: AutomationRunId, to: AutomationRunId) -> io::Result<()> {
         copy(&self.command_event(from), &self.command_event(to), to)
     }
 
@@ -178,11 +186,11 @@ impl Service {
             let Some(run_id) = path
                 .file_stem()
                 .and_then(|stem| stem.to_str())
-                .and_then(|stem| stem.parse::<ScheduleRunId>().ok())
+                .and_then(|stem| stem.parse::<AutomationRunId>().ok())
             else {
                 continue;
             };
-            let since = match self.store.get_schedule_run(run_id).await? {
+            let since = match self.store.get_automation_run(run_id).await? {
                 Some(run) if run.status.is_open() => continue,
                 Some(run) => run.created_at.0,
                 // About to be written, or otd went away before it was.

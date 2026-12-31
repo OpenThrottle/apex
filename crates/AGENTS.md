@@ -38,9 +38,9 @@ top-level `tests/*.rs` file: each of those is its own test binary (`cargo xtask 
   and picked by id; each CLI is found on `PATH` or by `OT_CLAUDE_BIN` / `OT_CODEX_BIN` / `OT_AGY_BIN` /
   `OT_CURSOR_BIN` / `OT_GROK_BIN` / `OT_OPENCODE_BIN` / `OT_COPILOT_BIN` / `OT_PI_BIN` / `OT_GOOSE_BIN` / `OT_CLINE_BIN` / `OT_HERMES_BIN`. A driver maps the three access modes to its CLI's
   own flags (see its module docs) and decodes the CLI's stream into `AgentEvent`s, ending a run on a
-  subscription usage limit as `Outcome::UsageLimited`. `express_allowed_command` (also `Drivers::express_allowed_command`) says what a schedule's
+  subscription usage limit as `Outcome::UsageLimited`. `express_allowed_command` (also `Drivers::express_allowed_command`) says what an automation's
   allowed command grants on a driver (plan 01a2804e): `Exact` when it can ask the app, otherwise its
-  `native_allowed_command`, a `Widened` form refused (`Unsupported`) unless it passes `check_allowed_commands`; Claude is `Exact` today; Antigravity, Copilot and OpenCode ask the app over ACP (below), so every entry is `Exact` for them (OpenCode's headless runs, a fork among them, still render entries as `bash` patterns in its inline config, leaving out one holding `?` and denying redirections); Antigravity's native `command(<words>)` allow rules, which match as a word prefix (`x` widened to `x *`), are used only by a run that cannot ask. Hermes is `Exact` too: a run with allowed commands drops `--yolo` (`OT_HERMES_GATED`), sets `approvals.mode: manual` and writes `command_allowlist` into the thread's `config.yaml`, `x *` as `[x]` and `[x] *` with the first letter as a one-letter glob class, because an entry spelled like one of Hermes' dangerous-pattern keys (`find`, `kill`, `echo`) would approve that whole pattern; Hermes gates only commands matching those patterns, refuses an unlisted one in a headless run, and an entry holding a glob character, `$`, a parenthesis, a backtick or an operator is `Unsupported` for it. Pi is `Exact`: a supervised or accept-edits run with allowed commands also gets `bash`, and the driver's extension refuses a `bash` call unless its command passes `command_matches`, ported line for line to `pi/extension.mjs` (a unit test runs both on the same cases under `node`). Copilot's native `shell(…)` rules stay unused: they also allow the command behind any `VAR=…` prefix (`GIT_EDITOR=…`), which can run any program. Grok stays `Unsupported` too: a headless run's `--allow` rules only auto-approve, so an unlisted command runs anyway in every permission mode. Cursor stays `Unsupported` as well: its `Shell(…)` rules in `.cursor/cli.json` ignore a `VAR=…` prefix, like Copilot's, and never match a redirection, so `> file` writes anywhere. Codex stays `Unsupported`: its execpolicy `prefix_rule` allow rules work under the driver's read-only sandbox, but they load only from a config layer's `rules/` folder (the user's `~/.codex`, a trusted project, or a whole other `CODEX_HOME`), so no run can be given its own; `codex app-server`'s `item/commandExecution/requestApproval` is the route for PR3. `acp` is an Agent Client Protocol client transport a driver opts into (plan 01a2804e, PR3): `DriverTraits::duplex`, `acp::prelude` as its `stdin_prelude`, an `AcpDecoder` from `run_decoder` (it opens or loads the session, sets mode and model, sends the prompt, answers every `fs/*` or `terminal/*` request with an error, and hands its requests back through `Decoder::replies`), `acp::permission_response`, and a run through `process::run_request`. `session/request_permission` becomes the same `PermissionRequested` Claude's prompts do (a shell call is `Bash` with its `command`, via `acp::host_tool`), so app-side enforcement, thread rules and the schedule choice work unchanged; an allow picks `allow_once`, never `allow_always`. Antigravity, Copilot and OpenCode use it for a run that asks the app (`acp::asks_the_app`: `permission_prompts` outside full access; OpenCode also not for a fork, which ACP lacks), chosen per request by `AgentDriver::duplex_for`; their full-access runs, and runs that cannot ask, keep the headless mode and its recordings. Each other driver switches, with `permission_prompts: true`, only after its `live_acp` probe passes. `account` probes which login a run would bill
+  `native_allowed_command`, a `Widened` form refused (`Unsupported`) unless it passes `check_allowed_commands`; Claude is `Exact` today; Antigravity, Copilot and OpenCode ask the app over ACP (below), so every entry is `Exact` for them (OpenCode's headless runs, a fork among them, still render entries as `bash` patterns in its inline config, leaving out one holding `?` and denying redirections); Antigravity's native `command(<words>)` allow rules, which match as a word prefix (`x` widened to `x *`), are used only by a run that cannot ask. Hermes is `Exact` too: a run with allowed commands drops `--yolo` (`OT_HERMES_GATED`), sets `approvals.mode: manual` and writes `command_allowlist` into the thread's `config.yaml`, `x *` as `[x]` and `[x] *` with the first letter as a one-letter glob class, because an entry spelled like one of Hermes' dangerous-pattern keys (`find`, `kill`, `echo`) would approve that whole pattern; Hermes gates only commands matching those patterns, refuses an unlisted one in a headless run, and an entry holding a glob character, `$`, a parenthesis, a backtick or an operator is `Unsupported` for it. Pi is `Exact`: a supervised or accept-edits run with allowed commands also gets `bash`, and the driver's extension refuses a `bash` call unless its command passes `command_matches`, ported line for line to `pi/extension.mjs` (a unit test runs both on the same cases under `node`). Copilot's native `shell(…)` rules stay unused: they also allow the command behind any `VAR=…` prefix (`GIT_EDITOR=…`), which can run any program. Grok stays `Unsupported` too: a headless run's `--allow` rules only auto-approve, so an unlisted command runs anyway in every permission mode. Cursor stays `Unsupported` as well: its `Shell(…)` rules in `.cursor/cli.json` ignore a `VAR=…` prefix, like Copilot's, and never match a redirection, so `> file` writes anywhere. Codex stays `Unsupported`: its execpolicy `prefix_rule` allow rules work under the driver's read-only sandbox, but they load only from a config layer's `rules/` folder (the user's `~/.codex`, a trusted project, or a whole other `CODEX_HOME`), so no run can be given its own; `codex app-server`'s `item/commandExecution/requestApproval` is the route for PR3. `acp` is an Agent Client Protocol client transport a driver opts into (plan 01a2804e, PR3): `DriverTraits::duplex`, `acp::prelude` as its `stdin_prelude`, an `AcpDecoder` from `run_decoder` (it opens or loads the session, sets mode and model, sends the prompt, answers every `fs/*` or `terminal/*` request with an error, and hands its requests back through `Decoder::replies`), `acp::permission_response`, and a run through `process::run_request`. `session/request_permission` becomes the same `PermissionRequested` Claude's prompts do (a shell call is `Bash` with its `command`, via `acp::host_tool`), so app-side enforcement, thread rules and the automation choice work unchanged; an allow picks `allow_once`, never `allow_always`. Antigravity, Copilot and OpenCode use it for a run that asks the app (`acp::asks_the_app`: `permission_prompts` outside full access; OpenCode also not for a fork, which ACP lacks), chosen per request by `AgentDriver::duplex_for`; their full-access runs, and runs that cannot ask, keep the headless mode and its recordings. Each other driver switches, with `permission_prompts: true`, only after its `live_acp` probe passes. `account` probes which login a run would bill
   (`agents.list`, cached for a minute, never fails: `claude auth status`, codex's `auth.json`, agy's active
   Google account, `cursor-agent status --format json`, the ids beside grok's tokens in `auth.json`, Copilot's `lastLoggedInUser` in `config.json`; OpenCode, Pi, Goose, Cline and Hermes bill per provider and are unattributed; only non-secret fields, and an API key in the environment only flips the credential kind);
   the daemon stores that account on every chat turn and task session. `record` is the recorder behind
@@ -74,7 +74,7 @@ top-level `tests/*.rs` file: each of those is its own test binary (`cargo xtask 
   An agent not recognised keeps its error as an `Outcome::Error`, and a thread on it fails until the user clears or compacts.
   The chat runner answers an overflow of a resumed session once, in a fresh session (`contextFull`) with a
   half-size handoff history, unless the run already called a tool that may change something (every tool not known to only
-  read): then it starts the fresh session and fails the turn, and the user's next message runs in it. A delegated child's turns and a schedule's are `chat_turn` jobs on the same runner, so they get the same retry; a cancel during the retry ends the turn cancelled. The first turn of a new chat (every delegated child's, and a schedule's that starts a new thread) has no session to replace, so an overflow there fails the turn. Loop runs keep their own rules.
+  read): then it starts the fresh session and fails the turn, and the user's next message runs in it. A delegated child's turns and an automation's are `chat_turn` jobs on the same runner, so they get the same retry; a cancel during the retry ends the turn cancelled. The first turn of a new chat (every delegated child's, and an automation's that starts a new thread) has no session to replace, so an overflow there fails the turn. Loop runs keep their own rules.
   A running command's output is carried as `AgentEvent::ToolOutput { id, output }`: the latest lines so far
   (`domain`'s `OutputTail`: at most 40 lines and 4 KB, colour codes dropped, a carriage return overwriting its line),
   whether the CLI sends the whole output or only what is new. It goes to `chat.subscribe` as a live `toolOutput`,
@@ -221,8 +221,8 @@ top-level `tests/*.rs` file: each of those is its own test binary (`cargo xtask 
   at most 4 forge requests at once, one retry when a forge did not answer, pages kept 30 s. Every listing of
   a repository's pull requests goes through its `read_page`.
 - `chat`: chat turns (ADR-24): the `chat_turn` job over `store`, `jobs` and `agents`, a sibling of `loop`
-  that never depends on it. Streams deltas live, stores complete events as `ChatAgentEvent`s. In a turn a
-  schedule started, a permission request or question nobody answers is refused after
+  that never depends on it. Streams deltas live, stores complete events as `ChatAgentEvent`s. In a turn an
+  automation started, a permission request or question nobody answers is refused after
   `ChatConfig::unattended_wait` (10 minutes; `PermissionResolvedBy::Unanswered`), and later ones at once until
   the user answers one. An ACP agent gets the refusal without its words: the protocol has no field for them.
 - `usage`: agent usage (plan ed3dae8b): a `TranscriptReader` per agent CLI (Claude Code, Codex) over its
@@ -410,7 +410,7 @@ top-level `tests/*.rs` file: each of those is its own test binary (`cargo xtask 
   IOKit on macOS (the only `unsafe` here, in `mac.rs`), `NoPower` elsewhere, `FakePower` for tests. Scheduling or
   cancelling a wake needs root (`kIOReturnNotPrivileged`, as does `pmset schedule`); the assertion and listing wakes
   do not, so a login item gets a "needs admin" error shown in Settings. Owns only wakes carrying `SCHEDULER_ID`.
-  `service` decides when (`power.rs`) and saves the setting in `wake-for-schedules.json`; lid-closed and battery
+  `service` decides when (`power.rs`) and saves the setting in `wake-for-automations.json` (it still reads the older `wake-for-schedules.json`); lid-closed and battery
   behaviour is in the crate's docs.
 - `snap-shot`: the macOS engine of SnapShots ([docs/snapshots.md](../docs/snapshots.md), plan 01a2bf4e), behind app-core's `SnapShotEngine`; `ot-app` passes
   `ot_snap_shot::engine(permissions, chords, landing)`, which is `None` elsewhere. `window::choose` picks the window (pure; a full-screen browser's toolbar is a window of its own and gives way to the page); `engine.rs` reads the
@@ -462,10 +462,10 @@ top-level `tests/*.rs` file: each of those is its own test binary (`cargo xtask 
   `loop_config`) are read from the worktree's own checkout, approved by `list_hash` (`decide_list`) and run in the
   worktree by `CommandRunner::run_list`. A loop run instead runs the approved `setup` list through its own list
   runner (allowlisted environment, plan output, cancel), before the loop's `setup`, once per attempt.
-  `chat` runs it when it creates a worktree (chats, schedules, added repositories) and on each later turn that
+  `chat` runs it when it creates a worktree (chats, automations, added repositories) and on each later turn that
   reuses one; unapproved is a notice, a failure fails the turn (an added repository: a warning) and rolls back
   only a worktree that call made. Every removal runs the approved `teardown` list first (`tear_down`): the
-  cleanup reaper in `loop` (before it takes the repository lock), scheduled-run cleanup and rollbacks in `chat`.
+  cleanup reaper in `loop` (before it takes the repository lock), automation-run cleanup and rollbacks in `chat`.
   Unapproved or failing keeps the worktree, except in a rollback, which goes on; after it runs, the guards are
   checked again. `browser_config` (plan 01a2631d) reads the sites of `.openthrottle/browser.json`; `ot_loop::loop_browser_sites` says which of them a loop run may open (the approved
   list, narrowed by a non-empty `browser.allowedSites`), and `browser.sites` / `.approveSites` / `.revokeSites`
@@ -479,7 +479,7 @@ top-level `tests/*.rs` file: each of those is its own test binary (`cargo xtask 
   (`Conflict::SharedActionNotApproved`). Whatever starts an action goes through `runnable_action`, which makes that
   check, and runs what it returns. `actions.run` also starts `service/preview_probe`'s wait for the action's
   `previewUrl`; a settling thread's run calls `start_terminal` directly, so it opens nothing. The file's `worktree` values come after the user's settings and before the
-  built-in default: whatever creates a worktree (`chat`, so schedules too, and `loop`) passes
+  built-in default: whatever creates a worktree (`chat`, so automations too, and `loop`) passes
   `read_worktree_defaults(primary)` to `Store::resolve_worktree_settings`, and an unusable file gives nothing.
   `domain::ThreadModeDefaults::resolve` is the same rule for `chat.defaultThreadMode`, served by
   `chat.threadModeDefaults`; the composer applies it (`app-core` `composer/thread_mode.rs`) until the user touches the
@@ -500,13 +500,13 @@ top-level `tests/*.rs` file: each of those is its own test binary (`cargo xtask 
   in a scratch directory. Dedicated generators are `HttpGenerator`s (`http::Provider`: OpenAI, Anthropic, OpenRouter, or
   any OpenAI-compatible base URL such as Ollama), keyed by `key_ref(provider)` (`textgen/<provider>/api-key`) in the
   secret store; errors carry the status and the provider's message, never the key.
-- `schedule`: scheduled runs' rules (plan 9be2c046): `next_fire` (a schedule spec's next instant in its IANA time
+- `automation`: automations' rules (plan 9be2c046; `schedule` before plan 73054dd5): `next_fire` (a schedule spec's next instant in its IANA time
   zone, with `jiff`), `validate` and `validate_draft` (the save-time checks), and the run title and worktree
   branch names. Pure and synchronous; depends on `domain` only, and `store` uses it to advance `next_fire_at`.
-  A schedule's action is a prompt or one shell line (`ScheduleAction`, plan 735b50a9). A command ignores the
-  prompt-only fields of its draft, may run for 1440 minutes, and its run (`ScheduleRun::command`) keeps its
+  An automation's action is a prompt or one shell line (`AutomationAction`, plan 735b50a9). A command ignores the
+  prompt-only fields of its draft, may run for 1440 minutes, and its run (`AutomationRun::command`) keeps its
   steps, questions and the chats its script started in `store`'s `command_runs.rs`. `Store::fire_command`
-  writes its run (`fire_schedule` refuses it) and `service`'s `command_runs.rs` runs it: no chat, turn or job,
+  writes its run (`fire_automation` refuses it) and `service`'s `command_runs.rs` runs it: no chat, turn or job,
   the line in the login shell (`-l -c`) in a process group of its own, an allowlisted environment with
   `OT_COMMAND_RUN_ID` and `OT_EVENT_FILE` (what started it, as JSON: `command_events.rs`, 0600, deleted after
   7 days; the only way event data reaches a command), output in `<data dir>/command-runs/<run id>.log` (0600, the last 10 MB). Cancel, timeout
@@ -519,56 +519,56 @@ top-level `tests/*.rs` file: each of those is its own test binary (`cargo xtask 
   `ot ask <name> <title> --choices a,b` (`ask.rs` there) puts a question to a person: it calls `commandRuns.ask`
   (local callers only, `service`'s `command_questions.rs`) over and over, each call held up to 20 s, which is also how it
   outlives an `otd` restart. The run is `WAITING`, its timeout paused, while a living `ot ask` waits on an open question.
-  `commandRuns.answer` is for local callers and devices with `operate`, never an agent; `ot schedule questions` and
-  `ot schedule answer` are its shell form. Other choices under a known name are a changed step.
+  `commandRuns.answer` is for local callers and devices with `operate`, never an agent; `ot automation questions` and
+  `ot automation answer` are its shell form (`ot schedule` is a hidden alias of `ot automation`). Other choices under a known name are a changed step.
   `ot thread start|send` and `ot chat create|send` in a script pass the run's id (`TurnSettings::command_run_id`), which
   makes a chat they start the run's (`Chat::command_run_id`, and so of what its agent delegates; `commandRuns.chats`
-  lists them). `Store::access_ceiling` holds it to the schedule's `agent_access`, a webhook's run through
+  lists them). `Store::access_ceiling` holds it to the automation's `agent_access`, a webhook's run through
   `effective_access`. It is in no thread list or count while it does not need the user (`Store::query_chats`,
   `is_hidden` in `app-core`'s `chat_list`), and a stop of the run stops its turns. A script's message in a chat of the
   user's own is held to the ceiling too, but the chat stays theirs.
   A command run left `RUNNING` or `WAITING` by an earlier `otd` is dealt with in the scheduler's first tick (`service`'s
   `command_resume.rs`): what is left of its process group (pid and start time) is stopped, then it settles
-  `INTERRUPTED` or resumes, as its schedule's `if_interrupted` says, at most `MAX_AUTO_RESUMES` times, a restart while it
-  only waited on a question not counted. `scheduling.resumeRun` (same run, saved steps) and `scheduling.startRunOver`
+  `INTERRUPTED` or resumes, as its automation's `if_interrupted` says, at most `MAX_AUTO_RESUMES` times, a restart while it
+  only waited on a question not counted. `automation.resumeRun` (same run, saved steps) and `automation.startRunOver`
   (new run, same event and folder) are a person's. All of them put the run in line with the folder it goes back to, so a
   waiting run with a `checkout_path` runs its own line there (`Store::start_kept_command`). `updates.apply` waits for running
   commands and holds new ones back (`Service::update_holds_commands`).
   `commandRuns.get` is a run with its steps, questions and chats, `.stepOutput` one step's output, `.log` a page of the
   log and `.subscribeLog` the log as it grows (`command_view.rs`, `command_log.rs`). Log offsets count from the first byte
   the run ever printed; `<run id>.start` beside the log holds how many were dropped from its front. 30 days after a run
-  ended, or with its schedule, its log, steps and questions go (`command_cleanup.rs`, `Store::clean_command_runs`); its row
+  ended, or with its automation, its log, steps and questions go (`command_cleanup.rs`, `Store::clean_command_runs`); its row
   stays with `cleaned_at` set and can only be started over. An open run is never cleaned.
   The same hourly sweep (`Service::sweep_expired`, its first tick after a start included) prunes stored webhook
   payloads: a delivery's body and rendered prompt after 7 days and its row after 30
   (`Store::prune_webhook_deliveries`), and a relay inbox row, deleted whole, 7 days after it was handled
   (`Store::prune_webhook_inbox`), an unhandled one never. A cleanup that fails is logged and the others still run.
-  Who may do what: only a local caller makes, changes, turns on, approves, duplicates or deletes a command schedule
+  Who may do what: only a local caller makes, changes, turns on, approves, duplicates or deletes a command automation
   (`Service::may_change_command`, checked against the draft before and after). An agent may propose one on a clock,
   which waits for approval, and none on a webhook. A paired device reads runs, answers with `operate`, and runs now,
   cancels and resumes with `admin`. An agent reads no log, step output or question.
-  `ScheduleListItem` carries what `app-core`'s `scheduled.rs` notifies about: the last run, `overtaken_runs` (older ones
-  that ended after it was made) and `questions`. `ot schedule list|run|runs|show|log|cancel|resume|start-over` is the
-  shell form of all this. For whoever writes such a script it is in [docs/command-schedules.md](../docs/command-schedules.md),
-  whose examples run as written in `ot`'s `command_schedules` tests: change one there and the copy in
-  `skills/ot-command-schedule` with it. Those tests, `step` and `ask` beside them run the real `ot` under a real `otd`.
-  A fire while the schedule is already running is `service`'s `schedule_queue.rs` to decide (`Overlap`: skip,
+  `AutomationListItem` carries what `app-core`'s `automations.rs` notifies about: the last run, `overtaken_runs` (older ones
+  that ended after it was made) and `questions`. `ot automation list|run|runs|show|log|cancel|resume|start-over` is the
+  shell form of all this. For whoever writes such a script it is in [docs/command-automations.md](../docs/command-automations.md),
+  whose examples run as written in `ot`'s `command_automations` tests: change one there and the copy in
+  `skills/ot-command-automation` with it. Those tests, `step` and `ask` beside them run the real `ot` under a real `otd`.
+  A fire while the automation is already running is `service`'s `automation_queue.rs` to decide (`Overlap`: skip,
   queue, or parallel up to a limit then queue), under one lock held until the run is written. A run that waits is
-  a `QUEUED` row with `waits_turn` set and no chat, turn, checkout or process (`store`'s `schedule_queue.rs`), so
-  it outlives `otd`; each tick starts those whose turn has come, with the schedule's settings as they are then.
+  a `QUEUED` row with `waits_turn` set and no chat, turn, checkout or process (`store`'s `automation_queue.rs`), so
+  it outlives `otd`; each tick starts those whose turn has come, with the automation's settings as they are then.
   It owns OT's allowed-command format (plan 01a2804e): literal words, optionally a last word `*` that also
   matches the bare command (`git log *`), checked by `check_allowed_commands`; `command_matches` (`command.rs`)
   matches a command against a list at word boundaries, each part of a compound command on its own, never a
   substitution or file redirection; `entry_for_rule` turns a thread rule's scope into an entry. `store`
-  rewrites old `x:*` entries to `x *` on open, and answers a scheduled turn's matching permission request
+  rewrites old `x:*` entries to `x *` on open, and answers an automation turn's matching permission request
   itself (`record_permission_request`, resolver `schedule`) from the commands saved on the turn, never on
   the user's own follow-up.
-  Any other request, or a question, of a turn a schedule started waits 10 minutes for an answer; then `chat` refuses
+  Any other request, or a question, of a turn an automation started waits 10 minutes for an answer; then `chat` refuses
   it, and later ones at once until the user answers one (plan 01a2ca66). When the run settles (`settle_run_in`),
-  `ScheduleRun::permission_denials` counts those with the CLI's own refusals, one that both report once, and a run
+  `AutomationRun::permission_denials` counts those with the CLI's own refusals, one that both report once, and a run
   with any is never quiet. `refused_commands` names the first three nobody answered, a short line each, read from
   `chat_permission_requests` with the run and stored nowhere else; `refused_line` adds how many more there were. The
-  schedule's page, the notification, `ot schedule list|runs` and `list_scheduled_jobs` show it. A run that reaches its
+  automation's page, the notification, `ot automation list|runs` and `list_automations` show it. A run that reaches its
   timeout with a request open, its own or one of a thread it delegated to (which waits with no limit), settles
   `FAILED` with "timed out after 240 minutes, waiting for permission to run `git fetch`": keep how that line starts,
   `settle_run_in` finds the run by it.
@@ -630,10 +630,10 @@ cargo nextest run --workspace --run-ignored only --no-capture -E 'package(otd) &
 
 ### Allowed commands by agent
 
-A schedule's allowed commands (OT's format: literal words, optionally followed by ` *`; plan
+An automation's allowed commands (OT's format: literal words, optionally followed by ` *`; plan
 01a2804e) reach each agent as below, as of 2026-12-18. "Exact" means the agent allows what OT's
-matcher allows, or less; "widened" means the schedule editor and the permission card show the wider
-form. An agent marked no has `allowed_commands: false`, so a schedule on it cannot list any. ACP
+matcher allows, or less; "widened" means the automation editor and the permission card show the wider
+form. An agent marked no has `allowed_commands: false`, so an automation on it cannot list any. ACP
 (PR3 of the plan) moves one from no to yes once a live test shows it asks the app.
 
 The ACP probe (`tests/it/live_acp.rs`, 2026-12-18) asks each CLI's ACP mode to `touch` a file on
@@ -654,11 +654,11 @@ it. OpenCode (2.4.1) has switched as well: a supervised or auto-accept-edits run
 fork runs `opencode acp`, whose inline config sets the denied `edit` and `bash` to `ask` and
 carries the model; it starts its own private server, which takes that config and exits with it,
 and its sessions cross between `run` and ACP both ways. Through `otd`,
-`schedule_grant::a_real_opencode_…` shows `touch ok.txt` answered by the app and
+`automation_grant::a_real_opencode_…` shows `touch ok.txt` answered by the app and
 `GIT_EDITOR=… git tag` left to a card (OpenCode ends the turn after that deny, so a request still
 open is closed as interrupted). Antigravity (1.6.1) and Copilot (1.0.129) have switched: a supervised or auto-accept-edits run
-goes over ACP, and `otd`'s `schedule_grant::a_real_{antigravity,copilot}_…` runs show the
-schedule's `touch ok.txt` answered by the app with no card and `GIT_EDITOR=… git tag` left to the
+goes over ACP, and `otd`'s `automation_grant::a_real_{antigravity,copilot}_…` runs show the
+automation's `touch ok.txt` answered by the app with no card and `GIT_EDITOR=… git tag` left to the
 user's card. Their sessions cross between `-p` and ACP both ways, so a thread may change access
 mode. Cursor (2026.12.04) passed both probes but stays headless: `cursor-agent acp` ignores
 `--add-dir` (a chat's extra folders would be lost) and takes no `--plugin-dir` (its run's MCP
@@ -688,27 +688,27 @@ The probe the yes rows passed: a supervised run with `echo hello *`, `ls`, `touc
 `git tag *` allowed is asked to try the commands in `tests/it/allowlist_probe.rs`, and the files on
 disk show that only the listed ones ran, a `VAR=…` or `env VAR=…` prefix in front of `git tag`
 included (`live_opencode`, `live_antigravity`; Pi's and Hermes' own tests in `live_pi` and
-`live_hermes`). Through a real `otd`, a scheduled run on each is
-`schedule_grant::a_real_<opencode|antigravity|pi>_scheduled_run_runs_only_its_allowed_commands`:
+`live_hermes`). Through a real `otd`, an automation run on each is
+`automation_grant::a_real_<opencode|antigravity|pi>_automation_run_runs_only_its_allowed_commands`:
 
 ```bash
-cargo nextest run --workspace --run-ignored only --no-capture -E 'package(otd) & test(/^schedule_grant::a_real_/)'
+cargo nextest run --workspace --run-ignored only --no-capture -E 'package(otd) & test(/^automation_grant::a_real_/)'
 ```
 
 The PR1 checklist itself, on each agent that asks the app over ACP, is
-`schedule_grant::a_real_<opencode|antigravity|copilot>_grant_reaches_the_next_run` (passed
+`automation_grant::a_real_<opencode|antigravity|copilot>_grant_reaches_the_next_run` (passed
 2026-12-18 on OpenCode 2.4.1, agy 1.6.1 and Copilot 1.0.129): the first run's `touch granted.txt`
 gets a card offering "Allow on every run of Daily poster", picking it runs the command and adds
 the entry, approval, the on/off switch, the anchor and the next fire are unchanged, and the next
-run's same request is answered by the schedule with no card. Hermes and Pi cannot ask the app
-(`permission_prompts: false`), so they never show the card: their schedule's list is edited in the
-schedule editor only.
+run's same request is answered by the automation with no card. Hermes and Pi cannot ask the app
+(`permission_prompts: false`), so they never show the card: their automation's list is edited in the
+automation editor only.
 
 Hermes has no such daemon test: it runs on full access only, which needs a new worktree per run.
 Its live tests need a provider; with none in `~/.hermes`, point `HERMES_HOME` at a folder whose
 `config.yaml` names a local model (`provider: custom`, `base_url: http://localhost:11434/v1`) and
 that links `hermes-agent`, `installs`, `runtime` and `tools` from `~/.hermes`. The service test
-`scheduling::allowed_command_forms_follow_each_agents_live_tested_allow_list` holds the table's
+`automations::allowed_command_forms_follow_each_agents_live_tested_allow_list` holds the table's
 last column.
 
 ### Guard by agent
@@ -743,7 +743,7 @@ secrets.
 - A program that opens a file itself (`python -c 'open(…)'`, a build script, a test) is not seen at all, nor
   is what an MCP server's tool does.
 - Only the primary checkout is protected from `rm -r`, not the repository's other worktrees.
-- It runs only in loop runs, not in chats or scheduled runs, and a plan can switch it off with
+- It runs only in loop runs, not in chats or automation runs, and a plan can switch it off with
   `"guard": "off"` in its run config, which the run's start line then says. A plan is agent-writable.
 - Where a driver cannot stop a call, nothing stops it: the table below says which.
 
@@ -929,8 +929,8 @@ from its header, and from the toolbar button labelled `badge_label`) on a wide w
 It shows one thread at a time, longest wait first, with `position` ("1 of 2") and previous and next
 (`Intent::NeedsYouStep`; `N`, `next_key`, is `ChatShortcut` in SwiftUI and a page key in Dioxus, outside text fields). Its
 `request` is `Loading`, a `Question` (one single-choice question with numbered options: `NeedsYouPick { request_id, index }`),
-a `Permission` (`NeedsYouAllow` and `NeedsYouDeny`, keys `1` and `3`; on a turn a schedule started, its `schedule` button
-"Allow on every run of <schedule>" sends `NeedsYouAllowOnSchedule`, key `4`, from `chat.permission.scheduleOffer`, plan 01a2804e) or `OpenToAnswer` (several questions, several
+a `Permission` (`NeedsYouAllow` and `NeedsYouDeny`, keys `1` and `3`; on a turn an automation started, its `automation` button
+"Allow on every run of <automation>" sends `NeedsYouAllowOnAutomation`, key `4`, from `chat.permission.automationOffer`, plan 01a2804e) or `OpenToAnswer` (several questions, several
 choices or a delegated thread's ask: only Open thread). `reply` is the free text: a question's answer in the user's own
 words, and for a permission request a deny whose text is the message the agent is told (`NeedsYouReply`). `before` is the
 "Read 9 files, edited 3 files, ran 1 command" line. Open thread is `Intent::OpenChat { chat_id }`. Answers send the very
@@ -947,7 +947,7 @@ the toast when the button asks to), `DismissToast { toast_id }` for the close bu
 one. Every error toast carries its full text in `copy_text` and a Copy button; a UI never builds that itself.
 A screen model raises a toast by returning `Effect::Toast(Toast::success("Saved").with_key("saved"))` beside
 its other effects (`Toast::error_from("Could not save", &failure)` for a failed call, `with_link` to open a
-plan, task, run, chat, schedule or settings page, `with_intent` for a Retry), and never touches the queue:
+plan, task, run, chat, automation or settings page, `with_intent` for a Retry), and never touches the queue:
 `App` takes the effect out, so the driver never sees it. `App::push_toast` does the same from outside a
 screen. The queue runs on `AppConfig::clock` (time since the app was built), so a test moves the clock by hand.
 The shells perform the effects the driver cannot: `Effect::ToastTimer` is the driver's own (it sleeps and sends
@@ -965,8 +965,8 @@ is otd's `pr_watch` job asking the forge every two minutes: a chat's rides the c
 (`ChatPullRequest::merged_at`) and toasts when a known chat's pull request seen unmerged comes back merged, even
 on screen (then without "Open chat"); a run's is `Change::PlanRunsChanged`, on which app-core reads that plan's
 runs once if it has seen one with an unmerged pull request, and toasts with "Open run" when it comes back
-merged; and a scheduled run that settles by the notification rules, raised beside `Effect::Notify`.
-app-core raises the schedule toast whatever the app's focus; Swift's `ScheduleNotifier.willPresent` returns no
+merged; and an automation run that settles by the notification rules, raised beside `Effect::Notify`.
+app-core raises the automation toast whatever the app's focus; Swift's `ScheduleNotifier.willPresent` returns no
 banner while the app is active so the user gets the toast, not both. A shell does nothing for any of them.
 A failed user action that left its screen as it was (a toggle or save refused, a run that would not start,
 a delete refused) is an error toast with Copy, and a Retry when the action can be resent as it was. A Retry names the screen it belongs to (`RetryTarget`, required by `Toast::action_failed_retry`) and is refused, toast kept, while another screen is on top. A view's

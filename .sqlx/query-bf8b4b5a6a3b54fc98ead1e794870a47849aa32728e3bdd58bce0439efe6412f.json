@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT waiting_prompt FROM automation_runs\n         WHERE id = ?1 AND waits_turn = 1 AND status = 'QUEUED'",
+  "describe": {
+    "columns": [
+      {
+        "name": "waiting_prompt",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "automation_runs",
+            "name": "waiting_prompt"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "bf8b4b5a6a3b54fc98ead1e794870a47849aa32728e3bdd58bce0439efe6412f"
+}

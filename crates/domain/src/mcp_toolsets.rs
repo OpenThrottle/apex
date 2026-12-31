@@ -20,9 +20,9 @@ pub enum McpToolset {
     Chats,
     /// Starting other agents: `delegate_chat`, `delegate_task`, `delegate_plan`, `delegate_chain`.
     Delegation,
-    /// Scheduled runs: `create_scheduled_job` and its siblings. What an agent creates stays
+    /// Automations: `create_automation` and its siblings. What an agent creates stays
     /// disabled until the user approves it in an app.
-    Scheduling,
+    Automations,
     /// Notes.
     Notes,
     /// The project terminals: list and read.
@@ -42,7 +42,7 @@ impl McpToolset {
         Self::Projects,
         Self::Chats,
         Self::Delegation,
-        Self::Scheduling,
+        Self::Automations,
         Self::Notes,
         Self::Terminals,
         Self::Activity,
@@ -58,7 +58,7 @@ impl McpToolset {
             Self::Projects => "projects",
             Self::Chats => "chats",
             Self::Delegation => "delegation",
-            Self::Scheduling => "scheduling",
+            Self::Automations => "automations",
             Self::Notes => "notes",
             Self::Terminals => "terminals",
             Self::Activity => "activity",
@@ -79,7 +79,7 @@ impl McpToolset {
             Self::Delegation => {
                 "start another agent: delegate_chat, delegate_task, delegate_plan, delegate_chain"
             }
-            Self::Scheduling => "scheduled runs: create, list, update, delete, run now",
+            Self::Automations => "automations: create, list, update, delete, run now",
             Self::Notes => "notes",
             Self::Terminals => "project terminals: list, read",
             Self::Activity => "activity by date, events, task outcomes, skill usage",
@@ -90,7 +90,14 @@ impl McpToolset {
         }
     }
 
+    /// The set a name picks. `scheduling` is what `automations` was called before plan 73054dd5: a
+    /// saved agent configuration, chat or plan may still say it.
     fn named(name: &str) -> Option<Self> {
+        let name = if name == "scheduling" {
+            "automations"
+        } else {
+            name
+        };
         Self::ALL.into_iter().find(|set| set.name() == name)
     }
 
@@ -249,7 +256,7 @@ mod tests {
         assert_eq!(McpToolsets::default(), McpToolsets::all());
         assert_eq!("".parse(), Ok(McpToolsets::all()));
         assert_eq!("all".parse(), Ok(McpToolsets::all()));
-        assert_eq!(" Scheduling , ".parse(), Ok(McpToolsets::all()));
+        assert_eq!(" Automations , ".parse(), Ok(McpToolsets::all()));
         for set in McpToolset::ALL {
             assert!(McpToolsets::all().has(set), "{set:?}");
             assert!(!McpToolsets::none().has(set), "{set:?}");
@@ -268,8 +275,8 @@ mod tests {
                 .with(McpToolset::Activity))
         );
         assert_eq!(
-            "-scheduling".parse(),
-            Ok(McpToolsets::all().without(McpToolset::Scheduling))
+            "-automations".parse(),
+            Ok(McpToolsets::all().without(McpToolset::Automations))
         );
         assert_eq!("none,all".parse(), Ok(McpToolsets::all()));
         assert_eq!("issues,none".parse(), Ok(McpToolsets::none()));
@@ -285,12 +292,23 @@ mod tests {
                 McpToolset::Projects,
                 McpToolset::Chats,
                 McpToolset::Delegation,
-                McpToolset::Scheduling,
+                McpToolset::Automations,
                 McpToolset::Terminals,
                 McpToolset::Activity,
                 McpToolset::PullRequests,
                 McpToolset::Themes,
             ]
+        );
+    }
+
+    #[test]
+    fn a_saved_list_with_the_former_name_still_applies() {
+        let only = McpToolsets::none().with(McpToolset::Automations);
+        assert_eq!("none,scheduling".parse(), Ok(only));
+        assert_eq!(only.to_string(), "none,automations");
+        assert_eq!(
+            "-Scheduling".parse(),
+            Ok(McpToolsets::all().without(McpToolset::Automations))
         );
     }
 
@@ -342,7 +360,7 @@ mod tests {
             let err = text.parse::<McpToolsets>().unwrap_err();
             assert!(
                 err.contains(
-                    "known: issues, projects, chats, delegation, scheduling, notes, terminals, activity, pullrequests, themes, all, none"
+                    "known: issues, projects, chats, delegation, automations, notes, terminals, activity, pullrequests, themes, all, none"
                 ),
                 "{text}: {err}"
             );

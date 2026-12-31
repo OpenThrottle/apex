@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE automations SET allowed_commands = ?2 WHERE id = ?1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "b6e359ecaea03fb057ee506d8e504f7910c0d5f0475ab37c7ac23f00af15c05c"
+}

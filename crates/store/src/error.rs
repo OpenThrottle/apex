@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use ot_api::domain::{
     ChainRefusal, ChatId, ChatTurnId, LoopRefusal, PlanId, ProjectId, Repository, RepositoryId,
 };
-use ot_schedule::ScheduleError;
+use ot_automation::AutomationError;
 
 /// A rule that refused a request that was otherwise well formed (ADR-25). Each is its own variant
 /// so a caller (the API layer) maps it by type, never by reading the message.
@@ -77,10 +77,10 @@ pub enum Refusal {
     ChatActiveSince { chat_id: ChatId },
     /// A rule that keeps agents inside what a person approved (OT plan 9be2c046).
     #[error("{0}")]
-    ScheduleGuard(ScheduleGuard),
-    /// A schedule that cannot work was refused when it was saved or fired (plan 9be2c046, D13).
+    AutomationGuard(AutomationGuard),
+    /// An automation that cannot work was refused when it was saved or fired (plan 9be2c046, D13).
     #[error("{0}")]
-    Schedule(ScheduleError),
+    Automation(AutomationError),
     /// A rule of project actions refused the request.
     #[error("{0}")]
     ProjectAction(ProjectActionRefusal),
@@ -132,42 +132,42 @@ impl From<ProjectActionRefusal> for StoreError {
     }
 }
 
-/// Why an agent's schedule request, or one that would skip the user's approval, was refused.
+/// Why an agent's automation request, or one that would skip the user's approval, was refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
-pub enum ScheduleGuard {
+pub enum AutomationGuard {
     /// An agent's create must carry an idempotency key.
-    #[error("an agent must give an idempotencyKey to create a schedule")]
+    #[error("an agent must give an idempotencyKey to create an automation")]
     KeyRequired,
-    /// Agents may not make a schedule that runs with full access.
-    #[error("an agent may not create or change a schedule with full access")]
+    /// Agents may not make an automation that runs with full access.
+    #[error("an agent may not create or change an automation with full access")]
     FullAccess,
-    /// Agents may not make a schedule that runs in Auto: nobody is there for a review's refusal
+    /// Agents may not make an automation that runs in Auto: nobody is there for a review's refusal
     /// to be answered, and the user chose that mode for a thread they watch.
-    #[error("an agent may not create or change a schedule with Auto access")]
+    #[error("an agent may not create or change an automation with Auto access")]
     Auto,
-    /// Agents have made as many live schedules as they may.
-    #[error("agents may have at most {max} schedules; delete one first")]
+    /// Agents have made as many live automations as they may.
+    #[error("agents may have at most {max} automations; delete one first")]
     CapReached { max: u32 },
-    /// An agent may change or delete only the schedules it created.
-    #[error("an agent may change or delete only the schedules agents created")]
+    /// An agent may change or delete only the automations it created.
+    #[error("an agent may change or delete only the automations agents created")]
     NotAgentOwned,
-    /// An agent-made schedule that the user has not approved cannot be enabled or run.
-    #[error("the schedule is waiting for your approval in the app")]
+    /// An agent-made automation that the user has not approved cannot be enabled or run.
+    #[error("the automation is waiting for your approval in the app")]
     ApprovalPending,
-    /// The schedule's `allowedCommands` already holds as many entries as it may (plan 01a2804e).
-    #[error("this schedule already allows {max} commands; remove one in the schedule editor")]
+    /// The automation's `allowedCommands` already holds as many entries as it may (plan 01a2804e).
+    #[error("this automation already allows {max} commands; remove one in the automation editor")]
     AllowedCommandsFull { max: usize },
 }
 
-impl From<ScheduleGuard> for StoreError {
-    fn from(guard: ScheduleGuard) -> Self {
-        Self::Refused(Refusal::ScheduleGuard(guard))
+impl From<AutomationGuard> for StoreError {
+    fn from(guard: AutomationGuard) -> Self {
+        Self::Refused(Refusal::AutomationGuard(guard))
     }
 }
 
-impl From<ScheduleError> for StoreError {
-    fn from(err: ScheduleError) -> Self {
-        Self::Refused(Refusal::Schedule(err))
+impl From<AutomationError> for StoreError {
+    fn from(err: AutomationError) -> Self {
+        Self::Refused(Refusal::Automation(err))
     }
 }
 

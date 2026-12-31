@@ -44,17 +44,17 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-/// How long a request in a turn a schedule started waits for an answer before it is refused.
+/// How long a request in a turn an automation started waits for an answer before it is refused.
 const UNATTENDED_WAIT: Duration = Duration::from_secs(10 * 60);
 
 /// What the agent is told when nobody answered its permission request.
 const UNANSWERED_REQUEST: &str = "Nobody answered this permission request: this is an unattended \
-    scheduled run. Do not retry the same command. Use only the allowed commands, each as its own \
+    automation run. Do not retry the same command. Use only the allowed commands, each as its own \
     plain command, not combined with others. If the work cannot be done that way, finish and say \
     what could not be done.";
 
 /// What the agent is told when nobody answered its question.
-const UNANSWERED_QUESTION: &str = "No answer came: this is an unattended scheduled run. Do not ask \
+const UNANSWERED_QUESTION: &str = "No answer came: this is an unattended automation run. Do not ask \
     again. Go on without the answer where that is safe, using only the allowed commands, each as \
     its own plain command, or finish and say what could not be done.";
 
@@ -66,17 +66,17 @@ pub struct ChatTurnPayload {
     pub turn_id: ChatTurnId,
 }
 
-/// Runner timing, and where a scheduled turn's new worktrees go.
+/// Runner timing, and where an automation turn's new worktrees go.
 #[derive(Clone, Debug)]
 pub struct ChatConfig {
     /// How often a running turn checks whether a cancel was requested.
     pub cancel_poll: Duration,
     /// How often a turn waiting behind a running turn of its chat looks again.
     pub busy_poll: Duration,
-    /// How long a turn a schedule started waits for an answer to a permission request or a
+    /// How long a turn an automation started waits for an answer to a permission request or a
     /// question before it is refused. A turn a person started waits with no limit.
     pub unattended_wait: Duration,
-    /// New worktrees for scheduled turns are created here (the plan runs' root).
+    /// New worktrees for automation turns are created here (the plan runs' root).
     pub worktrees_root: PathBuf,
     /// The built-in worktree settings: where the first repository's location setting resolves
     /// against for a thread of several repositories (OT plan a2a61f62).
@@ -502,7 +502,7 @@ impl ChatRunner {
             }
         }
         // A delegated chat never runs with more access than the chats above it allow now, nor a
-        // script's chat with more than its schedule allows, even if that was lowered after this
+        // script's chat with more than its automation allows, even if that was lowered after this
         // turn was sent (plans 01a2344c and 735b50a9).
         let mut started = started;
         if chat.parent_chat_id.is_some() || chat.command_run_id.is_some() {
@@ -512,7 +512,7 @@ impl ChatRunner {
                         turn = %started.id,
                         from = started.access.as_str(),
                         to = ceiling.access.as_str(),
-                        schedule = ceiling.schedule,
+                        automation = ceiling.automation,
                         "lowering a turn's access to its chat's ceiling"
                     );
                     started.access = ceiling.access;
@@ -573,7 +573,7 @@ impl ChatRunner {
         }
         // Every access mode prompts on a driver that can be asked: full access approves tools
         // unasked, but a clarifying question still reaches the user, and only the user answers it.
-        // The exception is a full-access turn a schedule started: nobody is there to answer, so it
+        // The exception is a full-access turn an automation started: nobody is there to answer, so it
         // runs without prompts as before, and the CLI refuses a question rather than wait on it.
         let mut request = request;
         // A saved or inherited mode the driver does not offer (Auto, on one without a review) runs
@@ -612,7 +612,7 @@ impl ChatRunner {
         request.steerable = !compacting
             && driver.capabilities().steer
             && driver.steers_run(request.permission, unattended);
-        // The commands a schedule allows travel with its turn (D2). A driver that cannot take
+        // The commands an automation allows travel with its turn (D2). A driver that cannot take
         // them refuses the run: running it without them would block the work and report success.
         match self.store.chat_turn_allowed_commands(started.id).await {
             Ok(commands) if commands.is_empty() => {}
@@ -621,7 +621,7 @@ impl ChatRunner {
             }
             Ok(_) => {
                 let message = format!(
-                    "{} cannot allow shell commands per run, but this schedule lists some",
+                    "{} cannot allow shell commands per run, but this automation lists some",
                     driver.capabilities().name
                 );
                 self.settle(&started, TurnStatus::Failed, Some(&message), None)
@@ -1075,7 +1075,7 @@ impl ChatRunner {
     /// A branch named for the turn's prompt, as the first repository's branch naming setting asks
     /// for it (OT plans f2995bf7, 01a2bf4f), when the request carries the thread's own static name
     /// ([`ResolvedWorktreeSettings::thread_branch`]). `None` when the branch was chosen (by the user
-    /// or a schedule), the naming is static, or nothing usable was generated in time.
+    /// or an automation), the naming is static, or nothing usable was generated in time.
     ///
     /// [`ResolvedWorktreeSettings::thread_branch`]: ot_store::domain::ResolvedWorktreeSettings::thread_branch
     async fn generated_branch(
@@ -1609,7 +1609,7 @@ impl ChatRunner {
     /// when the chat has the browser on, and only then. `devices` is the devices server, when it may.
     ///
     /// The built-in `ot-mcp` serves the chat's toolsets (plan 01a28f12): every set in a thread or
-    /// a scheduled run's chat, the core only in a delegated chat unless its parent gave it more.
+    /// an automation run's chat, the core only in a delegated chat unless its parent gave it more.
     async fn mcp(
         &self,
         turn: &ChatTurn,
@@ -2291,7 +2291,7 @@ impl ChatRunner {
     }
 
     /// Send the agent the answer to every waiting request (tool prompt or question) that has one, and a refusal for each
-    /// request that could not be recorded. In a scheduled turn, one that waited too long is refused here.
+    /// request that could not be recorded. In an automation turn, one that waited too long is refused here.
     async fn deliver_answers(
         &self,
         driver: &dyn AgentDriver,
@@ -2704,15 +2704,15 @@ impl ChatRunner {
             .any(|other| other.id != turn.id && other.status == TurnStatus::Running))
     }
 
-    /// Whether a schedule started the turn, so no one may be watching it. Under full access such a
+    /// Whether an automation started the turn, so no one may be watching it. Under full access such a
     /// turn never prompts; in any other mode it does, and a request nobody answers is refused after
     /// [`ChatConfig::unattended_wait`]. A lookup that fails counts as unattended, so no turn waits
     /// forever because of one.
     async fn unattended(&self, id: ChatTurnId) -> bool {
-        match self.store.schedule_run_for_turn(id).await {
+        match self.store.automation_run_for_turn(id).await {
             Ok(run) => run.is_some(),
             Err(err) => {
-                tracing::warn!(%err, turn = %id, "could not tell whether a schedule started the turn");
+                tracing::warn!(%err, turn = %id, "could not tell whether an automation started the turn");
                 true
             }
         }

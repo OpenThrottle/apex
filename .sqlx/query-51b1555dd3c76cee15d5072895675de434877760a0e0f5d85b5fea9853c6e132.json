@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE automation_runs SET checkout_id = ?2, checkout_path = ?3 WHERE id = ?1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "51b1555dd3c76cee15d5072895675de434877760a0e0f5d85b5fea9853c6e132"
+}

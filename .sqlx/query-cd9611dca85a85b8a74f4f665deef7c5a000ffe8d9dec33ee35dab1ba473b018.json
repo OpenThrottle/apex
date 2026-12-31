@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT id AS \"id!\", allowed_commands FROM automations WHERE allowed_commands <> '[]'",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "automations",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "allowed_commands",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "automations",
+            "name": "allowed_commands"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "cd9611dca85a85b8a74f4f665deef7c5a000ffe8d9dec33ee35dab1ba473b018"
+}

@@ -1,4 +1,4 @@
-//! `ot step` (OT plan 735b50a9): the real `ot` in scripts a real `otd` runs as a schedule's
+//! `ot step` (OT plan 735b50a9): the real `ot` in scripts a real `otd` runs as an automation's
 //! command, and by hand with no `otd` at all.
 
 use std::io::Write as _;
@@ -7,7 +7,7 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use anyhow::{Context as _, ensure};
-use ot_client::domain::{CheckoutKind, NewCheckout, NewRepository, NewSchedule, ScheduleRun};
+use ot_client::domain::{AutomationRun, CheckoutKind, NewAutomation, NewCheckout, NewRepository};
 use ot_client::{Client, OtApiClient};
 use serde_json::json;
 
@@ -123,7 +123,7 @@ impl Rig {
     }
 
     /// Run `script`, in which `$OT` is the `ot` under test.
-    pub(crate) async fn run(&self, script: &str) -> anyhow::Result<ScheduleRun> {
+    pub(crate) async fn run(&self, script: &str) -> anyhow::Result<AutomationRun> {
         self.run_if_interrupted(script, "fail").await
     }
 
@@ -131,27 +131,31 @@ impl Rig {
         &self,
         script: &str,
         if_interrupted: &str,
-    ) -> anyhow::Result<ScheduleRun> {
+    ) -> anyhow::Result<AutomationRun> {
         let name = format!("s{}", std::fs::read_dir(&self.work)?.count());
         let file = self.work.join(format!("{name}.sh"));
         let ot = bins::ot()?;
         std::fs::write(&file, format!("OT='{}'\n{script}", ot.display()))?;
         let every_day = json!({"kind": "interval", "every": 23, "unit": "hours"});
-        let mut schedule = self
-            .schedule(&name, &format!("sh {name}.sh"), &every_day)
+        let mut automation = self
+            .automation(&name, &format!("sh {name}.sh"), &every_day)
             .await?;
-        schedule.draft.if_interrupted = if_interrupted.parse()?;
-        let item = self.client.scheduling_create(schedule).await?;
-        Ok(self.client.scheduling_run_now(item.schedule.id).await?.run)
+        automation.draft.if_interrupted = if_interrupted.parse()?;
+        let item = self.client.automation_create(automation).await?;
+        Ok(self
+            .client
+            .automation_run_now(item.automation.id)
+            .await?
+            .run)
     }
 
-    /// A schedule that runs `command` in the work folder, not saved yet.
-    pub(crate) async fn schedule(
+    /// An automation that runs `command` in the work folder, not saved yet.
+    pub(crate) async fn automation(
         &self,
         name: &str,
         command: &str,
         spec: &serde_json::Value,
-    ) -> anyhow::Result<NewSchedule> {
+    ) -> anyhow::Result<NewAutomation> {
         let (repository, checkout) = match self.client.checkout_list(None).await?.first() {
             Some(first) => (first.repository_id, first.id),
             None => {
@@ -190,10 +194,10 @@ impl Rig {
         }))?)
     }
 
-    pub(crate) async fn now(&self, run: &ScheduleRun) -> anyhow::Result<ScheduleRun> {
+    pub(crate) async fn now(&self, run: &AutomationRun) -> anyhow::Result<AutomationRun> {
         let page = self
             .client
-            .scheduling_runs(run.schedule_id, None, None)
+            .automation_runs(run.automation_id, None, None)
             .await?;
         page.items
             .into_iter()
@@ -202,7 +206,10 @@ impl Rig {
     }
 
     /// The run once it has ended, and its log.
-    pub(crate) async fn ended(&self, run: &ScheduleRun) -> anyhow::Result<(ScheduleRun, String)> {
+    pub(crate) async fn ended(
+        &self,
+        run: &AutomationRun,
+    ) -> anyhow::Result<(AutomationRun, String)> {
         let deadline = tokio::time::Instant::now() + PATIENCE;
         loop {
             let now = self.now(run).await?;
@@ -373,7 +380,7 @@ async fn a_signal_reaches_the_steps_command() -> anyhow::Result<()> {
         .await?;
     let pid = rig.file("pid").await?;
     assert!(!gone(&pid)?);
-    rig.client.scheduling_cancel_run(run.id).await?;
+    rig.client.automation_cancel_run(run.id).await?;
     let (run, _) = rig.ended(&run).await?;
     assert_eq!(run.status.as_str(), "CANCELLED");
     for _ in 0..100 {

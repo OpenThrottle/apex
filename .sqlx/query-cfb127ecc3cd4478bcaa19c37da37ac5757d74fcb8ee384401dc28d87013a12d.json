@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM automation_run_open_steps WHERE run_id = ?1 AND name = ?2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "cfb127ecc3cd4478bcaa19c37da37ac5757d74fcb8ee384401dc28d87013a12d"
+}

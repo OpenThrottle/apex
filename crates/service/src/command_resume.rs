@@ -3,13 +3,13 @@
 //!
 //! Resuming is running the line again from the top, in the folder it started in, with the same
 //! event file; `ot step` gives a finished step's output back. Whoever asks for it, the run is put
-//! in line (`schedule_queue`) and starts when its schedule has room, so nothing here starts a
+//! in line (`automation_queue`) and starts when its automation has room, so nothing here starts a
 //! process.
 //!
 //! **After a restart** ([`Service::recover_commands`], in the scheduler's first tick) every
 //! command run left `RUNNING` or `WAITING` was cut off: this `otd` has none of them. What is left of
 //! its process group is stopped first, so two copies never run together. Then it does as its
-//! schedule says ([`IfInterrupted`]).
+//! automation says ([`IfInterrupted`]).
 //!
 //! A leftover group is told by its leader's pid *and* start time. With the leader gone, its
 //! children still hold the group's id, which the system gives to no new process meanwhile; only
@@ -19,8 +19,8 @@ use std::path::Path;
 
 use ot_agents::process::{group_alive, stop_orphan_group};
 use ot_api::domain::{
-    ApprovalState, IfInterrupted, MAX_AUTO_RESUMES, Schedule, ScheduleRun, ScheduleRunId,
-    ScheduleRunStatus, UnixMillis,
+    ApprovalState, Automation, AutomationRun, AutomationRunId, AutomationRunStatus, IfInterrupted,
+    MAX_AUTO_RESUMES, UnixMillis,
 };
 use ot_store::{CommandEnd, ResumedBy, StoreError};
 use tokio::task::JoinSet;
@@ -46,7 +46,7 @@ fn is_leftover(pid: u32, started_at: UnixMillis) -> bool {
 }
 
 /// Stop what an earlier `otd` left running of a command run.
-pub(crate) async fn stop_leftover(run: &ScheduleRun) -> Result<(), String> {
+pub(crate) async fn stop_leftover(run: &AutomationRun) -> Result<(), String> {
     let process = run
         .command
         .as_ref()
@@ -79,10 +79,10 @@ impl Service {
         // Nobody starts a run, or resumes one of these, meanwhile.
         let _starting = self.start_lock().await;
         let mut stopping = JoinSet::new();
-        for run in self.store.open_schedule_runs().await? {
+        for run in self.store.open_automation_runs().await? {
             // One still `QUEUED` had not started: `start_waiting_runs` puts it back in line.
             if run.command.is_some()
-                && run.status != ScheduleRunStatus::Queued
+                && run.status != AutomationRunStatus::Queued
                 && !self.commands.is_live(run.id)
             {
                 stopping.spawn(async move { (stop_leftover(&run).await, run) });
@@ -98,7 +98,7 @@ impl Service {
     /// What becomes of one run a restart cut off, whose processes are gone if `stopped`.
     async fn recover_command(
         &self,
-        run: &ScheduleRun,
+        run: &AutomationRun,
         stopped: Result<(), String>,
         now: UnixMillis,
     ) -> Result<(), StoreError> {
@@ -113,21 +113,21 @@ impl Service {
         };
         if run.outcome.is_some() {
             // It was being stopped for its timeout or a changed step, which is written already.
-            settle(ScheduleRunStatus::Failed, None).await?;
+            settle(AutomationRunStatus::Failed, None).await?;
             return Ok(());
         }
-        let schedule = self.store.get_schedule(run.schedule_id).await?;
-        let by_itself = schedule
+        let automation = self.store.get_automation(run.automation_id).await?;
+        let by_itself = automation
             .as_ref()
             .is_some_and(|s| s.draft.if_interrupted == IfInterrupted::Resume);
         let counted = !self.store.command_only_waited(run.id).await?;
         let resumes = run.command.as_ref().map_or(0, |c| c.resume_count);
-        let refused = match &schedule {
-            Some(schedule) => stopped.and_then(|()| self.can_run_again(schedule, run)),
-            None => Err("its schedule is gone".to_owned()),
+        let refused = match &automation {
+            Some(automation) => stopped.and_then(|()| self.can_run_again(automation, run)),
+            None => Err("its automation is gone".to_owned()),
         };
         let outcome = match refused {
-            _ if !by_itself && run.status == ScheduleRunStatus::Waiting => {
+            _ if !by_itself && run.status == AutomationRunStatus::Waiting => {
                 "interrupted: otd stopped while it waited for an answer".to_owned()
             }
             _ if !by_itself => "interrupted: otd stopped while it ran".to_owned(),
@@ -143,17 +143,17 @@ impl Service {
                 return Ok(());
             }
         };
-        settle(ScheduleRunStatus::Interrupted, Some(outcome)).await?;
+        settle(AutomationRunStatus::Interrupted, Some(outcome)).await?;
         Ok(())
     }
 
     /// Whether a run can go back to its folder and its event; if not, why, for the user.
-    fn can_run_again(&self, schedule: &Schedule, run: &ScheduleRun) -> Result<(), String> {
-        if schedule.deleted_at.is_some() {
-            return Err("its schedule was deleted".to_owned());
+    fn can_run_again(&self, automation: &Automation, run: &AutomationRun) -> Result<(), String> {
+        if automation.deleted_at.is_some() {
+            return Err("its automation was deleted".to_owned());
         }
-        if schedule.approval_state == ApprovalState::Pending {
-            return Err("its schedule waits for approval".to_owned());
+        if automation.approval_state == ApprovalState::Pending {
+            return Err("its automation waits for approval".to_owned());
         }
         // A run that never got a folder makes one, as a new run does.
         if let Some(folder) = &run.checkout_path
@@ -161,19 +161,19 @@ impl Service {
         {
             return Err(format!("the folder {folder} no longer exists"));
         }
-        self.keep_event(schedule, run)
+        self.keep_event(automation, run)
     }
 
-    /// The run and its schedule, when a person may run it again.
+    /// The run and its automation, when a person may run it again.
     async fn ended_badly(
         &self,
-        run_id: ScheduleRunId,
-    ) -> Result<(ScheduleRun, Schedule), StoreError> {
+        run_id: AutomationRunId,
+    ) -> Result<(AutomationRun, Automation), StoreError> {
         let run = self
             .store
-            .get_schedule_run(run_id)
+            .get_automation_run(run_id)
             .await?
-            .ok_or(StoreError::NotFound("schedule run"))?;
+            .ok_or(StoreError::NotFound("automation run"))?;
         if run.command.is_none() {
             return Err(StoreError::Invalid(
                 "only a command's run can be run again".to_owned(),
@@ -181,31 +181,31 @@ impl Service {
         }
         if !matches!(
             run.status,
-            ScheduleRunStatus::Failed
-                | ScheduleRunStatus::Interrupted
-                | ScheduleRunStatus::Cancelled
+            AutomationRunStatus::Failed
+                | AutomationRunStatus::Interrupted
+                | AutomationRunStatus::Cancelled
         ) {
             return Err(StoreError::Invalid(format!(
                 "only a run that failed, was cancelled or was interrupted can be run again; this one is {}",
                 run.status
             )));
         }
-        let schedule = self
+        let automation = self
             .store
-            .get_schedule(run.schedule_id)
+            .get_automation(run.automation_id)
             .await?
-            .ok_or(StoreError::NotFound("schedule"))?;
-        self.can_run_again(&schedule, &run)
+            .ok_or(StoreError::NotFound("automation"))?;
+        self.can_run_again(&automation, &run)
             .map_err(StoreError::Invalid)?;
-        self.check_room(schedule.id).await?;
-        Ok((run, schedule))
+        self.check_room(automation.id).await?;
+        Ok((run, automation))
     }
 
     /// Resume a run that ended badly, for a person: from the top, skipping its finished steps.
     pub(crate) async fn resume_command(
         &self,
-        run_id: ScheduleRunId,
-    ) -> Result<ScheduleRun, StoreError> {
+        run_id: AutomationRunId,
+    ) -> Result<AutomationRun, StoreError> {
         let starting = self.start_lock().await;
         let (run, _) = self.ended_badly(run_id).await?;
         if let Some(step) = run.command.as_ref().and_then(|c| c.changed_step.as_ref()) {
@@ -234,11 +234,11 @@ impl Service {
     /// steps.
     pub(crate) async fn start_command_over(
         &self,
-        run_id: ScheduleRunId,
-    ) -> Result<ScheduleRun, StoreError> {
+        run_id: AutomationRunId,
+    ) -> Result<AutomationRun, StoreError> {
         let starting = self.start_lock().await;
         let (old, _) = self.ended_badly(run_id).await?;
-        let new_id = ScheduleRunId::new_v7();
+        let new_id = AutomationRunId::new_v7();
         self.copy_event(old.id, new_id)
             .map_err(|err| StoreError::Invalid(format!("could not copy its event file: {err}")))?;
         let made = self
@@ -254,14 +254,14 @@ impl Service {
     }
 
     /// Start a run just put in line if it has room, and return it as it is then.
-    async fn start_again(&self, run_id: ScheduleRunId) -> Result<ScheduleRun, StoreError> {
+    async fn start_again(&self, run_id: AutomationRunId) -> Result<AutomationRun, StoreError> {
         let mut report = crate::scheduler::TickReport::default();
         self.start_waiting_runs(self.now(), &mut report).await?;
         // The scheduler keeps the Mac awake while it runs.
-        self.schedule_changed().notify_one();
+        self.automation_changed().notify_one();
         self.store
-            .get_schedule_run(run_id)
+            .get_automation_run(run_id)
             .await?
-            .ok_or(StoreError::NotFound("schedule run"))
+            .ok_or(StoreError::NotFound("automation run"))
     }
 }

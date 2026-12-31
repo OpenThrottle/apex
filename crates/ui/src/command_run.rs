@@ -1,4 +1,4 @@
-//! One command run of a schedule (plan 735b50a9), drawn in place of its schedule's detail: its
+//! One command run of an automation (plan 735b50a9), drawn in place of its automation's detail: its
 //! status, trigger and duration, why it ended as it did, its questions, its steps with what each
 //! printed, its log as it grows, the threads its script started and the event that started it.
 //! Cancel, Resume and Start over ride in the shell's route toolbar. [`RunQuestionCard`] is also the
@@ -116,7 +116,7 @@ fn Head(view: CommandRunView) -> Element {
     rsx! {
         section { class: "plan-head sched-detail-head",
             div { class: "title-row",
-                h2 { class: "h2 plan-title", title: "{view.schedule_name}", "{view.schedule_name}" }
+                h2 { class: "h2 plan-title", title: "{view.automation_name}", "{view.automation_name}" }
                 Pill { label: view.status_label.clone(), tone: view.tone }
             }
             div { class: "plan-meta", {facts.join(" · ")} }

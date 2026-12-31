@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use ot_api::{StorageReclaimed, StorageUsage};
-use ot_chat::scheduled_worktrees;
+use ot_chat::automation_worktrees;
 use ot_git::Git;
 use tokio::sync::watch;
 
@@ -17,14 +17,14 @@ const CHECKPOINT_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
 impl Service {
     pub(crate) async fn storage_usage(&self) -> RpcResult<StorageUsage> {
         let mut usage = self.store.storage_usage().await.map_err(store_error)?;
-        let list = scheduled_worktrees::list(&self.store, &Git::new("git"), None)
+        let list = automation_worktrees::list(&self.store, &Git::new("git"), None)
             .await
             .map_err(store_error)?;
         let ids: Vec<_> = list.iter().map(|w| w.checkout_id).collect();
-        let sizes = scheduled_worktrees::sizes(&self.store, &ids)
+        let sizes = automation_worktrees::sizes(&self.store, &ids)
             .await
             .map_err(store_error)?;
-        let summary = ot_api::summarize_scheduled_worktrees(&list, &sizes);
+        let summary = ot_api::summarize_automation_worktrees(&list, &sizes);
         usage.worktree_bytes = summary.size_bytes;
         usage.worktrees_capped = summary.size_is_lower_bound;
         let caches = self.worktree_caches();

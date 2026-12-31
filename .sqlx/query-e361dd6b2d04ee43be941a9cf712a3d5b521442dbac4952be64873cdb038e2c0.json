@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT EXISTS (\n                   SELECT 1 FROM automation_runs\n                   WHERE checkout_id = ?1 AND waits_turn = 0\n                     AND status IN ('QUEUED', 'RUNNING', 'WAITING')\n                     AND (?2 IS NULL OR automation_id <> ?2)\n               ) AS \"worked!: bool\"",
+  "describe": {
+    "columns": [
+      {
+        "name": "worked!: bool",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "e361dd6b2d04ee43be941a9cf712a3d5b521442dbac4952be64873cdb038e2c0"
+}

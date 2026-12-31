@@ -797,7 +797,7 @@ const fn tab_slug(tab: Tab) -> &'static str {
     match tab {
         Tab::Plans => "plans",
         Tab::Chats => "chats",
-        Tab::Scheduled => "scheduled",
+        Tab::Automations => "automations",
         Tab::Projects => "projects",
         Tab::Repositories => "repositories",
         Tab::Skills => "skills",
@@ -814,7 +814,7 @@ pub(crate) const fn tab_title(tab: Tab) -> &'static str {
     match tab {
         Tab::Plans => "Plans",
         Tab::Chats => "Threads",
-        Tab::Scheduled => "Scheduled",
+        Tab::Automations => "Automations",
         Tab::Projects => "Projects",
         Tab::Repositories => "Repositories",
         Tab::Skills => "Skills",
@@ -831,7 +831,15 @@ const fn tab_keywords(tab: Tab) -> &'static [&'static str] {
     match tab {
         Tab::Plans => &["home", "list", "tasks"],
         Tab::Chats => &["chats", "conversations", "messages", "agent"],
-        Tab::Scheduled => &["schedules", "cron", "recurring", "timer", "automation"],
+        Tab::Automations => &[
+            "schedule",
+            "schedules",
+            "scheduled",
+            "cron",
+            "recurring",
+            "timer",
+            "webhook",
+        ],
         Tab::Projects => &["workspaces", "groups"],
         Tab::Repositories => &["repos", "git", "checkouts"],
         Tab::Skills => &["skill", "slash commands", "library"],
@@ -1679,6 +1687,26 @@ mod tests {
         .filter(|c| matches!(c.id.0.as_str(), "back" | "forward"))
         .map(|c| (c.title, c.shortcut.map(|s| s.0)))
         .collect()
+    }
+
+    #[test]
+    fn typing_schedule_finds_automations() {
+        let commands = commands(true);
+        for query in ["schedule", "schedules", "scheduled", "automation"] {
+            let groups = ot_commander::rank(&ot_commander::Input {
+                query,
+                commands: &commands,
+                id_hits: &[],
+                search_hits: &[],
+                recents: &[],
+            });
+            let first = groups.iter().flat_map(|g| g.rows.iter()).next();
+            assert_eq!(
+                first.map(|row| row.key.as_str()),
+                Some("cmd:go-automations"),
+                "{query}"
+            );
+        }
     }
 
     #[test]

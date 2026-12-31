@@ -12,7 +12,7 @@ use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
 use jsonrpsee::core::RpcResult;
-use ot_api::domain::{ScheduleRunStatus, SettingKey, SettingsScope, UnixMillis};
+use ot_api::domain::{AutomationRunStatus, SettingKey, SettingsScope, UnixMillis};
 use ot_api::version::InstallMethod;
 use ot_api::{ApiError, UpdateState, UpdateStatus};
 use ot_store::StoreError;
@@ -83,7 +83,7 @@ struct Inner {
     releases: Vec<Release>,
     checked_at: Option<UnixMillis>,
     staged: Option<Staged>,
-    /// The schedules whose commands the install waits for.
+    /// The automations whose commands the install waits for.
     waiting_for: Vec<String>,
     /// The user would rather stop them.
     go_ahead: bool,
@@ -139,16 +139,16 @@ impl UpdateRuntime {
         let _ = self.changed.send(state);
     }
 
-    /// The install waits for the commands of these schedules.
-    fn wait_for(&self, version: &str, schedules: Vec<String>) {
+    /// The install waits for the commands of these automations.
+    fn wait_for(&self, version: &str, automations: Vec<String>) {
         let state = UpdateState::Installing {
             version: version.to_owned(),
-            message: format!("Waiting for {} to finish", in_words(&schedules)),
+            message: format!("Waiting for {} to finish", in_words(&automations)),
         };
         {
             let mut inner = self.lock();
             inner.state = state.clone();
-            inner.waiting_for = schedules;
+            inner.waiting_for = automations;
         }
         let _ = self.changed.send(state);
     }
@@ -261,15 +261,15 @@ impl Service {
         self.updates.holds_commands.load(Ordering::SeqCst)
     }
 
-    /// The schedules whose commands are working now, by name. One waiting on a question is not.
+    /// The automations whose commands are working now, by name. One waiting on a question is not.
     async fn commands_working(&self) -> Result<Vec<String>, StoreError> {
         let mut names = Vec::new();
-        for run in self.store.open_schedule_runs().await? {
-            if run.status == ScheduleRunStatus::Waiting || !self.commands.is_live(run.id) {
+        for run in self.store.open_automation_runs().await? {
+            if run.status == AutomationRunStatus::Waiting || !self.commands.is_live(run.id) {
                 continue;
             }
-            let schedule = self.store.get_schedule(run.schedule_id).await?;
-            names.push(schedule.map_or_else(|| "a command".to_owned(), |s| s.draft.name));
+            let automation = self.store.get_automation(run.automation_id).await?;
+            names.push(automation.map_or_else(|| "a command".to_owned(), |s| s.draft.name));
         }
         names.sort_unstable();
         names.dedup();
@@ -572,7 +572,7 @@ impl Service {
                 self.updates.holds_commands.store(false, Ordering::SeqCst);
                 self.updates.set(UpdateState::Failed { reason });
                 // The commands it held back start now.
-                self.schedule_changed().notify_one();
+                self.automation_changed().notify_one();
             }
         }
     }

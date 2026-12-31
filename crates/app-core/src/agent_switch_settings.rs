@@ -405,7 +405,7 @@ impl AgentSwitchSettings {
             scope_enabled: self.online,
             heading: "Turned on".to_owned(),
             description: "An agent that is off starts no new work here: no thread, plan run, \
-                          scheduled run or delegated task. Work already running finishes. \
+                          automation run or delegated task. Work already running finishes. \
                           Background text has its own agent under Models."
                 .to_owned(),
             empty_label: rows.is_empty().then(|| {

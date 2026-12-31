@@ -3,7 +3,7 @@
 //! messages and runs, the work ledger, context, search, health and visuals) are always on. Every
 //! optional set is on by default, so a client that starts `ot-mcp` with no `--toolsets` sees every
 //! tool; otd narrows the runs it starts (`--toolsets none` for loop runs and delegated chats).
-//! `scheduling`'s guardrails live in otd (an agent's schedule stays disabled and pending until the
+//! `automations`'s guardrails live in otd (an agent's automation stays disabled and pending until the
 //! user approves it in the app), so hiding its tools protects nothing; it is a set for size.
 //!
 //! The sets and their grammar live in `ot-domain` ([`McpToolsets`]), which otd reads too, so a

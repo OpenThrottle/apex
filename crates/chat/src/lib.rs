@@ -16,7 +16,7 @@
 //!                           FAILED, CANCELLED, INTERRUPTED: the queue pauses
 //! ```
 //!
-//! A turn that carries a worktree request (a scheduled run on a new worktree) first creates it,
+//! A turn that carries a worktree request (an automation run on a new worktree) first creates it,
 //! before the agent runs: see [`worktrees`]. The agent learns its chat and turn from
 //! [`CHAT_ID_ENV`] and [`CHAT_TURN_ID_ENV`], so a `delegate_chat` or `delegate_task` call can name its parent.
 //!
@@ -27,13 +27,13 @@
 
 pub mod added_repositories;
 pub mod apps;
+pub mod automation_worktrees;
 mod brief;
 pub mod handoff;
 mod linked_issues;
 pub mod prepared;
 mod prompt_file;
 mod runner;
-pub mod scheduled_worktrees;
 pub mod snapshots;
 mod text_attachments;
 mod turn_files;

@@ -382,7 +382,7 @@ impl Store {
     }
 
     /// Hide a project from lists and pickers, keeping everything it holds: its plans, settings,
-    /// context, folders and repositories, and its schedules keep firing. Archiving an archived
+    /// context, folders and repositories, and its automations keep firing. Archiving an archived
     /// one changes nothing (it keeps its first `archived_at`).
     pub async fn archive_project(&self, id: ProjectId) -> Result<ProjectSummary, StoreError> {
         self.set_project_archived(id, true).await

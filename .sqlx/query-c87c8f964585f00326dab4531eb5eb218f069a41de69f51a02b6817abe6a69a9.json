@@ -1,0 +1,74 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT relay_endpoint_id, token_hash, secret_ref, config, rotated_at\n             FROM automation_webhooks WHERE automation_id = ?1",
+  "describe": {
+    "columns": [
+      {
+        "name": "relay_endpoint_id",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "automation_webhooks",
+            "name": "relay_endpoint_id"
+          }
+        }
+      },
+      {
+        "name": "token_hash",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "automation_webhooks",
+            "name": "token_hash"
+          }
+        }
+      },
+      {
+        "name": "secret_ref",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "automation_webhooks",
+            "name": "secret_ref"
+          }
+        }
+      },
+      {
+        "name": "config",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "automation_webhooks",
+            "name": "config"
+          }
+        }
+      },
+      {
+        "name": "rotated_at",
+        "ordinal": 4,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "automation_webhooks",
+            "name": "rotated_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "c87c8f964585f00326dab4531eb5eb218f069a41de69f51a02b6817abe6a69a9"
+}

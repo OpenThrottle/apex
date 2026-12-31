@@ -12,7 +12,7 @@ pub(crate) const ICON_CHEVRON: &str = "M9 5l7 7-7 7";
 
 /// The list's keys: J and K move the focus along the rows (Enter on a focused row is its click),
 /// N is the screen's add action, and a letter the focused row lists in `data-row-keys` (the
-/// Scheduled list's E, R and D) is sent with the row's `data-id`. Never while a field, a menu or a
+/// Automations list's E, R and D) is sent with the row's `data-id`. Never while a field, a menu or a
 /// dialog has the keyboard. The model's `key_hints` name them; `/` is `shortcuts.rs`.
 const LIST_KEYS: &str = r"
 if (window.otListKeys) document.removeEventListener('keydown', window.otListKeys, true);

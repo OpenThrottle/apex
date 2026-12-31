@@ -1,12 +1,13 @@
-//! Command schedules, and what a command run saves: steps, questions and the chats it started
+//! Command automations, and what a command run saves: steps, questions and the chats it started
 //! (plan 735b50a9).
 
 use ot_store::domain::{
-    AnsweredBy, ApprovalState, ChatAccess, ChatListView, CheckoutId, CheckoutKind, CommandAnswer,
-    CommandStepFailure, IfInterrupted, MAX_STEP_OUTPUT_BYTES, NewChat, NewChatTurn, NewCheckout,
-    NewCommandQuestion, NewRepository, NewSchedule, Overlap, PermissionAnswer,
-    PermissionResolvedBy, RepositoryId, ScheduleAction, ScheduleDraft, ScheduleId, ScheduleRunId,
-    ScheduleRunStatus, ScheduleRunTrigger, ScheduleSpec, UnixMillis, Workspace,
+    AnsweredBy, ApprovalState, AutomationAction, AutomationDraft, AutomationId, AutomationRunId,
+    AutomationRunStatus, AutomationRunTrigger, AutomationSpec, ChatAccess, ChatListView,
+    CheckoutId, CheckoutKind, CommandAnswer, CommandStepFailure, IfInterrupted,
+    MAX_STEP_OUTPUT_BYTES, NewAutomation, NewChat, NewChatTurn, NewCheckout, NewCommandQuestion,
+    NewRepository, Overlap, PermissionAnswer, PermissionResolvedBy, RepositoryId, UnixMillis,
+    Workspace,
 };
 use ot_store::{CommandEnd, Store, StoreError, WaitingFire};
 use sqlx::SqlitePool;
@@ -65,7 +66,7 @@ impl World {
     }
 
     /// A command as a client sends it, with none of a prompt's fields.
-    fn draft(&self) -> anyhow::Result<ScheduleDraft> {
+    fn draft(&self) -> anyhow::Result<AutomationDraft> {
         Ok(serde_json::from_value(serde_json::json!({
             "name": "Build",
             "action": { "kind": "command", "command": "make" },
@@ -79,8 +80,8 @@ impl World {
         }))?)
     }
 
-    fn new_schedule(&self) -> anyhow::Result<NewSchedule> {
-        Ok(NewSchedule {
+    fn new_automation(&self) -> anyhow::Result<NewAutomation> {
+        Ok(NewAutomation {
             id: None,
             draft: self.draft()?,
             enabled: true,
@@ -89,20 +90,20 @@ impl World {
         })
     }
 
-    /// A run row of `schedule`; a prompt's when `command` is none.
+    /// A run row of `automation`; a prompt's when `command` is none.
     async fn run(
         &self,
-        schedule: ScheduleId,
+        automation: AutomationId,
         command: Option<&str>,
-    ) -> anyhow::Result<ScheduleRunId> {
-        let id = ScheduleRunId::new_v7();
+    ) -> anyhow::Result<AutomationRunId> {
+        let id = AutomationRunId::new_v7();
         sqlx::query(
-            "INSERT INTO schedule_runs (id, schedule_id, trigger, status, scheduled_for,
+            "INSERT INTO automation_runs (id, automation_id, trigger, status, scheduled_for,
                                         created_at, started_at, command)
              VALUES (?1, ?2, 'schedule', 'RUNNING', 1, 1, 1, ?3)",
         )
         .bind(id.to_string())
-        .bind(schedule.to_string())
+        .bind(automation.to_string())
         .bind(command)
         .execute(&self.pool)
         .await?;
@@ -118,29 +119,29 @@ fn invalid<T: std::fmt::Debug>(result: Result<T, StoreError>) -> String {
 }
 
 #[tokio::test]
-async fn a_command_schedule_is_stored_whole_and_does_not_run_as_a_prompt() -> anyhow::Result<()> {
+async fn a_command_automation_is_stored_whole_and_does_not_run_as_a_prompt() -> anyhow::Result<()> {
     let w = world().await?;
-    let mut new = w.new_schedule()?;
+    let mut new = w.new_automation()?;
     new.draft.workspace = w.worktree();
     new.draft.overlap = Overlap::Parallel { limit: 3 };
     new.draft.if_interrupted = IfInterrupted::Resume;
     new.draft.agent_access = ChatAccess::AutoAcceptEdits;
     new.draft.timeout_minutes = 1440;
-    let made = w.store.create_schedule(new.clone(), NOW).await?;
+    let made = w.store.create_automation(new.clone(), NOW).await?;
     assert_eq!(made.draft, new.draft);
-    let copy = w.store.duplicate_schedule(made.id, NOW).await?;
-    let renamed = ScheduleDraft {
+    let copy = w.store.duplicate_automation(made.id, NOW).await?;
+    let renamed = AutomationDraft {
         name: copy.draft.name.clone(),
         ..new.draft.clone()
     };
     assert_eq!(copy.draft, renamed);
-    let queued = ScheduleDraft {
+    let queued = AutomationDraft {
         overlap: Overlap::Queue,
         ..new.draft
     };
     let updated = w
         .store
-        .update_schedule(made.id, queued.clone(), NOW)
+        .update_automation(made.id, queued.clone(), NOW)
         .await?;
     assert_eq!(updated.draft, queued);
     assert!(updated.enabled, "the user's own needs no approval");
@@ -148,23 +149,23 @@ async fn a_command_schedule_is_stored_whole_and_does_not_run_as_a_prompt() -> an
     // The prompt's fire refuses it rather than send an agent an empty prompt.
     let fired = w
         .store
-        .fire_schedule(made.id, ScheduleRunTrigger::RunNow, NOW, NOW)
+        .fire_automation(made.id, AutomationRunTrigger::RunNow, NOW, NOW)
         .await;
     assert!(invalid(fired).contains("command"));
-    assert_eq!(w.store.open_schedule_runs().await?, []);
+    assert_eq!(w.store.open_automation_runs().await?, []);
     Ok(())
 }
 
 #[tokio::test]
 async fn a_fired_command_goes_from_queued_to_settled_once_with_no_chat() -> anyhow::Result<()> {
     let w = world().await?;
-    let made = w.store.create_schedule(w.new_schedule()?, NOW).await?;
+    let made = w.store.create_automation(w.new_automation()?, NOW).await?;
     let fire = async || {
         w.store
             .fire_command(
                 made.id,
-                ScheduleRunId::new_v7(),
-                ScheduleRunTrigger::RunNow,
+                AutomationRunId::new_v7(),
+                AutomationRunTrigger::RunNow,
                 NOW,
                 NOW,
             )
@@ -180,7 +181,7 @@ async fn a_fired_command_goes_from_queued_to_settled_once_with_no_chat() -> anyh
     let fired = fire().await?;
     assert_eq!(fired.worktree, None);
     let run = fired.run;
-    assert_eq!(run.status, ScheduleRunStatus::Queued);
+    assert_eq!(run.status, AutomationRunStatus::Queued);
     assert_eq!((run.chat_id, run.turn_id), (None, None));
     assert_eq!(run.checkout_path.as_deref(), Some("/work/apex"));
     assert_eq!(
@@ -191,15 +192,15 @@ async fn a_fired_command_goes_from_queued_to_settled_once_with_no_chat() -> anyh
     assert!(!w.store.start_command_run(run.id, "/logs/b", at(2)).await?);
     w.store.set_command_process(run.id, 42, at(1)).await?;
     let failed = end(
-        ScheduleRunStatus::Failed,
+        AutomationRunStatus::Failed,
         Some(2),
         Some("exited with code 2"),
     );
     assert!(w.store.settle_command_run(run.id, &failed, at(3)).await?);
-    let late = end(ScheduleRunStatus::Completed, Some(0), None);
+    let late = end(AutomationRunStatus::Completed, Some(0), None);
     assert!(!w.store.settle_command_run(run.id, &late, at(4)).await?);
-    let run = w.store.get_schedule_run(run.id).await?.expect("the run");
-    assert_eq!(run.status, ScheduleRunStatus::Failed);
+    let run = w.store.get_automation_run(run.id).await?.expect("the run");
+    assert_eq!(run.status, AutomationRunStatus::Failed);
     assert_eq!(run.outcome.as_deref(), Some("exited with code 2"));
     assert_eq!(
         (run.started_at, run.finished_at),
@@ -212,15 +213,15 @@ async fn a_fired_command_goes_from_queued_to_settled_once_with_no_chat() -> anyh
     // A timeout is written first; the failure that follows keeps it.
     let slow = fire().await?.run;
     assert!(w.store.start_command_run(slow.id, "/logs/c", at(5)).await?);
-    w.store.time_out_schedule_run(slow.id, 60).await?;
-    let stopped = end(ScheduleRunStatus::Failed, None, None);
+    w.store.time_out_automation_run(slow.id, 60).await?;
+    let stopped = end(AutomationRunStatus::Failed, None, None);
     assert!(w.store.settle_command_run(slow.id, &stopped, at(6)).await?);
-    let slow = w.store.get_schedule_run(slow.id).await?.expect("the run");
+    let slow = w.store.get_automation_run(slow.id).await?.expect("the run");
     assert_eq!(slow.outcome.as_deref(), Some("timed out after 60 minutes"));
 
     // One cancelled before it started never starts.
     let queued = fire().await?.run;
-    let cancelled = end(ScheduleRunStatus::Cancelled, None, None);
+    let cancelled = end(AutomationRunStatus::Cancelled, None, None);
     assert!(
         w.store
             .settle_command_run(queued.id, &cancelled, at(7))
@@ -241,31 +242,31 @@ async fn an_agent_fires_only_an_approved_command_of_its_own() -> anyhow::Result<
         w.store
             .fire_command_as_agent(
                 id,
-                ScheduleRunId::new_v7(),
-                ScheduleRunTrigger::RunNow,
+                AutomationRunId::new_v7(),
+                AutomationRunTrigger::RunNow,
                 NOW,
                 NOW,
             )
             .await
     };
-    let users = w.store.create_schedule(w.new_schedule()?, NOW).await?;
+    let users = w.store.create_automation(w.new_automation()?, NOW).await?;
     assert!(as_agent(users.id).await.is_err(), "the user's own");
-    let mut new = w.new_schedule()?;
+    let mut new = w.new_automation()?;
     new.idempotency_key = Some("agent".to_owned());
-    let pending = w.store.create_schedule_as_agent(new, NOW).await?;
+    let pending = w.store.create_automation_as_agent(new, NOW).await?;
     assert!(as_agent(pending.id).await.is_err(), "not approved");
     let fired = w
         .store
         .fire_command(
             pending.id,
-            ScheduleRunId::new_v7(),
-            ScheduleRunTrigger::RunNow,
+            AutomationRunId::new_v7(),
+            AutomationRunTrigger::RunNow,
             NOW,
             NOW,
         )
         .await;
     assert!(fired.is_err(), "nor by the user before they approve it");
-    assert_eq!(w.store.open_schedule_runs().await?, []);
+    assert_eq!(w.store.open_automation_runs().await?, []);
     Ok(())
 }
 
@@ -274,32 +275,32 @@ async fn changing_what_was_approved_of_an_agents_command_asks_again() -> anyhow:
     let w = world().await?;
     let made = w
         .store
-        .create_schedule_as_agent(w.new_schedule()?, NOW)
+        .create_automation_as_agent(w.new_automation()?, NOW)
         .await?;
     assert_eq!(made.approval_state, ApprovalState::Pending);
     assert!(!made.enabled);
     let base = made.draft.clone();
 
-    let change = |edit: fn(&mut ScheduleDraft, &World)| {
+    let change = |edit: fn(&mut AutomationDraft, &World)| {
         let mut draft = base.clone();
         edit(&mut draft, &w);
         draft
     };
     let edits = [
         change(|draft, _| {
-            draft.action = ScheduleAction::Command {
+            draft.action = AutomationAction::Command {
                 command: "make install".to_owned(),
             };
         }),
         change(|draft, _| {
-            draft.spec = ScheduleSpec::Cron {
+            draft.spec = AutomationSpec::Cron {
                 expression: "0 9 * * *".to_owned(),
             };
         }),
         change(|draft, _| draft.timezone = "Europe/London".to_owned()),
         change(|draft, w| draft.workspace = w.worktree()),
         change(|draft, _| {
-            draft.action = ScheduleAction::Prompt;
+            draft.action = AutomationAction::Prompt;
             draft.prompt = "Look".to_owned();
             draft.driver = "claude".to_owned();
             draft.timeout_minutes = 15;
@@ -307,49 +308,64 @@ async fn changing_what_was_approved_of_an_agents_command_asks_again() -> anyhow:
     ];
     for edit in edits {
         // Back to the draft that was approved, then the edit, by a person.
-        w.store.update_schedule(made.id, base.clone(), NOW).await?;
-        assert!(w.store.approve_schedule(made.id, NOW).await?.enabled);
-        let edited = w.store.update_schedule(made.id, edit.clone(), NOW).await?;
+        w.store
+            .update_automation(made.id, base.clone(), NOW)
+            .await?;
+        assert!(w.store.approve_automation(made.id, NOW).await?.enabled);
+        let edited = w
+            .store
+            .update_automation(made.id, edit.clone(), NOW)
+            .await?;
         assert_eq!(edited.approval_state, ApprovalState::Pending, "{edit:?}");
         assert!(!edited.enabled && edited.next_fire_at.is_none());
     }
 
-    w.store.update_schedule(made.id, base.clone(), NOW).await?;
-    w.store.approve_schedule(made.id, NOW).await?;
+    w.store
+        .update_automation(made.id, base.clone(), NOW)
+        .await?;
+    w.store.approve_automation(made.id, NOW).await?;
     let renamed = change(|draft, _| draft.name = "Nightly build".to_owned());
     let edited = w
         .store
-        .update_schedule(made.id, renamed.clone(), NOW)
+        .update_automation(made.id, renamed.clone(), NOW)
         .await?;
     assert_eq!(edited.approval_state, ApprovalState::Approved);
     assert!(edited.enabled, "a new name runs the same thing");
     // Any edit by an agent asks again.
     let edited = w
         .store
-        .update_schedule_as_agent(made.id, renamed, NOW)
+        .update_automation_as_agent(made.id, renamed, NOW)
         .await?;
     assert_eq!(edited.approval_state, ApprovalState::Pending);
 
     // Nor may an agent hand its script's agents full access.
-    let mut full = w.new_schedule()?;
+    let mut full = w.new_automation()?;
     full.draft.agent_access = ChatAccess::FullAccess;
-    assert!(w.store.create_schedule_as_agent(full, NOW).await.is_err());
+    assert!(w.store.create_automation_as_agent(full, NOW).await.is_err());
     Ok(())
 }
 
 #[tokio::test]
 async fn a_waiting_command_run_is_open_and_reads_back() -> anyhow::Result<()> {
     let w = world().await?;
-    let schedule = w.store.create_schedule(w.new_schedule()?, NOW).await?.id;
-    let id = w.run(schedule, Some("make")).await?;
+    let automation = w
+        .store
+        .create_automation(w.new_automation()?, NOW)
+        .await?
+        .id;
+    let id = w.run(automation, Some("make")).await?;
     sqlx::query(
-        "UPDATE schedule_runs SET status = 'WAITING', waiting_since = 50, paused_ms = 5, pid = 42,
+        "UPDATE automation_runs SET status = 'WAITING', waiting_since = 50, paused_ms = 5, pid = 42,
                 process_started_at = 2, exit_code = -1, resume_count = 2, log_path = '/l'",
     )
     .execute(&w.pool)
     .await?;
-    let run = w.store.open_schedule_run(schedule).await?.expect("open");
-    assert_eq!((run.id, run.status), (id, ScheduleRunStatus::Waiting));
+    let run = w
+        .store
+        .open_automation_run(automation)
+        .await?
+        .expect("open");
+    assert_eq!((run.id, run.status), (id, AutomationRunStatus::Waiting));
     let command = run.command.as_ref().expect("a command run");
     assert_eq!(command.command, "make");
     assert_eq!(command.pid, Some(42));
@@ -360,12 +376,13 @@ async fn a_waiting_command_run_is_open_and_reads_back() -> anyhow::Result<()> {
     assert_eq!(run.running_ms(UnixMillis(1_000)), Some(44));
 
     // A prompt's run cannot wait.
-    let prompt = w.run(schedule, None).await?;
-    let waits =
-        sqlx::query("UPDATE schedule_runs SET status = 'WAITING', waiting_since = 1 WHERE id = ?1")
-            .bind(prompt.to_string())
-            .execute(&w.pool)
-            .await;
+    let prompt = w.run(automation, None).await?;
+    let waits = sqlx::query(
+        "UPDATE automation_runs SET status = 'WAITING', waiting_since = 1 WHERE id = ?1",
+    )
+    .bind(prompt.to_string())
+    .execute(&w.pool)
+    .await;
     assert!(waits.is_err());
     Ok(())
 }
@@ -373,8 +390,12 @@ async fn a_waiting_command_run_is_open_and_reads_back() -> anyhow::Result<()> {
 #[tokio::test]
 async fn a_step_is_saved_once_per_run() -> anyhow::Result<()> {
     let w = world().await?;
-    let schedule = w.store.create_schedule(w.new_schedule()?, NOW).await?.id;
-    let run = w.run(schedule, Some("make")).await?;
+    let automation = w
+        .store
+        .create_automation(w.new_automation()?, NOW)
+        .await?
+        .id;
+    let run = w.run(automation, Some("make")).await?;
     let store = &w.store;
     let saved = store
         .save_command_step(run, "build", "make build", b"ok\xff", false, NOW)
@@ -390,7 +411,7 @@ async fn a_step_is_saved_once_per_run() -> anyhow::Result<()> {
     assert!(invalid(again).contains("build"));
     // The database refuses it by itself.
     let raw = sqlx::query(
-        "INSERT INTO schedule_run_steps (run_id, name, command, output, finished_at)
+        "INSERT INTO automation_run_steps (run_id, name, command, output, finished_at)
          VALUES (?1, 'build', 'x', x'', 1)",
     )
     .bind(run.to_string())
@@ -404,14 +425,14 @@ async fn a_step_is_saved_once_per_run() -> anyhow::Result<()> {
     assert_eq!(store.get_command_step(run, "build").await?, Some(saved));
 
     // The same name in another run is another step, and a long output is cut.
-    let other = w.run(schedule, Some("make")).await?;
+    let other = w.run(automation, Some("make")).await?;
     let long = vec![b'x'; MAX_STEP_OUTPUT_BYTES + 1];
     let cut = store
         .save_command_step(other, "build", "make", &long, false, NOW)
         .await?;
     assert!(cut.output_truncated && cut.output.len() == MAX_STEP_OUTPUT_BYTES);
 
-    let prompt = w.run(schedule, None).await?;
+    let prompt = w.run(automation, None).await?;
     let refused = store
         .save_command_step(prompt, "a", "b", b"", false, NOW)
         .await;
@@ -423,8 +444,12 @@ async fn a_step_is_saved_once_per_run() -> anyhow::Result<()> {
 async fn a_steps_failure_is_kept_until_it_finishes_and_a_changed_one_marks_the_run()
 -> anyhow::Result<()> {
     let w = world().await?;
-    let schedule = w.store.create_schedule(w.new_schedule()?, NOW).await?.id;
-    let run = w.run(schedule, Some("make")).await?;
+    let automation = w
+        .store
+        .create_automation(w.new_automation()?, NOW)
+        .await?
+        .id;
+    let run = w.run(automation, Some("make")).await?;
     let store = &w.store;
     let mut failure = CommandStepFailure {
         run_id: run,
@@ -447,12 +472,12 @@ async fn a_steps_failure_is_kept_until_it_finishes_and_a_changed_one_marks_the_r
 
     store.mark_step_changed(run, "build").await?;
     let end = CommandEnd {
-        status: ScheduleRunStatus::Failed,
+        status: AutomationRunStatus::Failed,
         exit_code: None,
         outcome: None,
     };
     assert!(store.settle_command_run(run, &end, NOW).await?);
-    let settled = store.get_schedule_run(run).await?.expect("the run");
+    let settled = store.get_automation_run(run).await?.expect("the run");
     assert!(settled.outcome.is_some_and(|o| o.contains("\"build\"")));
     let command = settled.command.expect("a command run");
     assert_eq!(command.changed_step.as_deref(), Some("build"));
@@ -462,8 +487,12 @@ async fn a_steps_failure_is_kept_until_it_finishes_and_a_changed_one_marks_the_r
 #[tokio::test]
 async fn a_question_is_answered_once_with_one_of_its_choices() -> anyhow::Result<()> {
     let w = world().await?;
-    let schedule = w.store.create_schedule(w.new_schedule()?, NOW).await?.id;
-    let run = w.run(schedule, Some("make")).await?;
+    let automation = w
+        .store
+        .create_automation(w.new_automation()?, NOW)
+        .await?
+        .id;
+    let run = w.run(automation, Some("make")).await?;
     let store = &w.store;
     let ask = |name: &str, deadline| NewCommandQuestion {
         run_id: run,
@@ -509,7 +538,7 @@ async fn a_question_is_answered_once_with_one_of_its_choices() -> anyhow::Result
     assert_eq!(names(NOW.0 + 9).await?, ["later", "timed"]);
     assert_eq!(names(NOW.0 + 10).await?, ["later"]);
     let end = CommandEnd {
-        status: ScheduleRunStatus::Cancelled,
+        status: AutomationRunStatus::Cancelled,
         exit_code: None,
         outcome: None,
     };
@@ -523,8 +552,12 @@ async fn a_question_is_answered_once_with_one_of_its_choices() -> anyhow::Result
 #[tokio::test]
 async fn time_spent_waiting_is_added_up() -> anyhow::Result<()> {
     let w = world().await?;
-    let schedule = w.store.create_schedule(w.new_schedule()?, NOW).await?.id;
-    let run = w.run(schedule, Some("make")).await?;
+    let automation = w
+        .store
+        .create_automation(w.new_automation()?, NOW)
+        .await?
+        .id;
+    let run = w.run(automation, Some("make")).await?;
     let at = |ms| UnixMillis(NOW.0 + ms);
     assert!(!w.store.set_command_waiting(run, false, at(0)).await?);
     for (from, to) in [(10, 30), (50, 55)] {
@@ -532,8 +565,8 @@ async fn time_spent_waiting_is_added_up() -> anyhow::Result<()> {
         assert!(!w.store.set_command_waiting(run, true, at(from + 1)).await?);
         assert!(w.store.set_command_waiting(run, false, at(to)).await?);
     }
-    let run = w.store.get_schedule_run(run).await?.expect("the run");
-    assert_eq!(run.status, ScheduleRunStatus::Running);
+    let run = w.store.get_automation_run(run).await?.expect("the run");
+    assert_eq!(run.status, AutomationRunStatus::Running);
     let command = run.command.expect("a command run");
     assert_eq!((command.paused_ms, command.waiting_since), (25, None));
     Ok(())
@@ -556,8 +589,12 @@ fn thread(title: &str, access: ChatAccess) -> NewChat {
 async fn a_scripts_chat_is_on_its_run_and_listed_only_while_it_needs_the_user() -> anyhow::Result<()>
 {
     let w = world().await?;
-    let schedule = w.store.create_schedule(w.new_schedule()?, NOW).await?.id;
-    let run = w.run(schedule, Some("make")).await?;
+    let automation = w
+        .store
+        .create_automation(w.new_automation()?, NOW)
+        .await?
+        .id;
+    let run = w.run(automation, Some("make")).await?;
     let own = w
         .store
         .create_chat(thread("Mine", ChatAccess::Supervised))
@@ -618,79 +655,79 @@ async fn a_scripts_chat_is_on_its_run_and_listed_only_while_it_needs_the_user() 
 }
 
 #[tokio::test]
-async fn a_scripts_chat_has_the_schedules_ceiling_and_a_webhooks_run_a_lower_one()
+async fn a_scripts_chat_has_the_automations_ceiling_and_a_webhooks_run_a_lower_one()
 -> anyhow::Result<()> {
     let w = world().await?;
-    let mut new = w.new_schedule()?;
+    let mut new = w.new_automation()?;
     new.draft.agent_access = ChatAccess::Auto;
-    let schedule = w.store.create_schedule(new, NOW).await?;
-    let run = w.run(schedule.id, Some("make")).await?;
+    let automation = w.store.create_automation(new, NOW).await?;
+    let run = w.run(automation.id, Some("make")).await?;
     let made = w
         .store
         .create_command_run_chat(thread("Fix", ChatAccess::Supervised), run)
         .await?;
     let ceiling = w.store.access_ceiling(made.id).await?.expect("a ceiling");
     assert_eq!(ceiling.access, ChatAccess::Auto);
-    assert_eq!(ceiling.schedule, Some(schedule.draft.name));
+    assert_eq!(ceiling.automation, Some(automation.draft.name));
 
     // Its input is untrusted, and it works in an existing checkout.
-    sqlx::query("UPDATE schedule_runs SET trigger = 'webhook' WHERE id = ?1")
+    sqlx::query("UPDATE automation_runs SET trigger = 'webhook' WHERE id = ?1")
         .bind(run.to_string())
         .execute(&w.pool)
         .await?;
     let ceiling = w.store.access_ceiling(made.id).await?.expect("a ceiling");
     assert_eq!(ceiling.access, ChatAccess::AutoAcceptEdits);
-    // The parent allows less than the schedule, so it is the parent's that counts.
+    // The parent allows less than the automation, so it is the parent's that counts.
     let child = w
         .store
         .create_child_chat(thread("Part", ChatAccess::Supervised), made.id)
         .await?;
     let ceiling = w.store.access_ceiling(child.id).await?.expect("a ceiling");
     assert_eq!(
-        (ceiling.access, ceiling.schedule),
+        (ceiling.access, ceiling.automation),
         (ChatAccess::Supervised, None)
     );
     Ok(())
 }
 
 #[tokio::test]
-async fn a_waiting_run_starts_with_the_schedule_as_it_is_and_goes_when_it_needs_approval_again()
+async fn a_waiting_run_starts_with_the_automation_as_it_is_and_goes_when_it_needs_approval_again()
 -> anyhow::Result<()> {
     let w = world().await?;
     let wait = async |id, as_agent| {
         let fire = WaitingFire {
-            run_id: ScheduleRunId::new_v7(),
-            trigger: ScheduleRunTrigger::RunNow,
+            run_id: AutomationRunId::new_v7(),
+            trigger: AutomationRunTrigger::RunNow,
             scheduled_for: NOW,
             prompt: None,
             delivery: None,
             reason: "waiting",
             as_agent,
         };
-        w.store.queue_schedule_run(id, fire, NOW).await
+        w.store.queue_automation_run(id, fire, NOW).await
     };
-    let users = w.store.create_schedule(w.new_schedule()?, NOW).await?;
+    let users = w.store.create_automation(w.new_automation()?, NOW).await?;
     assert!(
         wait(users.id, true).await.is_err(),
         "not an agent's to fire"
     );
     let first = wait(users.id, false).await?;
     assert_eq!(first.checkout_id, None, "it works nowhere yet");
-    let load = w.store.schedule_load(users.id).await?;
+    let load = w.store.automation_load(users.id).await?;
     assert_eq!((load.going, load.waiting), (0, 1));
     // Not by its number alone: only once its turn has come.
     assert!(!w.store.start_command_run(first.id, "/log", NOW).await?);
 
     let mut draft = users.draft.clone();
-    draft.action = ScheduleAction::Command {
+    draft.action = AutomationAction::Command {
         command: "make all".to_owned(),
     };
     w.store
-        .update_schedule(users.id, draft.clone(), NOW)
+        .update_automation(users.id, draft.clone(), NOW)
         .await?;
     let clock = w
         .store
-        .get_schedule(users.id)
+        .get_automation(users.id)
         .await?
         .map(|s| s.next_fire_at);
     let started = w.store.start_waiting_command(first.id, NOW).await?;
@@ -702,7 +739,7 @@ async fn a_waiting_run_starts_with_the_schedule_as_it_is_and_goes_when_it_needs_
     assert_eq!(started.checkout_id, Some(w.checkout));
     let after = w
         .store
-        .get_schedule(users.id)
+        .get_automation(users.id)
         .await?
         .map(|s| s.next_fire_at);
     assert_eq!(after, clock, "the clock moved when it was queued");
@@ -710,25 +747,29 @@ async fn a_waiting_run_starts_with_the_schedule_as_it_is_and_goes_when_it_needs_
 
     // One fired by the clock has no delivery for a webhook's template.
     let second = wait(users.id, false).await?;
-    draft.spec = ScheduleSpec::Webhook;
-    w.store.update_schedule(users.id, draft, NOW).await?;
+    draft.spec = AutomationSpec::Webhook;
+    w.store.update_automation(users.id, draft, NOW).await?;
     let refused = w.store.start_waiting_command(second.id, NOW).await;
     assert!(invalid(refused).contains("trigger changed"));
 
-    let mut new = w.new_schedule()?;
+    let mut new = w.new_automation()?;
     new.idempotency_key = Some("another".to_owned());
-    let agents = w.store.create_schedule_as_agent(new, NOW).await?;
-    let agents = w.store.approve_schedule(agents.id, NOW).await?;
+    let agents = w.store.create_automation_as_agent(new, NOW).await?;
+    let agents = w.store.approve_automation(agents.id, NOW).await?;
     let third = wait(agents.id, true).await?;
     let mut draft = agents.draft.clone();
-    draft.action = ScheduleAction::Command {
+    draft.action = AutomationAction::Command {
         command: "make other".to_owned(),
     };
-    let edited = w.store.update_schedule(agents.id, draft, NOW).await?;
+    let edited = w.store.update_automation(agents.id, draft, NOW).await?;
     assert_eq!(edited.approval_state, ApprovalState::Pending);
-    let third = w.store.get_schedule_run(third.id).await?.expect("the run");
-    assert_eq!(third.status, ScheduleRunStatus::Cancelled);
-    let why = "the schedule changed and needs approval again";
+    let third = w
+        .store
+        .get_automation_run(third.id)
+        .await?
+        .expect("the run");
+    assert_eq!(third.status, AutomationRunStatus::Cancelled);
+    let why = "the automation changed and needs approval again";
     assert_eq!(third.outcome.as_deref(), Some(why));
     Ok(())
 }
@@ -736,8 +777,12 @@ async fn a_waiting_run_starts_with_the_schedule_as_it_is_and_goes_when_it_needs_
 #[tokio::test]
 async fn a_runs_steps_are_listed_with_what_became_of_each() -> anyhow::Result<()> {
     let w = world().await?;
-    let schedule = w.store.create_schedule(w.new_schedule()?, NOW).await?.id;
-    let id = w.run(schedule, Some("make")).await?;
+    let automation = w
+        .store
+        .create_automation(w.new_automation()?, NOW)
+        .await?
+        .id;
+    let id = w.run(automation, Some("make")).await?;
     let at = |ms| UnixMillis(NOW.0 + ms);
     w.store
         .save_command_step(id, "built", "make", b"made", false, at(1))
@@ -750,7 +795,7 @@ async fn a_runs_steps_are_listed_with_what_became_of_each() -> anyhow::Result<()
         failed_at: at(2),
     };
     w.store.record_step_failure(&failure).await?;
-    let run = w.store.get_schedule_run(id).await?.expect("the run");
+    let run = w.store.get_automation_run(id).await?.expect("the run");
     let steps = w.store.command_step_items(&run).await?;
     let listed: Vec<_> = steps.iter().map(|s| (&*s.name, s.state.clone())).collect();
     assert_eq!(
@@ -772,23 +817,27 @@ async fn a_runs_steps_are_listed_with_what_became_of_each() -> anyhow::Result<()
 #[tokio::test]
 async fn a_run_that_ends_after_a_newer_one_was_made_is_overtaken() -> anyhow::Result<()> {
     let w = world().await?;
-    let schedule = w.store.create_schedule(w.new_schedule()?, NOW).await?.id;
+    let automation = w
+        .store
+        .create_automation(w.new_automation()?, NOW)
+        .await?
+        .id;
     let [early, late, cancelled, last] = [
-        w.run(schedule, Some("make")).await?,
-        w.run(schedule, Some("make")).await?,
-        w.run(schedule, Some("make")).await?,
-        w.run(schedule, Some("make")).await?,
+        w.run(automation, Some("make")).await?,
+        w.run(automation, Some("make")).await?,
+        w.run(automation, Some("make")).await?,
+        w.run(automation, Some("make")).await?,
     ];
     let hour = 60 * 60 * 1000;
-    sqlx::query("UPDATE schedule_runs SET created_at = ?2 WHERE id = ?1")
+    sqlx::query("UPDATE automation_runs SET created_at = ?2 WHERE id = ?1")
         .bind(last.to_string())
         .bind(NOW.0)
         .execute(&w.pool)
         .await?;
     for (run, status, at) in [
-        (early, ScheduleRunStatus::Failed, NOW.0 - hour),
-        (late, ScheduleRunStatus::Failed, NOW.0 + hour),
-        (cancelled, ScheduleRunStatus::Cancelled, NOW.0 + hour),
+        (early, AutomationRunStatus::Failed, NOW.0 - hour),
+        (late, AutomationRunStatus::Failed, NOW.0 + hour),
+        (cancelled, AutomationRunStatus::Cancelled, NOW.0 + hour),
     ] {
         let end = CommandEnd {
             status,
@@ -799,9 +848,47 @@ async fn a_run_that_ends_after_a_newer_one_was_made_is_overtaken() -> anyhow::Re
             .settle_command_run(run, &end, UnixMillis(at))
             .await?;
     }
-    let last = w.store.get_schedule_run(last).await?.expect("the run");
-    let overtaken = w.store.overtaken_schedule_runs(&last, 10).await?;
+    let last = w.store.get_automation_run(last).await?.expect("the run");
+    let overtaken = w.store.overtaken_automation_runs(&last, 10).await?;
     let ids: Vec<_> = overtaken.iter().map(|run| run.id).collect();
     assert_eq!(ids, [late]);
+    Ok(())
+}
+
+/// One run's worktrees of several repositories share a branch, so a run in one counts for all of
+/// them: on an `automation/` branch, and on a `schedule/` one from before plan 73054dd5.
+#[tokio::test]
+async fn a_run_counts_for_every_worktree_on_its_branch_under_either_prefix() -> anyhow::Result<()> {
+    let w = world().await?;
+    let made = w.store.create_automation(w.new_automation()?, NOW).await?;
+    for (branch, counted) in [
+        ("automation/build/20261201-1200", 1),
+        ("schedule/build/20261201-1200", 1),
+        ("feature/build", 0),
+    ] {
+        let mut worktrees = Vec::new();
+        for n in 1..=2 {
+            let new = NewCheckout {
+                repository_id: w.repository,
+                kind: CheckoutKind::Worktree,
+                path: format!("/work/{branch}/{n}"),
+                branch: Some(branch.to_owned()),
+                display_name: None,
+                foreign_skill_injection_enabled: false,
+                managed: true,
+            };
+            worktrees.push(w.store.register_checkout(new).await?.id);
+        }
+        let run = w.run(made.id, Some("make")).await?;
+        w.store
+            .set_automation_run_checkout(run, worktrees[0], "/work")
+            .await?;
+        let usage = w.store.checkout_usage(worktrees[1], NOW).await?;
+        assert_eq!(
+            (usage.command_runs, usage.open_command_runs),
+            (counted, counted),
+            "{branch}"
+        );
+    }
     Ok(())
 }

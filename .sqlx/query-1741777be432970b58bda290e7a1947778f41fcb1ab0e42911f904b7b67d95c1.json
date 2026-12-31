@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE automations\n         SET next_fire_at = ?2, enabled = ?3, last_fired_at = COALESCE(?4, last_fired_at),\n             updated_at = ?5\n         WHERE id = ?1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": []
+  },
+  "hash": "1741777be432970b58bda290e7a1947778f41fcb1ab0e42911f904b7b67d95c1"
+}

@@ -14,8 +14,8 @@ use std::pin::pin;
 use std::time::Duration;
 
 use ot_api::domain::{
-    AnsweredBy, CommandAnswer, CommandQuestion, NewCommandQuestion, ScheduleRunId,
-    ScheduleRunStatus, UnixMillis,
+    AnsweredBy, AutomationRunId, AutomationRunStatus, CommandAnswer, CommandQuestion,
+    NewCommandQuestion, UnixMillis,
 };
 use ot_api::{CommandAsk, CommandAskState};
 use ot_store::StoreError;
@@ -85,8 +85,8 @@ impl Service {
             let Some((stop, why)) = self.commands.stopping(run_id) else {
                 // Not this process's. An earlier `otd`'s script is about to be stopped, whatever its
                 // question came to: keep it where it is until then.
-                let run = self.store.get_schedule_run(run_id).await?;
-                let run = run.ok_or(StoreError::NotFound("schedule run"))?;
+                let run = self.store.get_automation_run(run_id).await?;
+                let run = run.ok_or(StoreError::NotFound("automation run"))?;
                 if !run.status.is_open() {
                     return Ok(CommandAskState::Stopped);
                 }
@@ -180,7 +180,11 @@ impl Service {
 
     /// Bring a run's status in line with the questions it is asking. The caller holds
     /// `CommandRuns::asking`.
-    async fn sync_waiting(&self, run_id: ScheduleRunId, now: UnixMillis) -> Result<(), StoreError> {
+    async fn sync_waiting(
+        &self,
+        run_id: AutomationRunId,
+        now: UnixMillis,
+    ) -> Result<(), StoreError> {
         // None was asked here: its status is not about questions this process knows.
         let Some(asked) = self.commands.held_questions(run_id) else {
             return Ok(());
@@ -199,8 +203,8 @@ impl Service {
 
     /// Let runs go on whose question timed out, or whose `ot ask` was killed.
     pub(crate) async fn sync_waiting_runs(&self, now: UnixMillis) -> Result<(), StoreError> {
-        for run in self.store.open_schedule_runs().await? {
-            if run.status == ScheduleRunStatus::Waiting {
+        for run in self.store.open_automation_runs().await? {
+            if run.status == AutomationRunStatus::Waiting {
                 let _asking = self.commands.asking.lock().await;
                 self.sync_waiting(run.id, now).await?;
             }
@@ -211,7 +215,7 @@ impl Service {
     /// Answer a question, for a person.
     pub(crate) async fn answer_question(
         &self,
-        run_id: ScheduleRunId,
+        run_id: AutomationRunId,
         name: &str,
         choice: String,
         note: Option<String>,

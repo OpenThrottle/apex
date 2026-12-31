@@ -9,7 +9,7 @@ webhook ingress only). The same Worker also carries the remote-access splice
 otd never listens on a public port. A sender `POST`s to `https://<relay>/h/<token>`; the relay seals
 the request (method, headers, body, time) to an X25519 public key otd registered and keeps it for 24
 hours. otd long-polls for deliveries, writes each durably and acknowledges it. The relay holds no
-secret: it never checks an HMAC, renders a prompt or sees a schedule, and a compromised one can delay or
+secret: it never checks an HMAC, renders a prompt or sees an automation, and a compromised one can delay or
 drop a delivery but not read or forge one.
 
 A token is `<account>.<48 hex digits>`; the account in front is how the Worker finds the account's
@@ -90,8 +90,8 @@ binary reading old items asks for permission in a dialog.
 
 Over the socket (JSON-RPC on a WebSocket): `webhookRelay.set` with
 `{"update":{"url":"http://127.0.0.1:8799"}}` (`http` is accepted for loopback only), then
-`repository.addFolder` for a scratch git repository and `scheduling.createWebhook` with driver
-`scripted`. Outcomes come from `scheduling.deliveries`, runs from `scheduling.runs`. `connected`
+`repository.addFolder` for a scratch git repository and `automation.createWebhook` with driver
+`scripted`. Outcomes come from `automation.deliveries`, runs from `automation.runs`. `connected`
 turns true only after the first long poll returns, up to 25 s after connecting.
 
 Sign a `generic` request (`github` signs the body alone, into `X-Hub-Signature-256`, with an
@@ -103,7 +103,7 @@ sig=$(printf '%s.%s' "$ts" "$body" | openssl dgst -sha256 -hmac "$SECRET" | awk 
 curl -i "$URL" -H "x-ot-timestamp: $ts" -H "x-ot-signature: sha256=$sig" -d "$body"
 ```
 
-| Send | The sender gets | Outcome in `scheduling.deliveries` |
+| Send | The sender gets | Outcome in `automation.deliveries` |
 | --- | --- | --- |
 | A signed request | 202 | `accepted`, one run |
 | The same request again (same `X-GitHub-Delivery` for `github`) | 202 | `duplicate` |
@@ -114,8 +114,8 @@ curl -i "$URL" -H "x-ot-timestamp: $ts" -H "x-ot-signature: sha256=$sig" -d "$bo
 | A body over 1 MiB | 413 | `tooLarge`, no body kept |
 | Over 60 a minute to one URL | 429 | `rateLimited` |
 | Over 500 unacknowledged (otd stopped, 9 URLs) | 503 | none; `webhookRelay.get` shows the dropped count |
-| The old URL after `scheduling.rotateWebhookToken` | 404 | none |
-| The old secret after `scheduling.rotateWebhookSecret` | 202 | `badSignature` |
+| The old URL after `automation.rotateWebhookToken` | 404 | none |
+| The old secret after `automation.rotateWebhookSecret` | 202 | `badSignature` |
 
 The 24-hour expiry and the 30-day account sweep are not reachable this way; `ot-webhook-wire`'s
 tests cover them.
@@ -179,7 +179,7 @@ Nothing in the repository deploys the Worker and nothing here creates a Cloudfla
 
 ## otd's client (`crates/service/src/webhook_relay.rs`)
 
-otd registers when the first webhook schedule is made: an Ed25519 seed and an X25519 secret in the Keychain (`webhook-relay/sign-seed`,
+otd registers when the first webhook automation is made: an Ed25519 seed and an X25519 secret in the Keychain (`webhook-relay/sign-seed`,
 `webhook-relay/seal-secret`; a platform with no secret store refuses, no file fallback). It keeps one
 `GET /v1/deliveries?wait=25` going with backoff from 1 s to 60 s, opens each sealed request, writes it to
 `webhook_inbox` (keyed by relay URL, account and the relay's delivery id, so a repeat inserts nothing) and
@@ -190,24 +190,24 @@ again and the inbox ignores it. A handled row is deleted 7 days after it was han
 
 **One account per data folder.** The Keychain belongs to the user, so two otds with different `--db` folders
 read the same items. The default data folder (`~/.openthrottle/apex`) uses the names above. Any other folder
-puts `folder/<hash of its real path>/` in front of them, and of its schedules' tokens and secrets, so a
+puts `folder/<hash of its real path>/` in front of them, and of its automations' tokens and secrets, so a
 second otd never pulls the first one's deliveries, even on a copy of its data folder. Moving a folder that
 is not the default one therefore makes a new account, as losing the keys does. So did the update that
 introduced this: an otd run with `--db` elsewhere got a new account once, and its senders are flagged.
 The remote-access relay key follows the same rule ([remote-access.md](remote-access.md)).
 
-With no webhook schedule otd does not contact the relay at all: it registers when the first one is made,
+With no webhook automation otd does not contact the relay at all: it registers when the first one is made,
 and stops polling once the last one is deleted and its token revoked (`webhookRelay.get` says `idle`). A
-disabled webhook schedule still counts, since its deliveries are recorded as refused.
+disabled webhook automation still counts, since its deliveries are recorded as refused.
 
-A `generic` delivery whose schedule reads no dedupe key from it is keyed by what it signed
+A `generic` delivery whose automation reads no dedupe key from it is keyed by what it signed
 (timestamp and body), so a replay inside the 300 s window is a `duplicate`. A dedupe key taken from a
 header, `X-GitHub-Delivery` included, is not covered by the signature: a replay with that header
 changed is a new delivery.
 
-The first registration keeps the tokens and secrets of schedules made before the relay was ever
+The first registration keeps the tokens and secrets of automations made before the relay was ever
 reached. After that, a new account is made when the keys are missing, the relay answers 401 "no account" (it forgot otd after 30
-days) or the relay URL changed. Then every live webhook schedule gets a new token and HMAC secret (kept in
-the Keychain as `webhook/<schedule>/token` and `/secret`, so Settings can show them), is flagged
+days) or the relay URL changed. Then every live webhook automation gets a new token and HMAC secret (kept in
+the Keychain as `webhook/<automation>/token` and `/secret`, so Settings can show them), is flagged
 `sender_update_needed` and listed in `webhookRelay.get` until `webhookRelay.dismiss` clears it. The old
 account's URLs cannot be revoked without its key; its mailbox expires after 30 days.

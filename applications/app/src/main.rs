@@ -9,7 +9,7 @@
 //!   on the daemon's machine (phone access must be on there): the credentials are saved and the
 //!   code is not needed again. `OT_DEVICE_NAME` names this machine. Anything else shows demo
 //!   data, and always does on iOS for now. See `docs/remote-access.md`.
-//! - `OT_APP_START_TAB=plans|chats|scheduled|projects|repositories|skills|search|usage|settings`, `OT_APP_OPEN_PLAN=<id>` (plus `OT_APP_OPEN_RUN=1`
+//! - `OT_APP_START_TAB=plans|chats|automations|projects|repositories|skills|search|usage|settings`, `OT_APP_OPEN_PLAN=<id>` (plus `OT_APP_OPEN_RUN=1`
 //!   for its live run) and `OT_APP_QUERY=<text>` open that first (screenshots, demos).
 //! - `OT_APP_OPEN_TASK=<task id>` (with `OT_APP_OPEN_PLAN`) opens one of the plan's tasks, and
 //!   `OT_APP_TASK_TAB=changes` shows its commits' diff (`…006c` has a draft comment) and
@@ -26,8 +26,8 @@
 //!   (screenshots, demos).
 //! - `OT_APP_OPEN_CHAT=<chat id>` (or `new`) opens a chat as its own screen (screenshots,
 //!   demos; the demo's seeded ids run `00000000-0000-7000-8000-0000000103e9` upward).
-//! - `OT_APP_OPEN_SCHEDULE=<id>` opens a schedule and `OT_APP_OPEN_SCHEDULE_EDITOR=<id>|new` its editor
-//!   (screenshots; the demo's schedules are `00000000-0000-7000-8000-000000001770` upward).
+//! - `OT_APP_OPEN_AUTOMATION=<id>` opens an automation and `OT_APP_OPEN_AUTOMATION_EDITOR=<id>|new` its editor
+//!   (screenshots; the demo's automations are `00000000-0000-7000-8000-000000001770` upward).
 //! - `OT_APP_WINDOW_SIZE=980x700` sets the window's size in points (screenshots); without it the
 //!   windows of the last launch come back, with their tabs, places and sizes
 //!   (`app-cache/window-tabs.json`), or one window opens maximized. With it, or with
@@ -431,7 +431,7 @@ fn start_intents() -> Vec<Intent> {
             "search" => Tab::Search,
             "settings" => Tab::Settings,
             "chats" => Tab::Chats,
-            "scheduled" => Tab::Scheduled,
+            "automations" | "scheduled" => Tab::Automations,
             "usage" => Tab::Usage,
             "loops" => Tab::Loops,
             "issues" => Tab::Issues,
@@ -541,12 +541,12 @@ fn start_intents() -> Vec<Intent> {
             provider: Some(provider),
         });
     }
-    if let Some(schedule_id) = var("OT_APP_OPEN_SCHEDULE") {
-        intents.push(Intent::OpenSchedule { schedule_id });
+    if let Some(automation_id) = var("OT_APP_OPEN_AUTOMATION") {
+        intents.push(Intent::OpenAutomation { automation_id });
     }
-    if let Some(editor) = var("OT_APP_OPEN_SCHEDULE_EDITOR") {
-        intents.push(Intent::OpenScheduleEditor {
-            schedule_id: (editor != "new").then_some(editor),
+    if let Some(editor) = var("OT_APP_OPEN_AUTOMATION_EDITOR") {
+        intents.push(Intent::OpenAutomationEditor {
+            automation_id: (editor != "new").then_some(editor),
         });
     }
     if let Some(dictation) = var("OT_APP_DICTATION") {
@@ -567,7 +567,7 @@ fn start_intents() -> Vec<Intent> {
                 intents.push(Intent::OpenSettingsPage { page });
             }
             (other, None) => eprintln!(
-                "ot-app: unknown OT_APP_SETTINGS_SECTION {other:?}; try general, appearance, terminal, dictation, snap-shots, import, agent-clis, models, local-models, mcp, browser, devices, connected-agents, worktrees, source-control, issues, scheduled-runs or paired-devices"
+                "ot-app: unknown OT_APP_SETTINGS_SECTION {other:?}; try general, appearance, terminal, dictation, snap-shots, import, agent-clis, models, local-models, mcp, browser, devices, connected-agents, worktrees, source-control, issues, automations or paired-devices"
             ),
         }
     }

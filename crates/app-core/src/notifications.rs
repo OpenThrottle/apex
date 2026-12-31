@@ -1,8 +1,8 @@
-//! Notifications for scheduled runs (plan 9be2c046): when a run settles, whether to tell the user
+//! Notifications for automation runs (plan 9be2c046): when a run settles, whether to tell the user
 //! and in what words.
 //!
 //! Both shells share these rules and only deliver. app-core decides (this module, driven by
-//! [`crate::scheduled::ScheduledScreen`] as the daemon's schedule stream reports a run settling)
+//! [`crate::automations::AutomationsScreen`] as the daemon's automation stream reports a run settling)
 //! and emits [`crate::effect::Effect::Notify`]; the shell posts it through its platform
 //! (`UNUserNotificationCenter` in the Apple apps) through a [`Notifier`], and sends
 //! `Intent::OpenChat` when the user taps one. Nothing is sent to the daemon: the setting is this
@@ -14,7 +14,7 @@
 //! - A run that **failed** (including a timeout), was **interrupted**, or hit a **usage limit that
 //!   was not resumed** (it was held: `held_reason`) notifies. A usage-limited run the daemon
 //!   resumes by itself does not: the resume run's own outcome notifies instead.
-//! - A run that **completed** notifies only when the schedule opted in (`notifyOnSuccess`) or the
+//! - A run that **completed** notifies only when the automation opted in (`notifyOnSuccess`) or the
 //!   user chose "every run" here.
 //! - A **question** a command's script asks (`ot ask`) notifies when it is asked: nothing goes on
 //!   until somebody answers. One already open when the client first loads the list does not; one
@@ -28,11 +28,11 @@
 use std::io;
 use std::path::Path;
 
-use ot_client::domain::{ChatId, CommandQuestion, Schedule, ScheduleRun, ScheduleRunStatus};
+use ot_client::domain::{Automation, AutomationRun, AutomationRunStatus, ChatId, CommandQuestion};
 
 use serde::{Deserialize, Serialize};
 
-use crate::scheduled::run_warning;
+use crate::automations::run_warning;
 
 /// The file's name inside the cache directory.
 pub const FILE: &str = "notify-prefs.json";
@@ -46,7 +46,7 @@ const MAX_BODY_CHARS: usize = 140;
 /// Which settled runs notify.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum NotifyScope {
-    /// Failures, and successes of schedules that asked for them.
+    /// Failures, and successes of automations that asked for them.
     #[default]
     Failures,
     /// Every run that completes too.
@@ -158,23 +158,23 @@ impl Notifier for LogNotifier {
 /// Whether a run is settled in a way that can be told about now: it is over, and a usage-limited
 /// one has been decided (resumed runs are followed by their resume run; held ones carry a reason).
 #[must_use]
-pub fn is_decided(run: &ScheduleRun) -> bool {
+pub fn is_decided(run: &AutomationRun) -> bool {
     match run.status {
-        ScheduleRunStatus::Queued | ScheduleRunStatus::Running | ScheduleRunStatus::Waiting => {
-            false
-        }
-        ScheduleRunStatus::UsageLimited => run.held_reason.is_some(),
+        AutomationRunStatus::Queued
+        | AutomationRunStatus::Running
+        | AutomationRunStatus::Waiting => false,
+        AutomationRunStatus::UsageLimited => run.held_reason.is_some(),
         _ => true,
     }
 }
 
-/// The notification for a settled run of `schedule`, or `None` when the rules say to stay quiet.
+/// The notification for a settled run of `automation`, or `None` when the rules say to stay quiet.
 #[must_use]
-pub fn notice(prefs: &NotifyPrefs, schedule: &Schedule, run: &ScheduleRun) -> Option<Notice> {
+pub fn notice(prefs: &NotifyPrefs, automation: &Automation, run: &AutomationRun) -> Option<Notice> {
     if !prefs.enabled || !is_decided(run) || run.quiet {
         return None;
     }
-    let name = name_of(schedule);
+    let name = name_of(automation);
     let line = run
         .outcome
         .as_deref()
@@ -182,14 +182,14 @@ pub fn notice(prefs: &NotifyPrefs, schedule: &Schedule, run: &ScheduleRun) -> Op
         .filter(|line| !line.is_empty());
     let (title, body, tone) = match run.status {
         // A run the CLI reported as a success but refused tool calls did not do its work: that
-        // is worth knowing whatever the schedule's own success setting says.
-        ScheduleRunStatus::Completed if run_warning(run).is_some() => (
+        // is worth knowing whatever the automation's own success setting says.
+        AutomationRunStatus::Completed if run_warning(run).is_some() => (
             format!("{name} was blocked"),
             run_warning(run).unwrap_or_default(),
             NoticeTone::Warning,
         ),
-        ScheduleRunStatus::Completed => {
-            let wanted = prefs.scope == NotifyScope::EveryRun || schedule.draft.notify_on_success;
+        AutomationRunStatus::Completed => {
+            let wanted = prefs.scope == NotifyScope::EveryRun || automation.draft.notify_on_success;
             if !wanted {
                 return None;
             }
@@ -199,18 +199,18 @@ pub fn notice(prefs: &NotifyPrefs, schedule: &Schedule, run: &ScheduleRun) -> Op
                 NoticeTone::Success,
             )
         }
-        ScheduleRunStatus::Failed => (
+        AutomationRunStatus::Failed => (
             format!("{name} failed"),
             line.unwrap_or("The run failed.").to_owned(),
             NoticeTone::Failure,
         ),
-        ScheduleRunStatus::Interrupted => (
+        AutomationRunStatus::Interrupted => (
             format!("{name} was interrupted"),
             line.unwrap_or("The daemon stopped while it was running.")
                 .to_owned(),
             NoticeTone::Failure,
         ),
-        ScheduleRunStatus::UsageLimited => (
+        AutomationRunStatus::UsageLimited => (
             format!("{name} hit a usage limit"),
             run.held_reason
                 .as_deref()
@@ -219,11 +219,11 @@ pub fn notice(prefs: &NotifyPrefs, schedule: &Schedule, run: &ScheduleRun) -> Op
                 .to_owned(),
             NoticeTone::Warning,
         ),
-        ScheduleRunStatus::Cancelled
-        | ScheduleRunStatus::Skipped
-        | ScheduleRunStatus::Queued
-        | ScheduleRunStatus::Running
-        | ScheduleRunStatus::Waiting => return None,
+        AutomationRunStatus::Cancelled
+        | AutomationRunStatus::Skipped
+        | AutomationRunStatus::Queued
+        | AutomationRunStatus::Running
+        | AutomationRunStatus::Waiting => return None,
     };
     Some(Notice {
         id: run.id.to_string(),
@@ -234,18 +234,18 @@ pub fn notice(prefs: &NotifyPrefs, schedule: &Schedule, run: &ScheduleRun) -> Op
     })
 }
 
-/// The notification for a question a run of `schedule` asks, or `None` when notifications are off.
+/// The notification for a question a run of `automation` asks, or `None` when notifications are off.
 #[must_use]
 pub fn question_notice(
     prefs: &NotifyPrefs,
-    schedule: &Schedule,
+    automation: &Automation,
     asked: &CommandQuestion,
 ) -> Option<Notice> {
     let question = &asked.question;
     prefs.enabled.then(|| Notice {
         // Not its name, which may hold anything.
         id: format!("{}-question-{}", question.run_id, asked.asked_at.0),
-        title: format!("{} needs an answer", name_of(schedule)),
+        title: format!("{} needs an answer", name_of(automation)),
         body: shorten(&format!(
             "{} ({})",
             question.title,
@@ -256,9 +256,9 @@ pub fn question_notice(
     })
 }
 
-fn name_of(schedule: &Schedule) -> &str {
-    match schedule.draft.name.trim() {
-        "" => "Scheduled run",
+fn name_of(automation: &Automation) -> &str {
+    match automation.draft.name.trim() {
+        "" => "Automation run",
         name => name,
     }
 }
@@ -294,19 +294,19 @@ pub fn save(dir: &Path, prefs: &NotifyPrefs) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use ot_client::domain::ScheduleId;
+    use ot_client::domain::AutomationId;
 
     use super::*;
-    use crate::scheduled::tests::{NOW, item};
+    use crate::automations::tests::{NOW, item};
 
-    fn schedule(name: &str, notify_on_success: bool) -> Schedule {
-        let mut schedule = item(name, NOW, true).schedule;
-        schedule.draft.notify_on_success = notify_on_success;
-        schedule
+    fn automation(name: &str, notify_on_success: bool) -> Automation {
+        let mut automation = item(name, NOW, true).automation;
+        automation.draft.notify_on_success = notify_on_success;
+        automation
     }
 
-    fn run(status: ScheduleRunStatus) -> ScheduleRun {
-        crate::scheduled::tests::run(ScheduleId::new_v7(), status, None)
+    fn run(status: AutomationRunStatus) -> AutomationRun {
+        crate::automations::tests::run(AutomationId::new_v7(), status, None)
     }
 
     fn every_run() -> NotifyPrefs {
@@ -318,12 +318,12 @@ mod tests {
 
     #[test]
     fn a_quiet_run_sends_nothing_even_with_every_run() {
-        let mut quiet = run(ScheduleRunStatus::Completed);
+        let mut quiet = run(AutomationRunStatus::Completed);
         quiet.quiet = true;
-        let mut loud = schedule("Nightly", true);
+        let mut loud = automation("Nightly", true);
         loud.draft.notify_on_success = true;
         assert!(notice(&every_run(), &loud, &quiet).is_none());
-        assert!(notice(&every_run(), &loud, &run(ScheduleRunStatus::Completed)).is_some());
+        assert!(notice(&every_run(), &loud, &run(AutomationRunStatus::Completed)).is_some());
     }
 
     #[test]
@@ -335,10 +335,10 @@ mod tests {
 
     #[test]
     fn failures_notify_with_the_outcome_line() {
-        let schedule = schedule("Nightly report", false);
-        let mut failed = run(ScheduleRunStatus::Failed);
+        let automation = automation("Nightly report", false);
+        let mut failed = run(AutomationRunStatus::Failed);
         failed.outcome = Some("timed out after 15 minutes".to_owned());
-        let notice = notice(&NotifyPrefs::default(), &schedule, &failed).expect("notifies");
+        let notice = notice(&NotifyPrefs::default(), &automation, &failed).expect("notifies");
         assert_eq!(notice.title, "Nightly report failed");
         assert_eq!(notice.body, "timed out after 15 minutes");
         assert_eq!(notice.chat_id, failed.chat_id);
@@ -347,30 +347,31 @@ mod tests {
 
     #[test]
     fn a_failure_without_a_line_still_says_something() {
-        let schedule = schedule("Nightly report", false);
+        let automation = automation("Nightly report", false);
         let notice = notice(
             &NotifyPrefs::default(),
-            &schedule,
-            &run(ScheduleRunStatus::Failed),
+            &automation,
+            &run(AutomationRunStatus::Failed),
         )
         .expect("notifies");
         assert_eq!(notice.body, "The run failed.");
         let interrupted = super::notice(
             &NotifyPrefs::default(),
-            &schedule,
-            &run(ScheduleRunStatus::Interrupted),
+            &automation,
+            &run(AutomationRunStatus::Interrupted),
         )
         .expect("notifies");
         assert_eq!(interrupted.title, "Nightly report was interrupted");
     }
 
     #[test]
-    fn success_notifies_only_when_the_schedule_or_the_setting_asks() {
-        let quiet = schedule("Nightly report", false);
-        let loud = schedule("Nightly report", true);
-        let done = run(ScheduleRunStatus::Completed);
+    fn success_notifies_only_when_the_automation_or_the_setting_asks() {
+        let quiet = automation("Nightly report", false);
+        let loud = automation("Nightly report", true);
+        let done = run(AutomationRunStatus::Completed);
         assert_eq!(notice(&NotifyPrefs::default(), &quiet, &done), None);
-        let opted_in = notice(&NotifyPrefs::default(), &loud, &done).expect("per-schedule opt-in");
+        let opted_in =
+            notice(&NotifyPrefs::default(), &loud, &done).expect("per-automation opt-in");
         assert_eq!(opted_in.title, "Nightly report finished");
         assert_eq!(opted_in.body, "The run completed.");
         assert!(notice(&every_run(), &quiet, &done).is_some());
@@ -378,8 +379,8 @@ mod tests {
 
     #[test]
     fn a_blocked_success_notifies_whatever_the_success_setting_says() {
-        let quiet = schedule("Nightly report", false);
-        let mut done = run(ScheduleRunStatus::Completed);
+        let quiet = automation("Nightly report", false);
+        let mut done = run(AutomationRunStatus::Completed);
         done.permission_denials = 2;
         let notice = notice(&NotifyPrefs::default(), &quiet, &done).expect("blocked runs notify");
         assert_eq!(notice.title, "Nightly report was blocked");
@@ -394,48 +395,48 @@ mod tests {
 
     #[test]
     fn a_usage_limit_notifies_only_when_it_was_held() {
-        let schedule = schedule("Nightly report", false);
-        let mut limited = run(ScheduleRunStatus::UsageLimited);
+        let automation = automation("Nightly report", false);
+        let mut limited = run(AutomationRunStatus::UsageLimited);
         // Undecided, or resumed by the daemon: stay quiet.
-        assert_eq!(notice(&NotifyPrefs::default(), &schedule, &limited), None);
+        assert_eq!(notice(&NotifyPrefs::default(), &automation, &limited), None);
         limited.held_reason = Some("the reset is more than a day away".to_owned());
-        let notice = notice(&NotifyPrefs::default(), &schedule, &limited).expect("held");
+        let notice = notice(&NotifyPrefs::default(), &automation, &limited).expect("held");
         assert_eq!(notice.title, "Nightly report hit a usage limit");
         assert_eq!(notice.body, "the reset is more than a day away");
     }
 
     #[test]
     fn cancelled_skipped_and_open_runs_never_notify() {
-        let schedule = schedule("Nightly report", true);
+        let automation = automation("Nightly report", true);
         for status in [
-            ScheduleRunStatus::Cancelled,
-            ScheduleRunStatus::Skipped,
-            ScheduleRunStatus::Queued,
-            ScheduleRunStatus::Running,
+            AutomationRunStatus::Cancelled,
+            AutomationRunStatus::Skipped,
+            AutomationRunStatus::Queued,
+            AutomationRunStatus::Running,
         ] {
-            assert_eq!(notice(&every_run(), &schedule, &run(status)), None);
+            assert_eq!(notice(&every_run(), &automation, &run(status)), None);
         }
     }
 
     #[test]
     fn nothing_notifies_while_the_setting_is_off() {
-        let schedule = schedule("Nightly report", true);
+        let automation = automation("Nightly report", true);
         let off = NotifyPrefs {
             enabled: false,
             ..every_run()
         };
         assert_eq!(
-            notice(&off, &schedule, &run(ScheduleRunStatus::Failed)),
+            notice(&off, &automation, &run(AutomationRunStatus::Failed)),
             None
         );
     }
 
     #[test]
     fn a_long_outcome_is_cut_to_one_short_line() {
-        let schedule = schedule("Nightly report", false);
-        let mut failed = run(ScheduleRunStatus::Failed);
+        let automation = automation("Nightly report", false);
+        let mut failed = run(AutomationRunStatus::Failed);
         failed.outcome = Some(format!("line one\n{}", "word ".repeat(100)));
-        let notice = notice(&NotifyPrefs::default(), &schedule, &failed).expect("notifies");
+        let notice = notice(&NotifyPrefs::default(), &automation, &failed).expect("notifies");
         assert!(!notice.body.contains('\n'));
         assert_eq!(notice.body.chars().count(), MAX_BODY_CHARS);
         assert!(notice.body.ends_with('…'));

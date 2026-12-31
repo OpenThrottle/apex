@@ -35,7 +35,7 @@ Unknown keys are ignored, and so is `$schema`, which gives an editor completion 
 `https://raw.githubusercontent.com/OpenThrottle/apex/main/schemas/worktree.schema.json`. The `create` and `remove` keys belong to `otd`, which runs them in place of
 `git worktree add`/`remove`; the skill does not.
 
-`otd` reads the same lists for the worktrees it makes (loops, chats, schedules), with one difference:
+`otd` reads the same lists for the worktrees it makes (loops, chats, automations), with one difference:
 it runs a list only after the user has approved its exact commands in the app. The approval covers
 the command text, not the scripts it calls. The skill runs from your own shell and does not ask.
 

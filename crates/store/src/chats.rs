@@ -62,8 +62,8 @@ pub struct ChatPageQuery {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AccessCeiling {
     pub access: ChatAccess,
-    /// The name of the schedule that sets it; `None` when it is the access of a chat above.
-    pub schedule: Option<String>,
+    /// The name of the automation that sets it; `None` when it is the access of a chat above.
+    pub automation: Option<String>,
 }
 
 impl AccessCeiling {
@@ -125,7 +125,7 @@ struct ChatRow {
     targets: String,
     thread_folder: Option<String>,
     resume_session_id: Option<String>,
-    schedule_id: Option<String>,
+    automation_id: Option<String>,
     deleted_at: Option<i64>,
     archived_at: Option<i64>,
     settled_at: Option<i64>,
@@ -174,8 +174,8 @@ impl TryFrom<ChatRow> for Chat {
             targets: parse_targets(&row.targets)?,
             thread_folder: row.thread_folder,
             resume_session_id: row.resume_session_id,
-            schedule_id: row
-                .schedule_id
+            automation_id: row
+                .automation_id
                 .map(|id| id.parse())
                 .transpose()
                 .map_err(StoreError::corrupt)?,
@@ -430,7 +430,7 @@ pub(crate) async fn get_chat_in(
                   access AS "access!", targets AS "targets!", thread_folder,
                           (SELECT s.session_id FROM chat_sessions s WHERE s.chat_id = chats.id AND s.driver = chats.driver
                            ORDER BY s.seq DESC LIMIT 1) AS "resume_session_id?: String",
-                          schedule_id,
+                          automation_id,
                   deleted_at, archived_at, settled_at, settled_by, snoozed_at, snoozed_until, woke_at, resume_at, auto_settle AS "auto_settle!: bool", browser AS "browser!: bool", browser_profile_id, devices AS "devices!: bool", unread AS "unread!: bool", forked_from_chat_id, parent_chat_id, command_run_id, native_subagent AS "native_subagent!: bool", plan_id, group_id,
                   created_at AS "created_at!", updated_at AS "updated_at!"
            FROM chats WHERE id = ?1"#,
@@ -551,8 +551,8 @@ pub(crate) async fn enqueue_turn_in(
     turn_event_in(conn, KIND_TURN_UPDATED, &turn).await
 }
 
-/// Insert a turn at the end of its chat, with a `chat_turn` job when `enqueue`. `worktree` is a
-/// scheduled turn's new-worktree request, as JSON.
+/// Insert a turn at the end of its chat, with a `chat_turn` job when `enqueue`. `worktree` is an
+/// automation turn's new-worktree request, as JSON.
 pub(crate) async fn append_turn_in(
     conn: &mut SqliteConnection,
     new: &NewChatTurn,
@@ -792,7 +792,7 @@ pub(crate) async fn chat_is_native_in(
     .await?)
 }
 
-/// Settle an open turn on `conn`, and move the chat's `updated_at`. When a scheduled run wraps the
+/// Settle an open turn on `conn`, and move the chat's `updated_at`. When an automation run wraps the
 /// turn, it settles in the same transaction, and its change is returned for the caller to publish
 /// once the transaction commits.
 async fn settle_turn_in(
@@ -838,18 +838,18 @@ async fn settle_turn_in(
         )
         .await?;
     }
-    let run_change = crate::schedule_runs::settle_run_in(conn, turn, status, outcome).await?;
+    let run_change = crate::automation_runs::settle_run_in(conn, turn, status, outcome).await?;
     let turn = get_turn_in(conn, &id)
         .await?
         .ok_or(StoreError::NotFound("turn"))?;
     Ok((turn, run_change))
 }
 
-/// Insert a chat on `conn`, active (`updated_at` = now). `schedule_id` marks a chat a schedule made.
+/// Insert a chat on `conn`, active (`updated_at` = now). `automation_id` marks a chat an automation made.
 pub(crate) async fn insert_chat_in(
     conn: &mut SqliteConnection,
     new: &NewChat,
-    schedule_id: Option<&str>,
+    automation_id: Option<&str>,
     parent_chat_id: Option<&str>,
     plan_id: Option<&str>,
 ) -> Result<Chat, StoreError> {
@@ -859,7 +859,7 @@ pub(crate) async fn insert_chat_in(
     let now = UnixMillis::now().0;
     sqlx::query!(
         "INSERT INTO chats (id, title, title_set_by_user, driver, model, effort, access,
-                            targets, schedule_id, parent_chat_id, plan_id, created_at, updated_at)
+                            targets, automation_id, parent_chat_id, plan_id, created_at, updated_at)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?11, ?12, ?10, ?10)",
         id,
         new.title,
@@ -869,7 +869,7 @@ pub(crate) async fn insert_chat_in(
         new.effort,
         access,
         targets,
-        schedule_id,
+        automation_id,
         now,
         parent_chat_id,
         plan_id,
@@ -1020,7 +1020,7 @@ impl Store {
     }
 
     /// The most `chat` may allow: the lowest access of the chats above it (plan 01a2344c), and of
-    /// what the schedules allow whose command runs started it or one of those (C10 of plan
+    /// what the automations allow whose command runs started it or one of those (C10 of plan
     /// 735b50a9). None when neither limits it. A cycle or a very deep chain stops the walk.
     pub async fn access_ceiling(&self, chat: ChatId) -> Result<Option<AccessCeiling>, StoreError> {
         const MAX_DEPTH: usize = 32;
@@ -1040,7 +1040,7 @@ impl Store {
                     ceiling,
                     Some(AccessCeiling {
                         access: found.access,
-                        schedule: None,
+                        automation: None,
                     }),
                 );
             }
@@ -1224,7 +1224,7 @@ impl Store {
                           access AS "access!", targets AS "targets!", thread_folder,
                           (SELECT s.session_id FROM chat_sessions s WHERE s.chat_id = chats.id AND s.driver = chats.driver
                            ORDER BY s.seq DESC LIMIT 1) AS "resume_session_id?: String",
-                          schedule_id,
+                          automation_id,
                           deleted_at, archived_at, settled_at, settled_by, snoozed_at, snoozed_until, woke_at, resume_at, auto_settle AS "auto_settle!: bool", browser AS "browser!: bool", browser_profile_id, devices AS "devices!: bool", unread AS "unread!: bool", forked_from_chat_id, parent_chat_id, command_run_id, native_subagent AS "native_subagent!: bool", plan_id, group_id,
                           created_at AS "created_at!", updated_at AS "updated_at!"
                    FROM chats
@@ -1281,7 +1281,7 @@ impl Store {
                           access AS "access!", targets AS "targets!", thread_folder,
                           (SELECT s.session_id FROM chat_sessions s WHERE s.chat_id = chats.id AND s.driver = chats.driver
                            ORDER BY s.seq DESC LIMIT 1) AS "resume_session_id?: String",
-                          schedule_id,
+                          automation_id,
                           deleted_at, archived_at, settled_at, settled_by, snoozed_at, snoozed_until, woke_at, resume_at, auto_settle AS "auto_settle!: bool", browser AS "browser!: bool", browser_profile_id, devices AS "devices!: bool", unread AS "unread!: bool", forked_from_chat_id, parent_chat_id, command_run_id, native_subagent AS "native_subagent!: bool", plan_id, group_id,
                           created_at AS "created_at!", updated_at AS "updated_at!"
                    FROM chats
@@ -1330,7 +1330,7 @@ impl Store {
                           access AS "access!", targets AS "targets!", thread_folder,
                           (SELECT s.session_id FROM chat_sessions s WHERE s.chat_id = chats.id AND s.driver = chats.driver
                            ORDER BY s.seq DESC LIMIT 1) AS "resume_session_id?: String",
-                          schedule_id,
+                          automation_id,
                           deleted_at, archived_at, settled_at, settled_by, snoozed_at, snoozed_until, woke_at, resume_at, auto_settle AS "auto_settle!: bool", browser AS "browser!: bool", browser_profile_id, devices AS "devices!: bool", unread AS "unread!: bool", forked_from_chat_id, parent_chat_id, command_run_id, native_subagent AS "native_subagent!: bool", plan_id, group_id,
                           created_at AS "created_at!", updated_at AS "updated_at!"
                    FROM chats
@@ -1913,7 +1913,7 @@ impl Store {
     /// already settled (the first `settled_at` and `settled_by` stay). Leaves `updated_at` alone.
     ///
     /// Going from active to settled is recorded for [`Store::due_settles`], here and in the
-    /// other settles ([`Store::rest_chat_since`], [`Store::auto_settle_chat`] and a scheduled run
+    /// other settles ([`Store::rest_chat_since`], [`Store::auto_settle_chat`] and an automation run
     /// that ended with nothing to report).
     pub async fn settle_chat(&self, id: ChatId, by: ChatSettledBy) -> Result<Chat, StoreError> {
         let mut conn = self.pool.acquire().await?;
@@ -2820,7 +2820,7 @@ impl Store {
             .await?
             .ok_or(StoreError::NotFound("turn"))?;
         let event = turn_event_in(&mut tx, KIND_TURN_UPDATED, &turn).await?;
-        let run_change = crate::schedule_runs::start_run_in(&mut tx, &id).await?;
+        let run_change = crate::automation_runs::start_run_in(&mut tx, &id).await?;
         tx.commit().await?;
         self.publish_changes(run_change);
         self.chat_hub.publish_event(event);
@@ -2907,7 +2907,7 @@ impl Store {
             )));
         }
         let (turn, run_change) = settle_turn_in(&mut tx, &turn, status, outcome, cost_usd).await?;
-        // A scheduled run's limit follows the scheduler's policy instead.
+        // An automation run's limit follows the scheduler's policy instead.
         if status == TurnStatus::Failed && run_change.is_none() {
             crate::chat_resume::auto_resume_in(&mut tx, &turn, UnixMillis::now()).await?;
         }
@@ -3006,8 +3006,8 @@ impl Store {
             ));
         }
         refuse_steering(&turn)?;
-        // A scheduled run waiting on this turn will never run: settle it before the turn goes.
-        let run_change = crate::schedule_runs::settle_run_in(
+        // An automation run waiting on this turn will never run: settle it before the turn goes.
+        let run_change = crate::automation_runs::settle_run_in(
             &mut tx,
             &turn,
             TurnStatus::Cancelled,
@@ -3229,9 +3229,9 @@ impl Store {
         Ok(chat)
     }
 
-    /// Replace a turn's targets once they are known: a scheduled turn that runs in a new worktree
-    /// only learns its checkout when it starts. A chat with no targets of its own (the one a
-    /// schedule made for this run) takes them too, so a follow-up opens in the same folder.
+    /// Replace a turn's targets once they are known: an automation turn that runs in a new worktree
+    /// only learns its checkout when it starts. A chat with no targets of its own (the one an
+    /// automation made for this run) takes them too, so a follow-up opens in the same folder.
     pub async fn set_turn_targets(
         &self,
         id: ChatTurnId,

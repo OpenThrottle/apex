@@ -52,7 +52,7 @@ How it works: [docs/browser.md](docs/browser.md).
 | Folder | Holds |
 | --- | --- |
 | `applications/` | Binaries: `daemon` (`otd`), `app` (`ot-app`), `mcp` (`ot-mcp`), `cli` (`ot`); `relay` (`ot-relay`, the Cloudflare Worker: its own wasm32 workspace, outside the native gate) |
-| `crates/` | Libraries: `domain`, `markdown`, `commander`, `charts`, `toast`, `file-drop`, `preview`, `schedule`, `guard`, `api`, `store`, `jobs`, `search`, `file-index`, `git`, `import`, `session-import`, `agents`, `textgen`, `loop`, `issues`, `chat`, `usage`, `oauth`, `power`, `terminal`, `ssh`, `relay-wire`, `webhook-wire`, `webhook`, `browser`, `cookie-import`, `devices`, `update`, `service`, `client`, `app-core`, `snap-shot`, `ui`, `design-tokens`, `themes`, `ffi`, `ffi-bindgen` |
+| `crates/` | Libraries: `domain`, `markdown`, `commander`, `charts`, `toast`, `file-drop`, `preview`, `automation`, `guard`, `api`, `store`, `jobs`, `search`, `file-index`, `git`, `import`, `session-import`, `agents`, `textgen`, `loop`, `issues`, `chat`, `usage`, `oauth`, `power`, `terminal`, `ssh`, `relay-wire`, `webhook-wire`, `webhook`, `browser`, `cookie-import`, `devices`, `update`, `service`, `client`, `app-core`, `snap-shot`, `ui`, `design-tokens`, `themes`, `ffi`, `ffi-bindgen` |
 | `databases/openthrottle/migrations/` | `sqlx` migrations |
 | `.openthrottle/` | What OpenThrottle reads from this repository: `ot-loop.json` (a loop's commands) and `browser.json` (the sites a loop run's browser may open); each counts only once the user approves it. Also `worktree.json` (a worktree's commands) and `project.json` (shared actions, each approved before it runs, and defaults). All four: [docs/project-config.md](docs/project-config.md) |
 | `schemas/` | The JSON schemas of those four files, written by hand; a test in `ot-git` fails when a key is in a parser and not its schema, or the reverse. Also `theme.schema.json`, the theme file ([docs/themes.md](docs/themes.md)), kept in step by a test in `ot-themes` |
@@ -76,7 +76,7 @@ domain ← api ← {store, jobs, search, agents} ← {loop, chat, usage} ← ser
                      ffi ← {app-core, client}          mcp, cli ← client
       {store, search, git} ← import ← cli (the v1 importer, retired at cutover: ADR-18)
 domain ← git ← {loop, chat, import}      (running git and creating worktrees, plan 9be2c046)
-          schedule ← git            (a verify command is checked as an allowed command, plan 01a26879)
+          automation ← git          (a verify command is checked as an allowed command, plan 01a26879)
 markdown ← {app-core, search}      (a leaf with no internal dependencies, ADR-23)
 client ← service                   (linking another machine: its pairing and route connector, plan 01a2a1cb)
 oauth ← service                    (the OAuth client otd signs in to MCP servers with, plan c95247a4)
@@ -106,9 +106,9 @@ toast ← app-core                   (the toast queue both UIs draw, a leaf: pla
 charts ← app-core                  (chart geometry both UIs draw, a leaf too: plan ed3dae8b)
 domain ← commander ← app-core      (the ⌘K palette's scoring and ranking, plan e563d222)
 app-core ← mcp                     (check_visual renders in the apps' sandbox document, plan 01a2344c)
-domain ← schedule ← store          (next fire and validation of scheduled runs, plan 9be2c046)
-          schedule ← chat           (the `schedule/` worktree branch prefix, plan 9be2c046)
-          schedule ← agents         (a driver's native form of an allowed command is checked too, plan 01a2804e)
+domain ← automation ← store        (next fire and validation of automations, plan 9be2c046)
+          automation ← chat         (the `automation/` worktree branch prefix, and the older `schedule/`, plan 9be2c046)
+          automation ← agents       (a driver's native form of an allowed command is checked too, plan 01a2804e)
 guard ← {agents, loop, cli}        (the unattended-run guard's rules; each driver's form, the loop's answers, `ot hook pre-tool-use`, plan 01a28f12)
 ```
 
@@ -210,17 +210,17 @@ uncommitted and untracked files. Two optional top-level keys bound a loop run: `
 `maxRunCostUsd` (the run's cost ceiling, none by default); a plan's run config may only lower either.
 What each does is in [crates/AGENTS.md](crates/AGENTS.md) (`loop`).
 
-### Schedules that run a command
+### Automations that run a command
 
-A schedule sends a prompt to an agent or runs one shell line (plan 735b50a9). How to write such a script,
-with `ot step`, `ot ask` and `OT_EVENT_FILE`, is in [docs/command-schedules.md](docs/command-schedules.md);
-the `ot-command-schedule` skill teaches it to an agent. An agent may propose one on a clock and never on a
+An automation sends a prompt to an agent or runs one shell line (plan 735b50a9). How to write such a script,
+with `ot step`, `ot ask` and `OT_EVENT_FILE`, is in [docs/command-automations.md](docs/command-automations.md);
+the `ot-command-automation` skill teaches it to an agent. An agent may propose one on a clock and never on a
 webhook. The nightly gate below is a prompt, because a red night needs an agent to file the plan.
 
 ### The nightly full gate
 
-`cargo xtask nightly` runs on `main` every night as an apex schedule (an agent can propose one with
-`create_scheduled_job`, which `ot-mcp` offers by default; it runs only once the user approves it in
+`cargo xtask nightly` runs on `main` every night as an apex automation (an agent can propose one with
+`create_automation`, which `ot-mcp` offers by default; it runs only once the user approves it in
 the app). It covers (plan 01a2678b):
 
 - The whole `cargo xtask ci`, except that its nextest step runs with `--no-fail-fast`, so one night
@@ -242,16 +242,16 @@ the app). It covers (plan 01a2678b):
   nextest's own. There is none when the gate failed before its tests.
 - The free space of the worktree's disk, at the start and in the report. It never fails the night.
 
-The `live_acp` probes and otd's own live tests stay manual. The schedule:
+The `live_acp` probes and otd's own live tests stay manual. The automation:
 
 - **Name** `Nightly full gate`; **driver** Claude Code; **workspace** a new worktree per run of the
   apex repository, based on `origin/main`; keep 1 worktree.
 - **When** every day at 06:00, the Mac's time zone; misfire: run once when missed. **Timeout** 180 min.
 - **Allowed commands** `cargo xtask nightly`. An entry is literal words, optionally followed by ` *` for
-  any arguments (`git log *`). Picking "Allow on every run of <schedule>" on a run's permission card,
+  any arguments (`git log *`). Picking "Allow on every run of <automation>" on a run's permission card,
   or in Needs-you, adds one to this list without touching its approval or timing; remove it in the
-  schedule editor (plan 01a2804e). That is the per-job grant: "Always allow in this thread" still
-  lasts only for that thread, and every scheduled run opens a new one. Only Claude Code, OpenCode,
+  automation editor (plan 01a2804e). That is the per-job grant: "Always allow in this thread" still
+  lasts only for that thread, and every automation run opens a new one. Only Claude Code, OpenCode,
   Antigravity and Copilot ask the app, so only their cards offer the choice; Hermes and Pi take a
   list set in the editor. Which, and how, is in [crates/AGENTS.md](crates/AGENTS.md) (*Allowed
   commands by agent*).
@@ -309,7 +309,7 @@ Loop runs split the cores by gates, not by loops: only a loop inside a validatio
 counts (`crates/loop/src/share.rs`), each getting `cores / gates` through `CARGO_BUILD_JOBS` and
 `NEXTEST_TEST_THREADS`, and a lone gate is never capped, however many other loops are in agent
 turns. Set either variable yourself to override it for a command. It does not cover work started
-outside a loop run (interactive sessions, chats, schedules, a hand-run `cargo`). Measured on 2026-12-17
+outside a loop run (interactive sessions, chats, automations, a hand-run `cargo`). Measured on 2026-12-17
 (OT plan 01a284ec): gates that overlap finish no sooner in total than the same gates run back to
 back, so no lock was added; a lock would give the last gate no earlier finish.
 

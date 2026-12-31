@@ -8,7 +8,7 @@
 //! from its sidebar list (a task over its plan over Plans), so its Back goes somewhere sensible,
 //! and it starts with no history.
 
-use ot_client::domain::{ChatId, PlanId, ProjectId, RepositoryId, RunId, ScheduleId, TaskId};
+use ot_client::domain::{AutomationId, ChatId, PlanId, ProjectId, RepositoryId, RunId, TaskId};
 
 use super::{App, Intent, Route, Tab, WindowTab, WindowTabInput};
 use crate::chat_ref::parse_chat_link;
@@ -42,12 +42,12 @@ pub enum TabTarget {
     Thread {
         chat_id: Option<String>,
     },
-    Schedule {
-        schedule_id: String,
+    Automation {
+        automation_id: String,
     },
-    /// A command run of a schedule.
-    ScheduleRun {
-        schedule_id: String,
+    /// A command run of an automation.
+    AutomationRun {
+        automation_id: String,
         run_id: String,
     },
     /// A loop or a chain of the Loops view, by its stack id.
@@ -123,14 +123,14 @@ impl Intent {
                     chat_id: Some(chat_id.clone()),
                 }
             }
-            Self::OpenSchedule { schedule_id } => TabTarget::Schedule {
-                schedule_id: schedule_id.clone(),
+            Self::OpenAutomation { automation_id } => TabTarget::Automation {
+                automation_id: automation_id.clone(),
             },
-            Self::OpenScheduleRun {
-                schedule_id,
+            Self::OpenAutomationRun {
+                automation_id,
                 run_id,
-            } => TabTarget::ScheduleRun {
-                schedule_id: schedule_id.clone(),
+            } => TabTarget::AutomationRun {
+                automation_id: automation_id.clone(),
                 run_id: run_id.clone(),
             },
             Self::OpenProject { project_id } => TabTarget::Project {
@@ -233,20 +233,20 @@ impl App {
             TabTarget::Thread { chat_id: Some(id) } => thread(Some(parse(id)?)),
             TabTarget::Link { url } => thread(Some(parse_chat_link(url)?)),
             TabTarget::Browser { page_id } => Place::on(vec![Route::Browser(parse(page_id)?)]),
-            TabTarget::Schedule { schedule_id } => {
-                let id: ScheduleId = parse(schedule_id)?;
-                Place::on(vec![Route::Scheduled, Route::Schedule(id)])
+            TabTarget::Automation { automation_id } => {
+                let id: AutomationId = parse(automation_id)?;
+                Place::on(vec![Route::Automations, Route::Automation(id)])
             }
-            TabTarget::ScheduleRun {
-                schedule_id,
+            TabTarget::AutomationRun {
+                automation_id,
                 run_id,
             } => {
-                let schedule_id: ScheduleId = parse(schedule_id)?;
+                let automation_id: AutomationId = parse(automation_id)?;
                 Place::on(vec![
-                    Route::Scheduled,
-                    Route::Schedule(schedule_id),
-                    Route::ScheduleRun {
-                        schedule_id,
+                    Route::Automations,
+                    Route::Automation(automation_id),
+                    Route::AutomationRun {
+                        automation_id,
                         run_id: parse(run_id)?,
                     },
                 ])
@@ -374,7 +374,7 @@ impl App {
 
 #[cfg(test)]
 mod tests {
-    use ot_client::domain::{ChatId, PlanId, ScheduleId, TaskId};
+    use ot_client::domain::{AutomationId, ChatId, PlanId, TaskId};
 
     use crate::app::{App, AppConfig, Event, Intent, Route, Tab, TabTarget, WindowTabInput};
     use crate::chat_ref::chat_link;
@@ -532,10 +532,10 @@ mod tests {
     }
 
     #[test]
-    fn a_task_a_schedule_and_a_section_open_over_their_lists() {
+    fn a_task_an_automation_and_a_section_open_over_their_lists() {
         let mut app = app();
         let (plan_id, task_id) = (PlanId::new_v7(), TaskId::new_v7());
-        let schedule_id = ScheduleId::new_v7();
+        let automation_id = AutomationId::new_v7();
         open(
             &mut app,
             TabTarget::Task {
@@ -553,13 +553,13 @@ mod tests {
         );
         open(
             &mut app,
-            TabTarget::Schedule {
-                schedule_id: schedule_id.to_string(),
+            TabTarget::Automation {
+                automation_id: automation_id.to_string(),
             },
         );
         assert_eq!(
             stack_of(&app, 3),
-            [Route::Scheduled, Route::Schedule(schedule_id)]
+            [Route::Automations, Route::Automation(automation_id)]
         );
         open(&mut app, TabTarget::Section { tab: Tab::Usage });
         assert_eq!(stack_of(&app, 4), [Route::Usage]);

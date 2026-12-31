@@ -115,7 +115,7 @@ pub(super) struct WindowTab {
     pub(super) plan_tab: Option<(PlanId, PlanTab)>,
     /// What the tab strip remembers of the tab: its last title and state.
     pub(super) watch: TabWatch,
-    /// Brought back from the last launch and not moved since: a plan, thread, schedule, project
+    /// Brought back from the last launch and not moved since: a plan, thread, automation, project
     /// or repository on it that turns out gone sends it back to its list.
     pub(super) restored: bool,
     /// Pinned: sorts before the unpinned tabs, and the close-tab key skips it.
@@ -963,7 +963,7 @@ impl Tab {
             Self::Loops => Route::Loops,
             Self::Settings => Route::Settings(crate::settings::SettingsPage::General),
             Self::Chats => Route::Chats,
-            Self::Scheduled => Route::Scheduled,
+            Self::Automations => Route::Automations,
         }
     }
 }

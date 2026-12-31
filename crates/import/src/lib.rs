@@ -54,10 +54,10 @@
 //! table's mapping is documented on its
 //! function in `write.rs`; the pure rules are in `rows.rs`.
 
+mod automation;
 mod chat;
 mod primaries;
 mod rows;
-mod schedule;
 mod summary;
 pub mod v1;
 pub mod vibe_kanban;

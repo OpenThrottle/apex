@@ -93,7 +93,7 @@ impl Card<'_> {
     }
 }
 
-/// The prompt Resume now sends: the one a scheduled run's continuation sends too.
+/// The prompt Resume now sends: the one an automation run's continuation sends too.
 pub(crate) const fn resume_prompt() -> &'static str {
     RESUME_PROMPT
 }

@@ -53,7 +53,7 @@ pub struct Project {
     /// When the user pinned it: pinned projects come first wherever a project is picked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pinned_at: Option<UnixMillis>,
-    /// Hidden from lists and pickers when set; its threads, plans, settings and schedules are not
+    /// Hidden from lists and pickers when set; its threads, plans, settings and automations are not
     /// touched.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub archived_at: Option<UnixMillis>,

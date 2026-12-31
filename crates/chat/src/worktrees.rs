@@ -1,6 +1,6 @@
 //! Worktrees for chat turns (plan 9be2c046, D5; OT plan a2a61f62 for several repositories):
-//! creating the ones a turn runs in. Keeping a schedule's old ones in check is
-//! [`crate::scheduled_worktrees`].
+//! creating the ones a turn runs in. Keeping an automation's old ones in check is
+//! [`crate::automation_worktrees`].
 //!
 //! A turn that carries a worktree request (`chat_turns.worktree`) gets a new git worktree per
 //! selected repository when it starts, before the agent runs: from `origin/<default branch>`
@@ -62,8 +62,8 @@ use ot_git::{
     prepare, resolves, slug, submodule_paths, valid_branch, worktree_turn,
 };
 use ot_store::domain::{
-    ChatTurnId, Checkout, CheckoutId, CheckoutKind, NewCheckout, Repository, RepositoryId,
-    ScheduleRunId, WorktreeCommandKind, WorktreeRepository, WorktreeRequest,
+    AutomationRunId, ChatTurnId, Checkout, CheckoutId, CheckoutKind, NewCheckout, Repository,
+    RepositoryId, WorktreeCommandKind, WorktreeRepository, WorktreeRequest,
 };
 use ot_store::{Store, StoreError};
 use tokio_util::sync::CancellationToken;
@@ -1023,11 +1023,11 @@ enum Layout {
 #[derive(Clone, Copy, Debug)]
 enum Owner {
     Turn(ChatTurnId),
-    Command(ScheduleRunId),
+    Command(AutomationRunId),
 }
 
 /// Create the worktrees `request` asks for under `root`, register them, and record them as the
-/// turn's targets (and its chat's, with the thread folder, and on the turn's schedule run).
+/// turn's targets (and its chat's, with the thread folder, and on the turn's automation run).
 /// See the module docs for the rules. `defaults` are the built-in worktree settings each
 /// repository's own resolve against.
 pub async fn create_turn_worktrees(
@@ -1060,14 +1060,14 @@ pub async fn create_turn_worktrees_from(
     create_worktrees(store, git, root, defaults, owner, request, prepared, cancel).await
 }
 
-/// [`create_turn_worktrees`] for a scheduled command run, which has no turn: the first worktree is
+/// [`create_turn_worktrees`] for an automation command run, which has no turn: the first worktree is
 /// recorded on the run.
 pub async fn create_command_worktrees(
     store: &Store,
     git: &Git,
     root: &Path,
     defaults: &WorktreeSettings,
-    run_id: ScheduleRunId,
+    run_id: AutomationRunId,
     request: &WorktreeRequest,
     cancel: &CancellationToken,
 ) -> Result<ThreadWorktrees, WorktreeError> {
@@ -1161,7 +1161,7 @@ async fn create_worktrees(
                     .set_turn_targets_in_folder(turn_id, &ids, folder_text.as_deref())
                     .await?;
                 store
-                    .schedule_run_for_turn(turn_id)
+                    .automation_run_for_turn(turn_id)
                     .await?
                     .map(|run| run.id)
             }
@@ -1169,7 +1169,7 @@ async fn create_worktrees(
         };
         if let Some(run) = run {
             store
-                .set_schedule_run_checkout(run, checkouts[0].id, &checkouts[0].path)
+                .set_automation_run_checkout(run, checkouts[0].id, &checkouts[0].path)
                 .await?;
         }
         Ok::<(), StoreError>(())

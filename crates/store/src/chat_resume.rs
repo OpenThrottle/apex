@@ -32,10 +32,10 @@ pub(crate) async fn latest_limit_in(
     if latest.status != TurnStatus::Failed.as_str() {
         return Ok(None);
     }
-    crate::schedule_runs::usage_limit_in(conn, &latest.id).await
+    crate::automation_runs::usage_limit_in(conn, &latest.id).await
 }
 
-/// With `chat.autoResume` on for the thread's first repository, a turn of an interactive thread (not a scheduled run's, which has
+/// With `chat.autoResume` on for the thread's first repository, a turn of an interactive thread (not an automation run's, which has
 /// its own policy, nor a native subagent's) that just failed on a usage limit gets a resume a
 /// minute after the reset, when the reset is known and within a day. In the settling transaction.
 pub(crate) async fn auto_resume_in(
@@ -51,7 +51,7 @@ pub(crate) async fn auto_resume_in(
         return Ok(());
     }
     let Some((_, resets_at)) =
-        crate::schedule_runs::usage_limit_in(conn, &turn.id.to_string()).await?
+        crate::automation_runs::usage_limit_in(conn, &turn.id.to_string()).await?
     else {
         return Ok(());
     };

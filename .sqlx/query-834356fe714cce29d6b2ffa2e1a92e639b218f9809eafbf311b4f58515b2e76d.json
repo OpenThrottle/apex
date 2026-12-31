@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO automation_run_steps (run_id, name, command, output, output_truncated,\n                                             finished_at)\n             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 6
+    },
+    "nullable": []
+  },
+  "hash": "834356fe714cce29d6b2ffa2e1a92e639b218f9809eafbf311b4f58515b2e76d"
+}

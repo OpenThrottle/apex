@@ -12,7 +12,7 @@ SCRIPT = Path(__file__).with_name("scan.py")
 SCHEMA = """
 CREATE TABLE repositories (id, name, remote_url);
 CREATE TABLE repository_checkouts (id, repository_id, path);
-CREATE TABLE chats (id, driver, targets, schedule_id, parent_chat_id);
+CREATE TABLE chats (id, driver, targets, automation_id, parent_chat_id);
 CREATE TABLE chat_turns (id, chat_id, started_at, finished_at, created_at);
 CREATE TABLE chat_events (id INTEGER PRIMARY KEY, chat_id, turn_id, kind, payload, at);
 CREATE TABLE chat_sessions (chat_id, session_id, started_at);
@@ -124,7 +124,7 @@ class Scan(unittest.TestCase):
         self.db.execute("INSERT INTO chat_permission_requests VALUES ('t', 'Bash', ?, ?)", ((self.t0 + 300) * 1000, (self.t0 + 340) * 1000))
         self.write("s", [*self.send((0, "q", ("AskUserQuestion", {}))), *self.done(200, "q"),
                          *self.send((300, "a", "cargo check")), *self.done(350, "a")])
-        total = self.run_scan()[0]["kinds"]["schedule"]
+        total = self.run_scan()[0]["kinds"]["automation"]
         self.assertEqual([self.seconds(total[k]) for k in ("waiting_hours", "question_hours", "permission_hours")], [10, 200, 40])
 
     def test_a_call_over_20_minutes_is_left_out_and_counted(self):

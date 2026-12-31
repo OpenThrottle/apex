@@ -1374,7 +1374,7 @@ impl PullRequestsPage {
             .as_deref()
             .or(pull.created_at.as_deref())
             .and_then(time_ms)
-            .map(|at| crate::scheduled::relative_time(now_ms, at));
+            .map(|at| crate::automations::relative_time(now_ms, at));
         PullRequestRowView {
             key: format!(
                 "{}:{}",
@@ -1567,7 +1567,7 @@ impl PullRequestsPage {
         let stale_label = fetched_at.filter(|_| older).map(|at| {
             format!(
                 "Could not refresh. Showing the list from {}",
-                crate::scheduled::relative_time(now_ms, at.0)
+                crate::automations::relative_time(now_ms, at.0)
             )
         });
         let can_clear = !is_default(&self.filter, self.sort, self.order);

@@ -1,5 +1,5 @@
 //! Each driver's form of the unattended-run guard's rules (plan 01a28f12, D3), as
-//! [`crate::allowed_command`] gives each driver a form of a schedule's allowed commands.
+//! [`crate::allowed_command`] gives each driver a form of an automation's allowed commands.
 //!
 //! The rules and the matcher are `ot-guard`'s and know no driver. What lives here is how each
 //! driver puts them in front of its CLI's tool calls ([`GuardMechanism`]: a pre-tool hook that

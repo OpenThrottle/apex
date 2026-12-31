@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use jsonrpsee::PendingSubscriptionSink;
 use jsonrpsee::core::SubscriptionResult;
-use ot_api::domain::{ChatListItem, ScheduleId, ScheduleRun, ScheduleRunId};
+use ot_api::domain::{AutomationId, AutomationRun, AutomationRunId, ChatListItem};
 use ot_api::{
     ApiError, Base64Bytes, COMMAND_EVENT_MAX, COMMAND_LOG_PAGE_DEFAULT, CommandLogEvent,
     CommandLogPage, CommandRunDetail, CommandRunEvent, CommandStepOutput, RpcResult,
@@ -26,13 +26,13 @@ const LOOK_AGAIN: Duration = Duration::from_millis(200);
 const CHUNK: u64 = 256 * 1024;
 
 /// Wait until it is time to look at the log again; `true` when the run may have changed too.
-async fn look_again(changes: &mut broadcast::Receiver<EntityChanged>, of: ScheduleId) -> bool {
+async fn look_again(changes: &mut broadcast::Receiver<EntityChanged>, of: AutomationId) -> bool {
     let mut sleep = pin!(tokio::time::sleep(LOOK_AGAIN));
     loop {
         tokio::select! {
             () = &mut sleep => return false,
             change = changes.recv() => match change {
-                Ok(EntityChanged { change: Change::ScheduleRunChanged(id), .. }) if id == of => {
+                Ok(EntityChanged { change: Change::AutomationRunChanged(id), .. }) if id == of => {
                     return true;
                 }
                 Ok(_) => {}
@@ -47,9 +47,9 @@ async fn look_again(changes: &mut broadcast::Receiver<EntityChanged>, of: Schedu
 }
 
 impl Service {
-    async fn command_run(&self, run_id: ScheduleRunId) -> RpcResult<ScheduleRun> {
+    async fn command_run(&self, run_id: AutomationRunId) -> RpcResult<AutomationRun> {
         self.store
-            .get_schedule_run(run_id)
+            .get_automation_run(run_id)
             .await
             .map_err(store_error)?
             .filter(|run| run.command.is_some())
@@ -58,7 +58,7 @@ impl Service {
 
     pub(crate) async fn command_chats(
         &self,
-        run_id: ScheduleRunId,
+        run_id: AutomationRunId,
     ) -> RpcResult<Vec<ChatListItem>> {
         let mut chats = Vec::new();
         for id in self
@@ -74,17 +74,17 @@ impl Service {
 
     pub(crate) async fn command_detail(
         &self,
-        run_id: ScheduleRunId,
+        run_id: AutomationRunId,
     ) -> RpcResult<CommandRunDetail> {
         let run = self.command_run(run_id).await?;
-        let schedule = self
+        let automation = self
             .store
-            .get_schedule(run.schedule_id)
+            .get_automation(run.automation_id)
             .await
             .map_err(store_error)?
-            .ok_or_else(|| ApiError::NotFound("schedule".to_owned()))?;
+            .ok_or_else(|| ApiError::NotFound("automation".to_owned()))?;
         Ok(CommandRunDetail {
-            schedule_name: schedule.draft.name,
+            automation_name: automation.draft.name,
             steps: self
                 .store
                 .command_step_items(&run)
@@ -102,7 +102,7 @@ impl Service {
 
     pub(crate) async fn command_step_output(
         &self,
-        run_id: ScheduleRunId,
+        run_id: AutomationRunId,
         name: &str,
     ) -> RpcResult<CommandStepOutput> {
         let step = self
@@ -119,7 +119,7 @@ impl Service {
 
     pub(crate) async fn command_event_text(
         &self,
-        run_id: ScheduleRunId,
+        run_id: AutomationRunId,
     ) -> RpcResult<CommandRunEvent> {
         self.command_run(run_id).await?;
         let mut bytes = match tokio::fs::read(self.command_event(run_id)).await {
@@ -146,7 +146,7 @@ impl Service {
 
     pub(crate) async fn command_log_page(
         &self,
-        run_id: ScheduleRunId,
+        run_id: AutomationRunId,
         before: Option<u64>,
         limit: Option<u32>,
     ) -> RpcResult<CommandLogPage> {
@@ -165,7 +165,7 @@ impl Service {
     pub(crate) async fn follow_command_log(
         &self,
         pending: PendingSubscriptionSink,
-        run_id: ScheduleRunId,
+        run_id: AutomationRunId,
         from: Option<u64>,
     ) -> SubscriptionResult {
         // Before the first look at the run, so that its end is not missed.
@@ -216,13 +216,13 @@ impl Service {
                 return Ok(());
             }
             let changed = tokio::select! {
-                changed = look_again(&mut changes, run.schedule_id) => changed,
+                changed = look_again(&mut changes, run.automation_id) => changed,
                 () = sink.closed() => return Ok(()),
             };
             if changed {
                 open = self
                     .store
-                    .get_schedule_run(run_id)
+                    .get_automation_run(run_id)
                     .await
                     .map_err(store_error)?
                     .is_some_and(|run| run.status.is_open());
@@ -238,10 +238,10 @@ mod tests {
     use jsonrpsee::Methods;
     use jsonrpsee::core::params::ObjectParams;
     use ot_api::domain::{
-        ApprovalState, CheckoutKind, DeviceId, DevicePreset, NewCheckout, NewRepository,
-        ScheduleRunStatus as Status, ScheduleRunTrigger, UnixMillis,
+        ApprovalState, AutomationRunStatus as Status, AutomationRunTrigger, CheckoutKind, DeviceId,
+        DevicePreset, NewCheckout, NewRepository, UnixMillis,
     };
-    use ot_api::{CommandAskState, CommandStepState, ScheduleListItem, ScheduleRunStarted};
+    use ot_api::{AutomationListItem, AutomationRunStarted, CommandAskState, CommandStepState};
     use serde::de::DeserializeOwned;
     use serde_json::{Value, json};
 
@@ -353,14 +353,14 @@ mod tests {
             })
         }
 
-        async fn create(&self, by: &Methods, draft: Value) -> anyhow::Result<ScheduleListItem> {
-            call(by, "scheduling.create", json!({"schedule": draft})).await
+        async fn create(&self, by: &Methods, draft: Value) -> anyhow::Result<AutomationListItem> {
+            call(by, "automation.create", json!({"automation": draft})).await
         }
 
-        async fn wait_for(&self, run: &ScheduleRun, status: Status) -> anyhow::Result<()> {
+        async fn wait_for(&self, run: &AutomationRun, status: Status) -> anyhow::Result<()> {
             let deadline = tokio::time::Instant::now() + PATIENCE;
             loop {
-                let now = self.service.store.get_schedule_run(run.id).await?;
+                let now = self.service.store.get_automation_run(run.id).await?;
                 let now = now.ok_or_else(|| anyhow::anyhow!("the run is gone"))?;
                 if now.status == status {
                     return Ok(());
@@ -380,64 +380,64 @@ mod tests {
     async fn a_device_may_not_make_or_change_what_runs_a_command() -> anyhow::Result<()> {
         let rig = Rig::start().await?;
         let phone = &rig.phone;
-        let theirs = rig.create(&rig.user, rig.command("make")).await?.schedule;
-        let prompt = rig.create(phone, rig.prompt()).await?.schedule;
+        let theirs = rig.create(&rig.user, rig.command("make")).await?.automation;
+        let prompt = rig.create(phone, rig.prompt()).await?.automation;
         let mut renamed = rig.command("make");
         renamed["name"] = json!("Renamed");
 
         for (method, args) in [
             (
-                "scheduling.create",
-                json!({"schedule": rig.command("make")}),
+                "automation.create",
+                json!({"automation": rig.command("make")}),
             ),
             (
-                "scheduling.update",
-                json!({"id": theirs.id, "schedule": renamed}),
+                "automation.update",
+                json!({"id": theirs.id, "automation": renamed}),
             ),
             // Neither out of a command nor into one.
             (
-                "scheduling.update",
-                json!({"id": theirs.id, "schedule": rig.prompt()}),
+                "automation.update",
+                json!({"id": theirs.id, "automation": rig.prompt()}),
             ),
             (
-                "scheduling.update",
-                json!({"id": prompt.id, "schedule": rig.command("make")}),
+                "automation.update",
+                json!({"id": prompt.id, "automation": rig.command("make")}),
             ),
             (
-                "scheduling.addAllowedCommand",
+                "automation.addAllowedCommand",
                 json!({"id": theirs.id, "command": "git status"}),
             ),
-            ("scheduling.duplicate", json!({"id": theirs.id})),
+            ("automation.duplicate", json!({"id": theirs.id})),
             (
-                "scheduling.setEnabled",
+                "automation.setEnabled",
                 json!({"id": theirs.id, "enabled": true}),
             ),
-            ("scheduling.approve", json!({"id": theirs.id})),
-            ("scheduling.delete", json!({"id": theirs.id})),
+            ("automation.approve", json!({"id": theirs.id})),
+            ("automation.delete", json!({"id": theirs.id})),
         ] {
             let said = refused(phone, method, args).await?;
             assert!(said.contains("runs a command"), "{method}: {said}");
         }
         let store = &rig.service.store;
-        assert_eq!(store.get_schedule(theirs.id).await?, Some(theirs.clone()));
-        assert_eq!(store.get_schedule(prompt.id).await?, Some(prompt.clone()));
+        assert_eq!(store.get_automation(theirs.id).await?, Some(theirs.clone()));
+        assert_eq!(store.get_automation(prompt.id).await?, Some(prompt.clone()));
 
         // A prompt's stays the device's to change, and it may stop a command's.
         let mut changed = rig.prompt();
         changed["name"] = json!("Triage v2");
-        let _: ScheduleListItem = call(
+        let _: AutomationListItem = call(
             phone,
-            "scheduling.update",
-            json!({"id": prompt.id, "schedule": changed}),
+            "automation.update",
+            json!({"id": prompt.id, "automation": changed}),
         )
         .await?;
-        let off: ScheduleListItem = call(
+        let off: AutomationListItem = call(
             phone,
-            "scheduling.setEnabled",
+            "automation.setEnabled",
             json!({"id": theirs.id, "enabled": false}),
         )
         .await?;
-        assert!(!off.schedule.enabled);
+        assert!(!off.automation.enabled);
         Ok(())
     }
 
@@ -445,9 +445,13 @@ mod tests {
     async fn a_device_runs_answers_cancels_and_resumes_a_command() -> anyhow::Result<()> {
         let rig = Rig::start().await?;
         let phone = &rig.phone;
-        let id = rig.create(&rig.user, rig.command(WAITS)).await?.schedule.id;
-        let started: ScheduleRunStarted =
-            call(phone, "scheduling.runNow", json!({"id": id})).await?;
+        let id = rig
+            .create(&rig.user, rig.command(WAITS))
+            .await?
+            .automation
+            .id;
+        let started: AutomationRunStarted =
+            call(phone, "automation.runNow", json!({"id": id})).await?;
         let run = started.run;
         rig.wait_for(&run, Status::Running).await?;
         rig.service
@@ -474,7 +478,7 @@ mod tests {
 
         let args = json!({"runId": run.id});
         let detail: CommandRunDetail = call(phone, "commandRuns.get", args.clone()).await?;
-        assert_eq!(detail.schedule_name, "Build");
+        assert_eq!(detail.automation_name, "Build");
         let event: CommandRunEvent = call(phone, "commandRuns.event", args.clone()).await?;
         let event: Value = serde_json::from_str(event.text.as_deref().unwrap_or_default())?;
         assert_eq!(event["trigger"], "runNow");
@@ -497,16 +501,16 @@ mod tests {
         let output: CommandStepOutput = call(phone, "commandRuns.stepOutput", step).await?;
         assert_eq!(output.output.0, b"made");
 
-        let _: ScheduleRun = call(phone, "scheduling.cancelRun", args.clone()).await?;
+        let _: AutomationRun = call(phone, "automation.cancelRun", args.clone()).await?;
         rig.wait_for(&run, Status::Cancelled).await?;
-        let _: ScheduleRun = call(phone, "scheduling.resumeRun", args.clone()).await?;
+        let _: AutomationRun = call(phone, "automation.resumeRun", args.clone()).await?;
         rig.wait_for(&run, Status::Running).await?;
         std::fs::write(rig.work.join("go"), "")?;
         rig.wait_for(&run, Status::Completed).await?;
         let page: CommandLogPage = call(phone, "commandRuns.log", args.clone()).await?;
         assert!(String::from_utf8_lossy(&page.data.0).contains("two\n"));
 
-        for method in ["commandRuns.get", "commandRuns.log", "scheduling.resumeRun"] {
+        for method in ["commandRuns.get", "commandRuns.log", "automation.resumeRun"] {
             refused(&rig.agent, method, args.clone()).await?;
         }
         Ok(())
@@ -519,34 +523,34 @@ mod tests {
         let agent = &rig.agent;
         let mut draft = rig.command("touch ran");
         draft["idempotencyKey"] = json!("k");
-        let made = rig.create(agent, draft.clone()).await?.schedule;
+        let made = rig.create(agent, draft.clone()).await?.automation;
         assert_eq!(made.approval_state, ApprovalState::Pending);
         assert!(!made.enabled);
         let id = json!({"id": made.id});
-        refused(agent, "scheduling.runNow", id.clone()).await?;
-        refused(agent, "scheduling.approve", id.clone()).await?;
+        refused(agent, "automation.runNow", id.clone()).await?;
+        refused(agent, "automation.approve", id.clone()).await?;
         let later = UnixMillis(UnixMillis::now().0 + 60 * 60 * 1000);
         assert!(rig.service.scheduler_tick(later).await?.fired.is_empty());
 
         let mut webhook = draft.clone();
         webhook["spec"] = json!({"kind": "webhook"});
         webhook["idempotencyKey"] = json!("k2");
-        let said = refused(agent, "scheduling.create", json!({"schedule": webhook})).await?;
+        let said = refused(agent, "automation.create", json!({"automation": webhook})).await?;
         assert!(said.contains("webhook"), "{said}");
-        let change = json!({"id": made.id, "schedule": webhook});
-        let said = refused(agent, "scheduling.update", change).await?;
+        let change = json!({"id": made.id, "automation": webhook});
+        let said = refused(agent, "automation.update", change).await?;
         assert!(said.contains("webhook"), "{said}");
-        let both = json!({"schedule": webhook, "webhook": {}});
-        refused(agent, "scheduling.createWebhook", both).await?;
+        let both = json!({"automation": webhook, "webhook": {}});
+        refused(agent, "automation.createWebhook", both).await?;
 
-        let runs = rig.service.store.page_schedule_runs(made.id, None, 10);
+        let runs = rig.service.store.page_automation_runs(made.id, None, 10);
         assert!(runs.await?.items.is_empty());
         assert!(!rig.work.join("ran").exists());
 
         // Approved by the user, it runs.
-        let _: ScheduleListItem = call(&rig.user, "scheduling.approve", id.clone()).await?;
-        let started: ScheduleRunStarted = call(agent, "scheduling.runNow", id).await?;
-        assert_eq!(started.run.trigger, ScheduleRunTrigger::RunNow);
+        let _: AutomationListItem = call(&rig.user, "automation.approve", id.clone()).await?;
+        let started: AutomationRunStarted = call(agent, "automation.runNow", id).await?;
+        assert_eq!(started.run.trigger, AutomationRunTrigger::RunNow);
         rig.wait_for(&started.run, Status::Completed).await?;
         assert!(rig.work.join("ran").exists());
         Ok(())
@@ -555,9 +559,13 @@ mod tests {
     #[tokio::test]
     async fn a_second_client_follows_the_log_while_the_command_runs() -> anyhow::Result<()> {
         let rig = Rig::start().await?;
-        let id = rig.create(&rig.user, rig.command(WAITS)).await?.schedule.id;
-        let started: ScheduleRunStarted =
-            call(&rig.user, "scheduling.runNow", json!({"id": id})).await?;
+        let id = rig
+            .create(&rig.user, rig.command(WAITS))
+            .await?
+            .automation
+            .id;
+        let started: AutomationRunStarted =
+            call(&rig.user, "automation.runNow", json!({"id": id})).await?;
         let run = started.run;
         let mut log = rig
             .phone

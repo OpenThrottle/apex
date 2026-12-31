@@ -55,6 +55,7 @@ mod files;
 mod folder_secrets;
 mod folders;
 mod forge;
+mod former_methods;
 mod host_fs;
 mod issues;
 mod local_discovery;
@@ -63,6 +64,8 @@ mod machines;
 mod ssh_hosts;
 pub use machines::default_machines_dir;
 mod agent_updates;
+mod automation_queue;
+mod automations;
 mod host;
 mod host_notices;
 mod loop_commands;
@@ -93,9 +96,7 @@ mod retention;
 mod review_guide;
 mod review_watch;
 mod rpc;
-mod schedule_queue;
 mod scheduler;
-mod scheduling;
 mod screenshots;
 mod serve;
 mod session_import;
@@ -119,9 +120,9 @@ mod tls;
 mod usage;
 mod visuals;
 mod web_page;
+mod webhook_automations;
 mod webhook_intake;
 mod webhook_relay;
-mod webhook_scheduling;
 mod workspace_file;
 mod worktree_commands;
 
@@ -326,7 +327,7 @@ pub struct Config {
     pub tls_dir: Option<PathBuf>,
     /// How long a pairing secret works (ADR-10).
     pub pairing_ttl: Duration,
-    /// Where the scheduler and every scheduling call get the time. Tests inject a [`ManualClock`].
+    /// Where the scheduler and every automation call get the time. Tests inject a [`ManualClock`].
     pub clock: Arc<dyn Clock>,
     /// The agent drivers; `None` is the real ones (`claude` on PATH, or `OT_CLAUDE_BIN`). Tests
     /// pass a stand-in.
@@ -364,7 +365,7 @@ pub struct Config {
     /// How `otd` resolved the process PATH at start (plan 9120e913), for `system.info`; `None`
     /// reports the PATH as inherited.
     pub path: Option<path_env::Resolution>,
-    /// Waking the Mac for a schedule and holding it awake mid-run; a no-op off macOS. Tests inject
+    /// Waking the Mac for an automation and holding it awake mid-run; a no-op off macOS. Tests inject
     /// an [`ot_power::FakePower`].
     pub power: Arc<dyn ot_power::Power>,
     /// otd's macOS privacy permissions (Screen Recording); tests inject an
@@ -530,7 +531,7 @@ pub(crate) enum Caller {
     Local,
     /// A client on the Unix socket that identified itself as an agent's tool server (`ot-mcp`,
     /// by connecting on [`ot_api::AGENT_PATH`]): only the methods its tier allows (see
-    /// [`agent`]), and of those, schedules only on ones agents created.
+    /// [`agent`]), and of those, automations only on ones agents created.
     ///
     /// `client` is the outside-agent client whose token it presented (OT plan 01a23a7f), and
     /// `tier` that client's tier. An `ot-mcp` that presents no token is a legacy install:
@@ -613,7 +614,7 @@ pub struct Service {
     webhook_relay: Arc<WebhookRelayState>,
     /// The saved `extra_path`, and how the process PATH was resolved.
     path: Arc<path_env::PathState>,
-    /// The "wake this Mac for scheduled runs" setting and the wake and hold in force.
+    /// The "wake this Mac for automation runs" setting and the wake and hold in force.
     power_state: Arc<PowerState>,
     /// The machine's latest reading and its sampler (`host.stats`).
     host_state: Arc<host::HostState>,
@@ -642,9 +643,9 @@ pub struct Service {
     /// Told the id of each outside-agent client as it is revoked, renewed or re-tiered, so its
     /// open connections close and it reconnects with what it now holds.
     agent_clients_changed: broadcast::Sender<AgentClientId>,
-    /// Notified after every schedule write, so the scheduler (which sleeps until the next fire)
+    /// Notified after every automation write, so the scheduler (which sleeps until the next fire)
     /// looks again at once.
-    schedule_changed: Arc<Notify>,
+    automation_changed: Arc<Notify>,
     /// Notified after every `chat.snooze` and `chat.wake`, so the wake timer (which sleeps until
     /// the next wake time) looks again at once.
     snooze_changed: Arc<Notify>,
@@ -652,10 +653,10 @@ pub struct Service {
     resume_changed: Arc<Notify>,
     /// What the scheduler remembers between ticks.
     scheduler: Arc<Mutex<SchedulerState>>,
-    /// Held from deciding whether a schedule's run may start until it is written, so two fires at
-    /// once never both take the last free place (`schedule_queue`).
-    schedule_starts: Arc<tokio::sync::Mutex<()>>,
-    /// The scheduled commands running now (plan 735b50a9).
+    /// Held from deciding whether an automation's run may start until it is written, so two fires at
+    /// once never both take the last free place (`automation_queue`).
+    automation_starts: Arc<tokio::sync::Mutex<()>>,
+    /// The automation commands running now (plan 735b50a9).
     commands: Arc<command_runs::CommandRuns>,
     /// The daemon-wide keep-awake hold while any loop is active or any chain runs (decision 6);
     /// its lock keeps the chain runner's steps from overlapping.
@@ -888,11 +889,11 @@ impl Service {
             revoked: broadcast::channel(64).0,
             rescoped: broadcast::channel(64).0,
             agent_clients_changed: broadcast::channel(64).0,
-            schedule_changed: Arc::new(Notify::new()),
+            automation_changed: Arc::new(Notify::new()),
             snooze_changed: Arc::new(Notify::new()),
             resume_changed: Arc::new(Notify::new()),
             scheduler: Arc::new(Mutex::new(SchedulerState::default())),
-            schedule_starts: Arc::default(),
+            automation_starts: Arc::default(),
             commands: Arc::default(),
             loops_awake: Arc::default(),
             loop_slots: Arc::new(
@@ -986,14 +987,14 @@ impl Service {
         caller: Caller,
     ) -> Result<jsonrpsee::Methods, jsonrpsee::core::RegisterMethodError> {
         let module = self.as_caller(caller).into_rpc();
-        Ok(match caller {
-            Caller::Anonymous => serve::pairing_only(module),
+        Ok(former_methods::with_former(match caller {
+            Caller::Anonymous => return Ok(serve::pairing_only(module)),
             Caller::Local => module.into(),
             // Least privilege: the scopes of a device are in the table, so the router asks
             // `methods_for_device`. This is what a device with no scope but `read` gets.
             Caller::Device(_) => agent::device_methods(module, DeviceScopes::new([])),
             Caller::Agent { tier, .. } => agent::agent_methods(module, tier),
-        })
+        }))
     }
 
     /// The methods a connection of `device` may call, holding `scopes`.
@@ -1002,7 +1003,10 @@ impl Service {
         device: DeviceId,
         scopes: DeviceScopes,
     ) -> jsonrpsee::Methods {
-        agent::device_methods(self.as_caller(Caller::Device(device)).into_rpc(), scopes)
+        former_methods::with_former(agent::device_methods(
+            self.as_caller(Caller::Device(device)).into_rpc(),
+            scopes,
+        ))
     }
 
     /// The scopes of a paired device; `None` once it is revoked.
@@ -1055,15 +1059,15 @@ impl Service {
         Arc::clone(&self.shutdown_requested)
     }
 
-    /// Notified after every successful schedule create, update, enable or disable, duplicate,
+    /// Notified after every successful automation create, update, enable or disable, duplicate,
     /// delete and run-now (`notify_one`, so a change made while nobody waits is kept). The
     /// scheduler waits on it beside its sleep until the next fire.
     #[must_use]
-    pub fn schedule_changed(&self) -> Arc<Notify> {
-        Arc::clone(&self.schedule_changed)
+    pub fn automation_changed(&self) -> Arc<Notify> {
+        Arc::clone(&self.automation_changed)
     }
 
-    /// The time every scheduling call uses. One place, so the scheduler can make it injectable.
+    /// The time every automation call uses. One place, so the scheduler can make it injectable.
     pub(crate) fn now(&self) -> UnixMillis {
         self.config.clock.now()
     }
@@ -1423,7 +1427,7 @@ impl Service {
         let chat_shutdown = shutdown.clone();
         let loop_shutdown = shutdown.clone();
         let reap_shutdown = shutdown.clone();
-        let reap_schedule_shutdown = shutdown.clone();
+        let reap_automation_shutdown = shutdown.clone();
         let reap_service = self.clone();
         let exhausted_shutdown = shutdown.clone();
         let exhausted_service = self.clone();
@@ -1435,7 +1439,7 @@ impl Service {
         let model_shutdown = shutdown.clone();
         let summary_shutdown = shutdown.clone();
         let pull_shutdown = shutdown.clone();
-        let pull_schedule_shutdown = shutdown.clone();
+        let pull_automation_shutdown = shutdown.clone();
         let pull_service = self.clone();
         let usage_shutdown = shutdown.clone();
         let usage_tick_shutdown = shutdown.clone();
@@ -1474,7 +1478,7 @@ impl Service {
                 model_worker.run(model_shutdown),
                 summary_worker.run(summary_shutdown),
                 pull_worker.run(pull_shutdown),
-                pull_service.repository_pull_loop(pull_schedule_shutdown),
+                pull_service.repository_pull_loop(pull_automation_shutdown),
                 usage_worker.run(usage_shutdown),
                 usage_service.usage_scan_loop(usage_tick_shutdown),
                 pr_watch_service.pr_watch_loop(pr_watch_shutdown),
@@ -1489,7 +1493,7 @@ impl Service {
                 worker.run(shutdown),
                 search_worker.run(search_shutdown),
                 reap_worker.run(reap_shutdown),
-                reap_service.reap_loop(reap_schedule_shutdown),
+                reap_service.reap_loop(reap_automation_shutdown),
                 exhausted_service.exhausted_lease_loop(exhausted_shutdown),
                 service.sweep_loop(sweep_shutdown),
                 settle_service.auto_settle_loop(settle_shutdown),

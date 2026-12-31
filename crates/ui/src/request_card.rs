@@ -6,9 +6,9 @@
 //! or the arrow keys and Enter while the card has focus. "Always allow" with more than one scope
 //! opens the scopes under it; its number key answers at once with the default scope.
 //!
-//! On a turn a schedule started, a fourth row, "Allow on every run of <schedule>" (key `4`, plan
-//! 01a2804e), adds the command to the schedule's allowed commands. It opens its own scopes the
-//! same way, only those the schedule's agent can take, each with the wider grant spelled out when
+//! On a turn an automation started, a fourth row, "Allow on every run of <automation>" (key `4`, plan
+//! 01a2804e), adds the command to the automation's allowed commands. It opens its own scopes the
+//! same way, only those the automation's agent can take, each with the wider grant spelled out when
 //! the agent widens it. A full list draws the row disabled with why, and a command no entry can be
 //! made of draws only the quiet reason, in place of the row.
 //!
@@ -22,8 +22,8 @@
 use dioxus::prelude::*;
 use ot_app_core::domain::PermissionChoice;
 use ot_app_core::{
-    AttachmentState, FileInput, Intent, PermissionCardView, QuestionCardView, QuestionReply,
-    QuestionView, RuleScopeView, ScheduleChoiceView, TurnItemView,
+    AttachmentState, AutomationChoiceView, FileInput, Intent, PermissionCardView, QuestionCardView,
+    QuestionReply, QuestionView, RuleScopeView, TurnItemView,
 };
 
 use crate::attachment::pasted_images;
@@ -162,8 +162,8 @@ enum Picker {
     Always,
     /// "Always allow in this repository".
     Repository,
-    /// "Allow on every run of <schedule>".
-    Schedule,
+    /// "Allow on every run of <automation>".
+    Automation,
 }
 
 impl Picker {
@@ -172,7 +172,7 @@ impl Picker {
         match choice {
             PermissionChoice::AlwaysAllow => Some(Self::Always),
             PermissionChoice::AlwaysAllowInRepository => Some(Self::Repository),
-            PermissionChoice::AllowOnSchedule => Some(Self::Schedule),
+            PermissionChoice::AllowOnAutomation => Some(Self::Automation),
             _ => None,
         }
     }
@@ -181,7 +181,7 @@ impl Picker {
         match self {
             Self::Always => PermissionChoice::AlwaysAllow,
             Self::Repository => PermissionChoice::AlwaysAllowInRepository,
-            Self::Schedule => PermissionChoice::AllowOnSchedule,
+            Self::Automation => PermissionChoice::AllowOnAutomation,
         }
     }
 }
@@ -191,7 +191,7 @@ impl Picker {
 struct ScopeCounts {
     always: usize,
     repository: usize,
-    schedule: usize,
+    automation: usize,
 }
 
 impl ScopeCounts {
@@ -199,7 +199,7 @@ impl ScopeCounts {
         match picker {
             Picker::Always => self.always,
             Picker::Repository => self.repository,
-            Picker::Schedule => self.schedule,
+            Picker::Automation => self.automation,
         }
     }
 }
@@ -277,18 +277,18 @@ pub(crate) fn PermissionCard(
     let mut message = use_signal(String::new);
     let mut open = use_signal(|| None::<Picker>);
     let mut active = use_signal(|| Spot::Row(0));
-    let schedule = card.schedule.clone();
+    let automation = card.automation.clone();
     let scopes = ScopeCounts {
         always: card.scopes.len(),
         repository: card.repository.as_ref().map_or(0, |r| r.scopes.len()),
-        schedule: schedule
+        automation: automation
             .as_ref()
             .filter(|s| s.can_choose)
             .map_or(0, |s| s.scopes.len()),
     };
     let default_of = {
         let always = usize::try_from(card.default_scope).unwrap_or_default();
-        let on_schedule = schedule
+        let on_automation = automation
             .as_ref()
             .and_then(|s| usize::try_from(s.default_scope).ok())
             .unwrap_or_default();
@@ -300,7 +300,7 @@ pub(crate) fn PermissionCard(
         move |picker: Picker| match picker {
             Picker::Always => always,
             Picker::Repository => in_repository,
-            Picker::Schedule => on_schedule,
+            Picker::Automation => on_automation,
         }
     };
     let choices: Vec<PermissionChoice> = card.answers.iter().map(|a| a.choice).collect();
@@ -333,7 +333,7 @@ pub(crate) fn PermissionCard(
         Spot::Row(i) => format!("{id}-row-{i}"),
         Spot::Scope(Picker::Always, i) => format!("{id}-scope-{i}"),
         Spot::Scope(Picker::Repository, i) => format!("{id}-repo-{i}"),
-        Spot::Scope(Picker::Schedule, i) => format!("{id}-every-{i}"),
+        Spot::Scope(Picker::Automation, i) => format!("{id}-every-{i}"),
     };
     rsx! {
         div {
@@ -476,7 +476,7 @@ pub(crate) fn PermissionCard(
                                 div { class: "choice-text",
                                     span { class: "choice-label", "{row.label}" }
                                     span { class: "choice-detail", "{row.detail}" }
-                                    if let Some(widened) = row_widened(&row.choice, opens, schedule.as_ref()) {
+                                    if let Some(widened) = row_widened(&row.choice, opens, automation.as_ref()) {
                                         span { class: "choice-detail", Ticked { text: widened } }
                                     }
                                 }
@@ -525,7 +525,7 @@ pub(crate) fn PermissionCard(
                                     }
                                 }
                             }
-                            if let (true, Some(choice)) = (is_open && opens == Some(Picker::Schedule), schedule.as_ref()) {
+                            if let (true, Some(choice)) = (is_open && opens == Some(Picker::Automation), automation.as_ref()) {
                                 div {
                                     key: "every-{index}",
                                     class: "choice-scopes",
@@ -533,7 +533,7 @@ pub(crate) fn PermissionCard(
                                     aria_label: "How much to allow on every run",
                                     for (scope_index , scope) in choice.scopes.iter().enumerate() {
                                         {
-                                            let on = active() == Spot::Scope(Picker::Schedule, scope_index);
+                                            let on = active() == Spot::Scope(Picker::Automation, scope_index);
                                             rsx! {
                                                 div {
                                                     key: "{scope_index}",
@@ -541,10 +541,10 @@ pub(crate) fn PermissionCard(
                                                     class: if on { "scope-row scope-row-stacked active" } else { "scope-row scope-row-stacked" },
                                                     role: "option",
                                                     aria_selected: "{on}",
-                                                    "data-tip": "Add {scope.entry} to the schedule's allowed commands",
+                                                    "data-tip": "Add {scope.entry} to the automation's allowed commands",
                                                     onclick: move |_| {
-                                                        active.set(Spot::Scope(Picker::Schedule, scope_index));
-                                                        run(Act::Scope(Picker::Schedule, scope_index));
+                                                        active.set(Spot::Scope(Picker::Automation, scope_index));
+                                                        run(Act::Scope(Picker::Automation, scope_index));
                                                     },
                                                     span { class: "scope-line",
                                                         span { class: "scope-mark" }
@@ -568,8 +568,8 @@ pub(crate) fn PermissionCard(
                         }
                     }
                 }
-                if let Some(choice) = schedule.as_ref().filter(|c| !c.can_choose) {
-                    ScheduleUnavailable { choice: choice.clone() }
+                if let Some(choice) = automation.as_ref().filter(|c| !c.can_choose) {
+                    AutomationUnavailable { choice: choice.clone() }
                 }
             }
             if deny_reason {
@@ -616,29 +616,29 @@ fn rule_list(
             .repository
             .as_ref()
             .map(|r| (Picker::Repository, r.scopes.clone(), "repo", "repository")),
-        Picker::Schedule => None,
+        Picker::Automation => None,
     }
 }
 
-/// The schedule row's wider grant, under the row itself when it has one scope and so opens no
+/// The automation row's wider grant, under the row itself when it has one scope and so opens no
 /// picker (with a picker, each scope carries its own).
 fn row_widened(
     choice: &PermissionChoice,
     opens: Option<Picker>,
-    schedule: Option<&ScheduleChoiceView>,
+    automation: Option<&AutomationChoiceView>,
 ) -> Option<String> {
-    if *choice != PermissionChoice::AllowOnSchedule || opens.is_some() {
+    if *choice != PermissionChoice::AllowOnAutomation || opens.is_some() {
         return None;
     }
-    schedule?.scopes.first()?.widened.clone()
+    automation?.scopes.first()?.widened.clone()
 }
 
-/// The schedule choice when it cannot be made: the row disabled with why (a full list), or only
+/// The automation choice when it cannot be made: the row disabled with why (a full list), or only
 /// the quiet reason no entry can be made (a compound command, an agent that cannot take it).
 #[component]
-fn ScheduleUnavailable(choice: ScheduleChoiceView) -> Element {
+fn AutomationUnavailable(choice: AutomationChoiceView) -> Element {
     if let Some(reason) = &choice.disabled_reason {
-        let key = ot_app_core::SCHEDULE_KEY;
+        let key = ot_app_core::AUTOMATION_KEY;
         return rsx! {
             div {
                 class: "choice-row off",
@@ -656,7 +656,7 @@ fn ScheduleUnavailable(choice: ScheduleChoiceView) -> Element {
     }
     match &choice.refused_reason {
         Some(reason) => rsx! {
-            div { class: "caption perm-schedule-refused", role: "note", "{reason}" }
+            div { class: "caption perm-automation-refused", role: "note", "{reason}" }
         },
         None => rsx! {},
     }
@@ -1121,19 +1121,19 @@ mod tests {
         PermissionChoice::Deny,
     ];
 
-    /// The rows of a scheduled run's card, in key order (`1` to `4`).
-    const SCHEDULED: [PermissionChoice; 4] = [
+    /// The rows of an automation run's card, in key order (`1` to `4`).
+    const AUTOMATED: [PermissionChoice; 4] = [
         PermissionChoice::Allow,
         PermissionChoice::AlwaysAllow,
         PermissionChoice::Deny,
-        PermissionChoice::AllowOnSchedule,
+        PermissionChoice::AllowOnAutomation,
     ];
 
-    const fn counts(always: usize, schedule: usize) -> ScopeCounts {
+    const fn counts(always: usize, automation: usize) -> ScopeCounts {
         ScopeCounts {
             always,
             repository: 0,
-            schedule,
+            automation,
         }
     }
 
@@ -1160,14 +1160,14 @@ mod tests {
     }
 
     #[test]
-    fn open_scopes_of_the_schedule_sit_after_its_row_the_last_one() {
-        let every = |i| Spot::Scope(Picker::Schedule, i);
-        let closed = spots(&SCHEDULED, counts(3, 2), None);
+    fn open_scopes_of_the_automation_sit_after_its_row_the_last_one() {
+        let every = |i| Spot::Scope(Picker::Automation, i);
+        let closed = spots(&AUTOMATED, counts(3, 2), None);
         assert_eq!(
             closed,
             [Spot::Row(0), Spot::Row(1), Spot::Row(2), Spot::Row(3)]
         );
-        let open = spots(&SCHEDULED, counts(3, 2), Some(Picker::Schedule));
+        let open = spots(&AUTOMATED, counts(3, 2), Some(Picker::Automation));
         assert_eq!(
             open,
             [
@@ -1179,7 +1179,7 @@ mod tests {
                 every(1)
             ]
         );
-        // Deny's down arrow reaches the schedule's row, then its scopes, and stops at the last.
+        // Deny's down arrow reaches the automation's row, then its scopes, and stops at the last.
         assert_eq!(step_spot(&open, Spot::Row(2), 1), Spot::Row(3));
         assert_eq!(step_spot(&open, Spot::Row(3), 1), every(0));
         assert_eq!(step_spot(&open, every(1), 1), every(1));
@@ -1188,12 +1188,12 @@ mod tests {
 
     #[test]
     fn open_scopes_of_one_picker_leave_the_other_closed() {
-        let open = spots(&SCHEDULED, counts(2, 2), Some(Picker::Always));
+        let open = spots(&AUTOMATED, counts(2, 2), Some(Picker::Always));
         assert!(open.contains(&Spot::Scope(Picker::Always, 1)));
         assert!(
             !open
                 .iter()
-                .any(|s| matches!(s, Spot::Scope(Picker::Schedule, _)))
+                .any(|s| matches!(s, Spot::Scope(Picker::Automation, _)))
         );
     }
 
@@ -1218,19 +1218,22 @@ mod tests {
     }
 
     #[test]
-    fn the_schedule_row_opens_its_scopes_only_when_there_is_a_choice() {
+    fn the_automation_row_opens_its_scopes_only_when_there_is_a_choice() {
         assert_eq!(
-            act_for(Spot::Row(3), &SCHEDULED, counts(1, 3)),
-            Some(Act::Toggle(Picker::Schedule))
+            act_for(Spot::Row(3), &AUTOMATED, counts(1, 3)),
+            Some(Act::Toggle(Picker::Automation))
         );
         assert_eq!(
-            act_for(Spot::Row(3), &SCHEDULED, counts(3, 1)),
-            Some(Act::Answer(PermissionChoice::AllowOnSchedule))
+            act_for(Spot::Row(3), &AUTOMATED, counts(3, 1)),
+            Some(Act::Answer(PermissionChoice::AllowOnAutomation))
         );
         assert_eq!(
-            act_for(Spot::Scope(Picker::Schedule, 2), &SCHEDULED, counts(1, 3)),
-            Some(Act::Scope(Picker::Schedule, 2))
+            act_for(Spot::Scope(Picker::Automation, 2), &AUTOMATED, counts(1, 3)),
+            Some(Act::Scope(Picker::Automation, 2))
         );
-        assert_eq!(Picker::Schedule.choice(), PermissionChoice::AllowOnSchedule);
+        assert_eq!(
+            Picker::Automation.choice(),
+            PermissionChoice::AllowOnAutomation
+        );
     }
 }

@@ -34,7 +34,7 @@ struct Args {
     socket: Option<PathBuf>,
     /// Toolsets to turn on or off: a comma-separated list of names or `all`, `-name` to turn one
     /// off, or `none` (the core only). Known: `issues`, `projects`, `chats`, `delegation`,
-    /// `scheduling`, `notes`, `terminals`, `activity`, `pullrequests`, `themes`; every one is on by
+    /// `automations`, `notes`, `terminals`, `activity`, `pullrequests`, `themes`; every one is on by
     /// default.
     #[arg(long, env = "OPENTHROTTLE_MCP_TOOLSETS", default_value = "")]
     toolsets: toolsets::Toolsets,

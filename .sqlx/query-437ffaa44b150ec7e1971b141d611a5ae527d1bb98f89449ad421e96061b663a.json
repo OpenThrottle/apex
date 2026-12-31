@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE automation_runs\n               SET turn_id = ?2, status = 'RUNNING', started_at = COALESCE(started_at, ?3)\n               WHERE turn_id = ?1 AND status = 'QUEUED'\n               RETURNING automation_id AS \"automation_id!\"",
+  "describe": {
+    "columns": [
+      {
+        "name": "automation_id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "automation_runs",
+            "name": "automation_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "437ffaa44b150ec7e1971b141d611a5ae527d1bb98f89449ad421e96061b663a"
+}

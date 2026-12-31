@@ -131,7 +131,7 @@ async fn plans_tasks_and_notes_are_found_and_follow_their_changes() -> anyhow::R
         .await?;
     let note = client
         .note_create(NewNote {
-            content: "Remember the quokka feeding schedule\nthe keeper starts at six".to_owned(),
+            content: "Remember the quokka feeding automation\nthe keeper starts at six".to_owned(),
             tags: vec!["zoo".to_owned(), "chores".to_owned()],
             ..NewNote::default()
         })
@@ -181,7 +181,7 @@ async fn plans_tasks_and_notes_are_found_and_follow_their_changes() -> anyhow::R
     assert_eq!(hit.source, SearchSource::Note);
     assert_eq!(hit.id, note.id.to_string());
     assert_eq!((hit.plan_id, hit.task_id), (None, None));
-    assert_eq!(hit.title, "Remember the quokka feeding schedule");
+    assert_eq!(hit.title, "Remember the quokka feeding automation");
     assert_eq!(
         ids(&found(&client, "zoo").await?),
         [note.id.to_string()],

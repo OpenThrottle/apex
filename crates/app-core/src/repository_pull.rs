@@ -7,10 +7,10 @@
 use ot_client::domain::{Repository, RepositoryId};
 use ot_client::{PullOutcome, RepositoryPullStatus};
 
+use crate::automations::relative_time;
 use crate::client::ClientFailure;
 use crate::common::{OFFLINE_REASON, Tone};
 use crate::effect::Effect;
-use crate::scheduled::relative_time;
 use crate::toasts::Toast;
 
 /// What can happen to the section.

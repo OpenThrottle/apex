@@ -168,11 +168,11 @@ real text: keep them in `evals/results/`, which git ignores, and never copy one 
 
 ## Weekly run
 
-The `ot-agent-evals` skill does all of the above in order, from finding failures to one draft PR. A schedule runs it every Sunday
+The `ot-agent-evals` skill does all of the above in order, from finding failures to one draft PR. An automation runs it every Sunday
 night. To set that up:
 
 1. **The skill must be on `main` first.** Each run works in a new worktree of `origin/main`.
-2. Ask an agent that has OpenThrottle's scheduling tools to call `create_scheduled_job` with the values below. The schedule is
+2. Ask an agent that has OpenThrottle's automation tools to call `create_automation` with the values below. The automation is
    created off, waiting for your approval.
 3. In the app, **switch its access to Auto, then approve it.** An agent may propose auto-accept edits at most, and with that
    ordinary pipes and scripts are refused.

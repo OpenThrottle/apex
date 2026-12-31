@@ -1,9 +1,9 @@
-//! Command runs (plan 735b50a9): a schedule whose action is one shell line, run by `otd` itself
+//! Command runs (plan 735b50a9): an automation whose action is one shell line, run by `otd` itself
 //! with no agent, chat or turn.
 //!
-//! [`Service::fire`] starts either kind of schedule. For a command it writes the `QUEUED` run and
+//! [`Service::fire`] starts either kind of automation. For a command it writes the `QUEUED` run and
 //! hands it to a task of its own ([`Service::run_command`]): make the new worktree when the
-//! schedule asks for one, start the line in the user's login shell in a process group of its own,
+//! automation asks for one, start the line in the user's login shell in a process group of its own,
 //! copy what it prints to the run's log, and settle the run with its exit code.
 //!
 //! - **Stopping.** A cancel, a timeout (the scheduler's, `time_out_runs`) and a shutdown all stop
@@ -38,8 +38,8 @@ use ot_agents::child_env::{self, HostEnv};
 use ot_agents::process::{STOP_GRACE, group_alive, kill_group, stop_group};
 use ot_api::PathSource;
 use ot_api::domain::{
-    ChatId, NewWebhookDelivery, Schedule, ScheduleRun, ScheduleRunId, ScheduleRunStatus,
-    ScheduleRunTrigger, UnixMillis, WorktreeRequest,
+    Automation, AutomationRun, AutomationRunId, AutomationRunStatus, AutomationRunTrigger, ChatId,
+    NewWebhookDelivery, UnixMillis, WorktreeRequest,
 };
 use ot_chat::worktrees::{WorktreeError, create_command_worktrees};
 use ot_git::Git;
@@ -95,7 +95,7 @@ struct Live {
 
 #[derive(Debug, Default)]
 struct Inner {
-    live: HashMap<ScheduleRunId, Live>,
+    live: HashMap<AutomationRunId, Live>,
     /// Set at shutdown: nothing starts any more.
     closed: bool,
 }
@@ -117,7 +117,7 @@ impl CommandRuns {
     }
 
     /// List a run as live; `None` once otd is shutting down.
-    fn register(&self, id: ScheduleRunId) -> Option<CancellationToken> {
+    fn register(&self, id: AutomationRunId) -> Option<CancellationToken> {
         let mut inner = self.inner();
         if inner.closed {
             return None;
@@ -126,7 +126,7 @@ impl CommandRuns {
     }
 
     /// Whether this process has the run.
-    pub(crate) fn is_live(&self, id: ScheduleRunId) -> bool {
+    pub(crate) fn is_live(&self, id: AutomationRunId) -> bool {
         self.inner().live.contains_key(&id)
     }
 
@@ -136,7 +136,7 @@ impl CommandRuns {
     }
 
     /// Ask a live run to stop; `false` when this process is not running it.
-    pub(crate) fn stop(&self, id: ScheduleRunId, why: Stop) -> bool {
+    pub(crate) fn stop(&self, id: AutomationRunId, why: Stop) -> bool {
         let mut inner = self.inner();
         let Some(live) = inner.live.get_mut(&id) else {
             return false;
@@ -147,7 +147,7 @@ impl CommandRuns {
     }
 
     /// Refuse a step of a run this process does not have, or is stopping.
-    pub(crate) fn running(&self, id: ScheduleRunId) -> Result<(), String> {
+    pub(crate) fn running(&self, id: AutomationRunId) -> Result<(), String> {
         match self.inner().live.get(&id) {
             Some(live) if live.why.is_none() => Ok(()),
             Some(_) => Err("the run is being stopped".to_owned()),
@@ -156,7 +156,12 @@ impl CommandRuns {
     }
 
     /// Take a step's name for the process `pid`, unless a living one has it.
-    pub(crate) fn hold_step(&self, id: ScheduleRunId, name: &str, pid: u32) -> Result<(), String> {
+    pub(crate) fn hold_step(
+        &self,
+        id: AutomationRunId,
+        name: &str,
+        pid: u32,
+    ) -> Result<(), String> {
         self.running(id)?;
         let mut inner = self.inner();
         let Some(live) = inner.live.get_mut(&id) else {
@@ -169,14 +174,14 @@ impl CommandRuns {
         Ok(())
     }
 
-    pub(crate) fn holds_step(&self, id: ScheduleRunId, name: &str, pid: u32) -> bool {
+    pub(crate) fn holds_step(&self, id: AutomationRunId, name: &str, pid: u32) -> bool {
         self.inner()
             .live
             .get(&id)
             .is_some_and(|live| live.steps.get(name) == Some(&pid))
     }
 
-    pub(crate) fn release_step(&self, id: ScheduleRunId, name: &str, pid: u32) {
+    pub(crate) fn release_step(&self, id: AutomationRunId, name: &str, pid: u32) {
         if let Some(live) = self.inner().live.get_mut(&id)
             && live.steps.get(name) == Some(&pid)
         {
@@ -185,7 +190,10 @@ impl CommandRuns {
     }
 
     /// What tells that a live run is being stopped, and why if it is already.
-    pub(crate) fn stopping(&self, id: ScheduleRunId) -> Option<(CancellationToken, Option<Stop>)> {
+    pub(crate) fn stopping(
+        &self,
+        id: AutomationRunId,
+    ) -> Option<(CancellationToken, Option<Stop>)> {
         let inner = self.inner();
         inner
             .live
@@ -194,14 +202,14 @@ impl CommandRuns {
     }
 
     /// The process `pid` waits for the answer to a live run's question.
-    pub(crate) fn hold_question(&self, id: ScheduleRunId, name: &str, pid: u32) {
+    pub(crate) fn hold_question(&self, id: AutomationRunId, name: &str, pid: u32) {
         if let Some(live) = self.inner().live.get_mut(&id) {
             live.questions.insert(name.to_owned(), pid);
         }
     }
 
     /// The questions of a live run that a living process waits on; `None` when it asked none.
-    pub(crate) fn held_questions(&self, id: ScheduleRunId) -> Option<HashSet<String>> {
+    pub(crate) fn held_questions(&self, id: AutomationRunId) -> Option<HashSet<String>> {
         let inner = self.inner();
         let asked = &inner.live.get(&id)?.questions;
         (!asked.is_empty()).then(|| {
@@ -213,11 +221,11 @@ impl CommandRuns {
         })
     }
 
-    fn why(&self, id: ScheduleRunId) -> Option<Stop> {
+    fn why(&self, id: AutomationRunId) -> Option<Stop> {
         self.inner().live.get(&id).and_then(|live| live.why)
     }
 
-    fn remove(&self, id: ScheduleRunId) {
+    fn remove(&self, id: AutomationRunId) {
         self.inner().live.remove(&id);
     }
 }
@@ -236,9 +244,9 @@ fn alive(pid: u32) -> bool {
 #[derive(Debug)]
 pub(crate) enum Fired {
     Prompt(Box<FiredRun>),
-    Command(Box<ScheduleRun>),
+    Command(Box<AutomationRun>),
     /// Nothing yet: the run waits its turn.
-    Waiting(Box<ScheduleRun>),
+    Waiting(Box<AutomationRun>),
 }
 
 /// How a command's process ended, or why there was none.
@@ -254,7 +262,7 @@ impl End {
     /// How the run settles; `None` leaves it open.
     fn settle(self, why: Option<Stop>) -> Option<CommandEnd> {
         let failed = |exit_code, outcome| CommandEnd {
-            status: ScheduleRunStatus::Failed,
+            status: AutomationRunStatus::Failed,
             exit_code,
             outcome,
         };
@@ -265,7 +273,7 @@ impl End {
         Some(match self {
             Self::Exited(status) => match (status.code(), status.signal()) {
                 (Some(0), _) => CommandEnd {
-                    status: ScheduleRunStatus::Completed,
+                    status: AutomationRunStatus::Completed,
                     exit_code: Some(0),
                     outcome: None,
                 },
@@ -279,7 +287,7 @@ impl End {
                 // The scheduler has written the timeout as its outcome.
                 Some(Stop::TimedOut) => failed(None, None),
                 Some(Stop::Cancelled | Stop::StepChanged) | None => CommandEnd {
-                    status: ScheduleRunStatus::Cancelled,
+                    status: AutomationRunStatus::Cancelled,
                     exit_code: None,
                     outcome: None,
                 },
@@ -350,14 +358,14 @@ impl Service {
     /// Record a fire by the clock or by hand that waits its turn, for `reason`.
     pub(crate) async fn fire_later(
         &self,
-        schedule: &Schedule,
-        trigger: ScheduleRunTrigger,
+        automation: &Automation,
+        trigger: AutomationRunTrigger,
         scheduled_for: UnixMillis,
         now: UnixMillis,
         as_agent: bool,
         reason: &str,
     ) -> Result<Fired, StoreError> {
-        let run_id = ScheduleRunId::new_v7();
+        let run_id = AutomationRunId::new_v7();
         let fire = WaitingFire {
             run_id,
             trigger,
@@ -367,38 +375,42 @@ impl Service {
             reason,
             as_agent,
         };
-        let event = schedule
+        let event = automation
             .draft
             .command()
-            .map(|_| Event::new(schedule, run_id, trigger, scheduled_for));
-        let run = self.queue_run(schedule, fire, event.as_ref(), now).await?;
+            .map(|_| Event::new(automation, run_id, trigger, scheduled_for));
+        let run = self
+            .queue_run(automation, fire, event.as_ref(), now)
+            .await?;
         Ok(Fired::Waiting(Box::new(run)))
     }
 
-    /// Fire a schedule: a prompt's chat turn, or a command, which starts here. `as_agent` holds the
-    /// caller to the schedules an agent may fire.
+    /// Fire an automation: a prompt's chat turn, or a command, which starts here. `as_agent` holds the
+    /// caller to the automations an agent may fire.
     pub(crate) async fn fire(
         &self,
-        schedule: &Schedule,
-        trigger: ScheduleRunTrigger,
+        automation: &Automation,
+        trigger: AutomationRunTrigger,
         scheduled_for: UnixMillis,
         now: UnixMillis,
         as_agent: bool,
     ) -> Result<Fired, StoreError> {
-        let (id, store) = (schedule.id, &self.store);
-        if schedule.draft.command().is_none() {
+        let (id, store) = (automation.id, &self.store);
+        if automation.draft.command().is_none() {
             let fired = if as_agent {
                 store
-                    .fire_schedule_as_agent(id, trigger, scheduled_for, now)
+                    .fire_automation_as_agent(id, trigger, scheduled_for, now)
                     .await?
             } else {
-                store.fire_schedule(id, trigger, scheduled_for, now).await?
+                store
+                    .fire_automation(id, trigger, scheduled_for, now)
+                    .await?
             };
-            self.steer_fired_run(schedule, &fired).await;
+            self.steer_fired_run(automation, &fired).await;
             return Ok(Fired::Prompt(Box::new(fired)));
         }
-        let run_id = ScheduleRunId::new_v7();
-        let event = Event::new(schedule, run_id, trigger, scheduled_for);
+        let run_id = AutomationRunId::new_v7();
+        let event = Event::new(automation, run_id, trigger, scheduled_for);
         let run = if as_agent {
             let fired = store.fire_command_as_agent(id, run_id, trigger, scheduled_for, now);
             self.start_command(&event, fired).await?
@@ -409,35 +421,36 @@ impl Service {
         Ok(Fired::Command(Box::new(run)))
     }
 
-    /// Start a webhook schedule's command on `call`: a delivery to record with the run, which has
-    /// passed every check, or a local fire (`ot schedule fire`). With `wait`, the reason it cannot
+    /// Start a webhook automation's command on `call`: a delivery to record with the run, which has
+    /// passed every check, or a local fire (`ot automation fire`). With `wait`, the reason it cannot
     /// start yet, the run is recorded to wait its turn.
     pub(crate) async fn fire_webhook_command(
         &self,
-        schedule: &Schedule,
+        automation: &Automation,
         call: WebhookCall<'_>,
         delivery: Option<&NewWebhookDelivery>,
         wait: Option<&str>,
         now: UnixMillis,
-    ) -> Result<ScheduleRun, StoreError> {
-        let run_id = ScheduleRunId::new_v7();
+    ) -> Result<AutomationRun, StoreError> {
+        let run_id = AutomationRunId::new_v7();
         let due = delivery.map_or(now, |delivery| delivery.received_at);
-        let event = Event::new(schedule, run_id, ScheduleRunTrigger::Webhook, due).webhook(call);
+        let event =
+            Event::new(automation, run_id, AutomationRunTrigger::Webhook, due).webhook(call);
         if let Some(reason) = wait {
             let fire = WaitingFire {
                 run_id,
-                trigger: ScheduleRunTrigger::Webhook,
+                trigger: AutomationRunTrigger::Webhook,
                 scheduled_for: now,
                 prompt: None,
                 delivery,
                 reason,
                 as_agent: false,
             };
-            return self.queue_run(schedule, fire, Some(&event), now).await;
+            return self.queue_run(automation, fire, Some(&event), now).await;
         }
         let fired = self
             .store
-            .fire_webhook_command(schedule.id, run_id, delivery, now);
+            .fire_webhook_command(automation.id, run_id, delivery, now);
         self.start_command(&event, fired).await
     }
 
@@ -446,7 +459,7 @@ impl Service {
         &self,
         event: &Event<'_>,
         fired: impl Future<Output = Result<FiredCommand, StoreError>> + Send,
-    ) -> Result<ScheduleRun, StoreError> {
+    ) -> Result<AutomationRun, StoreError> {
         Ok(self.spawn_command(self.with_event(event, fired).await?))
     }
 
@@ -471,7 +484,7 @@ impl Service {
     }
 
     /// Run a recorded command on a task of its own.
-    pub(crate) fn spawn_command(&self, fired: FiredCommand) -> ScheduleRun {
+    pub(crate) fn spawn_command(&self, fired: FiredCommand) -> AutomationRun {
         let FiredCommand { run, worktree } = fired;
         if let Some(stop) = self.commands.register(run.id) {
             let (service, run) = (self.clone(), run.clone());
@@ -483,7 +496,7 @@ impl Service {
     /// Stop a command run for `why`, whose process this otd may not have (a restart since).
     pub(crate) async fn stop_command(
         &self,
-        run_id: ScheduleRunId,
+        run_id: AutomationRunId,
         why: Stop,
     ) -> Result<(), StoreError> {
         let live = self.commands.stop(run_id, why);
@@ -491,7 +504,7 @@ impl Service {
         if live {
             return Ok(());
         }
-        if let Some(run) = self.store.get_schedule_run(run_id).await?
+        if let Some(run) = self.store.get_automation_run(run_id).await?
             && run.status.is_open()
             && let Err(err) = crate::command_resume::stop_leftover(&run).await
         {
@@ -507,7 +520,7 @@ impl Service {
 
     /// Stop the turns of the chats a run's script started (C11), once the run counts as stopped, so
     /// that a send meanwhile sees it (`chat.send` looks again after it sent).
-    pub(crate) async fn stop_command_chats(&self, run_id: ScheduleRunId) {
+    pub(crate) async fn stop_command_chats(&self, run_id: AutomationRunId) {
         let chats = match self.store.command_run_chats(run_id).await {
             Ok(chats) => chats,
             Err(err) => {
@@ -560,14 +573,14 @@ impl Service {
     }
 
     /// Where a run's log is.
-    pub(crate) fn command_log(&self, run_id: ScheduleRunId) -> PathBuf {
+    pub(crate) fn command_log(&self, run_id: AutomationRunId) -> PathBuf {
         self.command_logs().join(format!("{run_id}.log"))
     }
 
     /// One command run, from `QUEUED` to settled.
     async fn run_command(
         &self,
-        run: ScheduleRun,
+        run: AutomationRun,
         worktree: Option<WorktreeRequest>,
         stop: CancellationToken,
     ) {
@@ -592,13 +605,13 @@ impl Service {
         // After it settled, so a run that is not listed is not this process's to stop.
         self.commands.remove(id);
         // The scheduler cleans its worktree up and lets the Mac sleep.
-        self.schedule_changed().notify_one();
+        self.automation_changed().notify_one();
     }
 
     /// Make the folder ready, run the line in it and wait for its end.
     async fn execute(
         &self,
-        run: &ScheduleRun,
+        run: &AutomationRun,
         worktree: Option<WorktreeRequest>,
         log_path: &Path,
         stop: &CancellationToken,
@@ -664,7 +677,7 @@ impl Service {
     }
 
     /// The shell, its arguments and its environment for `line`.
-    fn command_line(&self, run_id: ScheduleRunId, line: &str) -> Command {
+    fn command_line(&self, run_id: AutomationRunId, line: &str) -> Command {
         let shell = crate::actions::user_shell().unwrap_or_else(|| PathBuf::from("/bin/sh"));
         let mut extras: Vec<(OsString, OsString)> = vec![
             ("OT_COMMAND_RUN_ID".into(), run_id.to_string().into()),
@@ -701,7 +714,7 @@ impl Service {
 
     async fn run_line(
         &self,
-        run_id: ScheduleRunId,
+        run_id: AutomationRunId,
         line: &str,
         folder: &Path,
         log: LogFile,

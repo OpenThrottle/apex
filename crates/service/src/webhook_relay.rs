@@ -9,11 +9,11 @@
 //!
 //! The keys are the data folder's own (`folder_secrets`), so a second otd on this Mac is another
 //! account. When the keys are missing, the relay forgot the account (unseen for 30 days) or the relay URL
-//! changed, otd registers a new account, issues a new token and secret for every webhook schedule
+//! changed, otd registers a new account, issues a new token and secret for every webhook automation
 //! and marks each as needing its sender updated (W5).
 //!
 //! The relay URL is a setting (`webhook-relay.json` beside the database); [`DEFAULT_URL`] is the
-//! one OpenThrottle runs. otd contacts it only while there is a webhook schedule (or a deleted
+//! one OpenThrottle runs. otd contacts it only while there is a webhook automation (or a deleted
 //! one's token still to revoke): a Mac that uses none never registers.
 
 use std::path::PathBuf;
@@ -22,7 +22,7 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use ot_agents::secrets::{SecretError, SecretValue};
-use ot_api::domain::{ScheduleId, UnixMillis, WebhookConfig};
+use ot_api::domain::{AutomationId, UnixMillis, WebhookConfig};
 use ot_api::{
     ApiError, RpcResult, WebhookRelayGap, WebhookRelayStatus, WebhookRelayUpdate,
     WebhookSenderUpdate,
@@ -273,17 +273,17 @@ fn random<const N: usize>() -> Result<[u8; N], String> {
 }
 
 impl Service {
-    /// Where a webhook schedule's URL token is kept. Per data folder like the relay keys: a copied
-    /// database has the same schedule ids, and must not replace the original's token and secret.
-    pub(crate) fn webhook_token_ref(&self, schedule_id: ScheduleId) -> String {
+    /// Where a webhook automation's URL token is kept. Per data folder like the relay keys: a copied
+    /// database has the same automation ids, and must not replace the original's token and secret.
+    pub(crate) fn webhook_token_ref(&self, automation_id: AutomationId) -> String {
         self.folder_secrets
-            .name(&format!("webhook/{schedule_id}/token"))
+            .name(&format!("webhook/{automation_id}/token"))
     }
 
-    /// Where a webhook schedule's signing secret is kept.
-    fn webhook_secret_ref(&self, schedule_id: ScheduleId) -> String {
+    /// Where a webhook automation's signing secret is kept.
+    fn webhook_secret_ref(&self, automation_id: AutomationId) -> String {
         self.folder_secrets
-            .name(&format!("webhook/{schedule_id}/secret"))
+            .name(&format!("webhook/{automation_id}/secret"))
     }
 
     /// The relay setting and connection, for Settings and `ot doctor`.
@@ -311,7 +311,7 @@ impl Service {
                 at: a.gap_at,
             });
         let mut sender_updates = Vec::new();
-        for (schedule_id, name) in self
+        for (automation_id, name) in self
             .store
             .webhook_sender_updates()
             .await
@@ -326,11 +326,11 @@ impl Service {
                     .map(|value| value.expose().to_owned())
             };
             sender_updates.push(WebhookSenderUpdate {
-                schedule_id,
+                automation_id,
                 name,
-                url: read(self.webhook_token_ref(schedule_id))
+                url: read(self.webhook_token_ref(automation_id))
                     .map(|token| format!("{url}/h/{token}")),
-                secret: read(self.webhook_secret_ref(schedule_id)),
+                secret: read(self.webhook_secret_ref(automation_id)),
             });
         }
         Ok(WebhookRelayStatus {
@@ -383,12 +383,12 @@ impl Service {
         self.webhook_relay_status().await
     }
 
-    /// Dismiss the gap notice, or one schedule's "update the sender" notice.
+    /// Dismiss the gap notice, or one automation's "update the sender" notice.
     pub(crate) async fn dismiss_webhook_notice(
         &self,
-        schedule_id: Option<ScheduleId>,
+        automation_id: Option<AutomationId>,
     ) -> RpcResult<WebhookRelayStatus> {
-        match schedule_id {
+        match automation_id {
             Some(id) => self
                 .store
                 .set_webhook_sender_update(id, false)
@@ -409,14 +409,14 @@ impl Service {
         tokio::spawn(async move { service.webhook_relay_loop(shutdown).await })
     }
 
-    /// Whether there is anything to reach the relay for: a webhook schedule, or the token of a
+    /// Whether there is anything to reach the relay for: a webhook automation, or the token of a
     /// deleted one that the relay still accepts.
     async fn webhook_relay_needed(&self) -> Result<bool, StoreError> {
-        Ok(!self.store.webhook_schedules().await?.is_empty()
+        Ok(!self.store.webhook_automations().await?.is_empty()
             || !self.store.pending_webhook_revocations().await?.is_empty())
     }
 
-    /// Keep one long poll going while a webhook schedule needs it: register, pull, and again after
+    /// Keep one long poll going while a webhook automation needs it: register, pull, and again after
     /// a growing wait when the relay is unreachable. A changed setting or a new webhook restarts
     /// it at once.
     pub(crate) async fn webhook_relay_loop(&self, mut shutdown: watch::Receiver<bool>) {
@@ -461,7 +461,7 @@ impl Service {
     }
 
     /// One connection's life: register, then pull until something fails. Returns why it ended;
-    /// `None` when the last webhook schedule is gone.
+    /// `None` when the last webhook automation is gone.
     async fn webhook_relay_session(&self, url: &str, progressed: &mut bool) -> Option<String> {
         let http = match ot_oauth::https_client(REQUEST_TIMEOUT) {
             Ok(http) => http,
@@ -489,7 +489,7 @@ impl Service {
         }
     }
 
-    /// Pull and take deliveries until a request fails, or until no webhook schedule is left.
+    /// Pull and take deliveries until a request fails, or until no webhook automation is left.
     async fn webhook_relay_pull_loop(
         &self,
         relay: &RelayHttp,
@@ -609,15 +609,15 @@ impl Service {
         Ok(keys)
     }
 
-    /// Give a webhook schedule its endpoint without waiting for the relay: a new token and/or
+    /// Give a webhook automation its endpoint without waiting for the relay: a new token and/or
     /// secret (an existing one is kept unless asked to change, or missing from the secret
     /// store), saved in the secret store, with the token's hash and the config in the store. A
     /// replaced token is queued for revoking, so the old URL stops at once: `otd` no longer maps
-    /// it to a schedule, and the relay is told on the connection's next pass (a restart of it
+    /// it to an automation, and the relay is told on the connection's next pass (a restart of it
     /// registers the new token). Returns the URL when the token is new and the secret when it is.
     pub(crate) async fn issue_webhook_locally(
         &self,
-        schedule_id: ScheduleId,
+        automation_id: AutomationId,
         config: WebhookConfig,
         new_token_wanted: bool,
         new_secret_wanted: bool,
@@ -628,7 +628,7 @@ impl Service {
         let account = account_id(&sign::public_key(&sign_seed));
         let existing = self
             .store
-            .get_schedule_webhook(schedule_id)
+            .get_automation_webhook(automation_id)
             .await
             .map_err(|err| err.to_string())?;
         let read = |name: String| {
@@ -643,10 +643,10 @@ impl Service {
             .as_ref()
             .is_some_and(|endpoint| endpoint.relay_endpoint_id == account);
         let kept_token = (!new_token_wanted && same_account)
-            .then(|| read(self.webhook_token_ref(schedule_id)))
+            .then(|| read(self.webhook_token_ref(automation_id)))
             .flatten();
         let kept_secret = (!new_secret_wanted && same_account)
-            .then(|| read(self.webhook_secret_ref(schedule_id)))
+            .then(|| read(self.webhook_secret_ref(automation_id)))
             .flatten();
         let token_is_new = kept_token.is_none();
         let secret_is_new = kept_secret.is_none();
@@ -659,8 +659,12 @@ impl Service {
             None => to_hex(&random::<32>()?),
         };
         for (name, value, changed) in [
-            (self.webhook_token_ref(schedule_id), &token, token_is_new),
-            (self.webhook_secret_ref(schedule_id), &secret, secret_is_new),
+            (self.webhook_token_ref(automation_id), &token, token_is_new),
+            (
+                self.webhook_secret_ref(automation_id),
+                &secret,
+                secret_is_new,
+            ),
         ] {
             if changed {
                 self.mcp
@@ -673,12 +677,12 @@ impl Service {
             }
         }
         self.store
-            .set_schedule_webhook(
-                schedule_id,
+            .set_automation_webhook(
+                automation_id,
                 NewWebhookEndpoint {
                     relay_endpoint_id: account,
                     token_hash: token_hash(&token),
-                    secret_ref: self.webhook_secret_ref(schedule_id),
+                    secret_ref: self.webhook_secret_ref(automation_id),
                     config,
                 },
                 self.now(),
@@ -701,7 +705,7 @@ impl Service {
         self.webhook_relay.url().0
     }
 
-    /// Make sure there is an account at the relay for these keys, and that every webhook schedule
+    /// Make sure there is an account at the relay for these keys, and that every webhook automation
     /// has a token on it. `forced` says the relay refused the account.
     async fn webhook_relay_register(
         &self,
@@ -727,11 +731,11 @@ impl Service {
         let known = previous
             .as_ref()
             .is_some_and(|p| p.account == credentials.account && p.url == url);
-        let schedules = self.store.webhook_schedules().await?;
+        let automations = self.store.webhook_automations().await?;
         if known && !forced {
             // The same account as before: make sure the relay still accepts every token.
-            for (id, _) in &schedules {
-                if let Some(endpoint) = self.store.get_schedule_webhook(*id).await? {
+            for (id, _) in &automations {
+                if let Some(endpoint) = self.store.get_automation_webhook(*id).await? {
                     relay.put_token(&endpoint.token_hash, self.now()).await?;
                 }
             }
@@ -740,12 +744,12 @@ impl Service {
             // held works. Every URL changes, so every sender needs the new one, unless there was
             // never an old one.
             let flag = previous.is_some() || forced;
-            for (id, name) in &schedules {
-                // The first registration there has been (the relay was not reached before): a
-                // schedule made meanwhile already shows a URL and secret of this account.
+            for (id, name) in &automations {
+                // The first registration there has been (the relay was not reached before): an
+                // automation made meanwhile already shows a URL and secret of this account.
                 if previous.is_none()
                     && !forced
-                    && let Some(endpoint) = self.store.get_schedule_webhook(*id).await?
+                    && let Some(endpoint) = self.store.get_automation_webhook(*id).await?
                     && endpoint.relay_endpoint_id == credentials.account
                 {
                     relay.put_token(&endpoint.token_hash, self.now()).await?;
@@ -768,15 +772,15 @@ impl Service {
         Ok(credentials)
     }
 
-    /// Give a webhook schedule a new token and secret: the token is accepted at the relay first,
+    /// Give a webhook automation a new token and secret: the token is accepted at the relay first,
     /// then both are kept in the secret store and the store points at them. The old token is
-    /// queued for revoking. `needs_sender_update` marks the schedule as one whose sender must be
+    /// queued for revoking. `needs_sender_update` marks the automation as one whose sender must be
     /// told.
     async fn issue_webhook_endpoint(
         &self,
         relay: &RelayHttp,
         credentials: &Credentials,
-        schedule_id: ScheduleId,
+        automation_id: AutomationId,
         needs_sender_update: bool,
     ) -> Result<(), RelayError> {
         let other = RelayError::Other;
@@ -785,8 +789,8 @@ impl Service {
         let hash = token_hash(&token);
         relay.put_token(&hash, self.now()).await?;
         for (name, value) in [
-            (self.webhook_token_ref(schedule_id), &token),
-            (self.webhook_secret_ref(schedule_id), &secret),
+            (self.webhook_token_ref(automation_id), &token),
+            (self.webhook_secret_ref(automation_id), &secret),
         ] {
             self.mcp
                 .secrets
@@ -795,17 +799,17 @@ impl Service {
         }
         let config = self
             .store
-            .get_schedule_webhook(schedule_id)
+            .get_automation_webhook(automation_id)
             .await?
             .map(|endpoint| endpoint.config)
             .unwrap_or_default();
         self.store
-            .set_schedule_webhook(
-                schedule_id,
+            .set_automation_webhook(
+                automation_id,
                 NewWebhookEndpoint {
                     relay_endpoint_id: credentials.account.clone(),
                     token_hash: hash,
-                    secret_ref: self.webhook_secret_ref(schedule_id),
+                    secret_ref: self.webhook_secret_ref(automation_id),
                     config,
                 },
                 self.now(),
@@ -813,7 +817,7 @@ impl Service {
             .await?;
         if needs_sender_update {
             self.store
-                .set_webhook_sender_update(schedule_id, true)
+                .set_webhook_sender_update(automation_id, true)
                 .await?;
         }
         Ok(())

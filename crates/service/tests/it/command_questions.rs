@@ -3,8 +3,8 @@
 
 use std::time::Duration;
 
-use ot_api::domain::{AnsweredBy, CommandQuestion, ScheduleRun, ScheduleRunStatus as Status};
-use ot_api::{CommandAskState, OpenCommandQuestion, ScheduleRunStarted};
+use ot_api::domain::{AnsweredBy, AutomationRun, AutomationRunStatus as Status, CommandQuestion};
+use ot_api::{AutomationRunStarted, CommandAskState, OpenCommandQuestion};
 use ot_service::Clock as _;
 use serde_json::{Value, json};
 
@@ -13,7 +13,7 @@ use crate::scheduler::{Rig, every_five_minutes};
 const MINUTE: i64 = 60_000;
 
 /// A run that may take a minute, and goes on until `work/go` is there.
-async fn waiting_run(rig: &Rig) -> anyhow::Result<ScheduleRun> {
+async fn waiting_run(rig: &Rig) -> anyhow::Result<AutomationRun> {
     let item = rig
         .create(json!({
             "name": "Build",
@@ -29,8 +29,8 @@ async fn waiting_run(rig: &Rig) -> anyhow::Result<ScheduleRun> {
             "timeoutMinutes": 1,
         }))
         .await?;
-    let started: ScheduleRunStarted = rig
-        .call("scheduling.runNow", json!({"id": item.schedule.id}))
+    let started: AutomationRunStarted = rig
+        .call("automation.runNow", json!({"id": item.automation.id}))
         .await?;
     rig.wait_for(&started.run, Status::Running).await
 }
@@ -39,14 +39,14 @@ async fn ask(rig: &Rig, ask: Value) -> anyhow::Result<CommandAskState> {
     rig.call("commandRuns.ask", json!({"ask": ask})).await
 }
 
-fn ship(run: &ScheduleRun, timeout_ms: Option<i64>) -> Value {
+fn ship(run: &AutomationRun, timeout_ms: Option<i64>) -> Value {
     json!({
         "runId": run.id, "name": "ship", "title": "Ship it?", "choices": ["yes", "no"],
         "timeoutMs": timeout_ms, "pid": std::process::id(),
     })
 }
 
-async fn answer(rig: &Rig, run: &ScheduleRun, choice: &str) -> anyhow::Result<CommandQuestion> {
+async fn answer(rig: &Rig, run: &AutomationRun, choice: &str) -> anyhow::Result<CommandQuestion> {
     let params = json!({"runId": run.id, "name": "ship", "choice": choice, "note": " "});
     rig.call("commandRuns.answer", params).await
 }
@@ -69,7 +69,7 @@ async fn an_open_question_stops_the_timeout_and_its_first_answer_wins() -> anyho
         let open: Vec<OpenCommandQuestion> =
             rig.call("commandRuns.openQuestions", json!({})).await?;
         assert_eq!(open.len(), 1);
-        assert_eq!(open[0].schedule_name, "Build");
+        assert_eq!(open[0].automation_name, "Build");
         assert_eq!(open[0].question.question.name, "ship");
         let wrong = answer(&rig, &run, "maybe").await.expect_err("no choice");
         assert!(wrong.to_string().contains("yes, no"), "{wrong}");

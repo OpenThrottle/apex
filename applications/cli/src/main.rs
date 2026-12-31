@@ -1,10 +1,12 @@
 //! `ot`: the command-line tool.
 //!
 //! Agent hooks are subcommands of this one binary (ADR-05), so no hook needs Node or a script.
-//! `ot thread` drives chats from a shell (plan 01a23a7f); `ot chat create|send|show|cancel` creates a chat, streams a turn's reply, prints a transcript and stops a turn (follow-up of plan 01a23011); `ot loop start` starts a plan's loop (plan 01a25c4d); `ot run start|list|show|cancel` starts, lists, follows and cancels plan runs (follow-up of plan 01a23011). `ot model` fetches the embedding model. `ot settings` reads and changes the daemon's settings (plan 01a239ed). `ot doctor` reports health (ADR-21); `ot pair`, `ot devices` and `ot phone-access` pair and manage phones (ADR-10); `ot daemon start|stop|status` runs `otd` headless (ADR-12), and `ot service install|uninstall|status` under a service manager (OT plan 01a2a1c2). `ot import v1` copies v1's data in (ADR-18). `ot step` runs a step of a scheduled script once, and `ot ask` asks a person a question from one (plan 735b50a9). `ot triage` drafts a bug report for review (plan 01a23a7f).
+//! `ot thread` drives chats from a shell (plan 01a23a7f); `ot chat create|send|show|cancel` creates a chat, streams a turn's reply, prints a transcript and stops a turn (follow-up of plan 01a23011); `ot loop start` starts a plan's loop (plan 01a25c4d); `ot run start|list|show|cancel` starts, lists, follows and cancels plan runs (follow-up of plan 01a23011). `ot model` fetches the embedding model. `ot settings` reads and changes the daemon's settings (plan 01a239ed). `ot doctor` reports health (ADR-21); `ot pair`, `ot devices` and `ot phone-access` pair and manage phones (ADR-10); `ot daemon start|stop|status` runs `otd` headless (ADR-12), and `ot service install|uninstall|status` under a service manager (OT plan 01a2a1c2). `ot import v1` copies v1's data in (ADR-18). `ot step` runs a step of an automation script once, and `ot ask` asks a person a question from one (plan 735b50a9). `ot triage` drafts a bug report for review (plan 01a23a7f).
 
 mod agents;
 mod ask;
+mod automation;
+mod automation_runs;
 mod browser;
 mod chain;
 mod chat;
@@ -24,8 +26,6 @@ mod phone_access;
 mod project;
 mod repo;
 mod run;
-mod schedule;
-mod schedule_runs;
 mod service;
 mod settings;
 mod skill_usage;
@@ -220,9 +220,9 @@ enum Command {
     /// Seed a sandbox daemon with known data for `cargo xtask verify-app`.
     #[command(hide = true)]
     VerifySeed(verify_seed::Args),
-    /// Schedule a command in the fixture's checkout, for `cargo xtask verify-app`.
+    /// Make an automation that runs a command in the fixture's checkout, for `cargo xtask verify-app`.
     #[command(name = "verify-command", hide = true)]
-    VerifyScheduled(verify_seed::CommandArgs),
+    VerifyAutomation(verify_seed::CommandArgs),
     /// Link a sandbox daemon as a machine, for `cargo xtask verify-app`.
     #[command(hide = true)]
     VerifyLink(verify_seed::LinkArgs),
@@ -232,17 +232,19 @@ enum Command {
         #[command(subcommand)]
         action: browser::Action,
     },
-    /// Fire a webhook schedule from this machine, as a delivery from the relay does (OT plan
-    /// 01a2a1b8), and list and answer the questions scheduled scripts ask (OT plan 735b50a9).
-    Schedule {
+    /// List automations and their runs, start one, fire a webhook's as a delivery from the relay
+    /// does (OT plan 01a2a1b8), and answer the questions their scripts ask (OT plan 735b50a9).
+    // Its name before plan 73054dd5 still works, and is not shown.
+    #[command(alias = "schedule")]
+    Automation {
         #[command(subcommand)]
-        action: schedule::Action,
+        action: automation::Action,
     },
-    /// Run one step of a script a schedule runs, and save that it finished: when the run is
+    /// Run one step of a script an automation runs, and save that it finished: when the run is
     /// resumed, its saved output is printed instead of running it again (OT plan 735b50a9).
     #[command(after_long_help = step::HELP)]
     Step(step::Args),
-    /// Ask a person a question from a script a schedule runs, wait for the answer and print it. The
+    /// Ask a person a question from a script an automation runs, wait for the answer and print it. The
     /// question and its answer survive a restart (OT plan 735b50a9).
     #[command(after_long_help = ask::HELP)]
     Ask(ask::Args),
@@ -418,10 +420,10 @@ fn main() -> anyhow::Result<()> {
         Command::Model { action } => model::run(action),
         Command::WorktreeDeregister(args) => worktree_deregister::run(&args),
         Command::VerifySeed(args) => verify_seed::run(&args),
-        Command::VerifyScheduled(args) => verify_seed::command(&args),
+        Command::VerifyAutomation(args) => verify_seed::command(&args),
         Command::VerifyLink(args) => verify_seed::link(&args),
         Command::Browser { action } => browser::run(action),
-        Command::Schedule { action } => schedule::run(action),
+        Command::Automation { action } => automation::run(action),
         Command::Ask(args) => std::process::exit(ask::run(&args)),
         Command::Step(args) => std::process::exit(step::run(&args)),
         Command::Mcp(args) => mcp::run(args),

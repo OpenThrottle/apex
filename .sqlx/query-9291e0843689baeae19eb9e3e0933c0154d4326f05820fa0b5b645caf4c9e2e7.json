@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE automation_runs SET waits_turn = 1\n               WHERE id = ?1 AND waits_turn = 0 AND status = 'QUEUED' AND command IS NOT NULL\n               RETURNING automation_id AS \"automation_id!\"",
+  "describe": {
+    "columns": [
+      {
+        "name": "automation_id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "automation_runs",
+            "name": "automation_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "9291e0843689baeae19eb9e3e0933c0154d4326f05820fa0b5b645caf4c9e2e7"
+}

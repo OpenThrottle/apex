@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE automation_runs\n                   SET status = 'RUNNING', paused_ms = paused_ms + MAX(0, ?2 - waiting_since),\n                       waiting_since = NULL\n                   WHERE id = ?1 AND status = 'WAITING'\n                   RETURNING automation_id AS \"automation_id!\"",
+  "describe": {
+    "columns": [
+      {
+        "name": "automation_id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "automation_runs",
+            "name": "automation_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "eb6b8e7191c455e30b7abc2e108c0d4f1278cb41eff1d57047e771d2aba29c17"
+}

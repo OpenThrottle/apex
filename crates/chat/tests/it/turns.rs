@@ -22,13 +22,13 @@ use ot_chat::{ChatConfig, ChatRunner, IssueReader};
 use ot_jobs::{Jobs, Worker, WorkerConfig};
 use ot_store::domain::{
     AgentAccount, AgentAccountIdentity, AgentSessionEnd, Attachment, AttachmentId, AttachmentMime,
-    Chat, ChatAccess, ChatGoal, ChatId, ChatSubject, ChatTurn, ChatTurnId, CheckoutKind,
-    CredentialKind, Destination, GoalAction, GoalState, Issue, IssueState, IssueSummary,
-    IssueTrackerKind, McpToolset, McpToolsets, MisfirePolicy, NewChat, NewChatTurn, NewCheckout,
-    NewPlan, NewRepository, NewSchedule, NewTask, PermissionAnswer, PermissionResolvedBy, Question,
-    QuestionAnswers, QuestionAttachments, QuestionOption, RESTART_RESUME_PROMPT, ScheduleDraft,
-    ScheduleRunTrigger, ScheduleSpec, SettingKey, SettingsScope, TurnStatus, UnattributedReason,
-    UnixMillis, Weekday, Workspace,
+    AutomationDraft, AutomationRunTrigger, AutomationSpec, Chat, ChatAccess, ChatGoal, ChatId,
+    ChatSubject, ChatTurn, ChatTurnId, CheckoutKind, CredentialKind, Destination, GoalAction,
+    GoalState, Issue, IssueState, IssueSummary, IssueTrackerKind, McpToolset, McpToolsets,
+    MisfirePolicy, NewAutomation, NewChat, NewChatTurn, NewCheckout, NewPlan, NewRepository,
+    NewTask, PermissionAnswer, PermissionResolvedBy, Question, QuestionAnswers,
+    QuestionAttachments, QuestionOption, RESTART_RESUME_PROMPT, SettingKey, SettingsScope,
+    TurnStatus, UnattributedReason, UnixMillis, Weekday, Workspace,
 };
 use ot_store::{QUESTION_DECLINED, Store, StoreError};
 use ot_textgen::{FakeGenerator, TextGen, TextKind};
@@ -602,7 +602,7 @@ struct Harness {
     issues: Option<IssueReader>,
     /// The runner's text generation (titles); disabled by default.
     textgen: TextGen,
-    /// How long a scheduled turn's request waits for an answer.
+    /// How long an automation turn's request waits for an answer.
     unattended_wait: Duration,
     /// How the browser server runs, when the daemon offers it; none by default.
     browser: Option<ot_agents::mcp::BrowserMcp>,
@@ -718,15 +718,15 @@ impl Harness {
             .await?)
     }
 
-    /// The turn a supervised schedule on the prompting driver starts now.
-    async fn scheduled_turn(&self, allowed_commands: &[&str]) -> anyhow::Result<ChatTurn> {
-        let path = self.dir.path().join("scheduled");
+    /// The turn a supervised automation on the prompting driver starts now.
+    async fn automation_turn(&self, allowed_commands: &[&str]) -> anyhow::Result<ChatTurn> {
+        let path = self.dir.path().join("automation");
         std::fs::create_dir_all(&path)?;
         let repository = self
             .store
             .register_repository(NewRepository {
                 id: None,
-                name: "scheduled".to_owned(),
+                name: "automation".to_owned(),
                 remote_url: None,
                 default_branch: Some("main".to_owned()),
             })
@@ -744,12 +744,12 @@ impl Harness {
             })
             .await?;
         let now = UnixMillis::now();
-        let schedule = self
+        let automation = self
             .store
-            .create_schedule(
-                NewSchedule {
+            .create_automation(
+                NewAutomation {
                     id: None,
-                    draft: ScheduleDraft {
+                    draft: AutomationDraft {
                         name: "Nightly audit".to_owned(),
                         prompt: "look".to_owned(),
                         driver: "prompt".to_owned(),
@@ -763,7 +763,7 @@ impl Harness {
                             repository_id: repository.id,
                             checkout_id: checkout.id,
                         },
-                        spec: ScheduleSpec::AtTime {
+                        spec: AutomationSpec::AtTime {
                             time: "09:00".to_owned(),
                             weekdays: Weekday::WEEKDAYS.to_vec(),
                         },
@@ -788,7 +788,7 @@ impl Harness {
             .await?;
         let fired = self
             .store
-            .fire_schedule(schedule.id, ScheduleRunTrigger::RunNow, now, now)
+            .fire_automation(automation.id, AutomationRunTrigger::RunNow, now, now)
             .await?;
         Ok(fired.turn)
     }
@@ -2363,7 +2363,7 @@ async fn a_denied_request_reaches_the_agent_with_the_message() -> anyhow::Result
 }
 
 #[tokio::test]
-async fn a_scheduled_runs_unanswered_requests_are_refused_and_it_goes_on() -> anyhow::Result<()> {
+async fn an_automation_runs_unanswered_requests_are_refused_and_it_goes_on() -> anyhow::Result<()> {
     const WAIT: Duration = Duration::from_millis(1500);
     let mut h = Harness::new(Vec::new(), Duration::from_secs(30)).await?;
     h.unattended_wait = WAIT;
@@ -2373,7 +2373,7 @@ async fn a_scheduled_runs_unanswered_requests_are_refused_and_it_goes_on() -> an
         "ls",
         ASKS_A_QUESTION,
     ]);
-    let turn = h.scheduled_turn(&["ls"]).await?;
+    let turn = h.automation_turn(&["ls"]).await?;
     let worker = h.start_worker();
     h.wait_status(turn.id, TurnStatus::Completed).await?;
 
@@ -2385,7 +2385,7 @@ async fn a_scheduled_runs_unanswered_requests_are_refused_and_it_goes_on() -> an
     assert_eq!(by, PermissionResolvedBy::Unanswered);
     assert!(waited < WAIT, "{waited:?}");
     let (by, _) = h.decided(turn.id, "req-3").await?;
-    assert_eq!(by, PermissionResolvedBy::Schedule);
+    assert_eq!(by, PermissionResolvedBy::Automation);
     let (by, waited) = h.decided(turn.id, "req-4").await?;
     assert_eq!(by, PermissionResolvedBy::Unanswered);
     assert!(waited < WAIT, "{waited:?}");
@@ -2408,13 +2408,13 @@ async fn a_scheduled_runs_unanswered_requests_are_refused_and_it_goes_on() -> an
 }
 
 #[tokio::test]
-async fn an_unanswered_question_in_a_scheduled_run_is_closed_after_the_wait() -> anyhow::Result<()>
+async fn an_unanswered_question_in_an_automation_run_is_closed_after_the_wait() -> anyhow::Result<()>
 {
     const WAIT: Duration = Duration::from_millis(300);
     let mut h = Harness::new(Vec::new(), Duration::from_secs(30)).await?;
     h.unattended_wait = WAIT;
     h.prompt = PromptDriver::asking(vec![ASKS_A_QUESTION]);
-    let turn = h.scheduled_turn(&[]).await?;
+    let turn = h.automation_turn(&[]).await?;
     let worker = h.start_worker();
     h.wait_status(turn.id, TurnStatus::Completed).await?;
     let (by, waited) = h.decided(turn.id, "req-1").await?;
@@ -2426,13 +2426,13 @@ async fn an_unanswered_question_in_a_scheduled_run_is_closed_after_the_wait() ->
 }
 
 #[tokio::test]
-async fn a_scheduled_request_the_user_answers_in_time_leaves_the_next_its_full_wait()
+async fn an_automation_request_the_user_answers_in_time_leaves_the_next_its_full_wait()
 -> anyhow::Result<()> {
     const WAIT: Duration = Duration::from_secs(3);
     let mut h = Harness::new(Vec::new(), Duration::from_secs(30)).await?;
     h.unattended_wait = WAIT;
     h.prompt = PromptDriver::new(2);
-    let turn = h.scheduled_turn(&[]).await?;
+    let turn = h.automation_turn(&[]).await?;
     let worker = h.start_worker();
     h.wait_pending(turn.id).await?;
     h.store

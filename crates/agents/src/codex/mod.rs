@@ -22,7 +22,7 @@
 //!
 //! ## Allowed commands
 //!
-//! A schedule's allowed commands are not passed (`allowed_commands: false`, plan 01a2804e). Codex
+//! An automation's allowed commands are not passed (`allowed_commands: false`, plan 01a2804e). Codex
 //! reads `prefix_rule(pattern=[…], decision="allow")` rules only from a `rules/*.rules` folder
 //! beside a config layer, and no layer can be given per run. Measured on 0.177.3:
 //!
@@ -47,7 +47,7 @@
 //!
 //! The ACP or app-server route can take the list instead: `codex app-server` sends
 //! `item/commandExecution/requestApproval` for a command, which the app can answer from the
-//! schedule's list (plan 01a2804e, PR3).
+//! automation's list (plan 01a2804e, PR3).
 
 pub mod children;
 pub mod events;

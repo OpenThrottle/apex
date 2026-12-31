@@ -11,14 +11,14 @@
 //!
 //! `modelagent:<driver>`, `modeladd:<id>=<name>`, `modelrename:<id>=<name>` and `modelreset:<id>`
 //! drive Settings › Models › Agent models; `choosemodel:<id>`, `planagent:<driver>`,
-//! `planmodel:<id>`, `newschedule:new`, `schedagent:<driver>` and `schedmodel:<id>` pick in the
-//! composer, the plan's run settings and the schedule editor. `scheddest:<newchat|chat>` and
+//! `planmodel:<id>`, `newautomation:new`, `schedagent:<driver>` and `schedmodel:<id>` pick in the
+//! composer, the plan's run settings and the automation editor. `scheddest:<newchat|chat>` and
 //! `schedbusy:<queue|steer>` pick the editor's destination and its "When the chat is busy" choice.
 //! `schedaction:<prompt|command>`, `schedcommand:<line>`, `schedwhere:<worktree|checkout id>` and
 //! `schedoverlap:<skip|queue|parallel>` set what it does, the command, its workspace and "When
-//! already running"; `schedapprove:now` approves the open schedule and `schedtab:<runs|deliveries|prompt>` shows a tab of the detail.
+//! already running"; `schedapprove:now` approves the open automation and `schedtab:<runs|deliveries|prompt>` shows a tab of the detail.
 //!
-//! `cmdrun:<now|open>` runs the open command schedule and opens its newest run (plan 735b50a9);
+//! `cmdrun:<now|open>` runs the open command automation and opens its newest run (plan 735b50a9);
 //! there `cmdrun:<asks|ended>` waits until it asks something or has ended, `cmdrun:step=<name>`
 //! shows what that step printed, and `cmdrun:<cancel|resume|startover>` press its buttons.
 //! `cmdrun:sheet` opens a narrow Threads list's Needs you, `cmdrun:note` writes a note on the
@@ -27,11 +27,11 @@
 //!
 //! Steps: `go:<path>` waits until that file exists (`profile-app` creates it once its recorder
 //! is attached, so the capture holds every step after it); `sleep:<ms>`;
-//! `tab:<plans|loops|chats|scheduled|projects|repositories|issues|search|usage|settings>`;
+//! `tab:<plans|loops|chats|automations|projects|repositories|issues|search|usage|settings>`;
 //! `chat:<title prefix>` opens a thread from the Threads list, `chat:<full id>` any thread;
 //! `send:<text>` sends a message once the composer can; `type:<text>`, `filtertype:<text>`,
 //! `threadfiltertype:<text>`, `palettetype:<text>` and `schedtype:<text>` type into the composer,
-//! the Plans title filter, the Threads text filter, the ⌘K palette (opening it) or the schedule
+//! the Plans title filter, the Threads text filter, the ⌘K palette (opening it) or the automation
 //! editor's Name one character at a time, [`KEYSTROKE`]
 //! apart, as input events on the page's field; `earlier` loads earlier turns; `scroll:top|bottom`
 //! jumps the transcript; `shown` waits until a turn of it is drawn in view; `plan:<id>` opens a
@@ -51,7 +51,7 @@
 //! `editaction:<n>` opens the nth own action's form; `sharedapprove` presses Approve and run,
 //! `sharedhide:<n>` the nth shared action's Hide or Show, `sharedshortcut:<name>=<chord>` saves its
 //! shortcut and `actionkey:<letter>` presses ⌥⌘ and that letter on the page (plan 01a2bf50); `query:<text>` searches; `sched`
-//! opens the first schedule and `schedit` its editor; `startrun` starts a run of the open plan
+//! opens the first automation and `schedit` its editor; `startrun` starts a run of the open plan
 //! and waits for its run screen (`profile-app` sets that plan's driver to `stub` first);
 //! `feedbacktitle:<text>`, `feedbackbody:<text>`, `feedbacksubmit` (waits for the answer) and
 //! `feedbackbrowser` and `feedbackdiagnostics` (the app-details checkbox) drive the open "Report a bug" sheet (open it with `palettetype:`);
@@ -234,7 +234,7 @@
 //!
 //! `rendermath` presses the Render math switch on Settings › Appearance. `panelms:<ms>` moves its Panel animations slider;
 //! `broadcast` presses its Broadcast mode switch, `broadcasting:<on|off>` fails unless the page hides something, or has nothing hidden left, and `pastecomposer:<text>` puts a text in the composer at once and waits until the field has just that.
-//! `panelwatch` counts the panels' slides from then on and `panelslid:<n>` fails unless `n` were seen to move and have ended. `plandetails` presses the details button of a plan, task or schedule.
+//! `panelwatch` counts the panels' slides from then on and `panelslid:<n>` fails unless `n` were seen to move and have ended. `plandetails` presses the details button of a plan, task or automation.
 //!
 //! `selectpage` selects everything in the transcript on screen, or in the page's main column, so a
 //! screenshot shows which text is selectable.
@@ -332,7 +332,7 @@ pub enum Field {
     /// The Threads list's text filter (`threadfiltertype:`): title, branch, PR or project.
     ThreadsFilter,
     Commander,
-    ScheduleName,
+    AutomationName,
     /// The Browser pane's find bar (`findtype:`), once `browserfind` opened it.
     BrowserFind,
     /// The note of a region drawn for region annotations (`annotatenote:`).
@@ -351,7 +351,7 @@ impl Field {
             Self::PlansFilter => "#plans-filter",
             Self::ThreadsFilter => "#chat-filter",
             Self::Commander => ".cmd-input",
-            Self::ScheduleName => "#schedule-name",
+            Self::AutomationName => "#automation-name",
             Self::BrowserFind => "#browser-find",
             Self::AnnotationNote => "#browser-annotation-note",
             Self::QuoteComment => ".quote-comment",
@@ -590,7 +590,7 @@ pub enum ReviewState {
     Addressed,
 }
 
-/// What `cmdrun:` waits for or opens on a schedule's page (plan 735b50a9).
+/// What `cmdrun:` waits for or opens on an automation's page (plan 735b50a9).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum RunStep {
     Open,
@@ -611,7 +611,7 @@ enum Step {
     /// Open the composer's model picker, as the model chip does.
     ModelPicker,
     /// Send these intents as a control on screen would, once the settings, thread, plan or
-    /// schedule editor they act on is shown.
+    /// automation editor they act on is shown.
     Model(Vec<crate::app::Intent>),
     /// Ship all in the open thread's changes, as its button does.
     ShipAll,
@@ -874,8 +874,8 @@ enum Step {
     NewThread,
     /// The listed repository of this name, or the first without one.
     OpenRepository(String),
-    /// The schedule editor's repository of this name.
-    ScheduleRepository(String),
+    /// The automation editor's repository of this name.
+    AutomationRepository(String),
     NewThreadInShown,
     /// A project action saved in the repository on show.
     NewAction {
@@ -914,8 +914,8 @@ enum Step {
     TerminalSend(String),
     Panel(u32),
     Query(String),
-    Schedule,
-    ScheduleEditor,
+    Automation,
+    AutomationEditor,
     StartRun,
     Provider(String),
     /// Pick the nth option (from 1) of a Pull requests menu (`state`, `author`, `reviewer`,
@@ -996,8 +996,8 @@ enum Check {
     TabClosed(String),
     FocusOtherThan(Option<String>),
     SearchQuery(String),
-    ScheduleOpen(String),
-    ScheduleEditorOpen,
+    AutomationOpen(String),
+    AutomationEditorOpen,
     RunOpen(String),
     Provider(String),
     ChangesTab,
@@ -1320,7 +1320,7 @@ fn expand(raw: &str, shot_dir: &std::path::Path) -> Result<Vec<(String, Step)>, 
         "sessioncancel" => one(Step::Gesture(".import-progress .btn".to_owned(), 1, Gesture::Click)),
         "sessioncard" => one(Step::Gesture(".import-card .btn".to_owned(), 1, Gesture::Click)),
         "sessiondismiss" => one(Step::Gesture(".import-card .btn".to_owned(), 2, Gesture::Click)),
-        "schedtype" => typing(Field::ScheduleName, Vec::new()),
+        "schedtype" => typing(Field::AutomationName, Vec::new()),
         "palettetype" => typing(
             Field::Commander,
             vec![
@@ -1358,7 +1358,7 @@ fn expand(raw: &str, shot_dir: &std::path::Path) -> Result<Vec<(String, Step)>, 
         ])),
         // Settings › Models › Agent models, and each place a model is picked.
         "modelagent" | "modeladd" | "modelrename" | "modelreset" | "choosemodel" | "planagent"
-        | "planmodel" | "newschedule" | "schedagent" | "schedmodel" | "scheddest" | "schedbusy"
+        | "planmodel" | "newautomation" | "newschedule" | "schedagent" | "schedmodel" | "scheddest" | "schedbusy"
         | "schedname" | "schedprompt" | "schedaction" | "schedcommand" | "schedwhere"
         | "schedoverlap" | "schedapprove" | "schedkind" | "schedsave" | "schedwebhook" | "schedtab"
             if !arg.is_empty() =>
@@ -2232,9 +2232,9 @@ fn expand(raw: &str, shot_dir: &std::path::Path) -> Result<Vec<(String, Step)>, 
         },
         "newthread" => one(Step::NewThread),
         "openrepo" => one(Step::OpenRepository(arg.to_owned())),
-        "schedrepo" if !arg.is_empty() => one(Step::ScheduleRepository(arg.to_owned())),
+        "schedrepo" if !arg.is_empty() => one(Step::AutomationRepository(arg.to_owned())),
         "newthreadin" => one(Step::NewThreadInShown),
-        // A schedule's Deliveries tab: its nth row, or the shown delivery's run link.
+        // An automation's Deliveries tab: its nth row, or the shown delivery's run link.
         "delivery" => match arg.parse::<usize>() {
             Ok(n) if n > 0 => one(Step::Gesture(
                 "[data-row=delivery]".to_owned(),
@@ -2731,7 +2731,7 @@ fn expand(raw: &str, shot_dir: &std::path::Path) -> Result<Vec<(String, Step)>, 
                 one(Step::Model(vec![crate::app::Intent::CommandRun { input }]))
             };
             match arg.split_once('=').unwrap_or((arg, "")) {
-                ("now", "") => one(Step::Model(vec![crate::app::Intent::RunScheduleNow])),
+                ("now", "") => one(Step::Model(vec![crate::app::Intent::RunAutomationNow])),
                 ("open", "") => one(Step::CommandRun(RunStep::Open)),
                 ("asks", "") => one(Step::CommandRun(RunStep::Asks)),
                 ("ended", "") => one(Step::CommandRun(RunStep::Ended)),
@@ -3150,7 +3150,7 @@ fn expand(raw: &str, shot_dir: &std::path::Path) -> Result<Vec<(String, Step)>, 
             )),
             _ => Err(format!("`{raw}`: give milliseconds, 0 to 400")),
         },
-        // The header's button for the details of a plan, a task or a schedule.
+        // The header's button for the details of a plan, a task or an automation.
         "plandetails" => one(Step::Gesture(
             ".header button[aria-label='Hide details'], .header button[aria-label='Show details']"
                 .to_owned(),
@@ -3731,8 +3731,8 @@ fn expand(raw: &str, shot_dir: &std::path::Path) -> Result<Vec<(String, Step)>, 
             .map(|px| vec![(raw.to_owned(), Step::Panel(px))])
             .map_err(|_| format!("`{raw}`: panel takes a height in pixels")),
         "query" if !arg.is_empty() => one(Step::Query(arg.to_owned())),
-        "sched" => one(Step::Schedule),
-        "schedit" => one(Step::ScheduleEditor),
+        "sched" => one(Step::Automation),
+        "schedit" => one(Step::AutomationEditor),
         "startrun" => one(Step::StartRun),
         "provider" if !arg.is_empty() => one(Step::Provider(arg.to_owned())),
         "prmenu" => {
@@ -4138,50 +4138,52 @@ fn model_intents(step: &str, arg: &str) -> Vec<crate::app::Intent> {
         ],
         "modelreset" => vec![settings(Input::Remove { id })],
         "choosemodel" => vec![Intent::SetChatModel { model: id }],
-        "newschedule" => vec![Intent::OpenScheduleEditor { schedule_id: None }],
+        "newautomation" | "newschedule" => vec![Intent::OpenAutomationEditor {
+            automation_id: None,
+        }],
         "planagent" => vec![Intent::SetPlanRunDriver { driver: id }],
         "planmodel" => vec![Intent::SetPlanRunModel { model: Some(id) }],
-        "schedagent" => vec![Intent::SetScheduleDriver { driver: id }],
-        "scheddest" => vec![Intent::SetScheduleDestination {
+        "schedagent" => vec![Intent::SetAutomationDriver { driver: id }],
+        "scheddest" => vec![Intent::SetAutomationDestination {
             destination: if id == "chat" {
                 ot_client::domain::Destination::Chat
             } else {
                 ot_client::domain::Destination::NewChat
             },
         }],
-        "schedname" => vec![Intent::SetScheduleName {
+        "schedname" => vec![Intent::SetAutomationName {
             name: arg.to_owned(),
         }],
-        "schedprompt" => vec![Intent::SetSchedulePrompt {
+        "schedprompt" => vec![Intent::SetAutomationPrompt {
             prompt: arg.to_owned(),
         }],
-        "schedaction" => vec![Intent::ScheduleCommand {
-            input: crate::ScheduleCommandInput::ActionSelected(if id == "command" {
-                crate::ScheduleActionKind::Command
+        "schedaction" => vec![Intent::AutomationCommand {
+            input: crate::AutomationCommandInput::ActionSelected(if id == "command" {
+                crate::AutomationActionKind::Command
             } else {
-                crate::ScheduleActionKind::Prompt
+                crate::AutomationActionKind::Prompt
             }),
         }],
-        "schedcommand" => vec![Intent::ScheduleCommand {
-            input: crate::ScheduleCommandInput::CommandChanged(arg.to_owned()),
+        "schedcommand" => vec![Intent::AutomationCommand {
+            input: crate::AutomationCommandInput::CommandChanged(arg.to_owned()),
         }],
-        "schedwhere" => vec![Intent::SetScheduleWorkspace {
+        "schedwhere" => vec![Intent::SetAutomationWorkspace {
             checkout_id: (id != "worktree").then_some(id),
         }],
-        "schedoverlap" => vec![Intent::ScheduleCommand {
-            input: crate::ScheduleCommandInput::OverlapSelected(match id.as_str() {
-                "queue" => crate::ScheduleOverlapKind::Queue,
-                "parallel" => crate::ScheduleOverlapKind::Parallel,
-                _ => crate::ScheduleOverlapKind::Skip,
+        "schedoverlap" => vec![Intent::AutomationCommand {
+            input: crate::AutomationCommandInput::OverlapSelected(match id.as_str() {
+                "queue" => crate::AutomationOverlapKind::Queue,
+                "parallel" => crate::AutomationOverlapKind::Parallel,
+                _ => crate::AutomationOverlapKind::Skip,
             }),
         }],
-        "schedkind" => vec![Intent::SetScheduleKind {
-            kind: crate::schedule_editor::ScheduleKind::Webhook,
+        "schedkind" => vec![Intent::SetAutomationTriggerKind {
+            kind: crate::automation_editor::AutomationTriggerKind::Webhook,
         }],
-        "schedsave" => vec![Intent::SaveSchedule],
-        "schedapprove" => vec![Intent::ApproveSchedule],
+        "schedsave" => vec![Intent::SaveAutomation],
+        "schedapprove" => vec![Intent::ApproveAutomation],
         "schedwebhook" => {
-            use crate::schedule_editor::{WebhookInput, WebhookRotation};
+            use crate::automation_editor::{WebhookInput, WebhookRotation};
             let input = match id.as_str() {
                 "rotate-token" => WebhookInput::RotateTapped(WebhookRotation::Token),
                 "rotate-secret" => WebhookInput::RotateTapped(WebhookRotation::Secret),
@@ -4192,25 +4194,25 @@ fn model_intents(step: &str, arg: &str) -> Vec<crate::app::Intent> {
                 "github" => WebhookInput::PresetSelected(ot_client::domain::WebhookPreset::Github),
                 _ => WebhookInput::PresetSelected(ot_client::domain::WebhookPreset::Generic),
             };
-            vec![Intent::ScheduleWebhook { input }]
+            vec![Intent::AutomationWebhook { input }]
         }
-        "schedtab" => vec![Intent::ScheduleDetail {
-            input: crate::schedule_detail::ScheduleDetailInput::SetTab {
+        "schedtab" => vec![Intent::AutomationDetail {
+            input: crate::automation_detail::AutomationDetailInput::SetTab {
                 tab: match id.as_str() {
-                    "deliveries" => crate::schedule_detail::ScheduleDetailTab::Deliveries,
-                    "prompt" => crate::schedule_detail::ScheduleDetailTab::Prompt,
-                    _ => crate::schedule_detail::ScheduleDetailTab::Runs,
+                    "deliveries" => crate::automation_detail::AutomationDetailTab::Deliveries,
+                    "prompt" => crate::automation_detail::AutomationDetailTab::Prompt,
+                    _ => crate::automation_detail::AutomationDetailTab::Runs,
                 },
             },
         }],
-        "schedbusy" => vec![Intent::SetScheduleWhenBusy {
+        "schedbusy" => vec![Intent::SetAutomationWhenBusy {
             when_busy: if id == "steer" {
                 ot_client::domain::WhenBusy::Steer
             } else {
                 ot_client::domain::WhenBusy::Queue
             },
         }],
-        _ => vec![Intent::SetScheduleModel { model: id }],
+        _ => vec![Intent::SetAutomationModel { model: id }],
     }
 }
 
@@ -4325,7 +4327,7 @@ fn tab_named(name: &str) -> Option<Tab> {
         "plans" => Tab::Plans,
         "loops" => Tab::Loops,
         "chats" | "threads" => Tab::Chats,
-        "scheduled" => Tab::Scheduled,
+        "automations" | "scheduled" => Tab::Automations,
         "projects" => Tab::Projects,
         "repositories" => Tab::Repositories,
         "skills" => Tab::Skills,
@@ -4712,8 +4714,8 @@ impl Step {
                     Field::ThreadsFilter => matches!(view.screen, ScreenView::ChatList { .. }),
                     Field::ImportSearch => matches!(view.screen, ScreenView::Settings { .. }),
                     Field::Commander => view.commander.is_some(),
-                    Field::ScheduleName => {
-                        matches!(view.screen, ScreenView::ScheduleEditor { .. })
+                    Field::AutomationName => {
+                        matches!(view.screen, ScreenView::AutomationEditor { .. })
                     }
                     Field::BrowserFind => {
                         open_thread(view).is_some_and(|chat| chat.browser.find.is_some())
@@ -4751,7 +4753,7 @@ impl Step {
                         Some(&view.import.search)
                     }
                     (Field::Commander, _) => view.commander.as_ref().map(|c| &c.query),
-                    (Field::ScheduleName, ScreenView::ScheduleEditor { view, .. }) => {
+                    (Field::AutomationName, ScreenView::AutomationEditor { view, .. }) => {
                         Some(&view.name)
                     }
                     (Field::BrowserFind, _) => open_thread(view)
@@ -5760,11 +5762,11 @@ impl Step {
                 }
                 _ => not_yet("the repositories list is not on screen"),
             },
-            Self::ScheduleRepository(name) => match &view.screen {
-                ScreenView::ScheduleEditor { view: editor, .. } => {
+            Self::AutomationRepository(name) => match &view.screen {
+                ScreenView::AutomationEditor { view: editor, .. } => {
                     match editor.repositories.iter().find(|r| r.name == *name) {
                         Some(row) => Act::Send(
-                            vec![Intent::SetScheduleRepository {
+                            vec![Intent::SetAutomationRepository {
                                 repository_id: row.id.clone(),
                             }],
                             None,
@@ -5772,7 +5774,7 @@ impl Step {
                         None => not_yet("no repository is offered yet"),
                     }
                 }
-                _ => not_yet("the schedule editor is not on screen"),
+                _ => not_yet("the automation editor is not on screen"),
             },
             Self::NewThreadInShown => match &view.screen {
                 ScreenView::RepositoryDetail { view } => Act::Send(
@@ -6201,19 +6203,19 @@ impl Step {
                 _ => not_yet("Search is not on screen"),
             },
             Self::CommandRun(step) => {
-                let ScreenView::ScheduleDetail { view: detail, .. } = &view.screen else {
-                    return not_yet("no schedule on screen");
+                let ScreenView::AutomationDetail { view: detail, .. } = &view.screen else {
+                    return not_yet("no automation on screen");
                 };
                 match (step, &detail.run) {
                     (RunStep::Open, _) => match detail.runs.iter().find(|run| run.can_open_run) {
                         Some(run) => Act::Send(
-                            vec![Intent::OpenScheduleRun {
-                                schedule_id: detail.schedule_id.clone(),
+                            vec![Intent::OpenAutomationRun {
+                                automation_id: detail.automation_id.clone(),
                                 run_id: run.id.clone(),
                             }],
                             None,
                         ),
-                        None => not_yet("the schedule has no command run"),
+                        None => not_yet("the automation has no command run"),
                     },
                     (RunStep::Asks, Some(run)) if run.questions.iter().any(|q| q.can_answer) => {
                         Act::Done
@@ -6223,17 +6225,17 @@ impl Step {
                     (RunStep::Ended, _) => not_yet("the run has not ended"),
                 }
             }
-            Self::Schedule => match &view.screen {
-                ScreenView::Scheduled { view: list } => match list.rows.first() {
+            Self::Automation => match &view.screen {
+                ScreenView::Automations { view: list } => match list.rows.first() {
                     Some(row) => Act::Send(
-                        vec![Intent::OpenSchedule {
-                            schedule_id: row.id.clone(),
+                        vec![Intent::OpenAutomation {
+                            automation_id: row.id.clone(),
                         }],
-                        Some(Check::ScheduleOpen(row.id.clone())),
+                        Some(Check::AutomationOpen(row.id.clone())),
                     ),
-                    None => not_yet("the Scheduled list is empty"),
+                    None => not_yet("the Automations list is empty"),
                 },
-                _ => not_yet("the Scheduled list is not on screen"),
+                _ => not_yet("the Automations list is not on screen"),
             },
             Self::StartRun => match &view.screen {
                 ScreenView::PlanDetail { view: plan } => Act::Send(
@@ -6242,14 +6244,14 @@ impl Step {
                 ),
                 _ => not_yet("no plan is open to start a run of"),
             },
-            Self::ScheduleEditor => match &view.screen {
-                ScreenView::ScheduleDetail { view: detail, .. } => Act::Send(
-                    vec![Intent::OpenScheduleEditor {
-                        schedule_id: Some(detail.schedule_id.clone()),
+            Self::AutomationEditor => match &view.screen {
+                ScreenView::AutomationDetail { view: detail, .. } => Act::Send(
+                    vec![Intent::OpenAutomationEditor {
+                        automation_id: Some(detail.automation_id.clone()),
                     }],
-                    Some(Check::ScheduleEditorOpen),
+                    Some(Check::AutomationEditorOpen),
                 ),
-                _ => not_yet("no schedule on screen"),
+                _ => not_yet("no automation on screen"),
             },
             Self::PullRequestsInputs(inputs) => match &view.screen {
                 ScreenView::PullRequests { .. } => Act::Send(
@@ -6641,11 +6643,13 @@ impl Check {
             Self::SearchQuery(query) => {
                 matches!(&view.screen, ScreenView::Search { view } if view.query == *query)
             }
-            Self::ScheduleOpen(id) => matches!(
+            Self::AutomationOpen(id) => matches!(
                 &view.screen,
-                ScreenView::ScheduleDetail { view, .. } if view.schedule_id == *id
+                ScreenView::AutomationDetail { view, .. } if view.automation_id == *id
             ),
-            Self::ScheduleEditorOpen => matches!(view.screen, ScreenView::ScheduleEditor { .. }),
+            Self::AutomationEditorOpen => {
+                matches!(view.screen, ScreenView::AutomationEditor { .. })
+            }
             Self::RunOpen(id) => matches!(
                 &view.screen,
                 ScreenView::Run { view } if view.plan_id == *id && view.run_id.is_some()
@@ -6818,16 +6822,16 @@ mod tests {
     }
 
     #[test]
-    fn the_schedule_name_is_typed_into_and_echoed() {
+    fn the_automation_name_is_typed_into_and_echoed() {
         let script = Script::parse("schedtype:ab").unwrap_or_else(|err| panic!("{err}"));
         let steps: Vec<&Step> = script.steps.iter().map(|(_, step)| step).collect();
         assert_eq!(
             steps,
             [
-                &Step::Type(Field::ScheduleName, "a".to_owned()),
+                &Step::Type(Field::AutomationName, "a".to_owned()),
                 &Step::Sleep(KEYSTROKE),
-                &Step::Type(Field::ScheduleName, "ab".to_owned()),
-                &Step::Echo(Field::ScheduleName, "ab".to_owned()),
+                &Step::Type(Field::AutomationName, "ab".to_owned()),
+                &Step::Echo(Field::AutomationName, "ab".to_owned()),
             ]
         );
     }

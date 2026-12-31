@@ -2,17 +2,17 @@
 //! that asks for them. The real one is in `ot`'s tests.
 
 use ot_api::domain::{
-    ChatAccess, ChatId, ChatListItem, ScheduleRun, ScheduleRunStatus as Status, TurnStatus,
+    AutomationRun, AutomationRunStatus as Status, ChatAccess, ChatId, ChatListItem, TurnStatus,
 };
-use ot_api::{ChatSent, ChatTurnsPage, Page, ScheduleRunStarted};
+use ot_api::{AutomationRunStarted, ChatSent, ChatTurnsPage, Page};
 use ot_service::Clock as _;
 use serde_json::{Value, json};
 
 use crate::scheduler::{Rig, every_five_minutes};
 
-/// A run that goes on until it is stopped, of a schedule that lets agents accept edits. The
+/// A run that goes on until it is stopped, of an automation that lets agents accept edits. The
 /// agent's turns never end by themselves.
-async fn running(rig: &Rig) -> anyhow::Result<ScheduleRun> {
+async fn running(rig: &Rig) -> anyhow::Result<AutomationRun> {
     let item = rig
         .create(json!({
             "name": "Build",
@@ -26,8 +26,8 @@ async fn running(rig: &Rig) -> anyhow::Result<ScheduleRun> {
             "agentAccess": "autoAcceptEdits",
         }))
         .await?;
-    let started: ScheduleRunStarted = rig
-        .call("scheduling.runNow", json!({"id": item.schedule.id}))
+    let started: AutomationRunStarted = rig
+        .call("automation.runNow", json!({"id": item.automation.id}))
         .await?;
     rig.wait_for(&started.run, Status::Running).await
 }
@@ -35,7 +35,7 @@ async fn running(rig: &Rig) -> anyhow::Result<ScheduleRun> {
 async fn send(
     rig: &Rig,
     chat: Option<ChatId>,
-    run: Option<&ScheduleRun>,
+    run: Option<&AutomationRun>,
     access: Option<&str>,
 ) -> anyhow::Result<ChatSent> {
     let settings: Value = json!({
@@ -71,7 +71,7 @@ async fn turn_becomes(rig: &Rig, sent: &ChatSent, status: TurnStatus) -> anyhow:
 }
 
 #[tokio::test]
-async fn a_script_starts_threads_under_its_run_with_no_more_than_its_schedule_allows()
+async fn a_script_starts_threads_under_its_run_with_no_more_than_its_automation_allows()
 -> anyhow::Result<()> {
     let rig = Rig::start("hang").await?;
     let run = running(&rig).await?;
@@ -129,8 +129,8 @@ async fn cancelling_or_timing_out_a_run_stops_the_threads_it_started() -> anyhow
         let sent = send(&rig, None, Some(&run), None).await?;
         turn_becomes(&rig, &sent, TurnStatus::Running).await?;
         if cancel {
-            let _: ScheduleRun = rig
-                .call("scheduling.cancelRun", json!({"runId": run.id}))
+            let _: AutomationRun = rig
+                .call("automation.cancelRun", json!({"runId": run.id}))
                 .await?;
         } else {
             let late = ot_api::domain::UnixMillis(rig.clock.now().0 + 2 * 60_000);

@@ -8,7 +8,7 @@
 //! folds into its sheet while the main column would be narrower than [`MAIN_MIN_WIDTH`], and
 //! comes back as a column once there is room for both. The sidebar is navigation and Cmd+B hides
 //! it by choice; the inspector already has a sheet, as the task rail does below 1100px. Only the
-//! screens whose inspector state app-core keeps (plan, task, schedule: no `onclose`) fold, and
+//! screens whose inspector state app-core keeps (plan, task, automation: no `onclose`) fold, and
 //! `Intent::SetInspectorFolded` tells app-core, which then keeps the sheet closed until asked for,
 //! as on a narrow window.
 
@@ -42,7 +42,7 @@ pub(crate) fn folds(column: f64, inline: bool, inspector: f64) -> bool {
 /// A detail screen with its inspector: `children` scroll in the main column, `inspector` is the
 /// column (wide) or sheet (narrow) while `open`. The `dock` (the plan chat, an issue's message
 /// box) sits under the main column, beside the inspector. `onclose` hides the narrow sheet; with
-/// none it sends `SetInspectorOpen`, the plan, task and schedule screens' own state, and the column
+/// none it sends `SetInspectorOpen`, the plan, task and automation screens' own state, and the column
 /// folds into the sheet when the main column would be too narrow (see the module's notes).
 #[component]
 pub fn DetailLayout(

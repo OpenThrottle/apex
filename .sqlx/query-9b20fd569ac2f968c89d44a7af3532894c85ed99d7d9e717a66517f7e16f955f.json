@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT token_hash, relay_endpoint_id FROM automation_webhooks WHERE automation_id = ?1",
+  "describe": {
+    "columns": [
+      {
+        "name": "token_hash",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "automation_webhooks",
+            "name": "token_hash"
+          }
+        }
+      },
+      {
+        "name": "relay_endpoint_id",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "automation_webhooks",
+            "name": "relay_endpoint_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "9b20fd569ac2f968c89d44a7af3532894c85ed99d7d9e717a66517f7e16f955f"
+}

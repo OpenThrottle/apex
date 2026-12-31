@@ -1,14 +1,14 @@
 //! The hourly sweep of what is past its time: what command runs leave behind (plan 735b50a9, C4
 //! and C13) and stored webhook payloads (plan 01a2a1b8, W10).
 //!
-//! A run's log, steps and questions go 30 days after it ended, or at once with its schedule; its
+//! A run's log, steps and questions go 30 days after it ended, or at once with its automation; its
 //! event file goes after a week ([`crate::command_events`]). A run that is still open keeps all of
 //! it, however old.
 //!
 //! A webhook delivery's body and rendered prompt go after 7 days and its row after 30. The relay
 //! inbox's copy goes 7 days after it was handled, and never before it was.
 
-use ot_api::domain::{COMMAND_RUN_RETENTION_MILLIS, ScheduleRunId, UnixMillis};
+use ot_api::domain::{AutomationRunId, COMMAND_RUN_RETENTION_MILLIS, UnixMillis};
 use ot_store::StoreError;
 
 use crate::Service;
@@ -60,7 +60,7 @@ impl Service {
         if !cleaned.is_empty() {
             tracing::info!(runs = cleaned.len(), "deleted what old command runs left");
         }
-        // Those of a deleted schedule are not a week old yet.
+        // Those of a deleted automation are not a week old yet.
         for run_id in cleaned {
             let _ = std::fs::remove_file(self.command_event(run_id));
         }
@@ -80,7 +80,7 @@ impl Service {
             let run_id = path
                 .file_stem()
                 .and_then(|stem| stem.to_str())
-                .and_then(|stem| stem.parse::<ScheduleRunId>().ok());
+                .and_then(|stem| stem.parse::<AutomationRunId>().ok());
             if run_id.is_none_or(|id| claimed.contains(&id)) {
                 continue;
             }

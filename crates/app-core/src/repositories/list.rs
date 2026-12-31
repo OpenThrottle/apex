@@ -10,12 +10,12 @@ use ot_client::RepositoryActivity;
 use ot_client::domain::Repository;
 
 use crate::add_repository::{AddAction, add_actions};
+use crate::automations::relative_time;
 use crate::badge::{ProjectBadge, badge_of};
 use crate::catalog::Catalog;
 use crate::common::{OFFLINE_REASON, Tone, count_of};
 use crate::remote::{host_of, open_work_of, owner_of};
 use crate::repositories::RepositoriesView;
-use crate::scheduled::relative_time;
 
 /// How many project badges a row draws before a "+N" chip stands for the rest.
 pub const VISIBLE_PROJECT_BADGES: usize = 3;

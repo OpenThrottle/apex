@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE automation_run_questions\n             SET answer = ?3, note = ?4, answered_at = ?5, answered_by = ?6\n             WHERE run_id = ?1 AND name = ?2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 6
+    },
+    "nullable": []
+  },
+  "hash": "bbf2149b55da8dc786d9d24240416a5f8c781ab4c9a6ddeb53a336aee71bfc65"
+}

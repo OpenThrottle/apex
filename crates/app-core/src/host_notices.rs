@@ -7,8 +7,8 @@ use std::collections::BTreeSet;
 use ot_client::{HostNotice, HostNoticeKind, HostNoticeRun};
 
 use crate::app::Intent;
+use crate::automation_worktrees::format_bytes;
 use crate::effect::Effect;
-use crate::scheduled_worktrees::format_bytes;
 use crate::settings::SettingsPage;
 use crate::toasts::{Toast, ToastAction, ToastLink};
 

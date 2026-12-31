@@ -1,7 +1,7 @@
 //! Stored webhook payloads leave the database on the scheduler's own ticks (plan 01a2a1b8, W10).
 
 use ot_api::domain::{
-    DeliveryOutcome, NewSchedule, NewWebhookDelivery, ScheduleId, UnixMillis, WebhookDelivery,
+    AutomationId, DeliveryOutcome, NewAutomation, NewWebhookDelivery, UnixMillis, WebhookDelivery,
 };
 use ot_service::Clock as _;
 use ot_store::NewInboxDelivery;
@@ -14,9 +14,9 @@ const DAY: i64 = 24 * HOUR;
 const RELAY: &str = "https://relay.example";
 const ACCOUNT: &str = "account";
 
-async fn webhook_schedule(rig: &Rig) -> anyhow::Result<ScheduleId> {
+async fn webhook_automation(rig: &Rig) -> anyhow::Result<AutomationId> {
     let draft = serde_json::from_value(rig.draft("On push", json!({"kind": "webhook"})))?;
-    let new = NewSchedule {
+    let new = NewAutomation {
         id: None,
         draft,
         enabled: true,
@@ -24,7 +24,7 @@ async fn webhook_schedule(rig: &Rig) -> anyhow::Result<ScheduleId> {
         idempotency_key: None,
     };
     let now = rig.clock.now();
-    Ok(rig.service.store().create_schedule(new, now).await?.id)
+    Ok(rig.service.store().create_automation(new, now).await?.id)
 }
 
 fn delivery(id: &str, at: UnixMillis, outcome: DeliveryOutcome) -> NewWebhookDelivery {
@@ -40,11 +40,11 @@ fn delivery(id: &str, at: UnixMillis, outcome: DeliveryOutcome) -> NewWebhookDel
 }
 
 /// A delivery that started a run, so it holds a rendered prompt too.
-async fn accept(rig: &Rig, id: ScheduleId, name: &str, at: UnixMillis) -> anyhow::Result<()> {
+async fn accept(rig: &Rig, id: AutomationId, name: &str, at: UnixMillis) -> anyhow::Result<()> {
     let new = delivery(name, at, DeliveryOutcome::Accepted);
     rig.service
         .store()
-        .fire_webhook_schedule(id, "a prompt", Some(&new), at)
+        .fire_webhook_automation(id, "a prompt", Some(&new), at)
         .await?;
     Ok(())
 }
@@ -72,7 +72,7 @@ async fn pull(rig: &Rig, id: u64, handled: Option<UnixMillis>) -> anyhow::Result
 }
 
 /// Every delivery still stored, however old: asked as of the epoch, the list leaves none out.
-async fn stored(rig: &Rig, id: ScheduleId) -> anyhow::Result<Vec<WebhookDelivery>> {
+async fn stored(rig: &Rig, id: AutomationId) -> anyhow::Result<Vec<WebhookDelivery>> {
     let store = rig.service.store();
     let mut all = store.list_webhook_deliveries(id, UnixMillis(0)).await?;
     all.sort_by(|a, b| a.relay_delivery_id.cmp(&b.relay_delivery_id));
@@ -80,7 +80,7 @@ async fn stored(rig: &Rig, id: ScheduleId) -> anyhow::Result<Vec<WebhookDelivery
 }
 
 /// Each delivery's name, and whether it still has its body and its rendered prompt.
-async fn payloads(rig: &Rig, id: ScheduleId) -> anyhow::Result<Vec<(String, bool, bool)>> {
+async fn payloads(rig: &Rig, id: AutomationId) -> anyhow::Result<Vec<(String, bool, bool)>> {
     Ok(stored(rig, id)
         .await?
         .into_iter()
@@ -107,7 +107,7 @@ async fn inbox(rig: &Rig) -> anyhow::Result<Vec<u64>> {
 #[tokio::test]
 async fn the_hourly_sweep_prunes_old_webhook_payloads() -> anyhow::Result<()> {
     let rig = Rig::start("success").await?;
-    let id = webhook_schedule(&rig).await?;
+    let id = webhook_automation(&rig).await?;
     let now = rig.clock.now();
     let ago = |millis: i64| UnixMillis(now.0 - millis);
     accept(&rig, id, "ancient", ago(31 * DAY)).await?;
@@ -135,7 +135,7 @@ async fn the_hourly_sweep_prunes_old_webhook_payloads() -> anyhow::Result<()> {
 #[tokio::test]
 async fn a_cleanup_that_fails_does_not_stop_the_others() -> anyhow::Result<()> {
     let rig = Rig::start("success").await?;
-    let id = webhook_schedule(&rig).await?;
+    let id = webhook_automation(&rig).await?;
     let now = rig.clock.now();
     let old = UnixMillis(now.0 - 8 * DAY);
     let new = delivery("old", old, DeliveryOutcome::Filtered);

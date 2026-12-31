@@ -1,9 +1,9 @@
 //! Wire types of the `chat.*` methods (ADR-24).
 
 use ot_domain::{
-    AgentSession, BrowserProfileId, Chat, ChatAccess, ChatEvent, ChatGoal, ChatId, ChatRule,
-    ChatSubject, ChatTurn, ChatTurnId, CheckoutId, CheckoutKind, GoalRequest, PlanId,
-    PreparedWorktreeId, RepositoryId, RuleSpec, ScheduleId, ScheduleRunId, TokenUsage, UnixMillis,
+    AgentSession, AutomationId, AutomationRunId, BrowserProfileId, Chat, ChatAccess, ChatEvent,
+    ChatGoal, ChatId, ChatRule, ChatSubject, ChatTurn, ChatTurnId, CheckoutId, CheckoutKind,
+    GoalRequest, PlanId, PreparedWorktreeId, RepositoryId, RuleSpec, TokenUsage, UnixMillis,
 };
 use serde::{Deserialize, Serialize};
 
@@ -83,11 +83,11 @@ pub struct TurnSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub goal: Option<GoalRequest>,
     /// The command run whose script sends this (`ot` reads it from `OT_COMMAND_RUN_ID`, plan
-    /// 735b50a9): the turn's access is held to what the run's schedule allows, naming more is
+    /// 735b50a9): the turn's access is held to what the run's automation allows, naming more is
     /// refused, and a new chat, or one that a run started, belongs to the run from now on. Only
     /// `chat.send` reads it, from a local client, while the run is running.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub command_run_id: Option<ScheduleRunId>,
+    pub command_run_id: Option<AutomationRunId>,
 }
 
 /// A new git worktree to start a chat in.
@@ -124,25 +124,25 @@ pub struct WorktreePrepared {
     pub token: Option<PreparedWorktreeId>,
 }
 
-/// What "Allow on every run of <schedule>" offers on one pending permission request
-/// (`chat.permission.scheduleOffer`, plan 01a2804e): the schedule that started the turn and the
+/// What "Allow on every run of <automation>" offers on one pending permission request
+/// (`chat.permission.automationOffer`, plan 01a2804e): the automation that started the turn and the
 /// scopes its driver can add to its `allowedCommands`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ScheduleGrantOffer {
-    pub schedule_id: ScheduleId,
-    pub schedule_name: String,
-    /// The schedule's agent as the app names it (`Claude Code`), for a widened scope's note.
+pub struct AutomationGrantOffer {
+    pub automation_id: AutomationId,
+    pub automation_name: String,
+    /// The automation's agent as the app names it (`Claude Code`), for a widened scope's note.
     pub driver_name: String,
     /// The scopes that can be added, narrowest first, each one of the request's
     /// `RuleSpec::scopes_for_request`. Empty when none can, and `refused` says why.
-    pub scopes: Vec<ScheduleGrantScope>,
+    pub scopes: Vec<AutomationGrantScope>,
     /// Why no scope can be added (a compound command, a refused entry, a driver that cannot
     /// express it); none while `scopes` has one.
     pub refused: Option<String>,
-    /// The schedule already allows `max` commands: nothing more can be added until one is removed.
+    /// The automation already allows `max` commands: nothing more can be added until one is removed.
     pub full: bool,
-    /// The most allowed commands a schedule holds.
+    /// The most allowed commands an automation holds.
     pub max: u32,
 }
 
@@ -161,15 +161,15 @@ pub struct RepositoryGrantOffer {
     pub default_scope: u32,
 }
 
-/// One scope a [`ScheduleGrantOffer`] can add.
+/// One scope a [`AutomationGrantOffer`] can add.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ScheduleGrantScope {
+pub struct AutomationGrantScope {
     /// The scope as `chat.permission.respond` takes it in `rule`.
     pub rule: RuleSpec,
     /// The entry it adds, in OT's format: `git diff` or `git diff *`.
     pub entry: String,
-    /// What the schedule's driver actually allows for it, when wider than `entry` (its CLI's own
+    /// What the automation's driver actually allows for it, when wider than `entry` (its CLI's own
     /// allow-list cannot say less): `npm run *` for `npm run build *`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effective: Option<String>,

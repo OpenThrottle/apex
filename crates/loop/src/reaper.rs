@@ -833,7 +833,7 @@ impl Reaper {
             )));
         }
         if usage.open_command_runs > 0 {
-            return Ok(Err(Refusal::new("a scheduled command is running in it")));
+            return Ok(Err(Refusal::new("an automation command is running in it")));
         }
         if self.store.settle_script_open(checkout.id).await? {
             return Ok(Err(Refusal::new(SETTLE_SCRIPT_OPEN)));

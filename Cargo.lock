@@ -5206,8 +5206,8 @@ dependencies = [
  "getrandom 0.3.4",
  "nix 0.31.4",
  "ot-api",
+ "ot-automation",
  "ot-guard",
- "ot-schedule",
  "regex",
  "rustix",
  "security-framework",
@@ -5291,6 +5291,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ot-automation"
+version = "0.0.0"
+dependencies = [
+ "jiff",
+ "ot-domain",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "ot-browser"
 version = "0.0.0"
 dependencies = [
@@ -5318,10 +5327,10 @@ dependencies = [
  "base64 0.22.1",
  "ot-agents",
  "ot-api",
+ "ot-automation",
  "ot-file-drop",
  "ot-git",
  "ot-jobs",
- "ot-schedule",
  "ot-store",
  "ot-textgen",
  "reqwest",
@@ -5476,8 +5485,8 @@ dependencies = [
  "anyhow",
  "libc",
  "nix 0.31.4",
+ "ot-automation",
  "ot-domain",
- "ot-schedule",
  "serde_json",
  "sha1 0.10.7",
  "sha2 0.10.9",
@@ -5512,8 +5521,8 @@ version = "0.0.0"
 dependencies = [
  "anyhow",
  "flate2",
+ "ot-automation",
  "ot-git",
- "ot-schedule",
  "ot-search",
  "ot-store",
  "serde_json",
@@ -5693,15 +5702,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "ot-schedule"
-version = "0.0.0"
-dependencies = [
- "jiff",
- "ot-domain",
- "thiserror 2.0.21",
-]
-
-[[package]]
 name = "ot-search"
 version = "0.0.0"
 dependencies = [
@@ -5741,6 +5741,7 @@ dependencies = [
  "nix 0.31.4",
  "ot-agents",
  "ot-api",
+ "ot-automation",
  "ot-browser",
  "ot-chat",
  "ot-client",
@@ -5757,7 +5758,6 @@ dependencies = [
  "ot-permissions",
  "ot-power",
  "ot-relay-wire",
- "ot-schedule",
  "ot-search",
  "ot-session-import",
  "ot-ssh",
@@ -5842,7 +5842,7 @@ dependencies = [
  "anyhow",
  "libsqlite3-sys",
  "ot-api",
- "ot-schedule",
+ "ot-automation",
  "serde",
  "serde_json",
  "sqlite-vec",

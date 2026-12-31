@@ -14,10 +14,10 @@ use super::{
     AGENTS, OUTCOMES, SkillChip, SkillFilter, SkillLibraryScreen, SkillRange, SkillRangeChoiceView,
     agent_label, clamp, len, outcome_values, share,
 };
+use crate::automations::relative_time;
 use crate::catalog::Catalog;
 use crate::common::{Tone, count_of};
 use crate::repositories::RepositoryKeyHintView;
-use crate::scheduled::relative_time;
 use crate::usage::provider_color_token;
 
 const USAGE_FAILED: &str = "Usage could not be read";

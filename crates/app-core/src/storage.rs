@@ -1,5 +1,5 @@
 //! Settings › Storage (OT plan 01a2a1c2): what the database, snapshots, attachments and
-//! scheduled-run worktrees take, and Reclaim, which prunes, checkpoints and vacuums the database.
+//! automation-run worktrees take, and Reclaim, which prunes, checkpoints and vacuums the database.
 //!
 //! [`retention`] holds how long logs and recordings are kept.
 //!
@@ -12,10 +12,10 @@ pub use retention::{RetentionConfirmView, RetentionKind, RetentionRowView};
 
 use ot_client::{StorageReclaimed, StorageUsage};
 
+use crate::automation_worktrees::format_bytes;
 use crate::client::ClientFailure;
 use crate::common::OFFLINE_REASON;
 use crate::effect::Effect;
-use crate::scheduled_worktrees::format_bytes;
 use crate::toasts::Toast;
 
 /// What can happen to the page.
@@ -186,8 +186,8 @@ impl Storage {
                     size: format_bytes(usage.capture_bytes),
                 },
                 StorageRowView {
-                    label: "Scheduled-run worktrees".to_owned(),
-                    detail: "Remove them in Settings › Scheduled runs.".to_owned(),
+                    label: "Automation-run worktrees".to_owned(),
+                    detail: "Remove them in Settings › Automations.".to_owned(),
                     size: worktrees,
                 },
                 StorageRowView {

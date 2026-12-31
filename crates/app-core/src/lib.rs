@@ -43,7 +43,7 @@
 //! | skills list / page | [`skill_library::SkillLibraryScreen`] | [`SkillLibraryView`], [`SkillPageView`] |
 //! | settings (phone access, devices, pairing a phone, worktrees) | [`settings::SettingsScreen`] | [`SettingsView`] |
 //! | pairing this phone (iOS) | [`pairing::PairScreen`] | [`PairView`] |
-//! | scheduled runs: list / detail / editor | [`scheduled::ScheduledScreen`], [`schedule_detail::ScheduleDetailScreen`], [`schedule_editor::ScheduleEditorScreen`] | [`ScheduledView`], [`ScheduleDetailView`], [`ScheduleEditorView`] |
+//! | automation runs: list / detail / editor | [`automations::AutomationsScreen`], [`automation_detail::AutomationDetailScreen`], [`automation_editor::AutomationEditorScreen`] | [`AutomationsView`], [`AutomationDetailView`], [`AutomationEditorView`] |
 //! | chat sidebar | [`chat_list::ChatListScreen`] | [`ChatListView`] |
 //! | one conversation | [`conversation::ConversationScreen`] | [`ChatView`] |
 //! | its composer | [`composer::ComposerScreen`] | [`ComposerView`] (inside [`ChatView`]) |
@@ -140,6 +140,10 @@ pub mod host_choice;
 mod host_notices;
 pub mod host_stats;
 pub use host_notices::HostStopConfirmView;
+pub mod automation_detail;
+pub mod automation_editor;
+pub mod automation_worktrees;
+pub mod automations;
 pub mod issue_settings;
 pub mod issues;
 pub mod issues_prefs;
@@ -200,10 +204,6 @@ pub mod run_output;
 pub mod run_question;
 pub mod run_screen;
 pub mod sandbox;
-pub mod schedule_detail;
-pub mod schedule_editor;
-pub mod scheduled;
-pub mod scheduled_worktrees;
 pub mod scoped_chats;
 pub mod script;
 pub mod search;
@@ -298,6 +298,45 @@ pub use attachments::{
     AttachmentImage, AttachmentImages, AttachmentKind, AttachmentState, ComposerAttachmentView,
     FileInput, TurnAttachmentView,
 };
+pub use automation_detail::{
+    AutomationDeliveriesTabView, AutomationDeliveryDetailView, AutomationDeliveryHeaderView,
+    AutomationDeliveryRowView,
+};
+pub use automation_detail::{
+    AutomationDetailInput, AutomationDetailScreen, AutomationDetailTab, AutomationDetailView,
+    AutomationDetailWorktreeRowView, AutomationInspectorSectionView, AutomationMentionedFileView,
+    AutomationPromptView, AutomationRunRowView, AutomationRunsEmptyView, AutomationRunsWarningView,
+    AutomationWorktreeConfirmView, AutomationWorktreesTabView,
+};
+pub use automation_detail::{
+    CommandRunInput, CommandRunNoticeView, CommandRunThreadView, CommandRunView, CommandStepView,
+};
+pub use automation_editor::{
+    AllowedCommandNoteView, AutomationAccessChoiceView, AutomationActionChoiceView,
+    AutomationActionKind, AutomationAdditionalRepositoryView, AutomationCommandInput,
+    AutomationCommandView, AutomationDestinationChoiceView, AutomationEditorScreen,
+    AutomationEditorView, AutomationExample, AutomationInterruptedChoiceView,
+    AutomationOverlapChoiceView, AutomationOverlapKind, AutomationTimeoutUnit,
+    AutomationTimeoutUnitChoiceView, AutomationTriggerKind, AutomationTriggerKindChoiceView,
+    AutomationWhenBusyChoiceView, AutomationWorkspaceChoiceView, IntervalUnitChoiceView,
+    MisfireChoiceView, PreviewFireView, WeekdayChipView, device_timezone,
+};
+pub use automation_editor::{
+    WebhookConditionView, WebhookEditorView, WebhookInput, WebhookRevealView,
+    WebhookRotateConfirmView, WebhookRotation, WebhookSenderNoticeView, WebhookTestView,
+};
+pub use automation_worktrees::{
+    AutomationWorktreeGroupView, AutomationWorktreeInput, AutomationWorktreeRowView,
+    AutomationWorktreesView, format_bytes,
+};
+pub use automations::{
+    AutomationDeleteConfirmView, AutomationExampleView, AutomationGroupView,
+    AutomationHistoryCellView, AutomationNoteView, AutomationRowView, AutomationsEmptyKind,
+    AutomationsEmptyView, AutomationsFilterChoiceView, AutomationsFilterKind,
+    AutomationsFilterView, AutomationsGroup, AutomationsGroupBy, AutomationsGroupChoiceView,
+    AutomationsInput, AutomationsScreen, AutomationsSort, AutomationsSortChoiceView,
+    AutomationsTab, AutomationsView, HISTORY_CELLS, LastRunView,
+};
 pub use avatars::{AvatarCache, AvatarImage};
 pub use badge::{AvatarRef, ProjectBadge, ProjectRefView};
 pub use branch_examples::WorktreeBranchExampleView;
@@ -360,18 +399,19 @@ pub use context_chips::{
 pub use continue_on::{ContinueOnInput, ContinueOnView, ContinueTargetView, ContinuedBarView};
 pub use control_tip::{Control, shortcut_text};
 pub use conversation::{
-    ActionRunNoteView, ActivityCountView, ActivityDetailView, ActivityFailureView, ActivityFilter,
-    ActivityFilterView, ActivityGroupView, ActivityKind, ActivityLiveView, ActivityState,
-    ActivityStepView, ActivityVisibility, AlwaysInRepositoryView, AnnouncementLevel, AnswerRowView,
-    AppAskView, AppDecidedView, AppSurfaceView, ArchivedBarView, CardDiffLine, ChatPhase, ChatView,
-    EditUndoView, FindHighlightView, FindLocationView, FindRangeView, GoalView, HiddenView,
-    HistoryOnlyBarView, LinkedIssueChipView, McpSkippedLineView, McpSkippedServerView,
+    AUTOMATION_KEY, ActionRunNoteView, ActivityCountView, ActivityDetailView, ActivityFailureView,
+    ActivityFilter, ActivityFilterView, ActivityGroupView, ActivityKind, ActivityLiveView,
+    ActivityState, ActivityStepView, ActivityVisibility, AlwaysInRepositoryView, AnnouncementLevel,
+    AnswerRowView, AppAskView, AppDecidedView, AppSurfaceView, ArchivedBarView,
+    AutomationChoiceView, AutomationGrantedView, AutomationScopeView, CardDiffLine, ChatPhase,
+    ChatView, EditUndoView, FindHighlightView, FindLocationView, FindRangeView, GoalView,
+    HiddenView, HistoryOnlyBarView, LinkedIssueChipView, McpSkippedLineView, McpSkippedServerView,
     NativeSubagentBarView, OpenLinkView, PermissionCardView, PermissionOutcome, QuestionCardView,
     QuestionOptionView, QuestionOutcome, QuestionReply, QuestionView, QueueHeaderView,
-    QueuedTurnView, REMOVED_CAPTURE_LABEL, REPOSITORY_KEY, RuleScopeView, SCHEDULE_KEY,
-    ScheduleChoiceView, ScheduleGrantedView, ScheduleScopeView, StatusStripView, SteeredView,
-    StepFileView, StripState, ThreadFindView, ToolCallView, ToolCategory, TurnChangesLinkView,
-    TurnItemView, TurnView, UsageView, WorktreePromptView, app_ask_card, permission_card,
+    QueuedTurnView, REMOVED_CAPTURE_LABEL, REPOSITORY_KEY, RuleScopeView, StatusStripView,
+    SteeredView, StepFileView, StripState, ThreadFindView, ToolCallView, ToolCategory,
+    TurnChangesLinkView, TurnItemView, TurnView, UsageView, WorktreePromptView, app_ask_card,
+    permission_card,
 };
 pub use detail::{
     PlanDetailView, PlanIssueView, PlanProjectEditView, PlanTaskRowView, ProjectChoiceView,
@@ -449,9 +489,9 @@ pub use model_picker::{
     ModelRowView,
 };
 pub use needs_you::{
-    NEXT_KEY as NEEDS_YOU_NEXT_KEY, NeedsYouOptionView, NeedsYouPermissionView,
-    NeedsYouQuestionView, NeedsYouReplyView, NeedsYouRequestView, NeedsYouRunView,
-    NeedsYouScheduleView, NeedsYouView,
+    NEXT_KEY as NEEDS_YOU_NEXT_KEY, NeedsYouAutomationView, NeedsYouOptionView,
+    NeedsYouPermissionView, NeedsYouQuestionView, NeedsYouReplyView, NeedsYouRequestView,
+    NeedsYouRunView, NeedsYouView,
 };
 pub use new_thread::{
     ISSUES_MAX as NEW_THREAD_ISSUES_MAX, NewThreadIssueView, NewThreadIssuesView, NewThreadView,
@@ -572,43 +612,6 @@ pub use run_output::{
 };
 pub use run_question::CommandQuestionView;
 pub use run_screen::{CloseOutView, LOG_WINDOW, RecoverView, RunView, TaskRowView, TaskSnapshot};
-pub use schedule_detail::{
-    CommandRunInput, CommandRunNoticeView, CommandRunThreadView, CommandRunView, CommandStepView,
-};
-pub use schedule_detail::{
-    ScheduleDeliveriesTabView, ScheduleDeliveryDetailView, ScheduleDeliveryHeaderView,
-    ScheduleDeliveryRowView,
-};
-pub use schedule_detail::{
-    ScheduleDetailInput, ScheduleDetailScreen, ScheduleDetailTab, ScheduleDetailView,
-    ScheduleInspectorSectionView, ScheduleMentionedFileView, SchedulePromptView,
-    ScheduleRunRowView, ScheduleRunsEmptyView, ScheduleRunsWarningView,
-    ScheduleWorktreeConfirmView, ScheduleWorktreeRowView, ScheduleWorktreesTabView,
-};
-pub use schedule_editor::{
-    AllowedCommandNoteView, IntervalUnitChoiceView, MisfireChoiceView, PreviewFireView,
-    ScheduleAccessChoiceView, ScheduleActionChoiceView, ScheduleActionKind,
-    ScheduleAdditionalRepositoryView, ScheduleCommandInput, ScheduleCommandView,
-    ScheduleDestinationChoiceView, ScheduleEditorScreen, ScheduleEditorView, ScheduleExample,
-    ScheduleInterruptedChoiceView, ScheduleKind, ScheduleKindChoiceView, ScheduleOverlapChoiceView,
-    ScheduleOverlapKind, ScheduleTimeoutUnit, ScheduleTimeoutUnitChoiceView,
-    ScheduleWhenBusyChoiceView, ScheduleWorkspaceChoiceView, WeekdayChipView, device_timezone,
-};
-pub use schedule_editor::{
-    WebhookConditionView, WebhookEditorView, WebhookInput, WebhookRevealView,
-    WebhookRotateConfirmView, WebhookRotation, WebhookSenderNoticeView, WebhookTestView,
-};
-pub use scheduled::{
-    HISTORY_CELLS, LastRunView, ScheduleDeleteConfirmView, ScheduleExampleView, ScheduleGroupView,
-    ScheduleHistoryCellView, ScheduleNoteView, ScheduleRowView, ScheduledEmptyKind,
-    ScheduledEmptyView, ScheduledFilterChoiceView, ScheduledFilterKind, ScheduledFilterView,
-    ScheduledGroup, ScheduledGroupBy, ScheduledGroupChoiceView, ScheduledInput, ScheduledScreen,
-    ScheduledSort, ScheduledSortChoiceView, ScheduledTab, ScheduledView,
-};
-pub use scheduled_worktrees::{
-    ScheduledWorktreeGroupView, ScheduledWorktreeInput, ScheduledWorktreeRowView,
-    ScheduledWorktreesView, format_bytes,
-};
 pub use scoped_chats::ScopedChatsView;
 pub use search::{SearchGroupView, SearchHitView, SearchView, SourceKind};
 pub use session_commands::{

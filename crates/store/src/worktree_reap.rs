@@ -25,9 +25,9 @@ pub struct CheckoutUsage {
     pub active_turns: i64,
     /// The newest time a turn of a chat that targets it ended.
     pub last_turn_at: Option<UnixMillis>,
-    /// Scheduled command runs (plan 735b50a9) in it, or in a worktree on the same `schedule/`
+    /// Automation command runs (plan 735b50a9) in it, or in a worktree on the same `automation/`
     /// branch (one run's worktrees of several repositories), that still count: not settled, or of
-    /// a schedule that is not deleted. They have no chat to show for it.
+    /// an automation that is not deleted. They have no chat to show for it.
     pub command_runs: i64,
     /// Those that have not settled.
     pub open_command_runs: i64,
@@ -147,17 +147,19 @@ impl Store {
                  (SELECT max(t.finished_at) FROM chat_turns t JOIN chats ch ON ch.id = t.chat_id
                    WHERE EXISTS (SELECT 1 FROM json_each(ch.targets) j WHERE j.value = c.id))
                    AS "last_turn_at?: i64",
-                 (SELECT count(*) FROM schedule_runs r
-                   JOIN schedules s ON s.id = r.schedule_id
+                 (SELECT count(*) FROM automation_runs r
+                   JOIN automations s ON s.id = r.automation_id
                    JOIN repository_checkouts f ON f.id = r.checkout_id
                    WHERE r.command IS NOT NULL
-                     AND (f.id = c.id OR (f.branch = c.branch AND c.branch LIKE 'schedule/%'))
+                     AND (f.id = c.id OR (f.branch = c.branch
+                            AND (c.branch LIKE 'automation/%' OR c.branch LIKE 'schedule/%')))
                      AND (s.deleted_at IS NULL OR r.status IN ('QUEUED', 'RUNNING', 'WAITING')))
                    AS "command_runs!: i64",
-                 (SELECT count(*) FROM schedule_runs r
+                 (SELECT count(*) FROM automation_runs r
                    JOIN repository_checkouts f ON f.id = r.checkout_id
                    WHERE r.command IS NOT NULL
-                     AND (f.id = c.id OR (f.branch = c.branch AND c.branch LIKE 'schedule/%'))
+                     AND (f.id = c.id OR (f.branch = c.branch
+                            AND (c.branch LIKE 'automation/%' OR c.branch LIKE 'schedule/%')))
                      AND r.status IN ('QUEUED', 'RUNNING', 'WAITING'))
                    AS "open_command_runs!: i64"
                FROM repository_checkouts c

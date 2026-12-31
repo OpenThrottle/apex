@@ -65,7 +65,7 @@ pub const MAX_VERIFY_ABOUT_CHARS: usize = 500;
 /// prefix it may add arguments to, and what to tell the agent about them.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct VerifyList {
-    /// Trimmed, in order, at least one; each passes `ot_schedule::check_allowed_commands`.
+    /// Trimmed, in order, at least one; each passes `ot_automation::check_allowed_commands`.
     pub commands: Vec<String>,
     /// Trimmed; empty when the file gives none.
     pub about: String,
@@ -221,7 +221,7 @@ fn verify(value: Option<&Value>) -> Result<Option<VerifyList>, String> {
             "{CONFIG_PATH}: \"verify.commands\" must name at least one command"
         ));
     }
-    ot_schedule::check_allowed_commands(&list.commands)
+    ot_automation::check_allowed_commands(&list.commands)
         .map_err(|err| format!("{CONFIG_PATH}: \"verify.commands\": {err}"))?;
     if let Some(about) = object.get("about").filter(|value| !value.is_null()) {
         let about = about

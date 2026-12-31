@@ -56,7 +56,7 @@ pub(crate) const EXPECTED_TOOLS: &[&str] = &[
     "create_plans",
     "create_project",
     "create_repository",
-    "create_scheduled_job",
+    "create_automation",
     "create_task",
     "create_tasks",
     "delegate_chain",
@@ -66,7 +66,7 @@ pub(crate) const EXPECTED_TOOLS: &[&str] = &[
     "delete_note",
     "delete_plan",
     "delete_plan_output",
-    "delete_scheduled_job",
+    "delete_automation",
     "delete_task",
     "end_session",
     "get_activity_by_date",
@@ -111,7 +111,7 @@ pub(crate) const EXPECTED_TOOLS: &[&str] = &[
     "list_projects",
     "list_pull_requests",
     "list_repositories",
-    "list_scheduled_jobs",
+    "list_automations",
     "list_tasks_by_category",
     "list_terminals",
     "list_themes",
@@ -131,7 +131,7 @@ pub(crate) const EXPECTED_TOOLS: &[&str] = &[
     "review_pull_request",
     "rewind_chat",
     "rewind_chat_preview",
-    "run_scheduled_job_now",
+    "run_automation_now",
     "semantic_search",
     "send_chat_message",
     "set_issue_assignees",
@@ -144,7 +144,7 @@ pub(crate) const EXPECTED_TOOLS: &[&str] = &[
     "update_note",
     "update_plan",
     "update_project",
-    "update_scheduled_job",
+    "update_automation",
     "update_task",
     "wait_for_chat",
 ];
@@ -2909,7 +2909,7 @@ async fn every_tool() -> anyhow::Result<()> {
 
     // --- coverage: every tool on the list was called -----------------------------------------
     let called: BTreeSet<&str> = s.called.iter().map(String::as_str).collect();
-    // The scheduling tools are exercised in `scheduling.rs`, against their own guardrails, and the
+    // The automation tools are exercised in `automations.rs`, against their own guardrails, and the
     // pull request tools in `pull_requests.rs`, against the fake forge. The theme tools are in
     // `themes.rs`.
     assert_eq!(
@@ -2918,7 +2918,7 @@ async fn every_tool() -> anyhow::Result<()> {
             .iter()
             .copied()
             .filter(|name| {
-                !["_scheduled_job", "pull_request", "_theme"]
+                !["_automation", "pull_request", "_theme"]
                     .iter()
                     .any(|elsewhere| name.contains(elsewhere))
             })

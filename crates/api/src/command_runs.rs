@@ -1,7 +1,7 @@
-//! Wire types of reading a schedule's command run: what `commandRuns.get`, `commandRuns.log` and
+//! Wire types of reading an automation's command run: what `commandRuns.get`, `commandRuns.log` and
 //! `commandRuns.subscribeLog` answer (plan 735b50a9).
 
-use ot_domain::{ChatListItem, CommandQuestion, ScheduleRun, UnixMillis};
+use ot_domain::{AutomationRun, ChatListItem, CommandQuestion, UnixMillis};
 use serde::{Deserialize, Serialize};
 
 use crate::Base64Bytes;
@@ -23,8 +23,9 @@ pub fn command_log_page_limit(limit: Option<u32>) -> u32 {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CommandRunDetail {
-    pub run: ScheduleRun,
-    pub schedule_name: String,
+    pub run: AutomationRun,
+    #[serde(flatten, with = "ot_domain::former_names::automation_name")]
+    pub automation_name: String,
     /// By when each finished, failed or started, oldest first.
     pub steps: Vec<CommandStepItem>,
     /// In the order it asked them, each with its answer once there is one.

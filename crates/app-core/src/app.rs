@@ -10,13 +10,13 @@ use std::time::Duration;
 use ot_client::domain::DevicePreset;
 use ot_client::domain::GoalAction;
 use ot_client::domain::{
-    AgentStatus, AgentsOff, ChatAccess, ChatAttention, ChatId, ChatTurnId, Checkout, CheckoutId,
-    Destination, DriverCapabilities, IntervalUnit, MisfirePolicy, PermissionChoice, PlanId,
-    PlanRun, PlanSort, ProjectId, Repository, RepositoryId, RunId, ScheduleId, ScheduleRunId,
+    AgentStatus, AgentsOff, AutomationId, AutomationRunId, ChatAccess, ChatAttention, ChatId,
+    ChatTurnId, Checkout, CheckoutId, Destination, DriverCapabilities, IntervalUnit, MisfirePolicy,
+    PermissionChoice, PlanId, PlanRun, PlanSort, ProjectId, Repository, RepositoryId, RunId,
     TaskId, UsageRange, Weekday, WhenBusy, WorkStatus,
 };
 use ot_client::{
-    Change, ChatSent, EntityChanged, ProjectSummary, ScheduleListItem, TaskStatusChanged,
+    AutomationListItem, Change, ChatSent, EntityChanged, ProjectSummary, TaskStatusChanged,
 };
 use ot_commander::{Command, EntityKind, RowTarget};
 
@@ -29,6 +29,14 @@ use crate::add_repository::{self, AddRepository, AddRepositoryInput};
 use crate::agents;
 use crate::attachment_preview::{self, AttachmentPreview, AttachmentPreviewView};
 use crate::attachments::FileInput;
+use crate::automation_detail::{self, AutomationDetailScreen, AutomationDetailView};
+use crate::automation_editor::{
+    self, AutomationEditorScreen, AutomationEditorView, AutomationTriggerKind,
+};
+use crate::automation_worktrees;
+use crate::automations::{
+    self, AutomationSetup, AutomationWritten, AutomationsScreen, AutomationsView,
+};
 use crate::avatars::{self, AvatarKey};
 use crate::cache::{self, CacheData};
 use crate::catalog::{self, Catalog};
@@ -93,10 +101,6 @@ use crate::repository_skills::{self, RepositorySkillsInput, RepositorySkillsScre
 use crate::rewind::RewindInput;
 use crate::route_toolbar::RouteToolbarView;
 use crate::run_screen::{self, POLL_INTERVAL, RunScreen, RunView};
-use crate::schedule_detail::{self, ScheduleDetailScreen, ScheduleDetailView};
-use crate::schedule_editor::{self, ScheduleEditorScreen, ScheduleEditorView, ScheduleKind};
-use crate::scheduled::{self, ScheduleSetup, ScheduleWritten, ScheduledScreen, ScheduledView};
-use crate::scheduled_worktrees;
 use crate::search::{self, DEBOUNCE, SearchScreen, SearchView};
 use crate::session_commands::{SessionActionView, SessionCommand};
 use crate::settings::{self, SettingsPage, SettingsScreen, SettingsView};
@@ -122,6 +126,7 @@ use crate::worktree_settings::{self, WorktreeInput};
 mod actions_wiring;
 mod add_to_chat;
 mod agent_tabs_wiring;
+mod automation_screens;
 mod browser_pane_wiring;
 mod browser_wiring;
 mod command_pages;
@@ -135,7 +140,6 @@ mod open_tabs;
 mod prompt_links;
 mod pull_requests_wiring;
 mod saved_tabs;
-mod schedules;
 mod side_chat;
 mod skills_wiring;
 mod snap_shot_wiring;
@@ -160,8 +164,8 @@ pub enum Tab {
     /// the chains.
     Loops,
     Chats,
-    /// Scheduled runs (plan 9be2c046): the schedules list.
-    Scheduled,
+    /// Automation runs (plan 9be2c046): the automations list.
+    Automations,
     Projects,
     Repositories,
     /// Every skill on this Mac and how it is used (plan 01a256a6).
@@ -181,7 +185,7 @@ impl Tab {
         Self::Chats,
         Self::Plans,
         Self::Loops,
-        Self::Scheduled,
+        Self::Automations,
         Self::Projects,
         Self::Repositories,
         Self::Skills,
@@ -212,7 +216,7 @@ impl Tab {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TabEntry {
     pub tab: Tab,
-    /// How many items the tab's list holds: Threads, Plans, Scheduled, Projects and
+    /// How many items the tab's list holds: Threads, Plans, Automations, Projects and
     /// Repositories only. `None` when it is zero or not known yet (nothing is drawn), and for
     /// the other tabs.
     pub count: Option<u32>,
@@ -431,10 +435,10 @@ pub enum Intent {
     ResumePlan {
         plan_id: String,
     },
-    /// Something on the Scheduled list: a choice, or a row's menu (see
-    /// [`scheduled::ScheduledInput`]).
-    Scheduled {
-        input: scheduled::ScheduledInput,
+    /// Something on the Automations list: a choice, or a row's menu (see
+    /// [`automations::AutomationsInput`]).
+    Automations {
+        input: automations::AutomationsInput,
     },
     /// Something on the Projects list (see [`ProjectsInput`]).
     Projects {
@@ -798,11 +802,11 @@ pub enum Intent {
     SetRelayUrl {
         url: String,
     },
-    /// On settings › Scheduled runs: save the webhook relay's address (empty: the default).
+    /// On settings › Automation runs: save the webhook relay's address (empty: the default).
     SetWebhookRelayUrl {
         url: String,
     },
-    /// On settings › Scheduled runs: dismiss the notice that webhook deliveries were lost.
+    /// On settings › Automation runs: dismiss the notice that webhook deliveries were lost.
     DismissWebhookGap,
     /// On settings › Agents: add a folder to `extra_path` (the daemon checks it is an absolute directory).
     AddExtraPath {
@@ -813,7 +817,7 @@ pub enum Intent {
         folder: String,
     },
     /// On settings: turn "Wake this Mac for scheduled runs" on or off.
-    SetWakeForSchedules {
+    SetWakeForAutomations {
         enabled: bool,
     },
     /// On settings › General: **Reset and ask** for otd's Screen Recording permission.
@@ -823,7 +827,7 @@ pub enum Intent {
     /// permissions for SnapShots are read again too, while those are on. The shared
     /// actions on show are read from their file again too.
     CheckPermissions,
-    /// On settings: turn notifications about scheduled runs on or off (this device only).
+    /// On settings: turn notifications about automation runs on or off (this device only).
     SetNotificationsEnabled {
         enabled: bool,
     },
@@ -851,7 +855,7 @@ pub enum Intent {
     Worktrees {
         input: WorktreeInput,
     },
-    /// On settings → Worktrees: something in the scheduled-run worktrees list (plan 9be2c046):
+    /// On settings → Worktrees: something in the automation-run worktrees list (plan 9be2c046):
     /// remove one (the second tap, with its confirmation, for work that is not pushed), remove
     /// the clean ones, prune branches.
     /// Settings › Storage: read the sizes again.
@@ -895,8 +899,8 @@ pub enum Intent {
     },
     /// Settings › Updates: copy the package manager's command.
     CopyUpdateCommand,
-    ScheduledWorktrees {
-        input: crate::scheduled_worktrees::ScheduledWorktreeInput,
+    AutomationWorktrees {
+        input: crate::automation_worktrees::AutomationWorktreeInput,
     },
     /// In a thread's Browser pane (plan 01a27bad). `chat_id` is the thread the pane is drawn
     /// for: input for another thread's pane is dropped, and `Show` moves the pane to its thread.
@@ -1287,9 +1291,9 @@ pub enum Intent {
     NeedsYouAlwaysAllowInRepository {
         request_id: String,
     },
-    /// Allow it on every run of the schedule that started its turn, with the scope the button
-    /// names (`NeedsYouPermissionView::schedule`, plan 01a2804e).
-    NeedsYouAllowOnSchedule {
+    /// Allow it on every run of the automation that started its turn, with the scope the button
+    /// names (`NeedsYouPermissionView::automation`, plan 01a2804e).
+    NeedsYouAllowOnAutomation {
         request_id: String,
     },
     /// Deny it.
@@ -2102,20 +2106,20 @@ pub enum Intent {
         reason: String,
     },
 
-    // ----- scheduled runs (plan 9be2c046) -----
-    /// Push a schedule's detail.
-    OpenSchedule {
-        schedule_id: String,
+    // ----- automation runs (plan 9be2c046) -----
+    /// Push an automation's detail.
+    OpenAutomation {
+        automation_id: String,
     },
-    /// Push one command run of a schedule (plan 735b50a9).
-    OpenScheduleRun {
-        schedule_id: String,
+    /// Push one command run of an automation (plan 735b50a9).
+    OpenAutomationRun {
+        automation_id: String,
         run_id: String,
     },
     /// Something on the open command run: Cancel, Resume, Start over, a step's output, or earlier
     /// output of its log.
     CommandRun {
-        input: schedule_detail::CommandRunInput,
+        input: automation_detail::CommandRunInput,
     },
     /// Answer a command run's question, from its own view or the Needs-you panel: `choice` is one
     /// of its options' labels, `note` what the user added.
@@ -2125,160 +2129,160 @@ pub enum Intent {
         choice: String,
         note: Option<String>,
     },
-    /// Push the schedule editor (a sheet): `schedule_id` edits that schedule, `None` creates one.
-    OpenScheduleEditor {
-        schedule_id: Option<String>,
+    /// Push the automation editor (a sheet): `automation_id` edits that automation, `None` creates one.
+    OpenAutomationEditor {
+        automation_id: Option<String>,
     },
-    /// Push the editor for a new schedule prefilled from an example (the first-run screen's
+    /// Push the editor for a new automation prefilled from an example (the first-run screen's
     /// "Start from an example"). Nothing is saved until the user saves.
-    OpenScheduleExample {
-        example: crate::schedule_editor::ScheduleExample,
+    OpenAutomationExample {
+        example: crate::automation_editor::AutomationExample,
     },
-    /// On the list or a detail: switch a schedule on or off.
-    SetScheduleEnabled {
-        schedule_id: String,
+    /// On the list or a detail: switch an automation on or off.
+    SetAutomationEnabled {
+        automation_id: String,
         enabled: bool,
     },
-    /// On a schedule's detail: approve a schedule an agent made. It is enabled and starts firing.
+    /// On an automation's detail: approve an automation an agent made. It is enabled and starts firing.
     /// There is no such action over MCP; the daemon refuses it for an agent's connection.
-    ApproveSchedule,
-    /// On a schedule's detail: fire it now (trigger `runNow`).
-    RunScheduleNow,
-    /// On a schedule's detail: make a disabled copy, named `<name> (copy)`, and open it.
-    DuplicateSchedule,
-    /// On a schedule's detail: ask to delete it (the view shows `confirming_delete`).
-    DeleteSchedule,
-    ConfirmDeleteSchedule,
-    CancelDeleteSchedule,
-    /// On a schedule's detail: load the next page of its runs.
-    LoadMoreScheduleRuns,
-    /// Something on a schedule's detail without an intent of its own: a tab (see
-    /// [`schedule_detail::ScheduleDetailInput`]).
-    ScheduleDetail {
-        input: schedule_detail::ScheduleDetailInput,
+    ApproveAutomation,
+    /// On an automation's detail: fire it now (trigger `runNow`).
+    RunAutomationNow,
+    /// On an automation's detail: make a disabled copy, named `<name> (copy)`, and open it.
+    DuplicateAutomation,
+    /// On an automation's detail: ask to delete it (the view shows `confirming_delete`).
+    DeleteAutomation,
+    ConfirmDeleteAutomation,
+    CancelDeleteAutomation,
+    /// On an automation's detail: load the next page of its runs.
+    LoadMoreAutomationRuns,
+    /// Something on an automation's detail without an intent of its own: a tab (see
+    /// [`automation_detail::AutomationDetailInput`]).
+    AutomationDetail {
+        input: automation_detail::AutomationDetailInput,
     },
-    /// The device's IANA time zone (`Europe/London`), for new schedules' default. The app reads
+    /// The device's IANA time zone (`Europe/London`), for new automations' default. The app reads
     /// `TZ` and `/etc/localtime` itself; a shell that knows better sends this at launch.
     SetDeviceTimezone {
         timezone: String,
     },
-    /// In the schedule editor: every field and choice, and the save.
-    SetScheduleName {
+    /// In the automation editor: every field and choice, and the save.
+    SetAutomationName {
         name: String,
     },
-    SetSchedulePrompt {
+    SetAutomationPrompt {
         prompt: String,
     },
-    SetScheduleDestination {
+    SetAutomationDestination {
         destination: Destination,
     },
-    SetScheduleWhenBusy {
+    SetAutomationWhenBusy {
         when_busy: WhenBusy,
     },
     /// `None`: no project, so every repository is offered.
-    SetScheduleProject {
+    SetAutomationProject {
         project_id: Option<String>,
     },
-    SetScheduleRepository {
+    SetAutomationRepository {
         repository_id: String,
     },
     /// Add a repository to the new worktree each run makes, or take it out again.
-    ToggleScheduleAdditionalRepository {
+    ToggleAutomationAdditionalRepository {
         repository_id: String,
     },
     /// An existing checkout, or `None` for a new worktree each run.
-    SetScheduleWorkspace {
+    SetAutomationWorkspace {
         checkout_id: Option<String>,
     },
     /// The branch a new worktree starts from; empty is `origin/<default branch>` (latest).
-    SetScheduleBaseBranch {
+    SetAutomationBaseBranch {
         branch: String,
     },
-    SetScheduleDriver {
+    SetAutomationDriver {
         driver: String,
     },
-    SetScheduleModel {
+    SetAutomationModel {
         model: String,
     },
-    SetScheduleEffort {
+    SetAutomationEffort {
         effort: String,
     },
-    SetScheduleAccess {
+    SetAutomationAccess {
         access: ChatAccess,
     },
-    SetScheduleKind {
-        kind: ScheduleKind,
+    SetAutomationTriggerKind {
+        kind: AutomationTriggerKind,
     },
     /// The editor's webhook fields and actions (plan 01a2a1b8): filters, caps, the sample
     /// preview, rotate (behind a confirm) and the reveal's Done.
-    ScheduleWebhook {
-        input: crate::schedule_editor::WebhookInput,
+    AutomationWebhook {
+        input: crate::automation_editor::WebhookInput,
     },
     /// The editor's action (send a prompt or run a command), the command's fields and "When
     /// already running" (plan 735b50a9).
-    ScheduleCommand {
-        input: crate::schedule_editor::ScheduleCommandInput,
+    AutomationCommand {
+        input: crate::automation_editor::AutomationCommandInput,
     },
     /// At a time: `HH:MM`.
-    SetScheduleTime {
+    SetAutomationTime {
         time: String,
     },
-    ToggleScheduleWeekday {
+    ToggleAutomationWeekday {
         weekday: Weekday,
     },
     /// Once: `YYYY-MM-DD` and `HH:MM`.
-    SetScheduleOnceDate {
+    SetAutomationOnceDate {
         date: String,
     },
-    SetScheduleOnceTime {
+    SetAutomationOnceTime {
         time: String,
     },
     /// Every: the number as typed, and the unit.
-    SetScheduleInterval {
+    SetAutomationInterval {
         every: String,
     },
-    SetScheduleIntervalUnit {
+    SetAutomationIntervalUnit {
         unit: IntervalUnit,
     },
     /// Advanced, Cron: the 5-field expression as typed.
-    SetScheduleCron {
+    SetAutomationCron {
         expression: String,
     },
-    SetScheduleTimezone {
+    SetAutomationTimezone {
         timezone: String,
     },
-    SetScheduleMisfire {
+    SetAutomationMisfire {
         policy: MisfirePolicy,
     },
     /// As typed: minutes, or for a command the unit picked beside it.
-    SetScheduleTimeout {
+    SetAutomationTimeout {
         minutes: String,
     },
     /// The editor's "notify when a run completes" switch (saved with the rest).
-    SetScheduleNotifyOnSuccess {
+    SetAutomationNotifyOnSuccess {
         enabled: bool,
     },
     /// The editor's "compact between runs" switch (saved with the rest).
-    SetScheduleCompactBetweenRuns {
+    SetAutomationCompactBetweenRuns {
         enabled: bool,
     },
     /// The editor's allowed commands, one per line, as typed (saved with the rest).
-    SetScheduleAllowedCommands {
+    SetAutomationAllowedCommands {
         text: String,
     },
     /// The editor's "worktrees kept" count, as typed (saved with the rest).
-    SetScheduleKeepWorktrees {
+    SetAutomationKeepWorktrees {
         text: String,
     },
     /// The editor's worktree age limit in days, as typed; empty is none (saved with the rest).
-    SetScheduleKeepDays {
+    SetAutomationKeepDays {
         text: String,
     },
     /// The editor's enabled switch (saved with the rest).
-    SetScheduleDraftEnabled {
+    SetAutomationDraftEnabled {
         enabled: bool,
     },
-    SaveSchedule,
+    SaveAutomation,
 }
 
 /// Everything that can happen to the app.
@@ -2424,36 +2428,36 @@ pub enum Event {
         plan_id: PlanId,
         outcome: Result<Option<ot_client::domain::ChatListItem>, ClientFailure>,
     },
-    Scheduled(scheduled::Event),
-    ScheduleDetail(schedule_detail::Event),
-    ScheduleEditor(schedule_editor::Event),
+    Automations(automations::Event),
+    AutomationDetail(automation_detail::Event),
+    AutomationEditor(automation_editor::Event),
     /// Something arrived for the command run `run_id`; dropped unless it is the open one.
     CommandRun {
-        run_id: ScheduleRunId,
-        update: schedule_detail::CommandRunUpdate,
+        run_id: AutomationRunId,
+        update: automation_detail::CommandRunUpdate,
     },
     /// `commandRuns.answer` answered.
     RunQuestionAnswered {
-        run_id: ScheduleRunId,
+        run_id: AutomationRunId,
         name: String,
         outcome: Result<(), ClientFailure>,
     },
-    /// `scheduling.get` answered for a detail or an editor.
-    ScheduleLoaded {
-        schedule_id: ScheduleId,
-        outcome: Result<Option<ScheduleListItem>, ClientFailure>,
+    /// `automation.get` answered for a detail or an editor.
+    AutomationLoaded {
+        automation_id: AutomationId,
+        outcome: Result<Option<AutomationListItem>, ClientFailure>,
     },
-    /// The drivers' capabilities and the registered checkouts, for the schedule screens.
-    ScheduleSetupLoaded {
+    /// The drivers' capabilities and the registered checkouts, for the automation screens.
+    AutomationSetupLoaded {
         capabilities: Vec<DriverCapabilities>,
         checkouts: Vec<Checkout>,
     },
-    ScheduleSetupFailed {
+    AutomationSetupFailed {
         failure: ClientFailure,
     },
-    ScheduleWritten {
-        schedule_id: ScheduleId,
-        outcome: Result<ScheduleWritten, ClientFailure>,
+    AutomationWritten {
+        automation_id: AutomationId,
+        outcome: Result<AutomationWritten, ClientFailure>,
     },
     /// A repository's project actions, or the checkouts a run goes to (plan 69db36ec).
     Actions(actions::Event),
@@ -2587,12 +2591,12 @@ pub struct AppConfig {
     /// Asks the system about its default browser (the driver sets it from
     /// `Options::default_browser`); `None` where it cannot be asked.
     pub default_browser: Option<fn() -> DefaultBrowserStatus>,
-    /// The app notifies about scheduled runs (the driver sets it): it follows the schedule list
+    /// The app notifies about automation runs (the driver sets it): it follows the automation list
     /// even when the list is not on screen.
     pub notifications_available: bool,
     /// Notifications only reach the log: the shell has no system delivery (the driver sets it).
     pub notifications_log_only: bool,
-    /// The device's IANA time zone, the default of a new schedule (`TZ`, else `/etc/localtime`,
+    /// The device's IANA time zone, the default of a new automation (`TZ`, else `/etc/localtime`,
     /// else UTC). `Intent::SetDeviceTimezone` replaces it.
     pub timezone: String,
     /// A dictation engine is configured, so the composer offers the microphone. The driver sets it
@@ -2655,7 +2659,7 @@ impl Default for AppConfig {
             default_browser: None,
             notifications_available: false,
             notifications_log_only: false,
-            timezone: schedule_editor::device_timezone(),
+            timezone: automation_editor::device_timezone(),
             dictation_available: false,
             snap_shots: None,
             snap_shot_test: crate::snap_shot::TestPicture::default(),
@@ -2763,14 +2767,14 @@ enum Route {
     Chats,
     /// One conversation (the chat on the app's conversation screen, or a new one) over the list.
     Chat,
-    Scheduled,
-    Schedule(ScheduleId),
-    /// One command run (`ScheduleDetailView::run`).
-    ScheduleRun {
-        schedule_id: ScheduleId,
-        run_id: ScheduleRunId,
+    Automations,
+    Automation(AutomationId),
+    /// One command run (`AutomationDetailView::run`).
+    AutomationRun {
+        automation_id: AutomationId,
+        run_id: AutomationRunId,
     },
-    ScheduleEditor,
+    AutomationEditor,
     /// A standalone Browser page (plan 01a27bad): a window tab's browser outside any thread, by
     /// its page id (minted by otd as a thread's is, see `browser.pages.create`).
     Browser(ChatId),
@@ -2798,10 +2802,10 @@ impl Route {
             Self::Loops | Self::LoopDetail(_) => Tab::Loops,
             Self::Settings(_) => Tab::Settings,
             Self::Chats | Self::Chat => Tab::Chats,
-            Self::Scheduled
-            | Self::Schedule(_)
-            | Self::ScheduleRun { .. }
-            | Self::ScheduleEditor => Tab::Scheduled,
+            Self::Automations
+            | Self::Automation(_)
+            | Self::AutomationRun { .. }
+            | Self::AutomationEditor => Tab::Automations,
             // The in-app browser sits with the threads: a page gone falls back to their list.
             Self::Browser(_) => Tab::Chats,
         }
@@ -2882,21 +2886,21 @@ pub enum ScreenView {
         view: ChatView,
         list: ChatListView,
     },
-    Scheduled {
-        view: ScheduledView,
+    Automations {
+        view: AutomationsView,
     },
-    /// One schedule; `list` is the schedules list for a wide layout to keep beside it, live like
+    /// One automation; `list` is the automations list for a wide layout to keep beside it, live like
     /// the sidebar beside a chat.
-    ScheduleDetail {
-        view: ScheduleDetailView,
-        list: ScheduledView,
+    AutomationDetail {
+        view: AutomationDetailView,
+        list: AutomationsView,
     },
-    /// The editor, opened over the list and (when it came from one) a schedule's detail, which a
+    /// The editor, opened over the list and (when it came from one) an automation's detail, which a
     /// wide layout keeps drawn beneath it.
-    ScheduleEditor {
-        view: ScheduleEditorView,
-        list: ScheduledView,
-        detail: Option<ScheduleDetailView>,
+    AutomationEditor {
+        view: AutomationEditorView,
+        list: AutomationsView,
+        detail: Option<AutomationDetailView>,
     },
     /// A standalone Browser page (plan 01a27bad): the Browser pane outside any thread. Draw it
     /// as a thread's pane, with `page_id` where a thread's id goes (`Intent::BrowserPane`'s
@@ -2912,7 +2916,7 @@ pub enum ScreenView {
 /// connection indicator from `connection`. Back and Forward in the Go menu (and ⌘← / ⌘→) follow
 /// `can_go_history_back` and `can_go_forward`.
 /// Copies into `into` the text that fields echo back as they are typed in (the composer's draft
-/// and caret, the list title filters, a schedule's name) from `from`, when both show the same
+/// and caret, the list title filters, an automation's name) from `from`, when both show the same
 /// screen. Returns whether any of it differed. The driver uses it to tell a push that only echoes
 /// typing, which the field already shows, from one that changes something else (plan f7745a8b).
 pub(crate) fn adopt_echo(from: &AppView, into: &mut AppView) -> bool {
@@ -2956,8 +2960,8 @@ pub(crate) fn adopt_echo(from: &AppView, into: &mut AppView) -> bool {
             list(la, lb) | selected
         }
         (
-            ScreenView::ScheduleEditor { view: a, .. },
-            ScreenView::ScheduleEditor { view: b, .. },
+            ScreenView::AutomationEditor { view: a, .. },
+            ScreenView::AutomationEditor { view: b, .. },
         ) => text(&a.name, &mut b.name),
         _ => false,
     }
@@ -3200,17 +3204,17 @@ pub struct App {
     /// The ⌘K palette, over whatever screen is on top.
     commander: CommanderScreen,
     theme_picker: bool,
-    /// Scheduled runs (plan 9be2c046): the list, a schedule's detail and the editor, and what they
+    /// Automation runs (plan 9be2c046): the list, an automation's detail and the editor, and what they
     /// share (the drivers' capabilities and the checkouts).
-    scheduled: ScheduledScreen,
-    schedule: Option<ScheduleDetailScreen>,
+    automations: AutomationsScreen,
+    automation: Option<AutomationDetailScreen>,
     /// The command run on screen (plan 735b50a9); dropped once no page of the tab shows it.
-    schedule_run: Option<schedule_detail::CommandRunScreen>,
-    schedule_editor: Option<ScheduleEditorScreen>,
-    schedule_setup: Option<ScheduleSetup>,
+    automation_run: Option<automation_detail::CommandRunScreen>,
+    automation_editor: Option<AutomationEditorScreen>,
+    automation_setup: Option<AutomationSetup>,
     /// The agents switched off, for a screen that opens later.
     agents_off: AgentsOff,
-    /// The device's time zone, the default of a new schedule.
+    /// The device's time zone, the default of a new automation.
     timezone: String,
     /// Counts the conversations opened, so a late answer for an earlier one is never applied.
     conversation_epoch: u64,
@@ -3450,20 +3454,20 @@ impl App {
                 config.commander_debounce,
                 config.commander_prefs.clone(),
             ),
-            scheduled: {
-                let mut scheduled = ScheduledScreen::new(config.clock.clone());
-                scheduled.set_notify(
+            automations: {
+                let mut automations = AutomationsScreen::new(config.clock.clone());
+                automations.set_notify(
                     config
                         .notifications_available
                         .then_some(config.notify_prefs),
                 );
-                scheduled.set_remote(config.pairing_unavailable.is_some());
-                scheduled
+                automations.set_remote(config.pairing_unavailable.is_some());
+                automations
             },
-            schedule: None,
-            schedule_run: None,
-            schedule_editor: None,
-            schedule_setup: None,
+            automation: None,
+            automation_run: None,
+            automation_editor: None,
+            automation_setup: None,
             agents_off: AgentsOff::default(),
             timezone: config.timezone.clone(),
             conversation_epoch: 0,
@@ -3644,14 +3648,14 @@ impl App {
         if let Some(editor) = &mut self.editor {
             editor.set_online(online);
         }
-        self.scheduled.set_online(online);
-        if let Some(run) = &mut self.schedule_run {
+        self.automations.set_online(online);
+        if let Some(run) = &mut self.automation_run {
             run.set_online(online);
         }
-        if let Some(schedule) = &mut self.schedule {
-            schedule.set_online(online);
+        if let Some(automation) = &mut self.automation {
+            automation.set_online(online);
         }
-        if let Some(editor) = &mut self.schedule_editor {
+        if let Some(editor) = &mut self.automation_editor {
             editor.set_online(online);
         }
         self.actions.set_online(online);
@@ -3922,7 +3926,7 @@ impl App {
             ) => {
                 let mut effects = self.settings.update(event);
                 effects.extend(self.composer.update(composer::Event::ReloadSetup));
-                effects.extend([Effect::LoadAgents, Effect::LoadScheduleSetup]);
+                effects.extend([Effect::LoadAgents, Effect::LoadAutomationSetup]);
                 // The open thread's drawer names its model too.
                 if let Some(conversation) = &mut self.conversation {
                     effects.extend(conversation.update(conversation::Event::Refresh));
@@ -4158,7 +4162,7 @@ impl App {
                     _ => Vec::new(),
                 };
                 if let (chat_list::Event::Changed { item, .. }, Some(run)) =
-                    (&event, &mut self.schedule_run)
+                    (&event, &mut self.automation_run)
                 {
                     run.chat_changed(item);
                 }
@@ -4295,42 +4299,42 @@ impl App {
                 self.catalog.update(event);
                 self.catalog_changed()
             }
-            Event::Scheduled(event) => self.scheduled.update(event),
-            Event::ScheduleDetail(event) => self
-                .schedule
+            Event::Automations(event) => self.automations.update(event),
+            Event::AutomationDetail(event) => self
+                .automation
                 .as_mut()
                 .map_or_else(Vec::new, |d| d.update(event)),
-            Event::ScheduleEditor(event) => self.schedule_editor_event(event),
+            Event::AutomationEditor(event) => self.automation_editor_event(event),
             Event::CommandRun { run_id, update } => self.command_run_updated(run_id, update),
             Event::RunQuestionAnswered {
                 run_id,
                 name,
                 outcome,
             } => self.run_question_answered(run_id, name, outcome),
-            Event::ScheduleLoaded {
-                schedule_id,
+            Event::AutomationLoaded {
+                automation_id,
                 outcome,
-            } => self.schedule_loaded(schedule_id, outcome),
-            Event::ScheduleSetupLoaded {
+            } => self.automation_loaded(automation_id, outcome),
+            Event::AutomationSetupLoaded {
                 capabilities,
                 checkouts,
             } => {
-                let setup = ScheduleSetup {
+                let setup = AutomationSetup {
                     capabilities,
                     checkouts,
                 };
-                let effects = match &mut self.schedule_editor {
+                let effects = match &mut self.automation_editor {
                     Some(editor) => editor.set_setup(&setup),
                     None => Vec::new(),
                 };
-                self.schedule_setup = Some(setup);
+                self.automation_setup = Some(setup);
                 effects
             }
-            Event::ScheduleSetupFailed { .. } => Vec::new(),
-            Event::ScheduleWritten {
-                schedule_id,
+            Event::AutomationSetupFailed { .. } => Vec::new(),
+            Event::AutomationWritten {
+                automation_id,
                 outcome,
-            } => self.schedule_written(schedule_id, outcome),
+            } => self.automation_written(automation_id, outcome),
             Event::Repository(event) => match self.repository.as_mut() {
                 Some(screen) => {
                     let known = self.catalog.repository(screen.repository_id());
@@ -4547,7 +4551,7 @@ impl App {
         effects.extend(self.chat_list.set_needs_you(
             self.live_threads.rows(),
             self.chat_list.resting(),
-            self.scheduled.questions(),
+            self.automations.questions(),
         ));
         effects.extend(self.drop_closed_run());
         self.add.set_root(self.settings.repositories_root());
@@ -4781,13 +4785,13 @@ impl App {
         effects
     }
 
-    /// A change to this device's notification setting: saved, handed to the schedule list, and,
+    /// A change to this device's notification setting: saved, handed to the automation list, and,
     /// when it just turned on, the list is followed from now on.
     fn change_notifications(&mut self, event: settings::Event) -> Vec<Effect> {
         let mut effects = self.settings.update(event);
-        self.scheduled.set_notify(self.settings.notify_prefs());
-        if self.scheduled.is_watching() && self.online() {
-            effects.extend(self.scheduled.watch());
+        self.automations.set_notify(self.settings.notify_prefs());
+        if self.automations.is_watching() && self.online() {
+            effects.extend(self.automations.watch());
         }
         effects
     }
@@ -4874,32 +4878,32 @@ impl App {
         }
         effects.extend(self.terminals.reconnect());
         // Followed while it is on screen, and whether or not it is, for notifications and for
-        // the Scheduled tab's count.
-        effects.extend(self.scheduled.follow());
-        if let Some(schedule) = self.schedule.as_mut().filter(|s| {
+        // the Automations tab's count.
+        effects.extend(self.automations.follow());
+        if let Some(automation) = self.automation.as_mut().filter(|s| {
             in_stack(
                 &self.tab.stack,
-                |route| matches!(route, Route::Schedule(id) if *id == s.schedule_id()),
+                |route| matches!(route, Route::Automation(id) if *id == s.automation_id()),
             )
         }) {
-            effects.extend(schedule.update(schedule_detail::Event::Refresh));
+            effects.extend(automation.update(automation_detail::Event::Refresh));
         }
-        if self.schedule_run_in_stack() {
-            effects.extend(self.refresh_schedule_run());
+        if self.automation_run_in_stack() {
+            effects.extend(self.refresh_automation_run());
         }
-        if self.tab.stack.last() == Some(&Route::ScheduleEditor)
-            && let Some(editor) = self.schedule_editor.as_mut()
+        if self.tab.stack.last() == Some(&Route::AutomationEditor)
+            && let Some(editor) = self.automation_editor.as_mut()
         {
-            if let Some(id) = editor.schedule_id().filter(|_| editor.needs_schedule()) {
-                effects.push(Effect::LoadSchedule { schedule_id: id });
+            if let Some(id) = editor.automation_id().filter(|_| editor.needs_automation()) {
+                effects.push(Effect::LoadAutomation { automation_id: id });
             }
             effects.extend(editor.refresh());
         }
         if matches!(
             self.tab.stack.last(),
-            Some(Route::Schedule(_) | Route::ScheduleEditor)
+            Some(Route::Automation(_) | Route::AutomationEditor)
         ) {
-            effects.push(Effect::LoadScheduleSetup);
+            effects.push(Effect::LoadAutomationSetup);
         }
         effects.extend(self.search.update(search::Event::Refresh));
         if in_stack(&self.tab.stack, |route| *route == Route::PullRequests) {
@@ -5360,7 +5364,7 @@ impl App {
         if let Some(detail) = &mut self.detail {
             detail.set_agents_off(&off);
         }
-        if let Some(editor) = &mut self.schedule_editor {
+        if let Some(editor) = &mut self.automation_editor {
             editor.set_agents_off(&off);
         }
         self.agents_off = off.clone();
@@ -5417,7 +5421,7 @@ impl App {
         {
             editor.project_loaded(&summary.project);
         }
-        if let Some(editor) = &mut self.schedule_editor {
+        if let Some(editor) = &mut self.automation_editor {
             editor.set_catalog(&self.catalog);
         }
         self.loops.set_catalog(&self.catalog);
@@ -5621,23 +5625,23 @@ impl App {
             | Change::TaskReviewChanged(_) => (None, None),
             // The catalog load above re-reads the name.
             Change::EnvironmentChanged => (None, None),
-            Change::ScheduleChanged(id)
-            | Change::ScheduleDeleted(id)
-            | Change::ScheduleRunChanged(id) => {
-                // The open schedule's detail follows its own changes and its runs'. (The list has
+            Change::AutomationChanged(id)
+            | Change::AutomationDeleted(id)
+            | Change::AutomationRunChanged(id) => {
+                // The open automation's detail follows its own changes and its runs'. (The list has
                 // its own stream.)
-                if let Some(screen) = self.schedule.as_mut().filter(|s| {
-                    s.schedule_id() == id
-                        && in_stack(&self.tab.stack, |r| *r == Route::Schedule(id))
+                if let Some(screen) = self.automation.as_mut().filter(|s| {
+                    s.automation_id() == id
+                        && in_stack(&self.tab.stack, |r| *r == Route::Automation(id))
                 }) {
-                    effects.extend(screen.update(schedule_detail::Event::Refresh));
+                    effects.extend(screen.update(automation_detail::Event::Refresh));
                 }
                 if self
-                    .schedule_run
+                    .automation_run
                     .as_ref()
-                    .is_some_and(|run| run.schedule_id() == id)
+                    .is_some_and(|run| run.automation_id() == id)
                 {
-                    effects.extend(self.refresh_schedule_run());
+                    effects.extend(self.refresh_automation_run());
                 }
                 (None, None)
             }
@@ -6114,10 +6118,10 @@ impl App {
         }
     }
 
-    /// How many enabled schedules run in a repository that follows the project; `None` until the
-    /// schedules have loaded.
-    fn enabled_schedules_of(&self, id: ProjectId) -> Option<u32> {
-        self.scheduled.enabled_where(|repository| {
+    /// How many enabled automations run in a repository that follows the project; `None` until the
+    /// automations have loaded.
+    fn enabled_automations_of(&self, id: ProjectId) -> Option<u32> {
+        self.automations.enabled_where(|repository| {
             self.catalog
                 .project_followed_by(repository)
                 .is_some_and(|p| p.id == id)
@@ -6412,11 +6416,11 @@ impl App {
                     self.project_intent(projects::Event::PinTapped(!pinned))
                 }
                 ProjectDetailInput::AskArchive => {
-                    let schedules = self
+                    let automations = self
                         .project
                         .as_ref()
-                        .and_then(|p| self.enabled_schedules_of(p.project_id()));
-                    self.project_intent(projects::Event::AskArchive { schedules })
+                        .and_then(|p| self.enabled_automations_of(p.project_id()));
+                    self.project_intent(projects::Event::AskArchive { automations })
                 }
                 ProjectDetailInput::CancelArchive => {
                     self.project_intent(projects::Event::CancelArchive)
@@ -6859,7 +6863,7 @@ impl App {
             Intent::RemoveExtraPath { folder } => self
                 .settings
                 .update(settings::Event::ExtraPathRemoveTapped { folder }),
-            Intent::SetWakeForSchedules { enabled } => self
+            Intent::SetWakeForAutomations { enabled } => self
                 .settings
                 .update(settings::Event::WakeTapped { enabled }),
             Intent::AskForScreenRecording => self
@@ -6953,8 +6957,8 @@ impl App {
             Intent::CopyUpdateCommand => self
                 .settings
                 .update(settings::Event::Updates(crate::updates::Event::CopyCommand)),
-            Intent::ScheduledWorktrees { input } => self.settings.update(
-                settings::Event::ScheduledWorktrees(scheduled_worktrees::Event::Input(input)),
+            Intent::AutomationWorktrees { input } => self.settings.update(
+                settings::Event::AutomationWorktrees(automation_worktrees::Event::Input(input)),
             ),
             Intent::TerminalSettings { input } => self.settings.update(settings::Event::Terminal(
                 crate::terminal_settings::Event::Input(input),
@@ -7296,11 +7300,11 @@ impl App {
                         choice: PermissionChoice::AlwaysAllowInRepository,
                     }))
             }
-            Intent::NeedsYouAllowOnSchedule { request_id } => {
+            Intent::NeedsYouAllowOnAutomation { request_id } => {
                 self.chat_list
                     .update(chat_list::Event::NeedsYou(needs_you::Event::Permission {
                         request_id,
-                        choice: PermissionChoice::AllowOnSchedule,
+                        choice: PermissionChoice::AllowOnAutomation,
                     }))
             }
             Intent::NeedsYouDeny { request_id } => {
@@ -8190,7 +8194,7 @@ impl App {
             | Intent::SetTerminalSearchQuery { .. }
             | Intent::SetTerminalSearchCaseSensitive { .. }
             | Intent::StepTerminalSearch { .. } => self.actions_intent(intent),
-            intent => self.schedule_intent(intent),
+            intent => self.automation_intent(intent),
         }
     }
 
@@ -9109,52 +9113,52 @@ impl App {
                 }
                 effects
             }
-            Some(Route::Scheduled) => {
+            Some(Route::Automations) => {
                 // The footer says when the Mac next wakes for a run.
-                let mut effects = self.scheduled.update(scheduled::Event::Opened);
+                let mut effects = self.automations.update(automations::Event::Opened);
                 if self.online() {
                     effects.push(Effect::LoadWake);
                 }
                 effects
             }
-            Some(Route::Schedule(id)) => {
+            Some(Route::Automation(id)) => {
                 // The list is drawn beside the detail on a wide layout, so it is followed too.
-                let mut effects = self.scheduled.update(scheduled::Event::Opened);
+                let mut effects = self.automations.update(automations::Event::Opened);
                 if self
-                    .schedule
+                    .automation
                     .as_ref()
-                    .map(ScheduleDetailScreen::schedule_id)
+                    .map(AutomationDetailScreen::automation_id)
                     != Some(id)
                 {
                     let mut screen =
-                        ScheduleDetailScreen::new(id, self.scheduled.item(id).cloned());
+                        AutomationDetailScreen::new(id, self.automations.item(id).cloned());
                     screen.set_online(self.online());
                     screen.set_remote(self.settings.is_remote());
-                    self.schedule = Some(screen);
+                    self.automation = Some(screen);
                 }
                 effects.extend(self.load_catalog());
                 if self.online() {
-                    effects.push(Effect::LoadScheduleSetup);
+                    effects.push(Effect::LoadAutomationSetup);
                 }
                 effects.extend(
-                    self.schedule
+                    self.automation
                         .as_mut()
-                        .map_or_else(Vec::new, |s| s.update(schedule_detail::Event::Opened)),
+                        .map_or_else(Vec::new, |s| s.update(automation_detail::Event::Opened)),
                 );
                 effects
             }
-            Some(Route::ScheduleRun {
-                schedule_id,
+            Some(Route::AutomationRun {
+                automation_id,
                 run_id,
-            }) => self.enter_schedule_run(schedule_id, run_id),
-            Some(Route::ScheduleEditor) => {
+            }) => self.enter_automation_run(automation_id, run_id),
+            Some(Route::AutomationEditor) => {
                 let mut effects = self.load_catalog();
                 if self.online() {
-                    effects.push(Effect::LoadScheduleSetup);
+                    effects.push(Effect::LoadAutomationSetup);
                 }
-                if let Some(editor) = self.schedule_editor.as_mut() {
-                    if let Some(id) = editor.schedule_id().filter(|_| editor.needs_schedule()) {
-                        effects.push(Effect::LoadSchedule { schedule_id: id });
+                if let Some(editor) = self.automation_editor.as_mut() {
+                    if let Some(id) = editor.automation_id().filter(|_| editor.needs_automation()) {
+                        effects.push(Effect::LoadAutomation { automation_id: id });
                     }
                     effects.extend(editor.refresh());
                 }
@@ -9765,7 +9769,7 @@ impl App {
     }
 
     /// The count the tab shows, from what the app already holds: the plans not finished or dropped
-    /// (the Plans list's "Active"), the chats and schedules the lists show by default
+    /// (the Plans list's "Active"), the chats and automations the lists show by default
     /// (not archived or deleted), the projects, and the repositories not archived (what the
     /// list shows until "show archived" is on). Zero and unknown draw nothing.
     fn tab_count(&self, tab: Tab) -> Option<u32> {
@@ -9773,7 +9777,7 @@ impl App {
         match tab {
             Tab::Plans => Some(self.plans.active_total()),
             Tab::Chats => self.chat_list.count(),
-            Tab::Scheduled => self.scheduled.count(),
+            Tab::Automations => self.automations.count(),
             Tab::Projects => count(self.catalog.projects().len()),
             Tab::Repositories => count(
                 self.catalog
@@ -9863,16 +9867,16 @@ impl App {
             }
             Some(Route::Settings(_)) => self.settings.update(settings::Event::Refresh),
             Some(Route::Chats) => self.chat_list.update(chat_list::Event::Refresh),
-            Some(Route::Scheduled) => self.scheduled.update(scheduled::Event::Refresh),
-            Some(Route::Schedule(_)) => self
-                .schedule
+            Some(Route::Automations) => self.automations.update(automations::Event::Refresh),
+            Some(Route::Automation(_)) => self
+                .automation
                 .as_mut()
-                .map_or_else(Vec::new, |s| s.update(schedule_detail::Event::Refresh)),
-            Some(Route::ScheduleRun { .. }) => self.refresh_schedule_run(),
-            Some(Route::ScheduleEditor) => {
+                .map_or_else(Vec::new, |s| s.update(automation_detail::Event::Refresh)),
+            Some(Route::AutomationRun { .. }) => self.refresh_automation_run(),
+            Some(Route::AutomationEditor) => {
                 let mut effects = self.load_catalog();
                 if self.online() {
-                    effects.push(Effect::LoadScheduleSetup);
+                    effects.push(Effect::LoadAutomationSetup);
                 }
                 effects
             }
@@ -10107,11 +10111,11 @@ impl App {
                 .as_ref()
                 .filter(|d| d.plan_id() == *plan_id)
                 .map(|d| task::toolbar(d, *task_id)),
-            Some(Route::Schedule(id)) => Some(self.schedule_detail_view(*id).toolbar),
-            Some(Route::ScheduleRun {
-                schedule_id,
+            Some(Route::Automation(id)) => Some(self.automation_detail_view(*id).toolbar),
+            Some(Route::AutomationRun {
+                automation_id,
                 run_id,
-            }) => Some(self.schedule_run_view(*schedule_id, *run_id).toolbar),
+            }) => Some(self.automation_run_view(*automation_id, *run_id).toolbar),
             _ => None,
         }
     }
@@ -10351,37 +10355,37 @@ impl App {
                 },
                 "Threads".to_owned(),
             ),
-            Route::Scheduled => (
-                ScreenView::Scheduled {
-                    view: self.scheduled_view(),
+            Route::Automations => (
+                ScreenView::Automations {
+                    view: self.automations_view(),
                 },
-                "Scheduled".to_owned(),
+                "Automations".to_owned(),
             ),
-            Route::Schedule(id) => {
-                let view = self.schedule_detail_view(*id);
+            Route::Automation(id) => {
+                let view = self.automation_detail_view(*id);
                 let title = view.name.clone();
-                let list = self.scheduled_view();
-                (ScreenView::ScheduleDetail { view, list }, title)
+                let list = self.automations_view();
+                (ScreenView::AutomationDetail { view, list }, title)
             }
-            Route::ScheduleRun {
-                schedule_id,
+            Route::AutomationRun {
+                automation_id,
                 run_id,
             } => {
-                let view = self.schedule_run_view(*schedule_id, *run_id);
+                let view = self.automation_run_view(*automation_id, *run_id);
                 let title = view.name.clone();
-                let list = self.scheduled_view();
-                (ScreenView::ScheduleDetail { view, list }, title)
+                let list = self.automations_view();
+                (ScreenView::AutomationDetail { view, list }, title)
             }
-            Route::ScheduleEditor => {
-                let (view, title) = match &self.schedule_editor {
+            Route::AutomationEditor => {
+                let (view, title) = match &self.automation_editor {
                     Some(editor) => (editor.view(), editor.title()),
                     None => (
-                        ScheduleEditorScreen::create(
+                        AutomationEditorScreen::create(
                             self.config.clock.clone(),
                             self.timezone.clone(),
                         )
                         .view(),
-                        "New schedule".to_owned(),
+                        "New automation".to_owned(),
                     ),
                 };
                 let below = self
@@ -10391,11 +10395,11 @@ impl App {
                     .checked_sub(2)
                     .and_then(|i| self.tab.stack.get(i));
                 let detail = match below {
-                    Some(Route::Schedule(id)) => Some(self.schedule_detail_view(*id)),
+                    Some(Route::Automation(id)) => Some(self.automation_detail_view(*id)),
                     _ => None,
                 };
-                let list = self.scheduled_view();
-                (ScreenView::ScheduleEditor { view, list, detail }, title)
+                let list = self.automations_view();
+                (ScreenView::AutomationEditor { view, list, detail }, title)
             }
             Route::Chat => {
                 let view = self.conversation_view().unwrap_or_else(|| {
@@ -10608,7 +10612,7 @@ mod tests {
     fn bottom_bar_and_overflow_split_the_tab_order() {
         assert_eq!(
             Tab::bar(),
-            [Tab::Chats, Tab::Plans, Tab::Loops, Tab::Scheduled]
+            [Tab::Chats, Tab::Plans, Tab::Loops, Tab::Automations]
         );
         assert_eq!(Tab::bar().len(), Tab::BOTTOM_BAR_SLOTS);
         let joined: Vec<Tab> = Tab::bar().iter().chain(Tab::overflow()).copied().collect();
@@ -10647,9 +10651,9 @@ mod tests {
             ScreenView::Settings { .. } => "settings",
             ScreenView::ChatList { .. } => "chats",
             ScreenView::Chat { .. } => "chat",
-            ScreenView::Scheduled { .. } => "scheduled",
-            ScreenView::ScheduleDetail { .. } => "schedule",
-            ScreenView::ScheduleEditor { .. } => "schedule-editor",
+            ScreenView::Automations { .. } => "automations",
+            ScreenView::AutomationDetail { .. } => "automation",
+            ScreenView::AutomationEditor { .. } => "automation-editor",
             ScreenView::Browser { .. } => "browser",
         }
     }
@@ -11445,7 +11449,7 @@ mod tests {
                 Tab::Chats,
                 Tab::Plans,
                 Tab::Loops,
-                Tab::Scheduled,
+                Tab::Automations,
                 Tab::Projects,
                 Tab::Repositories,
                 Tab::Skills,
@@ -11696,7 +11700,7 @@ mod tests {
         }
     }
 
-    /// A connected app whose lists are followed, and the generations of the chat and schedule
+    /// A connected app whose lists are followed, and the generations of the chat and automation
     /// loads that started.
     fn followed_app() -> (App, u64, u64) {
         let mut app = app();
@@ -11708,14 +11712,14 @@ mod tests {
                 _ => None,
             })
             .expect("the chat list is followed");
-        let schedules = effects
+        let automations = effects
             .iter()
             .find_map(|e| match e {
-                Effect::LoadSchedules { generation } => Some(*generation),
+                Effect::LoadAutomations { generation } => Some(*generation),
                 _ => None,
             })
-            .expect("the schedule list is followed");
-        (app, chats, schedules)
+            .expect("the automation list is followed");
+        (app, chats, automations)
     }
 
     #[test]
@@ -12098,7 +12102,7 @@ mod tests {
 
     #[test]
     fn tab_counts_match_each_list_and_follow_creates_and_deletes() {
-        let (mut app, chats, schedules) = followed_app();
+        let (mut app, chats, automations) = followed_app();
         let snapshot = |status, created| plans::PlanSnapshot {
             plan: plan("p", status, created),
             tasks: Vec::new(),
@@ -12187,26 +12191,26 @@ mod tests {
         answer(&mut app, &effects, 2);
         assert_eq!(count_of(&app, Tab::Chats), Some(2));
 
-        // Scheduled: a deleted schedule leaves the count.
+        // Automations: a deleted automation leaves the count.
         let (one, two) = (
-            scheduled::tests::item("one", 1, true),
-            scheduled::tests::item("two", 2, false),
+            automations::tests::item("one", 1, true),
+            automations::tests::item("two", 2, false),
         );
-        app.update(Event::Scheduled(scheduled::Event::Loaded {
-            generation: schedules,
+        app.update(Event::Automations(automations::Event::Loaded {
+            generation: automations,
             items: vec![one.clone(), two],
         }));
-        assert_eq!(count_of(&app, Tab::Scheduled), Some(2));
+        assert_eq!(count_of(&app, Tab::Automations), Some(2));
         let mut gone = one;
-        gone.schedule.deleted_at = Some(ot_client::domain::UnixMillis(9));
-        app.update(Event::Scheduled(scheduled::Event::Changed {
-            generation: schedules,
-            change: ot_client::ScheduleListChanged {
+        gone.automation.deleted_at = Some(ot_client::domain::UnixMillis(9));
+        app.update(Event::Automations(automations::Event::Changed {
+            generation: automations,
+            change: ot_client::AutomationListChanged {
                 event_id: 1,
                 item: gone,
             },
         }));
-        assert_eq!(count_of(&app, Tab::Scheduled), Some(1));
+        assert_eq!(count_of(&app, Tab::Automations), Some(1));
 
         // No other tab has one.
         for tab in [Tab::Search, Tab::Usage, Tab::Settings] {
@@ -12216,36 +12220,36 @@ mod tests {
 
     #[test]
     fn a_toggle_refused_for_a_past_time_is_an_error_toast_with_copy_and_retry() {
-        let (mut app, _, schedules) = followed_app();
-        let once = scheduled::tests::item("once", 1, false);
-        let id = once.schedule.id;
-        app.update(Event::Scheduled(scheduled::Event::Loaded {
-            generation: schedules,
+        let (mut app, _, automations) = followed_app();
+        let once = automations::tests::item("once", 1, false);
+        let id = once.automation.id;
+        app.update(Event::Automations(automations::Event::Loaded {
+            generation: automations,
             items: vec![once],
         }));
         intent(
             &mut app,
             Intent::OpenTab {
-                tab: Tab::Scheduled,
+                tab: Tab::Automations,
             },
         );
-        let switch_on = Intent::SetScheduleEnabled {
-            schedule_id: id.to_string(),
+        let switch_on = Intent::SetAutomationEnabled {
+            automation_id: id.to_string(),
             enabled: true,
         };
         let sent = intent(&mut app, switch_on.clone());
         assert!(
-            matches!(sent.as_slice(), [Effect::WriteSchedule { .. }]),
+            matches!(sent.as_slice(), [Effect::WriteAutomation { .. }]),
             "{sent:?}"
         );
 
-        // The daemon refuses with the schedule crate's own message (`ScheduleError::OnceInPast`).
-        app.update(Event::Scheduled(scheduled::Event::WriteFailed {
-            schedule_id: id,
+        // The daemon refuses with the automation crate's own message (`AutomationError::OnceInPast`).
+        app.update(Event::Automations(automations::Event::WriteFailed {
+            automation_id: id,
             failure: ClientFailure::new(FailureKind::Other, "that time has already passed"),
         }));
         let view = app.view();
-        let ScreenView::Scheduled { view: list } = &view.screen else {
+        let ScreenView::Automations { view: list } = &view.screen else {
             panic!("the list stays: {:?}", view.screen);
         };
         assert_eq!(
@@ -12256,7 +12260,7 @@ mod tests {
             panic!("one toast: {:?}", view.toasts);
         };
         assert_eq!(toast.tone, crate::ToastTone::Error);
-        assert_eq!(toast.title, "Could not update the schedule");
+        assert_eq!(toast.title, "Could not update the automation");
         assert_eq!(
             toast.copy_text.as_deref(),
             Some("that time has already passed")
@@ -12294,7 +12298,10 @@ mod tests {
                 action_id: retry.id,
             },
         );
-        assert!(matches!(effects.as_slice(), [Effect::WriteSchedule { .. }]));
+        assert!(matches!(
+            effects.as_slice(),
+            [Effect::WriteAutomation { .. }]
+        ));
     }
 
     #[test]
@@ -12576,17 +12583,17 @@ mod tests {
             generation: 1,
             delay: Duration::ZERO,
         }));
-        // The Threads and Scheduled lists are followed unseen too, for their tabs' counts.
+        // The Threads and Automations lists are followed unseen too, for their tabs' counts.
         assert!(
             effects
                 .iter()
                 .any(|e| matches!(e, Effect::LoadChats { .. }))
         );
-        assert!(effects.contains(&Effect::LoadSchedules { generation: 1 }));
+        assert!(effects.contains(&Effect::LoadAutomations { generation: 1 }));
     }
 
     #[test]
-    fn with_notifications_on_the_schedule_list_is_followed_from_the_first_connection() {
+    fn with_notifications_on_the_automation_list_is_followed_from_the_first_connection() {
         let config = AppConfig {
             notifications_available: true,
             ..AppConfig::default()
@@ -12595,13 +12602,13 @@ mod tests {
         app.update(Event::Connection(ConnectionEvent::Connected));
         let effects = app.update(Event::StatusSubscribed);
         assert!(
-            effects.contains(&Effect::LoadSchedules { generation: 1 }),
+            effects.contains(&Effect::LoadAutomations { generation: 1 }),
             "{effects:?}"
         );
         assert!(
             effects
                 .iter()
-                .any(|e| matches!(e, Effect::SubscribeScheduleList { .. }))
+                .any(|e| matches!(e, Effect::SubscribeAutomationList { .. }))
         );
 
         // Off, the list is still followed after the next reconnect: the tab's count needs it.
@@ -12615,21 +12622,24 @@ mod tests {
         assert!(
             again
                 .iter()
-                .any(|e| matches!(e, Effect::LoadSchedules { .. })),
+                .any(|e| matches!(e, Effect::LoadAutomations { .. })),
             "{again:?}"
         );
 
         // Turning it on again starts following at once.
         let on = intent(&mut app, Intent::SetNotificationsEnabled { enabled: true });
         assert!(on.contains(&Effect::PrepareNotifications));
-        assert!(on.iter().any(|e| matches!(e, Effect::LoadSchedules { .. })));
+        assert!(
+            on.iter()
+                .any(|e| matches!(e, Effect::LoadAutomations { .. }))
+        );
     }
 
     #[test]
-    fn a_scheduled_run_settling_while_watching_is_a_toast_and_one_replayed_at_connect_is_not() {
-        use crate::scheduled::tests::{NOW, item, run};
-        use ot_client::ScheduleListChanged;
-        use ot_client::domain::ScheduleRunStatus;
+    fn an_automationd_run_settling_while_watching_is_a_toast_and_one_replayed_at_connect_is_not() {
+        use crate::automations::tests::{NOW, item, run};
+        use ot_client::AutomationListChanged;
+        use ot_client::domain::AutomationRunStatus;
 
         let config = AppConfig {
             notifications_available: true,
@@ -12642,20 +12652,20 @@ mod tests {
         let chat = ChatId::new_v7();
         let settled = |status| {
             let mut row = row.clone();
-            let mut last = run(row.schedule.id, status, Some("exit code 2"));
+            let mut last = run(row.automation.id, status, Some("exit code 2"));
             last.chat_id = Some(chat);
             row.last_run = Some(last);
             row
         };
         // What had settled when the list loaded is not news.
-        let old = settled(ScheduleRunStatus::Failed);
-        app.update(Event::Scheduled(scheduled::Event::Loaded {
+        let old = settled(AutomationRunStatus::Failed);
+        app.update(Event::Automations(automations::Event::Loaded {
             generation: 1,
             items: vec![old.clone()],
         }));
-        app.update(Event::Scheduled(scheduled::Event::Changed {
+        app.update(Event::Automations(automations::Event::Changed {
             generation: 1,
-            change: ScheduleListChanged {
+            change: AutomationListChanged {
                 event_id: 1,
                 item: old,
             },
@@ -12663,10 +12673,10 @@ mod tests {
         assert!(app.view().toasts.is_empty());
 
         // A new run settling while watching is.
-        let fresh = settled(ScheduleRunStatus::Failed);
-        app.update(Event::Scheduled(scheduled::Event::Changed {
+        let fresh = settled(AutomationRunStatus::Failed);
+        app.update(Event::Automations(automations::Event::Changed {
             generation: 1,
-            change: ScheduleListChanged {
+            change: AutomationListChanged {
                 event_id: 2,
                 item: fresh,
             },
@@ -16421,31 +16431,33 @@ mod tests {
     }
 
     #[test]
-    fn a_run_now_retry_after_switching_schedules_does_nothing() {
+    fn a_run_now_retry_after_switching_automations_does_nothing() {
         let mut app = app();
-        let one = scheduled::tests::item("one", 1, true);
-        let two = scheduled::tests::item("two", 2, true);
-        let open = |app: &mut App, item: &ScheduleListItem| {
-            let id = item.schedule.id;
+        let one = automations::tests::item("one", 1, true);
+        let two = automations::tests::item("two", 2, true);
+        let open = |app: &mut App, item: &AutomationListItem| {
+            let id = item.automation.id;
             intent(
                 app,
-                Intent::OpenSchedule {
-                    schedule_id: id.to_string(),
+                Intent::OpenAutomation {
+                    automation_id: id.to_string(),
                 },
             );
-            app.update(Event::ScheduleLoaded {
-                schedule_id: id,
+            app.update(Event::AutomationLoaded {
+                automation_id: id,
                 outcome: Ok(Some(item.clone())),
             });
         };
         open(&mut app, &one);
         assert!(matches!(
-            intent(&mut app, Intent::RunScheduleNow).as_slice(),
-            [Effect::WriteSchedule { .. }]
+            intent(&mut app, Intent::RunAutomationNow).as_slice(),
+            [Effect::WriteAutomation { .. }]
         ));
-        app.update(Event::ScheduleDetail(schedule_detail::Event::WriteFailed {
-            failure: ClientFailure::new(FailureKind::Other, "no"),
-        }));
+        app.update(Event::AutomationDetail(
+            automation_detail::Event::WriteFailed {
+                failure: ClientFailure::new(FailureKind::Other, "no"),
+            },
+        ));
         let (toast_id, _) = retry_toast(&app);
 
         intent(&mut app, Intent::Back);
@@ -16455,45 +16467,47 @@ mod tests {
     }
 
     #[test]
-    fn a_schedule_worktrees_open_in_terminal_opens_a_shell_in_its_folder() {
+    fn an_automation_worktrees_open_in_terminal_opens_a_shell_in_its_folder() {
         let mut app = app();
-        let one = scheduled::tests::item("one", 1, true);
-        let id = one.schedule.id;
+        let one = automations::tests::item("one", 1, true);
+        let id = one.automation.id;
         intent(
             &mut app,
-            Intent::OpenSchedule {
-                schedule_id: id.to_string(),
+            Intent::OpenAutomation {
+                automation_id: id.to_string(),
             },
         );
         let checkout_id = ot_client::domain::CheckoutId::new_v7();
-        app.update(Event::ScheduleDetail(schedule_detail::Event::Worktrees {
-            schedule_id: id,
-            event: crate::scheduled_worktrees::Event::Loaded {
-                token: 1,
-                rows: vec![ot_client::ScheduledWorktree {
-                    checkout_id,
-                    path: "/w/one-1".to_owned(),
-                    branch: Some("schedule/one/1".to_owned()),
-                    repository_id: ot_client::domain::RepositoryId::new_v7(),
-                    repository_name: "apex".to_owned(),
-                    schedule_id: id,
-                    schedule_name: Some("one".to_owned()),
-                    run_id: ot_client::domain::ScheduleRunId::new_v7(),
-                    run_status: ot_client::domain::ScheduleRunStatus::Completed,
-                    run_at: ot_client::domain::UnixMillis(1),
-                    chat_id: None,
-                    state: ot_client::ScheduledWorktreeState::Clean,
-                    dirty: false,
-                    unpushed: false,
-                    in_use: false,
-                    thread_checkout_ids: Vec::new(),
-                }],
+        app.update(Event::AutomationDetail(
+            automation_detail::Event::Worktrees {
+                automation_id: id,
+                event: crate::automation_worktrees::Event::Loaded {
+                    token: 1,
+                    rows: vec![ot_client::AutomationWorktree {
+                        checkout_id,
+                        path: "/w/one-1".to_owned(),
+                        branch: Some("automation/one/1".to_owned()),
+                        repository_id: ot_client::domain::RepositoryId::new_v7(),
+                        repository_name: "apex".to_owned(),
+                        automation_id: id,
+                        automation_name: Some("one".to_owned()),
+                        run_id: ot_client::domain::AutomationRunId::new_v7(),
+                        run_status: ot_client::domain::AutomationRunStatus::Completed,
+                        run_at: ot_client::domain::UnixMillis(1),
+                        chat_id: None,
+                        state: ot_client::AutomationWorktreeState::Clean,
+                        dirty: false,
+                        unpushed: false,
+                        in_use: false,
+                        thread_checkout_ids: Vec::new(),
+                    }],
+                },
             },
-        }));
+        ));
         let effects = intent(
             &mut app,
-            Intent::ScheduleDetail {
-                input: schedule_detail::ScheduleDetailInput::OpenWorktreeTerminal {
+            Intent::AutomationDetail {
+                input: automation_detail::AutomationDetailInput::OpenWorktreeTerminal {
                     checkout_id: checkout_id.to_string(),
                 },
             },

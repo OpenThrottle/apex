@@ -23,7 +23,7 @@ pub enum AgentTier {
     /// Read, plus create and update plans, tasks and notes, record runs, and start or message
     /// chats.
     Launch,
-    /// Everything an agent may do: launch, plus schedules and deletes.
+    /// Everything an agent may do: launch, plus automations and deletes.
     Full,
 }
 

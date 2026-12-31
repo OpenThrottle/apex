@@ -771,7 +771,7 @@ const fn tier_description(tier: AgentTier) -> &'static str {
         AgentTier::Launch => {
             "Also create and update plans, tasks and notes, and start or message chats."
         }
-        AgentTier::Full => "Also delete, and create or run schedules.",
+        AgentTier::Full => "Also delete, and create or run automations.",
     }
 }
 

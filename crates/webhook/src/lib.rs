@@ -6,7 +6,7 @@
 //! - [`render`]: a template's `{{payload.*}}` and `{{headers.*}}` become values that are stringified,
 //!   redacted, truncated, defanged and wrapped in a per-delivery nonce tag, behind a fixed preamble.
 //!
-//! The access cap lives with the other unattended-run rules in `ot-schedule`
+//! The access cap lives with the other unattended-run rules in `ot-automation`
 //! (`effective_access`), where the store's fire applies it.
 
 pub mod intake;

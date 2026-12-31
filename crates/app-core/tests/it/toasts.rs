@@ -317,12 +317,12 @@ fn an_error_toast_keeps_its_own_button_beside_copy() {
     let mut h = Harness::new();
     let retry = Intent::Refresh;
     h.send(Intent::OpenTab {
-        tab: ot_app_core::Tab::Scheduled,
+        tab: ot_app_core::Tab::Automations,
     });
     h.raise(Toast::error("Failed", "boom").with_retry(
         "Retry",
         retry.clone(),
-        RetryTarget::ScheduledList,
+        RetryTarget::AutomationsList,
     ));
     let view = h.view();
     let labels: Vec<_> = view.toasts[0]
@@ -342,11 +342,11 @@ fn an_error_toast_keeps_its_own_button_beside_copy() {
 #[test]
 fn a_retry_for_another_screen_is_refused_and_leaves_the_toast_up() {
     let mut h = Harness::new();
-    // The Plans list is on top, not the Scheduled list the toast belongs to.
+    // The Plans list is on top, not the Automations list the toast belongs to.
     h.raise(Toast::error("Failed", "boom").with_retry(
         "Retry",
         Intent::Refresh,
-        RetryTarget::ScheduledList,
+        RetryTarget::AutomationsList,
     ));
     let id = h.view().toasts[0].id;
     let effects = h.send(Intent::ToastAction {
@@ -361,7 +361,7 @@ fn a_retry_for_another_screen_is_refused_and_leaves_the_toast_up() {
     );
     let titles: Vec<_> = h.view().toasts.iter().map(|t| t.title.clone()).collect();
     assert!(titles.contains(&"Failed".to_owned()), "{titles:?}");
-    assert!(titles.contains(&"Open the Scheduled list to retry".to_owned()));
+    assert!(titles.contains(&"Open the Automations list to retry".to_owned()));
 }
 
 #[test]
@@ -563,7 +563,7 @@ fn chat_item(id: ChatId, pr_url: Option<&str>) -> ChatListItem {
             access: ChatAccess::Supervised,
             targets: Vec::new(),
             resume_session_id: None,
-            schedule_id: None,
+            automation_id: None,
             deleted_at: None,
             archived_at: None,
             settled_at: None,

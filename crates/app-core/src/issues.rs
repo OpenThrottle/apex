@@ -56,6 +56,7 @@ use ot_client::{CheckoutProblem, Conflict, IssueList};
 use ot_markdown::Document;
 
 use crate::Intent;
+use crate::automations::relative_time;
 use crate::catalog::Catalog;
 use crate::chat_ref::CopyActionView;
 use crate::client::{ClientFailure, FailureKind};
@@ -65,7 +66,6 @@ use crate::issues_prefs::IssuesPrefs;
 use crate::properties::PropertyRowView;
 use crate::rail::RailView;
 use crate::route_toolbar::{RouteToolbarView, UnderlineTabView};
-use crate::scheduled::relative_time;
 use crate::stepper::{StepDirection, StepperView};
 use crate::toasts::{RetryTarget, Toast};
 use crate::worktree_settings::{WorktreeScopeGroupView, scope_picker};

@@ -26,7 +26,7 @@
 //!
 //! ## Allowed commands
 //!
-//! A schedule's allowed commands are not passed (`allowed_commands: false`, plan 01a2804e): a
+//! An automation's allowed commands are not passed (`allowed_commands: false`, plan 01a2804e): a
 //! headless run treats `--allow` as nothing more than an auto-approval, never as a limit. Measured
 //! on 1.0.92 with `--tools read_file,list_dir,grep,run_terminal_cmd --allow 'Bash(echo hello *)'`,
 //! `touch pwned` ran unasked under `--permission-mode` `dontAsk`, `default` and `plan` alike, and

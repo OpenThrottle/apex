@@ -311,7 +311,7 @@ async fn an_unknown_repository_is_not_found() -> anyhow::Result<()> {
 }
 
 #[tokio::test]
-async fn the_scheduled_pass_removes_what_policies_pick() -> anyhow::Result<()> {
+async fn the_automation_pass_removes_what_policies_pick() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let otd = Daemon::start_with(
         dir.path(),
@@ -349,7 +349,7 @@ async fn the_scheduled_pass_removes_what_policies_pick() -> anyhow::Result<()> {
         }
         anyhow::ensure!(
             tokio::time::Instant::now() < deadline,
-            "the scheduled pass never removed and deregistered the worktree"
+            "the automation pass never removed and deregistered the worktree"
         );
         tokio::time::sleep(Duration::from_millis(100)).await;
     }

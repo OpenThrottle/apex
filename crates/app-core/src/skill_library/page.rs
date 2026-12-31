@@ -20,6 +20,7 @@ use super::{
 };
 use crate::Tab;
 use crate::app::Intent;
+use crate::automations::relative_time;
 use crate::catalog::Catalog;
 use crate::chat_changes::{DiffHunkView, hunk_views};
 use crate::common::{OFFLINE_REASON, Tone, count_of};
@@ -29,7 +30,6 @@ use crate::repository_skills::SkillReaderView;
 use crate::route_toolbar::{
     BreadcrumbView, CrumbView, PrimaryActionView, RouteToolbarView, ToolbarActionView,
 };
-use crate::scheduled::relative_time;
 use crate::stepper::StepperView;
 
 /// One of the page's tabs.

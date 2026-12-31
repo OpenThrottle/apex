@@ -1,4 +1,4 @@
-//! A scheduled chat turn in a new worktree, and the cleanup of a schedule's old ones, on
+//! An automation chat turn in a new worktree, and the cleanup of an automation's old ones, on
 //! temporary git repositories (plan 9be2c046, D5).
 
 use std::ops::Not;
@@ -10,17 +10,17 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, ensure};
 use ot_agents::claude::ClaudeDecoder;
 use ot_agents::{AgentDriver, CommandSpec, Decoder, DriverCapabilities, Drivers, RunRequest};
-use ot_chat::scheduled_worktrees::{self, KeepPolicy, cleanup_schedule};
+use ot_chat::automation_worktrees::{self, KeepPolicy, cleanup_automation};
 use ot_chat::worktrees::{create_command_worktrees, create_turn_worktrees};
 use ot_chat::{ChatConfig, ChatRunner};
 use ot_git::Git;
 use ot_jobs::{Jobs, Worker, WorkerConfig};
 use ot_store::domain::{
-    BranchNaming, ChatAccess, ChatTurn, CheckoutId, CheckoutKind, Destination, MisfirePolicy,
-    NewCheckout, NewRepository, NewSchedule, Patch, RepositoryId, Schedule, ScheduleAction,
-    ScheduleDraft, ScheduleRunStatus, ScheduleRunTrigger, ScheduleSpec, SettingsScope, TurnStatus,
-    UnixMillis, Weekday, Workspace, WorktreeRepository, WorktreeRequest, WorktreeSettings,
-    WorktreeSettingsPatch,
+    Automation, AutomationAction, AutomationDraft, AutomationRunStatus, AutomationRunTrigger,
+    AutomationSpec, BranchNaming, ChatAccess, ChatTurn, CheckoutId, CheckoutKind, Destination,
+    MisfirePolicy, NewAutomation, NewCheckout, NewRepository, Patch, RepositoryId, SettingsScope,
+    TurnStatus, UnixMillis, Weekday, Workspace, WorktreeRepository, WorktreeRequest,
+    WorktreeSettings, WorktreeSettingsPatch,
 };
 use ot_store::{CommandEnd, Store};
 use ot_textgen::{FakeGenerator, TextGen, TextKind};
@@ -122,13 +122,13 @@ impl World {
         })
     }
 
-    async fn schedule(&self, base_branch: Option<&str>) -> anyhow::Result<Schedule> {
+    async fn automation(&self, base_branch: Option<&str>) -> anyhow::Result<Automation> {
         Ok(self
             .store
-            .create_schedule(
-                NewSchedule {
+            .create_automation(
+                NewAutomation {
                     id: None,
-                    draft: ScheduleDraft {
+                    draft: AutomationDraft {
                         name: "Nightly triage".to_owned(),
                         prompt: "look".to_owned(),
                         driver: "claude".to_owned(),
@@ -143,7 +143,7 @@ impl World {
                             base_branch: base_branch.map(str::to_owned),
                             additional_repositories: Vec::new(),
                         },
-                        spec: ScheduleSpec::AtTime {
+                        spec: AutomationSpec::AtTime {
                             time: "09:00".to_owned(),
                             weekdays: Weekday::WEEKDAYS.to_vec(),
                         },
@@ -168,16 +168,16 @@ impl World {
             .await?)
     }
 
-    /// Fire the schedule `minutes` after `NOW`: the turn and the worktree request it carries.
+    /// Fire the automation `minutes` after `NOW`: the turn and the worktree request it carries.
     async fn fire(
         &self,
-        schedule: &Schedule,
+        automation: &Automation,
         minutes: i64,
     ) -> anyhow::Result<(ChatTurn, WorktreeRequest)> {
         let at = UnixMillis(NOW + minutes * 60_000);
         let fired = self
             .store
-            .fire_schedule(schedule.id, ScheduleRunTrigger::RunNow, at, at)
+            .fire_automation(automation.id, AutomationRunTrigger::RunNow, at, at)
             .await?;
         let request = self
             .store
@@ -238,9 +238,9 @@ async fn a_remote_base_is_fetched_and_the_worktree_registered_everywhere() -> an
     let new_tip = git(&other, &["rev-parse", "HEAD"])?;
     ensure!(git(&w.primary, &["rev-parse", "origin/main"])? != new_tip);
 
-    let schedule = w.schedule(None).await?;
-    let (turn, request) = w.fire(&schedule, 0).await?;
-    assert_eq!(request.branch, "schedule/nightly-triage/20261201-1200");
+    let automation = w.automation(None).await?;
+    let (turn, request) = w.fire(&automation, 0).await?;
+    assert_eq!(request.branch, "automation/nightly-triage/20261201-1200");
     let checkout = w.make_worktree(&turn, &request).await?;
 
     assert_eq!(checkout.kind, CheckoutKind::Worktree);
@@ -260,7 +260,7 @@ async fn a_remote_base_is_fetched_and_the_worktree_registered_everywhere() -> an
     assert_eq!(chat.targets, vec![checkout.id]);
     let run = w
         .store
-        .schedule_run_for_turn(turn.id)
+        .automation_run_for_turn(turn.id)
         .await?
         .context("run")?;
     assert_eq!(run.checkout_id, Some(checkout.id));
@@ -292,8 +292,8 @@ async fn a_remote_branch_base_is_fetched_first_and_the_worktree_tracks_it() -> a
             .not()
     );
 
-    let schedule = w.schedule(None).await?;
-    let (turn, mut request) = w.fire(&schedule, 0).await?;
+    let automation = w.automation(None).await?;
+    let (turn, mut request) = w.fire(&automation, 0).await?;
     request.base = Some("origin/feat/pr-head".to_owned());
     request.branch = "feat/pr-head".to_owned();
     let checkout = w.make_worktree(&turn, &request).await?;
@@ -316,7 +316,7 @@ fn write_project_file(primary: &Path, text: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The project file reaches a scheduled run's worktree, a setting beats it, and one that cannot be
+/// The project file reaches an automation run's worktree, a setting beats it, and one that cannot be
 /// read leaves the built-in default (plan 01a2bf50).
 #[tokio::test]
 async fn the_project_file_says_where_a_worktree_starts_until_a_setting_does() -> anyhow::Result<()>
@@ -326,9 +326,9 @@ async fn the_project_file_says_where_a_worktree_starts_until_a_setting_does() ->
     let remote = git(&w.primary, &["rev-parse", "HEAD"])?;
     commit(&w.primary, "b.txt", "local only")?;
     let local = git(&w.primary, &["rev-parse", "HEAD"])?;
-    let schedule = w.schedule(None).await?;
+    let automation = w.automation(None).await?;
     let start = async |minutes| -> anyhow::Result<String> {
-        let (turn, request) = w.fire(&schedule, minutes).await?;
+        let (turn, request) = w.fire(&automation, minutes).await?;
         let checkout = w.make_worktree(&turn, &request).await?;
         git(Path::new(&checkout.path), &["rev-parse", "HEAD"])
     };
@@ -428,8 +428,8 @@ async fn a_second_clone_is_never_branched_from() -> anyhow::Result<()> {
         })
         .await?;
 
-    let schedule = w.schedule(None).await?;
-    let (turn, request) = w.fire(&schedule, 0).await?;
+    let automation = w.automation(None).await?;
+    let (turn, request) = w.fire(&automation, 0).await?;
     let checkout = w.make_worktree(&turn, &request).await?;
     // The worktree belongs to the primary's repository, and the clone has none.
     let common = git(
@@ -455,8 +455,8 @@ async fn a_local_base_branch_is_used_as_is() -> anyhow::Result<()> {
     let develop = git(&w.primary, &["rev-parse", "HEAD"])?;
     git(&w.primary, &["checkout", "-q", "main"])?;
 
-    let schedule = w.schedule(Some("develop")).await?;
-    let (turn, request) = w.fire(&schedule, 0).await?;
+    let automation = w.automation(Some("develop")).await?;
+    let (turn, request) = w.fire(&automation, 0).await?;
     let checkout = w.make_worktree(&turn, &request).await?;
     assert_eq!(
         git(Path::new(&checkout.path), &["rev-parse", "HEAD"])?,
@@ -469,20 +469,20 @@ async fn a_local_base_branch_is_used_as_is() -> anyhow::Result<()> {
 async fn no_remote_falls_back_to_the_local_default_and_a_taken_branch_gets_a_suffix()
 -> anyhow::Result<()> {
     let w = World::new(false).await?;
-    let schedule = w.schedule(None).await?;
-    let (first, request) = w.fire(&schedule, 0).await?;
-    let (second, same) = w.fire(&schedule, 0).await?;
+    let automation = w.automation(None).await?;
+    let (first, request) = w.fire(&automation, 0).await?;
+    let (second, same) = w.fire(&automation, 0).await?;
     assert_eq!(request.branch, same.branch);
 
     let one = w.make_worktree(&first, &request).await?;
     let two = w.make_worktree(&second, &same).await?;
     assert_eq!(
         one.branch.as_deref(),
-        Some("schedule/nightly-triage/20261201-1200")
+        Some("automation/nightly-triage/20261201-1200")
     );
     assert_eq!(
         two.branch.as_deref(),
-        Some("schedule/nightly-triage/20261201-1200-2")
+        Some("automation/nightly-triage/20261201-1200-2")
     );
     assert_ne!(one.path, two.path);
     let main = git(&w.primary, &["rev-parse", "main"])?;
@@ -611,13 +611,13 @@ async fn run_turn_keeping(
     Ok(settled)
 }
 
-/// A full-access scheduled turn has nobody to answer a question, so even on a driver that can be
+/// A full-access automation turn has nobody to answer a question, so even on a driver that can be
 /// asked it runs without prompts: the CLI refuses a question instead of waiting on it forever.
 #[tokio::test]
-async fn a_scheduled_full_access_turn_runs_without_prompts() -> anyhow::Result<()> {
+async fn an_automation_full_access_turn_runs_without_prompts() -> anyhow::Result<()> {
     let w = World::new(true).await?;
-    let schedule = w.schedule(None).await?;
-    let (turn, _) = w.fire(&schedule, 0).await?;
+    let automation = w.automation(None).await?;
+    let (turn, _) = w.fire(&automation, 0).await?;
     let probe = Arc::new(Probe {
         prompts: true,
         ..Probe::default()
@@ -627,23 +627,23 @@ async fn a_scheduled_full_access_turn_runs_without_prompts() -> anyhow::Result<(
     ensure!(requests.len() == 1, "one run: {requests:?}");
     ensure!(
         !requests[0].permission_prompts,
-        "a scheduled full-access turn must not prompt"
+        "an automation full-access turn must not prompt"
     );
     Ok(())
 }
 
-/// The commands a schedule allows travel with its turn into the run request, and a driver that
+/// The commands an automation allows travel with its turn into the run request, and a driver that
 /// cannot take them refuses the run rather than run it blocked.
 #[tokio::test]
-async fn a_scheduled_turns_allowed_commands_reach_the_run_request() -> anyhow::Result<()> {
+async fn an_automation_turns_allowed_commands_reach_the_run_request() -> anyhow::Result<()> {
     let w = World::new(true).await?;
-    let schedule = w.schedule(None).await?;
-    let mut draft = schedule.draft.clone();
+    let automation = w.automation(None).await?;
+    let mut draft = automation.draft.clone();
     draft.allowed_commands = vec!["pnpm run social:x-post *".to_owned()];
     w.store
-        .update_schedule(schedule.id, draft, UnixMillis(NOW))
+        .update_automation(automation.id, draft, UnixMillis(NOW))
         .await?;
-    let (turn, _) = w.fire(&schedule, 0).await?;
+    let (turn, _) = w.fire(&automation, 0).await?;
     let probe = Arc::new(Probe {
         allowed: true,
         ..Probe::default()
@@ -655,7 +655,7 @@ async fn a_scheduled_turns_allowed_commands_reach_the_run_request() -> anyhow::R
         assert_eq!(requests[0].allowed_commands, ["pnpm run social:x-post *"]);
     }
 
-    let (second, _) = w.fire(&schedule, 1).await?;
+    let (second, _) = w.fire(&automation, 1).await?;
     let blind = Arc::new(Probe::default());
     let settled = run_turn(&w, &blind, &second).await?;
     assert_eq!(settled.status, TurnStatus::Failed);
@@ -681,8 +681,8 @@ async fn a_scheduled_turns_allowed_commands_reach_the_run_request() -> anyhow::R
 #[tokio::test]
 async fn the_runner_creates_the_worktree_and_runs_the_agent_in_it() -> anyhow::Result<()> {
     let w = World::new(true).await?;
-    let schedule = w.schedule(None).await?;
-    let (turn, _) = w.fire(&schedule, 0).await?;
+    let automation = w.automation(None).await?;
+    let (turn, _) = w.fire(&automation, 0).await?;
     let probe = Arc::new(Probe::default());
     // The probe ends without a result, so the turn fails; what matters is where it ran.
     run_turn(&w, &probe, &turn).await?;
@@ -706,8 +706,8 @@ async fn the_runner_creates_the_worktree_and_runs_the_agent_in_it() -> anyhow::R
 #[tokio::test]
 async fn an_invalid_branch_fails_the_turn_with_a_clear_message() -> anyhow::Result<()> {
     let w = World::new(true).await?;
-    let schedule = w.schedule(None).await?;
-    let (turn, mut request) = w.fire(&schedule, 0).await?;
+    let automation = w.automation(None).await?;
+    let (turn, mut request) = w.fire(&automation, 0).await?;
     request.branch = "bad..name".to_owned();
     sqlx_set_worktree(&w, &turn, &request).await?;
 
@@ -746,10 +746,10 @@ async fn sqlx_set_worktree(
 #[tokio::test]
 async fn cleanup_keeps_the_newest_dirty_and_unpushed_worktrees() -> anyhow::Result<()> {
     let w = World::new(true).await?;
-    let schedule = w.schedule(None).await?;
+    let automation = w.automation(None).await?;
     let mut made = Vec::new();
     for minute in 1..=5 {
-        let (turn, request) = w.fire(&schedule, minute).await?;
+        let (turn, request) = w.fire(&automation, minute).await?;
         let checkout = w.make_worktree(&turn, &request).await?;
         // Settle the run so its worktree is not "in use".
         w.store.start_chat_turn(turn.id).await?;
@@ -776,7 +776,7 @@ async fn cleanup_keeps_the_newest_dirty_and_unpushed_worktrees() -> anyhow::Resu
         keep_days: None,
         now: UnixMillis(NOW + 3_600_000),
     };
-    let removed = cleanup_schedule(&w.store, &w.git, schedule.id, policy).await?;
+    let removed = cleanup_automation(&w.store, &w.git, automation.id, policy).await?;
     let mut gone: Vec<CheckoutId> = removed.iter().map(|r| r.checkout_id).collect();
     gone.sort();
     let mut expected = vec![clean.id, pushed.id];
@@ -802,10 +802,10 @@ async fn cleanup_keeps_the_newest_dirty_and_unpushed_worktrees() -> anyhow::Resu
 /// A settled run's worktree, `minute` minutes after `NOW`.
 async fn settled(
     w: &World,
-    schedule: &Schedule,
+    automation: &Automation,
     minute: i64,
 ) -> anyhow::Result<ot_store::domain::Checkout> {
-    let (turn, request) = w.fire(schedule, minute).await?;
+    let (turn, request) = w.fire(automation, minute).await?;
     let checkout = w.make_worktree(&turn, &request).await?;
     w.store.start_chat_turn(turn.id).await?;
     w.store
@@ -813,6 +813,42 @@ async fn settled(
         .await?;
     w.act_on_settles().await?;
     Ok(checkout)
+}
+
+/// A worktree from before plan 73054dd5 is on a `schedule/...` branch: it is still listed, and the
+/// cleanup removes it with its branch.
+#[tokio::test]
+async fn a_worktree_on_an_old_schedule_branch_is_still_listed_and_cleaned_up() -> anyhow::Result<()>
+{
+    let w = World::new(true).await?;
+    let automation = w.automation(None).await?;
+    let (turn, mut request) = w.fire(&automation, 1).await?;
+    request.branch = "schedule/nightly-triage/20261201-1201".to_owned();
+    let old = w.make_worktree(&turn, &request).await?;
+    assert_eq!(old.branch.as_deref(), Some(request.branch.as_str()));
+    w.store.start_chat_turn(turn.id).await?;
+    w.store
+        .finish_chat_turn(turn.id, TurnStatus::Completed, None, None)
+        .await?;
+    w.act_on_settles().await?;
+    let new = settled(&w, &automation, 2).await?;
+
+    let listed = automation_worktrees::list(&w.store, &w.git, Some(automation.id)).await?;
+    let listed: Vec<CheckoutId> = listed.iter().map(|x| x.checkout_id).collect();
+    assert_eq!(listed, [new.id, old.id]);
+
+    let policy = KeepPolicy {
+        keep: 1,
+        keep_days: None,
+        now: UnixMillis(NOW + 3_600_000),
+    };
+    let removed = cleanup_automation(&w.store, &w.git, automation.id, policy).await?;
+    let gone: Vec<CheckoutId> = removed.iter().map(|r| r.checkout_id).collect();
+    assert_eq!(gone, [old.id]);
+    assert!(!Path::new(&old.path).exists());
+    assert!(!branch_exists(&w, &request.branch)?);
+    assert!(Path::new(&new.path).is_dir());
+    Ok(())
 }
 
 fn branch_exists(w: &World, branch: &str) -> anyhow::Result<bool> {
@@ -824,7 +860,7 @@ async fn set_run_time(
     checkout: &ot_store::domain::Checkout,
     at: i64,
 ) -> anyhow::Result<()> {
-    sqlx::query("UPDATE schedule_runs SET started_at = ?2 WHERE checkout_id = ?1")
+    sqlx::query("UPDATE automation_runs SET started_at = ?2 WHERE checkout_id = ?1")
         .bind(checkout.id.to_string())
         .bind(at)
         .execute(w.store.pool())
@@ -836,10 +872,10 @@ async fn set_run_time(
 async fn the_age_limit_removes_old_clean_worktrees_within_the_count_but_never_dirty_ones()
 -> anyhow::Result<()> {
     let w = World::new(true).await?;
-    let schedule = w.schedule(None).await?;
-    let old_clean = settled(&w, &schedule, 1).await?;
-    let old_dirty = settled(&w, &schedule, 2).await?;
-    let young = settled(&w, &schedule, 3).await?;
+    let automation = w.automation(None).await?;
+    let old_clean = settled(&w, &automation, 1).await?;
+    let old_dirty = settled(&w, &automation, 2).await?;
+    let young = settled(&w, &automation, 3).await?;
     let day = 24 * 3_600_000;
     set_run_time(&w, &old_clean, NOW - 40 * day).await?;
     set_run_time(&w, &old_dirty, NOW - 41 * day).await?;
@@ -852,7 +888,7 @@ async fn the_age_limit_removes_old_clean_worktrees_within_the_count_but_never_di
         keep_days: Some(30),
         now: UnixMillis(NOW),
     };
-    let removed = cleanup_schedule(&w.store, &w.git, schedule.id, policy).await?;
+    let removed = cleanup_automation(&w.store, &w.git, automation.id, policy).await?;
     let gone: Vec<CheckoutId> = removed.iter().map(|r| r.checkout_id).collect();
     assert_eq!(gone, vec![old_clean.id]);
     assert!(
@@ -868,7 +904,7 @@ async fn the_age_limit_removes_old_clean_worktrees_within_the_count_but_never_di
         now: UnixMillis(NOW),
     };
     assert!(
-        cleanup_schedule(&w.store, &w.git, schedule.id, policy)
+        cleanup_automation(&w.store, &w.git, automation.id, policy)
             .await?
             .is_empty()
     );
@@ -878,18 +914,18 @@ async fn the_age_limit_removes_old_clean_worktrees_within_the_count_but_never_di
 #[tokio::test]
 async fn listing_reports_state_size_and_the_run_of_each_worktree() -> anyhow::Result<()> {
     let w = World::new(true).await?;
-    let schedule = w.schedule(None).await?;
-    let clean = settled(&w, &schedule, 1).await?;
-    let dirty = settled(&w, &schedule, 2).await?;
-    let unpushed = settled(&w, &schedule, 3).await?;
-    let missing = settled(&w, &schedule, 4).await?;
+    let automation = w.automation(None).await?;
+    let clean = settled(&w, &automation, 1).await?;
+    let dirty = settled(&w, &automation, 2).await?;
+    let unpushed = settled(&w, &automation, 3).await?;
+    let missing = settled(&w, &automation, 4).await?;
     std::fs::write(Path::new(&dirty.path).join("scratch.txt"), "wip")?;
     commit(Path::new(&unpushed.path), "u.txt", "local only")?;
     std::fs::remove_dir_all(&missing.path)?;
 
-    let listed = scheduled_worktrees::list(&w.store, &w.git, Some(schedule.id)).await?;
+    let listed = automation_worktrees::list(&w.store, &w.git, Some(automation.id)).await?;
     let state = |id: CheckoutId| listed.iter().find(|x| x.checkout_id == id);
-    use ot_api::ScheduledWorktreeState as S;
+    use ot_api::AutomationWorktreeState as S;
     assert_eq!(listed.len(), 4);
     assert_eq!(state(clean.id).map(|x| x.state), Some(S::Clean));
     let dirty_row = state(dirty.id).context("dirty")?;
@@ -898,13 +934,13 @@ async fn listing_reports_state_size_and_the_run_of_each_worktree() -> anyhow::Re
     assert!(!unpushed_row.dirty && unpushed_row.unpushed && unpushed_row.state == S::Unpushed);
     assert_eq!(state(missing.id).map(|x| x.state), Some(S::Missing));
     assert_eq!(
-        state(clean.id).and_then(|x| x.schedule_name.as_deref()),
+        state(clean.id).and_then(|x| x.automation_name.as_deref()),
         Some("Nightly triage")
     );
-    let summary = ot_api::summarize_scheduled_worktrees(&listed, &[]);
+    let summary = ot_api::summarize_automation_worktrees(&listed, &[]);
     assert_eq!((summary.total, summary.dirty, summary.unpushed), (4, 1, 1));
 
-    let sizes = scheduled_worktrees::sizes(&w.store, &[clean.id, missing.id]).await?;
+    let sizes = automation_worktrees::sizes(&w.store, &[clean.id, missing.id]).await?;
     assert_eq!(sizes.len(), 2);
     assert!(sizes[0].bytes.is_some_and(|b| b > 0) && !sizes[0].capped);
     assert_eq!(sizes[1].bytes, None, "a folder that is gone has no size");
@@ -914,14 +950,14 @@ async fn listing_reports_state_size_and_the_run_of_each_worktree() -> anyhow::Re
 #[tokio::test]
 async fn removing_needs_force_for_work_that_exists_nowhere_else() -> anyhow::Result<()> {
     let w = World::new(true).await?;
-    let schedule = w.schedule(None).await?;
-    let dirty = settled(&w, &schedule, 1).await?;
-    let unpushed = settled(&w, &schedule, 2).await?;
+    let automation = w.automation(None).await?;
+    let dirty = settled(&w, &automation, 1).await?;
+    let unpushed = settled(&w, &automation, 2).await?;
     std::fs::write(Path::new(&dirty.path).join("scratch.txt"), "wip")?;
     commit(Path::new(&unpushed.path), "u.txt", "local only")?;
 
     let report =
-        scheduled_worktrees::remove(&w.store, &w.git, &[dirty.id, unpushed.id], false).await?;
+        automation_worktrees::remove(&w.store, &w.git, &[dirty.id, unpushed.id], false).await?;
     assert!(report.removed.is_empty());
     assert_eq!(report.kept.len(), 2);
     assert!(
@@ -937,7 +973,7 @@ async fn removing_needs_force_for_work_that_exists_nowhere_else() -> anyhow::Res
     assert!(Path::new(&dirty.path).is_dir() && Path::new(&unpushed.path).is_dir());
 
     // Confirmed, one at a time: the folder goes, but the branch holding unpushed commits stays.
-    let report = scheduled_worktrees::remove(&w.store, &w.git, &[unpushed.id], true).await?;
+    let report = automation_worktrees::remove(&w.store, &w.git, &[unpushed.id], true).await?;
     assert_eq!(report.removed.len(), 1);
     assert!(!report.removed[0].branch_deleted);
     assert!(!Path::new(&unpushed.path).exists());
@@ -946,7 +982,7 @@ async fn removing_needs_force_for_work_that_exists_nowhere_else() -> anyhow::Res
         unpushed.branch.as_deref().context("branch")?
     )?);
 
-    let report = scheduled_worktrees::remove(&w.store, &w.git, &[dirty.id], true).await?;
+    let report = automation_worktrees::remove(&w.store, &w.git, &[dirty.id], true).await?;
     assert_eq!(report.removed.len(), 1);
     assert!(
         report.removed[0].branch_deleted,
@@ -960,15 +996,15 @@ async fn removing_needs_force_for_work_that_exists_nowhere_else() -> anyhow::Res
 #[tokio::test]
 async fn remove_clean_leaves_everything_that_needs_a_confirm() -> anyhow::Result<()> {
     let w = World::new(true).await?;
-    let schedule = w.schedule(None).await?;
-    let clean = settled(&w, &schedule, 1).await?;
-    let dirty = settled(&w, &schedule, 2).await?;
-    let unpushed = settled(&w, &schedule, 3).await?;
-    let other = settled(&w, &schedule, 4).await?;
+    let automation = w.automation(None).await?;
+    let clean = settled(&w, &automation, 1).await?;
+    let dirty = settled(&w, &automation, 2).await?;
+    let unpushed = settled(&w, &automation, 3).await?;
+    let other = settled(&w, &automation, 4).await?;
     std::fs::write(Path::new(&dirty.path).join("scratch.txt"), "wip")?;
     commit(Path::new(&unpushed.path), "u.txt", "local only")?;
 
-    let report = scheduled_worktrees::remove_clean(&w.store, &w.git, Some(schedule.id)).await?;
+    let report = automation_worktrees::remove_clean(&w.store, &w.git, Some(automation.id)).await?;
     let mut gone: Vec<CheckoutId> = report.removed.iter().map(|r| r.checkout_id).collect();
     gone.sort();
     let mut expected = vec![clean.id, other.id];
@@ -982,11 +1018,11 @@ async fn remove_clean_leaves_everything_that_needs_a_confirm() -> anyhow::Result
 #[tokio::test]
 async fn a_running_worktree_is_never_removed_even_with_force() -> anyhow::Result<()> {
     let w = World::new(true).await?;
-    let schedule = w.schedule(None).await?;
-    let (turn, request) = w.fire(&schedule, 1).await?;
+    let automation = w.automation(None).await?;
+    let (turn, request) = w.fire(&automation, 1).await?;
     let checkout = w.make_worktree(&turn, &request).await?;
     w.store.start_chat_turn(turn.id).await?;
-    let report = scheduled_worktrees::remove(&w.store, &w.git, &[checkout.id], true).await?;
+    let report = automation_worktrees::remove(&w.store, &w.git, &[checkout.id], true).await?;
     assert!(report.removed.is_empty());
     assert!(report.kept[0].reason.contains("run is working"));
     assert!(Path::new(&checkout.path).is_dir());
@@ -997,20 +1033,20 @@ async fn a_running_worktree_is_never_removed_even_with_force() -> anyhow::Result
 async fn a_worktree_with_a_settle_script_to_finish_is_never_removed_even_with_force()
 -> anyhow::Result<()> {
     let w = World::new(true).await?;
-    let schedule = w.schedule(None).await?;
-    let (turn, request) = w.fire(&schedule, 1).await?;
+    let automation = w.automation(None).await?;
+    let (turn, request) = w.fire(&automation, 1).await?;
     let checkout = w.make_worktree(&turn, &request).await?;
     w.store.start_chat_turn(turn.id).await?;
     w.store
         .finish_chat_turn(turn.id, TurnStatus::Completed, None, None)
         .await?;
     // With nothing to report, that settled the thread too.
-    let report = scheduled_worktrees::remove(&w.store, &w.git, &[checkout.id], true).await?;
+    let report = automation_worktrees::remove(&w.store, &w.git, &[checkout.id], true).await?;
     assert!(report.removed.is_empty());
     assert!(report.kept[0].reason.contains("when a thread settles"));
     // Acted on, with nothing to run there.
     w.act_on_settles().await?;
-    let report = scheduled_worktrees::remove(&w.store, &w.git, &[checkout.id], true).await?;
+    let report = automation_worktrees::remove(&w.store, &w.git, &[checkout.id], true).await?;
     assert_eq!(report.removed.len(), 1);
     Ok(())
 }
@@ -1019,17 +1055,18 @@ async fn a_worktree_with_a_settle_script_to_finish_is_never_removed_even_with_fo
 async fn pruning_deletes_only_merged_or_empty_branches_and_never_pushed_unmerged_ones()
 -> anyhow::Result<()> {
     let w = World::new(true).await?;
-    // Four leftover branches whose worktrees are long gone.
+    // Four leftover branches whose worktrees are long gone, two of them from before automations had
+    // their name.
     git(&w.primary, &["branch", "schedule/empty/20261201-0900"])?;
-    git(&w.primary, &["branch", "schedule/merged/20261201-0900"])?;
-    git(&w.primary, &["branch", "schedule/pushed/20261201-0900"])?;
+    git(&w.primary, &["branch", "automation/merged/20261201-0900"])?;
+    git(&w.primary, &["branch", "automation/pushed/20261201-0900"])?;
     git(&w.primary, &["branch", "schedule/local/20261201-0900"])?;
     // An unrelated branch is never looked at.
     git(&w.primary, &["branch", "feature/mine"])?;
 
     for (branch, file, push) in [
-        ("schedule/merged/20261201-0900", "m.txt", false),
-        ("schedule/pushed/20261201-0900", "p.txt", true),
+        ("automation/merged/20261201-0900", "m.txt", false),
+        ("automation/pushed/20261201-0900", "p.txt", true),
         ("schedule/local/20261201-0900", "l.txt", false),
     ] {
         let dir = w.dir.path().join(format!("tmp-{file}"));
@@ -1060,11 +1097,16 @@ async fn pruning_deletes_only_merged_or_empty_branches_and_never_pushed_unmerged
     // Merge one branch into main and publish main.
     git(
         &w.primary,
-        &["merge", "-q", "--no-edit", "schedule/merged/20261201-0900"],
+        &[
+            "merge",
+            "-q",
+            "--no-edit",
+            "automation/merged/20261201-0900",
+        ],
     )?;
     git(&w.primary, &["push", "-q", "origin", "main"])?;
 
-    let report = scheduled_worktrees::prune_branches(&w.store, &w.git).await?;
+    let report = automation_worktrees::prune_branches(&w.store, &w.git).await?;
     let deleted: Vec<&str> = report
         .iter()
         .filter(|b| b.deleted)
@@ -1075,12 +1117,12 @@ async fn pruning_deletes_only_merged_or_empty_branches_and_never_pushed_unmerged
     assert_eq!(
         deleted,
         [
-            "schedule/empty/20261201-0900",
-            "schedule/merged/20261201-0900"
+            "automation/merged/20261201-0900",
+            "schedule/empty/20261201-0900"
         ]
     );
     assert!(
-        branch_exists(&w, "schedule/pushed/20261201-0900")?,
+        branch_exists(&w, "automation/pushed/20261201-0900")?,
         "pushed and unmerged"
     );
     assert!(
@@ -1098,9 +1140,9 @@ async fn pruning_deletes_only_merged_or_empty_branches_and_never_pushed_unmerged
 #[tokio::test]
 async fn pruning_leaves_the_branch_of_a_worktree_that_still_exists() -> anyhow::Result<()> {
     let w = World::new(true).await?;
-    let schedule = w.schedule(None).await?;
-    let checkout = settled(&w, &schedule, 1).await?;
-    let report = scheduled_worktrees::prune_branches(&w.store, &w.git).await?;
+    let automation = w.automation(None).await?;
+    let checkout = settled(&w, &automation, 1).await?;
+    let report = automation_worktrees::prune_branches(&w.store, &w.git).await?;
     assert!(report.is_empty());
     assert!(branch_exists(
         &w,
@@ -1109,7 +1151,7 @@ async fn pruning_leaves_the_branch_of_a_worktree_that_still_exists() -> anyhow::
     Ok(())
 }
 
-/// A chat started in a new worktree (plan 01a2344c, not a schedule) gets it when its first turn
+/// A chat started in a new worktree (plan 01a2344c, not an automation) gets it when its first turn
 /// starts, and keeps it as its working directory for every later turn.
 #[tokio::test]
 async fn a_chat_started_in_a_new_worktree_works_there() -> anyhow::Result<()> {
@@ -1835,11 +1877,11 @@ fn without_a_thread_folder_the_first_target_is_the_working_directory() {
 /// A thread's per-run worktrees as one unit: cleanup removes them together, and a dirty one keeps
 /// the whole set.
 #[tokio::test]
-async fn a_scheduled_turn_with_a_set_is_cleaned_up_as_one_thread() -> anyhow::Result<()> {
+async fn an_automation_turn_with_a_set_is_cleaned_up_as_one_thread() -> anyhow::Result<()> {
     let w = World::new(true).await?;
     let (b, b_primary) = w.add_repo("billing").await?;
-    let schedule = w.schedule(None).await?;
-    let (turn, mut request) = w.fire(&schedule, 0).await?;
+    let automation = w.automation(None).await?;
+    let (turn, mut request) = w.fire(&automation, 0).await?;
     request.additional_repositories = vec![ot_store::domain::WorktreeRepository {
         repository_id: b,
         base: None,
@@ -1853,7 +1895,7 @@ async fn a_scheduled_turn_with_a_set_is_cleaned_up_as_one_thread() -> anyhow::Re
     // The run snapshot names the first; the chat targets both.
     let run = w
         .store
-        .schedule_run_for_turn(turn.id)
+        .automation_run_for_turn(turn.id)
         .await?
         .context("run")?;
     assert_eq!(run.checkout_id, Some(first.id));
@@ -1866,7 +1908,7 @@ async fn a_scheduled_turn_with_a_set_is_cleaned_up_as_one_thread() -> anyhow::Re
     w.act_on_settles().await?;
 
     // The list shows one entry for the thread.
-    let listed = scheduled_worktrees::list(&w.store, &w.git, Some(schedule.id)).await?;
+    let listed = automation_worktrees::list(&w.store, &w.git, Some(automation.id)).await?;
     let [entry] = listed.as_slice() else {
         anyhow::bail!("one entry expected, got {listed:?}");
     };
@@ -1874,7 +1916,7 @@ async fn a_scheduled_turn_with_a_set_is_cleaned_up_as_one_thread() -> anyhow::Re
 
     // One dirty worktree keeps the set, reported once.
     std::fs::write(Path::new(&second.path).join("scratch.txt"), "wip")?;
-    let report = scheduled_worktrees::remove(&w.store, &w.git, &[first.id], false).await?;
+    let report = automation_worktrees::remove(&w.store, &w.git, &[first.id], false).await?;
     assert!(report.removed.is_empty());
     assert_eq!(report.kept.len(), 1);
     assert!(
@@ -1894,7 +1936,7 @@ async fn a_scheduled_turn_with_a_set_is_cleaned_up_as_one_thread() -> anyhow::Re
         keep_days: None,
         now: UnixMillis(NOW + 3_600_000),
     };
-    let removed = cleanup_schedule(&w.store, &w.git, schedule.id, policy).await?;
+    let removed = cleanup_automation(&w.store, &w.git, automation.id, policy).await?;
     assert_eq!(removed.len(), 2);
     for checkout in [first, second] {
         assert!(!Path::new(&checkout.path).exists());
@@ -1905,12 +1947,12 @@ async fn a_scheduled_turn_with_a_set_is_cleaned_up_as_one_thread() -> anyhow::Re
     assert!(
         !branches(&w.primary)?
             .iter()
-            .any(|b| b.starts_with("schedule/"))
+            .any(|b| b.starts_with("automation/"))
     );
     assert!(
         !branches(&b_primary)?
             .iter()
-            .any(|b| b.starts_with("schedule/"))
+            .any(|b| b.starts_with("automation/"))
     );
     Ok(())
 }
@@ -2446,13 +2488,13 @@ mod custom {
     async fn an_approved_remove_command_runs_at_cleanup_and_a_failing_one_keeps_the_worktree()
     -> anyhow::Result<()> {
         let w = World::new(true).await?;
-        let schedule = w.schedule(None).await?;
+        let automation = w.automation(None).await?;
         let failing = "echo cannot-remove-now >&2; exit 1";
         write_config(&w.primary, None, Some(failing));
         approve(&w, w.repository, WorktreeCommandKind::Remove, failing).await?;
-        let one = settled(&w, &schedule, 1).await?;
+        let one = settled(&w, &automation, 1).await?;
 
-        let report = scheduled_worktrees::remove(&w.store, &w.git, &[one.id], false).await?;
+        let report = automation_worktrees::remove(&w.store, &w.git, &[one.id], false).await?;
         assert!(report.removed.is_empty());
         assert_eq!(report.kept.len(), 1, "{:?}", report.kept);
         assert!(
@@ -2465,14 +2507,14 @@ mod custom {
 
         // The file changes: the old approval no longer covers it, so git removes it.
         write_config(&w.primary, None, Some(REMOVE));
-        let report = scheduled_worktrees::remove(&w.store, &w.git, &[one.id], false).await?;
+        let report = automation_worktrees::remove(&w.store, &w.git, &[one.id], false).await?;
         assert_eq!(report.removed.len(), 1, "{:?}", report.kept);
         assert!(!w.dir.path().join("removed-apex").exists());
 
         // Approved, it runs and the worktree is gone.
-        let two = settled(&w, &schedule, 2).await?;
+        let two = settled(&w, &automation, 2).await?;
         approve(&w, w.repository, WorktreeCommandKind::Remove, REMOVE).await?;
-        let report = scheduled_worktrees::remove(&w.store, &w.git, &[two.id], false).await?;
+        let report = automation_worktrees::remove(&w.store, &w.git, &[two.id], false).await?;
         assert_eq!(report.removed.len(), 1, "{:?}", report.kept);
         assert!(w.dir.path().canonicalize()?.join("removed-apex").exists());
         assert!(!Path::new(&two.path).exists());
@@ -2697,20 +2739,20 @@ mod custom {
     }
 
     #[tokio::test]
-    async fn a_scheduled_worktree_goes_only_after_its_approved_teardown_succeeds()
+    async fn an_automation_worktree_goes_only_after_its_approved_teardown_succeeds()
     -> anyhow::Result<()> {
         let w = World::new(true).await?;
-        let schedule = w.schedule(None).await?;
+        let automation = w.automation(None).await?;
         // Fails until the file beside the primary checkout is there.
         let teardown = r#"if [ ! -e "$OT_REPO_PATH/../ready" ]; then echo not-ready; exit 1; fi; pwd -P > "$OT_REPO_PATH/../torn-down""#;
         commit_lists(&w.primary, None, teardown)?;
-        let one = settled(&w, &schedule, 1).await?;
+        let one = settled(&w, &automation, 1).await?;
         let path = Path::new(&one.path).canonicalize()?;
         let base = w.dir.path().canonicalize()?;
 
         // Unapproved, then failing: kept both times, and the report says why.
         for why in ["not approved", "not-ready"] {
-            let report = scheduled_worktrees::remove(&w.store, &w.git, &[one.id], false).await?;
+            let report = automation_worktrees::remove(&w.store, &w.git, &[one.id], false).await?;
             assert!(report.removed.is_empty());
             assert_eq!(report.kept.len(), 1, "{:?}", report.kept);
             assert!(report.kept[0].reason.contains(why), "{:?}", report.kept);
@@ -2720,7 +2762,7 @@ mod custom {
         }
 
         std::fs::write(base.join("ready"), "")?;
-        let report = scheduled_worktrees::remove(&w.store, &w.git, &[one.id], false).await?;
+        let report = automation_worktrees::remove(&w.store, &w.git, &[one.id], false).await?;
         assert_eq!(report.removed.len(), 1, "{:?}", report.kept);
         let mark = std::fs::read_to_string(base.join("torn-down"))?;
         assert_eq!(Path::new(mark.trim()), path);
@@ -2729,14 +2771,14 @@ mod custom {
     }
 
     #[tokio::test]
-    async fn a_missing_scheduled_worktree_needs_no_teardown() -> anyhow::Result<()> {
+    async fn a_missing_automation_worktree_needs_no_teardown() -> anyhow::Result<()> {
         let w = World::new(true).await?;
-        let schedule = w.schedule(None).await?;
+        let automation = w.automation(None).await?;
         commit_lists(&w.primary, None, "exit 1")?;
-        let one = settled(&w, &schedule, 1).await?;
+        let one = settled(&w, &automation, 1).await?;
         std::fs::remove_dir_all(&one.path)?;
 
-        let report = scheduled_worktrees::remove(&w.store, &w.git, &[one.id], false).await?;
+        let report = automation_worktrees::remove(&w.store, &w.git, &[one.id], false).await?;
         assert_eq!(report.removed.len(), 1, "{:?}", report.kept);
         assert_eq!(git(&w.primary, &["worktree", "list"])?.lines().count(), 1);
         Ok(())
@@ -2971,8 +3013,8 @@ async fn a_rewind_leaves_a_one_time_note_ahead_of_the_next_prompt() -> anyhow::R
 async fn cleaning_up_a_thread_deletes_its_snapshot_refs_and_rows() -> anyhow::Result<()> {
     let w = World::new(true).await?;
     let (b, b_primary) = w.add_repo("billing").await?;
-    let schedule = w.schedule(None).await?;
-    let (turn, mut request) = w.fire(&schedule, 0).await?;
+    let automation = w.automation(None).await?;
+    let (turn, mut request) = w.fire(&automation, 0).await?;
     request.additional_repositories = vec![ot_store::domain::WorktreeRepository {
         repository_id: b,
         base: None,
@@ -3005,7 +3047,7 @@ async fn cleaning_up_a_thread_deletes_its_snapshot_refs_and_rows() -> anyhow::Re
         keep_days: None,
         now: UnixMillis(NOW + 3_600_000),
     };
-    let removed = cleanup_schedule(&w.store, &w.git, schedule.id, policy).await?;
+    let removed = cleanup_automation(&w.store, &w.git, automation.id, policy).await?;
     assert_eq!(removed.len(), made.checkouts.len());
     assert!(w.store.turn_snapshots(turn.id).await?.is_empty());
     assert!(snapshot_refs(&w.primary)?.is_empty());
@@ -3018,9 +3060,9 @@ async fn a_commands_worktrees_of_two_repositories_have_no_chat_and_are_cleaned_a
 -> anyhow::Result<()> {
     let w = World::new(true).await?;
     let (other, _) = w.add_repo("web").await?;
-    let made = w.schedule(None).await?;
+    let made = w.automation(None).await?;
     let mut draft = made.draft.clone();
-    draft.action = ScheduleAction::Command {
+    draft.action = AutomationAction::Command {
         command: "make".to_owned(),
     };
     draft.workspace = Workspace::NewWorktree {
@@ -3032,13 +3074,13 @@ async fn a_commands_worktrees_of_two_repositories_have_no_chat_and_are_cleaned_a
         }],
     };
     let at = UnixMillis(NOW);
-    let schedule = w.store.update_schedule(made.id, draft, at).await?;
+    let automation = w.store.update_automation(made.id, draft, at).await?;
     let fired = w
         .store
         .fire_command(
-            schedule.id,
-            ot_api::domain::ScheduleRunId::new_v7(),
-            ScheduleRunTrigger::RunNow,
+            automation.id,
+            ot_api::domain::AutomationRunId::new_v7(),
+            AutomationRunTrigger::RunNow,
             at,
             at,
         )
@@ -3057,7 +3099,7 @@ async fn a_commands_worktrees_of_two_repositories_have_no_chat_and_are_cleaned_a
     let [first, second] = set.checkouts.as_slice() else {
         anyhow::bail!("expected two worktrees");
     };
-    let run = w.store.get_schedule_run(fired.run.id).await?;
+    let run = w.store.get_automation_run(fired.run.id).await?;
     let run = run.context("the run")?;
     assert_eq!(run.checkout_path.as_deref(), Some(first.path.as_str()));
     assert_eq!((run.chat_id, run.turn_id), (None, None));
@@ -3072,10 +3114,10 @@ async fn a_commands_worktrees_of_two_repositories_have_no_chat_and_are_cleaned_a
         keep_days: None,
         now: at,
     };
-    let kept = cleanup_schedule(&w.store, &w.git, schedule.id, policy).await?;
+    let kept = cleanup_automation(&w.store, &w.git, automation.id, policy).await?;
     assert!(kept.is_empty(), "never while the run is unfinished");
     let end = CommandEnd {
-        status: ScheduleRunStatus::Completed,
+        status: AutomationRunStatus::Completed,
         exit_code: Some(0),
         outcome: None,
     };
@@ -3084,10 +3126,10 @@ async fn a_commands_worktrees_of_two_repositories_have_no_chat_and_are_cleaned_a
     // Work in the second repository keeps both.
     let wip = Path::new(&second.path).join("wip.txt");
     std::fs::write(&wip, "wip")?;
-    let kept = cleanup_schedule(&w.store, &w.git, schedule.id, policy).await?;
+    let kept = cleanup_automation(&w.store, &w.git, automation.id, policy).await?;
     assert!(kept.is_empty(), "one is dirty");
     std::fs::remove_file(&wip)?;
-    cleanup_schedule(&w.store, &w.git, schedule.id, policy).await?;
+    cleanup_automation(&w.store, &w.git, automation.id, policy).await?;
     for checkout in [first, second] {
         assert!(!Path::new(&checkout.path).exists());
         assert!(w.store.get_checkout(checkout.id).await?.is_none());

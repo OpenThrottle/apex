@@ -4,7 +4,7 @@
 //! thread's busy milliseconds, and `otd`'s CPU seconds.
 //!
 //! It never touches the real daemon or its data. It copies the database (`sqlite3 .backup`) into
-//! a sandbox under `/tmp`, turns the copy's schedules off, serves it from a second `otd` on its
+//! a sandbox under `/tmp`, turns the copy's automations off, serves it from a second `otd` on its
 //! own socket (no sign-in server, memory secrets, no textgen, the forge faked unless asked for),
 //! launches the Dioxus app (`ot-app`; the SwiftUI app is frozen) against that socket with the
 //! scenario's `OT_APP_SCRIPT` (`ot_app_core::script`), and records the app with `sample` (or
@@ -190,23 +190,23 @@ const SCENARIOS: &[Scenario] = &[
         seconds: 6,
     },
     Scenario {
-        name: "scheduled",
-        about: "open the Scheduled list and the first schedule",
-        tab: Some("scheduled"),
+        name: "automations",
+        about: "open the Automations list and the first automation",
+        tab: Some("automations"),
         script: "sched",
         seconds: 6,
     },
     Scenario {
-        name: "schedule-editor",
-        about: "open the first schedule's editor",
-        tab: Some("scheduled"),
+        name: "automation-editor",
+        about: "open the first automation's editor",
+        tab: Some("automations"),
         script: "sched,schedit",
         seconds: 6,
     },
     Scenario {
-        name: "type-schedule-editor",
-        about: "type 40 characters into the first schedule's name, in its editor",
-        tab: Some("scheduled"),
+        name: "type-automation-editor",
+        about: "type 40 characters into the first automation's name, in its editor",
+        tab: Some("automations"),
         script: "sched,schedit,sleep:1500,schedtype:{typed}",
         seconds: 9,
     },
@@ -442,7 +442,7 @@ fn home() -> anyhow::Result<PathBuf> {
         .context("HOME is not set")
 }
 
-/// `sqlite3 .backup` (safe against a live daemon), then the copy's schedules off so nothing runs.
+/// `sqlite3 .backup` (safe against a live daemon), then the copy's automations off so nothing runs.
 fn copy_database(source: &Path, copy: &Path, undelete_chats: bool) -> anyhow::Result<()> {
     if !source.is_file() {
         bail!("no database at {}; pass --db", source.display());
@@ -453,7 +453,12 @@ fn copy_database(source: &Path, copy: &Path, undelete_chats: bool) -> anyhow::Re
             .arg(format!(".backup '{}'", copy.display())),
     )
     .context("copying the database")?;
-    let mut sql = String::from("UPDATE schedules SET enabled = 0;");
+    // The live daemon may be from before migration 0174, which the profiled one applies to the copy.
+    let table = query(
+        copy,
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('automations', 'schedules');",
+    )?;
+    let mut sql = format!("UPDATE {} SET enabled = 0;", table.trim());
     if undelete_chats {
         sql.push_str("UPDATE chats SET deleted_at = NULL WHERE deleted_at IS NOT NULL;");
     }

@@ -711,7 +711,7 @@ fn the_extensions_bash_guard_is_ots_matcher() -> anyhow::Result<()> {
         .map_err(|err| anyhow::anyhow!("{err}: {}", String::from_utf8_lossy(&out.stderr)))?;
     assert_eq!(reasons.len(), commands.len() + 2);
     for (command, reason) in commands.iter().zip(&reasons) {
-        let allowed = ot_schedule::command_matches(&entries, command);
+        let allowed = ot_automation::command_matches(&entries, command);
         assert_eq!(reason.is_none(), allowed, "{command:?}: {reason:?}");
         assert!(reason.as_ref().is_none_or(|r| is_denial("bash", r)));
     }

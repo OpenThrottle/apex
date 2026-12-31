@@ -3,13 +3,13 @@
 //!
 //! Only the active tab has a loaded screen, so every tab's title and state come from what the app
 //! tracks for everything: the live plans and threads, the Plans and Threads lists, the loops and
-//! the schedules. [`TabWatch`] remembers, per tab, the last title found and the state last seen,
+//! the automations. [`TabWatch`] remembers, per tab, the last title found and the state last seen,
 //! so a background tab turns to "needs you" or "finished" when its thing changes while nobody
 //! looks, and keeps its title when the lists no longer hold the item. Selecting the tab clears
 //! both marks: the active tab never shows them.
 
 use ot_client::domain::{
-    ChatAttention, ChatId, ChatListItem, PlanId, ScheduleId, ScheduleRunStatus, TurnStatus,
+    AutomationId, AutomationRunStatus, ChatAttention, ChatId, ChatListItem, PlanId, TurnStatus,
 };
 
 use super::{App, Route, Tab, WindowTab};
@@ -26,7 +26,7 @@ pub enum OpenTabKind {
     Plan,
     /// A loop or a chain (a stack of the Loops view).
     Loop,
-    Schedule,
+    Automation,
     /// A standalone Browser page (plan 01a27bad).
     Browser,
     /// A list, or another page of a sidebar section (a project, a repository, Settings): drawn
@@ -101,7 +101,7 @@ pub(super) enum Subject {
     /// A thread, or a new one (`None`).
     Thread(Option<ChatId>),
     Loop(StackKey),
-    Schedule(ScheduleId),
+    Automation(AutomationId),
     /// A Browser page, by its page id.
     Browser(ChatId),
     /// Any other page, by its route.
@@ -114,7 +114,7 @@ impl Subject {
             Self::Plan(_) => OpenTabKind::Plan,
             Self::Thread(_) => OpenTabKind::Thread,
             Self::Loop(_) => OpenTabKind::Loop,
-            Self::Schedule(_) => OpenTabKind::Schedule,
+            Self::Automation(_) => OpenTabKind::Automation,
             Self::Browser(_) => OpenTabKind::Browser,
             Self::Page(route) => OpenTabKind::Section {
                 section: route.tab(),
@@ -129,10 +129,10 @@ impl Subject {
             Self::Thread(Some(_)) => "Thread".to_owned(),
             Self::Thread(None) => "New thread".to_owned(),
             Self::Loop(_) => "Loop".to_owned(),
-            Self::Schedule(_) => "Schedule".to_owned(),
+            Self::Automation(_) => "Automation".to_owned(),
             Self::Browser(_) => super::BROWSER_PAGE_TITLE.to_owned(),
             Self::Page(Route::ProjectEditor) => "Project".to_owned(),
-            Self::Page(Route::ScheduleEditor) => "Schedule".to_owned(),
+            Self::Page(Route::AutomationEditor) => "Automation".to_owned(),
             Self::Page(route) => tab_title(route.tab()).to_owned(),
         }
     }
@@ -268,10 +268,10 @@ impl App {
                 _ => Subject::Page(Route::Chats),
             },
             Route::LoopDetail(key) => Subject::Loop(key),
-            Route::Schedule(id)
-            | Route::ScheduleRun {
-                schedule_id: id, ..
-            } => Subject::Schedule(id),
+            Route::Automation(id)
+            | Route::AutomationRun {
+                automation_id: id, ..
+            } => Subject::Automation(id),
             Route::Browser(id) => Subject::Browser(id),
             route => Subject::Page(route),
         }
@@ -298,7 +298,7 @@ impl App {
                 })
                 .filter(|title| !title.is_empty()),
             Subject::Loop(key) => self.loops.stack_title(*key),
-            Subject::Schedule(id) => self.scheduled.name_of(*id).map(str::to_owned),
+            Subject::Automation(id) => self.automations.name_of(*id).map(str::to_owned),
             Subject::Browser(id) => self.known_browser_page_title(*id),
             Subject::Page(route) => match route {
                 Route::Project(id) => self.catalog.project(*id).map(|p| p.project.name.clone()),
@@ -310,8 +310,10 @@ impl App {
                 Route::Issue { key, .. } => Some(key.clone()),
                 Route::PullRequest { number, .. } => Some(format!("PR #{number}")),
                 Route::ProjectEditor if active => self.editor.as_ref().map(|e| e.title()),
-                Route::ScheduleEditor if active => self.schedule_editor.as_ref().map(|e| e.title()),
-                Route::ProjectEditor | Route::ScheduleEditor => None,
+                Route::AutomationEditor if active => {
+                    self.automation_editor.as_ref().map(|e| e.title())
+                }
+                Route::ProjectEditor | Route::AutomationEditor => None,
                 route => Some(tab_title(route.tab()).to_owned()),
             },
         }
@@ -343,12 +345,14 @@ impl App {
                     StackGroup::Running => Live::Running,
                     StackGroup::NotStarted | StackGroup::Recent => Live::Idle,
                 }),
-            Subject::Schedule(id) => {
-                let item = self.scheduled.item(*id)?;
+            Subject::Automation(id) => {
+                let item = self.automations.item(*id)?;
                 Some(match item.last_run.as_ref().map(|run| run.status) {
-                    Some(ScheduleRunStatus::Queued | ScheduleRunStatus::Running) => Live::Running,
-                    Some(ScheduleRunStatus::Waiting) => Live::NeedsYou,
-                    Some(ScheduleRunStatus::Failed | ScheduleRunStatus::Interrupted) => {
+                    Some(AutomationRunStatus::Queued | AutomationRunStatus::Running) => {
+                        Live::Running
+                    }
+                    Some(AutomationRunStatus::Waiting) => Live::NeedsYou,
+                    Some(AutomationRunStatus::Failed | AutomationRunStatus::Interrupted) => {
                         Live::Failed
                     }
                     _ => Live::Idle,

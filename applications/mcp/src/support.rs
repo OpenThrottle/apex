@@ -70,7 +70,7 @@ impl From<ClientError> for ToolError {
         match err {
             ClientError::Call(call) => Self(
                 Conflict::from_error(&call)
-                    .map_or_else(|| call.message().to_owned(), conflict_message),
+                    .map_or_else(|| ot_client::refusal_text(&call), conflict_message),
             ),
             other => Self(format!("the request to otd failed: {other}")),
         }

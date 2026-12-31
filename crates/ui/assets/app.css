@@ -979,7 +979,7 @@ details > summary::-webkit-details-marker { display: none; }
 .scope-row-stacked { flex-direction: column; align-items: stretch; gap: var(--ot-space-xxs); }
 .scope-line { display: flex; align-items: center; gap: var(--ot-space-sm); min-width: 0; }
 .scope-widened { margin: 0 0 0 calc(0.7em + var(--ot-space-sm)); color: var(--ot-color-text-muted); }
-.perm-schedule-refused { margin: 0; padding: 0 var(--ot-space-sm); color: var(--ot-color-text-muted); }
+.perm-automation-refused { margin: 0; padding: 0 var(--ot-space-sm); color: var(--ot-color-text-muted); }
 .perm-foot { display: flex; align-items: center; gap: var(--ot-space-sm); align-self: stretch; margin: 0; color: var(--ot-color-text-muted); }
 /* The pending cards dock above the composer, behind a "Needs you" strip. */
 .asks-dock { box-sizing: border-box; display: flex; flex-direction: column; gap: var(--ot-space-sm); width: 100%; max-width: var(--ot-layout-reading); margin: 0 auto; max-height: 55vh; overflow-y: auto; padding: 0 var(--ot-space-md) var(--ot-space-sm); }
@@ -1770,7 +1770,7 @@ input[type="checkbox"]:not(.ws-switch):focus-visible { outline: 2px solid var(--
 .agent-row + .agent-row { border-top: 1px solid var(--ot-color-border); }
 .select.fixed { cursor: default; padding-right: var(--ot-space-sm); }
 
-/* Scheduled runs: the list (full width, in the shared list look), the detail and the editor modal. */
+/* Automation runs: the list (full width, in the shared list look), the detail and the editor modal. */
 .sched-list { container: schedlist / inline-size; }
 .sched-row { --note: calc(230px * var(--ot-text-scale)); --strip: calc(72px * var(--ot-text-scale)); --next: calc(124px * var(--ot-text-scale)); --toggle: calc(60px * var(--ot-text-scale)); --menu: calc(28px * var(--ot-text-scale)); grid-template-columns: var(--ot-layout-dot) minmax(0, 1fr) var(--note) var(--strip) var(--next) var(--toggle) var(--menu); height: calc(52px * var(--ot-text-scale)); }
 .sched-row .dot { align-self: center; margin: 0; }
@@ -1818,7 +1818,7 @@ input[type="checkbox"]:not(.ws-switch):focus-visible { outline: 2px solid var(--
   .sched-strip { display: none; }
 }
 .mono { font-family: var(--ot-font-mono); font-size: var(--ot-font-size-mono); }
-/* The schedule detail (artboard 2): the runs table, the blocked-calls warning and the inspector. */
+/* The automation detail (artboard 2): the runs table, the blocked-calls warning and the inspector. */
 .sched-warning { display: flex; align-items: center; gap: var(--ot-space-md); padding: var(--ot-space-sm) var(--ot-space-md); border: 1px solid color-mix(in srgb, var(--tone) 45%, transparent); border-radius: var(--ot-radius-sm); background: color-mix(in srgb, var(--tone) 10%, transparent); }
 .sched-warning-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: var(--ot-space-xxs); }
 .sched-warning-title { font-weight: 600; color: var(--tone); }
@@ -1948,7 +1948,7 @@ button.crun-row:hover { background: var(--ot-color-surface-raised); }
 .field.time, .field.number { flex: none; align-self: flex-start; }
 .field.time { width: auto; min-width: calc(140px * var(--ot-text-scale)); }
 .colour-row .field.picker.full { width: auto; min-width: calc(120px * var(--ot-text-scale)); }
-/* The schedule editor (artboard 3): a wide modal, what and when on the left, where and how on the
+/* The automation editor (artboard 3): a wide modal, what and when on the left, where and how on the
    right. Right-column labels share one fixed column and every field there shares one width. */
 .modal.wide { width: min(calc(920px * var(--ot-text-scale)), calc(100% - 2 * var(--ot-space-lg))); }
 .se-cols { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, calc(380px * var(--ot-text-scale))); gap: var(--ot-space-xl); align-items: start; }
@@ -1990,7 +1990,7 @@ button.crun-row:hover { background: var(--ot-color-surface-raised); }
 .se-unit-field { position: relative; display: flex; }
 .se-unit-field .field { width: 100%; padding-right: calc(var(--ot-space-xl) + var(--ot-space-lg)); }
 .se-unit-suffix { position: absolute; right: var(--ot-space-sm); top: 50%; transform: translateY(-50%); pointer-events: none; }
-/* Webhook schedules (plan 01a2a1b8): the editor's section and the Deliveries tab. */
+/* Webhook automations (plan 01a2a1b8): the editor's section and the Deliveries tab. */
 .wh-status { display: flex; flex-wrap: wrap; align-items: center; gap: var(--ot-space-sm); }
 .wh-box { display: flex; flex-direction: column; gap: var(--ot-space-sm); padding: var(--ot-space-sm) var(--ot-space-md); border-radius: var(--ot-radius-sm); border: 1px solid var(--ot-color-border); background: var(--ot-color-surface-raised); }
 .wh-reveal { border-color: var(--ot-color-tone-success); }
@@ -3345,10 +3345,10 @@ button.crun-row:hover { background: var(--ot-color-surface-raised); }
 .ny-reply-field { resize: none; font: inherit; }
 .ny-actions { display: flex; align-items: center; gap: var(--ot-space-sm); }
 .ny-send { display: flex; justify-content: flex-end; }
-.ny-schedule { display: flex; flex-direction: column; align-items: flex-start; gap: var(--ot-space-xxs); align-self: stretch; }
-.ny-schedule-btn { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-start; gap: var(--ot-space-xs); max-width: 100%; height: auto; text-align: left; white-space: normal; }
-.ny-schedule-label { min-width: 0; overflow-wrap: anywhere; }
-.ny-schedule-btn .scope-pattern { white-space: normal; overflow-wrap: anywhere; }
+.ny-automation { display: flex; flex-direction: column; align-items: flex-start; gap: var(--ot-space-xxs); align-self: stretch; }
+.ny-automation-btn { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-start; gap: var(--ot-space-xs); max-width: 100%; height: auto; text-align: left; white-space: normal; }
+.ny-automation-label { min-width: 0; overflow-wrap: anywhere; }
+.ny-automation-btn .scope-pattern { white-space: normal; overflow-wrap: anywhere; }
 .ny-sheet .ny-panel { height: 100%; }
 
 /* The Loops pane (loops.rs): a right-hand column beside the plans list, a sheet on a narrow window. */

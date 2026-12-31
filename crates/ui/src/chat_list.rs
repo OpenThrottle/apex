@@ -1867,14 +1867,14 @@ pub(crate) fn ChatRowCells(row: ChatRowView, #[props(default)] hide_badge: bool)
                 if let Some(plan) = &row.plan_title {
                     span { class: "chat-row-plan", title: "Plan: {plan}", "{plan}" }
                 }
-                if row.scheduled {
+                if row.from_automation {
                     span {
                         class: "sched-mark",
-                        "data-tip": row.schedule_name.clone().unwrap_or_else(|| "Made by a schedule".to_owned()),
-                        Icon { d: crate::scheduled::ICON_CLOCK }
-                        match &row.schedule_name {
-                            Some(name) => format!("Scheduled · {name}"),
-                            None => "Scheduled".to_owned(),
+                        "data-tip": row.automation_name.clone().unwrap_or_else(|| "Made by an automation".to_owned()),
+                        Icon { d: crate::automations::ICON_CLOCK }
+                        match &row.automation_name {
+                            Some(name) => format!("Automation · {name}"),
+                            None => "Automation".to_owned(),
                         }
                     }
                 }

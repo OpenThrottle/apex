@@ -1,9 +1,9 @@
-//! The scheduler (plan 9be2c046, D7 to D11): the loop that fires schedules on time, and the
+//! The scheduler (plan 9be2c046, D7 to D11): the loop that fires automations on time, and the
 //! `tick` step that does all the work due at one instant.
 //!
 //! [`Service::scheduler_tick`] is the whole policy: it deals with the commands a restart cut off
 //! (`command_resume`, once), times out runs that ran too long, resumes
-//! or holds usage-limited ones, starts the runs whose turn has come (`schedule_queue`), fires each due schedule (on time, or as one catch-up, or recorded
+//! or holds usage-limited ones, starts the runs whose turn has come (`automation_queue`), fires each due automation (on time, or as one catch-up, or recorded
 //! `SKIPPED`), cleans up the per-run worktrees of runs that settled, and brings the Mac's wake and
 //! hold in line (`power`). It takes the instant as an argument so tests drive it
 //! with an injected [`Clock`] and never wait. The loop around it only decides how long to sleep.
@@ -13,27 +13,28 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::Duration;
 
 use ot_api::domain::{
-    DEFAULT_KEEP_WORKTREES, Destination, MisfirePolicy, Schedule, ScheduleId, ScheduleRun,
-    ScheduleRunId, ScheduleRunStatus, ScheduleRunTrigger, UnixMillis, Workspace,
+    Automation, AutomationId, AutomationRun, AutomationRunId, AutomationRunStatus,
+    AutomationRunTrigger, DEFAULT_KEEP_WORKTREES, Destination, MisfirePolicy, UnixMillis,
+    Workspace,
 };
-use ot_chat::scheduled_worktrees::KeepPolicy;
+use ot_chat::automation_worktrees::KeepPolicy;
 use ot_git::Git;
 use ot_store::{Change, EntityChanged, LimitResolution, StoreError};
 use tokio::sync::{broadcast, watch};
 
 use crate::Service;
+use crate::automation_queue::Admission;
 use crate::command_runs::{Fired, Stop};
-use crate::schedule_queue::Admission;
 
 /// The longest the loop sleeps, so a wall-clock jump (the Mac slept) is noticed within a minute.
 const MAX_SLEEP: Duration = Duration::from_secs(60);
-/// The shortest it sleeps, so a schedule that cannot be advanced never spins the loop.
+/// The shortest it sleeps, so an automation that cannot be advanced never spins the loop.
 const MIN_SLEEP: Duration = Duration::from_millis(100);
 /// A fire up to this late counts as on time (D7).
 const ON_TIME_MS: i64 = 60_000;
 /// A missed fire up to this late may run once as a catch-up (D8).
 const CATCH_UP_MS: i64 = 60 * 60_000;
-/// The timeout when a run's schedule is gone.
+/// The timeout when a run's automation is gone.
 const DEFAULT_TIMEOUT_MINUTES: u32 = 15;
 
 /// Where the scheduler gets the time from. The real one is [`SystemClock`]; tests inject a
@@ -81,29 +82,29 @@ impl Clock for ManualClock {
 /// What one scheduler tick did.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TickReport {
-    /// Runs started, on time (`schedule`), as a catch-up (`catchUp`) or once their turn came.
-    pub fired: Vec<ScheduleRun>,
-    /// Fires recorded to wait their turn (`schedule_queue`).
-    pub queued: Vec<ScheduleRun>,
+    /// Runs started, on time (`automation`), as a catch-up (`catchUp`) or once their turn came.
+    pub fired: Vec<AutomationRun>,
+    /// Fires recorded to wait their turn (`automation_queue`).
+    pub queued: Vec<AutomationRun>,
     /// Fires recorded `SKIPPED`: missed, overlapping, or refused.
-    pub skipped: Vec<ScheduleRun>,
-    /// Runs whose turn was cancelled, or command stopped, for running past its schedule's timeout.
-    pub timed_out: Vec<ScheduleRunId>,
-    /// Schedules whose per-run worktrees were cleaned up.
-    pub cleaned: Vec<ScheduleId>,
+    pub skipped: Vec<AutomationRun>,
+    /// Runs whose turn was cancelled, or command stopped, for running past its automation's timeout.
+    pub timed_out: Vec<AutomationRunId>,
+    /// Automations whose per-run worktrees were cleaned up.
+    pub cleaned: Vec<AutomationId>,
     /// Continuations scheduled for usage-limited runs (`QUEUED`, with a delayed job).
-    pub resumed: Vec<ScheduleRun>,
+    pub resumed: Vec<AutomationRun>,
     /// Usage-limited runs the policy held, with their reason recorded.
-    pub held: Vec<ScheduleRun>,
+    pub held: Vec<AutomationRun>,
 }
 
 /// What the scheduler remembers between ticks.
 #[derive(Debug, Default)]
 pub(crate) struct SchedulerState {
     /// The runs that were open at the end of the last tick; one that is no longer open has
-    /// settled since, so its schedule's worktrees are cleaned up.
-    open: HashSet<ScheduleRunId>,
-    /// Whether the first tick has run: it cleans up every schedule, for runs that settled while
+    /// settled since, so its automation's worktrees are cleaned up.
+    open: HashSet<AutomationRunId>,
+    /// Whether the first tick has run: it cleans up every automation, for runs that settled while
     /// `otd` was off.
     started: bool,
     /// Whether the commands an earlier `otd` left open were dealt with (`command_resume`).
@@ -137,8 +138,8 @@ pub(crate) fn compaction_pays(
 }
 
 impl Service {
-    /// Do everything due at `now`: time out overlong runs, fire or skip each due schedule, and
-    /// clean up after runs that settled. A schedule that cannot be handled is logged and left for
+    /// Do everything due at `now`: time out overlong runs, fire or skip each due automation, and
+    /// clean up after runs that settled. An automation that cannot be handled is logged and left for
     /// the next tick; the store error that stops the whole tick is returned.
     pub async fn scheduler_tick(&self, now: UnixMillis) -> Result<TickReport, StoreError> {
         let mut report = TickReport::default();
@@ -156,23 +157,23 @@ impl Service {
         if let Err(err) = self.start_waiting_runs(now, &mut report).await {
             tracing::warn!(%err, "could not start the runs that wait their turn");
         }
-        for schedule in self.store.due_schedules(now).await? {
-            self.handle_due(&schedule, now, &mut report).await;
+        for automation in self.store.due_automations(now).await? {
+            self.handle_due(&automation, now, &mut report).await;
         }
         self.clean_up_settled(now, &mut report).await?;
         self.sweep_expired(now).await;
         if let Err(err) = self.compact_settled_runs(now).await {
             tracing::warn!(%err, "could not check settled runs for compaction");
         }
-        // Last, so it sees the runs this tick started and the schedules it advanced.
+        // Last, so it sees the runs this tick started and the automations it advanced.
         if let Err(err) = self.sync_power(now).await {
-            tracing::warn!(%err, "could not update the wake for scheduled runs");
+            tracing::warn!(%err, "could not update the wake for automation runs");
         }
         Ok(report)
     }
 
     /// Compact between runs (plan 01a2a1b8, C1): once, for each run that settled, start the chat's
-    /// compaction turn when its schedule continues one chat, asks for it, the next fire is further
+    /// compaction turn when its automation continues one chat, asks for it, the next fire is further
     /// off than the driver's prompt cache lasts and its conversation is over
     /// [`COMPACT_FLOOR_TOKENS`]. A driver with no known lifetime is skipped silently. A run that
     /// fires while the compaction runs queues behind it like any message.
@@ -180,28 +181,28 @@ impl Service {
         for run in self.store.runs_awaiting_compact_check().await? {
             // Decided once, whatever the answer: a failed start is not retried every tick.
             self.store.mark_run_compact_checked(run.id).await?;
-            if run.status != ScheduleRunStatus::Completed {
+            if run.status != AutomationRunStatus::Completed {
                 continue;
             }
-            let Some(schedule) = self.store.get_schedule(run.schedule_id).await? else {
+            let Some(automation) = self.store.get_automation(run.automation_id).await? else {
                 continue;
             };
             let (Some(chat_id), Some(turn_id)) = (run.chat_id, run.turn_id) else {
                 continue;
             };
-            if schedule.draft.destination != Destination::Chat
-                || !schedule.draft.compact_between_runs
+            if automation.draft.destination != Destination::Chat
+                || !automation.draft.compact_between_runs
             {
                 continue;
             }
             let Some(lifetime) = self
                 .drivers
-                .get(&schedule.draft.driver)
+                .get(&automation.draft.driver)
                 .and_then(|driver| driver.prompt_cache_lifetime())
             else {
                 continue;
             };
-            let Some(next) = schedule.next_fire_at else {
+            let Some(next) = automation.next_fire_at else {
                 continue;
             };
             if !compaction_pays(
@@ -220,7 +221,7 @@ impl Service {
             }
             match self.start_compaction(chat_id).await {
                 Ok(_) => {
-                    tracing::info!(run = %run.id, chat = %chat_id, "compacting a scheduled chat between runs")
+                    tracing::info!(run = %run.id, chat = %chat_id, "compacting an automation's chat between runs")
                 }
                 Err(err) => tracing::warn!(%err, run = %run.id, "could not compact between runs"),
             }
@@ -229,7 +230,7 @@ impl Service {
     }
 
     /// A usage-limited run resumes by itself after the reset, or is held with the reason on the
-    /// run (`ot_schedule::decide`). Runs here once per limited run, within a tick of settling, and
+    /// run (`ot_automation::decide`). Runs here once per limited run, within a tick of settling, and
     /// again after a restart for one `otd` never got to.
     async fn resolve_limited_runs(
         &self,
@@ -256,18 +257,18 @@ impl Service {
     }
 
     /// D10: cancel the turn, or stop the command, of a `RUNNING` run that has run past its
-    /// schedule's timeout.
+    /// automation's timeout.
     async fn time_out_runs(
         &self,
         now: UnixMillis,
         report: &mut TickReport,
     ) -> Result<(), StoreError> {
-        for run in self.store.open_schedule_runs().await? {
+        for run in self.store.open_automation_runs().await? {
             // Time spent waiting on a question does not count, and a `WAITING` run is not timed.
             let Some(running) = run.running_ms(now) else {
                 continue;
             };
-            if run.status != ScheduleRunStatus::Running || run.outcome.is_some() {
+            if run.status != AutomationRunStatus::Running || run.outcome.is_some() {
                 // A command whose timeout was written and whose otd then went away.
                 if run.command.is_some() && run.outcome.is_some() {
                     self.stop_command(run.id, Stop::TimedOut).await?;
@@ -276,15 +277,15 @@ impl Service {
             }
             let minutes = self
                 .store
-                .get_schedule(run.schedule_id)
+                .get_automation(run.automation_id)
                 .await?
                 .map_or(DEFAULT_TIMEOUT_MINUTES, |s| s.draft.timeout_minutes);
             if running <= i64::from(minutes) * 60_000 {
                 continue;
             }
-            match self.store.time_out_schedule_run(run.id, minutes).await {
+            match self.store.time_out_automation_run(run.id, minutes).await {
                 Ok(Some(_)) => {
-                    tracing::warn!(run = %run.id, minutes, "cancelled a scheduled run that timed out");
+                    tracing::warn!(run = %run.id, minutes, "cancelled an automation run that timed out");
                     if run.command.is_some() {
                         self.stop_command(run.id, Stop::TimedOut).await?;
                     }
@@ -297,24 +298,24 @@ impl Service {
         Ok(())
     }
 
-    /// D7 to D9 for one due schedule: fire it, run it late once, put it in line, or record it
+    /// D7 to D9 for one due automation: fire it, run it late once, put it in line, or record it
     /// skipped.
-    async fn handle_due(&self, schedule: &Schedule, now: UnixMillis, report: &mut TickReport) {
-        let Some(due) = schedule.next_fire_at else {
+    async fn handle_due(&self, automation: &Automation, now: UnixMillis, report: &mut TickReport) {
+        let Some(due) = automation.next_fire_at else {
             return;
         };
         let late = now.0.saturating_sub(due.0);
         let trigger = if late <= ON_TIME_MS {
-            Some(ScheduleRunTrigger::Schedule)
-        } else if schedule.draft.misfire == MisfirePolicy::RunOnce && late <= CATCH_UP_MS {
-            Some(ScheduleRunTrigger::CatchUp)
+            Some(AutomationRunTrigger::Schedule)
+        } else if automation.draft.misfire == MisfirePolicy::RunOnce && late <= CATCH_UP_MS {
+            Some(AutomationRunTrigger::CatchUp)
         } else {
             None
         };
         let _starting = self.start_lock().await;
         let reason = match trigger {
             None => "missed while the Mac slept or otd was off".to_owned(),
-            Some(trigger) => match self.fire_or_skip(schedule, trigger, due, now).await {
+            Some(trigger) => match self.fire_or_skip(automation, trigger, due, now).await {
                 Ok(Fired::Prompt(fired)) => return report.fired.push(fired.run),
                 Ok(Fired::Command(run)) => return report.fired.push(*run),
                 Ok(Fired::Waiting(run)) => return report.queued.push(*run),
@@ -323,12 +324,12 @@ impl Service {
         };
         match self
             .store
-            .record_skipped(schedule.id, due, &reason, now)
+            .record_skipped(automation.id, due, &reason, now)
             .await
         {
             Ok(run) => report.skipped.push(run),
             Err(err) => {
-                tracing::warn!(%err, schedule = %schedule.id, "could not record a skipped run")
+                tracing::warn!(%err, automation = %automation.id, "could not record a skipped run")
             }
         }
     }
@@ -336,12 +337,12 @@ impl Service {
     /// Start one due fire or put it in line, or say why it is skipped.
     async fn fire_or_skip(
         &self,
-        schedule: &Schedule,
-        trigger: ScheduleRunTrigger,
+        automation: &Automation,
+        trigger: AutomationRunTrigger,
         due: UnixMillis,
         now: UnixMillis,
     ) -> Result<Fired, String> {
-        match self.schedule_agent_refusal(schedule).await {
+        match self.automation_agent_refusal(automation).await {
             Ok(None) => {}
             Ok(Some(why)) => return Err(why),
             Err(err) => {
@@ -349,25 +350,25 @@ impl Service {
             }
         }
         let admission = self
-            .admission(schedule)
+            .admission(automation)
             .await
             .map_err(|err| format!("could not check for an overlapping run: {err}"))?;
         let fired = match admission {
-            Admission::Start => self.fire(schedule, trigger, due, now, false).await,
+            Admission::Start => self.fire(automation, trigger, due, now, false).await,
             Admission::Wait(why) => {
-                self.fire_later(schedule, trigger, due, now, false, &why)
+                self.fire_later(automation, trigger, due, now, false, &why)
                     .await
             }
             Admission::Skip(why) => return Err(why),
         };
         // D4's cap, or a checkout that is gone: nothing to run, so say why.
         fired.map_err(|err| {
-            tracing::warn!(%err, schedule = %schedule.id, "could not fire a schedule");
+            tracing::warn!(%err, automation = %automation.id, "could not fire an automation");
             format!("could not start: {err}")
         })
     }
 
-    /// D5: after a run settles, keep the newest per-run worktrees of its schedule (its
+    /// D5: after a run settles, keep the newest per-run worktrees of its automation (its
     /// `keep_worktrees`, and none older than its `keep_days`) and remove the older safe ones. A
     /// failure is logged and never stops the scheduler.
     async fn clean_up_settled(
@@ -375,8 +376,8 @@ impl Service {
         now: UnixMillis,
         report: &mut TickReport,
     ) -> Result<(), StoreError> {
-        let open_runs = self.store.open_schedule_runs().await?;
-        let open: HashSet<ScheduleRunId> = open_runs.iter().map(|run| run.id).collect();
+        let open_runs = self.store.open_automation_runs().await?;
+        let open: HashSet<AutomationRunId> = open_runs.iter().map(|run| run.id).collect();
         let (first, previous) = {
             let mut state = self
                 .scheduler
@@ -386,31 +387,33 @@ impl Service {
             state.started = true;
             (first, std::mem::replace(&mut state.open, open.clone()))
         };
-        let mut schedules: Vec<ScheduleId> = Vec::new();
+        let mut automations: Vec<AutomationId> = Vec::new();
         if first {
-            for schedule in self.store.list_schedules().await? {
-                if matches!(schedule.draft.workspace, Workspace::NewWorktree { .. }) {
-                    schedules.push(schedule.id);
+            for automation in self.store.list_automations().await? {
+                if matches!(automation.draft.workspace, Workspace::NewWorktree { .. }) {
+                    automations.push(automation.id);
                 }
             }
         }
         for id in previous.difference(&open) {
-            match self.store.get_schedule_run(*id).await {
-                Ok(Some(run)) if !schedules.contains(&run.schedule_id) => {
-                    schedules.push(run.schedule_id);
+            match self.store.get_automation_run(*id).await {
+                Ok(Some(run)) if !automations.contains(&run.automation_id) => {
+                    automations.push(run.automation_id);
                 }
                 Ok(_) => {}
                 Err(err) => tracing::warn!(%err, run = %id, "could not look up a settled run"),
             }
         }
         let git = Git::new("git");
-        for id in schedules {
-            // A deleted schedule still has worktrees; they keep the default count.
-            let (keep, keep_days) = match self.store.get_schedule(id).await {
-                Ok(Some(schedule)) => (schedule.draft.keep_worktrees, schedule.draft.keep_days),
+        for id in automations {
+            // A deleted automation still has worktrees; they keep the default count.
+            let (keep, keep_days) = match self.store.get_automation(id).await {
+                Ok(Some(automation)) => {
+                    (automation.draft.keep_worktrees, automation.draft.keep_days)
+                }
                 Ok(None) => (DEFAULT_KEEP_WORKTREES, None),
                 Err(err) => {
-                    tracing::warn!(%err, schedule = %id, "could not read a schedule's worktree limits");
+                    tracing::warn!(%err, automation = %id, "could not read an automation's worktree limits");
                     continue;
                 }
             };
@@ -419,16 +422,16 @@ impl Service {
                 keep_days,
                 now,
             };
-            match ot_chat::scheduled_worktrees::cleanup_schedule(&self.store, &git, id, policy)
+            match ot_chat::automation_worktrees::cleanup_automation(&self.store, &git, id, policy)
                 .await
             {
                 Ok(removed) => {
                     if !removed.is_empty() {
-                        tracing::info!(schedule = %id, removed = removed.len(), "cleaned up scheduled worktrees");
+                        tracing::info!(automation = %id, removed = removed.len(), "cleaned up automation worktrees");
                     }
                     report.cleaned.push(id);
                 }
-                Err(err) => tracing::warn!(%err, schedule = %id, "worktree cleanup failed"),
+                Err(err) => tracing::warn!(%err, automation = %id, "worktree cleanup failed"),
             }
         }
         Ok(())
@@ -450,10 +453,10 @@ impl Service {
         until.clamp(MIN_SLEEP, MAX_SLEEP)
     }
 
-    /// The scheduler loop: tick, sleep until the next fire (at most a minute), until a schedule
+    /// The scheduler loop: tick, sleep until the next fire (at most a minute), until an automation
     /// changes or until a run does while others wait their turn, repeat until `shutdown`.
     pub(crate) async fn scheduler_loop(&self, mut shutdown: watch::Receiver<bool>) {
-        let changed = self.schedule_changed();
+        let changed = self.automation_changed();
         let mut runs = self.store.subscribe_changes();
         tracing::info!("scheduler started");
         while !*shutdown.borrow() {
@@ -471,7 +474,7 @@ impl Service {
         }
     }
 
-    /// Return once a scheduled run has changed while any run waits its turn: it may have settled.
+    /// Return once an automation run has changed while any run waits its turn: it may have settled.
     async fn run_changed_with_others_waiting(
         &self,
         changes: &mut broadcast::Receiver<EntityChanged>,
@@ -479,7 +482,7 @@ impl Service {
         loop {
             match changes.recv().await {
                 Ok(EntityChanged {
-                    change: Change::ScheduleRunChanged(_),
+                    change: Change::AutomationRunChanged(_),
                     ..
                 })
                 | Err(broadcast::error::RecvError::Lagged(_)) => {}
@@ -489,7 +492,7 @@ impl Service {
             }
             if self
                 .store
-                .waiting_schedule_runs()
+                .waiting_automation_runs()
                 .await
                 .is_ok_and(|waiting| !waiting.is_empty())
             {

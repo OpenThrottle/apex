@@ -8,6 +8,7 @@ use ot_app_core::{
     ToolbarActionView, ToolbarMenuView, WidthClass,
 };
 
+use crate::automations::AutomationsLayout;
 use crate::chat::ChatScreen;
 use crate::chat_list::{ChatListScreen, open_chat};
 use crate::common::{
@@ -17,7 +18,6 @@ use crate::drawer::{Drawer, DrawerSheet};
 use crate::drop_zone::{attach_to_chat, use_drop_zone};
 use crate::open_in_tab::tab_attr;
 use crate::panels::{Phase, use_panel};
-use crate::scheduled::ScheduledLayout;
 use crate::stepper::Stepper;
 use crate::tooltip::{Tooltip, use_tip_host};
 use crate::{
@@ -506,11 +506,11 @@ pub(crate) fn Pane(
     #[props(default)]
     pane_maximized: bool,
 ) -> Element {
-    let on_schedules = matches!(
+    let on_automations = matches!(
         view.screen,
-        ScreenView::Scheduled { .. }
-            | ScreenView::ScheduleDetail { .. }
-            | ScreenView::ScheduleEditor { .. }
+        ScreenView::Automations { .. }
+            | ScreenView::AutomationDetail { .. }
+            | ScreenView::AutomationEditor { .. }
     );
     // The chat on screen, if any: a narrow window shows it only once opened.
     let shown = match &view.screen {
@@ -569,12 +569,12 @@ pub(crate) fn Pane(
         view.screen,
         ScreenView::ChatList { .. } | ScreenView::Chat { .. }
     );
-    // A plan, task or schedule detail has an inspector: its own scroll column, so the content
+    // A plan, task or automation detail has an inspector: its own scroll column, so the content
     // does not scroll.
     let inspector = match &view.screen {
         ScreenView::PlanDetail { view } => Some(view.inspector_open),
         ScreenView::TaskDetail { view } => Some(view.inspector_open),
-        ScreenView::ScheduleDetail { view, .. } => Some(view.inspector_open),
+        ScreenView::AutomationDetail { view, .. } => Some(view.inspector_open),
         _ => None,
     };
     let on_issues = matches!(
@@ -596,7 +596,7 @@ pub(crate) fn Pane(
     let on_browser = matches!(view.screen, ScreenView::Browser { .. });
     let content_class = if on_chats
         || on_browser
-        || on_schedules
+        || on_automations
         || on_issues
         || on_projects
         || on_usage
@@ -661,24 +661,24 @@ pub(crate) fn Pane(
                 ScreenView::Chat { view, .. } => rsx! {
                     ChatsLayout { list: None, chat: Some(view), online }
                 },
-                ScreenView::Scheduled { view } => rsx! {
-                    ScheduledLayout {
+                ScreenView::Automations { view } => rsx! {
+                    AutomationsLayout {
                         list: view,
                         detail: None,
                         editor: None,
                         online,
                     }
                 },
-                ScreenView::ScheduleDetail { view, list } => rsx! {
-                    ScheduledLayout {
+                ScreenView::AutomationDetail { view, list } => rsx! {
+                    AutomationsLayout {
                         list,
                         detail: Some(view),
                         editor: None,
                         online,
                     }
                 },
-                ScreenView::ScheduleEditor { view, list, detail } => rsx! {
-                    ScheduledLayout { list, detail, editor: Some(view), online }
+                ScreenView::AutomationEditor { view, list, detail } => rsx! {
+                    AutomationsLayout { list, detail, editor: Some(view), online }
                 },
                 ScreenView::Browser { page_id, view } => rsx! {
                     div { class: "review browser-page",
@@ -1327,7 +1327,7 @@ fn PrimaryButton(primary: PrimaryActionView) -> Element {
 }
 
 /// The tabs under the "Work" heading, in order.
-const WORK_TABS: [Tab; 4] = [Tab::Chats, Tab::Scheduled, Tab::Issues, Tab::PullRequests];
+const WORK_TABS: [Tab; 4] = [Tab::Chats, Tab::Automations, Tab::Issues, Tab::PullRequests];
 /// The tabs under the "Library" heading, in order. Search is not one (plan 01a25804): the sidebar's
 /// search field opens the commander instead, and the Search screen stays reachable from there, by
 /// deep link, and from the bottom bar of a narrow window, which has no search field.
@@ -1767,7 +1767,7 @@ const fn tab_label(tab: Tab) -> &'static str {
     match tab {
         Tab::Plans => "Plans",
         Tab::Chats => "Threads",
-        Tab::Scheduled => "Scheduled",
+        Tab::Automations => "Automations",
         Tab::Projects => "Projects",
         Tab::Repositories => "Repositories",
         Tab::Skills => "Skills",
@@ -1787,7 +1787,7 @@ pub(crate) const fn tab_icon(tab: Tab) -> &'static str {
         Tab::Chats => {
             "M12 4.5c4.1 0 7.5 2.8 7.5 6.3s-3.4 6.3-7.5 6.3c-1 0-1.9-.2-2.8-.5L5 18.5l1.2-3.4C5.1 14 4.5 12.5 4.5 10.8c0-3.5 3.4-6.3 7.5-6.3z"
         }
-        Tab::Scheduled => "M12 7v5l3 2M12 3a9 9 0 1 0 0 18a9 9 0 0 0 0-18z",
+        Tab::Automations => "M12 7v5l3 2M12 3a9 9 0 1 0 0 18a9 9 0 0 0 0-18z",
         Tab::Projects => "M3 7h6l2 2h10v10H3zM3 7V5h6l2 2",
         Tab::Repositories => {
             "M6 3v12M18 9a3 3 0 1 0 0-6a3 3 0 0 0 0 6zM6 21a3 3 0 1 0 0-6a3 3 0 0 0 0 6zM18 9a9 9 0 0 1-9 9"

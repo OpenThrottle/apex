@@ -17,7 +17,7 @@ from urllib.parse import quote
 
 LONG = 20 * 60  # a foreground call over this was most likely the Mac asleep
 LATE = 2 * 60 * 60  # a background command may run no longer; a notification after that came when a closed session was opened
-KINDS = ("loop", "schedule", "chat")
+KINDS = ("loop", "automation", "chat")
 ASKS = {"AskUserQuestion", "ExitPlanMode"}
 AGENTS = re.compile(r"^(Agent|Task|Workflow)$|__(delegate_\w+|wait_\w+)$")
 REPO = "openthrottle/apex"
@@ -316,7 +316,7 @@ def other_agent_call(payload):
 
 
 class Daemon:
-    """What otd.db knows: apex's folders, which session is a loop's or a schedule's, cards, and other agents' calls."""
+    """What otd.db knows: apex's folders, which session is a loop's or an automation's, cards, and other agents' calls."""
 
     def __init__(self, path, roots, since, until):
         self.db, self.roots, self.others = open_db(path) if path.exists() else None, set(roots), []
@@ -327,12 +327,14 @@ class Daemon:
             mine = REPO in (str(r["name"]).casefold(), re.sub(r"^https?://[^/]+/|\.git$", "", str(r["remote_url"]).casefold()))
             if mine: self.roots.add(r["path"].casefold())
             else: self.others.append(r["path"])
-        self.chats = {r["id"]: r for r in self.db.execute("SELECT id, driver, targets, schedule_id, parent_chat_id FROM chats")}
+        # An otd from before migration 0174 calls the column schedule_id.
+        column = {r["name"] for r in self.db.execute("PRAGMA table_info(chats)")} & {"automation_id", "schedule_id"}
+        self.chats = {r["id"]: r for r in self.db.execute(f"SELECT id, driver, targets, {column.pop()} AS automation_id, parent_chat_id FROM chats")}
         for r in self.db.execute("SELECT session_id FROM run_agent_sessions"): self.kind[r[0]] = "loop"
         sessions = collections.defaultdict(list)
         for r in self.db.execute("SELECT chat_id, session_id, started_at FROM chat_sessions WHERE session_id IS NOT NULL ORDER BY started_at"):
             sessions[r["chat_id"]].append((r["started_at"], r["session_id"]))
-            if self.chat_kind(r["chat_id"]) == "schedule": self.kind.setdefault(r["session_id"], "schedule")
+            if self.chat_kind(r["chat_id"]) == "automation": self.kind.setdefault(r["session_id"], "automation")
         for r in self.db.execute("""SELECT t.chat_id, p.tool, p.requested_at, p.decided_at FROM chat_permission_requests p
                                     JOIN chat_turns t ON t.id = p.turn_id WHERE p.decided_at > p.requested_at"""):
             chat = r["chat_id"]
@@ -343,7 +345,7 @@ class Daemon:
     def chat_kind(self, chat):
         seen = set()
         while chat in self.chats and chat not in seen:
-            if self.chats[chat]["schedule_id"]: return "schedule"
+            if self.chats[chat]["automation_id"]: return "automation"
             seen.add(chat); chat = self.chats[chat]["parent_chat_id"]
         return "chat"
 
@@ -524,12 +526,12 @@ def summarize(got):
 
 def table(rows, top, background=False):
     print(f"{'group':34}{'hours':>7}{'alone':>7}{'calls':>7}{'alone':>7}{'p50':>7}{'alone':>7}{'p90':>7}{'alone':>7}{'max':>7}{'fail':>6}"
-          f"{'loop h':>8}{'sched h':>8}{'chat h':>8}")
+          f"{'loop h':>8}{'autom h':>8}{'chat h':>8}")
     for g in rows[:top]:
         a, b = g["all"], g["alone"]
         failed = "-" if background else f"{100 * a['failed']:.0f}%"
         print(f"{mask(g['group'])[:33]:34}{a['hours']:7.1f}{b['hours']:7.1f}{a['calls']:7}{b['calls']:7}{a['p50']:7.1f}{b['p50']:7.1f}"
-              f"{a['p90']:7.1f}{b['p90']:7.1f}{a['max']:7.0f}{failed:>6}{a['loop']:8.1f}{a['schedule']:8.1f}{a['chat']:8.1f}")
+              f"{a['p90']:7.1f}{b['p90']:7.1f}{a['max']:7.0f}{failed:>6}{a['loop']:8.1f}{a['automation']:8.1f}{a['chat']:8.1f}")
     if len(rows) > top: print(f"… and {len(rows) - top} more groups (--top)")
 
 

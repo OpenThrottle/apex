@@ -26,6 +26,8 @@ pub(crate) use attach::ContextAttach;
 pub use attach::{ContextAttachInput, ContextAttachProjectView, ContextAttachView};
 
 use crate::Intent;
+use crate::automation_worktrees::format_bytes;
+use crate::automations::relative_time;
 use crate::catalog::Catalog;
 use crate::client::ClientFailure;
 use crate::common::{OFFLINE_REASON, Tone};
@@ -34,8 +36,6 @@ use crate::effect::Effect;
 use crate::project_folders::missing_repositories;
 use crate::projects::RepositoryChoiceView;
 use crate::route_toolbar::ToolbarActionView;
-use crate::scheduled::relative_time;
-use crate::scheduled_worktrees::format_bytes;
 use crate::stepper::StepDirection;
 use crate::toasts::Toast;
 

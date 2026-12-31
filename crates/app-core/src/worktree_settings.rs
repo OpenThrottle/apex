@@ -36,13 +36,13 @@ use ot_client::{
     WorktreeCleanupEvent, WorktreeSettingsState,
 };
 
+use crate::automation_worktrees::format_bytes;
+use crate::automations::relative_time;
 use crate::branch_examples::{WorktreeBranchExampleView, branch_examples, prefix_description};
 use crate::catalog::Catalog;
 use crate::client::{ClientFailure, FailureKind};
 use crate::common::{Clock, OFFLINE_REASON, Tone};
 use crate::effect::Effect;
-use crate::scheduled::relative_time;
-use crate::scheduled_worktrees::format_bytes;
 use crate::settings_scope::{
     Overriding, RESET_TO_DEFAULTS, SCOPE_LABEL, ScopeBar, ScopedPage, inherited_label, is_gone,
     is_known, own_label, reset_label,
@@ -2038,7 +2038,7 @@ impl WorktreesSettings {
                 field,
                 label: "New threads start in".to_owned(),
                 description: "Chosen for you in a new thread, where you can still change it. \
-                              Threads that agents, schedules and loops start are not affected."
+                              Threads that agents, automations and loops start are not affected."
                     .to_owned(),
                 source: source_kind(layer, self.scope),
                 source_label: self.source_label(layer),

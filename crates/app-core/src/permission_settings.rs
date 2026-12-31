@@ -465,7 +465,7 @@ impl PermissionSettings {
                 label: "Default permission mode".to_owned(),
                 description: "The mode a new thread starts in. An agent without it starts in the \
                               highest mode it offers below it. Existing threads, delegated \
-                              threads, schedules and loop runs keep their own."
+                              threads, automations and loop runs keep their own."
                     .to_owned(),
                 source,
                 source_label: if own {
@@ -491,7 +491,7 @@ impl PermissionSettings {
                 "Nothing yet. \"Always allow in this repository\" on a permission request adds \
                  a rule here."
             } else {
-                "Threads and schedules in this repository run these without asking. Loop runs \
+                "Threads and automations in this repository run these without asking. Loop runs \
                  do not use them."
             }
             .to_owned(),

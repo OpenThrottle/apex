@@ -50,7 +50,7 @@ in what order to use them and what counts as evidence.
   Build and mine together; write fixes while the baseline runs. It uses copied binaries and a commit, so
   edits to guidance and Rust do not disturb it. Leave `evals/` itself alone while trials run: each trial reads its
   `setup.py`, `fakes/` and `fixtures/` when it starts.
-- **When unattended** (a schedule started you): never ask a question; take the default and report it. Prefer
+- **When unattended** (an automation started you): never ask a question; take the default and report it. Prefer
   plain single commands from the repository root. If a command is refused, do not look for another way to run
   the same thing: name it in the reply and go on.
 
@@ -64,7 +64,7 @@ in what order to use them and what counts as evidence.
    ```
 
    If it prints one, stop: name that PR in the reply and report the outcome `abandoned`.
-3. In a scheduled worktree, stay on its `schedule/` branch, which its cleanup looks for; step 8 pushes under another
+3. In an automation's worktree, stay on its `automation/` branch, which its cleanup looks for; step 8 pushes under another
    name. Otherwise make a worktree with the `ot-worktree` skill, branch `ot/agent-evals-<yyyymmdd>`, base `origin/main`.
 4. `git rev-parse origin/main` is the **start commit**. Write it down and use it wherever `<start>` appears:
    another worktree's fetch can move `origin/main` during the run.
@@ -229,7 +229,7 @@ real transcripts.
 Reply with the PR's link or why there is none, what was fixed with its before and after, what was not reproduced or left
 out, follow-up plans filed, refused commands, defaults you took, trials and minutes used. Then report the outcome once, on every exit
 path (`error` if the run failed, `abandoned` if an open PR stopped it or this skill did not apply). When unattended, run only the
-`ot skill-usage …` part, which the schedule allows as a plain command:
+`ot skill-usage …` part, which the automation allows as a plain command:
 
 ```bash
 if command -v ot >/dev/null 2>&1; then ot skill-usage outcome --skill ot-agent-evals --outcome success; fi

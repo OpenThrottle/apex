@@ -1,5 +1,5 @@
 //! `ot ask <name> <title> --choices a,b` (plan 735b50a9, C12): a question to a person from a script
-//! a schedule runs.
+//! an automation runs.
 //!
 //! In a command run (`OT_COMMAND_RUN_ID`, set by `otd`) `otd` keeps the question and this process
 //! asks for its answer until there is one, on a new connection whenever `otd` restarts. Outside a
@@ -30,15 +30,15 @@ const TIMEOUT_MAX: Duration = Duration::from_secs(365 * 24 * 60 * 60);
 
 /// Printed by `ot ask --help`.
 pub(crate) const HELP: &str = "\
-In a script a schedule runs, the question waits in OpenThrottle until a person answers it in the
-app, on a paired device or with `ot schedule answer`. Agents cannot answer. The run's own timeout
+In a script an automation runs, the question waits in OpenThrottle until a person answers it in the
+app, on a paired device or with `ot automation answer`. Agents cannot answer. The run's own timeout
 is paused meanwhile. The choice is printed on stdout and a note, if there is one, on stderr.
 
 A question is known by its name. When the run is resumed, an answered question returns its answer
 at once, and an open one goes on waiting with its first deadline. If the name comes back with other
 choices, the whole run is stopped and has to be started over.
 
-Outside a scheduled run it asks in the terminal, and nothing is saved.
+Outside an automation run it asks in the terminal, and nothing is saved.
 
 EXIT CODES
   0    answered: the choice is on stdout
@@ -251,7 +251,7 @@ fn by_hand(args: &Args) -> anyhow::Result<End> {
         .read(true)
         .write(true)
         .open("/dev/tty")
-        .context("this is not a scheduled run, and there is no terminal to ask in")?;
+        .context("this is not an automation run, and there is no terminal to ask in")?;
     let reader = BufReader::new(terminal.try_clone().context("reading the terminal")?);
     in_terminal(args, reader, terminal)
 }

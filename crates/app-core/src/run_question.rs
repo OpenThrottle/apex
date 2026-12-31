@@ -2,29 +2,29 @@
 //! and the Needs-you panel both draw it: the numbered choices, an optional note, how long it has
 //! waited, and once it is over, its answer or why there is none.
 //!
-//! The open ones come with the schedules list ([`crate::scheduled::ScheduledScreen::questions`]),
+//! The open ones come with the automations list ([`crate::automations::AutomationsScreen::questions`]),
 //! which the app follows whatever is on screen, so an answer given on another device takes the
 //! question away here as soon as the list hears of it.
 
-use ot_client::domain::{AnsweredBy, CommandQuestion, ScheduleId, ScheduleRunId, UnixMillis};
+use ot_client::domain::{AnsweredBy, AutomationId, AutomationRunId, CommandQuestion, UnixMillis};
 
+use crate::automations::relative_time;
 use crate::common::OFFLINE_REASON;
 use crate::conversation::{option_key, waiting_label};
 use crate::needs_you::NeedsYouOptionView;
-use crate::scheduled::relative_time;
 
-/// An open question with the schedule it belongs to.
+/// An open question with the automation it belongs to.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct OpenRunQuestion {
-    pub schedule_id: ScheduleId,
-    pub schedule_name: String,
+    pub automation_id: AutomationId,
+    pub automation_name: String,
     pub question: CommandQuestion,
     /// An answer was sent and the daemon has not taken it yet.
     pub sending: bool,
 }
 
 impl OpenRunQuestion {
-    pub(crate) const fn run_id(&self) -> ScheduleRunId {
+    pub(crate) const fn run_id(&self) -> AutomationRunId {
         self.question.question.run_id
     }
 
@@ -70,7 +70,7 @@ pub(crate) fn is_waiting(question: &CommandQuestion, now: i64) -> bool {
 /// `question` as drawn. `run_open`: its run can still take an answer.
 pub(crate) fn view(
     question: &CommandQuestion,
-    schedule_name: &str,
+    automation_name: &str,
     run_open: bool,
     sending: bool,
     online: bool,
@@ -107,7 +107,7 @@ pub(crate) fn view(
     CommandQuestionView {
         run_id: asked.run_id.to_string(),
         name: asked.name.clone(),
-        heading: format!("{schedule_name} asks"),
+        heading: format!("{automation_name} asks"),
         question: asked.title.clone(),
         waiting_label: if open {
             waiting_label(now - question.asked_at.0)

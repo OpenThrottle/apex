@@ -1,0 +1,74 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT name, command, output, output_truncated AS \"output_truncated!: bool\",\n                      finished_at\n               FROM automation_run_steps WHERE run_id = ?1 AND name = ?2",
+  "describe": {
+    "columns": [
+      {
+        "name": "name",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "automation_run_steps",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "name": "command",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "automation_run_steps",
+            "name": "command"
+          }
+        }
+      },
+      {
+        "name": "output",
+        "ordinal": 2,
+        "type_info": "Blob",
+        "origin": {
+          "Table": {
+            "table": "automation_run_steps",
+            "name": "output"
+          }
+        }
+      },
+      {
+        "name": "output_truncated!: bool",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "automation_run_steps",
+            "name": "output_truncated"
+          }
+        }
+      },
+      {
+        "name": "finished_at",
+        "ordinal": 4,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "automation_run_steps",
+            "name": "finished_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "01032728461309dd0059287ade200455b3d2ac4410af0de5040676c40b315f45"
+}

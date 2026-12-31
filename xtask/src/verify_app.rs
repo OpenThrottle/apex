@@ -928,8 +928,8 @@ const SCENARIOS: &[Scenario] = &[
     Scenario {
         name: "project-pin-archive",
         about: "a second project pinned with \u{21e7}\u{2318}P in the Plans project filter and shown first there, in \
-                the Projects list, \u{2318}K, the Threads filter and sections and the schedule editor; the \
-                fixture project archived with an enabled schedule (the dialog counts it), gone from \
+                the Projects list, \u{2318}K, the Threads filter and sections and the automation editor; the \
+                fixture project archived with an enabled automation (the dialog counts it), gone from \
                 those, its thread still open, then the Archived tab and Unarchive",
         open_task: false,
         open_plan: false,
@@ -937,7 +937,7 @@ const SCENARIOS: &[Scenario] = &[
         remote: false,
         bundled: false,
         script: "tab:projects,sleep:1000,newproject:Zebra notes,sleep:2000,\
-                 tab:scheduled,sleep:1500,newschedule:new,sleep:2500,schedname:Morning triage,\
+                 tab:automations,sleep:1500,newautomation:new,sleep:2500,schedname:Morning triage,\
                  schedprompt:Read the open issues,schedrepo:fixture,sleep:1000,schedsave:now,sleep:2500,\
                  tab:plans,sleep:1500,projectfilter,sleep:800,shot:picker-unpinned,\
                  poparrow:2,sleep:400,pinkey,sleep:1200,shot:picker-pinned,poppick:1,sleep:600,\
@@ -946,7 +946,7 @@ const SCENARIOS: &[Scenario] = &[
                  openpalette,sleep:1000,shot:palette,palettekey:escape,sleep:500,\
                  tab:chats,sleep:1500,grouping:project,sleep:800,shot:threads-sections,\
                  projectfilter,sleep:800,shot:threads-filter,poppick:1,sleep:600,\
-                 tab:scheduled,sleep:1200,newschedule:new,sleep:2000,shot:schedule-editor,\
+                 tab:automations,sleep:1200,newautomation:new,sleep:2000,shot:automation-editor,\
                  tab:projects,sleep:1000,ctxopen:Verification,sleep:1000,moremenu,sleep:500,shot:more-menu,\
                  moreitem:2,sleep:800,shot:archive-dialog,archiveproject,sleep:1500,shot:archived-page,\
                  tab:projects,sleep:1200,shot:list-after,projectstab:4,sleep:800,shot:archived-tab,\
@@ -1136,7 +1136,7 @@ const SCENARIOS: &[Scenario] = &[
     },
     Scenario {
         name: "unanswered-request",
-        about: "a permission request and a question nobody answered, closed as in a scheduled run: \
+        about: "a permission request and a question nobody answered, closed as in an automation run: \
                 the line of each",
         open_task: false,
         open_plan: false,
@@ -1250,7 +1250,7 @@ const SCENARIOS: &[Scenario] = &[
     },
     Scenario {
         name: "agent-models",
-        about: "Settings › Models › Agent models: a built-in renamed, models added and a flag-like id refused; the added ones picked in the model picker, a thread (sent), a plan's run settings and a new schedule; then one removed with its thread still on its id, and the rename reset",
+        about: "Settings › Models › Agent models: a built-in renamed, models added and a flag-like id refused; the added ones picked in the model picker, a thread (sent), a plan's run settings and a new automation; then one removed with its thread still on its id, and the rename reset",
         open_task: false,
         open_plan: true,
         window: Some("1100x900"),
@@ -1262,32 +1262,45 @@ const SCENARIOS: &[Scenario] = &[
                  modeladd:my-model=My model,sleep:2000,shot:settings-scripted,tab:chats,sleep:1500,chat:{visualchat},sleep:6000,\
                  choosemodel:my-model,sleep:800,send:scripted-reply hello,sleep:5000,modelpicker,sleep:1000,\
                  shot:thread-picker,tab:plans,sleep:1500,opentab:1,sleep:800,selecttab:2,sleep:2000,planagent:claude,sleep:2000,planmodel:claude-opus-9-preview,\
-                 sleep:2000,shot:plan-run,tab:scheduled,sleep:1500,newschedule:new,sleep:2500,schedagent:claude,sleep:1000,\
-                 schedmodel:claude-opus-9-preview,sleep:1500,shot:schedule,tab:settings,sleep:1500,settingspage:models,sleep:1500,\
+                 sleep:2000,shot:plan-run,tab:automations,sleep:1500,newautomation:new,sleep:2500,schedagent:claude,sleep:1000,\
+                 schedmodel:claude-opus-9-preview,sleep:1500,shot:automation,tab:settings,sleep:1500,settingspage:models,sleep:1500,\
                  modelagent:scripted,modelreset:my-model,sleep:2000,modelagent:claude,modelreset:opus,sleep:2000,\
                  shot:settings-reset,tab:chats,sleep:1500,chat:{visualchat},sleep:4000,shot:removed-model,\
                  send:scripted-reply again,sleep:5000,shot:still-works",
     },
     Scenario {
-        name: "schedule-when-busy",
-        about: "The schedule editor: no \"When the chat is busy\" choice for a new thread each run, then Continue one thread shows Queue / Steer, and Steer picked",
+        name: "automations",
+        about: "The Automations list, an automation's page and its editor, \u{2318}K finding Automations by its old name \"schedule\", and Settings \u{203a} Automations opened by the page's old id",
+        open_task: false,
+        open_plan: false,
+        window: Some("1100x800"),
+        remote: false,
+        bundled: false,
+        script: "{refusedrun}sleep:2000,tab:automations,sleep:2000,shot:list,sched,sleep:2000,shot:detail,\
+                 schedit,sleep:2000,shot:editor,tab:automations,sleep:1000,\
+                 palettetype:schedule,sleep:1500,shot:palette-schedule,palettekey:enter,sleep:1500,shot:palette-opened,\
+                 tab:settings,sleep:1000,settingspage:scheduled-runs,sleep:2000,shot:settings",
+    },
+    Scenario {
+        name: "automation-when-busy",
+        about: "The automation editor: no \"When the chat is busy\" choice for a new thread each run, then Continue one thread shows Queue / Steer, and Steer picked",
         open_task: false,
         open_plan: true,
         window: Some("1100x900"),
         remote: false,
         bundled: false,
-        script: "sleep:2000,tab:scheduled,sleep:1500,newschedule:new,sleep:2500,shot:new-thread-each-run,\
+        script: "sleep:2000,tab:automations,sleep:1500,newautomation:new,sleep:2500,shot:new-thread-each-run,\
                  scheddest:chat,sleep:1500,shot:continue-queue,schedbusy:steer,sleep:1500,shot:continue-steer",
     },
     Scenario {
-        name: "schedule-command",
-        about: "The schedule editor's Run a command: the prompt, then the command with its folder, timeout, When already running (several at once off on an existing checkout, with why, then on in a new worktree), If interrupted and Agents it starts may use; the prompt back as it was typed, and the command again, on a webhook",
+        name: "automation-command",
+        about: "The automation editor's Run a command: the prompt, then the command with its folder, timeout, When already running (several at once off on an existing checkout, with why, then on in a new worktree), If interrupted and Agents it starts may use; the prompt back as it was typed, and the command again, on a webhook",
         open_task: false,
         open_plan: false,
         window: Some("1100x1100"),
         remote: false,
         bundled: false,
-        script: "sleep:2000,tab:scheduled,sleep:1500,newschedule:new,sleep:2500,schedname:Triage new issues,\
+        script: "sleep:2000,tab:automations,sleep:1500,newautomation:new,sleep:2500,schedname:Triage new issues,\
                  schedprompt:Read the new issues and label each one,schedrepo:fixture,sleep:1000,shot:prompt,\
                  schedcommand:python3 scripts/triage.py --since yesterday --label needs-triage && ot step report -- ./scripts/report.sh --channel triage,\
                  schedaction:command,sleep:1500,shot:command,schedoverlap:parallel,sleep:500,\
@@ -1297,77 +1310,77 @@ const SCENARIOS: &[Scenario] = &[
                  schedaction:command,schedkind:webhook,sleep:1500,shot:webhook-command",
     },
     Scenario {
-        name: "schedule-command-approval",
-        about: "A command schedule an agent made through ot-mcp, waiting for approval: its page with the whole command, the folder, the trigger and what approving does not cover, its Command tab, then approved",
+        name: "automation-command-approval",
+        about: "A command automation an agent made through ot-mcp, waiting for approval: its page with the whole command, the folder, the trigger and what approving does not cover, its Command tab, then approved",
         open_task: false,
         open_plan: false,
         window: Some("1100x900"),
         remote: false,
         bundled: false,
-        script: "{agentschedule}sleep:2000,tab:scheduled,sleep:2000,shot:list,sched,sleep:2500,shot:approval,\
+        script: "{agentautomation}sleep:2000,tab:automations,sleep:2000,shot:list,sched,sleep:2500,shot:approval,\
                  schedtab:prompt,sleep:1000,shot:command-tab,schedapprove:now,sleep:2500,shot:approved",
     },
     Scenario {
-        name: "schedule-command-phone",
-        about: "The same schedule in a paired client of the daemon at phone width, as on a phone: its page is read-only and says where it is edited, as do its editor and a new schedule's, which offers only a prompt",
+        name: "automation-command-phone",
+        about: "The same automation in a paired client of the daemon at phone width, as on a phone: its page is read-only and says where it is edited, as do its editor and a new automation's, which offers only a prompt",
         open_task: false,
         open_plan: false,
         window: Some("390x844"),
         remote: true,
         bundled: false,
-        script: "{agentschedule}sleep:2500,tab:scheduled,sleep:2000,sched,sleep:2500,shot:detail,\
-                 schedit,sleep:2000,shot:editor,newschedule:new,sleep:2000,shot:new-schedule",
+        script: "{agentautomation}sleep:2500,tab:automations,sleep:2000,sched,sleep:2500,shot:detail,\
+                 schedit,sleep:2000,shot:editor,newautomation:new,sleep:2000,shot:new-automation",
     },
     Scenario {
-        name: "schedule-run",
-        about: "A schedule's command run: its steps and its log as it grows, its question answered from Needs you with a number key and gone, the failed run with Resume and Start over, the resume stopped by a changed step with only Start over, then a new run cancelled",
+        name: "automation-run",
+        about: "An automation's command run: its steps and its log as it grows, its question answered from Needs you with a number key and gone, the failed run with Resume and Start over, the resume stopped by a changed step with only Start over, then a new run cancelled",
         open_task: false,
         open_plan: false,
         window: Some("1200x900"),
         remote: false,
         bundled: false,
-        script: "{commandrun}sleep:2000,tab:scheduled,sleep:1500,sched,sleep:1500,cmdrun:now,sleep:1500,cmdrun:open,\
+        script: "{commandrun}sleep:2000,tab:automations,sleep:1500,sched,sleep:1500,cmdrun:now,sleep:1500,cmdrun:open,\
                  sleep:2000,shot:log-early,sleep:4000,shot:log-later,cmdrun:step=build,sleep:1000,shot:step-output,\
                  cmdrun:asks,shot:question-in-run,tab:chats,sleep:1500,shot:needs-you,numberkey:1,sleep:2500,shot:answered,\
-                 tab:scheduled,sleep:1500,sched,sleep:1500,cmdrun:open,cmdrun:ended,sleep:1500,shot:failed,cmdrun:resume,sleep:1500,cmdrun:ended,\
+                 tab:automations,sleep:1500,sched,sleep:1500,cmdrun:open,cmdrun:ended,sleep:1500,shot:failed,cmdrun:resume,sleep:1500,cmdrun:ended,\
                  sleep:1500,shot:changed-step,cmdrun:startover,sleep:3000,cmdrun:cancel,cmdrun:ended,sleep:1000,shot:cancelled,\
                  paneback,sleep:500,paneback,sleep:1500,shot:runs",
     },
     Scenario {
-        name: "schedule-refused",
-        about: "A schedule whose newest run was refused commands nobody allowed in time: the warning naming them, and an older run that timed out waiting for one",
+        name: "automation-refused",
+        about: "An automation whose newest run was refused commands nobody allowed in time: the warning naming them, and an older run that timed out waiting for one",
         open_task: false,
         open_plan: false,
         window: None,
         remote: false,
         bundled: false,
-        script: "{refusedrun}sleep:2000,tab:scheduled,sleep:2000,shot:list,sched,sleep:2500,shot:runs",
+        script: "{refusedrun}sleep:2000,tab:automations,sleep:2000,shot:list,sched,sleep:2500,shot:runs",
     },
     Scenario {
-        name: "schedule-run-phone",
+        name: "automation-run-phone",
         about: "The same run in a paired client of the daemon at phone width: its page while it runs, its question in the page and in the Needs you sheet, answered there with a note, then the failed run",
         open_task: false,
         open_plan: false,
         window: Some("390x844"),
         remote: true,
         bundled: false,
-        script: "{commandrun}sleep:2500,tab:scheduled,sleep:1500,sched,sleep:1500,cmdrun:now,sleep:1500,cmdrun:open,\
+        script: "{commandrun}sleep:2500,tab:automations,sleep:1500,sched,sleep:1500,cmdrun:now,sleep:1500,cmdrun:open,\
                  sleep:3000,shot:running,cmdrun:asks,shot:question,tab:chats,sleep:1500,cmdrun:sheet,sleep:1000,cmdrun:note,sleep:500,shot:needs-you,\
-                 cmdrun:pick,sleep:2500,shot:answered,tab:scheduled,sleep:1500,sched,sleep:1500,cmdrun:open,cmdrun:ended,sleep:1500,shot:failed",
+                 cmdrun:pick,sleep:2500,shot:answered,tab:automations,sleep:1500,sched,sleep:1500,cmdrun:open,cmdrun:ended,sleep:1500,shot:failed",
     },
     Scenario {
-        name: "schedule-webhook",
-        about: "The schedule editor's On webhook kind: its fields, a webhook schedule created with its URL and secret shown once, rotate behind a confirm and the new secret revealed, the detail's Deliveries tab, and Settings \u{203a} Scheduled runs' relay",
+        name: "automation-webhook",
+        about: "The automation editor's On webhook kind: its fields, a webhook automation created with its URL and secret shown once, rotate behind a confirm and the new secret revealed, the detail's Deliveries tab, and Settings \u{203a} Automations' relay",
         open_task: false,
         open_plan: true,
         window: Some("1100x1100"),
         remote: false,
         bundled: false,
-        script: "sleep:2000,tab:scheduled,sleep:1500,newschedule:new,sleep:2500,schedkind:webhook,sleep:1500,\
+        script: "sleep:2000,tab:automations,sleep:1500,newautomation:new,sleep:2500,schedkind:webhook,sleep:1500,\
                  schedname:Review new pull requests,schedprompt:Review pull request {{payload.number}} titled {{payload.pull_request.title}} and report,\
-                 schedrepo:fixture,sleep:800,schedwebhook:github,sleep:1500,reveal:.wh-preview,sleep:800,shot:editor,schedsave:now,sleep:3500,reveal:#schedule-name,sleep:500,shot:after-save,reveal:.wh-reveal,sleep:800,shot:created,\
+                 schedrepo:fixture,sleep:800,schedwebhook:github,sleep:1500,reveal:.wh-preview,sleep:800,shot:editor,schedsave:now,sleep:3500,reveal:#automation-name,sleep:500,shot:after-save,reveal:.wh-reveal,sleep:800,shot:created,\
                  schedwebhook:done,sleep:2500,shot:detail,schedtab:deliveries,sleep:1500,shot:deliveries,\
-                 tab:settings,sleep:1500,settingspage:scheduled-runs,sleep:2500,shot:settings-relay",
+                 tab:settings,sleep:1500,settingspage:automations,sleep:2500,shot:settings-relay",
     },
     Scenario {
         name: "welcome",
@@ -1580,7 +1593,7 @@ const SCENARIOS: &[Scenario] = &[
     },
     Scenario {
         name: "updates-waiting",
-        about: "Settings › Updates while an update waits for running commands: the card names their schedules and offers Install now anyway (the app's demo data)",
+        about: "Settings › Updates while an update waits for running commands: the card names their automations and offers Install now anyway (the app's demo data)",
         open_task: false,
         open_plan: false,
         window: None,
@@ -1600,17 +1613,17 @@ const SCENARIOS: &[Scenario] = &[
     },
     Scenario {
         name: "webhook-deliveries",
-        about: "a seeded webhook schedule's Deliveries tab: an accepted delivery and five refusals with their reasons, the detail's redacted headers, payload, rendered prompt and run link (which opens the run's thread), then the editor's filter rows and both rotate confirmations",
+        about: "a seeded webhook automation's Deliveries tab: an accepted delivery and five refusals with their reasons, the detail's redacted headers, payload, rendered prompt and run link (which opens the run's thread), then the editor's filter rows and both rotate confirmations",
         open_task: false,
         open_plan: false,
         window: None,
         remote: false,
         bundled: false,
-        script: "sleep:2000,tab:scheduled,sleep:1500,sched,sleep:2000,schedtab:deliveries,sleep:2000,shot:accepted,\
+        script: "sleep:2000,tab:automations,sleep:1500,sched,sleep:2000,schedtab:deliveries,sleep:2000,shot:accepted,\
                  reveal:.wh-detail > .wh-prompt:last-child,sleep:800,shot:accepted-prompt,delivery:2,sleep:800,\
                  reveal:.wh-note,sleep:500,shot:bad-signature,delivery:3,sleep:800,shot:filtered,delivery:6,sleep:800,\
                  shot:too-large,delivery:1,sleep:800,delivery:run,sleep:3000,shot:run-thread,\
-                 tab:scheduled,sleep:1500,sched,sleep:1500,schedit,sleep:2500,reveal:.wh-cond,sleep:800,shot:filter-rows,\
+                 tab:automations,sleep:1500,sched,sleep:1500,schedit,sleep:2500,reveal:.wh-cond,sleep:800,shot:filter-rows,\
                  schedwebhook:rotate-token,sleep:1000,shot:rotate-url-confirm,schedwebhook:cancel,sleep:800,\
                  schedwebhook:rotate-secret,sleep:1000,shot:rotate-secret-confirm,schedwebhook:cancel",
     },
@@ -3813,7 +3826,7 @@ fn sandbox_sql(sandbox: &Path, text: &str) -> anyhow::Result<String> {
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
 }
 
-/// Close the request `chat` waits on as a scheduled run's is when nobody answered it, without the
+/// Close the request `chat` waits on as an automation run's is when nobody answered it, without the
 /// ten minutes: what the runner stores, so it hands the agent the refusal (`unanswered-request`).
 fn leave_unanswered(sandbox: &Path, chat: &str, event: &str) -> anyhow::Result<()> {
     let open = format!(
@@ -4324,9 +4337,9 @@ fn listed_repository(root: &Path, sandbox: &Sandbox, name: Option<&str>) -> anyh
         .context("ot repo list printed no repository id")
 }
 
-/// `{agentschedule}`: a schedule that runs a long command, made as an agent makes one: through
-/// `ot-mcp`'s `create_scheduled_job`, over stdio. It waits for the user's approval (plan 735b50a9).
-fn agent_command_schedule(root: &Path, sandbox: &Sandbox, no_build: bool) -> anyhow::Result<()> {
+/// `{agentautomation}`: an automation that runs a long command, made as an agent makes one: through
+/// `ot-mcp`'s `create_automation`, over stdio. It waits for the user's approval (plan 735b50a9).
+fn agent_command_automation(root: &Path, sandbox: &Sandbox, no_build: bool) -> anyhow::Result<()> {
     if !no_build {
         workspace::run(workspace::cargo().current_dir(root).args([
             "build",
@@ -4348,7 +4361,7 @@ fn agent_command_schedule(root: &Path, sandbox: &Sandbox, no_build: bool) -> any
         .with_context(|| format!("starting {}", binary.display()))?;
     let answer = ask_ot_mcp(
         &mut server,
-        "create_scheduled_job",
+        "create_automation",
         &serde_json::json!({
             "idempotencyKey": "verify-agent-command",
             "name": "Triage new issues",
@@ -4362,15 +4375,15 @@ fn agent_command_schedule(root: &Path, sandbox: &Sandbox, no_build: bool) -> any
     let _ = server.wait();
     let answer = answer?;
     if answer["result"]["isError"] == true || !answer["error"].is_null() {
-        bail!("create_scheduled_job failed: {answer}");
+        bail!("create_automation failed: {answer}");
     }
     Ok(())
 }
 
-/// `{commandrun}`: a schedule named Nightly build that runs `nightly.sh` in the fixture's checkout
+/// `{commandrun}`: an automation named Nightly build that runs `nightly.sh` in the fixture's checkout
 /// (plan 735b50a9). The script asks one question, fails its `test` step, and the next time around
 /// has another command for its `build` step, so a resume is stopped by it.
-fn command_run_schedule(root: &Path, sandbox: &Sandbox) -> anyhow::Result<()> {
+fn command_run_automation(root: &Path, sandbox: &Sandbox) -> anyhow::Result<()> {
     use std::os::unix::fs::PermissionsExt;
 
     let repo = sandbox.dir.join("fixture/repo");
@@ -4397,10 +4410,10 @@ fn command_run_schedule(root: &Path, sandbox: &Sandbox) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// `{refusedrun}`: a schedule named Nightly audit with a thread's prompt, whose newest run was refused
+/// `{refusedrun}`: an automation named Nightly audit with a thread's prompt, whose newest run was refused
 /// four commands because nobody answered, and an older one that timed out waiting for a fifth. The
 /// runs are written into the sandbox's database: real ones take ten minutes and more.
-fn refused_run_schedule(root: &Path, sandbox: &Sandbox) -> anyhow::Result<()> {
+fn refused_run_automation(root: &Path, sandbox: &Sandbox) -> anyhow::Result<()> {
     let binaries = verify_sandbox::binaries(root, false)?;
     let output = Command::new(&binaries.ot)
         .args(["verify-command", "--socket"])
@@ -4439,12 +4452,12 @@ fn refused_run_schedule(root: &Path, sandbox: &Sandbox) -> anyhow::Result<()> {
     .collect::<String>();
     let run = |id: &str, status: &str, outcome: &str, turn: &str, denials: u32, ago: u32| {
         format!(
-            "INSERT INTO schedule_runs (id, schedule_id, trigger, status, chat_id, turn_id, \
+            "INSERT INTO automation_runs (id, automation_id, trigger, status, chat_id, turn_id, \
                  scheduled_for, outcome, created_at, started_at, finished_at, permission_denials) \
                SELECT '{id}', s.id, 'schedule', '{status}', t.chat_id, {turn}, t.started_at - {ago}, \
                       {outcome}, t.started_at - {ago}, t.started_at - {ago}, \
                       t.started_at - {ago} + 1200000, {denials} \
-               FROM schedules s, chat_turns t \
+               FROM automations s, chat_turns t \
                WHERE s.name = 'Nightly audit' AND t.chat_id = '{chat}'; "
         )
     };
@@ -4469,7 +4482,7 @@ fn refused_run_schedule(root: &Path, sandbox: &Sandbox) -> anyhow::Result<()> {
         &sandbox.dir,
         &format!(
             "BEGIN IMMEDIATE; \
-             UPDATE schedules SET action = 'prompt', command = NULL, driver = 'scripted', \
+             UPDATE automations SET action = 'prompt', command = NULL, driver = 'scripted', \
                     prompt = 'Audit last night''s compute' WHERE name = 'Nightly audit'; \
              {commands}{timed_out}{refused}COMMIT;"
         ),
@@ -4477,7 +4490,7 @@ fn refused_run_schedule(root: &Path, sandbox: &Sandbox) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The script [`command_run_schedule`] schedules, with `{ot}` for the folder of the `ot` to use.
+/// The script [`command_run_automation`] runs, with `{ot}` for the folder of the `ot` to use.
 const NIGHTLY: &str = r#"#!/bin/sh
 set -e
 PATH="{ot}:$PATH"
@@ -4496,7 +4509,7 @@ echo "--release" > .build-flags
 ot step test -- sh -c 'echo "2 tests failed" >&2; exit 2'
 "#;
 
-/// The command [`agent_command_schedule`] proposes: long enough to wrap over several lines.
+/// The command [`agent_command_automation`] proposes: long enough to wrap over several lines.
 const AGENT_COMMAND: &str = "python3 scripts/triage.py --since yesterday --label needs-triage --label customer --skip-drafts --max 50 && ot step report -- ./scripts/report.sh --channel triage --format markdown && ot step close -- gh issue list --state open --label stale --json number --jq '.[].number'";
 
 /// Call one tool of a running `ot-mcp` over stdio, and give its whole JSON-RPC answer.
@@ -4858,16 +4871,16 @@ fn drive(
         let chat = scripted_chat(root, sandbox, false, "scripted-subagents")?;
         script = script.replace("{subagentchat}", &chat);
     }
-    if script.contains("{agentschedule}") {
-        agent_command_schedule(root, sandbox, options.no_build)?;
-        script = script.replace("{agentschedule}", "");
+    if script.contains("{agentautomation}") {
+        agent_command_automation(root, sandbox, options.no_build)?;
+        script = script.replace("{agentautomation}", "");
     }
     if script.contains("{commandrun}") {
-        command_run_schedule(root, sandbox)?;
+        command_run_automation(root, sandbox)?;
         script = script.replace("{commandrun}", "");
     }
     if script.contains("{refusedrun}") {
-        refused_run_schedule(root, sandbox)?;
+        refused_run_automation(root, sandbox)?;
         script = script.replace("{refusedrun}", "");
     }
     if script.contains("{stepschat}") {

@@ -556,7 +556,7 @@ impl IssuesScreen {
             status: self.synced_at.map(|at| ToolbarStatusView {
                 label: format!(
                     "Synced {}",
-                    crate::scheduled::relative_time(self.clock.now_ms(), at)
+                    crate::automations::relative_time(self.clock.now_ms(), at)
                 ),
                 tone: Tone::Neutral,
             }),
