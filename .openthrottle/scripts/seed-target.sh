@@ -14,12 +14,32 @@
 # means the worktree builds from scratch, as it always did. OT_SEED_TARGET=0
 # turns it off. Units the clone brings that this checkout cannot reuse are
 # removed by `cargo xtask sweep`.
+#
+# On every OS, and whatever OT_SEED_TARGET says, it first looks after a worktree that was moved: a
+# loop moves a finished one to reuse it, and cargo keeps binaries that have the old folder compiled
+# in (`env!("CARGO_MANIFEST_DIR")`), so tests looked for their files there. Touching the sources that
+# do it makes cargo build them again.
 set -u
+
+worktree="${OT_WORKTREE_PATH:-$PWD}"
+# The folder the target dir was last set up for. One without it was built by cargo alone, or before
+# this file was kept, so it may be from anywhere.
+built_for="$worktree/target.noindex/.worktree-path"
+if [ -d "$worktree/target.noindex" ] && [ "$(cat "$built_for" 2>/dev/null)" != "$worktree" ]; then
+  if (
+    cd "$worktree" &&
+      git grep -lzE 'CARGO_MANIFEST_DIR|CARGO_BIN_EXE_' -- '*.rs' | xargs -0 touch -c
+  ); then
+    printf '%s\n' "$worktree" >"$built_for"
+    echo 'target.noindex/ is from another folder: the sources that compile a path in build again' >&2
+  else
+    echo 'could not touch the sources that compile a path in; tests may look in the old folder' >&2
+  fi
+fi
 
 [ "${OT_SEED_TARGET:-1}" != 0 ] || exit 0
 [ "$(uname -s)" = Darwin ] || exit 0
 
-worktree="${OT_WORKTREE_PATH:-$PWD}"
 source="${OT_REPO_PATH:-}"
 if [ -z "$source" ]; then
   # The first entry of the list is the primary checkout.
@@ -64,6 +84,7 @@ if seed "$from" "$to" 2>/dev/null &&
   # The gate's own target dirs hold a second set of third-party units.
   { [ ! -d "$from/sqlx-prepare" ] || seed "$from/sqlx-prepare" "$to/sqlx-prepare" 2>/dev/null; } &&
   { [ ! -d "$from/test-bins" ] || seed "$from/test-bins" "$to/test-bins" 2>/dev/null; }; then
+  printf '%s\n' "$worktree" >"$built_for"
   echo "seeded target.noindex/ with the third-party units of $from" >&2
 else
   # Only what this script just made: target.noindex/ did not exist a moment ago.

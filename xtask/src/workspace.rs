@@ -292,6 +292,40 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_moved_worktree_builds_again_what_has_its_path_compiled_in() {
+        use std::time::{Duration, SystemTime};
+        let script = root().unwrap().join(".openthrottle/scripts/seed-target.sh");
+        let dir = tempfile::tempdir().unwrap();
+        let old = SystemTime::now() - Duration::from_secs(3600);
+        let tree = dir.path().join("old");
+        std::fs::create_dir_all(tree.join("target.noindex")).unwrap();
+        run(Command::new("git").current_dir(&tree).args(["init", "-q"])).unwrap();
+        std::fs::write(tree.join("path.rs"), "env!(\"CARGO_MANIFEST_DIR\")").unwrap();
+        std::fs::write(tree.join("other.rs"), "").unwrap();
+        run(Command::new("git").current_dir(&tree).args(["add", "."])).unwrap();
+        // Which of the two sources a run of the setup script in `tree` touched.
+        let touched = |tree: &Path| {
+            let files = ["path.rs", "other.rs"].map(|name| tree.join(name));
+            for file in &files {
+                let file = std::fs::File::options().write(true).open(file).unwrap();
+                file.set_modified(old).unwrap();
+            }
+            run(Command::new("sh")
+                .current_dir(tree)
+                .arg(&script)
+                .env("OT_WORKTREE_PATH", tree)
+                .env("OT_SEED_TARGET", "0"))
+            .unwrap();
+            files.map(|file| file.metadata().unwrap().modified().unwrap() > old)
+        };
+        assert_eq!(touched(&tree), [true, false], "built nobody knows where");
+        assert_eq!(touched(&tree), [false, false], "still in its folder");
+        let moved = dir.path().join("new");
+        std::fs::rename(&tree, &moved).unwrap();
+        assert_eq!(touched(&moved), [true, false], "moved");
+    }
+
+    #[test]
     fn install_writes_both_hooks_executable() {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
