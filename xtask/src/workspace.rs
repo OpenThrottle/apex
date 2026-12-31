@@ -8,8 +8,15 @@ use anyhow::{Context, bail};
 use cargo_metadata::{Metadata, MetadataCommand};
 
 /// The workspace root: the directory of the root `Cargo.toml`, one level above this crate.
+///
+/// The folder `cargo run` (or nextest) names now comes before the one compiled in: a loop moves a
+/// worktree to reuse it, and cargo does not rebuild xtask for that. The name is checked, since an
+/// xtask started some other way can inherit another crate's variable.
 pub(crate) fn root() -> anyhow::Result<PathBuf> {
-    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let manifest_dir = std::env::var_os("CARGO_MANIFEST_DIR")
+        .map(PathBuf::from)
+        .filter(|dir| dir.ends_with("xtask") && dir.join("Cargo.toml").is_file())
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")));
     manifest_dir
         .parent()
         .map(Path::to_path_buf)

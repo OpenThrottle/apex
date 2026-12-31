@@ -14,6 +14,7 @@
 //! shared guard in `skills/github-pull-request/scripts/check-attribution.sh`.
 
 use std::collections::BTreeSet;
+use std::ffi::OsString;
 use std::path::Path;
 use std::process::Command;
 
@@ -42,6 +43,15 @@ const MAX_LINE: usize = 100;
 
 /// Prefixes git or a person writes that are not conventional commits and are not linted.
 const IGNORED_PREFIXES: &[&str] = &["Merge ", "Revert \"", "fixup!", "squash!", "amend!"];
+
+/// The hook's lint: `args` are the message file and the repository's root. The root is never compiled
+/// in, because cargo keeps a binary as it is when its worktree moves.
+pub fn hook(mut args: impl Iterator<Item = OsString>) -> Result<()> {
+    let (Some(file), Some(root)) = (args.next(), args.next()) else {
+        return Err("usage: xtask-commit-lint <message file> <repository root>".into());
+    };
+    run(Path::new(&root), Some(Path::new(&file)), None)
+}
 
 /// Lint the message in `file`, or every commit of `range`; the problems go to stderr.
 pub fn run(root: &Path, file: Option<&Path>, range: Option<&str>) -> Result<()> {
@@ -302,6 +312,33 @@ mod tests {
         let member = "[package]\nversion = \"1\"\nname = \"ot-api\"\n[lib]\nname = \"x\"\n";
         assert_eq!(package_name(member).as_deref(), Some("ot-api"));
         assert_eq!(package_name("[lib]\nname = \"x\"\n"), None);
+    }
+
+    #[test]
+    fn the_hook_reads_the_root_it_is_given() {
+        let root = std::env::temp_dir().join(format!("commit-lint-{}", std::process::id()));
+        let member = root.join("only-here");
+        std::fs::create_dir_all(&member).unwrap();
+        std::fs::write(
+            root.join("Cargo.toml"),
+            "[workspace]\nmembers = [\"only-here\"]\n",
+        )
+        .unwrap();
+        std::fs::write(
+            member.join("Cargo.toml"),
+            "[package]\nname = \"only-here\"\n",
+        )
+        .unwrap();
+        let message = root.join("message");
+        let lint = |text: &str| {
+            std::fs::write(&message, text).unwrap();
+            hook([message.clone().into(), root.clone().into()].into_iter())
+        };
+        let (known, unknown) = (lint("fix(only-here): x"), lint("fix(xtask): x"));
+        std::fs::remove_dir_all(&root).unwrap();
+        assert!(known.is_ok(), "{known:?}");
+        assert!(unknown.is_err(), "a crate of another root is no scope");
+        assert!(hook([message.into()].into_iter()).is_err());
     }
 
     #[test]
