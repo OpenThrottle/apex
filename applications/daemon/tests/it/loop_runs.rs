@@ -1781,7 +1781,8 @@ async fn a_red_final_check_blocks_the_plan_and_opens_a_draft_pull_request() -> a
     assert_eq!(run.pr_number, Some(1), "the pull request opened");
     assert!(run.head_sha.is_some());
     assert_eq!(std::fs::read_to_string(&per_task_log)?.lines().count(), 2);
-    assert_eq!(std::fs::read_to_string(&final_log)?.lines().count(), 1);
+    // Once, then again after each of the two fix turns, which change nothing.
+    assert_eq!(std::fs::read_to_string(&final_log)?.lines().count(), 3);
 
     let prs = scratch.pull_requests()?;
     assert_eq!(prs.len(), 1, "{prs:?}");
@@ -2883,8 +2884,8 @@ cat "$FAKE/success.out""##
     assert_eq!(run.settled_reason.clone().unwrap_or_default(), "");
     assert_eq!(
         scratch.calls()?,
-        vec![tasks[0].id.to_string(); 3],
-        "the task, then one fix turn in each run"
+        vec![tasks[0].id.to_string(); 4],
+        "the task and two fix turns that change nothing, then one fix turn in the second run"
     );
     let flags = std::fs::read_to_string(scratch.fake.join("session-flags"))?;
     assert_eq!(

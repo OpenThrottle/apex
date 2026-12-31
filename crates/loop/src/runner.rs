@@ -173,10 +173,29 @@ const FINAL_FIX_ATTEMPTS: u32 = 2;
 /// The title of the task a red final validation adds.
 /// What [`Inner::refresh_for_finish`] did.
 enum FinishRefresh {
-    /// Went on; the note, when the fetch failed, goes in the pull request body.
-    Went(Option<String>),
+    /// Went on; the note, when the fetch failed, goes in the pull request body. `rebased` says
+    /// the branch was moved onto a newer base.
+    Went { note: Option<String>, rebased: bool },
     /// The rebase conflicted and was aborted.
     Conflicted { base: String, output: String },
+}
+
+/// Whether the run goes on after [`Inner::setup_after_rebase`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AfterRebase {
+    GoOn,
+    /// The run was asked to cancel while the setup list ran.
+    Cancelled,
+}
+
+/// What [`Inner::commit_fix`] made of a final gate's fix turn.
+enum FixCommit {
+    /// The fix is committed on the branch.
+    Committed,
+    /// The turn left nothing to commit; it may still have changed ignored files.
+    NothingToCommit,
+    /// The agent rebased, or the commit or its message was refused: the plan is blocked.
+    Unusable,
 }
 
 const FINAL_FAILED_TITLE: &str = "Final validation failed";
@@ -1767,13 +1786,58 @@ impl Inner {
             ListDecision::Malformed { why } => Err(Stop::Fail(why)),
             ListDecision::Unapproved { .. } => Err(Stop::Fail(format!(
                 "the setup list in {} has not been approved: review and approve it under \
-                 Worktree commands in the app's settings, then start the run again",
+                 Worktree commands in the app's settings before the next run",
                 custom_worktree::CONFIG_PATH
             ))),
             ListDecision::Approved { commands, timeout } => {
                 Ok(Some(CommandList { commands, timeout }))
             }
         }
+    }
+
+    /// Run the worktree's own `setup` list again once the loop's rebase moved the branch, since
+    /// the files it generates may be stale on the new tree. The list is read from the rebased
+    /// tree and runs only when approved as it reads there; a worktree without one is skipped.
+    /// One that is not approved, cannot be read or fails is reported and the run goes on: the
+    /// final gate decides. What it leaves uncommitted is stashed, as before a task, so it never
+    /// reaches the squash. `task_id` tags the output.
+    async fn setup_after_rebase(
+        &self,
+        ctx: &Ctx<'_>,
+        task_id: Option<TaskId>,
+    ) -> Result<AfterRebase, Stop> {
+        let problem = match self.worktree_setup(ctx.repository, &ctx.ws.path).await {
+            Ok(None) => return Ok(AfterRebase::GoOn),
+            Ok(Some(list)) => {
+                ctx.out
+                    .line(task_id, "[loop] worktree setup again, after the rebase")
+                    .await;
+                let end = self
+                    .run_list(ctx, &list, Stage::WorktreeSetup, task_id, None)
+                    .await?;
+                match end {
+                    ListEnd::Passed => None,
+                    ListEnd::Failed(failure) => Some(failure),
+                    ListEnd::Cancelled => return Ok(AfterRebase::Cancelled),
+                }
+            }
+            Err(Stop::Fail(why)) => Some(why),
+            Err(stop) => return Err(stop),
+        };
+        if let Some(why) = problem {
+            ctx.out
+                .line(
+                    task_id,
+                    &format!(
+                        "[loop] the worktree setup did not pass after the rebase; going on \
+                         without it: {}",
+                        reason_line(&why)
+                    ),
+                )
+                .await;
+        }
+        self.park(ctx, &ctx.ws, "worktree setup leftover").await?;
+        Ok(AfterRebase::GoOn)
     }
 
     /// The lists a run uses from its start to its end, resolved when an attempt starts. A task
@@ -3602,7 +3666,12 @@ impl Inner {
                 .await;
         }
         if !rebase_requests.is_empty() {
-            self.rebase_onto_base(ctx, task.id).await?;
+            let rebased = self.rebase_onto_base(ctx, task.id).await?;
+            if rebased
+                && self.setup_after_rebase(ctx, Some(task.id)).await? == AfterRebase::Cancelled
+            {
+                return self.cancel_task(ctx, task, session.id).await;
+            }
         }
 
         let start = ctx.ws.head(git, cancel).await?;
@@ -4189,8 +4258,10 @@ impl Inner {
     /// commits onto its tip (see [`Workspace::refresh`]) and make that tip the run's base, on the
     /// row and in the workspace. A conflict aborts the rebase and the task goes on from the base
     /// the run already had; it neither pauses nor fails the run. One `[loop]` line says which.
-    async fn rebase_onto_base(&self, ctx: &mut Ctx<'_>, task_id: TaskId) -> Result<(), Stop> {
+    /// Returns whether the branch was rebased.
+    async fn rebase_onto_base(&self, ctx: &mut Ctx<'_>, task_id: TaskId) -> Result<bool, Stop> {
         let git = &self.git;
+        let mut rebased = false;
         let line = match ctx.ws.refresh(git, ctx.cancel).await {
             Err(GitError::Cancelled) => return Err(Stop::LeaseLost),
             Err(err) => format!(
@@ -4227,6 +4298,7 @@ impl Inner {
                 head,
             }) => {
                 self.set_base(ctx, base, base_sha).await?;
+                rebased = true;
                 format!(
                     "[loop] rebase requested: rebased the branch's commits after {} onto {} \
                      ({}), now the run's base; the branch is at {}",
@@ -4249,7 +4321,7 @@ impl Inner {
             ),
         };
         ctx.out.line(Some(task_id), &line).await;
-        Ok(())
+        Ok(rebased)
     }
 
     /// Make `base` at `base_sha` the run's base, on the row and in the workspace.
@@ -5449,12 +5521,13 @@ impl Inner {
                 return Ok(());
             }
         };
+        let retarget_rebased = retargeted.is_some();
         let mut owned = retargeted.unwrap_or_else(|| ctx.ws.clone());
         // Before the fetch-and-rebase: the rebase rewrites the commits that held the loop's
         // earlier pushed squash, so a later capture would lose it.
         let own_history = owned.head(&self.git, ctx.cancel).await?;
-        let fetch_note = match self.refresh_for_finish(ctx, &mut owned).await? {
-            FinishRefresh::Went(note) => note,
+        let (fetch_note, rebased) = match self.refresh_for_finish(ctx, &mut owned).await? {
+            FinishRefresh::Went { note, rebased } => (note, rebased || retarget_rebased),
             FinishRefresh::Conflicted { base, output } => {
                 self.block_on_rebase(ctx, &base, &output).await?;
                 return Ok(());
@@ -5462,6 +5535,10 @@ impl Inner {
         };
         // Before anything is pushed. A run with nothing to ship keeps its branch as it is.
         if !owned.commits(&self.git, ctx.cancel).await?.is_empty() {
+            if rebased && self.setup_after_rebase(ctx, None).await? == AfterRebase::Cancelled {
+                self.cancel_run(ctx).await?;
+                return Ok(());
+            }
             self.leave_spent_branch(ctx, &mut owned).await?;
         }
         let ws = &owned;
@@ -5832,7 +5909,10 @@ impl Inner {
                 Err(GitError::Cancelled) => return Err(Stop::LeaseLost),
                 other => other?,
             }
-            return Ok(FinishRefresh::Went(None));
+            return Ok(FinishRefresh::Went {
+                note: None,
+                rebased: false,
+            });
         }
         let (refreshed, fetch_failure) = match ws.refresh_noting(git, true, ctx.cancel).await {
             Err(GitError::Cancelled) => return Err(Stop::LeaseLost),
@@ -5854,10 +5934,15 @@ impl Inner {
                         ),
                     )
                     .await;
-                return Ok(FinishRefresh::Went(Some(note)));
+                return Ok(FinishRefresh::Went {
+                    note: Some(note),
+                    rebased: false,
+                });
             }
             Ok(done) => done,
         };
+        // A conflict that was not resolved returns below.
+        let rebased = !matches!(refreshed, worktree::Refreshed::UpToDate { .. });
         let line = match refreshed {
             worktree::Refreshed::UpToDate { base, base_sha } => {
                 let newer = base_sha != ws.base_sha
@@ -5959,7 +6044,7 @@ impl Inner {
             ));
         }
         ctx.out.line(None, &line).await;
-        Ok(FinishRefresh::Went(note))
+        Ok(FinishRefresh::Went { note, rebased })
     }
 
     /// The finish's rebase conflicted: add a `BLOCKED` task holding the conflict output, block
@@ -6082,10 +6167,12 @@ impl Inner {
     /// After a turn the fix is committed like that task's work (same `Plan-Id`/`Task-Id`
     /// footers), the branch is squashed again into `message`, and the gate runs again. With no
     /// `message` the head was already pushed: the fixes become one commit on top of it, under the
-    /// latest fix's own message. Returns how
-    /// the gate ended and the new head when one was made. When the gate stays red, or a turn
-    /// cannot fix it (it failed, hit a usage limit, changed nothing, rebased, or the commit was
-    /// refused), the latest failure comes back and the caller blocks the plan.
+    /// latest fix's own message. A turn that leaves nothing to commit may still have fixed the
+    /// gate through ignored files (generated ones, say), so the gate runs again on the head as it
+    /// is; the turn uses up its attempt like any other. Returns how the gate ended and the new
+    /// head, `None` when no fix was committed: the caller's head stands, even on a pass. When the
+    /// gate stays red, or a turn cannot fix it (it failed, hit a usage limit, rebased, or the
+    /// commit was refused), the latest failure comes back and the caller blocks the plan.
     async fn fix_after_final(
         &self,
         ctx: &Ctx<'_>,
@@ -6146,20 +6233,34 @@ impl Inner {
                 self.park(ctx, ws, "fix attempt").await?;
                 return Ok((ListEnd::Failed(failure), head));
             }
-            if !self.commit_fix(ctx, ws, &fixer.task, &start).await? {
-                return Ok((ListEnd::Failed(failure), head));
+            match self.commit_fix(ctx, ws, &fixer.task, &start).await? {
+                FixCommit::Committed => {
+                    let squashing = Instant::now();
+                    let message = match message {
+                        Some(message) => message.to_owned(),
+                        None => ws.head_message(&self.git, ctx.cancel).await?,
+                    };
+                    head = Some(ws.squash(&self.git, &message, ctx.cancel).await?);
+                    ctx.timings.add_squash(squashing.elapsed());
+                    ctx.out
+                        .line(None, "[loop] final gate: validating the fixed head")
+                        .await;
+                }
+                FixCommit::NothingToCommit => {
+                    ctx.out
+                        .line(
+                            Some(task_id),
+                            &format!(
+                                "[loop] the fix attempt changed no tracked file; running the \
+                                 final gate again on {}",
+                                short(&start)
+                            ),
+                        )
+                        .await;
+                }
+                FixCommit::Unusable => return Ok((ListEnd::Failed(failure), head)),
             }
             fixer.session_id = turn.session_id.clone().or(fixer.session_id);
-            let squashing = Instant::now();
-            let message = match message {
-                Some(message) => message.to_owned(),
-                None => ws.head_message(&self.git, ctx.cancel).await?,
-            };
-            head = Some(ws.squash(&self.git, &message, ctx.cancel).await?);
-            ctx.timings.add_squash(squashing.elapsed());
-            ctx.out
-                .line(None, "[loop] final gate: validating the fixed head")
-                .await;
             match self.run_list(ctx, list, Stage::Final, None, None).await? {
                 ListEnd::Failed(next) => {
                     self.record_turn_check(&turn, TurnCheck::Failed).await;
@@ -6199,15 +6300,16 @@ impl Inner {
     }
 
     /// Commit what a final gate's fix turn left in the tree, as `task`'s work; `start` is the head
-    /// the turn began from. `false`, with the reason in the plan output, when there is no fix to
-    /// check: the agent rebased, changed nothing, or the commit was refused.
+    /// the turn began from, and HEAD is still there on [`FixCommit::NothingToCommit`]. That case
+    /// is decided before the commit-msg hook sees a message, so a hook cannot refuse a commit
+    /// nobody makes. [`FixCommit::Unusable`] comes with its reason in the plan output.
     async fn commit_fix(
         &self,
         ctx: &Ctx<'_>,
         ws: &Workspace,
         task: &Task,
         start: &str,
-    ) -> Result<bool, Stop> {
+    ) -> Result<FixCommit, Stop> {
         let git = &self.git;
         let task_id = Some(task.id);
         match ws.uncommit_since(git, start, ctx.cancel).await? {
@@ -6227,8 +6329,11 @@ impl Inner {
                         "[loop] the agent rebased the branch during the fix attempt; the plan is blocked",
                     )
                     .await;
-                return Ok(false);
+                return Ok(FixCommit::Unusable);
             }
+        }
+        if !ws.dirty(git, ctx.cancel).await? {
+            return Ok(FixCommit::NothingToCommit);
         }
         let paths = ws.dirty_paths(git, ctx.cancel).await;
         let message = task_message(&ctx.plan, task, &ctx.conventions, &paths);
@@ -6250,17 +6355,9 @@ impl Inner {
                         &format!("[loop] committed the fix {}", short(&sha)),
                     )
                     .await;
-                Ok(true)
+                Ok(FixCommit::Committed)
             }
-            Committed::Nothing => {
-                ctx.out
-                    .line(
-                        task_id,
-                        "[loop] the fix attempt changed nothing; the plan is blocked",
-                    )
-                    .await;
-                Ok(false)
-            }
+            Committed::Nothing => Ok(FixCommit::NothingToCommit),
             Committed::Refused(output) => {
                 ctx.out
                     .line(
@@ -6272,7 +6369,7 @@ impl Inner {
                     )
                     .await;
                 self.park(ctx, ws, "refused fix").await?;
-                Ok(false)
+                Ok(FixCommit::Unusable)
             }
             Committed::MessageRefused(output) => {
                 ctx.out
@@ -6285,7 +6382,7 @@ impl Inner {
                     )
                     .await;
                 self.park(ctx, ws, "refused fix message").await?;
-                Ok(false)
+                Ok(FixCommit::Unusable)
             }
         }
     }

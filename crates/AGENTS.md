@@ -203,6 +203,18 @@ top-level `tests/*.rs` file: each of those is its own test binary (`cargo xtask 
   the plan output say which limits apply and where each was set (`TurnLimit::describe`,
   `CostCeiling::describe` in `config.rs`).
 
+  When the loop's own rebase moves the branch, the worktree's approved `setup` list runs again on the rebased tree
+  (`setup_after_rebase`, plan 01a2ce11): before the next task for a `/rebase` message; before the squash and the
+  final gate at finish, also after a conflict an agent resolved or a move from a landed parent branch to the default
+  one. Not when the branch was already on the base, the rebase was aborted, or there is nothing to ship. A list that
+  is not approved, cannot be read, fails or times out gets one `[loop]` line and the run goes on, since the final
+  gate decides. What it leaves uncommitted is stashed, never squashed. The loop's own `setup` does not run again.
+
+  A red final gate gets up to two fix turns (`FINAL_FIX_ATTEMPTS`), each followed by the whole final list again.
+  A turn that leaves nothing to commit counts as one too: it may have fixed the gate through gitignored files,
+  so the list runs again on the same head, with no commit or squash (plan 01a2ce11). A turn that rebased, or
+  whose commit or message was refused, blocks the plan without another gate run.
+
   Every run is guarded unless its plan's run config says `"guard": "off"` (`guard.rs`, plan 01a28f12): a tool
   call that reads a known secret or does destructive work outside the worktree is refused where the driver
   can stop it, with one `[guard] refused …` plan-output line, and the run's start line names, rule by rule,
@@ -474,7 +486,8 @@ top-level `tests/*.rs` file: each of those is its own test binary (`cargo xtask 
   approvals live in `store`, never here. The same file's `setup` and `teardown` lists (the block shape of
   `loop_config`) are read from the worktree's own checkout, approved by `list_hash` (`decide_list`) and run in the
   worktree by `CommandRunner::run_list`. A loop run instead runs the approved `setup` list through its own list
-  runner (allowlisted environment, plan output, cancel), before the loop's `setup`, once per attempt.
+  runner (allowlisted environment, plan output, cancel), before the loop's `setup`, once per attempt, and again
+  after its own rebase (see `loop`).
   `chat` runs it when it creates a worktree (chats, automations, added repositories) and on each later turn that
   reuses one; unapproved is a notice, a failure fails the turn (an added repository: a warning) and rolls back
   only a worktree that call made. Every removal runs the approved `teardown` list first (`tear_down`): the
