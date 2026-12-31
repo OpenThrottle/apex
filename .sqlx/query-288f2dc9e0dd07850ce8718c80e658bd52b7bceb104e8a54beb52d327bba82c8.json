@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM webhook_inbox WHERE handled_at < ?1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "288f2dc9e0dd07850ce8718c80e658bd52b7bceb104e8a54beb52d327bba82c8"
+}

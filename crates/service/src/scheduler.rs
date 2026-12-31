@@ -108,8 +108,8 @@ pub(crate) struct SchedulerState {
     started: bool,
     /// Whether the commands an earlier `otd` left open were dealt with (`command_resume`).
     pub(crate) commands_recovered: bool,
-    /// When what old command runs left was last looked for (`command_cleanup`).
-    pub(crate) commands_swept: Option<UnixMillis>,
+    /// When what is past its time was last looked for (`command_cleanup`).
+    pub(crate) expired_swept: Option<UnixMillis>,
 }
 
 /// The least conversation, in tokens, worth compacting between runs: below it the next run's cold
@@ -160,9 +160,7 @@ impl Service {
             self.handle_due(&schedule, now, &mut report).await;
         }
         self.clean_up_settled(now, &mut report).await?;
-        if let Err(err) = self.sweep_command_runs(now).await {
-            tracing::warn!(%err, "could not delete what old command runs left");
-        }
+        self.sweep_expired(now).await;
         if let Err(err) = self.compact_settled_runs(now).await {
             tracing::warn!(%err, "could not check settled runs for compaction");
         }

@@ -59,5 +59,6 @@ mod themes;
 mod updates;
 mod usage_summary;
 mod visuals_backfill;
+mod webhook_cleanup;
 mod webhook_relay;
 mod webhook_scheduling;

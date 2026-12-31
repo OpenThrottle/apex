@@ -539,6 +539,10 @@ top-level `tests/*.rs` file: each of those is its own test binary (`cargo xtask 
   the run ever printed; `<run id>.start` beside the log holds how many were dropped from its front. 30 days after a run
   ended, or with its schedule, its log, steps and questions go (`command_cleanup.rs`, `Store::clean_command_runs`); its row
   stays with `cleaned_at` set and can only be started over. An open run is never cleaned.
+  The same hourly sweep (`Service::sweep_expired`, its first tick after a start included) prunes stored webhook
+  payloads: a delivery's body and rendered prompt after 7 days and its row after 30
+  (`Store::prune_webhook_deliveries`), and a relay inbox row, deleted whole, 7 days after it was handled
+  (`Store::prune_webhook_inbox`), an unhandled one never. A cleanup that fails is logged and the others still run.
   Who may do what: only a local caller makes, changes, turns on, approves, duplicates or deletes a command schedule
   (`Service::may_change_command`, checked against the draft before and after). An agent may propose one on a clock,
   which waits for approval, and none on a webhook. A paired device reads runs, answers with `operate`, and runs now,

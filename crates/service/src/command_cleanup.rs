@@ -1,8 +1,12 @@
-//! Deleting what command runs leave behind (plan 735b50a9, C4 and C13).
+//! The hourly sweep of what is past its time: what command runs leave behind (plan 735b50a9, C4
+//! and C13) and stored webhook payloads (plan 01a2a1b8, W10).
 //!
 //! A run's log, steps and questions go 30 days after it ended, or at once with its schedule; its
 //! event file goes after a week ([`crate::command_events`]). A run that is still open keeps all of
 //! it, however old.
+//!
+//! A webhook delivery's body and rendered prompt go after 7 days and its row after 30. The relay
+//! inbox's copy goes 7 days after it was handled, and never before it was.
 
 use ot_api::domain::{COMMAND_RUN_RETENTION_MILLIS, ScheduleRunId, UnixMillis};
 use ot_store::StoreError;
@@ -13,23 +17,40 @@ use crate::Service;
 const SWEEP_MILLIS: i64 = 60 * 60 * 1000;
 
 impl Service {
-    /// Delete what is past its time, at most once every [`SWEEP_MILLIS`].
-    pub(crate) async fn sweep_command_runs(&self, now: UnixMillis) -> Result<(), StoreError> {
+    /// Delete what is past its time, at most once every [`SWEEP_MILLIS`]. A cleanup that fails is
+    /// logged and does not stop the others.
+    pub(crate) async fn sweep_expired(&self, now: UnixMillis) {
         {
             let mut state = self
                 .scheduler
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             if state
-                .commands_swept
+                .expired_swept
                 .is_some_and(|at| now.0 >= at.0 && now.0 - at.0 < SWEEP_MILLIS)
             {
-                return Ok(());
+                return;
             }
-            state.commands_swept = Some(now);
+            state.expired_swept = Some(now);
         }
-        self.clean_command_runs(now).await?;
-        self.delete_old_events(now).await
+        if let Err(err) = self.clean_command_runs(now).await {
+            tracing::warn!(%err, "could not delete what old command runs left");
+        }
+        if let Err(err) = self.delete_old_events(now).await {
+            tracing::warn!(%err, "could not delete old event files");
+        }
+        match self.store.prune_webhook_deliveries(now).await {
+            Ok((0, 0)) => {}
+            Ok((emptied, deleted)) => {
+                tracing::info!(emptied, deleted, "pruned old webhook deliveries");
+            }
+            Err(err) => tracing::warn!(%err, "could not prune old webhook deliveries"),
+        }
+        match self.store.prune_webhook_inbox(now).await {
+            Ok(0) => {}
+            Ok(deleted) => tracing::info!(deleted, "pruned the webhook inbox"),
+            Err(err) => tracing::warn!(%err, "could not prune the webhook inbox"),
+        }
     }
 
     /// Delete what the runs due for it saved, in the database and as files.

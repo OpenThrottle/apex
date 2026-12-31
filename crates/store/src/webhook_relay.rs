@@ -5,7 +5,7 @@
 //! key is the relay's, so a pull repeated after a lost acknowledgement inserts nothing: the intake
 //! pipeline sees each delivery once.
 
-use ot_api::domain::{ScheduleId, UnixMillis};
+use ot_api::domain::{ScheduleId, UnixMillis, WEBHOOK_BODY_RETENTION_MILLIS};
 
 use crate::{Store, StoreError};
 
@@ -212,8 +212,9 @@ impl Store {
         .collect())
     }
 
-    /// The intake has decided this delivery: it leaves the pending list. The row stays, so a
-    /// delivery the relay sends again after a lost acknowledgement is still recognised.
+    /// The intake has decided this delivery: it leaves the pending list. The row stays for now, so
+    /// a delivery the relay sends again after a lost acknowledgement is still recognised;
+    /// [`Store::prune_webhook_inbox`] deletes it later.
     pub async fn mark_webhook_inbox_handled(
         &self,
         relay_url: &str,
@@ -236,7 +237,22 @@ impl Store {
         Ok(())
     }
 
-    /// Every delivery ever written to the inbox, handled or not, oldest first.
+    /// Delete the rows handled more than [`WEBHOOK_BODY_RETENTION_MILLIS`] before `now`, which is
+    /// well past the 24 hours the relay can send a delivery again. A row not yet handled stays,
+    /// however old. Returns how many rows were deleted.
+    pub async fn prune_webhook_inbox(&self, now: UnixMillis) -> Result<u64, StoreError> {
+        let handled_before = now.0 - WEBHOOK_BODY_RETENTION_MILLIS;
+        // A null `handled_at` never compares less than anything.
+        let result = sqlx::query!(
+            "DELETE FROM webhook_inbox WHERE handled_at < ?1",
+            handled_before
+        )
+        .execute(&self.pool)
+        .await?;
+        Ok(result.rows_affected())
+    }
+
+    /// Every delivery still in the inbox, handled or not, oldest first.
     pub async fn webhook_inbox_all(&self) -> Result<Vec<InboxDelivery>, StoreError> {
         Ok(sqlx::query!(
             "SELECT relay_url, account, relay_delivery_id, token_hash, received_at, status, size,

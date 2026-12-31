@@ -184,7 +184,8 @@ otd registers when the first webhook schedule is made: an Ed25519 seed and an X2
 `GET /v1/deliveries?wait=25` going with backoff from 1 s to 60 s, opens each sealed request, writes it to
 `webhook_inbox` (keyed by relay URL, account and the relay's delivery id, so a repeat inserts nothing) and
 only then sends `DELETE /v1/deliveries/<id>`. A lost acknowledgement means the relay returns the delivery
-again and the inbox ignores it. The relay URL is `webhook-relay.json` beside the database, set over
+again and the inbox ignores it. A handled row is deleted 7 days after it was handled, by otd's hourly sweep
+(`command_cleanup.rs`), well past the 24 hours the relay keeps a delivery; a row not yet handled stays. The relay URL is `webhook-relay.json` beside the database, set over
 `webhookRelay.set`; empty is `DEFAULT_URL`, the relay OpenThrottle runs.
 
 **One account per data folder.** The Keychain belongs to the user, so two otds with different `--db` folders

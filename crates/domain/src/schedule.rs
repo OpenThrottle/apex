@@ -1291,6 +1291,8 @@ pub const WEBHOOK_DEFAULT_TOLERANCE_SECS: u32 = 300;
 pub const WEBHOOK_DEFAULT_PER_MINUTE: u32 = 10;
 pub const WEBHOOK_DEFAULT_PER_HOUR: u32 = 100;
 /// How long a delivery's body and rendered prompt are kept, and how long its outcome row is (W10).
+/// The relay inbox's copy of a delivery is kept as long as its body, counted from when it was
+/// handled.
 pub const WEBHOOK_BODY_RETENTION_MILLIS: i64 = 7 * 24 * 60 * 60 * 1000;
 pub const WEBHOOK_ROW_RETENTION_MILLIS: i64 = 30 * 24 * 60 * 60 * 1000;
 /// How many deliveries the view lists, newest first (W10).
