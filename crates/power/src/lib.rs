@@ -1,9 +1,10 @@
 //! Power management for scheduled runs (plan 9be2c046): wake the Mac shortly before a schedule
-//! fires, and keep it awake while a run is going. macOS only; every other platform gets
+//! fires, and keep it awake while a run is going. It can also keep the Mac awake with its display
+//! on for as long as the caller wants. macOS only; every other platform gets
 //! [`NoPower`], which does nothing and says it is unsupported.
 //!
 //! [`Power`] is the whole surface. `ot-service` decides *when* (the earliest enabled, approved
-//! fire, minus a minute) and calls it; this crate only talks to IOKit.
+//! fire, minus a minute) and calls it; this crate only talks to IOKit and runs `caffeinate`.
 //!
 //! # What needs administrator rights
 //!
@@ -33,9 +34,23 @@
 //! and awake). A wake does not turn the display on with the lid closed and does not mean the run
 //! finishes: close the lid again mid-run and the run waits for the next wake. On battery a wake
 //! costs one dark wake per fire plus the run itself; that is why the setting is off by default.
+//!
+//! # Keeping the display on
+//!
+//! [`Power::keep_display_awake`] is a hold of its own, apart from [`Power::keep_awake`]. It runs
+//! `/usr/bin/caffeinate -di -w <this process>`, which takes two assertions:
+//! `PreventUserIdleSystemSleep` (`-i`), as above, and `PreventUserIdleDisplaySleep` (`-d`), which
+//! keeps the display on and so keeps the Mac from locking through inactivity. `-w` ends it with
+//! this process, even after a crash. It needs no administrator rights.
+//!
+//! It does **not** stop sleep from closing the lid, someone choosing Sleep or Lock Screen, or a
+//! lock enforced by an administrator's policy. The child can end on its own (someone kills it), so
+//! the holder asks [`DisplayAwake::is_alive`] and starts another.
 
 use std::fmt;
 
+#[cfg(target_os = "macos")]
+mod caffeinate;
 #[cfg(target_os = "macos")]
 mod mac;
 
@@ -60,7 +75,7 @@ pub enum PowerError {
     /// This platform cannot do it.
     #[error("not supported on this platform")]
     Unsupported,
-    /// IOKit refused, with its return code.
+    /// IOKit refused, with its return code, or `caffeinate` did not start, with the cause.
     #[error("{0}")]
     Failed(String),
 }
@@ -79,6 +94,35 @@ impl Awake {
 impl fmt::Debug for Awake {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("Awake")
+    }
+}
+
+/// What a [`DisplayAwake`] holds: its `Drop` releases the hold.
+pub trait DisplayHold: Send + Sync {
+    /// Whether the hold still works; false once it ended on its own.
+    fn is_alive(&mut self) -> bool;
+}
+
+/// Keeps the Mac awake and its display on while it is alive; dropping it lets go.
+pub struct DisplayAwake(Box<dyn DisplayHold>);
+
+impl DisplayAwake {
+    /// Wrap a hold.
+    #[must_use]
+    pub fn new(hold: impl DisplayHold + 'static) -> Self {
+        Self(Box::new(hold))
+    }
+
+    /// Whether it still holds. Once false it stays false: drop it and take another.
+    #[must_use]
+    pub fn is_alive(&mut self) -> bool {
+        self.0.is_alive()
+    }
+}
+
+impl fmt::Debug for DisplayAwake {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("DisplayAwake")
     }
 }
 
@@ -105,6 +149,16 @@ pub trait Power: Send + Sync + fmt::Debug {
     ///
     /// [`PowerError::Failed`] when IOKit refuses; [`PowerError::Unsupported`] off macOS.
     fn keep_awake(&self, reason: &str) -> Result<Awake, PowerError>;
+
+    /// Hold the Mac awake and its display on until the returned [`DisplayAwake`] is dropped or
+    /// this process ends. Needs no administrator rights. What it does not stop is in the crate's
+    /// docs.
+    ///
+    /// # Errors
+    ///
+    /// [`PowerError::Failed`] when `caffeinate` does not start; [`PowerError::Unsupported`] off
+    /// macOS.
+    fn keep_display_awake(&self) -> Result<DisplayAwake, PowerError>;
 }
 
 /// The platform's implementation: IOKit on macOS, [`NoPower`] elsewhere.
@@ -139,5 +193,22 @@ impl Power for NoPower {
 
     fn keep_awake(&self, _reason: &str) -> Result<Awake, PowerError> {
         Err(PowerError::Unsupported)
+    }
+
+    fn keep_display_awake(&self) -> Result<DisplayAwake, PowerError> {
+        Err(PowerError::Unsupported)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn no_power_cannot_hold_the_display() {
+        assert_eq!(
+            NoPower.keep_display_awake().err(),
+            Some(PowerError::Unsupported)
+        );
     }
 }

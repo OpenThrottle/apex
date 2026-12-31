@@ -36,6 +36,7 @@ mod host;
 mod id;
 mod identity;
 mod issues;
+mod keep_awake;
 mod local_models;
 mod machines;
 mod mcp;
@@ -220,6 +221,7 @@ pub use id::{
 };
 pub use identity::{IDENTITY_PATH, IdentityProof, MAX_NONCE_BYTES, from_hex, identity_message};
 pub use issues::{IssueCredentialStatus, IssueCredentialUpdate, IssueList, IssuesStatus};
+pub use keep_awake::{KeepAwakeSetting, KeepAwakeSettingUpdate};
 pub use local_models::{
     LocalEndpointConfig, LocalEndpointKey, LocalEndpointKind, LocalEndpointPreset,
     LocalEndpointState, LocalEndpointUpdate, LocalModelsTest, normalize_base_url,
@@ -708,6 +710,16 @@ pub trait OtApi {
     /// [`WakeSetting::error`]); off cancels it. Local clients only.
     #[method(name = "wake.set", param_kind = map)]
     async fn wake_set(&self, update: WakeSettingUpdate) -> RpcResult<WakeSetting>;
+
+    /// The "keep this Mac awake" setting and whether the Mac is being kept awake for it.
+    #[method(name = "keepAwake.get")]
+    async fn keep_awake_get(&self) -> RpcResult<KeepAwakeSetting>;
+
+    /// Turn it on or off, at once. On, `otd` keeps the Mac awake and its display on for as long as
+    /// it runs (macOS only: `INVALID` elsewhere); a failure to start is in
+    /// [`KeepAwakeSetting::error`]. Local clients only.
+    #[method(name = "keepAwake.set", param_kind = map)]
+    async fn keep_awake_set(&self, update: KeepAwakeSettingUpdate) -> RpcResult<KeepAwakeSetting>;
 
     /// How each macOS privacy permission `otd` needs stands, read in `otd`'s own process (plan
     /// 01a272da). Never prompts.

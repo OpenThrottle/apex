@@ -405,13 +405,26 @@ top-level `tests/*.rs` file: each of those is its own test binary (`cargo xtask 
   verifier). A leaf with no internal dependencies; only `service` uses it, which keeps tokens and
   client secrets in the secret store (`mcp/<id>/oauth:*`) and refreshes before each run through
   `McpContext::oauth` (`ot_agents::mcp::McpAuthRefresher`). Plain `http` only to loopback hosts.
-- `power`: power management for scheduled runs (plan 9be2c046): the `Power` trait (a wake registered a minute before
+- `power`: power management: waking the Mac for scheduled runs, holding it awake during runs (both plan 9be2c046), and
+  keeping it awake and unlocked while `otd` runs (plan 01a2cdeb). The `Power` trait (a wake registered a minute before
   the earliest enabled fire with `IOPMSchedulePowerEvent`, and a `PreventUserIdleSystemSleep` assertion held mid-run),
   IOKit on macOS (the only `unsafe` here, in `mac.rs`), `NoPower` elsewhere, `FakePower` for tests. Scheduling or
   cancelling a wake needs root (`kIOReturnNotPrivileged`, as does `pmset schedule`); the assertion and listing wakes
   do not, so a login item gets a "needs admin" error shown in Settings. Owns only wakes carrying `SCHEDULER_ID`.
   `service` decides when (`power.rs`) and saves the setting in `wake-for-automations.json` (it still reads the older `wake-for-schedules.json`); lid-closed and battery
   behaviour is in the crate's docs.
+  **Keep this Mac awake** (Settings › General, off by default, macOS only) is a hold of its own, `keep_display_awake`: the
+  child `/usr/bin/caffeinate -di -w <otd's pid>` (`caffeinate.rs`). `-i` stops idle sleep; `-d` keeps the display on, so
+  the Mac does not lock from inactivity; `-w` ends the child with `otd`, even after a crash. It watches `otd` and not the
+  app because `otd` does the work and outlives the app's window. It does not stop sleep from closing the lid, someone
+  choosing Sleep or Lock Screen, or a lock enforced by an administrator's policy. `service` (`keep_awake.rs`) saves the
+  setting in `keep-awake.json` in the data folder and holds it the whole time `otd` runs. The child can end on its own,
+  so every scheduler tick checks `is_alive` and starts it again, or retries a failed start. `keepAwake.get` returns
+  `enabled`, `supported`, `active` and `error`; `keepAwake.set` applies a change at once, for local clients only, and
+  refuses turning it on off macOS. The wake setting (`wake.get` / `wake.set`) is separate: it wakes a sleeping Mac for a
+  scheduled run and needs root, which this does not. The holds during automation runs (`power.rs`) and loops
+  (`chain_runner.rs`) use `keep_awake`, whatever this setting says: they stop idle sleep only, so the display can still
+  turn off and the Mac can lock.
 - `snap-shot`: the macOS engine of SnapShots ([docs/snapshots.md](../docs/snapshots.md), plan 01a2bf4e), behind app-core's `SnapShotEngine`; `ot-app` passes
   `ot_snap_shot::engine(permissions, chords, landing)`, which is `None` elsewhere. `window::choose` picks the window (pure; a full-screen browser's toolbar is a window of its own and gives way to the page); `engine.rs` reads the
   window list as the capture is asked for, then takes pictures one at a time on its own thread, 5 s each; `mac.rs` has all

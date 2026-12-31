@@ -623,10 +623,10 @@ pub use session_import::{
 };
 pub use settings::{
     AccessRequestView, ConnectionTestView, DeviceRowView, EnvironmentView, ExtraPathView,
-    LinkStatus, MachineOfferView, MachineRowView, MachinesView, NotificationsView, PairingView,
-    PendingLinkView, PermissionRowView, PermissionsView, PhoneAccessView, RelayView, SettingsGroup,
-    SettingsGroupEntry, SettingsPage, SettingsPageEntry, SettingsReveal, SettingsView,
-    SshCheckView, SshStepView, WakeView, WebhookRelayView,
+    KeepAwakeView, LinkStatus, MachineOfferView, MachineRowView, MachinesView, NotificationsView,
+    PairingView, PendingLinkView, PermissionRowView, PermissionsView, PhoneAccessView, RelayView,
+    SettingsGroup, SettingsGroupEntry, SettingsPage, SettingsPageEntry, SettingsReveal,
+    SettingsView, SshCheckView, SshStepView, WakeView, WebhookRelayView,
 };
 pub use settings_search::{SettingsSearchHit, no_settings_match, search_settings, setting_key};
 pub use side_chat::SideChatOfView;

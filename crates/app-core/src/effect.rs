@@ -630,6 +630,12 @@ pub enum Effect {
     SetWake {
         enabled: bool,
     },
+    /// Read the "keep this Mac awake" setting.
+    LoadKeepAwake,
+    /// Turn that setting on or off.
+    SetKeepAwake {
+        enabled: bool,
+    },
     /// Read otd's macOS permissions (`permissions.get`).
     LoadPermissions,
     /// Reset otd's Screen Recording entry, ask macOS and read it again (`permissions.request`).

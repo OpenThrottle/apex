@@ -12,12 +12,12 @@ use ot_app_core::{
     AppearancePreviewView, AppearanceScheme, AutomationWorktreeInput, AutomationWorktreesView,
     BrowserChoiceRowView, BrowserInput, BrowserPagesView, BrowserProfileRowView,
     BrowserProfilesView, BrowserSettingsView, BrowserSitesView, DictationModelStatus,
-    DictationSettingsView, ExtraPathView, FontChoice, FontRowView, Intent, LocalModelsInput,
-    LocalModelsSettingsView, LoopsInput, LoopsView, NotificationsView, PermissionsView,
-    PreviewLanguage, SettingsPage, SettingsView, TerminalFont, TerminalPagesRowView,
-    TerminalSettingsInput, TerminalSettingsView, TerminalShellRowView, TextGenChoiceView,
-    TextGenInput, TextGenSettingsView, Tone, WakeView, WorktreeCommandsView, WorktreeField,
-    WorktreeGroup, WorktreeInput, WorktreeSettingsView,
+    DictationSettingsView, ExtraPathView, FontChoice, FontRowView, Intent, KeepAwakeView,
+    LocalModelsInput, LocalModelsSettingsView, LoopsInput, LoopsView, NotificationsView,
+    PermissionsView, PreviewLanguage, SettingsPage, SettingsView, TerminalFont,
+    TerminalPagesRowView, TerminalSettingsInput, TerminalSettingsView, TerminalShellRowView,
+    TextGenChoiceView, TextGenInput, TextGenSettingsView, Tone, WakeView, WorktreeCommandsView,
+    WorktreeField, WorktreeGroup, WorktreeInput, WorktreeSettingsView,
 };
 
 use crate::agent_clients::AgentClientsPage;
@@ -245,6 +245,9 @@ fn GeneralPage(view: SettingsView, loops: LoopsView) -> Element {
         if let Some(permissions) = view.permissions.clone() {
             PermissionsSection { view: permissions }
         }
+        if let Some(keep_awake) = view.keep_awake.clone() {
+            KeepAwakeSection { view: keep_awake }
+        }
         SettingsSection { title: "Search".to_owned(),
             ValueRow {
                 id: "general-search-mode",
@@ -406,6 +409,36 @@ fn WakeSection(view: WakeView) -> Element {
             }
             if let Some(error) = &view.error {
                 Banner { text: error.clone(), tone: Tone::Danger }
+            }
+        }
+    }
+}
+
+/// "Keep this Mac awake": the switch, its status, and why it does not work or was refused.
+/// app-core's view decides every word.
+#[component]
+fn KeepAwakeSection(view: KeepAwakeView) -> Element {
+    rsx! {
+        SettingsSection { title: "Power".to_owned(),
+            PlainRow {
+                id: "general-keep-awake",
+                label: view.title.clone(),
+                description: view.explanation.clone(),
+                div { class: "ws-inline", aria_busy: if view.busy { "true" } else { "false" },
+                    span { role: "status",
+                        Pill { label: view.status.clone(), tone: view.tone }
+                    }
+                    crate::common::Switch {
+                        label: view.title.clone(),
+                        on: view.enabled,
+                        enabled: view.can_change,
+                        reason: view.change_disabled_reason.clone(),
+                        onchange: move |enabled: bool| send(Intent::SetKeepAwake { enabled }),
+                    }
+                }
+            }
+            if let Some(error) = &view.error {
+                div { class: "ws-note ws-error", role: "alert", "{error}" }
             }
         }
     }

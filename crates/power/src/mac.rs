@@ -12,7 +12,8 @@ use core_foundation::date::CFDate;
 use core_foundation::dictionary::{CFDictionary, CFDictionaryRef};
 use core_foundation::string::{CFString, CFStringRef};
 
-use crate::{Awake, Power, PowerError, SCHEDULER_ID};
+use crate::caffeinate::{CAFFEINATE, Caffeinate};
+use crate::{Awake, DisplayAwake, Power, PowerError, SCHEDULER_ID};
 
 type IoReturn = i32;
 type AssertionId = u32;
@@ -49,7 +50,7 @@ unsafe extern "C" {
     fn IOPMCopyScheduledPowerEvents() -> CfArrayRef;
 }
 
-/// IOKit on macOS.
+/// IOKit on macOS, and `caffeinate` for the display.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct MacPower;
 
@@ -188,6 +189,10 @@ impl Power for MacPower {
         } else {
             Err(failed("IOPMAssertionCreateWithName", code))
         }
+    }
+
+    fn keep_display_awake(&self) -> Result<DisplayAwake, PowerError> {
+        Caffeinate::start(CAFFEINATE).map(DisplayAwake::new)
     }
 }
 

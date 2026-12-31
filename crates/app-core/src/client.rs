@@ -53,17 +53,17 @@ use ot_client::{
     ChatTurnsPage, Conflict, ContextImage, ContextItemSummary, Cursor, DirectoryListing,
     EditFromResult, EntityChanged, FieldError, FileSearchParams, FileSearchResult,
     ForgeCredentialStatus, ForgeCredentialUpdate, IdMatch, IssueCredentialStatus,
-    IssueCredentialUpdate, IssueList, IssuesStatus, LoopDelegated, LoopSettingsPatch, LoopStarted,
-    LoopsOverview, McpCatalogEntry, McpDuplicates, McpImportPick, McpImportScan, McpImported,
-    McpInstancePatch, McpInstanceRef, McpInstanceState, McpOAuthStarted, McpSecretSaved,
-    ModelFetchEvent, ModelFetchStart, ModelStatus, NewMcpInstance, NewWorktree, OtApiClient, Page,
-    PairingInvite, PathInfo, PathUpdate, Permission, PermissionStatus, PhoneAccess,
-    PhoneAccessUpdate, PlanContext, PlanPage, ProjectAvatar, ProjectSummary, RepoActionResult,
-    ResolvedItem, RewindConfirm, RewindPreview, RewindResult, RunSettled, ScreenshotData,
-    SettingEntry, SettingsOverrides, ShipMessages, SkillEntry, SkillUsageSummary,
-    SourceControlStatus, TaskStatusChanged, TerminalEvent, TerminalForeground, TerminalId,
-    TerminalOutput, TerminalSearchResult, TerminalSummary, TurnSettings, UsageSummary, WakeSetting,
-    WakeSettingUpdate, WorktreeCleanupEntry, WorktreeCleanupEvent, WorktreeRemoval,
+    IssueCredentialUpdate, IssueList, IssuesStatus, KeepAwakeSetting, KeepAwakeSettingUpdate,
+    LoopDelegated, LoopSettingsPatch, LoopStarted, LoopsOverview, McpCatalogEntry, McpDuplicates,
+    McpImportPick, McpImportScan, McpImported, McpInstancePatch, McpInstanceRef, McpInstanceState,
+    McpOAuthStarted, McpSecretSaved, ModelFetchEvent, ModelFetchStart, ModelStatus, NewMcpInstance,
+    NewWorktree, OtApiClient, Page, PairingInvite, PathInfo, PathUpdate, Permission,
+    PermissionStatus, PhoneAccess, PhoneAccessUpdate, PlanContext, PlanPage, ProjectAvatar,
+    ProjectSummary, RepoActionResult, ResolvedItem, RewindConfirm, RewindPreview, RewindResult,
+    RunSettled, ScreenshotData, SettingEntry, SettingsOverrides, ShipMessages, SkillEntry,
+    SkillUsageSummary, SourceControlStatus, TaskStatusChanged, TerminalEvent, TerminalForeground,
+    TerminalId, TerminalOutput, TerminalSearchResult, TerminalSummary, TurnSettings, UsageSummary,
+    WakeSetting, WakeSettingUpdate, WorktreeCleanupEntry, WorktreeCleanupEvent, WorktreeRemoval,
     WorktreeSettingsState, codes,
 };
 use ot_client::{TaskChanges, TaskReview};
@@ -1301,6 +1301,13 @@ pub trait AppClient: Send + Sync + 'static {
         &self,
         update: WakeSettingUpdate,
     ) -> impl Future<Output = Fallible<WakeSetting>> + Send;
+    /// The "keep this Mac awake" setting and whether the Mac is being kept awake for it.
+    fn keep_awake_setting(&self) -> impl Future<Output = Fallible<KeepAwakeSetting>> + Send;
+    /// Turn it on or off. Only a local client may.
+    fn set_keep_awake_setting(
+        &self,
+        update: KeepAwakeSettingUpdate,
+    ) -> impl Future<Output = Fallible<KeepAwakeSetting>> + Send;
     /// How otd's macOS privacy permissions stand (`permissions.get`).
     fn permissions(&self) -> impl Future<Output = Fallible<Vec<PermissionStatus>>> + Send;
     /// Reset otd's entry for a permission, ask macOS and read it again (`permissions.request`).
@@ -4741,6 +4748,19 @@ impl AppClient for ot_client::Client {
 
     async fn set_wake_setting(&self, update: WakeSettingUpdate) -> Fallible<WakeSetting> {
         OtApiClient::wake_set(self, update).await.map_err(failure)
+    }
+
+    async fn keep_awake_setting(&self) -> Fallible<KeepAwakeSetting> {
+        OtApiClient::keep_awake_get(self).await.map_err(failure)
+    }
+
+    async fn set_keep_awake_setting(
+        &self,
+        update: KeepAwakeSettingUpdate,
+    ) -> Fallible<KeepAwakeSetting> {
+        OtApiClient::keep_awake_set(self, update)
+            .await
+            .map_err(failure)
     }
 
     async fn permissions(&self) -> Fallible<Vec<PermissionStatus>> {

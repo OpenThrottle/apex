@@ -1,5 +1,5 @@
 //! The small JSON settings files beside the database (`phone-access.json`,
-//! `wake-for-automations.json`): read leniently, written atomically and readable by the owner only.
+//! `wake-for-automations.json`, `keep-awake.json`): read leniently, written atomically and readable by the owner only.
 
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::Path;

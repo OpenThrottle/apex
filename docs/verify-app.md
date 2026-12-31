@@ -198,6 +198,8 @@ Some of the scenarios (`cargo xtask verify-app list` prints all of them):
 - `retention`: a thread that names two recordings, one 40 days old (`{recordingchat}` starts it), then Settings › Storage
   with recordings kept 30 days (`keeprecordings:<days|off>`) and logs 2 (`keeplogs:<days>`), each asking first with what
   it deletes (`keepconfirm`), and the thread saying the old recording was removed.
+- `keep-awake`: Settings › General's Keep this Mac awake: off, turned on (`keepawake` presses the switch; the sandbox's otd
+  runs the real `caffeinate` until it stops), disabled while the daemon is away, on again once it is back, then off.
 - `storage-reclaim`: Settings › Storage (`settingspage:storage`): the sizes (`shot:storage`), then Reclaim pressed (`reclaimstorage`) and its toast.
 - `devices-settings`: Settings › Devices (`settingspage:devices`) on the sandbox's made-up devices (`otd --devices fake`):
   each kind ready, Agents can use devices turned on (`agentsusedevices`), then the daemon back (`daemon:stop`,

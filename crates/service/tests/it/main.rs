@@ -38,6 +38,7 @@ mod forge_credentials;
 mod host_notices;
 mod id_resolve;
 mod item_resolve;
+mod keep_awake;
 mod local_availability;
 mod local_models;
 mod loops_rpc;

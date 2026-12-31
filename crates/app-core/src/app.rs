@@ -820,6 +820,10 @@ pub enum Intent {
     SetWakeForAutomations {
         enabled: bool,
     },
+    /// On settings › General: turn "Keep this Mac awake" on or off.
+    SetKeepAwake {
+        enabled: bool,
+    },
     /// On settings › General: **Reset and ask** for otd's Screen Recording permission.
     AskForScreenRecording,
     /// The window came to the front: read otd's permissions again if Settings › General shows them.
@@ -6866,6 +6870,9 @@ impl App {
             Intent::SetWakeForAutomations { enabled } => self
                 .settings
                 .update(settings::Event::WakeTapped { enabled }),
+            Intent::SetKeepAwake { enabled } => self
+                .settings
+                .update(settings::Event::KeepAwakeTapped { enabled }),
             Intent::AskForScreenRecording => self
                 .settings
                 .update(settings::Event::ScreenRecordingAskTapped),
@@ -12746,8 +12753,8 @@ mod tests {
         assert_eq!(screen_name(&app), "search");
         assert_eq!(
             intent(&mut app, Intent::OpenTab { tab: Tab::Settings }),
-            [Effect::Ping, Effect::LoadPermissions],
-            "Settings opens on General: the round trip and the permissions"
+            [Effect::Ping, Effect::LoadPermissions, Effect::LoadKeepAwake],
+            "Settings opens on General: the round trip, the permissions and keep awake"
         );
         assert!(
             intent(

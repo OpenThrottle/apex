@@ -549,6 +549,8 @@ pub(crate) const AGENT_DENIED: &[&str] = &[
     "issues.unpin",
     "issues.updateComment",
     "item.resolve",
+    "keepAwake.get",
+    "keepAwake.set",
     "ledger.harvest",
     "ledger.list",
     "ledger.listForTask",
@@ -951,6 +953,7 @@ pub(crate) const DEVICE_READ: &[&str] = &[
     "issues.transitions",
     "issues.types",
     "item.resolve",
+    "keepAwake.get",
     "ledger.list",
     "ledger.listForTask",
     "ledger.screenshot",
@@ -1350,6 +1353,7 @@ pub(crate) const DEVICE_ADMIN: &[&str] = &[
     "fs.listDirectories",
     "issues.clearCredential",
     "issues.setCredential",
+    "keepAwake.set",
     "ledger.harvest",
     "ledger.recordArtifact",
     "localModels.set",
@@ -1862,6 +1866,8 @@ mod tests {
             "webhookRelay.get",
             "webhookRelay.set",
             "wake.set",
+            "keepAwake.get",
+            "keepAwake.set",
             "automation.approve",
             "automation.addAllowedCommand",
             "automation.removeWorktrees",
@@ -1907,6 +1913,39 @@ mod tests {
         ] {
             anyhow::ensure!(!got.contains(&denied), "{denied} reachable by an agent");
         }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn only_a_local_client_turns_keep_awake_on() -> anyhow::Result<()> {
+        use ot_api::domain::{DeviceId, DevicePreset};
+        let (_dir, service) = service().await?;
+        let device =
+            |preset: DevicePreset| service.methods_for_device(DeviceId::new_v7(), preset.scopes());
+        let mut refused = vec![
+            ("read-only device", device(DevicePreset::ReadOnly)),
+            ("standard device", device(DevicePreset::Standard)),
+            ("full device", device(DevicePreset::Full)),
+            ("anonymous", service.methods_for(Caller::Anonymous)?),
+        ];
+        for tier in [AgentTier::ReadOnly, AgentTier::Launch, AgentTier::Full] {
+            let caller = Caller::Agent { client: None, tier };
+            refused.push(("agent", service.methods_for(caller)?));
+        }
+        let request = serde_json::json!({
+            "jsonrpc": "2.0", "id": 1, "method": "keepAwake.set",
+            "params": {"update": {"enabled": true}},
+        })
+        .to_string();
+        for (who, methods) in refused {
+            let (reply, _) = methods.raw_json_request(&request, 1).await?;
+            anyhow::ensure!(reply.get().contains("\"error\""), "{who}: {reply}");
+            // It has the method, so the refusal must be the handler's own.
+            if who == "full device" {
+                anyhow::ensure!(reply.get().contains("only a local client"), "{reply}");
+            }
+        }
+        anyhow::ensure!(!service.keep_awake_setting().enabled);
         Ok(())
     }
 
