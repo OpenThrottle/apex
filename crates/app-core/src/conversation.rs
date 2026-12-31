@@ -774,6 +774,8 @@ pub enum QuestionOutcome {
     Cancelled,
     /// The daemon stopped, or the run was lost, while the question was open.
     Interrupted,
+    /// Nobody answered in time in a scheduled run, so the agent was told no answer came.
+    Unanswered,
 }
 
 /// How a permission request ended.
@@ -791,6 +793,8 @@ pub enum PermissionOutcome {
     Cancelled,
     /// The daemon stopped, or the run was lost, while the request was pending.
     Interrupted,
+    /// Nobody answered in time in a scheduled run, so it was refused.
+    Unanswered,
 }
 
 /// One prompt and its reply.
@@ -5682,6 +5686,7 @@ impl QuestionOutcome {
             Self::Declined => "Declined",
             Self::Cancelled => "Stopped",
             Self::Interrupted => "Interrupted",
+            Self::Unanswered => "Nobody answered",
         }
     }
 }
@@ -5698,6 +5703,7 @@ impl PermissionOutcome {
             Self::Denied => "Denied",
             Self::Cancelled => "Stopped",
             Self::Interrupted => "Interrupted",
+            Self::Unanswered => "Refused, nobody answered",
         }
     }
 }
@@ -5737,6 +5743,7 @@ fn question_outcome(answered: &Answered) -> QuestionOutcome {
     match (answered.by, &answered.answers) {
         (PermissionResolvedBy::Cancel, _) => QuestionOutcome::Cancelled,
         (PermissionResolvedBy::Interrupted, _) => QuestionOutcome::Interrupted,
+        (PermissionResolvedBy::Unanswered, _) => QuestionOutcome::Unanswered,
         (
             PermissionResolvedBy::User
             | PermissionResolvedBy::Rule
@@ -5849,6 +5856,7 @@ fn permission_outcome(resolution: &Resolution) -> PermissionOutcome {
     match (resolution.by, &resolution.answer) {
         (PermissionResolvedBy::Cancel, _) => PermissionOutcome::Cancelled,
         (PermissionResolvedBy::Interrupted, _) => PermissionOutcome::Interrupted,
+        (PermissionResolvedBy::Unanswered, _) => PermissionOutcome::Unanswered,
         (PermissionResolvedBy::Rule, PermissionAnswer::Allow) => PermissionOutcome::AllowedByRule,
         (PermissionResolvedBy::RepositoryRule, PermissionAnswer::Allow) => {
             PermissionOutcome::AllowedByRepositoryRule
@@ -7850,6 +7858,32 @@ pub(crate) mod tests {
                 items[2]
             );
         }
+    }
+
+    #[test]
+    fn a_request_nobody_answered_says_so() {
+        let chat = chat("c", 1, false);
+        let mut screen = online(&chat);
+        let t = turn(chat.id, 1, TurnStatus::Running, "go");
+        let refused = json!({"behavior": "deny", "message": "for the agent"});
+        let events = vec![
+            requested(1, &t, "r1", "Bash", json!({"command": "git fetch"})),
+            resolved(2, &t, "r1", refused, "unanswered"),
+            asked(3, &t, "q1"),
+            answered(4, &t, "q1", Value::Null, "unanswered"),
+        ];
+        open(&mut screen, page(vec![(t, events)], None, 4));
+        let items = view(&screen).turns.remove(0).items;
+        assert!(matches!(
+            &items[0],
+            TurnItemView::PermissionResolved { outcome: PermissionOutcome::Unanswered, line, message: None, .. }
+                if line == "Refused, nobody answered: git fetch"
+        ));
+        assert!(matches!(
+            &items[1],
+            TurnItemView::QuestionResolved { outcome: QuestionOutcome::Unanswered, line, .. }
+                if *line == format!("{COLOR} (Nobody answered)")
+        ));
     }
 
     #[test]

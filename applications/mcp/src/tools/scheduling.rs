@@ -63,7 +63,9 @@ pub(crate) fn tools() -> Vec<ToolDef> {
         tool::<NoArgs, _, _>(
             "list_scheduled_jobs",
             "List every schedule (yours and the user's) with its timing in words, createdVia \
-             (\"app\" or \"mcp\"), approvalState and newest run.",
+             (\"app\" or \"mcp\"), approvalState and newest run. A run's permissionDenials counts the \
+             tool calls it was refused, and refusedCommands names the first few that nobody \
+             allowed in time.",
             list,
         ),
         tool::<Update, _, _>(
@@ -382,7 +384,16 @@ async fn create(shared: Arc<Shared>, args: Create) -> ToolResult {
 
 async fn list(shared: Arc<Shared>, _args: NoArgs) -> ToolResult {
     let items = shared.client().await?.scheduling_list().await?;
-    let lines: Vec<String> = items.iter().map(summary).collect();
+    let lines: Vec<String> = items
+        .iter()
+        .map(|item| {
+            let refused = item.last_run.as_ref().and_then(|run| run.refused_line());
+            match refused {
+                Some(refused) => format!("{}; its newest run was refused {refused}", summary(item)),
+                None => summary(item),
+            }
+        })
+        .collect();
     Ok(Outcome::new(
         format!("{} schedules\n{}", items.len(), lines.join("\n")),
         wrap("jobs", &items)?,

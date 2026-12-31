@@ -4797,6 +4797,7 @@ pub enum PermissionOutcome {
     Denied,
     Cancelled,
     Interrupted,
+    Unanswered,
 }
 
 #[uniffi::remote(Record)]
@@ -4930,6 +4931,7 @@ pub enum QuestionOutcome {
     Declined,
     Cancelled,
     Interrupted,
+    Unanswered,
 }
 
 #[uniffi::remote(Record)]

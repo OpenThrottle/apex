@@ -221,7 +221,10 @@ top-level `tests/*.rs` file: each of those is its own test binary (`cargo xtask 
   at most 4 forge requests at once, one retry when a forge did not answer, pages kept 30 s. Every listing of
   a repository's pull requests goes through its `read_page`.
 - `chat`: chat turns (ADR-24): the `chat_turn` job over `store`, `jobs` and `agents`, a sibling of `loop`
-  that never depends on it. Streams deltas live, stores complete events as `ChatAgentEvent`s.
+  that never depends on it. Streams deltas live, stores complete events as `ChatAgentEvent`s. In a turn a
+  schedule started, a permission request or question nobody answers is refused after
+  `ChatConfig::unattended_wait` (10 minutes; `PermissionResolvedBy::Unanswered`), and later ones at once until
+  the user answers one. An ACP agent gets the refusal without its words: the protocol has no field for them.
 - `usage`: agent usage (plan ed3dae8b): a `TranscriptReader` per agent CLI (Claude Code, Codex) over its
   local transcripts, the list-price table (`pricing.toml`), and the incremental `usage_scan` job (a
   cursor per file, deduped on provider and message id). Only usage fields are stored. A call is priced
@@ -531,6 +534,15 @@ top-level `tests/*.rs` file: each of those is its own test binary (`cargo xtask 
   rewrites old `x:*` entries to `x *` on open, and answers a scheduled turn's matching permission request
   itself (`record_permission_request`, resolver `schedule`) from the commands saved on the turn, never on
   the user's own follow-up.
+  Any other request, or a question, of a turn a schedule started waits 10 minutes for an answer; then `chat` refuses
+  it, and later ones at once until the user answers one (plan 01a2ca66). When the run settles (`settle_run_in`),
+  `ScheduleRun::permission_denials` counts those with the CLI's own refusals, one that both report once, and a run
+  with any is never quiet. `refused_commands` names the first three nobody answered, a short line each, read from
+  `chat_permission_requests` with the run and stored nowhere else; `refused_line` adds how many more there were. The
+  schedule's page, the notification, `ot schedule list|runs` and `list_scheduled_jobs` show it. A run that reaches its
+  timeout with a request open, its own or one of a thread it delegated to (which waits with no limit), settles
+  `FAILED` with "timed out after 240 minutes, waiting for permission to run `git fetch`": keep how that line starts,
+  `settle_run_in` finds the run by it.
 - `guard`: the unattended-run guard (plan 01a28f12): one driver-neutral rule set (`Rule::ALL`: five secret
   rules, `.env` files, `~/.ssh`, credential files, keychain, OT's own secret files; four destructive ones,
   recursive `rm` of a top-level folder or a checkout, a forced `git push`, `sudo`, a file tool's write outside

@@ -2117,3 +2117,183 @@ async fn a_follow_up_turn_is_never_allowed_by_the_schedule() -> anyhow::Result<(
     assert!(request.answer.is_none());
     Ok(())
 }
+
+/// Refuse request `id` of `turn` as the runner does when nobody answered it in time.
+async fn nobody_answers(
+    store: &Store,
+    turn: ot_api::domain::ChatTurnId,
+    id: &str,
+) -> anyhow::Result<()> {
+    use ot_api::domain::{PermissionAnswer, PermissionResolvedBy};
+
+    let answer = PermissionAnswer::Deny {
+        message: Some("Nobody answered".to_owned()),
+    };
+    store
+        .answer_permission_request(turn, id, answer, PermissionResolvedBy::Unanswered)
+        .await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_run_nobody_answered_counts_and_names_what_it_was_refused() -> anyhow::Result<()> {
+    use ot_api::domain::{PermissionAnswer, PermissionResolvedBy, Question};
+
+    let (_dir, store) = store().await?;
+    let world = world(&store).await?;
+    let schedule = make(&store, draft(&world)).await?;
+    let fired = store
+        .fire_schedule(schedule.id, ScheduleRunTrigger::RunNow, NOW, NOW)
+        .await?;
+    let (chat, turn) = (fired.chat.id, fired.turn.id);
+    store.start_chat_turn(turn).await?;
+    let event = async |kind: &str, payload: serde_json::Value| {
+        store
+            .append_chat_event(chat, Some(turn), kind, &payload)
+            .await
+    };
+    let denied = |tool: &str| serde_json::json!({ "kind": "permissionDenied", "tool": tool, "message": "no" });
+    let call = || serde_json::json!({ "kind": "toolCall", "id": "c", "name": "Bash", "input": {} });
+
+    // Refused by otd, and reported by the CLI as well: one refusal.
+    let long = format!("git fetch origin;\n  git log {}", "x".repeat(200));
+    ask_shell(&store, turn, "a", &long).await?;
+    nobody_answers(&store, turn, "a").await?;
+    event("permissionDenied", denied("Bash")).await?;
+    // Another tool's refusal and one of a later call are their own.
+    ask_shell(&store, turn, "b", "gh pr list").await?;
+    nobody_answers(&store, turn, "b").await?;
+    event("permissionDenied", denied("Write")).await?;
+    event("toolCall", call()).await?;
+    event("permissionDenied", denied("Bash")).await?;
+    // A question counts too; what the user refused does not.
+    let question = Question {
+        question: "Which branch?".to_owned(),
+        header: None,
+        options: Vec::new(),
+        multi_select: false,
+    };
+    store
+        .record_question(turn, "c", &[question], &serde_json::json!({}))
+        .await?;
+    nobody_answers(&store, turn, "c").await?;
+    ask_shell(&store, turn, "d", "rm -rf x").await?;
+    store
+        .answer_permission_request(
+            turn,
+            "d",
+            PermissionAnswer::Deny { message: None },
+            PermissionResolvedBy::User,
+        )
+        .await?;
+    ask_shell(&store, turn, "e", "ls").await?;
+    nobody_answers(&store, turn, "e").await?;
+
+    // An empty reply, which would be quiet had nothing been refused.
+    store
+        .finish_chat_turn(turn, TurnStatus::Completed, None, None)
+        .await?;
+    let run = store
+        .get_schedule_run(fired.run.id)
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("no run"))?;
+    assert_eq!(run.status, ScheduleRunStatus::Completed);
+    assert!(!run.quiet);
+    assert_eq!(run.permission_denials, 6);
+    // The first three, each on one short line.
+    assert_eq!(run.refused_commands.len(), 3);
+    let first = &run.refused_commands[0];
+    assert!(
+        first.starts_with("git fetch origin; git log xxx") && first.ends_with('…'),
+        "{first}"
+    );
+    assert_eq!(first.chars().count(), 100);
+    assert_eq!(
+        run.refused_commands[1..],
+        ["gh pr list", "question: Which branch?"]
+    );
+    assert_eq!(run.refused_unnamed(), 3);
+    // The history reads the same.
+    let page = store.page_schedule_runs(schedule.id, None, 10).await?;
+    assert_eq!(page.items, [run]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_run_that_times_out_says_what_it_was_waiting_for() -> anyhow::Result<()> {
+    use ot_api::domain::{NewChat, NewChatTurn, PermissionAnswer, PermissionResolvedBy};
+
+    let (_dir, store) = store().await?;
+    let world = world(&store).await?;
+    let schedule = make(&store, draft(&world)).await?;
+    let time_out = async |ask: Option<bool>| -> anyhow::Result<ot_api::domain::ScheduleRun> {
+        let fired = store
+            .fire_schedule(schedule.id, ScheduleRunTrigger::RunNow, NOW, NOW)
+            .await?;
+        let turn = fired.turn.id;
+        store.start_chat_turn(turn).await?;
+        let mut asking = turn;
+        if ask == Some(false) {
+            // A thread the run's agent delegated to asks, and the run waits for it.
+            let child = NewChat {
+                id: None,
+                title: "Child".to_owned(),
+                title_set_by_user: false,
+                driver: "claude".to_owned(),
+                model: None,
+                effort: None,
+                access: ChatAccess::Supervised,
+                targets: Vec::new(),
+            };
+            let child = store.create_child_chat(child, fired.chat.id).await?;
+            let child = store
+                .append_turn(NewChatTurn {
+                    chat_id: child.id,
+                    prompt: "go".to_owned(),
+                    model: None,
+                    effort: None,
+                    access: ChatAccess::Supervised,
+                    targets: Vec::new(),
+                    enqueue: false,
+                    subject: None,
+                    attachments: Vec::new(),
+                })
+                .await?;
+            store.start_chat_turn(child.id).await?;
+            asking = child.id;
+        }
+        if ask.is_some() {
+            ask_shell(&store, asking, "a", "git fetch; git log").await?;
+        }
+        store.time_out_schedule_run(fired.run.id, 240).await?;
+        if ask.is_some() {
+            store
+                .answer_permission_request(
+                    asking,
+                    "a",
+                    PermissionAnswer::Deny { message: None },
+                    PermissionResolvedBy::Cancel,
+                )
+                .await?;
+        }
+        store
+            .finish_chat_turn(turn, TurnStatus::Cancelled, None, None)
+            .await?;
+        store
+            .get_schedule_run(fired.run.id)
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("no run"))
+    };
+
+    let waiting = "timed out after 240 minutes, waiting for permission to run `git fetch; git log`";
+    for (ask, outcome) in [
+        (None, "timed out after 240 minutes"),
+        (Some(true), waiting),
+        (Some(false), waiting),
+    ] {
+        let run = time_out(ask).await?;
+        assert_eq!(run.status, ScheduleRunStatus::Failed, "{ask:?}");
+        assert_eq!(run.outcome.as_deref(), Some(outcome), "{ask:?}");
+    }
+    Ok(())
+}

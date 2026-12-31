@@ -1669,6 +1669,8 @@ pub enum PermissionResolvedBy {
     Schedule,
     /// An "always allow in this repository" rule covered it: nobody was asked (plan 01a29438).
     RepositoryRule,
+    /// Nobody answered it in time in a turn a schedule started, so otd refused it.
+    Unanswered,
 }
 
 impl PermissionResolvedBy {
@@ -1681,6 +1683,7 @@ impl PermissionResolvedBy {
             Self::Rule => "rule",
             Self::Schedule => "schedule",
             Self::RepositoryRule => "repositoryRule",
+            Self::Unanswered => "unanswered",
         }
     }
 }
@@ -1696,6 +1699,7 @@ impl FromStr for PermissionResolvedBy {
             "rule" => Ok(Self::Rule),
             "schedule" => Ok(Self::Schedule),
             "repositoryRule" => Ok(Self::RepositoryRule),
+            "unanswered" => Ok(Self::Unanswered),
             _ => Err(ChatParseError {
                 what: "permission resolver",
                 value: s.to_owned(),
@@ -1778,6 +1782,67 @@ impl PermissionRequest {
     pub const fn is_question(&self) -> bool {
         self.questions.is_some()
     }
+
+    /// What it asks for, on one line of at most 100 characters: the command, else the
+    /// tool and what it acts on, or the question.
+    #[must_use]
+    pub fn asked_for(&self) -> String {
+        if let Some(question) = self.first_question() {
+            return clip_line(&format!("question: {question}"));
+        }
+        if let Some(command) = self.command() {
+            return clip_line(command);
+        }
+        let target = ChatActivity::approval(
+            &self.tool,
+            &self.input,
+            self.description.as_deref(),
+            self.blocked_path.as_deref(),
+        )
+        .text;
+        clip_line(&format!("{} {target}", self.tool))
+    }
+
+    /// What a run that is stuck on it waits for: "waiting for permission to run `git fetch`".
+    #[must_use]
+    pub fn waiting_for(&self) -> String {
+        if let Some(question) = self.first_question() {
+            return format!("waiting for an answer to `{}`", clip_line(question));
+        }
+        let asked = self.asked_for();
+        if self.command().is_some() {
+            format!("waiting for permission to run `{asked}`")
+        } else {
+            format!("waiting for permission to use `{asked}`")
+        }
+    }
+
+    /// The question it asks, the first of several.
+    fn first_question(&self) -> Option<&str> {
+        let questions = self.questions.as_ref()?;
+        questions.first().map(|q| q.question.as_str())
+    }
+
+    /// The shell command it asks to run, when it is for one.
+    fn command(&self) -> Option<&str> {
+        self.input
+            .get("command")
+            .and_then(serde_json::Value::as_str)
+            .filter(|command| !command.trim().is_empty())
+    }
+}
+
+/// The longest [`PermissionRequest::asked_for`] runs, in characters.
+const ASKED_FOR_MAX: usize = 100;
+
+/// `text` with every run of whitespace as one space, cut to [`ASKED_FOR_MAX`] characters.
+fn clip_line(text: &str) -> String {
+    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if line.chars().count() <= ASKED_FOR_MAX {
+        return line;
+    }
+    let cut: String = line.chars().take(ASKED_FOR_MAX - 1).collect();
+    format!("{}…", cut.trim_end())
 }
 
 /// One complete agent event as stored in `chat_events.payload` (ADR-24). The row's `kind` column
@@ -1954,6 +2019,55 @@ impl ChatAgentEvent {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_request_says_in_a_line_what_it_asks_for() {
+        let request = |tool: &str, input: serde_json::Value| PermissionRequest {
+            turn_id: ChatTurnId::new_v7(),
+            request_id: "r".to_owned(),
+            tool: tool.to_owned(),
+            input,
+            description: None,
+            blocked_path: None,
+            requested_at: UnixMillis(0),
+            answer: None,
+            decided_by: None,
+            decided_at: None,
+            questions: None,
+            answers: None,
+            files: None,
+        };
+        let shell = request(
+            "Bash",
+            serde_json::json!({ "command": "git fetch \\\n  origin" }),
+        );
+        assert_eq!(shell.asked_for(), "git fetch \\ origin");
+        assert_eq!(
+            shell.waiting_for(),
+            "waiting for permission to run `git fetch \\ origin`"
+        );
+        let write = request(
+            "Write",
+            serde_json::json!({ "file_path": "a.rs", "content": "x" }),
+        );
+        assert_eq!(
+            write.waiting_for(),
+            "waiting for permission to use `Write a.rs`"
+        );
+        assert_eq!(request("Odd", serde_json::json!({})).asked_for(), "Odd");
+        let mut question = request(QUESTION_TOOL, serde_json::json!({}));
+        question.questions = Some(vec![Question {
+            question: "Which branch?".to_owned(),
+            header: None,
+            options: Vec::new(),
+            multi_select: false,
+        }]);
+        assert_eq!(question.asked_for(), "question: Which branch?");
+        assert_eq!(
+            question.waiting_for(),
+            "waiting for an answer to `Which branch?`"
+        );
+    }
 
     #[test]
     fn a_new_threads_default_is_the_lowest_of_its_repositories() {

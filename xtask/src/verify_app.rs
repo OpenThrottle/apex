@@ -1135,6 +1135,19 @@ const SCENARIOS: &[Scenario] = &[
                  permissionscope:2,sleep:1500,shot:repository-rules",
     },
     Scenario {
+        name: "unanswered-request",
+        about: "a permission request and a question nobody answered, closed as in a scheduled run: \
+                the line of each",
+        open_task: false,
+        open_plan: false,
+        window: None,
+        remote: false,
+        bundled: false,
+        script: "tab:chats,sleep:1500,chat:{unansweredchat},sleep:3000,shot:refused,openresolved,\
+                 sleep:1000,shot:refused-open,chat:{unansweredquestion},sleep:3000,\
+                 shot:question-unanswered",
+    },
+    Scenario {
         name: "push-hooks",
         about: "a repository with a pre-push hook: the permission card of an agent's git push \
                 naming it, and Ship all asking before it runs",
@@ -1319,6 +1332,16 @@ const SCENARIOS: &[Scenario] = &[
                  tab:scheduled,sleep:1500,sched,sleep:1500,cmdrun:open,cmdrun:ended,sleep:1500,shot:failed,cmdrun:resume,sleep:1500,cmdrun:ended,\
                  sleep:1500,shot:changed-step,cmdrun:startover,sleep:3000,cmdrun:cancel,cmdrun:ended,sleep:1000,shot:cancelled,\
                  paneback,sleep:500,paneback,sleep:1500,shot:runs",
+    },
+    Scenario {
+        name: "schedule-refused",
+        about: "A schedule whose newest run was refused commands nobody allowed in time: the warning naming them, and an older run that timed out waiting for one",
+        open_task: false,
+        open_plan: false,
+        window: None,
+        remote: false,
+        bundled: false,
+        script: "{refusedrun}sleep:2000,tab:scheduled,sleep:2000,shot:list,sched,sleep:2500,shot:runs",
     },
     Scenario {
         name: "schedule-run-phone",
@@ -3704,25 +3727,60 @@ fn put_fixture_behind(sandbox: &Path) -> anyhow::Result<()> {
     git(&ahead, &["push", "--quiet", "origin", "main"])
 }
 
+/// Run SQL on the sandbox's own database.
+fn sandbox_sql(sandbox: &Path, text: &str) -> anyhow::Result<String> {
+    let output = Command::new("sqlite3")
+        .args(["-cmd", ".timeout 5000"])
+        .arg(sandbox.join("data/otd.db"))
+        .arg(text)
+        .output()
+        .context("running sqlite3")?;
+    if !output.status.success() {
+        bail!(
+            "sqlite3: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+}
+
+/// Close the request `chat` waits on as a scheduled run's is when nobody answered it, without the
+/// ten minutes: what the runner stores, so it hands the agent the refusal (`unanswered-request`).
+fn leave_unanswered(sandbox: &Path, chat: &str, event: &str) -> anyhow::Result<()> {
+    let open = format!(
+        "decision IS NULL AND turn_id IN (SELECT id FROM chat_turns WHERE chat_id = '{chat}')"
+    );
+    let mut waited = 0;
+    while sandbox_sql(
+        sandbox,
+        &format!("SELECT request_id FROM chat_permission_requests WHERE {open}"),
+    )?
+    .is_empty()
+    {
+        anyhow::ensure!(waited < 100, "the scripted agent asked nothing");
+        waited += 1;
+        sleep(Duration::from_millis(100));
+    }
+    sandbox_sql(
+        sandbox,
+        &format!(
+            "BEGIN IMMEDIATE; \
+             INSERT INTO chat_events (chat_id, turn_id, kind, payload, at) \
+               SELECT '{chat}', turn_id, json_extract('{event}', '$.kind'), \
+                      json_set('{event}', '$.requestId', request_id), requested_at \
+               FROM chat_permission_requests WHERE {open}; \
+             UPDATE chat_permission_requests SET decision = 'deny', deny_message = 'Nobody answered', \
+                    decided_by = 'unanswered', decided_at = requested_at WHERE {open}; \
+             COMMIT;"
+        ),
+    )?;
+    Ok(())
+}
+
 /// The newest worktree otd made, as one left days ago with an edit, packages and a build in it
 /// (the `slim-worktree` scenario).
 fn fill_and_age_worktree(sandbox: &Path) -> anyhow::Result<()> {
-    let database = sandbox.join("data/otd.db");
-    let sql = |text: &str| -> anyhow::Result<String> {
-        let output = Command::new("sqlite3")
-            .args(["-cmd", ".timeout 5000"])
-            .arg(&database)
-            .arg(text)
-            .output()
-            .context("running sqlite3")?;
-        if !output.status.success() {
-            bail!(
-                "sqlite3: {}",
-                String::from_utf8_lossy(&output.stderr).trim()
-            );
-        }
-        Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
-    };
+    let sql = |text: &str| sandbox_sql(sandbox, text);
     let newest = "(SELECT id FROM repository_checkouts WHERE kind = 'worktree' AND managed = 1 \
                    ORDER BY created_at DESC LIMIT 1)";
     let path = PathBuf::from(sql(&format!(
@@ -4270,6 +4328,86 @@ fn command_run_schedule(root: &Path, sandbox: &Sandbox) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// `{refusedrun}`: a schedule named Nightly audit with a thread's prompt, whose newest run was refused
+/// four commands because nobody answered, and an older one that timed out waiting for a fifth. The
+/// runs are written into the sandbox's database: real ones take ten minutes and more.
+fn refused_run_schedule(root: &Path, sandbox: &Sandbox) -> anyhow::Result<()> {
+    let binaries = verify_sandbox::binaries(root, false)?;
+    let output = Command::new(&binaries.ot)
+        .args(["verify-command", "--socket"])
+        .arg(&sandbox.socket)
+        .args(["Nightly audit", "true"])
+        .output()
+        .context("running ot verify-command")?;
+    if !output.status.success() {
+        bail!(
+            "ot verify-command failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+    }
+    let chat = scripted_chat(root, sandbox, false, "scripted-ask")?;
+    leave_unanswered(
+        &sandbox.dir,
+        &chat,
+        r#"{"kind":"permissionResolved","decision":{"behavior":"deny"},"by":"unanswered"}"#,
+    )?;
+    let commands = [
+        "git fetch --quiet origin; git log --oneline origin/main -20; gh pr list --state open --limit 50 --json number,title",
+        "gh run list --limit 20",
+        "rm -rf /tmp/audit",
+    ]
+    .iter()
+    .enumerate()
+    .map(|(n, command)| {
+        format!(
+            "INSERT INTO chat_permission_requests (turn_id, request_id, tool, input_json, \
+                 requested_at, decision, decided_by, decided_at) \
+               SELECT id, 'more-{n}', 'Bash', json_object('command', '{command}'), \
+                      started_at + 60000 + {n}, 'deny', 'unanswered', started_at + 60000 + {n} \
+               FROM chat_turns WHERE chat_id = '{chat}'; "
+        )
+    })
+    .collect::<String>();
+    let run = |id: &str, status: &str, outcome: &str, turn: &str, denials: u32, ago: u32| {
+        format!(
+            "INSERT INTO schedule_runs (id, schedule_id, trigger, status, chat_id, turn_id, \
+                 scheduled_for, outcome, created_at, started_at, finished_at, permission_denials) \
+               SELECT '{id}', s.id, 'schedule', '{status}', t.chat_id, {turn}, t.started_at - {ago}, \
+                      {outcome}, t.started_at - {ago}, t.started_at - {ago}, \
+                      t.started_at - {ago} + 1200000, {denials} \
+               FROM schedules s, chat_turns t \
+               WHERE s.name = 'Nightly audit' AND t.chat_id = '{chat}'; "
+        )
+    };
+    let hour = 3_600_000;
+    let refused = run(
+        "00000000-0000-4000-8000-0000000000a2",
+        "COMPLETED",
+        "NULL",
+        "t.id",
+        4,
+        hour,
+    );
+    let timed_out = run(
+        "00000000-0000-4000-8000-0000000000a1",
+        "FAILED",
+        "'timed out after 240 minutes, waiting for permission to run `git fetch origin`'",
+        "NULL",
+        0,
+        24 * hour,
+    );
+    sandbox_sql(
+        &sandbox.dir,
+        &format!(
+            "BEGIN IMMEDIATE; \
+             UPDATE schedules SET action = 'prompt', command = NULL, driver = 'scripted', \
+                    prompt = 'Audit last night''s compute' WHERE name = 'Nightly audit'; \
+             {commands}{timed_out}{refused}COMMIT;"
+        ),
+    )?;
+    Ok(())
+}
+
 /// The script [`command_run_schedule`] schedules, with `{ot}` for the folder of the `ot` to use.
 const NIGHTLY: &str = r#"#!/bin/sh
 set -e
@@ -4614,6 +4752,24 @@ fn drive(
         let chat = scripted_chat(root, sandbox, false, "scripted-ask")?;
         script = script.replace("{askchat}", &chat);
     }
+    if script.contains("{unansweredchat}") {
+        let chat = scripted_chat(root, sandbox, false, "scripted-ask")?;
+        leave_unanswered(
+            &sandbox.dir,
+            &chat,
+            r#"{"kind":"permissionResolved","decision":{"behavior":"deny"},"by":"unanswered"}"#,
+        )?;
+        script = script.replace("{unansweredchat}", &chat);
+    }
+    if script.contains("{unansweredquestion}") {
+        let chat = scripted_chat(root, sandbox, false, "scripted-question")?;
+        leave_unanswered(
+            &sandbox.dir,
+            &chat,
+            r#"{"kind":"questionAnswered","answers":null,"by":"unanswered"}"#,
+        )?;
+        script = script.replace("{unansweredquestion}", &chat);
+    }
     if script.contains("{questionchat}") {
         let chat = scripted_chat(root, sandbox, false, "scripted-question")?;
         script = script.replace("{questionchat}", &chat);
@@ -4640,6 +4796,10 @@ fn drive(
     if script.contains("{commandrun}") {
         command_run_schedule(root, sandbox)?;
         script = script.replace("{commandrun}", "");
+    }
+    if script.contains("{refusedrun}") {
+        refused_run_schedule(root, sandbox)?;
+        script = script.replace("{refusedrun}", "");
     }
     if script.contains("{stepschat}") {
         let chat = scripted_chat(root, sandbox, false, "scripted-steps")?;

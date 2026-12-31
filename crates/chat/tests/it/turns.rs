@@ -23,11 +23,12 @@ use ot_jobs::{Jobs, Worker, WorkerConfig};
 use ot_store::domain::{
     AgentAccount, AgentAccountIdentity, AgentSessionEnd, Attachment, AttachmentId, AttachmentMime,
     Chat, ChatAccess, ChatGoal, ChatId, ChatSubject, ChatTurn, ChatTurnId, CheckoutKind,
-    CredentialKind, GoalAction, GoalState, Issue, IssueState, IssueSummary, IssueTrackerKind,
-    McpToolset, McpToolsets, NewChat, NewChatTurn, NewCheckout, NewPlan, NewRepository, NewTask,
-    PermissionAnswer, PermissionResolvedBy, Question, QuestionAnswers, QuestionAttachments,
-    QuestionOption, RESTART_RESUME_PROMPT, SettingKey, SettingsScope, TurnStatus,
-    UnattributedReason, UnixMillis,
+    CredentialKind, Destination, GoalAction, GoalState, Issue, IssueState, IssueSummary,
+    IssueTrackerKind, McpToolset, McpToolsets, MisfirePolicy, NewChat, NewChatTurn, NewCheckout,
+    NewPlan, NewRepository, NewSchedule, NewTask, PermissionAnswer, PermissionResolvedBy, Question,
+    QuestionAnswers, QuestionAttachments, QuestionOption, RESTART_RESUME_PROMPT, ScheduleDraft,
+    ScheduleRunTrigger, ScheduleSpec, SettingKey, SettingsScope, TurnStatus, UnattributedReason,
+    UnixMillis, Weekday, Workspace,
 };
 use ot_store::{QUESTION_DECLINED, Store, StoreError};
 use ot_textgen::{FakeGenerator, TextGen, TextKind};
@@ -373,6 +374,9 @@ struct PromptDriver {
     asks: usize,
     /// Exit right after the first request, without waiting for its answer or saying `done`.
     exits_on_ask: bool,
+    /// The command each request is for, by its place; `ls` past the end. [`ASKS_A_QUESTION`] asks
+    /// a clarifying question there instead.
+    commands: Vec<&'static str>,
     requests: Mutex<Vec<RunRequest>>,
 }
 
@@ -381,6 +385,17 @@ impl PromptDriver {
         Arc::new(Self {
             asks,
             exits_on_ask: false,
+            commands: Vec::new(),
+            requests: Mutex::new(Vec::new()),
+        })
+    }
+
+    /// A CLI that asks for each of these commands, one after another.
+    fn asking(commands: Vec<&'static str>) -> Arc<Self> {
+        Arc::new(Self {
+            asks: commands.len(),
+            exits_on_ask: false,
+            commands,
             requests: Mutex::new(Vec::new()),
         })
     }
@@ -390,6 +405,7 @@ impl PromptDriver {
         Arc::new(Self {
             asks: 1,
             exits_on_ask: true,
+            commands: Vec::new(),
             requests: Mutex::new(Vec::new()),
         })
     }
@@ -418,7 +434,7 @@ impl AgentDriver for PromptDriver {
             permission_prompts: true,
             steer: false,
             native_compact: false,
-            allowed_commands: false,
+            allowed_commands: true,
             hide_skills: false,
             no_tools: false,
             mcp: false,
@@ -445,8 +461,14 @@ impl AgentDriver for PromptDriver {
                 script.push_str(&format!("echo '{ask} req-1 Bash'; exit 0;"));
             }
             for n in 1..=self.asks {
+                let command = self.commands.get(n - 1).copied().unwrap_or("ls");
+                let ask = if command == ASKS_A_QUESTION {
+                    "question"
+                } else {
+                    ask
+                };
                 script.push_str(&format!(
-                    "echo '{ask} req-{n} Bash'; IFS= read -r a; printf 'answer %s\\n' \"$a\";"
+                    "echo '{ask} req-{n} Bash {command}'; IFS= read -r a; printf 'answer %s\\n' \"$a\";"
                 ));
             }
         }
@@ -501,6 +523,9 @@ impl AgentDriver for PromptDriver {
     }
 }
 
+/// In [`PromptDriver::commands`], a clarifying question instead of a command.
+const ASKS_A_QUESTION: &str = "?";
+
 /// The question the fake CLI asks under full access.
 const COLOR: &str = "Which color?";
 
@@ -511,11 +536,12 @@ impl Decoder for PromptDecoder {
         let (kind, rest) = line.split_once(' ').unwrap_or((line, ""));
         vec![match kind {
             "ask" => {
-                let (id, tool) = rest.split_once(' ').unwrap_or((rest, ""));
+                let (id, call) = rest.split_once(' ').unwrap_or((rest, ""));
+                let (tool, command) = call.split_once(' ').unwrap_or((call, "ls"));
                 AgentEvent::PermissionRequested {
                     request_id: id.to_owned(),
                     tool: tool.to_owned(),
-                    input: serde_json::json!({"command": "ls"}),
+                    input: serde_json::json!({"command": command}),
                     tool_use_id: None,
                     description: Some("wants to run ls".to_owned()),
                     blocked_path: None,
@@ -576,6 +602,8 @@ struct Harness {
     issues: Option<IssueReader>,
     /// The runner's text generation (titles); disabled by default.
     textgen: TextGen,
+    /// How long a scheduled turn's request waits for an answer.
+    unattended_wait: Duration,
     /// How the browser server runs, when the daemon offers it; none by default.
     browser: Option<ot_agents::mcp::BrowserMcp>,
     /// How agents reach devices, when the daemon offers it; none by default.
@@ -606,6 +634,7 @@ impl Harness {
             accounts: None,
             issues: None,
             textgen: TextGen::disabled(),
+            unattended_wait: ChatConfig::default().unattended_wait,
             browser: None,
             devices: None,
             builtin: None,
@@ -625,6 +654,7 @@ impl Harness {
                 cancel_poll: Duration::from_millis(20),
                 busy_poll: Duration::from_millis(20),
                 textgen: self.textgen.clone(),
+                unattended_wait: self.unattended_wait,
                 mcp: ot_agents::mcp::McpContext {
                     browser: self.browser.clone(),
                     devices: self.devices.clone(),
@@ -686,6 +716,98 @@ impl Harness {
                 targets: Vec::new(),
             })
             .await?)
+    }
+
+    /// The turn a supervised schedule on the prompting driver starts now.
+    async fn scheduled_turn(&self, allowed_commands: &[&str]) -> anyhow::Result<ChatTurn> {
+        let path = self.dir.path().join("scheduled");
+        std::fs::create_dir_all(&path)?;
+        let repository = self
+            .store
+            .register_repository(NewRepository {
+                id: None,
+                name: "scheduled".to_owned(),
+                remote_url: None,
+                default_branch: Some("main".to_owned()),
+            })
+            .await?;
+        let checkout = self
+            .store
+            .register_checkout(NewCheckout {
+                repository_id: repository.id,
+                kind: CheckoutKind::Primary,
+                path: path.to_string_lossy().into_owned(),
+                branch: None,
+                display_name: None,
+                foreign_skill_injection_enabled: false,
+                managed: false,
+            })
+            .await?;
+        let now = UnixMillis::now();
+        let schedule = self
+            .store
+            .create_schedule(
+                NewSchedule {
+                    id: None,
+                    draft: ScheduleDraft {
+                        name: "Nightly audit".to_owned(),
+                        prompt: "look".to_owned(),
+                        driver: "prompt".to_owned(),
+                        model: None,
+                        effort: None,
+                        access: ChatAccess::Supervised,
+                        destination: Destination::NewChat,
+                        when_busy: Default::default(),
+                        compact_between_runs: true,
+                        workspace: Workspace::Checkout {
+                            repository_id: repository.id,
+                            checkout_id: checkout.id,
+                        },
+                        spec: ScheduleSpec::AtTime {
+                            time: "09:00".to_owned(),
+                            weekdays: Weekday::WEEKDAYS.to_vec(),
+                        },
+                        timezone: "UTC".to_owned(),
+                        misfire: MisfirePolicy::RunOnce,
+                        action: Default::default(),
+                        overlap: Default::default(),
+                        if_interrupted: Default::default(),
+                        agent_access: Default::default(),
+                        timeout_minutes: 15,
+                        notify_on_success: false,
+                        allowed_commands: allowed_commands.iter().map(|&c| c.to_owned()).collect(),
+                        keep_worktrees: 5,
+                        keep_days: None,
+                    },
+                    enabled: true,
+                    imported_cron: None,
+                    idempotency_key: None,
+                },
+                now,
+            )
+            .await?;
+        let fired = self
+            .store
+            .fire_schedule(schedule.id, ScheduleRunTrigger::RunNow, now, now)
+            .await?;
+        Ok(fired.turn)
+    }
+
+    /// Who decided a request, and how long after it was recorded.
+    async fn decided(
+        &self,
+        turn: ChatTurnId,
+        request_id: &str,
+    ) -> anyhow::Result<(PermissionResolvedBy, Duration)> {
+        let request = self
+            .store
+            .get_permission_request(turn, request_id)
+            .await?
+            .context("the request")?;
+        let by = request.decided_by.context("undecided")?;
+        let at = request.decided_at.context("undecided")?;
+        let waited = u64::try_from(at.0 - request.requested_at.0)?;
+        Ok((by, Duration::from_millis(waited)))
     }
 
     /// Wait for the turn's oldest unanswered permission request.
@@ -2237,6 +2359,114 @@ async fn a_denied_request_reaches_the_agent_with_the_message() -> anyhow::Result
     h.wait_status(one.id, TurnStatus::Completed).await?;
     assert_eq!(h.texts(chat.id).await?, ["deny req-1 nope"]);
     assert!(h.prompt.requests()[0].permission_prompts);
+    h.stop(worker).await
+}
+
+#[tokio::test]
+async fn a_scheduled_runs_unanswered_requests_are_refused_and_it_goes_on() -> anyhow::Result<()> {
+    const WAIT: Duration = Duration::from_millis(1500);
+    let mut h = Harness::new(Vec::new(), Duration::from_secs(30)).await?;
+    h.unattended_wait = WAIT;
+    h.prompt = PromptDriver::asking(vec![
+        "git fetch; git log",
+        "gh pr list",
+        "ls",
+        ASKS_A_QUESTION,
+    ]);
+    let turn = h.scheduled_turn(&["ls"]).await?;
+    let worker = h.start_worker();
+    h.wait_status(turn.id, TurnStatus::Completed).await?;
+
+    // The first waits in full, the next unlisted one not at all, and a listed one still runs.
+    let (by, waited) = h.decided(turn.id, "req-1").await?;
+    assert_eq!(by, PermissionResolvedBy::Unanswered);
+    assert!(waited >= WAIT, "{waited:?}");
+    let (by, waited) = h.decided(turn.id, "req-2").await?;
+    assert_eq!(by, PermissionResolvedBy::Unanswered);
+    assert!(waited < WAIT, "{waited:?}");
+    let (by, _) = h.decided(turn.id, "req-3").await?;
+    assert_eq!(by, PermissionResolvedBy::Schedule);
+    let (by, waited) = h.decided(turn.id, "req-4").await?;
+    assert_eq!(by, PermissionResolvedBy::Unanswered);
+    assert!(waited < WAIT, "{waited:?}");
+
+    let told = h.texts(turn.chat_id).await?;
+    assert_eq!(told.len(), 4, "{told:?}");
+    for refused in &told[..2] {
+        assert!(
+            refused.contains("Nobody answered") && refused.contains("Do not retry"),
+            "{refused}"
+        );
+    }
+    assert_eq!(told[2], "allow req-3 {\"command\":\"ls\"}");
+    assert!(
+        told[3].starts_with("deny req-4 No answer came"),
+        "{}",
+        told[3]
+    );
+    h.stop(worker).await
+}
+
+#[tokio::test]
+async fn an_unanswered_question_in_a_scheduled_run_is_closed_after_the_wait() -> anyhow::Result<()>
+{
+    const WAIT: Duration = Duration::from_millis(300);
+    let mut h = Harness::new(Vec::new(), Duration::from_secs(30)).await?;
+    h.unattended_wait = WAIT;
+    h.prompt = PromptDriver::asking(vec![ASKS_A_QUESTION]);
+    let turn = h.scheduled_turn(&[]).await?;
+    let worker = h.start_worker();
+    h.wait_status(turn.id, TurnStatus::Completed).await?;
+    let (by, waited) = h.decided(turn.id, "req-1").await?;
+    assert_eq!(by, PermissionResolvedBy::Unanswered);
+    assert!(waited >= WAIT, "{waited:?}");
+    let told = h.texts(turn.chat_id).await?;
+    assert!(told[0].starts_with("deny req-1 No answer came"), "{told:?}");
+    h.stop(worker).await
+}
+
+#[tokio::test]
+async fn a_scheduled_request_the_user_answers_in_time_leaves_the_next_its_full_wait()
+-> anyhow::Result<()> {
+    const WAIT: Duration = Duration::from_secs(3);
+    let mut h = Harness::new(Vec::new(), Duration::from_secs(30)).await?;
+    h.unattended_wait = WAIT;
+    h.prompt = PromptDriver::new(2);
+    let turn = h.scheduled_turn(&[]).await?;
+    let worker = h.start_worker();
+    h.wait_pending(turn.id).await?;
+    h.store
+        .answer_permission_request(
+            turn.id,
+            "req-1",
+            PermissionAnswer::Allow,
+            PermissionResolvedBy::User,
+        )
+        .await?;
+    h.wait_status(turn.id, TurnStatus::Completed).await?;
+    assert_eq!(
+        h.texts(turn.chat_id).await?[0],
+        "allow req-1 {\"command\":\"ls\"}"
+    );
+    let (by, waited) = h.decided(turn.id, "req-2").await?;
+    assert_eq!(by, PermissionResolvedBy::Unanswered);
+    assert!(waited >= WAIT, "{waited:?}");
+    h.stop(worker).await
+}
+
+#[tokio::test]
+async fn a_request_in_a_thread_the_user_started_waits_with_no_limit() -> anyhow::Result<()> {
+    let mut h = Harness::new(Vec::new(), Duration::from_secs(30)).await?;
+    h.unattended_wait = Duration::from_millis(50);
+    let worker = h.start_worker();
+    let chat = h.prompt_chat(ChatAccess::Supervised).await?;
+    let one = h.send(&chat, "list").await?;
+    h.wait_pending(one.id).await?;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(h.store.pending_permission_request(one.id).await?.is_some());
+    assert_eq!(h.status(one.id).await?, TurnStatus::Running);
+    h.store.request_chat_cancel(chat.id).await?;
+    h.wait_status(one.id, TurnStatus::Cancelled).await?;
     h.stop(worker).await
 }
 
