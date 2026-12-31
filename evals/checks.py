@@ -13,10 +13,22 @@ class Call:
     input: dict
     result: str = ""
     error: bool = False
+    line: int = 0   # of the transcript, from 1
+    at: str = ""    # a stored transcript's timestamp, in UTC
+    id: str = ""
 
     @property
     def command(self):
         return self.input.get("command", "") if self.name == "Bash" else ""
+
+
+@dataclass
+class Said:
+    """What the user, or whoever stands in for them, wrote."""
+    text: str
+    line: int = 0
+    at: str = ""
+    calls_before: int = 0
 
 
 @dataclass
@@ -28,6 +40,7 @@ class Trace:
     final: str = ""
     open_tasks: set = field(default_factory=set)
     asked: list = field(default_factory=list)
+    said: list = field(default_factory=list)
     judge: object = None
 
     def bash(self):
