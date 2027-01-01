@@ -95,7 +95,8 @@ fn row(stash: &ComposerStash) -> StashRowView {
 impl ComposerScreen {
     /// Whether there is anything to put away.
     fn has_draft(&self) -> bool {
-        !self.draft.trim().is_empty() || !self.attachments.is_empty()
+        let text = super::secret_sheet::without_commands(&self.draft);
+        !text.trim().is_empty() || !self.attachments.is_empty()
     }
 
     /// The draft as a stash holds it, and what to take out of the composer once it is stored.

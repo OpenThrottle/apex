@@ -6,12 +6,13 @@
 use std::collections::BTreeMap;
 use std::str::FromStr;
 
+use ot_client::domain::secret_reference::credential_hint;
 use ot_client::domain::{
     BUILTIN_MCP_NAME, McpAuth, McpField, McpImportSource, McpInstance, McpInstanceId, McpName,
     McpOAuth, McpOAuthStatus, McpOwnClient, McpPreset, McpRuntime, McpScope, McpTransport,
     McpValue, RepositoryId, UnixMillis, check_allowed_tools, check_auth, default_allowed_tools,
-    group_mcp_servers, mask_secret, mcp_preset, mcp_presets, parse_mcp_file, same_server,
-    transport_env_refs, unique_name,
+    group_mcp_servers, mcp_preset, mcp_presets, parse_mcp_file, same_server, transport_env_refs,
+    unique_name,
 };
 use ot_client::domain::{SkillName, SkillRepositoryOverride, SkillScope, SkillVisibility};
 use ot_client::{
@@ -525,7 +526,7 @@ impl MemoryDaemon {
         let Some(McpValue::Secret { hint, .. }) = entry.instance.transport.field_mut(&field) else {
             return Err(invalid(format!("{field} is not a secret of this server")));
         };
-        let masked = mask_secret(value.trim());
+        let masked = credential_hint(value.trim());
         *hint = Some(masked.clone());
         Self::publish(&mut state, Change::McpServersChanged);
         Ok(McpSecretSaved {
@@ -608,7 +609,7 @@ impl MemoryDaemon {
         };
         oauth.own_client = client_id.map(|client_id| McpOwnClient {
             client_id,
-            secret_hint: secret.map(mask_secret),
+            secret_hint: secret.map(credential_hint),
         });
         oauth.status = McpOAuthStatus::SignedOut;
         oauth.session = None;

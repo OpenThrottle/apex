@@ -46,6 +46,7 @@ impl Service {
         }
         self.sweep_deleted_chat_snapshots().await;
         let attachments_deleted = self.sweep_attachments().await.unwrap_or(0);
+        let _ = self.sweep_triages(std::time::SystemTime::now()).await;
         let mut done = self.store.reclaim().await.map_err(store_error)?;
         done.attachments_deleted = attachments_deleted as u64;
         Ok(done)

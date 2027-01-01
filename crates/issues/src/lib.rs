@@ -26,7 +26,8 @@ use ot_store::domain::{
 use tokio_util::sync::CancellationToken;
 
 pub use credentials::{
-    TrackerCredential, credential_ref, read as read_credential, read_exact as read_exact_credential,
+    TrackerCredential, credential_ref, read as read_credential, saved as saved_credential,
+    saved_exact as saved_exact_credential,
 };
 pub use fake::{FAKE_TEAM, FakeTracker, FakeTrackerCall, all_capabilities, all_permissions};
 pub use feedback::file_feedback;

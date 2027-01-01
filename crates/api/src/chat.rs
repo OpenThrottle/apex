@@ -2,8 +2,9 @@
 
 use ot_domain::{
     AgentSession, AutomationId, AutomationRunId, BrowserProfileId, Chat, ChatAccess, ChatEvent,
-    ChatGoal, ChatId, ChatRule, ChatSubject, ChatTurn, ChatTurnId, CheckoutId, CheckoutKind,
-    GoalRequest, PlanId, PreparedWorktreeId, RepositoryId, RuleSpec, TokenUsage, UnixMillis,
+    ChatGoal, ChatId, ChatRule, ChatSecretFile, ChatSubject, ChatTurn, ChatTurnId, CheckoutId,
+    CheckoutKind, GoalRequest, PlanId, PreparedWorktreeId, RepositoryId, RuleSpec, TokenUsage,
+    UnixMillis,
 };
 use serde::{Deserialize, Serialize};
 
@@ -396,6 +397,12 @@ pub struct ChatSession {
     /// A rule applies to this chat only.
     #[serde(default)]
     pub allowed: Vec<ChatRule>,
+    /// The secrets that are in a private file for this chat now, oldest first. Never a value.
+    #[serde(default)]
+    pub secrets: Vec<ChatSecretFile>,
+    /// The chat's daemon has `chat.secrets.add`; an older one does not say.
+    #[serde(default)]
+    pub takes_secrets: bool,
 }
 
 /// One checkout a chat works in.

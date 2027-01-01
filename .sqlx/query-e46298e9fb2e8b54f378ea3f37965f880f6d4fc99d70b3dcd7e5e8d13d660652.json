@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO chat_secret_files (id, chat_id, name, path, created_at, expires_at)\n             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 6
+    },
+    "nullable": []
+  },
+  "hash": "e46298e9fb2e8b54f378ea3f37965f880f6d4fc99d70b3dcd7e5e8d13d660652"
+}

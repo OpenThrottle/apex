@@ -20,14 +20,15 @@ use ot_app_core::{
     ComposerAttachmentView, ComposerStyle, ComposerView, ContextChipKind, ContextChipView,
     DevicesToggleView, DictationModelStatus, DictationPhase, DictationView, EffortSliderView,
     FileIconKind, FileMentionView, Intent, LinkPullTone, LinkPullView, MentionKey, MentionSection,
-    ModelPickerAgentView, ModelPickerView, ModelRowView, PasteAllows, PopoverItem, QueuedTurnView,
-    SetupCellView, SkillInsertView, SlashCommandView,
+    ModelPickerAgentView, ModelPickerView, ModelRowView, PasteAllows, PastedKeysInput, PopoverItem,
+    QueuedTurnView, SetupCellView, SkillInsertView, SlashCommandView,
 };
 
 use crate::attachment::{image_url, pasted_images};
 use crate::common::{Icon, Modal, send};
 use crate::drop_zone::{read_files, use_drop_zone};
 use crate::file_icon::FileIcon;
+use crate::pasted_keys::{ICON_KEY, PastedKeys, SecretSheet, keys_pasted};
 use crate::popover_list::SearchPopover;
 use crate::target_picker::Targets;
 use crate::worktree_picker::WorktreePicker;
@@ -75,6 +76,7 @@ pub(crate) const ICON_DOCUMENT: &str = "M6 3h8l4 4v14H6zM14 3v4h4M9 12h6M9 16h6"
 /// that starts a line), and
 /// the caret (the selection's end, in UTF-16 units) goes as `["caret", offset]` after every
 /// input or selection change, a tick later so the draft it belongs to has been sent first.
+/// A paste that may hold an API key goes too, unless it was made with ⇧⌘V.
 /// Otherwise Up in an empty field, and Up or Down on a prompt recalled into it and not edited since
 /// (`el.otRecalled`, see [`put_recalled`]), go as `["recall", older]`. A paste
 /// that carries images and no text, while the driver takes images (`data-attach`), goes as
@@ -158,8 +160,18 @@ if (el) {
       reader.readAsDataURL(file);
     }))).then((images) => dioxus.send(['images', images.filter((i) => i !== null)]));
   });
+  // ⇧⌘V (Ctrl+Shift+V) pastes the text as it is. On macOS the Edit menu takes the keys and sets the
+  // same mark before it pastes.
+  el.addEventListener('keydown', (event) => {
+    if (event.shiftKey && (event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'v') window.otPlainPaste = Date.now();
+  });
   el.addEventListener('paste', (event) => {
     const text = event.clipboardData ? event.clipboardData.getData('text/plain') : '';
+    const plain = Date.now() - (window.otPlainPaste || 0) < 1000;
+    window.otPlainPaste = 0;
+    if (plain) return;
+    // Only Rust can tell a key; this hands over whatever has the start of one in it.
+    const key = (el.dataset.keys || '').split(' ').some((mark) => mark !== '' && text.includes(mark));
     // A long paste goes to Rust in either editor, to become a file; a link only in the live one.
     // UTF-16 units are never fewer than characters, so this sends every paste Rust could take.
     const long = el.dataset.attach === 'true'
@@ -169,7 +181,7 @@ if (el) {
     // A pull request's URL becomes a chip in either editor.
     const pull = el.dataset.pulls === 'true'
       && /^\s*https?:\/\/\S+\/(pull|pulls|pullrequest|merge_requests)\/\d+\/?([?#]\S*)?\s*$/i.test(text);
-    if (long || link || pull) {
+    if (long || link || pull || key) {
       event.preventDefault();
       dioxus.send(['paste', el.selectionStart, el.selectionEnd, text]);
     }
@@ -716,6 +728,22 @@ pub fn Composer(
     if *attachable.peek() != attachable_now {
         attachable.set(attachable_now);
     }
+    let securable_now = composer.can_secure_keys && online;
+    let mut securable = use_signal(|| securable_now);
+    if *securable.peek() != securable_now {
+        securable.set(securable_now);
+    }
+    // The keyboard comes back to the message when the sheet closes.
+    let sheet_open = composer.secret_sheet.is_some();
+    let mut sheet_was_open = use_signal(|| sheet_open);
+    use_effect(use_reactive!(|sheet_open| {
+        if *sheet_was_open.peek() != sheet_open {
+            sheet_was_open.set(sheet_open);
+            if !sheet_open {
+                focus_field();
+            }
+        }
+    }));
     let editable_now = composer.can_edit && online;
     // A suggested next message shows only in an empty field.
     let suggestion = composer
@@ -848,6 +876,7 @@ pub fn Composer(
                 "data-mentions": "{mentions_open}",
                 "data-attach": "{can_attach}",
                 "data-pulls": "{chip_pulls}",
+                "data-keys": if securable_now { composer_editor::key_marks() } else { String::new() },
                 "data-suggest": "{suggestion.is_some()}",
                 aria_describedby: suggestion.is_some().then_some("composer-suggestion-note"),
                 "data-paste-chars": "{PASTE_FILE_CHARS}",
@@ -943,9 +972,22 @@ pub fn Composer(
                                             link_issues: *link_issues.peek(),
                                             chip_pull_requests: *chip_pulls.peek(),
                                             attach: *attachable.peek(),
+                                            secure_keys: *securable.peek(),
                                         },
                                     ) {
                                         PasteAction::Edit(edit) => apply(edit),
+                                        PasteAction::Keys { keys, rest, attach_rest } => {
+                                            keys_pasted(keys, rest.is_empty());
+                                            if attach_rest {
+                                                send(Intent::AttachPastedText {
+                                                    text: rest,
+                                                    selection_start: number(1),
+                                                    selection_end: number(2),
+                                                });
+                                            } else if !rest.is_empty() {
+                                                insert_in_field(&rest);
+                                            }
+                                        }
                                         PasteAction::LinkIssue { url } => {
                                             send(Intent::LinkPastedIssue { url });
                                         }
@@ -973,7 +1015,8 @@ pub fn Composer(
                 },
                 placeholder: if suggestion.is_some() { "" } else { composer.placeholder.as_str() },
                 value: "{text}",
-                disabled: !editable,
+                // What is typed on while the secret's sheet opens is the value: it must not land here.
+                disabled: !editable || sheet_open,
                 oninput: move |event| {
                     let value = event.value();
                     text.set(value.clone());
@@ -1106,6 +1149,10 @@ pub fn Composer(
                         ContextChip { key: "{chip.id}", chip }
                     }
                 }
+            }
+            PastedKeys { view: composer.pasted_keys.clone() }
+            if let Some(sheet) = composer.secret_sheet.clone() {
+                SecretSheet { key: "{sheet.id}", sheet }
             }
             if !compact {
                 {field.clone()}
@@ -1486,7 +1533,7 @@ fn PlusMenu(
                 class: "bar-icon",
                 aria_label: "Add",
                 "data-tip": "Add",
-                "data-tip-detail": "Attach, mention a file, use a skill or run an action",
+                "data-tip-detail": "Attach, mention a file, use a skill, run an action or add a secret",
                 aria_haspopup: "menu",
                 aria_expanded: "{open()}",
                 disabled: !editable,
@@ -1570,6 +1617,15 @@ fn PlusMenu(
                             insert_trigger_at('/');
                         },
                         span { class: "plus-item", Icon { d: crate::terminal::ICON_TERMINAL } "Run an action" }
+                    }
+                    button {
+                        role: "menuitem",
+                        "data-tip": "A key or password the agent reads from a private file",
+                        onclick: move |_| {
+                            open.set(false);
+                            send(Intent::ComposerKeys { input: PastedKeysInput::OpenSheet });
+                        },
+                        span { class: "plus-item", Icon { d: ICON_KEY } "Add a secret" }
                     }
                 }
             }

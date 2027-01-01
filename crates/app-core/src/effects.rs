@@ -74,6 +74,7 @@ use crate::run_config;
 use crate::run_screen::{self, TaskSnapshot};
 use crate::scoped_chats;
 use crate::search;
+use crate::secrets_settings;
 use crate::session_commands::SessionCommand;
 use crate::setting_inspector;
 use crate::settings;
@@ -138,6 +139,30 @@ pub(crate) fn upload_unreachable(upload: AttachmentUpload, out: &Out, images: &A
         local,
         result: Err(ClientFailure::unreachable("OpenThrottle is not connected")),
     }));
+}
+
+/// Send a message (`chat.send`), or start a thread with secrets (`chat.startWithSecrets`), which an
+/// older daemon refuses instead of sending the message without them.
+pub(crate) async fn send_chat<C: AppClient>(
+    client: &C,
+    (chat_id, prompt, driver, settings, attachments): (
+        Option<ot_client::domain::ChatId>,
+        String,
+        Option<String>,
+        ot_client::TurnSettings,
+        Vec<ot_client::domain::AttachmentId>,
+    ),
+    secrets: Vec<ot_client::NewChatSecret>,
+) -> Result<ot_client::ChatSent, ClientFailure> {
+    if secrets.is_empty() {
+        client
+            .chat_send(chat_id, prompt, driver, Some(settings), attachments)
+            .await
+    } else {
+        client
+            .chat_start_with_secrets(prompt, driver, settings, attachments, secrets)
+            .await
+    }
 }
 
 /// Upload a composer attachment, in chunks when it is large, until `cancelled` is set.
@@ -2783,6 +2808,48 @@ pub(crate) async fn perform<C: AppClient>(
             let _ = client.session_import_dismiss_card().await;
         })
         .await,
+        Effect::LoadSecretsStatus => Box::pin(async {
+            let event = match client.secrets_status().await {
+                Ok(status) => secrets_settings::Event::Loaded(status),
+                Err(failure) => {
+                    out.failed(&failure);
+                    secrets_settings::Event::LoadFailed(failure)
+                }
+            };
+            out.send(Event::Settings(settings::Event::Secrets(event)));
+        })
+        .await,
+        Effect::SaveSecretsSettings { update } => Box::pin(async {
+            let event = match client.set_secrets(update).await {
+                Ok(status) => secrets_settings::Event::Saved(status),
+                Err(failure) => {
+                    out.failed(&failure);
+                    secrets_settings::Event::SaveFailed(failure)
+                }
+            };
+            out.send(Event::Settings(settings::Event::Secrets(event)));
+        })
+        .await,
+        Effect::RefreshSecrets => Box::pin(async {
+            let event = match client.refresh_secrets().await {
+                Ok(status) => secrets_settings::Event::Saved(status),
+                Err(failure) => {
+                    out.failed(&failure);
+                    secrets_settings::Event::SaveFailed(failure)
+                }
+            };
+            out.send(Event::Settings(settings::Event::Secrets(event)));
+        })
+        .await,
+        Effect::CheckSecretReference { reference } => Box::pin(async {
+            let result = client.check_secret_reference(reference.clone()).await;
+            if let Err(failure) = &result {
+                out.failed(failure);
+            }
+            let event = secrets_settings::Event::Checked { reference, result };
+            out.send(Event::Settings(settings::Event::Secrets(event)));
+        })
+        .await,
         Effect::LoadDevicesStatus => Box::pin(async {
             let event = match client.devices_status().await {
                 Ok(status) => crate::devices_settings::Event::StatusLoaded(status),
@@ -4350,6 +4417,54 @@ pub(crate) async fn perform<C: AppClient>(
             }
         })
         .await,
+        Effect::AnswerSecret {
+            chat_id,
+            turn_id,
+            request_id,
+            answer,
+        } => Box::pin(async {
+            // As with a permission answer, the stored `secretResolved` event settles the card.
+            let declining = matches!(answer, ot_client::SecretAnswer::Decline { .. });
+            let answered =
+                client.chat_secrets_answer(chat_id, turn_id, request_id.clone(), answer);
+            if let Err(failure) = answered.await {
+                out.failed(&failure);
+                out.send(Event::Conversation(
+                    conversation::Event::SecretAnswerFailed {
+                        turn_id,
+                        request_id,
+                        problem: conversation::not_sent(&failure, declining),
+                    },
+                ));
+            }
+        })
+        .await,
+        Effect::SecureKeys {
+            chat_id,
+            locals,
+            secrets,
+        } => Box::pin(async {
+            let result = client.chat_secrets_add(chat_id, secrets).await;
+            if let Err(failure) = &result {
+                out.failed(failure);
+            }
+            out.send(Event::Composer(composer::Event::KeysSecured {
+                locals,
+                result,
+            }));
+        })
+        .await,
+        Effect::RemoveSecret { secret_id } => Box::pin(async {
+            if let Err(failure) = client.chat_secrets_remove(secret_id).await {
+                out.failed(&failure);
+                if let Some(message) = failure.display() {
+                    out.send(Event::Conversation(
+                        conversation::Event::SecretRemoveFailed { message },
+                    ));
+                }
+            }
+        })
+        .await,
         Effect::AnswerQuestion {
             chat_id,
             turn_id,
@@ -4530,6 +4645,11 @@ pub(crate) async fn perform<C: AppClient>(
                     status,
                 )));
             }
+            // Whether a pasted key can be kept in a file; an older daemon pastes it as text.
+            if loaded.is_ok() {
+                let takes = client.takes_secrets().await.unwrap_or(false);
+                out.send(Event::Composer(composer::Event::TakesSecrets(takes)));
+            }
             // Whether agents may use devices at all, which the Devices switch says.
             if loaded.is_ok()
                 && let Ok(entry) = client
@@ -4576,11 +4696,15 @@ pub(crate) async fn perform<C: AppClient>(
             driver,
             settings,
             attachments,
+            secrets,
             environment: _,
         } => Box::pin(async {
-            let result = client
-                .chat_send(chat_id, prompt, driver, Some(settings), attachments)
-                .await;
+            let result = send_chat(
+                client,
+                (chat_id, prompt, driver, settings, attachments),
+                secrets,
+            )
+            .await;
             if let Err(failure) = &result {
                 out.failed(failure);
             }
@@ -5965,6 +6089,7 @@ pub(crate) async fn perform<C: AppClient>(
         | Effect::LoadIssueCandidates { .. }
         | Effect::CreateIssue { .. }
         | Effect::FileFeedback { .. }
+        | Effect::PrepareTriage { .. }
         | Effect::WriteIssue { .. }
         | Effect::LoadIssueCounts { .. }
         | Effect::LoadIssueLinkedWork { .. }

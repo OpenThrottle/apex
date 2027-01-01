@@ -34,6 +34,8 @@ mod linked_issues;
 pub mod prepared;
 mod prompt_file;
 mod runner;
+mod scrub_event;
+pub mod secret_files;
 pub mod snapshots;
 mod text_attachments;
 mod turn_files;

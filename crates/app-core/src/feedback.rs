@@ -2,9 +2,13 @@
 //! prefilled GitHub URL of its "Open in browser" button (OT plan 01a27b06).
 //!
 //! The sheet files through `feedback.file`; the daemon picks the repository (`FEEDBACK_REPO`), a
-//! client never does. The browser URL names the same repository, built here so both UIs share it.
+//! client never does. "Have an agent investigate" instead asks the daemon for a triage thread
+//! (`triage.prepare`, plan 01a2c5bb), as Triage an issue in ⌘K does without the sheet, and the app
+//! opens it. The browser URL names the same repository, built here so both UIs share it.
 
-use ot_client::domain::{FEEDBACK_REPO, FeedbackKind, FiledFeedback, NewFeedback};
+use ot_client::domain::{ChatId, FEEDBACK_REPO, FeedbackKind, FiledFeedback, NewFeedback};
+
+use ot_toast::ToastDuration;
 
 use crate::client::Fallible;
 use crate::effect::Effect;
@@ -15,6 +19,11 @@ pub const BROWSER_URL_MAX: usize = 8 * 1024;
 
 /// Ends a body that was cut to fit [`BROWSER_URL_MAX`].
 pub const SHORTENED_NOTE: &str = "(Shortened to fit a link: please add the rest here.)";
+
+/// What is said while a triage thread is being prepared.
+const PREPARING: &str = "Gathering a report and the source…";
+/// One toast at a time speaks for a triage.
+const TRIAGE_KEY: &str = "triage";
 
 /// What the sheet's controls do.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -34,6 +43,9 @@ pub enum FeedbackInput {
     Submit,
     /// "Open in browser": GitHub's new-issue page with the same text.
     OpenInBrowser,
+    /// Open a thread for an agent to investigate, with the open sheet's text if there is one. Nothing
+    /// runs until the user sends.
+    Investigate,
     Close,
 }
 
@@ -43,6 +55,11 @@ pub enum FeedbackEvent {
     Filed {
         token: u64,
         result: Fallible<FiledFeedback>,
+    },
+    /// A `triage.prepare` ended.
+    Triaged {
+        token: u64,
+        result: Fallible<Box<ot_client::TriagePrepared>>,
     },
 }
 
@@ -58,6 +75,8 @@ pub struct FeedbackSheet {
     pub diagnostics_preview: String,
     /// The request in flight, by token.
     submitting: Option<u64>,
+    /// An agent's thread is being prepared from this sheet.
+    investigating: bool,
     /// Why the last submit failed, shown inline next to "Open in browser".
     pub error: Option<String>,
 }
@@ -72,19 +91,21 @@ impl FeedbackSheet {
             include_diagnostics: true,
             diagnostics_preview,
             submitting: None,
+            investigating: false,
             error: None,
         }
     }
 
+    /// A request is in flight, so nothing on the sheet can change.
     #[must_use]
     pub const fn submitting(&self) -> bool {
-        self.submitting.is_some()
+        self.submitting.is_some() || self.investigating
     }
 
     /// Whether Submit works: a title, and nothing in flight.
     #[must_use]
     pub fn can_submit(&self) -> bool {
-        !self.title.trim().is_empty() && self.submitting.is_none()
+        !self.title.trim().is_empty() && !self.submitting()
     }
 
     fn diagnostics(&self) -> Option<&str> {
@@ -108,6 +129,10 @@ pub struct FeedbackSheetView {
     pub diagnostics_preview: String,
     pub submitting: bool,
     pub can_submit: bool,
+    /// Offer "Have an agent investigate": on a bug report.
+    pub can_investigate: bool,
+    /// What is in flight, in words.
+    pub status: Option<String>,
     pub error: Option<String>,
 }
 
@@ -137,6 +162,12 @@ impl FeedbackSheet {
             diagnostics_preview: self.diagnostics_preview.clone(),
             submitting: self.submitting(),
             can_submit: self.can_submit(),
+            can_investigate: self.kind == FeedbackKind::Bug,
+            status: if self.investigating {
+                Some(PREPARING.to_owned())
+            } else {
+                self.submitting.map(|_| "Filing…".to_owned())
+            },
             error: self.error.clone(),
         }
     }
@@ -147,6 +178,10 @@ impl FeedbackSheet {
 pub struct Feedback {
     sheet: Option<FeedbackSheet>,
     next_token: u64,
+    /// The `triage.prepare` in flight.
+    triage: Option<u64>,
+    /// Those whose sheet was closed before the answer: the thread they make is not wanted.
+    cancelled: Vec<u64>,
 }
 
 impl Feedback {
@@ -158,10 +193,12 @@ impl Feedback {
     pub fn input(&mut self, input: FeedbackInput) -> Vec<Effect> {
         match input {
             FeedbackInput::Open { kind } => {
+                self.leave_sheet();
                 self.sheet = Some(FeedbackSheet::new(kind, diagnostics_preview()));
                 Vec::new()
             }
             FeedbackInput::Close => {
+                self.leave_sheet();
                 self.sheet = None;
                 Vec::new()
             }
@@ -171,6 +208,7 @@ impl Feedback {
                 self.edit(|sheet| sheet.include_diagnostics = !sheet.include_diagnostics)
             }
             FeedbackInput::Submit => self.submit(),
+            FeedbackInput::Investigate => self.investigate(None),
             FeedbackInput::OpenInBrowser => self
                 .sheet
                 .as_ref()
@@ -184,6 +222,13 @@ impl Feedback {
                 })
                 .into_iter()
                 .collect(),
+        }
+    }
+
+    /// The open sheet goes away: a triage it asked for is cancelled.
+    fn leave_sheet(&mut self) {
+        if self.sheet.as_ref().is_some_and(|sheet| sheet.investigating) {
+            self.cancelled.extend(self.triage.take());
         }
     }
 
@@ -213,8 +258,91 @@ impl Feedback {
         }]
     }
 
-    pub fn event(&mut self, event: FeedbackEvent) -> Vec<Effect> {
-        let FeedbackEvent::Filed { token, result } = event;
+    /// [`FeedbackInput::Investigate`], for a thread that starts on `driver`. One at a time.
+    pub fn investigate(&mut self, driver: Option<String>) -> Vec<Effect> {
+        if self.triage.is_some() || self.sheet.as_ref().is_some_and(FeedbackSheet::submitting) {
+            return Vec::new();
+        }
+        self.next_token += 1;
+        self.triage = Some(self.next_token);
+        let (title, body) = match &mut self.sheet {
+            Some(sheet) => {
+                sheet.investigating = true;
+                sheet.error = None;
+                (sheet.title.trim().to_owned(), sheet.body.trim().to_owned())
+            }
+            None => Default::default(),
+        };
+        let mut effects = vec![Effect::PrepareTriage {
+            token: self.next_token,
+            title,
+            body,
+            driver,
+        }];
+        // The sheet says so itself.
+        if self.sheet.is_none() {
+            effects.push(Effect::Toast(
+                Toast::info(PREPARING)
+                    .with_key(TRIAGE_KEY)
+                    .with_duration(ToastDuration::Sticky),
+            ));
+        }
+        effects
+    }
+
+    /// `triage.prepare` ended: the thread to open, if this is the one waited for.
+    fn triaged(
+        &mut self,
+        token: u64,
+        result: Fallible<Box<ot_client::TriagePrepared>>,
+    ) -> (Option<ChatId>, Vec<Effect>) {
+        if let Some(at) = self.cancelled.iter().position(|t| *t == token) {
+            self.cancelled.swap_remove(at);
+            let unwanted = result.ok().map(|prepared| Effect::DeleteChat {
+                chat_id: prepared.chat.id,
+            });
+            return (None, unwanted.into_iter().collect());
+        }
+        if self.triage != Some(token) {
+            return (None, Vec::new());
+        }
+        self.triage = None;
+        let sheet = self.sheet.as_mut().filter(|sheet| sheet.investigating);
+        match result {
+            Ok(prepared) => {
+                if sheet.is_some() {
+                    self.sheet = None;
+                }
+                let toast = if prepared.has_source {
+                    Toast::success("Nothing runs until you send")
+                        .with_body("Say what went wrong, and pick the agent to investigate it.")
+                } else {
+                    Toast::warning("The agent has no source to read").with_body(prepared.source)
+                };
+                let toast = toast.with_key(TRIAGE_KEY);
+                (Some(prepared.chat.id), vec![Effect::Toast(toast)])
+            }
+            Err(failure) => {
+                if let Some(sheet) = sheet {
+                    sheet.investigating = false;
+                    sheet.error = Some(failure.message);
+                    return (None, Vec::new());
+                }
+                let toast = Toast::error_from("No triage was started", &failure);
+                (None, vec![Effect::Toast(toast.with_key(TRIAGE_KEY))])
+            }
+        }
+    }
+
+    /// Apply `event`: the triage thread to open, if one is ready, and the effects.
+    pub fn event(&mut self, event: FeedbackEvent) -> (Option<ChatId>, Vec<Effect>) {
+        match event {
+            FeedbackEvent::Filed { token, result } => (None, self.filed(token, result)),
+            FeedbackEvent::Triaged { token, result } => self.triaged(token, result),
+        }
+    }
+
+    fn filed(&mut self, token: u64, result: Fallible<FiledFeedback>) -> Vec<Effect> {
         // An answer for a sheet that was closed (or reopened) meanwhile is dropped.
         let Some(sheet) = self
             .sheet
@@ -432,7 +560,7 @@ mod tests {
         assert!(feedback.input(FeedbackInput::Submit).is_empty());
         let token = *token;
 
-        let effects = feedback.event(FeedbackEvent::Filed {
+        let (_, effects) = feedback.event(FeedbackEvent::Filed {
             token,
             result: Ok(FiledFeedback {
                 number: 42,
@@ -454,7 +582,7 @@ mod tests {
         let [Effect::FileFeedback { token, .. }] = effects.as_slice() else {
             panic!("expected FileFeedback");
         };
-        let effects = feedback.event(FeedbackEvent::Filed {
+        let (_, effects) = feedback.event(FeedbackEvent::Filed {
             token: *token,
             result: Err(ClientFailure::unreachable(
                 "Not signed in: run `gh auth login`",
@@ -482,7 +610,7 @@ mod tests {
             panic!("expected FileFeedback");
         };
         feedback.input(FeedbackInput::Close);
-        let effects = feedback.event(FeedbackEvent::Filed {
+        let (_, effects) = feedback.event(FeedbackEvent::Filed {
             token: *token,
             result: Ok(FiledFeedback {
                 number: 1,
@@ -504,5 +632,106 @@ mod tests {
                 url: feedback_browser_url(FeedbackKind::Feature, "Idea", "body", None)
             }]
         );
+    }
+
+    fn prepared(has_source: bool) -> Box<ot_client::TriagePrepared> {
+        let daemon = crate::memory::MemoryDaemon::new(crate::driver::Demo::default());
+        let mut prepared = daemon.triage_prepare_now("t", "").expect("prepared");
+        prepared.has_source = has_source;
+        Box::new(prepared)
+    }
+
+    #[test]
+    fn investigate_carries_the_sheets_text_and_opens_the_thread() {
+        let mut feedback = Feedback::default();
+        feedback.input(FeedbackInput::Open {
+            kind: FeedbackKind::Bug,
+        });
+        assert!(feedback.sheet().expect("open").view().can_investigate);
+        type_in(&mut feedback, " It hangs ", "On resize. ");
+        let effects = feedback.investigate(Some("codex".to_owned()));
+        let [
+            Effect::PrepareTriage {
+                token,
+                title,
+                body,
+                driver,
+            },
+        ] = effects.as_slice()
+        else {
+            panic!("expected PrepareTriage, got {effects:?}");
+        };
+        assert_eq!((title.as_str(), body.as_str()), ("It hangs", "On resize."));
+        assert_eq!(driver.as_deref(), Some("codex"));
+        let view = feedback.sheet().expect("open").view();
+        assert!(view.submitting && !view.can_submit && view.status.is_some());
+        assert!(feedback.investigate(None).is_empty(), "one at a time");
+
+        // A failure keeps the text and can be tried again.
+        let result = Err(ClientFailure::unreachable("gone"));
+        let token = *token;
+        let (chat, _) = feedback.event(FeedbackEvent::Triaged { token, result });
+        assert_eq!(chat, None);
+        let sheet = feedback.sheet().expect("still open");
+        assert_eq!(
+            (sheet.title.as_str(), sheet.error.as_deref()),
+            (" It hangs ", Some("gone"))
+        );
+
+        assert_eq!(feedback.investigate(None).len(), 1);
+        let ready = prepared(true);
+        let id = ready.chat.id;
+        let (chat, _) = feedback.event(FeedbackEvent::Triaged {
+            token: token + 1,
+            result: Ok(ready),
+        });
+        assert_eq!(chat, Some(id));
+        assert!(feedback.sheet().is_none());
+    }
+
+    #[test]
+    fn investigate_without_a_sheet_speaks_through_one_toast() {
+        let mut feedback = Feedback::default();
+        let effects = feedback.input(FeedbackInput::Investigate);
+        let [Effect::PrepareTriage { token, .. }, Effect::Toast(waiting)] = effects.as_slice()
+        else {
+            panic!("expected PrepareTriage and a toast, got {effects:?}");
+        };
+        let (_, effects) = feedback.event(FeedbackEvent::Triaged {
+            token: *token,
+            result: Ok(prepared(false)),
+        });
+        let [Effect::Toast(done)] = effects.as_slice() else {
+            panic!("expected a toast, got {effects:?}");
+        };
+        assert_eq!(waiting.key(), done.key());
+        assert_eq!(done.0.title, "The agent has no source to read");
+    }
+
+    #[test]
+    fn closing_the_sheet_cancels_the_investigation() {
+        let mut feedback = Feedback::default();
+        let bug = FeedbackInput::Open {
+            kind: FeedbackKind::Bug,
+        };
+        feedback.input(bug.clone());
+        feedback.investigate(None);
+        feedback.input(FeedbackInput::Close);
+        feedback.input(bug);
+        // Another can start before the first one answers.
+        assert_eq!(feedback.investigate(None).len(), 1);
+        let unwanted = prepared(true);
+        let chat_id = unwanted.chat.id;
+        let answer = feedback.event(FeedbackEvent::Triaged {
+            token: 1,
+            result: Ok(unwanted),
+        });
+        assert_eq!(answer, (None, vec![Effect::DeleteChat { chat_id }]));
+        assert!(feedback.sheet().expect("open").submitting());
+    }
+
+    #[test]
+    fn a_feature_request_offers_no_investigation() {
+        assert!(!open().sheet().expect("open").view().can_investigate);
     }
 }

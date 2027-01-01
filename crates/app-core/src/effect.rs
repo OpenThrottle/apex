@@ -777,6 +777,14 @@ pub enum Effect {
         token: u64,
         feedback: ot_client::domain::NewFeedback,
     },
+    /// Make a thread for an agent to investigate a problem with apex (`triage.prepare`); answered
+    /// with `feedback::FeedbackEvent::Triaged`.
+    PrepareTriage {
+        token: u64,
+        title: String,
+        body: String,
+        driver: Option<String>,
+    },
     CreateIssue {
         token: u64,
         repository_id: RepositoryId,
@@ -820,6 +828,18 @@ pub enum Effect {
     CancelSessionImport,
     /// `sessionImport.dismissCard`: the one-time card never shows again.
     DismissSessionImportCard,
+    /// `secrets.status`: answered, as the next three are, as `secrets_settings::Event`.
+    LoadSecretsStatus,
+    /// `secrets.set`.
+    SaveSecretsSettings {
+        update: ot_client::OnePasswordUpdate,
+    },
+    /// `secrets.refresh`.
+    RefreshSecrets,
+    /// `secrets.check`. 1Password may ask the user, so this can take most of a minute.
+    CheckSecretReference {
+        reference: String,
+    },
     /// `devices.status`: answered as `devices_settings::Event::StatusLoaded` or `StatusFailed`.
     LoadDevicesStatus,
     /// Read `devices.agentsAllowed` (global): answered as `devices_settings::Event::AllowedLoaded`
@@ -1735,6 +1755,26 @@ pub enum Effect {
         chat_id: ChatId,
         rule_id: ChatRuleId,
     },
+    /// Give or refuse a secret the agent asked for (`chat.secrets.answer`). Sent once and never
+    /// queued; the answer prints no value.
+    AnswerSecret {
+        chat_id: ChatId,
+        turn_id: ChatTurnId,
+        request_id: String,
+        answer: ot_client::SecretAnswer,
+    },
+    /// Put the composer's pasted keys `locals` in private files of the thread (`chat.secrets.add`);
+    /// reports `composer::Event::KeysSecured`.
+    SecureKeys {
+        chat_id: ChatId,
+        locals: Vec<u64>,
+        secrets: Vec<ot_client::NewChatSecret>,
+    },
+    /// Delete a secret's private file (`chat.secrets.remove`). The thread's session arrives again
+    /// without it.
+    RemoveSecret {
+        secret_id: ot_client::domain::ChatSecretId,
+    },
     /// Answer a clarifying question (`chat.question.answer`); `answers` `None` declines it.
     AnswerQuestion {
         chat_id: ChatId,
@@ -1799,6 +1839,9 @@ pub enum Effect {
         settings: TurnSettings,
         /// Uploaded images the turn sends (plan b8f7f54e), in the order they were attached.
         attachments: Vec<AttachmentId>,
+        /// Keys that go in files of a new thread before its first turn starts (`chat.startWithSecrets`).
+        /// Empty for a thread there already is.
+        secrets: Vec<ot_client::NewChatSecret>,
         /// A new thread started on this linked environment (plan 01a2a1cb, R12): the driver
         /// sends it over that environment's connection and routes the thread there.
         environment: Option<String>,
@@ -2851,6 +2894,8 @@ impl Effect {
             Self::LoadRepositoryOffer { chat_id, .. } => Some(*chat_id),
             Self::RevokeChatRule { chat_id, .. } => Some(*chat_id),
             Self::AnswerQuestion { chat_id, .. } => Some(*chat_id),
+            Self::AnswerSecret { chat_id, .. } => Some(*chat_id),
+            Self::SecureKeys { chat_id, .. } => Some(*chat_id),
             Self::ResolveApps { chat_id, .. } => Some(*chat_id),
             Self::CallAppTool { chat_id, .. } => Some(*chat_id),
             Self::LoadAttachPlans { chat_id, .. } => Some(*chat_id),

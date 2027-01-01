@@ -80,6 +80,7 @@ mod mcp_duplicates;
 mod mcp_import;
 mod model_fetch;
 mod oauth;
+mod one_password;
 mod pairing;
 pub mod path_env;
 mod permissions;
@@ -102,6 +103,8 @@ mod review_watch;
 mod rpc;
 mod scheduler;
 mod screenshots;
+mod secret_files;
+mod secret_requests;
 mod serve;
 mod session_import;
 mod settings_file;
@@ -113,6 +116,7 @@ mod skills;
 mod snooze_wake;
 mod storage;
 mod themes;
+mod triage;
 mod updates;
 pub use updates::UpdatesConfig;
 mod tailscale_cert;
@@ -168,9 +172,10 @@ pub use local_models::KEY_REF as LOCAL_MODELS_KEY_REF;
 pub use model_fetch::{MODEL_FETCH, ModelFileSpec, ModelSource};
 pub use ot_agents::mcp::BuiltinMcp;
 use ot_agents::mcp::McpContext;
-pub use ot_agents::secrets::{MemorySecretStore, SecretStore};
+pub use ot_agents::secrets::{MemorySecretStore, OpCli, SecretStore};
 pub use ot_api::TextGenMode;
 pub use ot_loop::{AssumeRoom, DiskCheck, Drivers, HookConfig, ScriptedDriver};
+pub use ot_store::LiveSecrets;
 pub use publish::PublishRequest;
 pub use repository_pull::REPOSITORY_PULL;
 pub use scheduler::{Clock, ManualClock, SystemClock, TickReport};
@@ -354,8 +359,14 @@ pub struct Config {
     /// settled.
     pub pr_watch_max_age: Duration,
     /// Where MCP server secrets are kept (OT plan c95247a4); `None` is the platform's store: the
-    /// macOS Keychain, or on Linux one that refuses to save. Tests pass a memory store.
+    /// macOS Keychain, or on Linux one that refuses to save. Tests pass a memory store. Either way
+    /// 1Password references are kept beside the database and read by [`Self::op`].
     pub secrets: Option<Arc<dyn SecretStore>>,
+    /// How 1Password's `op` is found. Tests that read a reference point it at a fake.
+    pub op: OpCli,
+    /// The values of threads' secrets, which the store keeps out of what it writes. `otd` keeps its
+    /// own copy to keep them out of its log.
+    pub live_secrets: LiveSecrets,
     /// The default data folder. A database in any other folder gets relay accounts of its own, so
     /// two daemons on one Keychain never share one. `None` treats every folder as another.
     pub default_data_dir: Option<PathBuf>,
@@ -395,6 +406,9 @@ pub struct Config {
     /// How often the chain runner looks for the attempts it watches to settle, besides at once
     /// on every chain or loop change.
     pub loop_poll: Duration,
+    /// How long one `request_secret` call waits for the user: less than an agent's own limit on a
+    /// tool call.
+    pub secret_hold: Duration,
     /// The home folder whose `.claude`, `.codex` and `.pi` the session import reads; `None` is
     /// `$HOME`. Tests point it at a folder of seeded sessions.
     pub session_import_home: Option<PathBuf>,
@@ -403,6 +417,8 @@ pub struct Config {
     pub session_import_pause: Duration,
     /// The release feed and where updates go (plan 01a2a1c2).
     pub updates: UpdatesConfig,
+    /// The repository a triage's source is fetched from. Tests point it at a local one.
+    pub triage_source: String,
     /// Whether there is room on disk for a plan run; `None` is the real check, this machine's
     /// data and worktree disks against `host.noticeThresholds`. Tests and
     /// `otd --assume-disk-room` pass [`AssumeRoom`].
@@ -498,6 +514,8 @@ impl Default for Config {
             item_watch_every: Some(Duration::from_secs(60)),
             pr_watch_max_age: ot_loop::PR_WATCH_MAX_AGE,
             secrets: None,
+            op: OpCli::system(),
+            live_secrets: LiveSecrets::default(),
             default_data_dir: path_env::home().map(|home| ot_api::domain::data_dir(&home)),
             machines_dir: None,
             builtin_mcp: None,
@@ -512,9 +530,11 @@ impl Default for Config {
             file_index: ot_file_index::RegistryConfig::default(),
             textgen_default: ot_api::TextGenMode::Off,
             loop_poll: Duration::from_secs(2),
+            secret_hold: Duration::from_secs(20),
             session_import_home: None,
             session_import_pause: Duration::ZERO,
             updates: UpdatesConfig::default(),
+            triage_source: ot_triage::SOURCE_URL.to_owned(),
             disk_check: None,
         }
     }
@@ -597,6 +617,10 @@ pub struct Service {
     /// Worktree cleanup (OT plan 4ae66d2c): the `worktree_reap` job's handler, and `worktrees.cleanup*`.
     /// The worktrees made while first messages are typed.
     prepared: PreparedWorktrees,
+    /// The private files of threads' secrets (plan 01a2c5bb).
+    secret_files: ot_chat::secret_files::SecretFiles,
+    /// Held while a secret request is made or answered, so it is asked and answered once.
+    secret_requests: Arc<tokio::sync::Mutex<()>>,
     reaper: Reaper,
     config: Config,
     db_path: PathBuf,
@@ -612,6 +636,8 @@ pub struct Service {
     sign_in: Arc<sign_in::SignIn>,
     /// The chunked attachment uploads in flight.
     uploads: Arc<attachments::Uploads>,
+    /// Held while a triage uses the clone they share.
+    triage_clone: Arc<tokio::sync::Mutex<()>>,
     /// The packs of threads being continued here, by transfer (plan 01a2a1cb, R13).
     receives: Arc<chat_continue::Receives>,
     phone: Arc<PhoneState>,
@@ -638,6 +664,8 @@ pub struct Service {
     agent_updates: Arc<agent_updates::AgentUpdates>,
     /// Background text generation: the saved choice and the service the runners share.
     textgen_settings: Arc<textgen::TextGenSettings>,
+    /// How 1Password references are read (plan 01a2c5bb).
+    one_password: Arc<one_password::OnePasswordSettings>,
     suggestions: Arc<composer_suggest::Suggestions>,
     /// What the icons the repositories' `project.json` files name are (plan 01a2bf50).
     project_icons: Arc<ot_git::project_icon::ProjectIcons>,
@@ -722,7 +750,9 @@ pub struct Service {
 impl Service {
     /// Open the database at `path` and wire everything over it.
     pub async fn open(path: &Path, config: Config) -> Result<Self, OpenError> {
-        let store = Store::open(path).await?;
+        let store = Store::open(path)
+            .await?
+            .with_live_secrets(config.live_secrets.clone());
         let pruned = store.prune_events(EVENT_RETENTION_DAYS).await?;
         if pruned > 0 {
             tracing::info!(pruned, "pruned events past retention");
@@ -744,10 +774,12 @@ impl Service {
         let config_path = config.path.clone();
         let folder_secrets =
             folder_secrets::FolderSecrets::new(path, config.default_data_dir.as_deref());
-        let secrets = config
-            .secrets
-            .clone()
-            .unwrap_or_else(ot_agents::secrets::platform_store);
+        let one_password = ot_agents::secrets::open_store(
+            config.secrets.clone(),
+            path.parent().unwrap_or_else(|| Path::new("")),
+            config.op.clone(),
+        );
+        let secrets: Arc<dyn SecretStore> = Arc::clone(&one_password) as _;
         let oauth = Arc::new(oauth::McpOAuthFlows::new(
             store.clone(),
             Arc::clone(&secrets),
@@ -774,6 +806,7 @@ impl Service {
                     cli: config.hooks.as_ref().map(|hooks| hooks.ot_bin.clone()),
                 }),
             device_grants: ot_agents::device_grant::DeviceGrants::default(),
+            turn_grants: ot_agents::turn_grant::TurnGrants::default(),
         };
         let forge_probe = Arc::new(
             config
@@ -838,6 +871,10 @@ impl Service {
             config.worktrees_root.clone(),
             worktree_defaults.clone(),
         );
+        let secret_files = ot_chat::secret_files::SecretFiles::new(
+            store.clone(),
+            path.with_file_name(secret_files::FOLDER),
+        );
         let file_index = ot_file_index::IndexRegistry::new(config.file_index.clone());
         device_sources::restore(&store, &config.devices).await?;
         Ok(Self {
@@ -857,6 +894,8 @@ impl Service {
             pull_request_details: Arc::default(),
             reaper,
             prepared,
+            secret_files,
+            secret_requests: Arc::default(),
             usage,
             usage_queue,
             config,
@@ -869,6 +908,7 @@ impl Service {
             machines: Arc::default(),
             sign_in: Arc::default(),
             uploads: Arc::default(),
+            triage_clone: Arc::default(),
             receives: Arc::default(),
             phone: Arc::new(PhoneState::load(path.with_file_name(phone::FILE))),
             folder_secrets: Arc::new(folder_secrets),
@@ -892,6 +932,10 @@ impl Service {
             themes: Arc::new(themes::Themes::new(path)),
             agent_updates: Arc::default(),
             suggestions: Arc::default(),
+            one_password: Arc::new(one_password::OnePasswordSettings::load(
+                path.with_file_name(one_password::FILE),
+                one_password,
+            )),
             textgen_settings: Arc::new(textgen::TextGenSettings::load(
                 path.with_file_name(textgen::FILE),
                 textgen_default,
@@ -1205,6 +1249,9 @@ impl Service {
         &self,
         shutdown: watch::Receiver<bool>,
     ) -> Result<tokio::task::JoinHandle<()>, JobsError> {
+        // Before any turn goes on: the values of the secrets in threads' files are known again, and
+        // the files that ran out while no otd ran are deleted.
+        self.sweep_secret_files().await;
         // Worktrees prepared for messages the last otd never got.
         if let Err(err) = self.prepared.clear_leftovers().await {
             tracing::warn!(%err, "could not read the prepared worktrees left behind");
@@ -1215,7 +1262,11 @@ impl Service {
         tokio::spawn(async move { service.apply_textgen().await });
         // The local endpoint may be slow or down: its models come on in the background too.
         let service = self.clone();
-        tokio::spawn(async move { service.refresh_local_models(false).await });
+        tokio::spawn(async move {
+            service
+                .refresh_local_models(false, local_models::KeyUse::NoPrompt)
+                .await
+        });
         // Visuals shown before every one was kept get their row (plan 01a27cfe): idempotent.
         let service = self.clone();
         tokio::spawn(async move {
@@ -1469,6 +1520,8 @@ impl Service {
         let settle_script_shutdown = shutdown.clone();
         let settle_actions_shutdown = shutdown.clone();
         let settle_actions_service = self.clone();
+        let secrets_shutdown = shutdown.clone();
+        let secrets_service = self.clone();
         let snooze_shutdown = shutdown.clone();
         let snooze_service = self.clone();
         let update_shutdown = shutdown.clone();
@@ -1518,6 +1571,7 @@ impl Service {
                 settle_service.auto_settle_loop(settle_shutdown),
                 settle_script_worker.run(settle_script_shutdown),
                 settle_actions_service.settle_actions_loop(settle_actions_shutdown),
+                secrets_service.secret_files_loop(secrets_shutdown),
                 snooze_service.snooze_wake_loop(snooze_shutdown),
                 resume_service.chat_resume_loop(resume_shutdown),
                 review_service.review_watch_loop(review_shutdown),

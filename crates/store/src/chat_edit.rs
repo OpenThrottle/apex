@@ -134,6 +134,7 @@ impl Store {
                 .fetch_one(&mut *tx)
                 .await?;
             let (ended, _, _) = next_agent_session_in(
+                &self.secrets,
                 &mut tx,
                 &chat,
                 AgentSessionEnd::Rewound,
@@ -162,8 +163,15 @@ impl Store {
         .execute(&mut *tx)
         .await?;
         let payload = serde_json::json!({});
-        let event =
-            insert_chat_event_in(&mut tx, &chat, None, KIND_HISTORY_CHANGED, &payload).await?;
+        let event = insert_chat_event_in(
+            &self.secrets,
+            &mut tx,
+            &chat,
+            None,
+            KIND_HISTORY_CHANGED,
+            &payload,
+        )
+        .await?;
         tx.commit().await?;
         self.chat_hub.publish_event(event);
         self.publish_chat_changed(chat_id).await;
@@ -217,8 +225,15 @@ impl Store {
         .await?;
         end_edit_undo_in(&mut tx, &chat).await?;
         let payload = serde_json::json!({});
-        let event =
-            insert_chat_event_in(&mut tx, &chat, None, KIND_HISTORY_CHANGED, &payload).await?;
+        let event = insert_chat_event_in(
+            &self.secrets,
+            &mut tx,
+            &chat,
+            None,
+            KIND_HISTORY_CHANGED,
+            &payload,
+        )
+        .await?;
         tx.commit().await?;
         self.chat_hub.publish_event(event);
         self.publish_chat_changed(chat_id).await;
@@ -259,7 +274,14 @@ impl Store {
         content: &ComposerStashContent,
     ) -> Result<(), StoreError> {
         let id = turn_id.to_string();
-        let json = serde_json::to_string(content).map_err(StoreError::corrupt)?;
+        let mut json = serde_json::to_value(content).map_err(StoreError::corrupt)?;
+        if self.secrets.any()
+            && let Some(turn) = self.get_chat_turn(turn_id).await?
+            && let Some(scrubber) = self.secrets.scrubber(turn.chat_id)
+        {
+            scrubber.payload(&mut json);
+        }
+        let json = json.to_string();
         let done = sqlx::query!(
             "UPDATE chat_turns SET composed = ?2 WHERE id = ?1",
             id,

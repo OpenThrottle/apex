@@ -10,6 +10,7 @@ mod machine;
 mod plan_arguments;
 mod pr_sharing;
 mod pull_requests;
+mod request_secret;
 mod session;
 mod task_outcomes;
 mod themes;

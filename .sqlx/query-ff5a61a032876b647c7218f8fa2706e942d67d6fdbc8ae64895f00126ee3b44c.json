@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT (archived_at IS NULL AND deleted_at IS NULL) AS \"open!: bool\"\n               FROM chats WHERE id = ?1",
+  "describe": {
+    "columns": [
+      {
+        "name": "open!: bool",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "ff5a61a032876b647c7218f8fa2706e942d67d6fdbc8ae64895f00126ee3b44c"
+}

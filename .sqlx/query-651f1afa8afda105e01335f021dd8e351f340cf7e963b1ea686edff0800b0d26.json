@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE chat_secret_files SET removed_at = ?3\n               WHERE chat_id = ?1 AND name = ?2 AND removed_at IS NULL\n               RETURNING id AS \"id!\"",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chat_secret_files",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "651f1afa8afda105e01335f021dd8e351f340cf7e963b1ea686edff0800b0d26"
+}

@@ -21,19 +21,26 @@
 
 use dioxus::prelude::*;
 use ot_app_core::domain::PermissionChoice;
+use ot_app_core::secrets_settings::save_label;
 use ot_app_core::{
     AttachmentState, AutomationChoiceView, FileInput, Intent, PermissionCardView, QuestionCardView,
-    QuestionReply, QuestionView, RuleScopeView, TurnItemView,
+    QuestionReply, QuestionView, RuleScopeView, SecretAnswer, SecretCardView, TurnItemView,
 };
 
 use crate::attachment::pasted_images;
 use crate::common::{Icon, send};
 use crate::composer::AttachmentChip;
+use crate::credential::{
+    CLEARED_NOTE, CredentialField, clear_when_hidden, field_state, use_credential_checks,
+};
 use crate::drop_zone::{read_files, use_drop_zone};
+use crate::pasted_keys::{OPEN_SECRET_CARDS, OpenSecretCard};
 
 const ICON_WARN: &str = "M12 3l10 18H2zM12 10v5M12 18h.01";
 const ICON_ASK: &str =
     "M12 3a9 9 0 1 0 0 18a9 9 0 0 0 0-18zM9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.6.3-1 .9-1 1.6M12 17h.01";
+const ICON_KEY: &str =
+    "M15 9a4 4 0 1 1-3.5-4A4 4 0 0 1 15 9zM10.5 12L4 18.5V21h3v-2h2v-2h2l1.5-1.5";
 const ICON_TICK: &str = "M5 12l5 5 9-10";
 
 /// Sends the images of a paste on the card `__CARD__`, with the question it landed on, as
@@ -74,7 +81,9 @@ pub(crate) fn DockedAsks(turn_id: String, items: Vec<TurnItemView>) -> Element {
         .filter(|item| {
             matches!(
                 item,
-                TurnItemView::PermissionPrompt { .. } | TurnItemView::QuestionPrompt { .. }
+                TurnItemView::PermissionPrompt { .. }
+                    | TurnItemView::QuestionPrompt { .. }
+                    | TurnItemView::SecretPrompt { .. }
             )
         })
         .collect();
@@ -83,6 +92,7 @@ pub(crate) fn DockedAsks(turn_id: String, items: Vec<TurnItemView>) -> Element {
     };
     let what = match first {
         TurnItemView::PermissionPrompt { card, .. } => card.kind.clone(),
+        TurnItemView::SecretPrompt { .. } => "A secret for the agent".to_owned(),
         _ => "A question from the agent".to_owned(),
     };
     let more = match waiting.len() {
@@ -96,9 +106,21 @@ pub(crate) fn DockedAsks(turn_id: String, items: Vec<TurnItemView>) -> Element {
                 span { class: "asks-strip-what", "{what}{more}" }
             }
             for item in waiting {
-                AskItem { turn_id: turn_id.clone(), item }
+                // Keyed by request: what is typed on one card never shows on the next, here or in
+                // another thread.
+                AskItem { key: "{turn_id}/{ask_id(&item)}", turn_id: turn_id.clone(), item }
             }
         }
+    }
+}
+
+/// The request a waiting item is for.
+fn ask_id(item: &TurnItemView) -> &str {
+    match item {
+        TurnItemView::PermissionPrompt { request_id, .. }
+        | TurnItemView::QuestionPrompt { request_id, .. }
+        | TurnItemView::SecretPrompt { request_id, .. } => request_id,
+        _ => "",
     }
 }
 
@@ -150,6 +172,14 @@ fn AskItem(turn_id: String, item: TurnItemView) -> Element {
                 in_flight,
                 can_respond,
             }
+        },
+        TurnItemView::SecretPrompt {
+            request_id,
+            in_flight,
+            can_respond,
+            card,
+        } => rsx! {
+            SecretCard { turn_id, request_id, card, in_flight, can_respond }
         },
         _ => rsx! {},
     }
@@ -1111,6 +1141,188 @@ fn QuestionCard(
     }
 }
 
+/// Puts the keyboard in the field of the card `__CARD__`.
+const FOCUS_FIELD: &str = "const field = document.querySelector('#__CARD__ .credential input');
+     if (field) field.focus({ preventScroll: true });";
+
+/// A secret the agent waits for (plan 01a2c5bb), under any access mode. What is typed is in this
+/// component's `draft` alone: it goes out in one intent, and is gone with the card, which goes when the
+/// request is answered or the thread is left ([`DockedAsks`] keys it by request), and when the page
+/// is hidden. A failed answer keeps it, so it can be sent again by hand.
+///
+/// Enter on the card goes to the field and Enter there saves. Esc on the card declines; in the
+/// field it does nothing, so typing never declines by accident.
+#[component]
+fn SecretCard(
+    turn_id: String,
+    request_id: String,
+    card: SecretCardView,
+    in_flight: bool,
+    can_respond: bool,
+) -> Element {
+    use_credential_checks(card.checks.clone());
+    let mut draft = use_signal(String::new);
+    let mut cleared = use_signal(|| false);
+    let id = use_hook(|| format!("secret-{}", uuid_like()));
+    let field = field_state(&draft.read());
+    let ready = can_respond && !field.blocks_save && !draft.read().trim().is_empty();
+    let save_label = if card.can_save_unchecked {
+        save_label(&card.save_label, std::slice::from_ref(&field))
+    } else {
+        card.save_label.clone()
+    };
+    let answer = use_callback({
+        let target = (turn_id.clone(), request_id.clone());
+        move |answer: SecretAnswer| {
+            send(Intent::AnswerSecret {
+                turn_id: target.0.clone(),
+                request_id: target.1.clone(),
+                answer,
+            });
+        }
+    });
+    let save = move |()| {
+        if ready {
+            let typed = draft.peek().clone();
+            let value = if field_state(&typed).reference {
+                typed.trim().to_owned()
+            } else {
+                typed
+            };
+            answer.call(SecretAnswer::Save { value });
+        }
+    };
+    let decline = move || {
+        if can_respond {
+            answer.call(SecretAnswer::Decline { note: None });
+        }
+    };
+    let focus_field = FOCUS_FIELD.replace("__CARD__", &id);
+    // A key pasted into the composer goes here while nothing is typed.
+    let fill = use_callback({
+        let focus_field = focus_field.clone();
+        move |value: String| {
+            if in_flight || !draft.peek().is_empty() {
+                return false;
+            }
+            draft.set(value);
+            cleared.set(false);
+            document::eval(&focus_field);
+            true
+        }
+    });
+    use_hook({
+        let id = id.clone();
+        move || OPEN_SECRET_CARDS.write().push(OpenSecretCard { id, fill })
+    });
+    use_drop({
+        let id = id.clone();
+        move || OPEN_SECRET_CARDS.write().retain(|card| card.id != id)
+    });
+    let name = card.name.clone();
+    rsx! {
+        div {
+            class: "perm-card question-card secret-card",
+            id: "{id}",
+            "data-slot": "secret-card",
+            role: "group",
+            aria_label: "{card.title}: {name}",
+            aria_describedby: "{id}-why {id}-where",
+            tabindex: "0",
+            onmounted: {
+                let id = id.clone();
+                move |_| {
+                    document::eval(FOCUS_NEWEST);
+                    clear_when_hidden(&id, draft, cleared);
+                }
+            },
+            onkeydown: move |event| match event.key() {
+                Key::Enter => {
+                    event.prevent_default();
+                    document::eval(&focus_field);
+                }
+                Key::Escape => {
+                    event.prevent_default();
+                    decline();
+                }
+                _ => {}
+            },
+            div { class: "perm-title",
+                Icon { d: ICON_KEY }
+                span { class: "perm-heading", "{card.title}" }
+                code { class: "perm-target", "{name}" }
+                span { class: "spacer" }
+                if !card.waiting_label.is_empty() {
+                    span { class: "caption perm-waiting", role: "timer", "{card.waiting_label}" }
+                }
+            }
+            div { class: "secret-reason", id: "{id}-why",
+                span { class: "caption question-header", "{card.reason_label}" }
+                // The agent's words as they are: never Markdown, a link or a control.
+                blockquote { class: "secret-words", "{card.reason}" }
+            }
+            div { class: "secret-where", id: "{id}-where",
+                div { "{card.destination}" }
+                div { class: "caption secret-limit", "{card.limit}" }
+            }
+            div {
+                class: "secret-form",
+                // Keys pressed in the field and on the buttons are theirs, not the card's.
+                onkeydown: move |event| {
+                    if matches!(event.key(), Key::Enter | Key::Escape) {
+                        event.stop_propagation();
+                    }
+                },
+                CredentialField {
+                    id: "{id}-value",
+                    value: "{draft}",
+                    label: card.field_label.clone(),
+                    placeholder: card.placeholder.clone(),
+                    disabled: in_flight,
+                    revealable: true,
+                    checkable: card.can_check,
+                    oninput: move |text| {
+                        draft.set(text);
+                        cleared.set(false);
+                    },
+                    onsubmit: save,
+                }
+                if cleared() {
+                    div { class: "caption secret-limit", role: "status",
+                        "{CLEARED_NOTE}"
+                    }
+                }
+                if let Some(problem) = &card.problem {
+                    div { class: "composer-error secret-problem", role: "alert", "{problem}" }
+                }
+                div { class: "perm-actions",
+                    span { class: "caption perm-keys", "{card.key_hint}" }
+                    if in_flight {
+                        span { class: "caption perm-sending", "Sending\u{2026}" }
+                    }
+                    button {
+                        r#type: "button",
+                        class: "btn secret-decline",
+                        "data-slot": "button",
+                        disabled: !can_respond,
+                        "data-tip": "The agent goes on without it",
+                        onclick: move |_| decline(),
+                        "{card.decline_label}"
+                    }
+                    button {
+                        r#type: "button",
+                        class: "btn primary secret-save",
+                        "data-slot": "button",
+                        disabled: !ready,
+                        onclick: move |_| save(()),
+                        "{save_label}"
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1235,5 +1447,27 @@ mod tests {
             Picker::Automation.choice(),
             PermissionChoice::AllowOnAutomation
         );
+    }
+
+    #[test]
+    fn a_secret_card_builds_with_a_masked_field_and_is_keyed_by_its_request() {
+        fn item(request: &str) -> TurnItemView {
+            TurnItemView::SecretPrompt {
+                request_id: request.to_owned(),
+                in_flight: false,
+                can_respond: true,
+                card: SecretCardView {
+                    name: "STRIPE_KEY".to_owned(),
+                    problem: Some("Not sent".to_owned()),
+                    ..SecretCardView::default()
+                },
+            }
+        }
+        fn root() -> Element {
+            rsx! { DockedAsks { turn_id: "t", items: vec![item("a"), item("b")] } }
+        }
+        assert_ne!(ask_id(&item("a")), ask_id(&item("b")));
+        let mut dom = VirtualDom::new(root);
+        dom.rebuild_in_place();
     }
 }

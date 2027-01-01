@@ -146,6 +146,7 @@ pub(crate) fn line(event: &FeedEvent) -> String {
             match input {
                 ot_client::InputKind::Approval => "approval",
                 ot_client::InputKind::Question => "question",
+                ot_client::InputKind::Secret => "secret",
             }
         ),
         FeedItem::PrOpened { chat_id, url } => format!("prOpened chat {chat_id}: {url}"),

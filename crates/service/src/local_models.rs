@@ -5,11 +5,11 @@
 //! written to the file, returned by a method or logged.
 
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use ot_agents::SecretValue;
-use ot_agents::local::{self, LocalEndpoint};
+use ot_agents::local::{self, KeySource};
+use ot_agents::{SecretStatus, SecretValue};
 use ot_api::{
     ApiError, LocalEndpointConfig, LocalEndpointKind, LocalEndpointPreset, LocalEndpointState,
     LocalEndpointUpdate, LocalModelsTest,
@@ -61,6 +61,15 @@ impl LocalModelSettings {
     }
 }
 
+/// Whether an ask of the endpoint may read a key that is a 1Password reference, which can prompt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum KeyUse {
+    /// For a run, or because the user pressed Test.
+    Read,
+    /// For a list being shown: only a key some run already read.
+    NoPrompt,
+}
+
 impl Service {
     /// `localModels.get`.
     pub(crate) fn local_models_state(&self) -> LocalEndpointState {
@@ -69,10 +78,16 @@ impl Service {
             Ok(url) => (url, None),
             Err(error) => (None, Some(error)),
         };
+        let key = self
+            .mcp
+            .secrets
+            .status(KEY_REF)
+            .unwrap_or(SecretStatus::Missing);
         LocalEndpointState {
             config,
             base_url,
-            has_key: matches!(self.mcp.secrets.get(KEY_REF), Ok(Some(_))),
+            has_key: key.is_saved(),
+            key_reference: key.reference().map(str::to_owned),
             error,
             presets: LocalEndpointKind::ALL
                 .into_iter()
@@ -114,31 +129,29 @@ impl Service {
             self.local_models.set(config);
         }
         self.local_discovery.clear();
+        // Forgets the key it was using too.
+        self.drivers.local().set_endpoint(None);
         self.sync_local_endpoint();
         Ok(self.local_models_state())
     }
 
-    /// The endpoint's saved API key; a store that cannot be read is no key.
-    pub(crate) fn local_models_key(&self) -> Option<SecretValue> {
-        self.mcp.secrets.get(KEY_REF).ok().flatten()
-    }
-
-    /// Hand the saved endpoint and its key to the `local` driver, so a run uses them at once.
-    /// Asks nothing of the endpoint.
+    /// Tell the `local` driver the saved endpoint and where its key is, so a run uses them at once
+    /// ([`ot_agents::AgentDriver::before_run`] reads the key). Asks nothing of the endpoint or of
+    /// 1Password.
     pub(crate) fn sync_local_endpoint(&self) {
-        let endpoint = match self.local_models.config().resolved_base_url() {
-            Ok(Some(base_url)) => Some(LocalEndpoint {
-                base_url,
-                api_key: self.local_models_key(),
-            }),
-            Ok(None) | Err(_) => None,
-        };
-        self.drivers.local().set_endpoint(endpoint);
+        let base_url = self.local_models.config().resolved_base_url();
+        self.drivers.local().set_source(
+            base_url.ok().flatten(),
+            KeySource {
+                store: Arc::clone(&self.mcp.secrets),
+                secret_ref: KEY_REF.to_owned(),
+            },
+        );
     }
 
     /// Bring the `local` driver's models, and why it cannot run when it cannot, up to date with
     /// the endpoint: the last answer while it is fresh, asked now otherwise or when `refresh`.
-    pub(crate) async fn refresh_local_models(&self, refresh: bool) {
+    pub(crate) async fn refresh_local_models(&self, refresh: bool, key: KeyUse) {
         self.sync_local_endpoint();
         let local = self.drivers.local();
         let base_url = match self.local_models.config().resolved_base_url() {
@@ -147,7 +160,21 @@ impl Service {
             Ok(None) => return local.set_models(Vec::new(), None),
             Err(error) => return local.set_models(Vec::new(), Some(error)),
         };
-        let key = self.local_models_key();
+        let held = local.endpoint().and_then(|endpoint| endpoint.api_key);
+        let referenced = matches!(
+            self.mcp.secrets.status(KEY_REF),
+            Ok(SecretStatus::Reference(_))
+        );
+        let key = if key == KeyUse::NoPrompt && referenced {
+            // Not read for a run yet: the models stay as they are until one is, or a Test.
+            let Some(held) = held else { return };
+            Some(held)
+        } else {
+            match local.read_key().await {
+                Ok(key) => key,
+                Err(error) => return local.set_models(Vec::new(), Some(error)),
+            }
+        };
         let found = self
             .local_discovery
             .models(&base_url, key.as_ref(), refresh)
@@ -168,7 +195,10 @@ impl Service {
             return;
         }
         let service = self.clone();
-        let refresh = tokio::spawn(async move { service.refresh_local_models(false).await });
+        let refresh =
+            tokio::spawn(
+                async move { service.refresh_local_models(false, KeyUse::NoPrompt).await },
+            );
         let _ = tokio::time::timeout(CAPABILITIES_WAIT, refresh).await;
     }
 
@@ -197,7 +227,7 @@ impl Service {
         let started = Instant::now();
         let elapsed = || u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
         let Some(config) = config else {
-            self.refresh_local_models(true).await;
+            self.refresh_local_models(true, KeyUse::Read).await;
             let local = self.drivers.local();
             return LocalModelsTest {
                 base_url: local.endpoint().map(|endpoint| endpoint.base_url),
@@ -221,7 +251,17 @@ impl Service {
                 };
             }
         };
-        let key = self.local_models_key();
+        let key = match ot_agents::secrets::get(&self.mcp.secrets, KEY_REF).await {
+            Ok(key) => key,
+            Err(error) => {
+                return LocalModelsTest {
+                    base_url: Some(base_url),
+                    error: Some(error.to_string()),
+                    elapsed_ms: elapsed(),
+                    ..LocalModelsTest::default()
+                };
+            }
+        };
         // A draft's answer is not kept: it must not show up in the composer.
         let result = crate::local_discovery::ModelDiscovery::default()
             .models(&base_url, key.as_ref(), true)
@@ -259,7 +299,7 @@ impl ot_loop::DriverCheck for LocalAwareCheck {
     ) -> std::pin::Pin<Box<dyn Future<Output = Result<(), String>> + Send + 'a>> {
         Box::pin(async move {
             if id == local::ID {
-                self.service.refresh_local_models(false).await;
+                self.service.refresh_local_models(false, KeyUse::Read).await;
             }
             self.registry.check(id).await
         })

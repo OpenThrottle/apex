@@ -51,6 +51,7 @@ mod relay;
 mod repository_skills;
 mod runs;
 mod search;
+mod secrets_end_to_end;
 mod settings;
 mod shells;
 mod sign_in;

@@ -57,6 +57,9 @@ const NEXT_TAB: &str = "ot-next-tab";
 const PREVIOUS_TAB: &str = "ot-previous-tab";
 const NEW_WINDOW: &str = "ot-new-window";
 const TAKE_SNAP_SHOT: &str = "ot-take-snapshot";
+/// Edit → Paste as Text (Shift+Cmd+V).
+#[cfg(target_os = "macos")]
+const PASTE_AS_TEXT: &str = "ot-paste-as-text";
 const MOVE_TAB: &str = "ot-move-tab-to-new-window";
 /// A window's entry in the Window menu (off macOS): this prefix and the window's key.
 const SHOW_WINDOW: &str = "ot-show-window-";
@@ -154,6 +157,9 @@ fn default_menus(snap_shots: bool) -> Result<Menu, dioxus::desktop::muda::Error>
         &PredefinedMenuItem::cut(None),
         &PredefinedMenuItem::copy(None),
         &PredefinedMenuItem::paste(None),
+        // On macOS only: elsewhere the web view has Ctrl+Shift+V itself.
+        #[cfg(target_os = "macos")]
+        &item(PASTE_AS_TEXT, "Paste as Text", "CmdOrCtrl+Shift+KeyV"),
         &PredefinedMenuItem::separator(),
         &PredefinedMenuItem::select_all(None),
     ])?;
@@ -386,12 +392,37 @@ pub(crate) fn tab_action(event: &MenuEvent) -> Option<fn()> {
         NEXT_TAB => Some(ot_ui::next_window_tab),
         PREVIOUS_TAB => Some(ot_ui::previous_window_tab),
         MOVE_TAB => Some(move_tab_to_new_window),
+        #[cfg(target_os = "macos")]
+        PASTE_AS_TEXT => Some(paste_as_text),
         TAKE_SNAP_SHOT => Some(ot_ui::take_snap_shot),
         CHANGE_THEME => Some(ot_ui::change_theme),
         CHANGE_APPEARANCE => Some(ot_ui::change_appearance),
         MAXIMIZE_PANE => Some(ot_ui::toggle_maximized_pane),
         _ => None,
     }
+}
+
+/// Edit → Paste as Text: an ordinary paste, marked for the composer's page script, which then leaves
+/// keys, links and long texts in it as text.
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)] // AppKit's standard paste action.
+fn paste_as_text() {
+    use objc2::{MainThreadMarker, sel};
+    use objc2_app_kit::NSApplication;
+
+    // Straight to the page, so that it is there before the paste is.
+    let marked = dioxus::desktop::window()
+        .webview
+        .evaluate_script("window.otPlainPaste = Date.now();");
+    if let Err(err) = marked {
+        eprintln!("ot-app: cannot paste as text: {err}");
+        return;
+    }
+    let Some(main) = MainThreadMarker::new() else {
+        return;
+    };
+    // SAFETY: `paste:` is the standard action, sent to whatever has the keyboard with no sender.
+    unsafe { NSApplication::sharedApplication(main).sendAction_to_from(sel!(paste:), None, None) };
 }
 
 /// File → New Tab (Cmd+T): a tab in the thread's Browser pane while the keyboard is in it, else a

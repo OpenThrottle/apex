@@ -620,13 +620,12 @@ impl LinearTracker {
         self
     }
 
-    fn credential(&self) -> Result<TrackerCredential, IssueError> {
-        credentials::read(
-            self.secrets.as_ref(),
-            IssueTrackerKind::Linear,
-            "",
-            self.repository,
-        )
+    async fn credential(&self) -> Result<TrackerCredential, IssueError> {
+        let repository = self.repository;
+        ot_agents::secrets::blocking(&self.secrets, move |store| {
+            credentials::read(store, IssueTrackerKind::Linear, "", repository)
+        })
+        .await
         .map_err(|err| {
             IssueError::Unavailable(format!("could not read the Linear API key: {err}"))
         })?
@@ -644,7 +643,7 @@ impl LinearTracker {
         variables: Value,
         cancel: &CancellationToken,
     ) -> Result<Value, IssueError> {
-        let credential = self.credential()?;
+        let credential = self.credential().await?;
         query_linear(&self.endpoint, &credential.token, query, variables, cancel).await
     }
 
@@ -1435,6 +1434,30 @@ mod tests {
         ] {
             assert_eq!(category(state_type), want, "{state_type}");
         }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_key_kept_in_1password_is_sent() -> TestResult {
+        let op = ot_agents::testing::FakeOp::printing(KEY)?;
+        let secrets = op.store();
+        let saved = TrackerCredential {
+            username: String::new(),
+            token: "op://Work/Linear/key".to_owned(),
+        };
+        secrets.put("issues/linear", &saved.to_secret()?)?;
+        let shown = credentials::saved(secrets.as_ref(), IssueTrackerKind::Linear, "", None)?;
+        assert_eq!(shown.map(|login| login.token), Some(saved.token));
+        assert!(op.calls().is_empty(), "showing it asks nothing");
+
+        let mock = Mock::start(|_| data(json!({ "issues": { "nodes": [] } }))).await?;
+        LinearTracker::new(secrets, None, "ENG")
+            .with_endpoint(&mock.url)
+            .list(&IssueFilter::default(), &CancellationToken::new())
+            .await?;
+        assert_eq!(mock.seen()[0].authorization.as_deref(), Some(KEY));
+        assert_eq!(op.calls().len(), 1);
+        Ok(())
     }
 
     #[tokio::test]

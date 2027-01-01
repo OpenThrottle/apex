@@ -131,6 +131,8 @@ pub enum InputKind {
     Approval,
     /// A clarifying question (`chat.question.answer` answers it).
     Question,
+    /// A secret the agent asked for (`chat.secrets.answer` answers it).
+    Secret,
 }
 
 /// Something an outside agent waits on (plan 01a23a7f): a chat turn ended, a turn needs the user,

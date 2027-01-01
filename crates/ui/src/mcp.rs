@@ -18,7 +18,10 @@ use ot_app_core::{
     mcp_name_problem,
 };
 
+use ot_app_core::secrets_settings::{is_reference, save_label};
+
 use crate::common::{Banner, Icon, Pill, Segmented, Switch, send};
+use crate::credential::{CredentialField, field_state, use_cleared_when_saved};
 use crate::mcp_skills::SkillsSection;
 use crate::settings_rows::{Chevron, SettingsSection};
 
@@ -294,12 +297,34 @@ fn ConnectForm(view: McpConnectView) -> Element {
                     .and_then(|o| o.repository_id.clone()),
             },
         });
+        // A reference may have to be mended or saved unchecked, so the form stays as it is until
+        // the server was added, which closes it.
+        let keeps = secrets.peek().iter().any(|value| is_reference(value))
+            || entries
+                .peek()
+                .iter()
+                .any(|entry| is_reference(&entry.value));
+        if keeps {
+            return;
+        }
         // The values are sent: the boxes empty at once.
         secrets.set(vec![String::new(); field_count]);
         for entry in entries.write().iter_mut().filter(|e| e.secret) {
             entry.value.clear();
         }
     };
+
+    let typed_fields: Vec<_> = if custom {
+        entries()
+            .iter()
+            .map(|entry| field_state(&entry.value))
+            .collect()
+    } else if signs_in {
+        Vec::new()
+    } else {
+        secrets().iter().map(|value| field_state(value)).collect()
+    };
+    let blocked = typed_fields.iter().any(|field| field.blocks_save);
 
     rsx! {
         SettingsSection { title: view.title.clone(),
@@ -432,19 +457,35 @@ fn ConnectForm(view: McpConnectView) -> Element {
                                     }
                                 },
                             }
-                            input {
-                                r#type: if entry.secret { "password" } else { "text" },
-                                class: "field ws-input",
-                                aria_label: "Value of {entry_word} {index + 1}",
-                                placeholder: if entry.secret { "Value, saved in the Keychain" } else { "Value" },
-                                value: "{entry.value}",
-                                spellcheck: false,
-                                autocomplete: "off",
-                                oninput: move |event| {
-                                    if let Some(e) = entries.write().get_mut(index) {
-                                        e.value = event.value();
-                                    }
-                                },
+                            if entry.secret {
+                                CredentialField {
+                                    id: "mcp-entry-{index}",
+                                    label: "Value of {entry_word} {index + 1}",
+                                    placeholder: "Secret value",
+                                    value: entry.value.clone(),
+                                    oninput: move |text| {
+                                        if let Some(e) = entries.write().get_mut(index) {
+                                            e.value = text;
+                                        }
+                                    },
+                                }
+                            } else {
+                                input {
+                                    r#type: "text",
+                                    class: "field ws-input",
+                                    aria_label: "Value of {entry_word} {index + 1}",
+                                    placeholder: "Value",
+                                    value: "{entry.value}",
+                                    spellcheck: false,
+                                    autocomplete: "off",
+                                    oninput: move |event| {
+                                        if let Some(e) = entries.write().get_mut(index) {
+                                            e.value = event.value();
+                                            // Only a secret is read from 1Password.
+                                            e.secret = is_reference(&e.value);
+                                        }
+                                    },
+                                }
                             }
                         }
                         div { class: "ws-row-control ws-row-actions",
@@ -544,17 +585,14 @@ fn ConnectForm(view: McpConnectView) -> Element {
                         div { class: "ws-row-desc", "Optional now: you can save it later from Manage." }
                     }
                     div { class: "ws-row-control",
-                        input {
+                        CredentialField {
                             id: "mcp-secret-{index}",
-                            r#type: "password",
-                            class: "field ws-input",
+                            label: field.label.clone(),
                             placeholder: "Paste the value",
-                            value: "{secrets().get(index).cloned().unwrap_or_default()}",
-                            spellcheck: false,
-                            autocomplete: "off",
-                            oninput: move |event| {
+                            value: secrets().get(index).cloned().unwrap_or_default(),
+                            oninput: move |text| {
                                 if let Some(v) = secrets.write().get_mut(index) {
-                                    *v = event.value();
+                                    *v = text;
                                 }
                             },
                         }
@@ -584,9 +622,10 @@ fn ConnectForm(view: McpConnectView) -> Element {
                         r#type: "button",
                         class: "btn primary",
                         "data-slot": "button",
-                        disabled: !view.can_submit || problem.is_some(),
+                        "data-saves": "mcp-connect",
+                        disabled: !view.can_submit || problem.is_some() || blocked,
                         onclick: move |_| submit(),
-                        "{view.submit_label}"
+                        {save_label(&view.submit_label, &typed_fields)}
                     }
                 }
             }
@@ -740,6 +779,8 @@ fn OAuthBlock(instance_id: String, view: McpOAuthView) -> Element {
     let reset = base.clone();
     use_effect(use_reactive!(|reset| client_id.set(reset)));
     let mut client_secret = use_signal(String::new);
+    let field = field_state(&client_secret());
+    use_cleared_when_saved(client_secret, view.client_secret_hint.clone());
     let save_client = move |_| {
         mcp(McpInput::SaveOAuthClient {
             instance_id: instance_id.clone(),
@@ -748,7 +789,9 @@ fn OAuthBlock(instance_id: String, view: McpOAuthView) -> Element {
                 client_secret: client_secret(),
             },
         });
-        client_secret.set(String::new());
+        if !is_reference(&client_secret.peek()) {
+            client_secret.set(String::new());
+        }
     };
     rsx! {
         div { class: "ws-row mcp-oauth",
@@ -821,24 +864,22 @@ fn OAuthBlock(instance_id: String, view: McpOAuthView) -> Element {
                     disabled: !view.can_save_client,
                     oninput: move |event| client_id.set(event.value()),
                 }
-                input {
-                    r#type: "password",
-                    class: "field ws-input",
-                    aria_label: "Client secret",
-                    placeholder: if view.client_secret_hint.is_some() { "New client secret" } else { "Client secret (if it has one)" },
-                    value: "{client_secret}",
-                    spellcheck: false,
-                    autocomplete: "off",
+                CredentialField {
+                    id: "mcp-client-secret",
+                    label: "Client secret",
+                    placeholder: if view.client_secret_hint.is_some() { "New client secret" } else { "Client secret" },
+                    value: client_secret(),
                     disabled: !view.can_save_client,
-                    oninput: move |event| client_secret.set(event.value()),
+                    oninput: move |text| client_secret.set(text),
                 }
                 button {
                     r#type: "button",
                     class: "btn",
                     "data-slot": "button",
-                    disabled: !view.can_save_client,
+                    "data-saves": "mcp-client-secret",
+                    disabled: !view.can_save_client || field.blocks_save,
                     onclick: save_client,
-                    "Save client"
+                    {save_label("Save client", std::slice::from_ref(&field))}
                 }
             }
         }
@@ -850,6 +891,8 @@ fn OAuthBlock(instance_id: String, view: McpOAuthView) -> Element {
 #[component]
 fn SecretRow(instance_id: String, secret: McpSecretRowView) -> Element {
     let mut draft = use_signal(String::new);
+    let typed = field_state(&draft());
+    use_cleared_when_saved(draft, secret.saved.then(|| secret.status.clone()));
     let field = secret.field.clone();
     let mut save = move || {
         let value = draft();
@@ -860,10 +903,12 @@ fn SecretRow(instance_id: String, secret: McpSecretRowView) -> Element {
             instance_id: instance_id.clone(),
             secret: McpSecretEntry {
                 field: field.clone(),
-                value,
+                value: value.clone(),
             },
         });
-        draft.set(String::new());
+        if !is_reference(&value) {
+            draft.set(String::new());
+        }
     };
     let mut save_on_enter = save.clone();
     rsx! {
@@ -884,29 +929,23 @@ fn SecretRow(instance_id: String, secret: McpSecretRowView) -> Element {
                 }
             }
             div { class: "ws-row-control ws-row-actions",
-                input {
-                    r#type: "password",
-                    class: "field ws-input",
-                    aria_label: "New value for {secret.label}",
+                CredentialField {
+                    id: "mcp-{secret.field}",
+                    label: "New value for {secret.label}",
                     placeholder: if secret.saved { "Paste a new value" } else { "Paste the value" },
-                    value: "{draft}",
-                    spellcheck: false,
-                    autocomplete: "off",
+                    value: draft(),
                     disabled: !secret.can_save,
-                    oninput: move |event| draft.set(event.value()),
-                    onkeydown: move |event| {
-                        if event.key() == Key::Enter {
-                            save_on_enter();
-                        }
-                    },
+                    oninput: move |text| draft.set(text),
+                    onsubmit: move |()| save_on_enter(),
                 }
                 button {
                     r#type: "button",
                     class: "btn",
                     "data-slot": "button",
-                    disabled: !secret.can_save || draft().trim().is_empty(),
+                    "data-saves": "mcp-{secret.field}",
+                    disabled: !secret.can_save || draft().trim().is_empty() || typed.blocks_save,
                     onclick: move |_| save(),
-                    "Save"
+                    {save_label("Save", std::slice::from_ref(&typed))}
                 }
             }
         }

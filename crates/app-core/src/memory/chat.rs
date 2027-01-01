@@ -2201,8 +2201,11 @@ impl MemoryDaemon {
         };
         let usage = chat_state.usage.get(&chat_id);
         Ok(ChatSession {
+            takes_secrets: true,
             chat_id,
             allowed: chat_state.rules.get(&chat_id).cloned().unwrap_or_default(),
+            // The demo agent asks for none.
+            secrets: Vec::new(),
             targets,
             settings: SessionSettings {
                 driver_id: caps.id.clone(),
@@ -3239,6 +3242,44 @@ impl MemoryDaemon {
             .chat
             .stashes
             .retain(|(stash, _, _)| *stash != id);
+    }
+
+    /// `triage.prepare`.
+    pub(crate) fn triage_prepare_now(
+        &self,
+        title: &str,
+        body: &str,
+    ) -> Fallible<ot_client::TriagePrepared> {
+        let name = (!title.is_empty()).then(|| format!("Triage: {title}"));
+        let mut chat = self.chat_create_now(name, Vec::new())?;
+        let folder = "/Users/demo/.openthrottle/apex/triage/1".to_owned();
+        chat.thread_folder = Some(folder.clone());
+        if let Some(row) = self.state().chat.chats.iter_mut().find(|c| c.id == chat.id) {
+            row.thread_folder = Some(folder.clone());
+        }
+        let mut items = Vec::new();
+        for file in ["report.md", "playbook.md"] {
+            let attachment = self.attachment_upload_now(file, b"# Triage".to_vec())?;
+            items.push(ComposerDraftItem {
+                attachment_id: Some(attachment.id),
+                context: None,
+                markup: None,
+            });
+        }
+        self.composer_draft_save_now(
+            ComposerDraftTarget::Chat { chat_id: chat.id },
+            format!("What went wrong: {title}\n\n{body}")
+                .trim_end()
+                .to_owned(),
+            items,
+            None,
+        );
+        Ok(ot_client::TriagePrepared {
+            chat,
+            folder,
+            source: "`source/` holds OpenThrottle's source.".to_owned(),
+            has_source: true,
+        })
     }
 
     /// `composer.draft.get`.

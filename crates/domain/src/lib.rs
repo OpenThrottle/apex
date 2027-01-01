@@ -17,6 +17,7 @@ mod chain;
 mod chat;
 mod chat_find;
 mod chat_rule;
+mod chat_secret;
 mod clone;
 mod cron;
 mod data_dir;
@@ -67,6 +68,9 @@ mod repository;
 mod repository_rule;
 mod run;
 mod search;
+pub mod secret_reference;
+mod secret_request;
+pub mod secret_shape;
 mod session;
 mod setting_inspection;
 mod settings;
@@ -160,6 +164,10 @@ pub use chat::{
 };
 pub use chat_find::{ChatFindFields, pull_request_label};
 pub use chat_rule::{ChatRule, RuleKind, RuleSpec};
+pub use chat_secret::{
+    ChatSecretFile, MAX_SECRET_BYTES, MAX_SECRET_NAME, MIN_SCRUBBED_CHARS, SECRET_FILE_LIFE_MS,
+    corrected_secret_name, is_secret_name, secret_file_reference,
+};
 pub use clone::{
     CloneEvent, CloneStart, CloneState, CloneStatus, clone_owner_and_name, clone_url_host,
     https_fallback_url, is_ssh_url, normalize_clone_url, remote_project_path,
@@ -177,11 +185,11 @@ pub use goal::{
 pub use id_query::{ID_FRAGMENT_MIN, IdQuery, IdRange, fragment_range};
 pub use ids::{
     AgentAccountId, AgentClientId, ArtifactId, AttachmentId, AutomationId, AutomationRunId,
-    BrowserProfileId, BrowserTabId, ChainId, ChatGroupId, ChatId, ChatRuleId, ChatTurnId,
-    CheckoutId, ComposerStashId, ContextItemId, DeviceId, DraftReviewCommentId, IdParseError,
-    JobId, LoopId, McpInstanceId, MessageId, NoteId, PlanId, PreparedWorktreeId, ProjectActionId,
-    ProjectFolderId, ProjectId, PullRequestViewId, RepositoryId, RepositoryRuleId, RunId,
-    SessionId, TaskCommitId, TaskId, TaskReviewCommentId, TaskReviewId, WebhookDeliveryId,
+    BrowserProfileId, BrowserTabId, ChainId, ChatGroupId, ChatId, ChatRuleId, ChatSecretId,
+    ChatTurnId, CheckoutId, ComposerStashId, ContextItemId, DeviceId, DraftReviewCommentId,
+    IdParseError, JobId, LoopId, McpInstanceId, MessageId, NoteId, PlanId, PreparedWorktreeId,
+    ProjectActionId, ProjectFolderId, ProjectId, PullRequestViewId, RepositoryId, RepositoryRuleId,
+    RunId, SessionId, TaskCommitId, TaskId, TaskReviewCommentId, TaskReviewId, WebhookDeliveryId,
 };
 pub use issue::{
     ChatIssueLink, HideReason, ISSUE_LIST_LIMIT_DEFAULT, ISSUE_LIST_LIMIT_MAX, Issue,
@@ -323,6 +331,9 @@ pub use run::{
     RunStatus, TaskCheck, TaskCheckOutcome,
 };
 pub use search::{SearchHit, SearchMode, SearchResults, SearchSource, SearchSourceParseError};
+pub use secret_request::{
+    MAX_SECRET_NOTE, MAX_SECRET_REASON, SECRET_TOOL, SecretAsk, SecretDestination, SecretOutcome,
+};
 pub use session::WorkSession;
 pub use setting_inspection::{
     ScopedSetting, SettingInspection, SettingLayer, SettingOverride, WorktreeSettingField,

@@ -30,33 +30,6 @@ fn feedback_body(body: &str, diagnostics: Option<&str>) -> String {
     }
 }
 
-/// The OS and its version, for example `macOS 15.1 (aarch64)`.
-async fn os_description() -> String {
-    let arch = std::env::consts::ARCH;
-    let version = match std::env::consts::OS {
-        "macos" => tokio::process::Command::new("sw_vers")
-            .arg("-productVersion")
-            .output()
-            .await
-            .ok()
-            .filter(|out| out.status.success())
-            .map(|out| format!("macOS {}", String::from_utf8_lossy(&out.stdout).trim())),
-        "linux" => tokio::fs::read_to_string("/etc/os-release")
-            .await
-            .ok()
-            .and_then(|text| {
-                text.lines()
-                    .find_map(|line| line.strip_prefix("PRETTY_NAME="))
-                    .map(|name| name.trim_matches('"').to_owned())
-            }),
-        _ => None,
-    };
-    format!(
-        "{} ({arch})",
-        version.unwrap_or_else(|| std::env::consts::OS.to_owned())
-    )
-}
-
 impl Service {
     pub(crate) async fn feedback_file(&self, feedback: NewFeedback) -> RpcResult<FiledFeedback> {
         self.local_only("file feedback")?;
@@ -67,7 +40,7 @@ impl Service {
         let block = if feedback.include_diagnostics {
             Some(diagnostics_block(
                 ot_api::version::version_str(),
-                &os_description().await,
+                &ot_triage::os_description().await,
                 BUILD_COMMIT,
             ))
         } else {

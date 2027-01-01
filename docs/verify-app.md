@@ -21,6 +21,19 @@ Some of the scenarios (`cargo xtask verify-app list` prints all of them):
   it, and the rule listed with Revoke in Settings › Permissions.
 - `unanswered-request`: a scripted thread's permission request (`{unansweredchat}`) and another's question
   (`{unansweredquestion}`), closed in the sandbox's database as an automation run's are when nobody answers: the line each leaves.
+- `secret-request`: a thread whose agent asks for four secrets (`{secretaskchat}` starts it; it calls the turn's own
+  `ot-mcp`, with a fake `op` in place): the card, a value typed, shown and saved (`secretcard:<type=<text>|reveal|check|save|decline>`),
+  a 1Password reference refused and one saved, one declined, one left when the turn stops, then the lines, the thread's
+  details, and Remove on each (`secretcard:remove` on the line, `secretcard:removefile` in the details).
+- `pasted-keys`: made-up API keys pasted into a scripted thread's composer (`pastekeys:<one|mix|again|plain>`), their chips worked
+  (`pastedkey:<n|name=<text>|reveal|replace|secure|secureall|asis|confirm|remove>`), then a new thread started with one.
+- `add-secret`: a secret added by hand, with a fake `op`: `/secret` from the `/` menu, from the + menu (`plusmenu`) and from ⌘K, and the sheet worked
+  (`secretsheet:<plus|slash|command=<text>|name=<text>|value=<text>|reveal|check|add|cancel>`): a `/secret NAME value` cleared from the message, a
+  name corrected, a value and a 1Password reference added, in a thread and with a new thread's first message.
+- `add-secret-phone`: that sheet in a paired client at phone width, as in the iOS app.
+- `pasted-key-card`: a key pasted while the agent waits for a secret: in the card's field, then a second one as a chip.
+- `secret-request-offline`: that card with a value typed when the daemon goes away: nothing is sent, then or later.
+- `secret-request-phone`: that card in a paired client at phone width, as in the iOS app, from the Needs you sheet.
 - `branch-naming`: Settings › Worktrees' branch naming: the examples under each mode (`branchnaming:<generated|semantic|custom|staticPrefix>`),
   a prefix (`branchprefix:<text>`) and the custom instructions (`branchinstructions:<text>`), then a thread started in a
   new worktree (`worktreemenu`, `targetpick:1`) whose details show the `fix/` branch the scripted text model named.
@@ -43,6 +56,12 @@ Some of the scenarios (`cargo xtask verify-app list` prints all of them):
 - `mcp-skipped-notice`: a thread (`{mcpskipchat}` starts it) in a repository with five enabled MCP servers that
   cannot run: one collapsed "5 MCP servers were left out of this run" notice, opened (`mcpskipped`) to its two
   grouped lines with a link to each server's Agent setup.
+- `secrets`: 1Password references with a fake `op` first on the daemon's PATH (`op-bin/op` in the sandbox; the vault
+  `Locked` is locked, the item `Missing` does not exist, anything else reads as a made-up value). A thread
+  (`{lockedmcpchat}` starts it) whose MCP server is left out with 1Password's reason; then the Linear key on
+  Settings › Issues (`issuetracker:linear`, `credentialtype:<field id>=<text>`, `credentialcheck:<field id>`, `credentialsave:<field id>`)
+  malformed, not found, found, and saved anyway while locked; the same page after the daemon restarts; and
+  Settings › Secrets with each saved reference, its service account fields (`secretsmode:2`) and Refresh (`secretsrefresh`).
 - `activity-visibility`: a thread with a thought, commands (one failing) and text between them
   (`{stepschat}` starts it) under each activity choice (`activity:<show-all|hide-successful|hide-all|zen>`):
   the header's View menu (`viewmenu`, `viewmenuitem:<n>`), Hide successful with its hidden-steps line opened
@@ -324,6 +343,9 @@ Some of the scenarios (`cargo xtask verify-app list` prints all of them):
 - `browser-page`: a standalone Browser page from ⌘K's New browser tab: the palette row, the empty
   page in a window tab of its own, the local page opened in it, and the page again after another
   tab was selected.
+- `triage`: Triage an issue from ⌘K: a thread in its own folder with the report, the playbook and a draft, and nothing run
+  (the sandbox fetches the source from its fixture repository, not GitHub); the repositories as they were; the thread sent to
+  the scripted agent; then the bug report sheet's Have an agent investigate (`feedbackinvestigate`), also at phone width.
 - `default-browser`: Settings › Browser's Default browser row, run from the `dev-app` bundle so it
   has a bundle id, with Make OpenThrottle the default browser while another browser is, and Open
   links in under it, switched to the system browser (`openlinksin:system`) and back; then a

@@ -52,6 +52,14 @@ async fn settled_within(limit: Duration) {
     }
 }
 
+/// [`settled`] for a thread that may block and is not the async runtime's.
+pub(crate) fn settled_blocking() {
+    let started = std::time::Instant::now();
+    while !*SETTLED.borrow() && started.elapsed() < HOLD_LIMIT {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 /// Use `path` from now on for driver lookup and agent children.
 pub fn adopt(path: impl Into<OsString>) {
     *ADOPTED.write().unwrap_or_else(PoisonError::into_inner) = Some(path.into());

@@ -8,7 +8,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     AgentAccountRecord, Attachment, AttachmentId, AutomationId, AutomationRunId, BrowserProfileId,
-    ChatGroupId, ChatId, ChatTurnId, CheckoutId, JobId, PlanId, RepositoryId, TaskId, UnixMillis,
+    ChatGroupId, ChatId, ChatSecretId, ChatTurnId, CheckoutId, JobId, PlanId, RepositoryId,
+    SecretAsk, SecretOutcome, TaskId, UnixMillis,
 };
 
 /// A stored chat value that is not one of the known names.
@@ -560,7 +561,8 @@ pub struct Chat {
     pub targets: Vec<CheckoutId>,
     /// The folder holding the chat's per-repository worktrees, when it runs in several (OT plan
     /// a2a61f62, decision 8): the agent's working directory, with `targets` the worktrees inside
-    /// it. `None` for every other chat.
+    /// it. With no `targets` it is a folder of the chat's own ([`Self::own_folder`]). `None` for
+    /// every other chat.
     #[serde(default)]
     pub thread_folder: Option<String>,
     /// The driver's session id the next turn resumes: the latest [`AgentSession`]'s, once the CLI
@@ -719,6 +721,15 @@ mod resume_tests {
 }
 
 impl Chat {
+    /// The folder the chat works in when that is no repository's: a triage's (plan 01a2c5bb). It
+    /// takes no targets.
+    #[must_use]
+    pub fn own_folder(&self) -> Option<&str> {
+        self.thread_folder
+            .as_deref()
+            .filter(|_| self.targets.is_empty())
+    }
+
     /// The time the active list orders the chat by: the later of `updated_at` and `woke_at`, so a
     /// chat whose snooze just ran out is easy to find.
     #[must_use]
@@ -1052,7 +1063,8 @@ pub enum ChatActivityKind {
     Tool,
     /// A tool-permission prompt waits: `tool` and its command or target.
     Approval,
-    /// A clarifying question waits: `text` is its first question.
+    /// A clarifying question waits: `text` is its first question. A secret the agent asked for is
+    /// one too: `text` names it.
     Question,
     /// The latest turn finished: `text` is the start of what it said.
     Outcome,
@@ -1167,6 +1179,12 @@ impl ChatActivity {
             text: one_line(question),
             lost: false,
         }
+    }
+
+    /// The line of a chat waiting on a secret its agent asked for.
+    #[must_use]
+    pub fn secret(name: &str) -> Self {
+        Self::question(&format!("Wants a secret: {name}"))
     }
 
     /// The line of an idle chat: how its latest turn ended, with the turn's outcome text. `None`
@@ -1778,6 +1796,13 @@ pub struct PermissionRequest {
     /// The files attached to the answers, when any were.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub files: Option<QuestionFiles>,
+    /// Set when the agent asks for a secret rather than to use a tool (plan 01a2c5bb). Never
+    /// holds the value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret: Option<SecretAsk>,
+    /// The private file a given secret went to, when it went to one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret_file_id: Option<ChatSecretId>,
 }
 
 impl PermissionRequest {
@@ -1787,10 +1812,25 @@ impl PermissionRequest {
         self.questions.is_some()
     }
 
+    /// Whether this request is for a secret.
+    #[must_use]
+    pub const fn is_secret(&self) -> bool {
+        self.secret.is_some()
+    }
+
+    /// Whether the agent asks to use a tool: what an allow, a deny or a rule answers.
+    #[must_use]
+    pub const fn is_tool_prompt(&self) -> bool {
+        !self.is_question() && !self.is_secret()
+    }
+
     /// What it asks for, on one line of at most 100 characters: the command, else the
     /// tool and what it acts on, or the question.
     #[must_use]
     pub fn asked_for(&self) -> String {
+        if let Some(secret) = &self.secret {
+            return clip_line(&format!("secret: {}", secret.name));
+        }
         if let Some(question) = self.first_question() {
             return clip_line(&format!("question: {question}"));
         }
@@ -1810,6 +1850,9 @@ impl PermissionRequest {
     /// What a run that is stuck on it waits for: "waiting for permission to run `git fetch`".
     #[must_use]
     pub fn waiting_for(&self) -> String {
+        if let Some(secret) = &self.secret {
+            return format!("waiting for the secret `{}`", clip_line(&secret.name));
+        }
         if let Some(question) = self.first_question() {
             return format!("waiting for an answer to `{}`", clip_line(question));
         }
@@ -1865,6 +1908,8 @@ fn clip_line(text: &str) -> String {
 /// | `permissionResolved` | `requestId`, `decision` (`{behavior: allow}` or `{behavior: deny, message?}`), `by` (`user`, `cancel` or `interrupted`) |
 /// | `questionAsked` | `requestId`, `questions` (`[{question, header?, options: [{label, description?}], multiSelect}]`) |
 /// | `questionAnswered` | `requestId`, `answers?` (question text to answer; absent when declined or unanswered), `files?` (question text to the attached files), `by` |
+/// | `secretRequested` | `requestId`, `name`, `reason`, `destination` (`{kind: file}` or `{kind: mcpServer, serverId, server, field}`) |
+/// | `secretResolved` | `requestId`, `outcome` (`{status: saved, fileId?}`, `{status: declined, note?}` or `{status: canceled}`), `by` |
 /// | `sessionStarted` | `sessionId`, `model?` |
 /// | `compacted` | `summary?`, `preTokens?`, `postTokens?` (the CLI compacted natively) |
 /// | `finished` | `outcome` (`{status: success}`, `{status: error, message}` or `{status: usageLimited, window?, resetsAt?}`), `result?`, `costUsd?`, `turns?`, `usage?`, `lastCallUsage?` (`{input, output, cacheRead, cacheCreation}`), `contextWindow?` |
@@ -1962,6 +2007,19 @@ pub enum ChatAgentEvent {
         files: Option<QuestionFiles>,
         by: PermissionResolvedBy,
     },
+    /// The agent asked the user for a secret (plan 01a2c5bb). It stays open until a
+    /// [`ChatAgentEvent::SecretResolved`] with the same `request_id` follows.
+    SecretRequested {
+        request_id: String,
+        #[serde(flatten)]
+        ask: SecretAsk,
+    },
+    /// An open secret request ended. Never holds the value.
+    SecretResolved {
+        request_id: String,
+        outcome: SecretOutcome,
+        by: PermissionResolvedBy,
+    },
     SessionStarted {
         session_id: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2013,6 +2071,8 @@ impl ChatAgentEvent {
             Self::PermissionResolved { .. } => "permissionResolved",
             Self::QuestionAsked { .. } => "questionAsked",
             Self::QuestionAnswered { .. } => "questionAnswered",
+            Self::SecretRequested { .. } => "secretRequested",
+            Self::SecretResolved { .. } => "secretResolved",
             Self::SessionStarted { .. } => "sessionStarted",
             Self::Compacted { .. } => "compacted",
             Self::Finished { .. } => "finished",
@@ -2040,6 +2100,8 @@ mod tests {
             questions: None,
             answers: None,
             files: None,
+            secret: None,
+            secret_file_id: None,
         };
         let shell = request(
             "Bash",
@@ -2071,6 +2133,16 @@ mod tests {
             question.waiting_for(),
             "waiting for an answer to `Which branch?`"
         );
+        assert!(shell.is_tool_prompt() && !question.is_tool_prompt());
+        let mut secret = request(crate::SECRET_TOOL, serde_json::json!({}));
+        secret.secret = Some(SecretAsk {
+            name: "STRIPE_KEY".to_owned(),
+            reason: "to test a charge".to_owned(),
+            destination: crate::SecretDestination::File,
+        });
+        assert_eq!(secret.asked_for(), "secret: STRIPE_KEY");
+        assert_eq!(secret.waiting_for(), "waiting for the secret `STRIPE_KEY`");
+        assert!(!secret.is_tool_prompt());
     }
 
     #[test]

@@ -255,7 +255,7 @@ impl Store {
             ));
         }
         let latest = latest_in(&mut tx, &chat_id).await?;
-        let mut turn = append_turn_in(&mut tx, &new, true, None).await?;
+        let mut turn = append_turn_in(&self.secrets, &mut tx, &new, true, None).await?;
         mark_app_sent_in(&mut tx, &mut turn).await?;
         sqlx::query!(
             "UPDATE chat_sessions SET compact_turn_seq = ?3 WHERE chat_id = ?1 AND seq = ?2",
@@ -277,7 +277,7 @@ impl Store {
         )
         .execute(&mut *tx)
         .await?;
-        let event = turn_event_in(&mut tx, KIND_TURN_ADDED, &turn).await?;
+        let event = turn_event_in(&self.secrets, &mut tx, KIND_TURN_ADDED, &turn).await?;
         tx.commit().await?;
         self.wake_jobs();
         self.chat_hub.publish_event(event);
@@ -309,6 +309,7 @@ impl Store {
         // A session begun since an edit is one an undo could not put back.
         crate::chat_edit::end_edit_undo_in(&mut tx, &id).await?;
         let (ended, started, event) = next_agent_session_in(
+            &self.secrets,
             &mut tx,
             &id,
             reason,
@@ -327,7 +328,9 @@ impl Store {
 
 /// [`Store::begin_agent_session`]'s writes on the caller's transaction, with the
 /// `agentSessionStarted` event to publish once it commits.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn next_agent_session_in(
+    secrets: &crate::LiveSecrets,
     conn: &mut SqliteConnection,
     id: &str,
     reason: AgentSessionEnd,
@@ -366,6 +369,11 @@ pub(crate) async fn next_agent_session_in(
     // A session that begins inside a turn (an overflow retry) starts right before it.
     let after_turn_seq = before_turn.map_or(latest_turn_seq, |seq| (seq - 1).max(0));
     let next = latest.seq + 1;
+    let scrubber = crate::chats::scrubber_of(secrets, id);
+    let summary = summary.map(|text| match &scrubber {
+        Some(scrubber) => scrubber.text(text),
+        None => text.into(),
+    });
     let carried = latest.session_id.as_deref().filter(|_| carry_session);
     sqlx::query!(
         "INSERT INTO chat_sessions (chat_id, seq, session_id, after_turn_seq, started_at,
@@ -390,6 +398,14 @@ pub(crate) async fn next_agent_session_in(
     let started = sessions.pop().ok_or(StoreError::NotFound("chat session"))?;
     let ended = sessions.pop().ok_or(StoreError::NotFound("chat session"))?;
     let payload = serde_json::json!({ "ended": ended, "started": started });
-    let event = insert_chat_event_in(conn, id, None, KIND_AGENT_SESSION_STARTED, &payload).await?;
+    let event = insert_chat_event_in(
+        secrets,
+        conn,
+        id,
+        None,
+        KIND_AGENT_SESSION_STARTED,
+        &payload,
+    )
+    .await?;
     Ok((ended, started, event))
 }

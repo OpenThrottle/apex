@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use ot_client::domain::secret_reference::is_reference;
 use ot_client::domain::{
     AddedFolder, AgentAccountId, AgentAccountRecord, AgentSessionEnd, AgentStatus, Attachment,
     AttachmentId, AutomationDraft, AutomationId, AutomationRun, AutomationRunId, AutomationSpec,
@@ -3032,6 +3033,16 @@ impl AppClient for MemoryDaemon {
         })
     }
 
+    async fn triage_prepare(
+        &self,
+        title: String,
+        body: String,
+        _driver: Option<String>,
+    ) -> Fallible<ot_client::TriagePrepared> {
+        self.reach()?;
+        self.triage_prepare_now(&title, &body)
+    }
+
     async fn issues_create(
         &self,
         repository_id: RepositoryId,
@@ -3563,6 +3574,7 @@ impl AppClient for MemoryDaemon {
                 .iter_mut()
                 .find(|p| p.id == key.provider)
         {
+            provider.key_reference = key.key.clone().filter(|key| is_reference(key));
             provider.has_key = key.key.is_some_and(|k| !k.trim().is_empty());
         }
         if let Some(config) = update.config {
@@ -3948,6 +3960,35 @@ impl AppClient for MemoryDaemon {
     }
 
     // The demo's machine has no devices.
+    async fn secrets_status(&self) -> Fallible<ot_client::OnePasswordStatus> {
+        self.reach()?;
+        Ok(ot_client::OnePasswordStatus::default())
+    }
+
+    async fn set_secrets(
+        &self,
+        update: ot_client::OnePasswordUpdate,
+    ) -> Fallible<ot_client::OnePasswordStatus> {
+        self.reach()?;
+        Ok(ot_client::OnePasswordStatus {
+            config: update.config.unwrap_or_default(),
+            ..ot_client::OnePasswordStatus::default()
+        })
+    }
+
+    async fn refresh_secrets(&self) -> Fallible<ot_client::OnePasswordStatus> {
+        self.secrets_status().await
+    }
+
+    async fn check_secret_reference(&self, _reference: String) -> Fallible<ot_client::SecretCheck> {
+        self.reach()?;
+        Ok(ot_client::SecretCheck {
+            ok: true,
+            error: None,
+            problem: None,
+        })
+    }
+
     async fn devices_status(&self) -> Fallible<ot_client::HostDevicesStatus> {
         self.reach()?;
         Ok(ot_client::HostDevicesStatus::default())
@@ -4304,6 +4345,7 @@ impl AppClient for MemoryDaemon {
         self.reach()?;
         let mut state = self.state();
         if let Some(key) = update.key {
+            state.local_models.key_reference = key.key.clone().filter(|key| is_reference(key));
             state.local_models.has_key = key.key.is_some_and(|k| !k.trim().is_empty());
         }
         if let Some(config) = update.config {
@@ -6306,6 +6348,52 @@ impl AppClient for MemoryDaemon {
         self.chat_rules_revoke_now(chat_id, rule_id)
     }
 
+    async fn chat_secrets_answer(
+        &self,
+        _chat_id: ChatId,
+        _turn_id: ChatTurnId,
+        _request_id: String,
+        _answer: ot_client::SecretAnswer,
+    ) -> Fallible<()> {
+        // The demo agent never asks for one.
+        self.reach()
+    }
+    async fn chat_secrets_add(
+        &self,
+        chat_id: ChatId,
+        secrets: Vec<ot_client::NewChatSecret>,
+    ) -> Fallible<Vec<ot_client::domain::ChatSecretFile>> {
+        self.reach()?;
+        // The demo writes no file.
+        let file = |secret: ot_client::NewChatSecret| ot_client::domain::ChatSecretFile {
+            id: ot_client::domain::ChatSecretId::new_v7(),
+            chat_id,
+            path: format!("/demo/thread-secrets/{}", secret.name),
+            name: secret.name,
+            created_at: UnixMillis(0),
+            expires_at: UnixMillis(ot_client::domain::SECRET_FILE_LIFE_MS),
+            removed_at: None,
+        };
+        Ok(secrets.into_iter().map(file).collect())
+    }
+    async fn chat_start_with_secrets(
+        &self,
+        prompt: String,
+        driver: Option<String>,
+        settings: TurnSettings,
+        attachments: Vec<AttachmentId>,
+        _secrets: Vec<ot_client::NewChatSecret>,
+    ) -> Fallible<ChatSent> {
+        self.chat_send(None, prompt, driver, Some(settings), attachments)
+            .await
+    }
+    async fn takes_secrets(&self) -> Fallible<bool> {
+        self.reach()?;
+        Ok(true)
+    }
+    async fn chat_secrets_remove(&self, _id: ot_client::domain::ChatSecretId) -> Fallible<()> {
+        self.reach()
+    }
     async fn chat_question_answer(
         &self,
         _chat_id: ChatId,
@@ -7982,6 +8070,7 @@ fn demo_local_models() -> ot_client::LocalEndpointState {
         base_url: config.resolved_base_url().ok().flatten(),
         config,
         has_key: false,
+        key_reference: None,
         error: None,
         presets: ot_client::LocalEndpointKind::ALL
             .into_iter()
@@ -8001,6 +8090,7 @@ fn demo_textgen() -> ot_client::TextGenState {
             id: id.to_owned(),
             name: name.to_owned(),
             has_key: false,
+            key_reference: None,
             needs_key,
             default_base_url: url.map(str::to_owned),
             default_model: None,

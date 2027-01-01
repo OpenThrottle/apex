@@ -4853,7 +4853,11 @@ impl Inner {
             // A plan run's turns send no images.
             images: Vec::new(),
         };
-        let mut spec = match ctx.driver.command(&request) {
+        let command = match ctx.driver.before_run().await {
+            Ok(()) => ctx.driver.command(&request),
+            Err(why) => Err(why),
+        };
+        let mut spec = match command {
             Ok(spec) => spec,
             Err(why) => {
                 return Ok(Turn {

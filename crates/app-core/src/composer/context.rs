@@ -143,7 +143,7 @@ impl ComposerScreen {
     }
 
     /// The draft changed here rather than in the field: the field has to take it.
-    fn set_draft_from_app(&mut self, draft: String, caret: u32) {
+    pub(super) fn set_draft_from_app(&mut self, draft: String, caret: u32) {
         self.recall.edited(&draft);
         self.draft = draft;
         self.caret = Some(caret);

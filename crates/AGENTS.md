@@ -7,7 +7,11 @@ top-level `tests/*.rs` file: each of those is its own test binary (`cargo xtask 
 
 **Backend** (`domain ← api ← {store, jobs, search, agents} ← {loop, chat, usage} ← service`):
 
-- `domain`: plain types and rules. No I/O, no async runtime, no database.
+- `domain`: plain types and rules. No I/O, no async runtime, no database. `secret_shape` knows what a key looks like:
+  `known_key` names the provider, `looks_like_token` is the broad rule for masking; webhook prompts and `ot triage` mask with it.
+- `triage`: what an agent needs to triage a problem with OpenThrottle, for otd (`triage.prepare`) and `ot triage`, with no daemon
+  needed: the masked report, the playbook (`src/playbook.md`, which must name no agent's own tools) and the source at the
+  installed version, all in `<data folder>/triage/<seconds>/`. See [docs/triage.md](../docs/triage.md).
 - `api`: the JSON-RPC method traits (`jsonrpsee`) and wire types. The contract every client shares.
 - `store`: SQLite through compile-checked `sqlx::query!`; migrations in `databases/openthrottle/migrations/`.
   Builds read the schema from the committed `.sqlx/`; after changing a query or a migration, run
@@ -43,7 +47,20 @@ top-level `tests/*.rs` file: each of those is its own test binary (`cargo xtask 
   `native_allowed_command`, a `Widened` form refused (`Unsupported`) unless it passes `check_allowed_commands`; Claude is `Exact` today; Antigravity, Copilot and OpenCode ask the app over ACP (below), so every entry is `Exact` for them (OpenCode's headless runs, a fork among them, still render entries as `bash` patterns in its inline config, leaving out one holding `?` and denying redirections); Antigravity's native `command(<words>)` allow rules, which match as a word prefix (`x` widened to `x *`), are used only by a run that cannot ask. Hermes is `Exact` too: a run with allowed commands drops `--yolo` (`OT_HERMES_GATED`), sets `approvals.mode: manual` and writes `command_allowlist` into the thread's `config.yaml`, `x *` as `[x]` and `[x] *` with the first letter as a one-letter glob class, because an entry spelled like one of Hermes' dangerous-pattern keys (`find`, `kill`, `echo`) would approve that whole pattern; Hermes gates only commands matching those patterns, refuses an unlisted one in a headless run, and an entry holding a glob character, `$`, a parenthesis, a backtick or an operator is `Unsupported` for it. Pi is `Exact`: a supervised or accept-edits run with allowed commands also gets `bash`, and the driver's extension refuses a `bash` call unless its command passes `command_matches`, ported line for line to `pi/extension.mjs` (a unit test runs both on the same cases under `node`). Copilot's native `shell(…)` rules stay unused: they also allow the command behind any `VAR=…` prefix (`GIT_EDITOR=…`), which can run any program. Grok stays `Unsupported` too: a headless run's `--allow` rules only auto-approve, so an unlisted command runs anyway in every permission mode. Cursor stays `Unsupported` as well: its `Shell(…)` rules in `.cursor/cli.json` ignore a `VAR=…` prefix, like Copilot's, and never match a redirection, so `> file` writes anywhere. Codex stays `Unsupported`: its execpolicy `prefix_rule` allow rules work under the driver's read-only sandbox, but they load only from a config layer's `rules/` folder (the user's `~/.codex`, a trusted project, or a whole other `CODEX_HOME`), so no run can be given its own; `codex app-server`'s `item/commandExecution/requestApproval` is the route for PR3. `acp` is an Agent Client Protocol client transport a driver opts into (plan 01a2804e, PR3): `DriverTraits::duplex`, `acp::prelude` as its `stdin_prelude`, an `AcpDecoder` from `run_decoder` (it opens or loads the session, sets mode and model, sends the prompt, answers every `fs/*` or `terminal/*` request with an error, and hands its requests back through `Decoder::replies`), `acp::permission_response`, and a run through `process::run_request`. `session/request_permission` becomes the same `PermissionRequested` Claude's prompts do (a shell call is `Bash` with its `command`, via `acp::host_tool`), so app-side enforcement, thread rules and the automation choice work unchanged; an allow picks `allow_once`, never `allow_always`. Antigravity, Copilot and OpenCode use it for a run that asks the app (`acp::asks_the_app`: `permission_prompts` outside full access; OpenCode also not for a fork, which ACP lacks), chosen per request by `AgentDriver::duplex_for`; their full-access runs, and runs that cannot ask, keep the headless mode and its recordings. Each other driver switches, with `permission_prompts: true`, only after its `live_acp` probe passes. `account` probes which login a run would bill
   (`agents.list`, cached for a minute, never fails: `claude auth status`, codex's `auth.json`, agy's active
   Google account, `cursor-agent status --format json`, the ids beside grok's tokens in `auth.json`, Copilot's `lastLoggedInUser` in `config.json`; OpenCode, Pi, Goose, Cline and Hermes bill per provider and are unattributed; only non-secret fields, and an API key in the environment only flips the credential kind);
-  the daemon stores that account on every chat turn and task session. `record` is the recorder behind
+  the daemon stores that account on every chat turn and task session. `secrets` is the secret store
+  (plan 01a2c5bb): `OnePasswordStore` over the Keychain (or, elsewhere, a store that refuses raw values) keeps
+  `op://` references in `secret-references.json` beside the database and resolves them on `get` with `op read`,
+  reused from memory for 5 minutes. So `get` can take seconds: call `secrets::get` or `secrets::blocking` from async
+  code, `status` to ask whether one is saved, `saved` to show it; the last two never run `op`. A value another machine or server chose must be
+  checked with `is_reference` before it is saved. Tests use `testing::FakeOp`, never the real `op`. How `op` signs in is `secrets::connection`, set over
+  `secrets.set` (`one-password.json`, tokens in the Keychain): the desktop app, a service account or a Connect server.
+  `secrets.refresh` drops the values read so far, and `secrets.status` lists the saved references (`uses`). Show a saved
+  credential with `ot_domain::secret_reference::credential_hint`: a reference whole, anything else masked. A new credential field
+  in the UI is `ot-ui`'s `CredentialField`; add the `Intent` that saves it to `SettingsScreen::hold_for_check`, which checks a reference first.
+  `OP_SERVICE_ACCOUNT_TOKEN`, or `OP_CONNECT_HOST` with `OP_CONNECT_TOKEN`, in otd's environment wins, and both kinds at
+  once is an error. Each run gets the base keys, a proxy and its mode's own variables; `child_env` lets no `OP_*`
+  variable through to an agent, not even one `OPENTHROTTLE_AGENT_ENV_PASSTHROUGH` names. `AgentDriver::before_run` reads
+  what a driver needs from it before `command`. `record` is the recorder behind
   `cargo run -p ot-agents --example record_agent -- <claude|codex|antigravity|cursor|grok|opencode|copilot|pi|goose|cline|hermes> <scenario>|all`, with a
   sanitizer per driver (see `fixtures/replays/README.md`); never hand-edit a recording. The ignored live
   tests `tests/it/live_<driver>.rs` run the real CLI and spend a little usage (see *Live driver tests*
@@ -273,6 +290,37 @@ top-level `tests/*.rs` file: each of those is its own test binary (`cargo xtask 
   captures the browser and devices features save by themselves (`captures.retentionDays`, forever by default), which are only
   `chats/<chat id>/recordings/recording-*.gif`. A new feature that writes such files adds them there. A deleted capture is
   kept in `removed_captures`, so `chat.removedCaptures` lets a thread say why its link is gone.
+  A thread's secrets (plan 01a2c5bb) are files in `thread-secrets/` beside the database, 0600 in 0700 folders, made only
+  by `SecretFiles` in `crates/chat/src/secret_files.rs`. `chat_secret_files` has their names and times, never a value.
+  `secret_files.rs` in the service sweeps them at start, when a chat changes and at least every minute: a file goes after 24 hours,
+  with its thread (archived or deleted) or by `chat.secrets.remove`. `Store::live_secrets` holds the values in memory, shared
+  with otd's log writer; child threads and forks inherit them, and one an agent may still know stays there until its turn ends.
+  An agent asks for one with `request_secret` (an `ot-mcp` core tool): `chat.secrets.request` records it as a request of the
+  turn, in `chat_permission_requests` with `secret_json` and never the value, and `chat.secrets.answer` (local clients, and
+  devices with Operate; never an agent) writes the file or saves the secret in an MCP server's field, in `secret_requests.rs`. A call
+  waits `Config::secret_hold` (20 s) and then says `pending`; the request ends with its turn. Who asks is the turn's grant
+  (`agents::turn_grant`, `OT_TURN_GRANT` in the built-in server's environment), not the ids the agent sends. A loop run has no
+  grant, and a turn with an automation behind it is unattended, so both are refused at once. Anything that treats a request
+  as a tool prompt must ask `PermissionRequest::is_tool_prompt`. `ot-client` logs none of a request's text, since jsonrpsee
+  logs it at trace level; never turn a request logger on for a connection that may carry a secret.
+  The card (`SecretCard` in `crates/ui/src/request_card.rs`) keeps what is typed in its own signal and nowhere else: app-core
+  passes it on inside `AnswerSecret` and keeps none of it, so a value never goes in a view, the cache, a draft or the offline
+  queue, and a lost connection says "Not sent". Only an `op://` reference may be held, for its check. `chat.session` lists
+  the thread's live files (`secrets`), which the details column and the saved line's Remove read.
+  A key pasted into the composer is a chip (`crates/app-core/src/composer/pasted_keys.rs`), and its value is in app-core's memory
+  alone: never in the draft, which otd saves. In a thread, securing calls `chat.secrets.add`; a new thread's chips go with
+  its first message in `chat.startWithSecrets`, which makes the files once the chat exists and before its turn starts, or sends nothing.
+  `/secret`, Add a secret in the + menu and ⌘K make the same chip from a sheet (`composer/secret_sheet.rs`): the app runs `/secret` itself,
+  a draft is saved without its line, and what follows the name is cleared and never taken as the value. An `op://` reference is sent as it is, for otd to resolve.
+  Both are for the user only. `takesSecrets` (`system.info`, `chat.session`) says a daemon has them; with an older one a key pastes as text.
+  **Whatever is written or published for a thread goes through the store's scrubber**, which puts `[secret NAME]` in its place:
+  events through `insert_chat_event_in`, and a new column of a thread's text through `without_secrets` or `scrubber_of`
+  (`crates/store/src/chats.rs`). Saved permission rules read the request unscrubbed, and an allowed tool gets its input back
+  unscrubbed. Found are the exact value, its lines, and its JSON, URL and base64 forms; not one under 8 characters.
+  Plan output belongs to no thread, so `append_output` takes out every live value (`LiveSecrets::text_of_any`). A copy of a
+  thread's history for another thread (a fork, `export_chat_history`) also hides where its files are (`SecretPaths`).
+  `applications/daemon/tests/it/secrets_end_to_end.rs` looks for a value everywhere; add a new way in, or a new place to store text, there.
+  For users: [docs/secrets.md](../docs/secrets.md).
   What settling does in the thread's checkouts (`settle_actions.rs`, plan 01a2bf50) hangs off the store, not
   off a caller: every write that takes a chat from active to settled sets `chats.settle_due_at`, so a new way
   to settle must go through `settle_in` or set it too (an import, which creates settled chats, must not).

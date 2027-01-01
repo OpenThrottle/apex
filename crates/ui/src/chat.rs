@@ -13,9 +13,9 @@ use ot_app_core::{
     ActivityDetailView, ActivityGroupView, ActivityKind, ActivityState, ActivityStepView,
     AddToChatView, AppSurfaceView, ArchivedBarView, AutomationGrantedView, ChangesInput, ChatView,
     ComposerStyle, HiddenView, Intent, LinkedIssueChipView, NativeSubagentBarView,
-    PermissionOutcome, QuestionOutcome, SessionDividerView, SideChatOfView, SidePane, SnoozeInput,
-    SnoozedBarView, StatusStripView, StepFileView, StripState, ThreadPane, Tone, TurnItemView,
-    TurnView, UsageLimitAction, UsageLimitView,
+    PermissionOutcome, QuestionOutcome, SecretCardOutcome, SessionDividerView, SideChatOfView,
+    SidePane, SnoozeInput, SnoozedBarView, StatusStripView, StepFileView, StripState, ThreadPane,
+    Tone, TurnItemView, TurnView, UsageLimitAction, UsageLimitView,
 };
 
 use crate::agent_preview::{AgentTabsWatch, FloatingPreview};
@@ -1222,7 +1222,43 @@ fn Item(turn_id: String, item: TurnItemView, fullscreen_call: Option<String>) ->
             },
         },
         // A pending prompt docks above the composer (`DockedAsks`), never in the transcript.
-        TurnItemView::PermissionPrompt { .. } | TurnItemView::QuestionPrompt { .. } => rsx! {},
+        TurnItemView::PermissionPrompt { .. }
+        | TurnItemView::QuestionPrompt { .. }
+        | TurnItemView::SecretPrompt { .. } => rsx! {},
+        TurnItemView::SecretResolved {
+            id,
+            line,
+            outcome,
+            file_note,
+            secret_id,
+            can_remove,
+        } => {
+            let icon = match outcome {
+                SecretCardOutcome::Saved => ICON_CHECK,
+                SecretCardOutcome::Declined => ICON_REMOVE,
+                SecretCardOutcome::Expired => ICON_CLOCK,
+            };
+            rsx! {
+                div { key: "{id}", class: "perm-done secret-done", role: "note",
+                    Icon { d: icon }
+                    span { class: "perm-done-text", "{line}" }
+                    if !file_note.is_empty() {
+                        span { class: "secret-file-note", "\u{b7} {file_note}" }
+                    }
+                    if let Some(secret_id) = secret_id {
+                        button {
+                            r#type: "button",
+                            class: "link",
+                            disabled: !can_remove,
+                            aria_label: "Remove: {line}",
+                            "data-tip": "Delete its file now",
+                            onclick: move |_| send(Intent::RemoveSecret { secret_id: secret_id.clone() }),
+                            "Remove"
+                        }
+                    }
+                }
+            }
+        }
         TurnItemView::Child {
             chat_id,
             title,

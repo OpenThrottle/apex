@@ -209,6 +209,7 @@ pub mod sandbox;
 pub mod scoped_chats;
 pub mod script;
 pub mod search;
+pub mod secrets_settings;
 pub mod session_commands;
 pub mod session_import;
 pub mod setting_inspector;
@@ -391,12 +392,14 @@ pub use composer::{
     BrowserToggleView, ChoiceView, ComposerStyle, ComposerView, DevicesToggleView, FileMentionKind,
     FileMentionView, LinkPullTone, LinkPullView, LinkedThreads, MarkColorView, MarkPointer,
     MarkTextView, MarkTool, MarkupInput, MarkupView, MentionKey, MentionSection, MentionThread,
-    ModelChipView, PromptLengthView, RecallSource, RecalledPromptView, SkillInsertView,
-    StashRowView, TargetChoiceView, TargetGroupView, WorktreePickerView, WorktreeRepositoryView,
+    ModelChipView, PastedKeyView, PastedKeysInput, PastedKeysView, PromptLengthView, RecallSource,
+    RecalledPromptView, SecretSheetFieldsView, SecretSheetView, SkillInsertView, StashRowView,
+    TargetChoiceView, TargetGroupView, WorktreePickerView, WorktreeRepositoryView,
+    secret_sheet_fields,
 };
 pub use composer_editor::{
     EditorEdit, EditorKey, EditorRun, EditorStyle, KeyOutcome, MentionToken, PasteAction,
-    PasteAllows, PromptSegment, prompt_segments,
+    PasteAllows, PastedKey, PromptSegment, prompt_segments,
 };
 pub use connection::{
     BannerAction, ConnectionAction, ConnectionBanner, ConnectionEvent, ConnectionStatus,
@@ -418,10 +421,10 @@ pub use conversation::{
     HiddenView, HistoryOnlyBarView, LinkedIssueChipView, McpSkippedLineView, McpSkippedServerView,
     NativeSubagentBarView, OpenLinkView, PermissionCardView, PermissionOutcome, QuestionCardView,
     QuestionOptionView, QuestionOutcome, QuestionReply, QuestionView, QueueHeaderView,
-    QueuedTurnView, REMOVED_CAPTURE_LABEL, REPOSITORY_KEY, RuleScopeView, StatusStripView,
-    SteeredView, StepFileView, StripState, ThreadFindView, ToolCallView, ToolCategory,
-    TurnChangesLinkView, TurnItemView, TurnView, UsageView, WorktreePromptView, app_ask_card,
-    permission_card,
+    QueuedTurnView, REMOVED_CAPTURE_LABEL, REPOSITORY_KEY, RuleScopeView, SecretCardOutcome,
+    SecretCardView, StatusStripView, SteeredView, StepFileView, StripState, ThreadFindView,
+    ToolCallView, ToolCategory, TurnChangesLinkView, TurnItemView, TurnView, UsageView,
+    WorktreePromptView, app_ask_card, permission_card,
 };
 pub use detail::{
     PlanDetailView, PlanIssueView, PlanProjectEditView, PlanTaskRowView, ProjectChoiceView,
@@ -513,6 +516,8 @@ pub use ot_charts as charts;
 pub use ot_client::domain;
 pub use ot_client::domain::GoalAction;
 pub use ot_client::domain::{ContextKind, ContextSourceKind};
+/// The answer to a secret request: it never prints its value.
+pub use ot_client::{SecretAnswer, SecretText};
 pub use ot_markdown as markdown;
 pub use ot_preview as preview;
 /// The theme file format, for the theme editor.
@@ -704,7 +709,7 @@ pub use theme_catalogue::{CatalogueTheme, ThemeCatalogue, ThemeImageLook, ThemeS
 pub use theme_image::{MAX_THEME_IMAGE_BYTES, ThemeImage};
 pub use thread_chrome::{
     AllowedRuleView, BranchRowView, CHANGED_FILES_SHOWN, ChangedFileRowView, PlanLink,
-    ThreadPropertiesView, ThreadStatus, ThreadStatusView,
+    SecretFileRowView, ThreadPropertiesView, ThreadStatus, ThreadStatusView,
 };
 pub use thread_details::{
     ThreadDetail, ThreadDetailOptionView, ThreadDetails, ThreadDetailsMenuView,

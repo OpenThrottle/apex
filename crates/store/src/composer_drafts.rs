@@ -124,7 +124,16 @@ impl Store {
             ComposerDraftTarget::Link { .. } => (None, None),
         };
         let missing = if chat_id.is_some() { "chat" } else { "plan" };
-        let items = serde_json::to_string(items).map_err(StoreError::corrupt)?;
+        let mut items = serde_json::to_value(items).map_err(StoreError::corrupt)?;
+        let mut text = std::borrow::Cow::Borrowed(text);
+        if let ComposerDraftTarget::Chat { chat_id } = target
+            && let Some(scrubber) = self.secrets.scrubber(chat_id)
+        {
+            scrubber.payload(&mut items);
+            text = scrubber.text(&text).into_owned().into();
+        }
+        let text = text.as_ref();
+        let items = items.to_string();
         let worktree = worktree
             .map(serde_json::to_string)
             .transpose()

@@ -20,12 +20,15 @@ use ot_app_core::{
     WorktreeField, WorktreeGroup, WorktreeInput, WorktreeSettingsView,
 };
 
+use ot_app_core::secrets_settings::save_label;
+
 use crate::agent_clients::AgentClientsPage;
 use crate::appearance::{AppearancePrefs, SystemDark, Themes, catalogue, update};
 use crate::common::{
     ActionButton, Banner, Icon, Modal, Pill, Progress, Segmented, copy, date_time, open_url, send,
     tone,
 };
+use crate::credential::{CredentialField, field_state};
 use crate::files::token_class;
 use crate::machine_themes::HeldCss;
 use crate::markdown::Markdown;
@@ -112,6 +115,7 @@ pub fn SettingsScreen(view: SettingsView, loops: LoopsView) -> Element {
     }));
     crate::setting_layers::use_inspector(view.inspector.clone());
     crate::scope_bar::use_environments(view.environments.clone());
+    crate::credential::use_credential_checks(view.credential_checks.clone());
     let page = view.page;
     rsx! {
         div { class: "screen settings", "data-slot": "settings",
@@ -171,6 +175,7 @@ fn SettingsPageBody(view: SettingsView, loops: LoopsView) -> Element {
                 SettingsPage::Mcp => rsx! { McpSection { view: view.mcp } },
                 SettingsPage::ConnectedAgents => rsx! { AgentClientsPage { view: view.agent_clients } },
                 SettingsPage::Machines => rsx! { crate::machines::MachinesPage { view } },
+                SettingsPage::Secrets => rsx! { crate::secrets_settings::SecretsPage { view: view.secrets } },
                 SettingsPage::Storage => rsx! { StorageSection { view: view.storage } },
                 SettingsPage::Updates => rsx! { UpdatesSection { view: view.updates } },
                 SettingsPage::PairedDevices => rsx! {
@@ -1098,6 +1103,7 @@ fn AgentModelsSection(view: AgentModelsSettingsView) -> Element {
 fn TextGenSection(view: TextGenSettingsView) -> Element {
     let modes = view.modes.clone();
     let editable = view.disabled_reason.is_none() && !view.busy;
+    let key = field_state(&view.key);
     rsx! {
         SettingsSection { title: view.title.clone(), padded: true,
             div { class: "title-row",
@@ -1173,17 +1179,17 @@ fn TextGenSection(view: TextGenSettingsView) -> Element {
                 label { class: "field-label", "API key" }
                 div { class: "caption", "{view.key_status}" }
                 div { class: "actions",
-                    input {
-                        class: "field",
-                        r#type: "password",
-                        autocomplete: "off",
-                        value: "{view.key}",
+                    CredentialField {
+                        id: "textgen-key",
+                        label: "API key",
+                        placeholder: "Paste a key",
+                        value: view.key.clone(),
                         disabled: !editable,
-                        oninput: |event| textgen(TextGenInput::SetKey { text: event.value() }),
+                        oninput: |text| textgen(TextGenInput::SetKey { text }),
                     }
                     ActionButton {
-                        label: "Save key".to_owned(),
-                        enabled: view.can_save_key,
+                        label: save_label("Save key", std::slice::from_ref(&key)),
+                        enabled: view.can_save_key && !key.blocks_save,
                         reason: view.disabled_reason.clone(),
                         primary: false,
                         onclick: |()| textgen(TextGenInput::SaveKey),
@@ -1262,6 +1268,7 @@ fn TextGenSection(view: TextGenSettingsView) -> Element {
 fn LocalModelsSection(view: LocalModelsSettingsView) -> Element {
     let kinds = view.kinds.clone();
     let editable = view.disabled_reason.is_none() && !view.busy;
+    let key = field_state(&view.key);
     rsx! {
         div { id: "{view.anchor}",
             SettingsSection { title: view.title.clone(), padded: true,
@@ -1314,18 +1321,17 @@ fn LocalModelsSection(view: LocalModelsSettingsView) -> Element {
                     label { class: "field-label", "API key (optional)" }
                     div { class: "caption", "{view.key_status}" }
                     div { class: "actions",
-                        input {
-                            class: "field",
-                            r#type: "password",
-                            autocomplete: "off",
+                        CredentialField {
+                            id: "local-models-key",
+                            label: "API key",
                             placeholder: "Paste a key",
-                            value: "{view.key}",
+                            value: view.key.clone(),
                             disabled: !editable,
-                            oninput: |event| local_models(LocalModelsInput::SetKey { text: event.value() }),
+                            oninput: |text| local_models(LocalModelsInput::SetKey { text }),
                         }
                         ActionButton {
-                            label: "Save key".to_owned(),
-                            enabled: view.can_save_key,
+                            label: save_label("Save key", std::slice::from_ref(&key)),
+                            enabled: view.can_save_key && !key.blocks_save,
                             reason: view.disabled_reason.clone(),
                             primary: false,
                             onclick: |()| local_models(LocalModelsInput::SaveKey),

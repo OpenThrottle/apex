@@ -256,6 +256,11 @@ impl LocalModelsSettings {
         Self::default()
     }
 
+    /// The key typed and not saved yet.
+    pub(crate) fn typed_key(&self) -> &str {
+        &self.key.0
+    }
+
     pub(crate) fn set_online(&mut self, online: bool) {
         self.online = online;
         if !online {
@@ -549,12 +554,11 @@ impl LocalModelsSettings {
             can_reset_url: draft.kind.is_some() && !is_custom && editable,
             url_error,
             key: self.key.0.clone(),
-            key_status: if state.has_key {
-                "A key is saved in the Keychain"
-            } else {
-                "No key saved. Most local servers need none."
-            }
-            .to_owned(),
+            key_status: match &state.key_reference {
+                Some(reference) => format!("Read from 1Password: {reference}"),
+                None if state.has_key => "A key is saved in the Keychain".to_owned(),
+                None => "No key saved. Most local servers need none.".to_owned(),
+            },
             can_save_key: can_act && key_typed,
             can_clear_key: can_act && state.has_key,
             status,
@@ -626,6 +630,7 @@ mod tests {
             config,
             base_url: resolved,
             has_key: false,
+            key_reference: None,
             error,
             presets: presets(),
         }

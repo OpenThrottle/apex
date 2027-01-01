@@ -19,16 +19,16 @@ use std::time::Duration;
 use ot_client::domain::{
     AgentAccountRecord, AgentSession, Attachment, AttachmentId, CHILD_REQUEST_EVENT, Chat,
     ChatAgentEvent, ChatChild, ChatEvent, ChatId, ChatIssueLink, ChatListItem, ChatRuleId,
-    ChatRunOutcome, ChatTurn, ChatTurnId, ChatTurnKind, ChildRequest, ChildState, McpSkipped,
-    OutputTail, PermissionAnswer, PermissionChoice, PermissionResolvedBy, Question,
+    ChatRunOutcome, ChatSecretId, ChatTurn, ChatTurnId, ChatTurnKind, ChildRequest, ChildState,
+    McpSkipped, OutputTail, PermissionAnswer, PermissionChoice, PermissionResolvedBy, Question,
     QuestionAnswers, QuestionAttachments, QuestionFiles, RepositoryId, RuleSpec,
-    SUBAGENT_ENDED_EVENT, SUBAGENT_STARTED_EVENT, SubagentEnded, SubagentStarted, TurnStatus,
-    Visual, is_visual_tool, mcp_tool_parts, visual_record_ref,
+    SUBAGENT_ENDED_EVENT, SUBAGENT_STARTED_EVENT, SecretAsk, SecretOutcome, SubagentEnded,
+    SubagentStarted, TurnStatus, Visual, is_visual_tool, mcp_tool_parts, visual_record_ref,
 };
 use ot_client::{
     AgentSessionChange, AutomationGrantOffer, CHILD_STARTED_EVENT, ChatAppResolution, ChatSent,
     ChatSession, ChatStreamEvent, ChatTurnEvents, ChatTurnsPage, ChildStarted, DelegateTarget,
-    PushConfirmation, RepositoryGrantOffer, TurnSettings,
+    PushConfirmation, RepositoryGrantOffer, SecretAnswer, TurnSettings,
 };
 use ot_markdown::Document;
 use serde::{Deserialize, Serialize};
@@ -48,6 +48,9 @@ pub use self::request_card::{
     repository_choice, waiting_label, widened_note, with_automation, with_push_hooks,
     with_repository,
 };
+pub(crate) use self::secret_card::not_sent;
+use self::secret_card::{SECRET_OFFLINE, resolved_secret, secret_card};
+pub use self::secret_card::{SecretCardOutcome, SecretCardView, secret_file_left};
 pub use self::status_strip::{StatusStripView, StripState};
 use crate::attach_visual::{self, AttachVisualModel, AttachVisualView};
 use crate::catalog::Catalog;
@@ -68,6 +71,7 @@ mod find;
 pub(crate) mod goal;
 mod replies;
 mod request_card;
+mod secret_card;
 mod status_strip;
 mod visibility;
 use self::activity::{OpenState, StepBody, StepSource, TurnActivity};
@@ -260,6 +264,27 @@ pub enum Event {
         choice: PermissionChoice,
         message: Option<String>,
         scope: Option<usize>,
+    },
+    /// Give or refuse the secret a running turn waits for. The value goes into the effect and is
+    /// kept nowhere else.
+    SecretAnswerTapped {
+        turn_id: ChatTurnId,
+        request_id: String,
+        answer: SecretAnswer,
+    },
+    /// `chat.secrets.answer` failed: the card stays and says `problem`.
+    SecretAnswerFailed {
+        turn_id: ChatTurnId,
+        request_id: String,
+        problem: String,
+    },
+    /// Delete the file of a secret this thread was given.
+    SecretRemoveTapped {
+        secret_id: ChatSecretId,
+    },
+    /// `chat.secrets.remove` failed: the file is still there.
+    SecretRemoveFailed {
+        message: String,
     },
     /// Revoke the thread's "always allow" rule `rule_id`.
     RevokeRuleTapped {
@@ -679,6 +704,27 @@ pub enum TurnItemView {
         /// The full card is showing: the user's choice, closed by default.
         open: bool,
     },
+    /// The agent waits for a secret (plan 01a2c5bb). Answer it with the `AnswerSecret` intent; what
+    /// is typed is the field's alone and is in no view.
+    SecretPrompt {
+        request_id: String,
+        in_flight: bool,
+        /// It can be answered now: the turn runs and the daemon is reachable.
+        can_respond: bool,
+        card: SecretCardView,
+    },
+    /// A secret request that ended, as one line.
+    SecretResolved {
+        id: String,
+        /// "Saved STRIPE_KEY for this thread", "Declined: STRIPE_KEY" or "Expired: STRIPE_KEY".
+        line: String,
+        outcome: SecretCardOutcome,
+        /// What became of the file since: "File removed" or "File expired"; else empty.
+        file_note: String,
+        /// The file while it is there: `Intent::RemoveSecret` takes it.
+        secret_id: Option<String>,
+        can_remove: bool,
+    },
     /// The agent delegated a task to a child chat (plan 01a2344c): a card that opens it
     /// (`Intent::OpenChat` / `SelectChat` with `chat_id`).
     Child {
@@ -703,7 +749,7 @@ pub enum TurnItemView {
         child_title: String,
         child_turn_id: String,
         request_id: String,
-        /// "Write the docs asks to use Bash" or "Write the docs asks a question".
+        /// "Write the docs asks to use Bash", "… asks a question" or "… asks for a secret".
         label: String,
         /// The command, file or URL; or the (first) question.
         summary: String,
@@ -1248,6 +1294,14 @@ enum Item {
         /// An answer was sent and its `questionAnswered` has not arrived.
         in_flight: bool,
     },
+    Secret {
+        event_id: i64,
+        request_id: String,
+        ask: SecretAsk,
+        outcome: Option<SecretOutcome>,
+        /// An answer was sent and its `secretResolved` has not arrived.
+        in_flight: bool,
+    },
     Steered {
         event_id: i64,
         text: String,
@@ -1275,8 +1329,9 @@ enum Item {
         child_title: String,
         child_turn_id: ChatTurnId,
         request_id: String,
-        /// The tool, or none for a question.
+        /// The tool, or none for a question or a secret.
         tool: Option<String>,
+        secret: bool,
         summary: String,
         outcome: Option<String>,
         in_flight: bool,
@@ -1294,6 +1349,7 @@ impl Item {
             | Self::McpSkipped { event_id, .. }
             | Self::Permission { event_id, .. }
             | Self::Question { event_id, .. }
+            | Self::Secret { event_id, .. }
             | Self::Steered { event_id, .. }
             | Self::Finished { event_id, .. }
             | Self::Child { event_id, .. }
@@ -1327,6 +1383,8 @@ struct TurnState {
     resolutions: HashMap<String, Resolution>,
     /// Question answers by request id, for the same reason.
     answered: HashMap<String, Answered>,
+    /// How secret requests ended, by request id, for the same reason.
+    secret_outcomes: HashMap<String, SecretOutcome>,
     /// How bubbled-up child requests ended, by the child's turn and request, for the same reason.
     child_outcomes: HashMap<(ChatTurnId, String), String>,
     /// The running text so far, from deltas no stored `text` event has superseded.
@@ -1347,6 +1405,7 @@ impl TurnState {
             items: Vec::new(),
             resolutions: HashMap::new(),
             answered: HashMap::new(),
+            secret_outcomes: HashMap::new(),
             child_outcomes: HashMap::new(),
             partial: None,
             outputs: HashMap::new(),
@@ -1376,6 +1435,7 @@ impl TurnState {
                         resolution: None,
                         ..
                     } | Item::Question { answer: None, .. }
+                        | Item::Secret { outcome: None, .. }
                 )
             })
     }
@@ -1591,6 +1651,39 @@ impl TurnState {
             }
             // The divider a compaction draws comes from the session change that follows it.
             ChatAgentEvent::SessionStarted { .. } | ChatAgentEvent::Compacted { .. } => {}
+            ChatAgentEvent::SecretRequested { request_id, ask } => {
+                let outcome = self.secret_outcomes.get(&request_id).cloned();
+                self.items.insert(
+                    at,
+                    Item::Secret {
+                        event_id,
+                        request_id,
+                        ask,
+                        outcome,
+                        in_flight: false,
+                    },
+                );
+            }
+            ChatAgentEvent::SecretResolved {
+                request_id,
+                outcome: ended,
+                ..
+            } => {
+                for item in &mut self.items {
+                    if let Item::Secret {
+                        request_id: id,
+                        outcome,
+                        in_flight,
+                        ..
+                    } = item
+                        && *id == request_id
+                    {
+                        *outcome = Some(ended.clone());
+                        *in_flight = false;
+                    }
+                }
+                self.secret_outcomes.insert(request_id, ended);
+            }
             ChatAgentEvent::Finished {
                 outcome,
                 cost_usd,
@@ -1647,6 +1740,7 @@ impl TurnState {
             child_turn_id,
             event,
         } = request;
+        let secret = matches!(event, ChatAgentEvent::SecretRequested { .. });
         let (request_id, tool, summary) = match event {
             ChatAgentEvent::PermissionRequested {
                 request_id,
@@ -1691,6 +1785,20 @@ impl TurnState {
                 self.settle_child(child_turn_id, request_id, label);
                 return;
             }
+            ChatAgentEvent::SecretRequested { request_id, ask } => (request_id, None, ask.name),
+            ChatAgentEvent::SecretResolved {
+                request_id,
+                outcome,
+                ..
+            } => {
+                let label = match outcome {
+                    SecretOutcome::Saved { .. } => "Saved",
+                    SecretOutcome::Declined { .. } => "Declined",
+                    SecretOutcome::Canceled => "Expired",
+                };
+                self.settle_child(child_turn_id, request_id, label);
+                return;
+            }
             _ => return,
         };
         let outcome = self
@@ -1707,6 +1815,7 @@ impl TurnState {
                 child_turn_id,
                 request_id,
                 tool,
+                secret,
                 summary,
                 outcome,
                 in_flight: false,
@@ -1763,6 +1872,19 @@ impl TurnState {
             Item::Question {
                 request_id: id,
                 answer: None,
+                in_flight,
+                ..
+            } if id == request_id && !*in_flight => Some(in_flight),
+            _ => None,
+        })
+    }
+
+    /// The unanswered secret request `request_id` that no answer is on its way for.
+    fn askable_secret(&mut self, request_id: &str) -> Option<&mut bool> {
+        self.items.iter_mut().find_map(|item| match item {
+            Item::Secret {
+                request_id: id,
+                outcome: None,
                 in_flight,
                 ..
             } if id == request_id && !*in_flight => Some(in_flight),
@@ -1926,6 +2048,8 @@ pub struct ConversationScreen {
     push_hooks: HashMap<(ChatTurnId, String), Vec<PushConfirmation>>,
     /// The requests allowed on every run of an automation from here, for their answered line.
     automation_grants: HashMap<(ChatTurnId, String), AutomationGrantedView>,
+    /// Why the last answer to an open secret request was not taken. Never what was typed.
+    secret_problems: HashMap<(ChatTurnId, String), String>,
 }
 
 /// The strip above the composer while the thread has a goal.
@@ -2073,6 +2197,7 @@ impl ConversationScreen {
             repository_offers: HashMap::new(),
             push_hooks: HashMap::new(),
             automation_grants: HashMap::new(),
+            secret_problems: HashMap::new(),
         }
     }
 
@@ -2272,6 +2397,11 @@ impl ConversationScreen {
         } else {
             None
         }
+    }
+
+    /// A thread that exists but has no turn yet, as a triage's is before it is sent.
+    pub(crate) fn nothing_said(&self) -> bool {
+        self.chat_id.is_some() && self.loaded && self.turns.is_empty() && self.earlier.is_none()
     }
 
     /// The user's prompts in this thread, for recalling them in the composer (plan 01a29437).
@@ -3458,6 +3588,73 @@ impl ConversationScreen {
                     rule,
                 }]
             }
+            Event::SecretAnswerTapped {
+                turn_id,
+                request_id,
+                answer,
+            } => {
+                // Never queued: with no connection there is nothing to send and nothing is kept.
+                let Some(chat_id) = self.chat_id.filter(|_| self.online) else {
+                    return Vec::new();
+                };
+                if matches!(&answer, SecretAnswer::Save { value } if value.trim().is_empty()) {
+                    return Vec::new();
+                }
+                let Some(in_flight) = self
+                    .turns
+                    .iter_mut()
+                    .find(|t| t.turn.id == turn_id && t.turn.status == TurnStatus::Running)
+                    .and_then(|t| t.askable_secret(&request_id))
+                else {
+                    return Vec::new();
+                };
+                *in_flight = true;
+                self.secret_problems.remove(&(turn_id, request_id.clone()));
+                vec![Effect::AnswerSecret {
+                    chat_id,
+                    turn_id,
+                    request_id,
+                    answer,
+                }]
+            }
+            Event::SecretAnswerFailed {
+                turn_id,
+                request_id,
+                problem,
+            } => {
+                let Some(turn) = self.turns.iter_mut().find(|t| t.turn.id == turn_id) else {
+                    return Vec::new();
+                };
+                for item in &mut turn.items {
+                    if let Item::Secret {
+                        request_id: id,
+                        in_flight,
+                        ..
+                    } = item
+                        && *id == request_id
+                    {
+                        *in_flight = false;
+                    }
+                }
+                self.secret_problems.insert((turn_id, request_id), problem);
+                // Maybe answered elsewhere, or its turn ended: read how it stands.
+                self.load()
+            }
+            Event::SecretRemoveTapped { secret_id } => {
+                let there = self
+                    .session
+                    .as_ref()
+                    .is_some_and(|s| s.secrets.iter().any(|file| file.id == secret_id));
+                if self.online && there {
+                    vec![Effect::RemoveSecret { secret_id }]
+                } else {
+                    Vec::new()
+                }
+            }
+            Event::SecretRemoveFailed { message } => vec![Effect::Toast(Toast::error(
+                "Could not remove the secret",
+                message,
+            ))],
             Event::RevokeRuleTapped { rule_id } => match self.chat_id.filter(|_| self.online) {
                 Some(chat_id)
                     if self
@@ -3660,6 +3857,7 @@ impl ConversationScreen {
                     },
                     // An image belongs to the turn that sent it: a retry runs without it.
                     attachments: Vec::new(),
+                    secrets: Vec::new(),
                     environment: None,
                 };
                 self.retrying = true;
@@ -3822,6 +4020,13 @@ impl ConversationScreen {
             Some(open) => open.session_id.as_deref(),
             None => self.chat.as_ref()?.resume_session_id.as_deref(),
         }
+    }
+
+    /// Whether the thread's daemon takes secrets, and the thread's live files; `None` until its
+    /// session is loaded.
+    pub(crate) fn thread_secrets(&self) -> Option<(bool, &[ot_client::domain::ChatSecretFile])> {
+        let session = self.session.as_ref()?;
+        Some((session.takes_secrets, &session.secrets))
     }
 
     /// The chat menu's session entries, each enabled or with the reason it is not.
@@ -4037,7 +4242,21 @@ impl ConversationScreen {
                     text: format!("The agent asks: {}", asked.join(" ")),
                 }
             }
+            ChatAgentEvent::SecretRequested { request_id, .. }
+                if turn.is_some_and(|t| t.secret_outcomes.contains_key(&request_id)) =>
+            {
+                return;
+            }
+            ChatAgentEvent::SecretRequested { request_id, ask } => Phrase::Request {
+                key: request_id,
+                text: format!(
+                    "The agent asks for a secret: {}. {}",
+                    ask.name,
+                    announce::line(&ask.reason)
+                ),
+            },
             ChatAgentEvent::PermissionResolved { request_id, .. }
+            | ChatAgentEvent::SecretResolved { request_id, .. }
             | ChatAgentEvent::QuestionAnswered { request_id, .. } => {
                 self.announcer.answered(&request_id);
                 return;
@@ -4144,7 +4363,12 @@ impl ConversationScreen {
                     announce::line(questions.first().map_or("", |q| q.question.as_str()))
                 ),
             },
+            ChatAgentEvent::SecretRequested { request_id, ask } => Phrase::Request {
+                key: request_id,
+                text: format!("{who} asks for a secret: {}", ask.name),
+            },
             ChatAgentEvent::PermissionResolved { request_id, .. }
+            | ChatAgentEvent::SecretResolved { request_id, .. }
             | ChatAgentEvent::QuestionAnswered { request_id, .. } => {
                 self.announcer.answered(&request_id);
                 return;
@@ -4219,8 +4443,15 @@ impl ConversationScreen {
                 )
             })
         });
+        let secret = self.open_turn().is_some_and(|t| {
+            t.items
+                .iter()
+                .any(|item| matches!(item, Item::Secret { outcome: None, .. }))
+        });
         if approval {
             "Needs approval"
+        } else if secret {
+            "Needs a secret"
         } else {
             "Needs your answer"
         }
@@ -4444,6 +4675,7 @@ impl ConversationScreen {
                         goal: None,
                     },
                     attachments: Vec::new(),
+                    secrets: Vec::new(),
                     environment: None,
                 };
                 self.retrying = true;
@@ -4493,7 +4725,8 @@ impl ConversationScreen {
                 Item::Permission {
                     resolution: None, ..
                 }
-                | Item::Question { answer: None, .. },
+                | Item::Question { answer: None, .. }
+                | Item::Secret { outcome: None, .. },
             ) => (ChatPhase::Thinking, "Waiting for your answer…".to_owned()),
             _ => (ChatPhase::Thinking, "Thinking…".to_owned()),
         }
@@ -4545,6 +4778,7 @@ impl ConversationScreen {
                 resolution: None, ..
             } => Some("Needs approval"),
             Item::Question { answer: None, .. } => Some("Needs your answer"),
+            Item::Secret { outcome: None, .. } => Some("Needs a secret"),
             _ => None,
         });
         let turn = TurnActivity {
@@ -5066,6 +5300,44 @@ impl ConversationScreen {
                         },
                     });
                 }
+                Item::Secret {
+                    event_id,
+                    request_id,
+                    ask,
+                    outcome,
+                    in_flight,
+                } => {
+                    let over = turn.status.is_settled().then_some(SecretOutcome::Canceled);
+                    let asked_at = state.times.get(event_id).copied();
+                    items.push(match outcome.clone().or(over) {
+                        Some(outcome) => resolved_secret(
+                            format!("secret-{event_id}"),
+                            ask,
+                            &outcome,
+                            self.session.as_ref().map(|s| s.secrets.as_slice()),
+                            asked_at.map_or(0, |at| now - at),
+                            self.online,
+                        ),
+                        None => TurnItemView::SecretPrompt {
+                            request_id: request_id.clone(),
+                            in_flight: *in_flight,
+                            can_respond: self.online
+                                && turn.status == TurnStatus::Running
+                                && !*in_flight,
+                            card: secret_card(
+                                ask,
+                                asked_at.map(|at| now - at),
+                                if self.online {
+                                    self.secret_problems
+                                        .get(&(turn.id, request_id.clone()))
+                                        .map(String::as_str)
+                                } else {
+                                    Some(SECRET_OFFLINE)
+                                },
+                            ),
+                        },
+                    });
+                }
                 Item::Steered {
                     text, attachments, ..
                 } => steered.push((
@@ -5105,6 +5377,7 @@ impl ConversationScreen {
                     child_turn_id,
                     request_id,
                     tool,
+                    secret,
                     summary,
                     outcome,
                     in_flight,
@@ -5116,6 +5389,7 @@ impl ConversationScreen {
                     request_id: request_id.clone(),
                     label: match tool {
                         Some(tool) => format!("{child_title} asks to use {tool}"),
+                        None if *secret => format!("{child_title} asks for a secret"),
                         None => format!("{child_title} asks a question"),
                     },
                     summary: clip(summary.lines().next().unwrap_or_default(), SUMMARY_MAX),
@@ -5604,6 +5878,7 @@ impl ConversationScreen {
                             resolution: None,
                             ..
                         } | Item::Question { answer: None, .. }
+                            | Item::Secret { outcome: None, .. }
                     )
                 })
                 .filter_map(|item| open.times.get(&item.event_id()).copied())
@@ -5616,6 +5891,7 @@ impl ConversationScreen {
                         resolution: None,
                         ..
                     } | Item::Question { answer: None, .. }
+                        | Item::Secret { outcome: None, .. }
                 )
             });
             if asking || child_waiting {
@@ -5831,6 +6107,7 @@ fn app_message(chat_id: ChatId, text: String) -> Effect {
         driver: None,
         settings: TurnSettings::default(),
         attachments: Vec::new(),
+        secrets: Vec::new(),
         environment: None,
     }
 }
@@ -7618,6 +7895,7 @@ pub(crate) mod tests {
                 },
                 attachments: Vec::new(),
                 environment: None,
+                secrets: Vec::new(),
             }]
         );
         assert_eq!(
@@ -8148,6 +8426,257 @@ pub(crate) mod tests {
             screen.update(tap(None)).as_slice(),
             [Effect::AnswerQuestion { answers: None, .. }]
         ));
+    }
+
+    const SECRET: &str = "sk_live_hunter2hunter2";
+
+    fn wants(id: i64, turn: &ChatTurn, request: &str, destination: Value) -> ChatEvent {
+        event(
+            id,
+            turn,
+            "secretRequested",
+            json!({"kind": "secretRequested", "requestId": request, "name": "STRIPE_KEY",
+                   "reason": "To test a **charge**", "destination": destination}),
+        )
+    }
+
+    fn given(id: i64, turn: &ChatTurn, request: &str, outcome: Value, by: &str) -> ChatEvent {
+        event(
+            id,
+            turn,
+            "secretResolved",
+            json!({"kind": "secretResolved", "requestId": request, "outcome": outcome, "by": by}),
+        )
+    }
+
+    fn secret_prompt(v: &ChatView) -> (&SecretCardView, bool, bool) {
+        let TurnItemView::SecretPrompt {
+            card,
+            in_flight,
+            can_respond,
+            ..
+        } = &v.turns[0].items[0]
+        else {
+            panic!("expected a secret card, got {:?}", v.turns[0].items[0]);
+        };
+        (card, *in_flight, *can_respond)
+    }
+
+    #[test]
+    fn a_secret_is_sent_once_and_what_was_typed_is_kept_nowhere() {
+        let chat = chat("c", 1, false);
+        let mut screen = online(&chat);
+        let t = turn(chat.id, 1, TurnStatus::Running, "go");
+        let asked = page(
+            vec![(t.clone(), vec![wants(1, &t, "s1", json!({"kind": "file"}))])],
+            None,
+            1,
+        );
+        open(&mut screen, asked.clone());
+        let v = view(&screen);
+        let (card, _, can_respond) = secret_prompt(&v);
+        assert!(can_respond);
+        assert_eq!(card.name, "STRIPE_KEY");
+        assert_eq!(
+            card.reason, "To test a **charge**",
+            "the agent's words as they are"
+        );
+        assert!(
+            card.destination.contains("24 hours"),
+            "{}",
+            card.destination
+        );
+        assert!(!card.can_save_unchecked);
+
+        let tap = |value: &str| Event::SecretAnswerTapped {
+            turn_id: t.id,
+            request_id: "s1".to_owned(),
+            answer: SecretAnswer::Save {
+                value: value.to_owned(),
+            },
+        };
+        assert!(!format!("{:?}", tap(SECRET)).contains(SECRET));
+        assert_eq!(screen.update(tap("  ")), []);
+        // Neither of the other answers takes it.
+        let not_a_permission = screen.update(Event::PermissionAnswerTapped {
+            turn_id: t.id,
+            request_id: "s1".to_owned(),
+            choice: PermissionChoice::Allow,
+            message: None,
+            scope: None,
+        });
+        assert_eq!(not_a_permission, []);
+
+        // With no connection nothing is sent, and nothing waits to be.
+        screen.set_online(false);
+        assert_eq!(screen.update(tap(SECRET)), []);
+        let v = view(&screen);
+        let (card, in_flight, can_respond) = secret_prompt(&v);
+        assert!(!in_flight && !can_respond);
+        assert_eq!(card.problem.as_deref(), Some(SECRET_OFFLINE));
+        screen.set_online(true);
+        assert!(!format!("{:?}", screen.update(Event::Opened)).contains("AnswerSecret"));
+        open(&mut screen, asked.clone());
+
+        let effects = screen.update(tap(SECRET));
+        assert_eq!(
+            effects,
+            [Effect::AnswerSecret {
+                chat_id: chat.id,
+                turn_id: t.id,
+                request_id: "s1".to_owned(),
+                answer: SecretAnswer::Save {
+                    value: SECRET.to_owned()
+                },
+            }]
+        );
+        assert!(!format!("{effects:?}{screen:?}{:?}", view(&screen)).contains(SECRET));
+        assert!(secret_prompt(&view(&screen)).1, "in flight");
+        assert_eq!(screen.update(tap(SECRET)), [], "one answer at a time");
+
+        // The connection drops: the card stays through the reload, and says it was not sent.
+        let dropped = ClientFailure::new(FailureKind::Unreachable, "gone");
+        screen.update(Event::SecretAnswerFailed {
+            turn_id: t.id,
+            request_id: "s1".to_owned(),
+            problem: not_sent(&dropped, false),
+        });
+        open(&mut screen, asked);
+        let v = view(&screen);
+        let (card, in_flight, can_respond) = secret_prompt(&v);
+        assert!(!in_flight && can_respond);
+        let problem = card.problem.as_deref().unwrap_or_default();
+        assert!(problem.starts_with("Not sent"), "{problem}");
+        // Sent again by hand, never by itself.
+        assert_eq!(screen.update(tap(SECRET)).len(), 1);
+        assert_eq!(secret_prompt(&view(&screen)).0.problem, None);
+        assert!(!format!("{screen:?}").contains(SECRET));
+    }
+
+    #[test]
+    fn an_ended_secret_request_is_one_line_and_remove_deletes_its_file() {
+        let chat = chat("c", 1, false);
+        let mut screen = online(&chat);
+        let t = turn(chat.id, 1, TurnStatus::Running, "go");
+        let id = ChatSecretId::new_v7();
+        let file = json!({"kind": "file"});
+        let server = json!(ot_client::domain::SecretDestination::McpServer {
+            server_id: ot_client::domain::McpInstanceId::new_v7(),
+            server: "github".to_owned(),
+            field: ot_client::domain::McpField::Header("Authorization".to_owned()),
+        });
+        open(
+            &mut screen,
+            page(
+                vec![(
+                    t.clone(),
+                    vec![
+                        wants(1, &t, "s1", file.clone()),
+                        given(
+                            2,
+                            &t,
+                            "s1",
+                            json!({"status": "saved", "fileId": id}),
+                            "user",
+                        ),
+                        wants(3, &t, "s2", file.clone()),
+                        given(4, &t, "s2", json!({"status": "declined"}), "user"),
+                        wants(5, &t, "s3", file),
+                        given(6, &t, "s3", json!({"status": "canceled"}), "cancel"),
+                        wants(7, &t, "s4", server),
+                        given(8, &t, "s4", json!({"status": "saved"}), "user"),
+                    ],
+                )],
+                None,
+                8,
+            ),
+        );
+        let lines = |screen: &ConversationScreen| -> Vec<(String, SecretCardOutcome, bool)> {
+            view(screen).turns[0]
+                .items
+                .iter()
+                .filter_map(|item| match item {
+                    TurnItemView::SecretResolved {
+                        line,
+                        outcome,
+                        can_remove,
+                        ..
+                    } => Some((line.clone(), *outcome, *can_remove)),
+                    _ => None,
+                })
+                .collect()
+        };
+        let line = |text: &str, outcome, removable| (text.to_owned(), outcome, removable);
+        let want = |removable| {
+            [
+                line(
+                    "Saved STRIPE_KEY for this thread",
+                    SecretCardOutcome::Saved,
+                    removable,
+                ),
+                line("Declined: STRIPE_KEY", SecretCardOutcome::Declined, false),
+                line("Expired: STRIPE_KEY", SecretCardOutcome::Expired, false),
+                line(
+                    "Saved STRIPE_KEY in github",
+                    SecretCardOutcome::Saved,
+                    false,
+                ),
+            ]
+        };
+        assert_eq!(lines(&screen), want(false), "no file is known yet");
+        assert_eq!(
+            screen.update(Event::SecretRemoveTapped { secret_id: id }),
+            []
+        );
+
+        started(&mut screen);
+        let mut session = session_of(&chat);
+        session.secrets = vec![ot_client::domain::ChatSecretFile {
+            id,
+            chat_id: chat.id,
+            name: "STRIPE_KEY".to_owned(),
+            path: "/s/STRIPE_KEY".to_owned(),
+            created_at: ot_client::domain::UnixMillis(1),
+            expires_at: ot_client::domain::UnixMillis(86_400_001),
+            removed_at: None,
+        }];
+        stream(
+            &mut screen,
+            ChatStreamEvent::SessionChanged {
+                session: session.clone(),
+            },
+        );
+        assert_eq!(lines(&screen), want(true));
+        assert_eq!(
+            screen.update(Event::SecretRemoveTapped { secret_id: id }),
+            [Effect::RemoveSecret { secret_id: id }]
+        );
+        session.secrets.clear();
+        stream(&mut screen, ChatStreamEvent::SessionChanged { session });
+        assert_eq!(lines(&screen), want(false));
+    }
+
+    #[test]
+    fn a_secret_nobody_gave_expires_with_its_turn() {
+        let chat = chat("c", 1, false);
+        let mut screen = online(&chat);
+        let mut t = turn(chat.id, 1, TurnStatus::Running, "go");
+        open(
+            &mut screen,
+            page(
+                vec![(t.clone(), vec![wants(1, &t, "s1", json!({"kind": "file"}))])],
+                None,
+                1,
+            ),
+        );
+        started(&mut screen);
+        assert_eq!(view(&screen).phase_label, "Waiting for your answer…");
+        t.status = TurnStatus::Cancelled;
+        screen.update(Event::TurnChanged { turn: t });
+        let TurnItemView::SecretResolved { line, .. } = &view(&screen).turns[0].items[0] else {
+            panic!("the card went");
+        };
+        assert_eq!(line, "Expired: STRIPE_KEY");
     }
 
     #[test]

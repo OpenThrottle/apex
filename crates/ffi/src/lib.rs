@@ -64,6 +64,10 @@ use ot_app_core::markdown::{
 use ot_app_core::missing_thread::MissingThreadView;
 use ot_app_core::pairing::{self, PairScreen};
 use ot_app_core::plan_context::PlanContextActionView;
+use ot_app_core::secrets_settings::{
+    CredentialCheckView, CredentialFieldView, SecretsInput, SecretsModeView, SecretsSettingsView,
+    SecretsStatusRowView, SecretsTextView, SecretsTokenView, SecretsUseView,
+};
 use ot_app_core::setting_inspector::{
     SettingInspectorConfirmView, SettingInspectorInput, SettingInspectorView, SettingLayerView,
     SettingMachinesView, SettingOverrideView,
@@ -218,8 +222,8 @@ use ot_app_core::{
     WorktreeToggleView,
 };
 use ot_app_core::{
-    AllowedRuleView, BranchRowView, ChangedFileRowView, ThreadPropertiesView, ThreadStatusView,
-    ToolbarStatView, ToolbarStatusView,
+    AllowedRuleView, BranchRowView, ChangedFileRowView, SecretFileRowView, ThreadPropertiesView,
+    ThreadStatusView, ToolbarStatView, ToolbarStatusView,
 };
 use ot_app_core::{
     AppearancePageView, AppearancePrefs, AppearancePreviewView, AppearanceScheme, AppearanceView,
@@ -336,6 +340,9 @@ use ot_app_core::{
     PullRequestReviewerView, PullRequestStackLayerView, PullRequestStackView, PullRequestTab,
     PullRequestThreadItemView,
 };
+use ot_app_core::{
+    PastedKey, PastedKeyView, PastedKeysInput, PastedKeysView, SecretSheetView, SecretText,
+};
 use ot_app_core::{PickerRowView, PickerView, RepositoryRuleView};
 use ot_app_core::{PlanContextInput, PlanContextRowView, PlanContextView};
 use ot_app_core::{
@@ -346,8 +353,10 @@ use ot_app_core::{
     PullRequestMenuView, PullRequestNameFormView, PullRequestRowView, PullRequestSaveView,
     PullRequestThreadView, PullRequestsInput, PullRequestsPhase, PullRequestsView,
 };
+use ot_app_core::{SecretCardOutcome, SecretCardView};
 use ot_app_core::{ThreadDetail, ThreadDetailOptionView, ThreadDetailsMenuView};
 use ot_client::MarkColor;
+use ot_client::SecretAnswer;
 use ot_client::domain::GoalAction;
 use ot_client::{
     BrowserColorScheme, BrowserInput as BrowserPageInput, BrowserKeyKind, BrowserMouseButton,
@@ -599,8 +608,10 @@ pub fn composer_paste_action(
     match action {
         Core::Edit(edit) => PasteAction::Edit(edit),
         Core::LinkIssue { url } => PasteAction::LinkIssue { url },
-        // Never offered: nothing can be attached from here.
-        Core::Insert | Core::AttachText(_) | Core::PullRequest { .. } => PasteAction::Insert,
+        // Never offered: nothing can be attached or secured from here.
+        Core::Insert | Core::AttachText(_) | Core::PullRequest { .. } | Core::Keys { .. } => {
+            PasteAction::Insert
+        }
     }
 }
 
@@ -1948,6 +1959,9 @@ pub enum Intent {
     DevicesSettings {
         input: DevicesSettingsInput,
     },
+    Secrets {
+        input: SecretsInput,
+    },
     AgentSwitches {
         input: AgentSwitchInput,
     },
@@ -2553,6 +2567,10 @@ pub enum Intent {
         selection_end: u32,
     },
     UndoPastedText,
+    ComposerKeys {
+        input: PastedKeysInput,
+    },
+    AddSecret,
     StashChatDraft,
     Markup {
         input: MarkupInput,
@@ -2716,6 +2734,14 @@ pub enum Intent {
     },
     RevokeAllowedRule {
         rule_id: String,
+    },
+    AnswerSecret {
+        turn_id: String,
+        request_id: String,
+        answer: SecretAnswer,
+    },
+    RemoveSecret {
+        secret_id: String,
     },
     AnswerChildPermission {
         child_chat_id: String,
@@ -4983,6 +5009,20 @@ pub enum TurnItemView {
         can_respond: bool,
         card: QuestionCardView,
     },
+    SecretPrompt {
+        request_id: String,
+        in_flight: bool,
+        can_respond: bool,
+        card: SecretCardView,
+    },
+    SecretResolved {
+        id: String,
+        line: String,
+        outcome: SecretCardOutcome,
+        file_note: String,
+        secret_id: Option<String>,
+        can_remove: bool,
+    },
     QuestionResolved {
         id: String,
         replies: Vec<QuestionReply>,
@@ -5115,6 +5155,40 @@ pub struct AutomationGrantedView {
     pub automation_name: String,
     pub entry: String,
     pub link_label: String,
+}
+
+/// See `ot_client::SecretAnswer`.
+#[uniffi::remote(Enum)]
+pub enum SecretAnswer {
+    Save { value: String },
+    Decline { note: Option<String> },
+}
+
+#[uniffi::remote(Enum)]
+pub enum SecretCardOutcome {
+    Saved,
+    Declined,
+    Expired,
+}
+
+#[uniffi::remote(Record)]
+pub struct SecretCardView {
+    pub title: String,
+    pub name: String,
+    pub reason_label: String,
+    pub reason: String,
+    pub destination: String,
+    pub limit: String,
+    pub waiting_label: String,
+    pub field_label: String,
+    pub placeholder: String,
+    pub save_label: String,
+    pub decline_label: String,
+    pub key_hint: String,
+    pub problem: Option<String>,
+    pub checks: Vec<CredentialCheckView>,
+    pub can_check: bool,
+    pub can_save_unchecked: bool,
 }
 
 #[uniffi::remote(Record)]
@@ -5741,6 +5815,7 @@ pub struct ComposerView {
     pub target_summary: String,
     pub max_targets: u32,
     pub target_required: bool,
+    pub target_fixed: bool,
     pub remember_access: bool,
     pub can_remember_access: bool,
     pub access_note: Option<String>,
@@ -5789,6 +5864,9 @@ pub struct ComposerView {
     pub suggestion: Option<String>,
     pub prompt_length: Option<PromptLengthView>,
     pub pasted_file: Option<String>,
+    pub pasted_keys: PastedKeysView,
+    pub secret_sheet: Option<SecretSheetView>,
+    pub can_secure_keys: bool,
     pub attach_visible: bool,
     pub can_attach: bool,
     pub attach_disabled_reason: Option<String>,
@@ -7180,6 +7258,7 @@ pub struct ThreadPropertiesView {
     pub files: Vec<ChangedFileRowView>,
     pub review: Option<ToolbarActionView>,
     pub allowed: Vec<AllowedRuleView>,
+    pub secrets: Vec<SecretFileRowView>,
     pub dev_servers: Vec<DevServerRowView>,
     pub keys: Vec<PropertyRowView>,
     pub menu: ThreadDetailsMenuView,
@@ -7199,6 +7278,7 @@ pub enum ThreadDetail {
     ChangedFiles,
     DevServers,
     Allowed,
+    Secrets,
     Keys,
     Machine,
 }
@@ -7231,6 +7311,14 @@ pub struct AllowedRuleView {
     pub rule_id: String,
     pub label: String,
     pub revoke: ToolbarActionView,
+}
+
+#[uniffi::remote(Record)]
+pub struct SecretFileRowView {
+    pub secret_id: String,
+    pub name: String,
+    pub left: String,
+    pub remove: ToolbarActionView,
 }
 
 #[uniffi::remote(Record)]
@@ -7970,6 +8058,8 @@ pub struct FeedbackSheetView {
     pub diagnostics_preview: String,
     pub submitting: bool,
     pub can_submit: bool,
+    pub can_investigate: bool,
+    pub status: Option<String>,
     pub error: Option<String>,
 }
 
@@ -11652,6 +11742,7 @@ pub enum SettingsPage {
     Threads,
     PairedDevices,
     Machines,
+    Secrets,
     Storage,
     Updates,
 }
@@ -11730,6 +11821,8 @@ pub struct SettingsView {
     pub agent_models: AgentModelsSettingsView,
     pub browser: BrowserSettingsView,
     pub host_devices: DevicesSettingsView,
+    pub secrets: SecretsSettingsView,
+    pub credential_checks: Vec<CredentialCheckView>,
     pub agent_clients: AgentClientsSettingsView,
     pub can_pair: bool,
     pub pair_disabled_reason: Option<String>,
@@ -12442,6 +12535,7 @@ pub enum FeedbackInput {
     ToggleDiagnostics,
     Submit,
     OpenInBrowser,
+    Investigate,
     Close,
 }
 
@@ -12938,6 +13032,114 @@ pub enum SessionImportInput {
     Start,
     Cancel,
     DismissCard,
+}
+
+/// See `ot_app_core::secrets_settings::SecretsInput`.
+#[uniffi::remote(Enum)]
+pub enum SecretsInput {
+    Open,
+    Refresh,
+    ModeChosen { id: String },
+    AccountCommitted { text: String },
+    HostCommitted { text: String },
+    TokenSubmitted { token: String },
+    TokenCleared,
+    Check { reference: String },
+}
+
+/// See `ot_app_core::secrets_settings::SecretsStatusRowView`.
+#[uniffi::remote(Record)]
+pub struct SecretsStatusRowView {
+    pub id: String,
+    pub label: String,
+    pub description: String,
+    pub status_label: String,
+    pub status_tone: Tone,
+}
+
+/// See `ot_app_core::secrets_settings::SecretsModeView`.
+#[uniffi::remote(Record)]
+pub struct SecretsModeView {
+    pub id: String,
+    pub label: String,
+    pub selected: bool,
+}
+
+/// See `ot_app_core::secrets_settings::SecretsTextView`.
+#[uniffi::remote(Record)]
+pub struct SecretsTextView {
+    pub label: String,
+    pub description: String,
+    pub value: String,
+    pub placeholder: String,
+}
+
+/// See `ot_app_core::secrets_settings::SecretsTokenView`.
+#[uniffi::remote(Record)]
+pub struct SecretsTokenView {
+    pub label: String,
+    pub description: String,
+    pub placeholder: String,
+    pub save_label: String,
+    pub clear_label: String,
+    pub can_clear: bool,
+}
+
+/// See `ot_app_core::secrets_settings::SecretsUseView`.
+#[uniffi::remote(Record)]
+pub struct SecretsUseView {
+    pub label: String,
+    pub place: String,
+    pub reference: String,
+    pub field: CredentialFieldView,
+}
+
+/// See `ot_app_core::secrets_settings::CredentialCheckView`.
+#[uniffi::remote(Record)]
+pub struct CredentialCheckView {
+    pub reference: String,
+    pub checking: bool,
+    pub message: String,
+    pub tone: Tone,
+    pub refused: bool,
+    pub unreachable: bool,
+}
+
+/// See `ot_app_core::secrets_settings::CredentialFieldView`.
+#[uniffi::remote(Record)]
+pub struct CredentialFieldView {
+    pub reference: bool,
+    pub check_label: String,
+    pub can_check: bool,
+    pub checking: bool,
+    pub message: Option<String>,
+    pub tone: Tone,
+    pub blocks_save: bool,
+    pub save_anyway: bool,
+}
+
+/// See `ot_app_core::secrets_settings::SecretsSettingsView`.
+#[uniffi::remote(Record)]
+pub struct SecretsSettingsView {
+    pub explanation: String,
+    pub status_heading: String,
+    pub status: Vec<SecretsStatusRowView>,
+    pub refresh_label: String,
+    pub refresh_description: String,
+    pub can_refresh: bool,
+    pub sign_in_heading: String,
+    pub modes: Vec<SecretsModeView>,
+    pub mode_description: String,
+    pub environment_note: Option<String>,
+    pub account: Option<SecretsTextView>,
+    pub host: Option<SecretsTextView>,
+    pub token: Option<SecretsTokenView>,
+    pub uses_heading: String,
+    pub uses: Vec<SecretsUseView>,
+    pub uses_empty: Option<String>,
+    pub can_edit: bool,
+    pub disabled_reason: Option<String>,
+    pub error: Option<String>,
 }
 
 /// Settings › Devices: see `ot_app_core::devices_settings::DevicesSettingsView`.
@@ -15405,6 +15607,78 @@ pub struct MarkPointer {
     pub y: i32,
     pub view_width: u32,
     pub view_height: u32,
+}
+
+// A secret's value: a plain string in Swift, which must not print or keep it.
+uniffi::custom_type!(SecretText, String, {
+    remote,
+    lower: |value| value.into_exposed(),
+    try_lift: |value| Ok(SecretText::new(value)),
+});
+
+/// See `ot_app_core::PastedKey`.
+#[uniffi::remote(Record)]
+pub struct PastedKey {
+    pub name: String,
+    pub label: String,
+    pub value: SecretText,
+    pub line: SecretText,
+}
+
+/// See `ot_app_core::PastedKeysInput`.
+#[uniffi::remote(Enum)]
+pub enum PastedKeysInput {
+    Pasted { keys: Vec<PastedKey> },
+    Reveal { key_id: String, shown: bool },
+    Rename { key_id: String, name: String },
+    Replace { key_id: String },
+    Remove { key_id: String },
+    PasteAsIs { key_id: String },
+    Secure { key_id: String },
+    SecureAll,
+    OpenSheet,
+    CloseSheet,
+    Add { name: String, value: SecretText },
+}
+
+/// See `ot_app_core::SecretSheetView`.
+#[uniffi::remote(Record)]
+pub struct SecretSheetView {
+    pub id: String,
+    pub name: String,
+    pub notice: Option<String>,
+    pub problem: Option<String>,
+    pub limit: String,
+    pub checks: Vec<CredentialCheckView>,
+    pub can_check: bool,
+}
+
+/// See `ot_app_core::PastedKeyView`.
+#[uniffi::remote(Record)]
+pub struct PastedKeyView {
+    pub id: String,
+    pub name: String,
+    pub label: String,
+    pub hint: String,
+    pub reference: bool,
+    pub pasted: bool,
+    pub shown: Option<SecretText>,
+    pub status: String,
+    pub secured: bool,
+    pub problem: Option<String>,
+    pub can_replace: bool,
+    pub can_secure: bool,
+    pub can_change: bool,
+}
+
+/// See `ot_app_core::PastedKeysView`.
+#[uniffi::remote(Record)]
+pub struct PastedKeysView {
+    pub keys: Vec<PastedKeyView>,
+    pub note: String,
+    pub secure_label: Option<String>,
+    pub can_secure: bool,
+    pub error: Option<String>,
 }
 
 /// Mark up on an unsent image: see `ot_app_core::MarkupInput`.

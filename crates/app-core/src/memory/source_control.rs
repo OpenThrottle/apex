@@ -3,13 +3,13 @@
 
 use std::collections::BTreeMap;
 
+use ot_client::domain::secret_reference::credential_hint;
 use ot_client::domain::{
     AccessDefaults, AgentDefaults, AgentSwitches, AgentsOff, ChatAccess, DefaultAgent, ForgeKind,
     ProjectId, ProjectThreadMode, RepositoryAccessDefault, RepositoryAgentDefault,
     RepositoryAgentsOff, RepositoryId, RepositoryThreadMode, ResolvedSetting, ScopedSetting,
     SettingInspection, SettingKey, SettingSource, SettingsScope, ThreadMode, ThreadModeDefaults,
-    UnixMillis, WorktreeOverrides, WorktreeSettings, agents_off_in, host_mappings, mask_secret,
-    resolve_setting,
+    UnixMillis, WorktreeOverrides, WorktreeSettings, agents_off_in, host_mappings, resolve_setting,
 };
 use ot_client::{
     Change, ForgeAuth, ForgeCredentialStatus, ForgeCredentialUpdate, ForgeRow, ProjectOverrides,
@@ -283,6 +283,7 @@ impl MemoryDaemon {
                             .credentials
                             .iter()
                             .any(|(r, _)| r.is_none_or(|id| scope == SettingsScope::Repository(id))),
+                    credential_reference: None,
                     enabled: Resolved {
                         value: enabled.as_bool().unwrap_or(true),
                         source,
@@ -736,7 +737,7 @@ impl MemoryDaemon {
             repository_id,
             is_set: true,
             username: Some(username),
-            hint: Some(mask_secret(&secret)),
+            hint: Some(credential_hint(&secret)),
         })
     }
 

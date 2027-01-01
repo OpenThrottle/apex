@@ -33,7 +33,7 @@ use serde_json::Value;
 use crate::opencode::{BINARY, OpencodeDecoder, OpencodeDriver};
 use crate::{
     AgentDriver, AllowedCommandForm, Binary, CommandSpec, Decoder, DriverTraits, RunRequest,
-    SecretValue,
+    SecretStore, SecretValue,
 };
 
 /// The driver's id, and the id of the provider it injects into OpenCode.
@@ -55,9 +55,18 @@ pub struct LocalEndpoint {
 /// What [`LocalDriver::unavailable`] says before any endpoint is set.
 pub const NOT_CONFIGURED: &str = "no endpoint is configured: choose one in Settings, Local models";
 
+/// Where the endpoint's key is saved.
+#[derive(Clone, Debug)]
+pub struct KeySource {
+    pub store: Arc<dyn SecretStore>,
+    pub secret_ref: String,
+}
+
 #[derive(Debug, Default)]
 struct Shared {
     endpoint: Option<LocalEndpoint>,
+    /// Read before each run; without one the endpoint's key is used as it was set.
+    key: Option<KeySource>,
     models: Vec<ModelOption>,
     unavailable: Option<String>,
 }
@@ -84,6 +93,39 @@ impl LocalModels {
     /// new endpoint yet.
     pub fn set_endpoint(&self, endpoint: Option<LocalEndpoint>) {
         self.shared().endpoint = endpoint;
+    }
+
+    /// Use the endpoint at `base_url` with the key kept in `key`. A key already read for the same
+    /// URL is kept until the next [`Self::read_key`].
+    pub fn set_source(&self, base_url: Option<String>, key: KeySource) {
+        let mut shared = self.shared();
+        let held = shared.endpoint.take();
+        shared.endpoint = base_url.map(|base_url| LocalEndpoint {
+            api_key: held
+                .filter(|held| held.base_url == base_url)
+                .and_then(|held| held.api_key),
+            base_url,
+        });
+        shared.key = Some(key);
+    }
+
+    /// Read the endpoint's key from where it is saved and use it from now on. Waits for 1Password
+    /// when it is a reference.
+    ///
+    /// # Errors
+    /// Why the key could not be read, for people.
+    pub async fn read_key(&self) -> Result<Option<SecretValue>, String> {
+        let source = self.shared().key.clone();
+        let Some(source) = source else {
+            return Ok(self.endpoint().and_then(|endpoint| endpoint.api_key));
+        };
+        let read = crate::secrets::get(&source.store, source.secret_ref)
+            .await
+            .map_err(|err| format!("the endpoint's API key could not be read: {err}"));
+        if let Some(endpoint) = &mut self.shared().endpoint {
+            endpoint.api_key = read.clone().unwrap_or_default();
+        }
+        read
     }
 
     /// Replace the models with what the endpoint just served, and say why a run cannot start
@@ -240,6 +282,10 @@ impl AgentDriver for LocalDriver {
 
     fn traits(&self) -> DriverTraits {
         OpencodeDriver::cli_traits()
+    }
+
+    fn before_run(&self) -> crate::mcp::BoxFuture<'_, Result<(), String>> {
+        Box::pin(async { self.models.read_key().await.map(drop) })
     }
 
     fn command(&self, request: &RunRequest) -> Result<CommandSpec, String> {

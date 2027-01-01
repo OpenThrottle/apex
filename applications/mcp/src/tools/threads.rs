@@ -242,6 +242,7 @@ fn waited(result: Result<ChatWait, WaitError>) -> Result<(String, Value), ToolEr
             let what = match input.kind {
                 InputKind::Approval => "a tool approval",
                 InputKind::Question => "an answer to a question",
+                InputKind::Secret => "a secret it asked for",
             };
             let request = to_json(&input.event)?;
             let text = format!(

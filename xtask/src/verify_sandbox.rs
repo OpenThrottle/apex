@@ -385,6 +385,9 @@ pub(crate) fn start(binaries: &Binaries, fresh: bool, extra: &[&str]) -> anyhow:
     }
 }
 
+/// The sandbox folder with a fake `op`. Once it is there, each start of the daemon finds it first.
+pub(crate) const FAKE_OP: &str = "op-bin";
+
 /// Start the sandbox's daemon and wait until its socket answers.
 fn launch(
     otd: &Path,
@@ -400,7 +403,15 @@ fn launch(
     let import_home = import_home.to_string_lossy();
     let devices_log = dir.join("devices.log");
     let devices_log = devices_log.to_string_lossy();
+    let triage_source = format!("file://{}", dir.join("fixture/repo").display());
     let path = format!("{}:/usr/bin:/bin", dir.join("agent-bin").display());
+    // A scenario's fake `op` comes before any real one, which would ask for the user's own vault.
+    let fake_op = dir.join(FAKE_OP);
+    let op_path = format!(
+        "{}:{}",
+        fake_op.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
     let pull_requests = dir.join(PULL_REQUESTS_SCRIPT);
     let pull_requests = pull_requests.to_string_lossy();
     let mut env: Vec<(&str, &str)> = vec![("OT_FAKE_PULL_REQUESTS", &pull_requests)];
@@ -410,6 +421,9 @@ fn launch(
     }
     let no_agent = dir.join("no-agent");
     let no_agent = no_agent.to_string_lossy();
+    if fake_op.is_dir() {
+        env.push(("PATH", &op_path));
+    }
     if stub_agents {
         env.push(("PATH", &path));
         env.push(("HOME", &import_home));
@@ -463,6 +477,9 @@ fn launch(
             // Slow enough for a screenshot to catch the import running.
             "--session-import-pause-ms",
             "700",
+            // A triage's source comes from the fixture repository, never the network.
+            "--triage-source",
+            &triage_source,
         ],
         &env,
         true,
