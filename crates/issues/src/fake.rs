@@ -3,7 +3,7 @@
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -22,12 +22,13 @@ use ot_store::domain::{
 use serde::Deserialize;
 use tokio_util::sync::CancellationToken;
 
-use crate::forge::{check_write, listed, pull_request_capabilities};
+use crate::forge::{Changes, check_write, listed, pull_request_capabilities};
 use crate::{
-    BoxFuture, IssueError, IssueTracker, PullRequestAskPart, PullRequestDetailSource,
-    PullRequestPage, PullRequestPageAsk, PullRequestPageFailure, PullRequestPageRow,
-    PullRequestSource, PullRequestWriter, checked_assignees, checked_comment_edit,
-    checked_issue_update, checked_labels, checked_new_issue, comment_body, unsupported,
+    BoxFuture, ChangedIssues, IssueError, IssueTracker, PullRequestAskPart,
+    PullRequestDetailSource, PullRequestPage, PullRequestPageAsk, PullRequestPageFailure,
+    PullRequestPageRow, PullRequestSource, PullRequestWriter, checked_assignees,
+    checked_comment_edit, checked_issue_update, checked_labels, checked_new_issue, comment_body,
+    rfc3339, timestamp_ms, unsupported,
 };
 
 /// The workflow a fake Linear or Jira tracker moves issues through. A transition's id is the
@@ -41,6 +42,12 @@ const WORKFLOW: [(&str, IssueStateCategory); 4] = [
 
 /// The team key a fake Linear or Jira tracker files issues under (`FAKE-1`).
 pub const FAKE_TEAM: &str = "FAKE";
+
+/// Who the fake is signed in as: the author of every issue and comment written through it.
+const FAKE_USER: &str = "fake-user";
+
+/// Where the fake's clock starts: 2026-01-01T00:00:00Z, in Unix milliseconds.
+const CLOCK_START: i64 = 1_767_225_600_000;
 
 /// A write the fake was asked for.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -167,11 +174,14 @@ pub struct FakeTracker {
     types: Vec<IssueType>,
     priorities: Vec<IssuePriority>,
     next_comment: AtomicU64,
-    /// A logical clock: every change ticks it, and a tick reads as a timestamp, so the fake
-    /// sorts by "created" and "updated" without a real clock.
-    clock: AtomicU64,
+    /// A logical clock, in Unix milliseconds: every change ticks it a second, so the fake sorts by
+    /// "created" and "updated" without a real clock. [`FakeTracker::set_clock`] moves it.
+    clock: AtomicI64,
+    /// Whether relabelling counts as a change in [`IssueTracker::changed_since`].
+    sees_label_changes: bool,
     issues: Mutex<BTreeMap<u64, Issue>>,
     calls: Mutex<Vec<FakeTrackerCall>>,
+    change_asks: Mutex<Vec<i64>>,
     pull_requests: Mutex<Vec<RepositoryPullRequest>>,
     /// The pull requests of a repository that has its own, by its lower-case path.
     repository_pull_requests: Mutex<BTreeMap<String, Vec<RepositoryPullRequest>>>,
@@ -275,9 +285,11 @@ impl FakeTracker {
             types: seed_types(),
             priorities: seed_priorities(),
             next_comment: AtomicU64::new(1),
-            clock: AtomicU64::new(0),
+            clock: AtomicI64::new(CLOCK_START),
+            sees_label_changes: true,
             issues: Mutex::default(),
             calls: Mutex::default(),
+            change_asks: Mutex::default(),
             pull_requests: Mutex::new(seed_pull_requests()),
             repository_pull_requests: Mutex::default(),
             pull_request_outage: Mutex::default(),
@@ -352,7 +364,28 @@ impl FakeTracker {
 
     /// File `issue` directly, without recording a call; returns its key.
     pub fn seed(&self, issue: NewIssue) -> String {
-        self.insert(&issue).key
+        self.insert(&issue, None).key
+    }
+
+    /// File `issue` as `author`, opened at `opened_at` (Unix milliseconds), without recording a call;
+    /// returns its key. The clock moves on to that time when it is behind it, so what happens to
+    /// the issue next happens after it was opened.
+    pub fn seed_by(&self, issue: &NewIssue, author: IssueUser, opened_at: i64) -> String {
+        self.insert(issue, Some((author, opened_at))).key
+    }
+
+    /// Set the fake's clock: the next change (a new issue, a label, a close or a reopen) is made at
+    /// `at` (Unix milliseconds), and each one after it a second later.
+    pub fn set_clock(&self, at: i64) {
+        self.clock.store(at, Ordering::Relaxed);
+    }
+
+    /// The same fake as a tracker that does not count a new label as a change: relabelling leaves
+    /// an issue's updated date, and [`ChangedIssues::sees_label_changes`] is false.
+    #[must_use]
+    pub fn without_label_changes(mut self) -> Self {
+        self.sees_label_changes = false;
+        self
     }
 
     /// Change issue `key` directly, without recording a call or touching its history: how a test
@@ -366,13 +399,7 @@ impl FakeTracker {
 
     /// The next timestamp of the fake's logical clock (RFC 3339, increasing).
     fn stamp(&self) -> String {
-        let tick = self.clock.fetch_add(1, Ordering::Relaxed);
-        format!(
-            "2026-01-01T{:02}:{:02}:{:02}Z",
-            tick / 3600 % 24,
-            tick / 60 % 60,
-            tick % 60
-        )
+        rfc3339(self.clock.fetch_add(1000, Ordering::Relaxed)).unwrap_or_default()
     }
 
     /// Record `change` on `issue` and mark it updated now.
@@ -380,12 +407,18 @@ impl FakeTracker {
         let at = self.stamp();
         if let Some(change) = change {
             issue.activity.push(IssueActivity {
-                actor: Some("fake-user".to_owned()),
+                actor: Some(FAKE_USER.to_owned()),
                 at: Some(at.clone()),
                 change,
             });
         }
         issue.summary.updated_at = Some(at);
+    }
+
+    /// The `since` of every ask for what changed, issues and pull requests, in order.
+    #[must_use]
+    pub fn change_asks(&self) -> Vec<i64> {
+        lock(&self.change_asks).clone()
     }
 
     /// Every write made so far, in order.
@@ -443,10 +476,18 @@ impl FakeTracker {
             .collect()
     }
 
-    fn insert(&self, issue: &NewIssue) -> IssueSummary {
+    /// File `issue` as `by` at a time, or as the signed-in account now.
+    fn insert(&self, issue: &NewIssue, by: Option<(IssueUser, i64)>) -> IssueSummary {
         let mut issues = lock(&self.issues);
         let number = issues.keys().next_back().map_or(1, |last| last + 1);
         let key = self.key_for(number);
+        let (author, opened_at) = match by {
+            Some((author, at)) => {
+                self.clock.fetch_max(at, Ordering::Relaxed);
+                (author, rfc3339(at).unwrap_or_default())
+            }
+            None => (IssueUser::named(FAKE_USER), self.stamp()),
+        };
         let summary = IssueSummary {
             tracker: self.kind,
             url: self.url_for(&key),
@@ -465,23 +506,26 @@ impl FakeTracker {
                 .cloned()
                 .map(IssueLabel::named)
                 .collect(),
-            updated_at: None,
+            updated_at: Some(opened_at.clone()),
+            created_at: Some(opened_at.clone()),
+            opened_by: Some(author.clone()),
             priority: None,
             project: None,
             cycle: None,
             estimate: None,
             parent: None,
         };
-        let mut created = Issue {
+        let created = Issue {
             body: issue.body.clone(),
-            author: Some("fake-user".to_owned()),
-            reporter: Some("fake-user".to_owned()),
+            author: Some(author.login.clone()),
+            reporter: Some(author.login.clone()),
+            activity: vec![IssueActivity {
+                actor: Some(author.login),
+                at: Some(opened_at),
+                change: IssueChange::Opened,
+            }],
             ..Issue::new(summary)
         };
-        created.created_at = Some(self.stamp());
-        self.touch(&mut created, Some(IssueChange::Opened));
-        // The opening shares the creation's time.
-        created.activity[0].at.clone_from(&created.created_at);
         let summary = created.summary.clone();
         issues.insert(number, created);
         summary
@@ -492,10 +536,13 @@ impl FakeTracker {
             return Err(IssueError::Cancelled);
         }
         if self.unreachable {
-            return Err(IssueError::Unavailable(format!(
-                "{} is not available",
-                self.kind.display_name()
-            )));
+            return Err(IssueError::Unavailable(match self.kind {
+                // What the real one says.
+                IssueTrackerKind::GitHub => {
+                    "GitHub is not signed in: run `gh auth login`".to_owned()
+                }
+                other => format!("{} is not available", other.display_name()),
+            }));
         }
         Ok(())
     }
@@ -702,7 +749,7 @@ impl IssueTracker for FakeTracker {
             match filter.sort {
                 IssueSort::Updated => found.sort_by_key(|(n, i)| Reverse((updated(i), *n))),
                 IssueSort::Created => {
-                    found.sort_by_key(|(n, i)| Reverse((i.created_at.clone(), *n)));
+                    found.sort_by_key(|(n, i)| Reverse((i.summary.created_at.clone(), *n)));
                 }
                 IssueSort::Priority => found.sort_by_key(|(n, i)| {
                     let rank = i
@@ -718,6 +765,40 @@ impl IssueTracker for FakeTracker {
                 .take(filter.capped_limit())
                 .map(|(_, issue)| issue.summary.clone())
                 .collect())
+        })
+    }
+
+    fn changed_since<'a>(
+        &'a self,
+        since: i64,
+        cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<ChangedIssues, IssueError>> {
+        Box::pin(async move {
+            lock(&self.change_asks).push(since);
+            self.check(cancel)?;
+            let found = lock(&self.issues)
+                .values()
+                .map(|issue| &issue.summary)
+                .filter(|issue| {
+                    let changed = issue.updated_at.as_deref().and_then(timestamp_ms);
+                    changed.is_some_and(|at| at >= since)
+                })
+                .cloned()
+                .collect();
+            Ok(ChangedIssues {
+                sees_label_changes: self.sees_label_changes,
+                ..ChangedIssues::new(found)
+            })
+        })
+    }
+
+    fn signed_in_user<'a>(
+        &'a self,
+        cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<IssueUser, IssueError>> {
+        Box::pin(async move {
+            self.check(cancel)?;
+            Ok(IssueUser::named(FAKE_USER))
         })
     }
 
@@ -745,7 +826,7 @@ impl IssueTracker for FakeTracker {
             let comment = IssueComment {
                 url: Some(format!("{}#comment-{id}", self.url_for(key.trim()))),
                 id,
-                author: Some("fake-user".to_owned()),
+                author: Some(FAKE_USER.to_owned()),
                 body: body.to_owned(),
                 ..IssueComment::default()
             };
@@ -818,7 +899,7 @@ impl IssueTracker for FakeTracker {
         Box::pin(async move {
             self.check(cancel)?;
             let issue = checked_new_issue(issue)?;
-            let summary = self.insert(&issue);
+            let summary = self.insert(&issue, None);
             self.record(FakeTrackerCall::Create(issue));
             Ok(summary)
         })
@@ -1181,6 +1262,7 @@ impl IssueTracker for FakeTracker {
                 .collect();
             let issue = self.change(key, |issue| {
                 let before = std::mem::replace(&mut issue.summary.labels, set.clone());
+                let updated_at = issue.summary.updated_at.clone();
                 for gone in before.iter().filter(|l| !set.contains(l)) {
                     let change = IssueChange::LabelRemoved {
                         label: gone.name.clone(),
@@ -1192,6 +1274,9 @@ impl IssueTracker for FakeTracker {
                         label: added.name.clone(),
                     };
                     self.touch(issue, Some(change));
+                }
+                if !self.sees_label_changes {
+                    issue.summary.updated_at = updated_at;
                 }
                 Ok(())
             })?;
@@ -1351,7 +1436,8 @@ fn seed_pull_requests() -> Vec<RepositoryPullRequest> {
         base: Some("main".to_owned()),
         url: "https://github.com/acme/fixture/pull/11".to_owned(),
         created_at: Some("2026-12-11T09:00:00Z".to_owned()),
-        from_fork: true,
+        from_fork: Some(true),
+        opened_by: Some(IssueUser::named("bob")),
         ..RepositoryPullRequest::default()
     };
     [
@@ -1371,6 +1457,7 @@ fn seed_pull_requests() -> Vec<RepositoryPullRequest> {
         title: title.to_owned(),
         state,
         author: Some("alice".to_owned()),
+        opened_by: Some(IssueUser::named("alice")),
         branch: branch.to_owned(),
         // The dark mode toggle is stacked on the crash fix: a two-layer stack to merge and rebase.
         base: Some(
@@ -1383,7 +1470,7 @@ fn seed_pull_requests() -> Vec<RepositoryPullRequest> {
         ),
         url: format!("https://github.com/acme/fixture/pull/{number}"),
         created_at: Some(format!("2026-12-{number:02}T09:00:00Z")),
-        from_fork: false,
+        from_fork: Some(false),
         draft: Some(false),
         labels: if number == 15 {
             vec!["bug".to_owned()]
@@ -1471,6 +1558,44 @@ impl PullRequestSource for FakeTracker {
             };
             self.fake_page(ask, from, &script)
         })
+    }
+
+    /// A pull request with no updated date changed last when it was opened.
+    fn changed_pull_requests<'a>(
+        &'a self,
+        since: i64,
+        cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<Vec<RepositoryPullRequest>, IssueError>> {
+        Box::pin(async move {
+            lock(&self.change_asks).push(since);
+            self.check(cancel)?;
+            if let Some(why) = lock(&self.pull_request_outage).clone() {
+                return Err(IssueError::Failed(why));
+            }
+            let mut pulls = lock(&self.pull_requests).clone();
+            for pull in &mut pulls {
+                if pull.updated_at.is_none() {
+                    pull.updated_at.clone_from(&pull.created_at);
+                }
+            }
+            let mut changes = Changes::new(since);
+            changes.add(pulls)?;
+            Ok(changes.finish())
+        })
+    }
+
+    fn signed_in_author<'a>(
+        &'a self,
+        cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<IssueUser, IssueError>> {
+        self.signed_in_user(cancel)
+    }
+
+    fn pull_request_labels<'a>(
+        &'a self,
+        cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<Option<Vec<IssueLabel>>, IssueError>> {
+        Box::pin(crate::labels_offered(self, cancel))
     }
 }
 
@@ -1561,6 +1686,45 @@ impl FakeTracker {
     /// Replace the pull requests every repository holds.
     pub fn set_pull_requests(&self, pull_requests: Vec<RepositoryPullRequest>) {
         *lock(&self.pull_requests) = pull_requests;
+    }
+
+    /// Add `pull` as opened by `author` at `opened_at` (Unix milliseconds). The clock moves on to
+    /// that time when it is behind it, as in [`Self::seed_by`].
+    pub fn open_pull_request_by(
+        &self,
+        pull: RepositoryPullRequest,
+        author: IssueUser,
+        opened_at: i64,
+    ) {
+        self.clock.fetch_max(opened_at, Ordering::Relaxed);
+        let at = rfc3339(opened_at).ok();
+        lock(&self.pull_requests).push(RepositoryPullRequest {
+            author: Some(author.login.clone()),
+            opened_by: Some(author),
+            created_at: at.clone(),
+            updated_at: at,
+            ..pull
+        });
+    }
+
+    /// Change pull request `number` on the fake's clock ([`Self::set_clock`]), as when a draft is
+    /// marked ready, a label is added or it is closed.
+    ///
+    /// # Errors
+    /// No such pull request.
+    pub fn change_pull_request(
+        &self,
+        number: u64,
+        change: impl FnOnce(&mut RepositoryPullRequest),
+    ) -> Result<(), IssueError> {
+        let mut pulls = lock(&self.pull_requests);
+        let pull = pulls
+            .iter_mut()
+            .find(|pull| pull.number == number)
+            .ok_or_else(|| IssueError::NotFound(format!("pull request #{number}")))?;
+        change(pull);
+        pull.updated_at = Some(self.stamp());
+        Ok(())
     }
 
     /// Give `repository` (`owner/name`) pull requests of its own in every page that names it.
@@ -1684,6 +1848,7 @@ impl FakeTracker {
                     number + extra.map_or(0, |e| e.pushes) * 0x1_0000
                 )),
             }),
+            from_fork: listed.from_fork,
             author: listed.author.clone(),
             description: Some(format!(
                 "Fixes the problem behind #{number}.\n\n## What changed\n\n- The launch path no longer panics\n- A test keeps it that way\n\nSee [the notes](https://example.com/notes)."
@@ -1701,7 +1866,7 @@ impl FakeTracker {
             allowed_merge_methods: Some(vec![MergeMethod::Merge, MergeMethod::Squash]),
             auto_merge: Some(extra.is_some_and(|e| e.auto_merge)),
             // A fork's pull request has its first workflow runs held until a maintainer approves.
-            awaiting_runs: Some(if listed.from_fork && !extra.is_some_and(|e| e.runs_approved) {
+            awaiting_runs: Some(if listed.from_fork == Some(true) && !extra.is_some_and(|e| e.runs_approved) {
                 2
             } else {
                 0
@@ -1950,6 +2115,7 @@ impl PullRequestWriter for FakeTracker {
                 title: title.to_owned(),
                 state: RepositoryPullRequestState::Open,
                 author: Some("me".to_owned()),
+                opened_by: Some(IssueUser::named(FAKE_USER)),
                 branch: format!("revert-{number}"),
                 base: Some("main".to_owned()),
                 url: url.clone(),
@@ -2101,6 +2267,43 @@ mod tests {
         cancel.cancel();
         let waiting = fake.pull_request_page(&ask, &cancel).await;
         assert!(matches!(waiting, Err(IssueError::Cancelled)));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_draft_marked_ready_comes_again_and_a_closed_one_does_not() -> Result<(), IssueError>
+    {
+        const OPENED: i64 = 1_798_700_000_000;
+        let cancel = CancellationToken::new();
+        let fake = FakeTracker::new(IssueTrackerKind::GitHub);
+        let pull = |number, draft| RepositoryPullRequest {
+            number,
+            draft: Some(draft),
+            ..RepositoryPullRequest::default()
+        };
+        let me = fake.signed_in_author(&cancel).await?;
+        fake.open_pull_request_by(pull(21, false), IssueUser::named("mallory"), OPENED + 5_000);
+        fake.open_pull_request_by(pull(20, true), me.clone(), OPENED);
+        // Oldest opened first, and none of those the fake starts with.
+        let found = fake.changed_pull_requests(OPENED, &cancel).await?;
+        let rows: Vec<_> = found.iter().map(|p| (p.number, p.draft)).collect();
+        assert_eq!(rows, [(20, Some(true)), (21, Some(false))]);
+        assert_eq!(found[0].opened_by, Some(me));
+        assert_eq!(found[0].from_fork, None);
+
+        let since = OPENED + 60_000;
+        assert!(fake.changed_pull_requests(since, &cancel).await?.is_empty());
+        fake.set_clock(since);
+        fake.change_pull_request(20, |pull| pull.draft = Some(false))?;
+        let found = fake.changed_pull_requests(since, &cancel).await?;
+        let rows: Vec<_> = found.iter().map(|p| (p.number, p.draft)).collect();
+        assert_eq!(rows, [(20, Some(false))]);
+        fake.change_pull_request(20, |pull| pull.state = RepositoryPullRequestState::Closed)?;
+        assert!(fake.changed_pull_requests(since, &cancel).await?.is_empty());
+
+        fake.fail_pull_request_pages(Some("HTTP 502"));
+        let failed = fake.changed_pull_requests(since, &cancel).await;
+        assert!(matches!(failed, Err(IssueError::Failed(why)) if why == "HTTP 502"));
         Ok(())
     }
 
@@ -2638,7 +2841,7 @@ mod tests {
             ]
         );
         assert!(issue.activity.iter().all(|a| a.at.is_some()));
-        assert_eq!(issue.activity[0].at, issue.created_at);
+        assert_eq!(issue.activity[0].at, issue.summary.created_at);
 
         // The other new fields are there to be filled.
         fake.edit(&key, |issue| {
@@ -2672,6 +2875,65 @@ mod tests {
         let none = FakeTracker::new(IssueTrackerKind::Linear)
             .with_capabilities(IssueCapabilities::default());
         assert!(none.counts(&cancel).await.is_err());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_seeded_issue_is_relabelled_closed_and_reopened_on_the_clock()
+    -> Result<(), IssueError> {
+        const OPENED: i64 = 1_798_700_000_000;
+        let cancel = CancellationToken::new();
+        let fake = FakeTracker::new(IssueTrackerKind::GitHub);
+        let issue = NewIssue {
+            title: "Crash".to_owned(),
+            ..NewIssue::default()
+        };
+        let later = fake.seed_by(&issue, IssueUser::named("mallory"), OPENED + 5_000);
+        let key = fake.seed_by(&issue, IssueUser::named("mallory"), OPENED);
+        let found = fake.changed_since(OPENED, &cancel).await?;
+        let keys: Vec<&str> = found.issues.iter().map(|i| i.key.as_str()).collect();
+        assert_eq!(keys, [key.as_str(), later.as_str()], "oldest opened first");
+        assert_eq!(found.issues[0].opened_by, Some(IssueUser::named("mallory")));
+        let opened = found.issues[0].created_at.as_deref();
+        assert_eq!(opened.and_then(timestamp_ms), Some(OPENED));
+        assert!(fake.calls().is_empty());
+
+        let since = OPENED + 60_000;
+        let changed = async || -> Result<usize, IssueError> {
+            Ok(fake.changed_since(since, &cancel).await?.issues.len())
+        };
+        assert_eq!(changed().await?, 0);
+        fake.set_clock(since);
+        fake.set_labels(&key, &["bug".to_owned()], &cancel).await?;
+        assert_eq!(changed().await?, 1);
+        fake.transition(&key, "close", &cancel).await?;
+        assert_eq!(changed().await?, 0, "a closed issue is not listed");
+        let open = fake.transition(&key, "reopen", &cancel).await?;
+        assert_eq!(changed().await?, 1);
+        assert_eq!(
+            open.created_at.as_deref().and_then(timestamp_ms),
+            Some(OPENED)
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_tracker_that_misses_labels_says_so() -> Result<(), IssueError> {
+        let cancel = CancellationToken::new();
+        let fake = FakeTracker::new(IssueTrackerKind::Linear).without_label_changes();
+        let issue = NewIssue {
+            title: "Crash".to_owned(),
+            ..NewIssue::default()
+        };
+        let mine = fake.create(&issue, &cancel).await?;
+        assert_eq!(mine.opened_by, Some(fake.signed_in_user(&cancel).await?));
+        let since = CLOCK_START + 60_000;
+        fake.set_clock(since);
+        let labels = ["bug".to_owned()];
+        let labelled = fake.set_labels(&mine.key, &labels, &cancel).await?;
+        assert_eq!(labelled.summary.labels[0].name, "bug");
+        let found = fake.changed_since(since, &cancel).await?;
+        assert!(found.issues.is_empty() && !found.sees_label_changes);
         Ok(())
     }
 }

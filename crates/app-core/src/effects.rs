@@ -41,6 +41,8 @@ use crate::attach_visual;
 use crate::attachments::{self, AttachmentImage, AttachmentImages};
 use crate::automation_detail::{self, CommandRunUpdate, CommandRunWrite};
 use crate::automation_editor::{self, AutomationSave};
+use crate::automation_item_picker::{AutomationItemKind, AutomationItemsFound};
+use crate::automation_runs;
 use crate::automation_worktrees;
 use crate::automations::{self, AutomationWrite, AutomationWritten};
 use crate::avatars::{self, AvatarCache, AvatarImage};
@@ -5359,6 +5361,75 @@ pub(crate) async fn perform<C: AppClient>(
             out.send(Event::AutomationDetail(event));
         })
         .await,
+        Effect::LoadRunsWhere {
+            reader,
+            query,
+            after,
+            limit,
+            generation,
+        } => Box::pin(async {
+            let more = after.is_some();
+            let outcome = client
+                .automation_runs_where(query.subject.clone(), query.tag.clone(), after, limit)
+                .await;
+            if let Err(failure) = &outcome {
+                out.failed(failure);
+            }
+            out.send(Event::AutomationRuns(automation_runs::Event::Loaded {
+                reader,
+                query,
+                generation,
+                more,
+                outcome,
+            }));
+        })
+        .await,
+        Effect::LoadAutomationRunTags => Box::pin(async {
+            // The menu keeps what it had.
+            match client.automation_run_tags().await {
+                Ok(tags) => out.send(Event::AutomationRuns(automation_runs::Event::TagsLoaded {
+                    tags,
+                })),
+                Err(failure) => out.failed(&failure),
+            }
+        })
+        .await,
+        Effect::LoadAutomationItems {
+            automation_id,
+            query,
+            delay,
+        } => Box::pin(async {
+            tokio::time::sleep(delay).await;
+            // A service that cannot be asked says so in the picker, not as a failed connection.
+            let outcome = match query.kind {
+                AutomationItemKind::Issue => client
+                    .issues_list(query.repository_id, query.issue_filter())
+                    .await
+                    .map(AutomationItemsFound::Issues),
+                AutomationItemKind::PullRequest => client
+                    .pull_requests(query.repository_id, query.text.clone())
+                    .await
+                    .map(AutomationItemsFound::PullRequests),
+            };
+            out.send(Event::AutomationItemsFound {
+                automation_id,
+                query,
+                outcome,
+            });
+        })
+        .await,
+        Effect::TickAutomation {
+            automation_id,
+            token,
+            delay,
+        } => Box::pin(async {
+            tokio::time::sleep(delay).await;
+            out.send(Event::AutomationDetail(automation_detail::Event::Ticked {
+                automation_id,
+                token,
+            }));
+        })
+        .await,
         Effect::LoadCommandRun { run_id } => Box::pin(async {
             let outcome = client.command_run(run_id).await.map(Box::new);
             if let Err(failure) = &outcome {
@@ -5460,8 +5531,8 @@ pub(crate) async fn perform<C: AppClient>(
                     .automation_delete(automation_id)
                     .await
                     .map(|_| AutomationWritten::Deleted),
-                AutomationWrite::RunNow => client
-                    .automation_run_now(automation_id)
+                AutomationWrite::RunNow { item } => client
+                    .automation_run_now(automation_id, item)
                     .await
                     .map(|_| AutomationWritten::RunStarted),
             };
@@ -5560,6 +5631,27 @@ pub(crate) async fn perform<C: AppClient>(
                 },
             };
             out.send(Event::AutomationEditor(automation_editor::Event::Webhook(Box::new(event))));
+        })
+        .await,
+        Effect::LoadItemSource {
+            repository_id,
+            trigger,
+            generation,
+        } => Box::pin(async {
+            let result = client.automation_item_source(repository_id, trigger).await;
+            if let Err(failure) = &result {
+                out.failed(failure);
+            }
+            out.send(Event::AutomationEditor(
+                automation_editor::Event::ItemSourceLoaded {
+                    generation,
+                    result: result.map_err(|failure| {
+                        failure
+                            .display()
+                            .unwrap_or_else(|| "The repository's service could not be read".to_owned())
+                    }),
+                },
+            ));
         })
         .await,
         Effect::RotateWebhook {

@@ -38,6 +38,7 @@ use crate::session_commands::driver_label;
 use crate::toasts::{RetryTarget, Toast};
 
 mod command;
+mod items;
 mod webhook;
 
 use command::CommandDraft;
@@ -46,7 +47,12 @@ pub use command::{
     AutomationCommandView, AutomationInterruptedChoiceView, AutomationOverlapChoiceView,
     AutomationOverlapKind, AutomationTimeoutUnit, AutomationTimeoutUnitChoiceView,
 };
-pub(crate) use command::{EDITED_ON_THE_COMPUTER, if_interrupted_label, overlap_label};
+pub(crate) use command::{computer_only, if_interrupted_label, overlap_label};
+use items::ItemsDraft;
+pub use items::{
+    AutomationAuthorsChoiceView, AutomationAuthorsKind, AutomationCheckOutView,
+    AutomationItemsInput, AutomationItemsView, AutomationNameList, AutomationNamesView,
+};
 use webhook::WebhookDraft;
 pub use webhook::{
     WebhookConditionView, WebhookEditorView, WebhookEvent, WebhookInput, WebhookRevealView,
@@ -179,6 +185,20 @@ pub enum AutomationTriggerKind {
     /// A delivery to the automation's relay URL (plan 01a2a1b8). An automation keeps this kind or the
     /// clock kinds for its whole life.
     Webhook,
+    /// An issue is opened in the repository (plan a499dbeb).
+    IssueOpened,
+    /// A pull request is opened in the repository.
+    PullRequestOpened,
+}
+
+impl AutomationTriggerKind {
+    /// Whether something outside this computer starts it, not a clock.
+    pub(crate) const fn is_outside(self) -> bool {
+        matches!(
+            self,
+            Self::Webhook | Self::IssueOpened | Self::PullRequestOpened
+        )
+    }
 }
 
 /// The automation write of a save.
@@ -277,6 +297,14 @@ pub enum Event {
     Webhook(Box<WebhookEvent>),
     /// The action, the command's fields and "When already running".
     Command(AutomationCommandInput),
+    /// Whose items start it, the labels, the checkout and the tags.
+    Items(AutomationItemsInput),
+    /// `automation.itemSource` answered, or why it could not; `generation` is echoed so a stale
+    /// answer is ignored.
+    ItemSourceLoaded {
+        generation: u64,
+        result: Result<ot_client::ItemSourceInfo, String>,
+    },
     SaveFailed {
         failure: ClientFailure,
     },
@@ -417,6 +445,8 @@ pub struct AutomationEditorView {
     /// Why nothing here can be changed: a command automation on a paired device.
     pub read_only_reason: Option<String>,
     pub prompt: String,
+    /// Goes up when the model itself replaces the prompt, so that its box shows the new one.
+    pub prompt_revision: u32,
     pub prompt_error: Option<String>,
 
     pub destination_choices: Vec<AutomationDestinationChoiceView>,
@@ -460,6 +490,8 @@ pub struct AutomationEditorView {
     pub kind: AutomationTriggerKind,
     /// The webhook fields, while the kind is "On webhook".
     pub webhook: Option<WebhookEditorView>,
+    /// The fields about new issues or pull requests, while those start it.
+    pub items: Option<AutomationItemsView>,
     /// At a time: `HH:MM`, 24-hour.
     pub time: String,
     pub weekdays: Vec<WeekdayChipView>,
@@ -482,6 +514,7 @@ pub struct AutomationEditorView {
     pub preview_description: Option<String>,
     pub preview_loading: bool,
 
+    /// Empty when new issues or pull requests start it: none is missed, only found later.
     pub misfire_choices: Vec<MisfireChoiceView>,
     /// "When already running".
     pub overlap_choices: Vec<AutomationOverlapChoiceView>,
@@ -495,6 +528,8 @@ pub struct AutomationEditorView {
     pub notify_on_success: bool,
     /// What the switch does, in a line.
     pub notify_on_success_description: String,
+    /// The tags every run gets.
+    pub tags: AutomationNamesView,
     /// "Worktrees kept": how many of the automation's per-run worktrees survive cleanup, as typed.
     pub keep_worktrees: String,
     pub keep_worktrees_error: Option<String>,
@@ -549,6 +584,9 @@ pub struct AutomationEditorScreen {
     original: Option<AutomationListItem>,
     name: String,
     prompt: String,
+    /// The prompt it starts with while a clock or a webhook starts it: an example's, or none.
+    clock_prompt: String,
+    prompt_revision: u32,
     driver: String,
     model: Option<String>,
     effort: Option<String>,
@@ -557,6 +595,7 @@ pub struct AutomationEditorScreen {
     when_busy: WhenBusy,
     compact_between_runs: bool,
     webhook: WebhookDraft,
+    items: ItemsDraft,
     command: CommandDraft,
     /// "When already running", once picked or loaded; until then the trigger's default.
     overlap: Option<AutomationOverlapKind>,
@@ -684,6 +723,7 @@ const SUPERVISED_WARNING: &str = "Nobody is watching an automation run, so every
      a supervised run will mostly read.";
 const FULL_ACCESS_REASON: &str =
     "Full access is only for a new worktree: nobody is watching, so it never runs on a checkout";
+const ITEM_AUTO_REASON: &str = "Auto is only for a new worktree when new issues or pull requests start it: their text comes from outside this computer";
 const NO_WORKTREE_REASON: &str = "An automation that continues one chat needs an existing checkout: a new worktree each run \
      would lose the session";
 
@@ -698,6 +738,8 @@ impl AutomationEditorScreen {
             original: None,
             name: String::new(),
             prompt: String::new(),
+            clock_prompt: String::new(),
+            prompt_revision: 0,
             driver: DEFAULT_DRIVER.to_owned(),
             model: None,
             effort: None,
@@ -706,6 +748,7 @@ impl AutomationEditorScreen {
             when_busy: WhenBusy::Queue,
             compact_between_runs: true,
             webhook: WebhookDraft::default(),
+            items: ItemsDraft::default(),
             command: CommandDraft::default(),
             overlap: None,
             overlap_limit: prompt.limit,
@@ -758,6 +801,7 @@ impl AutomationEditorScreen {
         let mut screen = Self::create(clock, timezone);
         example.name().clone_into(&mut screen.name);
         example.prompt().clone_into(&mut screen.prompt);
+        example.prompt().clone_into(&mut screen.clock_prompt);
         screen.set_spec(&example.spec());
         screen
     }
@@ -822,6 +866,7 @@ impl AutomationEditorScreen {
             }
         }
         self.set_spec(&draft.spec);
+        self.items.load(draft);
         self.timezone.clone_from(&draft.timezone);
         self.misfire = draft.misfire;
         self.notify_on_success = draft.notify_on_success;
@@ -856,6 +901,11 @@ impl AutomationEditorScreen {
                 self.cron.clone_from(expression);
             }
             AutomationSpec::Webhook => self.kind = AutomationTriggerKind::Webhook,
+            // Their settings are loaded with the tags.
+            AutomationSpec::IssueOpened { .. } => self.kind = AutomationTriggerKind::IssueOpened,
+            AutomationSpec::PullRequestOpened { .. } => {
+                self.kind = AutomationTriggerKind::PullRequestOpened;
+            }
         }
     }
 
@@ -877,6 +927,7 @@ impl AutomationEditorScreen {
             let mut effects = self.preview_effects();
             effects.extend(self.forms_effects());
             effects.extend(self.webhook_load_effects());
+            effects.extend(self.source_effects());
             return effects;
         }
         Vec::new()
@@ -895,7 +946,9 @@ impl AutomationEditorScreen {
     pub(crate) fn set_setup(&mut self, setup: &AutomationSetup) -> Vec<Effect> {
         self.setup = Some(setup.clone());
         self.normalize();
-        self.forms_effects()
+        let mut effects = self.forms_effects();
+        effects.extend(self.source_effects());
+        effects
     }
 
     pub(crate) fn set_agents_off(&mut self, off: &AgentsOff) {
@@ -940,6 +993,7 @@ impl AutomationEditorScreen {
         self.forms_asked = None;
         effects.extend(self.forms_effects());
         effects.extend(self.webhook_load_effects());
+        effects.extend(self.reload_source());
         effects
     }
 
@@ -1104,16 +1158,25 @@ impl AutomationEditorScreen {
         }
         // D4: full access only with a new worktree per run. The workspace on show is a command's
         // while one is picked, which says nothing about the prompt's access.
-        if !self.is_command()
-            && self.access == ChatAccess::FullAccess
-            && self.workspace != WorkspaceDraft::NewWorktree
-        {
+        if !self.is_command() && self.access_block(self.access).is_some() {
             let capped = ChatAccess::AutoAcceptEdits;
             self.access = if self.caps().is_none_or(|c| c.access_modes.contains(&capped)) {
                 capped
             } else {
                 ChatAccess::Supervised
             };
+        }
+    }
+
+    /// Why a prompt's run cannot have `access` where it works.
+    fn access_block(&self, access: ChatAccess) -> Option<&'static str> {
+        if self.workspace == WorkspaceDraft::NewWorktree {
+            return None;
+        }
+        match access {
+            ChatAccess::FullAccess => Some(FULL_ACCESS_REASON),
+            ChatAccess::Auto if self.watches_items() => Some(ITEM_AUTO_REASON),
+            _ => None,
         }
     }
 
@@ -1155,6 +1218,9 @@ impl AutomationEditorScreen {
                 Err(err) => Err(err.to_string()),
             },
             AutomationTriggerKind::Webhook => Ok(AutomationSpec::Webhook),
+            AutomationTriggerKind::IssueOpened | AutomationTriggerKind::PullRequestOpened => {
+                self.item_spec()
+            }
         }
     }
 
@@ -1168,7 +1234,7 @@ impl AutomationEditorScreen {
             .retain(|field, _| !matches!(field, AutomationField::Spec | AutomationField::Timezone));
         let timezone = self.timezone.trim().to_owned();
         match self.spec() {
-            Ok(AutomationSpec::Webhook) => Vec::new(),
+            Ok(spec) if spec.outside_trigger().is_some() => Vec::new(),
             Ok(spec) if self.online && !timezone.is_empty() => {
                 self.preview_loading = true;
                 vec![Effect::PreviewAutomation {
@@ -1337,9 +1403,7 @@ impl AutomationEditorScreen {
                 self.clear(&[AutomationField::Effort]);
             }
             Event::AccessSelected(access) => {
-                let capped = access == ChatAccess::FullAccess
-                    && self.workspace != WorkspaceDraft::NewWorktree;
-                if !capped {
+                if self.access_block(access).is_none() {
                     self.access = access;
                 }
                 self.clear(&[AutomationField::Access]);
@@ -1351,7 +1415,11 @@ impl AutomationEditorScreen {
                 {
                     return Vec::new();
                 }
-                self.kind = kind;
+                // Only on the computer it runs on (plan a499dbeb, A11).
+                if self.remote && kind.item_trigger().is_some() {
+                    return Vec::new();
+                }
+                self.select_kind(kind);
                 webhook_load = kind == AutomationTriggerKind::Webhook;
                 preview = true;
             }
@@ -1464,6 +1532,11 @@ impl AutomationEditorScreen {
             }
             Event::Webhook(event) => return self.webhook_update(*event),
             Event::Command(input) => self.command_input(input),
+            Event::Items(input) => return self.items_input(input),
+            Event::ItemSourceLoaded { generation, result } => {
+                self.source_loaded(generation, result);
+                return Vec::new();
+            }
             Event::WebhookCreated { item, url, secret } => {
                 return self.webhook_created(&item, url, secret);
             }
@@ -1485,6 +1558,7 @@ impl AutomationEditorScreen {
         }
         self.normalize();
         let mut effects = self.forms_effects();
+        effects.extend(self.source_effects());
         if webhook_load {
             effects.extend(self.webhook_load_effects());
         }
@@ -1542,6 +1616,7 @@ impl AutomationEditorScreen {
         if self.timezone.trim().is_empty() {
             return Err("Choose a time zone".to_owned());
         }
+        let tags = self.items.tag_names()?;
         let timeout_minutes = self.timeout_value()?;
         let overlap = self.overlap_value()?;
         let Ok(keep_worktrees) = self.keep_worktrees.trim().parse::<u32>() else {
@@ -1590,6 +1665,7 @@ impl AutomationEditorScreen {
             allowed_commands: self.allowed_commands_list(),
             keep_worktrees,
             keep_days,
+            tags,
         };
         if self.is_command() {
             // A prompt's fields mean nothing to a command: they stay as saved, or empty.
@@ -1834,14 +1910,14 @@ impl AutomationEditorScreen {
             .map(|access| {
                 let (label, description) =
                     access_text_for(access, caps.map_or("", |c| c.id.as_str()));
-                let blocked = access == ChatAccess::FullAccess && !is_new_worktree;
+                let block = self.access_block(access);
                 AutomationAccessChoiceView {
                     access,
                     label: label.to_owned(),
                     description: description.to_owned(),
                     selected: self.access == access,
-                    can_select: !blocked,
-                    disabled_reason: blocked.then(|| FULL_ACCESS_REASON.to_owned()),
+                    can_select: block.is_none(),
+                    disabled_reason: block.map(str::to_owned),
                 }
             })
             .collect();
@@ -1860,6 +1936,7 @@ impl AutomationEditorScreen {
             command: self.command_view(),
             read_only_reason: self.read_only_reason().map(str::to_owned),
             prompt: self.prompt.clone(),
+            prompt_revision: self.prompt_revision,
             prompt_error: self.error_of(AutomationField::Prompt),
             destination_choices: [
                 (
@@ -1979,8 +2056,19 @@ impl AutomationEditorScreen {
                 (AutomationTriggerKind::Once, "Once"),
                 (AutomationTriggerKind::Cron, "Cron"),
                 (AutomationTriggerKind::Webhook, "On webhook"),
+                (
+                    AutomationTriggerKind::IssueOpened,
+                    "When an issue is opened",
+                ),
+                (
+                    AutomationTriggerKind::PullRequestOpened,
+                    "When a pull request is opened",
+                ),
             ]
             .into_iter()
+            .filter(|(kind, _)| {
+                !self.remote || *kind == self.kind || kind.item_trigger().is_none()
+            })
             // A saved automation keeps its family: clock kinds or webhook, never a change between.
             .filter(|(kind, _)| {
                 self.original.is_none() || (*kind == AutomationTriggerKind::Webhook) == self.is_webhook()
@@ -1992,6 +2080,7 @@ impl AutomationEditorScreen {
             })
             .collect(),
             webhook: self.webhook_view(),
+            items: self.items_view(),
             kind: self.kind,
             time: self.time.clone(),
             weekdays: [
@@ -2029,7 +2118,8 @@ impl AutomationEditorScreen {
             cron_hint: CRON_HINT.to_owned(),
             spec_error: self
                 .error_of(AutomationField::Spec)
-                .or_else(|| self.spec().err()),
+                // What is wrong with the fields about items is said beside them.
+                .or_else(|| self.spec().err().filter(|_| !self.watches_items())),
             timezone: self.timezone.clone(),
             timezone_error: self.error_of(AutomationField::Timezone),
             preview: self
@@ -2056,6 +2146,7 @@ impl AutomationEditorScreen {
                 ),
             ]
             .into_iter()
+            .filter(|_| !self.watches_items())
             .map(|(policy, label, description)| MisfireChoiceView {
                 policy,
                 label: label.to_owned(),
@@ -2070,6 +2161,7 @@ impl AutomationEditorScreen {
             timeout_error: self.error_of(AutomationField::Timeout),
             notify_on_success: self.notify_on_success,
             notify_on_success_description: NOTIFY_ON_SUCCESS_DESCRIPTION.to_owned(),
+            tags: self.tags_view(),
             keep_worktrees: self.keep_worktrees.clone(),
             keep_worktrees_error: self.error_of(AutomationField::KeepWorktrees),
             keep_days: self.keep_days.clone(),
@@ -2188,13 +2280,13 @@ mod tests {
         }
     }
 
-    struct Rig {
-        apex: Repository,
-        primary: Checkout,
-        screen: AutomationEditorScreen,
+    pub(super) struct Rig {
+        pub(super) apex: Repository,
+        pub(super) primary: Checkout,
+        pub(super) screen: AutomationEditorScreen,
     }
 
-    fn rig() -> Rig {
+    pub(super) fn rig() -> Rig {
         let apex = repository("apex");
         let primary = checkout(&apex, "/dev/apex", CheckoutKind::Primary);
         let project = ProjectSummary {
@@ -2841,7 +2933,18 @@ mod tests {
             .iter()
             .map(|k| k.label.clone())
             .collect();
-        assert_eq!(labels, ["At a time", "Every", "Once", "Cron", "On webhook"]);
+        assert_eq!(
+            labels,
+            [
+                "At a time",
+                "Every",
+                "Once",
+                "Cron",
+                "On webhook",
+                "When an issue is opened",
+                "When a pull request is opened"
+            ]
+        );
         let effects = rig
             .screen
             .update(Event::KindSelected(AutomationTriggerKind::Cron));

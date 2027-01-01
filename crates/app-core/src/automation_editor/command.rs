@@ -27,9 +27,10 @@ const MAX_COMMAND_MINUTES: u32 = 24 * 60;
 const DEFAULT_LIMIT: &str = "2";
 
 /// Why a paired device cannot change a command automation, and where to (C17).
-pub(crate) const EDITED_ON_THE_COMPUTER: &str = "This automation runs a command, so it can only be changed on the computer it runs on: edit it in OpenThrottle there";
-const MADE_ON_THE_COMPUTER: &str =
-    "An automation that runs a command is made on the computer it runs on, not here.";
+const COMMAND_ON_THE_COMPUTER: &str = "This automation runs a command, so it can only be changed on the computer it runs on: edit it in OpenThrottle there";
+/// The same for one that new issues or pull requests start (plan a499dbeb, A11).
+const ITEMS_ON_THE_COMPUTER: &str = "New issues or pull requests start this automation, so it can only be changed on the computer it runs on: edit it in OpenThrottle there";
+const MADE_ON_THE_COMPUTER: &str = "An automation that runs a command, or that new issues or pull requests start, is made on the computer it runs on, not here.";
 
 const PERMISSIONS_NOTE: &str = "It runs in your login shell with your full permissions: it can read, change and delete anything you can.";
 const EVENT_NOTE: &str =
@@ -38,7 +39,7 @@ const PARALLEL_CHECKOUT_REASON: &str =
     "It needs a new worktree for each run: in one checkout they would change the same files";
 const PARALLEL_CHAT_REASON: &str =
     "An automation that continues one thread cannot: a thread takes one turn at a time";
-const WEBHOOK_ACCESS_REASON: &str = "Full access is only for a new worktree when a webhook starts the command: its sender is outside this computer";
+const WEBHOOK_ACCESS_REASON: &str = "Full access is only for a new worktree when a webhook, an issue or a pull request starts the command: its sender is outside this computer";
 const AGENT_ACCESS_NOTE: &str = "The most an agent the script starts may do. It prevents accidents; the script itself is not limited.";
 
 /// What an automation does when it fires.
@@ -195,6 +196,17 @@ const fn overlap_kind(overlap: Overlap) -> AutomationOverlapKind {
     }
 }
 
+/// Why only the computer it runs on may change an automation, if that is so.
+pub(crate) fn computer_only(draft: &AutomationDraft) -> Option<&'static str> {
+    if draft.command().is_some() {
+        Some(COMMAND_ON_THE_COMPUTER)
+    } else if draft.spec.watches_items() {
+        Some(ITEMS_ON_THE_COMPUTER)
+    } else {
+        None
+    }
+}
+
 /// "When already running" in words, for the detail.
 pub(crate) fn overlap_label(overlap: Overlap) -> String {
     match overlap {
@@ -217,18 +229,17 @@ impl AutomationEditorScreen {
         self.command.action == AutomationActionKind::Command
     }
 
-    /// This app is a paired device: it cannot make or change an automation that runs a command (C17).
+    /// This app is a paired device: it cannot make or change an automation that runs a command (C17),
+    /// or that new issues or pull requests start.
     pub(crate) fn set_remote(&mut self, remote: bool) {
         self.remote = remote;
     }
 
-    /// Why nothing here can be changed: a saved command automation, on a paired device.
+    /// Why nothing here can be changed: a saved automation only its computer may change, on a paired
+    /// device.
     pub(super) fn read_only_reason(&self) -> Option<&'static str> {
-        let saved = self
-            .original
-            .as_ref()
-            .is_some_and(|item| item.automation.draft.command().is_some());
-        (self.remote && saved).then_some(EDITED_ON_THE_COMPUTER)
+        let saved = self.original.as_ref().filter(|_| self.remote)?;
+        computer_only(&saved.automation.draft)
     }
 
     /// Something the user did, dropped while the automation is read-only.
@@ -308,7 +319,7 @@ impl AutomationEditorScreen {
                 self.command.if_interrupted = setting;
             }
             AutomationCommandInput::AgentAccessSelected(access) => {
-                if access != ChatAccess::FullAccess || self.agent_full_access_block().is_none() {
+                if self.agent_access_block(access).is_none() {
                     self.command.agent_access = access;
                 }
                 self.clear(&[AutomationField::Access]);
@@ -346,11 +357,16 @@ impl AutomationEditorScreen {
         }
     }
 
-    /// Why the script's agents cannot have full access (C10).
-    fn agent_full_access_block(&self) -> Option<&'static str> {
-        (self.kind == AutomationTriggerKind::Webhook
-            && self.workspace != WorkspaceDraft::NewWorktree)
-            .then_some(WEBHOOK_ACCESS_REASON)
+    /// Why the script's agents cannot have `access` (C10; A10 of plan a499dbeb).
+    fn agent_access_block(&self, access: ChatAccess) -> Option<&'static str> {
+        if !self.kind.is_outside() || self.workspace == WorkspaceDraft::NewWorktree {
+            return None;
+        }
+        match access {
+            ChatAccess::FullAccess => Some(WEBHOOK_ACCESS_REASON),
+            ChatAccess::Auto if self.watches_items() => Some(super::ITEM_AUTO_REASON),
+            _ => None,
+        }
     }
 
     /// Drop what the workspace or trigger no longer allows. Waiting in line is the nearest to
@@ -360,10 +376,7 @@ impl AutomationEditorScreen {
         {
             self.overlap = Some(AutomationOverlapKind::Queue);
         }
-        if self.is_command()
-            && self.command.agent_access == ChatAccess::FullAccess
-            && self.agent_full_access_block().is_some()
-        {
+        if self.is_command() && self.agent_access_block(self.command.agent_access).is_some() {
             self.command.agent_access = ChatAccess::AutoAcceptEdits;
         }
     }
@@ -371,7 +384,7 @@ impl AutomationEditorScreen {
     /// The overlap picked, or what this trigger starts with.
     fn overlap_shown(&self) -> AutomationOverlapKind {
         self.overlap.unwrap_or_else(|| {
-            overlap_kind(if self.kind == AutomationTriggerKind::Webhook {
+            overlap_kind(if self.kind.is_outside() {
                 Overlap::default_for(&AutomationSpec::Webhook)
             } else {
                 Overlap::Skip
@@ -470,7 +483,11 @@ impl AutomationEditorScreen {
             (
                 AutomationOverlapKind::Skip,
                 "Skip",
-                "Leave the new run out, and say so in the history",
+                if self.watches_items() {
+                    "Leave the new run out for good: what would have started it does not come back"
+                } else {
+                    "Leave the new run out, and say so in the history"
+                },
             ),
             (
                 AutomationOverlapKind::Queue,
@@ -510,7 +527,6 @@ impl AutomationEditorScreen {
         if !self.is_command() {
             return None;
         }
-        let full_block = self.agent_full_access_block();
         Some(AutomationCommandView {
             command: self.command.command.clone(),
             command_error: self
@@ -520,10 +536,14 @@ impl AutomationEditorScreen {
                 .or_else(|| self.command_line_error()),
             permissions_note: PERMISSIONS_NOTE.to_owned(),
             event_note: EVENT_NOTE.to_owned(),
-            event_example: if self.kind == AutomationTriggerKind::Webhook {
-                "jq -r .payload.issue.html_url \"$OT_EVENT_FILE\""
-            } else {
-                "jq -r .dueAt \"$OT_EVENT_FILE\""
+            event_example: match self.kind {
+                AutomationTriggerKind::Webhook => {
+                    "jq -r .payload.issue.html_url \"$OT_EVENT_FILE\""
+                }
+                AutomationTriggerKind::IssueOpened | AutomationTriggerKind::PullRequestOpened => {
+                    "jq -r .item.url \"$OT_EVENT_FILE\""
+                }
+                _ => "jq -r .dueAt \"$OT_EVENT_FILE\"",
             }
             .to_owned(),
             timeout_units: [
@@ -562,7 +582,7 @@ impl AutomationEditorScreen {
                 .into_iter()
                 .map(|access| {
                     let (label, description) = access_text(access);
-                    let block = full_block.filter(|_| access == ChatAccess::FullAccess);
+                    let block = self.agent_access_block(access);
                     AutomationAccessChoiceView {
                         access,
                         label: label.to_owned(),

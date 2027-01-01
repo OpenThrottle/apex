@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO chat_issue_links\n             (chat_id, repository_id, issue_key, display_key, title, url, tracker, linked_at, sent_at)\n         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8)\n         ON CONFLICT (chat_id, repository_id, issue_key) DO UPDATE SET\n             display_key = excluded.display_key, title = excluded.title, url = excluded.url,\n             tracker = excluded.tracker, sent_at = COALESCE(sent_at, excluded.sent_at)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 8
+    },
+    "nullable": []
+  },
+  "hash": "0a27ca2fc4a18d45c8917f371131d93ab67cf14b0bb7a77486f86406aab27bb4"
+}

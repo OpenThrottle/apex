@@ -14,7 +14,7 @@ use crate::composer::ICON_TRASH;
 use crate::picker::PickerShell;
 
 /// Scrolls the highlighted row into view once the new highlight is painted.
-const SCROLL_HIGHLIGHTED: &str = r"
+pub(crate) const SCROLL_HIGHLIGHTED: &str = r"
 requestAnimationFrame(() => requestAnimationFrame(() => {
   const row = document.querySelector('.popover-row.highlighted');
   if (row) row.scrollIntoView({ block: 'nearest' });
@@ -131,7 +131,7 @@ pub(crate) fn SearchPopover(
 
 /// One row: the check column, the title, the detail beside it.
 #[component]
-fn PopoverRow(
+pub(crate) fn PopoverRow(
     row: PopoverRowView,
     on_select: EventHandler<String>,
     pin_prefix: Option<&'static str>,

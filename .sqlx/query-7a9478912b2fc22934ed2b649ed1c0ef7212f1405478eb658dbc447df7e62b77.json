@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE automations\n         SET watching_since = ?2,\n             watch_cursor = CASE WHEN EXISTS (\n                 SELECT 1 FROM automation_items i\n                 WHERE i.automation_id = automations.id AND i.state = 'unmatched'\n             ) THEN COALESCE(watch_cursor, ?2) ELSE ?2 END,\n             watch_checked_at = NULL, watch_succeeded_at = NULL, watch_error = NULL,\n             watch_failing_since = NULL, watch_notified = 0\n         WHERE id = ?1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "7a9478912b2fc22934ed2b649ed1c0ef7212f1405478eb658dbc447df7e62b77"
+}

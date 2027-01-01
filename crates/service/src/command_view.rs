@@ -377,6 +377,48 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn only_the_user_here_makes_or_changes_what_issues_and_pull_requests_start()
+    -> anyhow::Result<()> {
+        let rig = Rig::start().await?;
+        for kind in ["issueOpened", "pullRequestOpened"] {
+            let mut item = rig.prompt();
+            item["spec"] = json!({"kind": kind});
+            let theirs = rig.create(&rig.user, item.clone()).await?.automation;
+            let clock = rig.create(&rig.phone, rig.prompt()).await?.automation;
+            for (by, why) in [
+                (&rig.agent, "an agent may not"),
+                (&rig.phone, "only a local client may"),
+            ] {
+                for (method, args) in [
+                    ("automation.create", json!({"automation": item})),
+                    (
+                        "automation.update",
+                        json!({"id": clock.id, "automation": item}),
+                    ),
+                    (
+                        "automation.update",
+                        json!({"id": theirs.id, "automation": rig.prompt()}),
+                    ),
+                    ("automation.delete", json!({"id": theirs.id})),
+                ] {
+                    let said = refused(by, method, args).await?;
+                    assert!(said.contains(why), "{kind} {method}: {said}");
+                }
+            }
+            // A phone may stop one.
+            let off: AutomationListItem = call(
+                &rig.phone,
+                "automation.setEnabled",
+                json!({"id": theirs.id, "enabled": false}),
+            )
+            .await?;
+            assert!(!off.automation.enabled);
+            refused(&rig.user, "automation.runNow", json!({"id": theirs.id})).await?;
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn a_device_may_not_make_or_change_what_runs_a_command() -> anyhow::Result<()> {
         let rig = Rig::start().await?;
         let phone = &rig.phone;

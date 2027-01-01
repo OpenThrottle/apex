@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM automation_run_tags WHERE run_id = ?1 AND tag = ?2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "c6ae4c71150146bdba9d854854a2ea84fb4fe804831ff0aadf21092ea9e7ce3c"
+}

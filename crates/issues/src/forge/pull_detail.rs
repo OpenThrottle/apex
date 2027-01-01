@@ -6,7 +6,7 @@
 use ot_store::domain::{
     ForgeKind, MergeMethod, PullRequestCheck, PullRequestCheckState, PullRequestComment,
     PullRequestCommit, PullRequestDetail, PullRequestFile, PullRequestMergeability, PullRequestRef,
-    PullRequestReviewState, PullRequestReviewThread, PullRequestReviewer,
+    PullRequestReviewState, PullRequestReviewThread, PullRequestReviewer, RepositoryPullRequest,
     RepositoryPullRequestState,
 };
 use serde::Deserialize;
@@ -14,6 +14,7 @@ use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
 use super::cli::parse_json;
+use super::pulls::{AzPull, GlabPull, TeaPull};
 use super::{AzureTracker, ForgejoTracker, GhTracker, GlabTracker};
 use crate::{BoxFuture, IssueError};
 
@@ -61,6 +62,12 @@ fn items<'a>(value: &'a Value, at: &str) -> &'a [Value] {
         .pointer(at)
         .and_then(Value::as_array)
         .map_or(&[], Vec::as_slice)
+}
+
+/// The pull request as the forge's listing reads it, whose rule for a fork is the one that counts.
+/// `None` when this answer does not read as one: nothing is known then.
+fn as_listed<T: serde::de::DeserializeOwned>(raw: &Value) -> Option<T> {
+    T::deserialize(raw).ok()
 }
 
 fn not_found(number: u64) -> IssueError {
@@ -142,7 +149,7 @@ fn attach_patches(files: &mut [PullRequestFile], patches: Vec<FilePatch>) {
 // --- GitHub ---
 
 const GH_DETAIL_FIELDS: &str = "number,title,state,isDraft,baseRefName,headRefName,baseRefOid,\
-headRefOid,author,body,url,createdAt,updatedAt,mergeable,mergeStateStatus,reviewRequests,\
+headRefOid,isCrossRepository,author,body,url,createdAt,updatedAt,mergeable,mergeStateStatus,reviewRequests,\
 latestReviews,labels,comments,statusCheckRollup,commits,files";
 
 const GH_THREADS_QUERY: &str = "query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){reviewThreads(first:100){nodes{id isResolved path line originalLine comments(first:100){nodes{id body createdAt author{login}}}}}}}}";
@@ -165,6 +172,7 @@ struct GhDetail {
     head_ref_name: Option<String>,
     base_ref_oid: Option<String>,
     head_ref_oid: Option<String>,
+    is_cross_repository: Option<bool>,
     author: Option<GhLogin>,
     body: Option<String>,
     #[serde(default)]
@@ -309,6 +317,7 @@ fn gh_detail(raw: GhDetail) -> PullRequestDetail {
             name,
             sha: raw.head_ref_oid.and_then(some),
         }),
+        from_fork: raw.is_cross_repository,
         author: raw.author.and_then(|a| a.login),
         description: raw.body.and_then(some),
         created_at: raw.created_at,
@@ -646,6 +655,8 @@ fn gl_detail(
             name,
             sha: text_at(raw, "/sha").or_else(|| text_at(raw, "/diff_refs/head_sha")),
         }),
+        from_fork: as_listed::<GlabPull>(raw)
+            .and_then(|pull| RepositoryPullRequest::from(pull).from_fork),
         author: text_at(raw, "/author/username"),
         description: text_at(raw, "/description"),
         created_at: text_at(raw, "/created_at"),
@@ -891,6 +902,8 @@ fn tea_detail(
                 name,
                 sha: text_at(raw, "/head/sha"),
             }),
+        from_fork: as_listed::<TeaPull>(raw)
+            .and_then(|pull| RepositoryPullRequest::from(pull).from_fork),
         author: text_at(raw, "/user/login"),
         description: text_at(raw, "/body"),
         created_at: text_at(raw, "/created_at"),
@@ -1133,6 +1146,7 @@ impl AzureTracker {
                 name: az_branch(name),
                 sha: text_at(raw, "/lastMergeSourceCommit/commitId"),
             }),
+            from_fork: as_listed::<AzPull>(raw).and_then(|pull| self.pull_from(pull).from_fork),
             author: text_at(raw, "/createdBy/displayName")
                 .or_else(|| text_at(raw, "/createdBy/uniqueName")),
             description: text_at(raw, "/description"),
@@ -1299,6 +1313,7 @@ mod tests {
         assert_eq!(pull.draft, Some(true));
         assert_eq!(pull.labels, ["bug", "ui"]);
         assert_eq!(pull.author.as_deref(), Some("visormatt"));
+        assert_eq!(pull.from_fork, Some(false));
         assert_eq!(
             pull.description.as_deref(),
             Some("Points the handoff at `get_chat`.\n")
@@ -1418,6 +1433,7 @@ mod tests {
 
         let pull = tracker.pull_request_detail(4817, &cancel).await?;
         assert_eq!((pull.number, pull.draft), (4817, Some(true)));
+        assert_eq!(pull.from_fork, Some(true));
         assert_eq!(pull.labels, ["dependencies"]);
         assert_eq!(pull.state, RepositoryPullRequestState::Open);
         assert_eq!(pull.base.as_ref().map(|b| b.name.as_str()), Some("main"));
@@ -1510,6 +1526,7 @@ mod tests {
         assert_eq!(pull.state, RepositoryPullRequestState::Open);
         // Forgejo reports no draft flag: not a guess.
         assert_eq!(pull.draft, None);
+        assert_eq!(pull.from_fork, Some(true));
         assert_eq!(
             pull.head.as_ref().and_then(|h| h.sha.as_deref()),
             Some("eee555")
@@ -1580,6 +1597,7 @@ mod tests {
         );
         assert_eq!(pull.draft, Some(false));
         assert_eq!(pull.author.as_deref(), Some("Alice"));
+        assert_eq!(pull.from_fork, Some(false));
         assert_eq!(pull.base.as_ref().map(|b| b.name.as_str()), Some("main"));
         assert_eq!(
             pull.head.as_ref().and_then(|h| h.sha.as_deref()),

@@ -511,6 +511,7 @@ pub(crate) fn Pane(
         ScreenView::Automations { .. }
             | ScreenView::AutomationDetail { .. }
             | ScreenView::AutomationEditor { .. }
+            | ScreenView::AutomationRuns { .. }
     );
     // The chat on screen, if any: a narrow window shows it only once opened.
     let shown = match &view.screen {
@@ -676,6 +677,9 @@ pub(crate) fn Pane(
                         editor: None,
                         online,
                     }
+                },
+                ScreenView::AutomationRuns { view } => rsx! {
+                    crate::automation_runs::AutomationRunsScreen { view }
                 },
                 ScreenView::AutomationEditor { view, list, detail } => rsx! {
                     AutomationsLayout { list, detail, editor: Some(view), online }

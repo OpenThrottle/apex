@@ -232,6 +232,11 @@ top-level `tests/*.rs` file: each of those is its own test binary (`cargo xtask 
   list: a source per GitHub host or other repository, each one's place in the cursor (otd keeps no session),
   at most 4 forge requests at once, one retry when a forge did not answer, pages kept 30 s. Every listing of
   a repository's pull requests goes through its `read_page`.
+  `changed_since` lists every open issue opened or changed since a moment, to the last page, for the
+  automations that start on new issues; `signed_in_user` is the account in the form of
+  `IssueSummary::opened_by`: compare the two by `id`, never by name, which anyone may take.
+  `changed_pull_requests` and `signed_in_author` are the same for pull requests. There `from_fork` is `None`
+  when the forge does not say: take that for a fork before running its code.
 - `chat`: chat turns (ADR-24): the `chat_turn` job over `store`, `jobs` and `agents`, a sibling of `loop`
   that never depends on it. Streams deltas live, stores complete events as `ChatAgentEvent`s. In a turn an
   automation started, a permission request or question nobody answers is refused after
@@ -570,8 +575,9 @@ top-level `tests/*.rs` file: each of those is its own test binary (`cargo xtask 
   (`Store::prune_webhook_deliveries`), and a relay inbox row, deleted whole, 7 days after it was handled
   (`Store::prune_webhook_inbox`), an unhandled one never. A cleanup that fails is logged and the others still run.
   Who may do what: only a local caller makes, changes, turns on, approves, duplicates or deletes a command automation
-  (`Service::may_change_command`, checked against the draft before and after). An agent may propose one on a clock,
-  which waits for approval, and none on a webhook. A paired device reads runs, answers with `operate`, and runs now,
+  (`Service::may_change_automation`, checked against the draft before and after). An agent may propose one on a clock,
+  which waits for approval, and none on a webhook. One that new issues or pull requests start
+  (`AutomationSpec::watches_items`) is the user's alone to make or change, a prompt's too. A paired device reads runs, answers with `operate`, and runs now,
   cancels and resumes with `admin`. An agent reads no log, step output or question.
   `AutomationListItem` carries what `app-core`'s `automations.rs` notifies about: the last run, `overtaken_runs` (older ones
   that ended after it was made) and `questions`. `ot automation list|run|runs|show|log|cancel|resume|start-over` is the
@@ -582,6 +588,30 @@ top-level `tests/*.rs` file: each of those is its own test binary (`cargo xtask 
   queue, or parallel up to a limit then queue), under one lock held until the run is written. A run that waits is
   a `QUEUED` row with `waits_turn` set and no chat, turn, checkout or process (`store`'s `automation_queue.rs`), so
   it outlives `otd`; each tick starts those whose turn has come, with the automation's settings as they are then.
+  Two triggers need no webhook (plan a499dbeb): `issueOpened` and `pullRequestOpened` (`AutomationSpec`; their runs'
+  triggers are `issue` and `pullRequest`), each on the one repository of the automation's workspace, with `authors`
+  (`me` by default, `meAnd` names, `anyone`), `labels` (any one of them) and, for pull requests, `checkOut` and
+  `fromForks`. `item_watch.rs` asks each watched repository once a minute for what was opened or changed
+  (`changed_since`, `changed_pull_requests`), one request for all its automations, backing off up to 15 minutes after
+  failures, with one notice after 30. What was opened before the automation was made, or while it was off, never counts.
+  New issues and pull requests start runs in two steps: `item_watch.rs` records what matched as
+  `waiting` rows of `automation_items`, and `item_runs.rs` turns those into runs, oldest opened first, at most 100
+  waiting and 20 an hour. The run, its subject and the item's `started` are one transaction (`ItemFire`), so an item
+  gets one automatic run whatever happens to `otd`. Each is read again first: a closed one is dropped, and so is one
+  the automation opened itself (`Service::whose`, over `store`'s `automation_own_work.rs`); one that may be its own
+  waits until the run that may have opened it ends. "Run now" names an item and leaves its automatic run alone.
+  Two known gaps: an item the automation's agent opened with none of the signs `whose` knows (a linked pull request, a
+  worktree's branch, `issues.create` from its thread, the URL in what it printed) starts a run, bounded only by the 20
+  an hour; and an item opened and closed between two checks is never seen, so it never starts one.
+  `service`'s `item_triggers` tests take both triggers from the item to the settled run, over a restart.
+  With "check out the pull request" on, the run's worktree starts at the pull request's head, fetched into
+  `origin/pr/<n>` as a thread's is (`chat`'s `pull_request_base`). `store`'s `automation_check_out.rs` holds the one rule:
+  from a fork, or not known to be from none, it is refused (`CheckOutRefused`) unless `from_forks` is on, and the run
+  settles `SKIPPED`. It is asked when the run is written, when a waiting one starts, and before the worktree's first fetch.
+  A prompt's `{{item.<name>}}` (names and prefilled prompts in `domain`'s `item_prompt.rs`, unknown ones refused on save)
+  goes through the same steps as a webhook's values (`webhook`'s `render.rs` and `item.rs`) when the run is made; a
+  command reads the originals from `item` in its event file. `automation.testItem` renders one without starting a run.
+  `automation.itemSource` gives the editor (`app-core`'s `automation_editor/items.rs`) the signed-in account and the labels.
   It owns OT's allowed-command format (plan 01a2804e): literal words, optionally a last word `*` that also
   matches the bare command (`git log *`), checked by `check_allowed_commands`; `command_matches` (`command.rs`)
   matches a command against a list at word boundaries, each part of a compound command on its own, never a

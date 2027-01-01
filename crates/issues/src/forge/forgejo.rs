@@ -20,10 +20,16 @@ use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
 use super::cli::{self, Call, issue_number, parse_json};
-use crate::{BoxFuture, IssueError, IssueTracker, checked_new_issue, comment_body};
+use crate::{
+    BoxFuture, ChangedIssues, IssueError, IssueTracker, add_page, checked_new_issue, comment_body,
+    rfc3339,
+};
 
 /// Timeline events asked for per page: Gitea's and Forgejo's default cap on a page.
 const TIMELINE_LIMIT: usize = 50;
+/// Issues asked for per page of [`ForgejoTracker::changed_since`]: the default cap on a page, which
+/// a server may set lower.
+const CHANGED_LIMIT: usize = 50;
 /// The most timeline pages read for one issue, so a very long history stops at 500 events.
 const TIMELINE_PAGES: usize = 10;
 
@@ -278,7 +284,7 @@ impl ForgejoTracker {
         };
         let mut issues = Vec::new();
         for item in json.as_array().into_iter().flatten() {
-            if item.get("pull_request").is_some_and(|pr| !pr.is_null()) {
+            if is_pull_request(item) {
                 continue;
             }
             let summary = parse_summary(item)?;
@@ -288,6 +294,44 @@ impl ForgejoTracker {
         }
         issues.truncate(limit);
         Ok(issues)
+    }
+
+    /// Pages come newest opened first, the one order every version has. Closed issues are asked for
+    /// too and dropped here: pages are numbered, so an issue closed while they are read would
+    /// otherwise move the next one onto a page already read.
+    async fn do_changed_since(
+        &self,
+        since: i64,
+        cancel: &CancellationToken,
+    ) -> Result<ChangedIssues, IssueError> {
+        let login = self.login(cancel).await?;
+        let endpoint = format!(
+            "{}/issues?type=issues&state=all&since={}&limit={CHANGED_LIMIT}",
+            self.repo_path(),
+            encode(&rfc3339(since)?)
+        );
+        let mut issues = Vec::new();
+        let mut read = 0_u64;
+        for page in 1_u32.. {
+            let (json, total) = self
+                .get_with_total(&login, &format!("{endpoint}&page={page}"), cancel)
+                .await?;
+            let items = json.as_array().ok_or_else(|| {
+                IssueError::Failed("tea api sent something other than a list of issues".to_owned())
+            })?;
+            let found = items
+                .iter()
+                .filter(|item| !is_pull_request(item))
+                .map(parse_summary)
+                .collect::<Result<Vec<_>, _>>()?;
+            add_page(&mut issues, found)?;
+            // A page may be shorter than asked for, so only the total or an empty page is the end.
+            read += items.len() as u64;
+            if items.is_empty() || total.is_some_and(|total| read >= total) {
+                break;
+            }
+        }
+        Ok(ChangedIssues::new(issues))
     }
 
     async fn do_get(&self, key: &str, cancel: &CancellationToken) -> Result<Issue, IssueError> {
@@ -428,6 +472,24 @@ impl IssueTracker for ForgejoTracker {
         Box::pin(self.do_list(filter, cancel))
     }
 
+    fn changed_since<'a>(
+        &'a self,
+        since: i64,
+        cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<ChangedIssues, IssueError>> {
+        Box::pin(self.do_changed_since(since, cancel))
+    }
+
+    fn signed_in_user<'a>(
+        &'a self,
+        cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<IssueUser, IssueError>> {
+        Box::pin(async move {
+            let login = self.login(cancel).await?;
+            self.me(&login, cancel).await.map(IssueUser::named)
+        })
+    }
+
     fn get<'a>(
         &'a self,
         key: &'a str,
@@ -557,6 +619,20 @@ fn login_of(value: &Value, key: &str) -> Option<String> {
         .and_then(|user| text(user, "login").or_else(|| text(user, "username")))
 }
 
+/// Whether an entry of the issue list is a pull request, which Forgejo numbers and lists with issues.
+fn is_pull_request(item: &Value) -> bool {
+    item.get("pull_request").is_some_and(|pr| !pr.is_null())
+}
+
+/// The account that opened an issue. An imported issue's `user` is whoever ran the import, so it has
+/// none: `original_author` is a name on another service.
+fn opened_by(issue: &Value) -> Option<IssueUser> {
+    if text(issue, "original_author").is_some() {
+        return None;
+    }
+    login_of(issue, "user").map(IssueUser::named)
+}
+
 /// One issue as Forgejo's REST API describes it, without its body.
 fn parse_summary(value: &Value) -> Result<IssueSummary, IssueError> {
     let key = text(value, "number")
@@ -600,6 +676,8 @@ fn parse_summary(value: &Value) -> Result<IssueSummary, IssueError> {
         labels,
         url: text(value, "html_url").unwrap_or_default(),
         updated_at: text(value, "updated_at"),
+        created_at: text(value, "created_at"),
+        opened_by: opened_by(value),
         priority: None,
         project: None,
         cycle: None,
@@ -621,10 +699,9 @@ fn parse_comment(value: &Value) -> IssueComment {
 /// events, oldest first.
 fn parse_issue(issue: &Value, comments: &Value, timeline: &[Value]) -> Result<Issue, IssueError> {
     let author = login_of(issue, "user");
-    let created_at = text(issue, "created_at");
     let mut activity = vec![IssueActivity {
         actor: author.clone(),
-        at: created_at.clone(),
+        at: text(issue, "created_at"),
         change: IssueChange::Opened,
     }];
     activity.extend(timeline.iter().filter_map(timeline_activity));
@@ -632,7 +709,6 @@ fn parse_issue(issue: &Value, comments: &Value, timeline: &[Value]) -> Result<Is
         body: text(issue, "body").unwrap_or_default(),
         reporter: author.clone(),
         author,
-        created_at,
         comments: comments
             .as_array()
             .into_iter()
@@ -1329,6 +1405,109 @@ esac
         tracker.host = "unknown.example".to_owned();
         let result = tracker.get("7", &CancellationToken::new()).await;
         assert!(matches!(result, Err(IssueError::Unavailable(_))));
+        Ok(())
+    }
+
+    /// A `tea` whose issue list has two pages, the server capping a page at 50 or sending `total`.
+    fn changed_tracker(
+        bin: &Bin,
+        pages: &[Vec<Value>],
+        total: Option<usize>,
+    ) -> Result<ForgejoTracker, std::io::Error> {
+        let mut script = String::from(
+            "for a in \"$@\"; do last=\"$a\"; done\ncase \"$last\" in\n\
+             json) echo '[{\"name\":\"main\",\"url\":\"https://git.example.com\"}]';;\n\
+             /user) echo '{\"id\":1,\"login\":\"alice\"}';;\n",
+        );
+        for (at, page) in pages.iter().enumerate() {
+            let header = total.map_or_else(String::new, |total| {
+                format!("printf 'HTTP/1.1 200 OK\\nX-Total-Count: {total}\\n' >&2; ")
+            });
+            script.push_str(&format!(
+                "*'&page={}') {header}echo '{}';;\n",
+                at + 1,
+                json!(page)
+            ));
+        }
+        script.push_str("*) echo '[]';;\nesac");
+        // After `tracker`, whose own stub has the same name.
+        let mut tracker = tracker(bin)?;
+        tracker.tea = bin.stub("tea", &script)?.into_os_string();
+        Ok(tracker)
+    }
+
+    fn listed(number: u64, state: &str) -> Value {
+        json!({ "number": number, "title": "Crash", "state": state, "user": { "login": "alice" },
+            "original_author": "", "labels": [{ "id": 3, "name": "bug" }], "assignees": null,
+            "created_at": format!("2026-01-01T{:02}:{:02}:00Z", number / 60, number % 60),
+            "updated_at": "2026-02-01T00:00:00Z", "pull_request": null })
+    }
+
+    #[tokio::test]
+    async fn every_page_of_changed_issues_is_read_without_pull_requests() -> TestResult {
+        // Newest first, as the server lists them, 40 to a page though 50 were asked for.
+        let mut all: Vec<Value> = (1..=120).rev().map(|n| listed(n, "open")).collect();
+        all[5] = listed(115, "closed");
+        all[6]["pull_request"] = json!({ "merged": false });
+        let pages: Vec<Vec<Value>> = all.chunks(40).map(<[Value]>::to_vec).collect();
+        let want: Vec<String> = (1..=120)
+            .filter(|n| ![114, 115].contains(n))
+            .map(|n| n.to_string())
+            .collect();
+        // With the total the last page ends it; without, the empty page after it does.
+        for (total, lists) in [(Some(120), 3), (None, 4)] {
+            let bin = Bin::new()?;
+            let tea = changed_tracker(&bin, &pages, total)?;
+            let changed = tea
+                .changed_since(1_767_225_600_000, &CancellationToken::new())
+                .await?;
+            assert!(changed.sees_label_changes);
+            let keys: Vec<String> = changed.issues.iter().map(|i| i.key.clone()).collect();
+            assert_eq!(keys, want);
+            let oldest = &changed.issues[0];
+            assert_eq!(oldest.opened_by, Some(IssueUser::named("alice")));
+            assert_eq!(oldest.created_at.as_deref(), Some("2026-01-01T00:01:00Z"));
+            assert_eq!(oldest.labels, vec![IssueLabel::named("bug")]);
+            let calls: Vec<String> = bin
+                .calls("tea")
+                .into_iter()
+                .filter_map(|call| call.last().cloned())
+                .filter(|last| last.contains("/issues?"))
+                .collect();
+            assert_eq!(calls.len(), lists);
+            assert_eq!(
+                calls[0],
+                "/repos/o/r/issues?type=issues&state=all&since=2026-01-01T00%3A00%3A00Z\
+                 &limit=50&page=1"
+            );
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_server_that_does_not_turn_pages_is_an_error_not_a_loop() -> TestResult {
+        let bin = Bin::new()?;
+        let page = vec![listed(1, "open")];
+        let tea = changed_tracker(&bin, &[page.clone(), page], None)?;
+        let err = tea.changed_since(0, &CancellationToken::new()).await;
+        assert!(
+            matches!(&err, Err(IssueError::Failed(why)) if why.contains("twice")),
+            "{err:?}"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn the_signed_in_account_reads_as_an_author_does() -> TestResult {
+        let bin = Bin::new()?;
+        let me = changed_tracker(&bin, &[], None)?
+            .signed_in_user(&CancellationToken::new())
+            .await?;
+        let mut issue = listed(7, "open");
+        assert_eq!(parse_summary(&issue)?.opened_by, Some(me));
+        // An imported issue names whoever imported it as its user.
+        issue["original_author"] = json!("stranger");
+        assert_eq!(parse_summary(&issue)?.opened_by, None);
         Ok(())
     }
 }

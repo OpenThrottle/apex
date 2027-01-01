@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE automation_items SET state = 'unmatched'\n             WHERE automation_id = ?1 AND state = 'waiting'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "9c488b92f9c903dd2d1290d9c34706556f1fc13c4f57756c4ef80f978e7a6818"
+}

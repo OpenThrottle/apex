@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT EXISTS (\n                   SELECT 1 FROM automation_runs\n                   WHERE automation_id = ?1 AND status IN ('QUEUED', 'RUNNING', 'WAITING')\n                     AND item_ref IS NOT ?2\n                     AND (?3 >= started_at OR ?4 > started_at)) AS \"found!: bool\"",
+  "describe": {
+    "columns": [
+      {
+        "name": "found!: bool",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "fc8a7c388b4e8eff095f25a3d27ff7638ef7790d9617f9a1bf174185dbc350dc"
+}

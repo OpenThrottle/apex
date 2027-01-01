@@ -58,10 +58,13 @@ mod forge;
 mod former_methods;
 mod host_fs;
 mod issues;
+mod item_runs;
+mod item_watch;
 mod keep_awake;
 mod local_discovery;
 mod local_models;
 mod machines;
+mod run_subjects;
 mod ssh_hosts;
 pub use machines::default_machines_dir;
 mod agent_updates;
@@ -344,6 +347,9 @@ pub struct Config {
     /// merged (OT plan 700f39eb), besides once at startup. `None` turns the interval off; the
     /// startup pass still runs.
     pub pr_watch_every: Option<Duration>,
+    /// How often the repositories of the automations that new issues or pull requests start are asked
+    /// for them (plan a499dbeb, A14), besides once at startup. `None` never asks.
+    pub item_watch_every: Option<Duration>,
     /// How long a pull request is watched for a merge after its chat recorded it or its run
     /// settled.
     pub pr_watch_max_age: Duration,
@@ -489,6 +495,7 @@ impl Default for Config {
             usage: UsageSources::default(),
             usage_scan_every: Duration::from_secs(5 * 60),
             pr_watch_every: Some(Duration::from_secs(2 * 60)),
+            item_watch_every: Some(Duration::from_secs(60)),
             pr_watch_max_age: ot_loop::PR_WATCH_MAX_AGE,
             secrets: None,
             default_data_dir: path_env::home().map(|home| ot_api::domain::data_dir(&home)),
@@ -621,6 +628,8 @@ pub struct Service {
     keep_awake: Arc<keep_awake::KeepAwakeState>,
     /// The machine's latest reading and its sampler (`host.stats`).
     host_state: Arc<host::HostState>,
+    /// How the repositories watched for new issues and pull requests answer.
+    item_watch: Arc<item_watch::ItemWatchState>,
     /// The updater's state (`updates.*`).
     updates: Arc<updates::UpdateRuntime>,
     /// The published themes and the machine's default (`themes.*`).
@@ -878,6 +887,7 @@ impl Service {
                 path.with_file_name(keep_awake::FILE),
             )),
             host_state: Arc::default(),
+            item_watch: Arc::default(),
             updates: Arc::default(),
             themes: Arc::new(themes::Themes::new(path)),
             agent_updates: Arc::default(),
@@ -1452,6 +1462,8 @@ impl Service {
         let usage_service = self.clone();
         let pr_watch_shutdown = shutdown.clone();
         let pr_watch_service = self.clone();
+        let item_watch_shutdown = shutdown.clone();
+        let item_watch_service = self.clone();
         let settle_shutdown = shutdown.clone();
         let settle_service = self.clone();
         let settle_script_shutdown = shutdown.clone();
@@ -1488,6 +1500,7 @@ impl Service {
                 usage_worker.run(usage_shutdown),
                 usage_service.usage_scan_loop(usage_tick_shutdown),
                 pr_watch_service.pr_watch_loop(pr_watch_shutdown),
+                item_watch_service.item_watch_loop(item_watch_shutdown),
                 async move {
                     while !*usage_stop_watch.borrow() {
                         if usage_stop_watch.changed().await.is_err() {

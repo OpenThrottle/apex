@@ -84,6 +84,16 @@ impl IssueTrackerKind {
         }
     }
 
+    /// An issue's key as a person reads it next to others: `#42` on a forge, `ENG-42` otherwise.
+    #[must_use]
+    pub fn display_key(self, key: &str) -> String {
+        if self.forge().is_some() {
+            format!("#{key}")
+        } else {
+            key.to_owned()
+        }
+    }
+
     /// The forge this tracker rides on; `None` for Linear and Jira.
     #[must_use]
     pub const fn forge(self) -> Option<ForgeKind> {
@@ -693,6 +703,14 @@ pub struct IssueSummary {
     /// When it last changed, as the tracker wrote it (RFC 3339).
     #[serde(default)]
     pub updated_at: Option<String>,
+    /// When it was opened, as the tracker wrote it (RFC 3339, though Jira's offset has no colon).
+    #[serde(default)]
+    pub created_at: Option<String>,
+    /// The account that opened it. None when the tracker names nobody: a deleted account, or an
+    /// integration. Its `id` is what tells two people apart, since anyone may take another's
+    /// display name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opened_by: Option<IssueUser>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub priority: Option<IssuePriority>,
     /// The project it belongs to (Linear, Jira), by name.
@@ -710,11 +728,7 @@ impl IssueSummary {
     /// The key as a person reads it next to others: `#42` on a forge, `ENG-42` otherwise.
     #[must_use]
     pub fn display_key(&self) -> String {
-        if self.tracker.forge().is_some() {
-            format!("#{}", self.key)
-        } else {
-            self.key.clone()
-        }
+        self.tracker.display_key(&self.key)
     }
 }
 
@@ -748,10 +762,9 @@ pub struct Issue {
     /// Markdown, as written.
     #[serde(default)]
     pub body: String,
+    /// The author's name, to show. [`IssueSummary::opened_by`] is the account.
     #[serde(default)]
     pub author: Option<String>,
-    #[serde(default)]
-    pub created_at: Option<String>,
     /// Oldest first.
     #[serde(default)]
     pub comments: Vec<IssueComment>,
@@ -788,7 +801,6 @@ impl Issue {
             summary,
             body: String::new(),
             author: None,
-            created_at: None,
             comments: Vec::new(),
             pinned: false,
             issue_type: None,
@@ -1104,6 +1116,17 @@ pub fn issue_key_from_url(url: &str) -> Option<String> {
     }
 }
 
+/// The issue key a person wrote: `42` or `#42`, or `ENG-42` in any case. `None` for anything else.
+#[must_use]
+pub fn issue_key(text: &str) -> Option<String> {
+    let text = text.trim();
+    let number = text.strip_prefix('#').unwrap_or(text);
+    if !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()) {
+        return Some(number.to_owned());
+    }
+    tracker_key(text)
+}
+
 /// `ENG-42` (any case in), upper-cased: letters and digits starting with a letter, a dash, a number.
 fn tracker_key(text: &str) -> Option<String> {
     let (project, number) = text.split_once('-')?;
@@ -1150,6 +1173,8 @@ mod tests {
             labels: labels.iter().map(|&s| IssueLabel::named(s)).collect(),
             url: "https://github.com/o/r/issues/7".to_owned(),
             updated_at: None,
+            created_at: None,
+            opened_by: None,
             priority: None,
             project: None,
             cycle: None,
@@ -1409,7 +1434,6 @@ mod tests {
             summary: summary(IssueStateCategory::Open, &[], &["bug"]),
             body: "It crashes.".to_owned(),
             author: Some("alice".to_owned()),
-            created_at: None,
             comments: vec![IssueComment {
                 id: "c1".to_owned(),
                 url: None,
@@ -1436,6 +1460,23 @@ mod tests {
         assert!(text.contains("Labels: bug"));
         assert!(text.contains("It crashes."));
         assert!(text.contains("bob wrote:\nMe too"));
+    }
+
+    #[test]
+    fn issue_keys_are_read_as_people_write_them() {
+        for (text, key) in [
+            ("42", Some("42")),
+            (" #42 ", Some("42")),
+            ("eng-42", Some("ENG-42")),
+            ("", None),
+            ("#", None),
+            ("#eng-42", None),
+            ("-1", None),
+            ("the crash", None),
+            ("javascript:alert(1)", None),
+        ] {
+            assert_eq!(issue_key(text).as_deref(), key, "{text}");
+        }
     }
 
     #[test]
@@ -1487,5 +1528,23 @@ mod tests {
         for (url, key) in cases {
             assert_eq!(issue_key_from_url(url).as_deref(), key, "{url}");
         }
+    }
+
+    #[test]
+    fn an_opened_issue_keeps_one_created_date_and_older_answers_still_read()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut issue = Issue::new(summary(IssueStateCategory::Open, &[], &[]));
+        issue.author = Some("Bob".to_owned());
+        issue.summary.created_at = Some("2026-01-01T00:00:00Z".to_owned());
+        issue.summary.opened_by = Some(IssueUser::named("bob"));
+        let json = serde_json::to_string(&issue)?;
+        assert_eq!(json.matches("\"createdAt\"").count(), 1, "{json}");
+        assert_eq!(serde_json::from_str::<Issue>(&json)?, issue);
+
+        let older = r#"{"tracker":"github","key":"7","title":"Crash","url":"u",
+            "state":{"name":"Open","category":"open"}}"#;
+        let older: IssueSummary = serde_json::from_str(older)?;
+        assert_eq!((older.created_at, older.opened_by), (None, None));
+        Ok(())
     }
 }

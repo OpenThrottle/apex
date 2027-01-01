@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE automations\n             SET watch_checked_at = ?2, watch_error = ?3, watch_notified = ?5,\n                 watch_failing_since = CASE WHEN ?4 THEN NULL\n                                            ELSE COALESCE(watch_failing_since, ?2) END\n             WHERE id = ?1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": []
+  },
+  "hash": "0a18f1338c4bd6120ac0faf4daadf50c5ae7f319e0576b25840755ae4321c08e"
+}

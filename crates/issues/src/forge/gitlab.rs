@@ -16,12 +16,17 @@ use serde_json::json;
 use tokio_util::sync::CancellationToken;
 
 use super::cli::{Call, issue_number, parse_json, run};
-use crate::{BoxFuture, IssueError, IssueTracker, checked_new_issue, comment_body};
+use crate::{
+    BoxFuture, ChangedIssues, IssueError, IssueTracker, add_page, checked_new_issue, comment_body,
+    rfc3339,
+};
 
 /// The host `glab` talks to when `GITLAB_HOST` is not set.
 const DEFAULT_HOST: &str = "gitlab.com";
 /// Comments read with an issue.
 const NOTES_PER_PAGE: &str = "100";
+/// Issues per page of [`GlabTracker::changed_since`]: GitLab's largest.
+const CHANGED_PER_PAGE: usize = 100;
 /// State and label events, and linked merge requests, read with an issue.
 const EVENTS_PER_PAGE: &str = "100";
 
@@ -255,6 +260,42 @@ impl IssueTracker for GlabTracker {
         })
     }
 
+    /// Closed issues are asked for too and dropped here: pages are numbered, so an issue closed while
+    /// they are read would otherwise move the next one onto a page already read.
+    fn changed_since<'a>(
+        &'a self,
+        since: i64,
+        cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<ChangedIssues, IssueError>> {
+        Box::pin(async move {
+            let endpoint = format!(
+                "projects/:fullpath/issues?state=all&updated_after={}&order_by=created_at&sort=asc\
+                 &per_page={CHANGED_PER_PAGE}",
+                encode(&rfc3339(since)?)
+            );
+            let mut issues = Vec::new();
+            for page in 1_u32.. {
+                let text = self
+                    .get_json(&format!("{endpoint}&page={page}"), cancel)
+                    .await?;
+                let found = parse_summaries(&text)?;
+                let last = found.len() < CHANGED_PER_PAGE;
+                add_page(&mut issues, found)?;
+                if last {
+                    break;
+                }
+            }
+            Ok(ChangedIssues::new(issues))
+        })
+    }
+
+    fn signed_in_user<'a>(
+        &'a self,
+        cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<IssueUser, IssueError>> {
+        Box::pin(async move { self.me(cancel).await.map(IssueUser::named) })
+    }
+
     fn get<'a>(
         &'a self,
         key: &'a str,
@@ -276,11 +317,11 @@ impl IssueTracker for GlabTracker {
                 self.get_json(&closed_by, cancel),
                 self.get_json(&related, cancel),
             )?;
-            let (summary, body, author, created_at) = parse_issue(&text)?;
+            let (summary, body, author) = parse_issue(&text)?;
             let notes: Vec<RawNote> = parse_json("glab", &notes)?;
             let activity = activity(
                 author.clone(),
-                created_at.clone(),
+                summary.created_at.clone(),
                 parse_json("glab", &states)?,
                 parse_json("glab", &labels)?,
                 &notes,
@@ -289,7 +330,6 @@ impl IssueTracker for GlabTracker {
                 body,
                 reporter: author.clone(),
                 author,
-                created_at,
                 activity,
                 comments: comments(notes),
                 linked_pull_requests: linked_merge_requests(
@@ -798,6 +838,11 @@ impl RawIssue {
             labels: self.labels.iter().cloned().map(IssueLabel::named).collect(),
             url: self.web_url.clone(),
             updated_at: self.updated_at.clone(),
+            created_at: self.created_at.clone(),
+            opened_by: self
+                .author
+                .as_ref()
+                .map(|author| IssueUser::named(author.username.clone())),
             priority: None,
             project: None,
             cycle: self.iteration.as_ref().map(RawIteration::cycle),
@@ -816,16 +861,13 @@ fn parse_summaries(text: &str) -> Result<Vec<IssueSummary>, IssueError> {
     Ok(raw.iter().map(RawIssue::summary).collect())
 }
 
-/// One issue's JSON: its summary, body, author and creation time.
-fn parse_issue(
-    text: &str,
-) -> Result<(IssueSummary, String, Option<String>, Option<String>), IssueError> {
+/// One issue's JSON: its summary, body and author.
+fn parse_issue(text: &str) -> Result<(IssueSummary, String, Option<String>), IssueError> {
     let raw: RawIssue = parse_json("glab", text)?;
     Ok((
         raw.summary(),
         raw.description.clone().unwrap_or_default(),
         raw.author.map(|author| author.username),
-        raw.created_at,
     ))
 }
 
@@ -913,12 +955,12 @@ mod tests {
 
     #[test]
     fn an_issue_parses_with_body_and_author() -> TestResult {
-        let (summary, body, author, created) = parse_issue(ISSUE)?;
+        let (summary, body, author) = parse_issue(ISSUE)?;
         assert_eq!(summary.title, "Crash on launch");
         assert_eq!(body, "It crashes.");
         assert_eq!(author.as_deref(), Some("bob"));
-        assert_eq!(created.as_deref(), Some("2026-01-01T00:00:00Z"));
-        let (_, body, author, _) = parse_issue(CLOSED)?;
+        assert_eq!(summary.created_at.as_deref(), Some("2026-01-01T00:00:00Z"));
+        let (_, body, author) = parse_issue(CLOSED)?;
         assert!(body.is_empty() && author.is_none());
         Ok(())
     }
@@ -1394,5 +1436,64 @@ mod tests {
         );
         assert_eq!(GlabTracker::new(dir.clone(), Some("GitLab.com")).host, None);
         assert_eq!(GlabTracker::new(dir, None).host, None);
+    }
+
+    #[tokio::test]
+    async fn every_page_of_changed_issues_is_read_and_closed_ones_dropped() -> TestResult {
+        let bin = Bin::new()?;
+        let issue = |iid: u64, state: &str| {
+            json!({ "iid": iid, "title": "Crash", "state": state, "assignees": [],
+                "labels": ["bug"], "web_url": format!("https://gitlab.com/g/p/-/issues/{iid}"),
+                "author": { "id": 5, "username": "alice", "name": "Alice" },
+                "created_at": format!("2026-01-01T{:02}:{:02}:00.000Z", iid / 60, iid % 60),
+                "updated_at": "2026-02-01T00:00:00.000Z" })
+        };
+        let first: Vec<_> = (1..=100).map(|n| issue(n, "opened")).collect();
+        // The first page's last issue comes again, as when a page shifts.
+        let second: Vec<_> = (100..=120)
+            .map(|n| issue(n, if n == 110 { "closed" } else { "opened" }))
+            .collect();
+        let glab = tracker(
+            &bin,
+            &format!(
+                "case \"$*\" in\n{}{}esac",
+                arm("*'&page=1'", &json!(first).to_string()),
+                arm("*'&page=2'", &json!(second).to_string()),
+            ),
+        )?;
+        let changed = glab
+            .changed_since(1_767_225_600_000, &CancellationToken::new())
+            .await?;
+        assert!(changed.sees_label_changes);
+        let keys: Vec<String> = changed.issues.iter().map(|i| i.key.clone()).collect();
+        let want: Vec<String> = (1..=120)
+            .filter(|n| *n != 110)
+            .map(|n| n.to_string())
+            .collect();
+        assert_eq!(keys, want);
+        let oldest = &changed.issues[0];
+        assert_eq!(oldest.opened_by, Some(IssueUser::named("alice")));
+        assert_eq!(
+            oldest.created_at.as_deref(),
+            Some("2026-01-01T00:01:00.000Z")
+        );
+        assert_eq!(oldest.labels, vec![IssueLabel::named("bug")]);
+        let calls = bin.calls("glab");
+        assert_eq!(calls.len(), 2);
+        assert_eq!(
+            calls[0][3],
+            "projects/:fullpath/issues?state=all&updated_after=2026-01-01T00%3A00%3A00Z\
+             &order_by=created_at&sort=asc&per_page=100&page=1"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn the_signed_in_account_reads_as_an_author_does() -> TestResult {
+        let bin = Bin::new()?;
+        let glab = tracker(&bin, r#"echo '{"id":9,"username":"bob","name":"Bob"}'"#)?;
+        let me = glab.signed_in_user(&CancellationToken::new()).await?;
+        assert_eq!(parse_issue(ISSUE)?.0.opened_by, Some(me));
+        Ok(())
     }
 }

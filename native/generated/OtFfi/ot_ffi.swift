@@ -7818,6 +7818,130 @@ public func FfiConverterTypeAutomationAdditionalRepositoryView_lift(_ buf: RustB
 }
 
 
+public struct AutomationAuthorsChoiceView: Equatable, Hashable {
+    public var authors: AutomationAuthorsKind
+    public var label: String
+    public var selected: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(authors: AutomationAuthorsKind, label: String, selected: Bool) {
+        self.authors = authors
+        self.label = label
+        self.selected = selected
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension AutomationAuthorsChoiceView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeAutomationAuthorsChoiceView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> AutomationAuthorsChoiceView {
+        return
+            try AutomationAuthorsChoiceView(
+                authors: FfiConverterTypeAutomationAuthorsKind.read(from: &buf), 
+                label: FfiConverterString.read(from: &buf), 
+                selected: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: AutomationAuthorsChoiceView, into buf: inout [UInt8]) {
+        FfiConverterTypeAutomationAuthorsKind.write(value.authors, into: &buf)
+        FfiConverterString.write(value.label, into: &buf)
+        FfiConverterBool.write(value.selected, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAutomationAuthorsChoiceView_lift(_ buf: RustBuffer) throws -> AutomationAuthorsChoiceView {
+    return try FfiConverterTypeAutomationAuthorsChoiceView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeAutomationAuthorsChoiceView_lower(_ value: AutomationAuthorsChoiceView) -> RustBuffer {
+    return FfiConverterTypeAutomationAuthorsChoiceView.lower(value)
+}
+
+
+public struct AutomationCheckOutView: Equatable, Hashable {
+    public var on: Bool
+    public var note: String
+    public var disabledReason: String?
+    public var fromForks: Bool
+    public var fromForksWarning: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(on: Bool, note: String, disabledReason: String?, fromForks: Bool, fromForksWarning: String) {
+        self.on = on
+        self.note = note
+        self.disabledReason = disabledReason
+        self.fromForks = fromForks
+        self.fromForksWarning = fromForksWarning
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension AutomationCheckOutView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeAutomationCheckOutView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> AutomationCheckOutView {
+        return
+            try AutomationCheckOutView(
+                on: FfiConverterBool.read(from: &buf), 
+                note: FfiConverterString.read(from: &buf), 
+                disabledReason: FfiConverterOptionString.read(from: &buf), 
+                fromForks: FfiConverterBool.read(from: &buf), 
+                fromForksWarning: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: AutomationCheckOutView, into buf: inout [UInt8]) {
+        FfiConverterBool.write(value.on, into: &buf)
+        FfiConverterString.write(value.note, into: &buf)
+        FfiConverterOptionString.write(value.disabledReason, into: &buf)
+        FfiConverterBool.write(value.fromForks, into: &buf)
+        FfiConverterString.write(value.fromForksWarning, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAutomationCheckOutView_lift(_ buf: RustBuffer) throws -> AutomationCheckOutView {
+    return try FfiConverterTypeAutomationCheckOutView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeAutomationCheckOutView_lower(_ value: AutomationCheckOutView) -> RustBuffer {
+    return FfiConverterTypeAutomationCheckOutView.lower(value)
+}
+
+
 public struct AutomationChoiceView: Equatable, Hashable {
     public var automationId: String
     public var label: String
@@ -8399,6 +8523,9 @@ public func FfiConverterTypeAutomationDestinationChoiceView_lift(_ buf: RustBuff
 
 
 public struct AutomationDetailView: Equatable, Hashable {
+    public var watchWarning: AutomationRunsWarningView?
+    public var waitingNote: String?
+    public var itemPicker: AutomationItemPickerView?
     public var automationId: String
     public var run: CommandRunView?
     public var toolbar: RouteToolbarView
@@ -8469,7 +8596,10 @@ public struct AutomationDetailView: Equatable, Hashable {
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(automationId: String, run: CommandRunView?, toolbar: RouteToolbarView, name: String, nextRunPill: AutomationNoteView, meta: [String], tabs: [UnderlineTabView], tab: AutomationDetailTab, runsWarning: AutomationRunsWarningView?, readOnlyNote: String?, promptTab: AutomationPromptView, worktreesTab: AutomationWorktreesTabView, deliveriesTab: AutomationDeliveriesTabView?, inspector: [AutomationInspectorSectionView], inspectorOpen: Bool, enabled: Bool, description: String, timezone: String, nextRunLabel: String, nextRunMs: Int64?, lastRunLabel: String?, prompt: String, destinationLabel: String, chatId: String?, repositoryName: String, workspaceLabel: String, workspaceDetail: String?, driverName: String, modelLabel: String, effortLabel: String, accessLabel: String, misfireLabel: String, timeoutLabel: String, allowedCommands: [String], runsOn: String, importedCron: String?, importedNote: String?, createdByLabel: String?, approvalPending: Bool, approvalNote: String?, approvalBanner: AutomationRunsWarningView?, canApprove: Bool, approveDisabledReason: String?, runs: [AutomationRunRowView], runsLoading: Bool, hasMoreRuns: Bool, canLoadMoreRuns: Bool, runsEmptyMessage: String?, runsEmpty: AutomationRunsEmptyView?, canRunNow: Bool, runNowDisabledReason: String?, canEdit: Bool, editDisabledReason: String?, canToggle: Bool, toggleDisabledReason: String?, canDuplicate: Bool, duplicateDisabledReason: String?, canDelete: Bool, deleteDisabledReason: String?, confirmingDelete: Bool, deleteConfirmMessage: String, working: Bool, loading: Bool, notFound: Bool, stale: Bool, banner: String?, bannerTone: Tone) {
+    public init(watchWarning: AutomationRunsWarningView?, waitingNote: String?, itemPicker: AutomationItemPickerView?, automationId: String, run: CommandRunView?, toolbar: RouteToolbarView, name: String, nextRunPill: AutomationNoteView, meta: [String], tabs: [UnderlineTabView], tab: AutomationDetailTab, runsWarning: AutomationRunsWarningView?, readOnlyNote: String?, promptTab: AutomationPromptView, worktreesTab: AutomationWorktreesTabView, deliveriesTab: AutomationDeliveriesTabView?, inspector: [AutomationInspectorSectionView], inspectorOpen: Bool, enabled: Bool, description: String, timezone: String, nextRunLabel: String, nextRunMs: Int64?, lastRunLabel: String?, prompt: String, destinationLabel: String, chatId: String?, repositoryName: String, workspaceLabel: String, workspaceDetail: String?, driverName: String, modelLabel: String, effortLabel: String, accessLabel: String, misfireLabel: String, timeoutLabel: String, allowedCommands: [String], runsOn: String, importedCron: String?, importedNote: String?, createdByLabel: String?, approvalPending: Bool, approvalNote: String?, approvalBanner: AutomationRunsWarningView?, canApprove: Bool, approveDisabledReason: String?, runs: [AutomationRunRowView], runsLoading: Bool, hasMoreRuns: Bool, canLoadMoreRuns: Bool, runsEmptyMessage: String?, runsEmpty: AutomationRunsEmptyView?, canRunNow: Bool, runNowDisabledReason: String?, canEdit: Bool, editDisabledReason: String?, canToggle: Bool, toggleDisabledReason: String?, canDuplicate: Bool, duplicateDisabledReason: String?, canDelete: Bool, deleteDisabledReason: String?, confirmingDelete: Bool, deleteConfirmMessage: String, working: Bool, loading: Bool, notFound: Bool, stale: Bool, banner: String?, bannerTone: Tone) {
+        self.watchWarning = watchWarning
+        self.waitingNote = waitingNote
+        self.itemPicker = itemPicker
         self.automationId = automationId
         self.run = run
         self.toolbar = toolbar
@@ -8555,6 +8685,9 @@ public struct FfiConverterTypeAutomationDetailView: FfiConverterRustBuffer {
     public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> AutomationDetailView {
         return
             try AutomationDetailView(
+                watchWarning: FfiConverterOptionTypeAutomationRunsWarningView.read(from: &buf), 
+                waitingNote: FfiConverterOptionString.read(from: &buf), 
+                itemPicker: FfiConverterOptionTypeAutomationItemPickerView.read(from: &buf), 
                 automationId: FfiConverterString.read(from: &buf), 
                 run: FfiConverterOptionTypeCommandRunView.read(from: &buf), 
                 toolbar: FfiConverterTypeRouteToolbarView.read(from: &buf), 
@@ -8626,6 +8759,9 @@ public struct FfiConverterTypeAutomationDetailView: FfiConverterRustBuffer {
     }
 
     public static func write(_ value: AutomationDetailView, into buf: inout [UInt8]) {
+        FfiConverterOptionTypeAutomationRunsWarningView.write(value.watchWarning, into: &buf)
+        FfiConverterOptionString.write(value.waitingNote, into: &buf)
+        FfiConverterOptionTypeAutomationItemPickerView.write(value.itemPicker, into: &buf)
         FfiConverterString.write(value.automationId, into: &buf)
         FfiConverterOptionTypeCommandRunView.write(value.run, into: &buf)
         FfiConverterTypeRouteToolbarView.write(value.toolbar, into: &buf)
@@ -8792,6 +8928,7 @@ public struct AutomationEditorView: Equatable, Hashable {
     public var command: AutomationCommandView?
     public var readOnlyReason: String?
     public var prompt: String
+    public var promptRevision: UInt32
     public var promptError: String?
     public var destinationChoices: [AutomationDestinationChoiceView]
     public var destinationError: String?
@@ -8820,6 +8957,7 @@ public struct AutomationEditorView: Equatable, Hashable {
     public var kinds: [AutomationTriggerKindChoiceView]
     public var kind: AutomationTriggerKind
     public var webhook: WebhookEditorView?
+    public var items: AutomationItemsView?
     public var time: String
     public var weekdays: [WeekdayChipView]
     public var onceDate: String
@@ -8842,6 +8980,7 @@ public struct AutomationEditorView: Equatable, Hashable {
     public var timeoutError: String?
     public var notifyOnSuccess: Bool
     public var notifyOnSuccessDescription: String
+    public var tags: AutomationNamesView
     public var keepWorktrees: String
     public var keepWorktreesError: String?
     public var keepDays: String
@@ -8867,7 +9006,7 @@ public struct AutomationEditorView: Equatable, Hashable {
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(automationId: String?, isNew: Bool, name: String, nameError: String?, actionChoices: [AutomationActionChoiceView], actionNote: String?, command: AutomationCommandView?, readOnlyReason: String?, prompt: String, promptError: String?, destinationChoices: [AutomationDestinationChoiceView], destinationError: String?, whenBusyChoices: [AutomationWhenBusyChoiceView], compactBetweenRuns: Bool?, projects: [ProjectChoiceView], noProjectSelected: Bool, repositories: [RepositoryChoiceView], selectedRepositoryId: String?, additionalRepositories: [AutomationAdditionalRepositoryView], workspaces: [AutomationWorkspaceChoiceView], workspaceError: String?, showBaseBranch: Bool, baseBranch: String, baseBranchPlaceholder: String, baseBranchError: String?, drivers: [ChoiceView], driverError: String?, models: [ChoiceView], modelError: String?, efforts: [ChoiceView], effortError: String?, accessModes: [AutomationAccessChoiceView], accessError: String?, accessWarning: String?, kinds: [AutomationTriggerKindChoiceView], kind: AutomationTriggerKind, webhook: WebhookEditorView?, time: String, weekdays: [WeekdayChipView], onceDate: String, onceTime: String, every: String, unitChoices: [IntervalUnitChoiceView], cron: String, cronHint: String, specError: String?, timezone: String, timezoneError: String?, preview: [PreviewFireView], previewDescription: String?, previewLoading: Bool, misfireChoices: [MisfireChoiceView], overlapChoices: [AutomationOverlapChoiceView], overlapLimit: String?, overlapError: String?, timeout: String, timeoutError: String?, notifyOnSuccess: Bool, notifyOnSuccessDescription: String, keepWorktrees: String, keepWorktreesError: String?, keepDays: String, keepDaysError: String?, keepApplies: Bool, keepDescription: String, keepDaysDescription: String, allowedCommands: String, allowedCommandsSupported: Bool, allowedCommandsDescription: String, allowedCommandsError: String?, allowedCommandNotes: [AllowedCommandNoteView], enabled: Bool, enabledLockedReason: String?, runsOn: String, ready: Bool, canSave: Bool, saveDisabledReason: String?, saving: Bool, stale: Bool, banner: String?, bannerTone: Tone) {
+    public init(automationId: String?, isNew: Bool, name: String, nameError: String?, actionChoices: [AutomationActionChoiceView], actionNote: String?, command: AutomationCommandView?, readOnlyReason: String?, prompt: String, promptRevision: UInt32, promptError: String?, destinationChoices: [AutomationDestinationChoiceView], destinationError: String?, whenBusyChoices: [AutomationWhenBusyChoiceView], compactBetweenRuns: Bool?, projects: [ProjectChoiceView], noProjectSelected: Bool, repositories: [RepositoryChoiceView], selectedRepositoryId: String?, additionalRepositories: [AutomationAdditionalRepositoryView], workspaces: [AutomationWorkspaceChoiceView], workspaceError: String?, showBaseBranch: Bool, baseBranch: String, baseBranchPlaceholder: String, baseBranchError: String?, drivers: [ChoiceView], driverError: String?, models: [ChoiceView], modelError: String?, efforts: [ChoiceView], effortError: String?, accessModes: [AutomationAccessChoiceView], accessError: String?, accessWarning: String?, kinds: [AutomationTriggerKindChoiceView], kind: AutomationTriggerKind, webhook: WebhookEditorView?, items: AutomationItemsView?, time: String, weekdays: [WeekdayChipView], onceDate: String, onceTime: String, every: String, unitChoices: [IntervalUnitChoiceView], cron: String, cronHint: String, specError: String?, timezone: String, timezoneError: String?, preview: [PreviewFireView], previewDescription: String?, previewLoading: Bool, misfireChoices: [MisfireChoiceView], overlapChoices: [AutomationOverlapChoiceView], overlapLimit: String?, overlapError: String?, timeout: String, timeoutError: String?, notifyOnSuccess: Bool, notifyOnSuccessDescription: String, tags: AutomationNamesView, keepWorktrees: String, keepWorktreesError: String?, keepDays: String, keepDaysError: String?, keepApplies: Bool, keepDescription: String, keepDaysDescription: String, allowedCommands: String, allowedCommandsSupported: Bool, allowedCommandsDescription: String, allowedCommandsError: String?, allowedCommandNotes: [AllowedCommandNoteView], enabled: Bool, enabledLockedReason: String?, runsOn: String, ready: Bool, canSave: Bool, saveDisabledReason: String?, saving: Bool, stale: Bool, banner: String?, bannerTone: Tone) {
         self.automationId = automationId
         self.isNew = isNew
         self.name = name
@@ -8877,6 +9016,7 @@ public struct AutomationEditorView: Equatable, Hashable {
         self.command = command
         self.readOnlyReason = readOnlyReason
         self.prompt = prompt
+        self.promptRevision = promptRevision
         self.promptError = promptError
         self.destinationChoices = destinationChoices
         self.destinationError = destinationError
@@ -8905,6 +9045,7 @@ public struct AutomationEditorView: Equatable, Hashable {
         self.kinds = kinds
         self.kind = kind
         self.webhook = webhook
+        self.items = items
         self.time = time
         self.weekdays = weekdays
         self.onceDate = onceDate
@@ -8927,6 +9068,7 @@ public struct AutomationEditorView: Equatable, Hashable {
         self.timeoutError = timeoutError
         self.notifyOnSuccess = notifyOnSuccess
         self.notifyOnSuccessDescription = notifyOnSuccessDescription
+        self.tags = tags
         self.keepWorktrees = keepWorktrees
         self.keepWorktreesError = keepWorktreesError
         self.keepDays = keepDays
@@ -8976,6 +9118,7 @@ public struct FfiConverterTypeAutomationEditorView: FfiConverterRustBuffer {
                 command: FfiConverterOptionTypeAutomationCommandView.read(from: &buf), 
                 readOnlyReason: FfiConverterOptionString.read(from: &buf), 
                 prompt: FfiConverterString.read(from: &buf), 
+                promptRevision: FfiConverterUInt32.read(from: &buf), 
                 promptError: FfiConverterOptionString.read(from: &buf), 
                 destinationChoices: FfiConverterSequenceTypeAutomationDestinationChoiceView.read(from: &buf), 
                 destinationError: FfiConverterOptionString.read(from: &buf), 
@@ -9004,6 +9147,7 @@ public struct FfiConverterTypeAutomationEditorView: FfiConverterRustBuffer {
                 kinds: FfiConverterSequenceTypeAutomationTriggerKindChoiceView.read(from: &buf), 
                 kind: FfiConverterTypeAutomationTriggerKind.read(from: &buf), 
                 webhook: FfiConverterOptionTypeWebhookEditorView.read(from: &buf), 
+                items: FfiConverterOptionTypeAutomationItemsView.read(from: &buf), 
                 time: FfiConverterString.read(from: &buf), 
                 weekdays: FfiConverterSequenceTypeWeekdayChipView.read(from: &buf), 
                 onceDate: FfiConverterString.read(from: &buf), 
@@ -9026,6 +9170,7 @@ public struct FfiConverterTypeAutomationEditorView: FfiConverterRustBuffer {
                 timeoutError: FfiConverterOptionString.read(from: &buf), 
                 notifyOnSuccess: FfiConverterBool.read(from: &buf), 
                 notifyOnSuccessDescription: FfiConverterString.read(from: &buf), 
+                tags: FfiConverterTypeAutomationNamesView.read(from: &buf), 
                 keepWorktrees: FfiConverterString.read(from: &buf), 
                 keepWorktreesError: FfiConverterOptionString.read(from: &buf), 
                 keepDays: FfiConverterString.read(from: &buf), 
@@ -9061,6 +9206,7 @@ public struct FfiConverterTypeAutomationEditorView: FfiConverterRustBuffer {
         FfiConverterOptionTypeAutomationCommandView.write(value.command, into: &buf)
         FfiConverterOptionString.write(value.readOnlyReason, into: &buf)
         FfiConverterString.write(value.prompt, into: &buf)
+        FfiConverterUInt32.write(value.promptRevision, into: &buf)
         FfiConverterOptionString.write(value.promptError, into: &buf)
         FfiConverterSequenceTypeAutomationDestinationChoiceView.write(value.destinationChoices, into: &buf)
         FfiConverterOptionString.write(value.destinationError, into: &buf)
@@ -9089,6 +9235,7 @@ public struct FfiConverterTypeAutomationEditorView: FfiConverterRustBuffer {
         FfiConverterSequenceTypeAutomationTriggerKindChoiceView.write(value.kinds, into: &buf)
         FfiConverterTypeAutomationTriggerKind.write(value.kind, into: &buf)
         FfiConverterOptionTypeWebhookEditorView.write(value.webhook, into: &buf)
+        FfiConverterOptionTypeAutomationItemsView.write(value.items, into: &buf)
         FfiConverterString.write(value.time, into: &buf)
         FfiConverterSequenceTypeWeekdayChipView.write(value.weekdays, into: &buf)
         FfiConverterString.write(value.onceDate, into: &buf)
@@ -9111,6 +9258,7 @@ public struct FfiConverterTypeAutomationEditorView: FfiConverterRustBuffer {
         FfiConverterOptionString.write(value.timeoutError, into: &buf)
         FfiConverterBool.write(value.notifyOnSuccess, into: &buf)
         FfiConverterString.write(value.notifyOnSuccessDescription, into: &buf)
+        FfiConverterTypeAutomationNamesView.write(value.tags, into: &buf)
         FfiConverterString.write(value.keepWorktrees, into: &buf)
         FfiConverterOptionString.write(value.keepWorktreesError, into: &buf)
         FfiConverterString.write(value.keepDays, into: &buf)
@@ -9516,6 +9664,224 @@ public func FfiConverterTypeAutomationInterruptedChoiceView_lift(_ buf: RustBuff
 }
 
 
+public struct AutomationItemPickerView: Equatable, Hashable {
+    public var title: String
+    public var intro: String
+    public var placeholder: String
+    public var rows: [AutomationItemRowView]
+    public var loading: Bool
+    public var emptyMessage: String?
+    public var error: String?
+    public var disabledReason: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(title: String, intro: String, placeholder: String, rows: [AutomationItemRowView], loading: Bool, emptyMessage: String?, error: String?, disabledReason: String?) {
+        self.title = title
+        self.intro = intro
+        self.placeholder = placeholder
+        self.rows = rows
+        self.loading = loading
+        self.emptyMessage = emptyMessage
+        self.error = error
+        self.disabledReason = disabledReason
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension AutomationItemPickerView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeAutomationItemPickerView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> AutomationItemPickerView {
+        return
+            try AutomationItemPickerView(
+                title: FfiConverterString.read(from: &buf), 
+                intro: FfiConverterString.read(from: &buf), 
+                placeholder: FfiConverterString.read(from: &buf), 
+                rows: FfiConverterSequenceTypeAutomationItemRowView.read(from: &buf), 
+                loading: FfiConverterBool.read(from: &buf), 
+                emptyMessage: FfiConverterOptionString.read(from: &buf), 
+                error: FfiConverterOptionString.read(from: &buf), 
+                disabledReason: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: AutomationItemPickerView, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.title, into: &buf)
+        FfiConverterString.write(value.intro, into: &buf)
+        FfiConverterString.write(value.placeholder, into: &buf)
+        FfiConverterSequenceTypeAutomationItemRowView.write(value.rows, into: &buf)
+        FfiConverterBool.write(value.loading, into: &buf)
+        FfiConverterOptionString.write(value.emptyMessage, into: &buf)
+        FfiConverterOptionString.write(value.error, into: &buf)
+        FfiConverterOptionString.write(value.disabledReason, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAutomationItemPickerView_lift(_ buf: RustBuffer) throws -> AutomationItemPickerView {
+    return try FfiConverterTypeAutomationItemPickerView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeAutomationItemPickerView_lower(_ value: AutomationItemPickerView) -> RustBuffer {
+    return FfiConverterTypeAutomationItemPickerView.lower(value)
+}
+
+
+public struct AutomationItemRowView: Equatable, Hashable {
+    public var key: String
+    public var title: String
+    public var detail: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(key: String, title: String, detail: String?) {
+        self.key = key
+        self.title = title
+        self.detail = detail
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension AutomationItemRowView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeAutomationItemRowView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> AutomationItemRowView {
+        return
+            try AutomationItemRowView(
+                key: FfiConverterString.read(from: &buf), 
+                title: FfiConverterString.read(from: &buf), 
+                detail: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: AutomationItemRowView, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.key, into: &buf)
+        FfiConverterString.write(value.title, into: &buf)
+        FfiConverterOptionString.write(value.detail, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAutomationItemRowView_lift(_ buf: RustBuffer) throws -> AutomationItemRowView {
+    return try FfiConverterTypeAutomationItemRowView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeAutomationItemRowView_lower(_ value: AutomationItemRowView) -> RustBuffer {
+    return FfiConverterTypeAutomationItemRowView.lower(value)
+}
+
+
+public struct AutomationItemsView: Equatable, Hashable {
+    public var note: String
+    public var loading: Bool
+    public var problem: String?
+    public var authorsChoices: [AutomationAuthorsChoiceView]
+    public var authorsWarning: String?
+    public var authors: AutomationNamesView?
+    public var labels: AutomationNamesView
+    public var checkOut: AutomationCheckOutView?
+    public var placeholders: [String]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(note: String, loading: Bool, problem: String?, authorsChoices: [AutomationAuthorsChoiceView], authorsWarning: String?, authors: AutomationNamesView?, labels: AutomationNamesView, checkOut: AutomationCheckOutView?, placeholders: [String]) {
+        self.note = note
+        self.loading = loading
+        self.problem = problem
+        self.authorsChoices = authorsChoices
+        self.authorsWarning = authorsWarning
+        self.authors = authors
+        self.labels = labels
+        self.checkOut = checkOut
+        self.placeholders = placeholders
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension AutomationItemsView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeAutomationItemsView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> AutomationItemsView {
+        return
+            try AutomationItemsView(
+                note: FfiConverterString.read(from: &buf), 
+                loading: FfiConverterBool.read(from: &buf), 
+                problem: FfiConverterOptionString.read(from: &buf), 
+                authorsChoices: FfiConverterSequenceTypeAutomationAuthorsChoiceView.read(from: &buf), 
+                authorsWarning: FfiConverterOptionString.read(from: &buf), 
+                authors: FfiConverterOptionTypeAutomationNamesView.read(from: &buf), 
+                labels: FfiConverterTypeAutomationNamesView.read(from: &buf), 
+                checkOut: FfiConverterOptionTypeAutomationCheckOutView.read(from: &buf), 
+                placeholders: FfiConverterSequenceString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: AutomationItemsView, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.note, into: &buf)
+        FfiConverterBool.write(value.loading, into: &buf)
+        FfiConverterOptionString.write(value.problem, into: &buf)
+        FfiConverterSequenceTypeAutomationAuthorsChoiceView.write(value.authorsChoices, into: &buf)
+        FfiConverterOptionString.write(value.authorsWarning, into: &buf)
+        FfiConverterOptionTypeAutomationNamesView.write(value.authors, into: &buf)
+        FfiConverterTypeAutomationNamesView.write(value.labels, into: &buf)
+        FfiConverterOptionTypeAutomationCheckOutView.write(value.checkOut, into: &buf)
+        FfiConverterSequenceString.write(value.placeholders, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAutomationItemsView_lift(_ buf: RustBuffer) throws -> AutomationItemsView {
+    return try FfiConverterTypeAutomationItemsView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeAutomationItemsView_lower(_ value: AutomationItemsView) -> RustBuffer {
+    return FfiConverterTypeAutomationItemsView.lower(value)
+}
+
+
 public struct AutomationMentionedFileView: Equatable, Hashable {
     public var path: String
     public var icon: FileIconKind
@@ -9567,6 +9933,80 @@ public func FfiConverterTypeAutomationMentionedFileView_lift(_ buf: RustBuffer) 
 #endif
 @Sendable public func FfiConverterTypeAutomationMentionedFileView_lower(_ value: AutomationMentionedFileView) -> RustBuffer {
     return FfiConverterTypeAutomationMentionedFileView.lower(value)
+}
+
+
+public struct AutomationNamesView: Equatable, Hashable {
+    public var list: AutomationNameList
+    public var names: [String]
+    public var text: String
+    public var placeholder: String
+    public var options: [String]?
+    public var note: String
+    public var error: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(list: AutomationNameList, names: [String], text: String, placeholder: String, options: [String]?, note: String, error: String?) {
+        self.list = list
+        self.names = names
+        self.text = text
+        self.placeholder = placeholder
+        self.options = options
+        self.note = note
+        self.error = error
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension AutomationNamesView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeAutomationNamesView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> AutomationNamesView {
+        return
+            try AutomationNamesView(
+                list: FfiConverterTypeAutomationNameList.read(from: &buf), 
+                names: FfiConverterSequenceString.read(from: &buf), 
+                text: FfiConverterString.read(from: &buf), 
+                placeholder: FfiConverterString.read(from: &buf), 
+                options: FfiConverterOptionSequenceString.read(from: &buf), 
+                note: FfiConverterString.read(from: &buf), 
+                error: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: AutomationNamesView, into buf: inout [UInt8]) {
+        FfiConverterTypeAutomationNameList.write(value.list, into: &buf)
+        FfiConverterSequenceString.write(value.names, into: &buf)
+        FfiConverterString.write(value.text, into: &buf)
+        FfiConverterString.write(value.placeholder, into: &buf)
+        FfiConverterOptionSequenceString.write(value.options, into: &buf)
+        FfiConverterString.write(value.note, into: &buf)
+        FfiConverterOptionString.write(value.error, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAutomationNamesView_lift(_ buf: RustBuffer) throws -> AutomationNamesView {
+    return try FfiConverterTypeAutomationNamesView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeAutomationNamesView_lower(_ value: AutomationNamesView) -> RustBuffer {
+    return FfiConverterTypeAutomationNamesView.lower(value)
 }
 
 
@@ -9773,6 +10213,7 @@ public func FfiConverterTypeAutomationPromptView_lift(_ buf: RustBuffer) throws 
 
 
 public struct AutomationRowView: Equatable, Hashable {
+    public var checkNote: AutomationNoteView?
     public var id: String
     public var name: String
     public var triggerLabel: String
@@ -9801,7 +10242,8 @@ public struct AutomationRowView: Equatable, Hashable {
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(id: String, name: String, triggerLabel: String, nextRunLabel: String, nextRunMs: Int64?, lastRun: LastRunView?, enabled: Bool, canToggle: Bool, toggleDisabledReason: String?, toggling: Bool, importedCron: String?, approvalPending: Bool, toggleLocked: Bool, madeByAgent: Bool, group: AutomationsGroup, dotTone: Tone, metaLabel: String, repositoryLabel: String, agentLabel: String, lastRunNote: AutomationNoteView, history: [AutomationHistoryCellView], menu: [ToolbarActionView], toggleKey: Intent?, runNowKey: Intent?, duplicateKey: Intent?) {
+    public init(checkNote: AutomationNoteView?, id: String, name: String, triggerLabel: String, nextRunLabel: String, nextRunMs: Int64?, lastRun: LastRunView?, enabled: Bool, canToggle: Bool, toggleDisabledReason: String?, toggling: Bool, importedCron: String?, approvalPending: Bool, toggleLocked: Bool, madeByAgent: Bool, group: AutomationsGroup, dotTone: Tone, metaLabel: String, repositoryLabel: String, agentLabel: String, lastRunNote: AutomationNoteView, history: [AutomationHistoryCellView], menu: [ToolbarActionView], toggleKey: Intent?, runNowKey: Intent?, duplicateKey: Intent?) {
+        self.checkNote = checkNote
         self.id = id
         self.name = name
         self.triggerLabel = triggerLabel
@@ -9845,6 +10287,7 @@ public struct FfiConverterTypeAutomationRowView: FfiConverterRustBuffer {
     public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> AutomationRowView {
         return
             try AutomationRowView(
+                checkNote: FfiConverterOptionTypeAutomationNoteView.read(from: &buf), 
                 id: FfiConverterString.read(from: &buf), 
                 name: FfiConverterString.read(from: &buf), 
                 triggerLabel: FfiConverterString.read(from: &buf), 
@@ -9874,6 +10317,7 @@ public struct FfiConverterTypeAutomationRowView: FfiConverterRustBuffer {
     }
 
     public static func write(_ value: AutomationRowView, into buf: inout [UInt8]) {
+        FfiConverterOptionTypeAutomationNoteView.write(value.checkNote, into: &buf)
         FfiConverterString.write(value.id, into: &buf)
         FfiConverterString.write(value.name, into: &buf)
         FfiConverterString.write(value.triggerLabel, into: &buf)
@@ -9918,7 +10362,65 @@ public func FfiConverterTypeAutomationRowView_lift(_ buf: RustBuffer) throws -> 
 }
 
 
+public struct AutomationRunLinkView: Equatable, Hashable {
+    public var label: String
+    public var intent: Intent
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(label: String, intent: Intent) {
+        self.label = label
+        self.intent = intent
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension AutomationRunLinkView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeAutomationRunLinkView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> AutomationRunLinkView {
+        return
+            try AutomationRunLinkView(
+                label: FfiConverterString.read(from: &buf), 
+                intent: FfiConverterTypeIntent.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: AutomationRunLinkView, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.label, into: &buf)
+        FfiConverterTypeIntent.write(value.intent, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAutomationRunLinkView_lift(_ buf: RustBuffer) throws -> AutomationRunLinkView {
+    return try FfiConverterTypeAutomationRunLinkView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeAutomationRunLinkView_lower(_ value: AutomationRunLinkView) -> RustBuffer {
+    return FfiConverterTypeAutomationRunLinkView.lower(value)
+}
+
+
 public struct AutomationRunRowView: Equatable, Hashable {
+    public var automationId: String
+    public var automationName: String?
+    public var subject: AutomationRunLinkView?
+    public var tags: [AutomationRunLinkView]
     public var id: String
     public var statusLabel: String
     public var tone: Tone
@@ -9937,7 +10439,11 @@ public struct AutomationRunRowView: Equatable, Hashable {
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(id: String, statusLabel: String, tone: Tone, `open`: Bool, triggerLabel: String, triggerTone: Tone, whenLabel: String, whenMs: Int64, durationLabel: String?, costLabel: String?, reason: String?, checkoutPath: String?, chatId: String?, canOpenChat: Bool, canOpenRun: Bool) {
+    public init(automationId: String, automationName: String?, subject: AutomationRunLinkView?, tags: [AutomationRunLinkView], id: String, statusLabel: String, tone: Tone, `open`: Bool, triggerLabel: String, triggerTone: Tone, whenLabel: String, whenMs: Int64, durationLabel: String?, costLabel: String?, reason: String?, checkoutPath: String?, chatId: String?, canOpenChat: Bool, canOpenRun: Bool) {
+        self.automationId = automationId
+        self.automationName = automationName
+        self.subject = subject
+        self.tags = tags
         self.id = id
         self.statusLabel = statusLabel
         self.tone = tone
@@ -9971,6 +10477,10 @@ public struct FfiConverterTypeAutomationRunRowView: FfiConverterRustBuffer {
     public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> AutomationRunRowView {
         return
             try AutomationRunRowView(
+                automationId: FfiConverterString.read(from: &buf), 
+                automationName: FfiConverterOptionString.read(from: &buf), 
+                subject: FfiConverterOptionTypeAutomationRunLinkView.read(from: &buf), 
+                tags: FfiConverterSequenceTypeAutomationRunLinkView.read(from: &buf), 
                 id: FfiConverterString.read(from: &buf), 
                 statusLabel: FfiConverterString.read(from: &buf), 
                 tone: FfiConverterTypeTone.read(from: &buf), 
@@ -9990,6 +10500,10 @@ public struct FfiConverterTypeAutomationRunRowView: FfiConverterRustBuffer {
     }
 
     public static func write(_ value: AutomationRunRowView, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.automationId, into: &buf)
+        FfiConverterOptionString.write(value.automationName, into: &buf)
+        FfiConverterOptionTypeAutomationRunLinkView.write(value.subject, into: &buf)
+        FfiConverterSequenceTypeAutomationRunLinkView.write(value.tags, into: &buf)
         FfiConverterString.write(value.id, into: &buf)
         FfiConverterString.write(value.statusLabel, into: &buf)
         FfiConverterTypeTone.write(value.tone, into: &buf)
@@ -10021,6 +10535,68 @@ public func FfiConverterTypeAutomationRunRowView_lift(_ buf: RustBuffer) throws 
 #endif
 @Sendable public func FfiConverterTypeAutomationRunRowView_lower(_ value: AutomationRunRowView) -> RustBuffer {
     return FfiConverterTypeAutomationRunRowView.lower(value)
+}
+
+
+public struct AutomationRunsAboutView: Equatable, Hashable {
+    public var title: String
+    public var runs: [AutomationRunRowView]
+    public var all: AutomationRunLinkView?
+    public var error: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(title: String, runs: [AutomationRunRowView], all: AutomationRunLinkView?, error: String?) {
+        self.title = title
+        self.runs = runs
+        self.all = all
+        self.error = error
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension AutomationRunsAboutView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeAutomationRunsAboutView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> AutomationRunsAboutView {
+        return
+            try AutomationRunsAboutView(
+                title: FfiConverterString.read(from: &buf), 
+                runs: FfiConverterSequenceTypeAutomationRunRowView.read(from: &buf), 
+                all: FfiConverterOptionTypeAutomationRunLinkView.read(from: &buf), 
+                error: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: AutomationRunsAboutView, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.title, into: &buf)
+        FfiConverterSequenceTypeAutomationRunRowView.write(value.runs, into: &buf)
+        FfiConverterOptionTypeAutomationRunLinkView.write(value.all, into: &buf)
+        FfiConverterOptionString.write(value.error, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAutomationRunsAboutView_lift(_ buf: RustBuffer) throws -> AutomationRunsAboutView {
+    return try FfiConverterTypeAutomationRunsAboutView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeAutomationRunsAboutView_lower(_ value: AutomationRunsAboutView) -> RustBuffer {
+    return FfiConverterTypeAutomationRunsAboutView.lower(value)
 }
 
 
@@ -10079,6 +10655,220 @@ public func FfiConverterTypeAutomationRunsEmptyView_lift(_ buf: RustBuffer) thro
 #endif
 @Sendable public func FfiConverterTypeAutomationRunsEmptyView_lower(_ value: AutomationRunsEmptyView) -> RustBuffer {
     return FfiConverterTypeAutomationRunsEmptyView.lower(value)
+}
+
+
+public struct AutomationRunsFilter: Equatable, Hashable {
+    public var subject: AutomationRunsSubject?
+    public var tag: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(subject: AutomationRunsSubject?, tag: String?) {
+        self.subject = subject
+        self.tag = tag
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension AutomationRunsFilter: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeAutomationRunsFilter: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> AutomationRunsFilter {
+        return
+            try AutomationRunsFilter(
+                subject: FfiConverterOptionTypeAutomationRunsSubject.read(from: &buf), 
+                tag: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: AutomationRunsFilter, into buf: inout [UInt8]) {
+        FfiConverterOptionTypeAutomationRunsSubject.write(value.subject, into: &buf)
+        FfiConverterOptionString.write(value.tag, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAutomationRunsFilter_lift(_ buf: RustBuffer) throws -> AutomationRunsFilter {
+    return try FfiConverterTypeAutomationRunsFilter.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeAutomationRunsFilter_lower(_ value: AutomationRunsFilter) -> RustBuffer {
+    return FfiConverterTypeAutomationRunsFilter.lower(value)
+}
+
+
+public struct AutomationRunsTagView: Equatable, Hashable {
+    public var label: String
+    public var selected: Bool
+    public var input: AutomationRunsInput
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(label: String, selected: Bool, input: AutomationRunsInput) {
+        self.label = label
+        self.selected = selected
+        self.input = input
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension AutomationRunsTagView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeAutomationRunsTagView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> AutomationRunsTagView {
+        return
+            try AutomationRunsTagView(
+                label: FfiConverterString.read(from: &buf), 
+                selected: FfiConverterBool.read(from: &buf), 
+                input: FfiConverterTypeAutomationRunsInput.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: AutomationRunsTagView, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.label, into: &buf)
+        FfiConverterBool.write(value.selected, into: &buf)
+        FfiConverterTypeAutomationRunsInput.write(value.input, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAutomationRunsTagView_lift(_ buf: RustBuffer) throws -> AutomationRunsTagView {
+    return try FfiConverterTypeAutomationRunsTagView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeAutomationRunsTagView_lower(_ value: AutomationRunsTagView) -> RustBuffer {
+    return FfiConverterTypeAutomationRunsTagView.lower(value)
+}
+
+
+public struct AutomationRunsView: Equatable, Hashable {
+    public var toolbar: RouteToolbarView
+    public var subjectText: String
+    public var subjectPlaceholder: String
+    public var subjectLabel: String?
+    public var tag: String?
+    public var tags: [AutomationRunsTagView]
+    public var canClearFilters: Bool
+    public var runs: [AutomationRunRowView]
+    public var emptyMessage: String?
+    public var loading: Bool
+    public var hasMore: Bool
+    public var canLoadMore: Bool
+    public var stale: Bool
+    public var banner: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(toolbar: RouteToolbarView, subjectText: String, subjectPlaceholder: String, subjectLabel: String?, tag: String?, tags: [AutomationRunsTagView], canClearFilters: Bool, runs: [AutomationRunRowView], emptyMessage: String?, loading: Bool, hasMore: Bool, canLoadMore: Bool, stale: Bool, banner: String?) {
+        self.toolbar = toolbar
+        self.subjectText = subjectText
+        self.subjectPlaceholder = subjectPlaceholder
+        self.subjectLabel = subjectLabel
+        self.tag = tag
+        self.tags = tags
+        self.canClearFilters = canClearFilters
+        self.runs = runs
+        self.emptyMessage = emptyMessage
+        self.loading = loading
+        self.hasMore = hasMore
+        self.canLoadMore = canLoadMore
+        self.stale = stale
+        self.banner = banner
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension AutomationRunsView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeAutomationRunsView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> AutomationRunsView {
+        return
+            try AutomationRunsView(
+                toolbar: FfiConverterTypeRouteToolbarView.read(from: &buf), 
+                subjectText: FfiConverterString.read(from: &buf), 
+                subjectPlaceholder: FfiConverterString.read(from: &buf), 
+                subjectLabel: FfiConverterOptionString.read(from: &buf), 
+                tag: FfiConverterOptionString.read(from: &buf), 
+                tags: FfiConverterSequenceTypeAutomationRunsTagView.read(from: &buf), 
+                canClearFilters: FfiConverterBool.read(from: &buf), 
+                runs: FfiConverterSequenceTypeAutomationRunRowView.read(from: &buf), 
+                emptyMessage: FfiConverterOptionString.read(from: &buf), 
+                loading: FfiConverterBool.read(from: &buf), 
+                hasMore: FfiConverterBool.read(from: &buf), 
+                canLoadMore: FfiConverterBool.read(from: &buf), 
+                stale: FfiConverterBool.read(from: &buf), 
+                banner: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: AutomationRunsView, into buf: inout [UInt8]) {
+        FfiConverterTypeRouteToolbarView.write(value.toolbar, into: &buf)
+        FfiConverterString.write(value.subjectText, into: &buf)
+        FfiConverterString.write(value.subjectPlaceholder, into: &buf)
+        FfiConverterOptionString.write(value.subjectLabel, into: &buf)
+        FfiConverterOptionString.write(value.tag, into: &buf)
+        FfiConverterSequenceTypeAutomationRunsTagView.write(value.tags, into: &buf)
+        FfiConverterBool.write(value.canClearFilters, into: &buf)
+        FfiConverterSequenceTypeAutomationRunRowView.write(value.runs, into: &buf)
+        FfiConverterOptionString.write(value.emptyMessage, into: &buf)
+        FfiConverterBool.write(value.loading, into: &buf)
+        FfiConverterBool.write(value.hasMore, into: &buf)
+        FfiConverterBool.write(value.canLoadMore, into: &buf)
+        FfiConverterBool.write(value.stale, into: &buf)
+        FfiConverterOptionString.write(value.banner, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAutomationRunsView_lift(_ buf: RustBuffer) throws -> AutomationRunsView {
+    return try FfiConverterTypeAutomationRunsView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeAutomationRunsView_lower(_ value: AutomationRunsView) -> RustBuffer {
+    return FfiConverterTypeAutomationRunsView.lower(value)
 }
 
 
@@ -11227,6 +12017,8 @@ public func FfiConverterTypeAutomationsSortChoiceView_lift(_ buf: RustBuffer) th
 
 
 public struct AutomationsView: Equatable, Hashable {
+    public var itemPicker: AutomationItemPickerView?
+    public var runsLink: AutomationRunLinkView
     public var rows: [AutomationRowView]
     public var groups: [AutomationGroupView]
     public var toolbar: RouteToolbarView
@@ -11256,7 +12048,9 @@ public struct AutomationsView: Equatable, Hashable {
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(rows: [AutomationRowView], groups: [AutomationGroupView], toolbar: RouteToolbarView, tabs: [UnderlineTabView], tab: AutomationsTab, filter: String, filterPlaceholder: String, groupBy: AutomationsGroupBy, sort: AutomationsSort, groupChoices: [AutomationsGroupChoiceView], sortChoices: [AutomationsSortChoiceView], filters: [AutomationsFilterView], canClearFilters: Bool, deleteConfirm: AutomationDeleteConfirmView?, keyHints: [ProjectKeyHintView], footerNote: String, footerLink: ToolbarActionView, enabledCount: UInt32, loading: Bool, canCreate: Bool, createDisabledReason: String?, emptyMessage: String?, empty: AutomationsEmptyView?, stale: Bool, banner: String?, bannerTone: Tone) {
+    public init(itemPicker: AutomationItemPickerView?, runsLink: AutomationRunLinkView, rows: [AutomationRowView], groups: [AutomationGroupView], toolbar: RouteToolbarView, tabs: [UnderlineTabView], tab: AutomationsTab, filter: String, filterPlaceholder: String, groupBy: AutomationsGroupBy, sort: AutomationsSort, groupChoices: [AutomationsGroupChoiceView], sortChoices: [AutomationsSortChoiceView], filters: [AutomationsFilterView], canClearFilters: Bool, deleteConfirm: AutomationDeleteConfirmView?, keyHints: [ProjectKeyHintView], footerNote: String, footerLink: ToolbarActionView, enabledCount: UInt32, loading: Bool, canCreate: Bool, createDisabledReason: String?, emptyMessage: String?, empty: AutomationsEmptyView?, stale: Bool, banner: String?, bannerTone: Tone) {
+        self.itemPicker = itemPicker
+        self.runsLink = runsLink
         self.rows = rows
         self.groups = groups
         self.toolbar = toolbar
@@ -11301,6 +12095,8 @@ public struct FfiConverterTypeAutomationsView: FfiConverterRustBuffer {
     public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> AutomationsView {
         return
             try AutomationsView(
+                itemPicker: FfiConverterOptionTypeAutomationItemPickerView.read(from: &buf), 
+                runsLink: FfiConverterTypeAutomationRunLinkView.read(from: &buf), 
                 rows: FfiConverterSequenceTypeAutomationRowView.read(from: &buf), 
                 groups: FfiConverterSequenceTypeAutomationGroupView.read(from: &buf), 
                 toolbar: FfiConverterTypeRouteToolbarView.read(from: &buf), 
@@ -11331,6 +12127,8 @@ public struct FfiConverterTypeAutomationsView: FfiConverterRustBuffer {
     }
 
     public static func write(_ value: AutomationsView, into buf: inout [UInt8]) {
+        FfiConverterOptionTypeAutomationItemPickerView.write(value.itemPicker, into: &buf)
+        FfiConverterTypeAutomationRunLinkView.write(value.runsLink, into: &buf)
         FfiConverterSequenceTypeAutomationRowView.write(value.rows, into: &buf)
         FfiConverterSequenceTypeAutomationGroupView.write(value.groups, into: &buf)
         FfiConverterTypeRouteToolbarView.write(value.toolbar, into: &buf)
@@ -28791,6 +29589,7 @@ public func FfiConverterTypeIssueDeleteView_lift(_ buf: RustBuffer) throws -> Is
 
 
 public struct IssueDetailView: Equatable, Hashable {
+    public var automationRuns: AutomationRunsAboutView?
     public var key: String
     public var displayKey: String
     public var title: String
@@ -28863,7 +29662,8 @@ public struct IssueDetailView: Equatable, Hashable {
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(key: String, displayKey: String, title: String, stateLabel: String, stateTone: Tone, assignees: [IssueUserView], assigneesLabel: String, labels: [IssueLabelView], assigneeControl: IssueControlView?, assignYourself: AssignYourselfView?, labelControl: IssueControlView?, issueType: IssueTypeView?, typeControl: IssueControlView?, milestone: IssueMilestoneView?, milestoneControl: IssueControlView?, duplicatePrompt: DuplicatePromptView?, url: String, openLabel: String, byline: String?, body: Document?, bodyText: String, bodyEmptyMessage: String?, loading: Bool, error: String?, commentsHeading: String, comments: [IssueCommentView], commentsEmptyMessage: String?, transitionsLabel: String, transitions: [IssueTransitionView], transitionsLoading: Bool, canTransition: Bool, transitionDisabledReason: String?, transitioning: String?, commentDraft: String, commentPlaceholder: String, commentLabel: String, canComment: Bool, commentDisabledReason: String?, commentSending: Bool, commentFocus: UInt64, menu: IssueMenuView, pinned: Bool, editing: IssueEditView?, pendingDelete: IssueDeleteView?, linkChatLabel: String, linkChatChoices: [LinkChatChoiceView], linkNewChatLabel: String, canLinkChat: Bool, linkChatDisabledReason: String?, canLinkNewChat: Bool, linkNewChatDisabledReason: String?, linkingChat: Bool, linkChatStatus: String?, createPlanLabel: String, canCreatePlan: Bool, createPlanDisabledReason: String?, creatingPlan: Bool, position: StepperView?, railTitle: String, railNote: String, rail: RailView, propertiesHeading: String, properties: [PropertyRowView], keysHeading: String, keys: [PropertyRowView], statusMenu: IssueStatusMenuView, work: IssueWorkView, activity: IssueActivityView, dock: IssueDockView) {
+    public init(automationRuns: AutomationRunsAboutView?, key: String, displayKey: String, title: String, stateLabel: String, stateTone: Tone, assignees: [IssueUserView], assigneesLabel: String, labels: [IssueLabelView], assigneeControl: IssueControlView?, assignYourself: AssignYourselfView?, labelControl: IssueControlView?, issueType: IssueTypeView?, typeControl: IssueControlView?, milestone: IssueMilestoneView?, milestoneControl: IssueControlView?, duplicatePrompt: DuplicatePromptView?, url: String, openLabel: String, byline: String?, body: Document?, bodyText: String, bodyEmptyMessage: String?, loading: Bool, error: String?, commentsHeading: String, comments: [IssueCommentView], commentsEmptyMessage: String?, transitionsLabel: String, transitions: [IssueTransitionView], transitionsLoading: Bool, canTransition: Bool, transitionDisabledReason: String?, transitioning: String?, commentDraft: String, commentPlaceholder: String, commentLabel: String, canComment: Bool, commentDisabledReason: String?, commentSending: Bool, commentFocus: UInt64, menu: IssueMenuView, pinned: Bool, editing: IssueEditView?, pendingDelete: IssueDeleteView?, linkChatLabel: String, linkChatChoices: [LinkChatChoiceView], linkNewChatLabel: String, canLinkChat: Bool, linkChatDisabledReason: String?, canLinkNewChat: Bool, linkNewChatDisabledReason: String?, linkingChat: Bool, linkChatStatus: String?, createPlanLabel: String, canCreatePlan: Bool, createPlanDisabledReason: String?, creatingPlan: Bool, position: StepperView?, railTitle: String, railNote: String, rail: RailView, propertiesHeading: String, properties: [PropertyRowView], keysHeading: String, keys: [PropertyRowView], statusMenu: IssueStatusMenuView, work: IssueWorkView, activity: IssueActivityView, dock: IssueDockView) {
+        self.automationRuns = automationRuns
         self.key = key
         self.displayKey = displayKey
         self.title = title
@@ -28951,6 +29751,7 @@ public struct FfiConverterTypeIssueDetailView: FfiConverterRustBuffer {
     public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> IssueDetailView {
         return
             try IssueDetailView(
+                automationRuns: FfiConverterOptionTypeAutomationRunsAboutView.read(from: &buf), 
                 key: FfiConverterString.read(from: &buf), 
                 displayKey: FfiConverterString.read(from: &buf), 
                 title: FfiConverterString.read(from: &buf), 
@@ -29024,6 +29825,7 @@ public struct FfiConverterTypeIssueDetailView: FfiConverterRustBuffer {
     }
 
     public static func write(_ value: IssueDetailView, into buf: inout [UInt8]) {
+        FfiConverterOptionTypeAutomationRunsAboutView.write(value.automationRuns, into: &buf)
         FfiConverterString.write(value.key, into: &buf)
         FfiConverterString.write(value.displayKey, into: &buf)
         FfiConverterString.write(value.title, into: &buf)
@@ -45480,6 +46282,7 @@ public func FfiConverterTypePullRequestConversationView_lift(_ buf: RustBuffer) 
 
 
 public struct PullRequestDetailView: Equatable, Hashable {
+    public var automationRuns: AutomationRunsAboutView?
     public var loading: Bool
     public var error: String?
     public var numberLabel: String
@@ -45510,7 +46313,8 @@ public struct PullRequestDetailView: Equatable, Hashable {
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(loading: Bool, error: String?, numberLabel: String, title: String, stateLabel: String, stateTone: Tone, draft: Bool, repository: String, branches: String?, byline: String?, openOnForge: Intent?, workOn: Intent?, revert: PullRequestActionView?, tabs: [UnderlineTabView], tabPicks: [PullRequestTab], tab: PullRequestTab, overview: PullRequestOverviewView, conversation: PullRequestConversationView, checks: PullRequestChecksView, commits: [PullRequestCommitView], files: PullRequestFilesView, busy: Bool, offline: Bool, fetchedLabel: String?, viaLabel: String?, signedOut: String?, pending: [String]) {
+    public init(automationRuns: AutomationRunsAboutView?, loading: Bool, error: String?, numberLabel: String, title: String, stateLabel: String, stateTone: Tone, draft: Bool, repository: String, branches: String?, byline: String?, openOnForge: Intent?, workOn: Intent?, revert: PullRequestActionView?, tabs: [UnderlineTabView], tabPicks: [PullRequestTab], tab: PullRequestTab, overview: PullRequestOverviewView, conversation: PullRequestConversationView, checks: PullRequestChecksView, commits: [PullRequestCommitView], files: PullRequestFilesView, busy: Bool, offline: Bool, fetchedLabel: String?, viaLabel: String?, signedOut: String?, pending: [String]) {
+        self.automationRuns = automationRuns
         self.loading = loading
         self.error = error
         self.numberLabel = numberLabel
@@ -45556,6 +46360,7 @@ public struct FfiConverterTypePullRequestDetailView: FfiConverterRustBuffer {
     public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> PullRequestDetailView {
         return
             try PullRequestDetailView(
+                automationRuns: FfiConverterOptionTypeAutomationRunsAboutView.read(from: &buf), 
                 loading: FfiConverterBool.read(from: &buf), 
                 error: FfiConverterOptionString.read(from: &buf), 
                 numberLabel: FfiConverterString.read(from: &buf), 
@@ -45587,6 +46392,7 @@ public struct FfiConverterTypePullRequestDetailView: FfiConverterRustBuffer {
     }
 
     public static func write(_ value: PullRequestDetailView, into buf: inout [UInt8]) {
+        FfiConverterOptionTypeAutomationRunsAboutView.write(value.automationRuns, into: &buf)
         FfiConverterBool.write(value.loading, into: &buf)
         FfiConverterOptionString.write(value.error, into: &buf)
         FfiConverterString.write(value.numberLabel, into: &buf)
@@ -73665,6 +74471,79 @@ public func FfiConverterTypeAutomationActionKind_lift(_ buf: RustBuffer) throws 
 
 
 
+public enum AutomationAuthorsKind: Equatable, Hashable {
+    
+    case me
+    case meAnd
+    case anyone
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension AutomationAuthorsKind: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeAutomationAuthorsKind: FfiConverterRustBuffer {
+    typealias SwiftType = AutomationAuthorsKind
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> AutomationAuthorsKind {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .me
+        
+        case 2: return .meAnd
+        
+        case 3: return .anyone
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: AutomationAuthorsKind, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .me:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .meAnd:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .anyone:
+            writeInt(&buf, Int32(3))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAutomationAuthorsKind_lift(_ buf: RustBuffer) throws -> AutomationAuthorsKind {
+    return try FfiConverterTypeAutomationAuthorsKind.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeAutomationAuthorsKind_lower(_ value: AutomationAuthorsKind) -> RustBuffer {
+    return FfiConverterTypeAutomationAuthorsKind.lower(value)
+}
+
+
+
+
 public enum AutomationCommandInput: Equatable, Hashable {
     
     case actionSelected(AutomationActionKind
@@ -74042,6 +74921,290 @@ public func FfiConverterTypeAutomationExample_lift(_ buf: RustBuffer) throws -> 
 
 
 
+public enum AutomationItemInput: Equatable, Hashable {
+    
+    case setQuery(text: String
+    )
+    case pick(key: String
+    )
+    case cancel
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension AutomationItemInput: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeAutomationItemInput: FfiConverterRustBuffer {
+    typealias SwiftType = AutomationItemInput
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> AutomationItemInput {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .setQuery(text: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 2: return .pick(key: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 3: return .cancel
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: AutomationItemInput, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case let .setQuery(text):
+            writeInt(&buf, Int32(1))
+            FfiConverterString.write(text, into: &buf)
+            
+        
+        case let .pick(key):
+            writeInt(&buf, Int32(2))
+            FfiConverterString.write(key, into: &buf)
+            
+        
+        case .cancel:
+            writeInt(&buf, Int32(3))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAutomationItemInput_lift(_ buf: RustBuffer) throws -> AutomationItemInput {
+    return try FfiConverterTypeAutomationItemInput.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeAutomationItemInput_lower(_ value: AutomationItemInput) -> RustBuffer {
+    return FfiConverterTypeAutomationItemInput.lower(value)
+}
+
+
+
+
+public enum AutomationItemsInput: Equatable, Hashable {
+    
+    case authorsSelected(AutomationAuthorsKind
+    )
+    case nameTyped(list: AutomationNameList, text: String
+    )
+    case nameEntered(list: AutomationNameList
+    )
+    case namePicked(list: AutomationNameList, name: String
+    )
+    case nameRemoved(list: AutomationNameList, name: String
+    )
+    case checkOutChanged(Bool
+    )
+    case fromForksChanged(Bool
+    )
+    case checkAgainTapped
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension AutomationItemsInput: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeAutomationItemsInput: FfiConverterRustBuffer {
+    typealias SwiftType = AutomationItemsInput
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> AutomationItemsInput {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .authorsSelected(try FfiConverterTypeAutomationAuthorsKind.read(from: &buf)
+        )
+        
+        case 2: return .nameTyped(list: try FfiConverterTypeAutomationNameList.read(from: &buf), text: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 3: return .nameEntered(list: try FfiConverterTypeAutomationNameList.read(from: &buf)
+        )
+        
+        case 4: return .namePicked(list: try FfiConverterTypeAutomationNameList.read(from: &buf), name: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 5: return .nameRemoved(list: try FfiConverterTypeAutomationNameList.read(from: &buf), name: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 6: return .checkOutChanged(try FfiConverterBool.read(from: &buf)
+        )
+        
+        case 7: return .fromForksChanged(try FfiConverterBool.read(from: &buf)
+        )
+        
+        case 8: return .checkAgainTapped
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: AutomationItemsInput, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case let .authorsSelected(v1):
+            writeInt(&buf, Int32(1))
+            FfiConverterTypeAutomationAuthorsKind.write(v1, into: &buf)
+            
+        
+        case let .nameTyped(list,text):
+            writeInt(&buf, Int32(2))
+            FfiConverterTypeAutomationNameList.write(list, into: &buf)
+            FfiConverterString.write(text, into: &buf)
+            
+        
+        case let .nameEntered(list):
+            writeInt(&buf, Int32(3))
+            FfiConverterTypeAutomationNameList.write(list, into: &buf)
+            
+        
+        case let .namePicked(list,name):
+            writeInt(&buf, Int32(4))
+            FfiConverterTypeAutomationNameList.write(list, into: &buf)
+            FfiConverterString.write(name, into: &buf)
+            
+        
+        case let .nameRemoved(list,name):
+            writeInt(&buf, Int32(5))
+            FfiConverterTypeAutomationNameList.write(list, into: &buf)
+            FfiConverterString.write(name, into: &buf)
+            
+        
+        case let .checkOutChanged(v1):
+            writeInt(&buf, Int32(6))
+            FfiConverterBool.write(v1, into: &buf)
+            
+        
+        case let .fromForksChanged(v1):
+            writeInt(&buf, Int32(7))
+            FfiConverterBool.write(v1, into: &buf)
+            
+        
+        case .checkAgainTapped:
+            writeInt(&buf, Int32(8))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAutomationItemsInput_lift(_ buf: RustBuffer) throws -> AutomationItemsInput {
+    return try FfiConverterTypeAutomationItemsInput.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeAutomationItemsInput_lower(_ value: AutomationItemsInput) -> RustBuffer {
+    return FfiConverterTypeAutomationItemsInput.lower(value)
+}
+
+
+
+
+public enum AutomationNameList: Equatable, Hashable {
+    
+    case authors
+    case labels
+    case tags
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension AutomationNameList: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeAutomationNameList: FfiConverterRustBuffer {
+    typealias SwiftType = AutomationNameList
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> AutomationNameList {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .authors
+        
+        case 2: return .labels
+        
+        case 3: return .tags
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: AutomationNameList, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .authors:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .labels:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .tags:
+            writeInt(&buf, Int32(3))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAutomationNameList_lift(_ buf: RustBuffer) throws -> AutomationNameList {
+    return try FfiConverterTypeAutomationNameList.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeAutomationNameList_lower(_ value: AutomationNameList) -> RustBuffer {
+    return FfiConverterTypeAutomationNameList.lower(value)
+}
+
+
+
+
 public enum AutomationOverlapKind: Equatable, Hashable {
     
     case skip
@@ -74110,6 +75273,189 @@ public func FfiConverterTypeAutomationOverlapKind_lift(_ buf: RustBuffer) throws
 #endif
 @Sendable public func FfiConverterTypeAutomationOverlapKind_lower(_ value: AutomationOverlapKind) -> RustBuffer {
     return FfiConverterTypeAutomationOverlapKind.lower(value)
+}
+
+
+
+
+public enum AutomationRunsInput: Equatable, Hashable {
+    
+    case setTag(tag: String?
+    )
+    case setSubject(text: String
+    )
+    case clearFilters
+    case loadMore
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension AutomationRunsInput: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeAutomationRunsInput: FfiConverterRustBuffer {
+    typealias SwiftType = AutomationRunsInput
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> AutomationRunsInput {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .setTag(tag: try FfiConverterOptionString.read(from: &buf)
+        )
+        
+        case 2: return .setSubject(text: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 3: return .clearFilters
+        
+        case 4: return .loadMore
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: AutomationRunsInput, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case let .setTag(tag):
+            writeInt(&buf, Int32(1))
+            FfiConverterOptionString.write(tag, into: &buf)
+            
+        
+        case let .setSubject(text):
+            writeInt(&buf, Int32(2))
+            FfiConverterString.write(text, into: &buf)
+            
+        
+        case .clearFilters:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .loadMore:
+            writeInt(&buf, Int32(4))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAutomationRunsInput_lift(_ buf: RustBuffer) throws -> AutomationRunsInput {
+    return try FfiConverterTypeAutomationRunsInput.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeAutomationRunsInput_lower(_ value: AutomationRunsInput) -> RustBuffer {
+    return FfiConverterTypeAutomationRunsInput.lower(value)
+}
+
+
+
+
+public enum AutomationRunsSubject: Equatable, Hashable {
+    
+    case issue(repositoryId: String, key: String, label: String
+    )
+    case pullRequest(repositoryId: String, number: UInt64, label: String
+    )
+    case thread(chatId: String, label: String
+    )
+    case text(text: String
+    )
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension AutomationRunsSubject: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeAutomationRunsSubject: FfiConverterRustBuffer {
+    typealias SwiftType = AutomationRunsSubject
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> AutomationRunsSubject {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .issue(repositoryId: try FfiConverterString.read(from: &buf), key: try FfiConverterString.read(from: &buf), label: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 2: return .pullRequest(repositoryId: try FfiConverterString.read(from: &buf), number: try FfiConverterUInt64.read(from: &buf), label: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 3: return .thread(chatId: try FfiConverterString.read(from: &buf), label: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 4: return .text(text: try FfiConverterString.read(from: &buf)
+        )
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: AutomationRunsSubject, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case let .issue(repositoryId,key,label):
+            writeInt(&buf, Int32(1))
+            FfiConverterString.write(repositoryId, into: &buf)
+            FfiConverterString.write(key, into: &buf)
+            FfiConverterString.write(label, into: &buf)
+            
+        
+        case let .pullRequest(repositoryId,number,label):
+            writeInt(&buf, Int32(2))
+            FfiConverterString.write(repositoryId, into: &buf)
+            FfiConverterUInt64.write(number, into: &buf)
+            FfiConverterString.write(label, into: &buf)
+            
+        
+        case let .thread(chatId,label):
+            writeInt(&buf, Int32(3))
+            FfiConverterString.write(chatId, into: &buf)
+            FfiConverterString.write(label, into: &buf)
+            
+        
+        case let .text(text):
+            writeInt(&buf, Int32(4))
+            FfiConverterString.write(text, into: &buf)
+            
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAutomationRunsSubject_lift(_ buf: RustBuffer) throws -> AutomationRunsSubject {
+    return try FfiConverterTypeAutomationRunsSubject.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeAutomationRunsSubject_lower(_ value: AutomationRunsSubject) -> RustBuffer {
+    return FfiConverterTypeAutomationRunsSubject.lower(value)
 }
 
 
@@ -74188,6 +75534,8 @@ public enum AutomationTriggerKind: Equatable, Hashable {
     case interval
     case cron
     case webhook
+    case issueOpened
+    case pullRequestOpened
 
 
 
@@ -74219,6 +75567,10 @@ public struct FfiConverterTypeAutomationTriggerKind: FfiConverterRustBuffer {
         
         case 5: return .webhook
         
+        case 6: return .issueOpened
+        
+        case 7: return .pullRequestOpened
+        
         default: throw UniffiInternalError.unexpectedEnumCase
         }
     }
@@ -74245,6 +75597,14 @@ public struct FfiConverterTypeAutomationTriggerKind: FfiConverterRustBuffer {
         
         case .webhook:
             writeInt(&buf, Int32(5))
+        
+        
+        case .issueOpened:
+            writeInt(&buf, Int32(6))
+        
+        
+        case .pullRequestOpened:
+            writeInt(&buf, Int32(7))
         
         }
     }
@@ -84624,6 +85984,12 @@ public enum Intent: Equatable, Hashable {
     )
     case approveAutomation
     case runAutomationNow
+    case automationItem(input: AutomationItemInput
+    )
+    case openAutomationRuns(filter: AutomationRunsFilter
+    )
+    case automationRuns(input: AutomationRunsInput
+    )
     case duplicateAutomation
     case deleteAutomation
     case confirmDeleteAutomation
@@ -84664,6 +86030,8 @@ public enum Intent: Equatable, Hashable {
     case automationWebhook(input: WebhookInput
     )
     case automationCommand(input: AutomationCommandInput
+    )
+    case automationItems(input: AutomationItemsInput
     )
     case setWebhookRelayUrl(url: String
     )
@@ -86013,124 +87381,136 @@ public struct FfiConverterTypeIntent: FfiConverterRustBuffer {
         
         case 473: return .runAutomationNow
         
-        case 474: return .duplicateAutomation
-        
-        case 475: return .deleteAutomation
-        
-        case 476: return .confirmDeleteAutomation
-        
-        case 477: return .cancelDeleteAutomation
-        
-        case 478: return .loadMoreAutomationRuns
-        
-        case 479: return .automationDetail(input: try FfiConverterTypeAutomationDetailInput.read(from: &buf)
+        case 474: return .automationItem(input: try FfiConverterTypeAutomationItemInput.read(from: &buf)
         )
         
-        case 480: return .setDeviceTimezone(timezone: try FfiConverterString.read(from: &buf)
+        case 475: return .openAutomationRuns(filter: try FfiConverterTypeAutomationRunsFilter.read(from: &buf)
         )
         
-        case 481: return .setAutomationName(name: try FfiConverterString.read(from: &buf)
+        case 476: return .automationRuns(input: try FfiConverterTypeAutomationRunsInput.read(from: &buf)
         )
         
-        case 482: return .setAutomationPrompt(prompt: try FfiConverterString.read(from: &buf)
+        case 477: return .duplicateAutomation
+        
+        case 478: return .deleteAutomation
+        
+        case 479: return .confirmDeleteAutomation
+        
+        case 480: return .cancelDeleteAutomation
+        
+        case 481: return .loadMoreAutomationRuns
+        
+        case 482: return .automationDetail(input: try FfiConverterTypeAutomationDetailInput.read(from: &buf)
         )
         
-        case 483: return .setAutomationDestination(destination: try FfiConverterTypeDestination.read(from: &buf)
+        case 483: return .setDeviceTimezone(timezone: try FfiConverterString.read(from: &buf)
         )
         
-        case 484: return .setAutomationWhenBusy(whenBusy: try FfiConverterTypeWhenBusy.read(from: &buf)
+        case 484: return .setAutomationName(name: try FfiConverterString.read(from: &buf)
         )
         
-        case 485: return .setAutomationProject(projectId: try FfiConverterOptionString.read(from: &buf)
+        case 485: return .setAutomationPrompt(prompt: try FfiConverterString.read(from: &buf)
         )
         
-        case 486: return .setAutomationRepository(repositoryId: try FfiConverterString.read(from: &buf)
+        case 486: return .setAutomationDestination(destination: try FfiConverterTypeDestination.read(from: &buf)
         )
         
-        case 487: return .toggleAutomationAdditionalRepository(repositoryId: try FfiConverterString.read(from: &buf)
+        case 487: return .setAutomationWhenBusy(whenBusy: try FfiConverterTypeWhenBusy.read(from: &buf)
         )
         
-        case 488: return .setAutomationWorkspace(checkoutId: try FfiConverterOptionString.read(from: &buf)
+        case 488: return .setAutomationProject(projectId: try FfiConverterOptionString.read(from: &buf)
         )
         
-        case 489: return .setAutomationBaseBranch(branch: try FfiConverterString.read(from: &buf)
+        case 489: return .setAutomationRepository(repositoryId: try FfiConverterString.read(from: &buf)
         )
         
-        case 490: return .setAutomationDriver(driver: try FfiConverterString.read(from: &buf)
+        case 490: return .toggleAutomationAdditionalRepository(repositoryId: try FfiConverterString.read(from: &buf)
         )
         
-        case 491: return .setAutomationModel(model: try FfiConverterString.read(from: &buf)
+        case 491: return .setAutomationWorkspace(checkoutId: try FfiConverterOptionString.read(from: &buf)
         )
         
-        case 492: return .setAutomationEffort(effort: try FfiConverterString.read(from: &buf)
+        case 492: return .setAutomationBaseBranch(branch: try FfiConverterString.read(from: &buf)
         )
         
-        case 493: return .setAutomationAccess(access: try FfiConverterTypeChatAccess.read(from: &buf)
+        case 493: return .setAutomationDriver(driver: try FfiConverterString.read(from: &buf)
         )
         
-        case 494: return .setAutomationTriggerKind(kind: try FfiConverterTypeAutomationTriggerKind.read(from: &buf)
+        case 494: return .setAutomationModel(model: try FfiConverterString.read(from: &buf)
         )
         
-        case 495: return .automationWebhook(input: try FfiConverterTypeWebhookInput.read(from: &buf)
+        case 495: return .setAutomationEffort(effort: try FfiConverterString.read(from: &buf)
         )
         
-        case 496: return .automationCommand(input: try FfiConverterTypeAutomationCommandInput.read(from: &buf)
+        case 496: return .setAutomationAccess(access: try FfiConverterTypeChatAccess.read(from: &buf)
         )
         
-        case 497: return .setWebhookRelayUrl(url: try FfiConverterString.read(from: &buf)
+        case 497: return .setAutomationTriggerKind(kind: try FfiConverterTypeAutomationTriggerKind.read(from: &buf)
         )
         
-        case 498: return .dismissWebhookGap
-        
-        case 499: return .setAutomationTime(time: try FfiConverterString.read(from: &buf)
+        case 498: return .automationWebhook(input: try FfiConverterTypeWebhookInput.read(from: &buf)
         )
         
-        case 500: return .toggleAutomationWeekday(weekday: try FfiConverterTypeWeekday.read(from: &buf)
+        case 499: return .automationCommand(input: try FfiConverterTypeAutomationCommandInput.read(from: &buf)
         )
         
-        case 501: return .setAutomationOnceDate(date: try FfiConverterString.read(from: &buf)
+        case 500: return .automationItems(input: try FfiConverterTypeAutomationItemsInput.read(from: &buf)
         )
         
-        case 502: return .setAutomationOnceTime(time: try FfiConverterString.read(from: &buf)
+        case 501: return .setWebhookRelayUrl(url: try FfiConverterString.read(from: &buf)
         )
         
-        case 503: return .setAutomationInterval(every: try FfiConverterString.read(from: &buf)
+        case 502: return .dismissWebhookGap
+        
+        case 503: return .setAutomationTime(time: try FfiConverterString.read(from: &buf)
         )
         
-        case 504: return .setAutomationIntervalUnit(unit: try FfiConverterTypeIntervalUnit.read(from: &buf)
+        case 504: return .toggleAutomationWeekday(weekday: try FfiConverterTypeWeekday.read(from: &buf)
         )
         
-        case 505: return .setAutomationCron(expression: try FfiConverterString.read(from: &buf)
+        case 505: return .setAutomationOnceDate(date: try FfiConverterString.read(from: &buf)
         )
         
-        case 506: return .setAutomationTimezone(timezone: try FfiConverterString.read(from: &buf)
+        case 506: return .setAutomationOnceTime(time: try FfiConverterString.read(from: &buf)
         )
         
-        case 507: return .setAutomationMisfire(policy: try FfiConverterTypeMisfirePolicy.read(from: &buf)
+        case 507: return .setAutomationInterval(every: try FfiConverterString.read(from: &buf)
         )
         
-        case 508: return .setAutomationTimeout(minutes: try FfiConverterString.read(from: &buf)
+        case 508: return .setAutomationIntervalUnit(unit: try FfiConverterTypeIntervalUnit.read(from: &buf)
         )
         
-        case 509: return .setAutomationNotifyOnSuccess(enabled: try FfiConverterBool.read(from: &buf)
+        case 509: return .setAutomationCron(expression: try FfiConverterString.read(from: &buf)
         )
         
-        case 510: return .setAutomationCompactBetweenRuns(enabled: try FfiConverterBool.read(from: &buf)
+        case 510: return .setAutomationTimezone(timezone: try FfiConverterString.read(from: &buf)
         )
         
-        case 511: return .setAutomationAllowedCommands(text: try FfiConverterString.read(from: &buf)
+        case 511: return .setAutomationMisfire(policy: try FfiConverterTypeMisfirePolicy.read(from: &buf)
         )
         
-        case 512: return .setAutomationKeepWorktrees(text: try FfiConverterString.read(from: &buf)
+        case 512: return .setAutomationTimeout(minutes: try FfiConverterString.read(from: &buf)
         )
         
-        case 513: return .setAutomationKeepDays(text: try FfiConverterString.read(from: &buf)
+        case 513: return .setAutomationNotifyOnSuccess(enabled: try FfiConverterBool.read(from: &buf)
         )
         
-        case 514: return .setAutomationDraftEnabled(enabled: try FfiConverterBool.read(from: &buf)
+        case 514: return .setAutomationCompactBetweenRuns(enabled: try FfiConverterBool.read(from: &buf)
         )
         
-        case 515: return .saveAutomation
+        case 515: return .setAutomationAllowedCommands(text: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 516: return .setAutomationKeepWorktrees(text: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 517: return .setAutomationKeepDays(text: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 518: return .setAutomationDraftEnabled(enabled: try FfiConverterBool.read(from: &buf)
+        )
+        
+        case 519: return .saveAutomation
         
         default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -88469,207 +89849,227 @@ public struct FfiConverterTypeIntent: FfiConverterRustBuffer {
             writeInt(&buf, Int32(473))
         
         
-        case .duplicateAutomation:
+        case let .automationItem(input):
             writeInt(&buf, Int32(474))
+            FfiConverterTypeAutomationItemInput.write(input, into: &buf)
+            
         
-        
-        case .deleteAutomation:
+        case let .openAutomationRuns(filter):
             writeInt(&buf, Int32(475))
+            FfiConverterTypeAutomationRunsFilter.write(filter, into: &buf)
+            
         
-        
-        case .confirmDeleteAutomation:
+        case let .automationRuns(input):
             writeInt(&buf, Int32(476))
+            FfiConverterTypeAutomationRunsInput.write(input, into: &buf)
+            
         
-        
-        case .cancelDeleteAutomation:
+        case .duplicateAutomation:
             writeInt(&buf, Int32(477))
         
         
-        case .loadMoreAutomationRuns:
+        case .deleteAutomation:
             writeInt(&buf, Int32(478))
         
         
-        case let .automationDetail(input):
+        case .confirmDeleteAutomation:
             writeInt(&buf, Int32(479))
+        
+        
+        case .cancelDeleteAutomation:
+            writeInt(&buf, Int32(480))
+        
+        
+        case .loadMoreAutomationRuns:
+            writeInt(&buf, Int32(481))
+        
+        
+        case let .automationDetail(input):
+            writeInt(&buf, Int32(482))
             FfiConverterTypeAutomationDetailInput.write(input, into: &buf)
             
         
         case let .setDeviceTimezone(timezone):
-            writeInt(&buf, Int32(480))
+            writeInt(&buf, Int32(483))
             FfiConverterString.write(timezone, into: &buf)
             
         
         case let .setAutomationName(name):
-            writeInt(&buf, Int32(481))
+            writeInt(&buf, Int32(484))
             FfiConverterString.write(name, into: &buf)
             
         
         case let .setAutomationPrompt(prompt):
-            writeInt(&buf, Int32(482))
+            writeInt(&buf, Int32(485))
             FfiConverterString.write(prompt, into: &buf)
             
         
         case let .setAutomationDestination(destination):
-            writeInt(&buf, Int32(483))
+            writeInt(&buf, Int32(486))
             FfiConverterTypeDestination.write(destination, into: &buf)
             
         
         case let .setAutomationWhenBusy(whenBusy):
-            writeInt(&buf, Int32(484))
+            writeInt(&buf, Int32(487))
             FfiConverterTypeWhenBusy.write(whenBusy, into: &buf)
             
         
         case let .setAutomationProject(projectId):
-            writeInt(&buf, Int32(485))
+            writeInt(&buf, Int32(488))
             FfiConverterOptionString.write(projectId, into: &buf)
             
         
         case let .setAutomationRepository(repositoryId):
-            writeInt(&buf, Int32(486))
+            writeInt(&buf, Int32(489))
             FfiConverterString.write(repositoryId, into: &buf)
             
         
         case let .toggleAutomationAdditionalRepository(repositoryId):
-            writeInt(&buf, Int32(487))
+            writeInt(&buf, Int32(490))
             FfiConverterString.write(repositoryId, into: &buf)
             
         
         case let .setAutomationWorkspace(checkoutId):
-            writeInt(&buf, Int32(488))
+            writeInt(&buf, Int32(491))
             FfiConverterOptionString.write(checkoutId, into: &buf)
             
         
         case let .setAutomationBaseBranch(branch):
-            writeInt(&buf, Int32(489))
+            writeInt(&buf, Int32(492))
             FfiConverterString.write(branch, into: &buf)
             
         
         case let .setAutomationDriver(driver):
-            writeInt(&buf, Int32(490))
+            writeInt(&buf, Int32(493))
             FfiConverterString.write(driver, into: &buf)
             
         
         case let .setAutomationModel(model):
-            writeInt(&buf, Int32(491))
+            writeInt(&buf, Int32(494))
             FfiConverterString.write(model, into: &buf)
             
         
         case let .setAutomationEffort(effort):
-            writeInt(&buf, Int32(492))
+            writeInt(&buf, Int32(495))
             FfiConverterString.write(effort, into: &buf)
             
         
         case let .setAutomationAccess(access):
-            writeInt(&buf, Int32(493))
+            writeInt(&buf, Int32(496))
             FfiConverterTypeChatAccess.write(access, into: &buf)
             
         
         case let .setAutomationTriggerKind(kind):
-            writeInt(&buf, Int32(494))
+            writeInt(&buf, Int32(497))
             FfiConverterTypeAutomationTriggerKind.write(kind, into: &buf)
             
         
         case let .automationWebhook(input):
-            writeInt(&buf, Int32(495))
+            writeInt(&buf, Int32(498))
             FfiConverterTypeWebhookInput.write(input, into: &buf)
             
         
         case let .automationCommand(input):
-            writeInt(&buf, Int32(496))
+            writeInt(&buf, Int32(499))
             FfiConverterTypeAutomationCommandInput.write(input, into: &buf)
             
         
+        case let .automationItems(input):
+            writeInt(&buf, Int32(500))
+            FfiConverterTypeAutomationItemsInput.write(input, into: &buf)
+            
+        
         case let .setWebhookRelayUrl(url):
-            writeInt(&buf, Int32(497))
+            writeInt(&buf, Int32(501))
             FfiConverterString.write(url, into: &buf)
             
         
         case .dismissWebhookGap:
-            writeInt(&buf, Int32(498))
+            writeInt(&buf, Int32(502))
         
         
         case let .setAutomationTime(time):
-            writeInt(&buf, Int32(499))
+            writeInt(&buf, Int32(503))
             FfiConverterString.write(time, into: &buf)
             
         
         case let .toggleAutomationWeekday(weekday):
-            writeInt(&buf, Int32(500))
+            writeInt(&buf, Int32(504))
             FfiConverterTypeWeekday.write(weekday, into: &buf)
             
         
         case let .setAutomationOnceDate(date):
-            writeInt(&buf, Int32(501))
+            writeInt(&buf, Int32(505))
             FfiConverterString.write(date, into: &buf)
             
         
         case let .setAutomationOnceTime(time):
-            writeInt(&buf, Int32(502))
+            writeInt(&buf, Int32(506))
             FfiConverterString.write(time, into: &buf)
             
         
         case let .setAutomationInterval(every):
-            writeInt(&buf, Int32(503))
+            writeInt(&buf, Int32(507))
             FfiConverterString.write(every, into: &buf)
             
         
         case let .setAutomationIntervalUnit(unit):
-            writeInt(&buf, Int32(504))
+            writeInt(&buf, Int32(508))
             FfiConverterTypeIntervalUnit.write(unit, into: &buf)
             
         
         case let .setAutomationCron(expression):
-            writeInt(&buf, Int32(505))
+            writeInt(&buf, Int32(509))
             FfiConverterString.write(expression, into: &buf)
             
         
         case let .setAutomationTimezone(timezone):
-            writeInt(&buf, Int32(506))
+            writeInt(&buf, Int32(510))
             FfiConverterString.write(timezone, into: &buf)
             
         
         case let .setAutomationMisfire(policy):
-            writeInt(&buf, Int32(507))
+            writeInt(&buf, Int32(511))
             FfiConverterTypeMisfirePolicy.write(policy, into: &buf)
             
         
         case let .setAutomationTimeout(minutes):
-            writeInt(&buf, Int32(508))
+            writeInt(&buf, Int32(512))
             FfiConverterString.write(minutes, into: &buf)
             
         
         case let .setAutomationNotifyOnSuccess(enabled):
-            writeInt(&buf, Int32(509))
+            writeInt(&buf, Int32(513))
             FfiConverterBool.write(enabled, into: &buf)
             
         
         case let .setAutomationCompactBetweenRuns(enabled):
-            writeInt(&buf, Int32(510))
-            FfiConverterBool.write(enabled, into: &buf)
-            
-        
-        case let .setAutomationAllowedCommands(text):
-            writeInt(&buf, Int32(511))
-            FfiConverterString.write(text, into: &buf)
-            
-        
-        case let .setAutomationKeepWorktrees(text):
-            writeInt(&buf, Int32(512))
-            FfiConverterString.write(text, into: &buf)
-            
-        
-        case let .setAutomationKeepDays(text):
-            writeInt(&buf, Int32(513))
-            FfiConverterString.write(text, into: &buf)
-            
-        
-        case let .setAutomationDraftEnabled(enabled):
             writeInt(&buf, Int32(514))
             FfiConverterBool.write(enabled, into: &buf)
             
         
-        case .saveAutomation:
+        case let .setAutomationAllowedCommands(text):
             writeInt(&buf, Int32(515))
+            FfiConverterString.write(text, into: &buf)
+            
+        
+        case let .setAutomationKeepWorktrees(text):
+            writeInt(&buf, Int32(516))
+            FfiConverterString.write(text, into: &buf)
+            
+        
+        case let .setAutomationKeepDays(text):
+            writeInt(&buf, Int32(517))
+            FfiConverterString.write(text, into: &buf)
+            
+        
+        case let .setAutomationDraftEnabled(enabled):
+            writeInt(&buf, Int32(518))
+            FfiConverterBool.write(enabled, into: &buf)
+            
+        
+        case .saveAutomation:
+            writeInt(&buf, Int32(519))
         
         }
     }
@@ -98339,6 +99739,8 @@ public enum ScreenView: Equatable, Hashable {
     )
     case automationDetail(view: AutomationDetailView, list: AutomationsView
     )
+    case automationRuns(view: AutomationRunsView
+    )
     case automationEditor(view: AutomationEditorView, list: AutomationsView, detail: AutomationDetailView?
     )
     case browser(pageId: String, view: BrowserPaneView
@@ -98431,10 +99833,13 @@ public struct FfiConverterTypeScreenView: FfiConverterRustBuffer {
         case 23: return .automationDetail(view: try FfiConverterTypeAutomationDetailView.read(from: &buf), list: try FfiConverterTypeAutomationsView.read(from: &buf)
         )
         
-        case 24: return .automationEditor(view: try FfiConverterTypeAutomationEditorView.read(from: &buf), list: try FfiConverterTypeAutomationsView.read(from: &buf), detail: try FfiConverterOptionTypeAutomationDetailView.read(from: &buf)
+        case 24: return .automationRuns(view: try FfiConverterTypeAutomationRunsView.read(from: &buf)
         )
         
-        case 25: return .browser(pageId: try FfiConverterString.read(from: &buf), view: try FfiConverterTypeBrowserPaneView.read(from: &buf)
+        case 25: return .automationEditor(view: try FfiConverterTypeAutomationEditorView.read(from: &buf), list: try FfiConverterTypeAutomationsView.read(from: &buf), detail: try FfiConverterOptionTypeAutomationDetailView.read(from: &buf)
+        )
+        
+        case 26: return .browser(pageId: try FfiConverterString.read(from: &buf), view: try FfiConverterTypeBrowserPaneView.read(from: &buf)
         )
         
         default: throw UniffiInternalError.unexpectedEnumCase
@@ -98561,15 +99966,20 @@ public struct FfiConverterTypeScreenView: FfiConverterRustBuffer {
             FfiConverterTypeAutomationsView.write(list, into: &buf)
             
         
-        case let .automationEditor(view,list,detail):
+        case let .automationRuns(view):
             writeInt(&buf, Int32(24))
+            FfiConverterTypeAutomationRunsView.write(view, into: &buf)
+            
+        
+        case let .automationEditor(view,list,detail):
+            writeInt(&buf, Int32(25))
             FfiConverterTypeAutomationEditorView.write(view, into: &buf)
             FfiConverterTypeAutomationsView.write(list, into: &buf)
             FfiConverterOptionTypeAutomationDetailView.write(detail, into: &buf)
             
         
         case let .browser(pageId,view):
-            writeInt(&buf, Int32(25))
+            writeInt(&buf, Int32(26))
             FfiConverterString.write(pageId, into: &buf)
             FfiConverterTypeBrowserPaneView.write(view, into: &buf)
             
@@ -107107,6 +108517,30 @@ fileprivate struct FfiConverterOptionTypeAttachmentPreviewView: FfiConverterRust
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionTypeAutomationCheckOutView: FfiConverterRustBuffer {
+    typealias SwiftType = AutomationCheckOutView?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeAutomationCheckOutView.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeAutomationCheckOutView.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionTypeAutomationChoiceView: FfiConverterRustBuffer {
     typealias SwiftType = AutomationChoiceView?
 
@@ -107267,6 +108701,150 @@ fileprivate struct FfiConverterOptionTypeAutomationGrantedView: FfiConverterRust
         switch try readInt(&buf) as Int8 {
         case 0: return nil
         case 1: return try FfiConverterTypeAutomationGrantedView.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeAutomationItemPickerView: FfiConverterRustBuffer {
+    typealias SwiftType = AutomationItemPickerView?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeAutomationItemPickerView.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeAutomationItemPickerView.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeAutomationItemsView: FfiConverterRustBuffer {
+    typealias SwiftType = AutomationItemsView?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeAutomationItemsView.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeAutomationItemsView.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeAutomationNamesView: FfiConverterRustBuffer {
+    typealias SwiftType = AutomationNamesView?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeAutomationNamesView.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeAutomationNamesView.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeAutomationNoteView: FfiConverterRustBuffer {
+    typealias SwiftType = AutomationNoteView?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeAutomationNoteView.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeAutomationNoteView.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeAutomationRunLinkView: FfiConverterRustBuffer {
+    typealias SwiftType = AutomationRunLinkView?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeAutomationRunLinkView.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeAutomationRunLinkView.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeAutomationRunsAboutView: FfiConverterRustBuffer {
+    typealias SwiftType = AutomationRunsAboutView?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeAutomationRunsAboutView.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeAutomationRunsAboutView.read(from: &buf)
         default: throw UniffiInternalError.unexpectedOptionalTag
         }
     }
@@ -113635,6 +115213,30 @@ fileprivate struct FfiConverterOptionTypeAddRepositoryView: FfiConverterRustBuff
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionTypeAutomationRunsSubject: FfiConverterRustBuffer {
+    typealias SwiftType = AutomationRunsSubject?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeAutomationRunsSubject.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeAutomationRunsSubject.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionTypeAutomationsGroup: FfiConverterRustBuffer {
     typealias SwiftType = AutomationsGroup?
 
@@ -114131,6 +115733,30 @@ fileprivate struct FfiConverterOptionTypeWebhookSource: FfiConverterRustBuffer {
         switch try readInt(&buf) as Int8 {
         case 0: return nil
         case 1: return try FfiConverterTypeWebhookSource.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionSequenceString: FfiConverterRustBuffer {
+    typealias SwiftType = [String]?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterSequenceString.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterSequenceString.read(from: &buf)
         default: throw UniffiInternalError.unexpectedOptionalTag
         }
     }
@@ -114934,6 +116560,31 @@ fileprivate struct FfiConverterSequenceTypeAutomationAdditionalRepositoryView: F
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypeAutomationAuthorsChoiceView: FfiConverterRustBuffer {
+    typealias SwiftType = [AutomationAuthorsChoiceView]
+
+    public static func write(_ value: [AutomationAuthorsChoiceView], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeAutomationAuthorsChoiceView.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [AutomationAuthorsChoiceView] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [AutomationAuthorsChoiceView]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeAutomationAuthorsChoiceView.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeAutomationDeliveryHeaderView: FfiConverterRustBuffer {
     typealias SwiftType = [AutomationDeliveryHeaderView]
 
@@ -115159,6 +116810,31 @@ fileprivate struct FfiConverterSequenceTypeAutomationInterruptedChoiceView: FfiC
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypeAutomationItemRowView: FfiConverterRustBuffer {
+    typealias SwiftType = [AutomationItemRowView]
+
+    public static func write(_ value: [AutomationItemRowView], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeAutomationItemRowView.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [AutomationItemRowView] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [AutomationItemRowView]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeAutomationItemRowView.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeAutomationMentionedFileView: FfiConverterRustBuffer {
     typealias SwiftType = [AutomationMentionedFileView]
 
@@ -115234,6 +116910,31 @@ fileprivate struct FfiConverterSequenceTypeAutomationRowView: FfiConverterRustBu
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypeAutomationRunLinkView: FfiConverterRustBuffer {
+    typealias SwiftType = [AutomationRunLinkView]
+
+    public static func write(_ value: [AutomationRunLinkView], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeAutomationRunLinkView.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [AutomationRunLinkView] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [AutomationRunLinkView]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeAutomationRunLinkView.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeAutomationRunRowView: FfiConverterRustBuffer {
     typealias SwiftType = [AutomationRunRowView]
 
@@ -115251,6 +116952,31 @@ fileprivate struct FfiConverterSequenceTypeAutomationRunRowView: FfiConverterRus
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypeAutomationRunRowView.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeAutomationRunsTagView: FfiConverterRustBuffer {
+    typealias SwiftType = [AutomationRunsTagView]
+
+    public static func write(_ value: [AutomationRunsTagView], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeAutomationRunsTagView.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [AutomationRunsTagView] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [AutomationRunsTagView]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeAutomationRunsTagView.read(from: &buf))
         }
         return seq
     }

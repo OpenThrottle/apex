@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "WITH RECURSIVE own (id) AS (\n               SELECT id FROM chats WHERE automation_id = ?1\n               UNION\n               SELECT chat_id FROM automation_runs\n               WHERE automation_id = ?1 AND chat_id IS NOT NULL\n               UNION\n               SELECT c.id FROM chats c JOIN automation_runs r ON r.id = c.command_run_id\n               WHERE r.automation_id = ?1 AND r.item_ref IS NOT ?2\n               UNION\n               SELECT c.id FROM chats c JOIN own ON c.parent_chat_id = own.id\n           )\n           SELECT id AS \"id!: String\" FROM own\n           WHERE NOT EXISTS (SELECT 1 FROM automation_runs r\n                             WHERE r.chat_id = own.id AND r.item_ref = ?2)",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!: String",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chats",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "d4f9e1a13693e8cba840b469f82321d571fc50fcfae00d0fe0d6b24f60fd427e"
+}

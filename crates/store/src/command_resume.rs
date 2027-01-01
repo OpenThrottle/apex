@@ -7,6 +7,7 @@
 
 use ot_api::domain::{AutomationId, AutomationRun, AutomationRunId, CheckoutId, UnixMillis};
 
+use crate::automation_check_out::{PullHead, keep_pull_head_in, pull_head_in};
 use crate::automation_queue::waiting_in;
 use crate::automation_runs::{RunInsert, changed_in, fireable_in, get_run_in, insert_run_in};
 use crate::automations::Writer;
@@ -91,6 +92,7 @@ impl Store {
                 "the automation sends a prompt now, not a command".to_owned(),
             ));
         };
+        let old_id = old.id.to_string();
         let checkout_id = old.checkout_id.map(|id| id.to_string());
         let row = RunInsert {
             id: Some(run_id),
@@ -105,6 +107,8 @@ impl Store {
             outcome: None,
             resume_of: None,
             command: Some(command),
+            subject: old.subject.as_ref(),
+            like: Some(&old_id),
             now,
         };
         insert_run_in(&mut tx, row).await?;
@@ -116,6 +120,13 @@ impl Store {
         )
         .execute(&mut *tx)
         .await?;
+        if let Some((base, from_fork)) = pull_head_in(&mut tx, old.id).await? {
+            let pull = PullHead {
+                base: &base,
+                from_fork,
+            };
+            keep_pull_head_in(&mut tx, run_id, pull).await?;
+        }
         let run = get_run_in(&mut tx, &id)
             .await?
             .ok_or(StoreError::NotFound("automation run"))?;

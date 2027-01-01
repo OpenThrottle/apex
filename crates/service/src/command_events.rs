@@ -2,8 +2,9 @@
 //! `<data dir>/command-events/<run id>.json`, whose path the command gets in `OT_EVENT_FILE`.
 //!
 //! Every trigger writes one, before the run itself is written. A webhook's body is in it exactly as
-//! it was sent: nothing is shortened, defanged or redacted as a prompt's values are, since nothing
-//! here is read as instructions or by a shell. Its credential headers are blanked. Only the user can
+//! it was sent, and so is an issue's or a pull request's text: nothing is shortened, defanged or
+//! redacted as a prompt's values are, since nothing here is read as instructions or by a shell. A
+//! webhook's credential headers are blanked. Only the user can
 //! read the file, and it goes [`KEEP_MILLIS`] after its run was made, once that run has ended.
 
 use std::collections::BTreeMap;
@@ -16,7 +17,7 @@ use ot_api::domain::{
     former_names,
 };
 use ot_store::StoreError;
-use ot_webhook::event_headers;
+use ot_webhook::{ItemData, event_headers};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -85,6 +86,9 @@ pub(crate) struct Event<'a> {
     due_at: String,
     #[serde(flatten)]
     webhook: Option<WebhookCall<'a>>,
+    /// The issue or pull request, as its service has it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    item: Option<&'a ItemData>,
 }
 
 impl<'a> Event<'a> {
@@ -101,11 +105,17 @@ impl<'a> Event<'a> {
             run_id,
             due_at: due.to_iso(),
             webhook: None,
+            item: None,
         }
     }
 
     pub(crate) fn webhook(mut self, call: WebhookCall<'a>) -> Self {
         self.webhook = Some(call);
+        self
+    }
+
+    pub(crate) fn item(mut self, item: &'a ItemData) -> Self {
+        self.item = Some(item);
         self
     }
 
@@ -149,7 +159,7 @@ impl Service {
     }
 
     /// Make sure the event file of a run that is to run again is there. A fire by the clock or by
-    /// hand can be written again from what is stored; a webhook's request cannot.
+    /// hand can be written again from what is stored; what came from outside cannot.
     ///
     /// # Errors
     /// Why there is none, for the user.
@@ -162,7 +172,8 @@ impl Service {
         if path.exists() {
             return Ok(());
         }
-        if run.trigger == AutomationRunTrigger::Webhook {
+        // A "run now" on an item came from outside too.
+        if run.trigger.is_outside() || automation.draft.spec.watches_items() {
             return Err("its event file is gone: they are deleted after 7 days".to_owned());
         }
         Event::new(automation, run.id, run.trigger, run.scheduled_for)

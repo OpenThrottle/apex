@@ -245,6 +245,7 @@ impl Service {
             raised_at: UnixMillis::now(),
             run: None,
             chat_id: Some(script.chat_id),
+            automation_id: None,
         };
         if let Some(terminal) = terminal {
             locked(&self.settle_state.failed).insert(notice.id.clone(), terminal.clone());

@@ -86,8 +86,8 @@ use ot_api::{
     plan_page_limit, skill_calls_limit,
 };
 use ot_api::{
-    AutomationField, FieldError, WebhookCreated, WebhookDeliveriesChanged, WebhookInfo,
-    WebhookRotated, WebhookTestResult,
+    AutomationField, FieldError, ItemSourceInfo, ItemTestResult, RunSubjectName, WebhookCreated,
+    WebhookDeliveriesChanged, WebhookInfo, WebhookRotated, WebhookTestResult,
 };
 use ot_api::{ChatContinuation, ContinueManifest, ContinueResult, ContinueTarget, ReceivedChat};
 use ot_api::{
@@ -99,7 +99,7 @@ use ot_loop::{LoopError, ReapError, ReapMode, SearchError};
 use ot_store::{
     AccessCeiling, AutomationGuard, ChatPageKey, ChatPageQuery, ChatRest, ChatSettingsUpdate,
     ChatStreamItem, FeedFilter, LiveOutput, NewChain, PlanKey, PlanPageQuery, ProjectActionRefusal,
-    Refusal as StoreRefusal, StoreError,
+    Refusal as StoreRefusal, RunsWhere, StoreError,
 };
 use tokio::sync::broadcast::error::RecvError;
 
@@ -197,7 +197,7 @@ fn check_wave(wave: Option<i64>) -> RpcResult<()> {
 pub(crate) fn store_error(err: StoreError) -> jsonrpsee::types::ErrorObjectOwned {
     match err {
         StoreError::NotFound(what) => ApiError::NotFound(what.to_owned()),
-        StoreError::Invalid(why) => ApiError::Invalid(why),
+        StoreError::Invalid(why) | StoreError::CheckOutRefused(why) => ApiError::Invalid(why),
         StoreError::Refused(refusal) => refusal_error(refusal),
         other => {
             tracing::error!(err = %other, "store call failed");
@@ -1492,10 +1492,21 @@ impl Service {
 }
 
 impl Service {
-    /// Refuse a paired device a change to an automation that runs a command, before or after it (plan
-    /// 735b50a9, C17): `drafts` are the automation as it is and as it would be. An agent may propose
-    /// one, which waits for approval, and is held to its own automations by the store.
-    fn may_change_command(&self, drafts: &[&AutomationDraft], verb: &str) -> RpcResult<()> {
+    /// Refuse a change to an automation that only a local client may make, before or after it:
+    /// `drafts` are the automation as it is and as it would be.
+    ///
+    /// For one that runs a command (plan 735b50a9, C17) that is a paired device's. An agent may
+    /// propose one, which waits for approval, and is held to its own automations by the store. One
+    /// that new issues or pull requests start (plan a499dbeb, A11) is the user's alone: refused to
+    /// both.
+    fn may_change_automation(&self, drafts: &[&AutomationDraft], verb: &str) -> RpcResult<()> {
+        if drafts.iter().any(|draft| draft.spec.watches_items()) {
+            let what = format!("{verb} an automation that new issues or pull requests start");
+            if self.caller.is_agent() {
+                return Err(ApiError::Forbidden(format!("an agent may not {what}")).into());
+            }
+            return self.local_only(&what);
+        }
         if self.caller.is_agent() || drafts.iter().all(|draft| draft.command().is_none()) {
             return Ok(());
         }
@@ -7459,8 +7470,9 @@ impl OtApiServer for Service {
         &self,
         repository_id: RepositoryId,
         issue: NewIssue,
+        chat_id: Option<ChatId>,
     ) -> RpcResult<IssueSummary> {
-        Self::issues_create(self, repository_id, &issue).await
+        Self::issues_create(self, repository_id, &issue, chat_id).await
     }
 
     async fn feedback_file(&self, feedback: NewFeedback) -> RpcResult<FiledFeedback> {
@@ -8024,7 +8036,7 @@ impl OtApiServer for Service {
             // An agent may never make one (W8); a person makes one with its endpoint.
             return Err(webhook_spec_refusal(self.caller.is_agent(), "create"));
         }
-        self.may_change_command(&[&automation.draft], "create")?;
+        self.may_change_automation(&[&automation.draft], "create")?;
         let now = self.now();
         self.validate_automation(&automation.draft, now).await?;
         let created = if self.caller.is_agent() {
@@ -8048,7 +8060,7 @@ impl OtApiServer for Service {
         {
             return Err(webhook_spec_refusal(self.caller.is_agent(), "change"));
         }
-        self.may_change_command(&[&current.draft, &automation], "change")?;
+        self.may_change_automation(&[&current.draft, &automation], "change")?;
         let now = self.now();
         self.validate_automation(&automation, now).await?;
         let updated = if self.caller.is_agent() {
@@ -8122,6 +8134,24 @@ impl OtApiServer for Service {
         self.webhook_test(automation_id, headers, &payload).await
     }
 
+    async fn automation_test_item(
+        &self,
+        id: AutomationId,
+        item: String,
+    ) -> RpcResult<ItemTestResult> {
+        self.local_only("test an automation on an item")?;
+        self.test_item(id, &item).await
+    }
+
+    async fn automation_item_source(
+        &self,
+        repository_id: RepositoryId,
+        trigger: AutomationRunTrigger,
+    ) -> RpcResult<ItemSourceInfo> {
+        self.local_only("read what an automation would watch")?;
+        self.item_source_info(repository_id, trigger).await
+    }
+
     async fn automation_fire_webhook(
         &self,
         id: AutomationId,
@@ -8155,6 +8185,30 @@ impl OtApiServer for Service {
     async fn command_runs_ask(&self, ask: CommandAsk) -> RpcResult<CommandAskState> {
         self.local_only("ask a command's question")?;
         Ok(self.ask(&ask).await.map_err(store_error)?)
+    }
+
+    async fn command_runs_set_subject(
+        &self,
+        run_id: AutomationRunId,
+        subject: RunSubjectName,
+    ) -> RpcResult<AutomationRun> {
+        self.local_only("set a run's subject")?;
+        self.set_run_subject(run_id, &subject).await
+    }
+
+    async fn command_runs_tag(
+        &self,
+        run_id: AutomationRunId,
+        tags: Vec<String>,
+        remove: bool,
+    ) -> RpcResult<AutomationRun> {
+        self.local_only("tag a run")?;
+        self.commands.running(run_id).map_err(ApiError::Invalid)?;
+        Ok(self
+            .store
+            .tag_command_run(run_id, &tags, remove, self.now())
+            .await
+            .map_err(store_error)?)
     }
 
     async fn command_runs_chats(&self, run_id: AutomationRunId) -> RpcResult<Vec<ChatListItem>> {
@@ -8296,7 +8350,7 @@ impl OtApiServer for Service {
             .into());
         }
         let current = require_automation(&self.store, id).await?;
-        self.may_change_command(&[&current.draft], "change")?;
+        self.may_change_automation(&[&current.draft], "change")?;
         let updated = self
             .store
             .add_automation_allowed_command(id, &command, self.now(), |driver| {
@@ -8310,7 +8364,7 @@ impl OtApiServer for Service {
 
     async fn automation_duplicate(&self, id: AutomationId) -> RpcResult<AutomationListItem> {
         let source = require_automation(&self.store, id).await?;
-        self.may_change_command(&[&source.draft], "duplicate")?;
+        self.may_change_automation(&[&source.draft], "duplicate")?;
         if source.draft.spec == AutomationSpec::Webhook {
             return Err(ApiError::Field(FieldError::new(
                 AutomationField::Spec,
@@ -8337,7 +8391,7 @@ impl OtApiServer for Service {
             // A checkout, branch or driver may have changed since it was saved.
             let current = require_automation(&self.store, id).await?;
             // Turning one off only stops it, as cancelling a run does.
-            self.may_change_command(&[&current.draft], "turn on")?;
+            self.may_change_automation(&[&current.draft], "turn on")?;
             self.validate_automation(&current.draft, now).await?;
             self.issue_imported_webhook(id, &current.draft.spec).await?;
         }
@@ -8360,7 +8414,7 @@ impl OtApiServer for Service {
         }
         let now = self.now();
         let current = require_automation(&self.store, id).await?;
-        self.may_change_command(&[&current.draft], "approve")?;
+        self.may_change_automation(&[&current.draft], "approve")?;
         self.validate_automation(&current.draft, now).await?;
         let approved = self
             .store
@@ -8373,7 +8427,7 @@ impl OtApiServer for Service {
 
     async fn automation_delete(&self, id: AutomationId) -> RpcResult<AutomationListItem> {
         let current = require_automation(&self.store, id).await?;
-        self.may_change_command(&[&current.draft], "delete")?;
+        self.may_change_automation(&[&current.draft], "delete")?;
         let deleted = if self.caller.is_agent() {
             self.store.delete_automation_as_agent(id, self.now()).await
         } else {
@@ -8391,7 +8445,11 @@ impl OtApiServer for Service {
         self.automation_item(deleted).await
     }
 
-    async fn automation_run_now(&self, id: AutomationId) -> RpcResult<AutomationRunStarted> {
+    async fn automation_run_now(
+        &self,
+        id: AutomationId,
+        item: Option<String>,
+    ) -> RpcResult<AutomationRunStarted> {
         let automation = require_automation(&self.store, id).await?;
         self.refuse_agent_off(
             &automation.draft.driver,
@@ -8406,17 +8464,47 @@ impl OtApiServer for Service {
             ))
             .into());
         }
-        let now = self.now();
         // An agent runs only an approved automation an agent made, never the user's own.
         let as_agent = self.caller.is_agent();
+        let item = match (automation.draft.spec.outside_trigger(), item) {
+            (None, None) => None,
+            (None, Some(_)) => {
+                return Err(ApiError::Invalid(
+                    "only an automation that issues or pull requests start runs on one".to_owned(),
+                )
+                .into());
+            }
+            (Some(_), _) if as_agent => {
+                return Err(ApiError::Invalid(
+                    "only the user runs an automation that issues or pull requests start"
+                        .to_owned(),
+                )
+                .into());
+            }
+            (Some(_), None) => {
+                // Its prompt is a template too, and nothing says which item to fill it in with.
+                return Err(ApiError::Field(FieldError::new(
+                    AutomationField::Spec,
+                    "the automation starts from an issue or a pull request: name the one to run it on",
+                ))
+                .into());
+            }
+            (Some(kind), Some(key)) => Some(self.named_item(&automation, kind, &key).await?),
+        };
+        let now = self.now();
         let trigger = AutomationRunTrigger::RunNow;
         let starting = self.start_lock().await;
-        let fired = match self.wait_by_hand(&automation).await? {
-            Some(why) => {
+        let wait = self.wait_by_hand(&automation).await?;
+        let fired = match (&item, wait) {
+            (Some(item), wait) => {
+                self.fire_item(&automation, trigger, item, None, wait.as_deref(), now)
+                    .await
+            }
+            (None, Some(why)) => {
                 self.fire_later(&automation, trigger, now, now, as_agent, &why)
                     .await
             }
-            None => self.fire(&automation, trigger, now, now, as_agent).await,
+            (None, None) => self.fire(&automation, trigger, now, now, as_agent).await,
         }
         .map_err(store_error)?;
         drop(starting);
@@ -8502,23 +8590,44 @@ impl OtApiServer for Service {
 
     async fn automation_runs(
         &self,
-        automation_id: AutomationId,
+        automation_id: Option<AutomationId>,
         after: Option<Cursor>,
         limit: Option<u32>,
+        subject: Option<RunSubjectName>,
+        tag: Option<String>,
     ) -> RpcResult<Page<AutomationRun>> {
-        require_automation(&self.store, automation_id).await?;
+        if let Some(id) = automation_id {
+            require_automation(&self.store, id).await?;
+        }
+        let subjects = match &subject {
+            Some(name) => Some(self.subject_references(name).await?),
+            None => None,
+        };
+        let which = RunsWhere {
+            automation: automation_id,
+            subjects: subjects.as_deref(),
+            tag: tag.as_deref(),
+        };
         let after = after
             .map(|cursor| cursor.decode::<AutomationRunId>())
             .transpose()?;
         let page = self
             .store
-            .page_automation_runs(automation_id, after, automation_runs_limit(limit))
+            .page_runs(&which, after, automation_runs_limit(limit))
             .await
             .map_err(store_error)?;
         Ok(Page {
             items: page.items,
             next: page.next.map(|(at, id)| Cursor::new(at, id)),
         })
+    }
+
+    async fn automation_run_tags(&self) -> RpcResult<Vec<String>> {
+        Ok(self
+            .store
+            .automation_run_tags()
+            .await
+            .map_err(store_error)?)
     }
 
     async fn automation_worktrees(

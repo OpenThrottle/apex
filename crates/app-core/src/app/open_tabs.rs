@@ -309,6 +309,7 @@ impl App {
                 Route::SkillPage(name) => Some(name.clone()),
                 Route::Issue { key, .. } => Some(key.clone()),
                 Route::PullRequest { number, .. } => Some(format!("PR #{number}")),
+                Route::AutomationRuns(filter) => Some(filter.title()),
                 Route::ProjectEditor if active => self.editor.as_ref().map(|e| e.title()),
                 Route::AutomationEditor if active => {
                     self.automation_editor.as_ref().map(|e| e.title())

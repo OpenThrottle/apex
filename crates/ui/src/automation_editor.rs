@@ -11,6 +11,7 @@ use ot_app_core::{
     Intent, PINNED_GROUP, PreviewFireView, PromptSegment, prompt_segments,
 };
 
+use crate::automation_items::{ItemsSection, NameList, Placeholders};
 use crate::common::{Banner, Modal, Segmented, Switch, date_time, send};
 use crate::file_icon::FileIcon;
 use crate::request_card::Ticked;
@@ -117,6 +118,9 @@ fn EditorForm(view: AutomationEditorView, online: bool) -> Element {
                 div { class: "se-main",
                     Basics { view: view.clone() }
                     Timing { view: view.clone() }
+                    if let Some(items) = view.items.clone() {
+                        ItemsSection { items }
+                    }
                     if let Some(webhook) = view.webhook.clone() {
                         crate::automation_webhook::WebhookSection { webhook }
                     }
@@ -262,13 +266,20 @@ fn Basics(view: AutomationEditorView) -> Element {
         } else {
             div { class: "form-field",
                 label { class: "se-label", r#for: "automation-prompt", "Prompt" }
-                textarea {
-                    id: "automation-prompt",
-                    class: "field area se-prompt",
-                    rows: "7",
-                    placeholder: "What should the agent do each time? Mention a file with @path.",
-                    initial_value: "{view.prompt}",
-                    oninput: move |e| send(Intent::SetAutomationPrompt { prompt: e.value() }),
+                // Made again when the model replaces the prompt, so that it shows the new one.
+                for revision in [view.prompt_revision] {
+                    textarea {
+                        key: "{revision}",
+                        id: "automation-prompt",
+                        class: "field area se-prompt",
+                        rows: "7",
+                        placeholder: "What should the agent do each time? Mention a file with @path.",
+                        initial_value: "{view.prompt}",
+                        oninput: move |e| send(Intent::SetAutomationPrompt { prompt: e.value() }),
+                    }
+                }
+                if let Some(items) = view.items.as_ref().filter(|items| !items.placeholders.is_empty()) {
+                    Placeholders { names: items.placeholders.clone() }
                 }
                 if files.is_empty() {
                     span { class: "caption", "Type @ and a path to point the agent at a file." }
@@ -477,10 +488,17 @@ fn Timing(view: AutomationEditorView) -> Element {
                 AutomationTriggerKind::Webhook => rsx! {
                     span { class: "caption", "Starts when its webhook URL receives a delivery." }
                 },
+                // Their fields are a section of their own.
+                AutomationTriggerKind::IssueOpened | AutomationTriggerKind::PullRequestOpened => rsx! {},
             }
             FieldError { text: view.spec_error.clone() }
             FieldError { text: view.timezone_error.clone() }
-            if view.kind != AutomationTriggerKind::Webhook {
+            if !matches!(
+                view.kind,
+                AutomationTriggerKind::Webhook
+                    | AutomationTriggerKind::IssueOpened
+                    | AutomationTriggerKind::PullRequestOpened
+            ) {
                 Preview {
                     fires: view.preview.clone(),
                     description: view.preview_description.clone(),
@@ -925,15 +943,17 @@ fn Options(view: AutomationEditorView) -> Element {
         .find(|c| c.selected)
         .map(|c| c.description.clone());
     rsx! {
-        Prop { label: "Missed run", note: misfire_note,
-            Pick {
-                label: "If a run is missed",
-                options: misfire_options,
-                onpick: move |value: String| {
-                    if let Some(policy) = value.parse::<usize>().ok().and_then(|i| policies.get(i)) {
-                        send(Intent::SetAutomationMisfire { policy: *policy });
-                    }
-                },
+        if !view.misfire_choices.is_empty() {
+            Prop { label: "Missed run", note: misfire_note,
+                Pick {
+                    label: "If a run is missed",
+                    options: misfire_options,
+                    onpick: move |value: String| {
+                        if let Some(policy) = value.parse::<usize>().ok().and_then(|i| policies.get(i)) {
+                            send(Intent::SetAutomationMisfire { policy: *policy });
+                        }
+                    },
+                }
             }
         }
         Overlap { view: view.clone() }
@@ -964,6 +984,9 @@ fn Options(view: AutomationEditorView) -> Element {
                 }
                 span { "When a run completes" }
             }
+        }
+        Prop { label: "Tags",
+            NameList { label: "Tag", names: view.tags.clone() }
         }
         if view.keep_applies {
             Prop {

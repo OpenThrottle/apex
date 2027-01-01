@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT k.id AS \"id!\" FROM repository_checkouts k\n               WHERE k.id IN (SELECT r.checkout_id FROM automation_runs r\n                              WHERE r.automation_id = ?1 AND r.item_ref IS NOT ?3\n                              UNION\n                              SELECT t.value FROM chats c JOIN json_each(c.targets) t\n                              WHERE c.id IN (SELECT value FROM json_each(?2)))\n               ORDER BY k.created_at DESC, k.id",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "repository_checkouts",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "57ba6f556da81c19d56f7b4f28c869998e7e2185bfa73e0abbee2a36496b553f"
+}

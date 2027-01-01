@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT tag AS \"tag!\" FROM automation_run_tags\n               GROUP BY tag ORDER BY tag COLLATE NOCASE, tag",
+  "describe": {
+    "columns": [
+      {
+        "name": "tag!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "automation_run_tags",
+            "name": "tag"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "6ff90889369ce3da1fd76b8d31fd2d79ba3a31218ef8ae956dca2aec22406c54"
+}

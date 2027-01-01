@@ -7,8 +7,8 @@ use std::time::Duration;
 
 use anyhow::{Context as _, ensure};
 use ot_client::domain::{
-    AnsweredBy, AutomationId, AutomationRun, AutomationRunTrigger, NewAutomation, TurnStatus,
-    UnixMillis, WebhookConfig,
+    AnsweredBy, AutomationId, AutomationRun, AutomationRunTrigger, ITEM_FIELDS, NewAutomation,
+    NewIssue, PULL_REQUEST_FIELDS, TurnStatus, UnixMillis, WebhookConfig,
 };
 use ot_client::{CommandLogEvent, OtApiClient as _};
 use serde_json::{Value, json};
@@ -61,7 +61,10 @@ async fn started_by(
     // Clocks go by the minute.
     let deadline = tokio::time::Instant::now() + PATIENCE * 2;
     loop {
-        let runs = rig.client.automation_runs(automation, None, None).await?;
+        let runs = rig
+            .client
+            .automation_runs(Some(automation), None, None, None, None)
+            .await?;
         if let Some(run) = runs.items.into_iter().find(|run| run.trigger == trigger) {
             return Ok(run);
         }
@@ -172,7 +175,7 @@ print("ended")
 
     for id in automations {
         std::fs::remove_file(rig.work.join("go"))?;
-        let run = rig.client.automation_run_now(id).await?.run;
+        let run = rig.client.automation_run_now(id, None).await?.run;
         logs(&rig, &run, "started runNow\n").await?;
         assert!(rig.now(&run).await?.status.is_open());
         std::fs::write(rig.work.join("go"), "")?;
@@ -234,7 +237,7 @@ async fn a_run_set_to_fail_is_resumed_or_started_over_after_otd_was_killed() -> 
     said(&rig, &["automation", "start-over", &id]).await?;
     let runs = rig
         .client
-        .automation_runs(run.automation_id, None, None)
+        .automation_runs(Some(run.automation_id), None, None, None, None)
         .await?;
     let over = runs.items.first().context("no run")?;
     assert_ne!(over.id, run.id);
@@ -364,7 +367,7 @@ async fn the_bash_example_runs_as_the_docs_and_the_skill_have_it() -> anyhow::Re
     let id = create(&rig, automation).await?;
     for (answer, steps) in [("no", 1), ("yes", 2)] {
         let _ = std::fs::remove_file(rig.work.join("ran"));
-        let run = rig.client.automation_run_now(id).await?.run;
+        let run = rig.client.automation_run_now(id, None).await?.run;
         asking(&rig, &run).await?;
         said(&rig, &["automation", "answer", "publish", answer]).await?;
         completed(&rig, &run).await?;
@@ -376,18 +379,21 @@ async fn the_bash_example_runs_as_the_docs_and_the_skill_have_it() -> anyhow::Re
     Ok(())
 }
 
-#[tokio::test]
-async fn the_python_example_runs_as_the_docs_have_it() -> anyhow::Result<()> {
-    let rig = Rig::start_with_agent(
-        r#"
+/// An agent that answers every message with the same words.
+const AGENT: &str = r#"
 echo turn >> turns
 echo '{"type":"assistant","message":{"id":"m","role":"assistant","content":[{"type":"text","text":"Likely a bug"}]},"session_id":"s"}'
 echo '{"type":"result","subtype":"success","is_error":false,"result":"Likely a bug","session_id":"s","total_cost_usd":0}'
-"#,
-    )
-    .await?;
-    std::fs::write(rig.work.join("triage.py"), example(DOC, "triage.py")?)?;
-    let id = webhook(&rig, "Triage", &with_ot("python3 triage.py")?).await?;
+"#;
+
+#[tokio::test]
+async fn the_webhook_example_runs_as_the_docs_have_it() -> anyhow::Result<()> {
+    let rig = Rig::start_with_agent(AGENT).await?;
+    std::fs::write(
+        rig.work.join("on-webhook.py"),
+        example(DOC, "on-webhook.py")?,
+    )?;
+    let id = webhook(&rig, "Triage", &with_ot("python3 on-webhook.py")?).await?;
     let run = fire(&rig, id, &json!({"issue": {"number": 42}}).to_string()).await?;
     let log = completed(&rig, &run).await?;
     assert!(log.contains("Likely a bug"), "{log}");
@@ -395,6 +401,58 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"Likely a b
     assert_eq!(read(&rig.work, "turns")?, b"turn\n");
     assert_eq!(rig.client.command_runs_chats(run.id).await?.len(), 1);
     Ok(())
+}
+
+/// By Run now, which writes the same `item`: the fake tracker of a real `otd` dates what is filed
+/// there in the past, so its watch never counts it. `ot-service`'s `item_triggers` covers the watch.
+#[tokio::test]
+async fn the_issue_example_runs_as_the_docs_have_it() -> anyhow::Result<()> {
+    let rig = Rig::start_with_agent_and(AGENT, &["--forge", "fake"]).await?;
+    std::fs::write(rig.work.join("triage.py"), example(DOC, "triage.py")?)?;
+    let automation = rig
+        .automation(
+            "Triage",
+            &with_ot("python3 triage.py")?,
+            &json!({"kind": "issueOpened"}),
+        )
+        .await?;
+    let repository = automation.draft.workspace.repository_id();
+    let id = create(&rig, automation).await?;
+    let issue = NewIssue {
+        title: "$(touch pwned) It breaks".to_owned(),
+        ..NewIssue::default()
+    };
+    let key = rig.client.issues_create(repository, issue, None).await?.key;
+    let run = rig
+        .client
+        .automation_run_now(id, Some(key.clone()))
+        .await?
+        .run;
+    let log = completed(&rig, &run).await?;
+    assert!(log.contains("Likely a bug"), "{log}");
+    let written = read(&rig.work, &format!("triage-{key}.md"))?;
+    assert_eq!(written, b"Likely a bug\n");
+    assert!(!rig.work.join("pwned").exists());
+    assert_eq!(rig.client.command_runs_chats(run.id).await?.len(), 1);
+
+    // As the docs say it is found again.
+    let listed = ["automation", "runs", "--subject", &key, "--tag", "triaged"];
+    let listed = said(&rig, &listed).await?;
+    assert!(listed.contains(&run.id.to_string()), "{listed}");
+    Ok(())
+}
+
+#[test]
+fn the_docs_and_the_skill_name_both_triggers_and_every_item_field() {
+    for (name, text) in [("the docs", DOC), ("the skill", SKILL)] {
+        let fields = ITEM_FIELDS.iter().chain(&PULL_REQUEST_FIELDS);
+        for word in fields.chain(&["issueOpened", "pullRequestOpened", "issue", "pullRequest"]) {
+            assert!(text.contains(&format!("`{word}`")), "{name}: {word}");
+        }
+        for command in ["ot run subject", "ot run tag"] {
+            assert!(text.contains(command), "{name}: {command}");
+        }
+    }
 }
 
 /// Scripts written before the rename call `ot schedule` (plan 73054dd5, R4).

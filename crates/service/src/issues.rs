@@ -160,9 +160,10 @@ impl Service {
     }
 
     /// Every repository's issues come from `fake`, as `ForgeChoice::Fake` does, but with a fake
-    /// the test built (reduced capabilities, its own candidates).
-    #[cfg(test)]
-    pub(crate) fn with_fake_tracker(mut self, fake: Arc<ot_issues::FakeTracker>) -> Self {
+    /// the test built (reduced capabilities, its own candidates, one kept over a restart).
+    #[doc(hidden)]
+    #[must_use]
+    pub fn with_fake_tracker(mut self, fake: Arc<ot_issues::FakeTracker>) -> Self {
         self.issues = Arc::new(ot_issues::TrackerRegistry::fake(
             self.store.clone(),
             Arc::clone(self.issues.secrets()),
@@ -372,7 +373,7 @@ impl Service {
     /// its remote, and Linear and Jira need no folder at all, so a repository with no checkout on
     /// this Mac (or a broken one) still lists its issues; Azure, Forgejo and a repository with no
     /// remote run their CLI in the primary checkout, which must be usable.
-    async fn tracker_for(
+    pub(crate) async fn tracker_for(
         &self,
         repository_id: RepositoryId,
     ) -> RpcResult<std::sync::Arc<dyn ot_issues::IssueTracker>> {
@@ -802,12 +803,24 @@ impl Service {
         &self,
         repository_id: RepositoryId,
         issue: &NewIssue,
+        chat_id: Option<ChatId>,
     ) -> RpcResult<IssueSummary> {
-        self.tracker_for(repository_id)
+        let filed = self
+            .tracker_for(repository_id)
             .await?
             .create(issue, &CancellationToken::new())
             .await
-            .map_err(issue_error)
+            .map_err(issue_error)?;
+        if let Some(chat_id) = chat_id
+            && let Err(err) = self
+                .store
+                .record_created_issue(chat_id, repository_id, &filed.key, self.now())
+                .await
+        {
+            // It is filed: failing now would have the agent file it again.
+            tracing::warn!(%err, chat = %chat_id, issue = filed.key, "could not record which thread filed an issue");
+        }
+        Ok(filed)
     }
 
     /// An issue read for a turn's context: the tracker's refusal as the reason a person reads.

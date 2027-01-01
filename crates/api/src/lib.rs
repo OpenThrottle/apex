@@ -136,7 +136,8 @@ pub use automation_worktrees::{
 pub use automations::{
     AUTOMATION_OVERTAKEN_RUNS, AUTOMATION_RECENT_RUNS, AUTOMATION_RUNS_DEFAULT,
     AUTOMATION_RUNS_MAX, AllowedCommandGrant, AutomationListChanged, AutomationListItem,
-    AutomationPreview, AutomationRunStarted, WEBHOOK_DELIVERIES_DEFAULT, WebhookCreated,
+    AutomationPreview, AutomationRunStarted, ItemLimit, ItemSourceInfo, ItemTestResult,
+    ItemWatchStatus, RunSubjectName, WEBHOOK_DELIVERIES_DEFAULT, WebhookCreated,
     WebhookDeliveriesChanged, WebhookInfo, WebhookRotated, WebhookTestResult,
     automation_runs_limit,
 };
@@ -589,7 +590,8 @@ pub trait OtApi {
 
     /// Follow the notices that hold: the list now, then on every change. A host health notice is
     /// raised once, not again within its cooldown, and leaves when its condition ends. One of a
-    /// failed settle script leaves with its terminal.
+    /// failed settle script leaves with its terminal, and one of a repository that could not be
+    /// checked for new issues or pull requests once a check works.
     #[subscription(
         name = "host.subscribeNotices" => "host.noticeEvent",
         unsubscribe = "host.unsubscribeNotices",
@@ -4770,12 +4772,14 @@ pub trait OtApi {
     ) -> RpcResult<Vec<LinkedWork>>;
 
     /// File an issue in the repository's tracker; returns it as filed. An empty title, an unknown
-    /// label or assignee is `INVALID`.
+    /// label or assignee is `INVALID`. `chatId` is the thread whose agent files it, when one does:
+    /// an automation never starts on an issue one of its own threads filed.
     #[method(name = "issues.create", param_kind = map)]
     async fn issues_create(
         &self,
         repository_id: RepositoryId,
         issue: NewIssue,
+        chat_id: Option<ChatId>,
     ) -> RpcResult<IssueSummary>;
 
     /// File a bug report or feature request against apex's own repository (`FEEDBACK_REPO`),
@@ -5214,8 +5218,16 @@ pub trait OtApi {
     /// (`overlap` is `queue` or `parallel`): then it waits its turn as any fire does, and is refused
     /// when the queue is full. A `chat` automation whose
     /// chat is running a turn queues behind it. The automation's clock is left alone.
+    ///
+    /// One that new issues or pull requests start needs `item`, the key of the one to run on (`42`,
+    /// `ENG-42`), whatever its state, author and labels: that item still gets its one automatic run.
+    /// Any other automation refuses an `item`.
     #[method(name = "automation.runNow", param_kind = map)]
-    async fn automation_run_now(&self, id: AutomationId) -> RpcResult<AutomationRunStarted>;
+    async fn automation_run_now(
+        &self,
+        id: AutomationId,
+        item: Option<String>,
+    ) -> RpcResult<AutomationRunStarted>;
 
     /// Stop a run: a running turn is flagged and the runner kills the agent; a queued one is
     /// removed; a command's whole process group is stopped, and the run settles once it has gone. A run that has settled is returned as it is.
@@ -5236,16 +5248,25 @@ pub trait OtApi {
     #[method(name = "automation.startRunOver", param_kind = map)]
     async fn automation_start_run_over(&self, run_id: AutomationRunId) -> RpcResult<AutomationRun>;
 
-    /// One page of an automation's run history, newest first, each with its chat and turn ids. Keyset
+    /// One page of an automation's run history, or without `automationId` of every automation's,
+    /// deleted ones included, newest first, each with its chat and turn ids. `subject` and `tag` leave
+    /// only the runs about that and with exactly that tag (plan a499dbeb, A16). An issue's key that names no
+    /// repository matches it in every one. Keyset
     /// paging as `chat.list`: pass a page's `next` as `after`. `limit` defaults to
     /// [`AUTOMATION_RUNS_DEFAULT`] and is clamped to `1..=`[`AUTOMATION_RUNS_MAX`].
     #[method(name = "automation.runs", param_kind = map)]
     async fn automation_runs(
         &self,
-        automation_id: AutomationId,
+        automation_id: Option<AutomationId>,
         after: Option<Cursor>,
         limit: Option<u32>,
+        subject: Option<RunSubjectName>,
+        tag: Option<String>,
     ) -> RpcResult<Page<AutomationRun>>;
+
+    /// Every tag a run has, each once, in alphabetical order.
+    #[method(name = "automation.runTags")]
+    async fn automation_run_tags(&self) -> RpcResult<Vec<String>>;
 
     /// The next five fire times of a timing and the timing in words, so the editor can show them
     /// before saving. An interval counts from now. A wrong `spec` or `timezone` is an
@@ -5383,6 +5404,27 @@ pub trait OtApi {
         payload: String,
     ) -> RpcResult<WebhookTestResult>;
 
+    /// Render the prompt of an automation that new issues or pull requests start for `item`, the key
+    /// of one the user picked (`42`, `ENG-42`), whatever its state, author and labels. Starts and
+    /// records nothing. Local clients only.
+    #[method(name = "automation.testItem", param_kind = map)]
+    async fn automation_test_item(
+        &self,
+        id: AutomationId,
+        item: String,
+    ) -> RpcResult<ItemTestResult>;
+
+    /// What an automation that `trigger` (`issue` or `pullRequest`) starts would watch in the
+    /// repository: the service, the account signed in to it and the labels to pick from. A
+    /// repository whose service cannot be asked at all is `INVALID` with what to do. Local clients
+    /// only.
+    #[method(name = "automation.itemSource", param_kind = map)]
+    async fn automation_item_source(
+        &self,
+        repository_id: RepositoryId,
+        trigger: domain::AutomationRunTrigger,
+    ) -> RpcResult<ItemSourceInfo>;
+
     /// Fire a webhook automation from this machine (`ot automation fire`, W11): the same templating
     /// as a delivery (for a command, the same event file), trigger `webhook`, no signature (the
     /// local API is already authenticated),
@@ -5418,6 +5460,27 @@ pub trait OtApi {
     /// with other choices stops the run (C15). Local clients only.
     #[method(name = "commandRuns.ask", param_kind = map)]
     async fn command_runs_ask(&self, ask: CommandAsk) -> RpcResult<CommandAskState>;
+
+    /// `ot run subject`: say what a running command run is about (plan a499dbeb, A15), in place of what it
+    /// was about. An issue's key alone is one of the automation's repository. A key that cannot be read
+    /// is refused; an issue's or pull request's URL then counts without its title. Local clients only.
+    #[method(name = "commandRuns.setSubject", param_kind = map)]
+    async fn command_runs_set_subject(
+        &self,
+        run_id: AutomationRunId,
+        subject: RunSubjectName,
+    ) -> RpcResult<AutomationRun>;
+
+    /// `ot run tag`: add `tags` to a running command run, or take them off it. Past
+    /// [`MAX_RUN_TAGS`](domain::MAX_RUN_TAGS), its automation's fixed ones included, none is added.
+    /// Local clients only.
+    #[method(name = "commandRuns.tag", param_kind = map)]
+    async fn command_runs_tag(
+        &self,
+        run_id: AutomationRunId,
+        tags: Vec<String>,
+        remove: bool,
+    ) -> RpcResult<AutomationRun>;
 
     /// The chats a command run's script started, and those their agents delegated, oldest first
     /// (plan 735b50a9, C11). `chat.list` leaves them out unless they need the user.

@@ -15,6 +15,10 @@ use ot_api::domain::{
 };
 use sqlx::SqliteConnection;
 
+use crate::automation_check_out::{PullHead, pull_head_in, run_base};
+use crate::automation_items::{
+    ItemFire, check_item_fire, claim_item_in, drop_waiting_items_in, starts_on,
+};
 use crate::automation_runs::{
     RunInsert, advance_in, changed_in, fireable_in, get_run_in, insert_run_in,
 };
@@ -30,10 +34,12 @@ pub struct WaitingFire<'a> {
     pub run_id: AutomationRunId,
     pub trigger: AutomationRunTrigger,
     pub scheduled_for: UnixMillis,
-    /// A webhook's rendered prompt; none for a command or a fire by the clock.
+    /// A webhook's or an item's rendered prompt; none for a command or a fire by the clock.
     pub prompt: Option<&'a str>,
     /// The webhook delivery to record as accepted with the run.
     pub delivery: Option<&'a NewWebhookDelivery>,
+    /// The issue or pull request it starts on.
+    pub item: Option<ItemFire<'a>>,
     /// Why it waits, as the run shows it.
     pub reason: &'a str,
     /// Hold the caller to the automations an agent may fire.
@@ -54,6 +60,17 @@ pub struct AutomationLoad {
 pub(crate) struct Waiting {
     pub(crate) run: AutomationRun,
     pub(crate) prompt: Option<String>,
+    /// Where its pull request's head is, and whether that is from a fork.
+    pub(crate) pull: Option<(String, Option<bool>)>,
+}
+
+impl Waiting {
+    pub(crate) fn pull_head(&self) -> Option<PullHead<'_>> {
+        self.pull.as_ref().map(|(base, from_fork)| PullHead {
+            base,
+            from_fork: *from_fork,
+        })
+    }
 }
 
 /// The run, if it still waits its turn.
@@ -72,21 +89,30 @@ pub(crate) async fn waiting_in(
     let Some(row) = row else {
         return Ok(None);
     };
+    let pull = pull_head_in(conn, run_id).await?;
     Ok(get_run_in(conn, &id).await?.map(|run| Waiting {
         run,
         prompt: row.waiting_prompt,
+        pull,
     }))
 }
 
-/// Refuse to start a run that waited while its automation went from a clock to a webhook or back: a
-/// webhook's prompt is a template only a delivery fills in, and a clock's has no delivery.
+/// Refuse to start a run that waited while its automation went from one kind of trigger to another:
+/// a webhook's prompt is a template only a delivery fills in, and a clock's has no delivery. A "run
+/// now" on an item has that item as its subject.
 pub(crate) fn check_trigger_kept(
     automation: &Automation,
-    trigger: AutomationRunTrigger,
+    run: &AutomationRun,
 ) -> Result<(), StoreError> {
-    if (automation.draft.spec == AutomationSpec::Webhook)
-        == (trigger == AutomationRunTrigger::Webhook)
-    {
+    let (spec, trigger) = (&automation.draft.spec, run.trigger);
+    let kept = if spec.watches_items() && trigger == AutomationRunTrigger::RunNow {
+        run.subject
+            .as_ref()
+            .is_some_and(|subject| starts_on(spec, subject))
+    } else {
+        spec.outside_trigger() == trigger.is_outside().then_some(trigger)
+    };
+    if kept {
         return Ok(());
     }
     Err(StoreError::Invalid(
@@ -124,7 +150,8 @@ pub(crate) async fn fill_waiting_in(
 }
 
 /// Cancel every waiting run of an automation that was turned off, sent back for approval or deleted.
-/// Returns the change to publish after the commit, if there was one to cancel.
+/// The issues and pull requests that had no run yet never get one. Returns the change to publish
+/// after the commit, if there was a run to cancel.
 pub(crate) async fn cancel_waiting_in(
     conn: &mut SqliteConnection,
     automation_id: &str,
@@ -132,6 +159,7 @@ pub(crate) async fn cancel_waiting_in(
     now: UnixMillis,
 ) -> Result<Option<EntityChanged>, StoreError> {
     let at = now.0;
+    drop_waiting_items_in(conn, automation_id).await?;
     let cancelled = sqlx::query!(
         "UPDATE automation_runs
          SET waits_turn = 0, waiting_prompt = NULL, queued_reason = NULL, status = 'CANCELLED',
@@ -169,18 +197,29 @@ impl Store {
         };
         let mut tx = self.begin().await?;
         let automation = fireable_in(&mut tx, &id, writer).await?;
-        let webhook = automation.draft.spec == AutomationSpec::Webhook;
-        if webhook != (fire.trigger == AutomationRunTrigger::Webhook) {
+        let spec = &automation.draft.spec;
+        let outside = spec.outside_trigger();
+        if fire.item.is_some() || spec.watches_items() {
+            check_item_fire(&automation, fire.trigger, fire.item)?;
+            // One that must not be checked out is refused now, not when its turn comes.
+            let (subject, pull) = (
+                fire.item.map(|item| item.subject),
+                fire.item.and_then(|item| item.pull),
+            );
+            run_base(spec, None, subject, pull)?;
+        } else if outside != fire.trigger.is_outside().then_some(fire.trigger) {
             return Err(StoreError::Invalid(
-                if webhook {
+                if *spec == AutomationSpec::Webhook {
                     "a webhook automation starts from a delivery"
-                } else {
+                } else if fire.trigger == AutomationRunTrigger::Webhook {
                     "the automation is not a webhook automation"
+                } else {
+                    "issues and pull requests do not start the automation"
                 }
                 .to_owned(),
             ));
         }
-        if webhook && !automation.enabled {
+        if fire.trigger.is_outside() && !automation.enabled {
             return Err(StoreError::Invalid("the automation is off".to_owned()));
         }
         let run = insert_run_in(
@@ -198,6 +237,8 @@ impl Store {
                 outcome: None,
                 resume_of: None,
                 command: automation.draft.command(),
+                subject: fire.item.map(|item| item.subject),
+                like: None,
                 now,
             },
         )
@@ -212,6 +253,9 @@ impl Store {
         )
         .execute(&mut *tx)
         .await?;
+        if let Some(item) = fire.item {
+            claim_item_in(&mut tx, &id, item, run.id).await?;
+        }
         if let Some(delivery) = fire.delivery {
             let record = DeliveryInsert {
                 outcome: DeliveryOutcome::Accepted,

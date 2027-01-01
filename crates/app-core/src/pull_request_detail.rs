@@ -638,6 +638,8 @@ pub struct PullRequestFilesView {
 /// The page as drawn.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PullRequestDetailView {
+    /// The automation runs about it, newest first; `None` when there is none.
+    pub automation_runs: Option<crate::automation_runs::AutomationRunsAboutView>,
     pub loading: bool,
     pub error: Option<String>,
     /// `#15`.
@@ -2603,6 +2605,7 @@ impl PullRequestPage {
             _ => None,
         };
         PullRequestDetailView {
+            automation_runs: None,
             loading: self.loading,
             error: self.error.clone(),
             number_label: format!("#{number}"),

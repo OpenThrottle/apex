@@ -1,9 +1,11 @@
 //! The app's wiring of the Pull requests page (plan 01a2a1b0): what the page needs from the rest of
 //! the app to draw its rows. The model is [`crate::pull_requests_page`].
 
+use ot_client::RunSubjectName;
 use ot_client::domain::{RepositoryId, pull_request_url_number};
 
 use super::{App, Route};
+use crate::automation_runs::AutomationRunsSubject;
 use crate::effect::Effect;
 use crate::pull_request_detail::PullRequestDetailView;
 use crate::pull_requests_page::{LinkedThread, PullRequestsView, RepositoryName};
@@ -147,6 +149,17 @@ impl App {
         if self.pull_request.target() != Some((repository_id, number)) {
             view.number_label = format!("#{number}");
         }
+        view.automation_runs = self.runs_about_view(
+            &RunSubjectName::PullRequest {
+                repository_id,
+                number,
+            },
+            AutomationRunsSubject::PullRequest {
+                repository_id: repository_id.to_string(),
+                number,
+                label: format!("#{number} {}", view.title).trim_end().to_owned(),
+            },
+        );
         view
     }
 }

@@ -16,7 +16,9 @@
 //! `schedbusy:<queue|steer>` pick the editor's destination and its "When the chat is busy" choice.
 //! `schedaction:<prompt|command>`, `schedcommand:<line>`, `schedwhere:<worktree|checkout id>` and
 //! `schedoverlap:<skip|queue|parallel>` set what it does, the command, its workspace and "When
-//! already running"; `schedapprove:now` approves the open automation and `schedtab:<runs|deliveries|prompt>` shows a tab of the detail.
+//! already running"; `schedkind:<webhook|issue|pullrequest|time>` picks what starts it, `scheditems:` sets whose
+//! issues or pull requests count (see `automation_items_input`), `schedinsert:<n>` presses the nth
+//! placeholder and `schedduplicate` duplicates the open automation; `schedapprove:now` approves the open automation and `schedtab:<runs|deliveries|prompt>` shows a tab of the detail.
 //!
 //! `cmdrun:<now|open>` runs the open command automation and opens its newest run (plan 735b50a9);
 //! there `cmdrun:<asks|ended>` waits until it asks something or has ended, `cmdrun:step=<name>`
@@ -24,6 +26,11 @@
 //! `cmdrun:sheet` opens a narrow Threads list's Needs you, `cmdrun:note` writes a note on the
 //! question on screen and `cmdrun:pick` clicks its first answer. `numberkey:<k>` presses that number
 //! key on the page.
+//!
+//! `autoruns:row=<name>` clicks that automation's row, `autoruns:all` opens the runs of every
+//! automation, `autoruns:open` opens the subject listed there, `autoruns:<subject|tag>=<n>` clicks the nth subject or tag on a run, and
+//! `autoruns:pick=<n>` the nth issue or pull request Run now offers (plan a499dbeb).
+//! `issueopen:<n>` clicks the nth row of the Issues page.
 //!
 //! Steps: `go:<path>` waits until that file exists (`profile-app` creates it once its recorder
 //! is attached, so the capture holds every step after it); `sleep:<ms>`;
@@ -929,6 +936,8 @@ enum Step {
     PullRequestsViewMenu(usize),
     /// Pick the nth tab (from 1: the default view) of the Pull requests page.
     PullRequestsTab(usize),
+    /// Open the issue, pull request or thread whose automation runs are listed.
+    AutomationRunsOpen,
     /// Press the page's Save view or Save changes button.
     PullRequestsSave,
     /// Press the nth row (from 1) of the Pull requests list: its page opens.
@@ -1361,7 +1370,7 @@ fn expand(raw: &str, shot_dir: &std::path::Path) -> Result<Vec<(String, Step)>, 
         "modelagent" | "modeladd" | "modelrename" | "modelreset" | "choosemodel" | "planagent"
         | "planmodel" | "newautomation" | "newschedule" | "schedagent" | "schedmodel" | "scheddest" | "schedbusy"
         | "schedname" | "schedprompt" | "schedaction" | "schedcommand" | "schedwhere"
-        | "schedoverlap" | "schedapprove" | "schedkind" | "schedsave" | "schedwebhook" | "schedtab"
+        | "schedoverlap" | "schedapprove" | "schedkind" | "scheditems" | "schedsave" | "schedwebhook" | "schedtab"
             if !arg.is_empty() =>
         {
             one(Step::Model(model_intents(verb, arg)))
@@ -2233,6 +2242,12 @@ fn expand(raw: &str, shot_dir: &std::path::Path) -> Result<Vec<(String, Step)>, 
         },
         "newthread" => one(Step::NewThread),
         "openrepo" => one(Step::OpenRepository(arg.to_owned())),
+        // A press on the automation editor's nth placeholder, and on an automation's own button.
+        "schedinsert" => match arg.parse::<usize>() {
+            Ok(n) if n > 0 => one(Step::Gesture(".se-placeholder".to_owned(), n, Gesture::Click)),
+            _ => Err(format!("`{raw}`: which placeholder, from 1")),
+        },
+        "schedduplicate" => one(Step::Model(vec![Intent::DuplicateAutomation])),
         "schedrepo" if !arg.is_empty() => one(Step::AutomationRepository(arg.to_owned())),
         "newthreadin" => one(Step::NewThreadInShown),
         // An automation's Deliveries tab: its nth row, or the shown delivery's run link.
@@ -2727,6 +2742,31 @@ fn expand(raw: &str, shot_dir: &std::path::Path) -> Result<Vec<(String, Step)>, 
             )),
             _ => Err(format!("`{raw}`: numberkey is 1 to 9")),
         },
+        "issueopen" => match arg.parse::<usize>() {
+            Ok(n) if n > 0 => one(Step::Gesture(".issue-row".to_owned(), n, Gesture::Click)),
+            _ => Err(format!("`{raw}`: give a row by its number, from 1")),
+        },
+        "autoruns" => {
+            let click = |selector: &str, n: &str| match n.parse::<usize>() {
+                Ok(n) if n > 0 => one(Step::Gesture(selector.to_owned(), n, Gesture::Click)),
+                _ => Err(format!("`{raw}`: give a number from 1")),
+            };
+            match arg.split_once('=').unwrap_or((arg, "")) {
+                ("row", name) if !name.is_empty() && !name.contains('"') => {
+                    click(&format!(".sched-row[aria-label=\"{name}\"]"), "1")
+                }
+                ("all", "") => one(Step::Model(vec![Intent::OpenAutomationRuns {
+                    filter: crate::AutomationRunsFilter::default(),
+                }])),
+                ("open", "") => one(Step::AutomationRunsOpen),
+                ("subject", n) => click(".sched-run-subject", n),
+                ("tag", n) => click(".sched-run-tag", n),
+                ("pick", n) => click(".sched-item-rows .popover-row", n),
+                _ => Err(format!(
+                    "`{raw}`: autoruns takes row=<name>, all, open, subject=<n>, tag=<n> or pick=<n>"
+                )),
+            }
+        }
         "cmdrun" => {
             let write = |input| {
                 one(Step::Model(vec![crate::app::Intent::CommandRun { input }]))
@@ -4184,7 +4224,15 @@ fn model_intents(step: &str, arg: &str) -> Vec<crate::app::Intent> {
             }),
         }],
         "schedkind" => vec![Intent::SetAutomationTriggerKind {
-            kind: crate::automation_editor::AutomationTriggerKind::Webhook,
+            kind: match id.as_str() {
+                "issue" => crate::AutomationTriggerKind::IssueOpened,
+                "pullrequest" => crate::AutomationTriggerKind::PullRequestOpened,
+                "time" => crate::AutomationTriggerKind::AtTime,
+                _ => crate::AutomationTriggerKind::Webhook,
+            },
+        }],
+        "scheditems" => vec![Intent::AutomationItems {
+            input: automation_items_input(arg),
         }],
         "schedsave" => vec![Intent::SaveAutomation],
         "schedapprove" => vec![Intent::ApproveAutomation],
@@ -4219,6 +4267,34 @@ fn model_intents(step: &str, arg: &str) -> Vec<crate::app::Intent> {
             },
         }],
         _ => vec![Intent::SetAutomationModel { model: id }],
+    }
+}
+
+/// `scheditems:<me|named|anyone|checkout|forks|again>`, and `author=`, `label=`, `tag=` and
+/// `removelabel=` with a name.
+fn automation_items_input(arg: &str) -> crate::AutomationItemsInput {
+    use crate::AutomationItemsInput as Input;
+    use crate::{AutomationAuthorsKind, AutomationNameList};
+    let picked = |list, name: &str| Input::NamePicked {
+        list,
+        name: name.to_owned(),
+    };
+    match arg.split_once('=') {
+        Some(("author", name)) => picked(AutomationNameList::Authors, name),
+        Some(("label", name)) => picked(AutomationNameList::Labels, name),
+        Some(("tag", name)) => picked(AutomationNameList::Tags, name),
+        Some((_, name)) => Input::NameRemoved {
+            list: AutomationNameList::Labels,
+            name: name.to_owned(),
+        },
+        None => match arg {
+            "named" => Input::AuthorsSelected(AutomationAuthorsKind::MeAnd),
+            "anyone" => Input::AuthorsSelected(AutomationAuthorsKind::Anyone),
+            "checkout" => Input::CheckOutChanged(true),
+            "forks" => Input::FromForksChanged(true),
+            "again" => Input::CheckAgainTapped,
+            _ => Input::AuthorsSelected(AutomationAuthorsKind::Me),
+        },
     }
 }
 
@@ -6316,6 +6392,13 @@ impl Step {
                 },
                 _ => not_yet("Pull requests is not on screen"),
             },
+            Self::AutomationRunsOpen => match &view.screen {
+                ScreenView::AutomationRuns { view } => match view.toolbar.secondary.first() {
+                    Some(action) => Act::Send(vec![action.intent.clone()], None),
+                    None => not_yet("the runs of one subject are not listed"),
+                },
+                _ => not_yet("the automation runs are not on screen"),
+            },
             Self::PullRequestsOpen(n) => match &view.screen {
                 ScreenView::PullRequests { view } => match view.rows.get(n - 1) {
                     Some(row) => Act::Send(vec![row.open.clone()], None),
@@ -8224,6 +8307,29 @@ mod tests {
             ]
         );
         assert!(Script::parse_in("daemon:pause", dir).is_err());
+    }
+
+    #[test]
+    fn automation_runs_are_reached_by_their_row_subject_and_tag() {
+        let script = Script::parse("autoruns:row=Triage new issues,autoruns:tag=2,issueopen:1")
+            .unwrap_or_else(|err| panic!("{err}"));
+        let click = |selector: &str, n| Step::Gesture(selector.to_owned(), n, Gesture::Click);
+        assert_eq!(
+            steps_of(&script),
+            [
+                &click(".sched-row[aria-label=\"Triage new issues\"]", 1),
+                &click(".sched-run-tag", 2),
+                &click(".issue-row", 1),
+            ]
+        );
+        for bad in [
+            "autoruns:tag=0",
+            "autoruns:row=",
+            "autoruns:",
+            "issueopen:x",
+        ] {
+            assert!(Script::parse(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

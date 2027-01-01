@@ -256,6 +256,8 @@ enum End {
     /// Stopped by [`CommandRuns::stop`], which knows why.
     Stopped,
     Failed(String),
+    /// It must not check out its pull request.
+    Refused(String),
 }
 
 impl End {
@@ -282,6 +284,11 @@ impl End {
                 (None, None) => failed(None, Some(status.to_string())),
             },
             Self::Failed(reason) => failed(None, Some(reason)),
+            Self::Refused(reason) => CommandEnd {
+                status: AutomationRunStatus::Skipped,
+                exit_code: None,
+                outcome: Some(reason),
+            },
             Self::Stopped => match why {
                 Some(Stop::Shutdown) => return None,
                 // The scheduler has written the timeout as its outcome.
@@ -372,6 +379,7 @@ impl Service {
             scheduled_for,
             prompt: None,
             delivery: None,
+            item: None,
             reason,
             as_agent,
         };
@@ -443,6 +451,7 @@ impl Service {
                 scheduled_for: now,
                 prompt: None,
                 delivery,
+                item: None,
                 reason,
                 as_agent: false,
             };
@@ -455,7 +464,7 @@ impl Service {
     }
 
     /// Write the event file, then the run (`fired`), then start it.
-    async fn start_command(
+    pub(crate) async fn start_command(
         &self,
         event: &Event<'_>,
         fired: impl Future<Output = Result<FiredCommand, StoreError>> + Send,
@@ -650,6 +659,10 @@ impl Service {
                         made.checkouts.first().map(|c| c.path.clone())
                     }
                     Err(WorktreeError::Cancelled) => return End::Stopped,
+                    Err(WorktreeError::CheckOutRefused(reason)) => {
+                        log.note(&reason);
+                        return End::Refused(reason);
+                    }
                     Err(err) => {
                         let reason = format!("could not make its worktree: {err}");
                         log.note(&reason);

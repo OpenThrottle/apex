@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE automations\n             SET watch_cursor = ?2, watch_checked_at = ?2, watch_succeeded_at = ?2,\n                 watch_error = NULL, watch_failing_since = NULL, watch_notified = 0\n             WHERE id = ?1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "a3920366664c1d501f1da69c7258009ac422768f55e546c105eae2abdc55074a"
+}

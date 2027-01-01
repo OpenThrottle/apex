@@ -3,6 +3,7 @@
   "pullRequestId": 22,
   "status": "active",
   "isDraft": false,
+  "forkSource": null,
   "title": "Guard the launch",
   "description": "Adds a guard.",
   "sourceRefName": "refs/heads/fix/launch",

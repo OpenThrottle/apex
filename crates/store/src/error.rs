@@ -179,6 +179,10 @@ pub enum StoreError {
     /// The request is well formed but not allowed in the current state: a rule refused it.
     #[error("{0}")]
     Invalid(String),
+    /// The run must not check out its pull request: it is from a fork, or may be, and those are not
+    /// allowed (plan a499dbeb, A13). The run is skipped.
+    #[error("{0}")]
+    CheckOutRefused(String),
     /// A rule refused it; see [`Refusal`].
     #[error("{0}")]
     Refused(#[from] Refusal),

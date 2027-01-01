@@ -12,26 +12,29 @@
 //! cost once the agent reported it; a row without one simply shows none. The inspector's next
 //! runs come from `automation.preview`, asked again whenever the timing or its zone changes.
 
+use std::time::Duration;
+
 use ot_client::domain::{
     ApprovalState, AutomationCreatedVia, AutomationDraft, AutomationId, AutomationRun,
-    AutomationRunStatus, AutomationRunTrigger, AutomationSpec, Destination, MisfirePolicy,
-    UnixMillis, Workspace, describe,
+    AutomationRunStatus, AutomationRunTrigger, AutomationSpec, Destination, ItemAuthors,
+    MisfirePolicy, Workspace, describe,
 };
-use ot_client::{AutomationListItem, Cursor, Page};
+use ot_client::{AutomationListItem, Cursor, ItemLimit, ItemWatchStatus, Page};
 
 use crate::app::{Intent, Tab};
-use crate::automation_editor::{EDITED_ON_THE_COMPUTER, if_interrupted_label, overlap_label};
+use crate::automation_editor::{computer_only, if_interrupted_label, overlap_label};
+use crate::automation_item_picker::{AutomationItemKind, AutomationItemPickerView};
+use crate::automation_runs::{AutomationRunRowView, ThreadTitle, run_row};
 use crate::automation_worktrees::{self, AutomationWorktreeInput, AutomationWorktrees};
 use crate::automations::{
     APPROVE_FIRST, AWAITING_APPROVAL, AutomationNoteView, AutomationSetup, AutomationWrite,
-    last_run_view, next_run_label, relative_time, run_reason, run_tone, trigger_label,
+    last_run_view, next_run_label, relative_time, timing_in,
 };
 use crate::catalog::Catalog;
 use crate::client::{ClientFailure, FailureKind};
 use crate::common::{Clock, OFFLINE_REASON, Tone};
 use crate::composer::access_text;
 use crate::composer_editor::{PromptSegment, mentions, prompt_segments};
-use crate::drawer::elapsed;
 use crate::effect::Effect;
 use crate::file_icon::{FileIconKind, file_icon};
 use crate::properties::PropertyRowView;
@@ -39,6 +42,7 @@ use crate::route_toolbar::{
     BreadcrumbView, CrumbView, PrimaryActionView, RouteToolbarView, ToolbarActionView,
     UnderlineTabView,
 };
+use crate::settings::SettingsPage;
 use crate::toasts::{RetryTarget, Toast};
 
 mod deliveries;
@@ -65,6 +69,10 @@ pub const NEXT_RUNS_SHOWN: usize = 3;
 
 /// The Prompt tab's label for an automation that runs a command.
 const COMMAND_TAB: &str = "Command";
+
+/// How often the repository is asked for new issues or pull requests, and so how often an open page
+/// reads when that last was.
+const CHECK_EVERY: Duration = Duration::from_secs(60);
 
 /// What approving a command does and does not cover (plan 735b50a9, C5).
 const APPROVAL_COVERS: &str = "Approving covers this command line, the folder and the trigger; changing one of them asks you again. It does not cover the contents of a script the command calls: later edits to that script run without asking.";
@@ -186,6 +194,12 @@ pub enum Event {
         spec: AutomationSpec,
         timezone: String,
     },
+    /// A minute passed: when it last checked may have moved. The fields echo
+    /// [`Effect::TickAutomation`].
+    Ticked {
+        automation_id: AutomationId,
+        token: u64,
+    },
     /// The webhook deliveries arrived.
     DeliveriesLoaded {
         rows: Vec<ot_client::domain::WebhookDelivery>,
@@ -275,36 +289,6 @@ pub struct AutomationInspectorSectionView {
     pub rows: Vec<PropertyRowView>,
 }
 
-/// One run of the history, ready to draw.
-#[derive(Clone, Debug, PartialEq)]
-pub struct AutomationRunRowView {
-    pub id: String,
-    /// "Completed", "Failed", "Skipped" …
-    pub status_label: String,
-    pub tone: Tone,
-    /// The run is queued or running.
-    pub open: bool,
-    /// "Automations", "Catch-up", "Run now" or "Resumed after usage limit".
-    pub trigger_label: String,
-    pub trigger_tone: Tone,
-    /// "2 h ago": when it started (or, for a run that never did, when it was created).
-    pub when_label: String,
-    pub when_ms: i64,
-    /// "1m 30s"; while running, how long it has run.
-    pub duration_label: Option<String>,
-    /// "$0.12", once read from the run's chat.
-    pub cost_label: Option<String>,
-    /// A skipped run's reason, a failure's cause, a usage limit's window.
-    pub reason: Option<String>,
-    /// Where it worked, for a run that got that far.
-    pub checkout_path: Option<String>,
-    /// The chat the run wrote; open it with `Intent::OpenChat`.
-    pub chat_id: Option<String>,
-    pub can_open_chat: bool,
-    /// A command run, which has a view of its own (`Intent::OpenAutomationRun`).
-    pub can_open_run: bool,
-}
-
 /// An automation's detail, ready to draw. Edit it with `Intent::OpenAutomationEditor`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AutomationDetailView {
@@ -326,6 +310,12 @@ pub struct AutomationDetailView {
     pub tab: AutomationDetailTab,
     /// Over the runs: the newest run was refused tool calls.
     pub runs_warning: Option<AutomationRunsWarningView>,
+    /// Under the title: the check for new issues or pull requests fails, why, and since when.
+    pub watch_warning: Option<AutomationRunsWarningView>,
+    /// "23 issues wait for a run: at most 20 start in an hour."
+    pub waiting_note: Option<String>,
+    /// Run now of an automation that issues or pull requests start: pick which.
+    pub item_picker: Option<AutomationItemPickerView>,
     /// Why a command automation cannot be changed here, and where to: on a paired device.
     pub read_only_note: Option<String>,
     /// The Prompt tab.
@@ -418,6 +408,8 @@ pub(crate) struct Context<'a> {
     pub catalog: &'a Catalog,
     pub setup: Option<&'a AutomationSetup>,
     pub clock: &'a Clock,
+    /// A thread's title, for a run about one.
+    pub thread: ThreadTitle<'a>,
 }
 
 #[derive(Debug)]
@@ -445,6 +437,9 @@ pub struct AutomationDetailScreen {
     worktrees: AutomationWorktrees,
     /// The Deliveries tab of a webhook automation.
     deliveries: deliveries::Deliveries,
+    /// A minute's wait is on its way (its token is `tick`), to read the last check again.
+    ticking: bool,
+    tick: u64,
 }
 
 /// The inspector's upcoming runs.
@@ -479,6 +474,8 @@ impl AutomationDetailScreen {
             next_runs: NextRuns::Waiting,
             worktrees: AutomationWorktrees::for_automation(automation_id),
             deliveries: deliveries::Deliveries::default(),
+            ticking: false,
+            tick: 0,
         }
     }
 
@@ -519,7 +516,7 @@ impl AutomationDetailScreen {
 
     /// Why this app cannot change the automation, however things stand.
     fn read_only(&self) -> Option<&'static str> {
-        (self.remote && self.command().is_some()).then_some(EDITED_ON_THE_COMPUTER)
+        computer_only(&self.item.as_ref().filter(|_| self.remote)?.automation.draft)
     }
 
     fn load(&mut self) -> Vec<Effect> {
@@ -544,6 +541,46 @@ impl AutomationDetailScreen {
         effects.extend(self.worktrees.update(automation_worktrees::Event::Opened));
         effects.extend(self.deliveries_effects());
         effects
+    }
+
+    /// How its check for new issues or pull requests goes; `None` when it makes none.
+    fn watch(&self) -> Option<&ItemWatchStatus> {
+        let item = self.item.as_ref()?;
+        item.watch.as_ref().filter(|_| item.automation.enabled)
+    }
+
+    /// Wait for the next check, when there will be one.
+    fn wait_for_check(&mut self) -> Vec<Effect> {
+        if self.ticking || !self.online || self.watch().is_none() {
+            return Vec::new();
+        }
+        self.ticking = true;
+        self.tick += 1;
+        vec![Effect::TickAutomation {
+            automation_id: self.automation_id,
+            token: self.tick,
+            delay: CHECK_EVERY,
+        }]
+    }
+
+    /// The wait is over. `on_top` is whether the page shows: behind another it reads nothing, and
+    /// coming back to it does.
+    pub(crate) fn ticked(&mut self, token: u64, on_top: bool) -> Vec<Effect> {
+        if !self.ticking || token != self.tick {
+            return Vec::new();
+        }
+        self.ticking = false;
+        if !on_top || !self.online || self.watch().is_none() {
+            return Vec::new();
+        }
+        vec![Effect::LoadAutomation {
+            automation_id: self.automation_id,
+        }]
+    }
+
+    /// Start a run on `item`, which its picker chose.
+    pub(crate) fn run_on(&mut self, item: String) -> Vec<Effect> {
+        self.write(AutomationWrite::RunNow { item: Some(item) })
     }
 
     /// The checkout of one of the Worktrees tab's rows, with its folder.
@@ -606,7 +643,7 @@ impl AutomationDetailScreen {
         if self.write_block().is_some() {
             return Vec::new();
         }
-        self.working = Some(write);
+        self.working = Some(write.clone());
         vec![Effect::WriteAutomation {
             automation_id: self.automation_id,
             write,
@@ -627,13 +664,17 @@ impl AutomationDetailScreen {
                 if let Some(item) = item.filter(|i| i.automation.deleted_at.is_none()) {
                     self.item = Some(item);
                 }
-                self.preview()
+                let mut effects = self.preview();
+                effects.extend(self.wait_for_check());
+                effects
             }
             Event::LoadFailed { failure } => {
                 self.loading = false;
                 self.error = failure.display();
-                Vec::new()
+                self.wait_for_check()
             }
+            // The app asks `ticked`, which knows whether the page shows.
+            Event::Ticked { .. } => Vec::new(),
             Event::RunsLoaded {
                 generation,
                 more,
@@ -690,7 +731,7 @@ impl AutomationDetailScreen {
             Event::RunNowTapped | Event::EnabledTapped { enabled: true } if self.is_pending() => {
                 Vec::new()
             }
-            Event::RunNowTapped => self.write(AutomationWrite::RunNow),
+            Event::RunNowTapped => self.write(AutomationWrite::RunNow { item: None }),
             Event::EnabledTapped { enabled } => self.write(AutomationWrite::SetEnabled(enabled)),
             Event::ApproveTapped => {
                 if self.is_pending() {
@@ -723,7 +764,7 @@ impl AutomationDetailScreen {
                     self.item = Some(item);
                 }
                 // A run now adds a run to the history.
-                if wrote == Some(AutomationWrite::RunNow) {
+                if matches!(wrote, Some(AutomationWrite::RunNow { .. })) {
                     return self.load();
                 }
                 self.preview()
@@ -815,7 +856,7 @@ impl AutomationDetailScreen {
                         Some(Intent::DuplicateAutomation),
                     ),
                     AutomationWrite::Delete => ("Could not delete the automation", None),
-                    AutomationWrite::RunNow => {
+                    AutomationWrite::RunNow { .. } => {
                         ("Could not start the run", Some(Intent::RunAutomationNow))
                     }
                 };
@@ -852,8 +893,11 @@ impl AutomationDetailScreen {
             || (String::new(), String::new(), None),
             |d| workspace_text(cx, &d.workspace),
         );
-        let runs: Vec<AutomationRunRowView> =
-            self.runs.iter().map(|run| self.run_row(run, now)).collect();
+        let runs: Vec<AutomationRunRowView> = self
+            .runs
+            .iter()
+            .map(|run| run_row(run, now, None, cx.thread))
+            .collect();
         let imported_cron = automation.and_then(|s| s.imported_cron.clone());
         let pending = self.is_pending();
         let by_agent = automation.is_some_and(|s| s.created_via == AutomationCreatedVia::Mcp);
@@ -883,6 +927,9 @@ impl AutomationDetailScreen {
             tabs: self.tabs(),
             tab: self.tab,
             runs_warning: self.runs_warning(block.as_deref()),
+            watch_warning: self.watch_warning(now),
+            waiting_note: self.waiting_note(),
+            item_picker: None,
             read_only_note: self.read_only().map(|reason| format!("{reason}.")),
             prompt_tab: self.prompt_tab(change.as_deref()),
             worktrees_tab: worktrees::tab_view(&self.worktrees, draft, self.online, now),
@@ -1103,12 +1150,18 @@ impl AutomationDetailScreen {
             return Vec::new();
         };
         let draft = &item.automation.draft;
-        let mut meta = vec![describe(&draft.spec)];
-        // An interval is a length of time: a zone says nothing about it.
-        if !matches!(draft.spec, AutomationSpec::Interval { .. }) {
+        let repository = repository_name(cx, &draft.workspace);
+        let mut meta = vec![timing_in(&draft.spec, &repository)];
+        // A zone says nothing about a length of time, or about what starts at no time.
+        if !matches!(draft.spec, AutomationSpec::Interval { .. })
+            && draft.spec.outside_trigger().is_none()
+        {
             meta.push(draft.timezone.clone());
         }
-        meta.push(repository_name(cx, &draft.workspace));
+        // The timing of one that issues or pull requests start names it.
+        if !draft.spec.watches_items() {
+            meta.push(repository);
+        }
         if draft.command().is_some() {
             meta.push("Runs a command".to_owned());
         } else {
@@ -1125,6 +1178,9 @@ impl AutomationDetailScreen {
             || "Never run".to_owned(),
             |run| format!("Last ran {}", last_run_view(run, now).when_label),
         ));
+        if let Some(watch) = self.watch() {
+            meta.push(last_checked(watch, now));
+        }
         meta
     }
 
@@ -1306,6 +1362,12 @@ impl AutomationDetailScreen {
             Some(s) if !s.enabled => {
                 format!("It is paused, so nothing runs on its own. {try_it}")
             }
+            Some(s) if s.draft.spec.watches_items() => {
+                format!(
+                    "It starts by itself: {}.",
+                    lower_first(&describe(&s.draft.spec))
+                )
+            }
             Some(s) => match s.next_fire_at {
                 Some(at) => format!(
                     "The first run is {} ({}). {try_it}",
@@ -1328,6 +1390,72 @@ impl AutomationDetailScreen {
             message,
             action,
         }
+    }
+
+    /// The warning while the check for new issues or pull requests fails: the reason, which says
+    /// what to do, and when it last worked.
+    fn watch_warning(&self, now: i64) -> Option<AutomationRunsWarningView> {
+        let watch = self.watch()?;
+        let error = watch.error.as_ref()?;
+        let spec = &self.item.as_ref()?.automation.draft.spec;
+        let kind = AutomationItemKind::of(spec)?;
+        let noun = kind.noun();
+        let worked = watch.succeeded_at.map_or_else(
+            || "It has not worked since the automation was turned on.".to_owned(),
+            |at| format!("It last worked {}.", relative_time(now, at.0)),
+        );
+        // A computer that is offline needs no setting.
+        let actions = if watch.offline {
+            Vec::new()
+        } else {
+            let (label, page) = match kind {
+                AutomationItemKind::Issue => ("Issue tracker settings", SettingsPage::Issues),
+                AutomationItemKind::PullRequest => {
+                    ("Source control settings", SettingsPage::SourceControl)
+                }
+            };
+            vec![ToolbarActionView::new(
+                label,
+                Intent::OpenSettingsPage { page },
+            )]
+        };
+        Some(AutomationRunsWarningView {
+            title: format!("Could not check for new {noun}s"),
+            message: error.clone(),
+            tone: if watch.offline {
+                Tone::Neutral
+            } else {
+                Tone::Warning
+            },
+            command: None,
+            rows: Vec::new(),
+            note: Some(format!(
+                "{}. {worked} It tries again by itself and then finds the {noun}s opened meanwhile.",
+                last_checked(watch, now)
+            )),
+            actions,
+        })
+    }
+
+    /// The issues or pull requests that wait because of a limit, in a line.
+    fn waiting_note(&self) -> Option<String> {
+        let watch = self.watch()?;
+        let limit = watch.held_by?;
+        let spec = &self.item.as_ref()?.automation.draft.spec;
+        let noun = AutomationItemKind::of(spec)?.noun();
+        let waiting = match watch.waiting {
+            0 => return None,
+            1 => format!("1 {noun} waits for a run"),
+            n => format!("{n} {noun}s wait for a run"),
+        };
+        Some(match limit {
+            ItemLimit::PerHour { runs } => {
+                format!("{waiting}: at most {runs} start in an hour.")
+            }
+            ItemLimit::Waiting { runs } => {
+                format!("{waiting}: {runs} runs already wait their turn.")
+            }
+        })
     }
 
     /// The warning when the automation's newest run settled with tool calls refused.
@@ -1404,6 +1532,8 @@ impl AutomationDetailScreen {
             vec![PropertyRowView::new("", "None while it is off").muted()]
         } else if automation.draft.spec == AutomationSpec::Webhook {
             vec![PropertyRowView::new("", "When a delivery arrives").muted()]
+        } else if automation.draft.spec.watches_items() {
+            vec![PropertyRowView::new("", describe(&automation.draft.spec)).muted()]
         } else {
             match &self.next_runs {
                 NextRuns::Waiting => vec![PropertyRowView::new("", "Loading…").muted()],
@@ -1457,7 +1587,6 @@ impl AutomationDetailScreen {
         ];
 
         let mut options = vec![
-            PropertyRowView::new("Missed run", misfire_label(draft.misfire)),
             PropertyRowView::new("Already running", overlap_label(draft.overlap)),
             PropertyRowView::new("Timeout", timeout_label(draft.timeout_minutes)),
             PropertyRowView::new(
@@ -1469,6 +1598,16 @@ impl AutomationDetailScreen {
                 },
             ),
         ];
+        // Nothing is missed when issues or pull requests start it: they are found later.
+        if !draft.spec.watches_items() {
+            options.insert(
+                0,
+                PropertyRowView::new("Missed run", misfire_label(draft.misfire)),
+            );
+        }
+        if !draft.tags.is_empty() {
+            options.push(PropertyRowView::new("Tags", draft.tags.join(", ")));
+        }
         // Only an automation that makes a worktree per run keeps any.
         if matches!(draft.workspace, Workspace::NewWorktree { .. }) {
             options.push(PropertyRowView::new(
@@ -1478,8 +1617,18 @@ impl AutomationDetailScreen {
         }
         options.push(PropertyRowView::new("Runs on", "This Mac"));
 
-        vec![
-            section("Next runs", next_runs),
+        let mut sections = vec![section("Next runs", next_runs)];
+        let mut watches = item_rows(&draft.spec);
+        if let Some(watch) = self.watch() {
+            watches.push(match watch.checked_at {
+                Some(at) => PropertyRowView::new("Last checked", relative_time(now, at.0)),
+                None => PropertyRowView::new("Last checked", "Not yet").muted(),
+            });
+        }
+        if !watches.is_empty() {
+            sections.push(section("Starts on", watches));
+        }
+        sections.extend([
             section("Where it runs", place),
             if runs_command {
                 section("Command", command)
@@ -1487,47 +1636,30 @@ impl AutomationDetailScreen {
                 section("Agent", agent)
             },
             section("Options", options),
-        ]
-    }
-
-    fn run_row(&self, run: &AutomationRun, now: i64) -> AutomationRunRowView {
-        let when = run.started_at.unwrap_or(run.created_at).0;
-        // A question's wait does not count, as in the run's own view.
-        let duration_label = run
-            .running_ms(UnixMillis(now))
-            .filter(|_| run.finished_at.is_some() || run.status.is_open())
-            .map(elapsed);
-        AutomationRunRowView {
-            id: run.id.to_string(),
-            status_label: crate::automations::run_label(run).to_owned(),
-            tone: run_tone(run),
-            open: run.status.is_open(),
-            trigger_label: trigger_label(run.trigger).to_owned(),
-            trigger_tone: trigger_tone(run.trigger),
-            when_label: relative_time(now, when),
-            when_ms: when,
-            duration_label,
-            cost_label: run.cost_usd.map(cost_label),
-            reason: run_reason(run),
-            checkout_path: run.checkout_path.clone(),
-            chat_id: run.chat_id.map(|id| id.to_string()),
-            can_open_chat: run.chat_id.is_some(),
-            can_open_run: opens_run(run),
-        }
+        ]);
+        sections
     }
 }
 
 /// Whether `run` has a view of its own: a command run that was not skipped.
-fn opens_run(run: &AutomationRun) -> bool {
+pub(crate) fn opens_run(run: &AutomationRun) -> bool {
     run.command.is_some() && run.status != AutomationRunStatus::Skipped
 }
 
-fn cost_label(usd: f64) -> String {
+pub(crate) fn cost_label(usd: f64) -> String {
     if usd > 0.0 && usd < 0.01 {
         "<$0.01".to_owned()
     } else {
         format!("${usd:.2}")
     }
+}
+
+/// "Checked 1 min ago".
+fn last_checked(watch: &ItemWatchStatus, now: i64) -> String {
+    watch.checked_at.map_or_else(
+        || "Not checked yet".to_owned(),
+        |at| format!("Checked {}", relative_time(now, at.0)),
+    )
 }
 
 /// The misfire policy in words, with the rule it follows (D8).
@@ -1551,7 +1683,10 @@ pub(crate) fn timeout_label(minutes: u32) -> String {
 pub(crate) const fn trigger_tone(trigger: AutomationRunTrigger) -> Tone {
     match trigger {
         AutomationRunTrigger::Schedule => Tone::Neutral,
-        AutomationRunTrigger::RunNow | AutomationRunTrigger::Webhook => Tone::Active,
+        AutomationRunTrigger::RunNow
+        | AutomationRunTrigger::Webhook
+        | AutomationRunTrigger::Issue
+        | AutomationRunTrigger::PullRequest => Tone::Active,
         AutomationRunTrigger::CatchUp | AutomationRunTrigger::Resume => Tone::Warning,
     }
 }
@@ -1606,6 +1741,56 @@ fn workspace_rows(cx: &Context<'_>, workspace: &Workspace) -> Vec<PropertyRowVie
     ]
 }
 
+/// `text` to go on a sentence with.
+fn lower_first(text: &str) -> String {
+    let mut chars = text.chars();
+    chars.next().map_or_else(String::new, |first| {
+        first.to_lowercase().chain(chars).collect()
+    })
+}
+
+/// The inspector's rows for which issues or pull requests start it; none for another trigger.
+fn item_rows(spec: &AutomationSpec) -> Vec<PropertyRowView> {
+    let (AutomationSpec::IssueOpened { authors, labels }
+    | AutomationSpec::PullRequestOpened {
+        authors, labels, ..
+    }) = spec
+    else {
+        return Vec::new();
+    };
+    let authors = match authors {
+        ItemAuthors::Me => "Only you".to_owned(),
+        ItemAuthors::MeAnd { names } if names.is_empty() => "Only you".to_owned(),
+        ItemAuthors::MeAnd { names } => format!("You, {}", names.join(", ")),
+        ItemAuthors::Anyone => "Anyone".to_owned(),
+    };
+    let labels = if labels.is_empty() {
+        "Any, or none".to_owned()
+    } else {
+        labels.join(" or ")
+    };
+    let mut rows = vec![
+        PropertyRowView::new("Opened by", authors),
+        PropertyRowView::new("Labels", labels),
+    ];
+    if let AutomationSpec::PullRequestOpened {
+        check_out,
+        from_forks,
+        ..
+    } = spec
+    {
+        rows.push(PropertyRowView::new(
+            "Checks out",
+            match (check_out, from_forks) {
+                (false, _) => "The base branch",
+                (true, false) => "The pull request, not from forks",
+                (true, true) => "The pull request, also from forks",
+            },
+        ));
+    }
+    rows
+}
+
 /// Where a run works, in full: "/dev/apex", or "A new worktree of apex each run, from origin/main
 /// (latest)".
 fn folder_text(cx: &Context<'_>, workspace: &Workspace) -> String {
@@ -1623,7 +1808,8 @@ fn folder_text(cx: &Context<'_>, workspace: &Workspace) -> String {
 fn trigger_text(draft: &AutomationDraft) -> String {
     let when = describe(&draft.spec);
     match draft.spec {
-        AutomationSpec::Interval { .. } | AutomationSpec::Webhook => when,
+        AutomationSpec::Interval { .. } => when,
+        _ if draft.spec.outside_trigger().is_some() => when,
         _ => format!("{when} ({})", draft.timezone),
     }
 }
@@ -1688,6 +1874,7 @@ mod tests {
         screen.view(&Context {
             catalog: &catalog,
             setup: None,
+            thread: &|_| None,
             clock: &Clock::fixed(NOW),
         })
     }
@@ -1903,6 +2090,7 @@ mod tests {
         let v = screen.view(&Context {
             catalog: &Catalog::default(),
             setup: Some(&setup),
+            thread: &|_| None,
             clock: &Clock::fixed(NOW),
         });
         let banner = v.approval_banner.expect("the approval banner");
@@ -1969,6 +2157,41 @@ mod tests {
         screen.update(Event::Loaded { item: Some(item) });
         assert!(!view(&screen).can_toggle);
         assert_eq!(screen.update(Event::EnabledTapped { enabled: true }), []);
+    }
+
+    #[test]
+    fn what_new_pull_requests_must_be_is_shown_and_a_phone_cannot_edit_it() {
+        let mut item = item("Review", NOW - HOUR, true);
+        item.automation.draft.spec = AutomationSpec::PullRequestOpened {
+            authors: ItemAuthors::MeAnd {
+                names: vec!["grace".to_owned()],
+            },
+            labels: vec!["bug".to_owned(), "docs".to_owned()],
+            check_out: true,
+            from_forks: true,
+        };
+        item.automation.draft.tags = vec!["review".to_owned()];
+        let mut screen = screen(Some(item));
+        let v = view(&screen);
+        let rows: Vec<(&str, &str)> = v
+            .inspector
+            .iter()
+            .flat_map(|section| &section.rows)
+            .map(|row| (row.label.as_str(), row.value.as_str()))
+            .collect();
+        for row in [
+            ("Opened by", "You, grace"),
+            ("Labels", "bug or docs"),
+            ("Checks out", "The pull request, also from forks"),
+            ("Tags", "review"),
+        ] {
+            assert!(rows.contains(&row), "{row:?} in {rows:?}");
+        }
+        assert!(rows.iter().all(|(label, _)| *label != "Missed run"));
+        assert!(v.can_edit && v.can_duplicate);
+        screen.set_remote(true);
+        let v = view(&screen);
+        assert!(!v.can_edit && !v.can_duplicate && v.read_only_note.is_some());
     }
 
     fn screen_with_runs(
@@ -2087,7 +2310,7 @@ mod tests {
             screen.update(Event::RunNowTapped),
             [Effect::WriteAutomation {
                 automation_id: id,
-                write: AutomationWrite::RunNow
+                write: AutomationWrite::RunNow { item: None }
             }]
         );
         let reload = screen.update(Event::Written { item: None });
@@ -2199,6 +2422,7 @@ mod tests {
         screen.view(&Context {
             catalog,
             setup,
+            thread: &|_| None,
             clock: &Clock::fixed(NOW),
         })
     }
@@ -2210,7 +2434,10 @@ mod tests {
             let _ = crate::automations::run_status_tone(status);
         }
         for &trigger in AutomationRunTrigger::ALL {
-            assert!(!trigger_label(trigger).is_empty(), "{trigger:?}");
+            assert!(
+                !crate::automations::trigger_label(trigger).is_empty(),
+                "{trigger:?}"
+            );
         }
         assert_eq!(trigger_tone(AutomationRunTrigger::Schedule), Tone::Neutral);
         assert_eq!(trigger_tone(AutomationRunTrigger::RunNow), Tone::Active);

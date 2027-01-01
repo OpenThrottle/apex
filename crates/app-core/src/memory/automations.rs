@@ -6,21 +6,23 @@
 //! editor's preview. The real answer is the daemon's (`ot-automation`).
 
 use std::cmp::Reverse;
+use std::collections::BTreeSet;
 use std::time::Duration;
 
 use ot_client::domain::CheckoutId;
 use ot_client::domain::{
     ApprovalState, Automation, AutomationCreatedVia, AutomationDraft, AutomationId, AutomationRun,
     AutomationRunId, AutomationRunStatus, AutomationRunTrigger, AutomationSpec, ChatAccess, ChatId,
-    ChatTurnId, CronFields, Destination, IntervalUnit, MisfirePolicy, NewAutomation, RuleKind,
-    RuleSpec, UnixMillis, Weekday, Workspace, describe, describe_in_zone,
+    ChatTurnId, CronFields, Destination, IntervalUnit, IssueTrackerKind, MisfirePolicy,
+    NewAutomation, RuleKind, RuleSpec, RunSubject, UnixMillis, Weekday, Workspace, describe,
+    describe_in_zone,
 };
 use ot_client::{
     AUTOMATION_RECENT_RUNS, AllowedCommandGrant, AutomationField, AutomationGrantOffer,
     AutomationGrantScope, AutomationListChanged, AutomationListItem, AutomationPreview,
     AutomationRunStarted, AutomationWorktree, AutomationWorktreeSize, AutomationWorktreeState,
     Change, Cursor, FieldError, KeptWorktree, Page, PrunedBranch, RemovedAutomationWorktree,
-    WorktreeRemoval, automation_runs_limit,
+    RunSubjectName, WorktreeRemoval, automation_runs_limit,
 };
 use serde_json::Value;
 use tokio::sync::mpsc;
@@ -167,7 +169,89 @@ impl AutomationState {
             recent_runs,
             overtaken_runs: Vec::new(),
             questions: Vec::new(),
+            watch: None,
         })
+    }
+}
+
+/// The page of `runs` after a cursor, as the daemon cuts one.
+fn page_of(
+    mut runs: Vec<AutomationRun>,
+    after: Option<Cursor>,
+    limit: Option<u32>,
+) -> Fallible<Page<AutomationRun>> {
+    let after = after
+        .map(|cursor| cursor.decode::<AutomationRunId>())
+        .transpose()
+        .map_err(|err| ClientFailure::new(FailureKind::Other, err.to_string()))?;
+    let limit = automation_runs_limit(limit) as usize;
+    if let Some((at, after_id)) = after {
+        runs.retain(|r| (Reverse(r.created_at), Reverse(r.id)) > (Reverse(at), Reverse(after_id)));
+    }
+    let next = (runs.len() > limit)
+        .then(|| &runs[limit - 1])
+        .map(|r| Cursor::new(r.created_at, r.id));
+    runs.truncate(limit);
+    Ok(Page { items: runs, next })
+}
+
+/// What a run on `item` is about; an automation that issues or pull requests start needs one.
+fn item_subject(automation: &Automation, item: Option<String>) -> Fallible<Option<RunSubject>> {
+    let repository_id = automation.draft.workspace.repository_id();
+    let wanted = |what: &str| ClientFailure::new(FailureKind::Invalid, format!("say which {what}"));
+    Ok(match &automation.draft.spec {
+        AutomationSpec::IssueOpened { .. } => Some(RunSubject::Issue {
+            repository_id,
+            tracker: IssueTrackerKind::GitHub,
+            key: item.ok_or_else(|| wanted("issue"))?,
+            title: String::new(),
+            url: String::new(),
+        }),
+        AutomationSpec::PullRequestOpened { .. } => Some(RunSubject::PullRequest {
+            repository_id,
+            number: item
+                .and_then(|key| key.parse().ok())
+                .ok_or_else(|| wanted("pull request"))?,
+            title: String::new(),
+            url: String::new(),
+        }),
+        _ => None,
+    })
+}
+
+fn is_about(subject: &RunSubject, name: &RunSubjectName) -> bool {
+    match (subject, name) {
+        (RunSubject::Issue { key, url, .. }, RunSubjectName::Text { text }) => {
+            key == text.trim_start_matches('#') || url == text
+        }
+        (
+            RunSubject::PullRequest { url, .. } | RunSubject::Url { url },
+            RunSubjectName::Text { text },
+        ) => url == text,
+        (
+            RunSubject::Issue {
+                repository_id, key, ..
+            },
+            RunSubjectName::Issue {
+                repository_id: on,
+                key: wanted,
+            },
+        ) => repository_id == on && key == wanted,
+        (
+            RunSubject::PullRequest {
+                repository_id,
+                number,
+                ..
+            },
+            RunSubjectName::PullRequest {
+                repository_id: on,
+                number: wanted,
+            },
+        ) => repository_id == on && number == wanted,
+        (RunSubject::Thread { chat_id }, RunSubjectName::Thread { chat_id: wanted }) => {
+            chat_id == wanted
+        }
+        _ => false,
     }
 }
 
@@ -232,7 +316,9 @@ fn minutes_of(time: &str) -> Option<i64> {
 /// zone database).
 fn fires(spec: &AutomationSpec, now: i64) -> Vec<i64> {
     match spec {
-        AutomationSpec::Webhook => Vec::new(),
+        AutomationSpec::Webhook
+        | AutomationSpec::IssueOpened { .. }
+        | AutomationSpec::PullRequestOpened { .. } => Vec::new(),
         AutomationSpec::AtTime { time, weekdays } => {
             let Some(minutes) = minutes_of(time) else {
                 return Vec::new();
@@ -338,7 +424,9 @@ fn check_spec(spec: &AutomationSpec, timezone: &str, now: i64) -> Result<(), Cli
                 ));
             }
         }
-        AutomationSpec::Webhook => {}
+        AutomationSpec::Webhook
+        | AutomationSpec::IssueOpened { .. }
+        | AutomationSpec::PullRequestOpened { .. } => {}
     }
     Ok(())
 }
@@ -384,6 +472,7 @@ impl MemoryDaemon {
             allowed_commands: Vec::new(),
             keep_worktrees: 5,
             keep_days: None,
+            tags: Vec::new(),
         };
         let mut automations = vec![
             (
@@ -584,6 +673,8 @@ impl MemoryDaemon {
                         quiet: false,
                         queued_reason: None,
                         command: None,
+                        subject: None,
+                        tags: Vec::new(),
                     }
                 };
                 runs.push(run(
@@ -655,6 +746,8 @@ impl MemoryDaemon {
                 quiet: false,
                 queued_reason: None,
                 command: None,
+                subject: None,
+                tags: Vec::new(),
             });
             let release = automation.id;
             state.chat.mark_automations(&[chat_id], release);
@@ -1132,6 +1225,7 @@ impl MemoryDaemon {
     pub(super) fn automation_run_now_now(
         &self,
         id: AutomationId,
+        item: Option<String>,
     ) -> Fallible<AutomationRunStarted> {
         let now = UnixMillis::now();
         let run_id = AutomationRunId::new_v7();
@@ -1144,6 +1238,7 @@ impl MemoryDaemon {
                 .find(|s| s.id == id && s.deleted_at.is_none())
                 .cloned()
                 .ok_or_else(not_found)?;
+            let subject = item_subject(&automation, item)?;
             let (chat, turn) = state.chat.automation_turn(
                 &automation.draft.name,
                 &automation.draft.prompt,
@@ -1174,6 +1269,8 @@ impl MemoryDaemon {
                 quiet: false,
                 queued_reason: None,
                 command: None,
+                subject,
+                tags: automation.draft.tags.clone(),
             });
             Self::automation_changed(&mut state, id);
             Self::publish(&mut state, Change::AutomationRunChanged(id));
@@ -1220,22 +1317,30 @@ impl MemoryDaemon {
         after: Option<Cursor>,
         limit: Option<u32>,
     ) -> Fallible<Page<AutomationRun>> {
-        let after = after
-            .map(|cursor| cursor.decode::<AutomationRunId>())
-            .transpose()
-            .map_err(|err| ClientFailure::new(FailureKind::Other, err.to_string()))?;
-        let limit = automation_runs_limit(limit) as usize;
-        let mut runs = self.automation_runs_now(id);
-        if let Some((at, after_id)) = after {
-            runs.retain(|r| {
-                (Reverse(r.created_at), Reverse(r.id)) > (Reverse(at), Reverse(after_id))
-            });
-        }
-        let next = (runs.len() > limit)
-            .then(|| &runs[limit - 1])
-            .map(|r| Cursor::new(r.created_at, r.id));
-        runs.truncate(limit);
-        Ok(Page { items: runs, next })
+        page_of(self.automation_runs_now(id), after, limit)
+    }
+
+    /// Every automation's runs about `subject` and with `tag`, newest first.
+    pub(super) fn automation_runs_where_page(
+        &self,
+        subject: Option<&RunSubjectName>,
+        tag: Option<&str>,
+        after: Option<Cursor>,
+        limit: u32,
+    ) -> Fallible<Page<AutomationRun>> {
+        let mut runs = self.state().automation.runs.clone();
+        runs.retain(|run| {
+            subject.is_none_or(|name| run.subject.as_ref().is_some_and(|s| is_about(s, name)))
+                && tag.is_none_or(|tag| run.tags.iter().any(|t| t == tag))
+        });
+        runs.sort_by_key(|run| (Reverse(run.created_at), Reverse(run.id)));
+        page_of(runs, after, Some(limit))
+    }
+
+    pub(super) fn automation_run_tags_now(&self) -> Vec<String> {
+        let state = self.state();
+        let tags = state.automation.runs.iter().flat_map(|run| &run.tags);
+        tags.cloned().collect::<BTreeSet<_>>().into_iter().collect()
     }
 
     /// `automation.allowedCommandForms`, as the demo's drivers answer it: Claude takes every

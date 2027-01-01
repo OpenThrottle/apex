@@ -72,6 +72,9 @@ pub(crate) struct CommandArgs {
     name: String,
     /// The shell line it runs, in the fixture repository's checkout.
     command: String,
+    /// New pull requests start it, and `command` is the prompt it sends, in a new worktree.
+    #[arg(long)]
+    pull_requests: bool,
 }
 
 /// `ot verify-command`: an approved automation that runs a command, as the user makes one in the app.
@@ -92,7 +95,7 @@ pub(crate) fn command(args: &CommandArgs) -> anyhow::Result<()> {
             .context("the fixture repository has no checkout")?
             .id;
         // The rest of a draft has defaults on the wire.
-        let new = serde_json::from_value(json!({
+        let mut new = json!({
             "name": args.name,
             "prompt": "",
             "action": { "kind": "command", "command": args.command },
@@ -107,12 +110,99 @@ pub(crate) fn command(args: &CommandArgs) -> anyhow::Result<()> {
             "misfire": "skip",
             "timeoutMinutes": 15,
             "enabled": true,
-        }))
-        .context("the automation's draft")?;
+        });
+        if args.pull_requests {
+            new["prompt"] = json!(args.command);
+            new["action"] = json!({ "kind": "prompt" });
+            new["workspace"] = json!({ "kind": "newWorktree", "repositoryId": repository_id });
+            new["spec"] = json!({
+                "kind": "pullRequestOpened",
+                "authors": { "kind": "meAnd", "names": ["octocat"] },
+                "labels": ["bug"],
+                "checkOut": true,
+                "fromForks": true,
+            });
+            new["overlap"] = json!({ "kind": "queue" });
+            new["tags"] = json!(["review"]);
+        }
+        let new = serde_json::from_value(new).context("the automation's draft")?;
         client
             .automation_create(new)
             .await
             .context("creating the automation")?;
+        Ok(())
+    })
+}
+
+#[derive(Debug, ClapArgs)]
+pub(crate) struct ItemsArgs {
+    #[command(flatten)]
+    at: Where,
+}
+
+/// `ot verify-items`: three issues on the fixture's tracker, then one automation that new pull
+/// requests start and two that new issues do. What is there already never starts one by itself.
+pub(crate) fn items(args: &ItemsArgs) -> anyhow::Result<()> {
+    let socket = args.at.socket()?;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    runtime.block_on(async {
+        let client = connect(&socket).await?;
+        let repository_id: RepositoryId = REPOSITORY.parse()?;
+        for title in [
+            "The importer drops the last row",
+            "Dark mode loses its colours after a restart",
+            "Add a shortcut for the search field",
+        ] {
+            let issue = serde_json::from_value(json!({ "title": title, "labels": ["bug"] }))?;
+            client
+                .issues_create(repository_id, issue, None)
+                .await
+                .context("filing an issue")?;
+        }
+        for (name, kind, prompt, tags) in [
+            (
+                "Review new pull requests",
+                "pullRequestOpened",
+                "Review pull request {{item.key}}: {{item.title}}",
+                &["review"][..],
+            ),
+            (
+                "Triage new issues",
+                "issueOpened",
+                "Triage issue {{item.key}}: {{item.title}}",
+                &["triage", "weekday-rota"],
+            ),
+            (
+                "Label new issues",
+                "issueOpened",
+                "Label issue {{item.key}}: {{item.title}}",
+                &["triage"],
+            ),
+        ] {
+            let new = serde_json::from_value(json!({
+                "name": name,
+                "prompt": prompt,
+                "action": { "kind": "prompt" },
+                "driver": "scripted",
+                "access": "supervised",
+                "destination": "newChat",
+                "workspace": { "kind": "newWorktree", "repositoryId": repository_id },
+                "spec": { "kind": kind, "authors": { "kind": "anyone" } },
+                "timezone": "Europe/London",
+                "misfire": "skip",
+                "timeoutMinutes": 15,
+                "overlap": { "kind": "queue" },
+                "tags": tags,
+                "enabled": true,
+            }))
+            .context("the automation's draft")?;
+            client
+                .automation_create(new)
+                .await
+                .with_context(|| format!("creating {name}"))?;
+        }
         Ok(())
     })
 }

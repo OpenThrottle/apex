@@ -7,6 +7,8 @@
   "labels": ["dependencies"],
   "source_branch": "renovate/keyring",
   "target_branch": "main",
+  "source_project_id": 7,
+  "target_project_id": 3,
   "sha": "ccc333",
   "diff_refs": {
    "base_sha": "a0",

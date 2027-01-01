@@ -155,7 +155,7 @@ type Handler = Box<dyn Fn(Arc<Shared>, JsonObject) -> BoxFuture + Send + Sync>;
 /// One registered tool: its name, description, input schema and handler.
 pub(crate) struct ToolDef {
     pub(crate) name: &'static str,
-    description: String,
+    pub(crate) description: String,
     schema: Arc<JsonObject>,
     run: Handler,
 }

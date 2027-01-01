@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE automation_runs SET pull_base = ?2, pull_from_fork = ?3 WHERE id = ?1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "ee43c7794399fdb6998329b6c28fe9a8c5810837d554f5191af42927b4f6949e"
+}

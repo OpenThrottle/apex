@@ -6,10 +6,11 @@
 use dioxus::prelude::*;
 use ot_app_core::{
     AutomationDetailInput, AutomationDetailTab, AutomationDetailView,
-    AutomationDetailWorktreeRowView, AutomationPromptView, AutomationRunRowView,
-    AutomationRunsWarningView, AutomationWorktreesTabView, Intent, Tone, ToolbarActionView,
+    AutomationDetailWorktreeRowView, AutomationPromptView, AutomationRunsWarningView,
+    AutomationWorktreesTabView, Intent, Tone, ToolbarActionView,
 };
 
+use crate::automation_runs::RunsTable;
 use crate::automations::{EmptyState, ICON_CLOCK, RowMenu};
 use crate::chat::PromptText;
 use crate::chat_list::open_chat;
@@ -17,7 +18,6 @@ use crate::command_run::CommandRunScreen;
 use crate::common::{Dot, Empty, Modal, Pill, Switch, send, tone};
 use crate::file_icon::FileIcon;
 use crate::inspector::DetailLayout;
-use crate::open_in_tab::tab_attr;
 use crate::popover_list::UnderlineTabs;
 use crate::properties::{Properties, PropertyRows};
 use crate::shell::ScreenBanner;
@@ -111,6 +111,12 @@ fn Header(view: AutomationDetailView) -> Element {
             if let Some(banner) = view.approval_banner.clone() {
                 RunsWarning { warning: banner }
             }
+            if let Some(warning) = view.watch_warning.clone() {
+                RunsWarning { warning }
+            }
+            if let Some(note) = &view.waiting_note {
+                div { class: "caption sched-waiting", role: "status", "{note}" }
+            }
             if let Some(note) = &view.read_only_note {
                 ScreenBanner { banner: Some(note.clone()), tone: Tone::Neutral }
             }
@@ -145,23 +151,7 @@ fn RunsTab(view: AutomationDetailView) -> Element {
                 Empty { text: message.clone() }
             }
         } else {
-            div { class: "sched-runs", role: "table", aria_label: "Runs",
-                div { class: "sched-run sched-run-head", role: "row",
-                    span { role: "columnheader" }
-                    span { role: "columnheader", "When" }
-                    span { role: "columnheader", "Outcome" }
-                    span { role: "columnheader", "Trigger" }
-                    span { class: "num", role: "columnheader", "Duration" }
-                    span { class: "num", role: "columnheader", "Cost" }
-                }
-                for run in view.runs.iter() {
-                    RunRow {
-                        key: "{run.id}",
-                        automation_id: view.automation_id.clone(),
-                        run: run.clone(),
-                    }
-                }
-            }
+            RunsTable { runs: view.runs.clone() }
         }
         if view.runs_loading {
             div { class: "spinner", "Loading runs…" }
@@ -399,54 +389,6 @@ fn TabAction(action: ToolbarActionView) -> Element {
             onclick: move |_| send(intent.clone()),
             "{action.label}"
         }
-    }
-}
-
-/// One run: when, the outcome and its reason, the trigger, how long and what it cost.
-#[component]
-fn RunRow(automation_id: String, run: AutomationRunRowView) -> Element {
-    let cells = rsx! {
-        span { role: "cell", Dot { tone: run.tone, active: run.open } }
-        span { class: "sched-run-when", role: "cell", "{run.when_label}" }
-        span { class: "sched-run-outcome", role: "cell",
-            span { class: "row-status {tone(run.tone)}", "{run.status_label}" }
-            if let Some(reason) = &run.reason {
-                span { class: "sched-run-reason", title: "{reason}", "{reason}" }
-            }
-        }
-        span { class: "sched-run-trigger {tone(run.trigger_tone)}", role: "cell", "{run.trigger_label}" }
-        span { class: "num", role: "cell", {run.duration_label.clone().unwrap_or_else(|| "—".to_owned())} }
-        span { class: "num", role: "cell", {run.cost_label.clone().unwrap_or_else(|| "—".to_owned())} }
-    };
-    if run.can_open_run {
-        let open = Intent::OpenAutomationRun {
-            automation_id,
-            run_id: run.id.clone(),
-        };
-        return rsx! {
-            button {
-                class: "sched-run open",
-                role: "row",
-                "data-tip": "Open the run",
-                "data-tab": tab_attr(&open),
-                onclick: move |_| send(open.clone()),
-                {cells}
-            }
-        };
-    }
-    match (run.can_open_chat, run.chat_id.clone()) {
-        (true, Some(chat_id)) => rsx! {
-            button {
-                class: "sched-run open",
-                role: "row",
-                "data-tip": "Open the run's thread",
-                onclick: move |_| open_chat(Some(chat_id.clone())),
-                {cells}
-            }
-        },
-        _ => rsx! {
-            div { class: "sched-run", role: "row", {cells} }
-        },
     }
 }
 

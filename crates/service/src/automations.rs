@@ -42,9 +42,18 @@ pub(crate) fn automation_error(err: AutomationError) -> ApiError {
         | AutomationError::OnceInPast
         | AutomationError::IntervalTooShort { .. }
         | AutomationError::IntervalTooLong { .. }
+        | AutomationError::BadName { .. }
+        | AutomationError::TooManyNames { .. }
+        | AutomationError::CheckOutNeedsNewWorktree
+        | AutomationError::ForksNeedCheckOut
         | AutomationError::OutOfRange => AutomationField::Spec,
+        AutomationError::TooManyTags { .. } | AutomationError::BadTag { .. } => {
+            AutomationField::Tags
+        }
         AutomationError::EmptyName => AutomationField::Name,
-        AutomationError::EmptyPrompt => AutomationField::Prompt,
+        AutomationError::EmptyPrompt | AutomationError::UnknownItemField { .. } => {
+            AutomationField::Prompt
+        }
         AutomationError::EmptyCommand | AutomationError::CommandNotOneLine => {
             AutomationField::Command
         }
@@ -404,7 +413,12 @@ impl Service {
                 .await
                 .map_err(store_error)?
         };
+        let watch = self
+            .item_watch_status(&automation)
+            .await
+            .map_err(store_error)?;
         Ok(AutomationListItem {
+            watch,
             description: describe_in_zone(&automation.draft.spec, &automation.draft.timezone),
             automation,
             last_run,

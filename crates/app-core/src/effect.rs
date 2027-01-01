@@ -2186,6 +2186,29 @@ pub enum Effect {
         after: Option<Cursor>,
         generation: u64,
     },
+    /// A page of every automation's runs that `query` names; the other fields are echoed back.
+    LoadRunsWhere {
+        reader: crate::automation_runs::AutomationRunsReader,
+        query: crate::automation_runs::AutomationRunsQuery,
+        after: Option<Cursor>,
+        limit: u32,
+        generation: u64,
+    },
+    /// Every tag a run has, for the Runs view's menu.
+    LoadAutomationRunTags,
+    /// The issues or pull requests `automation_id`'s Run now offers, after `delay`.
+    LoadAutomationItems {
+        automation_id: AutomationId,
+        query: crate::automation_item_picker::AutomationItemsQuery,
+        delay: Duration,
+    },
+    /// After `delay`, read an automation again: its watch checks every minute, and says so only
+    /// when asked.
+    TickAutomation {
+        automation_id: AutomationId,
+        token: u64,
+        delay: Duration,
+    },
     /// One command run, whole (`commandRuns.get`, plan 735b50a9).
     LoadCommandRun {
         run_id: AutomationRunId,
@@ -2261,6 +2284,13 @@ pub enum Effect {
     /// and `webhookRelay.get`); the endpoint only for a saved automation.
     LoadWebhookEditor {
         automation_id: Option<AutomationId>,
+    },
+    /// What an automation that `trigger` starts would watch in a repository, for the editor
+    /// (`automation.itemSource`); `generation` is echoed so a stale answer is dropped.
+    LoadItemSource {
+        repository_id: RepositoryId,
+        trigger: ot_client::domain::AutomationRunTrigger,
+        generation: u64,
     },
     /// Rotate a webhook automation's URL token or HMAC secret (`automation.rotateWebhook*`).
     RotateWebhook {

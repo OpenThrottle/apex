@@ -11,6 +11,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+jiff.workspace = true
 ot-agents.workspace = true
 ot-loop.workspace = true
 ot-store.workspace = true

@@ -701,6 +701,7 @@ async fn a_waiting_run_starts_with_the_automation_as_it_is_and_goes_when_it_need
             scheduled_for: NOW,
             prompt: None,
             delivery: None,
+            item: None,
             reason: "waiting",
             as_agent,
         };

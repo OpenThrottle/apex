@@ -72,6 +72,8 @@ use crate::prepared::{PreparedRepo, Recipe};
 
 /// The remote a new worktree's base comes from.
 const REMOTE: &str = "origin";
+/// Where the heads of pull requests are fetched into, each under its number.
+pub(crate) const PULL_REFS: &str = "refs/remotes/origin/pr/";
 /// How many `-2`, `-3`... suffixes are tried before giving up on a taken branch name.
 const MAX_COLLISIONS: u32 = 99;
 
@@ -82,6 +84,8 @@ pub enum WorktreeError {
     Cancelled,
     /// No branch name from the request's own to `-<tried>` is free in every selected repository.
     BranchesTaken { branch: String, tried: u32 },
+    /// The run must not check out its pull request, by its automation's settings now: it is skipped.
+    CheckOutRefused(String),
     /// Refused or failed; the text is shown on the failed turn.
     Failed(String),
 }
@@ -94,7 +98,7 @@ impl std::fmt::Display for WorktreeError {
                 f,
                 "every branch name from {branch:?} to -{tried} is taken in the selected repositories"
             ),
-            Self::Failed(message) => f.write_str(message),
+            Self::CheckOutRefused(message) | Self::Failed(message) => f.write_str(message),
         }
     }
 }
@@ -635,8 +639,8 @@ pub(crate) async fn resolve_base(
     if let Some(named) = base.map(str::trim).filter(|b| !b.is_empty()) {
         // A pull request's head (`refs/pull/<n>/head`), fetched from the forge's own ref: a fork's
         // branch needs no remote of its own.
-        if let Some(number) = pull_request_ref_number(named) {
-            return fetch_pull_request_head(git, primary, number, cancel).await;
+        if let Some(head) = PullBase::parse(named) {
+            return fetch_pull_request_head(git, primary, &head, cancel).await;
         }
         // A branch of the remote (`origin/<branch>`, a pull request's head) is fetched first,
         // as the default branch is, so a branch this clone has never seen can be started from.
@@ -684,23 +688,73 @@ pub fn pull_request_ref_number(base: &str) -> Option<u64> {
         .ok()
 }
 
-/// Fetch pull request `number`'s head from `origin` into `refs/remotes/origin/pr/<n>` and name
+/// The start of the refspec [`pull_request_base`] gives for a forge that serves no head ref.
+const BRANCH_REFSPEC: &str = "+refs/heads/";
+
+/// The base that asks for pull request `number`'s head commit: the forge's own ref for it, or for a
+/// forge that serves none (Azure DevOps) `branch` of `origin`, as a refspec into the same local ref.
+/// So neither way makes the new branch track the pull request's.
+#[must_use]
+pub fn pull_request_base(number: u64, branch: Option<&str>) -> String {
+    match branch {
+        None => format!("refs/pull/{number}/head"),
+        Some(branch) => format!(
+            "{BRANCH_REFSPEC}{branch}:{}",
+            pull_request_local_ref(number)
+        ),
+    }
+}
+
+/// Where a pull request's head is fetched into.
+fn pull_request_local_ref(number: u64) -> String {
+    format!("{PULL_REFS}{number}")
+}
+
+/// A base made by [`pull_request_base`].
+struct PullBase<'a> {
+    number: u64,
+    /// The refspec that fetches it, when it is not the forge's own ref.
+    refspec: Option<&'a str>,
+}
+
+impl<'a> PullBase<'a> {
+    fn parse(base: &'a str) -> Option<Self> {
+        let base = base.trim();
+        if let Some(number) = pull_request_ref_number(base) {
+            return Some(Self {
+                number,
+                refspec: None,
+            });
+        }
+        let (_, local) = base.strip_prefix(BRANCH_REFSPEC)?.split_once(':')?;
+        Some(Self {
+            number: local.strip_prefix(PULL_REFS)?.parse().ok()?,
+            refspec: Some(base),
+        })
+    }
+}
+
+/// Fetch a pull request's head from `origin` into `refs/remotes/origin/pr/<n>` and name
 /// it. GitHub and Forgejo/Gitea serve `refs/pull/<n>/head`, GitLab `refs/merge-requests/<n>/head`;
 /// both work for a fork's branch too. Unlike a branch, a failed fetch is an error: there is no
 /// last-fetched ref to fall back on.
 async fn fetch_pull_request_head(
     git: &Git,
     primary: &Path,
-    number: u64,
+    head: &PullBase<'_>,
     cancel: &CancellationToken,
 ) -> Result<String, WorktreeError> {
-    let local = format!("refs/remotes/{REMOTE}/pr/{number}");
+    let number = head.number;
+    let local = pull_request_local_ref(number);
+    let refspecs = match head.refspec {
+        Some(refspec) => vec![refspec.to_owned()],
+        None => vec![
+            format!("+refs/pull/{number}/head:{local}"),
+            format!("+refs/merge-requests/{number}/head:{local}"),
+        ],
+    };
     let mut last = None;
-    for served in [
-        format!("refs/pull/{number}/head"),
-        format!("refs/merge-requests/{number}/head"),
-    ] {
-        let refspec = format!("+{served}:{local}");
+    for refspec in refspecs {
         match git.run(primary, &["fetch", REMOTE, &refspec], cancel).await {
             Ok(_) => return Ok(local),
             Err(GitError::Cancelled) => return Err(WorktreeError::Cancelled),
@@ -1075,6 +1129,24 @@ pub async fn create_command_worktrees(
     create_worktrees(store, git, root, defaults, owner, request, &[], cancel).await
 }
 
+/// Ask again, before anything is fetched, whether an automation's run may check out its pull request:
+/// the settings may have changed since the run was written. A thread's own pull request always may.
+async fn may_check_out(store: &Store, owner: &Owner) -> Result<(), WorktreeError> {
+    let run = match owner {
+        Owner::Command(run_id) => Some(*run_id),
+        Owner::Turn(turn_id) => store
+            .automation_run_for_turn(*turn_id)
+            .await?
+            .map(|run| run.id),
+    };
+    if let Some(run) = run
+        && let Some(why) = store.pull_check_out_refusal(run).await?
+    {
+        return Err(WorktreeError::CheckOutRefused(why));
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn create_worktrees(
     store: &Store,
@@ -1086,6 +1158,9 @@ async fn create_worktrees(
     prepared: &[PreparedRepo],
     cancel: &CancellationToken,
 ) -> Result<ThreadWorktrees, WorktreeError> {
+    if request.base.as_deref().and_then(PullBase::parse).is_some() {
+        may_check_out(store, &owner).await?;
+    }
     let selected = select(store, git, request.repositories(), cancel).await?;
     let Some(first) = selected.first() else {
         return Err(WorktreeError::Failed(

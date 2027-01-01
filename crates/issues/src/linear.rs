@@ -18,15 +18,16 @@ use tokio_util::sync::CancellationToken;
 
 use crate::credentials::{self, TrackerCredential};
 use crate::{
-    BoxFuture, IssueError, IssueTracker, checked_assignees, checked_labels, checked_new_issue,
-    comment_body, http,
+    BoxFuture, ChangedIssues, IssueError, IssueTracker, checked_assignees, checked_labels,
+    checked_new_issue, comment_body, http, rfc3339,
 };
 
 /// Linear's GraphQL endpoint.
 pub const LINEAR_API_URL: &str = "https://api.linear.app/graphql";
 
 /// The fields every listed issue is read with.
-const SUMMARY_FIELDS: &str = "id identifier title url updatedAt \
+const SUMMARY_FIELDS: &str = "id identifier title url updatedAt createdAt \
+     creator { id displayName name avatarUrl } \
      state { id name type } assignee { id displayName name avatarUrl } \
      labels { nodes { name color description } } \
      priority priorityLabel project { name } cycle { name number endsAt } estimate \
@@ -34,7 +35,7 @@ const SUMMARY_FIELDS: &str = "id identifier title url updatedAt \
 
 /// What an opened issue is read with on top of [`SUMMARY_FIELDS`]: the branch Linear suggests and
 /// the history (state, label and assignee changes, and the few others [`describe_other`] words).
-const DETAIL_FIELDS: &str = "description createdAt branchName creator { displayName } \
+const DETAIL_FIELDS: &str = "description branchName \
      history(first: 100) { nodes { createdAt actor { displayName name } \
      fromState { name } toState { name } addedLabels { name } removedLabels { name } \
      fromAssignee { displayName name } toAssignee { displayName name } \
@@ -315,6 +316,8 @@ fn summary(node: &Value) -> Result<IssueSummary, IssueError> {
             .collect(),
         url: owned(node, "/url").unwrap_or_default(),
         updated_at: owned(node, "/updatedAt"),
+        created_at: owned(node, "/createdAt"),
+        opened_by: node.get("creator").and_then(user),
         priority: priority_of(node),
         project: owned(node, "/project/name").filter(|name| !name.is_empty()),
         cycle: cycle_of(node),
@@ -550,7 +553,6 @@ fn issue(node: &Value) -> Result<Issue, IssueError> {
     Ok(Issue {
         body: owned(node, "/description").unwrap_or_default(),
         author: owned(node, "/creator/displayName"),
-        created_at: owned(node, "/createdAt"),
         comments,
         branch_name: owned(node, "/branchName").filter(|name| !name.is_empty()),
         activity: history(node),
@@ -1009,6 +1011,49 @@ impl IssueTracker for LinearTracker {
             }
             issues.truncate(filter.capped_limit());
             Ok(issues)
+        })
+    }
+
+    fn changed_since<'a>(
+        &'a self,
+        since: i64,
+        cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<ChangedIssues, IssueError>> {
+        Box::pin(async move {
+            let mut filter = issue_filter(&self.team, &IssueFilter::default());
+            filter["updatedAt"] = json!({ "gte": rfc3339(since)? });
+            let nodes = self
+                .paged(
+                    &format!(
+                        "query Changed($filter: IssueFilter, $after: String) {{ issues(filter: \
+                         $filter, first: {PAGE}, after: $after, orderBy: createdAt) {{ nodes {{ \
+                         {SUMMARY_FIELDS} }} pageInfo {{ hasNextPage endCursor }} }} }}"
+                    ),
+                    json!({ "filter": filter }),
+                    "/issues",
+                    cancel,
+                )
+                .await?;
+            let issues = nodes.iter().map(summary).collect::<Result<Vec<_>, _>>()?;
+            Ok(ChangedIssues::new(issues))
+        })
+    }
+
+    fn signed_in_user<'a>(
+        &'a self,
+        cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<IssueUser, IssueError>> {
+        Box::pin(async move {
+            let data = self
+                .graphql(
+                    "query { viewer { id displayName name avatarUrl } }",
+                    json!({}),
+                    cancel,
+                )
+                .await?;
+            data.get("viewer")
+                .and_then(user)
+                .ok_or_else(|| IssueError::Failed("Linear did not say who is signed in".to_owned()))
         })
     }
 
@@ -2304,5 +2349,79 @@ mod tests {
                 other("Attached PR #7"),
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn every_page_of_changed_issues_is_read() -> TestResult {
+        let issue = |number: u64| {
+            let mut issue = node(&format!("ENG-{number}"), ("s", "Todo", "unstarted"));
+            issue["createdAt"] = json!(format!(
+                "2026-01-01T{:02}:{:02}:00.000Z",
+                number / 60,
+                number % 60
+            ));
+            issue["creator"] = json!({ "id": "u-1", "displayName": "alice", "name": "Alice A" });
+            issue
+        };
+        let mock = Mock::start(move |seen| {
+            // Newest first, as Linear lists them.
+            let (numbers, next) = match seen.json()["variables"]["after"].as_str() {
+                None => (21..=120, Some("C1")),
+                Some(_) => (1..=20, None),
+            };
+            let nodes: Vec<Value> = numbers.rev().map(issue).collect();
+            data(json!({ "issues": { "nodes": nodes,
+                "pageInfo": { "hasNextPage": next.is_some(), "endCursor": next } } }))
+        })
+        .await?;
+        let changed = tracker(&mock)?
+            .changed_since(1_767_225_600_000, &CancellationToken::new())
+            .await?;
+        assert!(changed.sees_label_changes);
+        let keys: Vec<String> = changed.issues.iter().map(|i| i.key.clone()).collect();
+        let want: Vec<String> = (1..=120).map(|n| format!("ENG-{n}")).collect();
+        assert_eq!(keys, want);
+        let oldest = &changed.issues[0];
+        assert_eq!(
+            oldest.opened_by.as_ref().map(|u| u.id.as_str()),
+            Some("u-1")
+        );
+        assert_eq!(
+            oldest.created_at.as_deref(),
+            Some("2026-01-01T00:01:00.000Z")
+        );
+        assert_eq!(oldest.labels, vec![IssueLabel::named("Bug")]);
+        let seen = mock.seen();
+        assert_eq!(seen.len(), 2);
+        assert!(query_of(&seen[0]).contains("creator { id displayName name avatarUrl }"));
+        assert_eq!(
+            seen[0].json()["variables"]["filter"],
+            json!({
+                "and": [
+                    { "team": { "key": { "eq": "ENG" } } },
+                    { "state": { "type": { "in": ["triage", "backlog", "unstarted", "started"] } } },
+                ],
+                "updatedAt": { "gte": "2026-01-01T00:00:00Z" },
+            })
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn the_signed_in_account_reads_as_an_author_does() -> TestResult {
+        let who = json!({ "id": "u-1", "displayName": "alice", "name": "Alice A",
+            "avatarUrl": null });
+        let viewer = who.clone();
+        let mock = Mock::start(move |_| data(json!({ "viewer": viewer }))).await?;
+        let me = tracker(&mock)?
+            .signed_in_user(&CancellationToken::new())
+            .await?;
+        let mut issue = node("ENG-1", ("s", "Todo", "unstarted"));
+        issue["creator"] = who;
+        assert_eq!(summary(&issue)?.opened_by, Some(me));
+        // An integration's issue has no creator.
+        issue["creator"] = Value::Null;
+        assert_eq!(summary(&issue)?.opened_by, None);
+        Ok(())
     }
 }
