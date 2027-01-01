@@ -381,7 +381,12 @@ impl TerminalSettings {
         };
         let saved_shell = self.shell.clone().flatten();
         let saved_args = self.args.clone().flatten();
-        let default_args = DEFAULT_SHELL_ARGS.join(" ");
+        let shell = saved_shell.as_deref().or(self.login_shell.as_deref());
+        let default_args = shell
+            .map_or(&DEFAULT_SHELL_ARGS[..], |shell| {
+                ot_platform::shell::interactive_args(shell.as_ref())
+            })
+            .join(" ");
         let shell_busy = self.writing == Some(SettingKey::TerminalShell);
         let args_busy = self.writing == Some(SettingKey::TerminalShellArgs);
         let idle = self.writing.is_none();

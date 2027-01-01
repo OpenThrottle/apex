@@ -1,16 +1,20 @@
 //! What the status item says about the daemon: the login item's registration (`daemon_agent`,
-//! packaged macOS app only) combined with app-core's connection. A port of the frozen SwiftUI app's
+//! packaged macOS and Windows apps only) combined with app-core's connection. A port of the frozen SwiftUI app's
 //! `DaemonHealth` and `DaemonRegistration` (`DaemonService.swift`). Pure, so it is tested here.
 
 use ot_ui::{ConnectionStatus, DaemonLifecycle};
 
 /// The login item, as SMAppService reports it, or the reason registering it failed.
+// Only an agent makes one, and each system's makes its own.
+#[allow(dead_code)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Registration {
     NotRegistered,
     Enabled,
     RequiresApproval,
     NotFound,
+    /// Windows: the user turned it off in Startup apps. The app still starts the daemon.
+    TurnedOff,
     Failed(String),
 }
 
@@ -22,7 +26,8 @@ pub(crate) struct AgentState {
     pub(crate) lifecycle: Option<DaemonLifecycle>,
 }
 
-/// What the bundled `ot doctor` says about Claude Code (`claude_code`, packaged macOS app only).
+/// What the bundled `ot doctor` says about Claude Code (`claude_code`, packaged macOS and Windows apps only).
+#[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) enum ClaudeCode {
     /// Not looked up (no bundled `ot`, or the daemon has not been online yet), or the report could
@@ -81,10 +86,11 @@ impl Health {
     }
 }
 
-/// The line under the health line: why registering failed, when it did.
+/// The line under the health line: why registering failed, or that the user turned it off.
 pub(crate) fn registration_error(registration: Option<&Registration>) -> Option<&str> {
     match registration {
         Some(Registration::Failed(reason)) => Some(reason),
+        Some(Registration::TurnedOff) => Some("Does not start when you sign in"),
         _ => None,
     }
 }
@@ -114,6 +120,7 @@ mod tests {
             None,
             Some(&Registration::Enabled),
             Some(&Registration::NotRegistered),
+            Some(&Registration::TurnedOff),
             Some(&failed),
         ] {
             assert_eq!(
@@ -136,11 +143,15 @@ mod tests {
     }
 
     #[test]
-    fn only_a_failed_registration_has_an_error_line() {
+    fn only_a_registration_that_does_not_start_it_has_a_line() {
         let failed = Registration::Failed("Operation not permitted".to_owned());
         assert_eq!(
             registration_error(Some(&failed)),
             Some("Operation not permitted")
+        );
+        assert_eq!(
+            registration_error(Some(&Registration::TurnedOff)),
+            Some("Does not start when you sign in")
         );
         assert_eq!(registration_error(Some(&Registration::Enabled)), None);
         assert_eq!(registration_error(None), None);

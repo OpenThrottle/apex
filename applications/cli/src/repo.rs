@@ -301,7 +301,7 @@ async fn add(args: &AddArgs) -> anyhow::Result<()> {
 
 /// Whether the registered checkout is the folder that was given (symlinks resolved).
 fn same_folder(checkout: &str, given: &str) -> bool {
-    let real = |p: &str| std::fs::canonicalize(p).unwrap_or_else(|_| PathBuf::from(p));
+    let real = |p: &str| ot_platform::files::canonicalize(p).unwrap_or_else(|_| PathBuf::from(p));
     real(checkout) == real(given)
 }
 
@@ -509,7 +509,7 @@ fn is_url(source: &str) -> bool {
     source.contains("://")
         || source.starts_with("git@")
         || source.ends_with(".git")
-        || source.starts_with('/')
+        || ot_client::domain::is_absolute_path(source)
 }
 
 /// `owner/name` (or `group/sub/name`) as the picker's `(owner, name)`.
@@ -806,7 +806,7 @@ async fn publish(args: &PublishArgs) -> anyhow::Result<()> {
         Some(path) => path.clone(),
         None => std::env::current_dir().context("reading the current directory")?,
     };
-    let folder = std::fs::canonicalize(&folder)
+    let folder = ot_platform::files::canonicalize(&folder)
         .with_context(|| format!("{} is not a folder", folder.display()))?;
     let client = connect(&socket).await?;
     let repositories = client.repository_list(None).await.map_err(rpc_error)?;

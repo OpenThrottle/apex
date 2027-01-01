@@ -108,7 +108,7 @@ impl Service {
             Ok(Some(secret)) => secret,
             // No secret to check against: nothing can pass, so nothing runs.
             Ok(None) | Err(_) => {
-                let reason = "the webhook's secret is missing from the Keychain".to_owned();
+                let reason = "the webhook's secret is missing from the secret store".to_owned();
                 return self
                     .refuse_delivery(&automation, record, DeliveryOutcome::BadSignature, reason)
                     .await;

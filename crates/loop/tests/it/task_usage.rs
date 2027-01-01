@@ -66,7 +66,7 @@ impl AgentDriver for Replayed {
 
     fn command(&self, request: &RunRequest) -> Result<CommandSpec, String> {
         Ok(CommandSpec {
-            program: "/bin/sh".into(),
+            program: ot_platform::shell::sh_here().into(),
             args: vec![
                 "-c".into(),
                 format!("echo work >> work.txt; cat '{}'", self.stdout.display()).into(),

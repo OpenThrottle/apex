@@ -14,7 +14,7 @@ const TWIN: &str = "01a2b7d4-0000-7e52-8f0a-5b1c66e0d2a9";
 #[tokio::test]
 async fn plans_are_read_by_short_id_and_created_without_an_author() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
-    let root = dir.path().canonicalize()?;
+    let root = ot_platform::files::canonicalize(dir.path())?;
     let daemon = Daemon::start(&root).await?;
     let running = connect_unnamed(&daemon.socket, &root).await?;
     let mut s = Session {

@@ -29,6 +29,11 @@ pub struct Daemon {
     pub sign_in: Option<SocketAddr>,
 }
 
+/// `path` as a `file://` URL: `file://C:/a` on Windows, as git writes it.
+pub fn file_url(path: &Path) -> String {
+    format!("file://{}", ot_client::domain::stored_path(path))
+}
+
 /// The longest a test waits for the daemon to reach a state it polls or subscribes for. Generous
 /// on purpose: a passing test never pays it, and a loaded machine has stalled spawning the fake
 /// agent CLIs for over 10 s at once, failing every test that waited less.
@@ -221,8 +226,10 @@ impl Drop for Daemon {
 /// it) and both streams. An `ot` killed under load leaves both empty, and a message of only its
 /// stderr was a bare `Error: ` that hid why (OT plan 01a241c4).
 pub fn report(output: &std::process::Output) -> String {
-    use std::os::unix::process::ExitStatusExt as _;
-    let status = match (output.status.code(), output.status.signal()) {
+    let status = match (
+        output.status.code(),
+        ot_platform::process::exit_signal(output.status),
+    ) {
         (Some(code), _) => format!("exit code {code}"),
         (None, Some(signal)) => format!("killed by signal {signal}"),
         (None, None) => output.status.to_string(),
@@ -306,11 +313,10 @@ pub const FAKE_CLI_PROBE: &str =
 /// lives in the temp dir, one per test process, never in a data folder (a test may need the daemon
 /// to create that). A run that really starts it gets no tools from it.
 pub fn fake_ot_mcp() -> anyhow::Result<std::path::PathBuf> {
-    use std::os::unix::fs::PermissionsExt as _;
     let path = std::env::temp_dir().join(format!("ot-fake-ot-mcp-{}", std::process::id()));
     if !path.is_file() {
         std::fs::write(&path, "#!/bin/sh\nexit 0\n")?;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))?;
+        ot_platform::files::set_mode(&path, 0o755)?;
     }
     Ok(path)
 }

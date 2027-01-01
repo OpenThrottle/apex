@@ -314,7 +314,10 @@ mod tests {
         );
         assert_eq!(parse_value(r#""quoted""#), json!("quoted"));
         assert_eq!(parse_value("~/code"), json!("~/code"));
-        assert_eq!(parse_value("/Users/me/code"), json!("/Users/me/code"));
+        assert_eq!(
+            parse_value(ot_platform::abs!("/Users/me/code")),
+            json!(ot_platform::abs!("/Users/me/code"))
+        );
         assert_eq!(parse_value("main"), json!("main"));
         assert_eq!(parse_value("/bin/sh"), json!("/bin/sh"));
         assert_eq!(parse_value(r#"["-l","-i"]"#), json!(["-l", "-i"]));

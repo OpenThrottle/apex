@@ -21,7 +21,7 @@ pub fn default_control_dir() -> Option<PathBuf> {
     if let Some(dir) = std::env::var_os(CONTROL_DIR_ENV).filter(|d| !d.is_empty()) {
         return Some(PathBuf::from(dir));
     }
-    std::env::var_os("HOME").map(|home| PathBuf::from(home).join(CONTROL_DIR))
+    ot_platform::home_dir().map(|home| home.join(CONTROL_DIR))
 }
 
 impl Ssh {
@@ -29,7 +29,7 @@ impl Ssh {
     pub fn from_env() -> Result<Self, SshError> {
         let dir = default_control_dir().ok_or_else(|| {
             SshError::Io(std::io::Error::other(
-                "HOME is not set, so there is no folder for SSH sockets",
+                "the home folder is not known, so there is no folder for SSH sockets",
             ))
         })?;
         let ssh = Self::new(dir);

@@ -1,4 +1,4 @@
-//! Typed client for the daemon's API over a Unix socket or TCP+TLS.
+//! Typed client for the daemon's API over a Unix socket (a named pipe on Windows) or TCP+TLS.
 //!
 //! [`connect_unix`] and [`connect_tcp`] return a jsonrpsee [`Client`], which implements
 //! [`OtApiClient`]: every API method, typed, including the subscriptions.
@@ -23,12 +23,13 @@ use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{ClientConfig, DigitallySignedStruct, SignatureScheme};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
-use tokio::net::{TcpStream, UnixStream};
+use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 
 pub mod access;
 mod endpoints;
 pub mod identity;
+mod local;
 pub mod machines;
 mod picture;
 pub mod relay;
@@ -98,10 +99,10 @@ pub use ot_api::{
     RepositorySkills, Resolved, ResolvedItem, ResolvedKind, RetentionPreview, RewindConfirm,
     RewindPreview, RewindRepo, RewindResult, RewoundRepo, RunSettled, RunTarget, RunTargetSource,
     SKILL_CALLS_DEFAULT, SKILL_CALLS_MAX, SKILL_DEPTH_MAX, SKILL_FILE_MAX_BYTES, SKILL_FILES_MAX,
-    SKILL_USAGE_DEFAULT_DAYS, SKILL_USAGE_MAX_DAYS, STATIC_PATH, ScreenshotData, SessionActivity,
-    SessionContext, SessionCost, SessionSettings, SessionTarget, SessionToolCall, SettingEntry,
-    SettingsOverrides, ShadowKind, ShellFailure, ShellShadow, ShipMessages, SkillCatalog,
-    SkillCopy, SkillCopyDifference, SkillDifferences, SkillEntry, SkillFileBody,
+    SKILL_USAGE_DEFAULT_DAYS, SKILL_USAGE_MAX_DAYS, STATIC_PATH, ScreenshotData, SecretStoreInfo,
+    SessionActivity, SessionContext, SessionCost, SessionSettings, SessionTarget, SessionToolCall,
+    SettingEntry, SettingsOverrides, ShadowKind, ShellFailure, ShellShadow, ShipMessages,
+    SkillCatalog, SkillCopy, SkillCopyDifference, SkillDifferences, SkillEntry, SkillFileBody,
     SkillFileComparison, SkillFileContent, SkillFileDifference, SkillFileEntry, SkillFolder,
     SkillFrontmatterField, SkillLineDifference, SkillSource, SkillUsageDetail, SkillUsageSummary,
     SourceControlStatus, StorageReclaimed, StorageRetention, StorageUsage,
@@ -203,9 +204,9 @@ impl ConnectError {
     }
 }
 
-/// Connect over the daemon's local Unix socket.
+/// Connect over the daemon's local Unix socket, or on Windows the named pipe that stands for `path`.
 pub async fn connect_unix(path: &Path) -> Result<Client, ConnectError> {
-    let stream = UnixStream::connect(path)
+    let stream = local::connect(path)
         .await
         .map_err(|err| ConnectError::Io(path.display().to_string(), err))?;
     over(stream, "/", None).await
@@ -226,7 +227,7 @@ pub async fn connect_unix_as_agent(
     let headers = token
         .map(|token| bearer(token, &path.display().to_string()))
         .transpose()?;
-    let stream = UnixStream::connect(path)
+    let stream = local::connect(path)
         .await
         .map_err(|err| ConnectError::Io(path.display().to_string(), err))?;
     over(stream, AGENT_PATH, headers).await
@@ -458,7 +459,7 @@ async fn relayed(
 pub async fn connect_unix_traced(path: &Path) -> (Result<Client, ConnectError>, Attempt) {
     let mut attempt = Attempt::new(path.display().to_string());
     let started = Instant::now();
-    let stream = match UnixStream::connect(path).await {
+    let stream = match local::connect(path).await {
         Ok(stream) => {
             attempt.passed(Stage::Connect, started.elapsed());
             stream

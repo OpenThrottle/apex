@@ -295,6 +295,30 @@ impl AgentDriver for AntigravityDriver {
         Some(BINARY)
     }
 
+    /// `agy -p` is reported to print nothing and never end on Windows, last on 1.4.10
+    /// (google-antigravity/antigravity-cli#318). Lift this once a run there has been seen to end
+    /// (docs/windows.md).
+    fn unavailable(&self) -> Option<String> {
+        cfg!(windows).then(|| {
+            "Antigravity's CLI hangs on Windows when a program runs it, so OpenThrottle does not \
+             start it there"
+                .to_owned()
+        })
+    }
+
+    /// Every run on Windows, which [`Self::unsupported_version`] then refuses.
+    fn version_gated(&self) -> bool {
+        cfg!(windows)
+    }
+
+    fn unsupported_version(&self, _version: &str) -> Option<String> {
+        self.unavailable()
+    }
+
+    fn unreadable_version(&self) -> Option<String> {
+        self.unavailable()
+    }
+
     /// agy assigns its own conversation id, has no system-prompt flag, needs the working directory
     /// as an `--add-dir` to write there, and waits on stdin for an OAuth code unless it is closed.
     fn traits(&self) -> DriverTraits {
@@ -414,9 +438,7 @@ impl AgentDriver for AntigravityDriver {
 
 /// `~/.gemini`, where agy keeps its conversations.
 fn gemini_home() -> Option<std::path::PathBuf> {
-    std::env::var_os("HOME")
-        .filter(|home| !home.is_empty())
-        .map(|home| std::path::PathBuf::from(home).join(".gemini"))
+    ot_platform::home_dir().map(|home| home.join(".gemini"))
 }
 
 impl AntigravityDriver {
@@ -900,7 +922,7 @@ mod tests {
 
     fn request() -> RunRequest {
         RunRequest {
-            cwd: Some(PathBuf::from("/work")),
+            cwd: Some(crate::testing::work_dir()),
             ..RunRequest::new("Reply with exactly: pong", Uuid::nil())
         }
     }
@@ -927,7 +949,7 @@ mod tests {
                 "--output-format",
                 "stream-json",
                 "--add-dir",
-                "/work",
+                ot_platform::abs!("/work"),
                 "--settings",
                 r#"{"agentMode":"","permissions":{"allow":[]}}"#
             ]
@@ -975,7 +997,7 @@ mod tests {
     #[test]
     fn the_prompt_is_the_value_of_p_even_when_it_looks_like_a_flag() {
         let r = RunRequest {
-            cwd: Some(PathBuf::from("/work")),
+            cwd: Some(crate::testing::work_dir()),
             ..RunRequest::new("--help", Uuid::nil())
         };
         assert_eq!(argv(&r)[..2], ["-p", "--help"]);
@@ -990,7 +1012,15 @@ mod tests {
         };
         let args = argv(&r);
         assert_eq!(args[1], "Be terse.\n\nReply with exactly: pong");
-        assert_eq!(args[4..8], ["--add-dir", "/work", "--add-dir", "/extra"]);
+        assert_eq!(
+            args[4..8],
+            [
+                "--add-dir",
+                ot_platform::abs!("/work"),
+                "--add-dir",
+                "/extra"
+            ]
+        );
         assert!(!args.iter().any(|a| a.contains("system-prompt")));
     }
 

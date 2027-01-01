@@ -2,11 +2,12 @@
 
 use jsonrpsee::RpcModule;
 use jsonrpsee::core::params::ObjectParams;
+use ot_api::PushConfirmation;
 use ot_api::domain::{
     ChatAccess, ChatId, ChatTurnId, CheckoutId, CheckoutKind, NewChat, NewChatTurn, NewCheckout,
     NewRepository, PermissionResolvedBy, RepositoryId, RepositoryRule,
 };
-use ot_api::{OtApiServer as _, PushConfirmation, RepositoryGrantOffer};
+use ot_api::{OtApiServer as _, RepositoryGrantOffer};
 use ot_service::{Config, Service};
 use serde_json::{Value, json};
 
@@ -168,11 +169,15 @@ async fn a_rule_covers_new_threads_and_worktrees_of_its_repository_only_until_re
     let rig = Rig::start().await?;
     let apex = rig.repository("apex").await?;
     let web = rig.repository("web").await?;
-    let primary = rig.checkout(apex, CheckoutKind::Primary, "/w/apex").await?;
-    let worktree = rig
-        .checkout(apex, CheckoutKind::Worktree, "/w/apex-2")
+    let primary = rig
+        .checkout(apex, CheckoutKind::Primary, ot_platform::abs!("/w/apex"))
         .await?;
-    let other = rig.checkout(web, CheckoutKind::Primary, "/w/web").await?;
+    let worktree = rig
+        .checkout(apex, CheckoutKind::Worktree, ot_platform::abs!("/w/apex-2"))
+        .await?;
+    let other = rig
+        .checkout(web, CheckoutKind::Primary, ot_platform::abs!("/w/web"))
+        .await?;
 
     let (chat, turn) = rig.thread(&[primary]).await?;
     assert_eq!(rig.ask(turn, "r1", "Bash", cargo_test()).await?, None);
@@ -184,7 +189,7 @@ async fn a_rule_covers_new_threads_and_worktrees_of_its_repository_only_until_re
         "cargo test"
     );
     rig.allow_in_repository(chat, turn, "r1").await?;
-    let edit = json!({ "file_path": "/w/apex/src/a.rs" });
+    let edit = json!({ "file_path": ot_platform::abs!("/w/apex/src/a.rs") });
     assert_eq!(rig.ask(turn, "r2", "Edit", edit).await?, None);
     rig.allow_in_repository(chat, turn, "r2").await?;
     let rules: Vec<String> = rig
@@ -199,18 +204,18 @@ async fn a_rule_covers_new_threads_and_worktrees_of_its_repository_only_until_re
     let (_, there) = rig.thread(&[worktree]).await?;
     let by = Some(PermissionResolvedBy::RepositoryRule);
     assert_eq!(rig.ask(there, "r3", "Bash", cargo_test()).await?, by);
-    let same_file = json!({ "file_path": "/w/apex-2/src/a.rs" });
+    let same_file = json!({ "file_path": ot_platform::abs!("/w/apex-2/src/a.rs") });
     assert_eq!(rig.ask(there, "r4", "Edit", same_file).await?, by);
 
     // Another repository, and a thread of both where the command's cannot be told.
     let (_, elsewhere) = rig.thread(&[other]).await?;
     assert_eq!(rig.ask(elsewhere, "r5", "Bash", cargo_test()).await?, None);
-    let their_file = json!({ "file_path": "/w/web/src/a.rs" });
+    let their_file = json!({ "file_path": ot_platform::abs!("/w/web/src/a.rs") });
     assert_eq!(rig.ask(elsewhere, "r6", "Edit", their_file).await?, None);
     let (both_chat, both) = rig.thread(&[worktree, other]).await?;
     assert_eq!(rig.ask(both, "r7", "Bash", cargo_test()).await?, None);
     assert_eq!(rig.offer(both_chat, both, "r7").await?, None);
-    let ours = json!({ "file_path": "/w/apex-2/src/a.rs" });
+    let ours = json!({ "file_path": ot_platform::abs!("/w/apex-2/src/a.rs") });
     assert_eq!(rig.ask(both, "r8", "Edit", ours).await?, by);
 
     for rule in rig.rules(apex).await? {
@@ -225,7 +230,9 @@ async fn a_rule_covers_new_threads_and_worktrees_of_its_repository_only_until_re
 async fn a_command_a_thread_rule_refuses_forms_no_repository_rule() -> anyhow::Result<()> {
     let rig = Rig::start().await?;
     let apex = rig.repository("apex").await?;
-    let primary = rig.checkout(apex, CheckoutKind::Primary, "/w/apex").await?;
+    let primary = rig
+        .checkout(apex, CheckoutKind::Primary, ot_platform::abs!("/w/apex"))
+        .await?;
     let (chat, turn) = rig.thread(&[primary]).await?;
     rig.ask(turn, "r1", "Bash", json!({ "command": "rm -rf build" }))
         .await?;
@@ -244,10 +251,8 @@ async fn a_command_a_thread_rule_refuses_forms_no_repository_rule() -> anyhow::R
     Ok(())
 }
 
-#[cfg(unix)]
 #[tokio::test]
 async fn a_push_request_names_the_hooks_and_a_rule_still_answers_it() -> anyhow::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
     let rig = Rig::start().await?;
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("apex");
@@ -259,7 +264,7 @@ async fn a_push_request_names_the_hooks_and_a_rule_still_answers_it() -> anyhow:
     let hook = path.join(".git/hooks/pre-push");
     std::fs::create_dir_all(path.join(".git/hooks"))?;
     std::fs::write(&hook, "#!/bin/sh\n")?;
-    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755))?;
+    ot_platform::files::set_mode(&hook, 0o755)?;
 
     let apex = rig.repository("apex").await?;
     let checkout = rig

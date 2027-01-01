@@ -11,10 +11,16 @@ publish.workspace = true
 name = "otd"
 path = "src/main.rs"
 
+# Runs otd with no window on Windows, and restarts it after a crash. Nothing on other systems.
+[[bin]]
+name = "otdw"
+path = "src/otdw/main.rs"
+
 [lints]
 workspace = true
 
 [dependencies]
+ot-platform.workspace = true
 anyhow.workspace = true
 clap.workspace = true
 ot-api.workspace = true
@@ -42,3 +48,6 @@ serde_json.workspace = true
 sha2.workspace = true
 tempfile.workspace = true
 url.workspace = true
+
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys.workspace = true

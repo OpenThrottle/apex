@@ -363,10 +363,16 @@ mod tests {
 
     #[test]
     fn a_relative_path_resolves_against_the_current_folder() -> anyhow::Result<()> {
-        let cwd = Path::new("/work/here");
-        assert_eq!(absolute_from(cwd, Path::new("repo"))?, "/work/here/repo");
-        assert_eq!(absolute_from(cwd, Path::new("./repo"))?, "/work/here/repo");
-        assert_eq!(absolute_from(cwd, Path::new("/abs/repo"))?, "/abs/repo");
+        let root = if cfg!(windows) { "C:" } else { "" };
+        let (cwd, abs) = (format!("{root}/work/here"), format!("{root}/abs/repo"));
+        for (path, full) in [
+            ("repo", format!("{cwd}/repo")),
+            ("./repo", format!("{cwd}/repo")),
+            (abs.as_str(), abs.clone()),
+        ] {
+            let found = absolute_from(Path::new(&cwd), Path::new(path))?;
+            assert_eq!(Path::new(&found), Path::new(&full));
+        }
         Ok(())
     }
 

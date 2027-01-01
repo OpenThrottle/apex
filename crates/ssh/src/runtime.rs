@@ -192,11 +192,11 @@ pub async fn mint(
     Ok(out)
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::sha256_hex;
-    use std::os::unix::fs::PermissionsExt as _;
+
     use std::path::Path;
 
     /// A stand-in `ssh` that runs the remote command here, with `home` as the host's home. It knows
@@ -208,8 +208,7 @@ mod tests {
             home.display()
         );
         std::fs::write(&bin, script).unwrap_or_else(|e| panic!("{e}"));
-        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755))
-            .unwrap_or_else(|e| panic!("{e}"));
+        ot_platform::files::set_mode(&bin, 0o755).unwrap_or_else(|e| panic!("{e}"));
         Ssh::new(dir.join("control")).with_bin(bin)
     }
 
@@ -230,12 +229,12 @@ mod tests {
                 format!("#!/bin/sh\ncase \"$1\" in --version) echo \"{name} {version}\";; esac\n"),
             )
             .ok()?;
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).ok()?;
+            ot_platform::files::set_mode(&path, 0o755).ok()?;
         }
         let rel = dir.join("release");
         std::fs::create_dir_all(&rel).ok()?;
         let asset = platform.asset(version);
-        let status = std::process::Command::new("tar")
+        let status = std::process::Command::new(ot_platform::program::tar())
             .arg("czf")
             .arg(rel.join(&asset))
             .args(["-C"])

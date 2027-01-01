@@ -79,8 +79,7 @@ pub(crate) fn run(root: &Path, options: &Options) -> anyhow::Result<()> {
             .chain([target.clone()])
         {
             if dir.is_dir() {
-                let dir = dir
-                    .canonicalize()
+                let dir = ot_platform::files::canonicalize(&dir)
                     .with_context(|| format!("resolving {}", dir.display()))?;
                 targets.entry(dir).or_insert_with(|| worktree.clone());
             }
@@ -1084,7 +1083,7 @@ mod tests {
                 let mut names = Vec::new();
                 for unit in units {
                     let name = unit.path.strip_prefix(&target)?;
-                    names.push(name.display().to_string());
+                    names.push(name.to_string_lossy().replace('\\', "/"));
                 }
                 names.sort();
                 Ok(names)

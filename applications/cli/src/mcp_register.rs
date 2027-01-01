@@ -17,7 +17,7 @@
 use std::fmt::Write as _;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use anyhow::Context;
@@ -34,7 +34,11 @@ use crate::daemon::{Where, call_timeout, connect};
 pub(crate) const SERVER: &str = "openthrottle-apex";
 
 /// A registration is repaired only when its command ends like this (D11).
-const BUNDLE_SUFFIX: &str = "OpenThrottle.app/Contents/MacOS/ot-mcp";
+const BUNDLE_SUFFIX: &str = if cfg!(windows) {
+    r"\OpenThrottle\ot-mcp.exe"
+} else {
+    "OpenThrottle.app/Contents/MacOS/ot-mcp"
+};
 
 /// `claude mcp get` health-checks the server, which may start it: allow for that.
 const CLIENT_TIMEOUT: Duration = Duration::from_secs(30);
@@ -285,14 +289,11 @@ impl Lookup<'_> {
         .unwrap_or_else(|| client.name());
         let program = Path::new(program);
         if program.components().count() > 1 {
-            return is_executable(program).then(|| program.to_owned());
+            return ot_platform::program::find_in(Path::new(""), program);
         }
-        self.effective
-            .split(':')
-            .chain(self.process.split(':'))
-            .filter(|dir| !dir.is_empty())
-            .map(|dir| Path::new(dir).join(program))
-            .find(|candidate| is_executable(candidate))
+        [self.effective, self.process]
+            .into_iter()
+            .find_map(|path| ot_platform::program::find(program, path.as_ref()))
     }
 
     /// The PATH a client runs with.
@@ -305,12 +306,6 @@ impl Lookup<'_> {
     }
 }
 
-fn is_executable(path: &Path) -> bool {
-    use std::os::unix::fs::PermissionsExt as _;
-    path.metadata()
-        .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
-}
-
 // ---- running a client ------------------------------------------------------------------------
 
 struct Output {
@@ -320,7 +315,7 @@ struct Output {
 
 /// Run `program args` from a typed argv (no shell), stdin closed, with `path` as PATH.
 fn exec(program: &Path, args: &[String], path: &str) -> anyhow::Result<Output> {
-    let mut child = Command::new(program)
+    let mut child = ot_platform::program::command(program, Some(path.as_ref()))
         .args(args)
         .env("PATH", path)
         .stdin(Stdio::null())
@@ -987,12 +982,12 @@ pub(crate) fn run(action: Action, at: &Where) -> anyhow::Result<()> {
         .enable_all()
         .build()?;
     let exe = std::env::current_exe()
-        .and_then(std::fs::canonicalize)
+        .and_then(ot_platform::files::canonicalize)
         .context("locating the running ot")?;
     let expected = exe
         .parent()
         .context("the running ot has no directory")?
-        .join("ot-mcp");
+        .join(format!("ot-mcp{}", std::env::consts::EXE_SUFFIX));
     let process = std::env::var("PATH").unwrap_or_default();
     // The daemon's PATH only; `effective_path` falls back to the process PATH, which is searched anyway.
     let effective = runtime.block_on(effective_path(at));
@@ -1061,7 +1056,6 @@ pub(crate) fn run(action: Action, at: &Where) -> anyhow::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use std::os::unix::fs::PermissionsExt as _;
 
     use super::*;
 
@@ -1074,10 +1068,10 @@ mod tests {
 
     fn fixture() -> Fixture {
         let tmp = tempfile::tempdir().expect("tempdir");
-        let root = std::fs::canonicalize(tmp.path()).expect("canonical");
+        let root = ot_platform::files::canonicalize(tmp.path()).expect("canonical");
         let bin = root.join("bin");
         std::fs::create_dir_all(&bin).expect("bin");
-        let expected = root.join("New/OpenThrottle.app/Contents/MacOS/ot-mcp");
+        let expected = root.join("New").join(INSTALLED);
         Fixture {
             _tmp: tmp,
             root,
@@ -1088,7 +1082,7 @@ mod tests {
 
     fn script(path: &Path, body: &str) {
         std::fs::write(path, format!("#!/bin/sh\n{body}")).expect("script");
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        ot_platform::files::set_mode(path, 0o755).expect("chmod");
     }
 
     impl Fixture {
@@ -1158,7 +1152,7 @@ case "$2" in
   get) [ -f '{state}' ] || {{ echo "Error: No MCP server named '$3' found."; exit 1; }}
     tok="$(sed -n 2p '{state}')"; env=null
     [ -n "$tok" ] && env="{{\"OT_MCP_TOKEN\":\"$tok\"}}"
-    printf '{{"name":"%s","enabled":true,"transport":{{"type":"stdio","command":"%s","args":[],"env":%s}}}}\n' "$3" "$(sed -n 1p '{state}')" "$env" ;;
+    printf '{{"name":"%s","enabled":true,"transport":{{"type":"stdio","command":"%s","args":[],"env":%s}}}}\n' "$3" "$(sed -n '1s/\\/&&/g;1p' '{state}')" "$env" ;;
 esac
 "#,
                     log = log.display(),
@@ -1225,7 +1219,23 @@ esac
             .collect()
     }
 
-    const OLD: &str = "/Applications/OpenThrottle.app/Contents/MacOS/ot-mcp";
+    /// A PATH with the fake clients' folder first.
+    fn path_with(bin: &Path) -> String {
+        let dirs = [bin, Path::new("/usr/bin"), Path::new("/bin")];
+        let path = std::env::join_paths(dirs).expect("a PATH");
+        path.into_string().expect("text")
+    }
+
+    const INSTALLED: &str = if cfg!(windows) {
+        r"OpenThrottle\ot-mcp.exe"
+    } else {
+        "OpenThrottle.app/Contents/MacOS/ot-mcp"
+    };
+    const OLD: &str = if cfg!(windows) {
+        r"C:\Old\OpenThrottle\ot-mcp.exe"
+    } else {
+        "/Applications/OpenThrottle.app/Contents/MacOS/ot-mcp"
+    };
 
     #[test]
     fn fresh_install_registers_the_canonical_path_in_both_clients() {
@@ -1233,7 +1243,7 @@ esac
         let mut tokens = FakeTokens::default();
         f.fake_claude();
         f.fake_codex();
-        let effective = format!("{}:/usr/bin:/bin", f.bin.display());
+        let effective = path_with(&f.bin);
         let results = install(&f.lookup(&effective), &f.expected, None, &mut tokens);
         assert_eq!(
             outcomes(&results),
@@ -1250,7 +1260,13 @@ esac
         assert!(
             f.log("claude").contains(&format!(
                 "mcp add openthrottle-apex --scope user --env OT_MCP_TOKEN={claude_token} -- \
-                 {expected} PATH={effective}"
+                 {expected}{}",
+                // Git's `sh` rewrites the PATH it gets on Windows.
+                if cfg!(windows) {
+                    String::new()
+                } else {
+                    format!(" PATH={effective}")
+                }
             )),
             "{}",
             f.log("claude")
@@ -1274,7 +1290,7 @@ esac
         f.fake_claude();
         let token = format!("{}.{}", AgentClientId::new_v7(), "a".repeat(64));
         f.seed_with_token("claude", &f.expected.display().to_string(), &token);
-        let effective = format!("{}:/usr/bin:/bin", f.bin.display());
+        let effective = path_with(&f.bin);
         let results = install(
             &f.lookup(&effective),
             &f.expected,
@@ -1293,7 +1309,7 @@ esac
         let mut tokens = FakeTokens::default();
         f.fake_codex();
         f.seed("codex", OLD);
-        let effective = format!("{}:/usr/bin:/bin", f.bin.display());
+        let effective = path_with(&f.bin);
         let results = install(
             &f.lookup(&effective),
             &f.expected,
@@ -1315,7 +1331,7 @@ esac
         let mut tokens = FakeTokens::default();
         f.fake_claude();
         f.seed("claude", "/opt/my/own-mcp");
-        let effective = format!("{}:/usr/bin:/bin", f.bin.display());
+        let effective = path_with(&f.bin);
         let lookup = f.lookup(&effective);
 
         let results = repair(&lookup, &f.expected, Some(Client::Claude));
@@ -1333,7 +1349,7 @@ esac
         let f = fixture();
         f.fake_claude();
         f.fake_codex();
-        let effective = format!("{}:/usr/bin:/bin", f.bin.display());
+        let effective = path_with(&f.bin);
         let lookup = f.lookup(&effective);
 
         // Stale: re-registered.
@@ -1362,7 +1378,7 @@ esac
         let f = fixture();
         let mut tokens = FakeTokens::default();
         f.fake_claude();
-        let effective = format!("{}:/usr/bin:/bin", f.bin.display());
+        let effective = path_with(&f.bin);
         let lookup = f.lookup(&effective);
         let results = install(&lookup, &f.expected, None, &mut tokens);
         assert_eq!(
@@ -1388,7 +1404,7 @@ esac
         f.fake_codex();
         f.seed("claude", &f.expected.display().to_string());
         f.seed("codex", OLD);
-        let effective = format!("{}:/usr/bin:/bin", f.bin.display());
+        let effective = path_with(&f.bin);
         let results = uninstall(&f.lookup(&effective), &f.expected, None, &mut tokens);
         assert_eq!(
             outcomes(&results),
@@ -1416,7 +1432,7 @@ esac
         f.fake_codex();
         f.seed("claude", &f.expected.display().to_string());
         f.seed("codex", OLD);
-        let effective = format!("{}:/usr/bin:/bin", f.bin.display());
+        let effective = path_with(&f.bin);
         let s = status(&f.lookup(&effective), &f.expected, None);
         assert_eq!(s.clients[0].state, State::Connected);
         assert_eq!(s.clients[1].state, State::Stale);
@@ -1515,7 +1531,7 @@ esac
         f.fake_claude();
         // Current path, but no token: full access, so install replaces it.
         f.seed("claude", &f.expected.display().to_string());
-        let effective = format!("{}:/usr/bin:/bin", f.bin.display());
+        let effective = path_with(&f.bin);
         let lookup = f.lookup(&effective);
         let s = status(&lookup, &f.expected, Some(Client::Claude));
         assert_eq!(s.clients[0].agent_client_id, None);
@@ -1546,7 +1562,7 @@ esac
         f.fake_codex();
         let token = format!("{}.{}", AgentClientId::new_v7(), "b".repeat(64));
         f.seed_with_token("codex", OLD, &token);
-        let effective = format!("{}:/usr/bin:/bin", f.bin.display());
+        let effective = path_with(&f.bin);
         let lookup = f.lookup(&effective);
 
         // A token is ours to manage, so the entry still reads as stale, not customised.
@@ -1570,7 +1586,7 @@ esac
         f.fake_claude();
         let old = format!("{}.{}", AgentClientId::new_v7(), "c".repeat(64));
         f.seed_with_token("claude", OLD, &old);
-        let effective = format!("{}:/usr/bin:/bin", f.bin.display());
+        let effective = path_with(&f.bin);
         let results = install(
             &f.lookup(&effective),
             &f.expected,
@@ -1589,7 +1605,7 @@ esac
         let id = AgentClientId::new_v7();
         let old = format!("{id}.{}", "d".repeat(64));
         f.seed_with_token("claude", &f.expected.display().to_string(), &old);
-        let effective = format!("{}:/usr/bin:/bin", f.bin.display());
+        let effective = path_with(&f.bin);
         let lookup = f.lookup(&effective);
 
         // Lapsed: the same client gets a new token, so its tier stays.
@@ -1625,7 +1641,7 @@ esac
             &f.bin.join("claude"),
             r#"case "$2" in get) echo "No MCP server named x found"; exit 1 ;; add) echo nope; exit 1 ;; esac"#,
         );
-        let effective = format!("{}:/usr/bin:/bin", f.bin.display());
+        let effective = path_with(&f.bin);
         let results = install(
             &f.lookup(&effective),
             &f.expected,

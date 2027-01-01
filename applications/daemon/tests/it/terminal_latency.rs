@@ -363,7 +363,7 @@ fn knob(name: &str, default: usize) -> usize {
 async fn rig() -> anyhow::Result<Rig> {
     let dir = tempfile::tempdir()?;
     let (home_dir, home): (Option<tempfile::TempDir>, PathBuf) = if real_home() {
-        (None, PathBuf::from(std::env::var("HOME")?))
+        (None, PathBuf::from(std::env::var(ot_platform::HOME_VAR)?))
     } else {
         let empty = tempfile::tempdir()?;
         let path = empty.path().to_path_buf();
@@ -377,7 +377,10 @@ async fn rig() -> anyhow::Result<Rig> {
             stub_step_ms: 1_000,
         },
         &[],
-        &[("HOME", home.as_path()), ("RUST_LOG", filter)],
+        &[
+            (ot_platform::HOME_VAR, home.as_path()),
+            ("RUST_LOG", filter),
+        ],
     )
     .await?;
     let widget = Arc::new(Widget::default());
@@ -572,7 +575,7 @@ fn pty_run(argv: &[&str], home: &Path) -> Option<u64> {
     let mut child = Command::new("script")
         .args(["-q", "/dev/null"])
         .args(argv)
-        .env("HOME", home)
+        .env(ot_platform::HOME_VAR, home)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -855,7 +858,7 @@ async fn terminal_latency() -> anyhow::Result<()> {
     );
 
     let home = if real_home() {
-        PathBuf::from(std::env::var("HOME")?)
+        PathBuf::from(std::env::var(ot_platform::HOME_VAR)?)
     } else {
         tempfile::tempdir()?.keep()
     };

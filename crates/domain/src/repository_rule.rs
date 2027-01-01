@@ -84,7 +84,9 @@ fn repository_of(input: &Value, checkouts: &[ThreadCheckout]) -> Option<Reposito
     let mut places = PLACE_FIELDS
         .iter()
         .filter_map(|key| input.get(*key).and_then(Value::as_str))
-        .filter(|place| place.starts_with('/'))
+        .map(crate::slashed)
+        // `\x` and `C:x` are absolute enough to leave the checkout, and are in none.
+        .filter(|place| place.starts_with(['/', '\\']) || crate::has_drive(place))
         .peekable();
     if places.peek().is_none() {
         let first = checkouts.first()?.repository_id;
@@ -95,7 +97,7 @@ fn repository_of(input: &Value, checkouts: &[ThreadCheckout]) -> Option<Reposito
     }
     let mut found = None;
     for place in places {
-        let id = checkout_of(place, checkouts)?.repository_id;
+        let id = checkout_of(&place, checkouts)?.repository_id;
         if found.is_some_and(|other| other != id) {
             return None;
         }
@@ -250,6 +252,27 @@ mod tests {
         assert!(offered("Edit", &climbing, &here).is_empty());
         let top = json!({ "file_path": "/w/one/Cargo.toml" });
         assert_eq!(offered("Edit", &top, &here), ["Cargo.toml"]);
+    }
+
+    #[test]
+    fn a_windows_path_is_judged_like_any_other() {
+        let here = [checkout(RepositoryId::new_v7(), "C:/w/one")];
+        for inside in [r"c:\w\one\src\a.rs", "C:/w/one/src/a.rs"] {
+            let edit = json!({ "file_path": inside });
+            assert_eq!(offered("Edit", &edit, &here), ["src/a.rs", "src"]);
+        }
+        for outside in [
+            r"C:\Windows\a",
+            r"C:\w\one\..\two\a",
+            r"\\pc\w\one\a",
+            r"\w\one\a",
+            r"C:a",
+        ] {
+            let edit = json!({ "file_path": outside });
+            assert!(offered("Edit", &edit, &here).is_empty(), "{outside}");
+            let run = json!({ "command": "cargo test", "cwd": outside });
+            assert!(offered("Bash", &run, &here).is_empty(), "{outside}");
+        }
     }
 
     #[test]

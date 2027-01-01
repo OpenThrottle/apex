@@ -4,6 +4,7 @@
 use std::path::Path;
 use std::process::Stdio;
 
+use ot_platform::process::KillOnDrop;
 use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 use tokio_util::sync::CancellationToken;
@@ -103,7 +104,7 @@ pub async fn clone(
     mut on_progress: impl FnMut(CloneProgress) + Send,
 ) -> Result<(), CloneError> {
     let parent = dest.parent().unwrap_or_else(|| Path::new("."));
-    let mut command = Command::new(git.program());
+    let mut command = git.command();
     for pair in config {
         command.arg("-c").arg(pair);
     }
@@ -117,12 +118,15 @@ pub async fn clone(
         .stderr(Stdio::piped())
         .kill_on_drop(true);
     batch_mode_ssh(&mut command);
-    let mut child = command.spawn().map_err(|source| {
+    KillOnDrop::prepare(command.as_std_mut());
+    let spawn_error = |source| {
         CloneError::Git(GitError::Spawn {
             program: git.program().to_string_lossy().into_owned(),
             source,
         })
-    })?;
+    };
+    let mut child = command.spawn().map_err(spawn_error)?;
+    let mut whole = KillOnDrop::adopt(child.id()).map_err(spawn_error)?;
     let mut stderr = child
         .stderr
         .take()
@@ -134,6 +138,7 @@ pub async fn clone(
         let read = tokio::select! {
             read = stderr.read(&mut chunk) => read,
             () = cancel.cancelled() => {
+                whole.kill();
                 let _ = child.start_kill();
                 let _ = child.wait().await;
                 return Err(CloneError::Cancelled);
@@ -159,11 +164,13 @@ pub async fn clone(
     let status = tokio::select! {
         status = child.wait() => status.map_err(|err| CloneError::Git(GitError::Failed(err.to_string())))?,
         () = cancel.cancelled() => {
+            whole.kill();
             let _ = child.start_kill();
             let _ = child.wait().await;
             return Err(CloneError::Cancelled);
         }
     };
+    whole.ended();
     if status.success() {
         return Ok(());
     }

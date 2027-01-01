@@ -1,13 +1,13 @@
-//! OpenThrottle as the system's default browser (plan 01a27bad): the links macOS hands the app,
-//! and the Settings › Browser row that asks macOS to make the app the default.
+//! OpenThrottle as the system's default browser (plan 01a27bad): the links the system hands the
+//! app, and the Settings › Browser row that asks it to make the app the default.
 //!
 //! The launcher reports each opened link with [`open_opened_links`], from any thread, before or
 //! after [`crate::App`] starts: one that comes before an app is up waits here and is handed to the
 //! first that starts, which in turn holds it until otd answers (`Intent::OpenOpenedLink`). So a
 //! link that launched the app still lands once it is up.
 //!
-//! What macOS says and does lives in the launcher, behind [`DefaultBrowserHost`]; without one (iOS,
-//! Linux, Windows) the Default browser row is not drawn, and **Open links in** calls the other
+//! What the system says and does lives in the launcher, behind [`DefaultBrowserHost`]; without one (iOS,
+//! Linux) the Default browser row is not drawn, and **Open links in** calls the other
 //! choice "System browser".
 
 use std::sync::{Mutex, OnceLock};

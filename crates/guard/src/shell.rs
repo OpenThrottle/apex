@@ -83,7 +83,7 @@ impl Parser {
 
 /// The index just past the `)` that closes the `(` before `start`, counting nesting and skipping
 /// quoted text; the end of `chars` when it is never closed.
-fn close_paren(chars: &[char], start: usize) -> usize {
+pub(crate) fn close_paren(chars: &[char], start: usize) -> usize {
     let mut depth = 1;
     let mut i = start;
     let mut quote: Option<char> = None;
@@ -116,6 +116,12 @@ fn close_paren(chars: &[char], start: usize) -> usize {
 
 /// The simple commands of `line`.
 pub(crate) fn parse(line: &str) -> Vec<Command> {
+    read(line).0
+}
+
+/// The commands of a script, and the script without its heredoc bodies.
+pub(crate) fn read(line: &str) -> (Vec<Command>, String) {
+    let mut rest = String::new();
     let chars: Vec<char> = line.chars().collect();
     let mut p = Parser {
         commands: Vec::new(),
@@ -127,7 +133,7 @@ pub(crate) fn parse(line: &str) -> Vec<Command> {
         next: Next::Argument,
         heredocs: Vec::new(),
     };
-    let mut i = 0;
+    let (mut i, mut kept) = (0, 0);
     while i < chars.len() {
         let c = chars[i];
         let next = chars.get(i + 1).copied();
@@ -138,7 +144,9 @@ pub(crate) fn parse(line: &str) -> Vec<Command> {
                 if c == '\r' && next == Some('\n') {
                     i += 1;
                 }
+                rest.extend(&chars[kept..=i]);
                 i = skip_heredocs(&chars, i + 1, &mut p.heredocs);
+                kept = i;
                 continue;
             }
             '#' if !p.has_word => {
@@ -265,7 +273,8 @@ pub(crate) fn parse(line: &str) -> Vec<Command> {
         i += 1;
     }
     p.finish_command();
-    p.commands
+    rest.extend(&chars[kept.min(chars.len())..]);
+    (p.commands, rest)
 }
 
 /// Skip the bodies of the heredocs started on the line before `start`; the index of the first

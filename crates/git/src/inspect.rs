@@ -144,7 +144,7 @@ pub async fn main_checkout(
     let (Some(git_dir), Some(common)) = (lines.next(), lines.next()) else {
         return Ok(None);
     };
-    let real = |p: &str| std::fs::canonicalize(p).unwrap_or_else(|_| PathBuf::from(p));
+    let real = |p: &str| ot_platform::files::canonicalize(p).unwrap_or_else(|_| PathBuf::from(p));
     let (git_dir, common) = (real(git_dir), real(common));
     if git_dir == common || common.file_name().is_none_or(|name| name != ".git") {
         return Ok(None);
@@ -299,7 +299,7 @@ mod tests {
         let sub = dir.path().join("a-dir");
         std::fs::create_dir(&sub).expect("mkdir");
         let top = toplevel(&git, &sub, &cancel).await.expect("ran");
-        let want = std::fs::canonicalize(dir.path()).expect("canonical");
+        let want = ot_platform::files::canonicalize(dir.path()).expect("canonical");
         assert_eq!(top, Some(want));
         assert_eq!(origin_url(&git, &sub, &cancel).await.expect("ran"), None);
         assert_eq!(
@@ -356,7 +356,7 @@ mod tests {
                 wt.to_str().expect("utf8"),
             ],
         );
-        let main = std::fs::canonicalize(dir.path()).expect("canonical");
+        let main = ot_platform::files::canonicalize(dir.path()).expect("canonical");
         assert_eq!(
             main_checkout(&git, &wt, &cancel).await.expect("ran"),
             Some(main)

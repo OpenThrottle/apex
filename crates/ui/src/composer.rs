@@ -803,7 +803,7 @@ pub fn Composer(
         composer
             .send_disabled_reason
             .clone()
-            .unwrap_or_else(|| send_hint(&composer.send_hint))
+            .unwrap_or_else(|| crate::os_words::keys(&composer.send_hint))
     } else {
         "You are offline".to_owned()
     };
@@ -1308,24 +1308,6 @@ fn LinkPullChip(pull: LinkPullView) -> Element {
     }
 }
 
-/// app-core words the keys as macOS shows them.
-fn send_hint(hint: &str) -> String {
-    if cfg!(any(target_os = "macos", target_os = "ios")) {
-        hint.to_owned()
-    } else {
-        hint.replace("⌘↵", "Ctrl+Enter")
-    }
-}
-
-/// A queued row's tooltip, with its key as this system writes it.
-fn queue_hint(hint: &str) -> String {
-    if cfg!(any(target_os = "macos", target_os = "ios")) {
-        hint.to_owned()
-    } else {
-        hint.replace("⇧⌘", "Ctrl+Shift+")
-    }
-}
-
 /// The queued messages at the top of the composer (board 4, D), one row each in the order they
 /// go: the message on one line, when it sends, then Edit, Send now and Remove as icons that take
 /// their colour only on hover or focus. app-core words it all.
@@ -1372,9 +1354,9 @@ fn QueuedRow(turn: QueuedTurnView) -> Element {
     };
     let mut save_on_click = save.clone();
     let hint = |hint: &String| turn.disabled_reason.clone().unwrap_or_else(|| hint.clone());
-    let steer_title = queue_hint(&turn.steer_hint);
+    let steer_title = crate::os_words::keys(&turn.steer_hint);
     let (edit_title, send_title, remove_title) = (
-        queue_hint(&hint(&turn.edit_hint)),
+        crate::os_words::keys(&hint(&turn.edit_hint)),
         hint(&turn.send_now_hint),
         hint(&turn.remove_hint),
     );

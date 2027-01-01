@@ -1,5 +1,7 @@
 //! otd: the daemon that owns the SQLite file, the job runner and agent runs.
 
+mod os;
+
 use std::fs::{File, TryLockError};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -23,7 +25,8 @@ struct Args {
     /// The SQLite file. Default: `~/.openthrottle/apex/otd.db` (ADR-13).
     #[arg(long, env = "OTD_DB")]
     db: Option<PathBuf>,
-    /// The Unix socket for local clients. Default: next to the database, `otd.sock`.
+    /// The Unix socket for local clients. Default: next to the database, `otd.sock`. On Windows the
+    /// path names a pipe, and no file is made there.
     #[arg(long, env = "OTD_SOCKET")]
     socket: Option<PathBuf>,
     /// Also serve phones on this TCP address, e.g. `0.0.0.0:7420`, inside TLS with a self-signed
@@ -120,8 +123,8 @@ struct Args {
     /// With made-up devices, append what the devices are told to do, and each frame, to this file.
     #[arg(long)]
     devices_log: Option<PathBuf>,
-    /// Where MCP server secrets are kept: `platform` (the macOS Keychain; on Linux nothing can be
-    /// saved) or `memory` (this process only, lost on exit; for tests and local checks).
+    /// Where MCP server secrets are kept: `platform` (the macOS Keychain or Windows Credential
+    /// Manager; on Linux nothing can be saved) or `memory` (this process only, lost on exit; for tests and local checks).
     #[arg(long, env = "OTD_SECRETS", default_value = "platform", value_parser = ["platform", "memory"])]
     secrets: String,
     /// The `ot-mcp` binary the built-in OpenThrottle MCP server runs. Default: the one beside this
@@ -166,10 +169,9 @@ struct Args {
 /// the bundle's siblings (plan 9120e913, D8).
 fn sibling_bin(name: &str) -> PathBuf {
     std::env::current_exe()
-        .and_then(std::fs::canonicalize)
+        .and_then(ot_platform::files::canonicalize)
         .ok()
-        .and_then(|exe| exe.parent().map(|dir| dir.join(name)))
-        .filter(|bin| bin.is_file())
+        .and_then(|exe| ot_platform::program::find_in(exe.parent()?, Path::new(name)))
         .unwrap_or_else(|| PathBuf::from(name))
 }
 
@@ -179,40 +181,15 @@ fn default_ot_bin() -> PathBuf {
 }
 
 fn default_dir() -> anyhow::Result<PathBuf> {
-    let home = std::env::var_os("HOME").context("HOME is not set; pass --db")?;
-    Ok(ot_domain::data_dir(Path::new(&home)))
+    let home = ot_platform::home_dir()
+        .with_context(|| format!("{} is not set; pass --db", ot_platform::HOME_VAR))?;
+    Ok(ot_domain::data_dir(&home))
 }
 
 /// Make `dir` and its parents, owner-only from the start, if they do not exist.
 fn create_private_dir(dir: &Path) -> anyhow::Result<()> {
-    use std::os::unix::fs::DirBuilderExt;
-    std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(dir)
+    ot_platform::files::create_private_dir(dir)
         .with_context(|| format!("creating {}", dir.display()))
-}
-
-/// Fail when `socket` does not fit a Unix socket address. Asked before anything is opened or
-/// started: the bind that would reject it comes after the job worker has taken its leases.
-fn check_socket_path(socket: &Path) -> anyhow::Result<()> {
-    use std::os::unix::ffi::OsStrExt;
-    use std::os::unix::net::SocketAddr as UnixAddr;
-    let Err(err) = UnixAddr::from_pathname(socket) else {
-        return Ok(());
-    };
-    let len = socket.as_os_str().as_bytes().len();
-    // The longest path this system takes (it differs by OS), found by asking it.
-    let limit = (1..len)
-        .take_while(|n| UnixAddr::from_pathname("x".repeat(*n)).is_ok())
-        .count();
-    Err(err).with_context(|| {
-        format!(
-            "cannot listen on the socket path {}: it is {len} bytes long and the limit is {limit}; \
-             pass a shorter --socket (or OTD_SOCKET), or use a data folder nearer the root",
-            socket.display()
-        )
-    })
 }
 
 /// Take an exclusive lock on `otd.lock` beside the database, or fail naming the folder.
@@ -239,56 +216,6 @@ fn lock_data_dir(db: &Path) -> anyhow::Result<File> {
         Err(TryLockError::Error(err)) => {
             Err(err).with_context(|| format!("locking {}", path.display()))
         }
-    }
-}
-
-/// Keep the data folder to its owner: the database, the TLS key and the socket's neighbours are
-/// private to the user (ADR-13). A folder `lock_data_dir` just made is already 0700, whatever the
-/// umask (`create_private_dir` asks for the mode explicitly, and a umask only removes bits); a folder that exists with group or other access is
-/// tightened to 0700 only when it is the default data folder, since a custom `--db` may sit in a
-/// shared place (a home folder, `/tmp`) that is not ours to change. Anywhere else it only warns.
-fn secure_data_dir(db: &Path) -> anyhow::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-    let dir = db
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    let mode = std::fs::metadata(dir)
-        .with_context(|| format!("reading {}", dir.display()))?
-        .permissions()
-        .mode();
-    if mode & 0o077 == 0 {
-        return Ok(());
-    }
-    let is_default = default_dir().is_ok_and(|default| default == dir);
-    if is_default {
-        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
-            .with_context(|| format!("setting {} to 0700", dir.display()))?;
-        tracing::warn!(dir = %dir.display(), was = format!("{:o}", mode & 0o777), "tightened the data folder to 0700");
-    } else {
-        tracing::warn!(
-            dir = %dir.display(),
-            mode = format!("{:o}", mode & 0o777),
-            "the data folder {} is accessible to other users, and it holds your plans and device tokens' hashes. \
-             otd leaves a folder you chose with --db as it is; to make it private, run: chmod 700 {}",
-            dir.display(),
-            shell_quote(dir)
-        );
-    }
-    Ok(())
-}
-
-/// `path` as one shell word, single-quoted only when it needs to be, for a command a user copies.
-fn shell_quote(path: &Path) -> String {
-    let text = path.display().to_string();
-    let plain = !text.is_empty()
-        && text
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || "/._-+,:@%".contains(c));
-    if plain {
-        text
-    } else {
-        format!("'{}'", text.replace('\'', r"'\''"))
     }
 }
 
@@ -364,22 +291,6 @@ fn log_panics() {
     }));
 }
 
-/// Install the SIGTERM and SIGINT handlers now, and return a future that resolves when one
-/// arrives (SIGTERM is what `launchd` and `ot daemon stop` fallbacks send). Installing is separate
-/// from waiting so it can finish before the ready line: a signal sent after that line is then
-/// handled, never the default action.
-fn termination() -> anyhow::Result<impl std::future::Future<Output = &'static str>> {
-    use tokio::signal::unix::{SignalKind, signal};
-    let mut term = signal(SignalKind::terminate()).context("installing the SIGTERM handler")?;
-    let mut int = signal(SignalKind::interrupt()).context("installing the SIGINT handler")?;
-    Ok(async move {
-        tokio::select! {
-            _ = term.recv() => "SIGTERM",
-            _ = int.recv() => "SIGINT",
-        }
-    })
-}
-
 /// Set this process's PATH. Edition 2024 makes `set_var` unsafe because another thread may read
 /// the environment at the same time; this runs before the tokio runtime and any thread of ours
 /// exists (the log appender's worker only writes files), which is why it is done here and once.
@@ -388,6 +299,19 @@ fn set_process_path(path: &str) {
     // SAFETY: called from `main` before the runtime is built, while this is the only thread that
     // touches the environment.
     unsafe { std::env::set_var("PATH", path) };
+}
+
+/// Tell every git started from here on what [`ot_platform::program::GIT_ENV`] says, unless the user
+/// configures git through the environment too: their settings then stand.
+#[allow(unsafe_code)]
+fn set_git_env() {
+    if std::env::var_os("GIT_CONFIG_COUNT").is_some() {
+        return;
+    }
+    for (name, value) in ot_platform::program::GIT_ENV {
+        // SAFETY: as in `set_process_path`.
+        unsafe { std::env::set_var(name, value) };
+    }
 }
 
 /// Forget the terminal this otd was itself started from, when that is an OpenThrottle terminal: its
@@ -452,8 +376,17 @@ fn main() -> anyhow::Result<()> {
     log_panics();
 
     forget_outer_terminal();
+    set_git_env();
+    if let Err(error) = ot_platform::process::contain() {
+        tracing::warn!(%error, "what otd starts may outlive it if it crashes");
+    }
     let home = path_env::home();
-    let path = if args.resolve_path {
+    // Windows has no login shell to ask: the user's own PATH is in the registry.
+    let path = if args.resolve_path && cfg!(windows) {
+        let resolution = path_env::from_system(&data_dir, home.as_deref());
+        set_process_path(&resolution.path);
+        Some(resolution)
+    } else if args.resolve_path {
         let shell = path_env::login_shell(std::env::var_os("SHELL").as_deref());
         // Without waiting for the shell when it answered before: the listeners come first, and
         // it is asked in the background (`Service::spawn_path_retry`).
@@ -515,7 +448,7 @@ async fn run(
     let path_ms = millis(started);
     let socket = args.socket.unwrap_or_else(|| db.with_file_name("otd.sock"));
     let socket = std::path::absolute(&socket).unwrap_or(socket);
-    check_socket_path(&socket)?;
+    os::check_socket_path(&socket)?;
     // Before a database is opened or a worker started: a daemon that cannot have the socket
     // (another otd serves it) must not touch anything.
     ot_service::clear_stale_socket(&socket)?;
@@ -613,7 +546,7 @@ async fn run(
     // Held until the process exits: it proves no other daemon owns this folder, which is what
     // makes reclaiming every leftover `RUNNING` job at startup safe.
     let _lock = lock_data_dir(&db)?;
-    secure_data_dir(&db)?;
+    os::secure_data_dir(&db)?;
 
     let opening = Instant::now();
     let service = Service::open(&db, config)
@@ -647,7 +580,7 @@ async fn run(
     };
     let terminals = service.clone();
     // Before the listeners and the ready line, so a signal sent once ready is always handled.
-    let termination = termination()?;
+    let termination = os::termination()?;
     let serving = ot_service::serve(
         service,
         Listeners {

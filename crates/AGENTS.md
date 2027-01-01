@@ -417,15 +417,28 @@ top-level `tests/*.rs` file: each of those is its own test binary (`cargo xtask 
   verifier). A leaf with no internal dependencies; only `service` uses it, which keeps tokens and
   client secrets in the secret store (`mcp/<id>/oauth:*`) and refreshes before each run through
   `McpContext::oauth` (`ot_agents::mcp::McpAuthRefresher`). Plain `http` only to loopback hosts.
+- `platform`: what differs between operating systems and several crates need (plan 01a291c5), on `std` alone
+  (and tokio and `windows-sys` on Windows):
+  `home_dir` (`HOME`, or `USERPROFILE` on Windows, where a `HOME` is ignored) and `home_from` for another
+  environment; `files` (`owner_only()` on `DirBuilder` and `OpenOptions`, `mode`, `set_mode`, `is_executable`; Windows has no
+  modes, so there they add nothing, and `create_private_dir`, which gives a new folder an access list there; `link_folder`, a junction on Windows;
+  `remove_tree`, which waits for a file in use; `canonicalize` without `\\?\`); `program` (find one by name, `launch` it past an npm
+  `.cmd`, `GIT_ENV`); `shell` (the `sh` that runs a written-down line, Git's on Windows); `process` (`Tree`, a process with all
+  it starts: a group on Unix, a job object on Windows; `KillOnDrop`, `contain`, `spawn_detached`, `exit_signal`); and `windows`, the only code that calls Windows itself: `acl` (the
+  user's SID, who may open a folder), `credentials` (Credential Manager, 2,560 bytes an entry;
+  `ot-agents`' `split_secrets` spreads a longer secret over several), `environment` (the registry's PATH), `pipe` (the named pipe that stands for the socket path, for the user's SID alone;
+  a client checks who owns it before it sends anything) and `session` (a hidden window that hears a log-off or shutdown,
+  after which otd has about five seconds). A difference only one crate has stays in
+  that crate: `local_socket` in `service`, `local` in `client`, `os` in `cli` and `daemon`.
 - `power`: power management: waking the Mac for scheduled runs, holding it awake during runs (both plan 9be2c046), and
   keeping it awake and unlocked while `otd` runs (plan 01a2cdeb). The `Power` trait (a wake registered a minute before
   the earliest enabled fire with `IOPMSchedulePowerEvent`, and a `PreventUserIdleSystemSleep` assertion held mid-run),
-  IOKit on macOS (the only `unsafe` here, in `mac.rs`), `NoPower` elsewhere, `FakePower` for tests. Scheduling or
+  IOKit on macOS (the only `unsafe` here, in `mac.rs`), a power request on Windows (`windows.rs`; it wakes nothing), `NoPower` elsewhere, `FakePower` for tests. Scheduling or
   cancelling a wake needs root (`kIOReturnNotPrivileged`, as does `pmset schedule`); the assertion and listing wakes
   do not, so a login item gets a "needs admin" error shown in Settings. Owns only wakes carrying `SCHEDULER_ID`.
   `service` decides when (`power.rs`) and saves the setting in `wake-for-automations.json` (it still reads the older `wake-for-schedules.json`); lid-closed and battery
   behaviour is in the crate's docs.
-  **Keep this Mac awake** (Settings › General, off by default, macOS only) is a hold of its own, `keep_display_awake`: the
+  **Keep this Mac awake** (Settings › General, off by default, macOS and Windows) is a hold of its own, `keep_display_awake`: on Windows a power request for the display, on macOS the
   child `/usr/bin/caffeinate -di -w <otd's pid>` (`caffeinate.rs`). `-i` stops idle sleep; `-d` keeps the display on, so
   the Mac does not lock from inactivity; `-w` ends the child with `otd`, even after a crash. It watches `otd` and not the
   app because `otd` does the work and outlives the app's window. It does not stop sleep from closing the lid, someone

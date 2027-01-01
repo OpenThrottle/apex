@@ -228,7 +228,7 @@ impl Client {
 impl Rig {
     async fn start() -> anyhow::Result<Self> {
         let dir = tempfile::tempdir()?;
-        let base = dir.path().canonicalize()?;
+        let base = ot_platform::files::canonicalize(dir.path())?;
         let clock = Arc::new(ManualClock::new(UnixMillis(UnixMillis::now().0)));
         let secrets = Arc::new(MemorySecretStore::new());
         let config = Config {
@@ -279,7 +279,7 @@ impl Rig {
             .register_checkout(NewCheckout {
                 repository_id: repository.id,
                 kind: CheckoutKind::Primary,
-                path: format!("/work/{name}"),
+                path: format!("{}/{name}", ot_platform::abs!("/work")),
                 branch: None,
                 display_name: None,
                 foreign_skill_injection_enabled: false,
@@ -327,7 +327,7 @@ impl Rig {
     async fn command(&self, line: &str) -> anyhow::Result<(Automation, PathBuf)> {
         let mut automation = self.automation("command").await?;
         let store = self.service.store();
-        let folder = self.dir.path().canonicalize()?.join("work");
+        let folder = ot_platform::files::canonicalize(self.dir.path())?.join("work");
         std::fs::create_dir_all(&folder)?;
         let Workspace::Checkout {
             repository_id,

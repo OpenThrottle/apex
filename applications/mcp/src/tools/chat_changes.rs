@@ -381,7 +381,7 @@ mod tests {
             .map(|n| json!({ "kind": "added", "text": format!("l{n}"), "noNewlineAtEof": false }))
             .collect();
         Ok(serde_json::from_value(json!({ "groups": [{
-            "repositoryId": id, "path": "/w", "name": "api", "branch": "b", "ahead": 0,
+            "repositoryId": id, "path": ot_platform::abs!("/w"), "name": "api", "branch": "b", "ahead": 0,
             "behind": 0, "isSubmodule": false,
             "diff": { "baseRef": "x", "truncated": false, "files": [{
                 "path": "a.rs", "kind": "modified", "binary": false, "additions": lines,

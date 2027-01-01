@@ -282,6 +282,13 @@ pub(crate) fn value_text(value: &McpResolvedValue) -> String {
     }
 }
 
+/// The shell [`shell_line`] is for; `None` on a Windows PC without Git ([`ot_platform::shell`]).
+pub(crate) fn line_shell() -> Option<String> {
+    let path = crate::search_path::current();
+    let shell = ot_platform::shell::sh(path.as_deref()).ok()?;
+    Some(shell.to_string_lossy().into_owned())
+}
+
 /// The shell line that starts a stdio server whose command, arguments or variables hold `${VAR}`
 /// references; `None` for one with none.
 #[must_use]
@@ -316,7 +323,7 @@ pub fn shell_line(
 #[must_use]
 pub fn disabled_plugins(cwd: &Path, user: Option<&Path>) -> Option<Value> {
     let children = |root: &Path| -> Vec<PathBuf> {
-        std::fs::read_dir(root.join(".agents/plugins"))
+        std::fs::read_dir(root.join(".agents").join("plugins"))
             .into_iter()
             .flatten()
             .flatten()
@@ -325,7 +332,8 @@ pub fn disabled_plugins(cwd: &Path, user: Option<&Path>) -> Option<Value> {
             .collect()
     };
     // Goose names a plugin by its path under its own working directory, links resolved.
-    let mut paths = children(&cwd.canonicalize().unwrap_or_else(|_| cwd.to_path_buf()));
+    let mut paths =
+        children(&ot_platform::files::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf()));
     if paths.is_empty() {
         return None;
     }
@@ -345,7 +353,7 @@ pub fn disabled_plugins(cwd: &Path, user: Option<&Path>) -> Option<Value> {
 
 /// The folder Goose keeps the user's `.agents` in.
 fn user_root() -> Option<PathBuf> {
-    ["GOOSE_PATH_ROOT", "HOME"]
+    ["GOOSE_PATH_ROOT", ot_platform::HOME_VAR]
         .iter()
         .filter_map(std::env::var_os)
         .map(PathBuf::from)
@@ -415,6 +423,27 @@ impl GooseDriver {
         mcp.included
             .iter()
             .filter(|spec| !spec.allowed_tools.is_empty())
+            .filter(|spec| {
+                let can = Self::can_start(spec);
+                if !can {
+                    tracing::warn!(
+                        server = spec.name.as_str(),
+                        "left an MCP server out of a Goose run: {}",
+                        ot_platform::shell::NO_SHELL
+                    );
+                }
+                can
+            })
+    }
+
+    /// Whether there is a shell for `spec`, when it needs one.
+    fn can_start(spec: &McpServerSpec) -> bool {
+        match &spec.transport {
+            McpResolvedTransport::Stdio { command, args, env } => {
+                shell_line(command, args, env).is_none() || line_shell().is_some()
+            }
+            McpResolvedTransport::Http { .. } => true,
+        }
     }
 
     /// `spec` as a Goose extension, without its [`gate`]. `env_keys` are the variables an HTTP
@@ -431,7 +460,7 @@ impl GooseDriver {
             McpResolvedTransport::Stdio { command, args, env } => {
                 match shell_line(command, args, env) {
                     Some(line) => json!({
-                        "type": "stdio", "cmd": "/bin/sh", "args": ["-c", line],
+                        "type": "stdio", "cmd": line_shell(), "args": ["-c", line],
                     }),
                     None => json!({
                         "type": "stdio", "cmd": command, "args": args, "envs": texts(env),

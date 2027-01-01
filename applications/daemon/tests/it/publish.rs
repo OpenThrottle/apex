@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::common::{Daemon, Timing, is_code};
+use crate::common::{Daemon, Timing, file_url, is_code};
 use ot_client::domain::{
     CheckoutKind, ForgeKind, NewCheckout, NewPlan, NewRepository, PublishStep, PublishedRepository,
 };
@@ -32,7 +32,7 @@ fn git(dir: &Path, args: &[&str]) -> String {
 fn repo(parent: &Path, name: &str, remote: Option<&str>) -> PathBuf {
     let dir = parent.join(name);
     std::fs::create_dir_all(&dir).expect("mkdir");
-    let dir = std::fs::canonicalize(&dir).expect("canonical");
+    let dir = ot_platform::files::canonicalize(&dir).expect("canonical");
     git(&dir, &["init", "-q", "-b", "main"]);
     std::fs::write(dir.join("a"), "a").expect("write");
     git(&dir, &["add", "a"]);
@@ -68,13 +68,9 @@ struct Fixture {
     client: Client,
 }
 
-fn file_url(base: &Path) -> String {
-    format!("file://{}", base.display())
-}
-
 async fn fixture() -> anyhow::Result<Fixture> {
     let dir = tempfile::tempdir()?;
-    let root = std::fs::canonicalize(dir.path())?;
+    let root = ot_platform::files::canonicalize(dir.path())?;
     let config = root.join("gitconfig");
     std::fs::write(&config, "")?;
     let ssh = root.join("remote-ssh");

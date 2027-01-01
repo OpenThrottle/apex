@@ -523,7 +523,7 @@ mod tests {
                     walk(root, &path, found);
                 } else {
                     let name = path.strip_prefix(root).expect("inside");
-                    found.push(name.to_string_lossy().into_owned());
+                    found.push(name.to_string_lossy().replace('\\', "/"));
                 }
             }
         }
@@ -554,7 +554,6 @@ mod tests {
     async fn a_sparse_worktree_holds_what_matches_and_the_others_keep_every_file() {
         let (dir, trees) = (fixture(), tempfile::tempdir().expect("tempdir"));
         let git = Git::new("git");
-        let hook = dir.path().join(".git/hooks/post-checkout");
         write(
             dir.path(),
             ".git/hooks/post-checkout",
@@ -562,8 +561,8 @@ mod tests {
         );
         #[cfg(unix)]
         {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+            let hook = dir.path().join(".git/hooks/post-checkout");
+            ot_platform::files::set_mode(&hook, 0o755).expect("chmod");
         }
         let (full, sparse) = (trees.path().join("full"), trees.path().join("sparse"));
         assert!(add(&git, dir.path(), &full, Sparse::Off).await.is_empty());
@@ -672,8 +671,8 @@ mod tests {
             assert_eq!(sh(full, &["status", "--porcelain"]), "");
             let top = sh(full, &["rev-parse", "--show-toplevel"]);
             assert_eq!(
-                Path::new(top.trim()).canonicalize().expect("top"),
-                full.canonicalize().expect("tree")
+                ot_platform::files::canonicalize(Path::new(top.trim())).expect("top"),
+                ot_platform::files::canonicalize(full).expect("tree")
             );
         }
         let top = sh(&gitdir, &["config", "--worktree", "core.worktree"]);
@@ -713,10 +712,8 @@ mod tests {
         assert!(!config.to_lowercase().contains("worktreeconfig"));
     }
 
-    #[cfg(unix)]
     #[tokio::test]
     async fn an_old_git_gives_a_full_worktree_and_says_so() {
-        use std::os::unix::fs::PermissionsExt;
         let (dir, trees) = (fixture(), tempfile::tempdir().expect("tempdir"));
         let program = trees.path().join("git");
         std::fs::write(
@@ -724,7 +721,7 @@ mod tests {
             "#!/bin/sh\n[ \"$3\" = --version ] && { echo 'git version 2.34.1'; exit; }\nexec git \"$@\"\n",
         )
         .expect("write");
-        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        ot_platform::files::set_mode(&program, 0o755).expect("chmod");
         let path = trees.path().join("w");
         let notices = add(
             &Git::new(&program),
@@ -844,15 +841,13 @@ mod tests {
         assert_eq!(none.expect("git"), None);
         #[cfg(unix)]
         {
-            use std::os::unix::fs::PermissionsExt;
             let program = trees.path().join("git");
             std::fs::write(
                 &program,
                 "#!/bin/sh\nGIT_ALLOW_PROTOCOL=file exec git \"$@\"\n",
             )
             .expect("write");
-            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))
-                .expect("chmod");
+            ot_platform::files::set_mode(&program, 0o755).expect("chmod");
             let git = Git::new(&program);
             let said = init_submodules(&git, &first, Submodules::Top, &cancel).await;
             assert_eq!(said.expect("git"), None);

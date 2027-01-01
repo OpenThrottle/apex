@@ -157,10 +157,10 @@ pub fn ProjectFolders(view: ProjectFoldersView) -> Element {
                 span { class: "spinner", "{working}" }
             }
             if !view.can_add && let Some(reason) = &view.add_disabled_reason {
-                span { class: "caption", "{reason}" }
+                span { class: "caption", {crate::os_words::words(&reason)} }
             }
             if !view.can_rescan && let Some(reason) = &view.rescan_disabled_reason {
-                span { class: "caption", "{reason}" }
+                span { class: "caption", {crate::os_words::words(&reason)} }
             }
             if let Some(confirm) = &view.remove_confirm {
                 Modal {
@@ -183,7 +183,7 @@ pub fn ProjectFolders(view: ProjectFoldersView) -> Element {
                         }
                     },
                     div { class: "row-title", "{confirm.path}" }
-                    p { class: "para", "{confirm.message}" }
+                    p { class: "para", {crate::os_words::words(&confirm.message)} }
                 }
             }
         }
@@ -250,7 +250,7 @@ fn FolderRow(row: FolderRowView) -> Element {
                 }
             }
             if !row.can_remove && let Some(reason) = &row.remove_disabled_reason {
-                span { class: "caption", "{reason}" }
+                span { class: "caption", {crate::os_words::words(&reason)} }
             }
         }
     }
@@ -262,19 +262,19 @@ fn FolderResult(result: FolderResultView) -> Element {
     rsx! {
         div { class: "card pad folder-result", role: "status",
             div { class: "row-title", "{result.title}" }
-            p { class: "para", "{result.summary}" }
+            p { class: "para", {crate::os_words::words(&result.summary)} }
             if !result.refused.is_empty() {
                 ul { class: "folder-refused",
                     for refusal in result.refused.iter() {
                         li { key: "{refusal.path}",
                             span { class: "mono", "{refusal.path}" }
-                            span { class: "caption warn", "{refusal.reason}" }
+                            span { class: "caption warn", {crate::os_words::words(&refusal.reason)} }
                         }
                     }
                 }
             }
             for warning in result.warnings.iter() {
-                div { class: "caption warn", "{warning}" }
+                div { class: "caption warn", {crate::os_words::words(&warning)} }
             }
             div { class: "actions",
                 button { class: "btn", "data-slot": "button", onclick: move |_| folders(FolderInput::DismissResult), "Dismiss" }

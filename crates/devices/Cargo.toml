@@ -11,6 +11,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+ot-platform.workspace = true
 base64.workspace = true
 futures-util.workspace = true
 ot-ssh.workspace = true

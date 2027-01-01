@@ -71,7 +71,6 @@ fn the_probes_answer_is_read() {
 }
 
 /// Everything a device on this machine does, on one of another machine.
-#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_device_on_another_machine_works_like_one_here() {
     let folder = tempfile::tempdir().expect("a folder");
@@ -153,7 +152,6 @@ async fn a_device_on_another_machine_works_like_one_here() {
     assert_eq!(err, Error::NoMachine("other".to_owned()));
 }
 
-#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_machine_that_goes_away_keeps_its_devices_offline_with_the_reason() {
     let hosts = DeviceHosts::fake(None);
@@ -186,7 +184,6 @@ async fn a_machine_that_goes_away_keeps_its_devices_offline_with_the_reason() {
     assert!(devices.iter().all(|device| device.offline));
 }
 
-#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_connection_test_has_a_line_for_each_thing_with_what_to_do() {
     let hosts = DeviceHosts::fake(None);
@@ -294,16 +291,13 @@ fn shell_ssh(home: &Path) -> (Arc<ShellSsh>, SshRunner) {
     (shell, runner)
 }
 
-#[cfg(unix)]
 fn executable(path: &Path, text: &str) {
-    use std::os::unix::fs::PermissionsExt as _;
     std::fs::create_dir_all(path.parent().expect("a folder")).expect("is made");
     std::fs::write(path, text).expect("is written");
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).expect("runs");
+    ot_platform::files::set_mode(path, 0o755).expect("runs");
 }
 
 /// The scripts themselves, in a real shell.
-#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn the_probe_finds_the_sdk_and_the_helpers_go_into_a_folder_of_their_version() {
     let there = tempfile::tempdir().expect("a home");
@@ -369,7 +363,6 @@ async fn the_probe_finds_the_sdk_and_the_helpers_go_into_a_folder_of_their_versi
 }
 
 /// A Mac this otd's own program does not run on gets the one in the published archive.
-#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_machine_of_another_system_gets_the_helper_from_the_release() {
     let there = tempfile::tempdir().expect("a home");
@@ -422,7 +415,6 @@ async fn a_machine_of_another_system_gets_the_helper_from_the_release() {
 }
 
 /// An otd that was updated, on a machine that has what it and another otd put there before.
-#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_new_version_replaces_the_old_one_once_it_is_there() {
     let there = tempfile::tempdir().expect("a home");
@@ -502,7 +494,6 @@ async fn a_new_version_replaces_the_old_one_once_it_is_there() {
     assert!(folder.join("0.9.5-c").join(old_server).exists());
 }
 
-#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn every_machine_says_its_versions_and_a_stale_helper_can_be_updated() {
     let hosts = DeviceHosts::fake(None);
@@ -571,7 +562,6 @@ async fn every_machine_says_its_versions_and_a_stale_helper_can_be_updated() {
     assert_eq!(gone.await, Err(Error::NoMachine("other".to_owned())));
 }
 
-#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn commands_files_and_processes_there_survive_any_character() {
     let there = tempfile::tempdir().expect("a home");

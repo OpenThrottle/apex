@@ -28,7 +28,6 @@
 //! on its own (wall time to the first view, and the app's and webview's CPU by then).
 
 use std::fs;
-use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::thread::sleep;
@@ -437,9 +436,7 @@ pub(crate) fn run(root: &Path, options: &Options) -> anyhow::Result<()> {
 }
 
 fn home() -> anyhow::Result<PathBuf> {
-    std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .context("HOME is not set")
+    ot_platform::home_dir().context("HOME is not set")
 }
 
 /// `sqlite3 .backup` (safe against a live daemon), then the copy's automations off so nothing runs.
@@ -600,7 +597,7 @@ pub(crate) fn start_daemon(
         crate::process_group::register(&child);
     }
     let started = Instant::now();
-    while UnixStream::connect(socket).is_err() {
+    while !crate::workspace::socket_answers(socket) {
         if started.elapsed() > Duration::from_secs(60) {
             if own_group {
                 crate::process_group::kill_group(&mut child);

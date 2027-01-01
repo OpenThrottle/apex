@@ -231,8 +231,8 @@ async fn secrets_are_write_only_and_resolution_skips_what_cannot_run() -> anyhow
     let dir = tempfile::tempdir()?;
     let otd = Daemon::start(dir.path(), FAST).await?;
     let client = otd.unix().await?;
-    let api = repository_at(&client, "api", "/work/api").await?;
-    let web = repository_at(&client, "web", "/work/web").await?;
+    let api = repository_at(&client, "api", ot_platform::abs!("/work/api")).await?;
+    let web = repository_at(&client, "web", ot_platform::abs!("/work/web")).await?;
 
     // GitHub on globally, Linear only for api, GitHub off for web.
     from_preset(&client, "github", None).await?;
@@ -250,7 +250,7 @@ async fn secrets_are_write_only_and_resolution_skips_what_cannot_run() -> anyhow
 
     // No secrets yet: both are skipped, not errors.
     let resolved = client
-        .mcp_resolve(Some("/work/api".to_owned()), None)
+        .mcp_resolve(Some(ot_platform::abs!("/work/api").to_owned()), None)
         .await?;
     assert_eq!(resolved.repository_id, Some(api.id));
     assert_eq!(names(&resolved), [BUILTIN_MCP_NAME]);
@@ -312,7 +312,7 @@ async fn secrets_are_write_only_and_resolution_skips_what_cannot_run() -> anyhow
     assert!(is_code(&missing, codes::NOT_FOUND));
 
     let api_set = client
-        .mcp_resolve(Some("/work/api".to_owned()), None)
+        .mcp_resolve(Some(ot_platform::abs!("/work/api").to_owned()), None)
         .await?;
     assert_eq!(names(&api_set), [BUILTIN_MCP_NAME, "github", "linear"]);
     let json = serde_json::to_string(&api_set)?;
@@ -325,7 +325,7 @@ async fn secrets_are_write_only_and_resolution_skips_what_cannot_run() -> anyhow
     assert_eq!(names(&web_set), [BUILTIN_MCP_NAME]);
     // An unregistered folder gets the global set.
     let elsewhere = client
-        .mcp_resolve(Some("/somewhere/else".to_owned()), None)
+        .mcp_resolve(Some(ot_platform::abs!("/somewhere/else").to_owned()), None)
         .await?;
     assert_eq!(elsewhere.repository_id, None);
     assert_eq!(names(&elsewhere), [BUILTIN_MCP_NAME, "github"]);
@@ -438,7 +438,7 @@ async fn the_builtin_server_runs_this_daemons_ot_mcp_and_can_be_turned_off_per_r
     let dir = tempfile::tempdir()?;
     let otd = Daemon::start(dir.path(), FAST).await?;
     let client = otd.unix().await?;
-    let api = repository_at(&client, "api", "/work/api").await?;
+    let api = repository_at(&client, "api", ot_platform::abs!("/work/api")).await?;
 
     // A fresh database: every run gets the OpenThrottle tools, from the daemon's own `ot-mcp` on
     // its own socket.

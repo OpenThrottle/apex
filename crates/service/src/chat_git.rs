@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 use ot_api::domain::{
     Chat, ChatAccess, ChatId, ChatPullRequest, ChatTurn, Checkout, CheckoutId, ForgeKind,
-    Repository, RepositoryId, SettingKey, ThreadCheckout, TurnStatus, git_pushes,
+    Repository, RepositoryId, SettingKey, ThreadCheckout, TurnStatus, git_pushes, stored_path,
 };
 use ot_api::{
     ApiError, ChangesBase, ChatChanges, ChatCommit, ChatCommits, CommitsScope, CommittedChange,
@@ -179,13 +179,12 @@ const SNAPSHOT_GONE: &str = "This turn's snapshot is no longer kept";
 
 /// How a turn is diffed in `group`: the revisions to compare, or the note saying why it cannot be.
 fn turn_base(group: &Group, turn: &TurnRead) -> Result<DiffBase, &'static str> {
-    let path = group.path.to_string_lossy();
     let snapshot = turn
         .snapshots
         .iter()
         .find(|one| match (one.checkout_id, group.checkout_id) {
             (Some(a), Some(b)) => a == b,
-            _ => one.path == path,
+            _ => Path::new(&one.path) == group.path,
         })
         .ok_or(SNAPSHOT_GONE)?;
     match &snapshot.end_commit_sha {
@@ -413,7 +412,9 @@ impl Service {
             .ok()
             .flatten()
             .unwrap_or_else(|| folder.to_path_buf());
-        let real = |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        let real = |path: &Path| {
+            ot_platform::files::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+        };
         let top = real(&top);
         for checkout in checkouts {
             if real(Path::new(&checkout.path)) == top
@@ -471,7 +472,7 @@ impl Service {
                 .unwrap_or_default();
             for relative in submodules {
                 let path = dir.join(&relative);
-                let found = by_path.get(path.to_string_lossy().as_ref()).copied();
+                let found = by_path.get(stored_path(&path).as_str()).copied();
                 if let Some(found) = found {
                     if !seen.insert(found.id) {
                         continue;
@@ -1519,7 +1520,7 @@ impl Service {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use std::process::Command;
     use std::sync::Arc;
@@ -1731,7 +1732,6 @@ mod tests {
         Ok(())
     }
 
-    #[cfg(unix)]
     #[tokio::test]
     async fn commit_instructions_reach_the_prompt_and_the_hook_still_checks() -> anyhow::Result<()>
     {
@@ -1804,19 +1804,16 @@ mod tests {
         Ok(())
     }
 
-    #[cfg(unix)]
     fn require_capital(dir: &Path) {
-        use std::os::unix::fs::PermissionsExt;
         let hook = dir.join(".git/hooks/commit-msg");
         std::fs::write(
             &hook,
             "#!/bin/sh\nhead -n1 \"$1\" | grep -q '^[A-Z]' || { echo 'subject must be capitalised' >&2; exit 1; }\n",
         )
         .expect("hook");
-        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        ot_platform::files::set_mode(&hook, 0o755).expect("chmod");
     }
 
-    #[cfg(unix)]
     #[tokio::test]
     async fn a_refused_chat_commit_message_is_retried_once_with_the_hook_output()
     -> anyhow::Result<()> {
@@ -2079,6 +2076,7 @@ mod tests {
         err.code()
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn file_paths_that_leave_the_checkout_are_refused() -> anyhow::Result<()> {
         let (dir, service, lib, chat, checkout) = files_chat().await?;
@@ -2666,17 +2664,15 @@ mod tests {
         Ok(())
     }
 
-    #[cfg(unix)]
     #[tokio::test]
     async fn a_push_that_runs_hooks_asks_first_below_full_access() -> anyhow::Result<()> {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir()?;
         let service = open(dir.path()).await?;
         let (chat, checkouts) = ship_setup(dir.path(), &service).await?;
         for name in ["one", "two"] {
             let hook = dir.path().join(name).join(".git/hooks/pre-push");
             std::fs::write(&hook, "#!/bin/sh\ntouch ran-pre-push\n")?;
-            std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755))?;
+            ot_platform::files::set_mode(&hook, 0o755)?;
         }
         let ran = |name: &str| dir.path().join(name).join("ran-pre-push").exists();
         let asked = |result: &RepoActionResult| {

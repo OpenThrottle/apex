@@ -269,8 +269,10 @@ impl Reaper {
             match self.may_delete(member, &root, &folder, now, cancel).await {
                 Ok(Some(bytes)) => {
                     let doomed = folder.path.clone();
-                    let gone =
-                        tokio::task::spawn_blocking(move || std::fs::remove_dir_all(doomed)).await;
+                    let gone = tokio::task::spawn_blocking(move || {
+                        ot_platform::files::remove_tree(&doomed)
+                    })
+                    .await;
                     touched.push(named(&folder.relative));
                     match gone {
                         Ok(Ok(())) => add(out, &Found { bytes, ..folder }),
@@ -484,7 +486,7 @@ fn survey(root: &Path, dir: &Path, cancel: &CancellationToken) -> Option<u64> {
             refs |= name == "refs" && meta.is_dir();
             if meta.is_dir() {
                 stack.push(item.path());
-            } else if last_link(&meta, &mut linked) {
+            } else if last_link(&item.path(), &meta, &mut linked) {
                 bytes += meta.len();
             }
         }
@@ -507,18 +509,23 @@ fn disk_of(_: &std::fs::Metadata) -> u64 {
 }
 
 /// Whether this is the last of the file's links to be seen.
-#[cfg(unix)]
-fn last_link(meta: &std::fs::Metadata, seen: &mut HashMap<(u64, u64), u64>) -> bool {
-    use std::os::unix::fs::MetadataExt as _;
-    if meta.nlink() <= 1 {
+fn last_link(path: &Path, meta: &std::fs::Metadata, seen: &mut HashMap<(u64, u64), u64>) -> bool {
+    let Some((file, names)) = names_of(path, meta).filter(|(_, names)| *names > 1) else {
         return true;
-    }
-    let links = seen.entry((meta.dev(), meta.ino())).or_default();
+    };
+    let links = seen.entry(file).or_default();
     *links += 1;
-    *links == meta.nlink()
+    *links == names
 }
 
-#[cfg(not(unix))]
-fn last_link(_: &std::fs::Metadata, _: &mut HashMap<(u64, u64), u64>) -> bool {
-    true
+/// What tells a file from any other, and how many hard links it has.
+#[cfg(unix)]
+fn names_of(_: &Path, meta: &std::fs::Metadata) -> Option<((u64, u64), u64)> {
+    use std::os::unix::fs::MetadataExt as _;
+    Some(((meta.dev(), meta.ino()), meta.nlink()))
+}
+
+#[cfg(windows)]
+fn names_of(path: &Path, _: &std::fs::Metadata) -> Option<((u64, u64), u64)> {
+    ot_platform::windows::links::of(path)
 }

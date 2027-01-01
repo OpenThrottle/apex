@@ -257,7 +257,7 @@ async fn replay_through_process(scenario: &str) -> anyhow::Result<Vec<AgentEvent
     let mut args: Vec<OsString> = vec!["-c".into(), script.into(), "sh".into()];
     args.extend(spec(&recording).args);
     let spec = CommandSpec {
-        program: "/bin/sh".into(),
+        program: ot_platform::shell::sh_here().into(),
         args,
         cwd: None,
         env: Vec::new(),

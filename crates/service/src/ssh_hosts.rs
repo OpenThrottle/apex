@@ -43,7 +43,7 @@ fn runtime_error(err: RuntimeError) -> jsonrpsee::types::ErrorObjectOwned {
 impl Service {
     pub(crate) fn machines_ssh_aliases_now(&self) -> RpcResult<Vec<String>> {
         self.manage_links()?;
-        let Some(home) = std::env::var_os("HOME").map(std::path::PathBuf::from) else {
+        let Some(home) = ot_platform::home_dir() else {
             return Ok(Vec::new());
         };
         let base = home.join(".ssh");

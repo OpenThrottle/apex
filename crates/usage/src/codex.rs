@@ -47,8 +47,8 @@ impl CodexReader {
         if let Some(dir) = std::env::var_os("CODEX_HOME") {
             return vec![PathBuf::from(dir).join("sessions")];
         }
-        std::env::var_os("HOME")
-            .map(|home| vec![PathBuf::from(home).join(".codex").join("sessions")])
+        ot_platform::home_dir()
+            .map(|home| vec![home.join(".codex").join("sessions")])
             .unwrap_or_default()
     }
 }

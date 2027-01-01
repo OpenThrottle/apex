@@ -303,10 +303,11 @@ fn target_of(tool: &str, input: &Value) -> Option<String> {
     match tool {
         "Edit" | "Write" | "MultiEdit" | "NotebookEdit" | "Read" => {
             let path = field(&["file_path", "notebook_path", "path"])?;
-            let clean = path.starts_with('/')
+            let path = crate::slashed(path);
+            let clean = crate::is_absolute_path(&path)
                 && !path.contains('\n')
                 && !path.split('/').any(|part| part == "..");
-            clean.then(|| path.to_owned())
+            clean.then(|| path.into_owned())
         }
         "WebFetch" => {
             let url = field(&["url"])?;

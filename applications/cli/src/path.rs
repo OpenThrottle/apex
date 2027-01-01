@@ -86,8 +86,10 @@ fn change(
 /// What `show`, `add` and `remove` print.
 fn report(info: &PathInfo) -> String {
     let mut out = format!("PATH source: {}\n", info.source.as_str());
-    if info.source != ot_client::PathSource::LoginShell
-        && let Some(lookup) = shell_lookup(info)
+    if !matches!(
+        info.source,
+        ot_client::PathSource::LoginShell | ot_client::PathSource::System
+    ) && let Some(lookup) = shell_lookup(info)
     {
         out.push_str(&lookup);
     }
@@ -101,10 +103,22 @@ fn report(info: &PathInfo) -> String {
         }
     }
     out.push_str("daemon PATH:\n");
-    for dir in info.effective.split(':').filter(|dir| !dir.is_empty()) {
+    for dir in entries(info) {
         out.push_str(&format!("  {dir}\n"));
     }
     out
+}
+
+/// The folders of the daemon's PATH, which only Windows separates with `;`.
+fn entries(info: &PathInfo) -> impl Iterator<Item = &str> {
+    let separator = if info.source == ot_client::PathSource::System || cfg!(windows) {
+        ';'
+    } else {
+        ':'
+    };
+    info.effective
+        .split(separator)
+        .filter(|dir| !dir.is_empty())
 }
 
 /// Why the login shell gave no PATH: which shell, how long, the error, and whether the daemon is
@@ -146,7 +160,11 @@ mod tests {
     #[test]
     fn the_report_lists_the_source_extra_path_and_each_directory() {
         let info = PathInfo {
-            effective: "/opt/x:/usr/bin".to_owned(),
+            effective: if cfg!(windows) {
+                "/opt/x;/usr/bin".to_owned()
+            } else {
+                "/opt/x:/usr/bin".to_owned()
+            },
             source: PathSource::LoginShell,
             extra_path_applied: true,
             extra_path: vec!["/opt/x".to_owned()],

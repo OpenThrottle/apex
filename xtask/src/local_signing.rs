@@ -42,8 +42,8 @@ extendedKeyUsage = critical,codeSigning
 
 /// `~/.openthrottle/signing`.
 fn dir() -> anyhow::Result<PathBuf> {
-    let home = std::env::var_os("HOME").context("HOME is not set")?;
-    Ok(PathBuf::from(home).join(".openthrottle/signing"))
+    let home = ot_platform::home_dir().context("HOME is not set")?;
+    Ok(home.join(".openthrottle/signing"))
 }
 
 /// The keychain holding the identity, unlocked and ready to sign with, when

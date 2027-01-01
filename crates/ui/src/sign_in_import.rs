@@ -28,7 +28,7 @@ pub(crate) fn ImportSignInsSheet(view: BrowserImportView) -> Element {
             focus: ".import-search".to_owned(),
             onclose: |()| browser(BrowserInput::CloseImport),
             footer: rsx! {
-                span { class: "modal-reason caption", "{view.ticked_label}" }
+                span { class: "modal-reason caption", {crate::os_words::words(&view.ticked_label)} }
                 button {
                     r#type: "button",
                     class: "btn",
@@ -46,7 +46,7 @@ pub(crate) fn ImportSignInsSheet(view: BrowserImportView) -> Element {
                 }
             },
             div { class: "form import-form",
-                p { class: "para import-explanation", "{view.explanation}" }
+                p { class: "para import-explanation", {crate::os_words::words(&view.explanation)} }
                 if let Some(result) = &view.result {
                     Banner { text: result.clone(), tone: Tone::Success }
                 }
@@ -56,7 +56,7 @@ pub(crate) fn ImportSignInsSheet(view: BrowserImportView) -> Element {
                 label { class: "form-field",
                     span { class: "field-label", "{view.source_label}" }
                     if let Some(note) = &view.sources_note {
-                        span { class: "caption import-note", "{note}" }
+                        span { class: "caption import-note", {crate::os_words::words(&note)} }
                     } else {
                         span { class: "ws-select import-source",
                             select {
@@ -79,7 +79,7 @@ pub(crate) fn ImportSignInsSheet(view: BrowserImportView) -> Element {
                 }
                 if let Some(access) = &view.access {
                     div { class: "import-access", role: "note",
-                        p { class: "para", "{access.heading}" }
+                        p { class: "para", {crate::os_words::words(&access.heading)} }
                         ol { class: "import-steps",
                             for step in access.steps.iter() {
                                 li { key: "{step}", "{step}" }
@@ -114,11 +114,11 @@ pub(crate) fn ImportSignInsSheet(view: BrowserImportView) -> Element {
                                         },
                                     }
                                     span { class: "import-host", "{site.host}" }
-                                    span { class: "caption import-count", "{site.count_label}" }
+                                    span { class: "caption import-count", {crate::os_words::words(&site.count_label)} }
                                 }
                             }
                             if let Some(note) = &view.sites_note {
-                                div { class: "caption import-note", "{note}" }
+                                div { class: "caption import-note", {crate::os_words::words(&note)} }
                             }
                         }
                     }

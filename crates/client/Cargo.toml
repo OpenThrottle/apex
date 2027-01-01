@@ -11,6 +11,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+ot-platform.workspace = true
 http.workspace = true
 jsonrpsee = { workspace = true, features = ["async-client", "client-ws-transport-no-tls"] }
 ot-api.workspace = true

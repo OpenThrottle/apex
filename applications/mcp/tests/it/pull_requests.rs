@@ -3,7 +3,6 @@
 //! off like the others.
 
 use std::collections::BTreeSet;
-use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::time::Duration;
@@ -50,7 +49,7 @@ impl Rig {
         // An agent that never answers: a turn of it stays running, so a card can be put in it.
         let agent = dir.path().join("agent.sh");
         std::fs::write(&agent, "#!/bin/sh\nexec sleep 600\n")?;
-        std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o755))?;
+        ot_platform::files::set_mode(&agent, 0o755)?;
         let work = dir.path().join("work");
         std::fs::create_dir_all(&work)?;
         let remote = dir.path().join("remote.git");

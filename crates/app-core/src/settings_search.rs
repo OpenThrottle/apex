@@ -15,6 +15,7 @@
 //! their titles agree. A row whose title is not on screen (a card that is hidden for now) leaves
 //! the page at its top.
 
+use crate::host_os::Os;
 use crate::settings::SettingsPage;
 
 /// One searchable row or card: on `page`, inside the card `card` (empty for a card itself).
@@ -105,7 +106,7 @@ const INDEX: &[Indexed] = &[
         P::General,
         "Power",
         "Keep this Mac awake",
-        "Stop idle sleep, display off and the lock screen while OpenThrottle runs, with caffeinate.",
+        "Stop idle sleep, display off and the lock screen while OpenThrottle runs.",
     ),
     card(P::General, "Loops", "How many loops run at once."),
     row(
@@ -1022,6 +1023,19 @@ const fn former_words(page: SettingsPage) -> &'static str {
     }
 }
 
+/// The entries of what there is on `os`.
+fn on(os: Os) -> impl Iterator<Item = &'static Indexed> {
+    INDEX
+        .iter()
+        .filter(move |entry| os.has_setting(entry.page, entry.title))
+}
+
+/// Every title and description [`search_settings`] can show on `os`.
+#[cfg(test)]
+pub(crate) fn texts_on(os: Os) -> impl Iterator<Item = (&'static str, &'static str)> {
+    on(os).map(|entry| (entry.title, entry.description))
+}
+
 /// Search settings for `query`, best first (see the module docs). A blank query has no results:
 /// the sidebar lists the pages instead.
 #[must_use]
@@ -1041,7 +1055,9 @@ pub fn search_settings(query: &str) -> Vec<SettingsSearchHit> {
             former_words(page),
         )
     });
-    let rows = INDEX.iter().map(|entry| {
+    let os = crate::host_os::os();
+    let pages = pages.filter(move |(page, ..)| os.has_page(*page));
+    let rows = on(os).map(|entry| {
         (
             entry.page,
             Some(entry.card),
@@ -1271,7 +1287,7 @@ mod tests {
 
     #[test]
     fn keep_awake_is_found_by_what_it_stops() {
-        for query in ["awake", "sleep", "lock", "caffeinate"] {
+        for query in ["awake", "sleep", "lock"] {
             assert!(
                 search_settings(query).iter().any(|hit| {
                     hit.page == SettingsPage::General && hit.title == "Keep this Mac awake"

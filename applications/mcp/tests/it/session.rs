@@ -687,7 +687,7 @@ fn every_tool_works_against_a_real_daemon() -> anyhow::Result<()> {
 async fn every_tool() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     // Canonical, so the folder the MCP process reports and the one registered agree on macOS.
-    let root = dir.path().canonicalize()?;
+    let root = ot_platform::files::canonicalize(dir.path())?;
     let daemon = Daemon::start(&root).await?;
 
     // A repository with one checkout: the folder the agent works in.
@@ -2518,7 +2518,7 @@ async fn every_tool() -> anyhow::Result<()> {
     assert!(array_at(archived, "/checkouts")?.is_empty());
 
     // Host folders: one level, directories only, git folders flagged.
-    let tree = std::fs::canonicalize(dir.path())?.join("browse");
+    let tree = ot_platform::files::canonicalize(dir.path())?.join("browse");
     std::fs::create_dir_all(tree.join("proj/.git"))?;
     std::fs::create_dir_all(tree.join("plain"))?;
     std::fs::write(tree.join("file.txt"), "x")?;
@@ -2590,7 +2590,8 @@ async fn every_tool() -> anyhow::Result<()> {
             &bare.to_string_lossy(),
         ],
     )?;
-    let remote = format!("file://{}", std::fs::canonicalize(&bare)?.display());
+    let bare = ot_client::domain::stored_path(&ot_platform::files::canonicalize(&bare)?);
+    let remote = format!("file://{bare}");
     let target = tree.join("cloned");
     let cloned = s
         .ok(
@@ -2643,7 +2644,7 @@ async fn every_tool() -> anyhow::Result<()> {
     assert_eq!(str_at(&created, "/repository/name")?, "fresh");
     assert_eq!(
         str_at(&created, "/path")?,
-        std::fs::canonicalize(&fresh)?.to_string_lossy()
+        ot_platform::files::canonicalize(&fresh)?.to_string_lossy()
     );
     assert!(created["repository"]["remoteUrl"].is_null());
     assert_eq!(
@@ -2964,7 +2965,7 @@ impl ClientHandler for FeedUpdates {
 #[tokio::test]
 async fn a_feed_subscriber_hears_of_a_settled_run() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
-    let root = dir.path().canonicalize()?;
+    let root = ot_platform::files::canonicalize(dir.path())?;
     let daemon = Daemon::start(&root).await?;
     let updates = FeedUpdates::default();
     let running = connect_with(&daemon.socket, &root, updates.clone()).await?;

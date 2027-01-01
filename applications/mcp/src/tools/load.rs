@@ -194,7 +194,10 @@ mod tests {
                 load5: load1,
                 load15: load1,
             },
-            disks: vec![disk("/", 200 * GIB, false), disk("/work", 100 * GIB, true)],
+            disks: vec![
+                disk(ot_platform::abs!("/"), 200 * GIB, false),
+                disk(ot_platform::abs!("/work"), 100 * GIB, true),
+            ],
             runs: Vec::new(),
             gates,
         }
@@ -213,10 +216,10 @@ mod tests {
                 .contains("Memory pressure: normal (12.0 GiB available of 32.0 GiB)")
         );
         assert!(out.text.contains("(0.20 per core)"));
-        assert!(
-            out.text
-                .contains("Free disk (worktree): 100.0 GiB of 500.0 GiB on /work")
-        );
+        assert!(out.text.contains(&format!(
+            "Free disk (worktree): 100.0 GiB of 500.0 GiB on {}",
+            ot_platform::abs!("/work")
+        )));
         assert_eq!(out.data["level"], "light");
         assert_eq!(out.data["activeAgentRuns"], 0);
         assert_eq!(out.data["activeGates"], 0);
@@ -240,8 +243,14 @@ mod tests {
     fn the_disk_is_the_one_the_agent_works_on() {
         let disks = stats(MemoryPressure::Normal, 0.0, 0).disks;
         let at = |cwd| worktree_disk(&disks, cwd).map(|disk| disk.mount_point.clone());
-        assert_eq!(at(Some(Path::new("/home/me"))), Some("/".to_owned()));
-        assert_eq!(at(Some(Path::new("/work/tree"))), Some("/work".to_owned()));
-        assert_eq!(at(None), Some("/work".to_owned()));
+        assert_eq!(
+            at(Some(Path::new(ot_platform::abs!("/home/me")))),
+            Some(ot_platform::abs!("/").to_owned())
+        );
+        assert_eq!(
+            at(Some(Path::new(ot_platform::abs!("/work/tree")))),
+            Some(ot_platform::abs!("/work").to_owned())
+        );
+        assert_eq!(at(None), Some(ot_platform::abs!("/work").to_owned()));
     }
 }

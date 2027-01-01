@@ -82,7 +82,12 @@ fn file_uri_path(uri: &str) -> Option<String> {
         rest.strip_prefix("localhost")
             .filter(|p| p.starts_with('/'))?
     };
-    percent_decode(path)
+    let path = percent_decode(path)?;
+    // `/C:/x` is how a uri writes `C:/x`.
+    match path.strip_prefix('/') {
+        Some(drive) if ot_api::domain::has_drive(drive) => Some(drive.to_owned()),
+        _ => Some(path),
+    }
 }
 
 fn percent_decode(text: &str) -> Option<String> {

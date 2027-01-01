@@ -61,7 +61,7 @@ fn resolved(path: &Path) -> PathBuf {
     path.ancestors()
         .find_map(|known| {
             let rest = path.strip_prefix(known).ok()?;
-            let known = known.canonicalize().ok()?;
+            let known = ot_platform::files::canonicalize(known).ok()?;
             // `join("")` would add a slash.
             Some(if rest.as_os_str().is_empty() {
                 known

@@ -28,12 +28,12 @@ fn rollout_of(id: &str, long: &str) -> String {
         line(
             "2026-12-01T10:00:00.000Z",
             "session_meta",
-            json!({"id": id, "cwd": "/work/demo"}),
+            json!({"id": id, "cwd": ot_platform::abs!("/work/demo")}),
         ),
         line(
             "2026-12-01T10:00:00.500Z",
             "turn_context",
-            json!({"cwd":"/work/demo","model":"gpt-x","effort":"high"}),
+            json!({"cwd":ot_platform::abs!("/work/demo"),"model":"gpt-x","effort":"high"}),
         ),
         msg(
             "2026-12-01T10:00:01.000Z",
@@ -108,7 +108,7 @@ fn a_rollout_reads_with_id_folder_model_title_and_events() -> anyhow::Result<()>
     assert_eq!(found[0].native_id, ID);
     assert_eq!(
         found[0].folder.as_deref(),
-        Some(std::path::Path::new("/work/demo"))
+        Some(std::path::Path::new(ot_platform::abs!("/work/demo")))
     );
     let session = source.read(&found[0])?;
     assert_eq!(session.id.as_deref(), Some(ID));

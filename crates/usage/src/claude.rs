@@ -43,8 +43,8 @@ impl ClaudeReader {
         if let Some(dir) = std::env::var_os("CLAUDE_CONFIG_DIR") {
             return vec![PathBuf::from(dir).join("projects")];
         }
-        std::env::var_os("HOME")
-            .map(|home| vec![PathBuf::from(home).join(".claude").join("projects")])
+        ot_platform::home_dir()
+            .map(|home| vec![home.join(".claude").join("projects")])
             .unwrap_or_default()
     }
 }

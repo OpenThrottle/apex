@@ -739,15 +739,13 @@ async fn safari_binarycookies_are_parsed() {
     assert!(safari::parse(&truncated).is_err());
 }
 
-#[cfg(unix)]
 #[tokio::test]
 async fn safari_without_full_disk_access_says_so() {
-    use std::os::unix::fs::PermissionsExt as _;
     let fx = Fixture::new();
     let store =
         fx.path("Library/Containers/com.apple.Safari/Data/Library/Cookies/Cookies.binarycookies");
     write(&store, &binarycookies(&[]));
-    std::fs::set_permissions(&store, std::fs::Permissions::from_mode(0o000)).expect("chmod");
+    ot_platform::files::set_mode(&store, 0o000).expect("chmod");
     if std::fs::read(&store).is_ok() {
         return; // root reads anything: nothing to check
     }

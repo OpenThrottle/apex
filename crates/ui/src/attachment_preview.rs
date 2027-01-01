@@ -82,7 +82,7 @@ pub fn AttachmentPreviewDialog(view: AttachmentPreviewView) -> Element {
                         class: "btn",
                         "data-slot": "button",
                         onclick: move |_| send(Intent::OpenPreviewedAttachment { reveal: true }),
-                        "Show in Finder"
+                        {crate::os_words::words("Show in Finder")}
                     }
                 }
                 button { class: "btn primary", "data-slot": "button", onclick: move |_| close(), "Close" }

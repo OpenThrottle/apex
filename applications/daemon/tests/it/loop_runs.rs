@@ -5,7 +5,6 @@
 //! temporary folder.
 
 use crate::common;
-use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -17,12 +16,13 @@ use ot_client::domain::{
     ArtifactKind, CheckoutId, CheckoutKind, CommandOutcome, ContextItem, ContextItemId,
     ContextKind, ContextOverrideMode, ContextSource, Decision, GateRecord, GateScope, NewCheckout,
     NewContextItem, NewContextSource, NewPlan, NewProject, NewRepository, NewTask, OutputChunk,
-    Plan, PlanRun, Reported, Repository, RunId, RunStatus, SettingKey, SettingsScope, SkillScope,
-    Task, TaskCheckOutcome, TaskPatch, TurnStatus, WorkStatus, parse_commit_footers,
+    Patch, Plan, PlanRun, Reported, Repository, RunId, RunStatus, SettingKey, SettingsScope,
+    SkillScope, Task, TaskCheckOutcome, TaskPatch, TurnStatus, WorkStatus, WorktreeSettingsPatch,
+    parse_commit_footers,
 };
 use ot_client::{
-    Client, ClientError, Conflict, OtApiClient, TextGenConfig, TextGenMode, TextGenUpdate,
-    TurnSettings, codes,
+    CleanupAction, Client, ClientError, Conflict, OtApiClient, TextGenConfig, TextGenMode,
+    TextGenUpdate, TurnSettings, codes,
 };
 use serde_json::{Value, json};
 
@@ -59,7 +59,7 @@ impl Scratch {
     fn new() -> anyhow::Result<Self> {
         let dir = tempfile::tempdir()?;
         // Canonical, so the paths git prints and the ones the daemon records agree on macOS.
-        let root = dir.path().canonicalize()?;
+        let root = ot_platform::files::canonicalize(dir.path())?;
         let repo = root.join("repo");
         let fake = root.join("fake");
         let worktrees = root.join("worktrees");
@@ -114,7 +114,7 @@ impl Scratch {
                 PROBE = common::FAKE_CLI_PROBE,
             ),
         )?;
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))?;
+        ot_platform::files::set_mode(&script, 0o755)?;
         Ok(script)
     }
 
@@ -1939,7 +1939,7 @@ async fn worktree_setup_runs_before_the_loops_own_setup_and_again_in_a_reused_wo
     commit_worktree_setup(
         &scratch,
         &[format!(
-            r#"echo "worktree|$OT_REPO_PATH|$OT_WORKTREE_PATH|$OT_BRANCH|$(pwd -P)" >> '{}'"#,
+            r#"echo "worktree|$OT_REPO_PATH|$OT_WORKTREE_PATH|$OT_BRANCH|$(cygpath -m "$PWD" 2>/dev/null || pwd -P)" >> '{}'"#,
             log.display()
         )],
     )?;
@@ -1977,7 +1977,9 @@ async fn worktree_setup_runs_before_the_loops_own_setup_and_again_in_a_reused_wo
     assert!(checkouts[0].is_some());
     assert_eq!(checkouts[0], checkouts[1], "the second run reused it");
     // Once per run, not per task, and ahead of the loop's own setup both times.
-    assert_eq!(lines_of(&log), expected);
+    // Git's sh on Windows writes a folder with `/`.
+    let forward = |lines: Vec<String>| lines.join("\n").replace('\\', "/");
+    assert_eq!(forward(lines_of(&log)), forward(expected));
     Ok(())
 }
 
@@ -4206,4 +4208,126 @@ async fn a_plan_run_again_after_its_worktree_moved_on_gets_one_on_its_own_branch
     assert!(moved.join("review.txt").is_file());
     assert_eq!(uncommitted(&fresh)?, "");
     Ok(())
+}
+
+/// The whole life of a run's worktree, with a real `git` and `sh` on every system.
+#[tokio::test]
+async fn a_runs_worktree_is_removed_once_its_branch_is_merged() -> anyhow::Result<()> {
+    let scratch = Scratch::new()?;
+    // The user's own global ignore file must not be what hides the run's settings from git.
+    git(&scratch.repo, &["config", "core.excludesFile", "none"])?;
+    let claude = scratch.fake_claude(r#"printf 'new\n' > new.txt; cat "$FAKE/success.out""#)?;
+    let otd = scratch.daemon(&claude).await?;
+    let client = otd.unix().await?;
+    let repository = register(&client, &scratch.repo).await?;
+    let (plan, _) = loop_plan(&client, &repository, &["Create new.txt"], None).await?;
+    let run = start(&client, &plan).await?;
+    let run = wait_until_settled(&client, run.id).await?;
+    assert_eq!(run.status, RunStatus::Completed, "{run:?}");
+    let worktree = PathBuf::from(run.checkout.context("no checkout")?);
+    assert!(worktree.join("new.txt").is_file());
+
+    let branch = git(&worktree, &["symbolic-ref", "--short", "HEAD"])?;
+    git(
+        &scratch.repo,
+        &["merge", "-q", "--no-ff", "-m", "merge", &branch],
+    )?;
+    let origin = scratch.data.with_file_name("origin.git");
+    std::fs::create_dir_all(&origin)?;
+    git(&origin, &["init", "-q", "--bare", "-b", "main"])?;
+    git(
+        &scratch.repo,
+        &["remote", "add", "origin", &origin.to_string_lossy()],
+    )?;
+    git(&scratch.repo, &["push", "-q", "origin", "main"])?;
+    // A completed run's worktree is kept for the next plan while its plan is there.
+    client.plan_delete(plan.id).await?;
+    client
+        .settings_worktrees_set(
+            SettingsScope::Global,
+            WorktreeSettingsPatch {
+                delete_merged: Patch::Set(true),
+                ..WorktreeSettingsPatch::default()
+            },
+        )
+        .await?;
+    let done = client.worktrees_cleanup_now(SettingsScope::Global).await?;
+    assert_eq!(done.len(), 1, "{done:?}");
+    assert_eq!(done[0].action, CleanupAction::Removed, "{done:?}");
+    assert!(!worktree.exists());
+    Ok(())
+}
+
+/// Nothing runs in an `otd` that is killed, so what ends the agent and its children is Windows
+/// closing the last handle to their job.
+#[cfg(windows)]
+#[tokio::test]
+async fn killing_otd_leaves_no_agent_process() -> anyhow::Result<()> {
+    let scratch = Scratch::new()?;
+    // Programs of Windows' own, so their numbers are the ones Windows knows them by.
+    let claude = scratch.fake_claude(
+        r#"ping -n 120 127.0.0.1 >/dev/null & echo started > "$FAKE/started"; wait"#,
+    )?;
+    let otd = scratch.daemon(&claude).await?;
+    let client = otd.unix().await?;
+    let repository = register(&client, &scratch.repo).await?;
+    let (plan, _) = loop_plan(&client, &repository, &["Hang"], None).await?;
+    let before = children_of(otd.child.id().context("otd has ended")?)?;
+    start(&client, &plan).await?;
+    wait_for_file(&scratch.fake.join("started"), "the agent").await?;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let mut agent = children_of(otd.child.id().context("otd has ended")?)?;
+    agent.retain(|pid| !before.contains(pid));
+    assert!(agent.len() >= 2, "the agent and its child: {agent:?}");
+
+    drop(client);
+    otd.kill9().await?;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while agent
+        .iter()
+        .any(|pid| ot_platform::process::is_running(*pid))
+    {
+        ensure!(Instant::now() < deadline, "{agent:?} outlived otd");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    Ok(())
+}
+
+/// Every process started by `pid`, by one it started, and so on.
+#[cfg(windows)]
+#[allow(unsafe_code)]
+fn children_of(pid: u32) -> anyhow::Result<Vec<u32>> {
+    use std::os::windows::io::{AsRawHandle as _, FromRawHandle as _, OwnedHandle};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
+        TH32CS_SNAPPROCESS,
+    };
+    let mut entry = PROCESSENTRY32W {
+        dwSize: u32::try_from(size_of::<PROCESSENTRY32W>())?,
+        ..PROCESSENTRY32W::default()
+    };
+    let mut all = Vec::new();
+    // SAFETY: the snapshot is a new handle that is ours, and `entry` names its own size.
+    unsafe {
+        let handle = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        ensure!(!handle.is_null() && handle as isize != -1, "no snapshot");
+        let snapshot = OwnedHandle::from_raw_handle(handle);
+        let mut more = Process32FirstW(snapshot.as_raw_handle(), &raw mut entry);
+        while more != 0 {
+            all.push((entry.th32ParentProcessID, entry.th32ProcessID));
+            more = Process32NextW(snapshot.as_raw_handle(), &raw mut entry);
+        }
+    }
+    let mut found = vec![pid];
+    let mut next = 0;
+    while let Some(&parent) = found.get(next) {
+        for &(of, child) in &all {
+            if of == parent && !found.contains(&child) {
+                found.push(child);
+            }
+        }
+        next += 1;
+    }
+    found.remove(0);
+    Ok(found)
 }

@@ -362,7 +362,7 @@ mod tests {
     const ID: &str = "0198aaaa-1111-7222-8333-444455556666";
 
     fn header(version: i64) -> String {
-        json!({"type":"session","version":version,"id":ID,"timestamp":"2026-12-01T10:00:00.000Z","cwd":"/work/demo"})
+        json!({"type":"session","version":version,"id":ID,"timestamp":"2026-12-01T10:00:00.000Z","cwd":ot_platform::abs!("/work/demo")})
             .to_string()
     }
 
@@ -404,7 +404,10 @@ mod tests {
         let found = source.find()?;
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].native_id, ID);
-        assert_eq!(found[0].folder.as_deref(), Some(Path::new("/work/demo")));
+        assert_eq!(
+            found[0].folder.as_deref(),
+            Some(Path::new(ot_platform::abs!("/work/demo")))
+        );
         let s = source.read(&found[0])?;
         assert_eq!(s.id.as_deref(), Some(ID));
         assert_eq!(s.model.as_deref(), Some("sonnet-x"));
@@ -485,8 +488,8 @@ mod tests {
             Path::new("/home/me/.pi/agent/sessions")
         );
         assert_eq!(
-            session_root(Some("/elsewhere"), home),
-            Path::new("/elsewhere")
+            session_root(Some(ot_platform::abs!("/elsewhere")), home),
+            Path::new(ot_platform::abs!("/elsewhere"))
         );
         assert_eq!(
             session_root(Some(" "), home),

@@ -876,6 +876,9 @@ mod tests {
         std::fs::create_dir_all(&remote).unwrap();
         sh(&remote, &["init", "--bare", "-b", "main"]).await;
         sh(root.path(), &["clone", remote.to_str().unwrap(), "work"]).await;
+        // The rebase commits as the user of the repository.
+        sh(&work, &["config", "user.name", "t"]).await;
+        sh(&work, &["config", "user.email", "t@example.com"]).await;
         sh(&work, &["checkout", "-b", "main"]).await;
         commit(&work, "base.txt", "base\n").await;
         sh(&work, &["push", "origin", "main"]).await;
@@ -962,8 +965,7 @@ mod tests {
         std::fs::write(&hook, "#!/bin/sh\necho nope >&2\nexit 1\n").unwrap();
         #[cfg(unix)]
         {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+            ot_platform::files::set_mode(&hook, 0o755).unwrap();
         }
         let a_before = sh(&remote, &["rev-parse", "a"]).await;
         let git = Git::new("git");

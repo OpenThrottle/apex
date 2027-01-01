@@ -67,7 +67,9 @@ mod native_browser;
 mod needs_you;
 mod new_thread;
 mod open_in_tab;
+mod os_words;
 mod page;
+mod page_drop;
 mod page_scroll;
 mod pair_phone;
 mod pairing;
@@ -142,7 +144,7 @@ mod worktree_picker;
 use std::sync::{Arc, OnceLock};
 
 pub use app_windows::{
-    AppWindow, WindowRequest, WindowState, move_tab_to_new_window, set_front_window,
+    AppWindow, WindowRequest, WindowState, come_forward, move_tab_to_new_window, set_front_window,
     use_window_state, window_active_tab, window_group, window_requests,
 };
 pub use appearance::{AppearancePrefs, use_appearance};
@@ -531,6 +533,7 @@ fn perform(
 /// The root component.
 #[component]
 pub fn App(launch: Launch) -> Element {
+    page_drop::use_page_drops();
     let mut view = use_signal(|| None::<AppView>);
     // A launcher's menu follows the history, when it asked to (`use_history_state`).
     let history = try_use_context::<Signal<history::HistoryState>>();

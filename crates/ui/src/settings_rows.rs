@@ -29,6 +29,7 @@ use ot_app_core::{
 };
 
 use crate::common::{Pill, Segmented};
+use crate::os_words::words;
 use crate::scope_bar::{is_everywhere, mixed};
 use crate::setting_layers::LayersButton;
 
@@ -39,9 +40,9 @@ pub fn SettingsPageColumn(title: String, description: String, children: Element)
     rsx! {
         div { class: "settings-page",
             header { class: "settings-page-head",
-                h1 { class: "settings-page-title", "{title}" }
+                h1 { class: "settings-page-title", {words(&title)} }
                 if !description.is_empty() {
-                    p { class: "settings-page-desc", "{description}" }
+                    p { class: "settings-page-desc", {words(&description)} }
                 }
             }
             {children}
@@ -72,13 +73,13 @@ pub fn SettingsSection(
         section { class: "ws-section", "data-setting": "{key}",
             div { class: "ws-section-head",
                 div { class: "ws-section-title",
-                    h3 { class: "ws-heading", "{title}" }
+                    h3 { class: "ws-heading", {words(&title)} }
                     if let Some(action) = action {
                         div { class: "ws-section-action", {action} }
                     }
                 }
                 if let Some(description) = &description {
-                    p { class: "ws-section-desc", "{description}" }
+                    p { class: "ws-section-desc", {words(description)} }
                 }
             }
             div { class: if padded { "card pad" } else { "ws-card" }, {children} }
@@ -169,12 +170,12 @@ fn RowFrame(
         div { class: "{class}", "data-field": "{field:?}", "data-setting": "{key}",
             div { class: "ws-row-text",
                 div { class: "ws-title-line",
-                    div { id: "{title_id}", class: "ws-row-title", "{info.label}" }
+                    div { id: "{title_id}", class: "ws-row-title", {words(&info.label)} }
                     if let Some(setting) = row_setting_key(field) {
                         LayersButton { setting, label: info.label.clone() }
                     }
                 }
-                div { id: "{desc_id}", class: "ws-row-desc", "{info.description}" }
+                div { id: "{desc_id}", class: "ws-row-desc", {words(&info.description)} }
                 if !info.source_label.is_empty() || info.can_reset {
                 div { class: "ws-row-meta",
                     if !info.source_label.is_empty() {
@@ -193,7 +194,7 @@ fn RowFrame(
                 }
                 }
                 if let Some(error) = &info.error {
-                    div { id: "{error_id}", class: "ws-error", role: "alert", "{error}" }
+                    div { id: "{error_id}", class: "ws-error", role: "alert", {words(error)} }
                 }
             }
             div { class: "ws-row-control", {children} }
@@ -258,9 +259,9 @@ pub fn PlainRow(
     rsx! {
         div { class: if sub { "ws-row sub" } else { "ws-row" }, "data-row": "{id}", "data-setting": "{key}",
             div { class: "ws-row-text",
-                div { id: "{title_id}", class: "ws-row-title", "{label}" }
+                div { id: "{title_id}", class: "ws-row-title", {words(&label)} }
                 if !description.is_empty() {
-                    div { id: "{desc_id}", class: "ws-row-desc", "{description}" }
+                    div { id: "{desc_id}", class: "ws-row-desc", {words(&description)} }
                 }
                 if let (Some(reset_label), Some(onreset)) = (reset_label, onreset) {
                     div { class: "ws-row-meta",
@@ -309,7 +310,7 @@ pub fn PillRow(
         PlainRow { id, label, description,
             div { class: "ws-inline",
                 if let Some(note) = &note {
-                    span { class: "ws-unit", "{note}" }
+                    span { class: "ws-unit", {words(note)} }
                 }
                 Pill { label: pill, tone }
             }
@@ -422,7 +423,7 @@ pub fn RowButton(
     let tip = if enabled {
         String::new()
     } else {
-        reason.unwrap_or_default()
+        words(&reason.unwrap_or_default())
     };
     rsx! {
         button {
@@ -432,7 +433,7 @@ pub fn RowButton(
             disabled: !enabled,
             "data-tip": "{tip}",
             onclick: move |_| onclick.call(()),
-            "{label}"
+            {words(&label)}
         }
     }
 }
@@ -459,9 +460,9 @@ pub fn MoreRow(
             aria_describedby: if description.is_empty() { None } else { Some(desc_id.clone()) },
             onclick: move |_| onclick.call(()),
             span { class: "ws-row-text",
-                span { id: "{title_id}", class: "ws-row-title", "{label}" }
+                span { id: "{title_id}", class: "ws-row-title", {words(&label)} }
                 if !description.is_empty() {
-                    span { id: "{desc_id}", class: "ws-row-desc", "{description}" }
+                    span { id: "{desc_id}", class: "ws-row-desc", {words(&description)} }
                 }
             }
             span { class: "ws-row-control ws-inline",

@@ -314,17 +314,22 @@ impl Store {
 
     /// Record the folder the run works in. When the path is inside a registered checkout the run
     /// is linked to it (the longest match wins); otherwise any earlier link is cleared. The path
-    /// is kept as given.
+    /// is kept as given, but for its spelling on Windows, where reads compare it to a checkout's.
     pub async fn set_run_checkout(&self, id: RunId, checkout: &str) -> Result<PlanRun, StoreError> {
         let id_text = id.to_string();
         let now = UnixMillis::now().0;
         let mut tx = self.begin().await?;
-        let linked = match normalize_path(checkout) {
-            Ok(path) => resolve_checkout_in(&mut tx, &path)
+        let path = normalize_path(checkout).ok();
+        let linked = match &path {
+            Some(path) => resolve_checkout_in(&mut tx, path)
                 .await?
                 .map(|found| found.id.to_string()),
-            Err(_) => None,
+            None => None,
         };
+        let checkout = path
+            .as_deref()
+            .filter(|_| cfg!(windows))
+            .unwrap_or(checkout);
         sqlx::query!(
             "UPDATE plan_runs SET checkout = ?2, checkout_id = ?3, updated_at = ?4 WHERE id = ?1",
             id_text,

@@ -44,7 +44,10 @@ pub struct GitProbe {
 
 impl FolderProbe for GitProbe {
     async fn probe(&self, folder: &Path) -> anyhow::Result<Probe> {
-        let Ok(dir) = tokio::fs::canonicalize(folder).await else {
+        let Ok(dir) = tokio::fs::canonicalize(folder)
+            .await
+            .map(ot_platform::files::plain)
+        else {
             return Ok(Probe::Gone);
         };
         if !dir.is_dir() {
@@ -54,10 +57,13 @@ impl FolderProbe for GitProbe {
         let Some(top) = toplevel(&self.git, &dir, &cancel).await? else {
             return Ok(Probe::NotGit);
         };
-        let root = tokio::fs::canonicalize(&top).await.unwrap_or(top);
+        let root = tokio::fs::canonicalize(&top)
+            .await
+            .map(ot_platform::files::plain)
+            .unwrap_or(top);
         let main = main_checkout(&self.git, &root, &cancel)
             .await?
-            .map(|m| m.canonicalize().unwrap_or(m));
+            .map(|m| ot_platform::files::canonicalize(&m).unwrap_or(m));
         Ok(Probe::Git { root, main })
     }
 }

@@ -68,7 +68,10 @@ struct Capture {
 
 /// The CLI's version, as `<program> --version` prints it.
 pub async fn cli_version(program: &std::ffi::OsStr) -> Result<String, RecordError> {
-    let out = Command::new(program).arg("--version").output().await?;
+    let out = Command::from(ot_platform::program::command(program, None))
+        .arg("--version")
+        .output()
+        .await?;
     let text = String::from_utf8_lossy(&out.stdout);
     // Hermes says more on the lines after it.
     Ok(text.lines().next().unwrap_or_default().trim().to_owned())
@@ -555,7 +558,7 @@ async fn capture(
     prompting: Option<Prompting>,
     run_limit: Duration,
 ) -> Result<Capture, RecordError> {
-    let mut command = Command::new(&spec.program);
+    let mut command = Command::from(ot_platform::program::command(&spec.program, None));
     command
         .args(&spec.args)
         .stdin(if prompting.is_some() {
@@ -668,7 +671,7 @@ async fn capture_steered(
     run_limit: Duration,
 ) -> Result<Capture, RecordError> {
     let fail = |what: &str| RecordError::Scenario("steer".to_owned(), what.to_owned());
-    let mut command = Command::new(&spec.program);
+    let mut command = Command::from(ot_platform::program::command(&spec.program, None));
     command
         .args(&spec.args)
         .stdin(Stdio::piped())
@@ -913,6 +916,7 @@ mod tests {
 
     /// The whole path against a stand-in CLI (a shell script), no network: sanitized, replayable,
     /// and the interrupt scenario's SIGTERM lands.
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_scripted_cli_is_recorded_and_sanitized() -> anyhow::Result<()> {
         let dir = tempfile::tempdir()?;
@@ -929,10 +933,7 @@ echo "{\"type\":\"result\",\"is_error\":false,\"result\":\"$last\"}"
 echo "warn: sk-ant-api03-abcdefghijkl" >&2
 "#,
         )?;
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))?;
-        }
+        ot_platform::files::set_mode(&script, 0o755)?;
         let driver = ClaudeDriver {
             program: script.into_os_string(),
         };
@@ -979,6 +980,7 @@ echo "{\"type\":\"result\",\"is_error\":false,\"result\":\"DONE\"}"
 cat > /dev/null
 "#;
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_prompting_turn_records_its_stdin_answers_in_order_and_sanitized()
     -> anyhow::Result<()> {
@@ -1101,10 +1103,7 @@ cat > /dev/null
             &script,
             "#!/bin/sh\ncase \"$1\" in --version) echo 1; exit 0;; esac\nexit 3\n",
         )?;
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))?;
-        }
+        ot_platform::files::set_mode(&script, 0o755)?;
         let driver = ClaudeDriver {
             program: script.into_os_string(),
         };
@@ -1119,9 +1118,8 @@ cat > /dev/null
     }
 
     fn executable(path: &Path, text: &str) -> anyhow::Result<()> {
-        use std::os::unix::fs::PermissionsExt;
         std::fs::write(path, text)?;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))?;
+        ot_platform::files::set_mode(path, 0o755)?;
         Ok(())
     }
 
@@ -1148,6 +1146,7 @@ echo "{\"type\":\"item.completed\",\"item\":{\"type\":\"agent_message\",\"text\"
 echo "{\"type\":\"turn.completed\",\"usage\":{},\"account_id\":\"acct_Abcdefghijklmnop12\"}"
 "#;
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_scripted_codex_is_recorded_resumed_by_its_own_thread_and_sanitized()
     -> anyhow::Result<()> {
@@ -1213,12 +1212,14 @@ echo "{\"type\":\"turn.completed\",\"usage\":{},\"account_id\":\"acct_Abcdefghij
         Ok(())
     }
 
+    #[cfg(unix)]
     const FAKE_AGY: &str = r#"#!/bin/sh
 case "$1" in --version) echo "1.5.20"; exit 0;; esac
 echo "{\"event\":\"init\",\"conversation_id\":\"5b0c1d2e-3f40-4152-8364-758697a8b9c0\",\"init\":{\"cwd\":\"$PWD\",\"home\":\"$HOME/.gemini/antigravity\",\"user\":\"jane.doe@gmail.com\"}}"
 echo "{\"event\":\"result\",\"result\":{\"status\":\"DONE\",\"response\":\"pong\"}}"
 "#;
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_scripted_agy_is_recorded_with_its_gemini_home_and_account_scrubbed()
     -> anyhow::Result<()> {

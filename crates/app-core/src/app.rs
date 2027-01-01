@@ -2655,7 +2655,7 @@ impl Default for AppConfig {
             commander_debounce: commander::DEBOUNCE,
             commander_prefs: CommanderPrefs::default(),
             issues_prefs: IssuesPrefs::default(),
-            home: std::env::var("HOME").ok().filter(|h| !h.is_empty()),
+            home: ot_platform::home_dir().and_then(|home| home.into_os_string().into_string().ok()),
             notify_prefs: NotifyPrefs::default(),
             link_prefs: LinkPrefs::default(),
             environment_prefs: crate::environment_prefs::EnvironmentPrefs::default(),

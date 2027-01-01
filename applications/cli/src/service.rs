@@ -1,13 +1,10 @@
 //! `ot service install|uninstall|status`: run `otd` under this system's service manager, for a
 //! machine without the app (a server, a script install; OT plan 01a2a1c2).
 //!
-//! macOS gets a launchd agent in `~/Library/LaunchAgents`, Linux a systemd user unit, Windows a
-//! Task Scheduler task at logon. The macOS app registers its own agent with `SMAppService` under
-//! the same label, so `install` refuses while that one is there: there are never two.
-//!
-//! The Windows calls are behind `cfg(windows)`. They do not build yet: the rest of this CLI is
-//! Unix only until the Windows port (OT plan 01a291c5-b098) makes it build there. The task's XML
-//! is generated and tested on every platform.
+//! macOS gets a launchd agent in `~/Library/LaunchAgents`, Linux a systemd user unit, Windows an entry
+//! in the user's `Run` key (`service/login_entry.rs`). The macOS app registers its own agent with
+//! `SMAppService` under the same label, so `install` refuses while that one is there: there are never
+//! two. The Windows app writes the same entry as this does.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -17,6 +14,9 @@ use anyhow::{Context as _, bail};
 use clap::{Args as ClapArgs, Subcommand};
 
 use crate::daemon::{Where, find_otd, probe, stop_quietly};
+
+#[cfg(windows)]
+pub(crate) mod login_entry;
 
 /// The launchd label, the app's own (`AGENT_LABEL` in `xtask/src/package.rs`).
 pub(crate) const LAUNCH_AGENT_LABEL: &str = "ai.openthrottle.otd";
@@ -32,11 +32,15 @@ const LINGER_HINT: &str = "systemd stops it when you log out; to keep it running
 
 #[derive(Debug, Subcommand)]
 pub(crate) enum Action {
-    /// Register `otd` with launchd (macOS) or systemd (Linux) so it starts at login and restarts
-    /// after a crash, and start it now. Running it again replaces the service.
+    /// Register `otd` with launchd (macOS), systemd (Linux) or the user's startup apps (Windows) so
+    /// it starts at login and restarts after a crash, and start it now. Running it again replaces the service.
     Install(InstallArgs),
     /// Stop the service and remove it. Data is kept.
-    Uninstall,
+    Uninstall {
+        /// Where the service's daemon is, when it was installed with `--socket` or `--db`.
+        #[command(flatten)]
+        at: Where,
+    },
     /// Say which service manager runs `otd`. Exits 3 when none does.
     Status {
         #[command(flatten)]
@@ -67,9 +71,15 @@ pub(crate) fn run(action: Action) -> anyhow::Result<()> {
     runtime.block_on(async {
         match action {
             Action::Install(args) => install(&home, &args).await,
-            Action::Uninstall => {
-                match remove(&home)? {
-                    Some(what) => println!("removed {what}"),
+            Action::Uninstall { at } => {
+                let socket = at.socket()?;
+                match remove(&home, &socket)? {
+                    Some(what) => {
+                        // The other systems' service managers stop `otd` themselves.
+                        #[cfg(windows)]
+                        login_entry::stop(&socket).await?;
+                        println!("removed {what}");
+                    }
                     None => println!("no service is installed"),
                 }
                 Ok(())
@@ -87,7 +97,7 @@ fn label() -> String {
         .unwrap_or_else(|| LAUNCH_AGENT_LABEL.to_owned())
 }
 
-/// The file that defines the service on this system; `None` on Windows, which keeps it itself.
+/// The file that defines the service on this system; `None` on Windows, where it is in the registry.
 fn definition_path(home: &Path) -> Option<PathBuf> {
     if cfg!(target_os = "macos") {
         Some(
@@ -210,58 +220,6 @@ WantedBy=default.target
     )
 }
 
-/// The Task Scheduler task: at this user's logon, restarted after a failure, never time-limited.
-#[cfg(any(windows, test))]
-pub(crate) fn task_xml(otd: &str, args: &[String], user: &str) -> String {
-    // Windows command-line quoting: backslashes before a quote are doubled.
-    let quote = |arg: &String| {
-        if !arg.is_empty() && !arg.contains([' ', '\t', '"']) {
-            return arg.clone();
-        }
-        let mut quoted = String::from('"');
-        let mut slashes = 0;
-        for c in arg.chars() {
-            if c == '"' {
-                quoted.extend(std::iter::repeat_n('\\', slashes + 1));
-            }
-            slashes = if c == '\\' { slashes + 1 } else { 0 };
-            quoted.push(c);
-        }
-        quoted.extend(std::iter::repeat_n('\\', slashes));
-        quoted.push('"');
-        quoted
-    };
-    let arguments = xml(&args.iter().map(quote).collect::<Vec<_>>().join(" "));
-    let (command, user) = (xml(otd), xml(user));
-    format!(
-        r#"<?xml version="1.0" encoding="UTF-16"?>
-<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
-  <RegistrationInfo><Description>OpenThrottle daemon (otd)</Description></RegistrationInfo>
-  <Triggers>
-    <LogonTrigger><Enabled>true</Enabled><UserId>{user}</UserId></LogonTrigger>
-  </Triggers>
-  <Principals>
-    <Principal id="Author">
-      <UserId>{user}</UserId>
-      <LogonType>InteractiveToken</LogonType>
-      <RunLevel>LeastPrivilege</RunLevel>
-    </Principal>
-  </Principals>
-  <Settings>
-    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
-    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
-    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
-    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
-    <RestartOnFailure><Interval>PT1M</Interval><Count>10</Count></RestartOnFailure>
-  </Settings>
-  <Actions Context="Author">
-    <Exec><Command>{command}</Command><Arguments>{arguments}</Arguments></Exec>
-  </Actions>
-</Task>
-"#
-    )
-}
-
 fn output(program: &str, args: &[&str]) -> std::io::Result<Output> {
     Command::new(program)
         .args(args)
@@ -365,7 +323,7 @@ async fn install(home: &Path, args: &InstallArgs) -> anyhow::Result<()> {
     } else if cfg!(target_os = "linux") {
         install_systemd(home, &otd, &arguments, &socket).await?;
     } else {
-        install_task(home, &otd, &arguments, &socket).await?;
+        install_entry(&otd, &arguments, &socket).await?;
     }
 
     let started = Instant::now();
@@ -463,46 +421,10 @@ fn may_lower_score() -> bool {
 }
 
 #[cfg(windows)]
-const TASK: &str = "OpenThrottle otd";
-
-#[cfg(windows)]
-async fn install_task(
-    home: &Path,
-    otd: &Path,
-    args: &[String],
-    socket: &Path,
-) -> anyhow::Result<()> {
-    stop_quietly(socket).await?;
-    let user = match (std::env::var("USERDOMAIN"), std::env::var("USERNAME")) {
-        (Ok(domain), Ok(name)) => format!("{domain}\\{name}"),
-        _ => bail!("USERDOMAIN and USERNAME are not set"),
-    };
-    let text = task_xml(&otd.display().to_string(), args, &user);
-    // schtasks reads UTF-16 with a byte-order mark.
-    let bytes: Vec<u8> = std::iter::once(0xFEFF)
-        .chain(text.encode_utf16())
-        .flat_map(u16::to_le_bytes)
-        .collect();
-    let file = ot_client::domain::data_dir(home).join("otd-task.xml");
-    write(&file, &bytes)?;
-    let created = check(
-        "schtasks",
-        &[
-            "/Create",
-            "/TN",
-            TASK,
-            "/XML",
-            &file.display().to_string(),
-            "/F",
-        ],
-    );
-    let _ = std::fs::remove_file(&file);
-    created?;
-    check("schtasks", &["/Run", "/TN", TASK])
-}
+use login_entry::install as install_entry;
 
 #[cfg(not(windows))]
-async fn install_task(_: &Path, _: &Path, _: &[String], _: &Path) -> anyhow::Result<()> {
+async fn install_entry(_: &Path, _: &[String], _: &Path) -> anyhow::Result<()> {
     bail!("`ot service` supports macOS, Linux and Windows")
 }
 
@@ -518,26 +440,26 @@ pub(crate) fn installed(home: &Path) -> bool {
     #[cfg(windows)]
     {
         let _ = home;
-        output("schtasks", &["/Query", "/TN", TASK]).is_ok_and(|out| out.status.success())
+        login_entry::installed()
     }
     #[cfg(not(windows))]
     definition_path(home).is_some_and(|path| path.is_file())
 }
 
 /// Stop and remove the service `ot service install` made; its name, or `None` when there is none.
-/// The app's login item is never touched.
-pub(crate) fn remove(home: &Path) -> anyhow::Result<Option<String>> {
+/// The macOS app's login item is never touched. On Windows `otd`, which serves `socket`, still runs
+/// after this, and nothing starts it again.
+pub(crate) fn remove(home: &Path, socket: &Path) -> anyhow::Result<Option<String>> {
     if !installed(home) {
         return Ok(None);
     }
     #[cfg(windows)]
     {
-        let _ = check("schtasks", &["/End", "/TN", TASK]);
-        check("schtasks", &["/Delete", "/TN", TASK, "/F"])?;
-        Ok(Some(format!("the scheduled task {TASK}")))
+        login_entry::remove(socket).map(Some)
     }
     #[cfg(not(windows))]
     {
+        let _ = socket;
         let path = definition_path(home).context("no service file")?;
         let delete =
             || std::fs::remove_file(&path).with_context(|| format!("removing {}", path.display()));
@@ -595,7 +517,7 @@ fn systemd_pid() -> Option<u32> {
 /// What runs `otd`, for `ot service status` and `ot doctor`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Detected {
-    /// `app`, `launchd`, `systemd` or `task-scheduler`; `None` when no service manager runs it.
+    /// `app`, `launchd`, `systemd` or `startup-apps`; `None` when no service manager runs it.
     pub(crate) manager: Option<&'static str>,
     pub(crate) summary: String,
 }
@@ -611,12 +533,12 @@ fn judge(
         "app" => "the app's login item (launchd, SMAppService)",
         "launchd" => "launchd (ot service)",
         "systemd" => "systemd (user unit otd.service)",
-        _ => "Task Scheduler",
+        _ => "the user's startup apps (otdw)",
     };
     match (manager, daemon) {
-        // Task Scheduler gives no pid, so its task is taken at its word.
+        // A startup entry has no pid, so it is taken at its word.
         (Some((id, pid)), Some(daemon))
-            if pid == Some(daemon) || (pid.is_none() && id == "task-scheduler") =>
+            if pid == Some(daemon) || (pid.is_none() && id == "startup-apps") =>
         {
             Detected {
                 manager: Some(id),
@@ -650,8 +572,16 @@ pub(crate) fn detect(home: &Path, daemon: Option<u32>) -> Detected {
         let pid = systemd_pid();
         (installed || pid.is_some()).then_some(("systemd", pid))
     } else {
-        installed.then_some(("task-scheduler", None))
+        installed.then_some(("startup-apps", None))
     };
+    #[cfg(windows)]
+    if installed && login_entry::is_turned_off() {
+        let mut found = judge(manager, daemon, installed);
+        found
+            .summary
+            .push_str("; turned off in Settings > Apps > Startup, so it does not start at sign-in");
+        return found;
+    }
     judge(manager, daemon, installed)
 }
 
@@ -739,21 +669,6 @@ WantedBy=default.target
     }
 
     #[test]
-    fn the_task_starts_at_logon_and_restarts_on_failure() {
-        let args = vec![
-            "--resolve-path".to_owned(),
-            "--db".to_owned(),
-            r"C:\a b\".to_owned(),
-        ];
-        let text = task_xml(r"C:\Tools & things\otd.exe", &args, r"PC\me");
-        assert!(text.contains(r"<LogonTrigger><Enabled>true</Enabled><UserId>PC\me</UserId>"));
-        assert!(text.contains("<RestartOnFailure><Interval>PT1M</Interval>"));
-        assert!(text.contains("<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>"));
-        assert!(text.contains(r"<Command>C:\Tools &amp; things\otd.exe</Command>"));
-        assert!(text.contains(r#"<Arguments>--resolve-path --db "C:\a b\\"</Arguments>"#));
-    }
-
-    #[test]
     fn the_apps_job_is_told_from_one_loaded_from_a_plist() {
         let app = "gui/501/ai.openthrottle.otd = {\n\tpath = (submitted by smd.370)\n\tmanaged_by = com.apple.xpc.ServiceManagement\n\tstate = running\n\tpid = 46046\n\tjetsam = {\n\t\tpid = 1\n\t}\n}\n";
         assert_eq!(
@@ -786,8 +701,8 @@ WantedBy=default.target
         );
         assert_eq!(judge(None, Some(9), false).manager, None);
         assert_eq!(
-            judge(Some(("task-scheduler", None)), Some(9), true).manager,
-            Some("task-scheduler")
+            judge(Some(("startup-apps", None)), Some(9), true).manager,
+            Some("startup-apps")
         );
         assert!(
             judge(Some(("systemd", None)), None, true)

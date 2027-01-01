@@ -7,8 +7,6 @@
 
 use std::ffi::{OsStr, OsString};
 use std::io::{self, Write as _};
-use std::os::unix::ffi::OsStrExt as _;
-use std::os::unix::process::{CommandExt as _, ExitStatusExt as _};
 use std::process::ExitStatus;
 use std::time::Duration;
 
@@ -20,10 +18,10 @@ use ot_client::{
 };
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::process::ChildStdout;
-use tokio::signal::unix::{SignalKind, signal};
-use tokio::sync::{mpsc, watch};
+use tokio::sync::watch;
 
 use crate::daemon::Where;
+use crate::os::{become_program, pass_on, signals};
 
 /// Set by `otd` on an automation's command: the run it belongs to.
 pub(crate) const RUN_ENV: &str = "OT_COMMAND_RUN_ID";
@@ -104,7 +102,7 @@ fn program(command: &[OsString]) -> std::process::Command {
         .map_or((OsStr::new(""), &[][..]), |(first, rest)| {
             (first.as_os_str(), rest)
         });
-    let mut built = std::process::Command::new(program);
+    let mut built = ot_platform::program::command(program, None);
     built.args(args);
     built
 }
@@ -125,9 +123,10 @@ fn cannot_run(command: &[OsString], err: &io::Error) -> String {
 
 /// Outside a run: replace this process with the command, so everything of it is its own.
 fn become_command(command: &[OsString]) -> i32 {
-    let err = program(command).exec();
-    let _ = writeln!(io::stderr(), "ot step: {}", cannot_run(command, &err));
-    not_started(&err)
+    become_program(program(command)).unwrap_or_else(|err| {
+        let _ = writeln!(io::stderr(), "ot step: {}", cannot_run(command, &err));
+        not_started(&err)
+    })
 }
 
 /// `command` as one line a shell would read back as the same words.
@@ -140,7 +139,7 @@ fn shell_word(word: &OsStr) -> String {
     let Some(text) = word.to_str() else {
         // Not text: every byte that is not plain ASCII, by its number.
         let bytes: String = word
-            .as_bytes()
+            .as_encoded_bytes()
             .iter()
             .map(|byte| match byte {
                 b'\'' | b'\\' => format!("\\{}", char::from(*byte)),
@@ -291,40 +290,8 @@ struct Ran {
 fn exit_code(status: ExitStatus) -> i32 {
     status
         .code()
-        .or_else(|| status.signal().map(|signal| 128 + signal))
+        .or_else(|| ot_platform::process::exit_signal(status).map(|signal| 128 + signal))
         .unwrap_or(OWN_FAILURE)
-}
-
-/// The signals this process gets from now on. A cancel's reaches the command by itself, since they
-/// share a process group; one sent to this process alone has to be passed on.
-fn signals() -> io::Result<mpsc::UnboundedReceiver<i32>> {
-    let (send, receive) = mpsc::unbounded_channel();
-    for kind in [
-        SignalKind::terminate(),
-        SignalKind::interrupt(),
-        SignalKind::hangup(),
-        SignalKind::quit(),
-    ] {
-        let (mut stream, send) = (signal(kind)?, send.clone());
-        tokio::spawn(async move {
-            while stream.recv().await.is_some() {
-                if send.send(kind.as_raw_value()).is_err() {
-                    break;
-                }
-            }
-        });
-    }
-    Ok(receive)
-}
-
-fn pass_on(signal: i32, pid: Option<u32>) {
-    use nix::sys::signal::{Signal, kill};
-    use nix::unistd::Pid;
-    if let Some(pid) = pid.and_then(|pid| i32::try_from(pid).ok())
-        && let Ok(signal) = Signal::try_from(signal)
-    {
-        let _ = kill(Pid::from_raw(pid), signal);
-    }
 }
 
 /// Run the command to its end, copying its stdout to ours.
@@ -421,8 +388,6 @@ async fn copy(
 
 #[cfg(test)]
 mod tests {
-    use std::os::unix::ffi::OsStringExt as _;
-
     use super::*;
 
     fn line(words: &[&str]) -> String {
@@ -437,6 +402,12 @@ mod tests {
             r"echo 'it'\''s $HOME' ''"
         );
         assert_ne!(line(&["echo", "a b"]), line(&["echo", "a", "b"]));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn words_that_are_not_text_are_told_apart_too() {
+        use std::os::unix::ffi::OsStringExt as _;
         let raw = |bytes: &[u8]| shell_word(&OsString::from_vec(bytes.to_vec()));
         assert_eq!(raw(b"a'\xff"), r"$'a\'\xff'");
         assert_ne!(raw(b"\xff"), raw(b"\xfe"));

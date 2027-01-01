@@ -51,7 +51,9 @@ pub(crate) struct Args {
 
 pub(crate) fn run(args: &Args) -> anyhow::Result<()> {
     let socket = args.at.socket()?;
-    let home = std::env::var("HOME").unwrap_or_default();
+    let home = ot_platform::home_dir()
+        .map(|home| home.display().to_string())
+        .unwrap_or_default();
     let summary = args
         .summary
         .as_deref()

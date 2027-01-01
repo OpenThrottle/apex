@@ -144,6 +144,7 @@ pub mod automation_detail;
 pub mod automation_editor;
 pub mod automation_worktrees;
 pub mod automations;
+pub mod host_os;
 pub mod issue_settings;
 pub mod issues;
 pub mod issues_prefs;

@@ -220,7 +220,10 @@ fn same_folder(a: &Path, b: &Path) -> bool {
     if a == b {
         return true;
     }
-    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+    match (
+        ot_platform::files::canonicalize(a),
+        ot_platform::files::canonicalize(b),
+    ) {
         (Ok(a), Ok(b)) => a == b,
         _ => false,
     }
@@ -621,6 +624,7 @@ impl CloneRunner {
     async fn register(&self, payload: &Payload, destination: &Path) -> Result<AddedFolder, String> {
         let dir = tokio::fs::canonicalize(destination)
             .await
+            .map(ot_platform::files::plain)
             .map_err(|err| format!("{} cannot be read: {err}", destination.display()))?;
         let message = |err: jsonrpsee::types::ErrorObjectOwned| err.message().to_owned();
         let Some(checkout_id) = payload.repoint else {
@@ -720,7 +724,7 @@ fn with_sign_in_hint(message: String, stderr: &str) -> String {
 
 /// Remove what a failed or cancelled clone left. Errors are logged: there is nothing more to do.
 async fn remove_partial(destination: &Path) {
-    match tokio::fs::remove_dir_all(destination).await {
+    match crate::create::remove_tree(destination).await {
         Ok(()) => {}
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
         Err(err) => {

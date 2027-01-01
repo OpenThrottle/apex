@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::common::{Daemon, Timing, is_code};
+use crate::common::{Daemon, Timing, file_url, is_code};
 use ot_client::domain::{ForgeKind, NewProjectRemote, PublishStep, SettingKey, SettingsScope};
 use ot_client::{Client, ClientError, Conflict, OtApiClient, codes};
 use serde_json::json;
@@ -46,13 +46,9 @@ struct Fixture {
     client: Client,
 }
 
-fn file_url(base: &Path) -> String {
-    format!("file://{}", base.display())
-}
-
 async fn fixture(identity: bool) -> anyhow::Result<Fixture> {
     let dir = tempfile::tempdir()?;
-    let root = std::fs::canonicalize(dir.path())?;
+    let root = ot_platform::files::canonicalize(dir.path())?;
     let config = root.join("gitconfig");
     let user = if identity {
         "[user]\n\tname = Test\n\temail = test@example.com\n"
@@ -95,7 +91,7 @@ async fn fixture(identity: bool) -> anyhow::Result<Fixture> {
 }
 
 fn path_str(path: &Path) -> String {
-    path.to_string_lossy().into_owned()
+    ot_client::domain::stored_path(path)
 }
 
 fn github() -> NewProjectRemote {
@@ -116,7 +112,10 @@ async fn a_new_project_lands_under_the_repositories_root_with_a_readme_and_one_c
         .repository_create("notes".to_owned(), None, None)
         .await?;
     let dir = f.repos.join("notes");
-    assert_eq!(created.path, path_str(&std::fs::canonicalize(&dir)?));
+    assert_eq!(
+        created.path,
+        path_str(&ot_platform::files::canonicalize(&dir)?)
+    );
     assert_eq!(created.checkout.path, created.path);
     assert_eq!(created.published, None);
     assert_eq!(created.repository.name, "notes");
@@ -146,7 +145,10 @@ async fn an_explicit_destination_and_an_empty_existing_folder_are_used() -> anyh
         .client
         .repository_create("proj".to_owned(), Some(path_str(&elsewhere)), None)
         .await?;
-    assert_eq!(created.path, path_str(&std::fs::canonicalize(&elsewhere)?));
+    assert_eq!(
+        created.path,
+        path_str(&ot_platform::files::canonicalize(&elsewhere)?)
+    );
     assert!(elsewhere.join("README.md").is_file());
     assert!(!f.repos.join("proj").exists());
 
@@ -156,7 +158,10 @@ async fn an_explicit_destination_and_an_empty_existing_folder_are_used() -> anyh
         .client
         .repository_create("again".to_owned(), Some(path_str(&empty)), None)
         .await?;
-    assert_eq!(created.path, path_str(&std::fs::canonicalize(&empty)?));
+    assert_eq!(
+        created.path,
+        path_str(&ot_platform::files::canonicalize(&empty)?)
+    );
     assert_eq!(
         std::fs::read_to_string(empty.join("README.md"))?,
         "# again\n"
@@ -261,7 +266,7 @@ async fn a_failed_publish_keeps_the_local_project_and_says_where_it_is() -> anyh
     let Err(ClientError::Call(err)) = &result else {
         panic!("expected an error, got {result:?}");
     };
-    let dir = std::fs::canonicalize(f.repos.join("lonely"))?;
+    let dir = ot_platform::files::canonicalize(f.repos.join("lonely"))?;
     assert!(err.message().contains(&path_str(&dir)), "{}", err.message());
     let Some(Conflict::PublishIncomplete {
         repository_id,

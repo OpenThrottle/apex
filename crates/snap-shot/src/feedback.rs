@@ -20,6 +20,10 @@ pub(crate) trait Feedback<I>: Send + 'static {
 }
 
 impl Place {
+    #[cfg_attr(
+        not(target_os = "macos"),
+        expect(dead_code, reason = "only the macOS feedback asks for it")
+    )]
     pub(crate) const fn of(window: &Window) -> Self {
         Self {
             x: window.x,

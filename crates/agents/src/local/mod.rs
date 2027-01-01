@@ -357,7 +357,7 @@ mod tests {
     fn request(permission: PermissionMode) -> RunRequest {
         RunRequest {
             permission,
-            cwd: Some(PathBuf::from("/work")),
+            cwd: Some(PathBuf::from(ot_platform::abs!("/work"))),
             model: Some("qwen3:8b".to_owned()),
             ..RunRequest::new("hi", Uuid::nil())
         }
@@ -416,7 +416,7 @@ mod tests {
                     ),
                     "{permission:?}"
                 );
-                assert_eq!(spec.cwd, Some(PathBuf::from("/work")));
+                assert_eq!(spec.cwd, Some(PathBuf::from(ot_platform::abs!("/work"))));
                 assert_eq!(spec.program, "opencode");
             }
         }
@@ -487,7 +487,7 @@ mod tests {
         assert!(
             spec.env
                 .iter()
-                .any(|(name, value)| name == "PWD" && value == "/work")
+                .any(|(name, value)| name == "PWD" && value == ot_platform::abs!("/work"))
         );
         // The child's allowlisted environment admits the run's own variable as given.
         let child = child_env::build(&[], driver(None).host_env(), &spec.env);

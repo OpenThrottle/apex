@@ -209,6 +209,37 @@ canonical_path() {
   fi
 }
 
+# True in Git for Windows' bash, where a symbolic link needs a right most accounts lack and `ln -s`
+# makes a copy instead.
+on_windows() {
+  case "$(uname -s)" in
+    MINGW* | MSYS*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+# Link $2 (absolute) to the skill directory $1 (absolute). On Windows the link is a junction, which
+# needs no right; bash reads and removes one as it does a symlink.
+make_link() {
+  if on_windows; then
+    MSYS_NO_PATHCONV=1 cmd /c mklink /J "$(cygpath -w "$2")" "$(cygpath -w "$1")" >/dev/null
+  else
+    ln -s "$(relative_path "$2" "$1")" "$2"
+  fi
+}
+
+# Git takes a junction for a real directory, which the rules in the managed block leave committable.
+# So on Windows the links in $UNIVERSAL_DIR are also named in a .gitignore of its own, which the
+# block itself keeps out of git.
+ignore_junctions() {
+  on_windows || return 0
+  [ -d "$REPO_ROOT/$UNIVERSAL_DIR" ] || return 0
+  local entry
+  for entry in "$REPO_ROOT/$UNIVERSAL_DIR"/*; do
+    if [ -L "$entry" ]; then echo "/$(basename "$entry")"; fi
+  done > "$REPO_ROOT/$UNIVERSAL_DIR/.gitignore"
+}
+
 # Relative path from one path to another, for symlink creation.
 # Works for files and directories (the basename may be a directory).
 relative_path() {

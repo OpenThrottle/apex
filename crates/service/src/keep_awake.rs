@@ -5,8 +5,8 @@
 //! at most a minute apart) and at once when the setting changes. It takes the hold, and takes it
 //! again after it ended on its own or could not start.
 //!
-//! On macOS the hold is a `caffeinate` watching this process, so it goes when `otd` does, however
-//! that ends. An update replaces the process, and the new `otd` takes its own hold.
+//! On macOS the hold is a `caffeinate` watching this process, on Windows a power request of it, so it
+//! goes when `otd` does, however that ends. An update replaces the process, and the new `otd` takes its own hold.
 //!
 //! The holds for automation runs (`power.rs`) and loops are apart from this one and do not depend
 //! on the setting.
@@ -51,7 +51,7 @@ impl Inner {
             return;
         }
         if self.hold.take().is_some() {
-            tracing::info!("what kept the Mac awake ended on its own; starting it again");
+            tracing::info!("what kept this computer awake ended on its own; starting it again");
         }
         match power.keep_display_awake() {
             Ok(hold) => {
@@ -62,7 +62,7 @@ impl Inner {
                 let message = err.to_string();
                 // Tried again every tick: say it once.
                 if self.error.as_ref() != Some(&message) {
-                    tracing::warn!(error = %message, "could not keep the Mac awake");
+                    tracing::warn!(error = %message, "could not keep this computer awake");
                 }
                 self.error = Some(message);
             }
@@ -122,7 +122,7 @@ impl Service {
         if let Some(enabled) = update.enabled {
             if enabled && !power.supported() {
                 return Err(ApiError::Invalid(
-                    "keeping this computer awake is only supported on macOS".to_owned(),
+                    "keeping this computer awake is only supported on macOS and Windows".to_owned(),
                 ));
             }
             let saved = Saved { enabled };

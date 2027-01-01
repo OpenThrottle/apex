@@ -193,7 +193,7 @@ async fn packed(path: &Path) -> io::Result<tempfile::NamedTempFile> {
         return Err(io::Error::other("it has no name"));
     };
     let archive = tempfile::NamedTempFile::new()?;
-    let output = tokio::process::Command::new("tar")
+    let output = tokio::process::Command::new(ot_platform::program::tar())
         .args([OsStr::new("czf"), archive.path().as_os_str()])
         .args([OsStr::new("-C"), folder.as_os_str(), name])
         // Without it macOS adds a `._` file for each one with attributes.

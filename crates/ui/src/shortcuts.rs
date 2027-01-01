@@ -577,7 +577,7 @@ fn select_window_tab_at(position: u32) {
 
 /// A Cmd chord as the page's tooltips show it: `⌘T` on macOS, `Ctrl+T` elsewhere.
 pub(crate) fn tab_key_hint(key: &str) -> String {
-    if cfg!(any(target_os = "macos", target_os = "ios")) {
+    if ot_app_core::host_os::os().is_apple() {
         format!("\u{2318}{key}")
     } else {
         format!("Ctrl+{key}")
@@ -587,7 +587,7 @@ pub(crate) fn tab_key_hint(key: &str) -> String {
 /// The keys that open something in a new window with `key`: ⇧⌘ on macOS, Ctrl+Shift+ elsewhere
 /// (plan 01a2785b).
 pub(crate) fn window_key_hint(key: &str) -> String {
-    if cfg!(any(target_os = "macos", target_os = "ios")) {
+    if ot_app_core::host_os::os().is_apple() {
         format!("\u{21e7}\u{2318}{key}")
     } else {
         format!("Ctrl+Shift+{key}")

@@ -4,10 +4,10 @@ use crate::common;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::common::{Daemon, Timing, report};
+use crate::common::{Daemon, Timing, file_url, report};
 use anyhow::ensure;
 use ot_client::OtApiClient;
-use ot_client::domain::{SettingKey, SettingsScope};
+use ot_client::domain::{SettingKey, SettingsScope, stored_path};
 use serde_json::json;
 
 const FAST: Timing = Timing {
@@ -30,7 +30,7 @@ fn git(dir: &Path, args: &[&str]) -> anyhow::Result<()> {
 fn repo(parent: &Path, name: &str) -> anyhow::Result<PathBuf> {
     let dir = parent.join(name);
     std::fs::create_dir_all(&dir)?;
-    let dir = std::fs::canonicalize(&dir)?;
+    let dir = ot_platform::files::canonicalize(&dir)?;
     git(&dir, &["init", "-q", "-b", "main"])?;
     std::fs::write(dir.join("a"), "a")?;
     git(&dir, &["add", "a"])?;
@@ -57,10 +57,7 @@ fn bare(parent: &Path, owner: &str, name: &str) -> anyhow::Result<String> {
         .arg(&bare)
         .output()?;
     ensure!(out.status.success(), "{out:?}");
-    Ok(format!(
-        "file://{}",
-        std::fs::canonicalize(&bare)?.display()
-    ))
+    Ok(file_url(&ot_platform::files::canonicalize(&bare)?))
 }
 
 /// An empty bare repository where the fake forge's repository `name` lives under `base`.
@@ -95,8 +92,8 @@ impl Fixture {
             "[user]\n\tname = Test\n\temail = test@example.com\n",
         )?;
         let forge_ssh = dir.path().join("remote-ssh");
-        let ssh_url = format!("file://{}", forge_ssh.display());
-        let https_url = format!("file://{}", dir.path().join("remote-https").display());
+        let ssh_url = file_url(&forge_ssh);
+        let https_url = file_url(&dir.path().join("remote-https"));
         let mut env: Vec<(&str, &Path)> = vec![
             ("GIT_CONFIG_GLOBAL", config.as_path()),
             ("GIT_CONFIG_NOSYSTEM", Path::new("1")),
@@ -165,10 +162,7 @@ async fn add_registers_the_current_folder_and_list_shows_it() -> anyhow::Result<
     ensure!(added.status.success(), "{}", report(&added));
     let text = out(&added);
     ensure!(text.contains("widgets"), "{text}");
-    ensure!(
-        text.contains(&project.to_string_lossy().into_owned()),
-        "{text}"
-    );
+    ensure!(text.contains(&stored_path(&project)), "{text}");
     ensure!(text.contains("no remote"), "{text}");
     let again = f.ot(f.dir.path(), &["add", "widgets"]).await?;
     ensure!(again.status.success(), "{}", report(&again));
@@ -180,7 +174,7 @@ async fn add_registers_the_current_folder_and_list_shows_it() -> anyhow::Result<
     ensure!(listed.status.success(), "{}", report(&listed));
     ensure!(out(&listed).contains("widgets"), "{}", report(&listed));
     ensure!(
-        out(&listed).contains(&project.to_string_lossy().into_owned()),
+        out(&listed).contains(&stored_path(&project)),
         "{}",
         report(&listed)
     );
@@ -196,7 +190,7 @@ async fn a_plain_folder_is_refused_until_init_and_yes() -> anyhow::Result<()> {
     let f = Fixture::start().await?;
     let plain = f.dir.path().join("plain");
     std::fs::create_dir_all(&plain)?;
-    let plain = std::fs::canonicalize(&plain)?;
+    let plain = ot_platform::files::canonicalize(&plain)?;
     std::fs::write(plain.join("a.txt"), "a")?;
     std::fs::write(plain.join("b.txt"), "b")?;
 
@@ -227,14 +221,11 @@ async fn clone_follows_the_job_into_the_default_folder_and_then_reports_already(
 
     let cloned = f.ot(f.dir.path(), &["clone", &url]).await?;
     ensure!(cloned.status.success(), "{}", report(&cloned));
-    let folder = std::fs::canonicalize(f.repos.join("acme").join("widgets"))?;
+    let folder = ot_platform::files::canonicalize(f.repos.join("acme").join("widgets"))?;
     ensure!(folder.join("a").exists());
     let text = out(&cloned);
     ensure!(text.contains("widgets"), "{text}");
-    ensure!(
-        text.contains(&folder.to_string_lossy().into_owned()),
-        "{text}"
-    );
+    ensure!(text.contains(&stored_path(&folder)), "{text}");
     ensure!(text.contains("acme/widgets"), "{text}");
     // Before anything is made, a person is told which repositories folder it goes to and why.
     let said = err(&cloned);
@@ -275,7 +266,7 @@ async fn clone_to_a_destination_prints_json() -> anyhow::Result<()> {
     let parsed: serde_json::Value = serde_json::from_slice(&cloned.stdout)?;
     ensure!(parsed["repository"]["name"] == "gadgets", "{parsed}");
     ensure!(
-        parsed["checkout"]["path"] == std::fs::canonicalize(&dest)?.to_string_lossy().as_ref(),
+        parsed["checkout"]["path"] == stored_path(&ot_platform::files::canonicalize(&dest)?),
         "{parsed}"
     );
     ensure!(dest.join("a").exists());
@@ -290,6 +281,7 @@ async fn clone_to_a_destination_prints_json() -> anyhow::Result<()> {
 /// A child killed with no output, the way `ot` died under full-workspace load (OT plan 01a241c4),
 /// is reported by how it died, never as an empty message.
 #[test]
+#[cfg(unix)]
 fn a_killed_child_is_reported_by_its_signal() -> anyhow::Result<()> {
     let killed = Command::new("sh").args(["-c", "kill -9 $$"]).output()?;
     let said = report(&killed);
@@ -301,7 +293,7 @@ fn a_killed_child_is_reported_by_its_signal() -> anyhow::Result<()> {
 #[tokio::test]
 async fn clone_of_something_that_is_not_a_repository_fails() -> anyhow::Result<()> {
     let f = Fixture::start().await?;
-    let missing = format!("file://{}/nope/missing.git", f.dir.path().display());
+    let missing = file_url(&f.dir.path().join("nope/missing.git"));
     let failed = f.ot(f.dir.path(), &["clone", &missing]).await?;
     ensure!(!failed.status.success());
     ensure!(err(&failed).contains("clone failed"), "{}", report(&failed));
@@ -470,7 +462,7 @@ async fn add_from_a_subfolder_says_which_root_it_registered() -> anyhow::Result<
     ensure!(
         text.contains(&format!(
             "Registered the repository at {} (contains {})",
-            project.display(),
+            stored_path(&project),
             sub.display()
         )),
         "{text}"

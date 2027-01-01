@@ -345,9 +345,8 @@ impl Service {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
-    use std::os::unix::fs::PermissionsExt as _;
     use std::sync::Arc;
 
     use jsonrpsee::RpcModule;
@@ -376,7 +375,7 @@ mod tests {
     fn stub(dir: &std::path::Path, name: &str, script: &str) -> anyhow::Result<()> {
         let path = dir.join(name);
         std::fs::write(&path, format!("#!/bin/sh\n{script}\n"))?;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))?;
+        ot_platform::files::set_mode(&path, 0o755)?;
         Ok(())
     }
 

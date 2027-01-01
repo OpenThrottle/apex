@@ -637,7 +637,7 @@ async fn a_chat_is_found_by_its_branch_and_pull_request_and_the_hit_says_which()
         .register_checkout(NewCheckout {
             repository_id: repository.id,
             kind: CheckoutKind::Primary,
-            path: "/w/apex".to_owned(),
+            path: ot_platform::abs!("/w/apex").to_owned(),
             branch: Some("feat/quasar-filter".to_owned()),
             display_name: None,
             foreign_skill_injection_enabled: false,

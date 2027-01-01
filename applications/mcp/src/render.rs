@@ -77,11 +77,13 @@ pub(crate) struct Shot {
 /// The renderer's answer.
 #[derive(Debug, PartialEq)]
 pub(crate) enum Rendered {
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     Shots(Vec<Shot>),
     /// There is no renderer here; the reason, for the agent. Never on macOS outside tests.
     #[cfg_attr(target_os = "macos", allow(dead_code))]
     Unavailable(String),
     /// There is one, and it failed.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     Failed(String),
 }
 

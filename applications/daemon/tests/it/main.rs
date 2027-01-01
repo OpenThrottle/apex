@@ -1,4 +1,7 @@
 //! The crate's integration tests, one module per area, linked as a single `it` binary.
+//!
+//! They run on Windows too, where the scripts that stand in for agent CLIs run in Git's `sh`. The few
+//! tests that cannot are marked `#[cfg(unix)]` and listed in docs/windows.md (plan 01a291c5).
 
 mod actions;
 mod activity;
@@ -57,11 +60,16 @@ mod sign_in;
 mod single_instance;
 mod skills_available;
 mod socket_owner;
+#[cfg(unix)]
 mod socket_path;
 mod ssh_host;
 mod stale_runs;
 mod terminal_latency;
+// Windows gives a terminal no `BROWSER` launcher.
+#[cfg(unix)]
 mod terminal_pages;
 mod textgen;
+#[cfg(windows)]
+mod windows;
 mod work_log;
 mod worktree_cleanup;

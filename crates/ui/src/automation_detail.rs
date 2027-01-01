@@ -83,7 +83,7 @@ pub fn AutomationDetailScreen(view: AutomationDetailView) -> Element {
                     button { class: "btn", "data-slot": "button", onclick: move |_| send(Intent::CancelDeleteAutomation), "Cancel" }
                     button { class: "btn danger", "data-slot": "button", onclick: move |_| send(Intent::ConfirmDeleteAutomation), "Delete" }
                 },
-                p { class: "para", "{view.delete_confirm_message}" }
+                p { class: "para", {crate::os_words::words(&view.delete_confirm_message)} }
             }
         }
     }
@@ -188,7 +188,7 @@ fn RunsWarning(warning: AutomationRunsWarningView) -> Element {
             role: "status",
             div { class: "sched-warning-text",
                 div { class: "sched-warning-title", "{warning.title}" }
-                div { class: "caption", "{warning.message}" }
+                div { class: "caption", {crate::os_words::words(&warning.message)} }
                 if let Some(command) = &warning.command {
                     pre { class: "sched-command selectable", "{command}" }
                 }
@@ -196,7 +196,7 @@ fn RunsWarning(warning: AutomationRunsWarningView) -> Element {
                     PropertyRows { label: "What it runs", rows: warning.rows.clone() }
                 }
                 if let Some(note) = &warning.note {
-                    div { class: "caption", "{note}" }
+                    div { class: "caption", {crate::os_words::words(&note)} }
                 }
             }
             div { class: "sched-warning-actions",
@@ -270,7 +270,7 @@ fn WorktreesTab(tab: AutomationWorktreesTabView) -> Element {
                     div { class: "sched-wt-summary", "{summary}" }
                 }
                 if !tab.keep_rule.is_empty() {
-                    div { class: "caption muted", "{tab.keep_rule}" }
+                    div { class: "caption muted", {crate::os_words::words(&tab.keep_rule)} }
                 }
             }
             if !tab.rows.is_empty() {
@@ -334,7 +334,7 @@ fn WorktreesTab(tab: AutomationWorktreesTabView) -> Element {
                         "{confirm.confirm.label}"
                     }
                 },
-                p { class: "para", "{confirm.message}" }
+                p { class: "para", {crate::os_words::words(&confirm.message)} }
             }
         }
     }
@@ -471,7 +471,7 @@ fn Inspector(view: AutomationDetailView) -> Element {
                     }
                 }
                 if !view.can_toggle && let Some(reason) = &view.toggle_disabled_reason {
-                    div { class: "caption muted", "{reason}" }
+                    div { class: "caption muted", {crate::os_words::words(&reason)} }
                 }
             }
             for section in view.inspector.iter() {

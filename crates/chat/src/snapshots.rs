@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use ot_git::Git;
 use ot_store::domain::{
-    Chat, ChatId, ChatTurn, ChatTurnId, Checkout, CheckoutId, RepositoryId, UnixMillis,
+    Chat, ChatId, ChatTurn, ChatTurnId, Checkout, CheckoutId, RepositoryId, UnixMillis, stored_path,
 };
 use ot_store::{Store, TurnSnapshot};
 use tokio_util::sync::CancellationToken;
@@ -156,7 +156,7 @@ pub async fn snapshot_turn(
                 chat_id: chat.id,
                 checkout_id: repo.checkout_id,
                 repository_id: repo.repository_id,
-                path: repo.path.to_string_lossy().into_owned(),
+                path: stored_path(&repo.path),
                 ref_name: ref_name.clone(),
                 commit_sha: snap.commit,
                 head_sha: snap.head,
@@ -300,7 +300,7 @@ pub async fn discard_worktree_snapshots(
     };
     let refs: Vec<String> = rows
         .iter()
-        .filter(|row| row.path == worktree)
+        .filter(|row| Path::new(&row.path) == Path::new(worktree))
         .flat_map(TurnSnapshot::refs)
         .collect();
     if refs.is_empty() || !primary.is_dir() {

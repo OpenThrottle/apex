@@ -60,11 +60,10 @@ pub async fn check_commit_msg(
     Ok(HookCheck::Refused(out.combined))
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::testing::{repo, sh};
-    use std::os::unix::fs::PermissionsExt;
 
     const HOOK: &str = "#!/bin/sh\nhead -n1 \"$1\" | grep -q '^[A-Z]' || { echo 'subject must be capitalised' >&2; exit 1; }\n";
 
@@ -72,7 +71,7 @@ mod tests {
         std::fs::create_dir_all(hooks).expect("hooks dir");
         let file = hooks.join("commit-msg");
         std::fs::write(&file, HOOK).expect("write hook");
-        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        ot_platform::files::set_mode(&file, 0o755).expect("chmod");
         let _ = dir;
     }
 

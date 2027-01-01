@@ -1,7 +1,6 @@
 //! Two-task plans through the runner in scratch repos with different commit styles and hooks:
 //! the loop follows each repo and never imposes a convention (OT plan 01a2801b).
 
-use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -79,7 +78,7 @@ async fn scratch(
         std::fs::create_dir_all(&hooks)?;
         let file = hooks.join("commit-msg");
         std::fs::write(&file, script)?;
-        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755))?;
+        ot_platform::files::set_mode(&file, 0o755)?;
     }
     let plan = fx.plan("chore", None).await?;
     fx.store

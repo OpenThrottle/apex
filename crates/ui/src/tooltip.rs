@@ -132,9 +132,9 @@ impl TipHost {
                     w: num(w),
                     h: num(h),
                 };
-                let mut tip = Tip::new(title.clone());
+                let mut tip = Tip::new(crate::os_words::keys(title));
                 if !detail.is_empty() {
-                    tip = tip.detail(detail.clone());
+                    tip = tip.detail(crate::os_words::keys(detail));
                 }
                 let id = *self.next_id.peek();
                 self.next_id.set(id + 1);

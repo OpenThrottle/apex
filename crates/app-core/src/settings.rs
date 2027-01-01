@@ -387,12 +387,13 @@ impl SettingsPage {
     }
 
     /// The entries to list, with `selected` marked. SnapShots is one only where windows can be
-    /// captured (`snap_shots`).
+    /// captured (`snap_shots`), and dictation only on Apple's systems.
     #[must_use]
     pub fn entries(selected: Self, snap_shots: bool) -> Vec<SettingsPageEntry> {
         Self::ALL
             .into_iter()
             .filter(|page| snap_shots || *page != Self::SnapShots)
+            .filter(|page| *page == Self::SnapShots || crate::host_os::os().has_page(*page))
             .map(|page| page.entry(selected))
             .collect()
     }
@@ -1083,7 +1084,7 @@ pub struct PermissionsView {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PermissionRowView {
     pub label: String,
-    /// "Granted", "Not granted", "Checking…" or "Not needed on this platform".
+    /// "Granted", "Not granted" or "Checking…".
     pub status: String,
     pub tone: Tone,
     pub granted: bool,
@@ -3748,9 +3749,9 @@ impl SettingsScreen {
         } else {
             match &self.keep_awake {
                 None => Some("Waiting for the daemon".to_owned()),
-                Some(s) if !s.supported => {
-                    Some("Keeping a computer awake is only possible on macOS".to_owned())
-                }
+                Some(s) if !s.supported => Some(
+                    "Keeping a computer awake is only possible on macOS and Windows".to_owned(),
+                ),
                 Some(_) => None,
             }
         };
@@ -3787,7 +3788,7 @@ impl SettingsScreen {
             None => ("Checking…", Tone::Neutral),
             Some(PermissionState::Granted) => ("Granted", Tone::Success),
             Some(PermissionState::NotGranted) => ("Not granted", Tone::Danger),
-            Some(PermissionState::NotApplicable) => ("Not needed on this platform", Tone::Neutral),
+            Some(PermissionState::NotApplicable) => return None,
         };
         let ask_disabled_reason = if !self.online {
             Some(OFFLINE_REASON.to_owned())
@@ -3795,8 +3796,6 @@ impl SettingsScreen {
             Some("Waiting for the daemon".to_owned())
         } else if self.screen_recording == Some(PermissionState::Granted) {
             Some("Already granted".to_owned())
-        } else if self.screen_recording == Some(PermissionState::NotApplicable) {
-            Some("Not needed on this platform".to_owned())
         } else {
             None
         };
@@ -3838,10 +3837,13 @@ impl SettingsScreen {
         if self.pairing_unavailable.is_some() {
             return None;
         }
+        // Nor where the daemon's computer cannot be woken, which only a Mac can.
+        if self.wake.as_ref().is_some_and(|wake| !wake.supported) {
+            return None;
+        }
         let wake = self.wake.clone().unwrap_or_default();
         let (status, tone) = match &self.wake {
             None => ("Checking…".to_owned(), Tone::Neutral),
-            Some(w) if !w.supported => ("Not available on this platform".to_owned(), Tone::Neutral),
             Some(w) if !w.enabled => ("Off".to_owned(), Tone::Neutral),
             Some(w) if w.error.is_some() => {
                 ("On, but no wake is registered".to_owned(), Tone::Danger)
@@ -3858,8 +3860,6 @@ impl SettingsScreen {
             Some(OFFLINE_REASON.to_owned())
         } else if self.wake.is_none() {
             Some("Waiting for the daemon".to_owned())
-        } else if !wake.supported {
-            Some("Waking a Mac is only possible on macOS".to_owned())
         } else {
             None
         };
@@ -3963,11 +3963,13 @@ impl SettingsScreen {
             }
         };
         let can_revoke = self.online && self.pairing_unavailable.is_none();
+        let snap_shots = self.snap_shots
+            && (cfg!(test) || crate::host_os::os().has_page(SettingsPage::SnapShots));
         let mut view = SettingsView {
             environments: None,
             page: self.page,
-            pages: SettingsPage::entries(self.page, self.snap_shots),
-            groups: SettingsPage::groups(self.page, self.snap_shots),
+            pages: SettingsPage::entries(self.page, snap_shots),
+            groups: SettingsPage::groups(self.page, snap_shots),
             socket_path: self.socket_path.clone(),
             connection_label: connection.0.to_owned(),
             connection_tone: connection.1,
@@ -4637,9 +4639,7 @@ mod tests {
         let offered = |screen: &SettingsScreen| {
             view(screen)
                 .permissions
-                .expect("shown")
-                .screen_recording
-                .offer_restart
+                .is_some_and(|permissions| permissions.screen_recording.offer_restart)
         };
         let mut screen = online();
         assert!(!offered(&screen), "not loaded yet");
@@ -4671,7 +4671,10 @@ mod tests {
         screen.update(Event::PermissionsLoaded(vec![screen_recording(
             PermissionState::NotApplicable,
         )]));
-        assert!(!offered(&screen));
+        assert!(
+            view(&screen).permissions.is_none(),
+            "nothing to allow there"
+        );
     }
 
     #[test]
@@ -4720,12 +4723,11 @@ mod tests {
     }
 
     #[test]
-    fn an_unsupported_platform_cannot_turn_the_wake_on_and_a_phone_does_not_show_it() {
+    fn the_wake_is_shown_neither_where_nothing_can_be_woken_nor_on_a_phone() {
         let mut screen = online();
         screen.update(Event::WakeLoaded(WakeSetting::default()));
-        let view_now = view(&screen).wake.expect("shown");
-        assert!(!view_now.can_change);
-        assert!(view_now.change_disabled_reason.is_some());
+        assert!(view(&screen).wake.is_none());
+        assert_eq!(screen.update(Event::WakeTapped { enabled: true }), []);
 
         let mut phone = online();
         phone.set_pairing_unavailable(Some("This app is a phone".to_owned()));

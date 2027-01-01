@@ -24,14 +24,14 @@
 
 use std::ffi::OsStr;
 use std::io::Read as _;
-use std::os::unix::fs::OpenOptionsExt as _;
-use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use ot_api::{PathInfo, PathSource, STATIC_PATH, ShadowKind, ShellFailure, ShellShadow};
+use ot_platform::files::OwnerOnly as _;
+use ot_platform::process::OwnGroup as _;
 use serde::{Deserialize, Serialize};
 
 /// How long the login shell gets to answer at start. A shell with nvm, pyenv and a prompt theme
@@ -71,7 +71,7 @@ impl Shell {
     /// The shell `path` names (by file name), if it is one we support.
     #[must_use]
     pub fn of(path: &Path) -> Option<Self> {
-        match path.file_name()?.to_str()? {
+        match ot_platform::program::name_of(path)? {
             "zsh" => Some(Self::Zsh),
             "bash" => Some(Self::Bash),
             "fish" => Some(Self::Fish),
@@ -258,17 +258,20 @@ pub fn find_definition(shell: Shell, home: &Path, shadow: &ShellShadow) -> Optio
         })
 }
 
-/// Join `parts` (each a `:`-separated PATH) into one: absolute entries only, first occurrence
+/// What separates the entries of a PATH.
+const SEPARATOR: char = if cfg!(windows) { ';' } else { ':' };
+
+/// Join `parts` (each a PATH) into one: absolute entries only, first occurrence
 /// wins.
 #[must_use]
 pub fn merge<'a>(parts: impl IntoIterator<Item = &'a str>) -> String {
     let mut seen: Vec<&str> = Vec::new();
-    for entry in parts.into_iter().flat_map(|part| part.split(':')) {
-        if entry.starts_with('/') && !seen.contains(&entry) {
+    for entry in parts.into_iter().flat_map(|part| part.split(SEPARATOR)) {
+        if Path::new(entry).is_absolute() && !seen.contains(&entry) {
             seen.push(entry);
         }
     }
-    seen.join(":")
+    seen.join(SEPARATOR.encode_utf8(&mut [0; 4]))
 }
 
 /// `path` followed by the [`ot_api::WELL_KNOWN_DIRS`] it lacks, `~/` expanded from `home`.
@@ -281,12 +284,10 @@ pub fn with_well_known(path: &str, home: Option<&Path>) -> String {
     merge(std::iter::once(path).chain(dirs.iter().map(String::as_str)))
 }
 
-/// The user's home folder, from `HOME`.
+/// The user's home folder.
 #[must_use]
 pub fn home() -> Option<PathBuf> {
-    std::env::var_os("HOME")
-        .filter(|home| !home.is_empty())
-        .map(PathBuf::from)
+    ot_platform::home_dir()
 }
 
 /// The shell to ask: `env_shell` (`$SHELL`) when it is set, else the user's login shell from the
@@ -302,8 +303,8 @@ pub fn login_shell(env_shell: Option<&OsStr>) -> Option<PathBuf> {
 /// The current user's shell in the passwd entry.
 #[must_use]
 pub fn passwd_shell() -> Option<PathBuf> {
-    let user = nix::unistd::User::from_uid(nix::unistd::Uid::current()).ok()??;
-    (!user.shell.as_os_str().is_empty()).then_some(user.shell)
+    let shell = crate::account::current()?.shell;
+    (!shell.as_os_str().is_empty()).then_some(shell)
 }
 
 /// What the login shell printed.
@@ -378,7 +379,7 @@ pub fn ask_shell(shell: &Path, interactive: bool, timeout: Duration) -> Result<A
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         // Its own group, so everything it starts (a tmux auto-attach in `.zshrc`) goes with it.
-        .process_group(0)
+        .own_group()
         .spawn()
         .map_err(|source| ShellError::Spawn {
             shell: name.clone(),
@@ -406,7 +407,7 @@ pub fn ask_shell(shell: &Path, interactive: bool, timeout: Duration) -> Result<A
     };
     // Whatever the outcome, nothing the shell started stays behind (this also closes the pipe a
     // daemonized grandchild would hold open).
-    kill_group(pgid);
+    ot_platform::process::group::kill(pgid);
     let Some(status) = status else {
         let _ = child.kill();
         let _ = child.wait();
@@ -427,14 +428,6 @@ pub fn ask_shell(shell: &Path, interactive: bool, timeout: Duration) -> Result<A
         path,
         shadowed: parse_shadows(&text),
     })
-}
-
-/// SIGKILL the process group `pgid`; a group that is already gone is fine.
-fn kill_group(pgid: u32) {
-    use nix::sys::signal::{Signal, killpg};
-    if let Ok(pgid) = i32::try_from(pgid) {
-        let _ = killpg(nix::unistd::Pid::from_raw(pgid), Signal::SIGKILL);
-    }
 }
 
 /// What [`resolve`] decided.
@@ -582,6 +575,32 @@ pub fn quick(
     }
 }
 
+/// [`resolve`] where the system itself keeps the user's PATH, which is Windows: that one, read
+/// afresh so that a program installed since `otd` started is found, then the inherited one's.
+#[must_use]
+pub fn from_system(data_dir: &Path, home: Option<&Path>) -> Resolution {
+    #[cfg(windows)]
+    let kept = ot_platform::windows::environment::user_path();
+    #[cfg(not(windows))]
+    let kept: Option<std::ffi::OsString> = None;
+    let kept = kept.map(|path| path.to_string_lossy().into_owned());
+    let inherited = std::env::var("PATH").unwrap_or_default();
+    let base = merge([kept.as_deref().unwrap_or_default(), &inherited]);
+    let (path, extra_path_applied) = compose(&load_extra(data_dir), &base, home);
+    Resolution {
+        path,
+        base,
+        source: PathSource::System,
+        extra_path_applied,
+        shell: None,
+        took: None,
+        error: None,
+        failure: None,
+        shadowed: Vec::new(),
+        pending: false,
+    }
+}
+
 /// Fill in the rc file of each of `shadowed`, after the lookup, off the shell's clock.
 fn locate(
     shell: Option<&Path>,
@@ -610,15 +629,7 @@ fn compose(extra: &[String], base: &str, home: Option<&Path>) -> (String, bool) 
 /// The first executable file called `name` in the directories of `path`; `None` when there is none.
 #[must_use]
 pub fn find_program(name: &str, path: &str) -> Option<String> {
-    use std::os::unix::fs::PermissionsExt as _;
-    path.split(':')
-        .filter(|dir| !dir.is_empty())
-        .map(|dir| Path::new(dir).join(name))
-        .find(|candidate| {
-            candidate
-                .metadata()
-                .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
-        })
+    ot_platform::program::find(Path::new(name), OsStr::new(path))
         .map(|found| found.display().to_string())
 }
 
@@ -678,7 +689,7 @@ fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         .write(true)
         .create(true)
         .truncate(true)
-        .mode(0o600)
+        .owner_only()
         .open(&tmp)?;
     file.write_all(bytes)?;
     file.sync_all()?;
@@ -794,12 +805,12 @@ impl PathState {
     }
 
     fn ask(&self, current: &Resolution, timeout: Duration) -> Option<Resolution> {
-        let next = resolve(
-            current.shell.as_deref(),
-            &self.dir,
-            self.home.as_deref(),
-            timeout,
-        );
+        let home = self.home.as_deref();
+        let next = if current.source == PathSource::System {
+            from_system(&self.dir, home)
+        } else {
+            resolve(current.shell.as_deref(), &self.dir, home, timeout)
+        };
         if next.source != PathSource::LoginShell && current.source == PathSource::LoginShell {
             return None;
         }
@@ -819,8 +830,14 @@ impl PathState {
     /// Apply `update`, then save: every entry is checked first, so a bad one changes nothing.
     pub(crate) fn update(&self, update: &ot_api::PathUpdate) -> Result<PathInfo, ot_api::ApiError> {
         let clean = |text: &String| -> Result<String, ot_api::ApiError> {
-            let text = text.trim().trim_end_matches('/');
-            let text = if text.is_empty() { "/" } else { text };
+            let whole = text.trim();
+            let text = whole.trim_end_matches(std::path::is_separator);
+            // A root is only its separator: `/`, `C:\`.
+            let text = if text.is_empty() || text.ends_with(':') {
+                whole
+            } else {
+                text
+            };
             ot_api::check_extra_path(text).map_err(ot_api::ApiError::Invalid)?;
             Ok(text.to_owned())
         };
@@ -868,7 +885,7 @@ impl PathState {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use std::os::unix::fs::PermissionsExt as _;
 

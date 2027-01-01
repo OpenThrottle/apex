@@ -675,8 +675,7 @@ pub(crate) fn link(args: &LinkArgs) -> anyhow::Result<()> {
         )?;
         #[cfg(unix)]
         {
-            use std::os::unix::fs::PermissionsExt as _;
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+            ot_platform::files::set_mode(&path, 0o600)?;
         }
         println!("{}", path.display());
         anyhow::Ok(())

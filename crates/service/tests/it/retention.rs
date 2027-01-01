@@ -154,7 +154,9 @@ async fn captures_past_their_days_go_and_the_thread_can_say_so() -> anyhow::Resu
     let linked = ot_api::domain::ChatId::new_v7().to_string();
     let linked = f.dir.path().join("chats").join(linked);
     std::fs::create_dir_all(&linked)?;
-    std::os::unix::fs::symlink(outside.path(), linked.join("recordings"))?;
+    ot_platform::files::link_folder(outside.path(), &linked.join("recordings"))?;
+    // A link to a file needs administrator rights on Windows.
+    #[cfg(unix)]
     std::os::unix::fs::symlink(
         &kept[3],
         f.recordings().join("recording-20250101-000000.gif"),
@@ -230,6 +232,8 @@ async fn logs_past_their_days_go_but_never_todays_nor_a_file_of_another_name() -
     }
     let other = aged(logs.join("otd.2020-01-01.log.gz"), 900)?;
     let link = logs.join("otd.2020-01-01.log");
+    // A link to a file needs administrator rights on Windows.
+    #[cfg(unix)]
     std::os::unix::fs::symlink(&other, &link)?;
 
     assert_eq!(f.service.sweep_logs().await?, 3);
@@ -237,7 +241,7 @@ async fn logs_past_their_days_go_but_never_todays_nor_a_file_of_another_name() -
     assert_eq!(f.preview("logs.retentionDays", json!(1)).await?.files, 6);
     f.keep(SettingKey::LogsRetentionDays, json!(1)).await?;
     assert!(name(0)?.exists() && !name(1)?.exists());
-    assert!(other.exists() && link.symlink_metadata().is_ok());
+    assert!(other.exists() && (cfg!(windows) || link.symlink_metadata().is_ok()));
 
     // `--log-files` wins: the appender alone deletes.
     let f = fixture(Some(3)).await?;

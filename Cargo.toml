@@ -46,6 +46,7 @@ ot-oauth = { path = "crates/oauth" }
 ot-browser = { path = "crates/browser" }
 ot-cookie-import = { path = "crates/cookie-import" }
 ot-devices = { path = "crates/devices" }
+ot-platform = { path = "crates/platform" }
 ot-power = { path = "crates/power" }
 ot-snap-shot = { path = "crates/snap-shot" }
 ot-host = { path = "crates/host" }
@@ -129,6 +130,8 @@ objc2-quartz-core = { version = "0.3.2", default-features = false, features = ["
 objc2-user-notifications = { version = "0.3.2", default-features = false, features = ["std", "block2", "bitflags", "UNNotificationContent", "UNNotificationRequest", "UNNotificationResponse", "UNNotification", "UNNotificationSettings", "UNUserNotificationCenter", "UNNotificationTrigger", "UNNotificationSound"] }
 # Linux and Windows: the Dioxus app's desktop notifications, through the freedesktop spec and
 # Windows toasts (`applications/app/src/notifier.rs`).
+# What notify-rust shows a Windows notification with, used directly as it alone reports a click.
+tauri-winrt-notification = "0.8.1"
 notify-rust = { version = "4.11.3", default-features = false, features = ["z"] }
 libc = "0.2"
 qrcode = { version = "0.14.1", default-features = false, features = ["svg"] }
@@ -176,6 +179,25 @@ hayro = "0.10.0"
 flate2 = { version = "1.1.11", default-features = false, features = ["rust_backend"] }
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 tokio-rustls = { version = "0.26.4", default-features = false, features = ["ring"] }
+# The calls into Windows of ot-platform, the only crate that makes any (plan 01a291c5).
+windows-sys = { version = "0.61.2", features = [
+  "Win32_Foundation",
+  "Win32_Graphics_Gdi",
+  "Win32_Security",
+  "Win32_Security_Authorization",
+  "Win32_Security_Credentials",
+  "Win32_Storage_FileSystem",
+  "Win32_System_Console",
+  "Win32_System_Diagnostics_ToolHelp",
+  "Win32_System_JobObjects",
+  "Win32_System_LibraryLoader",
+  "Win32_System_Pipes",
+  "Win32_System_Power",
+  "Win32_System_Registry",
+  "Win32_System_Threading",
+  "Win32_UI_Shell",
+  "Win32_UI_WindowsAndMessaging",
+] }
 tokio-util = { version = "0.7", features = ["rt"] }
 tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "net", "sync", "time", "signal", "io-util", "process"] }
 tower = { version = "0.5.3", features = ["util"] }

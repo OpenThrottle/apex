@@ -11,7 +11,7 @@
 
 use std::ffi::OsString;
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
@@ -33,7 +33,8 @@ pub struct Exports {
 
 impl Exports {
     fn export(&self, id: &str) -> Option<String> {
-        let mut command = Command::new(&self.program);
+        let path = crate::search_path::current();
+        let mut command = ot_platform::program::command(&self.program, path.as_deref());
         command
             .args(["session", "export", "--standalone", id])
             .stdin(Stdio::null())

@@ -22,7 +22,7 @@ fn skill(dir: &Path, folder: &str, body: &str) -> anyhow::Result<()> {
 #[tokio::test]
 async fn discovers_and_reads_skills_and_refuses_escapes() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
-    let root = std::fs::canonicalize(dir.path())?;
+    let root = ot_platform::files::canonicalize(dir.path())?;
     let (data, repo_dir, home) = (root.join("data"), root.join("repo"), root.join("home"));
     std::fs::create_dir_all(&data)?;
     skill(
@@ -31,9 +31,9 @@ async fn discovers_and_reads_skills_and_refuses_escapes() -> anyhow::Result<()> 
         "---\nname: ot-loop\ndescription: Drive a plan\n---\n# Loop\n",
     )?;
     std::fs::create_dir_all(repo_dir.join(".claude/skills"))?;
-    std::os::unix::fs::symlink(
-        repo_dir.join(".agents/skills/ot-loop"),
-        repo_dir.join(".claude/skills/ot-loop"),
+    ot_platform::files::link_folder(
+        &repo_dir.join(".agents/skills/ot-loop"),
+        &repo_dir.join(".claude/skills/ot-loop"),
     )?;
     std::fs::create_dir_all(repo_dir.join(".agents/skills/ot-loop/scripts"))?;
     std::fs::write(
@@ -45,6 +45,8 @@ async fn discovers_and_reads_skills_and_refuses_escapes() -> anyhow::Result<()> 
         [0u8, 159, 146],
     )?;
     std::fs::write(repo_dir.join("secret.txt"), "secret")?;
+    // A link to a file needs administrator rights on Windows.
+    #[cfg(unix)]
     std::os::unix::fs::symlink(
         repo_dir.join("secret.txt"),
         repo_dir.join(".agents/skills/ot-loop/leak.txt"),
@@ -61,7 +63,7 @@ async fn discovers_and_reads_skills_and_refuses_escapes() -> anyhow::Result<()> 
         .to_string(),
     )?;
 
-    let otd = Daemon::start_with_env(&data, FAST, &[], &[("HOME", &home)]).await?;
+    let otd = Daemon::start_with_env(&data, FAST, &[], &[(ot_platform::HOME_VAR, &home)]).await?;
     let client = otd.unix().await?;
     let repo = client
         .repository_register(NewRepository {
@@ -126,7 +128,7 @@ async fn discovers_and_reads_skills_and_refuses_escapes() -> anyhow::Result<()> 
 #[tokio::test]
 async fn the_catalog_lists_every_skill_with_its_copies() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
-    let root = std::fs::canonicalize(dir.path())?;
+    let root = ot_platform::files::canonicalize(dir.path())?;
     let (data, home) = (root.join("data"), root.join("home"));
     std::fs::create_dir_all(&data)?;
     let repo_dirs = [root.join("one"), root.join("two")];
@@ -138,7 +140,10 @@ async fn the_catalog_lists_every_skill_with_its_copies() -> anyhow::Result<()> {
         // Same paths and sizes, so only the contents tell the copies apart.
         std::fs::write(skills.join("forked/notes.md"), edited)?;
         std::fs::create_dir_all(repo.join(".claude/skills"))?;
-        std::os::unix::fs::symlink(skills.join("shared"), repo.join(".claude/skills/shared"))?;
+        ot_platform::files::link_folder(
+            &skills.join("shared"),
+            &repo.join(".claude/skills/shared"),
+        )?;
     }
     let mine = home.join(".claude/skills");
     skill(
@@ -162,7 +167,7 @@ async fn the_catalog_lists_every_skill_with_its_copies() -> anyhow::Result<()> {
         .to_string(),
     )?;
 
-    let otd = Daemon::start_with_env(&data, FAST, &[], &[("HOME", &home)]).await?;
+    let otd = Daemon::start_with_env(&data, FAST, &[], &[(ot_platform::HOME_VAR, &home)]).await?;
     let client = otd.unix().await?;
     let mut ids = Vec::new();
     for (name, path) in ["one", "two"].into_iter().zip(&repo_dirs) {

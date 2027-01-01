@@ -20,6 +20,7 @@ mod loop_cmd;
 mod mcp;
 mod mcp_register;
 mod model;
+mod os;
 mod pair;
 mod path;
 mod phone_access;
@@ -44,7 +45,7 @@ mod worktree_deregister;
 mod worktree_settings;
 
 use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::Duration;
 
 use anyhow::Context;
@@ -91,7 +92,7 @@ enum Command {
         #[command(subcommand)]
         action: daemon::Action,
     },
-    /// Run `otd` under launchd (macOS), systemd (Linux) or Task Scheduler (Windows), for a
+    /// Run `otd` under launchd (macOS), systemd (Linux) or the user's startup apps (Windows), for a
     /// machine without the app.
     Service {
         #[command(subcommand)]
@@ -445,9 +446,7 @@ fn main() -> anyhow::Result<()> {
 }
 
 fn home() -> anyhow::Result<PathBuf> {
-    Ok(PathBuf::from(
-        std::env::var_os("HOME").context("HOME is not set")?,
-    ))
+    ot_platform::home_dir().with_context(|| format!("{} is not set", ot_platform::HOME_VAR))
 }
 
 /// `ot import v1`: resolve the two ends, run the importer, print its per-table summary.
@@ -572,10 +571,7 @@ fn report_hook(event: &str, run_id: &str, payload: &[u8]) -> anyhow::Result<()> 
         .with_context(|| format!("{RUN_ID_ENV} is not a run id"))?;
     let socket = match std::env::var_os(SOCKET_ENV) {
         Some(socket) => PathBuf::from(socket),
-        None => ot_client::domain::data_dir(Path::new(
-            &std::env::var_os("HOME").context("HOME is not set")?,
-        ))
-        .join("otd.sock"),
+        None => ot_client::domain::data_dir(&home()?).join("otd.sock"),
     };
     let payload = if payload.iter().all(u8::is_ascii_whitespace) {
         None

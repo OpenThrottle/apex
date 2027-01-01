@@ -48,7 +48,7 @@ pub(crate) fn fit(
         .tempdir()
         .map_err(unwritten)?;
     // A sandbox compares real paths, and macOS's temporary folder is behind a symlink.
-    let root = dir.path().canonicalize().map_err(unwritten)?;
+    let root = ot_platform::files::canonicalize(dir.path()).map_err(unwritten)?;
     let mut fitted = request.clone();
     fitted.add_dirs.push(root.clone());
     let path = write(&root, "message.md", &request.prompt).map_err(unwritten)?;

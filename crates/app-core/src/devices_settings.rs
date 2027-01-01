@@ -45,6 +45,11 @@ const KINDS: [HostDeviceKind; 3] = [
     HostDeviceKind::AndroidPhysical,
 ];
 
+fn is_unsupported(kind: &ot_client::HostDeviceKindStatus) -> bool {
+    let mut tools = kind.tools.iter();
+    tools.any(|tool| tool.state == HostDeviceToolState::Unsupported)
+}
+
 /// What the user can do on the page, or by opening a Devices pane.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DevicesSettingsInput {
@@ -302,13 +307,19 @@ impl DevicesSettings {
         })
     }
 
+    /// Whether the machine is known not to be able to have `kind`: iOS Simulators need a Mac.
+    fn never_has(&self, kind: HostDeviceKind) -> bool {
+        let kinds = self.status.iter().flat_map(|status| &status.kinds);
+        kinds
+            .filter(|status| status.kind == kind)
+            .any(is_unsupported)
+    }
+
     /// The kinds that cannot be used, with what to do about it, for a Devices pane. One this
     /// machine can never have is left out: there is nothing to do.
     pub(crate) fn to_fix(&self) -> Vec<DeviceKindRowView> {
         let kinds = self.status.iter().flat_map(|status| &status.kinds);
-        let unsupported =
-            |tool: &ot_client::HostDeviceTool| tool.state == HostDeviceToolState::Unsupported;
-        let fixable = kinds.filter(|kind| !kind.ready && !kind.tools.iter().any(unsupported));
+        let fixable = kinds.filter(|kind| !kind.ready && !is_unsupported(kind));
         fixable.map(|kind| self.kind_row(kind.kind)).collect()
     }
 
@@ -324,7 +335,11 @@ impl DevicesSettings {
         let unanswered = self.allowed.as_ref().is_some_and(|entry| !entry.is_set);
         DevicesSettingsView {
             tools_heading: "Device tools".to_owned(),
-            kinds: KINDS.into_iter().map(|kind| self.kind_row(kind)).collect(),
+            kinds: KINDS
+                .into_iter()
+                .filter(|kind| !self.never_has(*kind))
+                .map(|kind| self.kind_row(kind))
+                .collect(),
             check_label: if self.checking {
                 "Checking…"
             } else {

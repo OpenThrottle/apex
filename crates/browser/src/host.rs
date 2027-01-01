@@ -104,34 +104,55 @@ impl Child for Process {
     }
 
     fn stop(&mut self) {
-        #[cfg(unix)]
-        {
-            use nix::sys::signal::{Signal, kill};
-            use nix::unistd::Pid;
-            // SIGTERM lets Chrome shut down cleanly and write its cookies.
-            if let Ok(pid) = i32::try_from(self.0.id()) {
-                let _ = kill(Pid::from_raw(pid), Signal::SIGTERM);
-            }
+        // Asked, Chrome shuts down cleanly and writes its cookies.
+        if ask_to_quit(self.0.id()) {
             let deadline = std::time::Instant::now() + STOP_WAIT;
             while self.is_running() && std::time::Instant::now() < deadline {
                 std::thread::sleep(Duration::from_millis(100));
             }
         }
         if self.is_running() {
+            #[cfg(windows)]
+            ot_platform::process::kill_with_children(self.0.id());
             let _ = self.0.kill();
         }
         let _ = self.0.wait();
     }
 }
 
+/// Ask the browser `pid` to quit; whether it is worth waiting for.
+#[cfg(unix)]
+fn ask_to_quit(pid: u32) -> bool {
+    use nix::sys::signal::{Signal, kill};
+    use nix::unistd::Pid;
+    i32::try_from(pid).is_ok_and(|pid| kill(Pid::from_raw(pid), Signal::SIGTERM).is_ok())
+}
+
+/// Ask the browser `pid` to quit, as closing its windows does; whether it is worth waiting for. One
+/// without a window cannot be asked.
+#[cfg(windows)]
+fn ask_to_quit(pid: u32) -> bool {
+    ot_platform::process::close_politely(pid)
+}
+
+#[cfg(not(any(unix, windows)))]
+fn ask_to_quit(_pid: u32) -> bool {
+    false
+}
+
 impl Launcher for SystemLauncher {
     fn launch(&self, launch: &LaunchArgs) -> std::io::Result<Box<dyn Child>> {
-        let child = Command::new(&launch.browser.path)
+        let mut command = Command::new(&launch.browser.path);
+        command
             .args(&launch.args)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()?;
+            .stderr(Stdio::null());
+        // The user may be signing in in its window: like elsewhere, it outlives `otd`.
+        #[cfg(windows)]
+        let child = ot_platform::process::spawn_detached(&mut command)?;
+        #[cfg(not(windows))]
+        let child = command.spawn()?;
         Ok(Box::new(Process(child)))
     }
 }
@@ -428,12 +449,12 @@ impl BrowserHost {
         if locked_by_live_browser(profile) {
             return Err(Error::Running);
         }
-        let mut entries = match std::fs::read_dir(profile) {
-            Ok(entries) => entries,
+        // Not kept open: Windows does not remove a folder that is being listed.
+        let empty = match std::fs::read_dir(profile) {
+            Ok(mut entries) => entries.next().is_none(),
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
             Err(err) => return Err(Error::Clear(err)),
         };
-        let empty = entries.next().is_none();
         if !empty && !profile.join("Local State").is_file() {
             return Err(Error::NotAProfile(
                 profile.to_path_buf(),
@@ -445,9 +466,16 @@ impl BrowserHost {
 }
 
 /// Whether a live browser holds the profile: Chrome keeps a `SingletonLock` symlink in it naming
-/// `<host>-<pid>` while it runs. A lock whose process is gone (a crash) does not count.
+/// `<host>-<pid>` while it runs. A lock whose process is gone (a crash) does not count. On Windows
+/// it holds a `lockfile` open instead.
 #[must_use]
 pub(crate) fn locked_by_live_browser(profile: &Path) -> bool {
+    if cfg!(windows) {
+        // There it is a file that nobody else can open for as long as the browser runs, and that
+        // goes with it.
+        let lock = std::fs::File::open(profile.join("lockfile"));
+        return lock.is_err_and(|err| err.kind() != std::io::ErrorKind::NotFound);
+    }
     let Ok(target) = std::fs::read_link(profile.join("SingletonLock")) else {
         return false;
     };

@@ -5,7 +5,6 @@
 //! writes to its stdin and fails loudly unless it is the recorded answer.
 
 use crate::common;
-use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 use std::time::Duration;
 
@@ -102,7 +101,7 @@ async fn start_replaying(dir: &Path, scenario: &str) -> anyhow::Result<Daemon> {
             probe = common::FAKE_CLI_PROBE,
         ),
     )?;
-    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755))?;
+    ot_platform::files::set_mode(&fake, 0o755)?;
     Daemon::start_with_env(dir, FAST, &[], &[("OT_CLAUDE_BIN", fake.as_path())]).await
 }
 

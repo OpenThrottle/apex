@@ -6,7 +6,6 @@
 
 use crate::common;
 use std::collections::HashMap;
-use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -425,7 +424,7 @@ fn fake_claude(dir: &Path) -> anyhow::Result<std::path::PathBuf> {
             out = out.display(),
         ),
     )?;
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))?;
+    ot_platform::files::set_mode(&script, 0o755)?;
     Ok(script)
 }
 
@@ -475,7 +474,7 @@ async fn turn(
 async fn an_oauth_server_signs_in_refreshes_before_a_run_and_needs_sign_in_when_refresh_fails()
 -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
-    let root = dir.path().canonicalize()?;
+    let root = ot_platform::files::canonicalize(dir.path())?;
     let fake_bin = root.join("fake");
     let work = root.join("work");
     std::fs::create_dir_all(&fake_bin)?;

@@ -245,7 +245,6 @@ pub(crate) fn read_from(path: &Path, from: u64, limit: u64) -> io::Result<(u64, 
 
 #[cfg(test)]
 mod tests {
-    use std::os::unix::fs::PermissionsExt as _;
 
     use super::*;
 
@@ -259,7 +258,7 @@ mod tests {
             let meta = std::fs::metadata(&path)?;
             assert!(meta.len() <= 1000, "{} at line {n}", meta.len());
             assert_eq!(meta.len(), log.len);
-            assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+            assert_eq!(ot_platform::files::mode(&meta), cfg!(unix).then_some(0o600));
         }
         let text = std::fs::read_to_string(&path)?;
         assert!(text.ends_with("line 498\nline 499\n"));
@@ -269,7 +268,10 @@ mod tests {
         log.append(&[b'x'; 5000])?;
         assert_eq!(std::fs::metadata(&path)?.len(), 1000);
         let folder = std::fs::metadata(dir.path().join("logs"))?;
-        assert_eq!(folder.permissions().mode() & 0o777, 0o700);
+        assert_eq!(
+            ot_platform::files::mode(&folder),
+            cfg!(unix).then_some(0o700)
+        );
         // The log and where it starts.
         assert_eq!(std::fs::read_dir(dir.path().join("logs"))?.count(), 2);
         // A resumed run goes on after what is there, within the same cap.

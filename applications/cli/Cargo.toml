@@ -15,6 +15,7 @@ path = "src/main.rs"
 workspace = true
 
 [dependencies]
+ot-platform.workspace = true
 anyhow.workspace = true
 clap.workspace = true
 ot-client.workspace = true

@@ -18,11 +18,8 @@ const STATUS_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// The `tailscale` command: on `PATH`, else the macOS app's.
 pub(crate) fn tailscale_cli() -> Option<PathBuf> {
-    let on_path = std::env::var_os("PATH").and_then(|path| {
-        std::env::split_paths(&path)
-            .map(|dir| dir.join("tailscale"))
-            .find(|candidate| candidate.is_file())
-    });
+    let on_path = std::env::var_os("PATH")
+        .and_then(|path| ot_platform::program::find("tailscale".as_ref(), &path));
     on_path.or_else(|| {
         let app = PathBuf::from(MACOS_APP_CLI);
         (cfg!(target_os = "macos") && app.is_file()).then_some(app)

@@ -1,14 +1,14 @@
 //! `repository.clone` through a real `otd`, cloning local bare repositories over `file://` into a
 //! temporary repositories folder.
 
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
-use crate::common::{Daemon, Timing, is_code};
+use crate::common::{Daemon, Timing, file_url, is_code};
 use ot_client::domain::{
-    CheckoutKind, CloneEvent, CloneStart, CloneState, CloneStatus, JobId, SettingKey, SettingsScope,
+    CheckoutKind, CloneEvent, CloneStart, CloneState, CloneStatus, JobId, SettingKey,
+    SettingsScope, stored_path,
 };
 use ot_client::{Client, ClientError, OtApiClient, codes};
 use serde_json::json;
@@ -47,8 +47,8 @@ fn bare(parent: &Path, owner: &str, name: &str) -> (PathBuf, String) {
         .output()
         .expect("git runs");
     assert!(out.status.success(), "{out:?}");
-    let bare = std::fs::canonicalize(&bare).expect("canonical");
-    let url = format!("file://{}", bare.display());
+    let bare = ot_platform::files::canonicalize(&bare).expect("canonical");
+    let url = file_url(&bare);
     (bare, url)
 }
 
@@ -64,7 +64,7 @@ struct Fixture {
 /// location pointed at a folder of the test's own. `ssh` is a stand-in for `ssh`.
 async fn fixture(config: &str, ssh: Option<&str>) -> anyhow::Result<Fixture> {
     let dir = tempfile::tempdir()?;
-    let root = std::fs::canonicalize(dir.path())?;
+    let root = ot_platform::files::canonicalize(dir.path())?;
     let file = root.join("gitconfig");
     std::fs::write(&file, config)?;
     let script = root.join("fake-ssh");
@@ -74,7 +74,7 @@ async fn fixture(config: &str, ssh: Option<&str>) -> anyhow::Result<Fixture> {
     ];
     if let Some(body) = ssh {
         std::fs::write(&script, format!("#!/bin/sh\n{body}\n"))?;
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))?;
+        ot_platform::files::set_mode(&script, 0o755)?;
         env.push(("GIT_SSH_COMMAND", script.as_path()));
     }
     let daemon = Daemon::start_with_env(&root, FAST, &[], &env).await?;
@@ -173,7 +173,7 @@ async fn a_pasted_url_clones_to_the_default_layout_and_registers() -> anyhow::Re
     assert_eq!(destination, want.to_string_lossy());
     assert!(want.join("a").is_file());
     let result = status.result.clone().expect("a result");
-    assert_eq!(result.checkout.path, want.to_string_lossy());
+    assert_eq!(result.checkout.path, stored_path(&want));
     assert_eq!(result.repository.name, "Widget");
     assert_eq!(
         result.repository.remote_url.as_deref(),
@@ -209,7 +209,7 @@ async fn an_explicit_destination_wins() -> anyhow::Result<()> {
     assert!(!f.repos.exists(), "nothing went to the default root");
     assert_eq!(
         status.result.expect("result").checkout.path,
-        elsewhere.to_string_lossy()
+        stored_path(&elsewhere)
     );
     Ok(())
 }
@@ -278,7 +278,7 @@ async fn a_registered_repository_with_its_folder_is_not_cloned_again() -> anyhow
             CloneStart::Already { result, path } => {
                 assert_eq!(result.repository.id, done.repository.id);
                 assert_eq!(result.checkout.id, done.checkout.id);
-                assert_eq!(path, destination);
+                assert_eq!(path, stored_path(Path::new(&destination)));
             }
             other @ CloneStart::Started { .. } => anyhow::bail!("expected already: {other:?}"),
         }
@@ -304,7 +304,7 @@ async fn another_explicit_destination_makes_a_second_clone() -> anyhow::Result<(
     assert_eq!(result.repository.id, done.repository.id, "same repository");
     assert_ne!(result.checkout.id, done.checkout.id, "a new checkout");
     assert_eq!(result.checkout.kind, CheckoutKind::Clone);
-    assert_eq!(result.checkout.path, second.to_string_lossy());
+    assert_eq!(result.checkout.path, stored_path(&second));
     assert!(second.join("a").is_file());
 
     let checkouts = f.client.checkout_list(Some(done.repository.id)).await?;
@@ -336,10 +336,10 @@ async fn a_registered_repository_whose_folder_is_gone_is_cloned_and_repointed() 
     let result = status.result.expect("result");
     assert_eq!(result.repository.id, done.repository.id, "same repository");
     assert_eq!(result.checkout.id, done.checkout.id, "same checkout, moved");
-    assert_eq!(result.checkout.path, moved.to_string_lossy());
+    assert_eq!(result.checkout.path, stored_path(&moved));
     let checkouts = f.client.checkout_list(Some(done.repository.id)).await?;
     assert_eq!(checkouts.len(), 1, "{checkouts:?}");
-    assert_eq!(checkouts[0].path, moved.to_string_lossy());
+    assert_eq!(checkouts[0].path, stored_path(&moved));
     assert!(moved.join("a").is_file());
     Ok(())
 }
@@ -347,7 +347,7 @@ async fn a_registered_repository_whose_folder_is_gone_is_cloned_and_repointed() 
 #[tokio::test]
 async fn a_failed_clone_says_why_and_leaves_no_folder() -> anyhow::Result<()> {
     let f = fixture("", None).await?;
-    let missing = format!("file://{}/nowhere.git", f.root.display());
+    let missing = file_url(&f.root.join("nowhere.git"));
     let (job_id, destination) = started(clone_url(&f.client, &missing, None).await?)?;
     let status = finished(&f.client, job_id).await?;
     assert_eq!(status.state, CloneState::Failed, "{status:?}");
@@ -362,7 +362,7 @@ async fn a_failed_clone_says_why_and_leaves_no_folder() -> anyhow::Result<()> {
 #[tokio::test]
 async fn a_failed_clone_removes_the_folders_it_created_but_not_older_ones() -> anyhow::Result<()> {
     let f = fixture("", None).await?;
-    let missing = format!("file://{}/nowhere.git", f.root.display());
+    let missing = file_url(&f.root.join("nowhere.git"));
 
     let fresh = f.repos.join("newowner").join("name");
     let (job_id, _) = started(clone_url(&f.client, &missing, Some(&fresh)).await?)?;
@@ -387,8 +387,8 @@ async fn an_ssh_refusal_is_retried_over_https() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let (bare_path, _) = bare(dir.path(), "octo", "app");
     let config = format!(
-        "[url \"file://{}\"]\n\tinsteadOf = https://example.test/octo/app.git\n",
-        bare_path.display()
+        "[url \"{}\"]\n\tinsteadOf = https://example.test/octo/app.git\n",
+        file_url(&bare_path)
     );
     let f = fixture(
         &config,

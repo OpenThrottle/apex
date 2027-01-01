@@ -1,4 +1,4 @@
-//! Spawns real `/bin/sh` terminals.
+//! Spawns real `/bin/sh` terminals, on Windows with Git's `sh`.
 
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -8,10 +8,22 @@ use ot_terminal::{
 };
 use tokio::sync::broadcast::error::RecvError;
 
+/// As little as a shell needs: a program on Windows does not start without the system's folder, and
+/// Git's tools are where this process finds them.
+fn env() -> BTreeMap<String, String> {
+    if !cfg!(windows) {
+        return BTreeMap::from([("PATH".to_owned(), "/usr/bin:/bin".to_owned())]);
+    }
+    ["PATH", "SystemRoot", "TEMP"]
+        .into_iter()
+        .filter_map(|name| Some((name.to_owned(), std::env::var(name).ok()?)))
+        .collect()
+}
+
 fn spec(command: &str) -> TerminalSpec {
     let mut spec = TerminalSpec::new(command, std::env::temp_dir());
-    spec.shell = Some("/bin/sh".into());
-    spec.env = BTreeMap::from([("PATH".to_string(), "/usr/bin:/bin".to_string())]);
+    spec.shell = Some(ot_platform::shell::sh_here());
+    spec.env = env();
     spec.stop_grace = Duration::from_millis(500);
     spec
 }
@@ -19,15 +31,12 @@ fn spec(command: &str) -> TerminalSpec {
 /// An interactive `/bin/sh` whose home is the temp folder, so the user's profile is not read.
 fn shell() -> TerminalSpec {
     let mut spec = TerminalSpec::interactive(std::env::temp_dir());
-    spec.shell = Some("/bin/sh".into());
-    spec.env = BTreeMap::from([
-        ("PATH".to_string(), "/usr/bin:/bin".to_string()),
-        (
-            "HOME".to_string(),
-            std::env::temp_dir().to_string_lossy().into_owned(),
-        ),
-        ("ENV".to_string(), String::new()),
-    ]);
+    spec.shell = Some(ot_platform::shell::sh_here());
+    spec.shell_args = vec!["-l".to_owned(), "-i".to_owned()];
+    spec.env = env();
+    let home = std::env::temp_dir().to_string_lossy().into_owned();
+    spec.env.insert("HOME".to_owned(), home);
+    spec.env.insert("ENV".to_owned(), String::new());
     spec.stop_grace = Duration::from_millis(500);
     spec
 }
@@ -202,6 +211,10 @@ async fn scrollback_is_bounded_by_lines() {
 }
 
 #[tokio::test]
+#[cfg_attr(
+    windows,
+    ignore = "a Windows console prints its own redrawing of the output, not the bytes"
+)]
 async fn the_snapshot_follows_the_screen_not_the_output() {
     let reg = registry();
     // Thousands of redraws of one line: the snapshot holds the line once.
@@ -216,6 +229,10 @@ async fn the_snapshot_follows_the_screen_not_the_output() {
 }
 
 #[tokio::test]
+#[cfg_attr(
+    windows,
+    ignore = "a Windows console prints its own redrawing of the output, not the bytes"
+)]
 async fn a_reader_that_fell_a_little_behind_gets_the_raw_bytes_it_missed() {
     let reg = registry();
     let t = reg.start("k", spec("echo one; echo two")).expect("start");
@@ -274,6 +291,10 @@ async fn stop_terminates_the_process_group() {
 }
 
 #[tokio::test]
+#[cfg_attr(
+    windows,
+    ignore = "Windows has no SIGTERM: a stop ends the program at once"
+)]
 async fn stop_escalates_to_sigkill_after_the_grace() {
     let reg = registry();
     let t = reg
@@ -333,6 +354,10 @@ async fn dismiss_forgets_a_running_terminal_at_once_and_stops_it_in_the_backgrou
 }
 
 #[tokio::test]
+#[cfg_attr(
+    windows,
+    ignore = "Windows has no SIGTERM: a stop ends the program at once"
+)]
 async fn request_stop_returns_before_a_trapped_term_ends_and_kills_after_the_grace() {
     let reg = registry();
     // A grace long enough that "returned at once" can have a bound a loaded machine still meets.
@@ -406,7 +431,7 @@ async fn an_interactive_shell_echoes_input_resizes_and_exits_cleanly() {
     let reg = registry();
     let t = reg.start("shell:1", shell()).expect("start");
     assert!(t.is_interactive());
-    assert_eq!(t.command(), "/bin/sh");
+    assert_eq!(t.command(), ot_platform::shell::sh_here().to_string_lossy());
     assert!(reg.list()[0].interactive);
     let mut attach = t.attach();
     let mut seen = String::from_utf8_lossy(&attach.snapshot).into_owned();

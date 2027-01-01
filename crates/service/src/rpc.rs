@@ -1565,6 +1565,10 @@ impl OtApiServer for Service {
             gh: crate::path_env::find_program("gh", &path.effective),
             login_shell: crate::actions::user_shell().map(|shell| shell.display().to_string()),
             path,
+            secret_store: Some(ot_api::SecretStoreInfo {
+                name: self.mcp.secrets.name().to_owned(),
+                error: self.mcp.secrets.check().err().map(|err| err.to_string()),
+            }),
             paired_devices: {
                 let endpoint = self.pairing.endpoint();
                 PairedDevices {
@@ -8995,9 +8999,7 @@ fn agent_send_allowed(
 
 /// The host's own name, or `This computer` when it cannot be read.
 fn host_name() -> String {
-    nix::unistd::gethostname()
-        .ok()
-        .and_then(|name| name.into_string().ok())
+    crate::account::host_name()
         .map(|name| name.trim().trim_end_matches(".local").to_owned())
         .filter(|name| !name.is_empty())
         .unwrap_or_else(|| "This computer".to_owned())

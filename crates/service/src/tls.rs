@@ -13,13 +13,13 @@
 
 use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::Write as _;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
 use ot_api::{
     IdentityProof, TailscaleState, TailscaleStatus, fingerprint_of, identity_message, to_hex,
 };
+use ot_platform::files::{self, OwnerOnly as _};
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use rustls::server::{ClientHello, ResolvesServerCert};
@@ -191,21 +191,17 @@ pub fn load_or_create(dir: &Path) -> Result<TlsIdentity, TlsError> {
     let key_path = dir.join(KEY_FILE);
     DirBuilder::new()
         .recursive(true)
-        .mode(0o700)
+        .owner_only()
         .create(dir)
         .map_err(|err| TlsError::Io(dir.to_owned(), err))?;
     if !(cert_path.is_file() && key_path.is_file()) {
         generate(&cert_path, &key_path)?;
     }
     // A key that someone else can read is no key: tighten it rather than trust it.
-    let mode = fs::metadata(&key_path)
-        .map_err(|err| TlsError::Io(key_path.clone(), err))?
-        .permissions()
-        .mode();
-    if mode & 0o077 != 0 {
-        tracing::warn!(path = %key_path.display(), mode = format!("{:o}", mode & 0o777), "TLS key was readable by others; setting 0600");
-        fs::set_permissions(&key_path, fs::Permissions::from_mode(0o600))
-            .map_err(|err| TlsError::Io(key_path.clone(), err))?;
+    let meta = fs::metadata(&key_path).map_err(|err| TlsError::Io(key_path.clone(), err))?;
+    if let Some(mode) = files::mode(&meta).filter(|mode| mode & 0o077 != 0) {
+        tracing::warn!(path = %key_path.display(), mode = format!("{mode:o}"), "TLS key was readable by others; setting 0600");
+        files::set_mode(&key_path, 0o600).map_err(|err| TlsError::Io(key_path.clone(), err))?;
     }
 
     let cert_pem = fs::read(&cert_path).map_err(|err| TlsError::Io(cert_path.clone(), err))?;
@@ -253,7 +249,7 @@ fn generate(cert_path: &Path, key_path: &Path) -> Result<(), TlsError> {
     OpenOptions::new()
         .write(true)
         .create_new(true)
-        .mode(0o600)
+        .owner_only()
         .open(key_path)
         .and_then(|mut file| file.write_all(key_pair.serialize_pem().as_bytes()))
         .map_err(|err| TlsError::Io(key_path.to_owned(), err))?;
@@ -274,21 +270,25 @@ mod tests {
         let second = load_or_create(&tls)?;
         assert_eq!(first.fingerprint, second.fingerprint);
         assert_eq!(first.fingerprint.len(), 64);
-        let mode = |p: &Path| fs::metadata(p).map(|m| m.permissions().mode() & 0o777);
-        assert_eq!(mode(&tls.join(KEY_FILE))?, 0o600);
-        assert_eq!(mode(&tls)?, 0o700);
+        #[cfg(unix)]
+        {
+            let mode = |p: &Path| fs::metadata(p).map(|meta| files::mode(&meta));
+            assert_eq!(mode(&tls.join(KEY_FILE))?, Some(0o600));
+            assert_eq!(mode(&tls)?, Some(0o700));
+        }
         Ok(())
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_key_others_can_read_is_tightened() -> anyhow::Result<()> {
         let dir = tempfile::tempdir()?;
         let tls = dir.path().join("tls");
         load_or_create(&tls)?;
         let key = tls.join(KEY_FILE);
-        fs::set_permissions(&key, fs::Permissions::from_mode(0o644))?;
+        files::set_mode(&key, 0o644)?;
         load_or_create(&tls)?;
-        assert_eq!(fs::metadata(&key)?.permissions().mode() & 0o777, 0o600);
+        assert_eq!(files::mode(&fs::metadata(&key)?), Some(0o600));
         Ok(())
     }
 

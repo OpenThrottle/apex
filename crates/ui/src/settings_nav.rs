@@ -156,9 +156,9 @@ pub(crate) fn SettingsSidebar(
                                     button {
                                         key: "{index}-{hit.title}",
                                         class: "tab settings-hit",
-                                        "data-tip": "{hit.description}",
+                                        "data-tip": crate::os_words::words(&hit.description),
                                         onclick: move |_| open(pick.clone()),
-                                        span { class: "tab-label", "{hit.title}" }
+                                        span { class: "tab-label", {crate::os_words::words(&hit.title)} }
                                         span { class: "settings-hit-where", "{hit.location}" }
                                     }
                                 }
@@ -183,7 +183,7 @@ pub(crate) fn SettingsSidebar(
                                         button {
                                             key: "{entry.label}",
                                             class: if entry.selected { "tab selected" } else { "tab" },
-                                            "data-tip": "{entry.description}",
+                                            "data-tip": crate::os_words::words(&entry.description),
                                             aria_current: if entry.selected { "page" } else { "false" },
                                             onclick: move |_| send(Intent::OpenSettingsPage { page }),
                                             svg {

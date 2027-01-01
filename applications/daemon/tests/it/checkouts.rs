@@ -63,14 +63,18 @@ async fn repositories_and_checkouts_register_resolve_and_list() -> anyhow::Resul
         .checkout_register(NewCheckout {
             branch: Some("main".to_owned()),
             display_name: Some("App".to_owned()),
-            ..new_checkout(repo.id, CheckoutKind::Primary, "/work/app")
+            ..new_checkout(
+                repo.id,
+                CheckoutKind::Primary,
+                ot_platform::abs!("/work/app"),
+            )
         })
         .await?;
     let wt = client
         .checkout_register(new_checkout(
             repo.id,
             CheckoutKind::Worktree,
-            "/work/app/.wt/feat",
+            ot_platform::abs!("/work/app/.wt/feat"),
         ))
         .await?;
     assert_eq!(
@@ -93,16 +97,18 @@ async fn repositories_and_checkouts_register_resolve_and_list() -> anyhow::Resul
     );
 
     let nested = client
-        .checkout_resolve("/work/app/.wt/feat/src/main.rs".to_owned())
+        .checkout_resolve(ot_platform::abs!("/work/app/.wt/feat/src/main.rs").to_owned())
         .await?
         .ok_or_else(|| anyhow::anyhow!("did not resolve"))?;
     assert_eq!((nested.checkout.id, nested.repository.id), (wt.id, repo.id));
     let outer = client
-        .checkout_resolve("/work/app/README.md".to_owned())
+        .checkout_resolve(ot_platform::abs!("/work/app/README.md").to_owned())
         .await?;
     assert_eq!(outer.map(|r| r.checkout.id), Some(primary.id));
     assert_eq!(
-        client.checkout_resolve("/work/other".to_owned()).await?,
+        client
+            .checkout_resolve(ot_platform::abs!("/work/other").to_owned())
+            .await?,
         None
     );
 
@@ -116,7 +122,7 @@ async fn repositories_and_checkouts_register_resolve_and_list() -> anyhow::Resul
         .checkout_register(new_checkout(
             RepositoryId::new_v7(),
             CheckoutKind::Primary,
-            "/work/x",
+            ot_platform::abs!("/work/x"),
         ))
         .await;
     assert!(is_code(&no_repo, codes::NOT_FOUND), "{no_repo:?}");
@@ -145,13 +151,17 @@ async fn a_run_links_to_its_checkout_which_is_busy_until_the_run_settles() -> an
     let client = otd.tcp().await?;
     let repo = app_repository(&client).await?;
     client
-        .checkout_register(new_checkout(repo.id, CheckoutKind::Primary, "/work/app"))
+        .checkout_register(new_checkout(
+            repo.id,
+            CheckoutKind::Primary,
+            ot_platform::abs!("/work/app"),
+        ))
         .await?;
     let wt = client
         .checkout_register(new_checkout(
             repo.id,
             CheckoutKind::Worktree,
-            "/work/app/.wt/feat",
+            ot_platform::abs!("/work/app/.wt/feat"),
         ))
         .await?;
     let (plan, _) = plan_with_tasks(&client, 1).await?;
@@ -166,15 +176,18 @@ async fn a_run_links_to_its_checkout_which_is_busy_until_the_run_settles() -> an
     assert_eq!(run.checkout_id, None);
 
     let linked = client
-        .run_set_checkout(run.id, "/work/app/.wt/feat/crates".to_owned())
+        .run_set_checkout(
+            run.id,
+            ot_platform::abs!("/work/app/.wt/feat/crates").to_owned(),
+        )
         .await?;
     assert_eq!(linked.checkout_id, Some(wt.id));
     assert_eq!(
         linked.checkout.as_deref(),
-        Some("/work/app/.wt/feat/crates")
+        Some(ot_platform::abs!("/work/app/.wt/feat/crates"))
     );
     let busy = client
-        .checkout_resolve("/work/app/.wt/feat".to_owned())
+        .checkout_resolve(ot_platform::abs!("/work/app/.wt/feat").to_owned())
         .await?
         .map(|r| r.checkout.busy);
     assert_eq!(busy, Some(true));
@@ -190,12 +203,14 @@ async fn a_run_links_to_its_checkout_which_is_busy_until_the_run_settles() -> an
 
     // Deregistering refuses while the run is unsettled, and a primary checkout always.
     let refused = client
-        .checkout_deregister("/work/app/.wt/feat".to_owned())
+        .checkout_deregister(ot_platform::abs!("/work/app/.wt/feat").to_owned())
         .await;
     assert!(is_code(&refused, codes::INVALID), "{refused:?}");
     let message = format!("{refused:?}");
     assert!(message.contains("SKIPPED_ACTIVE_RUN"), "{message}");
-    let primary = client.checkout_deregister("/work/app".to_owned()).await;
+    let primary = client
+        .checkout_deregister(ot_platform::abs!("/work/app").to_owned())
+        .await;
     assert!(is_code(&primary, codes::INVALID), "{primary:?}");
     assert!(format!("{primary:?}").contains("primary"), "{primary:?}");
     assert_eq!(client.checkout_list(None).await?.len(), 2);
@@ -204,7 +219,7 @@ async fn a_run_links_to_its_checkout_which_is_busy_until_the_run_settles() -> an
         .run_settle(run.id, RunStatus::Completed, None, None, None)
         .await?;
     let removed = client
-        .checkout_deregister("/work/app/.wt/feat/".to_owned())
+        .checkout_deregister(ot_platform::abs!("/work/app/.wt/feat/").to_owned())
         .await?;
     assert_eq!((removed.id, removed.busy), (wt.id, false));
     assert_eq!(client.checkout_list(None).await?.len(), 1);
@@ -213,20 +228,23 @@ async fn a_run_links_to_its_checkout_which_is_busy_until_the_run_settles() -> an
         .await?
         .ok_or_else(|| anyhow::anyhow!("run gone"))?;
     assert_eq!(kept.checkout_id, None);
-    assert_eq!(kept.checkout.as_deref(), Some("/work/app/.wt/feat/crates"));
+    assert_eq!(
+        kept.checkout.as_deref(),
+        Some(ot_platform::abs!("/work/app/.wt/feat/crates"))
+    );
 
     let ghost = client
-        .checkout_deregister("/work/app/.wt/feat".to_owned())
+        .checkout_deregister(ot_platform::abs!("/work/app/.wt/feat").to_owned())
         .await;
     assert!(is_code(&ghost, codes::NOT_FOUND), "{ghost:?}");
 
     // A path no checkout contains is recorded as is, unlinked.
     let elsewhere = client
-        .run_set_checkout(run.id, "/tmp/scratch".to_owned())
+        .run_set_checkout(run.id, ot_platform::abs!("/tmp/scratch").to_owned())
         .await?;
     assert_eq!(
         (elsewhere.checkout_id, elsewhere.checkout.as_deref()),
-        (None, Some("/tmp/scratch"))
+        (None, Some(ot_platform::abs!("/tmp/scratch")))
     );
     Ok(())
 }
@@ -239,17 +257,25 @@ async fn make_primary_swaps_a_clone_and_the_primary_unless_a_run_works_there() -
     let client = otd.tcp().await?;
     let repo = app_repository(&client).await?;
     let primary = client
-        .checkout_register(new_checkout(repo.id, CheckoutKind::Primary, "/work/app"))
+        .checkout_register(new_checkout(
+            repo.id,
+            CheckoutKind::Primary,
+            ot_platform::abs!("/work/app"),
+        ))
         .await?;
     let clone = client
-        .checkout_register(new_checkout(repo.id, CheckoutKind::Clone, "/work/app-2"))
+        .checkout_register(new_checkout(
+            repo.id,
+            CheckoutKind::Clone,
+            ot_platform::abs!("/work/app-2"),
+        ))
         .await?;
     let (plan, _) = plan_with_tasks(&client, 1).await?;
     let run = client
         .run_register(plan.id, Some("opus".to_owned()), None, None)
         .await?;
     client
-        .run_set_checkout(run.id, "/work/app".to_owned())
+        .run_set_checkout(run.id, ot_platform::abs!("/work/app").to_owned())
         .await?;
 
     // A run in the primary refuses the swap; the primary itself is no clone.
@@ -279,8 +305,14 @@ async fn make_primary_swaps_a_clone_and_the_primary_unless_a_run_works_there() -
     assert_eq!(
         kinds,
         [
-            ("/work/app".to_owned(), CheckoutKind::Clone),
-            ("/work/app-2".to_owned(), CheckoutKind::Primary),
+            (
+                ot_platform::abs!("/work/app").to_owned(),
+                CheckoutKind::Clone
+            ),
+            (
+                ot_platform::abs!("/work/app-2").to_owned(),
+                CheckoutKind::Primary
+            ),
         ]
     );
     let ghost = client

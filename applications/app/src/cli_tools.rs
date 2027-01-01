@@ -40,11 +40,10 @@ impl CliTools for BundledOt {
 /// The `ot` beside this app: in the bundle, or in the build folder of a checkout.
 fn beside_us() -> Result<PathBuf, String> {
     let exe = std::env::current_exe()
-        .and_then(|exe| exe.canonicalize())
+        .and_then(|exe| ot_platform::files::canonicalize(&exe))
         .map_err(|err| format!("finding this app: {err}"))?;
     exe.parent()
-        .map(|dir| dir.join("ot"))
-        .filter(|ot| ot.is_file())
+        .and_then(|dir| ot_platform::program::find_in(dir, Path::new("ot")))
         .ok_or_else(|| "`ot` is not beside this app".to_owned())
 }
 
@@ -76,15 +75,22 @@ fn link_as_admin(ot: &Path) -> Result<String, String> {
 
 #[cfg(not(target_os = "macos"))]
 fn link_as_admin(ot: &Path) -> Result<String, String> {
-    Err(format!(
-        "/usr/local/bin needs administrator rights: run `sudo {} cli install`.",
-        ot.display()
-    ))
+    Err(if cfg!(windows) {
+        format!(
+            "The folder for the links is not yours to write: run `\"{}\" cli install --dir <a folder on your PATH>`.",
+            ot.display()
+        )
+    } else {
+        format!(
+            "/usr/local/bin needs administrator rights: run `sudo {} cli install`.",
+            ot.display()
+        )
+    })
 }
 
 /// What the command printed, or its exit code and why it failed.
 fn run(command: &mut Command) -> Result<String, (Option<i32>, String)> {
-    let output = command
+    let output = ot_platform::process::no_window(command)
         .output()
         .map_err(|err| (None, format!("running it: {err}")))?;
     let out = String::from_utf8_lossy(&output.stdout).into_owned();

@@ -999,7 +999,7 @@ mod tests {
     fn request(permission: PermissionMode) -> RunRequest {
         RunRequest {
             permission,
-            cwd: Some(PathBuf::from("/work")),
+            cwd: Some(crate::testing::work_dir()),
             ..RunRequest::new("hi", Uuid::nil())
         }
     }
@@ -1140,7 +1140,7 @@ mod tests {
         assert!(
             spec.env
                 .iter()
-                .any(|(key, value)| key == "PWD" && value == "/work")
+                .any(|(key, value)| key == "PWD" && value == ot_platform::abs!("/work"))
         );
 
         let edits = with(PermissionMode::AcceptEdits, resume());
@@ -1377,10 +1377,14 @@ mod tests {
             ]
         );
         assert!(!args.contains(&"--dir".to_owned()));
-        assert_eq!(spec.cwd, Some(PathBuf::from("/work")));
+        assert_eq!(spec.cwd, Some(crate::testing::work_dir()));
         let names: Vec<_> = spec.env.iter().map(|(name, _)| name.clone()).collect();
         assert_eq!(names, [CONFIG_ENV, "PWD"]);
-        assert!(spec.env.iter().any(|(k, v)| k == "PWD" && v == "/work"));
+        assert!(
+            spec.env
+                .iter()
+                .any(|(k, v)| k == "PWD" && v == ot_platform::abs!("/work"))
+        );
         let effort = RunRequest {
             effort: Some("high".to_owned()),
             ..request(PermissionMode::Default)

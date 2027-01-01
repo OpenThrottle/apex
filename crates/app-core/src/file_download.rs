@@ -32,8 +32,8 @@ impl Outcome {
             Self::Saved(path) => {
                 let shown = path.to_string_lossy().into_owned();
                 let toast = Toast::success(format!("Saved {name}")).with_body(shown.clone());
-                // Finder is macOS's; elsewhere the toast only says where it went.
-                Some(if cfg!(target_os = "macos") {
+                // Finder or Explorer; elsewhere the toast only says where it went.
+                Some(if cfg!(any(target_os = "macos", windows)) {
                     toast.with_action(
                         "Reveal in Finder",
                         ToastAction::Reveal { path: shown },
@@ -83,8 +83,8 @@ pub async fn read_all<C: AppClient>(
 
 /// The folder a copy goes to when the platform has no save panel.
 fn fallback_folder() -> PathBuf {
-    std::env::var_os("HOME")
-        .map(|home| PathBuf::from(home).join("Downloads"))
+    ot_platform::home_dir()
+        .map(|home| home.join("Downloads"))
         .filter(|folder| !cfg!(target_os = "ios") && folder.is_dir())
         .unwrap_or_else(std::env::temp_dir)
 }

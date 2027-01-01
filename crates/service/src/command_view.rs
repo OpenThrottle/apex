@@ -288,7 +288,7 @@ mod tests {
     impl Rig {
         async fn start() -> anyhow::Result<Self> {
             let dir = tempfile::tempdir()?;
-            let base = dir.path().canonicalize()?;
+            let base = ot_platform::files::canonicalize(dir.path())?;
             let work = base.join("work");
             std::fs::create_dir_all(&work)?;
             let config = Config {

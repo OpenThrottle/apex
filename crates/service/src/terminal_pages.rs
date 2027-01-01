@@ -7,7 +7,6 @@
 //! Only shells and project actions get it: never an agent.
 
 use std::io;
-use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -57,7 +56,7 @@ fn script(ot: &Path, socket: &Path) -> Option<String> {
 fn write_launcher(path: &Path, text: &str) -> io::Result<()> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     if std::fs::read_to_string(path).is_ok_and(|now| now == text)
-        && std::fs::metadata(path)?.permissions().mode() & 0o777 == 0o700
+        && ot_platform::files::mode(&std::fs::metadata(path)?).is_none_or(|mode| mode == 0o700)
     {
         return Ok(());
     }
@@ -66,7 +65,7 @@ fn write_launcher(path: &Path, text: &str) -> io::Result<()> {
     }
     let part = path.with_extension(format!("{}.part", NEXT.fetch_add(1, Ordering::Relaxed)));
     std::fs::write(&part, text)?;
-    std::fs::set_permissions(&part, std::fs::Permissions::from_mode(0o700))?;
+    ot_platform::files::set_mode(&part, 0o700)?;
     std::fs::rename(&part, path)
 }
 
@@ -165,5 +164,5 @@ impl Service {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests;

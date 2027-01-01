@@ -121,7 +121,7 @@ impl Default for ClineDriver {
         let var = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty());
         Self {
             program: BINARY.program(),
-            root: var("HOME").map(|home| Path::new(&home).join(ROOT)),
+            root: ot_platform::home_from(var).map(|home| home.join(ROOT)),
             providers: providers_path(var),
         }
     }
@@ -135,8 +135,8 @@ fn providers_path(var: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
     let data = var("CLINE_DATA_DIR")
         .map(PathBuf::from)
         .or_else(|| var("CLINE_DIR").map(|dir| Path::new(&dir).join("data")))
-        .or_else(|| var("HOME").map(|home| Path::new(&home).join(".cline/data")))?;
-    Some(data.join("settings/providers.json"))
+        .or_else(|| ot_platform::home_from(&var).map(|home| home.join(".cline").join("data")))?;
+    Some(data.join("settings").join("providers.json"))
 }
 
 /// The `<provider>/<model>` of each provider in the settings file's `text`, sorted. The file holds
@@ -178,7 +178,10 @@ fn server(spec: &McpServerSpec) -> Result<Value, &'static str> {
     match &spec.transport {
         McpResolvedTransport::Stdio { command, args, env } => {
             Ok(match crate::goose::shell_line(command, args, env) {
-                Some(line) => json!({"type": "stdio", "command": "/bin/sh", "args": ["-c", line]}),
+                Some(line) => {
+                    let shell = crate::goose::line_shell().ok_or(ot_platform::shell::NO_SHELL)?;
+                    json!({"type": "stdio", "command": shell, "args": ["-c", line]})
+                }
                 // No secret and no reference in it, or there would be a line.
                 None => json!({
                     "type": "stdio", "command": command, "args": args, "env": plain(env).unwrap_or_default(),

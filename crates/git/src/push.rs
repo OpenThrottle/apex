@@ -3,11 +3,10 @@
 use std::path::Path;
 use std::process::Stdio;
 
-use tokio::process::Command;
 use tokio_util::sync::CancellationToken;
 
 use crate::clone::batch_mode_ssh;
-use crate::{Git, GitError};
+use crate::{Git, GitError, output_whole};
 
 /// Why a push did not finish.
 #[derive(Debug, thiserror::Error)]
@@ -33,7 +32,7 @@ async fn run_push(
     args: &[&str],
     cancel: &CancellationToken,
 ) -> Result<std::process::Output, GitError> {
-    let mut command = Command::new(git.program());
+    let mut command = git.command();
     command.arg("-C").arg(dir);
     for pair in config {
         command.arg("-c").arg(pair);
@@ -46,7 +45,7 @@ async fn run_push(
         .kill_on_drop(true);
     batch_mode_ssh(&mut command);
     tokio::select! {
-        output = command.output() => output.map_err(|source| GitError::Spawn {
+        output = output_whole(&mut command) => output.map_err(|source| GitError::Spawn {
             program: git.program().to_string_lossy().into_owned(),
             source,
         }),

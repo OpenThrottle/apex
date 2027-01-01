@@ -24,7 +24,7 @@ struct Rig {
 impl Rig {
     async fn start() -> anyhow::Result<Self> {
         let dir = tempfile::tempdir()?;
-        let base = dir.path().canonicalize()?;
+        let base = ot_platform::files::canonicalize(dir.path())?;
         let secrets = Arc::new(MemorySecretStore::new());
         let config = Config {
             model_dir: base.join("no-model"),
@@ -47,7 +47,7 @@ impl Rig {
             .register_checkout(NewCheckout {
                 repository_id: repository.id,
                 kind: CheckoutKind::Primary,
-                path: "/work/apex".to_owned(),
+                path: ot_platform::abs!("/work/apex").to_owned(),
                 branch: None,
                 display_name: None,
                 foreign_skill_injection_enabled: false,

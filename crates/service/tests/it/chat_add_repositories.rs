@@ -87,7 +87,7 @@ async fn register(
 #[tokio::test]
 async fn adding_repositories_queues_the_new_and_skips_the_rest() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
-    let base = dir.path().canonicalize()?;
+    let base = ot_platform::files::canonicalize(dir.path())?;
     let config = Config {
         model_dir: base.join("no-model"),
         ..Config::default()

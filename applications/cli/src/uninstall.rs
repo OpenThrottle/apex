@@ -19,7 +19,9 @@ use serde::Serialize;
 use crate::cli_tools::{
     EXIT_NEEDS_ADMIN, Failure, candidate_dirs, effective_path, removable_links, uninstall as unlink,
 };
-use crate::daemon::{Where, connect, probe, stop_quietly};
+#[cfg(not(windows))]
+use crate::daemon::stop_quietly;
+use crate::daemon::{Where, connect, probe};
 use crate::mcp_register::{self as register, Lookup, Outcome, SERVER, State, status as mcp_status};
 
 /// Exit code when the app's login item is registered and neither `--app` nor `--force` was given.
@@ -126,12 +128,12 @@ pub(crate) fn run(args: &Args) -> anyhow::Result<()> {
         .build()?;
     let home = crate::home()?;
     let exe = std::env::current_exe()
-        .and_then(std::fs::canonicalize)
+        .and_then(ot_platform::files::canonicalize)
         .context("locating the running ot")?;
     let expected = exe
         .parent()
         .context("the running ot has no directory")?
-        .join("ot-mcp");
+        .join(format!("ot-mcp{}", std::env::consts::EXE_SUFFIX));
     let socket = args.at.socket()?;
     let process = std::env::var("PATH").unwrap_or_default();
     let effective = runtime.block_on(effective_path(&args.at));
@@ -322,12 +324,25 @@ fn links_step(ctx: &Env<'_>, dry_run: bool) -> (Step, bool, bool) {
                 admin |= needs_admin;
                 other |= !needs_admin;
                 notes.push(format!("failed: {failure}"));
-                retries.push(if needs_admin {
+                retries.push(if needs_admin && !cfg!(windows) {
                     format!("sudo ot cli uninstall --dir {}", dir.display())
                 } else {
                     format!("ot cli uninstall --dir {}", dir.display())
                 });
             }
+        }
+    }
+    #[cfg(windows)]
+    if ot_platform::windows::app::is_registered() {
+        any = true;
+        if dry_run {
+            notes.push("would stop opening links with the app".to_owned());
+        } else if let Err(err) = ot_platform::windows::app::unregister() {
+            other = true;
+            notes.push(format!("failed: the app still opens links: {err}"));
+            retries.push("ot uninstall".to_owned());
+        } else {
+            notes.push("the app no longer opens links".to_owned());
         }
     }
     let failed = !retries.is_empty();
@@ -359,7 +374,7 @@ async fn daemon_step(ctx: &Env<'_>, dry_run: bool) -> Step {
     } else if dry_run {
         Some("would remove the otd service".to_owned())
     } else {
-        match crate::service::remove(ctx.home) {
+        match crate::service::remove(ctx.home, &ctx.socket) {
             Ok(removed) => removed.map(|what| format!("removed the otd service ({what})")),
             Err(err) => {
                 return Step {
@@ -378,7 +393,11 @@ async fn daemon_step(ctx: &Env<'_>, dry_run: bool) -> Step {
             None => (Status::Skipped, "otd is not running".to_owned(), None),
         }
     } else {
-        match stop_quietly(&ctx.socket).await {
+        #[cfg(windows)]
+        let stopped = crate::service::login_entry::stop(&ctx.socket).await;
+        #[cfg(not(windows))]
+        let stopped = stop_quietly(&ctx.socket).await;
+        match stopped {
             Ok(Some(pid)) => (Status::Ok, format!("stopped otd pid={pid}"), None),
             Ok(None) => (Status::Skipped, "otd is not running".to_owned(), None),
             Err(err) => (Status::Failed, format!("{err:#}"), Some(retry)),
@@ -417,7 +436,14 @@ fn guarded_data_dir(home: &Path) -> anyhow::Result<PathBuf> {
 }
 
 fn data_step(home: &Path, daemon_stopped: bool, dry_run: bool) -> Step {
-    let retry = "rm -rf ~/.openthrottle/apex".to_owned();
+    let retry = if cfg!(windows) {
+        format!(
+            "rmdir /s /q \"{}\"",
+            ot_client::domain::data_dir(home).display()
+        )
+    } else {
+        "rm -rf ~/.openthrottle/apex".to_owned()
+    };
     let (status, detail, retry) = match guarded_data_dir(home) {
         Err(err) => (Status::Failed, format!("not deleted: {err:#}"), None),
         Ok(dir) if std::fs::symlink_metadata(&dir).is_err() => (
@@ -548,9 +574,10 @@ fn render(report: &Report, dry_run: bool) -> String {
     out
 }
 
-#[cfg(test)]
+// Unix only: everything here is about links to the tools (docs/windows.md).
+#[cfg(all(test, unix))]
 mod tests {
-    use std::os::unix::fs::{PermissionsExt as _, symlink};
+    use std::os::unix::fs::symlink;
 
     use super::*;
 
@@ -566,12 +593,12 @@ mod tests {
 
     fn script(path: &Path, body: &str) {
         std::fs::write(path, format!("#!/bin/sh\n{body}")).expect("script");
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        ot_platform::files::set_mode(path, 0o755).expect("chmod");
     }
 
     fn fixture() -> Fixture {
         let tmp = tempfile::tempdir().expect("tempdir");
-        let root = std::fs::canonicalize(tmp.path()).expect("canonical");
+        let root = ot_platform::files::canonicalize(tmp.path()).expect("canonical");
         let home = root.join("home");
         let bin = root.join("bin");
         let macos = root.join("OpenThrottle.app/Contents/MacOS");
@@ -775,10 +802,10 @@ esac
         let links = f.links();
         f.seed_data();
         let locked = f.root.join("usr-local-bin");
-        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o555)).expect("chmod");
+        ot_platform::files::set_mode(&locked, 0o555).expect("chmod");
         let writable_anyway = std::fs::write(locked.join("probe"), "").is_ok();
         let report = f.run(&options(true), false);
-        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        ot_platform::files::set_mode(&locked, 0o755).expect("chmod");
         if writable_anyway {
             // Running as root: permissions do not apply, so there is nothing to observe.
             return;
@@ -825,7 +852,7 @@ esac
     fn the_data_guard_accepts_only_the_exact_folder() {
         assert_eq!(
             guarded_data_dir(Path::new("/Users/me")).expect("ok"),
-            PathBuf::from("/Users/me/.openthrottle/apex")
+            PathBuf::from(ot_platform::abs!("/Users/me/.openthrottle/apex"))
         );
         for bad in ["", "relative/home", "/"] {
             assert!(guarded_data_dir(Path::new(bad)).is_err(), "{bad:?}");

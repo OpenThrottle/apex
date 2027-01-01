@@ -40,13 +40,12 @@ async fn checkout(client: &Client, path: &std::path::Path) -> anyhow::Result<Che
 /// chat workers claim every turn these tests send, so a claimed turn sits `RUNNING` until it is
 /// cancelled, and no test ever spends real usage on the real CLI.
 async fn start(dir: &std::path::Path) -> anyhow::Result<Daemon> {
-    use std::os::unix::fs::PermissionsExt as _;
     let fake = dir.join("fake-claude");
     std::fs::write(
         &fake,
         format!("#!/bin/sh\n{}exec sleep 30\n", common::FAKE_CLI_PROBE),
     )?;
-    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755))?;
+    ot_platform::files::set_mode(&fake, 0o755)?;
     Daemon::start_with_env(dir, FAST, &[], &[("OT_CLAUDE_BIN", fake.as_path())]).await
 }
 
@@ -180,7 +179,6 @@ async fn agents_list_reports_every_registered_driver_without_failing() -> anyhow
 
 #[tokio::test]
 async fn refresh_looks_again_where_the_list_keeps_what_it_found() -> anyhow::Result<()> {
-    use std::os::unix::fs::PermissionsExt as _;
     let dir = tempfile::tempdir()?;
     // Not there yet when the daemon starts.
     let codex = dir.path().join("late-codex");
@@ -200,7 +198,7 @@ async fn refresh_looks_again_where_the_list_keeps_what_it_found() -> anyhow::Res
         &codex,
         format!("#!/bin/sh\n{}exit 0\n", common::FAKE_CLI_PROBE),
     )?;
-    std::fs::set_permissions(&codex, std::fs::Permissions::from_mode(0o755))?;
+    ot_platform::files::set_mode(&codex, 0o755)?;
     assert!(installed(&client.agents_list().await?));
 
     // Removed: the list keeps the CLI it found and its cached status; Refresh looks again.
@@ -212,7 +210,6 @@ async fn refresh_looks_again_where_the_list_keeps_what_it_found() -> anyhow::Res
 
 #[tokio::test]
 async fn a_folder_added_to_extra_path_shows_its_agents_at_once() -> anyhow::Result<()> {
-    use std::os::unix::fs::PermissionsExt as _;
     let dir = tempfile::tempdir()?;
     let otd = start(dir.path()).await?;
     let client = otd.unix().await?;
@@ -231,7 +228,7 @@ async fn a_folder_added_to_extra_path_shows_its_agents_at_once() -> anyhow::Resu
         bin.join(name),
         format!("#!/bin/sh\n{}exit 0\n", common::FAKE_CLI_PROBE),
     )?;
-    std::fs::set_permissions(bin.join(name), std::fs::Permissions::from_mode(0o755))?;
+    ot_platform::files::set_mode(bin.join(name), 0o755)?;
     client
         .path_set(ot_client::PathUpdate {
             add: vec![bin.display().to_string()],
@@ -1185,7 +1182,6 @@ fn recorded_stdout(name: &str) -> anyhow::Result<String> {
 /// Start `otd` with a stand-in `claude` that logs its arguments to `argv.log` and replays a
 /// recorded session: `simple-turn` for a new or resumed turn, `fork.turn-2` for a forked one.
 async fn start_scripted(dir: &std::path::Path) -> anyhow::Result<Daemon> {
-    use std::os::unix::fs::PermissionsExt as _;
     std::fs::write(dir.join("plain.out"), recorded_stdout("simple-turn")?)?;
     std::fs::write(dir.join("forked.out"), recorded_stdout("fork.turn-2")?)?;
     let fake = dir.join("fake-claude");
@@ -1198,7 +1194,7 @@ async fn start_scripted(dir: &std::path::Path) -> anyhow::Result<Daemon> {
             plain = dir.join("plain.out").display(),
         ),
     )?;
-    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755))?;
+    ot_platform::files::set_mode(&fake, 0o755)?;
     Daemon::start_with_env(dir, FAST, &[], &[("OT_CLAUDE_BIN", fake.as_path())]).await
 }
 

@@ -249,7 +249,9 @@ impl Service {
             Ok(true) if awake.is_none() => {
                 match self.config.power.keep_awake("OpenThrottle loops") {
                     Ok(hold) => *awake = Some(hold),
-                    Err(err) => tracing::debug!(%err, "could not keep the Mac awake for the loops"),
+                    Err(err) => {
+                        tracing::debug!(%err, "could not keep this computer awake for the loops")
+                    }
                 }
             }
             Ok(true) => {}

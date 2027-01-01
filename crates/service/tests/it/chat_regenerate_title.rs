@@ -62,7 +62,7 @@ impl AgentDriver for ReplayDriver {
         std::fs::write(&self.out, recording.stdout.join("\n") + "\n")
             .map_err(|err| err.to_string())?;
         Ok(CommandSpec {
-            program: "/bin/sh".into(),
+            program: ot_platform::shell::sh_here().into(),
             args: vec!["-c".into(), format!("cat '{}'", self.out.display()).into()],
             cwd: None,
             env: Vec::new(),

@@ -20,14 +20,14 @@ pub fn MachinesPage(view: SettingsView) -> Element {
         SettingsSection { title: "Linked machines".to_owned(),
             if let Some(error) = &machines.error {
                 div { class: "ws-note", role: "alert",
-                    span { class: "ws-error", "{error}" }
+                    span { class: "ws-error", {crate::os_words::words(&error)} }
                 }
             }
             if let Some(notice) = &machines.notice {
-                div { class: "ws-note", role: "status", "{notice}" }
+                div { class: "ws-note", role: "status", {crate::os_words::words(&notice)} }
             }
             if machines.rows.is_empty() {
-                div { class: "ws-note", "data-testid": "machines-empty", "{machines.empty_message}" }
+                div { class: "ws-note", "data-testid": "machines-empty", {crate::os_words::words(&machines.empty_message)} }
             }
             for machine in machines.rows.iter() {
                 {
@@ -336,12 +336,12 @@ fn SshSteps(check: SshCheckView) -> Element {
                     if step.ok {
                         "{step.detail}"
                     } else {
-                        span { class: "ws-error", "{step.detail}" }
+                        span { class: "ws-error", {crate::os_words::words(&step.detail)} }
                     }
                 }
             }
             if let Some(verdict) = &check.verdict {
-                div { class: "ws-desc", role: "status", "{verdict}" }
+                div { class: "ws-desc", role: "status", {crate::os_words::words(&verdict)} }
             }
             if check.needs_login && check.busy.is_none() {
                 div { class: "ws-desc",

@@ -13,6 +13,7 @@ workspace = true
 [dependencies]
 anyhow.workspace = true
 ot-git.workspace = true
+ot-platform.workspace = true
 ot-store.workspace = true
 serde_json.workspace = true
 sqlx.workspace = true

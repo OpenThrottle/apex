@@ -308,7 +308,7 @@ async fn repositories_are_edited_archived_and_deleted() -> anyhow::Result<()> {
         .checkout_register(NewCheckout {
             repository_id: repo.id,
             kind: CheckoutKind::Primary,
-            path: "/work/app".to_owned(),
+            path: ot_platform::abs!("/work/app").to_owned(),
             branch: None,
             display_name: None,
             foreign_skill_injection_enabled: false,

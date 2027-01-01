@@ -92,7 +92,7 @@ impl Fixture {
     ) -> anyhow::Result<(Repository, PathBuf)> {
         let path = self.dir.path().join(name);
         std::fs::create_dir_all(&path)?;
-        let path = path.canonicalize()?;
+        let path = ot_platform::files::canonicalize(&path)?;
         let repo = client
             .repository_register(NewRepository {
                 name: name.to_owned(),

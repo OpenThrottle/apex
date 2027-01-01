@@ -1,7 +1,6 @@
 //! `ot chat create|send|show|cancel`: the real `ot` binary against a real `otd`, whose agent CLI
 //! is a stand-in that replays a recorded Claude turn, checking output and exit codes.
 
-use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 use std::time::Duration;
@@ -50,13 +49,13 @@ fn fake_claude(dir: &Path) -> anyhow::Result<PathBuf> {
             reply = reply.display(),
         ),
     )?;
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))?;
+    ot_platform::files::set_mode(&path, 0o755)?;
     Ok(path)
 }
 
 /// A folder registered as a repository's primary checkout.
 async fn registered(otd: &Daemon, parent: &Path) -> anyhow::Result<(PathBuf, String)> {
-    let dir = std::fs::canonicalize(parent)?.join("work");
+    let dir = ot_platform::files::canonicalize(parent)?.join("work");
     std::fs::create_dir_all(&dir)?;
     let client = otd.unix().await?;
     let repo = client

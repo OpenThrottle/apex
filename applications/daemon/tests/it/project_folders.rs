@@ -30,7 +30,7 @@ fn git(dir: &Path, args: &[&str]) -> String {
 fn repo(parent: &Path, name: &str, remote: Option<&str>) -> PathBuf {
     let dir = parent.join(name);
     std::fs::create_dir_all(&dir).expect("mkdir");
-    let dir = std::fs::canonicalize(&dir).expect("canonical");
+    let dir = ot_platform::files::canonicalize(&dir).expect("canonical");
     git(&dir, &["init", "-q", "-b", "main"]);
     std::fs::write(dir.join("a"), "a").expect("write");
     git(&dir, &["add", "a"]);
@@ -64,7 +64,7 @@ async fn daemon(dir: &Path, config: &str, identity: bool) -> anyhow::Result<Daem
 }
 
 fn path_str(path: &Path) -> String {
-    path.to_string_lossy().into_owned()
+    ot_client::domain::stored_path(path)
 }
 
 #[tokio::test]
@@ -82,7 +82,7 @@ async fn otd_decides_whether_a_folder_is_external_or_a_root() -> anyhow::Result<
     let repository = repo(dir.path(), "solo", None);
     let plain = dir.path().join("code");
     std::fs::create_dir_all(plain.join("nested"))?;
-    let plain = std::fs::canonicalize(plain)?;
+    let plain = ot_platform::files::canonicalize(plain)?;
 
     let external = client
         .project_add_folder(project.id, path_str(&repository))
@@ -163,7 +163,7 @@ async fn a_root_is_scanned_on_add_and_on_rescan() -> anyhow::Result<()> {
         .project;
     let code = dir.path().join("code");
     std::fs::create_dir_all(code.join("plain"))?;
-    let code = std::fs::canonicalize(code)?;
+    let code = ot_platform::files::canonicalize(code)?;
     repo(&code, "alpha", Some("https://example.com/o/alpha.git"));
 
     let root = client
@@ -180,7 +180,11 @@ async fn a_root_is_scanned_on_add_and_on_rescan() -> anyhow::Result<()> {
     let reports = client.project_rescan_folders(project.id).await?;
     assert_eq!(reports.len(), 1);
     assert_eq!(reports[0].folder_id, Some(root.id));
-    assert_eq!((reports[0].registered, reports[0].linked), (1, 1));
+    assert_eq!(
+        (reports[0].registered, reports[0].linked),
+        (1, 1),
+        "{reports:?}"
+    );
     let summary = client
         .project_get(project.id)
         .await?
@@ -203,7 +207,7 @@ async fn an_external_folder_outside_any_root_is_added_by_add_folder() -> anyhow:
         .project;
     let code = dir.path().join("code");
     std::fs::create_dir_all(&code)?;
-    let code = std::fs::canonicalize(code)?;
+    let code = ot_platform::files::canonicalize(code)?;
     let root = client
         .project_add_folder(project.id, path_str(&code))
         .await?;
@@ -268,7 +272,7 @@ async fn a_workspace_file_is_imported_and_its_refusals_reported() -> anyhow::Res
         .project;
     let ws = dir.path().join("ws");
     std::fs::create_dir_all(&ws)?;
-    let ws = std::fs::canonicalize(ws)?;
+    let ws = ot_platform::files::canonicalize(ws)?;
     let relative = repo(&ws, "relative", None);
     let absolute = repo(dir.path(), "absolute", None);
     let plain = ws.join("plain");
@@ -288,7 +292,7 @@ async fn a_workspace_file_is_imported_and_its_refusals_reported() -> anyhow::Res
   ],
   "settings": {{ "editor.tabSize": 2, }},
 }}"#,
-            absolute.display()
+            path_str(&absolute)
         ),
     )?;
 
@@ -306,7 +310,7 @@ async fn a_workspace_file_is_imported_and_its_refusals_reported() -> anyhow::Res
             (path_str(&relative), ProjectFolderKind::External),
             (path_str(&absolute), ProjectFolderKind::External),
             (
-                path_str(&std::fs::canonicalize(&plain)?),
+                path_str(&ot_platform::files::canonicalize(&plain)?),
                 ProjectFolderKind::Root
             ),
         ]
@@ -356,7 +360,7 @@ async fn an_import_skips_a_repository_a_root_folder_already_covers() -> anyhow::
         .project;
     let ws = dir.path().join("ws");
     std::fs::create_dir_all(&ws)?;
-    let ws = std::fs::canonicalize(ws)?;
+    let ws = ot_platform::files::canonicalize(ws)?;
     let api = repo(&ws, "api", Some("https://example.com/o/api.git"));
     let elsewhere = repo(
         dir.path(),
@@ -371,8 +375,8 @@ async fn an_import_skips_a_repository_a_root_folder_already_covers() -> anyhow::
         &file,
         format!(
             r#"{{ "folders": [{{ "path": "{}" }}, {{ "path": "{}" }}] }}"#,
-            api.display(),
-            elsewhere.display()
+            path_str(&api),
+            path_str(&elsewhere)
         ),
     )?;
     let import = client
@@ -405,7 +409,10 @@ async fn an_import_at_the_folder_cap_reports_the_rest_as_folder_cap() -> anyhow:
         let one = filler.join(n.to_string());
         std::fs::create_dir_all(&one)?;
         client
-            .project_add_folder(project.id, path_str(&std::fs::canonicalize(one)?))
+            .project_add_folder(
+                project.id,
+                path_str(&ot_platform::files::canonicalize(one)?),
+            )
             .await?;
     }
     let first = repo(dir.path(), "first", None);
@@ -415,8 +422,8 @@ async fn an_import_at_the_folder_cap_reports_the_rest_as_folder_cap() -> anyhow:
         &file,
         format!(
             r#"{{"folders": [{{"path": "{}"}}, {{"path": "{}"}}, {{"path": "/no/such"}}]}}"#,
-            first.display(),
-            second.display()
+            path_str(&first),
+            path_str(&second)
         ),
     )?;
     let import = client

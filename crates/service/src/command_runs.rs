@@ -27,15 +27,13 @@ use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::fs::File;
 use std::io;
-use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _, PermissionsExt as _};
-use std::os::unix::process::ExitStatusExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use ot_agents::child_env::{self, HostEnv};
-use ot_agents::process::{STOP_GRACE, group_alive, kill_group, stop_group};
+use ot_agents::process::{STOP_GRACE, stop_tree};
 use ot_api::PathSource;
 use ot_api::domain::{
     Automation, AutomationRun, AutomationRunId, AutomationRunStatus, AutomationRunTrigger, ChatId,
@@ -43,6 +41,8 @@ use ot_api::domain::{
 };
 use ot_chat::worktrees::{WorktreeError, create_command_worktrees};
 use ot_git::Git;
+use ot_platform::files::{OwnerOnly as _, set_mode};
+use ot_platform::process::{Tree, exit_signal};
 use ot_store::{CommandEnd, FiredCommand, FiredRun, StoreError, WaitingFire};
 use tokio::process::Command;
 use tokio::sync::Notify;
@@ -231,6 +231,7 @@ impl CommandRuns {
 }
 
 /// Whether a process with this pid exists.
+#[cfg(unix)]
 fn alive(pid: u32) -> bool {
     use nix::errno::Errno;
     use nix::sys::signal::kill;
@@ -238,6 +239,12 @@ fn alive(pid: u32) -> bool {
     // Zero and below name groups, not a process.
     i32::try_from(pid)
         .is_ok_and(|pid| pid > 0 && !matches!(kill(Pid::from_raw(pid), None), Err(Errno::ESRCH)))
+}
+
+/// Off Unix, whether the system lists it.
+#[cfg(not(unix))]
+fn alive(pid: u32) -> bool {
+    ot_host::process_started_at(pid).is_some()
 }
 
 /// What [`Service::fire`] started.
@@ -271,7 +278,7 @@ impl End {
             return Some(failed(None, None));
         }
         Some(match self {
-            Self::Exited(status) => match (status.code(), status.signal()) {
+            Self::Exited(status) => match (status.code(), exit_signal(status)) {
                 (Some(0), _) => CommandEnd {
                     status: AutomationRunStatus::Completed,
                     exit_code: Some(0),
@@ -296,13 +303,13 @@ impl End {
     }
 }
 
-/// Kills the group if the task running it is dropped (the runtime is going away).
-struct GroupGuard(Option<u32>);
+/// Kills the tree if the task running it is dropped (the runtime is going away).
+struct TreeGuard(Option<Tree>);
 
-impl Drop for GroupGuard {
+impl Drop for TreeGuard {
     fn drop(&mut self) {
-        if let Some(pid) = self.0 {
-            kill_group(pid);
+        if let Some(tree) = &self.0 {
+            tree.kill();
         }
     }
 }
@@ -311,10 +318,10 @@ impl Drop for GroupGuard {
 pub(crate) fn private_folder(path: &Path) -> io::Result<()> {
     std::fs::DirBuilder::new()
         .recursive(true)
-        .mode(0o700)
+        .owner_only()
         .create(path)?;
     // The mode above is only a new folder's.
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))
+    set_mode(path, 0o700)
 }
 
 pub(crate) fn private_file(path: &Path) -> io::Result<File> {
@@ -323,10 +330,10 @@ pub(crate) fn private_file(path: &Path) -> io::Result<File> {
         .write(true)
         .create(true)
         .truncate(true)
-        .mode(0o600)
+        .owner_only()
         .open(path)?;
     // The mode above is only a new file's.
-    file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    set_mode(path, 0o600)?;
     Ok(file)
 }
 
@@ -677,8 +684,8 @@ impl Service {
     }
 
     /// The shell, its arguments and its environment for `line`.
-    fn command_line(&self, run_id: AutomationRunId, line: &str) -> Command {
-        let shell = crate::actions::user_shell().unwrap_or_else(|| PathBuf::from("/bin/sh"));
+    fn command_line(&self, run_id: AutomationRunId, line: &str) -> io::Result<Command> {
+        let shell = crate::actions::command_shell()?;
         let mut extras: Vec<(OsString, OsString)> = vec![
             ("OT_COMMAND_RUN_ID".into(), run_id.to_string().into()),
             ("OT_EVENT_FILE".into(), self.command_event(run_id).into()),
@@ -695,7 +702,13 @@ impl Service {
             PathSource::LoginShell | PathSource::LastGood
         );
         let mut script = line.to_owned();
-        if resolved
+        if cfg!(windows) {
+            // Git's shell keeps the PATH it is started with, in front of what its profile adds.
+            if let Some(path) = ot_agents::search_path::current() {
+                let ot = hooks.and_then(|hooks| hooks.ot_bin.parent());
+                extras.push(("PATH".into(), with_folder(path, ot)));
+            }
+        } else if resolved
             && let Some(path) = ot_agents::search_path::current()
             && let Some(with_path) = with_path(&shell, line)
         {
@@ -708,8 +721,13 @@ impl Service {
             .into_iter()
             .filter(|(name, _)| !NEVER_PASSED.iter().any(|never| name == never));
         let mut command = Command::new(&shell);
-        command.args(["-l", "-c", &script]).env_clear().envs(env);
-        command
+        // A login shell of Git's may start in the home folder, whatever folder it is given.
+        if !cfg!(windows) {
+            command.arg("-l");
+        }
+        command.arg("-c").env_clear().envs(env);
+        ot_platform::shell::script_arg(command.as_std_mut(), &script);
+        Ok(command)
     }
 
     async fn run_line(
@@ -720,7 +738,10 @@ impl Service {
         log: LogFile,
         stop: &CancellationToken,
     ) -> End {
-        let mut command = self.command_line(run_id, line);
+        let mut command = match self.command_line(run_id, line) {
+            Ok(command) => command,
+            Err(err) => return End::Failed(format!("could not start: {err}")),
+        };
         // One pipe for both, so the log has them in the order they were written.
         let piped = io::pipe().and_then(|(output, input)| Ok((output, input.try_clone()?, input)));
         let (output, stdout, stderr) = match piped {
@@ -731,8 +752,8 @@ impl Service {
             .current_dir(folder)
             .stdin(Stdio::null())
             .stdout(stdout)
-            .stderr(stderr)
-            .process_group(0);
+            .stderr(stderr);
+        Tree::prepare(command.as_std_mut());
         let spawned = command.spawn();
         // It holds the pipe's writing ends, which would keep the log from ever ending.
         drop(command);
@@ -740,10 +761,12 @@ impl Service {
             Ok(child) => child,
             Err(err) => return End::Failed(format!("could not start the login shell: {err}")),
         };
-        let Some(pid) = child.id() else {
-            return End::Failed("could not start: the shell has no process id".to_owned());
+        let tree = match Tree::adopt(child.id()) {
+            Ok(tree) => tree,
+            Err(err) => return End::Failed(format!("could not start: {err}")),
         };
-        let mut guard = GroupGuard(Some(pid));
+        let pid = tree.pid();
+        let mut guard = TreeGuard(Some(tree));
         // As the system tells it, which is what a later otd compares.
         let started_at = ot_host::process_started_at(pid).unwrap_or_else(UnixMillis::now);
         let recorded = self
@@ -756,7 +779,9 @@ impl Service {
         let copied = match copy_to_log(output, log) {
             Ok(copied) => copied,
             Err(err) => {
-                stop_group(pid, &mut child).await;
+                if let Some(tree) = &guard.0 {
+                    stop_tree(tree, &mut child).await;
+                }
                 guard.0 = None;
                 return End::Failed(format!("could not follow its output: {err}"));
             }
@@ -768,8 +793,10 @@ impl Service {
             },
             () = stop.cancelled() => End::Stopped,
         };
-        if !matches!(end, End::Exited(_)) || group_alive(pid) {
-            stop_group(pid, &mut child).await;
+        if let Some(tree) = &guard.0
+            && (!matches!(end, End::Exited(_)) || tree.is_alive())
+        {
+            stop_tree(tree, &mut child).await;
         }
         guard.0 = None;
         let _ = tokio::time::timeout(DRAIN_LIMIT, copied).await;

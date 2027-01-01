@@ -236,11 +236,9 @@ pub(crate) fn mobile(
         .env("IPHONEOS_DEPLOYMENT_TARGET", apple::IOS_MIN);
     if simulator {
         // The simulator shares this Mac's file system, so the app reads the local daemon's socket.
-        let home = std::env::var("HOME").context("HOME is not set")?;
-        dx.env("OT_APP_SOURCE", "daemon").env(
-            "OT_APP_SOCKET",
-            format!("{home}/.openthrottle/apex/otd.sock"),
-        );
+        let home = ot_platform::home_dir().context("HOME is not set")?;
+        dx.env("OT_APP_SOURCE", "daemon")
+            .env("OT_APP_SOCKET", home.join(".openthrottle/apex/otd.sock"));
     } else {
         dx.env("OT_APP_SOURCE", "remote");
     }

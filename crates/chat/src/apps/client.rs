@@ -27,8 +27,8 @@ pub(crate) const APP_MIME_TYPE: &str = "text/html;profile=mcp-app";
 
 /// How messages reach one server.
 enum Transport {
-    Stdio(Stdio),
-    Http(Http),
+    Stdio(Box<Stdio>),
+    Http(Box<Http>),
 }
 
 impl Transport {
@@ -108,13 +108,13 @@ impl Connection {
     ) -> Result<Self, AppError> {
         let transport = match spec {
             ServerSpec::Stdio { command, args, env } => {
-                Transport::Stdio(Stdio::start(command, args, env, cwd)?)
+                Transport::Stdio(Box::new(Stdio::start(command, args, env, cwd)?))
             }
             ServerSpec::Http { url, headers } => {
                 let client = http.ok_or_else(|| {
                     AppError::Start("the daemon could not set up its HTTPS client".to_owned())
                 })?;
-                Transport::Http(Http::new(client.clone(), url, headers)?)
+                Transport::Http(Box::new(Http::new(client.clone(), url, headers)?))
             }
         };
         let mut connection = Self {

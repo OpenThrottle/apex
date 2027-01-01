@@ -112,7 +112,7 @@ pub fn RepositoriesScreen(view: RepositoriesView) -> Element {
             }
             div { class: "issues-list",
                 if let Some(message) = &view.empty_message {
-                    div { class: "empty", "{message}" }
+                    div { class: "empty", {crate::os_words::words(&message)} }
                     if !view.empty_actions.is_empty() {
                         EmptyActions { actions: view.empty_actions.clone() }
                     }
@@ -451,7 +451,7 @@ pub fn RepositoryDetailScreen(view: RepositoryDetailView) -> Element {
                                 }
                             }
                             if let Some(label) = &view.busy_label {
-                                p { class: "pg-desc", "{label}" }
+                                p { class: "pg-desc", {crate::os_words::words(&label)} }
                             }
                             div { class: "pg-meta",
                                 for (at , item) in view.meta.iter().enumerate() {
@@ -531,7 +531,7 @@ pub fn RepositoryDetailScreen(view: RepositoryDetailView) -> Element {
                             "{confirm.confirm_label}"
                         }
                     },
-                    p { class: "para", "{confirm.message}" }
+                    p { class: "para", {crate::os_words::words(&confirm.message)} }
                 }
             }
         }
@@ -603,7 +603,7 @@ fn CheckoutsCard(view: RepositoryDetailView) -> Element {
             div { class: "pg-card-head",
                 h2 { class: "pg-card-title", "{view.labels.checkouts_title}" }
                 if let Some(label) = &view.busy_label {
-                    span { class: "pg-card-sub", "{label}" }
+                    span { class: "pg-card-sub", {crate::os_words::words(&label)} }
                 }
             }
             if view.checkouts.is_empty() {
@@ -641,7 +641,7 @@ fn CheckoutsCard(view: RepositoryDetailView) -> Element {
                         span { class: "pg-card-text", "{label}" }
                     }
                     if let Some(reason) = &checkout.make_primary_disabled_reason {
-                        span { class: "caption", "{reason}" }
+                        span { class: "caption", {crate::os_words::words(&reason)} }
                     }
                 }
             }

@@ -27,7 +27,6 @@ use ot_textgen::{FakeGenerator, TextGen, TextKind};
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
-#[cfg(unix)]
 mod prepared;
 
 /// Tuesday 2026-12-01 12:00 UTC.
@@ -76,7 +75,7 @@ impl World {
     /// when `remote` is false.
     async fn new(remote: bool) -> anyhow::Result<Self> {
         let dir = tempfile::tempdir()?;
-        let base = dir.path().canonicalize()?;
+        let base = ot_platform::files::canonicalize(dir.path())?;
         let origin = base.join("origin.git");
         let primary = base.join("apex");
         std::fs::create_dir_all(&primary)?;
@@ -223,7 +222,7 @@ impl World {
 async fn a_remote_base_is_fetched_and_the_worktree_registered_everywhere() -> anyhow::Result<()> {
     let w = World::new(true).await?;
     // origin moves on after the clone: only a fetch finds it.
-    let other = w.dir.path().canonicalize()?.join("other");
+    let other = ot_platform::files::canonicalize(w.dir.path())?.join("other");
     git(
         w.dir.path(),
         &[
@@ -272,7 +271,7 @@ async fn a_remote_base_is_fetched_and_the_worktree_registered_everywhere() -> an
 async fn a_remote_branch_base_is_fetched_first_and_the_worktree_tracks_it() -> anyhow::Result<()> {
     // A pull request's head branch (plan 01a29e9e): pushed by someone else, never fetched here.
     let w = World::new(true).await?;
-    let other = w.dir.path().canonicalize()?.join("other");
+    let other = ot_platform::files::canonicalize(w.dir.path())?.join("other");
     git(
         w.dir.path(),
         &[
@@ -356,7 +355,7 @@ async fn the_project_file_says_where_a_worktree_starts_until_a_setting_does() ->
 #[tokio::test]
 async fn the_project_file_initialises_a_chat_worktrees_submodules() -> anyhow::Result<()> {
     let mut w = World::new(false).await?;
-    let library = w.dir.path().canonicalize()?.join("library");
+    let library = ot_platform::files::canonicalize(w.dir.path())?.join("library");
     std::fs::create_dir_all(&library)?;
     git(&library, &["init", "-q", "-b", "main"])?;
     commit(&library, "lib.txt", "lib")?;
@@ -379,10 +378,7 @@ async fn the_project_file_initialises_a_chat_worktrees_submodules() -> anyhow::R
         &allowing,
         "#!/bin/sh\nexec git -c protocol.file.allow=always \"$@\"\n",
     )?;
-    std::fs::set_permissions(
-        &allowing,
-        std::os::unix::fs::PermissionsExt::from_mode(0o755),
-    )?;
+    ot_platform::files::set_mode(&allowing, 0o755)?;
     w.git = Git::new(allowing.to_str().context("path")?);
 
     let make = async |branch: &str| -> anyhow::Result<PathBuf> {
@@ -406,7 +402,7 @@ async fn the_project_file_initialises_a_chat_worktrees_submodules() -> anyhow::R
 async fn a_second_clone_is_never_branched_from() -> anyhow::Result<()> {
     let w = World::new(true).await?;
     // A second clone of the same remote, at a path that sorts before the primary.
-    let clone = w.dir.path().canonicalize()?.join("a-clone");
+    let clone = ot_platform::files::canonicalize(w.dir.path())?.join("a-clone");
     git(
         w.dir.path(),
         &[
@@ -534,8 +530,8 @@ impl AgentDriver for Probe {
             .map_err(|e| e.to_string())?
             .push(request.clone());
         Ok(CommandSpec {
-            program: "/usr/bin/true".into(),
-            args: Vec::new(),
+            program: ot_platform::shell::sh_here().into(),
+            args: vec!["-c".into(), "exit 0".into()],
             cwd: None,
             env: Vec::new(),
         })
@@ -597,7 +593,8 @@ async fn run_turn_keeping(
     );
     let (shutdown, rx) = watch::channel(false);
     let handle = tokio::spawn(worker.run(rx));
-    let deadline = Instant::now() + Duration::from_secs(20);
+    // Generous: a turn runs git dozens of times, which is slow on Windows and on a loaded machine.
+    let deadline = Instant::now() + Duration::from_secs(90);
     let settled = loop {
         let now = w.store.get_chat_turn(turn.id).await?.context("turn gone")?;
         if now.status.is_settled() {
@@ -1217,17 +1214,15 @@ async fn a_chat_started_in_a_new_worktree_works_there() -> anyhow::Result<()> {
 /// loop run's (OT plan 01a2bf4f, decision 12), per repository.
 #[tokio::test]
 async fn a_threads_worktree_follows_the_creation_settings() -> anyhow::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-
     let mut w = World::new(true).await?;
-    let base = w.dir.path().canonicalize()?;
+    let base = ot_platform::files::canonicalize(w.dir.path())?;
     // The submodule is a local path, which git clones from only when told to.
     let program = base.join("git-test");
     std::fs::write(
         &program,
         "#!/bin/sh\nGIT_ALLOW_PROTOCOL=file exec git \"$@\"\n",
     )?;
-    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))?;
+    ot_platform::files::set_mode(&program, 0o755)?;
     w.git = Git::new(&program);
     let leaf = base.join("leaf");
     std::fs::create_dir_all(&leaf)?;
@@ -1523,7 +1518,7 @@ impl World {
     /// Another repository with a clone of a bare origin as its primary checkout, under the same
     /// temporary folder. Returns its id and primary path.
     async fn add_repo(&self, name: &str) -> anyhow::Result<(RepositoryId, PathBuf)> {
-        let base = self.dir.path().canonicalize()?;
+        let base = ot_platform::files::canonicalize(self.dir.path())?;
         let primary = base.join(name);
         std::fs::create_dir_all(&primary)?;
         git(&primary, &["init", "-q", "-b", "main"])?;
@@ -1754,7 +1749,7 @@ async fn a_parent_covers_its_submodule_and_a_lone_submodule_gets_its_own_worktre
 -> anyhow::Result<()> {
     let w = World::new(false).await?;
     // `libs/shared` is a submodule of apex, and a repository of its own.
-    let base = w.dir.path().canonicalize()?;
+    let base = ot_platform::files::canonicalize(w.dir.path())?;
     let shared_origin = base.join("shared-origin");
     std::fs::create_dir_all(&shared_origin)?;
     git(&shared_origin, &["init", "-q", "-b", "main"])?;
@@ -2229,7 +2224,8 @@ async fn pending_repositories_are_idempotent_removable_and_survive_a_reopen() ->
     let rows = w.store.chat_pending_repositories(chat.id).await?;
     assert_eq!(rows[0].base.as_deref(), Some("main"));
 
-    let reopened = Store::open(&w.dir.path().canonicalize()?.join("otd.db")).await?;
+    let reopened =
+        Store::open(&ot_platform::files::canonicalize(w.dir.path())?.join("otd.db")).await?;
     let reread = reopened.get_chat(chat.id).await?.context("chat")?;
     assert_eq!(reread.pending_repository_ids, vec![b, c]);
 
@@ -2253,7 +2249,7 @@ mod custom {
     use ot_store::domain::WorktreeCommandKind;
 
     /// Makes the worktree with git itself, then leaves marks the tests look for.
-    const CREATE: &str = r#"git -C "$OT_REPO_PATH" worktree add -q -b "$OT_BRANCH" "$OT_WORKTREE_PATH" "$OT_BASE_REF" && env | grep '^OT_' > "$OT_WORKTREE_PATH/.env-dump" && pwd > "$OT_WORKTREE_PATH/.cwd" && touch "$OT_WORKTREE_PATH/.made-by-custom""#;
+    const CREATE: &str = r#"git -C "$OT_REPO_PATH" worktree add -q -b "$OT_BRANCH" "$OT_WORKTREE_PATH" "$OT_BASE_REF" && env | grep '^OT_' > "$OT_WORKTREE_PATH/.env-dump" && { cygpath -m "$PWD" 2>/dev/null || pwd; } > "$OT_WORKTREE_PATH/.cwd" && touch "$OT_WORKTREE_PATH/.made-by-custom""#;
     /// The same without marks, so the worktree stays clean.
     const PLAIN_CREATE: &str = r#"git -C "$OT_REPO_PATH" worktree add -q -b "$OT_BRANCH" "$OT_WORKTREE_PATH" "$OT_BASE_REF""#;
     const REMOVE: &str = r#"git -C "$OT_REPO_PATH" worktree remove --force "$OT_WORKTREE_PATH" && touch "$(dirname "$OT_REPO_PATH")/removed-$(basename "$OT_REPO_PATH")""#;
@@ -2383,17 +2379,23 @@ mod custom {
 
         let env = std::fs::read_to_string(path.join(".env-dump"))?;
         let want = [
-            format!("OT_REPO_PATH={}", w.primary.display()),
-            format!("OT_WORKTREE_PATH={}", path.display()),
+            format!("OT_REPO_PATH={}", ot_store::domain::stored_path(&w.primary)),
+            format!("OT_WORKTREE_PATH={}", ot_store::domain::stored_path(&path)),
             "OT_BRANCH=chat/custom".to_owned(),
             "OT_BASE_REF=main".to_owned(),
         ];
         for line in &want {
-            assert!(env.lines().any(|l| l == line), "{line} not in:\n{env}");
+            assert!(
+                env.lines().any(|l| l.replace('\\', "/") == *line),
+                "{line} not in:\n{env}"
+            );
         }
         // The command ran in the primary checkout.
         let cwd = std::fs::read_to_string(path.join(".cwd"))?;
-        assert_eq!(PathBuf::from(cwd.trim()).canonicalize()?, w.primary);
+        assert_eq!(
+            ot_platform::files::canonicalize(PathBuf::from(cwd.trim()))?,
+            w.primary
+        );
         Ok(())
     }
 
@@ -2462,7 +2464,14 @@ mod custom {
             text.contains("boom-on-stdout") && text.contains("boom-on-stderr"),
             "{text}"
         );
-        assert!(text.contains("exit status: 3"), "{text}");
+        assert!(
+            text.contains(if cfg!(windows) {
+                "exit code: 3"
+            } else {
+                "exit status: 3"
+            }),
+            "{text}"
+        );
         assert_eq!(registered_worktrees(&w).await?, 0);
         Ok(())
     }
@@ -2516,7 +2525,11 @@ mod custom {
         approve(&w, w.repository, WorktreeCommandKind::Remove, REMOVE).await?;
         let report = automation_worktrees::remove(&w.store, &w.git, &[two.id], false).await?;
         assert_eq!(report.removed.len(), 1, "{:?}", report.kept);
-        assert!(w.dir.path().canonicalize()?.join("removed-apex").exists());
+        assert!(
+            ot_platform::files::canonicalize(w.dir.path())?
+                .join("removed-apex")
+                .exists()
+        );
         assert!(!Path::new(&two.path).exists());
         assert!(w.store.get_checkout(two.id).await?.is_none());
         Ok(())
@@ -2544,7 +2557,7 @@ mod custom {
             .context("must fail")?;
         assert!(err.to_string().starts_with("web: "), "{err}");
 
-        let base = w.dir.path().canonicalize()?;
+        let base = ot_platform::files::canonicalize(w.dir.path())?;
         assert!(
             base.join("removed-billing").exists(),
             "billing's remove command ran"
@@ -2569,7 +2582,7 @@ mod custom {
     }
 
     /// Logs each run beside the primary checkout, and fails while the worktree holds `fail`.
-    const SETUP: &str = r#"echo "$OT_BRANCH $(pwd)" >> "$OT_REPO_PATH/../setup-log"; if [ -e fail ]; then echo setup-broke; exit 1; fi"#;
+    const SETUP: &str = r#"echo "$OT_BRANCH $(cygpath -m "$PWD" 2>/dev/null || pwd)" >> "$OT_REPO_PATH/../setup-log"; if [ -e fail ]; then echo setup-broke; exit 1; fi"#;
     /// Fails in a new worktree.
     const BROKEN_SETUP: &str = "echo setup-broke; exit 1";
 
@@ -2598,7 +2611,7 @@ mod custom {
     }
 
     fn setup_runs(w: &World) -> anyhow::Result<Vec<String>> {
-        let log = w.dir.path().canonicalize()?.join("setup-log");
+        let log = ot_platform::files::canonicalize(w.dir.path())?.join("setup-log");
         Ok(std::fs::read_to_string(log)
             .unwrap_or_default()
             .lines()
@@ -2744,11 +2757,11 @@ mod custom {
         let w = World::new(true).await?;
         let automation = w.automation(None).await?;
         // Fails until the file beside the primary checkout is there.
-        let teardown = r#"if [ ! -e "$OT_REPO_PATH/../ready" ]; then echo not-ready; exit 1; fi; pwd -P > "$OT_REPO_PATH/../torn-down""#;
+        let teardown = r#"if [ ! -e "$OT_REPO_PATH/../ready" ]; then echo not-ready; exit 1; fi; { cygpath -m "$PWD" 2>/dev/null || pwd -P; } > "$OT_REPO_PATH/../torn-down""#;
         commit_lists(&w.primary, None, teardown)?;
         let one = settled(&w, &automation, 1).await?;
-        let path = Path::new(&one.path).canonicalize()?;
-        let base = w.dir.path().canonicalize()?;
+        let path = ot_platform::files::canonicalize(Path::new(&one.path))?;
+        let base = ot_platform::files::canonicalize(w.dir.path())?;
 
         // Unapproved, then failing: kept both times, and the report says why.
         for why in ["not approved", "not-ready"] {
@@ -2794,7 +2807,11 @@ mod custom {
 
         let err = make_one(&w, &runner()).await.err().context("must fail")?;
         assert!(err.to_string().contains("setup-broke"), "{err}");
-        assert!(w.dir.path().canonicalize()?.join("torn-down").exists());
+        assert!(
+            ot_platform::files::canonicalize(w.dir.path())?
+                .join("torn-down")
+                .exists()
+        );
         assert!(!w.root.join("apex-custom").exists());
         assert_eq!(branches(&w.primary)?, vec!["main".to_owned()]);
         assert_eq!(registered_worktrees(&w).await?, 0);
@@ -2915,7 +2932,7 @@ async fn every_turn_start_snapshots_every_repository_and_keeps_the_last_few() ->
 #[tokio::test]
 async fn a_submodule_is_snapshotted_as_a_repository_of_its_own() -> anyhow::Result<()> {
     let w = World::new(false).await?;
-    let base = w.dir.path().canonicalize()?;
+    let base = ot_platform::files::canonicalize(w.dir.path())?;
     let shared_origin = base.join("shared-origin");
     std::fs::create_dir_all(&shared_origin)?;
     git(&shared_origin, &["init", "-q", "-b", "main"])?;
@@ -2957,7 +2974,7 @@ async fn a_submodule_is_snapshotted_as_a_repository_of_its_own() -> anyhow::Resu
     let sub = w.primary.join("libs/shared");
     assert_eq!(
         paths,
-        vec![w.primary.to_string_lossy(), sub.to_string_lossy()]
+        [&w.primary, &sub].map(|path| ot_store::domain::stored_path(path))
     );
     assert!(rows[0].checkout_id.is_some());
     assert!(rows[1].checkout_id.is_none());

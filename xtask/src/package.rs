@@ -388,7 +388,7 @@ fn dx_path() -> anyhow::Result<PathBuf> {
         .map(|dir| dir.join("dx"))
         .find(|path| path.is_file())
         .context("dx is not on PATH")?;
-    fs::canonicalize(&dx).with_context(|| format!("resolving {}", dx.display()))
+    ot_platform::files::canonicalize(&dx).with_context(|| format!("resolving {}", dx.display()))
 }
 
 /// The code-signing identifier for a helper in the bundle. `otd` carries the app's own: macOS
@@ -591,7 +591,11 @@ fn make_dmg(app: &Path, dmg: &Path, volume: &str) -> anyhow::Result<()> {
         .file_name()
         .context("the app to put in the DMG has no file name")?;
     workspace::run(Command::new("ditto").arg(app).arg(stage.path().join(name)))?;
-    std::os::unix::fs::symlink("/Applications", stage.path().join("Applications"))?;
+    workspace::run(
+        Command::new("ln")
+            .args(["-s", "/Applications"])
+            .arg(stage.path().join("Applications")),
+    )?;
     let staged = staged_bytes(stage.path())?;
     let size = image_mib(staged);
     print_free_disk(

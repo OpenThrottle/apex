@@ -27,6 +27,7 @@ use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use ot_platform::process::Tree;
 use sha2::{Digest, Sha256};
 use tokio::io::AsyncReadExt as _;
 use tokio::process::Command;
@@ -149,10 +150,10 @@ pub fn command_hash(command: &str) -> String {
 pub fn read_config(checkout: &Path) -> WorktreeConfig {
     let path = checkout.join(CONFIG_PATH);
     // Resolve every link first: the file must really live inside the checkout.
-    let Ok(resolved) = std::fs::canonicalize(&path) else {
+    let Ok(resolved) = ot_platform::files::canonicalize(&path) else {
         return WorktreeConfig::default();
     };
-    let root = match std::fs::canonicalize(checkout) {
+    let root = match ot_platform::files::canonicalize(checkout) {
         Ok(root) => root,
         Err(err) => {
             return WorktreeConfig::unreadable(format!(
@@ -230,10 +231,11 @@ fn read_text(path: &Path) -> Result<String, String> {
 /// Where `<checkout>/<file>` really is once every link is resolved, `None` when there is no such
 /// file. One outside the checkout is an error, which reads on from the file's name.
 pub(crate) fn resolve_in_checkout(checkout: &Path, file: &str) -> Result<Option<PathBuf>, String> {
-    let Ok(resolved) = std::fs::canonicalize(checkout.join(file)) else {
+    let Ok(resolved) = ot_platform::files::canonicalize(checkout.join(file)) else {
         return Ok(None);
     };
-    let root = std::fs::canonicalize(checkout).map_err(|err| format!("cannot be read: {err}"))?;
+    let root = ot_platform::files::canonicalize(checkout)
+        .map_err(|err| format!("cannot be read: {err}"))?;
     if !resolved.starts_with(&root) {
         return Err("points outside the repository's checkout".to_owned());
     }
@@ -401,10 +403,10 @@ impl Tail {
     }
 }
 
-/// Run `command` with `sh -c`, working directory `cwd`, stdin closed, `base_env` plus the
-/// `OT_*` variables as the environment, in a process group of its own that is killed whole when
-/// `timeout` passes or `cancel` fires. Returns its combined output (the last
-/// [`OUTPUT_TAIL_BYTES`]) on a zero exit.
+/// Run `command` with `sh -c` (on Windows Git's `sh`: [`ot_platform::shell`]), working directory
+/// `cwd`, stdin closed, `base_env` plus the `OT_*` variables as the environment, in a process tree
+/// of its own that is killed whole when `timeout` passes or `cancel` fires. Returns its combined
+/// output (the last [`OUTPUT_TAIL_BYTES`]) on a zero exit.
 ///
 /// `command` must be text the caller has just read from the config and checked with [`decide`] or
 /// [`decide_list`].
@@ -416,10 +418,16 @@ pub async fn run_command(
     timeout: Duration,
     cancel: &CancellationToken,
 ) -> Result<String, CommandError> {
-    let mut process = Command::new("sh");
+    let path = std::env::var_os("PATH");
+    let shell = if cfg!(windows) {
+        ot_platform::shell::sh(path.as_deref()).map_err(CommandError::Spawn)?
+    } else {
+        "sh".into()
+    };
+    let mut process = Command::new(shell);
+    process.arg("-c");
+    ot_platform::shell::script_arg(process.as_std_mut(), command);
     process
-        .arg("-c")
-        .arg(command)
         .current_dir(cwd)
         .envs(base_env.iter().map(|(name, value)| (name, value)))
         .env("GIT_TERMINAL_PROMPT", "0")
@@ -431,10 +439,9 @@ pub async fn run_command(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-    #[cfg(unix)]
-    process.process_group(0);
+    Tree::prepare(process.as_std_mut());
     let mut child = process.spawn().map_err(CommandError::Spawn)?;
-    let pid = child.id();
+    let tree = Tree::adopt(child.id()).map_err(CommandError::Spawn)?;
 
     let tail = Arc::new(Mutex::new(Tail::default()));
     let mut readers = Vec::new();
@@ -456,9 +463,11 @@ pub async fn run_command(
         () = cancel.cancelled() => End::Cancelled,
     };
     if !matches!(end, End::Exited(_)) {
-        kill_group(pid);
+        tree.kill();
         let _ = child.kill().await;
     }
+    // Ends what the command left behind where it could hold the worktree's files.
+    tree.end_leftovers();
     // Readers end when every writer is gone; a descendant that escaped the group and kept a pipe
     // open only delays this by the grace.
     for reader in readers {
@@ -499,19 +508,6 @@ async fn drain<R: tokio::io::AsyncRead + Unpin>(mut reader: R, tail: Arc<Mutex<T
     }
 }
 
-#[cfg(unix)]
-pub(crate) fn kill_group(pid: Option<u32>) {
-    use nix::sys::signal::{Signal, killpg};
-    use nix::unistd::Pid;
-    if let Some(pid) = pid.and_then(|pid| i32::try_from(pid).ok()) {
-        // ESRCH: the group is already gone.
-        let _ = killpg(Pid::from_raw(pid), Signal::SIGKILL);
-    }
-}
-
-#[cfg(not(unix))]
-pub(crate) fn kill_group(_pid: Option<u32>) {}
-
 /// Check that `path` is a git working tree on `branch`: the folder exists, `git rev-parse
 /// --show-toplevel` there is the folder itself and `--abbrev-ref HEAD` is `branch`.
 pub async fn verify_worktree(
@@ -526,13 +522,15 @@ pub async fn verify_worktree(
     let top = crate::inspect::toplevel(git, path, cancel)
         .await
         .map_err(|err| err.to_string())?;
-    let same =
-        top.is_some_and(
-            |top| match (std::fs::canonicalize(top), std::fs::canonicalize(path)) {
-                (Ok(a), Ok(b)) => a == b,
-                _ => false,
-            },
-        );
+    let same = top.is_some_and(|top| {
+        match (
+            ot_platform::files::canonicalize(top),
+            ot_platform::files::canonicalize(path),
+        ) {
+            (Ok(a), Ok(b)) => a == b,
+            _ => false,
+        }
+    });
     if !same {
         return Err(format!("{} is not a git working tree", path.display()));
     }
@@ -560,10 +558,10 @@ pub async fn is_registered_worktree(
     let Ok(listed) = crate::worktree::list_worktrees(git, primary, cancel).await else {
         return false;
     };
-    let wanted = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let wanted = ot_platform::files::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     listed
         .into_iter()
-        .any(|entry| std::fs::canonicalize(&entry.path).unwrap_or(entry.path) == wanted)
+        .any(|entry| ot_platform::files::canonicalize(&entry.path).unwrap_or(entry.path) == wanted)
 }
 
 /// Take back whatever a failed custom create left at `path`: only a registered worktree of the
@@ -985,7 +983,7 @@ mod tests {
         let repo = tempfile::tempdir().expect("repo");
         let worktree = tempfile::tempdir().expect("worktree");
         let commands = strings(&[
-            r#"pwd -P > log; cat"#,
+            r#"touch here; cat"#,
             r#"echo "$OT_REPO_PATH|$OT_WORKTREE_PATH|$OT_BRANCH" >> log"#,
         ]);
         runner()
@@ -999,14 +997,14 @@ mod tests {
             .expect("runs");
         let log = std::fs::read_to_string(worktree.path().join("log")).expect("log");
         assert_eq!(
-            log,
-            format!(
-                "{}\n{}|{}|b\n",
-                worktree.path().canonicalize().expect("canon").display(),
+            slashes(&log),
+            slashes(&format!(
+                "{}|{}|b\n",
                 repo.path().display(),
                 worktree.path().display()
-            )
+            ))
         );
+        assert!(worktree.path().join("here").exists());
     }
 
     #[tokio::test]
@@ -1064,6 +1062,15 @@ mod tests {
         assert!(!dir.path().join("ran").exists());
     }
 
+    /// A shell on Windows may write a path of its environment with either separator.
+    fn slashes(text: &str) -> String {
+        if cfg!(windows) {
+            text.replace('\\', "/")
+        } else {
+            text.to_owned()
+        }
+    }
+
     fn context<'a>(dir: &'a Path, worktree: &'a Path) -> CommandContext<'a> {
         CommandContext {
             repo: dir,
@@ -1076,7 +1083,7 @@ mod tests {
     #[tokio::test]
     async fn the_command_gets_the_env_in_the_checkout_with_stdin_closed() {
         let dir = tempfile::tempdir().expect("dir");
-        let repo = dir.path().canonicalize().expect("canon");
+        let repo = ot_platform::files::canonicalize(dir.path()).expect("canon");
         let extra = vec![(OsString::from("OT_TEST_EXTRA"), OsString::from("kept"))];
         let out = run_command(
             r#"pwd; echo "$OT_REPO_PATH|$OT_WORKTREE_PATH|$OT_BRANCH|$OT_BASE_REF|$OT_TEST_EXTRA"; cat; echo err >&2"#,
@@ -1089,10 +1096,13 @@ mod tests {
         .await
         .expect("runs");
         let lines: Vec<&str> = out.lines().collect();
-        assert_eq!(Path::new(lines[0]).canonicalize().expect("canon"), repo);
         assert_eq!(
-            lines[1],
-            format!("{}|/wt|b|main|kept", repo.display()),
+            ot_platform::files::canonicalize(Path::new(lines[0])).expect("canon"),
+            repo
+        );
+        assert_eq!(
+            slashes(lines[1]),
+            slashes(&format!("{}|/wt|b|main|kept", repo.display())),
             "{out}"
         );
         assert!(lines.contains(&"err"), "{out}");
@@ -1191,7 +1201,7 @@ mod tests {
 
     fn repo_with_worktree() -> (tempfile::TempDir, PathBuf, PathBuf) {
         let dir = tempfile::tempdir().expect("dir");
-        let base = dir.path().canonicalize().expect("canon");
+        let base = ot_platform::files::canonicalize(dir.path()).expect("canon");
         let primary = base.join("repo");
         std::fs::create_dir_all(&primary).expect("dir");
         git_ok(&primary, &["init", "-q", "-b", "main"]);
@@ -1265,7 +1275,7 @@ mod tests {
         )
         .await
         .expect("removes");
-        let base = dir.path().canonicalize().expect("canon");
+        let base = ot_platform::files::canonicalize(dir.path()).expect("canon");
         assert!(base.join("ran").exists());
         assert_eq!(
             std::fs::read_to_string(base.join("base"))
@@ -1304,8 +1314,7 @@ mod tests {
             .expect("built-in remove");
             assert!(!worktree.exists());
             assert!(
-                !dir.path()
-                    .canonicalize()
+                !ot_platform::files::canonicalize(dir.path())
                     .expect("canon")
                     .join("ran")
                     .exists()

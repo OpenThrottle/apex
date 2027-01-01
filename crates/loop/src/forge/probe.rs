@@ -5,6 +5,7 @@
 //! [`Probe::refresh`] skips the cache (the settings screen's refresh button). Probing never fails:
 //! whatever goes wrong is a [`ForgeAvailability`] with a `reason` a person can act on.
 
+use ot_platform::program;
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
@@ -417,7 +418,7 @@ impl Probe {
     /// times out.
     async fn run(&self, program: &str, args: &[&str]) -> Option<Out> {
         let exe = find_on_path(program, &self.path)?;
-        let mut command = Command::new(exe);
+        let mut command: Command = program::command(exe.as_os_str(), Some(&self.path)).into();
         command
             .args(args)
             .env("PATH", &self.path)
@@ -461,22 +462,7 @@ impl Out {
 
 /// The first executable file called `name` in a `PATH`-style list.
 pub(super) fn find_on_path(name: &str, path: &OsStr) -> Option<PathBuf> {
-    std::env::split_paths(path)
-        .map(|dir| dir.join(name))
-        .find(|candidate| is_executable(candidate))
-}
-
-fn is_executable(path: &Path) -> bool {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        path.metadata()
-            .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-    }
-    #[cfg(not(unix))]
-    {
-        path.is_file()
-    }
+    program::find(Path::new(name), path)
 }
 
 /// A `major.minor.patch` version; missing parts are 0.

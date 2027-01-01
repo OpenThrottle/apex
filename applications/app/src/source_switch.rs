@@ -40,15 +40,14 @@ fn use_this_mac() -> Result<(), String> {
 fn stop_local_otd() {
     let beside = std::env::current_exe()
         .ok()
-        .and_then(|exe| exe.parent().map(|dir| dir.join("ot")))
-        .filter(|ot| ot.exists());
+        .and_then(|exe| ot_platform::program::find_in(exe.parent()?, Path::new("ot")));
     let ot = beside.as_deref().unwrap_or(Path::new("ot"));
-    if let Err(err) = Command::new(ot)
+    if let Err(err) = ot_platform::process::no_window(&mut Command::new(ot))
         .args(["daemon", "stop"])
         .status()
         .map(|_| ())
     {
-        eprintln!("ot-app: could not stop this Mac's otd: {err}");
+        eprintln!("ot-app: could not stop this computer's otd: {err}");
     }
 }
 

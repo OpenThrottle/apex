@@ -674,7 +674,7 @@ mod tests {
     async fn a_session_in_a_checkout_root_resumes_there_settled_and_supervised()
     -> anyhow::Result<()> {
         let dir = tempfile::tempdir()?;
-        let repo = dir.path().canonicalize()?.join("repo");
+        let repo = ot_platform::files::canonicalize(dir.path())?.join("repo");
         git_init(&repo);
         let store = store(dir.path()).await?;
         let source = Fake {
@@ -687,7 +687,7 @@ mod tests {
 
         let checkouts = store.list_checkouts(None).await?;
         assert_eq!(checkouts.len(), 1);
-        assert_eq!(checkouts[0].path, repo.to_string_lossy());
+        assert_eq!(Path::new(&checkouts[0].path), repo);
         let (id, title, access, targets, created, updated, settled, by, driver, pair): (
             String,
             String,
@@ -787,7 +787,7 @@ mod tests {
     #[tokio::test]
     async fn a_subfolder_of_a_checkout_is_history_only() -> anyhow::Result<()> {
         let dir = tempfile::tempdir()?;
-        let repo = dir.path().canonicalize()?.join("repo");
+        let repo = ot_platform::files::canonicalize(dir.path())?.join("repo");
         git_init(&repo);
         std::fs::create_dir_all(repo.join("crates/ui"))?;
         history_only(Some(repo.join("crates/ui")), "subfolder").await
@@ -803,7 +803,7 @@ mod tests {
     #[tokio::test]
     async fn a_rerun_appends_only_new_turns_and_skips_a_continued_chat() -> anyhow::Result<()> {
         let dir = tempfile::tempdir()?;
-        let repo = dir.path().canonicalize()?.join("repo");
+        let repo = ot_platform::files::canonicalize(dir.path())?.join("repo");
         git_init(&repo);
         let store = store(dir.path()).await?;
         let at = |turns| Fake {
@@ -927,7 +927,7 @@ mod tests {
     #[tokio::test]
     async fn a_chat_of_the_old_importer_is_upgraded_in_place() -> anyhow::Result<()> {
         let dir = tempfile::tempdir()?;
-        let repo = dir.path().canonicalize()?.join("repo");
+        let repo = ot_platform::files::canonicalize(dir.path())?.join("repo");
         git_init(&repo);
         let store = store(dir.path()).await?;
         // What the earlier Claude history import wrote: chat id = session id, no target, no session row.
@@ -985,7 +985,7 @@ mod tests {
     #[tokio::test]
     async fn import_registers_a_checkout_but_never_touches_a_project() -> anyhow::Result<()> {
         let dir = tempfile::tempdir()?;
-        let repo = dir.path().canonicalize()?.join("repo");
+        let repo = ot_platform::files::canonicalize(dir.path())?.join("repo");
         git_init(&repo);
         let store = store(dir.path()).await?;
         let projects = one::<i64>(&store, "SELECT count(*) FROM projects").await?;

@@ -11,6 +11,9 @@ describes `project.json` in full.
 | `ot-loop.json` | What a loop runs: `setup`, `validation`, `finalValidation`, `verify`, and its turn and cost limits | the primary checkout | each command list |
 | `browser.json` | The sites a loop run's browser may open ([Loop runs](browser.md#loop-runs)) | the primary checkout | the list of sites |
 
+Commands in `worktree.json` and `ot-loop.json` run with `sh -c`, on Windows in the `sh` of Git for
+Windows; an action runs in a terminal, with the user's shell ([which shell runs what](windows.md#which-shell-runs-what)).
+
 The **primary checkout** is the repository folder itself, not a worktree of it. An agent that edits
 one of its files in a worktree changes nothing until the change reaches the primary checkout.
 

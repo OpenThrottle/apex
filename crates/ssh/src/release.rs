@@ -143,7 +143,9 @@ impl ReleaseSource {
                 Err(err) => Err(fetch(err.to_string())),
             },
             Self::Url(base) => {
-                let output = Command::new("curl")
+                let mut curl = Command::new("curl");
+                ot_platform::process::no_window(curl.as_std_mut());
+                let output = curl
                     .args(["-fsSL", "--proto", "=https", "--max-time", "600"])
                     .args(["--max-filesize", &MAX_BYTES.to_string()])
                     .arg(format!("{base}/{name}"))

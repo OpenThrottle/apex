@@ -359,9 +359,7 @@ fn folder(dir: &tempfile::TempDir, name: &str, exists: bool) -> anyhow::Result<S
     if exists {
         std::fs::create_dir_all(&path)?;
     }
-    path.to_str()
-        .map(str::to_owned)
-        .ok_or_else(|| anyhow::anyhow!("non-UTF-8 temp path"))
+    Ok(ot_store::domain::stored_path(&path))
 }
 
 /// The paths of a repository's primary checkouts.

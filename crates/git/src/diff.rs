@@ -934,9 +934,7 @@ mod tests {
         let dir = repo();
         let p = dir.path();
         {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(p.join("a"), std::fs::Permissions::from_mode(0o755))
-                .expect("chmod");
+            ot_platform::files::set_mode(p.join("a"), 0o755).expect("chmod");
         }
         let d = run(p, &DiffBase::Head).await;
         let a = file(&d, "a");

@@ -252,7 +252,7 @@ fn FileViewer(file: OpenFileView) -> Element {
                         disabled: !can_save,
                         title: save_reason.clone().unwrap_or_default(),
                         "data-tip": save_reason.clone().unwrap_or_else(|| {
-                            if cfg!(target_os = "macos") { "Save (⌘S)".to_owned() } else { "Save (Ctrl+S)".to_owned() }
+                            if ot_app_core::host_os::os().is_apple() { "Save (⌘S)".to_owned() } else { "Save (Ctrl+S)".to_owned() }
                         }),
                         onclick: move |_| files(FilesInput::Save),
                         if file.saving { "Saving…" } else { "Save" }

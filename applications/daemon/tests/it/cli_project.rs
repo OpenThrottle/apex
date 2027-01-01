@@ -30,7 +30,7 @@ fn git(dir: &Path, args: &[&str]) -> anyhow::Result<()> {
 fn repo(parent: &Path, name: &str) -> anyhow::Result<PathBuf> {
     let dir = parent.join(name);
     std::fs::create_dir_all(&dir)?;
-    let dir = std::fs::canonicalize(&dir)?;
+    let dir = ot_platform::files::canonicalize(&dir)?;
     git(&dir, &["init", "-q", "-b", "main"])?;
     git(&dir, &["commit", "-q", "--allow-empty", "-m", "a"])?;
     Ok(dir)
@@ -66,7 +66,7 @@ async fn folders_are_added_listed_imported_rescanned_and_removed() -> anyhow::Re
         })
         .await?
         .project;
-    let base = std::fs::canonicalize(dir.path())?;
+    let base = ot_platform::files::canonicalize(dir.path())?;
     let api = repo(&base, "api")?;
 
     // A relative path is resolved against the cwd; the project is named by its name.
@@ -78,7 +78,7 @@ async fn folders_are_added_listed_imported_rescanned_and_removed() -> anyhow::Re
     .await?;
     assert!(added.status.success(), "{added:?}");
     let added = json(&added)?;
-    assert_eq!(added["path"], api.to_string_lossy().as_ref());
+    assert_eq!(added["path"], ot_client::domain::stored_path(&api));
     assert_eq!(added["kind"], "external");
     let folder = added["id"].as_str().context("no id")?.to_owned();
 

@@ -83,8 +83,7 @@ impl Ssh {
         std::fs::create_dir_all(&self.control_dir)?;
         #[cfg(unix)]
         {
-            use std::os::unix::fs::PermissionsExt as _;
-            std::fs::set_permissions(&self.control_dir, std::fs::Permissions::from_mode(0o700))?;
+            ot_platform::files::set_mode(&self.control_dir, 0o700)?;
         }
         Ok(())
     }
@@ -239,6 +238,7 @@ impl Ssh {
         stdin: Option<&[u8]>,
         timeout: Duration,
     ) -> Result<Vec<u8>, SshError> {
+        ot_platform::process::no_window(command.as_std_mut());
         command
             .stdin(if stdin.is_some() {
                 Stdio::piped()
@@ -348,9 +348,12 @@ mod tests {
         let ssh = Ssh::new("/tmp/ot-ssh").with_bin("ssh");
         let target = Target::parse("me@host:2222").unwrap_or_else(|e| panic!("{e}"));
         let line = ssh.login_line(&target);
-        assert!(line.contains("ControlMaster=auto"), "{line}");
-        assert!(line.contains("ControlPath=/tmp/ot-ssh/%C"), "{line}");
-        assert!(line.contains("ControlPersist=10m"), "{line}");
+        // Windows' ssh cannot share a connection.
+        if cfg!(unix) {
+            assert!(line.contains("ControlMaster=auto"), "{line}");
+            assert!(line.contains("ControlPath=/tmp/ot-ssh/%C"), "{line}");
+            assert!(line.contains("ControlPersist=10m"), "{line}");
+        }
         assert!(
             line.contains("-p 2222") && line.contains("me@host"),
             "{line}"
@@ -411,8 +414,7 @@ mod tests {
         let mode = |p: &Path| std::fs::metadata(p).map(|m| m.permissions().mode() & 0o777);
         assert_eq!(mode(&path).unwrap_or(0), 0o700);
         // Again, over a folder that was left too open.
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
-            .unwrap_or_else(|e| panic!("{e}"));
+        ot_platform::files::set_mode(&path, 0o755).unwrap_or_else(|e| panic!("{e}"));
         ssh.prepare().unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(mode(&path).unwrap_or(0), 0o700);
     }

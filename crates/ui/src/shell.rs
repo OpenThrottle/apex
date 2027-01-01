@@ -1334,8 +1334,8 @@ const WORK_TABS: [Tab; 4] = [Tab::Chats, Tab::Automations, Tab::Issues, Tab::Pul
 const LIBRARY_TABS: [Tab; 4] = [Tab::Projects, Tab::Repositories, Tab::Skills, Tab::Usage];
 
 /// The key that opens the commander, as the sidebar's search field shows it.
-const fn jump_hint() -> &'static str {
-    if cfg!(target_os = "macos") {
+fn jump_hint() -> &'static str {
+    if ot_app_core::host_os::os().is_apple() {
         "⌘K"
     } else {
         "Ctrl K"

@@ -4,13 +4,13 @@
 //! that to finish: programs run `$BROWSER <url>` and wait for it.
 
 use std::ffi::OsString;
-use std::os::unix::process::CommandExt as _;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::Duration;
 
 use anyhow::{Context, bail};
 use ot_client::{OtApiClient, TERMINAL_ID_ENV, TerminalId, TerminalUrlTarget};
+use ot_platform::process::OwnGroup as _;
 
 use crate::daemon::{Where, call_timeout_or};
 
@@ -93,16 +93,20 @@ fn on_computer(url: &str) -> anyhow::Result<()> {
         .unwrap_or_else(|| {
             OsString::from(if cfg!(target_os = "macos") {
                 "/usr/bin/open"
+            } else if cfg!(windows) {
+                // Opens an address in the default browser. `start` would need `cmd`, which reads
+                // the `&` in one as the end of a command.
+                "explorer.exe"
             } else {
                 "xdg-open"
             })
         });
-    Command::new(&opener)
+    ot_platform::program::command(&opener, None)
         .arg(url)
         // `xdg-open` runs what `BROWSER` names, which is what is running now.
         .env_remove("BROWSER")
         // Closing the terminal must not take the browser it started with it.
-        .process_group(0)
+        .own_group()
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())

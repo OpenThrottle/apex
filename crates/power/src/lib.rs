@@ -1,7 +1,7 @@
 //! Power management for scheduled runs (plan 9be2c046): wake the Mac shortly before a schedule
 //! fires, and keep it awake while a run is going. It can also keep the Mac awake with its display
-//! on for as long as the caller wants. macOS only; every other platform gets
-//! [`NoPower`], which does nothing and says it is unsupported.
+//! on for as long as the caller wants. Windows keeps the PC awake, both ways, and schedules no wake;
+//! every other platform gets [`NoPower`], which does nothing and says it is unsupported.
 //!
 //! [`Power`] is the whole surface. `ot-service` decides *when* (the earliest enabled, approved
 //! fire, minus a minute) and calls it; this crate only talks to IOKit and runs `caffeinate`.
@@ -46,6 +46,12 @@
 //! It does **not** stop sleep from closing the lid, someone choosing Sleep or Lock Screen, or a
 //! lock enforced by an administrator's policy. The child can end on its own (someone kills it), so
 //! the holder asks [`DisplayAwake::is_alive`] and starts another.
+//!
+//! # Windows
+//!
+//! Both holds are power requests (`powercfg /requests` lists them with their reason). They need no
+//! administrator rights, end with this process, and stop idle sleep only, as on macOS. Waking a
+//! sleeping PC is not done: [`Power::can_wake`] is false.
 
 use std::fmt;
 
@@ -56,6 +62,11 @@ mod mac;
 
 #[cfg(target_os = "macos")]
 pub use mac::MacPower;
+
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+pub use windows::WindowsPower;
 
 mod fake;
 pub use fake::FakePower;
@@ -128,8 +139,13 @@ impl fmt::Debug for DisplayAwake {
 
 /// Power management.
 pub trait Power: Send + Sync + fmt::Debug {
-    /// Whether this platform can wake and hold the Mac at all (false off macOS).
+    /// Whether this platform can keep the computer awake.
     fn supported(&self) -> bool;
+
+    /// Whether this platform can schedule a wake (macOS only).
+    fn can_wake(&self) -> bool {
+        self.supported()
+    }
 
     /// Make `at` (milliseconds since the Unix epoch) the one pending wake this crate owns,
     /// replacing any it made before; `None` cancels it. Never touches another app's wake.
@@ -147,7 +163,8 @@ pub trait Power: Send + Sync + fmt::Debug {
     ///
     /// # Errors
     ///
-    /// [`PowerError::Failed`] when IOKit refuses; [`PowerError::Unsupported`] off macOS.
+    /// [`PowerError::Failed`] when the system refuses; [`PowerError::Unsupported`] where
+    /// [`Power::supported`] is false.
     fn keep_awake(&self, reason: &str) -> Result<Awake, PowerError>;
 
     /// Hold the Mac awake and its display on until the returned [`DisplayAwake`] is dropped or
@@ -156,19 +173,23 @@ pub trait Power: Send + Sync + fmt::Debug {
     ///
     /// # Errors
     ///
-    /// [`PowerError::Failed`] when `caffeinate` does not start; [`PowerError::Unsupported`] off
-    /// macOS.
+    /// [`PowerError::Failed`] when `caffeinate` does not start or Windows refuses;
+    /// [`PowerError::Unsupported`] where [`Power::supported`] is false.
     fn keep_display_awake(&self) -> Result<DisplayAwake, PowerError>;
 }
 
-/// The platform's implementation: IOKit on macOS, [`NoPower`] elsewhere.
+/// The platform's implementation: IOKit on macOS, power requests on Windows, [`NoPower`] elsewhere.
 #[must_use]
 pub fn system() -> std::sync::Arc<dyn Power> {
     #[cfg(target_os = "macos")]
     {
         std::sync::Arc::new(MacPower)
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    {
+        std::sync::Arc::new(WindowsPower)
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
     {
         std::sync::Arc::new(NoPower)
     }

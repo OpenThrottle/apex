@@ -2,6 +2,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use ot_api::domain::{CredentialKind, LoginStatus};
 
+use ot_platform::HOME_VAR;
+
 use super::*;
 use crate::antigravity::AntigravityDriver;
 use crate::claude::ClaudeDriver;
@@ -113,7 +115,7 @@ fn cli() -> Option<PathBuf> {
 #[tokio::test]
 async fn claude_reports_the_cli_the_version_and_the_login() {
     let host = Stub::default()
-        .env(&[("HOME", "/h")])
+        .env(&[(HOME_VAR, "/h")])
         .prints("--version", "2.1.0 (Claude Code)\n")
         .prints("auth", CLAUDE_LOGIN);
     let status = inspect(&host, claude().as_ref(), cli()).await;
@@ -141,7 +143,7 @@ fn every_standard_driver_declares_where_and_how_to_install_it() {
 #[tokio::test]
 async fn an_api_key_wins_and_its_value_never_reaches_the_probe() {
     let host = Stub::default()
-        .env(&[("HOME", "/h"), ("ANTHROPIC_API_KEY", "sk-secret")])
+        .env(&[(HOME_VAR, "/h"), ("ANTHROPIC_API_KEY", "sk-secret")])
         .prints("--version", "2.1.0")
         .prints("auth", CLAUDE_LOGIN);
     let status = inspect(&host, claude().as_ref(), cli()).await;
@@ -150,14 +152,14 @@ async fn an_api_key_wins_and_its_value_never_reaches_the_probe() {
     assert_eq!(status.login, LoginStatus::Authenticated);
     let env = host.last_env.lock().expect("lock");
     assert!(env.iter().all(|(name, _)| name != "ANTHROPIC_API_KEY"));
-    assert!(env.iter().any(|(name, _)| name == "HOME"));
+    assert!(env.iter().any(|(name, _)| name == HOME_VAR));
 }
 
 #[tokio::test]
 async fn the_probe_gets_the_allowlisted_environment_a_run_gets() {
     let host = Stub::default()
         .env(&[
-            ("HOME", "/h"),
+            (HOME_VAR, "/h"),
             ("CLAUDE_CONFIG_DIR", "/cfg"),
             ("OPENTHROTTLE_TOKEN", "x"),
             ("DATABASE_URL", "x"),
@@ -170,8 +172,10 @@ async fn the_probe_gets_the_allowlisted_environment_a_run_gets() {
         .expect("lock")
         .iter()
         .map(|(name, _)| name.to_string_lossy().into_owned())
+        // Git's settings, on Windows.
+        .filter(|name| !name.starts_with("GIT_CONFIG_"))
         .collect();
-    assert_eq!(names, ["CLAUDE_CONFIG_DIR", "HOME"]);
+    assert_eq!(names, ["CLAUDE_CONFIG_DIR", HOME_VAR]);
 }
 
 #[tokio::test]
@@ -222,9 +226,9 @@ async fn a_version_printed_on_stderr_is_found_and_long_ones_are_cut() {
 async fn codex_reads_auth_json_under_codex_home_else_home() {
     let json = r#"{"auth_mode":"chatgpt","tokens":{"account_id":"acct-1","id_token":"a.b.c"}}"#;
     for (env, path) in [
-        (vec![("HOME", "/h")], "/h/.codex/auth.json"),
+        (vec![(HOME_VAR, "/h")], "/h/.codex/auth.json"),
         (
-            vec![("HOME", "/h"), ("CODEX_HOME", "/iso")],
+            vec![(HOME_VAR, "/h"), ("CODEX_HOME", "/iso")],
             "/iso/auth.json",
         ),
     ] {
@@ -235,7 +239,7 @@ async fn codex_reads_auth_json_under_codex_home_else_home() {
         assert_eq!(identity.credential_kind, CredentialKind::Subscription);
     }
     let elsewhere = Stub::default()
-        .env(&[("HOME", "/h"), ("CODEX_HOME", "/iso")])
+        .env(&[(HOME_VAR, "/h"), ("CODEX_HOME", "/iso")])
         .file("/h/.codex/auth.json", json);
     let status = inspect(&elsewhere, &CodexDriver::default(), cli()).await;
     assert_eq!(status.login, LoginStatus::Unauthenticated);
@@ -244,7 +248,7 @@ async fn codex_reads_auth_json_under_codex_home_else_home() {
 #[tokio::test]
 async fn codex_reads_the_email_and_plan_from_the_app_server() {
     let host = Stub::default()
-        .env(&[("HOME", "/h")])
+        .env(&[(HOME_VAR, "/h")])
         .file("/h/.codex/auth.json", r#"{"auth_mode":"chatgpt","tokens":{"account_id":"acct-1"}}"#)
         .answers(
             "app-server",
@@ -269,7 +273,7 @@ async fn codex_reads_the_email_and_plan_from_the_app_server() {
 #[tokio::test]
 async fn codex_openai_api_key_presence_wins() {
     let host = Stub::default()
-        .env(&[("HOME", "/h"), ("OPENAI_API_KEY", "sk")])
+        .env(&[(HOME_VAR, "/h"), ("OPENAI_API_KEY", "sk")])
         .file("/h/.codex/auth.json", r#"{"tokens":{"account_id":"a"}}"#);
     let status = inspect(&host, &CodexDriver::default(), cli()).await;
     assert_eq!(
@@ -282,7 +286,7 @@ async fn codex_openai_api_key_presence_wins() {
 async fn antigravity_reads_the_active_google_account_and_either_key_wins() {
     let accounts = r#"{"active":"Dev@Example.com"}"#;
     let host = Stub::default()
-        .env(&[("HOME", "/h")])
+        .env(&[(HOME_VAR, "/h")])
         .file("/h/.gemini/google_accounts.json", accounts);
     let status = inspect(&host, &AntigravityDriver::default(), cli()).await;
     assert_eq!(
@@ -294,7 +298,7 @@ async fn antigravity_reads_the_active_google_account_and_either_key_wins() {
     );
     for key in ["GEMINI_API_KEY", "GOOGLE_API_KEY"] {
         let host = Stub::default()
-            .env(&[("HOME", "/h"), (key, "k")])
+            .env(&[(HOME_VAR, "/h"), (key, "k")])
             .file("/h/.gemini/google_accounts.json", accounts);
         let status = inspect(&host, &AntigravityDriver::default(), cli()).await;
         assert_eq!(
@@ -336,7 +340,7 @@ async fn callers_that_miss_together_share_one_probe() {
     let cache = StatusCache::default();
     let driver = claude();
     let host = Stub::default()
-        .env(&[("HOME", "/h")])
+        .env(&[(HOME_VAR, "/h")])
         .prints("--version", "1")
         .prints("auth", CLAUDE_LOGIN);
     let (a, b, c) = tokio::join!(
@@ -358,7 +362,7 @@ async fn statuses_are_cached_until_the_identity_environment_changes() {
     let cache = StatusCache::default();
     let driver = claude();
     let host = Stub::default()
-        .env(&[("HOME", "/h")])
+        .env(&[(HOME_VAR, "/h")])
         .prints("--version", "1")
         .prints("auth", CLAUDE_LOGIN);
     cache.status(&host, driver.as_ref(), cli()).await;
@@ -368,9 +372,9 @@ async fn statuses_are_cached_until_the_identity_environment_changes() {
     assert_eq!(host.runs.load(Ordering::SeqCst), first, "served from cache");
 
     for env in [
-        vec![("HOME", "/other")],
-        vec![("HOME", "/h"), ("CLAUDE_CONFIG_DIR", "/c")],
-        vec![("HOME", "/h"), ("ANTHROPIC_API_KEY", "k")],
+        vec![(HOME_VAR, "/other")],
+        vec![(HOME_VAR, "/h"), ("CLAUDE_CONFIG_DIR", "/c")],
+        vec![(HOME_VAR, "/h"), ("ANTHROPIC_API_KEY", "k")],
     ] {
         let before = host.runs.load(Ordering::SeqCst);
         let changed = Stub {

@@ -1,4 +1,7 @@
 //! `ot` integration tests: each runs the built binary.
+//!
+//! They run on Windows too; the few tests that cannot are marked `#[cfg(unix)]` and listed in
+//! docs/windows.md (plan 01a291c5).
 
 mod ask;
 mod automation_runs;

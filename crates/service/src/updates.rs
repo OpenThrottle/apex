@@ -603,7 +603,6 @@ impl Service {
         backup: &Path,
         version: &str,
     ) -> Result<(), String> {
-        use std::os::unix::process::CommandExt as _;
         let helper = self.finish_helper()?;
         let mut command = std::process::Command::new(helper);
         command
@@ -620,11 +619,10 @@ impl Service {
             None => command.arg("--db").arg(&self.db_path),
         };
         command
-            .process_group(0)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
+            .stderr(std::process::Stdio::null());
+        ot_platform::process::spawn_detached(&mut command)
             .map(drop)
             .map_err(|e| format!("could not start the update helper: {e}"))
     }
@@ -672,7 +670,7 @@ impl Service {
         // Homebrew replaced the bundle: have the helper quit the app, open the new one and check
         // that the new otd answers.
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-        let bundle = bundle_of(&std::fs::canonicalize(&exe).unwrap_or(exe))
+        let bundle = bundle_of(&ot_platform::files::canonicalize(&exe).unwrap_or(exe))
             .ok_or_else(|| "the upgrade ran, but this otd is not in an app bundle".to_owned())?;
         self.spawn_finish("reopen", &bundle, &bundle, &bundle, version)
     }
@@ -686,8 +684,9 @@ impl Service {
             .clone()
             .filter(|s| s.version == version)
             .ok_or_else(|| "the downloaded update is gone; check again".to_owned())?;
-        let exe = std::fs::canonicalize(std::env::current_exe().map_err(|e| e.to_string())?)
-            .map_err(|e| e.to_string())?;
+        let exe =
+            ot_platform::files::canonicalize(std::env::current_exe().map_err(|e| e.to_string())?)
+                .map_err(|e| e.to_string())?;
         let bundle =
             bundle_of(&exe).ok_or_else(|| "this otd is not inside an app bundle".to_owned())?;
         let parent = bundle
@@ -719,8 +718,9 @@ impl Service {
             .clone()
             .filter(|s| s.version == version)
             .ok_or_else(|| "the downloaded update is gone; check again".to_owned())?;
-        let exe = std::fs::canonicalize(std::env::current_exe().map_err(|e| e.to_string())?)
-            .map_err(|e| e.to_string())?;
+        let exe =
+            ot_platform::files::canonicalize(std::env::current_exe().map_err(|e| e.to_string())?)
+                .map_err(|e| e.to_string())?;
         let target = exe
             .parent()
             .ok_or_else(|| "otd has no folder".to_owned())?

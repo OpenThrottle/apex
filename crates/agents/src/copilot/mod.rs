@@ -147,7 +147,7 @@ impl Default for CopilotDriver {
 #[must_use]
 pub fn copilot_home(var: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
     let set = |name: &str| var(name).filter(|v| !v.is_empty()).map(PathBuf::from);
-    set("COPILOT_HOME").or_else(|| set("HOME").map(|home| home.join(".copilot")))
+    set("COPILOT_HOME").or_else(|| ot_platform::home_from(&var).map(|home| home.join(".copilot")))
 }
 
 impl CopilotDriver {
@@ -937,7 +937,7 @@ mod tests {
     fn request(permission: PermissionMode) -> RunRequest {
         RunRequest {
             permission,
-            cwd: Some(PathBuf::from("/work")),
+            cwd: Some(crate::testing::work_dir()),
             ..RunRequest::new("hi", Uuid::nil())
         }
     }
@@ -1030,7 +1030,7 @@ mod tests {
         let with = RunRequest {
             allowed_commands: vec!["git tag *".to_owned()],
             permission_prompts: true,
-            cwd: Some(PathBuf::from("/work")),
+            cwd: Some(crate::testing::work_dir()),
             ..RunRequest::new("hi", Uuid::nil())
         };
         let spec = driver.command(&with).expect("a command");
@@ -1050,7 +1050,7 @@ mod tests {
         let with = |permission| RunRequest {
             permission,
             permission_prompts: true,
-            cwd: Some(PathBuf::from("/work")),
+            cwd: Some(crate::testing::work_dir()),
             model: Some("gpt-5.5".to_owned()),
             session: Session::Resume("s1".to_owned()),
             ..RunRequest::new("hi", Uuid::nil())

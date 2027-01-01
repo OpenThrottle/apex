@@ -121,9 +121,9 @@ fn Toast(toast: ToastView) -> Element {
             },
             span { class: "toast-icon", aria_hidden: "true", Icon { d: icon } }
             div { class: "toast-main",
-                div { class: "toast-title", "{toast.title}" }
+                div { class: "toast-title", {crate::os_words::words(&toast.title)} }
                 if let Some(body) = toast.body.as_ref() {
-                    div { class: "toast-body", "{body}" }
+                    div { class: "toast-body", {crate::os_words::words(&body)} }
                 }
                 if !toast.actions.is_empty() {
                     div { class: "toast-actions",

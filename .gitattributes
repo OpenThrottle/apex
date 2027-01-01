@@ -1,3 +1,6 @@
+# Git for Windows turns line ends into CRLF by default, which breaks the shell scripts and the
+# checksums of the migrations.
+* text=auto eol=lf
 applications/app/assets/AppIcon.compiled/* binary
 # Hashed by a test (crates/devices/src/server.rs), so its line ends must not change.
 crates/devices/android/DeviceServer.java text eol=lf

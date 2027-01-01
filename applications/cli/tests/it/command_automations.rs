@@ -36,6 +36,10 @@ fn example<'a>(text: &'a str, name: &str) -> anyhow::Result<&'a str> {
 fn with_ot(line: &str) -> anyhow::Result<String> {
     let ot = bins::ot()?;
     let folder = ot.parent().context("no folder")?;
+    if cfg!(windows) {
+        // otd puts its own folder, the same one, last on the PATH.
+        return Ok(line.to_owned());
+    }
     Ok(format!("PATH='{}':\"$PATH\" {line}", folder.display()))
 }
 
@@ -146,7 +150,13 @@ print("ended")
     let at = UnixMillis(UnixMillis::now().0 + 63_000).to_iso();
     let once = json!({"kind": "once", "at": at.get(..16).context("no minute")?});
     let mut automations = Vec::new();
-    for (name, command) in [("shell", "sh tick.sh"), ("python", "python3 tick.py")] {
+    // Python goes by another name on Windows, if it is installed.
+    let python = if cfg!(windows) {
+        "sh tick.sh"
+    } else {
+        "python3 tick.py"
+    };
+    for (name, command) in [("shell", "sh tick.sh"), ("python", python)] {
         let mut automation = rig.automation(name, command, &once).await?;
         // They share a folder: each waits for the other's run instead of skipping its own.
         automation.draft.overlap = serde_json::from_value(json!({"kind": "queue"}))?;
@@ -341,13 +351,9 @@ async fn a_thread_a_script_started_is_under_its_run_and_stops_with_it() -> anyho
 
 /// A stand-in for a script an example calls: it says it ran, and with what.
 fn stand_in(work: &Path, name: &str) -> anyhow::Result<()> {
-    use std::os::unix::fs::PermissionsExt as _;
     let path = work.join(name);
     std::fs::write(&path, format!("#!/bin/sh\necho \"{name} $*\" >> ran\n"))?;
-    Ok(std::fs::set_permissions(
-        &path,
-        std::fs::Permissions::from_mode(0o755),
-    )?)
+    Ok(ot_platform::files::set_mode(&path, 0o755)?)
 }
 
 #[tokio::test]
@@ -376,6 +382,7 @@ async fn the_bash_example_runs_as_the_docs_and_the_skill_have_it() -> anyhow::Re
     Ok(())
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn the_python_example_runs_as_the_docs_have_it() -> anyhow::Result<()> {
     let rig = Rig::start_with_agent(

@@ -3,7 +3,7 @@
 //! `app-core` decides what notifies (settled automation runs today; update and host-health
 //! notices later) and hands a [`Notification`] to the [`Notifier`] this module makes. macOS posts
 //! through `UNUserNotificationCenter` (permission is asked on first use), Linux through the
-//! freedesktop notification spec and Windows through toasts (`notify-rust`).
+//! freedesktop notification spec and Windows through toasts (`tauri-winrt-notification`).
 //!
 //! Clicking a notification brings the window forward and opens its target through the same router
 //! as an `openthrottle://chat/<id>` link ([`ot_ui::open_opened_links`]).
@@ -47,7 +47,7 @@ fn any_focused() -> bool {
 
 /// Bring the window forward for a click on a host notice.
 fn open_host_notice(id: &str) {
-    crate::windows::show_last_used();
+    ot_ui::come_forward();
     if id.starts_with(DISK_PREFIX) {
         ot_ui::send_intent(ot_ui::Intent::OpenSettingsPage {
             page: ot_ui::SettingsPage::Storage,
@@ -57,7 +57,7 @@ fn open_host_notice(id: &str) {
 
 /// Bring the window forward on Settings › Updates.
 fn open_updates() {
-    crate::windows::show_last_used();
+    ot_ui::come_forward();
     ot_ui::send_intent(ot_ui::Intent::OpenSettingsPage {
         page: ot_ui::SettingsPage::Updates,
     });
@@ -215,7 +215,7 @@ mod platform {
     }
 }
 
-#[cfg(any(target_os = "linux", target_os = "windows"))]
+#[cfg(target_os = "linux")]
 mod platform {
     use std::sync::Arc;
 
@@ -246,7 +246,6 @@ mod platform {
             .appname("OpenThrottle")
             .summary(&notification.title)
             .body(&notification.body);
-        #[cfg(target_os = "linux")]
         {
             toast.action("default", "Open");
             match toast.show() {
@@ -259,10 +258,10 @@ mod platform {
                                 }
                             });
                         }
-                        if notification.id.starts_with(UPDATE_PREFIX) {
+                        if notification.id.starts_with(super::UPDATE_PREFIX) {
                             handle.wait_for_action(|action| {
                                 if action == "default" {
-                                    open_updates();
+                                    super::open_updates();
                                 }
                             });
                         }
@@ -271,7 +270,7 @@ mod platform {
                     // Blocks until the notification is clicked or closed.
                     handle.wait_for_action(|action| {
                         if action == "default" {
-                            crate::windows::show_last_used();
+                            ot_ui::come_forward();
                             ot_ui::open_opened_links([super::chat_link(&chat_id)]);
                         }
                     });
@@ -279,11 +278,65 @@ mod platform {
                 Err(error) => eprintln!("ot-app: notification failed: {error}"),
             }
         }
-        // Windows toasts report no click through `notify-rust`: the toast shows, and the app is
-        // reached from the taskbar.
-        #[cfg(target_os = "windows")]
-        if let Err(error) = toast.show() {
+    }
+}
+
+#[cfg(target_os = "windows")]
+mod platform {
+    use std::sync::Arc;
+
+    use ot_platform::windows::app::{TOAST_ID, is_registered};
+    use ot_ui::{Notification, Notifier};
+    use tauri_winrt_notification::Toast;
+
+    struct Toasts;
+
+    pub(super) fn notifier() -> Option<Arc<dyn Notifier>> {
+        Some(Arc::new(Toasts))
+    }
+
+    impl Notifier for Toasts {
+        fn notify(&self, notification: Notification) {
+            // Showing one waits for the system: never on the driver's thread.
+            std::thread::spawn(move || show(notification));
+        }
+
+        fn prepare(&self) {}
+
+        fn app_is_focused(&self) -> bool {
+            super::any_focused()
+        }
+    }
+
+    fn show(notification: Notification) {
+        // Windows shows only a sender it knows. A build run from a checkout is not one (`links`), and
+        // its notifications are then PowerShell's.
+        let sender = if is_registered() {
+            TOAST_ID
+        } else {
+            Toast::POWERSHELL_APP_ID
+        };
+        let shown = Toast::new(sender)
+            .title(&notification.title)
+            .text1(&notification.body)
+            .on_activated(move |_| {
+                clicked(&notification.id, notification.chat_id.as_deref());
+                Ok(())
+            })
+            .show();
+        if let Err(error) = shown {
             eprintln!("ot-app: notification failed: {error}");
+        }
+    }
+
+    fn clicked(id: &str, chat_id: Option<&str>) {
+        if let Some(chat_id) = chat_id {
+            ot_ui::come_forward();
+            ot_ui::open_opened_links([super::chat_link(chat_id)]);
+        } else if id.starts_with(super::UPDATE_PREFIX) {
+            super::open_updates();
+        } else if id.starts_with(super::HOST_PREFIX) {
+            super::open_host_notice(id);
         }
     }
 }

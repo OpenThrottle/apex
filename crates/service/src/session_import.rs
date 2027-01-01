@@ -163,7 +163,7 @@ impl Service {
             .config
             .session_import_home
             .clone()
-            .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
+            .or_else(ot_platform::home_dir)
             .unwrap_or_default();
         vec![
             Arc::new(ClaudeSource::new(home.join(".claude").join("projects"))),

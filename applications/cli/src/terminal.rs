@@ -158,7 +158,7 @@ mod tests {
             "actionId": null,
             "checkoutId": null,
             "command": "/bin/zsh",
-            "cwd": "/work",
+            "cwd": ot_platform::abs!("/work"),
             "startedAt": 1,
             "status": status,
         }))?)

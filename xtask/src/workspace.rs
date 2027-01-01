@@ -40,6 +40,19 @@ pub(crate) fn metadata_no_deps(root: &Path) -> anyhow::Result<Metadata> {
         .context("cargo metadata --no-deps failed")
 }
 
+/// Whether something accepts connections on `socket`. Never off Unix, where `otd` has no socket yet.
+pub(crate) fn socket_answers(socket: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        std::os::unix::net::UnixStream::connect(socket).is_ok()
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = socket;
+        false
+    }
+}
+
 /// Run a command to completion, failing with its rendering when it exits non-zero.
 pub(crate) fn run(command: &mut Command) -> anyhow::Result<()> {
     let status = command
@@ -195,12 +208,11 @@ pub(crate) fn install_hooks(root: &Path) -> anyhow::Result<()> {
 }
 
 fn write_sync_hooks(dir: &Path) -> anyhow::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
     std::fs::create_dir_all(dir)?;
     for (name, body) in sync_hooks() {
         let path = dir.join(name);
         std::fs::write(&path, body).with_context(|| format!("could not write {path:?}"))?;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))?;
+        ot_platform::files::set_mode(&path, 0o755)?;
     }
     Ok(())
 }
@@ -235,6 +247,7 @@ pub(crate) mod tests {
     use super::*;
 
     /// A temp repo whose sync script removes dangling links (or fails when `fail` is set).
+    #[cfg(unix)]
     fn repo(fail: bool) -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path();
@@ -253,6 +266,7 @@ pub(crate) mod tests {
         dir
     }
 
+    #[cfg(unix)]
     fn run_hook(dir: &Path, name: &str, args: &[&str]) -> std::process::Output {
         Command::new("sh")
             .current_dir(dir)
@@ -262,6 +276,7 @@ pub(crate) mod tests {
             .unwrap()
     }
 
+    #[cfg(unix)]
     fn dangling(dir: &Path) -> bool {
         dir.join(".agents/skills/dangling")
             .symlink_metadata()
@@ -310,7 +325,7 @@ pub(crate) mod tests {
                 let file = std::fs::File::options().write(true).open(file).unwrap();
                 file.set_modified(old).unwrap();
             }
-            run(Command::new("sh")
+            run(Command::new(ot_platform::shell::sh_here())
                 .current_dir(tree)
                 .arg(&script)
                 .env("OT_WORKTREE_PATH", tree)
@@ -327,18 +342,17 @@ pub(crate) mod tests {
 
     #[test]
     fn install_writes_both_hooks_executable() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         write_sync_hooks(dir.path()).unwrap();
         for name in ["post-merge", "post-checkout"] {
-            let mode = std::fs::metadata(dir.path().join(name))
-                .unwrap()
-                .permissions()
-                .mode();
-            assert_eq!(mode & 0o111, 0o111, "{name} is executable");
+            assert!(
+                ot_platform::files::is_executable(&dir.path().join(name)),
+                "{name} is executable"
+            );
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn post_merge_removes_a_dangling_link() {
         let dir = repo(false);
@@ -346,6 +360,7 @@ pub(crate) mod tests {
         assert!(!dangling(dir.path()));
     }
 
+    #[cfg(unix)]
     #[test]
     fn post_checkout_syncs_on_a_branch_checkout_only() {
         let dir = repo(false);
@@ -363,6 +378,7 @@ pub(crate) mod tests {
         assert!(!dangling(dir.path()));
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_failing_sync_does_not_fail_the_hook() {
         let dir = repo(true);

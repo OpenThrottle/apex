@@ -101,14 +101,13 @@ pub(crate) struct Rig {
 }
 
 fn stand_in(dir: &Path) -> anyhow::Result<PathBuf> {
-    use std::os::unix::fs::PermissionsExt as _;
     let script = dir.join("fake-claude");
     let body = format!(
         "#!/bin/sh\nmode=$(cat '{dir}/mode')\ncase \"$mode\" in\n  usage) printf '%s\\n' '{LIMIT_EVENT}' '{LIMIT_RESULT}' ;;\n  hang) exec sleep 120 ;;\n  stream) cat '{dir}/stream' ;;\n  *) printf '%s\\n' '{SUCCESS}' ;;\nesac\n",
         dir = dir.display(),
     );
     std::fs::write(&script, body)?;
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))?;
+    ot_platform::files::set_mode(&script, 0o755)?;
     Ok(script)
 }
 
@@ -124,7 +123,7 @@ impl Rig {
 
     pub(crate) async fn start_with(mode: &str, power: FakePower) -> anyhow::Result<Self> {
         let dir = tempfile::tempdir()?;
-        let base = dir.path().canonicalize()?;
+        let base = ot_platform::files::canonicalize(dir.path())?;
         std::fs::create_dir_all(base.join("work"))?;
         std::fs::write(base.join("mode"), mode)?;
         let clock = Arc::new(ManualClock::new(real_now()));
@@ -178,12 +177,17 @@ impl Rig {
             worktrees_root: base.join("worktrees"),
             clock: Arc::clone(clock) as _,
             power: Arc::new(power.clone()),
-            drivers: Some(Drivers::default().with(
-                "claude",
-                Arc::new(ClaudeDriver {
-                    program: program.into(),
-                }),
-            )),
+            drivers: Some(
+                Drivers::default()
+                    .with(
+                        "claude",
+                        Arc::new(ClaudeDriver {
+                            program: program.clone().into(),
+                        }),
+                    )
+                    // Whether or not this machine has the real one.
+                    .installed_at("claude", program),
+            ),
             run_scheduler: false,
             updates: updates.clone(),
             // Never this machine's own transcripts: scanning them holds up the test's one thread
@@ -216,7 +220,7 @@ impl Rig {
     }
 
     pub(crate) fn base(&self) -> PathBuf {
-        self.dir.path().canonicalize().unwrap_or_default()
+        ot_platform::files::canonicalize(self.dir.path()).unwrap_or_default()
     }
 
     /// Run the job workers (and so the chat runner) in the background.

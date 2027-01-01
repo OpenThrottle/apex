@@ -84,7 +84,6 @@ impl Daemon {
     }
 
     async fn link_as(&self, dir: &Path, name: &str) -> anyhow::Result<()> {
-        use std::os::unix::fs::PermissionsExt as _;
         let invite = self.unix().await?.pairing_begin(None).await?;
         let payload = ot_client::PairingPayload::parse(&invite.payload)?;
         let pairing = ot_client::connect_pairing(&self.tcp, &payload.fingerprint).await?;
@@ -103,7 +102,7 @@ impl Daemon {
                 "addresses": [self.tcp],
             }))?,
         )?;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+        ot_platform::files::set_mode(&path, 0o600)?;
         Ok(())
     }
 }

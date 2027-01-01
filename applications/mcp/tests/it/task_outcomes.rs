@@ -185,7 +185,7 @@ fn group(list: &Value, key: Value) -> anyhow::Result<&Value> {
 #[tokio::test]
 async fn get_task_outcomes_aggregates_seeded_tasks() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
-    let root = dir.path().canonicalize()?;
+    let root = ot_platform::files::canonicalize(dir.path())?;
     let repository = seed_all(&root.join("otd.db")).await?;
     let daemon = Daemon::start(&root).await?;
     let running = connect(&daemon.socket, &root).await?;

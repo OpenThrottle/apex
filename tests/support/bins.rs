@@ -33,14 +33,19 @@ use anyhow::{Context, ensure};
 pub const ENV: &str = "OT_TEST_BINS";
 const BINS: [&str; 2] = ["ot", "otd"];
 
+/// The file of the binary `bin`.
+fn file(bin: &str) -> String {
+    format!("{bin}{}", std::env::consts::EXE_SUFFIX)
+}
+
 /// The fresh `ot`.
 pub fn ot() -> anyhow::Result<PathBuf> {
-    Ok(dir()?.join("ot"))
+    Ok(dir()?.join(file("ot")))
 }
 
 /// The fresh `otd`.
 pub fn otd() -> anyhow::Result<PathBuf> {
-    Ok(dir()?.join("otd"))
+    Ok(dir()?.join(file("otd")))
 }
 
 /// The folder that holds this run's copies of both: the setup script's, or, without one, built
@@ -52,7 +57,7 @@ fn dir() -> anyhow::Result<&'static Path> {
         return Ok(dir);
     }
     if let Some(prepared) = std::env::var_os(ENV).map(PathBuf::from)
-        && BINS.iter().all(|bin| prepared.join(bin).is_file())
+        && BINS.iter().all(|bin| prepared.join(file(bin)).is_file())
     {
         return Ok(DIR.get_or_init(|| prepared));
     }
@@ -75,7 +80,7 @@ pub fn fresh_copies(
             .iter()
             .find(|(name, _)| *name == bin)
             .map_or(&[][..], |(_, files)| files.as_slice());
-        if let Some(why) = stale(&built.join(bin), files) {
+        if let Some(why) = stale(&built.join(file(bin)), files) {
             return Ok(Err(why));
         }
     }
@@ -172,7 +177,7 @@ fn target_dir() -> anyhow::Result<PathBuf> {
 fn stable_copies(built: &Path, root: &Path) -> anyhow::Result<PathBuf> {
     let name = build_name(built)?;
     let dir = root.join(&name);
-    if BINS.iter().all(|bin| dir.join(bin).is_file()) {
+    if BINS.iter().all(|bin| dir.join(file(bin)).is_file()) {
         return Ok(dir);
     }
     // Another build's copies. Not at once: a test of a run that started before this build may be
@@ -184,7 +189,7 @@ fn stable_copies(built: &Path, root: &Path) -> anyhow::Result<PathBuf> {
     let _ = std::fs::remove_dir_all(&filling);
     std::fs::create_dir_all(&filling)?;
     for bin in BINS {
-        std::fs::copy(built.join(bin), filling.join(bin))
+        std::fs::copy(built.join(file(bin)), filling.join(file(bin)))
             .with_context(|| format!("copying {bin}"))?;
     }
     // A build outside the lock (another cargo command in the same target dir) may have replaced
@@ -202,7 +207,7 @@ fn stable_copies(built: &Path, root: &Path) -> anyhow::Result<PathBuf> {
 fn build_name(built: &Path) -> anyhow::Result<String> {
     let mut name = String::new();
     for bin in BINS {
-        let meta = std::fs::metadata(built.join(bin))
+        let meta = std::fs::metadata(built.join(file(bin)))
             .with_context(|| format!("no {bin} in {}", built.display()))?;
         let modified = meta
             .modified()?

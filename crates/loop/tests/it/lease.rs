@@ -56,10 +56,15 @@ impl AgentDriver for Sleeper {
 
     fn command(&self, request: &RunRequest) -> Result<CommandSpec, String> {
         Ok(CommandSpec {
-            program: "/bin/sh".into(),
+            program: ot_platform::shell::sh_here().into(),
             args: vec![
                 "-c".into(),
-                format!("echo $$ > '{}'; exec sleep 30", self.pid_file.display()).into(),
+                format!(
+                    "{} > '{}'; exec sleep 30",
+                    ot_platform::shell::print_pid("$$"),
+                    self.pid_file.display()
+                )
+                .into(),
             ],
             cwd: request.cwd.clone(),
             env: Vec::new(),
@@ -83,6 +88,9 @@ fn git(dir: &Path, args: &[&str]) -> anyhow::Result<()> {
 
 /// Whether `pid` is still a live process (a zombie awaiting its reap counts as dead).
 fn alive(pid: &str) -> anyhow::Result<bool> {
+    if cfg!(windows) {
+        return Ok(ot_platform::process::is_running(pid.parse()?));
+    }
     let out = Command::new("ps")
         .args(["-o", "stat=", "-p", pid])
         .output()?;
@@ -94,7 +102,7 @@ fn alive(pid: &str) -> anyhow::Result<bool> {
 async fn a_lost_lease_kills_the_agent_and_the_task_never_waits_on_the_account_probe()
 -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
-    let root = dir.path().canonicalize()?;
+    let root = ot_platform::files::canonicalize(dir.path())?;
     let repo = root.join("repo");
     std::fs::create_dir_all(&repo)?;
     git(&repo, &["init", "-q", "-b", "main"])?;

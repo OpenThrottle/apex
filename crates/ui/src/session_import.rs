@@ -65,7 +65,7 @@ pub(crate) fn SessionImportPage(view: SessionImportView) -> Element {
                         RowView { key: "{row.path}", row, busy }
                     }
                     if let Some(note) = &view.note {
-                        div { class: "caption import-note", "{note}" }
+                        div { class: "caption import-note", {crate::os_words::words(&note)} }
                     }
                     if let Some(heading) = &view.missing_heading {
                         button {
@@ -110,17 +110,17 @@ fn RowView(row: SessionImportRowView, busy: bool) -> Element {
                 if row.title != row.path_label {
                     span { class: "caption import-row-path", "{row.path_label}" }
                 }
-                span { class: "caption", "{agents}" }
+                span { class: "caption", {crate::os_words::words(&agents)} }
                 if let Some(history) = &row.history_note {
-                    span { class: "caption import-row-history", "{history}" }
+                    span { class: "caption import-row-history", {crate::os_words::words(&history)} }
                 }
             }
             div { class: "import-row-side",
-                span { class: "caption", "{row.sessions_label}" }
+                span { class: "caption", {crate::os_words::words(&row.sessions_label)} }
                 if let Some(at) = row.last_active_ms {
                     span { class: "caption", "Last active {date_time(at)}" }
                 }
-                span { class: "caption import-row-note", "{row.note}" }
+                span { class: "caption import-row-note", {crate::os_words::words(&row.note)} }
             }
         }
     }
@@ -135,13 +135,13 @@ fn ProgressBlock(progress: SessionImportProgressView) -> Element {
                 Progress { value: progress.percent as f32 / 100.0 }
             }
             if let Some(indexing) = &progress.indexing_label {
-                span { class: "caption", "{indexing}" }
+                span { class: "caption", {crate::os_words::words(&indexing)} }
             }
             if let Some(result) = &progress.result {
                 span { "{result}" }
             }
             for warning in progress.warnings.iter() {
-                span { key: "{warning}", class: "caption", "{warning}" }
+                span { key: "{warning}", class: "caption", {crate::os_words::words(&warning)} }
             }
             if progress.running {
                 button {

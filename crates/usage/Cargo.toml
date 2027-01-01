@@ -11,6 +11,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+ot-platform.workspace = true
 jiff.workspace = true
 ot-jobs.workspace = true
 ot-store.workspace = true

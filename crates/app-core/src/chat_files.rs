@@ -989,8 +989,10 @@ impl ChatFilesModel {
     fn resolve_path(&self, written: &str) -> Option<(CheckoutId, String, Option<u32>)> {
         let (path, line) = split_line(written.trim());
         let path = path.strip_prefix("file://").unwrap_or(path);
+        let path = ot_api::domain::slashed(path);
+        let path = path.as_ref();
         // An absolute path belongs to the checkout whose folder holds it.
-        let found = if path.starts_with('/') {
+        let found = if ot_api::domain::is_absolute_path(path) {
             self.roots
                 .iter()
                 .filter_map(|root| {

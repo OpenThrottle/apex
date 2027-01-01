@@ -54,7 +54,7 @@ impl Environment {
         };
         Self {
             os: Os::current(),
-            home: var(if cfg!(windows) { "USERPROFILE" } else { "HOME" }),
+            home: ot_platform::home_dir(),
             path: std::env::var_os("PATH")
                 .map(|path| std::env::split_paths(&path).collect())
                 .unwrap_or_default(),

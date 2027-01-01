@@ -1148,6 +1148,23 @@ const SCENARIOS: &[Scenario] = &[
                  shot:question-unanswered",
     },
     Scenario {
+        name: "windows-look",
+        about: "what the app offers and says on Windows, on a Mac (`OT_APP_LOOK=windows`): the \
+                settings without what only macOS has (no Dictation or SnapShots page, Screen \
+                Recording, Wake, fast clone or iOS Simulators), This PC, and Ctrl in the shortcuts",
+        open_task: false,
+        open_plan: false,
+        window: None,
+        remote: false,
+        bundled: false,
+        script: "tab:chats,sleep:1500,shot:sidebar-shortcuts,tab:settings,sleep:1500,shot:general,\
+                 reveal:[data-setting=setting-keep-this-mac-awake],sleep:800,shot:keep-awake,\
+                 settingspage:automations,sleep:1500,shot:automations,\
+                 settingspage:worktrees,sleep:1500,shot:worktrees,\
+                 settingspage:devices,sleep:3000,shot:devices,\
+                 settingspage:paired-devices,sleep:1500,shot:paired-devices",
+    },
+    Scenario {
         name: "push-hooks",
         about: "a repository with a pre-push hook: the permission card of an agent's git push \
                 naming it, and Ship all asking before it runs",
@@ -3511,7 +3528,7 @@ pub(crate) fn run(root: &Path, options: &Options) -> anyhow::Result<()> {
         bail!("verify-app captures the macOS app's window, so it runs on macOS only");
     }
     fs::create_dir_all(out).with_context(|| format!("creating {}", out.display()))?;
-    let out = out.canonicalize()?;
+    let out = ot_platform::files::canonicalize(out)?;
 
     // Before the build: a missing grant is no reason to wait for one.
     // Not in the sandbox: starting it fresh below deletes that folder.
@@ -3758,7 +3775,7 @@ fn device_chat(root: &Path, sandbox: &Sandbox) -> anyhow::Result<String> {
             ])
             .arg(&sandbox.socket),
     )?;
-    let repo = sandbox.dir.join("fixture/repo").canonicalize()?;
+    let repo = ot_platform::files::canonicalize(sandbox.dir.join("fixture/repo"))?;
     scripted_chat_in(
         root,
         sandbox,
@@ -3987,7 +4004,7 @@ fn branch_chat(
             )?;
         }
     }
-    let worktree = worktree.canonicalize()?;
+    let worktree = ot_platform::files::canonicalize(&worktree)?;
     let binaries = verify_sandbox::binaries(root, false)?;
     run(
         Command::new(&binaries.ot)
@@ -4054,7 +4071,7 @@ fn scripted_chat(
     prompt: &str,
 ) -> anyhow::Result<String> {
     // As registered: `/tmp` is `/private/tmp` on macOS.
-    let repo = sandbox.dir.join("fixture/repo").canonicalize()?;
+    let repo = ot_platform::files::canonicalize(sandbox.dir.join("fixture/repo"))?;
     let with: &[&str] = if browser { &["--browser"] } else { &[] };
     scripted_chat_in(root, sandbox, &repo, with, prompt)
 }
@@ -4077,7 +4094,7 @@ fn real_title() -> anyhow::Result<String> {
 fn real_chat(root: &Path, sandbox: &Sandbox) -> anyhow::Result<String> {
     let driver = std::env::var("OT_VERIFY_DRIVER").context("set OT_VERIFY_DRIVER")?;
     let prompt = std::env::var("OT_VERIFY_PROMPT").context("set OT_VERIFY_PROMPT")?;
-    let repo = sandbox.dir.join("fixture/repo").canonicalize()?;
+    let repo = ot_platform::files::canonicalize(sandbox.dir.join("fixture/repo"))?;
     let binaries = verify_sandbox::binaries(root, false)?;
     let output = Command::new(&binaries.ot)
         .args([
@@ -4236,7 +4253,7 @@ fn second_environment(root: &Path, sandbox: &Sandbox) -> anyhow::Result<Child> {
     // A thread on each daemon: one working here, one asking there.
     scripted_chat(root, sandbox, false, "scripted-steer")?;
     // As registered: `/tmp` is `/private/tmp` on macOS.
-    let repo = sandbox.dir.join("fixture/repo").canonicalize()?;
+    let repo = ot_platform::files::canonicalize(sandbox.dir.join("fixture/repo"))?;
     let repo = repo.to_string_lossy();
     run(&["repo", "add", &repo])?;
     run(&[
@@ -4396,8 +4413,6 @@ fn agent_command_automation(root: &Path, sandbox: &Sandbox, no_build: bool) -> a
 /// (plan 735b50a9). The script asks one question, fails its `test` step, and the next time around
 /// has another command for its `build` step, so a resume is stopped by it.
 fn command_run_automation(root: &Path, sandbox: &Sandbox) -> anyhow::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-
     let repo = sandbox.dir.join("fixture/repo");
     let _ = fs::remove_file(repo.join(".build-flags"));
     let script = repo.join("nightly.sh");
@@ -4406,7 +4421,7 @@ fn command_run_automation(root: &Path, sandbox: &Sandbox) -> anyhow::Result<()> 
     let folder = binaries.ot.parent().context("ot's folder")?;
     let body = NIGHTLY.replace("{ot}", &folder.display().to_string());
     fs::write(&script, body)?;
-    fs::set_permissions(&script, fs::Permissions::from_mode(0o755))?;
+    ot_platform::files::set_mode(&script, 0o755)?;
     let output = Command::new(&binaries.ot)
         .args(["verify-command", "--socket"])
         .arg(&sandbox.socket)
@@ -5200,6 +5215,9 @@ fn drive(
         // Never the user's own PATH folders or agent configuration.
         launch.env("OT_APP_CLI_DIR", sandbox.dir.join("cli-bin"));
     }
+    if scenario.name == "windows-look" {
+        launch.env("OT_APP_LOOK", "windows");
+    }
     if scenario.name == "snap-shot" {
         // Made-up windows: a real capture would hold whatever is on this Mac's screen.
         launch.env("OT_APP_SNAP_SHOTS", "sample");
@@ -5414,11 +5432,10 @@ fn capture(pid: u32, helper: &Path, file: &Path) -> anyhow::Result<()> {
 
 /// A `cline` that only says its version, for the `welcome` scenario's one installed agent.
 fn stub_agent(bin: &Path) -> anyhow::Result<()> {
-    use std::os::unix::fs::PermissionsExt as _;
     fs::create_dir_all(bin)?;
     let stub = bin.join("cline");
     fs::write(&stub, "#!/bin/sh\necho 3.0.0\n")?;
-    fs::set_permissions(&stub, fs::Permissions::from_mode(0o755))?;
+    ot_platform::files::set_mode(&stub, 0o755)?;
     Ok(())
 }
 

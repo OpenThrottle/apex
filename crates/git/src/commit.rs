@@ -145,15 +145,13 @@ mod tests {
         ));
     }
 
-    #[cfg(unix)]
     #[tokio::test]
     async fn a_failing_pre_commit_hook_surfaces_its_output() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = repo();
         let p = dir.path();
         let hook = p.join(".git/hooks/pre-commit");
         std::fs::write(&hook, "#!/bin/sh\necho lint exploded\nexit 1\n").expect("hook");
-        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        ot_platform::files::set_mode(&hook, 0o755).expect("chmod");
         write(p, "a", "changed\n");
         let err = run(p, request("fix: x", true)).await.expect_err("hook");
         assert!(err.to_string().contains("lint exploded"), "{err}");

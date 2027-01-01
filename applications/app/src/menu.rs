@@ -298,6 +298,44 @@ pub(crate) fn menu_bar(snap_shots: bool) -> Menu {
     menu
 }
 
+/// Windows: the menu keys the page's own handler (`ot_ui`'s shortcuts module) does not have, as the id
+/// of their item. A menu's accelerators need a message loop that asks for them, and the page's webview
+/// has the keyboard in a process of its own. Ctrl+[ and Ctrl+] stay a focused terminal's.
+#[cfg(windows)]
+const PAGE_KEYS: &str = r"
+const KEYS = { Equal: 'ot-text-increase', NumpadAdd: 'ot-text-increase', Minus: 'ot-text-decrease',
+  NumpadSubtract: 'ot-text-decrease', Digit0: 'ot-text-reset', Numpad0: 'ot-text-reset' };
+const HISTORY = { BracketLeft: 'ot-history-back', BracketRight: 'ot-history-forward' };
+const SHIFTED = { KeyN: 'ot-new-window', KeyW: 'ot-close-window', Equal: 'ot-text-increase' };
+window.addEventListener('keydown', (event) => {
+  if (!event.ctrlKey || event.altKey || event.metaKey || event.defaultPrevented) return;
+  const active = document.activeElement;
+  const terminal = !!(active && active.closest && active.closest('.term-host'));
+  const item = event.shiftKey ? SHIFTED[event.code]
+    : KEYS[event.code] || (terminal ? undefined : HISTORY[event.code]);
+  if (!item) return;
+  event.preventDefault();
+  event.stopPropagation();
+  const held = event.repeat && !item.startsWith('ot-text');
+  if (!held) dioxus.send(item);
+}, true);
+await new Promise(() => {});
+";
+
+/// Hand `on_menu` each of [`PAGE_KEYS`] as the menu event its item would send.
+#[cfg(windows)]
+pub(crate) fn use_page_keys(mut on_menu: impl FnMut(&MenuEvent) + 'static) {
+    use dioxus::prelude::{document, spawn, use_hook};
+    use_hook(move || {
+        spawn(async move {
+            let mut keys = document::eval(PAGE_KEYS);
+            while let Ok(id) = keys.recv::<String>().await {
+                on_menu(&MenuEvent { id: id.into() });
+            }
+        });
+    });
+}
+
 /// Whether a menu event is File → New Window.
 pub(crate) fn is_new_window(event: &MenuEvent) -> bool {
     event.id().as_ref() == NEW_WINDOW

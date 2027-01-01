@@ -35,7 +35,7 @@ Without that, the `build` step would come back with another command, which stops
 
 ## The command
 
-- It is one shell line, run by your login shell in the folder the automation names: an existing checkout,
+- It is one shell line, run by your login shell (on Windows [Git's `sh`](windows.md#which-shell-runs-what)) in the folder the automation names: an existing checkout,
   or a new worktree for each run. Put anything longer in a script.
 - Exit code 0 completes the run. Any other code fails it.
 - It has 1 hour by default and 24 hours at most, not counting time spent waiting on `ot ask`. The limit
@@ -45,7 +45,7 @@ Without that, the `build` step would come back with another command, which stops
 - Many programs hold back output that does not go to a terminal, so the log looks stuck. In Python use
   `print(…, flush=True)` or `python3 -u`.
 - When the command exits, whatever it left running in its process group is stopped.
-- The environment is a short list, not everything your terminal has. `PATH` is your login shell's.
+- The environment is a short list, not everything your terminal has. `PATH` is your login shell's, or on Windows your user's.
   A script can load anything else it needs.
 - `ot` must be a version that has `ot step` and `ot ask`. An older `ot` that comes first on your `PATH`
   fails with an unknown command.

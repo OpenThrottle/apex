@@ -24,7 +24,6 @@ const AGENT_STARTED: &str = "agent-started";
 
 /// `otd` with a stand-in claude that blocks without a word: every turn sits `RUNNING`.
 async fn start(dir: &std::path::Path) -> anyhow::Result<Daemon> {
-    use std::os::unix::fs::PermissionsExt as _;
     let fake = dir.join("fake-claude");
     std::fs::write(
         &fake,
@@ -34,7 +33,7 @@ async fn start(dir: &std::path::Path) -> anyhow::Result<Daemon> {
             dir.join(AGENT_STARTED).display()
         ),
     )?;
-    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755))?;
+    ot_platform::files::set_mode(&fake, 0o755)?;
     Daemon::start_with_env(dir, FAST, &[], &[("OT_CLAUDE_BIN", fake.as_path())]).await
 }
 
@@ -599,7 +598,6 @@ async fn delegate_with_reply(
     reply: &str,
     want: WorkStatus,
 ) -> anyhow::Result<(ot_client::domain::Task, String)> {
-    use std::os::unix::fs::PermissionsExt as _;
     let dir = tempfile::tempdir()?;
     std::fs::write(
         dir.path().join("plain.out"),
@@ -614,7 +612,7 @@ async fn delegate_with_reply(
             dir.path().join("plain.out").display()
         ),
     )?;
-    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755))?;
+    ot_platform::files::set_mode(&fake, 0o755)?;
     let otd =
         Daemon::start_with_env(dir.path(), FAST, &[], &[("OT_CLAUDE_BIN", fake.as_path())]).await?;
     let client = otd.unix().await?;

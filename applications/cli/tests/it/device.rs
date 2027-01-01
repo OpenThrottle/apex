@@ -147,7 +147,7 @@ async fn every_verb_reaches_the_device() -> anyhow::Result<()> {
     for line in [
         "FAKE-IPHONE-17-PRO boot",
         "FAKE-IPHONE-17-PRO shutdown",
-        "/My.app",
+        if cfg!(windows) { r"\My.app" } else { "/My.app" },
         "FAKE-IPHONE-17 launch com.example.app",
     ] {
         assert!(told.contains(line), "{line}: {told}");

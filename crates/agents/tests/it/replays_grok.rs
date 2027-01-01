@@ -286,7 +286,7 @@ async fn replay_through_process(scenario: &str) -> anyhow::Result<Vec<AgentEvent
         recording.exit_code.unwrap_or(143)
     );
     let spec = CommandSpec {
-        program: "/bin/sh".into(),
+        program: ot_platform::shell::sh_here().into(),
         args: vec!["-c".into(), script.into()],
         cwd: None,
         env: Vec::new(),

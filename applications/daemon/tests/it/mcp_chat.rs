@@ -3,7 +3,6 @@
 //! warning in the chat for a server that could not be set up.
 
 use crate::common;
-use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 use std::time::Duration;
 
@@ -43,7 +42,7 @@ fn fake_claude(dir: &Path) -> anyhow::Result<std::path::PathBuf> {
             out = out.display(),
         ),
     )?;
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))?;
+    ot_platform::files::set_mode(&script, 0o755)?;
     Ok(script)
 }
 
@@ -71,7 +70,7 @@ async fn wait_settled(client: &Client, chat: ot_client::domain::ChatId) -> anyho
 async fn a_chat_turn_gets_its_repositorys_mcp_servers_and_warns_about_skipped_ones()
 -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
-    let root = dir.path().canonicalize()?;
+    let root = ot_platform::files::canonicalize(dir.path())?;
     let fake = root.join("fake");
     let work = root.join("work");
     std::fs::create_dir_all(&fake)?;

@@ -117,7 +117,8 @@ fn runs_rank_by_memory_and_skip_gone_ones() {
 #[test]
 fn a_live_sample_reads_this_machine() {
     let mut sampler = Sampler::new();
-    let stats = sampler.sample(Path::new("/"), Path::new("/"), &[]);
+    let here = std::env::temp_dir();
+    let stats = sampler.sample(&here, &here, &[]);
     assert!(stats.memory.total_bytes > 0);
     assert!(stats.cpu.cores > 0);
     assert!(stats.disks.iter().any(|d| d.holds_data));

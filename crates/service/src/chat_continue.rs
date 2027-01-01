@@ -112,8 +112,14 @@ async fn blocking<T: Send + 'static>(
         .map_err(|err| internal(format!("file work failed: {err}")))
 }
 
-/// Free bytes where `path` is, when `df` can tell.
+/// Free bytes where `path` is, when `df`, or Windows itself, can tell.
 async fn free_bytes(path: &Path) -> Option<u64> {
+    if cfg!(windows) {
+        let path = path.to_owned();
+        return tokio::task::spawn_blocking(move || ot_host::free_bytes(&path))
+            .await
+            .ok()?;
+    }
     let out = Command::new("df")
         .args(["-Pk"])
         .arg(path)
@@ -151,9 +157,8 @@ impl Service {
             std::fs::create_dir_all(&made)?;
             #[cfg(unix)]
             {
-                use std::os::unix::fs::PermissionsExt as _;
                 if let Some(parent) = made.parent() {
-                    std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700))?;
+                    ot_platform::files::set_mode(parent, 0o700)?;
                 }
             }
             Ok(())
@@ -1260,8 +1265,8 @@ async fn folder_files(
         .await
         .ok()
         .filter(|out| out.success)
-        .and_then(|out| std::fs::canonicalize(out.stdout.trim()).ok())
-        .is_some_and(|top| std::fs::canonicalize(path).is_ok_and(|here| here == top));
+        .and_then(|out| ot_platform::files::canonicalize(out.stdout.trim()).ok())
+        .is_some_and(|top| ot_platform::files::canonicalize(path).is_ok_and(|here| here == top));
     if inside {
         let out = git
             .run(
@@ -1341,7 +1346,7 @@ async fn make_tar(root: &Path, files: &[String], work: &Path, out: &Path) -> Rpc
     }
     let path = list.clone();
     blocking(move || std::fs::write(path, text)).await?;
-    let result = Command::new("tar")
+    let result = Command::new(ot_platform::program::tar())
         .env("COPYFILE_DISABLE", "1")
         .arg("-cf")
         .arg(out)
@@ -1364,7 +1369,7 @@ async fn make_tar(root: &Path, files: &[String], work: &Path, out: &Path) -> Rpc
 }
 
 async fn extract_tar(tar: &Path, into: &Path) -> RpcResult<()> {
-    let result = Command::new("tar")
+    let result = Command::new(ot_platform::program::tar())
         .arg("-xf")
         .arg(tar)
         .arg("-C")

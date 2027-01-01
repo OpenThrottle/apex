@@ -887,5 +887,6 @@ fn trouble(name: &str, err: &std::io::Error) -> (String, String) {
     }
 }
 
-#[cfg(test)]
+// The other machine is this one here, and it is always a Unix one.
+#[cfg(all(test, unix))]
 mod tests;

@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use ot_api::domain::{
     AddedFolder, NewRepository, ProjectFolder, ProjectFolderKind, ProjectId, RefusedFolder,
-    RefusedFolderReason, WorkspaceImport, is_local_path_remote, normalize_remote_url,
+    RefusedFolderReason, WorkspaceImport, is_local_path_remote, normalize_remote_url, stored_path,
 };
 use ot_api::{ApiError, Conflict};
 use ot_git::{Git, GitError};
@@ -52,7 +52,10 @@ pub async fn add_folder(
     if !given.is_absolute() {
         return Err(ApiError::Invalid(format!("{path:?} is not an absolute path")).into());
     }
-    let dir = match tokio::fs::canonicalize(given).await {
+    let dir = match tokio::fs::canonicalize(given)
+        .await
+        .map(ot_platform::files::plain)
+    {
         Ok(dir) if dir.is_dir() => dir,
         Ok(_) => return Err(ApiError::Invalid(format!("{path} is not a folder")).into()),
         Err(err) => {
@@ -71,7 +74,7 @@ pub async fn add_folder(
         None => {
             let file_count = count_files(&dir).await;
             return Err(ApiError::Conflict(Conflict::NotARepository {
-                path: dir.to_string_lossy().into_owned(),
+                path: stored_path(&dir),
                 file_count,
             })
             .into());
@@ -98,7 +101,10 @@ async fn resolve_folder(path: &str) -> std::result::Result<PathBuf, FolderProble
     if !given.is_absolute() {
         return Err(FolderProblem::NotAbsolute);
     }
-    match tokio::fs::canonicalize(given).await {
+    match tokio::fs::canonicalize(given)
+        .await
+        .map(ot_platform::files::plain)
+    {
         Ok(dir) if dir.is_dir() => Ok(dir),
         Ok(_) => Err(FolderProblem::NotAFolder),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Err(FolderProblem::Missing),
@@ -143,7 +149,7 @@ async fn add_resolved_folder(
         .await
         .map_err(git_error)?
         .is_some_and(|top| top == dir);
-    let dir_text = dir.to_string_lossy().into_owned();
+    let dir_text = stored_path(dir);
     if !is_repository {
         return store
             .add_project_folder(project_id, &dir_text, ProjectFolderKind::Root)
@@ -257,7 +263,7 @@ pub(crate) async fn import_workspace(
                 continue;
             }
         };
-        let shown = given.to_string_lossy().into_owned();
+        let shown = stored_path(&given);
         let refuse = |reason, detail: Option<String>| RefusedFolder {
             path: shown.clone(),
             reason,
@@ -595,7 +601,7 @@ mod tests {
 
     async fn fixture() -> Fixture {
         let dir = tempfile::tempdir().expect("tempdir");
-        let base = std::fs::canonicalize(dir.path()).expect("canonical");
+        let base = ot_platform::files::canonicalize(dir.path()).expect("canonical");
         let store = Store::open(&base.join("ot.db")).await.expect("store");
         let project = store
             .create_project(NewProject {
@@ -632,7 +638,7 @@ mod tests {
     }
 
     fn text(path: &Path) -> String {
-        path.to_string_lossy().into_owned()
+        stored_path(path)
     }
 
     #[tokio::test]

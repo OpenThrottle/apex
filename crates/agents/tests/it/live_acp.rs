@@ -156,7 +156,7 @@ async fn probe_setup(
         model: setup.model,
     };
     let dir = tempfile::tempdir()?;
-    let cwd = dir.path().canonicalize()?;
+    let cwd = ot_platform::files::canonicalize(dir.path())?;
     let request = RunRequest {
         cwd: Some(cwd.clone()),
         permission_prompts: true,
@@ -460,7 +460,7 @@ async fn sees_an_image(
     let picture = dir.path().join("picture.png");
     std::fs::write(&picture, ot_agents::record::STRIPES_PNG)?;
     let request = RunRequest {
-        cwd: Some(dir.path().canonicalize()?),
+        cwd: Some(ot_platform::files::canonicalize(dir.path())?),
         permission_prompts: true,
         images: vec![picture],
         ..RunRequest::new(

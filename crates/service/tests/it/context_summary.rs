@@ -94,10 +94,14 @@ impl AgentDriver for ReplayDriver {
                     .map_err(|err| err.to_string())?;
                 format!("cat '{}'", out.display())
             }
-            Script::Hang => format!("echo $$ > '{}'; exec sleep 120", self.pid_file.display()),
+            Script::Hang => format!(
+                "{} > '{}'; exec sleep 120",
+                ot_platform::shell::print_pid("$$"),
+                self.pid_file.display()
+            ),
         };
         Ok(CommandSpec {
-            program: "/bin/sh".into(),
+            program: ot_platform::shell::sh_here().into(),
             args: vec!["-c".into(), shell.into()],
             cwd: None,
             env: Vec::new(),
@@ -328,11 +332,7 @@ impl Rig {
     async fn stopped(&self, pid: &str) -> anyhow::Result<String> {
         let deadline = tokio::time::Instant::now() + PATIENCE;
         loop {
-            let alive = std::process::Command::new("/bin/kill")
-                .args(["-0", pid])
-                .stderr(std::process::Stdio::null())
-                .status()?
-                .success();
+            let alive = ot_platform::process::is_running(pid.parse()?);
             let status: String = sqlx::query_scalar(
                 "SELECT status FROM jobs WHERE kind = 'context_summary' ORDER BY id DESC LIMIT 1",
             )

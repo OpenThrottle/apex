@@ -42,6 +42,8 @@ pub mod replay;
 mod resolver;
 pub mod search_path;
 pub mod secrets;
+#[cfg(any(windows, test))]
+mod split_secrets;
 mod sqlite;
 pub mod subagents;
 pub mod testing;

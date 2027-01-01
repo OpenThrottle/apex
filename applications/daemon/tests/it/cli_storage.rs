@@ -35,6 +35,7 @@ async fn keeping_recordings_for_less_long_says_what_it_deletes_before_it_does() 
     std::fs::write(&recording, vec![0; 2_000_000])?;
     let file = std::fs::File::options().write(true).open(&recording)?;
     file.set_modified(SystemTime::now() - Duration::from_secs(31 * 24 * 60 * 60))?;
+    drop(file);
     let otd = Daemon::start(dir.path(), FAST).await?;
 
     let usage = ot(&otd, &["storage", "usage"]).await?;

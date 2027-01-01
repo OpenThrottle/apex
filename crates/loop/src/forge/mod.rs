@@ -89,8 +89,9 @@ async fn git_call(
     args: &[&str],
     cancel: &CancellationToken,
 ) -> Result<GitOut, ForgeError> {
-    let mut command = Command::new(git);
+    let mut command = Command::from(ot_platform::program::command(git, path));
     command
+        .envs(ot_platform::program::GIT_ENV.iter().copied())
         .args(args)
         .current_dir(dir)
         .env("GIT_TERMINAL_PROMPT", "0")
@@ -100,7 +101,7 @@ async fn git_call(
         command.env("PATH", path);
     }
     let output = tokio::select! {
-        output = command.output() => output.map_err(|err| ForgeError::Failed(format!(
+        output = ot_git::output_whole(&mut command) => output.map_err(|err| ForgeError::Failed(format!(
             "could not run {}: {err}", git.to_string_lossy()
         )))?,
         () = cancel.cancelled() => return Err(ForgeError::Cancelled),
@@ -657,11 +658,7 @@ mod tests {
             ),
         )
         .expect("write");
-        StdCommand::new("chmod")
-            .arg("+x")
-            .arg(&wrapper)
-            .status()
-            .expect("chmod");
+        ot_platform::files::set_mode(&wrapper, 0o755).expect("chmod");
         let err = push(&wrapper.clone().into_os_string(), &request(&s, &old))
             .await
             .expect_err("lease rejects");

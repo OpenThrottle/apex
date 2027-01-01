@@ -11,6 +11,7 @@ use ot_api::domain::{
     AttachmentMime, CONTEXT_TEXT_MAX_BYTES, DRIVER_IMAGE_MAX_BYTES, DRIVER_IMAGE_MAX_SIDE,
     TURN_STAGING_PREFIX, attachment_file_name,
 };
+use ot_platform::files::OwnerOnly as _;
 use ot_store::StoredAttachment;
 
 use crate::text_attachments::{text_attachment_block, with_text_attachments};
@@ -92,7 +93,7 @@ impl TurnFiles {
 
     fn create(parent: &Path) -> io::Result<Self> {
         // A sandbox compares real paths.
-        let dir = parent.canonicalize()?.join(format!(
+        let dir = ot_platform::files::canonicalize(parent)?.join(format!(
             "{TURN_STAGING_PREFIX}{}",
             uuid::Uuid::now_v7().simple()
         ));
@@ -132,6 +133,8 @@ fn make_writable(dir: &Path) {
             make_writable(&path);
         } else if let Ok(meta) = entry.metadata() {
             let mut permissions = meta.permissions();
+            // On Windows this is the read-only attribute alone, not who may write.
+            #[allow(clippy::permissions_set_readonly_false)]
             permissions.set_readonly(false);
             let _ = std::fs::set_permissions(&path, permissions);
         }
@@ -139,10 +142,7 @@ fn make_writable(dir: &Path) {
 }
 
 fn make_folder(dir: &Path) -> io::Result<()> {
-    let mut builder = std::fs::DirBuilder::new();
-    #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-    builder.create(dir)
+    std::fs::DirBuilder::new().owner_only().create(dir)
 }
 
 /// The name a staged copy gets: the client's, as one safe path component.
@@ -309,11 +309,11 @@ mod tests {
         let staged = stage(&files, &mut request)?.ok_or("nothing staged")?;
         let root = staged.dir.clone();
         assert_eq!(request.add_dirs, std::slice::from_ref(&root));
-        assert!(root.starts_with(dir.path().canonicalize().map_err(io)?));
+        assert!(root.starts_with(ot_platform::files::canonicalize(dir.path()).map_err(io)?));
         let paths = [
-            root.join("1/report.pdf"),
-            root.join("2/x"),
-            root.join("3/report.pdf"),
+            root.join("1").join("report.pdf"),
+            root.join("2").join("x"),
+            root.join("3").join("report.pdf"),
         ];
         for (path, line) in paths.iter().zip([
             "(PDF file, 9 bytes)",
@@ -345,7 +345,7 @@ mod tests {
         let image = stored(dir.path(), "shot.png", b"\x89PNG\0").map_err(io)?;
         let mut folder = TurnFiles::for_answers().map_err(io)?;
         let answer = folder.answer_with("blue", &[text, image])?;
-        let path = folder.dir().join("1/shot.png");
+        let path = folder.dir().join("1").join("shot.png");
         assert_eq!(
             answer,
             format!(

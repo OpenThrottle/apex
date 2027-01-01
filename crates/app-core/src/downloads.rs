@@ -11,8 +11,7 @@ pub fn downloads_dir() -> Option<PathBuf> {
     if cfg!(target_os = "ios") {
         return None;
     }
-    let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })?;
-    Some(PathBuf::from(home).join("Downloads"))
+    Some(ot_platform::home_dir()?.join("Downloads"))
 }
 
 /// Write `bytes` into `dir` as `name`, or `name (2).ext`, `name (3).ext`, … when that is taken.

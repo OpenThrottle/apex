@@ -91,6 +91,23 @@ fn write_json(path: &Path, value: &Value) -> std::io::Result<()> {
     std::fs::write(path, format!("{text}\n"))
 }
 
+/// Delete the runner's own files from `worktree` before it is removed: `git worktree remove`
+/// refuses a folder with an untracked file in it, and these are untracked wherever no gitignore
+/// names them. A file in `tracked`, or one without the runner's hooks in it, is left alone.
+pub(crate) fn remove_own_files(worktree: &Path, tracked: &[&str]) {
+    for (file, _) in MANAGED_FILES {
+        let path = worktree.join(file);
+        if !tracked.contains(file)
+            && std::fs::read_to_string(&path).is_ok_and(|text| {
+                text.contains(" hook pre-tool-use") || text.contains(" hook session-start")
+            })
+            && let Err(err) = std::fs::remove_file(&path)
+        {
+            tracing::warn!(path = %path.display(), %err, "could not delete the run's hook file");
+        }
+    }
+}
+
 /// The shell command every hook form of the guard runs: `'<ot>' hook pre-tool-use`.
 pub(crate) fn guard_command(ot_bin: &Path) -> String {
     format!(

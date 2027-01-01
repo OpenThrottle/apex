@@ -28,7 +28,8 @@ pub(crate) const HOST: DefaultBrowserHost = DefaultBrowserHost {
 
 /// Where the browser before OpenThrottle is remembered: its bundle id, one line.
 fn previous_path() -> PathBuf {
-    PathBuf::from(std::env::var_os("HOME").unwrap_or_default())
+    ot_platform::home_dir()
+        .unwrap_or_default()
         .join(".openthrottle/apex/previous-browser")
 }
 

@@ -123,6 +123,10 @@ const LAUNCHERS: &[&str] = &[
     "ksh",
     "csh",
     "tcsh",
+    "cmd",
+    "wsl",
+    "winpty",
+    "start",
     "eval",
     "exec",
     "env",
@@ -205,9 +209,14 @@ const SUBCOMMAND_TOOLS: &[(&str, &[&str])] = &[
 ];
 
 /// The name a pattern's first word runs: its last path segment, without a version suffix, so
-/// `/bin/sh`, `/usr/bin/env` and `python3.12` are judged as `sh`, `env` and `python`.
+/// `/bin/sh`, `/usr/bin/env`, `python3.12` and `bash.exe` are judged as `sh`, `env`, `python` and
+/// `bash`.
 fn program_name(first: &str) -> &str {
-    let base = first.rsplit('/').next().unwrap_or(first);
+    let base = first.rsplit(['/', '\\']).next().unwrap_or(first);
+    let base = [".exe", ".cmd", ".bat", ".com"]
+        .iter()
+        .find_map(|extension| base.strip_suffix(extension))
+        .unwrap_or(base);
     let trimmed = base.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.' || c == '-');
     if trimmed.is_empty() { base } else { trimmed }
 }

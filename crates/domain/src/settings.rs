@@ -1383,6 +1383,7 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(unix)]
     #[test]
     fn the_terminal_shell_is_global_only_and_an_executable() -> Result<(), SettingError> {
         let key = SettingKey::TerminalShell;

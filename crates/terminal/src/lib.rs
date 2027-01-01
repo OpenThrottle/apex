@@ -2,7 +2,7 @@
 //! interactive login shell (plan 74423800), under a pseudo-terminal, with a parsed screen and bounded
 //! history, a snapshot-then-live attach and a registry of running and finished terminals.
 //!
-//! A leaf crate: it depends on no internal crate and reads no configuration. The caller builds the
+//! It depends on `ot-platform` alone and reads no configuration. The caller builds the
 //! full environment ([`TerminalSpec::env`]) and the crate hands it to the shell untouched.
 //!
 //! - A parsed screen (plan 01a2445b): every chunk is fed to an `alacritty_terminal` state machine
@@ -29,7 +29,10 @@ mod registry;
 mod screen;
 mod scrollback;
 mod search;
+mod shell;
 mod snapshot;
+#[cfg(windows)]
+mod windows;
 
 pub use error::TerminalError;
 pub use links::{MAX_LOCAL_URLS, is_local_url, local_urls};
@@ -41,3 +44,4 @@ pub use read::ScreenText;
 pub use registry::{RegistryConfig, TerminalInfo, TerminalRegistry};
 pub use scrollback::{Limits, Scrollback};
 pub use search::{MAX_SEARCH_MATCHES, SearchHit, SearchResult};
+pub use shell::{default_shell_args, interactive_shell};

@@ -66,7 +66,7 @@ fn fixture(repo_sessions: usize) -> anyhow::Result<Fixture> {
     let home = dir.path().join("home");
     let repo = dir.path().join("repo");
     git_init(&repo)?;
-    let repo = repo.canonicalize()?;
+    let repo = ot_platform::files::canonicalize(&repo)?;
     for n in 0..repo_sessions {
         claude_session(&home, &repo, n)?;
     }
