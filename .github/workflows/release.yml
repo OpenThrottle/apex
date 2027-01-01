@@ -231,6 +231,15 @@ jobs:
           fi
           cargo xtask package-dioxus --require-notarized
 
+      # Tells a full runner disk from a disk image that was too small (docs/release.md, "No space left
+      # on device").
+      - name: Show the disk space after a failed package step
+        if: ${{ failure() && steps.package.outcome == 'failure' }}
+        continue-on-error: true
+        run: |
+          df -h
+          du -sh target.noindex
+
       # Each unit's compile time, to read a slow build by (docs/release.md, "Build timings").
       - name: Upload the cargo timing reports
         if: ${{ always() }}

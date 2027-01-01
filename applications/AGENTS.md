@@ -65,7 +65,7 @@ reports a missing `libLLVM.dylib` on macOS, run
 
 `cargo xtask package-dioxus` bundles the app for the host platform with `dx bundle --release` into
 `target.noindex/package/dioxus-<os>/`. It checks `dx` against `Cargo.lock` first and sets the `libLLVM.dylib`
-workaround itself. On macOS it then makes the result the release: `OpenThrottle.app` with `otd`, `ot`,
+workaround itself. On macOS `dx` makes only the `.app` (`--package-types macos`), and the command makes it the release: `OpenThrottle.app` with `otd`, `ot`,
 `ot-mcp` and the login-item plist, given the Icon Composer icon `applications/app/assets/AppIcon.icon`
 in place of the square `.icns` `dx` makes (macOS 26 and later put a square icon on a grey plate; `actool` compiles it on a macOS 26+ host, and on an older one, the `macos-15` release fallback, the committed `AppIcon.compiled/` from `cargo xtask app-icon` is copied after a staleness check), signed (with `APPLE_SIGNING_IDENTITY`, else an Apple Development identity from the keychain, else
 the `cargo xtask local-signing` identity, else ad hoc; the last three keep no hardened runtime, and

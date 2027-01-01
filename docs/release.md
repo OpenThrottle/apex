@@ -186,6 +186,8 @@ the crates that changed, what depends on them, and the binaries. The steps are i
   its own ref first and then from `main`. Another toolchain's units could never be reused, so a new Rust
   or Xcode version starts from an empty cache. Before saving, the job drops the packages and the linked
   binaries and runs `cargo xtask sweep --min-age 0`, which removes the units cargo can no longer reuse.
+  A run whose package step failed saves none, so after a change to many crates each later run compiles them
+  again until one passes.
   After saving, `.github/scripts/prune-build-cache.sh` deletes the ref's older entries for the same name,
   so `main` keeps one per name: each is about 1 GB, and the repository has 10 GB for all its caches.
 - **The file times.** Cargo compares each source's modification time with the unit built from it, and a
@@ -317,6 +319,22 @@ number becomes the build number.
 missing, and after it unless the DMG is stapled and Gatekeeper accepts it, so a DMG that is not
 notarized never reaches a release. The DMG cannot be downloaded without signing in to GitHub until
 the draft is published. Check a download with `shasum -a 256 -c OpenThrottle-<version>-macos-<arch>.dmg.sha256`.
+
+### "No space left on device"
+
+On macOS `dx bundle` makes only the `.app` (`--package-types macos`). The one DMG is made afterwards, with the
+daemon in the app, by `make_dmg` in `xtask/src/package.rs`. It gives `hdiutil` the image's size: the app's files, a
+fifth more and 32 MiB. Left to estimate it, `hdiutil` can make the image too small and then fails with
+`create failed - No space left on device`, however free the disk is. dx's own DMG, which was never shipped,
+failed with that message in every Intel release from #379 to #384 (plan 01a2cf2d).
+
+The package step prints a `free disk …` line before and after `dx bundle`, after the helper build and before
+the DMG, the last with the size of the files and of the image. When the step fails, the step after it
+prints `df -h` and the size of `target.noindex`. To read the error:
+
+- **Plenty of free disk, and a path under `/Volumes/` in the error:** the image was too small. Raise the
+  headroom in `image_mib`.
+- **Little free disk:** the runner's disk is full. Free space on it before the build.
 
 ### The publish job
 

@@ -420,8 +420,9 @@ fn tee(mut command: Command, mut log: File, grace: Duration) -> anyhow::Result<E
     Ok(status)
 }
 
-/// The free space of the disk `path` is on, as the report words it. Information only.
-fn free_space(path: &Path) -> String {
+/// The free space of the disk `path` is on, as the report words it, or `unknown`. Information only:
+/// the packaging steps print it too (`package::print_free_disk`).
+pub(crate) fn free_space(path: &Path) -> String {
     workspace::output(Command::new("df").arg("-Pk").arg(path))
         .ok()
         .and_then(|output| available_kib(&output))

@@ -16,7 +16,7 @@ use anyhow::{Context, bail};
 
 use crate::apple::{self, BUNDLE_ID, DISPLAY_NAME, Packaged, Platform};
 use crate::codegen::target_dir;
-use crate::{local_signing, workspace};
+use crate::{local_signing, nightly, workspace};
 
 pub(crate) const AGENT_LABEL: &str = "ai.openthrottle.otd";
 /// Helper binaries copied next to the app executable. `otd` finds `ot` beside itself.
@@ -554,6 +554,37 @@ fn warn_if_certificate_changed(app: &Path) {
     }
 }
 
+/// Print the free space of the disk `dir` is on, so a build log shows whether a "No space left on
+/// device" was the disk or the image (docs/release.md). It never fails.
+pub(crate) fn print_free_disk(when: &str, dir: &Path) {
+    println!("free disk {when}: {}", nightly::free_space(dir));
+}
+
+/// The bytes of every file under `dir`. A symlink counts as itself, so the link to /Applications does
+/// not add this Mac's apps.
+fn staged_bytes(dir: &Path) -> anyhow::Result<u64> {
+    let mut total = 0;
+    for entry in fs::read_dir(dir).with_context(|| format!("reading {}", dir.display()))? {
+        let entry = entry?;
+        // Neither call follows a symlink.
+        total += if entry.file_type()?.is_dir() {
+            staged_bytes(&entry.path())?
+        } else {
+            entry.metadata()?.len()
+        };
+    }
+    Ok(total)
+}
+
+/// The size in MiB of a disk image for `bytes` of files: a fifth more, and 32 MiB, for the file system
+/// itself. The image is compressed, so the room left over adds next to nothing to the download.
+fn image_mib(bytes: u64) -> u64 {
+    (bytes + bytes.div_ceil(5)).div_ceil(1024 * 1024) + 32
+}
+
+/// Wrap `app` in `dmg`, with a link to /Applications. The size is given: `hdiutil`'s own estimate can
+/// be too small, and it then fails with "No space left on device" however free the disk is (plan
+/// 01a2cf2d).
 fn make_dmg(app: &Path, dmg: &Path, volume: &str) -> anyhow::Result<()> {
     let stage = tempfile::tempdir().context("creating the DMG staging folder")?;
     let name = app
@@ -561,19 +592,22 @@ fn make_dmg(app: &Path, dmg: &Path, volume: &str) -> anyhow::Result<()> {
         .context("the app to put in the DMG has no file name")?;
     workspace::run(Command::new("ditto").arg(app).arg(stage.path().join(name)))?;
     std::os::unix::fs::symlink("/Applications", stage.path().join("Applications"))?;
+    let staged = staged_bytes(stage.path())?;
+    let size = image_mib(staged);
+    print_free_disk(
+        &format!(
+            "before the DMG ({} MiB staged, a {size} MiB image)",
+            staged.div_ceil(1024 * 1024)
+        ),
+        dmg.parent().context("the DMG has no folder")?,
+    );
     workspace::run(
         Command::new("hdiutil")
             .args([
-                "create",
-                "-volname",
-                volume,
-                "-fs",
-                "HFS+",
-                "-format",
-                "UDZO",
-                "-ov",
-                "-srcfolder",
+                "create", "-volname", volume, "-fs", "HFS+", "-format", "UDZO", "-ov", "-size",
             ])
+            .arg(format!("{size}m"))
+            .arg("-srcfolder")
             .arg(stage.path())
             .arg(dmg),
     )
@@ -857,6 +891,44 @@ mod tests {
             fs::read_to_string(sum).unwrap(),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  OpenThrottle-0.1.0-macos-arm64.dmg\n"
         );
+    }
+
+    #[test]
+    fn an_image_has_headroom_and_a_whole_number_of_mib() {
+        const MIB: u64 = 1024 * 1024;
+        assert_eq!(image_mib(0), 32);
+        assert_eq!(image_mib(1), 33);
+        assert_eq!(image_mib(100 * MIB), 152);
+        assert_eq!(image_mib(100 * MIB + 1), 153);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn staged_files_are_counted_and_links_not_followed() {
+        let dir = tempfile::tempdir().unwrap();
+        let stage = dir.path().join("stage");
+        let elsewhere = dir.path().join("elsewhere");
+        fs::create_dir_all(stage.join("A.app/Contents")).unwrap();
+        fs::create_dir(&elsewhere).unwrap();
+        fs::write(stage.join("A.app/Contents/bin"), [0; 1000]).unwrap();
+        fs::write(stage.join("A.app/note"), [0; 24]).unwrap();
+        fs::write(elsewhere.join("big"), [0; 50_000]).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, stage.join("Applications")).unwrap();
+        // The link is as long as the path it holds.
+        let link = elsewhere.as_os_str().len() as u64;
+        assert_eq!(staged_bytes(&stage).unwrap(), 1024 + link);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_dmg_of_the_given_size_holds_the_app() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = dir.path().join("Fake.app");
+        fs::create_dir_all(app.join("Contents/MacOS")).unwrap();
+        fs::write(app.join("Contents/MacOS/fake"), vec![7; 3 * 1024 * 1024]).unwrap();
+        let dmg = dir.path().join("Fake.dmg");
+        make_dmg(&app, &dmg, "ot-xtask-test").unwrap();
+        workspace::run(Command::new("hdiutil").arg("verify").arg(&dmg)).unwrap();
     }
 
     #[test]
