@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT EXISTS (\n                       SELECT 1 FROM chat_created_issues\n                       WHERE repository_id = ?2 AND issue_key = ?3\n                         AND chat_id IN (SELECT value FROM json_each(?1))) AS \"found!: bool\"",
+  "describe": {
+    "columns": [
+      {
+        "name": "found!: bool",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "2cacf3bfa0b9fe0038de32730c08a54b270a0d358a4a42d823853d0b4887caa3"
+}

@@ -3,8 +3,8 @@
 //! "Automation" marker. The screens themselves are [`crate::automations`],
 //! [`crate::automation_detail`] and [`crate::automation_editor`].
 
-use ot_client::AutomationListItem;
-use ot_client::domain::{AutomationId, AutomationRunId, PlanId, ProjectId};
+use ot_client::domain::{ApprovalState, AutomationId, AutomationRunId, ChatId, PlanId, ProjectId};
+use ot_client::{AutomationListItem, RunSubjectName};
 
 use super::{App, Intent, Route};
 use crate::automation_detail::{
@@ -12,7 +12,12 @@ use crate::automation_detail::{
     CommandRunUpdate, CommandRunWrite, RunContext,
 };
 use crate::automation_editor::{self, AutomationEditorScreen};
-use crate::automations::{self, AutomationWritten, AutomationsView};
+use crate::automation_item_picker::{AutomationItemInput, ItemPicker};
+use crate::automation_runs::{
+    self, AutomationRunsAboutView, AutomationRunsFilter, AutomationRunsInput, AutomationRunsReader,
+    AutomationRunsScreen, AutomationRunsSubject, AutomationRunsView,
+};
+use crate::automations::{self, AutomationWritten, AutomationsInput, AutomationsView};
 use crate::chat_list::{ChatListView, ChatRowView, RowDetails};
 use crate::client::ClientFailure;
 use crate::effect::Effect;
@@ -20,11 +25,16 @@ use crate::effect::Effect;
 impl App {
     /// The automations list as drawn, with repository and agent names.
     pub(super) fn automations_view(&self) -> AutomationsView {
-        self.automations.view(&automations::ListContext {
+        let mut view = self.automations.view(&automations::ListContext {
             catalog: &self.catalog,
             setup: self.automation_setup.as_ref(),
             wake: self.settings.wake(),
-        })
+        });
+        view.item_picker = self
+            .item_picker
+            .as_ref()
+            .map(|picker| picker.view(self.online()));
+        view
     }
 
     /// The chat sidebar with each automation chat's automation named, when the automations list has
@@ -75,13 +85,176 @@ impl App {
             catalog: &self.catalog,
             setup: self.automation_setup.as_ref(),
             clock: &self.config.clock,
+            thread: &|chat| self.thread_title(chat),
         };
         let mut view = match self.automation.as_ref().filter(|s| s.automation_id() == id) {
             Some(screen) => screen.view(&cx),
             None => AutomationDetailScreen::new(id, None).view(&cx),
         };
         view.inspector_open = self.composer.inspector_open(self.inspector_width());
+        view.item_picker = self
+            .item_picker
+            .as_ref()
+            .filter(|picker| picker.automation_id() == id)
+            .map(|picker| picker.view(self.online()));
         view
+    }
+
+    fn thread_title(&self, id: ChatId) -> Option<String> {
+        self.chat_list.chat(id).map(|item| item.chat.title.clone())
+    }
+
+    /// The Runs view as drawn for `filter`.
+    pub(super) fn automation_runs_view(&self, filter: &AutomationRunsFilter) -> AutomationRunsView {
+        let now = self.config.clock.now_ms();
+        let name = |id| self.automations.name_of(id).map(str::to_owned);
+        let thread = |id| self.thread_title(id);
+        match self
+            .automation_runs
+            .as_ref()
+            .filter(|runs| runs.filter() == filter)
+        {
+            Some(runs) => runs.view(now, &name, &thread),
+            None => {
+                AutomationRunsScreen::new(filter.clone(), self.online()).view(now, &name, &thread)
+            }
+        }
+    }
+
+    /// The runs about an issue or a pull request, for its page; `filter` is what All runs opens.
+    pub(super) fn runs_about_view(
+        &self,
+        subject: &RunSubjectName,
+        filter: AutomationRunsSubject,
+    ) -> Option<AutomationRunsAboutView> {
+        self.runs_about
+            .view(subject, filter, self.config.clock.now_ms(), &|id| {
+                self.automations.name_of(id).map(str::to_owned)
+            })
+    }
+
+    /// The Runs view on top was opened, or shown again.
+    pub(super) fn enter_automation_runs(&mut self, filter: AutomationRunsFilter) -> Vec<Effect> {
+        // The list names each run's automation.
+        let mut effects = self.automations.follow();
+        effects.extend(self.chat_list.follow());
+        if self
+            .automation_runs
+            .as_ref()
+            .is_none_or(|runs| *runs.filter() != filter)
+        {
+            self.automation_runs = Some(AutomationRunsScreen::new(filter, self.online()));
+        }
+        if let Some(runs) = self.automation_runs.as_mut() {
+            effects.extend(runs.refresh());
+        }
+        effects
+    }
+
+    /// Read the lists of runs on show again: a run changed, or the daemon is back.
+    pub(super) fn refresh_run_lists(&mut self) -> Vec<Effect> {
+        let on_stack = |pred: fn(&Route) -> bool| self.tab.stack.iter().any(pred);
+        let listed = on_stack(|route| matches!(route, Route::AutomationRuns(_)));
+        let about =
+            on_stack(|route| matches!(route, Route::Issue { .. } | Route::PullRequest { .. }));
+        let mut effects = Vec::new();
+        if listed && let Some(runs) = self.automation_runs.as_mut() {
+            effects.extend(runs.refresh());
+        }
+        if about {
+            effects.extend(self.runs_about.refresh());
+        }
+        effects
+    }
+
+    pub(super) fn automation_runs_event(&mut self, event: automation_runs::Event) -> Vec<Effect> {
+        match &event {
+            automation_runs::Event::Loaded {
+                reader: AutomationRunsReader::About,
+                ..
+            } => self.runs_about.update(event),
+            _ => self
+                .automation_runs
+                .as_mut()
+                .map_or_else(Vec::new, |runs| runs.update(event)),
+        }
+    }
+
+    /// A filter or Load more of the Runs view. The filter is the route's, so Back and a restart keep
+    /// it.
+    fn automation_runs_input(&mut self, input: AutomationRunsInput) -> Vec<Effect> {
+        let (Some(Route::AutomationRuns(on_show)), Some(runs)) =
+            (self.tab.stack.last_mut(), self.automation_runs.as_mut())
+        else {
+            return Vec::new();
+        };
+        let effects = runs.input(input);
+        on_show.clone_from(runs.filter());
+        effects
+    }
+
+    /// An open automation waited a minute for its next check.
+    pub(super) fn automation_ticked(&mut self, id: AutomationId, token: u64) -> Vec<Effect> {
+        let on_top = self.tab.stack.last() == Some(&Route::Automation(id));
+        self.automation
+            .as_mut()
+            .filter(|screen| screen.automation_id() == id)
+            .map_or_else(Vec::new, |screen| screen.ticked(token, on_top))
+    }
+
+    /// Ask which issue or pull request to run `id` on. `None` when it runs for nothing in
+    /// particular.
+    fn ask_for_item(&mut self, id: AutomationId) -> Option<Vec<Effect>> {
+        let item = self
+            .automation
+            .as_ref()
+            .filter(|screen| screen.automation_id() == id)
+            .and_then(AutomationDetailScreen::item)
+            .or_else(|| self.automations.item(id))?;
+        if !item.automation.draft.spec.watches_items() {
+            return None;
+        }
+        if !self.online() || item.automation.approval_state == ApprovalState::Pending {
+            return Some(Vec::new());
+        }
+        let repository = item.automation.draft.workspace.repository_id();
+        let name = self
+            .catalog
+            .repository(repository)
+            .map_or_else(|| "the repository".to_owned(), |r| r.name.clone());
+        let (picker, effects) = ItemPicker::open(item, name)?;
+        self.item_picker = Some(picker);
+        Some(effects)
+    }
+
+    fn item_input(&mut self, input: AutomationItemInput) -> Vec<Effect> {
+        match input {
+            AutomationItemInput::SetQuery { text } => self
+                .item_picker
+                .as_mut()
+                .map_or_else(Vec::new, |picker| picker.set_query(&text)),
+            AutomationItemInput::Cancel => {
+                self.item_picker = None;
+                Vec::new()
+            }
+            AutomationItemInput::Pick { key } => {
+                if !self.online() {
+                    return Vec::new();
+                }
+                let Some(picker) = self.item_picker.take() else {
+                    return Vec::new();
+                };
+                let id = picker.automation_id();
+                match (self.tab.stack.last(), self.automation.as_mut()) {
+                    (Some(Route::Automation(on)), Some(screen))
+                        if *on == id && screen.automation_id() == id =>
+                    {
+                        screen.run_on(key)
+                    }
+                    _ => self.automations.run_on(id, key),
+                }
+            }
+        }
     }
 
     /// A command run as drawn: over its automation's detail, whose list stays beside it.
@@ -505,6 +678,12 @@ impl App {
             // The list is on top, or beside an open detail.
             Intent::Automations { input } => match self.tab.stack.last() {
                 Some(Route::Automations | Route::Automation(_) | Route::AutomationRun { .. }) => {
+                    if let AutomationsInput::RunNow { automation_id } = &input
+                        && let Ok(id) = automation_id.parse()
+                        && let Some(effects) = self.ask_for_item(id)
+                    {
+                        return effects;
+                    }
                     self.automations.update(automations::Event::Input(input))
                 }
                 _ => Vec::new(),
@@ -535,7 +714,21 @@ impl App {
             Intent::ApproveAutomation => {
                 self.automation_detail_intent(automation_detail::Event::ApproveTapped)
             }
+            Intent::AutomationItem { input } => self.item_input(input),
+            Intent::OpenAutomationRuns { filter } => {
+                let route = Route::AutomationRuns(filter);
+                if self.tab.stack.last() != Some(&route) {
+                    self.tab.stack.push(route);
+                }
+                self.enter()
+            }
+            Intent::AutomationRuns { input } => self.automation_runs_input(input),
             Intent::RunAutomationNow => {
+                if let Some(Route::Automation(id)) = self.tab.stack.last()
+                    && let Some(effects) = self.ask_for_item(*id)
+                {
+                    return effects;
+                }
                 self.automation_detail_intent(automation_detail::Event::RunNowTapped)
             }
             Intent::DuplicateAutomation => {
@@ -593,6 +786,7 @@ impl App {
                 Box::new(automation_editor::WebhookEvent::Input(input)),
             )),
             Intent::AutomationCommand { input } => self.automation_editor_intent(E::Command(input)),
+            Intent::AutomationItems { input } => self.automation_editor_intent(E::Items(input)),
             Intent::SetAutomationWhenBusy { when_busy } => {
                 self.automation_editor_intent(E::WhenBusySelected(when_busy))
             }

@@ -3,6 +3,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::IssueUser;
+
 /// The most pull requests one listing returns.
 pub const PULL_REQUEST_LIST_LIMIT: usize = 100;
 
@@ -46,6 +48,10 @@ pub struct RepositoryPullRequest {
     /// The author's login, when the forge names one.
     #[serde(default)]
     pub author: Option<String>,
+    /// The account that opened it, to be compared by `id`: `author` may be a display name, which
+    /// anyone can take. `None` when the forge names no account.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opened_by: Option<IssueUser>,
     /// The branch it asks to merge.
     pub branch: String,
     /// The branch it asks to merge into, when the forge's listing says (a stack is found by it).
@@ -56,10 +62,11 @@ pub struct RepositoryPullRequest {
     /// When it was opened, as the forge writes it (RFC 3339).
     #[serde(default)]
     pub created_at: Option<String>,
-    /// Its branch is in another repository (a fork), so this one's remote does not have it.
-    /// False when the forge does not say.
-    #[serde(default)]
-    pub from_fork: bool,
+    /// Whether its branch is in another repository (a fork), so this one's remote does not have it.
+    /// `None` when the forge does not say: whoever would run its code must then take it for a fork.
+    /// Left out of the JSON then, as an older app reads a boolean here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_fork: Option<bool>,
     /// The repository it was listed from, set by a search across repositories.
     #[serde(default)]
     pub repository_id: Option<crate::RepositoryId>,
@@ -323,6 +330,9 @@ pub struct PullRequestDetail {
     /// The branch it asks to merge.
     #[serde(default)]
     pub head: Option<PullRequestRef>,
+    /// As [`RepositoryPullRequest::from_fork`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_fork: Option<bool>,
     #[serde(default)]
     pub author: Option<String>,
     #[serde(default)]
@@ -376,6 +386,19 @@ mod tests {
             state,
             ..RepositoryPullRequest::default()
         }
+    }
+
+    #[test]
+    fn an_unknown_fork_is_left_out_of_the_json_and_read_back_as_unknown() -> serde_json::Result<()>
+    {
+        // An older app reads a boolean here, and refuses a null.
+        let mut pull = pr(1, "x", RepositoryPullRequestState::Open);
+        let json = serde_json::to_value(&pull)?;
+        assert_eq!(json.get("fromFork"), None);
+        assert_eq!(serde_json::from_value::<RepositoryPullRequest>(json)?, pull);
+        pull.from_fork = Some(false);
+        assert_eq!(serde_json::to_value(&pull)?["fromFork"], false);
+        Ok(())
     }
 
     #[test]

@@ -4,8 +4,8 @@
 //! `pull_search`.
 
 use ot_store::domain::{
-    ForgeKind, PULL_REQUEST_LIST_LIMIT, PullRequestQuery, RepositoryPullRequest,
-    RepositoryPullRequestState, newest_first, pull_request_rank,
+    ForgeKind, IssueLabel, IssueUser, PULL_REQUEST_LIST_LIMIT, PullRequestQuery,
+    RepositoryPullRequest, RepositoryPullRequestState, newest_first, pull_request_rank,
 };
 use serde::Deserialize;
 use tokio_util::sync::CancellationToken;
@@ -13,7 +13,7 @@ use tokio_util::sync::CancellationToken;
 use super::cli::parse_json;
 use super::pull_page::{PullRequestPage, PullRequestPageAsk};
 use super::{AzureTracker, ForgejoTracker, GhTracker, GlabTracker};
-use crate::{BoxFuture, IssueError};
+use crate::{BoxFuture, IssueError, IssueTracker};
 
 /// Gitea's and Forgejo's default cap on a page, and how many pages a search reads.
 pub(super) const TEA_PAGE: usize = 50;
@@ -39,6 +39,34 @@ pub trait PullRequestSource: Send + Sync {
         ask: &'a PullRequestPageAsk,
         cancel: &'a CancellationToken,
     ) -> BoxFuture<'a, Result<PullRequestPage, IssueError>>;
+
+    /// Every open pull request opened or changed at or after `since` (Unix milliseconds), oldest
+    /// opened first, however many there are. Azure DevOps does not say when one changed, so it gives
+    /// all its open ones. Checks and requested reviewers may be left out, and the body always is:
+    /// read one pull request's detail for it.
+    ///
+    /// One that changes while the pages are read may be left out, as with
+    /// [`IssueTracker::changed_since`]: ask next from when this call began, with some slack for the
+    /// clocks, and expect pull requests already seen.
+    fn changed_pull_requests<'a>(
+        &'a self,
+        since: i64,
+        cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<Vec<RepositoryPullRequest>, IssueError>>;
+
+    /// The account signed in to the forge, in the form of [`RepositoryPullRequest::opened_by`]: a
+    /// pull request is the user's own when the two `id`s are equal.
+    fn signed_in_author<'a>(
+        &'a self,
+        cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<IssueUser, IssueError>>;
+
+    /// The labels the repository offers, which its pull requests carry too. `None` when the forge has
+    /// no list to pick from.
+    fn pull_request_labels<'a>(
+        &'a self,
+        cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<Option<Vec<IssueLabel>>, IssueError>>;
 }
 
 /// A name a forge lists: a label.
@@ -70,6 +98,13 @@ pub(crate) fn listed(
 
 /// A failure to list `forge`'s pull requests, saying how to sign in when that is what is wrong.
 pub(super) fn how_to_fix(forge: ForgeKind, err: IssueError) -> IssueError {
+    forge_remedy(forge, "pull requests", err)
+}
+
+/// A failure to read `what` ("issues", "pull requests") from `forge`, saying how to install its CLI
+/// or sign in when that is what is wrong, and otherwise `err` itself.
+#[must_use]
+pub fn forge_remedy(forge: ForgeKind, what: &str, err: IssueError) -> IssueError {
     let (login, cli) = match forge {
         ForgeKind::GitHub => ("gh auth login", "gh"),
         ForgeKind::GitLab => ("glab auth login", "glab"),
@@ -80,7 +115,7 @@ pub(super) fn how_to_fix(forge: ForgeKind, err: IssueError) -> IssueError {
     let name = forge.display_name();
     match err {
         IssueError::Unavailable(why) if why.contains("install") => IssueError::Unavailable(
-            format!("{name} pull requests need `{cli}`: install it, then run `{login}`"),
+            format!("{name} {what} need `{cli}`: install it, then run `{login}`"),
         ),
         IssueError::Failed(why) => {
             let lower = why.to_lowercase();
@@ -132,6 +167,40 @@ macro_rules! source {
             ) -> BoxFuture<'a, Result<PullRequestPage, IssueError>> {
                 Box::pin(async move {
                     self.fetch_page(ask, cancel)
+                        .await
+                        .map_err(|err| how_to_fix($forge, err))
+                })
+            }
+
+            fn changed_pull_requests<'a>(
+                &'a self,
+                since: i64,
+                cancel: &'a CancellationToken,
+            ) -> BoxFuture<'a, Result<Vec<RepositoryPullRequest>, IssueError>> {
+                Box::pin(async move {
+                    self.fetch_changed(since, cancel)
+                        .await
+                        .map_err(|err| how_to_fix($forge, err))
+                })
+            }
+
+            fn signed_in_author<'a>(
+                &'a self,
+                cancel: &'a CancellationToken,
+            ) -> BoxFuture<'a, Result<IssueUser, IssueError>> {
+                Box::pin(async move {
+                    IssueTracker::signed_in_user(self, cancel)
+                        .await
+                        .map_err(|err| how_to_fix($forge, err))
+                })
+            }
+
+            fn pull_request_labels<'a>(
+                &'a self,
+                cancel: &'a CancellationToken,
+            ) -> BoxFuture<'a, Result<Option<Vec<IssueLabel>>, IssueError>> {
+                Box::pin(async move {
+                    crate::labels_offered(self, cancel)
                         .await
                         .map_err(|err| how_to_fix($forge, err))
                 })
@@ -204,6 +273,7 @@ struct Username {
 
 impl From<GlabPull> for RepositoryPullRequest {
     fn from(raw: GlabPull) -> Self {
+        let author = raw.author.and_then(|a| a.username);
         Self {
             number: raw.iid,
             title: raw.title,
@@ -212,15 +282,17 @@ impl From<GlabPull> for RepositoryPullRequest {
                 "closed" => RepositoryPullRequestState::Closed,
                 _ => RepositoryPullRequestState::Open,
             },
-            author: raw.author.and_then(|a| a.username),
+            opened_by: author.clone().map(IssueUser::named),
+            author,
             branch: raw.source_branch,
             base: raw.target_branch.filter(|b| !b.is_empty()),
             url: raw.web_url,
             created_at: raw.created_at,
-            from_fork: matches!(
-                (raw.source_project_id, raw.target_project_id),
-                (Some(source), Some(target)) if source != target
-            ),
+            // A fork that was deleted has no id.
+            from_fork: raw
+                .source_project_id
+                .zip(raw.target_project_id)
+                .map(|(source, target)| source != target),
             repository_id: None,
             draft: raw.draft,
             labels: raw.labels,
@@ -286,6 +358,10 @@ pub(super) struct TeaPull {
     state: String,
     #[serde(default)]
     merged: bool,
+    /// Sent by newer servers.
+    draft: Option<bool>,
+    /// How it was opened (Forgejo only): 0 from a branch, 1 by pushing to `refs/for/` (AGit).
+    flow: Option<i64>,
     user: Option<Login>,
     head: Option<TeaHead>,
     base: Option<TeaHead>,
@@ -305,15 +381,30 @@ struct TeaHead {
     name: String,
     #[serde(default)]
     label: String,
-    repo_id: Option<u64>,
+    /// -1 when the repository is gone or hidden.
+    repo_id: Option<i64>,
 }
 
 impl From<TeaPull> for RepositoryPullRequest {
     fn from(raw: TeaPull) -> Self {
-        let from_fork = matches!(
-            (raw.head.as_ref().and_then(|h| h.repo_id), raw.base.as_ref().and_then(|b| b.repo_id)),
-            (Some(head), Some(base)) if head != base
-        );
+        let author = raw.user.and_then(|u| u.login);
+        let repository = |side: &Option<TeaHead>| {
+            side.as_ref()
+                .and_then(|side| side.repo_id)
+                .filter(|id| *id > 0)
+        };
+        // A pull request pushed to `refs/for/` names this repository as its own, though whoever
+        // pushed it may have no write access: there is no branch, and the ref is the forge's.
+        let no_branch = raw.flow.is_some_and(|flow| flow != 0)
+            || raw
+                .head
+                .as_ref()
+                .is_some_and(|head| head.name.starts_with("refs/pull/"));
+        let from_fork = match (repository(&raw.head), repository(&raw.base)) {
+            (Some(head), Some(base)) if head != base => Some(true),
+            (Some(_), Some(_)) if !no_branch => Some(false),
+            _ => None,
+        };
         // Once the branch is deleted the ref is the forge's own (`refs/pull/9/head`); the label
         // still names the branch.
         let base = raw
@@ -338,14 +429,15 @@ impl From<TeaPull> for RepositoryPullRequest {
             } else {
                 RepositoryPullRequestState::Open
             },
-            author: raw.user.and_then(|u| u.login),
+            opened_by: author.clone().map(IssueUser::named),
+            author,
             branch,
             base,
             url: raw.html_url,
             created_at: raw.created_at,
             from_fork,
             repository_id: None,
-            draft: None,
+            draft: raw.draft,
             labels: names(raw.labels),
             review_requested: raw
                 .requested_reviewers
@@ -435,7 +527,9 @@ pub(super) struct AzPull {
     target_ref_name: Option<String>,
     creation_date: Option<String>,
     repository: Option<AzRepository>,
-    /// Set when the source branch is in a fork.
+    /// Set when the source branch is in a fork, and null (`az` prints every field) when it is not.
+    /// `None` when the field is missing.
+    #[serde(default, deserialize_with = "present")]
     fork_source: Option<serde_json::Value>,
     is_draft: Option<bool>,
     #[serde(default)]
@@ -447,11 +541,34 @@ pub(super) struct AzPull {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct AzUser {
+    id: Option<String>,
     unique_name: Option<String>,
     display_name: Option<String>,
 }
 
+/// A field that is there, null included.
+fn present<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<serde_json::Value>, D::Error> {
+    serde_json::Value::deserialize(deserializer).map(Some)
+}
+
 impl AzUser {
+    /// The account, when its id is given: a display name alone could be anyone's.
+    fn account(&self) -> Option<IssueUser> {
+        let id = self.id.clone().filter(|id| !id.trim().is_empty())?;
+        Some(IssueUser {
+            login: self
+                .unique_name
+                .clone()
+                .or_else(|| self.display_name.clone())
+                .unwrap_or_else(|| id.clone()),
+            id,
+            name: self.display_name.clone(),
+            avatar_url: None,
+        })
+    }
+
     /// Whether `who` names this person: by address, by its part before the `@`, or by name.
     pub(super) fn is(&self, who: &str) -> bool {
         let address = self.unique_name.as_deref();
@@ -482,6 +599,7 @@ impl AzureTracker {
                 "abandoned" => RepositoryPullRequestState::Closed,
                 _ => RepositoryPullRequestState::Open,
             },
+            opened_by: raw.created_by.as_ref().and_then(AzUser::account),
             author: raw
                 .created_by
                 .and_then(|user| user.display_name.or(user.unique_name)),
@@ -496,7 +614,7 @@ impl AzureTracker {
                 .filter(|b| !b.is_empty()),
             url: format!("{}/pullrequest/{}", self.web_url, raw.pull_request_id),
             created_at: raw.creation_date,
-            from_fork: raw.fork_source.is_some_and(|fork| !fork.is_null()),
+            from_fork: raw.fork_source.map(|fork| !fork.is_null()),
             repository_id: None,
             draft: raw.is_draft,
             labels: names(raw.labels),
@@ -629,7 +747,7 @@ mod tests {
         assert_eq!(open[1].checks, None);
         assert_eq!(
             open.iter().map(|p| p.from_fork).collect::<Vec<_>>(),
-            [false, true]
+            [Some(false), Some(true)]
         );
         assert_eq!(
             bin.calls("gh")[0],
@@ -726,7 +844,7 @@ mod tests {
         // A source project other than the target is a fork.
         assert_eq!(
             found.iter().map(|p| p.from_fork).collect::<Vec<_>>(),
-            [false, true]
+            [Some(false), Some(true)]
         );
         // Nothing asked lists open ones only.
         assert_eq!(numbers(&tracker.pull_requests("", &cancel).await?), [4817]);
@@ -773,7 +891,9 @@ mod tests {
         let open = tracker.pull_requests("", &cancel).await?;
         assert_eq!(numbers(&open), [15737]);
         assert_eq!(open[0].branch, "fix-mariadb-testing");
-        assert!(open[0].from_fork && !found[0].from_fork);
+        assert_eq!(open[0].from_fork, Some(true));
+        // Its branch is deleted, which reads as one that never was here.
+        assert_eq!(found[0].from_fork, None);
         Ok(())
     }
 
@@ -796,7 +916,7 @@ mod tests {
         assert_eq!(found[2].state, RepositoryPullRequestState::Closed);
         assert_eq!(
             found.iter().map(|p| p.from_fork).collect::<Vec<_>>(),
-            [false, true, false]
+            [None, Some(true), None]
         );
         assert_eq!(
             found[0].url,

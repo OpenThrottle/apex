@@ -408,6 +408,12 @@ async fn an_agent_proposes_a_command_that_waits_for_the_user() -> anyhow::Result
     webhook["spec"] = json!({ "kind": "webhook" });
     let message = err(&agent, "create_automation", webhook).await?;
     assert!(message.contains("webhook"), "{message}");
+    for kind in ["issueOpened", "pullRequestOpened"] {
+        let mut item = command.clone();
+        item["spec"] = json!({ "kind": kind });
+        let message = err(&agent, "create_automation", item).await?;
+        assert!(message.contains("only be made by the user"), "{message}");
+    }
 
     let made = ok(&agent, "create_automation", command).await?;
     let action = json!({ "kind": "command", "command": "touch ran" });
@@ -423,11 +429,16 @@ async fn an_agent_proposes_a_command_that_waits_for_the_user() -> anyhow::Result
     let change = json!({ "id": id, "spec": { "kind": "webhook" } });
     let message = err(&agent, "update_automation", change).await?;
     assert!(message.contains("webhook"), "{message}");
+    let change = json!({ "id": id, "spec": { "kind": "issueOpened" } });
+    let message = err(&agent, "update_automation", change).await?;
+    assert!(message.contains("only be made by the user"), "{message}");
 
     // Until then not even the user's own Run now starts it.
     let automation: AutomationId = id.as_str().context("id")?.parse()?;
-    assert!(user.automation_run_now(automation).await.is_err());
-    let runs = user.automation_runs(automation, None, None).await?;
+    assert!(user.automation_run_now(automation, None).await.is_err());
+    let runs = user
+        .automation_runs(Some(automation), None, None, None, None)
+        .await?;
     assert_eq!(runs.items.len(), 0);
     assert!(!work.join("ran").exists());
 

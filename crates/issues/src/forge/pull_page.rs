@@ -231,7 +231,7 @@ pub(super) fn not_a_position() -> IssueError {
 
 /// Where a forge that counts in pages is: written `page:size:served`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct PageAt {
+pub(super) struct PageAt {
     /// Counting from 1.
     page: usize,
     size: usize,
@@ -240,7 +240,7 @@ struct PageAt {
 }
 
 impl PageAt {
-    fn of(ask: &PullRequestPageAsk, max_size: usize) -> Result<Self, IssueError> {
+    pub(super) fn of(ask: &PullRequestPageAsk, max_size: usize) -> Result<Self, IssueError> {
         let Some(position) = &ask.position else {
             return Ok(Self {
                 page: 1,
@@ -262,7 +262,7 @@ impl PageAt {
     }
 
     /// The position after this page, which held `held`.
-    fn after(self, held: usize) -> String {
+    pub(super) fn after(self, held: usize) -> String {
         format!("{}:{}:{}", self.page + 1, self.size, self.served + held)
     }
 }

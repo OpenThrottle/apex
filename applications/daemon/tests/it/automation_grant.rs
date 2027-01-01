@@ -188,7 +188,10 @@ impl Rig {
     /// Run the automation now, its run asking to run `command`; the chat and turn.
     async fn run_now(&self, command: &str) -> anyhow::Result<(ChatId, ChatTurnId)> {
         script_run(self.dir.path(), command)?;
-        let started = self.client.automation_run_now(self.automation).await?;
+        let started = self
+            .client
+            .automation_run_now(self.automation, None)
+            .await?;
         chat_turn(started)
     }
 
@@ -569,7 +572,7 @@ async fn real_run(driver: &str, model: &str, asks: bool) -> anyhow::Result<()> {
         "allowedCommands": ["touch ok.txt", "git tag *"],
     }))?;
     let automation = client.automation_create(automation).await?.automation.id;
-    let started = client.automation_run_now(automation).await?;
+    let started = client.automation_run_now(automation, None).await?;
     let (chat, turn) = chat_turn(started)?;
 
     let deadline = tokio::time::Instant::now() + Duration::from_secs(600);
@@ -807,7 +810,7 @@ async fn real_grant_run(driver: &str, model: &str) -> anyhow::Result<()> {
 
     // 1 and 2. The first run asks; the card offers the automation choice and picking it lets the
     // command run.
-    let started = client.automation_run_now(automation).await?;
+    let started = client.automation_run_now(automation, None).await?;
     let (chat, turn) = chat_turn(started)?;
     let mut granted = None;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(600);
@@ -885,7 +888,7 @@ async fn real_grant_run(driver: &str, model: &str) -> anyhow::Result<()> {
 
     // 3 and 8. The next run's request is answered by the automation: no card.
     std::fs::remove_file(work.join("granted.txt"))?;
-    let started = client.automation_run_now(automation).await?;
+    let started = client.automation_run_now(automation, None).await?;
     let (chat2, turn2) = chat_turn(started)?;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(600);
     let second = loop {

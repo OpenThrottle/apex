@@ -2,7 +2,8 @@
 
 use ot_domain::{
     AutomationAction, AutomationDraft, AutomationSpec, ChatAccess, CronFields, Destination,
-    MAX_KEEP_DAYS, MAX_KEEP_WORKTREES, Overlap, UnixMillis, WhenBusy, Workspace,
+    ItemAuthors, MAX_KEEP_DAYS, MAX_KEEP_WORKTREES, MAX_RUN_TAGS, Overlap, TemplatePart,
+    UnixMillis, WhenBusy, Workspace, template_parts,
 };
 
 use crate::AutomationError;
@@ -19,10 +20,17 @@ pub const MAX_TIMEOUT_MINUTES: u32 = 240;
 pub const MAX_COMMAND_TIMEOUT_MINUTES: u32 = 24 * 60;
 /// The most runs of one automation at once.
 pub const MAX_PARALLEL_RUNS: u32 = 10;
+/// The longest a tag may be, in characters.
+pub const MAX_TAG_CHARS: usize = 50;
+/// The most authors, and the most labels, an automation started by issues or pull requests names.
+pub const MAX_ITEM_NAMES: usize = 50;
+/// The longest an author or a label may be, in characters: an e-mail address fits.
+pub const MAX_ITEM_NAME_CHARS: usize = 255;
 
 /// Whether `spec` can fire in `tz`: a known zone, a well-formed time or date, at least one weekday,
 /// a `once` still ahead of `now`, an interval of 5 minutes to 7 days, and a cron expression that
-/// is well formed, not every minute, and does fire.
+/// is well formed, not every minute, and does fire. For one that issues or pull requests start: usable
+/// author and label names, and forks only with the checkout.
 pub fn validate(
     spec: &AutomationSpec,
     zone_name: &str,
@@ -69,8 +77,80 @@ pub fn validate(
         }
         // Nothing to check: a delivery starts it.
         AutomationSpec::Webhook => {}
+        AutomationSpec::IssueOpened { authors, labels } => check_item_names(authors, labels)?,
+        AutomationSpec::PullRequestOpened {
+            authors,
+            labels,
+            check_out,
+            from_forks,
+        } => {
+            check_item_names(authors, labels)?;
+            if *from_forks && !check_out {
+                return Err(AutomationError::ForksNeedCheckOut);
+            }
+        }
     }
     Ok(())
+}
+
+fn check_item_names(authors: &ItemAuthors, labels: &[String]) -> Result<(), AutomationError> {
+    let names: &[String] = match authors {
+        ItemAuthors::MeAnd { names } => names,
+        ItemAuthors::Me | ItemAuthors::Anyone => &[],
+    };
+    for (one, many, list) in [("author", "authors", names), ("label", "labels", labels)] {
+        if list.len() > MAX_ITEM_NAMES {
+            return Err(AutomationError::TooManyNames {
+                what: many,
+                got: list.len(),
+                max: MAX_ITEM_NAMES,
+            });
+        }
+        for name in list {
+            check_name(name, MAX_ITEM_NAME_CHARS).map_err(|reason| AutomationError::BadName {
+                what: one,
+                name: name.clone(),
+                reason,
+            })?;
+        }
+    }
+    Ok(())
+}
+
+/// Whether `tags` may be a run's: at most [`MAX_RUN_TAGS`], each once, on one line, and of 1 to
+/// [`MAX_TAG_CHARS`] characters.
+pub fn check_tags(tags: &[String]) -> Result<(), AutomationError> {
+    if tags.len() > MAX_RUN_TAGS {
+        return Err(AutomationError::TooManyTags {
+            got: tags.len(),
+            max: MAX_RUN_TAGS,
+        });
+    }
+    for (at, tag) in tags.iter().enumerate() {
+        let bad = |reason| AutomationError::BadTag {
+            tag: tag.clone(),
+            reason,
+        };
+        check_name(tag, MAX_TAG_CHARS).map_err(bad)?;
+        if tags[..at].contains(tag) {
+            return Err(bad("it is there twice"));
+        }
+    }
+    Ok(())
+}
+
+fn check_name(name: &str, max_chars: usize) -> Result<(), &'static str> {
+    if name.trim().is_empty() {
+        Err("it is empty")
+    } else if name.trim() != name {
+        Err("it has spaces at its start or end")
+    } else if name.chars().count() > max_chars {
+        Err("it is too long")
+    } else if name.chars().any(char::is_control) {
+        Err("it has a line break or other control character")
+    } else {
+        Ok(())
+    }
 }
 
 /// The access cap for an unattended run (D4): `fullAccess` only in a new worktree per run, since a
@@ -87,16 +167,18 @@ pub const fn check_access(
     }
 }
 
-/// The access a run actually gets (W8): a webhook run's input is untrusted, so on an existing
-/// checkout it never runs above `autoAcceptEdits`, whatever the automation says (Auto included);
-/// `fullAccess` and Auto stay possible only on a new worktree per run. Other triggers keep theirs.
+/// The access a run actually gets (W8 of plan 01a2a1b8, A10 of a499dbeb). `outside`: its input came
+/// from outside this computer (a webhook, an issue or a pull request) and is untrusted, so on an
+/// existing checkout it never runs above `autoAcceptEdits`, whatever the automation says (Auto
+/// included); `fullAccess` and Auto stay possible only on a new worktree per run. Other runs keep
+/// theirs.
 #[must_use]
 pub const fn effective_access(
-    webhook: bool,
+    outside: bool,
     workspace: &Workspace,
     access: ChatAccess,
 ) -> ChatAccess {
-    match (webhook, workspace) {
+    match (outside, workspace) {
         (true, Workspace::Checkout { .. }) => access.capped_at(ChatAccess::AutoAcceptEdits),
         _ => access,
     }
@@ -349,6 +431,7 @@ pub fn validate_draft(draft: &AutomationDraft, now: UnixMillis) -> Result<(), Au
             if draft.prompt.trim().is_empty() {
                 return Err(AutomationError::EmptyPrompt);
             }
+            check_item_fields(draft)?;
             MAX_TIMEOUT_MINUTES
         }
         AutomationAction::Command { command } => {
@@ -370,9 +453,9 @@ pub fn validate_draft(draft: &AutomationDraft, now: UnixMillis) -> Result<(), Au
     check_overlap(draft)?;
     match &draft.action {
         AutomationAction::Prompt => check_prompt_settings(draft)?,
-        // A webhook's sender is a stranger, so its script's agents keep the cap a prompt's have
-        // (C10). By the clock the ceiling is the user's to raise.
-        AutomationAction::Command { .. } if draft.spec == AutomationSpec::Webhook => {
+        // Who sends a webhook or opens an issue may be a stranger, so its script's agents keep the
+        // cap a prompt's have (C10). By the clock the ceiling is the user's to raise.
+        AutomationAction::Command { .. } if draft.spec.outside_trigger().is_some() => {
             check_access(&draft.workspace, draft.agent_access)?;
         }
         AutomationAction::Command { .. } => {}
@@ -391,7 +474,43 @@ pub fn validate_draft(draft: &AutomationDraft, now: UnixMillis) -> Result<(), Au
             max: MAX_KEEP_DAYS,
         });
     }
+    check_tags(&draft.tags)?;
+    if matches!(
+        draft.spec,
+        AutomationSpec::PullRequestOpened {
+            check_out: true,
+            ..
+        }
+    ) && !matches!(draft.workspace, Workspace::NewWorktree { .. })
+    {
+        return Err(AutomationError::CheckOutNeedsNewWorktree);
+    }
     validate(&draft.spec, &draft.timezone, now)
+}
+
+/// A prompt's `{{item.<name>}}` must be one its items have. Without an item it is only text.
+fn check_item_fields(draft: &AutomationDraft) -> Result<(), AutomationError> {
+    if !draft.spec.watches_items() {
+        return Ok(());
+    }
+    let known = draft.spec.item_fields();
+    for part in template_parts(&draft.prompt) {
+        let TemplatePart::Placeholder(written) = part else {
+            continue;
+        };
+        let written = written.trim();
+        let known_name = match written.strip_prefix("item.") {
+            Some(name) => known.contains(&name),
+            None => written != "item",
+        };
+        if !known_name {
+            return Err(AutomationError::UnknownItemField {
+                name: written.to_owned(),
+                known,
+            });
+        }
+    }
+    Ok(())
 }
 
 /// Several runs at once each need a worktree of their own, and one chat takes one turn at a time
@@ -437,6 +556,45 @@ mod tests {
 
     fn interval(every: u32, unit: IntervalUnit) -> AutomationSpec {
         AutomationSpec::Interval { every, unit }
+    }
+
+    #[test]
+    fn an_unknown_item_name_is_refused_only_where_items_start_it() {
+        let issue = AutomationSpec::IssueOpened {
+            authors: ItemAuthors::Me,
+            labels: Vec::new(),
+        };
+        let pull_request = AutomationSpec::PullRequestOpened {
+            authors: ItemAuthors::Me,
+            labels: Vec::new(),
+            check_out: false,
+            from_forks: false,
+        };
+        let check = |spec: &AutomationSpec, prompt: &str| {
+            let mut draft = draft(worktree());
+            draft.prompt = prompt.to_owned();
+            draft.spec = spec.clone();
+            validate_draft(&draft, UnixMillis(0)).map_err(|err| err.to_string())
+        };
+        for (spec, prompt) in [
+            (&issue, ot_domain::NEW_ISSUE_PROMPT),
+            (&pull_request, ot_domain::NEW_PULL_REQUEST_PROMPT),
+            (&issue, "{{ item.title }} {{other}} {{items.x}} {{item.nope"),
+            (&AutomationSpec::Webhook, "{{item.nope}}"),
+        ] {
+            assert_eq!(check(spec, prompt), Ok(()), "{prompt}");
+        }
+        for (spec, name) in [
+            (&issue, "nope"),
+            (&issue, "Title"),
+            (&issue, "branch"),
+            (&pull_request, "labels.0"),
+        ] {
+            let said = check(spec, &format!("About {{{{item.{name}}}}}")).expect_err(name);
+            assert!(said.contains(&format!("{{{{item.{name}}}}}")), "{said}");
+            assert!(said.contains("item.key, item.title"), "{said}");
+        }
+        assert!(check(&issue, "{{item}}").is_err());
     }
 
     #[test]
@@ -578,6 +736,7 @@ mod tests {
             allowed_commands: Vec::new(),
             keep_worktrees: 5,
             keep_days: None,
+            tags: Vec::new(),
         }
     }
 
@@ -736,13 +895,93 @@ mod tests {
         let mut full = command("make", checkout());
         full.agent_access = ChatAccess::FullAccess;
         assert_eq!(validate_draft(&full, now), Ok(()), "by the clock");
-        full.spec = AutomationSpec::Webhook;
-        assert_eq!(
-            validate_draft(&full, now),
-            Err(AutomationError::FullAccessNeedsNewWorktree)
-        );
+        for spec in [AutomationSpec::Webhook, pull_request(false, false)] {
+            full.spec = spec;
+            assert_eq!(
+                validate_draft(&full, now),
+                Err(AutomationError::FullAccessNeedsNewWorktree)
+            );
+        }
         full.workspace = worktree();
         assert_eq!(validate_draft(&full, now), Ok(()));
+    }
+
+    fn pull_request(check_out: bool, from_forks: bool) -> AutomationSpec {
+        AutomationSpec::PullRequestOpened {
+            authors: ItemAuthors::Me,
+            labels: Vec::new(),
+            check_out,
+            from_forks,
+        }
+    }
+
+    #[test]
+    fn checking_out_a_pull_request_needs_a_new_worktree_and_forks_need_the_checkout() {
+        let now = UnixMillis(0);
+        let check = |workspace, check_out, from_forks| {
+            let mut draft = draft(workspace);
+            draft.spec = pull_request(check_out, from_forks);
+            validate_draft(&draft, now)
+        };
+        assert_eq!(check(checkout(), false, false), Ok(()));
+        assert_eq!(
+            check(checkout(), true, false),
+            Err(AutomationError::CheckOutNeedsNewWorktree)
+        );
+        assert_eq!(
+            check(worktree(), false, true),
+            Err(AutomationError::ForksNeedCheckOut)
+        );
+        assert_eq!(check(worktree(), true, true), Ok(()));
+    }
+
+    #[test]
+    fn tags_authors_and_labels_are_bounded() {
+        let now = UnixMillis(0);
+        let tagged = |tags: Vec<String>| {
+            let mut draft = draft(checkout());
+            draft.tags = tags;
+            validate_draft(&draft, now)
+        };
+        let many = |n: usize| (0..n).map(|i| format!("t{i}")).collect::<Vec<_>>();
+        assert_eq!(tagged(many(10)), Ok(()));
+        assert_eq!(
+            tagged(many(11)),
+            Err(AutomationError::TooManyTags { got: 11, max: 10 })
+        );
+        assert_eq!(tagged(vec!["é".repeat(MAX_TAG_CHARS)]), Ok(()));
+        for bad in ["", " ", " a", "a\nb", &"a".repeat(MAX_TAG_CHARS + 1)] {
+            let got = tagged(vec![bad.to_owned()]);
+            assert!(
+                matches!(got, Err(AutomationError::BadTag { .. })),
+                "{bad:?}: {got:?}"
+            );
+        }
+        let twice = tagged(vec!["a".to_owned(), "a".to_owned()]);
+        assert!(matches!(twice, Err(AutomationError::BadTag { .. })));
+
+        for bad in ["", &"a".repeat(MAX_ITEM_NAME_CHARS + 1)] {
+            let names = vec!["octocat".to_owned(), bad.to_owned()];
+            let by_author = AutomationSpec::IssueOpened {
+                authors: ItemAuthors::MeAnd {
+                    names: names.clone(),
+                },
+                labels: Vec::new(),
+            };
+            let by_label = AutomationSpec::PullRequestOpened {
+                authors: ItemAuthors::Anyone,
+                labels: names,
+                check_out: false,
+                from_forks: false,
+            };
+            for (spec, which) in [(by_author, "author"), (by_label, "label")] {
+                let got = validate(&spec, "UTC", now);
+                assert!(
+                    matches!(got, Err(AutomationError::BadName { what, .. }) if what == which),
+                    "{bad:?}: {got:?}"
+                );
+            }
+        }
     }
 
     #[test]

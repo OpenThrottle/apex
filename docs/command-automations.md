@@ -1,9 +1,9 @@
 # Automations that run a command
 
 An automation can run a command instead of sending a prompt to an agent: any program or script, in any
-language, on a timer, from a webhook or by hand. Two `ot` commands work in every script: `ot step`
-saves what is finished, so a run that was cut off can go on, and `ot ask` waits for a person's answer.
-Plan `735b50a9` holds the decisions behind this.
+language, on a timer, from a webhook, on a new issue or pull request, or by hand. Two `ot` commands work
+in every script: `ot step` saves what is finished, so a run that was cut off can go on, and `ot ask`
+waits for a person's answer. Plan `735b50a9` holds the decisions behind this.
 
 ## A first example
 
@@ -60,14 +60,31 @@ deleted 7 days after the run was made, once the run has ended.
 
 | Field | Triggers | What it is |
 | --- | --- | --- |
-| `trigger` | all | `schedule` (the clock), `catchUp` (a missed fire, run late), `runNow` or `webhook` |
+| `trigger` | all | `schedule` (the clock), `catchUp` (a missed fire, run late), `runNow`, `webhook`, `issue` or `pullRequest` |
 | `automationId`, `automationName` | all | the automation, also as `scheduleId` and `scheduleName`, their older names |
 | `runId` | all | the run, also in `OT_COMMAND_RUN_ID` |
-| `dueAt` | all | when it was due, or when the delivery arrived: ISO 8601, UTC |
+| `dueAt` | all | when it was due, when the delivery arrived, or when the run was made for an item: ISO 8601, UTC |
 | `method` | `webhook` | the request's method; `null` for `ot automation fire` |
 | `headers` | `webhook` | the headers by lower-case name; credentials are blanked |
 | `body` | `webhook` | the body as text, exactly as it was sent |
 | `payload` | `webhook` | the body parsed; absent when it is not JSON |
+| `item` | `issue`, `pullRequest` | the issue or pull request, in the shape below; also on a `runNow` of such an automation |
+
+`item` has the same shape for every service. Its text is the original, never shortened or marked as a
+prompt's is; text the service does not give is empty.
+
+| `item` field | Items | What it is |
+| --- | --- | --- |
+| `key` | all | `42` on GitHub, GitLab, Azure DevOps and Forgejo, `ENG-42` on Linear and Jira |
+| `title` | all | the title |
+| `body` | all | the description, as written |
+| `url` | all | its page |
+| `author` | all | who opened it, by the name the service shows. On Azure DevOps, Linear and Jira anyone can take a name, so do not decide by it who may do what |
+| `labels` | all | the names of its labels, a list |
+| `tracker` | all | `github`, `gitlab`, `azureDevOps`, `forgejo`, `linear` or `jira` |
+| `branch` | pull requests | the branch it asks to merge |
+| `base` | pull requests | the branch it asks to merge into |
+| `fromFork` | pull requests | `true` when the branch is in another repository, `null` when the service does not say: treat that as a fork |
 
 A resumed run gets the same file. A run started over gets a copy with its own `runId`.
 
@@ -80,6 +97,86 @@ Automations. To try the automation without a sender, fire it yourself with a sam
 ```bash
 ot automation fire "Triage" --payload sample.json
 ```
+
+What is in `payload` is up to the sender. `on-webhook.py`, for a GitHub webhook that sends new issues, hands
+each to an agent ([Agents and threads](#agents-and-threads) explains the `ot thread` commands). For issues
+and pull requests the triggers below need no webhook.
+
+<!-- example: on-webhook.py -->
+```python
+#!/usr/bin/env python3
+import json
+import os
+import subprocess
+import sys
+
+
+def ot(*args):
+    done = subprocess.run(["ot", *args], stdout=subprocess.PIPE, text=True)
+    if done.returncode != 0:
+        print(done.stdout, flush=True)
+        sys.exit(done.returncode)
+    return done.stdout
+
+
+with open(os.environ["OT_EVENT_FILE"]) as file:
+    event = json.load(file)
+
+# A number cannot carry instructions to the agent, as the issue's title could.
+issue = int(event["payload"]["issue"]["number"])
+prompt = f"Read issue #{issue} of this repository and say in one paragraph what is wrong."
+
+started = ot("step", "start", "--", "ot", "thread", "start", "--json", prompt)
+thread = json.loads(started)
+waited = ot(
+    "thread", "wait", thread["chatId"], "--turn", thread["turnId"],
+    "--timeout", "1800", "--json",
+)
+reply = json.loads(waited)["reply"]
+print(reply, flush=True)
+with open(f"triage-{issue}.md", "w") as file:
+    file.write(reply + "\n")
+```
+
+### Issues and pull requests
+
+Two triggers start a run without a webhook: **When an issue is opened** (`issueOpened`, whose runs have the
+trigger `issue`) and **When a pull request is opened** (`pullRequestOpened`, `pullRequest`). Issues come from
+GitHub, GitLab, Azure DevOps, Forgejo, Linear and Jira, pull requests from GitHub, GitLab, Azure DevOps and
+Forgejo. An automation watches one repository, which is checked every minute, less often while checks fail.
+
+Only you can make or change such an automation, in the app on this computer. An agent can neither propose nor
+edit one, nor start one with Run now.
+
+- **What starts a run.** An open item by one of the authors you chose, yourself alone unless you add names or
+  pick anyone, with one of the labels if you named any. A label added later counts, and a draft pull request
+  counts once it is ready. Nothing opened before the automation was made, or while it was off, ever counts.
+- **Once per item.** An item starts one run ever, also when it is reopened or relabelled. A run that failed can
+  be resumed or started over.
+- **At most 20 runs an hour**, and 100 that wait. Further items wait their turn, oldest first. That is for
+  **When already running** set to queue, the default here, or to several at once: with skip, an item that comes
+  while a run is going is skipped for good.
+- **After sleep or a restart** the items opened meanwhile are picked up. Turning the automation off
+  drops the items that still wait.
+- **Run now** asks which item to use. That item still gets its own run.
+- **Check out the pull request** makes each run's new worktree start at the pull request's head commit, on a
+  branch of its own. A pull request from a fork, or one whose service does not say, is skipped unless **Also
+  from forks** is on, because the repository's worktree setup commands and your command would then run a
+  stranger's code.
+
+The title, the body, the labels and the branch names are written by whoever opened the item: read
+[Safety](#safety) before you use them. An automation with a prompt gets the same fields as `{{item.title}}`,
+`{{item.body}}` and so on, marked as outside text and shortened.
+
+Two gaps are known:
+
+- An automation does not start on what its own runs opened, as far as `otd` can tell: by the pull requests
+  linked to the run's threads, the branch of its worktrees, an issue an agent filed through OpenThrottle, or
+  the item's URL in what the run, a step or an agent printed. An item it opened in a way that leaves none of
+  these does start a run, and only the hourly limit then bounds a loop. So print the URL of whatever your
+  script opens.
+- An item that is opened and closed again between two checks never starts a run, nor does one that is closed
+  before its turn comes.
 
 ## `ot step`
 
@@ -128,16 +225,43 @@ output, and a question that is still open keeps its first deadline when the run 
 timed out stays timed out, so only Start over asks it again. The same name with other choices stops
 the run, as a changed step does.
 
+## `ot run subject` and `ot run tag`
+
+```bash
+ot run subject ENG-42                                  # an issue of the automation's repository
+ot run subject https://github.com/acme/app/pull/7      # an issue, a pull request or any page
+ot run subject --thread "$chat"
+ot run tag nightly flaky
+ot run tag flaky --remove
+```
+
+They say what the run is about and label it, so that you find it again. A run has one subject, and
+setting it replaces the one it had: an automation that an issue or a pull request starts begins with that
+item. It has at most 10 tags, the automation's fixed ones included, and one too many adds none. Both are
+kept when the run is resumed or started over.
+
+- The URL of an issue or pull request of a repository in OpenThrottle becomes that item, so its key and its
+  URL find the same runs. Any other http or https URL stays a URL.
+- An issue's key has to be read from its tracker, so it fails when the tracker cannot be reached. Its URL
+  does not: the subject then has no title.
+- They fail with exit code 1, in an agent's shell too. Outside a run they do nothing and exit 0.
+
+The other `ot run` commands are about plan runs, not automations.
+
+`ot automation runs --subject ENG-42 --tag nightly` lists the runs of every automation about that issue
+with that tag. Name an automation to see only its own.
+
 ## Agents and threads
 
 A script starts an agent with `ot thread start` and waits for it with `ot thread wait`. `triage.py`, for
-a webhook that sends new issues:
+an automation that new issues start:
 
 <!-- example: triage.py -->
 ```python
 #!/usr/bin/env python3
 import json
 import os
+import re
 import subprocess
 import sys
 
@@ -151,11 +275,13 @@ def ot(*args):
 
 
 with open(os.environ["OT_EVENT_FILE"]) as file:
-    event = json.load(file)
+    item = json.load(file)["item"]
 
-# A number cannot carry instructions to the agent, as the issue's title could.
-issue = int(event["payload"]["issue"]["number"])
-prompt = f"Read issue #{issue} of this repository and say in one paragraph what is wrong."
+# 42 or ENG-42. A key cannot carry instructions to the agent, as the issue's title could.
+key = item["key"]
+if not re.fullmatch(r"([A-Za-z][A-Za-z0-9_]*-)?[0-9]+", key):
+    sys.exit(f"not an issue's key: {key!r}")
+prompt = f"Read issue {key} of this repository and say in one paragraph what is wrong."
 
 started = ot("step", "start", "--", "ot", "thread", "start", "--json", prompt)
 thread = json.loads(started)
@@ -165,9 +291,12 @@ waited = ot(
 )
 reply = json.loads(waited)["reply"]
 print(reply, flush=True)
-with open(f"triage-{issue}.md", "w") as file:
+with open(f"triage-{key}.md", "w") as file:
     file.write(reply + "\n")
+ot("run", "tag", "triaged")
 ```
+
+The run is about the issue from its start, so `ot automation runs --subject 42 --tag triaged` finds it.
 
 Starting is a step, so a resumed run waits for the thread it already has instead of starting a second
 one. Waiting is not: it is safe to do again.
@@ -205,7 +334,7 @@ mark the run as interrupted (the default), or resume it, at most 3 times. Nothin
 
 `ot automation list`, `run`, `runs`, `show`, `log -f`, `cancel`, `resume`, `start-over`, `questions` and
 `answer` manage automations and runs. Outside a run `ot step` just runs its command and saves nothing, and
-`ot ask` asks in the terminal, so you can try a script by hand first. `OT_EVENT_FILE` is not set then:
+`ot ask` asks in the terminal, and `ot run subject` and `ot run tag` do nothing, so you can try a script by hand first. `OT_EVENT_FILE` is not set then:
 point it at a sample file.
 
 ## Safety
@@ -217,10 +346,16 @@ point it at a sample file.
   quote it, and check that it looks as you expect. A value that starts with `-` can also be read as an
   option.
 - **Event text in a prompt can instruct the agent.** Pass a number or an id where you can, and leave the
-  agents Supervised.
-- **Approval covers the command line, not the script.** An agent can propose a command automation, never a
-  webhook one, and it does nothing until you approve it. Changing the command, the trigger or the folder
-  asks again. Editing a script the command calls does not.
+  agents Supervised. Nothing marks or shortens the text in the event file for you, as is done for an
+  automation's own prompt.
+- **An issue or pull request can be a stranger's.** With **Anyone** as the author, whoever can open one starts
+  your command. To decide case by case, pick Anyone and a label that only you and people you trust can add:
+  without Anyone, your label on a stranger's item starts nothing. With **Also from forks** the folder itself
+  holds their code, and building, testing or installing there runs it.
+- **Approval covers the command line, not the script.** An agent can propose a command automation on a
+  clock, never one that a webhook, an issue or a pull request starts, and it does nothing until you approve
+  it. Changing the command, the trigger or the folder asks again. Editing a script the command calls does
+  not.
 - **Output is stored unencrypted**, readable only by your user account: the log, each step's output and
   the event file. Do not print secrets. Logs, steps and questions are deleted 30 days after the run
   ended.

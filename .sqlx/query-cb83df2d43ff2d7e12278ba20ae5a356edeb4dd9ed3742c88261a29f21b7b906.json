@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO automation_items\n                         (automation_id, kind, item_key, opened_at, first_seen_at, state)\n                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)\n                     ON CONFLICT (automation_id, kind, item_key) DO UPDATE SET state = 'waiting'\n                     WHERE state = 'unmatched' AND excluded.state = 'waiting'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 6
+    },
+    "nullable": []
+  },
+  "hash": "cb83df2d43ff2d7e12278ba20ae5a356edeb4dd9ed3742c88261a29f21b7b906"
+}

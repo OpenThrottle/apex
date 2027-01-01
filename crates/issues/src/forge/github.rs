@@ -17,8 +17,9 @@ use tokio_util::sync::CancellationToken;
 
 use super::cli::{Call, issue_number, parse_json, run, run_to_exit};
 use crate::{
-    BoxFuture, IssueError, IssueTracker, all_capabilities, checked_assignees, checked_comment_edit,
-    checked_issue_update, checked_labels, checked_new_issue, comment_body,
+    BoxFuture, ChangedIssues, IssueError, IssueTracker, all_capabilities, checked_assignees,
+    checked_comment_edit, checked_issue_update, checked_labels, checked_new_issue, comment_body,
+    rfc3339,
 };
 
 /// The host `gh` talks to when `GH_HOST` is not set.
@@ -27,7 +28,8 @@ const DEFAULT_HOST: &str = "github.com";
 /// The fields a listing and a summary are read from. `labels` carries each label's colour and
 /// description, and `stateReason` says why a closed issue was closed (`gh` 2.40 or newer; the
 /// code was checked against 2.102).
-const SUMMARY_FIELDS: &str = "number,title,state,stateReason,assignees,labels,url,updatedAt";
+const SUMMARY_FIELDS: &str =
+    "number,title,state,stateReason,assignees,labels,url,updatedAt,createdAt,author";
 
 /// The most pages one paged GraphQL read follows, so a misbehaving host cannot loop forever.
 const MAX_PAGES: usize = 100;
@@ -72,7 +74,7 @@ const ISSUE_QUERY: &str = concat!(
     "issue(number: $number) { ",
     "number title state stateReason url updatedAt createdAt body ",
     "viewerCanUpdate viewerCanDelete viewerCanLabel viewerCanAssign isPinned ",
-    "author { login } ",
+    "author { __typename login } ",
     "issueType { id name description color } ",
     "milestone { number title description dueOn } ",
     "parent { number title url } ",
@@ -99,6 +101,20 @@ const TIMELINE_QUERY: &str = concat!(
     ") { ",
     timeline_nodes!(),
     " pageInfo { hasNextPage endCursor } } } } }"
+);
+
+/// A page of the open issues changed since `$since`, oldest opened first, so a page already read does
+/// not move. `repository.issues` never holds a pull request, unlike a search or the REST listing.
+const CHANGED_QUERY: &str = concat!(
+    "query($owner: String!, $name: String!, $since: DateTime!, $after: String) { ",
+    "repository(owner: $owner, name: $name) { hasIssuesEnabled ",
+    "issues(first: 100, after: $after, states: [OPEN], filterBy: {since: $since}, ",
+    "orderBy: {field: CREATED_AT, direction: ASC}) { ",
+    "nodes { number title state stateReason url updatedAt createdAt ",
+    "author { __typename login } ",
+    "labels(first: 100) { nodes { name color description } } ",
+    "assignees(first: 100) { nodes { login name avatarUrl } } } ",
+    "pageInfo { hasNextPage endCursor } } } }"
 );
 
 /// The signed-in account, for counting the issues assigned to it.
@@ -518,6 +534,49 @@ impl GhTracker {
             }
         }
         Ok(issues)
+    }
+
+    async fn do_changed_since(
+        &self,
+        since: i64,
+        cancel: &CancellationToken,
+    ) -> Result<ChangedIssues, IssueError> {
+        let since = rfc3339(since)?;
+        let mut issues: Vec<IssueSummary> = Vec::new();
+        let mut after: Option<String> = None;
+        loop {
+            let out = self
+                .graphql_with(
+                    CHANGED_QUERY,
+                    None,
+                    after.as_deref(),
+                    &[("since", &since)],
+                    cancel,
+                )
+                .await?;
+            let repository = parse_repository(&out)?
+                .ok_or_else(|| IssueError::Failed("gh did not return the repository".to_owned()))?;
+            if repository.has_issues_enabled == Some(false) {
+                return Err(self.issues_disabled());
+            }
+            let page = repository
+                .issues
+                .ok_or_else(|| IssueError::Failed("gh did not return the issues".to_owned()))?;
+            issues.extend(
+                page.nodes
+                    .into_iter()
+                    .flatten()
+                    .map(|mut issue| issue.take_summary()),
+            );
+            let next = next_cursor(page.page_info);
+            if next.is_none() {
+                return Ok(ChangedIssues::new(issues));
+            }
+            if next == after {
+                return Err(IssueError::Failed("gh sent the same page twice".to_owned()));
+            }
+            after = next;
+        }
     }
 
     /// The tabs' exact counts: the signed-in login first, then one counts query.
@@ -1226,6 +1285,21 @@ impl IssueTracker for GhTracker {
         Box::pin(self.do_list(filter, cancel))
     }
 
+    fn changed_since<'a>(
+        &'a self,
+        since: i64,
+        cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<ChangedIssues, IssueError>> {
+        Box::pin(self.do_changed_since(since, cancel))
+    }
+
+    fn signed_in_user<'a>(
+        &'a self,
+        cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<IssueUser, IssueError>> {
+        Box::pin(async move { self.viewer_login(cancel).await.map(IssueUser::named) })
+    }
+
     fn get<'a>(
         &'a self,
         key: &'a str,
@@ -1446,7 +1520,8 @@ fn list_query(filter: &IssueFilter, assignee: Option<&str>, want: usize) -> Stri
          repository(owner: $owner, name: $name) {{ hasIssuesEnabled \
          issues(first: {want}, after: $after, {states}{labels}{by_assignee}\
          orderBy: {{field: {field}, direction: DESC}}) {{ \
-         nodes {{ number title state stateReason url updatedAt \
+         nodes {{ number title state stateReason url updatedAt createdAt \
+         author {{ __typename login }} \
          labels(first: 100) {{ nodes {{ name color description }} }} \
          assignees(first: 100) {{ nodes {{ login name avatarUrl }} }} }} \
          pageInfo {{ hasNextPage endCursor }} }} }} }}"
@@ -1624,11 +1699,27 @@ fn number_from_url(out: &str) -> Option<u64> {
 
 #[derive(Deserialize)]
 struct Login {
+    /// What an author is (`User`, `Bot`, …), where the query asks.
+    #[serde(rename = "__typename", default)]
+    kind: Option<String>,
     #[serde(default)]
     login: Option<String>,
     /// Only `gh issue list` and `view` assignees carry it.
     #[serde(default)]
     name: Option<String>,
+}
+
+impl Login {
+    /// An issue's author. An app is `app/<name>`, as `gh` prints it and as pull requests list it, so
+    /// it is never taken for a person of that name.
+    fn into_author(self) -> Option<IssueUser> {
+        let bot = self.kind.as_deref() == Some("Bot");
+        let login = non_blank(self.login)?;
+        Some(IssueUser {
+            name: non_blank(self.name),
+            ..IssueUser::named(if bot { format!("app/{login}") } else { login })
+        })
+    }
 }
 
 #[derive(Deserialize)]
@@ -1663,6 +1754,10 @@ struct RawSummary {
     url: Option<String>,
     #[serde(rename = "updatedAt", default)]
     updated_at: Option<String>,
+    #[serde(rename = "createdAt", default)]
+    created_at: Option<String>,
+    #[serde(default)]
+    author: Option<Login>,
 }
 
 impl RawSummary {
@@ -1696,6 +1791,8 @@ impl RawSummary {
                 .collect(),
             url: self.url.unwrap_or_default(),
             updated_at: self.updated_at,
+            created_at: self.created_at,
+            opened_by: self.author.and_then(Login::into_author),
             priority: None,
             project: None,
             cycle: None,
@@ -2135,6 +2232,8 @@ impl GqlIssue {
             labels: None,
             url: self.url.take(),
             updated_at: self.updated_at.take(),
+            created_at: self.created_at.take(),
+            author: self.author.take(),
         }
         .into_summary();
         IssueSummary {
@@ -2180,12 +2279,12 @@ impl GqlIssue {
         let can_pin = viewer_permission.is_some_and(|permission| {
             permission.eq_ignore_ascii_case("MAINTAIN") || permission.eq_ignore_ascii_case("ADMIN")
         });
+        let author = self.author.as_ref().and_then(|author| author.login.clone());
         let summary = self.take_summary();
         // Oldest first: the opening, then the events GitHub lists in order.
-        let author = self.author.and_then(|author| author.login);
         let mut activity = vec![IssueActivity {
             actor: author.clone(),
-            at: self.created_at.clone(),
+            at: summary.created_at.clone(),
             change: IssueChange::Opened,
         }];
         activity.extend(
@@ -2196,7 +2295,6 @@ impl GqlIssue {
         Issue {
             body: self.body.unwrap_or_default(),
             author,
-            created_at: self.created_at,
             linked_pull_requests: self
                 .closed_by_pull_requests_references
                 .unwrap_or_default()
@@ -2661,7 +2759,10 @@ mod tests {
 
         assert_eq!(issue.summary.state, IssueState::open());
         assert_eq!(issue.summary.title, "Crash on launch");
-        assert_eq!(issue.created_at.as_deref(), Some("2026-01-01T00:00:00Z"));
+        assert_eq!(
+            issue.summary.created_at.as_deref(),
+            Some("2026-01-01T00:00:00Z")
+        );
         assert!(issue.pinned);
         assert_eq!(
             issue.summary.labels,
@@ -3963,5 +4064,94 @@ mod tests {
         assert_eq!(split_comment_id("IC_one"), (None, "IC_one"));
         let (add, remove) = diff(&strings(&["Bug", "ui"]), &strings(&["bug", "docs"]));
         assert_eq!((add, remove), (strings(&["docs"]), strings(&["ui"])));
+    }
+
+    /// A page of [`CHANGED_QUERY`], as `gh api graphql` answers it.
+    fn changed_page(numbers: std::ops::RangeInclusive<u64>, next: Option<&str>) -> String {
+        let nodes: Vec<Value> = numbers
+            .map(|number| {
+                json!({
+                    "number": number, "title": "Crash", "state": "OPEN", "stateReason": null,
+                    "url": format!("https://github.com/o/r/issues/{number}"),
+                    "updatedAt": "2026-02-01T00:00:00Z",
+                    "createdAt": format!("2026-01-01T{:02}:{:02}:00Z", number / 60, number % 60),
+                    "author": { "__typename": "User", "login": "alice" },
+                    "labels": { "nodes": [{ "name": "bug", "color": "d73a4a", "description": "" }] },
+                    "assignees": { "nodes": [] }
+                })
+            })
+            .collect();
+        json!({ "data": { "repository": { "hasIssuesEnabled": true, "issues": {
+            "nodes": nodes,
+            "pageInfo": { "hasNextPage": next.is_some(), "endCursor": next }
+        } } } })
+        .to_string()
+    }
+
+    #[tokio::test]
+    async fn every_page_of_changed_issues_is_read_and_no_pull_request() -> TestResult {
+        let bin = Bin::new()?;
+        let program = stub_graphql(
+            &bin,
+            &changed_page(1..=100, Some("C1")),
+            &[("C1", &changed_page(101..=150, None))],
+        )?;
+        let gh = tracker(&bin, program).with_repo("o/r");
+        let changed = gh
+            .changed_since(1_767_225_600_999, &CancellationToken::new())
+            .await?;
+        assert!(changed.sees_label_changes);
+        let keys: Vec<String> = changed.issues.iter().map(|i| i.key.clone()).collect();
+        let want: Vec<String> = (1..=150).map(|n| n.to_string()).collect();
+        assert_eq!(keys, want);
+        let first = &changed.issues[0];
+        assert_eq!(first.opened_by, Some(IssueUser::named("alice")));
+        assert_eq!(first.created_at.as_deref(), Some("2026-01-01T00:01:00Z"));
+        assert_eq!(first.labels[0].name, "bug");
+        let calls = bin.calls("gh");
+        assert_eq!(calls.len(), 2);
+        assert!(variables(&calls[0]).contains(&"-f since=2026-01-01T00:00:00Z".to_owned()));
+        // `repository.issues` holds issues only; a search or `pullRequests` would not.
+        let query = &calls[0][3];
+        assert!(query.contains(" issues(first: 100, after: $after, states: [OPEN]"));
+        assert!(!query.contains("search(") && !query.contains("pullRequests"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn the_signed_in_account_reads_as_an_author_does() -> TestResult {
+        let bin = Bin::new()?;
+        let gh = tracker(&bin, stub_graphql(&bin, VIEWER, &[])?).with_repo("o/r");
+        let me = gh.signed_in_user(&CancellationToken::new()).await?;
+        let author = |kind: &str, login: &str| -> Result<Option<IssueUser>, serde_json::Error> {
+            let login: Login =
+                serde_json::from_value(json!({ "__typename": kind, "login": login }))?;
+            Ok(login.into_author())
+        };
+        assert_eq!(author("User", "octocat")?, Some(me.clone()));
+        // An app of the same name is somebody else.
+        let app = author("Bot", "octocat")?.ok_or("an app is an author")?;
+        assert_eq!(app.login, "app/octocat");
+        assert_ne!(app.id, me.id);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn changed_issues_fail_when_issues_are_off_or_a_page_repeats() -> TestResult {
+        let off = r#"{"data":{"repository":{"hasIssuesEnabled":false,"issues":{"nodes":[]}}}}"#;
+        let again = changed_page(1..=1, Some("C1"));
+        for (answer, why) in [
+            (off, "disabled issues"),
+            (again.as_str(), "same page twice"),
+        ] {
+            let bin = Bin::new()?;
+            let gh = tracker(&bin, stub_graphql(&bin, answer, &[])?).with_repo("o/r");
+            let err = gh.changed_since(0, &CancellationToken::new()).await;
+            assert!(
+                matches!(&err, Err(err) if err.to_string().contains(why)),
+                "{err:?}"
+            );
+        }
+        Ok(())
     }
 }

@@ -1,0 +1,69 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT watch_checked_at, watch_succeeded_at, watch_error, watch_failing_since,\n                      (SELECT COUNT(*) FROM automation_items i\n                       WHERE i.automation_id = automations.id AND i.state = 'waiting')\n                          AS \"waiting!: i64\"\n               FROM automations WHERE id = ?1",
+  "describe": {
+    "columns": [
+      {
+        "name": "watch_checked_at",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "automations",
+            "name": "watch_checked_at"
+          }
+        }
+      },
+      {
+        "name": "watch_succeeded_at",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "automations",
+            "name": "watch_succeeded_at"
+          }
+        }
+      },
+      {
+        "name": "watch_error",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "automations",
+            "name": "watch_error"
+          }
+        }
+      },
+      {
+        "name": "watch_failing_since",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "automations",
+            "name": "watch_failing_since"
+          }
+        }
+      },
+      {
+        "name": "waiting!: i64",
+        "ordinal": 4,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      true,
+      true,
+      true,
+      true,
+      false
+    ]
+  },
+  "hash": "0613ecb8eff90cfd1de8b84091340f357cef91aab0986a51d32b7a754df8b498"
+}

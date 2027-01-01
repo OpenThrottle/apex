@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO automation_run_tags (run_id, tag)\n                 SELECT ?1, tag FROM automation_run_tags WHERE run_id = ?2 ORDER BY rowid",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "bed626975d63aa64ef6b22b87f25bf503ee13425d4bcc4c6d7da12d3f6ed5600"
+}

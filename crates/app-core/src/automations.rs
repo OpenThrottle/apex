@@ -17,6 +17,8 @@ use ot_client::domain::{
 use ot_client::{AutomationListChanged, AutomationListItem};
 
 use crate::app::Intent;
+use crate::automation_item_picker::AutomationItemPickerView;
+use crate::automation_runs::{AutomationRunLinkView, AutomationRunsFilter};
 use crate::client::ClientFailure;
 use crate::common::{Clock, OFFLINE_REASON, Tone};
 use crate::effect::Effect;
@@ -51,7 +53,7 @@ pub(crate) struct AutomationSetup {
 pub const RESUBSCRIBE_DELAY: Duration = Duration::from_secs(1);
 
 /// One write to an automation, from the list's toggle or the detail's buttons.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AutomationWrite {
     SetEnabled(bool),
     /// Accept an automation an agent made: it is enabled and starts firing.
@@ -59,8 +61,10 @@ pub enum AutomationWrite {
     /// A copy, created disabled.
     Duplicate,
     Delete,
-    /// Fire it now (trigger `runNow`).
-    RunNow,
+    /// Fire it now (trigger `runNow`), on `item` when issues or pull requests start it.
+    RunNow {
+        item: Option<String>,
+    },
 }
 
 /// What a write answered with.
@@ -176,6 +180,8 @@ pub struct AutomationRowView {
     pub meta_label: String,
     pub repository_label: String,
     pub agent_label: String,
+    /// Under the name: its check for new issues or pull requests fails, since when and why.
+    pub check_note: Option<AutomationNoteView>,
     /// "Failed 2 h ago: exit code 2", "2 tool calls blocked 1 d ago", "Never run".
     pub last_run_note: AutomationNoteView,
     /// Always [`HISTORY_CELLS`] cells, oldest first; cells with no run pad the left.
@@ -218,6 +224,10 @@ pub struct AutomationsView {
     pub can_clear_filters: bool,
     /// The question a row's Delete asks, while it is open.
     pub delete_confirm: Option<AutomationDeleteConfirmView>,
+    /// Run now of an automation that issues or pull requests start: pick which.
+    pub item_picker: Option<AutomationItemPickerView>,
+    /// "Runs": the runs of every automation (`Intent::OpenAutomationRuns`).
+    pub runs_link: AutomationRunLinkView,
     /// The key strip at the left of the footer.
     pub key_hints: Vec<ProjectKeyHintView>,
     /// The footer's right side: "Runs happen on this Mac. It wakes for the next one in 3 h."
@@ -450,6 +460,11 @@ impl AutomationsScreen {
     /// The list has arrived, so an automation it does not hold is gone.
     pub(crate) const fn is_loaded(&self) -> bool {
         self.loaded
+    }
+
+    /// Start a run of `id` on `item`, which its picker chose.
+    pub(crate) fn run_on(&mut self, id: AutomationId, item: String) -> Vec<Effect> {
+        self.write(id, AutomationWrite::RunNow { item: Some(item) })
     }
 
     /// The questions whose answers are on their way, by run and name.
@@ -710,7 +725,7 @@ impl AutomationsScreen {
                             enabled,
                         }),
                     ),
-                    AutomationWrite::RunNow => (
+                    AutomationWrite::RunNow { .. } => (
                         "Could not start the run",
                         Some(send(AutomationsInput::RunNow { automation_id: id })),
                     ),
@@ -743,7 +758,7 @@ impl AutomationsScreen {
         {
             return Vec::new();
         }
-        self.writing.insert(automation_id, write);
+        self.writing.insert(automation_id, write.clone());
         vec![Effect::WriteAutomation {
             automation_id,
             write,
@@ -767,7 +782,7 @@ impl AutomationsScreen {
                 {
                     return Vec::new();
                 }
-                self.write(id, AutomationWrite::RunNow)
+                self.write(id, AutomationWrite::RunNow { item: None })
             }
             AutomationsInput::Duplicate { automation_id } => parse(&automation_id)
                 .map_or_else(Vec::new, |id| self.write(id, AutomationWrite::Duplicate)),
@@ -856,6 +871,13 @@ impl AutomationsScreen {
             sort: self.list.sort,
             can_clear_filters: self.list.filtered(),
             delete_confirm,
+            item_picker: None,
+            runs_link: AutomationRunLinkView {
+                label: "Runs".to_owned(),
+                intent: Intent::OpenAutomationRuns {
+                    filter: AutomationRunsFilter::default(),
+                },
+            },
             key_hints: list::key_hints(),
             footer_note: list::footer_note(cx.wake, now),
             footer_link: list::footer_link(),
@@ -879,7 +901,7 @@ pub(crate) const APPROVE_FIRST: &str = "Approve it first: an agent made this aut
 /// What an enabled webhook automation says in place of a next run: it has no clock.
 pub(crate) const WAITING_FOR_WEBHOOK: &str = "Waiting for a webhook";
 
-/// "Next run in 3 h", "Disabled", "No more runs", "Waiting for a webhook".
+/// "Next run in 3 h", "Disabled", "No more runs", "Waiting for a webhook", "When an issue is opened".
 pub(crate) fn next_run_label(
     spec: &AutomationSpec,
     enabled: bool,
@@ -889,8 +911,19 @@ pub(crate) fn next_run_label(
     match (enabled, next_fire_ms) {
         (false, _) => "Disabled".to_owned(),
         (true, None) if *spec == AutomationSpec::Webhook => WAITING_FOR_WEBHOOK.to_owned(),
+        (true, None) if spec.watches_items() => ot_client::domain::describe(spec),
         (true, Some(at)) => format!("Next run {}", relative_time(now, at)),
         (true, None) => "No more runs".to_owned(),
+    }
+}
+
+/// "When an issue is opened in apex", or any other timing as it is.
+pub(crate) fn timing_in(spec: &AutomationSpec, repository: &str) -> String {
+    let timing = ot_client::domain::describe(spec);
+    if spec.watches_items() {
+        format!("{timing} in {repository}")
+    } else {
+        timing
     }
 }
 
@@ -1014,6 +1047,8 @@ pub(crate) const fn trigger_label(trigger: AutomationRunTrigger) -> &'static str
         AutomationRunTrigger::RunNow => "Run now",
         AutomationRunTrigger::Resume => "Resumed after usage limit",
         AutomationRunTrigger::Webhook => "Webhook",
+        AutomationRunTrigger::Issue => "Issue opened",
+        AutomationRunTrigger::PullRequest => "Pull request opened",
     }
 }
 
@@ -1085,6 +1120,7 @@ pub(crate) mod tests {
             allowed_commands: Vec::new(),
             keep_worktrees: 5,
             keep_days: None,
+            tags: Vec::new(),
         }
     }
 
@@ -1118,6 +1154,7 @@ pub(crate) mod tests {
             recent_runs: Vec::new(),
             overtaken_runs: Vec::new(),
             questions: Vec::new(),
+            watch: None,
         }
     }
 
@@ -1150,6 +1187,8 @@ pub(crate) mod tests {
             quiet: false,
             queued_reason: None,
             command: None,
+            subject: None,
+            tags: Vec::new(),
         }
     }
 
@@ -2569,7 +2608,7 @@ pub(crate) mod tests {
             send(&mut screen, run_now.clone()),
             [Effect::WriteAutomation {
                 automation_id: id,
-                write: AutomationWrite::RunNow
+                write: AutomationWrite::RunNow { item: None }
             }]
         );
         assert_eq!(

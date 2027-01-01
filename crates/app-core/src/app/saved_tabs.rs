@@ -81,6 +81,9 @@ fn save_route(route: &Route) -> Option<SavedRoute> {
             automation_id: automation_id.to_string(),
             run_id: run_id.to_string(),
         },
+        Route::AutomationRuns(filter) => SavedRoute::AutomationRuns {
+            filter: filter.clone(),
+        },
         Route::Browser(id) => SavedRoute::Browser {
             page_id: id.to_string(),
         },
@@ -155,6 +158,7 @@ fn load_route(saved: &SavedRoute) -> Option<Route> {
             automation_id: parse(automation_id)?,
             run_id: parse(run_id)?,
         },
+        SavedRoute::AutomationRuns { filter } => Route::AutomationRuns(filter.clone()),
         SavedRoute::Browser { page_id } => Route::Browser(parse(page_id)?),
     })
 }

@@ -4,6 +4,7 @@
   "title": "fix: point handoff at get_chat only with chats toolset",
   "state": "OPEN",
   "isDraft": true,
+  "isCrossRepository": false,
   "labels": [{"name": "bug"}, {"name": "ui"}],
   "baseRefName": "main",
   "headRefName": "ot/handoff-followups",

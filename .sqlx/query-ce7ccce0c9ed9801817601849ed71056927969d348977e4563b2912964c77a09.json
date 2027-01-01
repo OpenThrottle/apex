@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT e.payload AS \"payload!\"\n               FROM chat_turns t JOIN chat_events e ON e.chat_id = t.chat_id AND e.turn_id = t.id\n               WHERE t.chat_id IN (SELECT value FROM json_each(?1))\n                 AND (?2 >= t.started_at OR ?3 > t.started_at)\n                 AND (t.finished_at IS NULL OR t.finished_at >= ?4)\n                 AND e.kind IN ('text', 'toolResult') AND instr(e.payload, ?5) > 0",
+  "describe": {
+    "columns": [
+      {
+        "name": "payload!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chat_events",
+            "name": "payload"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "ce7ccce0c9ed9801817601849ed71056927969d348977e4563b2912964c77a09"
+}

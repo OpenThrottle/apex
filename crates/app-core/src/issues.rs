@@ -675,6 +675,8 @@ pub struct IssueCommentView {
 /// The open issue.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct IssueDetailView {
+    /// The automation runs about it, newest first; `None` when there is none.
+    pub automation_runs: Option<crate::automation_runs::AutomationRunsAboutView>,
     pub key: String,
     pub display_key: String,
     pub title: String,
@@ -3137,6 +3139,7 @@ impl IssuesScreen {
             by => format!(" \u{b7} by {}", by.label().to_lowercase()),
         };
         IssueDetailView {
+            automation_runs: None,
             rail_title: format!("{} issues", self.tab().label()),
             rail_note: format!("{}{list_note}", self.listing_keys().len()),
             rail: self.rail(detail),
@@ -3188,7 +3191,7 @@ impl IssuesScreen {
             ),
             byline: detail.issue.as_ref().and_then(|i| {
                 let author = i.author.as_deref()?;
-                Some(match self.ago(i.created_at.as_deref()) {
+                Some(match self.ago(i.summary.created_at.as_deref()) {
                     Some(ago) => format!("Opened by {author} {ago}"),
                     None => format!("Opened by {author}"),
                 })

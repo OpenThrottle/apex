@@ -7,12 +7,13 @@
 
 use ot_api::domain::{
     ApprovalState, Automation, AutomationAction, AutomationCreatedVia, AutomationDraft,
-    AutomationId, AutomationSpec, ChatAccess, ChatId, NewAutomation, Overlap, UnixMillis,
-    Workspace,
+    AutomationId, AutomationRunTrigger, AutomationSpec, ChatAccess, ChatId, NewAutomation, Overlap,
+    UnixMillis, Workspace,
 };
 use ot_automation::{AutomationError, next_fire, validate, validate_draft};
 use sqlx::SqliteConnection;
 
+use crate::automation_items::follow_watch_in;
 use crate::automation_queue::cancel_waiting_in;
 use crate::error::AutomationGuard;
 use crate::events::record_change;
@@ -50,6 +51,7 @@ struct AutomationRow {
     allowed_commands: String,
     keep_worktrees: i64,
     keep_days: Option<i64>,
+    tags: String,
     enabled: bool,
     next_fire_at: Option<i64>,
     last_fired_at: Option<i64>,
@@ -165,6 +167,7 @@ impl TryFrom<AutomationRow> for Automation {
                     .map(u32::try_from)
                     .transpose()
                     .map_err(StoreError::corrupt)?,
+                tags: serde_json::from_str(&row.tags).map_err(StoreError::corrupt)?,
             },
             chat_id: row
                 .chat_id
@@ -206,7 +209,8 @@ async fn automations_in(
                   timeout_minutes AS "timeout_minutes!",
                   notify_on_success AS "notify_on_success!: bool",
                   allowed_commands AS "allowed_commands!",
-                  keep_worktrees AS "keep_worktrees!", keep_days, enabled AS "enabled!: bool",
+                  keep_worktrees AS "keep_worktrees!", keep_days, tags AS "tags!",
+                  enabled AS "enabled!: bool",
                   next_fire_at, last_fired_at, imported_cron, deleted_at,
                   created_via AS "created_via!", approval_state AS "approval_state!",
                   created_at AS "created_at!", updated_at AS "updated_at!"
@@ -346,15 +350,17 @@ pub(crate) fn check_agent_owned(automation: &Automation) -> Result<(), StoreErro
     }
 }
 
-/// Webhook triggers are the user's to make: an agent could otherwise point an outside sender at
-/// its own prompt (plan 01a2a1b8, threat model).
+/// A trigger from outside this computer is the user's to make: an agent could otherwise point an
+/// outside sender at its own prompt (plan 01a2a1b8, threat model; A11 of plan a499dbeb).
 fn check_agent_spec(spec: &AutomationSpec) -> Result<(), StoreError> {
-    if *spec == AutomationSpec::Webhook {
-        return Err(StoreError::Invalid(
-            "an agent may not create, change or delete a webhook automation".to_owned(),
-        ));
-    }
-    Ok(())
+    let what = match spec.outside_trigger() {
+        None => return Ok(()),
+        Some(AutomationRunTrigger::Webhook) => "a webhook automation",
+        Some(_) => "an automation that new issues or pull requests start",
+    };
+    Err(StoreError::Invalid(format!(
+        "an agent may not create, change or delete {what}"
+    )))
 }
 
 fn spec_json(spec: &AutomationSpec) -> Result<String, StoreError> {
@@ -456,6 +462,7 @@ impl Store {
         let spec = spec_json(&draft.spec)?;
         let allowed_commands =
             serde_json::to_string(&draft.allowed_commands).map_err(StoreError::corrupt)?;
+        let tags = serde_json::to_string(&draft.tags).map_err(StoreError::corrupt)?;
         let (next, now_millis) = (next.map(|at| at.0), now.0);
         let mut tx = self.begin().await?;
         if let Some(key) = &key {
@@ -494,10 +501,10 @@ impl Store {
                                     keep_worktrees, keep_days, additional_repositories,
                                     when_busy, compact_between_runs, created_at, updated_at,
                                     action, command, overlap, overlap_limit, if_interrupted,
-                                    agent_access)
+                                    agent_access, tags)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
                      ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?15, ?15,
-                     ?31, ?32, ?33, ?34, ?35, ?36)",
+                     ?31, ?32, ?33, ?34, ?35, ?36, ?37)",
             id,
             draft.name,
             draft.prompt,
@@ -534,9 +541,11 @@ impl Store {
             overlap_limit,
             if_interrupted,
             agent_access,
+            tags,
         )
         .execute(&mut *tx)
         .await?;
+        follow_watch_in(&mut tx, None, &id, now).await?;
         let automation = live_automation_in(&mut tx, &id).await?;
         let change = record_change(&mut tx, Change::AutomationChanged(automation.id), now).await?;
         tx.commit().await?;
@@ -597,13 +606,14 @@ impl Store {
         let spec = spec_json(&draft.spec)?;
         let allowed_commands =
             serde_json::to_string(&draft.allowed_commands).map_err(StoreError::corrupt)?;
+        let tags = serde_json::to_string(&draft.tags).map_err(StoreError::corrupt)?;
         let now_millis = now.0;
         let mut tx = self.begin().await?;
         let current = live_automation_in(&mut tx, &id).await?;
         let agent = writer == Writer::Agent;
         if agent {
             check_agent_owned(&current)?;
-            // The user may have made it a webhook's since.
+            // The user may have given it a trigger from outside since.
             check_agent_spec(&current.draft.spec)?;
         }
         check_workspace_in(&mut tx, &draft.workspace).await?;
@@ -631,7 +641,7 @@ impl Store {
                  allowed_commands = ?22, keep_worktrees = ?23, keep_days = ?24,
                  additional_repositories = ?25, when_busy = ?26, compact_between_runs = ?27,
                  action = ?28, command = ?29, overlap = ?30, overlap_limit = ?31,
-                 if_interrupted = ?32, agent_access = ?33
+                 if_interrupted = ?32, agent_access = ?33, tags = ?34
              WHERE id = ?1",
             id,
             draft.name,
@@ -666,9 +676,11 @@ impl Store {
             overlap_limit,
             if_interrupted,
             agent_access,
+            tags,
         )
         .execute(&mut *tx)
         .await?;
+        follow_watch_in(&mut tx, Some(&current), &id, now).await?;
         let cancelled = if agent || again {
             cancel_waiting_in(
                 &mut tx,
@@ -772,6 +784,7 @@ impl Store {
         )
         .execute(&mut *tx)
         .await?;
+        follow_watch_in(&mut tx, Some(&current), &id, now).await?;
         let cancelled = if !enabled {
             cancel_waiting_in(&mut tx, &id, "the automation was turned off", now).await?
         } else {
@@ -804,13 +817,14 @@ impl Store {
                                     imported_cron, notify_on_success, allowed_commands,
                                     keep_worktrees, keep_days, additional_repositories,
                                     when_busy, compact_between_runs, action, command, overlap,
-                                    overlap_limit, if_interrupted, agent_access, created_at,
-                                    updated_at)
+                                    overlap_limit, if_interrupted, agent_access, tags,
+                                    created_at, updated_at)
              SELECT ?2, name || ' (copy)', prompt, driver, model, effort, access, destination,
                     repository_id, checkout_id, new_worktree, base_branch, spec, timezone, ?3,
                     misfire, timeout_minutes, 0, imported_cron, notify_on_success, allowed_commands,
                     keep_worktrees, keep_days, additional_repositories, when_busy, compact_between_runs,
-                    action, command, overlap, overlap_limit, if_interrupted, agent_access, ?3, ?3
+                    action, command, overlap, overlap_limit, if_interrupted, agent_access, tags,
+                    ?3, ?3
              FROM automations WHERE id = ?1",
             source,
             new_id,
@@ -835,7 +849,7 @@ impl Store {
     }
 
     /// [`Store::delete_automation`] for an agent: only an automation agents created, and
-    /// that is not a webhook's by now.
+    /// that nothing outside starts by now.
     pub async fn delete_automation_as_agent(
         &self,
         id: AutomationId,
@@ -909,6 +923,7 @@ impl Store {
         )
         .execute(&mut *tx)
         .await?;
+        follow_watch_in(&mut tx, Some(&current), &id, now).await?;
         let automation = live_automation_in(&mut tx, &id).await?;
         let change = record_change(&mut tx, Change::AutomationChanged(automation.id), now).await?;
         tx.commit().await?;

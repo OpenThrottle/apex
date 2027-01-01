@@ -79,7 +79,7 @@ async fn a_log_is_followed_while_the_command_runs_and_the_run_is_managed() -> an
     said(&rig, &["automation", "run", &automation]).await?;
     for run in rig
         .client
-        .automation_runs(run.automation_id, None, None)
+        .automation_runs(Some(run.automation_id), None, None, None, None)
         .await?
         .items
     {

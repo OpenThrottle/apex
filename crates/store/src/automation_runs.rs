@@ -12,7 +12,7 @@ use ot_api::domain::{
     AutomationRunStatus, AutomationRunTrigger, AutomationSpec, Chat, ChatId, ChatRunOutcome,
     ChatTurn, ChatTurnId, CheckoutId, CommandRun, DeliveryOutcome, Destination,
     MAX_REFUSED_COMMANDS, NewChat, NewChatTurn, NewWebhookDelivery, PermissionRequest,
-    QUIET_PREAMBLE, RESUME_PROMPT, TurnStatus, UnixMillis, Workspace, WorktreeRequest,
+    QUIET_PREAMBLE, RESUME_PROMPT, RunSubject, TurnStatus, UnixMillis, Workspace, WorktreeRequest,
     reply_is_quiet, with_preamble,
 };
 use ot_automation::{
@@ -21,12 +21,15 @@ use ot_automation::{
 };
 use sqlx::SqliteConnection;
 
-use crate::automation_queue::{check_trigger_kept, fill_waiting_in, waiting_in};
+use crate::automation_check_out::run_base;
+use crate::automation_items::{ItemFire, check_item_fire, claim_item_in};
+use crate::automation_queue::{Waiting, check_trigger_kept, fill_waiting_in, waiting_in};
 use crate::automations::{
     Writer, check_agent_owned, get_automation_in, live_automation_in, next_fire_for,
     set_automation_chat_in,
 };
 use crate::chat_hub::KIND_TURN_ADDED;
+use crate::chat_issue_links::link_run_issue_in;
 use crate::chat_permissions::{blocking_request_in, unanswered_requests_in};
 use crate::chats::{
     JobWhen, append_turn_in, append_turn_with_job_in, chat_running_in, get_chat_in, get_turn_in,
@@ -48,6 +51,16 @@ pub struct AutomationRunsPage {
     pub next: Option<AutomationRunPageKey>,
 }
 
+/// Which runs [`Store::page_runs`] lists; every field narrows.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct RunsWhere<'a> {
+    pub automation: Option<AutomationId>,
+    /// About one of these, each a [`RunSubject::reference`].
+    pub subjects: Option<&'a [String]>,
+    /// With exactly this tag.
+    pub tag: Option<&'a str>,
+}
+
 /// What [`Store::resolve_limited_run`] did with a usage-limited run.
 #[derive(Clone, Debug, PartialEq)]
 pub enum LimitResolution {
@@ -57,18 +70,18 @@ pub enum LimitResolution {
     Held(Box<AutomationRun>),
 }
 
-/// A webhook fire: the rendered prompt and the delivery it came from, when it came from one.
-struct WebhookFire<'a> {
-    prompt: &'a str,
-    delivery: Option<&'a NewWebhookDelivery>,
-}
-
 /// What [`Store::fire_automation_for`] is asked to do.
 struct PromptFire<'a> {
     trigger: AutomationRunTrigger,
     scheduled_for: UnixMillis,
     writer: Writer,
-    webhook: Option<WebhookFire<'a>>,
+    /// The prompt rendered from what started it: a webhook's or an item's. None sends the
+    /// automation's own.
+    prompt: Option<&'a str>,
+    /// The delivery a webhook's prompt came from, when it came from one.
+    delivery: Option<&'a NewWebhookDelivery>,
+    /// The issue or pull request it starts on.
+    item: Option<ItemFire<'a>>,
 }
 
 /// How far back a chain of continuations is followed; far past the policy's limit.
@@ -116,6 +129,8 @@ struct RunRow {
     log_path: Option<String>,
     changed_step: Option<String>,
     cleaned_at: Option<i64>,
+    subject: Option<String>,
+    tags: String,
 }
 
 impl TryFrom<RunRow> for AutomationRun {
@@ -186,6 +201,12 @@ impl TryFrom<RunRow> for AutomationRun {
             quiet: row.quiet,
             queued_reason: row.queued_reason,
             command,
+            subject: row
+                .subject
+                .map(|json| serde_json::from_str(&json))
+                .transpose()
+                .map_err(StoreError::corrupt)?,
+            tags: serde_json::from_str(&row.tags).map_err(StoreError::corrupt)?,
         })
     }
 }
@@ -206,6 +227,9 @@ struct RunFilter<'a> {
     /// Only runs strictly before this key in `(created_at, id)` order.
     before: Option<(i64, String)>,
     limit: Option<i64>,
+    /// Only runs about one of these [`RunSubject::reference`]s, as a JSON array.
+    subjects: Option<&'a str>,
+    tag: Option<&'a str>,
 }
 
 /// The runs matching `filter`, newest first.
@@ -228,7 +252,9 @@ async fn runs_in(
                   permission_denials AS "permission_denials!", quiet AS "quiet!: bool", queued_reason,
                   command, pid, process_started_at, exit_code,
                   resume_count AS "resume_count!", paused_ms AS "paused_ms!", waiting_since,
-                  log_path, changed_step, cleaned_at,
+                  log_path, changed_step, cleaned_at, subject,
+                  (SELECT json_group_array(g.tag ORDER BY g.rowid) FROM automation_run_tags g
+                   WHERE g.run_id = automation_runs.id) AS "tags!: String",
                   (SELECT t.cost_usd FROM chat_turns t WHERE t.id = automation_runs.turn_id)
                       AS "cost_usd: f64"
            FROM automation_runs
@@ -242,6 +268,9 @@ async fn runs_in(
              AND (?10 = 0 OR (status = 'USAGE_LIMITED' AND held_reason IS NULL
                               AND NOT EXISTS (SELECT 1 FROM automation_runs c
                                               WHERE c.resume_of_run_id = automation_runs.id)))
+             AND (?11 IS NULL OR subject_ref IN (SELECT value FROM json_each(?11)))
+             AND (?12 IS NULL OR EXISTS (SELECT 1 FROM automation_run_tags t
+                                         WHERE t.run_id = automation_runs.id AND t.tag = ?12))
            ORDER BY created_at DESC, id DESC
            LIMIT ?9"#,
         filter.id,
@@ -254,6 +283,8 @@ async fn runs_in(
         before_id,
         limit,
         undecided,
+        filter.subjects,
+        filter.tag,
     )
     .fetch_all(&mut *conn)
     .await?
@@ -300,6 +331,11 @@ pub(crate) struct RunInsert<'a> {
     pub(crate) resume_of: Option<&'a str>,
     /// The shell line of a command run; none for a prompt's.
     pub(crate) command: Option<&'a str>,
+    /// What it is about: the item it starts on, or what the run it is `like` was about.
+    pub(crate) subject: Option<&'a RunSubject>,
+    /// The run it goes on from or starts over. It keeps that one's tags and the item it began on; none
+    /// gives it the automation's fixed tags.
+    pub(crate) like: Option<&'a str>,
     pub(crate) now: UnixMillis,
 }
 
@@ -314,11 +350,20 @@ pub(crate) async fn insert_run_in(
     let now = run.now.0;
     // A skipped run never starts: it is born finished.
     let finished_at = (!run.status.is_open()).then_some(now);
+    let subject = run
+        .subject
+        .map(serde_json::to_string)
+        .transpose()
+        .map_err(StoreError::corrupt)?;
+    let subject_ref = run.subject.map(RunSubject::reference);
     sqlx::query!(
         "INSERT INTO automation_runs (id, automation_id, trigger, status, chat_id, turn_id,
                                     checkout_id, checkout_path, scheduled_for, outcome,
-                                    created_at, finished_at, resume_of_run_id, command)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+                                    created_at, finished_at, resume_of_run_id, command,
+                                    subject, subject_ref, item_ref)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16,
+                 CASE WHEN ?17 IS NULL THEN ?16
+                      ELSE (SELECT item_ref FROM automation_runs WHERE id = ?17) END)",
         id,
         run.automation_id,
         trigger,
@@ -333,9 +378,35 @@ pub(crate) async fn insert_run_in(
         finished_at,
         run.resume_of,
         run.command,
+        subject,
+        subject_ref,
+        run.like,
     )
     .execute(&mut *conn)
     .await?;
+    match run.like {
+        Some(like) => {
+            sqlx::query!(
+                "INSERT INTO automation_run_tags (run_id, tag)
+                 SELECT ?1, tag FROM automation_run_tags WHERE run_id = ?2 ORDER BY rowid",
+                id,
+                like,
+            )
+            .execute(&mut *conn)
+            .await?;
+        }
+        None => {
+            sqlx::query!(
+                "INSERT INTO automation_run_tags (run_id, tag)
+                 SELECT ?1, t.value FROM automations a, json_each(a.tags) t
+                 WHERE a.id = ?2 ORDER BY t.key",
+                id,
+                run.automation_id,
+            )
+            .execute(&mut *conn)
+            .await?;
+        }
+    }
     get_run_in(conn, &id)
         .await?
         .ok_or(StoreError::NotFound("automation run"))
@@ -361,9 +432,9 @@ pub(crate) async fn advance_in(
         }
         None => (automation.next_fire_at.map(|at| at.0), automation.enabled),
     };
-    // No clock fires a webhook automation, so having no next fire never turns it off.
+    // One with no clock has no next fire, which never turns it off.
     let enabled =
-        enabled || (automation.enabled && automation.draft.spec == AutomationSpec::Webhook);
+        enabled || (automation.enabled && automation.draft.spec.outside_trigger().is_some());
     let updated = now.0;
     sqlx::query!(
         "UPDATE automations
@@ -676,7 +747,9 @@ impl Store {
             trigger,
             scheduled_for,
             writer: Writer::User,
-            webhook: None,
+            prompt: None,
+            delivery: None,
+            item: None,
         };
         self.fire_automation_for(automation_id, fire, now).await
     }
@@ -701,10 +774,36 @@ impl Store {
             trigger: AutomationRunTrigger::Webhook,
             scheduled_for: now,
             writer: Writer::User,
-            webhook: Some(WebhookFire {
-                prompt: rendered_prompt,
-                delivery,
-            }),
+            prompt: Some(rendered_prompt),
+            delivery,
+            item: None,
+        };
+        self.fire_automation_for(automation_id, fire, now).await
+    }
+
+    /// Fire an automation on an issue or a pull request, with a prompt the caller rendered from it
+    /// (trigger `issue`, `pullRequest` or, when a person picked the item, `runNow`). The run's
+    /// subject is the item, its thread is linked to an issue, and an item whose automatic run this is
+    /// is marked started, all in the run's own transaction.
+    ///
+    /// # Errors
+    /// `NotFound` when the item no longer waits; `Invalid` when the automation does not start from
+    /// such an item, or is off and a person did not ask.
+    pub async fn fire_item_automation(
+        &self,
+        automation_id: AutomationId,
+        trigger: AutomationRunTrigger,
+        rendered_prompt: &str,
+        item: ItemFire<'_>,
+        now: UnixMillis,
+    ) -> Result<FiredRun, StoreError> {
+        let fire = PromptFire {
+            trigger,
+            scheduled_for: now,
+            writer: Writer::User,
+            prompt: Some(rendered_prompt),
+            delivery: None,
+            item: Some(item),
         };
         self.fire_automation_for(automation_id, fire, now).await
     }
@@ -722,7 +821,9 @@ impl Store {
             trigger,
             scheduled_for,
             writer: Writer::Agent,
-            webhook: None,
+            prompt: None,
+            delivery: None,
+            item: None,
         };
         self.fire_automation_for(automation_id, fire, now).await
     }
@@ -747,12 +848,11 @@ impl Store {
             trigger: run.trigger,
             scheduled_for: run.scheduled_for,
             writer: Writer::User,
-            webhook: waiting.prompt.as_deref().map(|prompt| WebhookFire {
-                prompt,
-                delivery: None,
-            }),
+            prompt: waiting.prompt.as_deref(),
+            delivery: None,
+            item: None,
         };
-        self.fire_prompt_in(tx, run.automation_id, fire, Some(run_id), now)
+        self.fire_prompt_in(tx, run.automation_id, fire, Some(&waiting), now)
             .await
             .map(Some)
     }
@@ -774,14 +874,16 @@ impl Store {
         mut tx: sqlx::Transaction<'static, sqlx::Sqlite>,
         automation_id: AutomationId,
         fire: PromptFire<'_>,
-        waiting: Option<AutomationRunId>,
+        waiting: Option<&Waiting>,
         now: UnixMillis,
     ) -> Result<FiredRun, StoreError> {
         let PromptFire {
             trigger,
             scheduled_for,
             writer,
-            webhook,
+            prompt,
+            delivery,
+            item,
         } = fire;
         let id = automation_id.to_string();
         let automation = fireable_in(&mut tx, &id, writer).await?;
@@ -793,10 +895,12 @@ impl Store {
                 "the automation runs a command, which this cannot start".to_owned(),
             ));
         }
-        if waiting.is_some() {
+        if let Some(waiting) = waiting {
             // Not `enabled`: a `once` automation turned itself off when it was queued.
-            check_trigger_kept(&automation, trigger)?;
-        } else if webhook.is_some() {
+            check_trigger_kept(&automation, &waiting.run)?;
+        } else if item.is_some() || draft.spec.watches_items() {
+            check_item_fire(&automation, trigger, item)?;
+        } else if prompt.is_some() {
             if draft.spec != AutomationSpec::Webhook {
                 return Err(StoreError::Invalid(
                     "the automation is not a webhook automation".to_owned(),
@@ -812,10 +916,17 @@ impl Store {
             ));
         }
         check_access(&draft.workspace, draft.access)?;
-        // A webhook's input is untrusted: on an existing checkout it never runs above
-        // `autoAcceptEdits` (W8), even if the stored automation says more.
-        let access = effective_access(webhook.is_some(), &draft.workspace, draft.access);
+        // Input from outside is untrusted: on an existing checkout it never runs above
+        // `autoAcceptEdits` (W8), even if the stored automation says more. A "run now" of an
+        // automation that watches items gets an item's text too.
+        let outside = prompt.is_some() || trigger.is_outside() || draft.spec.watches_items();
+        let access = effective_access(outside, &draft.workspace, draft.access);
 
+        let (subject, pull) = match (waiting, item) {
+            (Some(waiting), _) => (waiting.run.subject.as_ref(), waiting.pull_head()),
+            (None, Some(item)) => (Some(item.subject), item.pull),
+            (None, None) => (None, None),
+        };
         // The working directory: an existing checkout's path now, or a worktree made at start.
         let (targets, checkout, worktree) = match &draft.workspace {
             Workspace::Checkout { checkout_id, .. } => {
@@ -829,7 +940,7 @@ impl Store {
             } => {
                 let request = WorktreeRequest {
                     repository_id: *repository_id,
-                    base: base_branch.clone(),
+                    base: run_base(&draft.spec, base_branch.as_deref(), subject, pull)?,
                     branch: worktree_branch(&draft.name, &draft.timezone, now)?,
                     additional_repositories: additional_repositories.clone(),
                     prepared: None,
@@ -876,10 +987,7 @@ impl Store {
         let busy = chat_running_in(&mut tx, &chat.id.to_string()).await?;
         let new_turn = NewChatTurn {
             chat_id: chat.id,
-            prompt: with_preamble(
-                QUIET_PREAMBLE,
-                webhook.as_ref().map_or(draft.prompt.as_str(), |w| w.prompt),
-            ),
+            prompt: with_preamble(QUIET_PREAMBLE, prompt.unwrap_or(draft.prompt.as_str())),
             model: draft.model.clone(),
             effort: draft.effort.clone(),
             access,
@@ -911,18 +1019,24 @@ impl Store {
             outcome: None,
             resume_of: None,
             command: None,
+            subject: item.map(|item| item.subject),
+            like: None,
             now,
         };
         let run = match waiting {
-            Some(run_id) => fill_waiting_in(&mut tx, run_id, &row).await?,
+            Some(waiting) => fill_waiting_in(&mut tx, waiting.run.id, &row).await?,
             None => insert_run_in(&mut tx, row).await?,
         };
+        if let Some(item) = item {
+            claim_item_in(&mut tx, &id, item, run.id).await?;
+        }
+        link_run_issue_in(&mut tx, chat.id, run.subject.as_ref(), now).await?;
 
-        if let Some(delivery) = webhook.as_ref().and_then(|w| w.delivery) {
+        if let Some(delivery) = delivery {
             let record = DeliveryInsert {
                 outcome: DeliveryOutcome::Accepted,
                 run_id: Some(&run.id.to_string()),
-                rendered_prompt: webhook.as_ref().map(|w| w.prompt),
+                rendered_prompt: prompt,
             };
             insert_delivery_in(&mut tx, &id, delivery, record, now).await?;
         }
@@ -1108,6 +1222,8 @@ impl Store {
                 outcome: None,
                 resume_of: Some(&id),
                 command: None,
+                subject: run.subject.as_ref(),
+                like: Some(&id),
                 now,
             },
         )
@@ -1153,6 +1269,8 @@ impl Store {
                 outcome: Some(reason),
                 resume_of: None,
                 command: None,
+                subject: None,
+                like: None,
                 now,
             },
         )
@@ -1407,11 +1525,32 @@ impl Store {
         after: Option<AutomationRunPageKey>,
         limit: u32,
     ) -> Result<AutomationRunsPage, StoreError> {
-        let automation = automation_id.to_string();
+        let which = RunsWhere {
+            automation: Some(automation_id),
+            ..RunsWhere::default()
+        };
+        self.page_runs(&which, after, limit).await
+    }
+
+    /// As [`Store::page_automation_runs`], of the runs of every automation that `which` picks.
+    pub async fn page_runs(
+        &self,
+        which: &RunsWhere<'_>,
+        after: Option<AutomationRunPageKey>,
+        limit: u32,
+    ) -> Result<AutomationRunsPage, StoreError> {
+        let automation = which.automation.map(|id| id.to_string());
+        let subjects = which
+            .subjects
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(StoreError::corrupt)?;
         let mut conn = self.pool.acquire().await?;
         // One row more than asked for says whether there is a next page.
         let filter = RunFilter {
-            automation: Some(&automation),
+            automation: automation.as_deref(),
+            subjects: subjects.as_deref(),
+            tag: which.tag,
             before: after.map(|(at, id)| (at.0, id.to_string())),
             limit: Some(i64::from(limit) + 1),
             ..RunFilter::default()

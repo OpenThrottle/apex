@@ -408,6 +408,15 @@ impl ChatRunner {
                 .await;
                 return Ok(());
             }
+            Err(WorktreeError::CheckOutRefused(why)) => {
+                // First: a run that is settled stays as it is when its turn settles.
+                if let Err(err) = self.store.skip_run_of_turn(started.id, &why).await {
+                    tracing::warn!(%err, turn = %started.id, "could not mark a run skipped");
+                }
+                self.settle(&started, TurnStatus::Cancelled, Some(&why), None)
+                    .await;
+                return Ok(());
+            }
             Err(err @ (WorktreeError::Failed(_) | WorktreeError::BranchesTaken { .. })) => {
                 self.settle(&started, TurnStatus::Failed, Some(&err.to_string()), None)
                     .await;

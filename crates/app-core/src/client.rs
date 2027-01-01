@@ -60,11 +60,11 @@ use ot_client::{
     NewWorktree, OtApiClient, Page, PairingInvite, PathInfo, PathUpdate, Permission,
     PermissionStatus, PhoneAccess, PhoneAccessUpdate, PlanContext, PlanPage, ProjectAvatar,
     ProjectSummary, RepoActionResult, ResolvedItem, RewindConfirm, RewindPreview, RewindResult,
-    RunSettled, ScreenshotData, SettingEntry, SettingsOverrides, ShipMessages, SkillEntry,
-    SkillUsageSummary, SourceControlStatus, TaskStatusChanged, TerminalEvent, TerminalForeground,
-    TerminalId, TerminalOutput, TerminalSearchResult, TerminalSummary, TurnSettings, UsageSummary,
-    WakeSetting, WakeSettingUpdate, WorktreeCleanupEntry, WorktreeCleanupEvent, WorktreeRemoval,
-    WorktreeSettingsState, codes,
+    RunSettled, RunSubjectName, ScreenshotData, SettingEntry, SettingsOverrides, ShipMessages,
+    SkillEntry, SkillUsageSummary, SourceControlStatus, TaskStatusChanged, TerminalEvent,
+    TerminalForeground, TerminalId, TerminalOutput, TerminalSearchResult, TerminalSummary,
+    TurnSettings, UsageSummary, WakeSetting, WakeSettingUpdate, WorktreeCleanupEntry,
+    WorktreeCleanupEvent, WorktreeRemoval, WorktreeSettingsState, codes,
 };
 use ot_client::{TaskChanges, TaskReview};
 use tokio::sync::mpsc;
@@ -2613,9 +2613,11 @@ pub trait AppClient: Send + Sync + 'static {
         &self,
         id: AutomationId,
     ) -> impl Future<Output = Fallible<AutomationListItem>> + Send;
+    /// `item` is the issue or pull request to run on, for an automation they start.
     fn automation_run_now(
         &self,
         id: AutomationId,
+        item: Option<String>,
     ) -> impl Future<Output = Fallible<AutomationRunStarted>> + Send;
     /// One page of an automation's run history, newest first.
     fn automation_runs(
@@ -2624,6 +2626,16 @@ pub trait AppClient: Send + Sync + 'static {
         after: Option<Cursor>,
         limit: Option<u32>,
     ) -> impl Future<Output = Fallible<Page<AutomationRun>>> + Send;
+    /// One page of every automation's runs about `subject`, or with `tag`, newest first.
+    fn automation_runs_where(
+        &self,
+        subject: Option<RunSubjectName>,
+        tag: Option<String>,
+        after: Option<Cursor>,
+        limit: u32,
+    ) -> impl Future<Output = Fallible<Page<AutomationRun>>> + Send;
+    /// Every tag a run has (`automation.runTags`).
+    fn automation_run_tags(&self) -> impl Future<Output = Fallible<Vec<String>>> + Send;
     /// The next fire times of a timing, for the editor.
     fn automation_preview(
         &self,
@@ -2733,6 +2745,12 @@ pub trait AppClient: Send + Sync + 'static {
         headers: Vec<(String, String)>,
         payload: String,
     ) -> impl Future<Output = Fallible<ot_client::WebhookTestResult>> + Send;
+    /// `automation.itemSource`: the service, account and labels of what `trigger` would watch.
+    fn automation_item_source(
+        &self,
+        repository_id: RepositoryId,
+        trigger: ot_client::domain::AutomationRunTrigger,
+    ) -> impl Future<Output = Fallible<ot_client::ItemSourceInfo>> + Send;
     /// A ping each time the automation's deliveries change (`automation.subscribeDeliveries`).
     fn subscribe_deliveries(
         &self,
@@ -5439,7 +5457,7 @@ impl AppClient for ot_client::Client {
         repository_id: RepositoryId,
         issue: NewIssue,
     ) -> Fallible<IssueSummary> {
-        OtApiClient::issues_create(self, repository_id, issue)
+        OtApiClient::issues_create(self, repository_id, issue, None)
             .await
             .map_err(failure)
     }
@@ -6814,8 +6832,30 @@ impl AppClient for ot_client::Client {
             .map_err(failure)
     }
 
-    async fn automation_run_now(&self, id: AutomationId) -> Fallible<AutomationRunStarted> {
-        OtApiClient::automation_run_now(self, id)
+    async fn automation_runs_where(
+        &self,
+        subject: Option<RunSubjectName>,
+        tag: Option<String>,
+        after: Option<Cursor>,
+        limit: u32,
+    ) -> Fallible<Page<AutomationRun>> {
+        OtApiClient::automation_runs(self, None, after, Some(limit), subject, tag)
+            .await
+            .map_err(failure)
+    }
+
+    async fn automation_run_tags(&self) -> Fallible<Vec<String>> {
+        OtApiClient::automation_run_tags(self)
+            .await
+            .map_err(failure)
+    }
+
+    async fn automation_run_now(
+        &self,
+        id: AutomationId,
+        item: Option<String>,
+    ) -> Fallible<AutomationRunStarted> {
+        OtApiClient::automation_run_now(self, id, item)
             .await
             .map_err(failure)
     }
@@ -6826,7 +6866,7 @@ impl AppClient for ot_client::Client {
         after: Option<Cursor>,
         limit: Option<u32>,
     ) -> Fallible<Page<AutomationRun>> {
-        OtApiClient::automation_runs(self, automation_id, after, limit)
+        OtApiClient::automation_runs(self, Some(automation_id), after, limit, None, None)
             .await
             .map_err(failure)
     }
@@ -6946,6 +6986,16 @@ impl AppClient for ot_client::Client {
         payload: String,
     ) -> Fallible<ot_client::WebhookTestResult> {
         OtApiClient::automation_test_delivery(self, automation_id, headers, payload)
+            .await
+            .map_err(failure)
+    }
+
+    async fn automation_item_source(
+        &self,
+        repository_id: RepositoryId,
+        trigger: ot_client::domain::AutomationRunTrigger,
+    ) -> Fallible<ot_client::ItemSourceInfo> {
+        OtApiClient::automation_item_source(self, repository_id, trigger)
             .await
             .map_err(failure)
     }

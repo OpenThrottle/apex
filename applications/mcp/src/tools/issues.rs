@@ -17,6 +17,9 @@ use crate::support::{
     Outcome, ToolDef, ToolError, ToolResult, id, is_not_found, pretty, tool, wrap,
 };
 
+/// The variable a chat turn's agent gets with its chat's id (`ot_chat::CHAT_ID_ENV`).
+const CHAT_ID_ENV: &str = "OT_CHAT_ID";
+
 pub(crate) fn tools() -> Vec<ToolDef> {
     let repository = "The repository is repositoryId when given; otherwise the one behind \
         workspacePath, which on stdio defaults to the folder you are working in.";
@@ -335,6 +338,10 @@ async fn create_issue(shared: Arc<Shared>, args: Create) -> ToolResult {
                 labels: args.labels,
                 assignees: args.assignees,
             },
+            // So an automation does not start on what its own run filed.
+            std::env::var(CHAT_ID_ENV)
+                .ok()
+                .and_then(|id| id.trim().parse().ok()),
         )
         .await?;
     Ok(Outcome::new(

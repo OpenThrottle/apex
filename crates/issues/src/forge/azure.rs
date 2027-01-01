@@ -23,7 +23,10 @@ use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
 use super::cli::{Call, issue_number, parse_json, run};
-use crate::{BoxFuture, IssueError, IssueTracker, checked_new_issue, comment_body};
+use crate::{
+    BoxFuture, ChangedIssues, IssueError, IssueTracker, checked_new_issue, comment_body, rfc3339,
+    timestamp_ms,
+};
 
 /// The states a work item counts as closed in, when a listing wants open or closed issues. WIQL
 /// cannot filter on a state's category, so this names the states the built-in Basic, Agile, Scrum
@@ -37,12 +40,20 @@ const COMMENTS_API: &str = "7.1-preview";
 /// The work item fields a listing reads. `az boards query` fetches only the columns the WIQL
 /// selects. Fields are defined per organization, so selecting `StoryPoints` (Agile), `Effort`
 /// (Scrum) and `Size` (CMMI) works whichever process a project uses; a type without one simply
-/// leaves it out.
+/// leaves it out. `az` stops adding columns once their names pass 800 characters in all (these are
+/// under 400).
 const LIST_COLUMNS: &str = "[System.Id], [System.Title], [System.State], [System.AssignedTo], \
-     [System.Tags], [System.ChangedDate], [System.TeamProject], [System.WorkItemType], \
+     [System.Tags], [System.ChangedDate], [System.CreatedDate], [System.CreatedBy], \
+     [System.TeamProject], [System.WorkItemType], \
      [System.AreaPath], [System.IterationPath], [System.Parent], \
      [Microsoft.VSTS.Common.Priority], [Microsoft.VSTS.Scheduling.StoryPoints], \
      [Microsoft.VSTS.Scheduling.Effort], [Microsoft.VSTS.Scheduling.Size]";
+
+/// The most work items one `az boards query` returns; it drops the rest without saying so.
+const QUERY_CAP: usize = 1_000;
+
+/// Azure DevOps itself, as `az rest --resource` names it to get a token.
+const AZURE_DEVOPS_RESOURCE: &str = "499b84ac-1321-427f-aa17-267ca6975798";
 
 /// The priority field: 1 (most urgent) to 4.
 const PRIORITY_FIELD: &str = "Microsoft.VSTS.Common.Priority";
@@ -215,26 +226,112 @@ impl AzureTracker {
         summary_from_item(item, states, &self.org_url, &self.project)
     }
 
+    /// The work items `wiql` finds, at most [`QUERY_CAP`].
+    async fn query(
+        &self,
+        wiql: &str,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<Value>, IssueError> {
+        let project = &self.project;
+        let out = self
+            .az(
+                &["boards", "query", "--wiql", wiql, "--project", project],
+                cancel,
+            )
+            .await?;
+        // `az` prints nothing at all when nothing matches.
+        if out.trim().is_empty() {
+            return Ok(Vec::new());
+        }
+        Ok(parse_json::<Option<Vec<Value>>>("az", &out)?.unwrap_or_default())
+    }
+
+    /// Read in order of id, each page starting after the last id of the one before.
+    async fn do_changed_since(
+        &self,
+        since: i64,
+        cancel: &CancellationToken,
+    ) -> Result<ChangedIssues, IssueError> {
+        // `az boards query` compares whole days, in a time zone it does not say: ask from the day
+        // before and compare the time here.
+        let day = rfc3339(since.saturating_sub(24 * 60 * 60 * 1000))?;
+        let day = day.split('T').next().unwrap_or_default();
+        let states = self.states_or_empty(&self.work_item_type, cancel).await?;
+        let mut issues = Vec::new();
+        let mut after = 0;
+        loop {
+            let items = self
+                .query(&changed_wiql(&self.work_item_type, day, after), cancel)
+                .await?;
+            for item in &items {
+                after = after.max(item_id(item)?);
+                let summary = self.summary_of(item, &states)?;
+                let changed = summary.updated_at.as_deref().and_then(timestamp_ms);
+                if changed.is_none_or(|at| at >= since) {
+                    issues.push(summary);
+                }
+            }
+            if items.len() < QUERY_CAP {
+                return Ok(ChangedIssues::new(issues));
+            }
+        }
+    }
+
+    /// The signed-in account, read from a work item it opened: `az boards` has no command for it, and
+    /// `az devops invoke` does not reach the service that has. For an account that opened none,
+    /// that service is asked with `az rest`, which needs `az login` and not only a saved token.
+    async fn do_signed_in_user(&self, cancel: &CancellationToken) -> Result<IssueUser, IssueError> {
+        let wiql = "SELECT [System.Id], [System.CreatedBy] FROM WorkItems \
+                    WHERE [System.TeamProject] = @project AND [System.CreatedBy] = @Me \
+                    ORDER BY [System.Id] DESC";
+        let own = self.query(wiql, cancel).await?;
+        if let Some(me) = own.iter().find_map(opened_by) {
+            return Ok(me);
+        }
+        let url = format!(
+            "{}/_apis/connectionData?api-version=7.1-preview",
+            self.org_url.trim_end_matches('/')
+        );
+        let call = Call {
+            program: &self.az,
+            path: self.path.as_ref(),
+            dir: &self.dir,
+            args: &[
+                "rest",
+                "--method",
+                "get",
+                "--resource",
+                AZURE_DEVOPS_RESOURCE,
+                "--url",
+                &url,
+                "--output",
+                "json",
+            ],
+            env: &[],
+            stdin: None,
+        };
+        let me = match run(&call, cancel).await {
+            Ok(out) => connected_user(&parse_json("az", &out)?),
+            Err(IssueError::Cancelled) => return Err(IssueError::Cancelled),
+            Err(_) => None,
+        };
+        me.ok_or_else(|| {
+            IssueError::Unavailable(
+                "Azure DevOps did not say who is signed in: run `az login`, or open a work item \
+                 in this project"
+                    .to_owned(),
+            )
+        })
+    }
+
     async fn list_items(
         &self,
         filter: &IssueFilter,
         cancel: &CancellationToken,
     ) -> Result<Vec<IssueSummary>, IssueError> {
-        let wiql = build_wiql(&self.work_item_type, filter);
-        let out = self
-            .az(
-                &[
-                    "boards",
-                    "query",
-                    "--wiql",
-                    &wiql,
-                    "--project",
-                    &self.project,
-                ],
-                cancel,
-            )
+        let items = self
+            .query(&build_wiql(&self.work_item_type, filter), cancel)
             .await?;
-        let items: Vec<Value> = parse_json("az", &out)?;
         let states = self.states_or_empty(&self.work_item_type, cancel).await?;
         let mut issues = Vec::new();
         for item in &items {
@@ -576,13 +673,11 @@ impl AzureTracker {
         let author = fields
             .and_then(|f| f.get("System.CreatedBy"))
             .and_then(identity);
-        let created_at = text("System.CreatedDate");
         Ok(Issue {
             body: text("System.Description").unwrap_or_default(),
             reporter: author.clone(),
-            activity: activity_from_updates(author.clone(), created_at.clone(), &updates),
+            activity: activity_from_updates(author.clone(), summary.created_at.clone(), &updates),
             author,
-            created_at,
             comments: parse_comments(&comments),
             linked_pull_requests: linked,
             capabilities: CAPABILITIES,
@@ -796,6 +891,21 @@ impl IssueTracker for AzureTracker {
         })
     }
 
+    fn changed_since<'a>(
+        &'a self,
+        since: i64,
+        cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<ChangedIssues, IssueError>> {
+        Box::pin(self.do_changed_since(since, cancel))
+    }
+
+    fn signed_in_user<'a>(
+        &'a self,
+        cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<IssueUser, IssueError>> {
+        Box::pin(self.do_signed_in_user(cancel))
+    }
+
     fn list<'a>(
         &'a self,
         filter: &'a IssueFilter,
@@ -978,6 +1088,16 @@ fn build_wiql(work_item_type: &str, filter: &IssueFilter) -> String {
     )
 }
 
+/// The query for the open work items changed on or after `day` (`2026-01-31`) with an id above `after`.
+fn changed_wiql(work_item_type: &str, day: &str, after: u64) -> String {
+    format!(
+        "SELECT {LIST_COLUMNS} FROM WorkItems WHERE [System.TeamProject] = @project \
+         AND [System.WorkItemType] = '{}' AND [System.State] NOT IN ({CLOSED_STATES}) \
+         AND [System.ChangedDate] >= '{day}' AND [System.Id] > {after} ORDER BY [System.Id] ASC",
+        wiql_escape(work_item_type)
+    )
+}
+
 /// What an Azure state category means here: Proposed is not started, InProgress is, Resolved and
 /// Completed are done, Removed is dropped.
 fn category_of(azure: &str) -> IssueStateCategory {
@@ -1048,6 +1168,44 @@ fn identity(value: &Value) -> Option<String> {
     };
     let text = text.trim();
     (!text.is_empty()).then(|| text.to_owned())
+}
+
+/// The account that opened a work item: its id, its sign-in name and its display name. An identity
+/// without an id is none, since a display name alone could be anyone's.
+fn opened_by(item: &Value) -> Option<IssueUser> {
+    let who = item.pointer("/fields/System.CreatedBy")?;
+    account(who.get("id"), who.get("uniqueName"), who.get("displayName"))
+}
+
+/// The account a `connectionData` answer says is signed in, in the form of [`opened_by`].
+fn connected_user(answer: &Value) -> Option<IssueUser> {
+    let who = answer.get("authenticatedUser")?;
+    account(
+        who.get("id"),
+        who.pointer("/properties/Account/$value"),
+        who.get("customDisplayName")
+            .or_else(|| who.get("providerDisplayName")),
+    )
+}
+
+fn account(id: Option<&Value>, login: Option<&Value>, name: Option<&Value>) -> Option<IssueUser> {
+    let text = |value: Option<&Value>| {
+        value
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .map(str::to_owned)
+    };
+    let id = text(id)?;
+    let name = text(name);
+    Some(IssueUser {
+        login: text(login)
+            .or_else(|| name.clone())
+            .unwrap_or_else(|| id.clone()),
+        id,
+        name,
+        avatar_url: None,
+    })
 }
 
 /// The comments in a `comments` answer, oldest first.
@@ -1136,6 +1294,8 @@ fn summary_from_item(
             percent_encode(item_project)
         ),
         updated_at: text("System.ChangedDate").map(str::to_owned),
+        created_at: text("System.CreatedDate").map(str::to_owned),
+        opened_by: opened_by(item),
         priority: fields
             .get(PRIORITY_FIELD)
             .and_then(Value::as_u64)
@@ -2056,6 +2216,132 @@ EOF
                 .lines()
                 .all(|body| body.contains("[System.State] NOT IN"))
         );
+        Ok(())
+    }
+
+    /// A work item as `az boards query` prints it, the identity in full.
+    fn queried(id: u64, state: &str, changed: &str) -> Value {
+        serde_json::json!({ "id": id, "fields": {
+            "System.Id": id, "System.Title": "Crash", "System.State": state,
+            "System.WorkItemType": "Issue", "System.Tags": "bug; ui",
+            "System.ChangedDate": changed,
+            "System.CreatedDate": format!("2026-01-01T{:02}:{:02}:00.123Z", id / 60, id % 60),
+            "System.CreatedBy": { "displayName": "Bob", "uniqueName": "bob@example.com",
+                "id": "0b1c2d3e-0000-4000-8000-000000000001", "descriptor": "aad.x" }
+        } })
+    }
+
+    fn bob() -> IssueUser {
+        IssueUser {
+            id: "0b1c2d3e-0000-4000-8000-000000000001".to_owned(),
+            login: "bob@example.com".to_owned(),
+            name: Some("Bob".to_owned()),
+            avatar_url: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn changed_work_items_are_read_past_the_query_cap() -> TestResult {
+        let bin = Bin::new()?;
+        let recent = "2026-01-02T12:00:00.5Z";
+        let full: Vec<Value> = (1..=1000)
+            .map(|id| match id {
+                // Changed that day, but before the moment asked about.
+                3 => queried(id, "Active", "2026-01-02T11:59:59.999Z"),
+                4 => queried(id, "Resolved", recent),
+                _ => queried(id, "Active", recent),
+            })
+            .collect();
+        let rest: Vec<Value> = (1001..=1005).map(|id| queried(id, "New", recent)).collect();
+        std::fs::write(bin.path().join("full.json"), serde_json::to_vec(&full)?)?;
+        std::fs::write(bin.path().join("rest.json"), serde_json::to_vec(&rest)?)?;
+        let folder = bin.path().display().to_string();
+        let script = answers(&format!(
+            "*'[System.Id] > 0 '*) cat '{folder}/full.json' ;;\n\
+             *'[System.Id] > 1000 '*) cat '{folder}/rest.json' ;;"
+        ));
+        let tracker = tracker(&bin, &script)?;
+        let noon = timestamp_ms("2026-01-02T12:00:00Z").ok_or("a time")?;
+        let changed = tracker
+            .changed_since(noon, &CancellationToken::new())
+            .await?;
+        assert!(changed.sees_label_changes);
+        let keys: Vec<String> = changed.issues.iter().map(|i| i.key.clone()).collect();
+        let want: Vec<String> = (1..=1005)
+            .filter(|n| ![3, 4].contains(n))
+            .map(|n| n.to_string())
+            .collect();
+        assert_eq!(keys, want);
+        let oldest = &changed.issues[0];
+        assert_eq!(oldest.opened_by, Some(bob()));
+        assert_eq!(
+            oldest.created_at.as_deref(),
+            Some("2026-01-01T00:01:00.123Z")
+        );
+        assert_eq!(
+            oldest.labels,
+            vec![IssueLabel::named("bug"), IssueLabel::named("ui")]
+        );
+        let queries: Vec<String> = bin
+            .calls("az")
+            .into_iter()
+            .filter(|call| call[0] == "boards")
+            .map(|call| call[3].clone())
+            .collect();
+        assert_eq!(queries.len(), 2);
+        // The day before: the query knows days only, and not in UTC.
+        assert!(queries[0].contains("[System.ChangedDate] >= '2026-01-01'"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn az_printing_nothing_is_no_work_items() -> TestResult {
+        let bin = Bin::new()?;
+        let tracker = tracker(&bin, &answers("*\"boards query\"*) ;;"))?;
+        let cancel = CancellationToken::new();
+        assert!(tracker.changed_since(0, &cancel).await?.issues.is_empty());
+        assert!(
+            tracker
+                .list(&IssueFilter::default(), &cancel)
+                .await?
+                .is_empty()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn az_reads_every_column_the_listing_names() {
+        // `az` stops adding columns past 800 characters, three of them for each comma.
+        let names: Vec<&str> = LIST_COLUMNS
+            .split(", ")
+            .map(|name| name.trim_matches(['[', ']']))
+            .collect();
+        assert!(names.iter().map(|name| name.len() + 3).sum::<usize>() < 800);
+    }
+
+    #[tokio::test]
+    async fn the_signed_in_account_reads_as_an_author_does() -> TestResult {
+        let cancel = CancellationToken::new();
+        let own = serde_json::json!([queried(7, "Active", "2026-01-02T12:00:00Z")]);
+        let connection = serde_json::json!({ "authenticatedUser": {
+            "id": bob().id, "providerDisplayName": "Bob",
+            "properties": { "Account": { "$type": "System.String", "$value": "bob@example.com" } }
+        } });
+        // From a work item the account opened, else from the service itself.
+        for script in [
+            format!("echo '{own}'"),
+            format!("case \"$1\" in boards) ;; *) echo '{connection}' ;; esac"),
+        ] {
+            let bin = Bin::new()?;
+            let me = tracker(&bin, &script)?.signed_in_user(&cancel).await?;
+            assert_eq!(me, bob());
+        }
+        let bin = Bin::new()?;
+        let signed_out = tracker(&bin, "case \"$1\" in boards) ;; *) exit 1 ;; esac")?;
+        assert!(matches!(
+            signed_out.signed_in_user(&cancel).await,
+            Err(IssueError::Unavailable(why)) if why.contains("az login")
+        ));
         Ok(())
     }
 }

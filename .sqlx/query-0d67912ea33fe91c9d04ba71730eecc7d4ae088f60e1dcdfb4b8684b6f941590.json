@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO automation_runs (id, automation_id, trigger, status, chat_id, turn_id,\n                                    checkout_id, checkout_path, scheduled_for, outcome,\n                                    created_at, finished_at, resume_of_run_id, command,\n                                    subject, subject_ref, item_ref)\n         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16,\n                 CASE WHEN ?17 IS NULL THEN ?16\n                      ELSE (SELECT item_ref FROM automation_runs WHERE id = ?17) END)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 17
+    },
+    "nullable": []
+  },
+  "hash": "0d67912ea33fe91c9d04ba71730eecc7d4ae088f60e1dcdfb4b8684b6f941590"
+}

@@ -88,43 +88,47 @@ use ot_app_core::{
     AnnouncementLevel, AnswerRowView, AppAskView, AppDecidedView, AppSurfaceView, AppView,
     ArchivedBarView, AttachmentImage, AttachmentKind, AttachmentPreviewView, AttachmentState,
     AutomationAccessChoiceView, AutomationActionChoiceView, AutomationActionKind,
-    AutomationAdditionalRepositoryView, AutomationChoiceView, AutomationCommandInput,
-    AutomationCommandView, AutomationDeleteConfirmView, AutomationDeliveriesTabView,
-    AutomationDeliveryDetailView, AutomationDeliveryHeaderView, AutomationDeliveryRowView,
-    AutomationDestinationChoiceView, AutomationDetailInput, AutomationDetailTab,
-    AutomationDetailView, AutomationDetailWorktreeRowView, AutomationEditorView, AutomationExample,
+    AutomationAdditionalRepositoryView, AutomationAuthorsChoiceView, AutomationAuthorsKind,
+    AutomationCheckOutView, AutomationChoiceView, AutomationCommandInput, AutomationCommandView,
+    AutomationDeleteConfirmView, AutomationDeliveriesTabView, AutomationDeliveryDetailView,
+    AutomationDeliveryHeaderView, AutomationDeliveryRowView, AutomationDestinationChoiceView,
+    AutomationDetailInput, AutomationDetailTab, AutomationDetailView,
+    AutomationDetailWorktreeRowView, AutomationEditorView, AutomationExample,
     AutomationExampleView, AutomationGrantedView, AutomationGroupView, AutomationHistoryCellView,
-    AutomationInspectorSectionView, AutomationInterruptedChoiceView, AutomationMentionedFileView,
-    AutomationNoteView, AutomationOverlapChoiceView, AutomationOverlapKind, AutomationPromptView,
-    AutomationRowView, AutomationRunRowView, AutomationRunsEmptyView, AutomationRunsWarningView,
-    AutomationScopeView, AutomationTimeoutUnit, AutomationTimeoutUnitChoiceView,
-    AutomationTriggerKind, AutomationTriggerKindChoiceView, AutomationWhenBusyChoiceView,
-    AutomationWorkspaceChoiceView, AutomationWorktreeConfirmView, AutomationWorktreeGroupView,
-    AutomationWorktreeInput, AutomationWorktreeRowView, AutomationWorktreesTabView,
-    AutomationWorktreesView, AutomationsEmptyKind, AutomationsEmptyView,
-    AutomationsFilterChoiceView, AutomationsFilterKind, AutomationsFilterView, AutomationsGroup,
-    AutomationsGroupBy, AutomationsGroupChoiceView, AutomationsInput, AutomationsSort,
-    AutomationsSortChoiceView, AutomationsTab, AutomationsView, AvatarImage, AvatarRef,
-    AvatarState, BannerAction, BreadcrumbView, BrowserAccessView, BrowserChoiceRowView,
-    BrowserChoiceView, BrowserConfirmView, BrowserCustomSearchView, BrowserImportSiteView,
-    BrowserImportSourceView, BrowserImportView, BrowserInput, BrowserPageRow, BrowserPagesView,
-    BrowserProfileChoiceView, BrowserProfilePickerView, BrowserProfileRowView, BrowserProfilesView,
-    BrowserSettingsView, BrowserSitesView, BrowserToggleView, BulkAction, CardDiffLine,
-    ChainCardState, ChainCardView, ChainInput, ChainPanelView, ChainPhase, ChainRowView,
-    ChainSegmentView, ChainSettingsView, ChatBulkConfirmView, ChatBulkView, ChatDropTarget,
-    ChatGrouping, ChatGroupingOptionView, ChatInlineAction, ChatInlineActionView, ChatListView,
-    ChatPhase, ChatRowState, ChatRowView, ChatSectionKind, ChatSectionView, ChatSortOptionView,
-    ChatTab, ChatView, CheckoutRowView, ChildAgentRowView, ChoiceView, CloneProgressView,
-    CloneView, CloseOutView, CommanderGroupView, CommanderHintView, CommanderOpenTabView,
-    CommanderRowKind, CommanderRowView, CommanderView, ComposerAttachmentView, ComposerView,
-    ConnectionAction, ConnectionBanner, ConnectionStatus, ConnectionTestView, ConnectionView,
-    ContextChipKind, ContextChipView, ContextView, CostView, Credentials, CrumbView,
-    DaemonLifecycle, DeviceRowView, DevicesToggleView, DictationModelStatus, DictationModelView,
-    DictationPhase, DictationSettingsView, DictationView, DrawerView, DriverChoiceView,
-    EffortSliderView, EffortStopView, EnvironmentChoiceView, EnvironmentRow,
-    EnvironmentSwitcherView, EnvironmentView, ExtraPathView, FileInput, FileMentionKind,
-    FileMentionView, FilterChipView, FolderBrowserView, FolderEntryView, ForgeTabView,
-    ForwardRowView, ForwardsView, GroupActionsView, GroupBulkAction, GroupTargetKind,
+    AutomationInspectorSectionView, AutomationInterruptedChoiceView, AutomationItemInput,
+    AutomationItemPickerView, AutomationItemRowView, AutomationItemsInput, AutomationItemsView,
+    AutomationMentionedFileView, AutomationNameList, AutomationNamesView, AutomationNoteView,
+    AutomationOverlapChoiceView, AutomationOverlapKind, AutomationPromptView, AutomationRowView,
+    AutomationRunLinkView, AutomationRunRowView, AutomationRunsAboutView, AutomationRunsEmptyView,
+    AutomationRunsFilter, AutomationRunsInput, AutomationRunsSubject, AutomationRunsTagView,
+    AutomationRunsView, AutomationRunsWarningView, AutomationScopeView, AutomationTimeoutUnit,
+    AutomationTimeoutUnitChoiceView, AutomationTriggerKind, AutomationTriggerKindChoiceView,
+    AutomationWhenBusyChoiceView, AutomationWorkspaceChoiceView, AutomationWorktreeConfirmView,
+    AutomationWorktreeGroupView, AutomationWorktreeInput, AutomationWorktreeRowView,
+    AutomationWorktreesTabView, AutomationWorktreesView, AutomationsEmptyKind,
+    AutomationsEmptyView, AutomationsFilterChoiceView, AutomationsFilterKind,
+    AutomationsFilterView, AutomationsGroup, AutomationsGroupBy, AutomationsGroupChoiceView,
+    AutomationsInput, AutomationsSort, AutomationsSortChoiceView, AutomationsTab, AutomationsView,
+    AvatarImage, AvatarRef, AvatarState, BannerAction, BreadcrumbView, BrowserAccessView,
+    BrowserChoiceRowView, BrowserChoiceView, BrowserConfirmView, BrowserCustomSearchView,
+    BrowserImportSiteView, BrowserImportSourceView, BrowserImportView, BrowserInput,
+    BrowserPageRow, BrowserPagesView, BrowserProfileChoiceView, BrowserProfilePickerView,
+    BrowserProfileRowView, BrowserProfilesView, BrowserSettingsView, BrowserSitesView,
+    BrowserToggleView, BulkAction, CardDiffLine, ChainCardState, ChainCardView, ChainInput,
+    ChainPanelView, ChainPhase, ChainRowView, ChainSegmentView, ChainSettingsView,
+    ChatBulkConfirmView, ChatBulkView, ChatDropTarget, ChatGrouping, ChatGroupingOptionView,
+    ChatInlineAction, ChatInlineActionView, ChatListView, ChatPhase, ChatRowState, ChatRowView,
+    ChatSectionKind, ChatSectionView, ChatSortOptionView, ChatTab, ChatView, CheckoutRowView,
+    ChildAgentRowView, ChoiceView, CloneProgressView, CloneView, CloseOutView, CommanderGroupView,
+    CommanderHintView, CommanderOpenTabView, CommanderRowKind, CommanderRowView, CommanderView,
+    ComposerAttachmentView, ComposerView, ConnectionAction, ConnectionBanner, ConnectionStatus,
+    ConnectionTestView, ConnectionView, ContextChipKind, ContextChipView, ContextView, CostView,
+    Credentials, CrumbView, DaemonLifecycle, DeviceRowView, DevicesToggleView,
+    DictationModelStatus, DictationModelView, DictationPhase, DictationSettingsView, DictationView,
+    DrawerView, DriverChoiceView, EffortSliderView, EffortStopView, EnvironmentChoiceView,
+    EnvironmentRow, EnvironmentSwitcherView, EnvironmentView, ExtraPathView, FileInput,
+    FileMentionKind, FileMentionView, FilterChipView, FolderBrowserView, FolderEntryView,
+    ForgeTabView, ForwardRowView, ForwardsView, GroupActionsView, GroupBulkAction, GroupTargetKind,
     GroupTargetView, HiddenView, HighlightRange, HostChoiceView, HostPickerView, HostWeightRowView,
     InFlightView, InitialiseView, Intent, IntervalUnitChoiceView, IssuedTokenView, KeepAwakeView,
     LastRunView, LinkPullTone, LinkPullView, LinkStatus, LivePlanView, LiveThreadView,
@@ -3066,6 +3070,15 @@ pub enum Intent {
     },
     ApproveAutomation,
     RunAutomationNow,
+    AutomationItem {
+        input: AutomationItemInput,
+    },
+    OpenAutomationRuns {
+        filter: AutomationRunsFilter,
+    },
+    AutomationRuns {
+        input: AutomationRunsInput,
+    },
     DuplicateAutomation,
     DeleteAutomation,
     ConfirmDeleteAutomation,
@@ -3124,6 +3137,9 @@ pub enum Intent {
     },
     AutomationCommand {
         input: AutomationCommandInput,
+    },
+    AutomationItems {
+        input: AutomationItemsInput,
     },
     SetWebhookRelayUrl {
         url: String,
@@ -3249,6 +3265,43 @@ pub enum AutomationCommandInput {
 }
 
 #[uniffi::remote(Enum)]
+pub enum AutomationAuthorsKind {
+    Me,
+    MeAnd,
+    Anyone,
+}
+
+#[uniffi::remote(Enum)]
+pub enum AutomationNameList {
+    Authors,
+    Labels,
+    Tags,
+}
+
+#[uniffi::remote(Enum)]
+pub enum AutomationItemsInput {
+    AuthorsSelected(AutomationAuthorsKind),
+    NameTyped {
+        list: AutomationNameList,
+        text: String,
+    },
+    NameEntered {
+        list: AutomationNameList,
+    },
+    NamePicked {
+        list: AutomationNameList,
+        name: String,
+    },
+    NameRemoved {
+        list: AutomationNameList,
+        name: String,
+    },
+    CheckOutChanged(bool),
+    FromForksChanged(bool),
+    CheckAgainTapped,
+}
+
+#[uniffi::remote(Enum)]
 pub enum MisfirePolicy {
     RunOnce,
     Skip,
@@ -3268,6 +3321,8 @@ pub enum AutomationTriggerKind {
     Interval,
     Cron,
     Webhook,
+    IssueOpened,
+    PullRequestOpened,
 }
 
 #[uniffi::remote(Record)]
@@ -3280,6 +3335,7 @@ pub struct LastRunView {
 
 #[uniffi::remote(Record)]
 pub struct AutomationRowView {
+    pub check_note: Option<AutomationNoteView>,
     pub id: String,
     pub name: String,
     pub trigger_label: String,
@@ -3450,6 +3506,8 @@ pub struct AutomationsEmptyView {
 
 #[uniffi::remote(Record)]
 pub struct AutomationsView {
+    pub item_picker: Option<AutomationItemPickerView>,
+    pub runs_link: AutomationRunLinkView,
     pub rows: Vec<AutomationRowView>,
     pub groups: Vec<AutomationGroupView>,
     pub toolbar: RouteToolbarView,
@@ -3569,8 +3627,112 @@ pub struct AutomationInspectorSectionView {
     pub rows: Vec<PropertyRowView>,
 }
 
+#[uniffi::remote(Enum)]
+pub enum AutomationItemInput {
+    SetQuery { text: String },
+    Pick { key: String },
+    Cancel,
+}
+
+#[uniffi::remote(Record)]
+pub struct AutomationItemRowView {
+    pub key: String,
+    pub title: String,
+    pub detail: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct AutomationItemPickerView {
+    pub title: String,
+    pub intro: String,
+    pub placeholder: String,
+    pub rows: Vec<AutomationItemRowView>,
+    pub loading: bool,
+    pub empty_message: Option<String>,
+    pub error: Option<String>,
+    pub disabled_reason: Option<String>,
+}
+
+#[uniffi::remote(Enum)]
+pub enum AutomationRunsSubject {
+    Issue {
+        repository_id: String,
+        key: String,
+        label: String,
+    },
+    PullRequest {
+        repository_id: String,
+        number: u64,
+        label: String,
+    },
+    Thread {
+        chat_id: String,
+        label: String,
+    },
+    Text {
+        text: String,
+    },
+}
+
+#[uniffi::remote(Record)]
+pub struct AutomationRunsFilter {
+    pub subject: Option<AutomationRunsSubject>,
+    pub tag: Option<String>,
+}
+
+#[uniffi::remote(Enum)]
+pub enum AutomationRunsInput {
+    SetTag { tag: Option<String> },
+    SetSubject { text: String },
+    ClearFilters,
+    LoadMore,
+}
+
+#[uniffi::remote(Record)]
+pub struct AutomationRunLinkView {
+    pub label: String,
+    pub intent: Intent,
+}
+
+#[uniffi::remote(Record)]
+pub struct AutomationRunsTagView {
+    pub label: String,
+    pub selected: bool,
+    pub input: AutomationRunsInput,
+}
+
+#[uniffi::remote(Record)]
+pub struct AutomationRunsView {
+    pub toolbar: RouteToolbarView,
+    pub subject_text: String,
+    pub subject_placeholder: String,
+    pub subject_label: Option<String>,
+    pub tag: Option<String>,
+    pub tags: Vec<AutomationRunsTagView>,
+    pub can_clear_filters: bool,
+    pub runs: Vec<AutomationRunRowView>,
+    pub empty_message: Option<String>,
+    pub loading: bool,
+    pub has_more: bool,
+    pub can_load_more: bool,
+    pub stale: bool,
+    pub banner: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct AutomationRunsAboutView {
+    pub title: String,
+    pub runs: Vec<AutomationRunRowView>,
+    pub all: Option<AutomationRunLinkView>,
+    pub error: Option<String>,
+}
+
 #[uniffi::remote(Record)]
 pub struct AutomationRunRowView {
+    pub automation_id: String,
+    pub automation_name: Option<String>,
+    pub subject: Option<AutomationRunLinkView>,
+    pub tags: Vec<AutomationRunLinkView>,
     pub id: String,
     pub status_label: String,
     pub tone: Tone,
@@ -3681,6 +3843,9 @@ pub struct CommandRunView {
 
 #[uniffi::remote(Record)]
 pub struct AutomationDetailView {
+    pub watch_warning: Option<AutomationRunsWarningView>,
+    pub waiting_note: Option<String>,
+    pub item_picker: Option<AutomationItemPickerView>,
     pub automation_id: String,
     pub run: Option<CommandRunView>,
     pub toolbar: RouteToolbarView,
@@ -3883,6 +4048,46 @@ pub struct AutomationCommandView {
 }
 
 #[uniffi::remote(Record)]
+pub struct AutomationAuthorsChoiceView {
+    pub authors: AutomationAuthorsKind,
+    pub label: String,
+    pub selected: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct AutomationNamesView {
+    pub list: AutomationNameList,
+    pub names: Vec<String>,
+    pub text: String,
+    pub placeholder: String,
+    pub options: Option<Vec<String>>,
+    pub note: String,
+    pub error: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct AutomationCheckOutView {
+    pub on: bool,
+    pub note: String,
+    pub disabled_reason: Option<String>,
+    pub from_forks: bool,
+    pub from_forks_warning: String,
+}
+
+#[uniffi::remote(Record)]
+pub struct AutomationItemsView {
+    pub note: String,
+    pub loading: bool,
+    pub problem: Option<String>,
+    pub authors_choices: Vec<AutomationAuthorsChoiceView>,
+    pub authors_warning: Option<String>,
+    pub authors: Option<AutomationNamesView>,
+    pub labels: AutomationNamesView,
+    pub check_out: Option<AutomationCheckOutView>,
+    pub placeholders: Vec<String>,
+}
+
+#[uniffi::remote(Record)]
 pub struct AutomationEditorView {
     pub automation_id: Option<String>,
     pub is_new: bool,
@@ -3893,6 +4098,7 @@ pub struct AutomationEditorView {
     pub command: Option<AutomationCommandView>,
     pub read_only_reason: Option<String>,
     pub prompt: String,
+    pub prompt_revision: u32,
     pub prompt_error: Option<String>,
     pub destination_choices: Vec<AutomationDestinationChoiceView>,
     pub destination_error: Option<String>,
@@ -3921,6 +4127,7 @@ pub struct AutomationEditorView {
     pub kinds: Vec<AutomationTriggerKindChoiceView>,
     pub kind: AutomationTriggerKind,
     pub webhook: Option<WebhookEditorView>,
+    pub items: Option<AutomationItemsView>,
     pub time: String,
     pub weekdays: Vec<WeekdayChipView>,
     pub once_date: String,
@@ -3943,6 +4150,7 @@ pub struct AutomationEditorView {
     pub timeout_error: Option<String>,
     pub notify_on_success: bool,
     pub notify_on_success_description: String,
+    pub tags: AutomationNamesView,
     pub keep_worktrees: String,
     pub keep_worktrees_error: Option<String>,
     pub keep_days: String,
@@ -10604,6 +10812,7 @@ pub struct PullRequestFilesView {
 
 #[uniffi::remote(Record)]
 pub struct PullRequestDetailView {
+    pub automation_runs: Option<AutomationRunsAboutView>,
     pub loading: bool,
     pub error: Option<String>,
     pub number_label: String,
@@ -12418,6 +12627,7 @@ pub struct IssueCommentView {
 
 #[uniffi::remote(Record)]
 pub struct IssueDetailView {
+    pub automation_runs: Option<AutomationRunsAboutView>,
     pub key: String,
     pub display_key: String,
     pub title: String,
@@ -15035,6 +15245,9 @@ pub enum ScreenView {
     AutomationDetail {
         view: AutomationDetailView,
         list: AutomationsView,
+    },
+    AutomationRuns {
+        view: AutomationRunsView,
     },
     AutomationEditor {
         view: AutomationEditorView,

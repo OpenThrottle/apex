@@ -10,6 +10,7 @@ mod cli;
 mod forgejo;
 mod github;
 mod gitlab;
+mod pull_changes;
 mod pull_ci;
 mod pull_detail;
 mod pull_page;
@@ -17,10 +18,15 @@ mod pull_search;
 mod pull_write;
 mod pulls;
 
+use ot_store::domain::IssueTrackerKind;
+
+use crate::IssueTracker;
+
 pub use azure::AzureTracker;
 pub use forgejo::ForgejoTracker;
 pub use github::GhTracker;
 pub use gitlab::GlabTracker;
+pub(crate) use pull_changes::Changes;
 pub use pull_ci::LOG_TAIL_BYTES;
 pub use pull_detail::{PullRequestDetailSource, unsupported_pull_request_detail};
 pub use pull_page::{
@@ -29,13 +35,21 @@ pub use pull_page::{
 };
 pub(crate) use pull_write::check_write;
 pub use pull_write::{PullRequestWriter, RemoteViewedFile, pull_request_capabilities};
-pub use pulls::PullRequestSource;
 pub(crate) use pulls::listed;
+pub use pulls::{PullRequestSource, forge_remedy};
 
 /// Everything a forge does with a pull request: list, read in full, write.
 pub trait PullRequestForge:
     PullRequestSource + PullRequestDetailSource + PullRequestWriter
 {
+    /// Which service it is.
+    fn service(&self) -> IssueTrackerKind;
 }
 
-impl<T: PullRequestSource + PullRequestDetailSource + PullRequestWriter> PullRequestForge for T {}
+impl<T: PullRequestSource + PullRequestDetailSource + PullRequestWriter + IssueTracker>
+    PullRequestForge for T
+{
+    fn service(&self) -> IssueTrackerKind {
+        self.kind()
+    }
+}

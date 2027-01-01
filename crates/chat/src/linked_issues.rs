@@ -113,6 +113,8 @@ mod tests {
             labels: Vec::new(),
             url: "https://github.com/o/r/issues/42".to_owned(),
             updated_at: None,
+            created_at: None,
+            opened_by: None,
             priority: None,
             project: None,
             cycle: None,

@@ -13,7 +13,9 @@
 //!
 //! **Branches.** A removed worktree's `automation/...` branch (`schedule/...` before plan
 //! 73054dd5) is deleted only when it is an ancestor of its base (merged, or nothing was ever
-//! committed beyond it) and no remote-tracking copy holds anything the base lacks. A branch with commits that are not merged stays, pushed or not.
+//! committed beyond it) and no remote-tracking copy holds anything the base lacks. The head of the
+//! pull request a run checked out counts as a base of its branch. A branch with commits that are not
+//! merged stays, pushed or not.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -36,7 +38,7 @@ use ot_store::domain::{
 use ot_store::{Store, StoreError};
 use tokio_util::sync::CancellationToken;
 
-use crate::worktrees::{WorktreeError, primary_checkout};
+use crate::worktrees::{PULL_REFS, WorktreeError, primary_checkout};
 
 /// The remote a base is read from.
 const REMOTE: &str = "origin";
@@ -397,6 +399,21 @@ enum BranchVerdict {
     Keep(String),
 }
 
+/// The pull request's head that the branch `local` was made from, which git keeps as its upstream.
+async fn pull_request_start(
+    git: &Git,
+    primary: &Path,
+    local: &str,
+    cancel: &CancellationToken,
+) -> Result<Option<String>, GitError> {
+    let args = ["for-each-ref", "--format=%(upstream)", local];
+    let upstream = git.run(primary, &args, cancel).await?.trim().to_owned();
+    Ok(
+        (upstream.starts_with(PULL_REFS) && resolves(git, primary, &upstream, cancel).await)
+            .then_some(upstream),
+    )
+}
+
 async fn branch_verdict(
     git: &Git,
     primary: &Path,
@@ -408,6 +425,10 @@ async fn branch_verdict(
     if !resolves(git, primary, &local, cancel).await {
         return Ok(BranchVerdict::Absent);
     }
+    // One that began at a pull request's head has nothing of its own until something is committed on it.
+    let mut bases = bases.to_vec();
+    bases.extend(pull_request_start(git, primary, &local, cancel).await?);
+    let bases = bases.as_slice();
     if bases.is_empty() {
         return Ok(BranchVerdict::Keep(
             "its base branch cannot be found".to_owned(),

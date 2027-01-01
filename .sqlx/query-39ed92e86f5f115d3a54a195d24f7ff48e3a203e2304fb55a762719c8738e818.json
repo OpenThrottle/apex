@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO automation_run_tags (run_id, tag)\n                 SELECT ?1, t.value FROM automations a, json_each(a.tags) t\n                 WHERE a.id = ?2 ORDER BY t.key",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "39ed92e86f5f115d3a54a195d24f7ff48e3a203e2304fb55a762719c8738e818"
+}

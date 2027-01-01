@@ -11,6 +11,8 @@ use ot_api::domain::{
 use ot_api::{CommandStepItem, CommandStepState, OpenCommandQuestion};
 use ot_automation::{effective_access, worktree_branch};
 
+use crate::automation_check_out::run_base;
+use crate::automation_items::{ItemFire, check_item_fire, claim_item_in};
 use crate::automation_queue::{Waiting, check_trigger_kept, fill_waiting_in, waiting_in};
 use crate::automation_runs::{
     RunInsert, advance_in, changed_in, checkout_path_in, fireable_in, get_run_in, insert_run_in,
@@ -32,13 +34,15 @@ pub struct FiredCommand {
 /// Who or what fires a command, for `fire_command_for`.
 struct CommandFire<'a> {
     run_id: AutomationRunId,
-    /// The run is one that waited its turn, not a new one.
-    waited: bool,
+    /// The run as it waited its turn; none for a new one.
+    waited: Option<&'a Waiting>,
     trigger: AutomationRunTrigger,
     scheduled_for: UnixMillis,
     writer: Writer,
     /// The webhook delivery to record as accepted with the run.
     delivery: Option<&'a NewWebhookDelivery>,
+    /// The issue or pull request it starts on.
+    item: Option<ItemFire<'a>>,
 }
 
 /// How a command run ended, for [`Store::settle_command_run`].
@@ -129,11 +133,12 @@ impl Store {
     ) -> Result<FiredCommand, StoreError> {
         let fire = CommandFire {
             run_id,
-            waited: false,
+            waited: None,
             trigger,
             scheduled_for,
             writer: Writer::User,
             delivery: None,
+            item: None,
         };
         self.fire_command_for(automation_id, fire, now).await
     }
@@ -154,11 +159,36 @@ impl Store {
     ) -> Result<FiredCommand, StoreError> {
         let fire = CommandFire {
             run_id,
-            waited: false,
+            waited: None,
             trigger: AutomationRunTrigger::Webhook,
             scheduled_for: now,
             writer: Writer::User,
             delivery,
+            item: None,
+        };
+        self.fire_command_for(automation_id, fire, now).await
+    }
+
+    /// [`Store::fire_item_automation`] for an automation that runs a command.
+    ///
+    /// # Errors
+    /// Those of [`Store::fire_item_automation`].
+    pub async fn fire_item_command(
+        &self,
+        automation_id: AutomationId,
+        run_id: AutomationRunId,
+        trigger: AutomationRunTrigger,
+        item: ItemFire<'_>,
+        now: UnixMillis,
+    ) -> Result<FiredCommand, StoreError> {
+        let fire = CommandFire {
+            run_id,
+            waited: None,
+            trigger,
+            scheduled_for: now,
+            writer: Writer::User,
+            delivery: None,
+            item: Some(item),
         };
         self.fire_command_for(automation_id, fire, now).await
     }
@@ -174,11 +204,12 @@ impl Store {
     ) -> Result<FiredCommand, StoreError> {
         let fire = CommandFire {
             run_id,
-            waited: false,
+            waited: None,
             trigger,
             scheduled_for,
             writer: Writer::Agent,
             delivery: None,
+            item: None,
         };
         self.fire_command_for(automation_id, fire, now).await
     }
@@ -195,16 +226,18 @@ impl Store {
         now: UnixMillis,
     ) -> Result<Option<FiredCommand>, StoreError> {
         let mut tx = self.begin().await?;
-        let Some(Waiting { run, .. }) = waiting_in(&mut tx, run_id).await? else {
+        let Some(waiting) = waiting_in(&mut tx, run_id).await? else {
             return Ok(None);
         };
+        let run = &waiting.run;
         let fire = CommandFire {
             run_id,
-            waited: true,
+            waited: Some(&waiting),
             trigger: run.trigger,
             scheduled_for: run.scheduled_for,
             writer: Writer::User,
             delivery: None,
+            item: None,
         };
         self.fire_command_in(tx, run.automation_id, fire, now)
             .await
@@ -236,6 +269,7 @@ impl Store {
             scheduled_for,
             writer,
             delivery,
+            item,
         } = fire;
         let id = automation_id.to_string();
         let automation = fireable_in(&mut tx, &id, writer).await?;
@@ -245,9 +279,11 @@ impl Store {
                 "the automation sends a prompt, not a command".to_owned(),
             ));
         };
-        if waited {
+        if let Some(waiting) = waited {
             // Not `enabled`: a `once` automation turned itself off when it was queued.
-            check_trigger_kept(&automation, trigger)?;
+            check_trigger_kept(&automation, &waiting.run)?;
+        } else if item.is_some() || draft.spec.watches_items() {
+            check_item_fire(&automation, trigger, item)?;
         } else if trigger == AutomationRunTrigger::Webhook {
             if draft.spec != AutomationSpec::Webhook {
                 return Err(StoreError::Invalid(
@@ -262,6 +298,11 @@ impl Store {
                 "a webhook automation starts from a delivery".to_owned(),
             ));
         }
+        let (subject, pull) = match (waited, item) {
+            (Some(waiting), _) => (waiting.run.subject.as_ref(), waiting.pull_head()),
+            (None, Some(item)) => (Some(item.subject), item.pull),
+            (None, None) => (None, None),
+        };
         let (checkout, worktree) = match &draft.workspace {
             Workspace::Checkout { checkout_id, .. } => {
                 let path = checkout_path_in(&mut tx, *checkout_id).await?;
@@ -274,7 +315,7 @@ impl Store {
             } => {
                 let request = WorktreeRequest {
                     repository_id: *repository_id,
-                    base: base_branch.clone(),
+                    base: run_base(&draft.spec, base_branch.as_deref(), subject, pull)?,
                     branch: worktree_branch(&draft.name, &draft.timezone, now)?,
                     additional_repositories: additional_repositories.clone(),
                     prepared: None,
@@ -295,13 +336,18 @@ impl Store {
             outcome: None,
             resume_of: None,
             command: Some(command),
+            subject: item.map(|item| item.subject),
+            like: None,
             now,
         };
-        let run = if waited {
+        let run = if waited.is_some() {
             fill_waiting_in(&mut tx, run_id, &row).await?
         } else {
             insert_run_in(&mut tx, row).await?
         };
+        if let Some(item) = item {
+            claim_item_in(&mut tx, &id, item, run.id).await?;
+        }
         if let Some(delivery) = delivery {
             let record = DeliveryInsert {
                 outcome: DeliveryOutcome::Accepted,
@@ -310,7 +356,7 @@ impl Store {
             };
             insert_delivery_in(&mut tx, &id, delivery, record, now).await?;
         }
-        if !waited {
+        if waited.is_none() {
             let after = (trigger != AutomationRunTrigger::RunNow).then(|| now.max(scheduled_for));
             advance_in(&mut tx, &automation, now, true, after).await?;
         }
@@ -1012,8 +1058,8 @@ pub(crate) async fn link_chat_in(
     Ok(())
 }
 
-/// [`Store::command_run_ceiling`]. A webhook's input is untrusted, so its runs are held to the
-/// same rule as a webhook prompt's ([`effective_access`]).
+/// [`Store::command_run_ceiling`]. Input from outside (a webhook, an issue, a pull request) is
+/// untrusted, so its runs are held to the same rule as such a prompt's ([`effective_access`]).
 pub(crate) async fn run_ceiling_in(
     conn: &mut sqlx::SqliteConnection,
     run_id: AutomationRunId,
@@ -1024,7 +1070,7 @@ pub(crate) async fn run_ceiling_in(
     let automation = get_automation_in(conn, &run.automation_id.to_string()).await?;
     Ok(automation.map(|automation| AccessCeiling {
         access: effective_access(
-            run.trigger == AutomationRunTrigger::Webhook,
+            run.trigger.is_outside() || automation.draft.spec.watches_items(),
             &automation.draft.workspace,
             automation.draft.agent_access,
         ),

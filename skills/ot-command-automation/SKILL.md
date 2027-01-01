@@ -4,13 +4,13 @@ description: >-
   Write a script that an OpenThrottle automation runs, with resumable steps (`ot step`) and questions to
   a person (`ot ask`), and propose the automation for approval. USE WHEN asked to run a script or command
   on a schedule or timer, automate a recurring job, write a workflow with approval steps, make an
-  automation's script resumable, or handle a webhook with a script. Not for plans and tasks (ot-plans) or
-  executing a plan (ot-loop-apex).
+  automation's script resumable, or handle a webhook, a new issue or a new pull request with a script. Not
+  for plans and tasks (ot-plans) or executing a plan (ot-loop-apex).
 compatibility: 'OpenThrottle with an `ot` that has `ot step` and `ot ask`; its MCP server to propose the automation'
 metadata:
   author: openthrottle
-  last-reviewed: '2026-12-29'
-  version: '1.0.0'
+  last-reviewed: '2027-01-01'
+  version: '1.1.0'
 ---
 
 # ot-command-automation
@@ -55,6 +55,10 @@ answered questions return their answer. Everything else runs again. So:
 - Flush output as you go (`print(…, flush=True)` in Python), or the live log stays empty.
 - Do not print secrets: logs and step output are stored unencrypted.
 
+To make a run easy to find, a script may say what it is about with `ot run subject <issue key or URL>` and
+label it with `ot run tag <tag>…`. Only the script may: both refuse in an agent's shell, and do nothing outside
+a run.
+
 To hand work to an agent, start the thread in a step and wait outside it, so a resumed run finds the
 same thread:
 
@@ -68,13 +72,24 @@ ot thread wait "$chat" --turn "$turn" --timeout 1800
 
 ## 2. Read what started it
 
-`OT_EVENT_FILE` names a JSON file: `trigger` (`schedule`, `catchUp`, `runNow` or `webhook`),
-`automationId`, `automationName`, `runId` and `dueAt`. A webhook adds `method`, `headers`, `body` (the
-original text) and `payload` (the body parsed, when it is JSON).
+`OT_EVENT_FILE` names a JSON file: `trigger` (`schedule`, `catchUp`, `runNow`, `webhook`, `issue` or
+`pullRequest`), `automationId`, `automationName`, `runId` and `dueAt`. A webhook adds `method`,
+`headers`, `body` (the original text) and `payload` (the body parsed, when it is JSON).
 
-**A webhook's data comes from strangers.** Never put it in `eval`, `sh -c` or an unquoted variable.
-Read one field with a JSON parser, check its shape and quote it. Do not paste its text into an
-agent's prompt: pass a number or an id.
+Two triggers need no webhook: a new issue (`issueOpened`, in GitHub, GitLab, Azure DevOps, Forgejo, Linear
+or Jira) and a new pull request (`pullRequestOpened`, in the first four). Each item starts one run, and
+adds `item`:
+
+- both: `key` (`42`, `ENG-42`), `title`, `body`, `url`, `author`, `labels` (a list) and `tracker`
+- a pull request only: `branch`, `base` and `fromFork` (`null` when unknown: treat it as a fork)
+
+The run's subject is that item already. An automation does not start on what its own runs opened, but `otd`
+has to see that they did: when the script opens an issue or a pull request, print its URL.
+
+**A webhook's or an item's data comes from strangers.** Never put it in `eval`, `sh -c` or an unquoted
+variable. Read one field with a JSON parser, check its shape and quote it. Do not paste its text into an
+agent's prompt: pass a number or an id, such as `item.key`. `author` is a display name that anyone can take
+on some services, so never decide by it who may do what.
 
 ## 3. Try it
 
@@ -98,8 +113,10 @@ The automation is created off and waits for the user's approval in the app. You 
 any change you make to it asks again. Approval covers the command line and not the script it calls, so
 tell the user what the script does and that later edits to it are not checked.
 
-Without that tool, or for a **webhook** automation, which only the user can make, give the user the values
-to enter in the app: Run a command, the line, the folder and the trigger.
+**You cannot propose an automation that a webhook, a new issue or a new pull request starts**, nor edit one:
+the tools refuse, and only the user makes these, in the app. For one of those, or without the tool, give the
+user the values to enter there: Run a command, the line, the folder and the trigger, and for issues and pull
+requests whose items count (only the user's own by default) and any labels.
 
 Done when the script ran by hand and the tool returned an automation with `approvalState` `pending`, or
 the user has the values. Tell the user what to approve and where, then report the outcome once

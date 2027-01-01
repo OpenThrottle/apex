@@ -8,17 +8,19 @@
 use std::cmp::{Ordering, Reverse};
 
 use ot_client::domain::{
-    ApprovalState, AutomationCreatedVia, AutomationId, AutomationRunStatus, RepositoryId, describe,
+    ApprovalState, AutomationCreatedVia, AutomationId, AutomationRun, AutomationRunStatus,
+    RepositoryId, describe,
 };
 use ot_client::{AutomationListItem, WakeSetting};
 
 use super::{
     APPROVE_FIRST, AWAITING_APPROVAL, AutomationRowView, AutomationSetup, LastRunView,
     last_run_view, next_run_label, relative_time, run_status_label, run_status_tone, run_tone,
-    run_warning,
+    run_warning, timing_in,
 };
 use crate::app::Intent;
-use crate::automation_editor::{AutomationExample, EDITED_ON_THE_COMPUTER};
+use crate::automation_editor::{AutomationExample, computer_only};
+use crate::automation_item_picker::AutomationItemKind;
 use crate::catalog::Catalog;
 use crate::common::{OFFLINE_REASON, Tone};
 use crate::projects::ProjectKeyHintView;
@@ -83,10 +85,21 @@ impl AutomationsTab {
 
 // ----- groups and sort -----
 
+/// Whether the check for new issues or pull requests fails and somebody has to do something. One
+/// without a network comes back by itself.
+fn check_fails(item: &AutomationListItem) -> bool {
+    item.automation.enabled
+        && item
+            .watch
+            .as_ref()
+            .is_some_and(|watch| watch.error.is_some() && !watch.offline)
+}
+
 /// The section a row sits in when grouped by status, in drawing order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum AutomationsGroup {
-    /// Waiting for approval, or the last run failed, had tool calls blocked or waits for an answer.
+    /// Waiting for approval, its check for new issues or pull requests fails, or the last run
+    /// failed, had tool calls blocked or waits for an answer.
     NeedsYou,
     /// The last run is queued or running.
     Running,
@@ -121,10 +134,10 @@ impl AutomationsGroup {
     fn of(item: &AutomationListItem) -> Self {
         let automation = &item.automation;
         let last = item.last_run.as_ref();
-        let failed = last.is_some_and(|run| run.status == AutomationRunStatus::Failed);
-        let blocked = last.is_some_and(|run| run_warning(run).is_some());
-        let asking = last.is_some_and(|run| run.status == AutomationRunStatus::Waiting);
-        if automation.approval_state == ApprovalState::Pending || failed || blocked || asking {
+        if automation.approval_state == ApprovalState::Pending
+            || last.is_some_and(run_needs_you)
+            || check_fails(item)
+        {
             Self::NeedsYou
         } else if last.is_some_and(|run| {
             matches!(
@@ -139,6 +152,13 @@ impl AutomationsGroup {
             Self::Paused
         }
     }
+}
+
+fn run_needs_you(run: &AutomationRun) -> bool {
+    matches!(
+        run.status,
+        AutomationRunStatus::Failed | AutomationRunStatus::Waiting
+    ) || run_warning(run).is_some()
 }
 
 /// How the list is grouped.
@@ -522,8 +542,9 @@ impl<'a> Entry<'a> {
             None
         };
         // What a change needs, over what a run needs (plan 735b50a9, C17).
-        let change = (state.remote && automation.draft.command().is_some())
-            .then(|| EDITED_ON_THE_COMPUTER.to_owned())
+        let change = computer_only(&automation.draft)
+            .filter(|_| state.remote)
+            .map(str::to_owned)
             .or_else(|| block.clone());
         // A paired device may turn a command off, not on.
         let toggle_block = if automation.enabled {
@@ -532,13 +553,18 @@ impl<'a> Entry<'a> {
             change.clone()
         }
         .or_else(|| pending.then(|| APPROVE_FIRST.to_owned()));
-        let trigger_label = describe(&automation.draft.spec);
+        let trigger_label = timing_in(&automation.draft.spec, &self.repository);
         let can_toggle = toggle_block.is_none();
         AutomationRowView {
-            meta_label: format!(
-                "{trigger_label} \u{b7} {} \u{b7} {}",
-                self.repository, self.agent
-            ),
+            meta_label: if automation.draft.spec.watches_items() {
+                // The timing names the repository.
+                format!("{trigger_label} \u{b7} {}", self.agent)
+            } else {
+                format!(
+                    "{trigger_label} \u{b7} {} \u{b7} {}",
+                    self.repository, self.agent
+                )
+            },
             trigger_label,
             id: id.clone(),
             name: automation.draft.name.clone(),
@@ -573,6 +599,7 @@ impl<'a> Entry<'a> {
             dot_tone: self.dot_tone(),
             repository_label: self.repository.clone(),
             agent_label: self.agent.clone(),
+            check_note: self.check_note(now),
             last_run_note: self.note(now),
             history: self.history(),
             toggle_key: can_toggle.then(|| Intent::SetAutomationEnabled {
@@ -605,6 +632,26 @@ impl<'a> Entry<'a> {
             AutomationsGroup::UpNext => Tone::Success,
             AutomationsGroup::Paused => Tone::Neutral,
         }
+    }
+
+    /// "Checks for new issues fail. Last worked 2 h ago: sign in to gh".
+    fn check_note(&self, now: i64) -> Option<AutomationNoteView> {
+        let item = self.item;
+        let watch = item.watch.as_ref().filter(|_| item.automation.enabled)?;
+        let error = watch.error.as_ref()?;
+        let noun = AutomationItemKind::of(&item.automation.draft.spec)?.noun();
+        let worked = watch.succeeded_at.map_or_else(
+            || "never worked".to_owned(),
+            |at| format!("last worked {}", relative_time(now, at.0)),
+        );
+        Some(AutomationNoteView {
+            text: format!("Checking for new {noun}s fails, {worked}: {error}"),
+            tone: if watch.offline {
+                Tone::Neutral
+            } else {
+                Tone::Warning
+            },
+        })
     }
 
     /// "Failed 2 h ago: exit code 2", "Running now", "Never run".
@@ -701,6 +748,12 @@ impl<'a> Entry<'a> {
         let runs_command = self.item.automation.draft.command().is_some();
         let first = match (self.group, chat) {
             _ if self.pending() => ToolbarActionView::new("Review and approve", open),
+            // Its page says what is wrong with the check.
+            (AutomationsGroup::NeedsYou, _)
+                if !self.item.last_run.as_ref().is_some_and(run_needs_you) =>
+            {
+                ToolbarActionView::new("Open", open)
+            }
             (AutomationsGroup::Running, Some(chat)) => ToolbarActionView::new("Open run", chat),
             (AutomationsGroup::NeedsYou, Some(run)) if runs_command => {
                 ToolbarActionView::new("Open run", run)
@@ -732,7 +785,7 @@ impl<'a> Entry<'a> {
                         automation_id: Some(id.to_owned()),
                     },
                 ),
-                if state.remote && self.item.automation.draft.command().is_some() {
+                if state.remote && computer_only(&self.item.automation.draft).is_some() {
                     change
                 } else {
                     (!state.online).then_some(OFFLINE_REASON)

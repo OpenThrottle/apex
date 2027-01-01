@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT log_path AS \"path!\" FROM automation_runs\n               WHERE automation_id = ?1 AND item_ref IS NOT ?2 AND log_path IS NOT NULL\n                 AND (?3 >= started_at OR ?4 > started_at)\n                 AND (finished_at IS NULL OR finished_at >= ?5)",
+  "describe": {
+    "columns": [
+      {
+        "name": "path!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "automation_runs",
+            "name": "log_path"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "a2823fd57e91ef610c97d5021ce6c460cab8dc7d7566af91c4a6b4490b1a6642"
+}

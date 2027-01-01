@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE automation_items SET state = 'ignored'\n         WHERE automation_id = ?1 AND state = 'waiting'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "c76410c7d170ba2dfcc2ab231b329f24adad7ebbd88a53b6cf8c6934455b4ac9"
+}

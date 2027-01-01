@@ -3,7 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::domain::{ChatId, UnixMillis};
+use crate::domain::{AutomationId, ChatId, UnixMillis};
 
 /// How much the machine is short of memory.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -102,6 +102,17 @@ pub enum HostNoticeKind {
     /// An action that runs when a thread settles failed, ran too long or was cut off. Unlike the
     /// others it can hold several times at once, one per failed action.
     SettleScript,
+    /// A repository could not be checked for new issues or pull requests for half an hour, so the
+    /// automations they start do not run (plan a499dbeb, A14). One per repository and kind.
+    AutomationWatch,
+}
+
+impl HostNoticeKind {
+    /// Whether it is about the machine's health, judged from a reading of it.
+    #[must_use]
+    pub const fn is_health(self) -> bool {
+        matches!(self, Self::Memory | Self::Disk | Self::Load)
+    }
 }
 
 /// The agent run a memory notice offers to stop: the one using the most memory.
@@ -115,7 +126,8 @@ pub struct HostNoticeRun {
     pub memory_bytes: u64,
 }
 
-/// One notice that holds now: the machine's health, or a failed settle script (`host.subscribeNotices`).
+/// One notice that holds now: the machine's health, a failed settle script, or a
+/// repository that cannot be checked (`host.subscribeNotices`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HostNotice {
@@ -131,4 +143,7 @@ pub struct HostNotice {
     /// Settle script notices only: the thread that settled.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chat_id: Option<ChatId>,
+    /// Failed checks only: an automation that waits for them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub automation_id: Option<AutomationId>,
 }

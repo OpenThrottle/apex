@@ -245,6 +245,11 @@ pub enum SavedRoute {
         automation_id: String,
         run_id: String,
     },
+    /// The runs of every automation by subject and tag.
+    AutomationRuns {
+        #[serde(default)]
+        filter: crate::automation_runs::AutomationRunsFilter,
+    },
     /// A standalone Browser page (plan 01a27bad), by its page id: its browser tabs are otd's.
     Browser {
         page_id: String,

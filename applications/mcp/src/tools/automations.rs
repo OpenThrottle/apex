@@ -39,6 +39,11 @@ const SHAPES: &str = "`workspace` is {\"kind\":\"checkout\",\"repositoryId\":...
     `overlap`, what a fire does while a run is still going, is {\"kind\":\"skip\"} (default), \
     {\"kind\":\"queue\"} or {\"kind\":\"parallel\",\"limit\":3} (each run needs a new worktree).";
 
+/// Who makes the automations that something outside starts (plan a499dbeb, A11).
+const USER_ONLY: &str = "An automation that a webhook, a new issue (`issueOpened`) or a new pull request \
+    (`pullRequestOpened`) starts is made and changed only by the user, in the OpenThrottle app: those \
+    `spec` kinds are refused here, so tell the user what to enter there.";
+
 const COMMAND: &str = "Instead of a prompt an automation can run a `command`: one line in the user's \
     login shell, with no agent (driver, model, effort, access, destination, whenBusy, \
     compactBetweenRuns and allowedCommands do not apply). The user approves the line, so keep \
@@ -56,7 +61,7 @@ pub(crate) fn tools() -> Vec<ToolDef> {
                  is created DISABLED with approvalState \"pending\": the user must approve it in the \
                  OpenThrottle app before it can run, and you cannot approve it yourself. Access is \
                  \"supervised\" (default) or \"autoAcceptEdits\"; auto and fullAccess are refused. At most 10 \
-                 automations may be agent-made at once. {COMMAND} {SHAPES}"
+                 automations may be agent-made at once. {USER_ONLY} {COMMAND} {SHAPES}"
             ),
             create,
         ),
@@ -75,7 +80,7 @@ pub(crate) fn tools() -> Vec<ToolDef> {
                  cannot be changed here. Pass id and any fields to change. A change takes the \
                  automation back to disabled and approvalState \"pending\" until the user approves it \
                  again. Passing `command` makes a prompt automation run that command instead, and passing \
-                 `prompt` (with `driver`) the reverse. {SHAPES}"
+                 `prompt` (with `driver`) the reverse. {USER_ONLY} {SHAPES}"
             ),
             update,
         ),
@@ -88,7 +93,8 @@ pub(crate) fn tools() -> Vec<ToolDef> {
         tool::<IdArgs, _, _>(
             "run_automation_now",
             "Run an automation an agent created (createdVia \"mcp\") now, once. Refused while the automation is \
-             pending approval; the user's own automations cannot be run here.",
+             pending approval; the user's own automations, which include every one that issues or pull \
+             requests start, cannot be run here.",
             run_now,
         ),
     ]
@@ -226,15 +232,21 @@ fn json_arg<T: serde::de::DeserializeOwned>(what: &str, value: Value) -> Result<
         .map_err(|err| ToolError::new(format!("{what} is not valid: {err}. {SHAPES}")))
 }
 
-/// The timing an agent asked for. A webhook trigger is the user's to make (plan 01a2a1b8, W8):
-/// it would let an outside sender start a run with a prompt an agent chose, so it is refused
-/// here, before the daemon is asked.
+/// The timing an agent asked for. A trigger from outside (a webhook, a new issue or pull request) is
+/// the user's to make (plan 01a2a1b8, W8; plan a499dbeb, A11): it would let an outside sender start a
+/// run with a prompt an agent chose, so it is refused here, before the daemon is asked.
 fn spec_arg(value: Value) -> Result<AutomationSpec, ToolError> {
     let spec = json_arg::<AutomationSpec>("spec", value)?;
     if spec == AutomationSpec::Webhook {
         return Err(ToolError::new(
             "a webhook automation can only be made by the user, in the app or with `ot`: use a \
              clock timing (atTime, once, interval or cron)",
+        ));
+    }
+    if spec.watches_items() {
+        return Err(ToolError::new(
+            "an automation that new issues or pull requests start can only be made by the user, in \
+             the app: use a clock timing (atTime, once, interval or cron)",
         ));
     }
     Ok(spec)
@@ -359,6 +371,7 @@ async fn create(shared: Arc<Shared>, args: Create) -> ToolResult {
         // An agent leaves worktree retention to the user: the default, editable in the apps.
         keep_worktrees: ot_client::domain::DEFAULT_KEEP_WORKTREES,
         keep_days: None,
+        tags: Vec::new(),
     };
     let item = shared
         .client()
@@ -503,7 +516,7 @@ async fn run_now(shared: Arc<Shared>, args: IdArgs) -> ToolResult {
     let started = shared
         .client()
         .await?
-        .automation_run_now(automation_id)
+        .automation_run_now(automation_id, None)
         .await?;
     // A command run has no chat.
     let chat_id = started.chat.map(|chat| chat.id);
@@ -527,14 +540,30 @@ async fn run_now(shared: Arc<Shared>, args: IdArgs) -> ToolResult {
 }
 
 #[cfg(test)]
-mod webhook_spec_tests {
+mod spec_tests {
     use serde_json::json;
 
-    use super::spec_arg;
+    use super::{spec_arg, tools};
 
     #[test]
-    fn a_webhook_timing_is_refused_and_a_clock_one_is_not() {
-        assert!(spec_arg(json!({"kind": "webhook"})).is_err());
+    fn a_trigger_from_outside_is_refused_and_a_clock_one_is_not() {
+        for kind in ["webhook", "issueOpened", "pullRequestOpened"] {
+            assert!(spec_arg(json!({"kind": kind})).is_err(), "{kind}");
+        }
+        // And the descriptions say so before an agent tries.
+        for tool in tools() {
+            if !["create_automation", "update_automation"].contains(&tool.name) {
+                continue;
+            }
+            for said in [
+                "webhook",
+                "issueOpened",
+                "pullRequestOpened",
+                "only by the user",
+            ] {
+                assert!(tool.description.contains(said), "{}: {said}", tool.name);
+            }
+        }
         assert!(spec_arg(json!({"kind": "interval", "every": 30, "unit": "minutes"})).is_ok());
     }
 }

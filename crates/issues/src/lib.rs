@@ -13,6 +13,7 @@ mod jira;
 mod linear;
 mod registry;
 
+use std::collections::HashSet;
 use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
@@ -33,8 +34,8 @@ pub use forge::{
     AzureTracker, ForgejoTracker, GhTracker, GlabTracker, LOG_TAIL_BYTES, PULL_REQUEST_PAGE_SIZE,
     PullRequestAskPart, PullRequestDetailSource, PullRequestForge, PullRequestPage,
     PullRequestPageAsk, PullRequestPageFailure, PullRequestPageRow, PullRequestScope,
-    PullRequestSource, PullRequestWriter, RemoteViewedFile, pull_request_capabilities,
-    unsupported_pull_request_detail,
+    PullRequestSource, PullRequestWriter, RemoteViewedFile, forge_remedy,
+    pull_request_capabilities, unsupported_pull_request_detail,
 };
 pub use jira::JiraTracker;
 pub use linear::{LINEAR_API_URL, LinearTracker};
@@ -69,6 +70,76 @@ pub enum IssueError {
     Cancelled,
 }
 
+/// What [`IssueTracker::changed_since`] found.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChangedIssues {
+    /// Open issues, oldest opened first, each once.
+    pub issues: Vec<IssueSummary>,
+    /// Whether adding a label counts as a change here. When false, an issue that got a label is
+    /// missing, so a caller waiting for one must read the issues it knows again.
+    pub sees_label_changes: bool,
+}
+
+impl ChangedIssues {
+    /// `found` with closed issues and repeats (a page that shifted while it was read) dropped, in
+    /// the order they were opened. One without a readable date comes last.
+    fn new(found: Vec<IssueSummary>) -> Self {
+        let mut seen = HashSet::new();
+        let mut issues: Vec<IssueSummary> = found
+            .into_iter()
+            .filter(|issue| issue.state.category.is_open() && seen.insert(issue.key.clone()))
+            .collect();
+        // A tie goes to the lower number: `9` before `10`, `ENG-9` before `ENG-10`.
+        issues.sort_by_cached_key(|issue| {
+            let opened = issue.created_at.as_deref().and_then(timestamp_ms);
+            (
+                opened.unwrap_or(i64::MAX),
+                issue.key.len(),
+                issue.key.clone(),
+            )
+        });
+        Self {
+            issues,
+            sees_label_changes: true,
+        }
+    }
+}
+
+/// Add `page`, the next numbered page of a listing, to `issues`.
+///
+/// # Errors
+/// A page with issues but no new one: the server does not turn pages, and would be asked forever.
+fn add_page(issues: &mut Vec<IssueSummary>, page: Vec<IssueSummary>) -> Result<(), IssueError> {
+    let known: HashSet<&str> = issues.iter().map(|issue| issue.key.as_str()).collect();
+    if !page.is_empty() && page.iter().all(|issue| known.contains(issue.key.as_str())) {
+        return Err(IssueError::Failed(
+            "the tracker sent the same page of issues twice".to_owned(),
+        ));
+    }
+    issues.extend(page);
+    Ok(())
+}
+
+/// A tracker's timestamp ([`IssueSummary::created_at`], [`IssueSummary::updated_at`]) as Unix
+/// milliseconds; `None` when it is not one.
+#[must_use]
+pub fn timestamp_ms(text: &str) -> Option<i64> {
+    text.trim()
+        .parse::<jiff::Timestamp>()
+        .ok()
+        .map(jiff::Timestamp::as_millisecond)
+}
+
+/// Unix milliseconds as RFC 3339 in UTC, in whole seconds rounded down.
+///
+/// # Errors
+/// A time outside the years a timestamp can hold.
+fn rfc3339(ms: i64) -> Result<String, IssueError> {
+    jiff::Timestamp::from_second(ms.div_euclid(1000))
+        .map(|at| at.to_string())
+        .map_err(|err| IssueError::Invalid(format!("not a time: {err}")))
+}
+
 /// One repository's issues on one tracker.
 pub trait IssueTracker: Send + Sync + fmt::Debug {
     /// The tracker this adapter talks to.
@@ -81,6 +152,29 @@ pub trait IssueTracker: Send + Sync + fmt::Debug {
         filter: &'a IssueFilter,
         cancel: &'a CancellationToken,
     ) -> BoxFuture<'a, Result<Vec<IssueSummary>, IssueError>>;
+
+    /// Every open issue opened or changed at or after `since` (Unix milliseconds), oldest opened
+    /// first, however many there are.
+    ///
+    /// An issue that changes while the pages are read may be left out: it has then changed after
+    /// the call began, so ask next from when this call began, not from when it ended. Allow too for
+    /// this clock being ahead of the tracker's, and expect issues already seen. Defaults to refusing.
+    fn changed_since<'a>(
+        &'a self,
+        _since: i64,
+        _cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<ChangedIssues, IssueError>> {
+        Box::pin(async move { Err(unsupported(self.kind(), "listing changed issues")) })
+    }
+
+    /// The signed-in account, in the form of [`IssueSummary::opened_by`]: an issue is the user's own
+    /// when the two `id`s are equal. Defaults to refusing.
+    fn signed_in_user<'a>(
+        &'a self,
+        _cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<IssueUser, IssueError>> {
+        Box::pin(async move { Err(unsupported(self.kind(), "naming the signed-in account")) })
+    }
 
     /// Issue `key`, with its body and comments.
     fn get<'a>(
@@ -329,6 +423,21 @@ pub trait IssueTracker: Send + Sync + fmt::Debug {
 #[must_use]
 pub fn unsupported(kind: IssueTrackerKind, what: &str) -> IssueError {
     IssueError::Invalid(format!("{} does not support {what}", kind.display_name()))
+}
+
+/// The labels `tracker` offers, or `None` when it has no list of them to pick from (Azure DevOps).
+///
+/// # Errors
+/// As [`IssueTracker::labels`], except its refusal to list any.
+pub async fn labels_offered(
+    tracker: &dyn IssueTracker,
+    cancel: &CancellationToken,
+) -> Result<Option<Vec<IssueLabel>>, IssueError> {
+    match tracker.labels(cancel).await {
+        Ok(labels) => Ok(Some(labels)),
+        Err(IssueError::Invalid(_) | IssueError::Unsupported { .. }) => Ok(None),
+        Err(err) => Err(err),
+    }
 }
 
 /// `body` trimmed, or [`IssueError::Invalid`] when nothing is left.

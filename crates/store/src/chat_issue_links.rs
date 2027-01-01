@@ -5,9 +5,11 @@
 
 use ot_api::domain::{
     ChatId, ChatIssueLink, ChatState, IssueSummary, LinkedThreadPullRequest,
-    LinkedThreadPullRequestState, LinkedWork, LinkedWorkEntry, RepositoryId, UnixMillis,
-    WorkStatus,
+    LinkedThreadPullRequestState, LinkedWork, LinkedWorkEntry, RepositoryId, RunSubject,
+    UnixMillis, WorkStatus,
 };
+
+use sqlx::SqliteConnection;
 
 use crate::{Store, StoreError};
 
@@ -39,7 +41,73 @@ impl TryFrom<LinkRow> for ChatIssueLink {
     }
 }
 
+/// Link a triggered run's thread to the issue the run is about, if it is about one. It counts as
+/// sent: the run's own prompt carries the issue, marked as outside text, and the runner would put it
+/// before the prompt unmarked.
+pub(crate) async fn link_run_issue_in(
+    conn: &mut SqliteConnection,
+    chat_id: ChatId,
+    subject: Option<&RunSubject>,
+    now: UnixMillis,
+) -> Result<(), StoreError> {
+    let Some(RunSubject::Issue {
+        repository_id,
+        tracker,
+        key,
+        title,
+        url,
+    }) = subject
+    else {
+        return Ok(());
+    };
+    let (chat, repository) = (chat_id.to_string(), repository_id.to_string());
+    let display_key = tracker.display_key(key);
+    let tracker = tracker.as_str();
+    sqlx::query!(
+        "INSERT INTO chat_issue_links
+             (chat_id, repository_id, issue_key, display_key, title, url, tracker, linked_at, sent_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8)
+         ON CONFLICT (chat_id, repository_id, issue_key) DO UPDATE SET
+             display_key = excluded.display_key, title = excluded.title, url = excluded.url,
+             tracker = excluded.tracker, sent_at = COALESCE(sent_at, excluded.sent_at)",
+        chat,
+        repository,
+        key,
+        display_key,
+        title,
+        url,
+        tracker,
+        now.0,
+    )
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
 impl Store {
+    /// Remember that `chat_id`'s agent filed issue `key` in `repository_id`'s tracker.
+    pub async fn record_created_issue(
+        &self,
+        chat_id: ChatId,
+        repository_id: RepositoryId,
+        key: &str,
+        now: UnixMillis,
+    ) -> Result<(), StoreError> {
+        let (chat, repository) = (chat_id.to_string(), repository_id.to_string());
+        sqlx::query!(
+            "INSERT INTO chat_created_issues (chat_id, repository_id, issue_key, created_at)
+             SELECT id, ?2, ?3, ?4 FROM chats WHERE id = ?1
+             ON CONFLICT DO NOTHING",
+            chat,
+            repository,
+            key,
+            now.0,
+        )
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
     /// Link `issue`, read from `repository_id`'s tracker, to a chat. Linking it again refreshes
     /// the copy (key, title, url) and keeps when it was first linked and whether it was sent.
     /// Returns the chat's links.

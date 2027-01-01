@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE automation_runs SET subject = ?2, subject_ref = ?3 WHERE id = ?1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "8955cc9e7874c28113b6bbd6c188f276315ee7d9b088bbe99a21c6589bea0a72"
+}

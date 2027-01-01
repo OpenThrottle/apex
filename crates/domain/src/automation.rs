@@ -11,7 +11,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::{
     AutomationId, AutomationRunId, ChatAccess, ChatId, ChatTurnId, CheckoutId, CronFields,
-    PreparedWorktreeId, RepositoryId, TurnStatus, UnixMillis, WebhookDeliveryId,
+    IssueTrackerKind, PreparedWorktreeId, RepositoryId, TurnStatus, UnixMillis, WebhookDeliveryId,
 };
 
 /// A stored automation value that is not one of the known names.
@@ -136,9 +136,27 @@ impl IntervalUnit {
     }
 }
 
+/// Whose issues or pull requests start an automation (plan a499dbeb, A9). Names are the service's own,
+/// compared without regard to case.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum ItemAuthors {
+    /// Only the account signed in to the service.
+    #[default]
+    Me,
+    /// The signed-in account, and these.
+    MeAnd { names: Vec<String> },
+    /// Whoever can open one: a stranger's text then reaches the agent.
+    Anyone,
+}
+
 /// When an automation fires. Stored as JSON in `automations.spec`, tagged by `kind`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "camelCase")]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
 pub enum AutomationSpec {
     /// At a wall-clock `time` (`HH:MM`, 24-hour) in the automation's time zone, on each of the
     /// `weekdays` (at least one).
@@ -156,6 +174,55 @@ pub enum AutomationSpec {
     /// A delivery to the automation's relay URL (plan 01a2a1b8, W7). No clock: it never has a next
     /// fire. The endpoint and its [`WebhookConfig`] live in `automation_webhooks`.
     Webhook,
+    /// An issue is opened in the workspace's repository (plan a499dbeb, A1). No clock.
+    IssueOpened {
+        #[serde(default)]
+        authors: ItemAuthors,
+        /// Only an issue with at least one of these labels; empty is every issue.
+        #[serde(default)]
+        labels: Vec<String>,
+    },
+    /// A pull request is opened in the workspace's repository, or a draft one is made ready. No clock.
+    PullRequestOpened {
+        #[serde(default)]
+        authors: ItemAuthors,
+        /// Only a pull request with at least one of these labels; empty is every one.
+        #[serde(default)]
+        labels: Vec<String>,
+        /// Start the run's new worktree at the pull request's head instead of the base branch.
+        #[serde(default)]
+        check_out: bool,
+        /// With `check_out`, also for a pull request from a fork: the worktree's setup commands then
+        /// run a stranger's code (A13).
+        #[serde(default)]
+        from_forks: bool,
+    },
+}
+
+impl AutomationSpec {
+    /// The trigger of the runs that something outside this computer starts, for a spec that has no
+    /// clock; `None` for a clock.
+    #[must_use]
+    pub const fn outside_trigger(&self) -> Option<AutomationRunTrigger> {
+        match self {
+            Self::AtTime { .. } | Self::Once { .. } | Self::Interval { .. } | Self::Cron { .. } => {
+                None
+            }
+            Self::Webhook => Some(AutomationRunTrigger::Webhook),
+            Self::IssueOpened { .. } => Some(AutomationRunTrigger::Issue),
+            Self::PullRequestOpened { .. } => Some(AutomationRunTrigger::PullRequest),
+        }
+    }
+
+    /// Whether new issues or pull requests start it. Only the user makes or changes such an
+    /// automation, on this computer (plan a499dbeb, A11).
+    #[must_use]
+    pub const fn watches_items(&self) -> bool {
+        matches!(
+            self,
+            Self::IssueOpened { .. } | Self::PullRequestOpened { .. }
+        )
+    }
 }
 
 /// What a fire does with its chat.
@@ -337,13 +404,14 @@ pub enum Overlap {
 }
 
 impl Overlap {
-    /// What a new automation starts with: a webhook queues, since a delivery is not repeated, and a
-    /// clock skips.
+    /// What a new automation starts with: a webhook, an issue or a pull request queues, since it
+    /// does not come again, and a clock skips.
     #[must_use]
     pub const fn default_for(spec: &AutomationSpec) -> Self {
-        match spec {
-            AutomationSpec::Webhook => Self::Queue,
-            _ => Self::Skip,
+        if spec.outside_trigger().is_some() {
+            Self::Queue
+        } else {
+            Self::Skip
         }
     }
 
@@ -479,6 +547,9 @@ pub struct AutomationDraft {
     /// (1 to 3650); none means no age limit.
     #[serde(default)]
     pub keep_days: Option<u32>,
+    /// Tags every run of it gets, at most [`MAX_RUN_TAGS`] (plan a499dbeb, A15).
+    #[serde(default)]
+    pub tags: Vec<String>,
 }
 
 impl Serialize for AutomationDraft {
@@ -614,12 +685,79 @@ pub enum AutomationRunTrigger {
     Resume,
     /// A delivery to the automation's webhook URL (or `ot automation fire`).
     Webhook,
+    /// An issue was opened.
+    Issue,
+    /// A pull request was opened.
+    PullRequest,
 }
 
 str_enum!(AutomationRunTrigger, "run trigger", {
     Schedule => "schedule", CatchUp => "catchUp", RunNow => "runNow", Resume => "resume",
-    Webhook => "webhook",
+    Webhook => "webhook", Issue => "issue", PullRequest => "pullRequest",
 });
+
+impl AutomationRunTrigger {
+    /// Whether something outside this computer started the run, so what it was given is untrusted
+    /// and cannot be made again from what is stored.
+    #[must_use]
+    pub const fn is_outside(self) -> bool {
+        matches!(self, Self::Webhook | Self::Issue | Self::PullRequest)
+    }
+}
+
+/// The most tags a run has, its automation's fixed ones included (plan a499dbeb, A15).
+pub const MAX_RUN_TAGS: usize = 10;
+
+/// What an automation run is about (plan a499dbeb, A15): one per run. Stored as JSON in
+/// `automation_runs.subject`, and found by its [`RunSubject::reference`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum RunSubject {
+    /// `title` and `url` are as they were when it was set; no title when the service could not be asked.
+    Issue {
+        repository_id: RepositoryId,
+        tracker: IssueTrackerKind,
+        /// What the tracker calls it: `42` on a forge, `ENG-42` on Linear or Jira.
+        key: String,
+        title: String,
+        url: String,
+    },
+    PullRequest {
+        repository_id: RepositoryId,
+        number: u64,
+        title: String,
+        url: String,
+    },
+    Thread {
+        chat_id: ChatId,
+    },
+    Url {
+        url: String,
+    },
+}
+
+impl RunSubject {
+    /// What two runs about the same thing share, whatever its title was: `issue:<repository>:42`.
+    #[must_use]
+    pub fn reference(&self) -> String {
+        match self {
+            Self::Issue {
+                repository_id, key, ..
+            } => format!("issue:{repository_id}:{key}"),
+            Self::PullRequest {
+                repository_id,
+                number,
+                ..
+            } => format!("pullRequest:{repository_id}:{number}"),
+            Self::Thread { chat_id } => format!("thread:{chat_id}"),
+            Self::Url { url } => format!("url:{url}"),
+        }
+    }
+}
 
 /// Where an automation run is. `Queued`, `Running` and `Waiting` are open; the rest are settled.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -724,6 +862,12 @@ pub struct AutomationRun {
     /// What a command run has that a prompt run does not; none for a prompt.
     #[serde(default)]
     pub command: Option<CommandRun>,
+    /// What it is about; none when nothing said.
+    #[serde(default)]
+    pub subject: Option<RunSubject>,
+    /// At most [`MAX_RUN_TAGS`], in the order they were added.
+    #[serde(default)]
+    pub tags: Vec<String>,
 }
 
 /// The most [`AutomationRun::refused_commands`] holds.
@@ -913,6 +1057,8 @@ pub fn describe(spec: &AutomationSpec) -> String {
         }
         AutomationSpec::Cron { expression } => describe_cron(expression),
         AutomationSpec::Webhook => "On webhook".to_owned(),
+        AutomationSpec::IssueOpened { .. } => "When an issue is opened".to_owned(),
+        AutomationSpec::PullRequestOpened { .. } => "When a pull request is opened".to_owned(),
     }
 }
 
@@ -921,7 +1067,8 @@ pub fn describe(spec: &AutomationSpec) -> String {
 pub fn describe_in_zone(spec: &AutomationSpec, timezone: &str) -> String {
     match spec {
         // An interval is a length of time, so a zone says nothing about it.
-        AutomationSpec::Interval { .. } | AutomationSpec::Webhook => describe(spec),
+        AutomationSpec::Interval { .. } => describe(spec),
+        _ if spec.outside_trigger().is_some() => describe(spec),
         _ => format!("{} ({timezone})", describe(spec)),
     }
 }
@@ -1183,6 +1330,80 @@ mod tests {
     }
 
     #[test]
+    fn the_item_specs_and_tags_round_trip() -> Result<(), serde_json::Error> {
+        let issue = r#"{"kind":"issueOpened","authors":{"kind":"meAnd","names":["octocat"]},"labels":["bug"]}"#;
+        let pull = r#"{"kind":"pullRequestOpened","authors":{"kind":"anyone"},"labels":[],"checkOut":true,"fromForks":true}"#;
+        for (json, trigger, words) in [
+            (
+                issue,
+                AutomationRunTrigger::Issue,
+                "When an issue is opened",
+            ),
+            (
+                pull,
+                AutomationRunTrigger::PullRequest,
+                "When a pull request is opened",
+            ),
+        ] {
+            let spec: AutomationSpec = serde_json::from_str(json)?;
+            assert_eq!(serde_json::to_string(&spec)?, json);
+            assert_eq!(spec.outside_trigger(), Some(trigger));
+            assert!(spec.watches_items() && trigger.is_outside());
+            assert_eq!(Overlap::default_for(&spec), Overlap::Queue);
+            assert_eq!(describe_in_zone(&spec, "UTC"), words);
+        }
+        // Only the user's own, whatever the label, and no code of the pull request, unless it says.
+        assert_eq!(
+            serde_json::from_str::<AutomationSpec>(r#"{"kind":"pullRequestOpened"}"#)?,
+            AutomationSpec::PullRequestOpened {
+                authors: ItemAuthors::Me,
+                labels: Vec::new(),
+                check_out: false,
+                from_forks: false,
+            }
+        );
+
+        let mut draft: AutomationDraft = serde_json::from_str(OLD_DRAFT)?;
+        assert!(draft.tags.is_empty(), "a draft from before tags");
+        draft.tags = vec!["triage".to_owned()];
+        let again: AutomationDraft = serde_json::from_str(&serde_json::to_string(&draft)?)?;
+        assert_eq!(again, draft);
+        Ok(())
+    }
+
+    #[test]
+    fn a_subject_is_found_whatever_its_title_was() -> Result<(), serde_json::Error> {
+        let repository_id = RepositoryId::new_v7();
+        let issue = |title: &str| RunSubject::Issue {
+            repository_id,
+            tracker: IssueTrackerKind::GitHub,
+            key: "42".to_owned(),
+            title: title.to_owned(),
+            url: "https://github.com/a/b/issues/42".to_owned(),
+        };
+        let pull = RunSubject::PullRequest {
+            repository_id,
+            number: 42,
+            title: "Fix".to_owned(),
+            url: "https://github.com/a/b/pull/42".to_owned(),
+        };
+        assert_eq!(issue("Old").reference(), issue("New").reference());
+        assert_ne!(issue("Old").reference(), pull.reference());
+        let chat_id = ChatId::new_v7();
+        let url = "https://example.com".to_owned();
+        for subject in [
+            issue("Old"),
+            pull,
+            RunSubject::Thread { chat_id },
+            RunSubject::Url { url },
+        ] {
+            let again: RunSubject = serde_json::from_str(&serde_json::to_string(&subject)?)?;
+            assert_eq!(again, subject);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn a_command_draft_needs_no_prompt_fields() -> Result<(), serde_json::Error> {
         let json = r#"{"name":"Build","action":{"kind":"command","command":"make"},
             "overlap":{"kind":"parallel","limit":3},"ifInterrupted":"resume",
@@ -1212,6 +1433,7 @@ mod tests {
             "trigger": "schedule", "status": "COMPLETED", "scheduledFor": 0, "createdAt": 0,
             "permissionDenials": 2,
         }))?;
+        assert!(run.subject.is_none() && run.tags.is_empty());
         assert_eq!(run.refused_line(), None, "the CLI's refusals have no name");
         run.refused_commands = vec!["git fetch".to_owned(), "gh pr list".to_owned()];
         assert_eq!(
@@ -1251,6 +1473,8 @@ mod tests {
             cost_usd: None,
             quiet: false,
             queued_reason: None,
+            subject: None,
+            tags: Vec::new(),
             command: Some(CommandRun {
                 command: "make".to_owned(),
                 pid: None,

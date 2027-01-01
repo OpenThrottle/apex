@@ -211,7 +211,7 @@ impl ComposerScreen {
             }
             pull.state = match result {
                 Ok(found) => match found.iter().find(|p| p.number == pull.number) {
-                    Some(found) if found.from_fork => LinkPullState::Fork,
+                    Some(found) if found.from_fork == Some(true) => LinkPullState::Fork,
                     Some(found) if found.branch.trim().is_empty() => {
                         LinkPullState::Failed("its forge names no branch".to_owned())
                     }

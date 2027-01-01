@@ -6430,9 +6430,29 @@ impl AppClient for MemoryDaemon {
         self.automation_delete_now(id)
     }
 
-    async fn automation_run_now(&self, id: AutomationId) -> Fallible<AutomationRunStarted> {
+    async fn automation_runs_where(
+        &self,
+        subject: Option<ot_client::RunSubjectName>,
+        tag: Option<String>,
+        after: Option<Cursor>,
+        limit: u32,
+    ) -> Fallible<Page<AutomationRun>> {
         self.reach()?;
-        self.automation_run_now_now(id)
+        self.automation_runs_where_page(subject.as_ref(), tag.as_deref(), after, limit)
+    }
+
+    async fn automation_run_tags(&self) -> Fallible<Vec<String>> {
+        self.reach()?;
+        Ok(self.automation_run_tags_now())
+    }
+
+    async fn automation_run_now(
+        &self,
+        id: AutomationId,
+        item: Option<String>,
+    ) -> Fallible<AutomationRunStarted> {
+        self.reach()?;
+        self.automation_run_now_now(id, item)
     }
 
     async fn automation_runs(
@@ -6542,6 +6562,23 @@ impl AppClient for MemoryDaemon {
             reason: None,
             prompt: Some(payload),
             runs_command: false,
+        })
+    }
+
+    async fn automation_item_source(
+        &self,
+        repository_id: RepositoryId,
+        _trigger: ot_client::domain::AutomationRunTrigger,
+    ) -> Fallible<ot_client::ItemSourceInfo> {
+        self.reach()?;
+        let labels = self.issues_labels_now(repository_id)?;
+        Ok(ot_client::ItemSourceInfo {
+            service: ot_client::domain::IssueTrackerKind::GitHub,
+            account: Some(ot_client::domain::IssueUser::named("you")),
+            account_problem: None,
+            authors_by_login: true,
+            labels: Some(labels.into_iter().map(|label| label.name).collect()),
+            labels_problem: None,
         })
     }
 

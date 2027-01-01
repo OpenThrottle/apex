@@ -5,24 +5,33 @@ use std::io::Write as _;
 
 use anyhow::Context as _;
 use clap::Subcommand;
-use ot_client::domain::{AutomationRun, AutomationRunId, UnixMillis};
+use ot_client::domain::{AutomationRun, AutomationRunId, RunSubject, UnixMillis};
 use ot_client::{
     COMMAND_LOG_PAGE_MAX, Client, CommandLogEvent, CommandRunDetail, CommandStepState, OtApiClient,
+    RunSubjectName,
 };
 
 use crate::ask::printable;
 use crate::automation::{automation_id, person_only};
 use crate::daemon::{Where, connect};
 use crate::step::refusal;
+use crate::thread::chat_id;
 
 #[derive(Debug, Subcommand)]
 pub(crate) enum Action {
-    /// List an automation's runs, newest first.
+    /// List an automation's runs, or every automation's, newest first.
     Runs {
         #[command(flatten)]
         at: Where,
-        /// The automation's id, or its name.
-        automation: String,
+        /// The automation's id, or its name. Default: the runs of them all.
+        automation: Option<String>,
+        /// Only the runs about this: an issue's key (`42`, `ENG-42`), the URL of an issue, a pull
+        /// request or anything else, or a thread's id. A key matches in every repository.
+        #[arg(long)]
+        subject: Option<String>,
+        /// Only the runs with this tag.
+        #[arg(long)]
+        tag: Option<String>,
         /// How many, at most 200.
         #[arg(long, default_value_t = 20)]
         limit: u32,
@@ -77,12 +86,35 @@ fn describe(run: &AutomationRun) -> String {
         .or(run.queued_reason.as_ref())
         .map_or_else(String::new, |text| format!("  {}", printable(text)));
     format!(
-        "{}  {}  {}{outcome}{}",
+        "{}  {}  {}{outcome}{}{}",
         run.id,
         run.created_at.to_iso(),
         run.status,
+        labels(run),
         refusals(run),
     )
+}
+
+/// The line under a run that says what it is about and its tags, if it has any.
+fn labels(run: &AutomationRun) -> String {
+    let about = run.subject.as_ref().map(|subject| match subject {
+        RunSubject::Issue { key, title, .. } => format!("about issue {key} {title}"),
+        RunSubject::PullRequest { number, title, .. } => {
+            format!("about pull request #{number} {title}")
+        }
+        RunSubject::Thread { chat_id } => format!("about thread {chat_id}"),
+        RunSubject::Url { url } => format!("about {url}"),
+    });
+    let tags = (!run.tags.is_empty()).then(|| format!("tags: {}", run.tags.join(", ")));
+    let parts: Vec<String> = about.into_iter().chain(tags).collect();
+    if parts.is_empty() {
+        return String::new();
+    }
+    let parts: Vec<String> = parts
+        .iter()
+        .map(|part| printable(part).trim_end().to_owned())
+        .collect();
+    format!("\n  {}", parts.join("  "))
 }
 
 /// The line under a run that was refused tool calls: how many, and the commands nobody allowed.
@@ -185,20 +217,53 @@ pub(crate) async fn run(action: Action) -> anyhow::Result<()> {
         Action::Runs {
             at,
             automation,
+            subject,
+            tag,
             limit,
             json,
         } => {
             let client = connect(&at.socket()?).await?;
-            let id = automation_id(&client, &automation).await?;
-            let page = client.automation_runs(id, None, Some(limit)).await;
+            let id = match &automation {
+                Some(wanted) => Some(automation_id(&client, wanted).await?),
+                None => None,
+            };
+            let all = id.is_none() || subject.is_some() || tag.is_some();
+            let subject = subject.map(|text| match chat_id(&text) {
+                Ok(chat_id) => RunSubjectName::Thread { chat_id },
+                Err(_) => RunSubjectName::Text { text },
+            });
+            let page = client
+                .automation_runs(id, None, Some(limit), subject, tag)
+                .await;
             let runs = page.map_err(refusal)?.items;
             if json {
                 println!("{}", serde_json::to_string_pretty(&runs)?);
             } else if runs.is_empty() {
-                println!("It has not run yet.");
-            }
-            for run in runs.iter().filter(|_| !json) {
-                println!("{}", describe(run));
+                println!(
+                    "{}",
+                    if all {
+                        "No runs."
+                    } else {
+                        "It has not run yet."
+                    }
+                );
+            } else {
+                // Whose each is, when it was not asked for one automation's.
+                let automations = match id {
+                    Some(_) => Vec::new(),
+                    None => client.automation_list().await.map_err(refusal)?,
+                };
+                for run in &runs {
+                    let whose = automations
+                        .iter()
+                        .find(|item| item.automation.id == run.automation_id)
+                        .map(|item| printable(&item.automation.draft.name));
+                    match (id, whose) {
+                        (Some(_), _) => println!("{}", describe(run)),
+                        (None, Some(name)) => println!("{name}  {}", describe(run)),
+                        (None, None) => println!("{}  {}", run.automation_id, describe(run)),
+                    }
+                }
             }
         }
         Action::Show { at, run, json } => {

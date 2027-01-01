@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT pull_base, pull_from_fork AS \"pull_from_fork: bool\"\n           FROM automation_runs WHERE id = ?1",
+  "describe": {
+    "columns": [
+      {
+        "name": "pull_base",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "automation_runs",
+            "name": "pull_base"
+          }
+        }
+      },
+      {
+        "name": "pull_from_fork: bool",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "automation_runs",
+            "name": "pull_from_fork"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      true,
+      true
+    ]
+  },
+  "hash": "ccaca1fc67443d8f4f13fc2d4622e19485d960d0c4f4bb5139eae43385005ffa"
+}

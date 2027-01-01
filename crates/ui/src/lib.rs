@@ -17,6 +17,8 @@ mod attachment;
 mod attachment_preview;
 mod automation_detail;
 mod automation_editor;
+mod automation_items;
+mod automation_runs;
 mod automation_webhook;
 mod automations;
 mod avatar;

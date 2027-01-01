@@ -27,13 +27,15 @@ pub(crate) const fn toast_key(kind: HostNoticeKind) -> &'static str {
         HostNoticeKind::Disk => "host-disk",
         HostNoticeKind::Load => "host-load",
         HostNoticeKind::SettleScript => "settle-script",
+        HostNoticeKind::AutomationWatch => "automation-watch",
     }
 }
 
-/// The key of `notice`'s toast. Several settle scripts can have failed at once, so each has its own.
+/// The key of `notice`'s toast. Several settle scripts or checks can have failed at once, so each has
+/// its own.
 fn key_of(notice: &HostNotice) -> String {
     match notice.kind {
-        HostNoticeKind::SettleScript => notice.id.clone(),
+        HostNoticeKind::SettleScript | HostNoticeKind::AutomationWatch => notice.id.clone(),
         kind => toast_key(kind).to_owned(),
     }
 }
@@ -87,7 +89,7 @@ impl HostNotices {
     pub(crate) fn warning(&self) -> Option<String> {
         self.notices
             .iter()
-            .filter(|notice| notice.kind != HostNoticeKind::SettleScript)
+            .filter(|notice| notice.kind.is_health())
             .min_by_key(|notice| notice.kind)
             .map(|notice| notice.title.clone())
     }
@@ -156,6 +158,10 @@ fn toast(notice: &HostNotice, body: &str) -> Toast {
             Some(chat) => toast.with_link("Open thread", ToastLink::Chat(chat)),
             None => toast,
         },
+        HostNoticeKind::AutomationWatch => match notice.automation_id {
+            Some(id) => toast.with_link("Open automation", ToastLink::Automation(id)),
+            None => toast,
+        },
     }
 }
 
@@ -174,6 +180,7 @@ mod tests {
             raised_at: UnixMillis(0),
             run,
             chat_id: None,
+            automation_id: None,
         }
     }
 
@@ -216,6 +223,21 @@ mod tests {
         }));
         assert_eq!(model.warning(), None, "the machine is well");
         assert_eq!(model.changed(vec![failed("settle-2")]).1, ["settle-1"]);
+    }
+
+    #[test]
+    fn a_failed_check_leads_to_its_automation_and_says_nothing_of_the_machine() {
+        let automation = ot_client::domain::AutomationId::new_v7();
+        let failed = HostNotice {
+            automation_id: Some(automation),
+            ..notice(HostNoticeKind::AutomationWatch, "watch-1", None)
+        };
+        let mut model = HostNotices::default();
+        let (effects, _) = model.changed(vec![failed]);
+        assert!(matches!(&effects[0], Effect::Toast(toast)
+            if toast.0.actions[0].action == ToastAction::Navigate(ToastLink::Automation(automation))));
+        assert_eq!(model.warning(), None);
+        assert_eq!(model.changed(Vec::new()).1, ["watch-1"]);
     }
 
     #[test]

@@ -137,6 +137,9 @@ mod tests {
     }
 
     /// The names of the previous version, so that none was renamed without an answer here.
+    /// Methods made after the rename: no client ever called them by another name.
+    const NEWER: &[&str] = &["itemSource", "runTags", "testItem"];
+
     #[tokio::test]
     async fn every_automation_method_has_its_former_name_answered() -> anyhow::Result<()> {
         let dir = tempfile::tempdir()?;
@@ -146,7 +149,9 @@ mod tests {
         };
         let service = Service::open(&dir.path().join("otd.db"), config).await?;
         for name in service.methods_for(Caller::Local)?.method_names() {
-            if let Some(method) = name.strip_prefix("automation.") {
+            if let Some(method) = name.strip_prefix("automation.")
+                && !NEWER.contains(&method)
+            {
                 let former = format!("scheduling.{method}");
                 anyhow::ensure!(
                     method.starts_with("unsubscribe") || FORMER.contains(&former.as_str()),
