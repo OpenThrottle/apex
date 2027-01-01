@@ -141,7 +141,8 @@ The tests need the full Git for Windows (not MinGit); a few also use `python3` a
 | `daemon::tests`, `cli_tools::tests`, `uninstall::tests` | `applications/cli` | Links to `ot` and `ot-mcp`. **Open:** the `.cmd` files that stand for them on Windows are written and removed by code no test covers |
 | `words_that_are_not_text_are_told_apart_too` | `applications/cli` | Arguments that are any bytes, which Windows does not have |
 | `a_signal_reaches_the_steps_command` | `applications/cli` | Signals |
-| `the_python_example_runs_as_the_docs_have_it` | `applications/cli` | Runs `python3`, which a Windows installation of Python calls `python` |
+| `the_webhook_example_runs_as_the_docs_have_it` | `applications/cli` | Runs `python3`, which a Windows installation of Python calls `python` |
+| `the_issue_example_runs_as_the_docs_have_it` | `applications/cli` | Runs `python3`, which a Windows installation of Python calls `python` |
 | `a_regular_file_at_the_socket_path_is_not_deleted`, `shutdown_leaves_a_socket_another_daemon_bound`, `socket_path` | `applications/daemon` | The socket is a file only on Unix; on Windows the path names a pipe |
 | `sigterm_stops_it_cleanly_for_launchd`, `sigterm_stops_it_and_its_open_shell`, `sigterm_stops_it_mid_run_with_a_subscribed_phone_connected` | `applications/daemon` | No `SIGTERM`; stopping `otd` as Windows does is tested in `windows::` |
 | `resolve_path_takes_the_login_shells_path_and_reports_it`, `resolve_path_falls_back_to_the_static_path_without_a_usable_shell`, `the_socket_answers_while_a_slow_login_shell_is_still_running` | `applications/daemon` | A login shell's PATH |

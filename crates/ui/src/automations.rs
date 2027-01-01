@@ -11,6 +11,7 @@ use ot_app_core::{
 
 use crate::automation_detail::AutomationDetailScreen;
 use crate::automation_editor::AutomationEditorModal;
+use crate::automation_runs::ItemPickerDialog;
 use crate::chat_list::ChoiceButton;
 use crate::common::{Dot, Icon, Modal, Switch, send, tone};
 use crate::issues::{FilterBox, ICON_SEARCH};
@@ -36,7 +37,15 @@ pub fn AutomationsLayout(
     editor: Option<AutomationEditorView>,
     online: bool,
 ) -> Element {
+    // Over the detail or the list, whichever Run now was chosen on.
+    let item_picker = match &detail {
+        Some(detail) => detail.item_picker.clone(),
+        None => list.item_picker.clone(),
+    };
     rsx! {
+        if let Some(view) = item_picker {
+            ItemPickerDialog { view }
+        }
         match detail {
             Some(view) => rsx! { AutomationDetailScreen { view } },
             None => rsx! { AutomationListScreen { view: list } },
@@ -61,6 +70,7 @@ pub fn AutomationListScreen(view: AutomationsView) -> Element {
     };
     let tab_inputs: Vec<AutomationsTab> = AutomationsTab::ALL.to_vec();
     let footer_link = view.footer_link.clone();
+    let runs_link = view.runs_link.clone();
     // Nothing to tab between or filter yet: the first-run screen stands alone under the header.
     let rows = view.rows.clone();
     let first_run = view
@@ -100,6 +110,18 @@ pub fn AutomationListScreen(view: AutomationsView) -> Element {
                     oncommit: |text: String| list_input(AutomationsInput::SetFilter { text }),
                 }
                 div { class: "plans-toolbar-actions",
+                    button {
+                        r#type: "button",
+                        class: "btn toolbar-btn",
+                        "data-slot": "button",
+                        "data-tip": "The runs of every automation, by subject and tag",
+                        "data-tab": tab_attr(&runs_link.intent),
+                        onclick: {
+                            let intent = runs_link.intent.clone();
+                            move |_| send(intent.clone())
+                        },
+                        "{runs_link.label}"
+                    }
                     ChoiceButton {
                         label: "Group",
                         options: groups.iter().map(|c| (c.label.clone(), c.selected)).collect::<Vec<_>>(),
@@ -419,7 +441,7 @@ fn AutomationRow(row: AutomationRowView) -> Element {
     };
     rsx! {
         li {
-            class: "pg-row sched-row",
+            class: if row.check_note.is_some() { "pg-row sched-row tall" } else { "pg-row sched-row" },
             tabindex: "0",
             "data-tab": tab_attr(&Intent::OpenAutomation { automation_id: id.clone() }),
             "data-id": "{row.id}",
@@ -444,6 +466,9 @@ fn AutomationRow(row: AutomationRowView) -> Element {
                 span { class: "pg-row-name", "{row.name}" }
                 span { class: if row.imported_cron.is_some() { "sched-row-meta t-warning" } else { "sched-row-meta" }, title: "{meta_tip}",
                     "{row.meta_label}"
+                }
+                if let Some(note) = &row.check_note {
+                    span { class: "sched-row-check {tone(note.tone)}", title: "{note.text}", "{note.text}" }
                 }
             }
             span { class: "sched-row-note {tone(row.last_run_note.tone)}", "{row.last_run_note.text}" }

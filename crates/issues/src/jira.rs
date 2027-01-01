@@ -24,12 +24,13 @@ use tokio_util::sync::CancellationToken;
 
 use crate::credentials::{self, TrackerCredential};
 use crate::{
-    BoxFuture, IssueError, IssueTracker, checked_assignees, checked_labels, checked_new_issue,
-    comment_body, http,
+    BoxFuture, ChangedIssues, IssueError, IssueTracker, checked_assignees, checked_labels,
+    checked_new_issue, comment_body, http,
 };
 
 /// The fields every listed issue is read with, before the site's sprint and story-points fields.
-const SUMMARY_FIELDS: &str = "summary,status,assignee,labels,updated,priority,parent";
+const SUMMARY_FIELDS: &str =
+    "summary,status,assignee,labels,updated,created,creator,priority,parent";
 
 /// How long one count may take: Jira's approximate-count endpoint is slow at times, and a badge
 /// is not worth a long wait.
@@ -40,6 +41,9 @@ const SPRINT_SCHEMA: &str = "com.pyxis.greenhopper.jira:gh-sprint";
 
 /// The names of the story-points field, best first: classic projects and team-managed ones.
 const POINTS_NAMES: [&str; 2] = ["Story Points", "Story point estimate"];
+
+/// Issues asked for per page of [`JiraTracker::changed_since`]; Jira may send fewer.
+const CHANGED_PAGE: usize = 100;
 
 /// Labels per page of the site's label list (Jira's largest).
 const LABEL_PAGE: usize = 1000;
@@ -550,6 +554,9 @@ fn summary(base_url: &str, node: &Value, site: &SiteFields) -> Result<IssueSumma
             .filter_map(|label| label.as_str().map(IssueLabel::named))
             .collect(),
         updated_at: owned(fields, "/updated"),
+        created_at: owned(fields, "/created"),
+        // Not the reporter, whom whoever files or edits the issue may choose.
+        opened_by: fields.get("creator").and_then(user),
         priority: fields.get("priority").and_then(priority_of),
         project: None,
         cycle: site
@@ -595,7 +602,6 @@ fn issue(base_url: &str, node: &Value, site: &SiteFields) -> Result<Issue, Issue
             .unwrap_or_default(),
         author: owned(fields, "/reporter/displayName"),
         reporter: owned(fields, "/reporter/displayName"),
-        created_at: owned(fields, "/created"),
         comments,
         issue_type: fields.get("issuetype").and_then(issue_type_of),
         capabilities: capabilities_for(site),
@@ -1103,6 +1109,73 @@ impl IssueTracker for JiraTracker {
         })
     }
 
+    fn changed_since<'a>(
+        &'a self,
+        since: i64,
+        cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<ChangedIssues, IssueError>> {
+        Box::pin(async move {
+            self.require_project()?;
+            let site = self.site_fields(cancel).await?;
+            let fields: Vec<String> = read_fields(&site).split(',').map(str::to_owned).collect();
+            // A bare number is milliseconds since the epoch. A written date would be read in the
+            // account's own time zone, to the minute.
+            let jql = format!(
+                "{} AND updated >= {since} ORDER BY created ASC",
+                jql_where(&self.project, &IssueFilter::default(), &[])
+            );
+            let mut issues = Vec::new();
+            let mut token: Option<String> = None;
+            loop {
+                let mut body = json!({ "jql": jql, "maxResults": CHANGED_PAGE, "fields": fields });
+                if let Some(token) = &token {
+                    body["nextPageToken"] = json!(token);
+                }
+                let page = self
+                    .call(
+                        Method::POST,
+                        "/rest/api/3/search/jql",
+                        Some(body),
+                        None,
+                        cancel,
+                    )
+                    .await?;
+                for node in page
+                    .get("issues")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                {
+                    issues.push(summary(&self.base_url, node, &site)?);
+                }
+                // The last page has no token.
+                let next = owned(&page, "/nextPageToken").filter(|next| !next.is_empty());
+                if next.is_none() {
+                    return Ok(ChangedIssues::new(issues));
+                }
+                if next == token {
+                    return Err(IssueError::Failed(
+                        "Jira sent the same page twice".to_owned(),
+                    ));
+                }
+                token = next;
+            }
+        })
+    }
+
+    fn signed_in_user<'a>(
+        &'a self,
+        cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<IssueUser, IssueError>> {
+        Box::pin(async move {
+            let body = self
+                .call(Method::GET, "/rest/api/3/myself", None, None, cancel)
+                .await?;
+            user(&body)
+                .ok_or_else(|| IssueError::Failed("Jira did not say who is signed in".to_owned()))
+        })
+    }
+
     fn get<'a>(
         &'a self,
         key: &'a str,
@@ -1111,7 +1184,7 @@ impl IssueTracker for JiraTracker {
         Box::pin(async move {
             let site = self.site_fields(cancel).await?;
             let path = format!(
-                "{}?fields={},issuetype,description,reporter,created,comment&expand=changelog",
+                "{}?fields={},issuetype,description,reporter,comment&expand=changelog",
                 Self::issue_path(key)?,
                 read_fields(&site)
             );
@@ -1431,8 +1504,7 @@ mod tests {
     const SITE: &str = "acme.atlassian.net";
     /// `me@acme.com:tok`, base64.
     const BASIC: &str = "Basic bWVAYWNtZS5jb206dG9r";
-    const SUMMARY_TARGET: &str =
-        "/rest/api/3/issue/ENG-1?fields=summary,status,assignee,labels,updated,priority,parent";
+    const SUMMARY_TARGET: &str = "/rest/api/3/issue/ENG-1?fields=summary,status,assignee,labels,updated,created,creator,priority,parent";
 
     fn secrets() -> Result<Arc<MemorySecretStore>, Box<dyn std::error::Error>> {
         let secrets = Arc::new(MemorySecretStore::new());
@@ -1961,7 +2033,7 @@ mod tests {
             json!({
                 "jql": "project = \"ENG\" AND statusCategory != Done ORDER BY updated DESC",
                 "maxResults": 50,
-                "fields": ["summary", "status", "assignee", "labels", "updated", "priority", "parent"],
+                "fields": ["summary", "status", "assignee", "labels", "updated", "created", "creator", "priority", "parent"],
             })
         );
         Ok(())
@@ -1990,7 +2062,7 @@ mod tests {
         assert_eq!(issue.body, "It crashes.");
         assert_eq!(issue.author.as_deref(), Some("Bob"));
         assert_eq!(
-            issue.created_at.as_deref(),
+            issue.summary.created_at.as_deref(),
             Some("2026-11-30T09:00:00.000+0000")
         );
         let comments: Vec<_> = issue
@@ -2004,8 +2076,8 @@ mod tests {
         );
         assert_eq!(
             calls(&mock)[0].target,
-            "/rest/api/3/issue/ENG-1?fields=summary,status,assignee,labels,updated,priority,\
-             parent,issuetype,description,reporter,created,comment&expand=changelog"
+            "/rest/api/3/issue/ENG-1?fields=summary,status,assignee,labels,updated,created,creator,priority,\
+             parent,issuetype,description,reporter,comment&expand=changelog"
         );
         Ok(())
     }
@@ -2191,7 +2263,7 @@ mod tests {
         );
         assert_eq!(
             seen[2].target,
-            "/rest/api/3/issue/ENG-9?fields=summary,status,assignee,labels,updated,priority,parent"
+            "/rest/api/3/issue/ENG-9?fields=summary,status,assignee,labels,updated,created,creator,priority,parent"
         );
         Ok(())
     }
@@ -2762,6 +2834,83 @@ mod tests {
         let counts = tracker.counts(&CancellationToken::new()).await?;
         assert_eq!(counts.open, Some(IssueCount::exact(4)));
         assert_eq!(counts.closed, None);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn every_page_of_changed_issues_is_read() -> TestResult {
+        let mock = Mock::start(|seen| {
+            if seen.target == "/rest/api/3/field" {
+                return ok(&json!([]));
+            }
+            // Fewer to a page than asked for, as Jira may send.
+            let (numbers, next) = match seen.json()["nextPageToken"].as_str() {
+                None => (1..=60, Some("T1")),
+                Some("T1") => (61..=119, Some("T2")),
+                Some(_) => (120..=130, None),
+            };
+            let issues: Vec<Value> = numbers
+                .map(|number: u64| {
+                    let mut issue = node(&format!("ENG-{number}"), ("To Do", "new"));
+                    issue["fields"]["created"] = json!(format!(
+                        "2026-01-01T{:02}:{:02}:00.000+0100",
+                        number / 60,
+                        number % 60
+                    ));
+                    issue["fields"]["creator"] = user_node("acc-1", "Alice");
+                    issue["fields"]["reporter"] = user_node("acc-2", "Someone else");
+                    issue
+                })
+                .collect();
+            let mut page = json!({ "issues": issues, "isLast": next.is_none() });
+            if let Some(next) = next {
+                page["nextPageToken"] = json!(next);
+            }
+            ok(&page)
+        })
+        .await?;
+        let changed = tracker(&mock)?
+            .changed_since(1_767_225_600_123, &CancellationToken::new())
+            .await?;
+        assert!(changed.sees_label_changes);
+        let keys: Vec<String> = changed.issues.iter().map(|i| i.key.clone()).collect();
+        let want: Vec<String> = (1..=130).map(|n| format!("ENG-{n}")).collect();
+        assert_eq!(keys, want);
+        let oldest = &changed.issues[0];
+        // Who created it, not who it is reported for.
+        assert_eq!(
+            oldest.opened_by.as_ref().map(|u| u.id.as_str()),
+            Some("acc-1")
+        );
+        assert_eq!(
+            oldest.created_at.as_deref().and_then(crate::timestamp_ms),
+            crate::timestamp_ms("2025-12-31T23:01:00Z")
+        );
+        assert_eq!(oldest.labels, vec![IssueLabel::named("bug")]);
+        let calls = calls(&mock);
+        assert_eq!(calls.len(), 3);
+        let asked = calls[0].json();
+        assert_eq!(
+            asked["jql"],
+            "project = \"ENG\" AND statusCategory != Done AND updated >= 1767225600123 \
+             ORDER BY created ASC"
+        );
+        let fields = asked["fields"].as_array().cloned().unwrap_or_default();
+        assert!(fields.contains(&json!("creator")) && fields.contains(&json!("created")));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn the_signed_in_account_reads_as_an_author_does() -> TestResult {
+        let mock = Mock::start(|_| ok(&user_node("acc-1", "Alice"))).await?;
+        let me = tracker(&mock)?
+            .signed_in_user(&CancellationToken::new())
+            .await?;
+        assert_eq!(calls(&mock)[0].target, "/rest/api/3/myself");
+        let mut issue = node("ENG-1", ("To Do", "new"));
+        issue["fields"]["creator"] = user_node("acc-1", "Alice");
+        let read = summary("https://x", &issue, &SiteFields::default())?;
+        assert_eq!(read.opened_by, Some(me));
         Ok(())
     }
 }

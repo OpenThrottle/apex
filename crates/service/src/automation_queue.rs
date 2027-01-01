@@ -28,7 +28,7 @@ use crate::rpc::store_error;
 use crate::scheduler::TickReport;
 
 /// The most runs that wait on one automation. The next fire is skipped.
-const MAX_WAITING: u32 = 100;
+pub(crate) const MAX_WAITING: u32 = 100;
 
 /// What becomes of a fire.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -207,6 +207,11 @@ impl Service {
                 Ok(None) => {}
                 // The database, not the run: try again on the next tick.
                 Err(err @ (StoreError::Database(_) | StoreError::Io(..))) => return Err(err),
+                Err(StoreError::CheckOutRefused(why)) => {
+                    self.store
+                        .settle_waiting_run(run.id, AutomationRunStatus::Skipped, Some(&why), now)
+                        .await?;
+                }
                 Err(err) => {
                     tracing::warn!(%err, run = %run.id, "could not start a run that waited its turn");
                     let reason = format!("could not start: {err}");

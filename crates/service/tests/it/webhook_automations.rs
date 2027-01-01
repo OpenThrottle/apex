@@ -90,6 +90,7 @@ impl Rig {
             allowed_commands: Vec::new(),
             keep_worktrees: 5,
             keep_days: None,
+            tags: Vec::new(),
         }
     }
 
@@ -229,7 +230,7 @@ async fn the_generic_methods_never_make_or_copy_a_webhook_automation() -> anyhow
     assert_eq!(code(&err), codes::INVALID_FIELD);
     let err = rig
         .service
-        .automation_run_now(id)
+        .automation_run_now(id, None)
         .await
         .err()
         .ok_or_else(|| anyhow::anyhow!("ran"))?;

@@ -89,13 +89,21 @@ impl Rig {
 
     /// With `agent`, a shell script, in place of the `claude` CLI.
     pub(crate) async fn start_with_agent(agent: &str) -> anyhow::Result<Self> {
+        Self::start_with_agent_and(agent, &[]).await
+    }
+
+    /// [`Rig::start_with_agent`] with extra `otd` arguments.
+    pub(crate) async fn start_with_agent_and(
+        agent: &str,
+        args: &'static [&'static str],
+    ) -> anyhow::Result<Self> {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("fake-claude");
         // The first line answers the daemon's look at the account.
         let probe = "case \"$1\" in --version) echo '0.0.0 (fake)'; exit 0;; auth) exit 1;; esac";
         std::fs::write(&path, format!("#!/bin/sh\n{probe}\n{agent}"))?;
         ot_platform::files::set_mode(&path, 0o755)?;
-        Self::start_in(dir, &[]).await
+        Self::start_in(dir, args).await
     }
 
     async fn start_in(
@@ -148,7 +156,7 @@ impl Rig {
         let item = self.client.automation_create(automation).await?;
         Ok(self
             .client
-            .automation_run_now(item.automation.id)
+            .automation_run_now(item.automation.id, None)
             .await?
             .run)
     }
@@ -201,7 +209,7 @@ impl Rig {
     pub(crate) async fn now(&self, run: &AutomationRun) -> anyhow::Result<AutomationRun> {
         let page = self
             .client
-            .automation_runs(run.automation_id, None, None)
+            .automation_runs(Some(run.automation_id), None, None, None, None)
             .await?;
         page.items
             .into_iter()

@@ -1,8 +1,9 @@
 //! Wire types of the `automation.*` methods (plan 9be2c046).
 
 use ot_domain::{
-    Automation, AutomationId, AutomationRun, AutomationRunStatus, Chat, ChatTurn, CommandQuestion,
-    DeliveryOutcome, UnixMillis, WebhookConfig,
+    Automation, AutomationId, AutomationRun, AutomationRunStatus, Chat, ChatId, ChatTurn,
+    CommandQuestion, DeliveryOutcome, IssueTrackerKind, IssueUser, RepositoryId, RunSubject,
+    UnixMillis, WebhookConfig,
 };
 use serde::{Deserialize, Serialize};
 
@@ -25,6 +26,33 @@ pub fn automation_runs_limit(limit: Option<u32>) -> u32 {
     })
 }
 
+/// What someone calls the subject of a run (plan a499dbeb, A15 and A16), to set it or to find the runs about
+/// it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum RunSubjectName {
+    /// As a person writes it: an issue's key (`42`, `ENG-42`), or an http or https URL. One of an issue or
+    /// a pull request of a registered repository is that issue or pull request.
+    Text {
+        text: String,
+    },
+    Issue {
+        repository_id: RepositoryId,
+        key: String,
+    },
+    PullRequest {
+        repository_id: RepositoryId,
+        number: u64,
+    },
+    Thread {
+        chat_id: ChatId,
+    },
+}
+
 /// An automation as a list or editor shows it: the automation, its timing in words and its newest run.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -45,6 +73,44 @@ pub struct AutomationListItem {
     /// The questions its runs wait on that can be answered now. Always empty for an agent.
     #[serde(default)]
     pub questions: Vec<CommandQuestion>,
+    /// How its watch for new issues or pull requests goes; none for an automation something else
+    /// starts, and for one that is off.
+    #[serde(default)]
+    pub watch: Option<ItemWatchStatus>,
+}
+
+/// How the checks for new issues or pull requests go (plan a499dbeb, A14), and what waits for a run.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ItemWatchStatus {
+    /// When the repository was last asked; none until it has been since the automation was turned on.
+    /// A change of this alone is not published: there is one a minute.
+    pub checked_at: Option<UnixMillis>,
+    /// When it last answered.
+    pub succeeded_at: Option<UnixMillis>,
+    /// Why the last check failed, and what to do about it.
+    pub error: Option<String>,
+    /// It failed because that computer had no network, which needs nobody.
+    #[serde(default)]
+    pub offline: bool,
+    /// The matched issues or pull requests that have no run yet.
+    pub waiting: u32,
+    /// The limit they wait for; none when they start with the next pass.
+    pub held_by: Option<ItemLimit>,
+}
+
+/// A limit that leaves no room for another run on an issue or a pull request (A6, A7).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum ItemLimit {
+    /// The automation made `runs` of them in the last hour.
+    PerHour { runs: u32 },
+    /// `runs` of its runs wait their turn.
+    Waiting { runs: u32 },
 }
 
 /// What `automation.preview` returns before an automation is saved.
@@ -156,6 +222,45 @@ pub struct WebhookTestResult {
     /// The automation runs a command, which gets the delivery as a file and no prompt.
     #[serde(default)]
     pub runs_command: bool,
+}
+
+/// What `automation.testItem` made of an issue or a pull request, without starting anything.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ItemTestResult {
+    /// The item, as a run on it would name it.
+    pub item: RunSubject,
+    /// The prompt a run would get, rendered with a throwaway nonce. None when `runs_command`.
+    #[serde(default)]
+    pub prompt: Option<String>,
+    /// The automation runs a command, which gets the item as a file and no prompt.
+    #[serde(default)]
+    pub runs_command: bool,
+}
+
+/// What the editor of an automation that new issues or pull requests start needs to know of the
+/// repository's service (`automation.itemSource`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ItemSourceInfo {
+    /// Where the items are: GitHub, Linear.
+    pub service: IssueTrackerKind,
+    /// The account signed in to it, which "only me" means.
+    #[serde(default)]
+    pub account: Option<IssueUser>,
+    /// Why the account could not be read, and what to do about it.
+    #[serde(default)]
+    pub account_problem: Option<String>,
+    /// Whether an author may be named by login. Where logins are not unique (Linear, Jira) only the
+    /// account's id names one.
+    pub authors_by_login: bool,
+    /// The names of the repository's labels; none when the service has no list to pick from, or it
+    /// could not be read.
+    #[serde(default)]
+    pub labels: Option<Vec<String>>,
+    /// Why the labels could not be read, and what to do about it.
+    #[serde(default)]
+    pub labels_problem: Option<String>,
 }
 
 /// The deliveries of an automation changed: read `automation.deliveries` again. A ping rather than

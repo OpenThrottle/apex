@@ -61,7 +61,11 @@ mod loop_commands;
 mod machines;
 pub use device_sources::DeviceSourceRow;
 pub use machines::MachineRecord;
+mod automation_check_out;
+mod automation_items;
+mod automation_own_work;
 mod automation_queue;
+mod automation_run_labels;
 mod automation_runs;
 mod automations;
 mod loops;
@@ -114,8 +118,15 @@ use tokio::sync::{Notify, broadcast, watch};
 
 pub use agent_clients::NewAgentClient;
 pub use attachments::StoredAttachment;
+pub use automation_check_out::PullHead;
+pub use automation_items::{
+    AutomationItem, ItemFire, ItemWatch, SeenItem, WatchFailure, WatchProgress,
+};
+pub use automation_own_work::{ItemTrace, WorkedIn};
 pub use automation_queue::{AutomationLoad, WaitingFire};
-pub use automation_runs::{AutomationRunPageKey, AutomationRunsPage, FiredRun, LimitResolution};
+pub use automation_runs::{
+    AutomationRunPageKey, AutomationRunsPage, FiredRun, LimitResolution, RunsWhere,
+};
 pub use automations::AGENT_AUTOMATION_CAP;
 pub use chains::{ChainEntryBegin, ChainEntryStart, NewChain};
 pub use chat_hub::{

@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 
 use ot_store::domain::{
-    PULL_REQUEST_LIST_LIMIT, PullRequestChecksState, PullRequestFilter, PullRequestSort,
+    IssueUser, PULL_REQUEST_LIST_LIMIT, PullRequestChecksState, PullRequestFilter, PullRequestSort,
     PullRequestStateFilter, PullRequestVerdict, RepositoryPullRequest, RepositoryPullRequestState,
     pull_request_rank,
 };
@@ -16,6 +16,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::GhTracker;
 use super::cli::parse_json;
+use super::pull_changes::Changes;
 use super::pull_page::{
     PullRequestAskPart, PullRequestPage, PullRequestPageAsk, PullRequestPageFailure,
     PullRequestPageRow, direction, given, given_labels, kept_direct, not_a_position, time_order,
@@ -36,13 +37,27 @@ const ROW: &str = "fragment Row on PullRequest { number title state isDraft url 
      ... on Team { combinedSlug } } } } \
      commits(last: 1) { nodes { commit { statusCheckRollup { state } } } } }";
 
+/// A page of the open pull requests, latest changed first. Read from the repository and not by a
+/// search, whose index lags (one opened just now would be missed for good) and which stops at 1000.
+/// It is asked every minute, so it leaves out the checks and reviewers of [`ROW`].
+const CHANGED_QUERY: &str = "query($owner: String!, $name: String!, $after: String) { \
+     repository(owner: $owner, name: $name) { nameWithOwner \
+     pullRequests(first: 100, after: $after, states: [OPEN], \
+     orderBy: {field: UPDATED_AT, direction: DESC}) { \
+     nodes { number title state isDraft url createdAt updatedAt headRefName baseRefName \
+     isCrossRepository author { __typename login } labels(first: 100) { nodes { name } } } \
+     pageInfo { hasNextPage endCursor } } } }";
+
 const NAME_QUERY: &str = "query($owner: String!, $name: String!) { \
      repository(owner: $owner, name: $name) { nameWithOwner } }";
 
 #[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Nodes<T> {
     #[serde(default = "Vec::new")]
     nodes: Vec<Option<T>>,
+    #[serde(default)]
+    page_info: Option<Cursor>,
 }
 
 impl<T> Nodes<T> {
@@ -67,8 +82,7 @@ struct Row {
     #[serde(default)]
     head_ref_name: String,
     base_ref_name: Option<String>,
-    #[serde(default)]
-    is_cross_repository: bool,
+    is_cross_repository: Option<bool>,
     review_decision: Option<String>,
     author: Option<Actor>,
     repository: Option<RepositoryName>,
@@ -122,6 +136,13 @@ struct Rollup {
 
 impl From<Row> for RepositoryPullRequest {
     fn from(raw: Row) -> Self {
+        // An app is `app/<name>`, as `gh` prints it: a search by the bare name finds nothing.
+        let author = raw.author.and_then(|author| {
+            let bot = author.kind.as_deref() == Some("Bot");
+            author
+                .login
+                .map(|login| if bot { format!("app/{login}") } else { login })
+        });
         Self {
             number: raw.number,
             title: raw.title,
@@ -130,13 +151,8 @@ impl From<Row> for RepositoryPullRequest {
                 "CLOSED" => RepositoryPullRequestState::Closed,
                 _ => RepositoryPullRequestState::Open,
             },
-            // An app is `app/<name>`, as `gh` prints it: a search by the bare name finds nothing.
-            author: raw.author.and_then(|author| {
-                let bot = author.kind.as_deref() == Some("Bot");
-                author
-                    .login
-                    .map(|login| if bot { format!("app/{login}") } else { login })
-            }),
+            opened_by: author.clone().map(IssueUser::named),
+            author,
             branch: raw.head_ref_name,
             base: raw.base_ref_name.filter(|b| !b.is_empty()),
             url: raw.url,
@@ -423,6 +439,45 @@ impl GhTracker {
             .chain(repository.pull_request)
             .map(Into::into)
             .collect())
+    }
+
+    /// The open pull requests changed at or after `since`. A cursor stays at its place in the order,
+    /// so one that closes meanwhile moves no other out of the pages.
+    pub(super) async fn fetch_changed(
+        &self,
+        since: i64,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<RepositoryPullRequest>, IssueError> {
+        let repo = self.full_name(cancel).await?;
+        let (owner, name) = repo
+            .split_once('/')
+            .ok_or_else(|| IssueError::Invalid(format!("{repo} is not a GitHub repository")))?;
+        let mut changes = Changes::new(since);
+        let mut after: Option<String> = None;
+        loop {
+            let variables = json!({ "owner": owner, "name": name, "after": after });
+            let answer = self
+                .graphql_partial(CHANGED_QUERY, variables, cancel)
+                .await?;
+            let mut answer: Answer = read_answer(answer)?;
+            let Some(mut page) = answer
+                .take::<Repository>("repository")?
+                .and_then(|repository| repository.pull_requests)
+            else {
+                return Err(answer.failed("repository"));
+            };
+            let next = page
+                .page_info
+                .take()
+                .filter(|info| info.has_next_page)
+                .and_then(|info| info.end_cursor);
+            let rows = Nodes::into_items(Some(page)).map(Into::into).collect();
+            let older = changes.add(rows)?;
+            if older || next.is_none() {
+                return Ok(changes.finish());
+            }
+            after = next;
+        }
     }
 
     /// The repository's pull requests whose title holds `text`, in any state, newest first.

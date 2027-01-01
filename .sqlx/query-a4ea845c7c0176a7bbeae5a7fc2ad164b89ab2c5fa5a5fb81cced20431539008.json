@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT EXISTS (SELECT 1 FROM automation_items WHERE state = 'waiting')\n                   AS \"waits!: bool\"",
+  "describe": {
+    "columns": [
+      {
+        "name": "waits!: bool",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "a4ea845c7c0176a7bbeae5a7fc2ad164b89ab2c5fa5a5fb81cced20431539008"
+}

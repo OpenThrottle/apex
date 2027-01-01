@@ -13,9 +13,10 @@ use jsonrpsee::core::params::ObjectParams;
 use ot_agents::claude::ClaudeDriver;
 use ot_api::domain::{
     AutomationId, AutomationRun, AutomationRunStatus, AutomationRunTrigger, CheckoutId,
-    CheckoutKind, NewCheckout, NewRepository, RepositoryId, UnixMillis,
+    CheckoutKind, IssueTrackerKind, NewCheckout, NewRepository, RepositoryId, UnixMillis,
 };
 use ot_api::{AutomationListItem, OtApiServer as _, WakeSetting};
+use ot_issues::FakeTracker;
 use ot_power::FakePower;
 use ot_service::{Clock as _, Config, Drivers, ManualClock, Service, UpdatesConfig, UsageSources};
 use serde::de::DeserializeOwned;
@@ -97,13 +98,18 @@ pub(crate) struct Rig {
     pub(crate) checkout: CheckoutId,
     pub(crate) shutdown: watch::Sender<bool>,
     pub(crate) power: FakePower,
+    /// Where every repository's issues and pull requests are, also after a restart.
+    pub(crate) fake: Arc<FakeTracker>,
+    /// Whether the workers started after the next restart also run the scheduler, and look for new
+    /// issues and pull requests all the time.
+    pub(crate) live: bool,
     updates: UpdatesConfig,
 }
 
 fn stand_in(dir: &Path) -> anyhow::Result<PathBuf> {
     let script = dir.join("fake-claude");
     let body = format!(
-        "#!/bin/sh\nmode=$(cat '{dir}/mode')\ncase \"$mode\" in\n  usage) printf '%s\\n' '{LIMIT_EVENT}' '{LIMIT_RESULT}' ;;\n  hang) exec sleep 120 ;;\n  stream) cat '{dir}/stream' ;;\n  *) printf '%s\\n' '{SUCCESS}' ;;\nesac\n",
+        "#!/bin/sh\nmode=$(cat '{dir}/mode')\ncase \"$mode\" in\n  usage) printf '%s\\n' '{LIMIT_EVENT}' '{LIMIT_RESULT}' ;;\n  hang) exec sleep 120 ;;\n  stream) cat '{dir}/stream' ;;\n  hear) head -n 1 >> '{dir}/heard'; printf '%s\\n' '{SUCCESS}' ;;\n  *) printf '%s\\n' '{SUCCESS}' ;;\nesac\n",
         dir = dir.display(),
     );
     std::fs::write(&script, body)?;
@@ -128,7 +134,8 @@ impl Rig {
         std::fs::write(base.join("mode"), mode)?;
         let clock = Arc::new(ManualClock::new(real_now()));
         let updates = UpdatesConfig::default();
-        let service = Self::open(&base, &clock, &power, &updates).await?;
+        let fake = Arc::new(FakeTracker::new(IssueTrackerKind::GitHub));
+        let service = Self::open(&base, &clock, &power, &updates, &fake, false).await?;
         let module = service.clone().into_rpc();
         let repository = service
             .store()
@@ -160,6 +167,8 @@ impl Rig {
             checkout: checkout.id,
             shutdown: watch::channel(false).0,
             power,
+            fake,
+            live: false,
             updates,
         })
     }
@@ -170,6 +179,8 @@ impl Rig {
         clock: &Arc<ManualClock>,
         power: &FakePower,
         updates: &UpdatesConfig,
+        fake: &Arc<FakeTracker>,
+        live: bool,
     ) -> anyhow::Result<Service> {
         let program = stand_in(base)?;
         let config = Config {
@@ -188,7 +199,8 @@ impl Rig {
                     // Whether or not this machine has the real one.
                     .installed_at("claude", program),
             ),
-            run_scheduler: false,
+            run_scheduler: live,
+            item_watch_every: live.then_some(Duration::from_millis(50)),
             updates: updates.clone(),
             // Never this machine's own transcripts: scanning them holds up the test's one thread
             // long enough to interrupt runs.
@@ -202,13 +214,22 @@ impl Rig {
             },
             ..Config::default()
         };
-        Ok(Service::open(&base.join("otd.db"), config).await?)
+        let service = Service::open(&base.join("otd.db"), config).await?;
+        Ok(service.with_fake_tracker(Arc::clone(fake)))
     }
 
     /// Stop `otd` and start it again over the same data folder.
     pub(crate) async fn restart(&mut self) -> anyhow::Result<()> {
         self.service.stop_commands().await;
-        self.service = Self::open(&self.base(), &self.clock, &self.power, &self.updates).await?;
+        self.service = Self::open(
+            &self.base(),
+            &self.clock,
+            &self.power,
+            &self.updates,
+            &self.fake,
+            self.live,
+        )
+        .await?;
         self.module = self.service.clone().into_rpc();
         Ok(())
     }
@@ -441,7 +462,7 @@ async fn scheduler_runs_one_catch_up_after_a_restart_within_the_hour() -> anyhow
         .next_fire_at
         .ok_or_else(|| anyhow::anyhow!("no fire"))?;
     let base = rig.base();
-    let clock = Arc::clone(&rig.clock);
+    let (clock, fake) = (Arc::clone(&rig.clock), Arc::clone(&rig.fake));
     let _keep = Arc::clone(&rig.dir);
     drop(rig);
 
@@ -452,6 +473,8 @@ async fn scheduler_runs_one_catch_up_after_a_restart_within_the_hour() -> anyhow
         &clock,
         &FakePower::default(),
         &UpdatesConfig::default(),
+        &fake,
+        false,
     )
     .await?;
     let report = service.scheduler_tick(clock.now()).await?;

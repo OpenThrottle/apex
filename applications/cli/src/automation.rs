@@ -35,6 +35,10 @@ pub(crate) enum Action {
         at: Where,
         /// The automation's id, or its name.
         automation: String,
+        /// The issue or pull request to run it on, by its key (`42`, `ENG-42`), for an automation that
+        /// those start.
+        #[arg(long)]
+        item: Option<String>,
         /// One JSON object instead of text.
         #[arg(long)]
         json: bool,
@@ -88,12 +92,17 @@ const AGENT_ENV: [&str; 2] = ["OT_CHAT_ID", "OT_RUN_ID"];
 /// Refuse an agent what only a person may do, `what` (C12). It could unset these, so this is a guard,
 /// not a wall.
 pub(crate) fn person_only(what: &str) -> anyhow::Result<()> {
-    for name in AGENT_ENV {
-        if std::env::var_os(name).is_some_and(|value| !value.is_empty()) {
-            anyhow::bail!("only a person may {what}, and {name} is set: this is an agent's shell");
-        }
+    if let Some(name) = agent_shell() {
+        anyhow::bail!("only a person may {what}, and {name} is set: this is an agent's shell");
     }
     Ok(())
+}
+
+/// The variable that says this is an agent's shell, if it is one.
+pub(crate) fn agent_shell() -> Option<&'static str> {
+    AGENT_ENV
+        .into_iter()
+        .find(|name| std::env::var_os(name).is_some_and(|value| !value.is_empty()))
 }
 
 /// The run whose open question is named `name`.
@@ -238,6 +247,7 @@ pub(crate) fn run(action: Action) -> anyhow::Result<()> {
         Action::Run {
             at,
             automation,
+            item,
             json,
         } => {
             // An agent has `run_automation_now`, for the automations agents made.
@@ -246,7 +256,7 @@ pub(crate) fn run(action: Action) -> anyhow::Result<()> {
             let started = runtime.block_on(async {
                 let client = connect(&socket).await?;
                 let id = automation_id(&client, &automation).await?;
-                client.automation_run_now(id).await.map_err(refusal)
+                client.automation_run_now(id, item).await.map_err(refusal)
             })?;
             print_started(started, json)
         }

@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT COUNT(*) AS \"count!: i64\"\n               FROM automation_items i JOIN automation_runs r ON r.id = i.run_id\n               WHERE i.automation_id = ?1 AND i.state = 'started' AND r.created_at > ?2",
+  "describe": {
+    "columns": [
+      {
+        "name": "count!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "5545999ca158765f934e6c68e40dc64923f41ed9a9185316766dca034bf46e97"
+}

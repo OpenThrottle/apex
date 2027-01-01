@@ -12,6 +12,7 @@ workspace = true
 
 [dependencies]
 ot-platform.workspace = true
+jiff.workspace = true
 ot-agents.workspace = true
 ot-loop.workspace = true
 ot-store.workspace = true

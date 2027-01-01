@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE automations\n             SET watch_cursor = MIN(COALESCE(watch_cursor, watching_since),\n                                    (SELECT MIN(i.opened_at) FROM automation_items i\n                                     WHERE i.automation_id = automations.id\n                                       AND i.state = 'waiting'))\n             WHERE id = ?1 AND EXISTS (SELECT 1 FROM automation_items i\n                                       WHERE i.automation_id = automations.id\n                                         AND i.state = 'waiting')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "d37f96f47c718a87935eb5d7cbcf9b76ce7b0d72b67a5ca5ca1b2df0ad2d3643"
+}

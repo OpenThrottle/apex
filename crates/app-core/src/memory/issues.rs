@@ -449,6 +449,8 @@ impl Board {
                     labels: seed.labels.iter().map(|&l| demo_label(l)).collect(),
                     url: board.url(repository, &key),
                     updated_at: Some(at.clone()),
+                    created_at: Some(at.clone()),
+                    opened_by: Some(IssueUser::named("mona")),
                     priority: None,
                     project: None,
                     cycle: None,
@@ -457,7 +459,6 @@ impl Board {
                 },
                 body: seed.body.to_owned(),
                 author: Some("mona".to_owned()),
-                created_at: Some(at.clone()),
                 comments: seed
                     .comments
                     .iter()
@@ -840,7 +841,9 @@ impl MemoryDaemon {
                 .collect();
             match filter.sort {
                 IssueSort::Updated => {}
-                IssueSort::Created => found.sort_by(|a, b| b.created_at.cmp(&a.created_at)),
+                IssueSort::Created => {
+                    found.sort_by(|a, b| b.summary.created_at.cmp(&a.summary.created_at))
+                }
                 IssueSort::Priority => found.sort_by_key(|i| {
                     i.summary
                         .priority
@@ -1778,6 +1781,8 @@ impl MemoryDaemon {
                     .collect(),
                 url: board.url(repository, &key),
                 updated_at: Some(at.clone()),
+                created_at: Some(at),
+                opened_by: Some(IssueUser::named(DEMO_ISSUE_LOGIN)),
                 priority: None,
                 project: None,
                 cycle: None,
@@ -1788,7 +1793,6 @@ impl MemoryDaemon {
                 summary: summary.clone(),
                 body: new.body,
                 author: Some(DEMO_ISSUE_LOGIN.to_owned()),
-                created_at: Some(at),
                 comments: Vec::new(),
                 pinned: false,
                 issue_type: None,

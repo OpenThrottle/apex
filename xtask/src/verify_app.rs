@@ -1327,6 +1327,80 @@ const SCENARIOS: &[Scenario] = &[
                  schedaction:command,schedkind:webhook,sleep:1500,shot:webhook-command",
     },
     Scenario {
+        name: "automation-items",
+        about: "The automation editor's issue and pull request triggers: the prefilled prompt, the account, labels and a placeholder typed into the prompt, which the other trigger then keeps; Anyone's warning, Check out the pull request with Also from forks, tags, then saved, its page, and its copy's editor",
+        open_task: false,
+        open_plan: false,
+        window: Some("1100x1100"),
+        remote: false,
+        bundled: false,
+        script: "sleep:2000,tab:automations,sleep:1500,newautomation:new,sleep:2500,schedrepo:fixture,schedkind:issue,sleep:1500,\
+                 schedname:Triage new issues,sleep:500,shot:issue,schedkind:pullrequest,sleep:1500,shot:pull-request-prompt,\
+                 schedinsert:2,sleep:800,schedkind:issue,scheditems:named,sleep:1000,shot:edited-prompt-kept-and-nobody-named,scheditems:author=octocat,scheditems:label=bug,\
+                 scheditems:tag=triage,sleep:800,reveal:.se-items,sleep:500,shot:names-and-labels,\
+                 schedkind:pullrequest,scheditems:removelabel=bug,scheditems:anyone,scheditems:checkout,scheditems:forks,sleep:800,\
+                 reveal:.se-items,sleep:500,shot:warnings,reveal:.se-side .se-section:last-child,sleep:500,shot:tags,\
+                 schedsave:now,sleep:3000,shot:saved,schedduplicate,sleep:3000,schedit,sleep:2500,shot:copy",
+    },
+    Scenario {
+        name: "automation-items-signed-out",
+        about: "The same editor while the service is not signed in: what to do, in its words, and Check again",
+        open_task: false,
+        open_plan: false,
+        window: Some("1100x1100"),
+        remote: false,
+        bundled: false,
+        script: "sleep:2000,tab:automations,sleep:1500,daemon:stop,sleep:2500,daemon:start,sleep:6000,newautomation:new,sleep:2500,\
+                 schedrepo:fixture,schedkind:issue,sleep:2000,reveal:.se-items,sleep:500,shot:signed-out",
+    },
+    Scenario {
+        name: "automation-items-phone",
+        about: "An automation on new pull requests in a paired client at phone width: its page shows its settings and says where it is edited, its editor is read-only, and a new automation is not offered these triggers",
+        open_task: false,
+        open_plan: false,
+        window: Some("390x844"),
+        remote: true,
+        bundled: false,
+        script: "{pullautomation}sleep:2500,tab:automations,sleep:2000,sched,sleep:2500,shot:detail,plandetails,sleep:1000,shot:detail-settings,plandetails,sleep:800,\
+                 schedit,sleep:2000,shot:editor,reveal:.se-items,sleep:800,shot:editor-settings,\
+                 newautomation:new,sleep:2000,reveal:.se-when,sleep:500,shot:new-automation",
+    },
+    Scenario {
+        name: "automation-item-runs",
+        about: "Automations on issues and pull requests: the line for items waiting on the hourly limit, Run now asking which pull request and its run with its subject and tags, the runs of every automation by subject and by tag, an issue and a pull request with runs and one without, then the checks failing after the daemon came back signed out, on the open page and in the list",
+        open_task: false,
+        open_plan: false,
+        window: Some("1200x900"),
+        remote: false,
+        bundled: false,
+        script: "{itemruns}sleep:2000,tab:automations,sleep:2000,shot:list,autoruns:row=Label new issues,sleep:2500,shot:waiting,\
+                 tab:automations,sleep:1500,autoruns:row=Review new pull requests,sleep:2000,cmdrun:now,sleep:2000,shot:pick-pull-request,\
+                 autoruns:pick=1,sleep:5000,shot:run-on-pull-request,autoruns:subject=1,sleep:2000,shot:runs-by-subject,\
+                 autoruns:open,sleep:3500,shot:pull-request-with-runs,\
+                 tab:automations,sleep:1500,autoruns:row=Triage new issues,sleep:2000,cmdrun:now,sleep:2000,shot:pick-issue,\
+                 autoruns:pick=3,sleep:5000,shot:run-on-issue,autoruns:tag=1,sleep:2000,shot:runs-by-tag,autoruns:all,sleep:2000,shot:all-runs,\
+                 autoruns:subject=1,sleep:2000,autoruns:open,sleep:3500,shot:issue-with-runs,\
+                 tab:issues,sleep:2500,issueopen:1,sleep:2500,shot:issue-without-runs,tab:pullrequests,sleep:3000,propen:1,sleep:3000,shot:pull-request-without-runs,\
+                 tab:automations,sleep:1500,autoruns:row=Review new pull requests,sleep:2000,daemon:stop,sleep:2500,daemon:start,sleep:8000,shot:check-failing,\
+                 tab:automations,sleep:2000,shot:list-check-failing",
+    },
+    Scenario {
+        name: "automation-item-runs-phone",
+        about: "The same in a paired client at phone width: the waiting line, Run now's picker and the run it makes, the runs by subject and by tag, and an issue and a pull request with their runs",
+        open_task: false,
+        open_plan: false,
+        window: Some("390x844"),
+        remote: true,
+        bundled: false,
+        script: "{itemruns}sleep:2500,tab:automations,sleep:2000,shot:list,autoruns:row=Label new issues,sleep:2500,shot:waiting,\
+                 tab:automations,sleep:1500,autoruns:row=Review new pull requests,sleep:2000,cmdrun:now,sleep:2000,shot:pick-pull-request,\
+                 autoruns:pick=1,sleep:5000,shot:run-on-pull-request,autoruns:subject=1,sleep:2000,shot:runs-by-subject,\
+                 autoruns:open,sleep:3500,reveal:.sched-about,sleep:500,shot:pull-request-with-runs,\
+                 tab:automations,sleep:1500,autoruns:row=Triage new issues,sleep:2000,cmdrun:now,sleep:2000,autoruns:pick=3,sleep:5000,\
+                 autoruns:tag=1,sleep:2000,shot:runs-by-tag,autoruns:subject=1,sleep:2000,autoruns:open,sleep:3500,\
+                 reveal:.sched-about,sleep:500,shot:issue-with-runs",
+    },
+    Scenario {
         name: "automation-command-approval",
         about: "A command automation an agent made through ot-mcp, waiting for approval: its page with the whole command, the folder, the trigger and what approving does not cover, its Command tab, then approved",
         open_task: false,
@@ -4409,6 +4483,78 @@ fn agent_command_automation(root: &Path, sandbox: &Sandbox, no_build: bool) -> a
     Ok(())
 }
 
+/// `{pullautomation}`: an automation that new pull requests start, with every setting it has. A
+/// paired client cannot make one.
+fn pull_request_automation(root: &Path, sandbox: &Sandbox) -> anyhow::Result<()> {
+    let binaries = verify_sandbox::binaries(root, false)?;
+    let output = Command::new(&binaries.ot)
+        .args(["verify-command", "--pull-requests", "--socket"])
+        .arg(&sandbox.socket)
+        .args([
+            "Review new pull requests",
+            "Review {{item.key}}: {{item.title}}",
+        ])
+        .output()
+        .context("running ot verify-command")?;
+    if !output.status.success() {
+        bail!(
+            "ot verify-command failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+    }
+    Ok(())
+}
+
+/// `{itemruns}`: what `ot verify-items` makes, with Label new issues at its hourly limit: twenty runs
+/// in the last hour, the newest about the issue a scenario opens, and three more issues waiting.
+fn item_run_automations(root: &Path, sandbox: &Sandbox) -> anyhow::Result<()> {
+    let binaries = verify_sandbox::binaries(root, false)?;
+    let output = Command::new(&binaries.ot)
+        .args(["verify-items", "--socket"])
+        .arg(&sandbox.socket)
+        .output()
+        .context("running ot verify-items")?;
+    if !output.status.success() {
+        bail!(
+            "ot verify-items failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+    }
+    let repository = &sandbox.seeded.repository;
+    let now = "CAST(unixepoch('subsec') * 1000 AS INTEGER)";
+    let automation = "(SELECT id FROM automations WHERE name = 'Label new issues')";
+    let mut made = String::new();
+    for n in 0..20 {
+        let id = format!("00000000-0000-4000-8000-0000000001{n:02}");
+        let (key, title) = match n {
+            0 => (1, "The importer drops the last row".to_owned()),
+            _ => (100 + n, format!("Imported report {n}")),
+        };
+        let at = format!("{now} - {}", (n + 1) * 120_000);
+        made.push_str(&format!(
+            "INSERT INTO automation_runs (id, automation_id, trigger, status, scheduled_for, created_at, \
+                 started_at, finished_at, subject, subject_ref, item_ref) \
+               VALUES ('{id}', {automation}, 'issue', 'COMPLETED', {at}, {at}, {at}, {at} + 45000, \
+                 json_object('kind', 'issue', 'repositoryId', '{repository}', 'tracker', 'github', \
+                   'key', '{key}', 'title', '{title}', \
+                   'url', 'https://github.com/ot-verify/fixture/issues/{key}'), \
+                 'issue:{repository}:{key}', 'issue:{repository}:{key}'); \
+             INSERT INTO automation_run_tags (run_id, tag) VALUES ('{id}', 'triage'); \
+             INSERT OR REPLACE INTO automation_items \
+                 (automation_id, kind, item_key, opened_at, first_seen_at, state, run_id) \
+               VALUES ({automation}, 'issue', '{key}', {at}, {at}, 'started', '{id}'); "
+        ));
+    }
+    for key in 130..133 {
+        made.push_str(&format!(
+            "INSERT INTO automation_items (automation_id, kind, item_key, opened_at, first_seen_at, state) \
+               VALUES ({automation}, 'issue', '{key}', {now}, {now}, 'waiting'); "
+        ));
+    }
+    sandbox_sql(&sandbox.dir, &format!("BEGIN IMMEDIATE; {made}COMMIT;"))?;
+    Ok(())
+}
+
 /// `{commandrun}`: an automation named Nightly build that runs `nightly.sh` in the fixture's checkout
 /// (plan 735b50a9). The script asks one question, fails its `test` step, and the next time around
 /// has another command for its `build` step, so a resume is stopped by it.
@@ -4902,6 +5048,14 @@ fn drive(
         agent_command_automation(root, sandbox, options.no_build)?;
         script = script.replace("{agentautomation}", "");
     }
+    if script.contains("{pullautomation}") {
+        pull_request_automation(root, sandbox)?;
+        script = script.replace("{pullautomation}", "");
+    }
+    if script.contains("{itemruns}") {
+        item_run_automations(root, sandbox)?;
+        script = script.replace("{itemruns}", "");
+    }
     if script.contains("{commandrun}") {
         command_run_automation(root, sandbox)?;
         script = script.replace("{commandrun}", "");
@@ -5089,6 +5243,12 @@ fn drive(
     if scenario.name == "pull-request-shared" {
         // This Mac loses its forge sign-in on the daemon's restart; `studio` keeps its own.
         sandbox.link_studio(&verify_sandbox::binaries(root, false)?)?;
+        sandbox.signed_out_on_restart = true;
+    }
+    if matches!(
+        scenario.name,
+        "automation-items-signed-out" | "automation-item-runs"
+    ) {
         sandbox.signed_out_on_restart = true;
     }
     if scenario.name == "settings-environments" {

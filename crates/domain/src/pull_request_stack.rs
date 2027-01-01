@@ -43,7 +43,7 @@ impl PullRequestStack {
     #[must_use]
     pub fn build(pulls: &[RepositoryPullRequest], number: u64) -> Option<Self> {
         let open = |pull: &&RepositoryPullRequest| {
-            pull.state == RepositoryPullRequestState::Open && !pull.from_fork
+            pull.state == RepositoryPullRequestState::Open && pull.from_fork != Some(true)
         };
         let own = pulls.iter().find(|p| p.number == number).filter(open)?;
         let mut layers = vec![own];
@@ -209,7 +209,7 @@ mod tests {
         let mut merged = pull(1, "a", "main");
         merged.state = RepositoryPullRequestState::Merged;
         let mut fork = pull(3, "c", "b");
-        fork.from_fork = true;
+        fork.from_fork = Some(true);
         let pulls = vec![merged, pull(2, "b", "a"), fork];
         assert_eq!(PullRequestStack::build(&pulls, 2), None);
     }

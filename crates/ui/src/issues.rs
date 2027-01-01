@@ -909,6 +909,9 @@ fn IssueBody(
             if let Some(prompt) = &detail.duplicate_prompt {
                 DuplicateDialog { prompt: prompt.clone() }
             }
+            if let Some(runs) = detail.automation_runs.clone() {
+                crate::automation_runs::RunsAbout { view: runs }
+            }
             ActivityPanel { detail: detail.clone() }
         }
     }
@@ -2085,6 +2088,7 @@ mod tests {
 
     fn detail() -> IssueDetailView {
         IssueDetailView {
+            automation_runs: None,
             key: "42".to_owned(),
             display_key: "#42".to_owned(),
             title: "Crash".to_owned(),

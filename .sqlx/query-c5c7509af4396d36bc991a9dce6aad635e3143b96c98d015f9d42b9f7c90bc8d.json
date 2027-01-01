@@ -1,0 +1,105 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT a.id AS \"id!\", a.watching_since AS \"watching_since!\", a.watch_cursor,\n                      a.watch_checked_at, a.watch_error, a.watch_failing_since,\n                      a.watch_notified AS \"watch_notified!: bool\",\n                      (SELECT MIN(i.opened_at) FROM automation_items i\n                       WHERE i.automation_id = a.id AND i.state = 'unmatched')\n                          AS \"oldest_unmatched: i64\"\n               FROM automations a\n               WHERE a.enabled = 1 AND a.approval_state = 'approved' AND a.deleted_at IS NULL\n                 AND a.watching_since IS NOT NULL\n               ORDER BY a.created_at, a.id",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "automations",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "watching_since!",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "automations",
+            "name": "watching_since"
+          }
+        }
+      },
+      {
+        "name": "watch_cursor",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "automations",
+            "name": "watch_cursor"
+          }
+        }
+      },
+      {
+        "name": "watch_checked_at",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "automations",
+            "name": "watch_checked_at"
+          }
+        }
+      },
+      {
+        "name": "watch_error",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "automations",
+            "name": "watch_error"
+          }
+        }
+      },
+      {
+        "name": "watch_failing_since",
+        "ordinal": 5,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "automations",
+            "name": "watch_failing_since"
+          }
+        }
+      },
+      {
+        "name": "watch_notified!: bool",
+        "ordinal": 6,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "automations",
+            "name": "watch_notified"
+          }
+        }
+      },
+      {
+        "name": "oldest_unmatched: i64",
+        "ordinal": 7,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false,
+      true,
+      true,
+      true,
+      true,
+      true,
+      false,
+      true
+    ]
+  },
+  "hash": "c5c7509af4396d36bc991a9dce6aad635e3143b96c98d015f9d42b9f7c90bc8d"
+}

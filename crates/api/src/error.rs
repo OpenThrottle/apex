@@ -424,6 +424,8 @@ pub enum AutomationField {
     KeepWorktrees,
     /// The age limit of per-run worktrees.
     KeepDays,
+    /// The tags every run gets.
+    Tags,
 }
 
 impl AutomationField {
@@ -447,6 +449,7 @@ impl AutomationField {
             Self::AllowedCommands => "allowedCommands",
             Self::KeepWorktrees => "keepWorktrees",
             Self::KeepDays => "keepDays",
+            Self::Tags => "tags",
         }
     }
 }

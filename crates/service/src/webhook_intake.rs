@@ -230,6 +230,7 @@ impl Service {
             scheduled_for: now,
             prompt: Some(prompt),
             delivery,
+            item: None,
             reason,
             as_agent: false,
         };

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM automation_items WHERE automation_id = ?1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "aa6c86ba1ac98d2ba2b5bd3ea2b9bc2693aa724f640cef595e40fa0c6fbafc94"
+}

@@ -47,13 +47,27 @@ pub(crate) async fn send(
             let response = request.send().await?;
             let status = response.status();
             response.bytes().await.map(|bytes| (status, bytes))
-        } => result.map_err(|err| IssueError::Failed(format!(
-            "could not reach {service}: {}", err.without_url()
-        )))?,
+        } => result.map_err(|err| unreached(service, err))?,
         () = cancel.cancelled() => return Err(IssueError::Cancelled),
     };
     let json = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
     Ok((status, json))
+}
+
+/// A request that got no answer, with its root cause: reqwest's own words are only "error sending
+/// request", whether the name did not resolve, there was no route or TLS failed.
+fn unreached(service: &str, err: reqwest::Error) -> IssueError {
+    let err = err.without_url();
+    let mut root: &dyn std::error::Error = &err;
+    while let Some(source) = root.source() {
+        root = source;
+    }
+    let (said, cause) = (err.to_string(), root.to_string());
+    IssueError::Failed(if said == cause {
+        format!("could not reach {service}: {said}")
+    } else {
+        format!("could not reach {service}: {said}: {cause}")
+    })
 }
 
 #[cfg(test)]

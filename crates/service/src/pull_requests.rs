@@ -123,7 +123,7 @@ impl PullRequestCache {
     }
 }
 
-fn detail_error(err: IssueError) -> jsonrpsee::types::ErrorObjectOwned {
+pub(crate) fn detail_error(err: IssueError) -> jsonrpsee::types::ErrorObjectOwned {
     match err {
         IssueError::NotFound(what) => ApiError::NotFound(what).into(),
         IssueError::Unavailable(why) | IssueError::Failed(why) => forge_refusal(why),
@@ -151,7 +151,7 @@ fn finish_stack(
 
 impl Service {
     /// The adapter for `repository_id`'s forge, with the checkout it needs.
-    async fn pull_request_forge(
+    pub(crate) async fn pull_request_forge(
         &self,
         repository_id: RepositoryId,
     ) -> RpcResult<Arc<dyn PullRequestForge>> {
@@ -376,7 +376,7 @@ impl Service {
             let of_branch = |pulls: &[RepositoryPullRequest], branch: &str| {
                 pulls
                     .iter()
-                    .position(|pull| !pull.from_fork && pull.branch == branch)
+                    .position(|pull| pull.from_fork != Some(true) && pull.branch == branch)
             };
             let listing = self
                 .open_pull_requests(&repository, |pulls| {

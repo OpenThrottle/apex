@@ -611,6 +611,21 @@ Some of the scenarios (`cargo xtask verify-app list` prints all of them):
   timeout, When already running (`schedoverlap:<skip|queue|parallel>`), where Run several at once is off on an
   existing checkout and says why, then on in a new worktree (`schedwhere:<worktree|checkout id>`), If interrupted and
   Agents it starts may use; then the prompt again, as it was typed, and the command on a webhook.
+- `automation-items`: the editor's two triggers on new issues and pull requests (`schedkind:<webhook|issue|pullrequest|time>`):
+  the prefilled prompt, which the other trigger replaces until a placeholder is typed into it (`schedinsert:<n>`), the
+  account, names and labels (`scheditems:<me|named|anyone|checkout|forks|again>`, `scheditems:<author|label|tag>=<name>`,
+  `scheditems:removelabel=<name>`), the warnings of Anyone and Also from forks, the tags, then saved, its page, and the
+  editor of its copy (`schedduplicate`).
+- `automation-items-signed-out`: the same editor after the sandbox's daemon came back signed out of the forge: what to do and Check again.
+- `automation-items-phone`: such an automation (`{pullautomation}` makes it) in a paired client at 390 × 844: its settings on
+  its page and in its read-only editor, and a new automation without these triggers.
+- `automation-item-runs`: three automations on issues and pull requests (`{itemruns}` makes them, and three issues): the line
+  for items that wait on the hourly limit, Run now asking which pull request and which issue (`autoruns:pick=<n>`) and the
+  runs it makes, the runs of every automation by subject, by tag and unfiltered (`autoruns:<subject|tag>=<n>`,
+  `autoruns:all`), the issue and the pull request listed there with their runs (`autoruns:open`) and the same numbers of
+  another repository (`issueopen:<n>`, `propen:<n>`) without any, then the failing check on the
+  open page and in the list, after the sandbox's daemon came back signed out of the forge.
+- `automation-item-runs-phone`: the same in a paired client at 390 × 844, without the failing check.
 - `automation-command-approval`: a command automation an agent made (`{agentautomation}` makes it through `ot-mcp`): its page
   with the whole command, the folder, the trigger and what approving does not cover, its Command tab
   (`schedtab:prompt`), then approved (`schedapprove:now`).

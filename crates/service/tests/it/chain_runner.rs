@@ -155,6 +155,7 @@ impl Rig {
                 codex: Vec::new(),
             },
             pr_watch_every: None,
+            item_watch_every: None,
             power: Arc::new(power.clone()),
             drivers: Some(
                 Drivers::default()

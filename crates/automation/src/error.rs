@@ -30,6 +30,11 @@ pub enum AutomationError {
     EmptyName,
     #[error("an automation needs a prompt")]
     EmptyPrompt,
+    #[error("the prompt's {{{{{name}}}}} is not known here: use {}", known_fields(.known))]
+    UnknownItemField {
+        name: String,
+        known: Vec<&'static str>,
+    },
     #[error("an automation that runs a command needs the command")]
     EmptyCommand,
     #[error("the command must be one line, with no line break or other control character")]
@@ -59,6 +64,28 @@ pub enum AutomationError {
          is limited to accepting edits"
     )]
     FullAccessNeedsNewWorktree,
+    #[error("{what} {name:?}: {reason}")]
+    BadName {
+        /// "author" or "label".
+        what: &'static str,
+        name: String,
+        reason: &'static str,
+    },
+    #[error("at most {max} {what}, not {got}")]
+    TooManyNames {
+        /// "authors" or "labels".
+        what: &'static str,
+        got: usize,
+        max: usize,
+    },
+    #[error("checking out the pull request needs a new worktree per run")]
+    CheckOutNeedsNewWorktree,
+    #[error("pull requests from forks only matter when the pull request is checked out")]
+    ForksNeedCheckOut,
+    #[error("at most {max} tags, not {got}")]
+    TooManyTags { got: usize, max: usize },
+    #[error("tag {tag:?}: {reason}")]
+    BadTag { tag: String, reason: &'static str },
     #[error("repository {0} is not registered")]
     UnknownRepository(RepositoryId),
     #[error("repository {0} is archived")]
@@ -70,4 +97,10 @@ pub enum AutomationError {
         repository_id: RepositoryId,
         checkout_id: CheckoutId,
     },
+}
+
+/// `item.key, item.title, …`.
+fn known_fields(known: &[&str]) -> String {
+    let names: Vec<String> = known.iter().map(|name| format!("item.{name}")).collect();
+    names.join(", ")
 }

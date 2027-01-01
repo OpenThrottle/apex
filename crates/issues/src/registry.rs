@@ -187,7 +187,8 @@ impl TrackerRegistry {
             .map_err(|err| IssueError::Unavailable(err.0))?;
         IssueTrackerKind::for_forge(forge).ok_or_else(|| {
             IssueError::Unavailable(format!(
-                "{} pull requests cannot be listed yet",
+                "{} pull requests cannot be listed yet, only those on GitHub, GitLab, Azure \
+                 DevOps and Forgejo or Gitea",
                 forge.display_name()
             ))
         })
@@ -565,6 +566,17 @@ mod tests {
             registry.kind_of(&bitbucket).await,
             Err(IssueError::Unavailable(why)) if why.contains("bind Linear or Jira")
         ));
+        // Whatever its issues are in, its pull requests are Bitbucket's.
+        fx.set(&bitbucket, SettingKey::IssuesTracker, json!("linear"))
+            .await?;
+        let refused = registry.pull_requests(&bitbucket, None).await.err();
+        assert_eq!(
+            refused.map(|err| err.to_string()).as_deref(),
+            Some(
+                "Bitbucket pull requests cannot be listed yet, only those on GitHub, GitLab, Azure \
+                 DevOps and Forgejo or Gitea"
+            )
+        );
         let local = fx.repo(None).await?;
         assert!(matches!(
             registry.kind_of(&local).await,

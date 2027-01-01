@@ -197,8 +197,10 @@ pub fn next_fire(
             Ok(Some(UnixMillis(fire)))
         }
         AutomationSpec::Cron { expression } => cron_next(&tz, expression, after),
-        // A webhook has no clock: a delivery starts it, so it never has a next fire.
-        AutomationSpec::Webhook => Ok(None),
+        // No clock: a delivery, an issue or a pull request starts it, so it never has a next fire.
+        AutomationSpec::Webhook
+        | AutomationSpec::IssueOpened { .. }
+        | AutomationSpec::PullRequestOpened { .. } => Ok(None),
     }
 }
 

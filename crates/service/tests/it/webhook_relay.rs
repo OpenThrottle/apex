@@ -312,6 +312,7 @@ impl Rig {
             allowed_commands: Vec::new(),
             keep_worktrees: 5,
             keep_days: None,
+            tags: Vec::new(),
         };
         let new = NewAutomation {
             id: None,

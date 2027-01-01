@@ -181,7 +181,9 @@ pub fn PullRequestScreen(view: PullRequestDetailView) -> Element {
                 div { class: "issues-notice", Banner { text: error.clone(), tone: Tone::Danger } }
             }
             match tab {
-                PullRequestTab::Overview => rsx! { Overview { overview: view.overview.clone() } },
+                PullRequestTab::Overview => rsx! {
+                    Overview { overview: view.overview.clone(), runs: view.automation_runs.clone() }
+                },
                 PullRequestTab::Conversation => rsx! { Conversation { conversation: view.conversation.clone() } },
                 PullRequestTab::Checks => rsx! { Checks { checks: view.checks.clone() } },
                 PullRequestTab::Commits => rsx! {
@@ -367,7 +369,10 @@ fn Stack(stack: PullRequestStackView) -> Element {
 }
 
 #[component]
-fn Overview(overview: PullRequestOverviewView) -> Element {
+fn Overview(
+    overview: PullRequestOverviewView,
+    runs: Option<ot_app_core::AutomationRunsAboutView>,
+) -> Element {
     rsx! {
         div { class: "pr-body pr-overview",
             section { class: "pr-section", aria_label: "Description",
@@ -376,6 +381,9 @@ fn Overview(overview: PullRequestOverviewView) -> Element {
                     Markdown { doc }
                 } else {
                     p { class: "caption", "No description." }
+                }
+                if let Some(runs) = runs {
+                    crate::automation_runs::RunsAbout { view: runs }
                 }
             }
             aside { class: "pr-side",

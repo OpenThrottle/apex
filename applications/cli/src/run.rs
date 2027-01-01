@@ -2,6 +2,8 @@
 //! runs, show one with its plan's task statuses (and with `--follow` wait for it to settle), and
 //! ask one to stop, from a shell.
 //!
+//! `ot run subject|tag` are about an automation's command run instead: `run_labels`.
+//!
 //! Thin clients over `run.*`, `task.listByPlan` and `task.subscribeStatus`, connected as
 //! `ot thread` is. The exit code tells a script how a follow ended (see [`EXIT_CODES`]).
 
@@ -15,6 +17,7 @@ use serde_json::{Value, json};
 
 use crate::daemon::{Where, connect};
 use crate::repo::rpc_error;
+use crate::run_labels;
 use crate::thread::print_json;
 
 /// Printed by `ot run --help`.
@@ -25,7 +28,10 @@ EXIT CODES
   2  usage: the arguments were wrong
   4  timed out: the run is still going
 
-Only `show --follow` exits 1 or 4 for a run.";
+Only `show --follow` exits 1 or 4 for a run.
+
+`subject` and `tag` are for a script an automation runs: they change that automation run
+(OT_COMMAND_RUN_ID), not a plan run. Agents may use neither.";
 
 /// The exit code of a run that settled other than `COMPLETED`.
 const EXIT_FAILED: u8 = 1;
@@ -48,6 +54,13 @@ pub(crate) enum Action {
     /// Ask a run to stop. The request is durable; the executor sees it at its next boundary and
     /// settles the run CANCELLED, so the run may still be going when this returns.
     Cancel(CancelArgs),
+    /// In a script an automation runs: say what that automation run is about. It acts on the command
+    /// run it is called in, not on a plan run; anywhere else it does nothing and exits 0.
+    Subject(run_labels::SubjectArgs),
+    /// In a script an automation runs: add tags to that automation run, or take them off with
+    /// --remove. It acts on the command run it is called in, not on a plan run; anywhere else it
+    /// does nothing and exits 0.
+    Tag(run_labels::TagArgs),
 }
 
 #[derive(Debug, ClapArgs)]
@@ -138,6 +151,8 @@ pub(crate) fn run(action: Action) -> anyhow::Result<u8> {
             Action::List(args) => list(&args).await,
             Action::Show(args) => show(&args).await,
             Action::Cancel(args) => cancel(&args).await,
+            Action::Subject(args) => run_labels::subject(args).await,
+            Action::Tag(args) => run_labels::tag(args).await,
         }
     })
 }

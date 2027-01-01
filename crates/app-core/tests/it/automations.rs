@@ -6,12 +6,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::common::Frames;
+use ot_app_core::client::AppClient as _;
+use ot_app_core::domain::{AutomationId, IssueFilter};
 use ot_app_core::driver::{self, Controller, Demo, Options, ViewSink};
 use ot_app_core::memory::MemoryDaemon;
 use ot_app_core::{
     AppConfig, AppView, AutomationDetailView, AutomationEditorView, AutomationExample,
-    AutomationTriggerKind, AutomationsInput, AutomationsTab, AutomationsView, Intent, ScreenView,
-    Tab,
+    AutomationItemInput, AutomationRunsAboutView, AutomationRunsView, AutomationTriggerKind,
+    AutomationsInput, AutomationsTab, AutomationsView, Intent, ScreenView, Tab,
 };
 
 fn start(daemon: &MemoryDaemon) -> (Controller, Arc<Frames>) {
@@ -676,5 +678,162 @@ async fn offline_the_automations_are_read_only() -> anyhow::Result<()> {
         .await?;
     let d = detail(&view).ok_or_else(|| anyhow::anyhow!("detail"))?;
     assert!(!d.can_run_now && !d.can_edit && !d.can_delete);
+    Ok(())
+}
+
+fn runs(view: &AppView) -> Option<&AutomationRunsView> {
+    match &view.screen {
+        ScreenView::AutomationRuns { view } => Some(view),
+        _ => None,
+    }
+}
+
+fn runs_about(view: &AppView) -> Option<&AutomationRunsAboutView> {
+    match &view.screen {
+        ScreenView::Issues { view } => view.detail.as_ref()?.automation_runs.as_ref(),
+        _ => None,
+    }
+}
+
+/// An automation of the demo's first repository that its new issues start.
+async fn on_issues(daemon: &MemoryDaemon, name: &str, tag: &str) -> anyhow::Result<AutomationId> {
+    let checkout = daemon.checkout_list(None).await?.remove(0);
+    let new = serde_json::from_value(serde_json::json!({
+        "name": name,
+        "prompt": "Triage {{item.key}}",
+        "driver": "claude",
+        "access": "supervised",
+        "destination": "newChat",
+        "workspace": { "kind": "newWorktree", "repositoryId": checkout.repository_id },
+        "spec": { "kind": "issueOpened", "authors": { "kind": "anyone" } },
+        "timezone": "Europe/London",
+        "misfire": "skip",
+        "timeoutMinutes": 15,
+        "tags": [tag],
+    }))?;
+    Ok(daemon.automation_create(new).await?.automation.id)
+}
+
+#[tokio::test]
+async fn run_now_asks_which_issue_and_its_subject_and_tag_list_every_automations_runs()
+-> anyhow::Result<()> {
+    let daemon = quick();
+    let repository_id = daemon.checkout_list(None).await?.remove(0).repository_id;
+    let issues = daemon
+        .issues_list(repository_id, IssueFilter::default())
+        .await?
+        .issues;
+    let (first, second) = (issues[0].key.clone(), issues[1].key.clone());
+    let triage = on_issues(&daemon, "Triage", "triage").await?;
+    let label = on_issues(&daemon, "Label", "triage").await?;
+    let (controller, frames) = start(&daemon);
+    controller.intent(Intent::OpenAutomation {
+        automation_id: triage.to_string(),
+    });
+    frames
+        .until("the detail", |v| detail(v).is_some_and(|d| d.can_run_now))
+        .await?;
+
+    // Run now starts nothing until an issue is picked.
+    controller.intent(Intent::RunAutomationNow);
+    let asks = |v: &AppView| detail(v).is_some_and(|d| d.item_picker.is_some());
+    let view = frames
+        .until("the picker with the issues", |v| {
+            detail(v)
+                .and_then(|d| d.item_picker.as_ref())
+                .is_some_and(|p| p.rows.iter().any(|r| r.key == first))
+        })
+        .await?;
+    assert!(detail(&view).is_some_and(|d| d.runs.is_empty()));
+    controller.intent(Intent::AutomationItem {
+        input: AutomationItemInput::Cancel,
+    });
+    let view = frames.until("it closes", |v| !asks(v)).await?;
+    assert!(detail(&view).is_some_and(|d| d.runs.is_empty()));
+    controller.intent(Intent::RunAutomationNow);
+    frames.until("it opens again", asks).await?;
+    controller.intent(Intent::AutomationItem {
+        input: AutomationItemInput::Pick { key: first.clone() },
+    });
+    let view = frames
+        .until("its run", |v| {
+            !asks(v) && detail(v).is_some_and(|d| d.runs.len() == 1)
+        })
+        .await?;
+    let run = &detail(&view).expect("the detail").runs[0];
+    let subject = run.subject.clone().expect("a subject");
+    assert!(subject.label.contains(&first), "{}", subject.label);
+
+    // Its tag lists the runs of every automation, and a new one joins without reopening.
+    controller.intent(run.tags[0].intent.clone());
+    frames
+        .until("the tagged run", |v| {
+            runs(v).is_some_and(|r| r.runs.len() == 1 && r.tag.as_deref() == Some("triage"))
+        })
+        .await?;
+    daemon
+        .automation_run_now(label, Some(second.clone()))
+        .await?;
+    let view = frames
+        .until("the other automation's run", |v| {
+            runs(v).is_some_and(|r| r.runs.len() == 2)
+        })
+        .await?;
+    let names: Vec<_> = runs(&view)
+        .expect("the runs")
+        .runs
+        .iter()
+        .filter_map(|r| r.automation_name.clone())
+        .collect();
+    assert_eq!(names, ["Label", "Triage"]);
+
+    // The subject lists only the runs about that issue, and opens it.
+    controller.intent(subject.intent);
+    let view = frames
+        .until("the runs about the issue", |v| {
+            runs(v).is_some_and(|r| r.runs.len() == 1 && r.subject_label.is_some())
+        })
+        .await?;
+    controller.intent(
+        runs(&view).expect("the runs").toolbar.secondary[0]
+            .intent
+            .clone(),
+    );
+
+    // The issue's page has the run too, and gets the next one live.
+    frames
+        .until("the run on the issue's page", |v| {
+            runs_about(v).is_some_and(|about| about.runs.len() == 1)
+        })
+        .await?;
+    daemon.automation_run_now(label, Some(first)).await?;
+    let view = frames
+        .until("the newer run first", |v| {
+            runs_about(v).is_some_and(|about| about.runs.len() == 2)
+        })
+        .await?;
+    assert_eq!(
+        runs_about(&view).expect("the runs").runs[0]
+            .automation_name
+            .as_deref(),
+        Some("Label")
+    );
+
+    // An issue without a run shows no list.
+    let bare = issues[2].key.clone();
+    controller.intent(Intent::OpenLinkedIssue {
+        repository_id: repository_id.to_string(),
+        key: bare.clone(),
+    });
+    let view = frames
+        .until("another issue", |v| match &v.screen {
+            ScreenView::Issues { view } => view
+                .detail
+                .as_ref()
+                .is_some_and(|d| d.key == bare && !d.title.is_empty()),
+            _ => false,
+        })
+        .await?;
+    assert!(runs_about(&view).is_none());
     Ok(())
 }

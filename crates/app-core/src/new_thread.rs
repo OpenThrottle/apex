@@ -450,6 +450,8 @@ mod tests {
             labels: Vec::new(),
             url: format!("https://github.com/o/apex/issues/{key}"),
             updated_at: None,
+            created_at: None,
+            opened_by: None,
             priority: None,
             project: None,
             cycle: None,

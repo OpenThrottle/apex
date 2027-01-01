@@ -142,6 +142,8 @@ pub mod host_stats;
 pub use host_notices::HostStopConfirmView;
 pub mod automation_detail;
 pub mod automation_editor;
+pub mod automation_item_picker;
+pub mod automation_runs;
 pub mod automation_worktrees;
 pub mod automations;
 pub mod host_os;
@@ -306,7 +308,7 @@ pub use automation_detail::{
 pub use automation_detail::{
     AutomationDetailInput, AutomationDetailScreen, AutomationDetailTab, AutomationDetailView,
     AutomationDetailWorktreeRowView, AutomationInspectorSectionView, AutomationMentionedFileView,
-    AutomationPromptView, AutomationRunRowView, AutomationRunsEmptyView, AutomationRunsWarningView,
+    AutomationPromptView, AutomationRunsEmptyView, AutomationRunsWarningView,
     AutomationWorktreeConfirmView, AutomationWorktreesTabView,
 };
 pub use automation_detail::{
@@ -314,17 +316,25 @@ pub use automation_detail::{
 };
 pub use automation_editor::{
     AllowedCommandNoteView, AutomationAccessChoiceView, AutomationActionChoiceView,
-    AutomationActionKind, AutomationAdditionalRepositoryView, AutomationCommandInput,
-    AutomationCommandView, AutomationDestinationChoiceView, AutomationEditorScreen,
-    AutomationEditorView, AutomationExample, AutomationInterruptedChoiceView,
-    AutomationOverlapChoiceView, AutomationOverlapKind, AutomationTimeoutUnit,
-    AutomationTimeoutUnitChoiceView, AutomationTriggerKind, AutomationTriggerKindChoiceView,
-    AutomationWhenBusyChoiceView, AutomationWorkspaceChoiceView, IntervalUnitChoiceView,
-    MisfireChoiceView, PreviewFireView, WeekdayChipView, device_timezone,
+    AutomationActionKind, AutomationAdditionalRepositoryView, AutomationAuthorsChoiceView,
+    AutomationAuthorsKind, AutomationCheckOutView, AutomationCommandInput, AutomationCommandView,
+    AutomationDestinationChoiceView, AutomationEditorScreen, AutomationEditorView,
+    AutomationExample, AutomationInterruptedChoiceView, AutomationItemsInput, AutomationItemsView,
+    AutomationNameList, AutomationNamesView, AutomationOverlapChoiceView, AutomationOverlapKind,
+    AutomationTimeoutUnit, AutomationTimeoutUnitChoiceView, AutomationTriggerKind,
+    AutomationTriggerKindChoiceView, AutomationWhenBusyChoiceView, AutomationWorkspaceChoiceView,
+    IntervalUnitChoiceView, MisfireChoiceView, PreviewFireView, WeekdayChipView, device_timezone,
 };
 pub use automation_editor::{
     WebhookConditionView, WebhookEditorView, WebhookInput, WebhookRevealView,
     WebhookRotateConfirmView, WebhookRotation, WebhookSenderNoticeView, WebhookTestView,
+};
+pub use automation_item_picker::{
+    AutomationItemInput, AutomationItemKind, AutomationItemPickerView, AutomationItemRowView,
+};
+pub use automation_runs::{
+    AutomationRunLinkView, AutomationRunRowView, AutomationRunsAboutView, AutomationRunsFilter,
+    AutomationRunsInput, AutomationRunsSubject, AutomationRunsTagView, AutomationRunsView,
 };
 pub use automation_worktrees::{
     AutomationWorktreeGroupView, AutomationWorktreeInput, AutomationWorktreeRowView,

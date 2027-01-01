@@ -17,7 +17,10 @@ use ot_client::domain::{
     Chat, ChatId, CheckoutId, CheckoutKind, PlanId, RepositoryId, SettingsScope,
 };
 
+use ot_client::RunSubjectName;
+
 use super::{App, Route};
+use crate::automation_runs::AutomationRunsSubject;
 use crate::chat_prefs::WidthClass;
 use crate::client::ClientFailure;
 use crate::effect::Effect;
@@ -167,6 +170,17 @@ impl App {
         else {
             return;
         };
+        detail.automation_runs = self.runs_about_view(
+            &RunSubjectName::Issue {
+                repository_id,
+                key: detail.key.clone(),
+            },
+            AutomationRunsSubject::Issue {
+                repository_id: repository_id.to_string(),
+                key: detail.key.clone(),
+                label: format!("{} {}", detail.display_key, detail.title),
+            },
+        );
         detail.link_chat_choices = self.link_chat_choices(repository_id);
         // Starting a thread needs the repository's primary checkout: the title bar's button and
         // the dock say so when no thread is linked to continue instead.

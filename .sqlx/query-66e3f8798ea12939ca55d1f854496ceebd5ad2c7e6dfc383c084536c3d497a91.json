@@ -1,0 +1,62 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT item_key AS \"key!\", opened_at AS \"opened_at!\",\n                      first_seen_at AS \"first_seen_at!\", state AS \"state!\"\n               FROM automation_items WHERE automation_id = ?1\n               ORDER BY opened_at, length(item_key), item_key",
+  "describe": {
+    "columns": [
+      {
+        "name": "key!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "automation_items",
+            "name": "item_key"
+          }
+        }
+      },
+      {
+        "name": "opened_at!",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "automation_items",
+            "name": "opened_at"
+          }
+        }
+      },
+      {
+        "name": "first_seen_at!",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "automation_items",
+            "name": "first_seen_at"
+          }
+        }
+      },
+      {
+        "name": "state!",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "automation_items",
+            "name": "state"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "66e3f8798ea12939ca55d1f854496ceebd5ad2c7e6dfc383c084536c3d497a91"
+}

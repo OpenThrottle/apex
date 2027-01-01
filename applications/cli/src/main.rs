@@ -27,6 +27,7 @@ mod phone_access;
 mod project;
 mod repo;
 mod run;
+mod run_labels;
 mod service;
 mod settings;
 mod skill_usage;
@@ -153,6 +154,7 @@ enum Command {
     },
     /// Start a run of a plan, list a plan's runs, show one with its tasks' statuses (`--follow`
     /// waits for it to settle) and ask one to stop. A follow's exit code says how the run ended.
+    /// `subject` and `tag` are for a script an automation runs, and act on that automation run.
     #[command(after_long_help = run::EXIT_CODES)]
     Run {
         #[command(subcommand)]
@@ -224,6 +226,10 @@ enum Command {
     /// Make an automation that runs a command in the fixture's checkout, for `cargo xtask verify-app`.
     #[command(name = "verify-command", hide = true)]
     VerifyAutomation(verify_seed::CommandArgs),
+    /// File issues and make the automations that issues and pull requests start, for `cargo xtask
+    /// verify-app`.
+    #[command(hide = true)]
+    VerifyItems(verify_seed::ItemsArgs),
     /// Link a sandbox daemon as a machine, for `cargo xtask verify-app`.
     #[command(hide = true)]
     VerifyLink(verify_seed::LinkArgs),
@@ -422,6 +428,7 @@ fn main() -> anyhow::Result<()> {
         Command::WorktreeDeregister(args) => worktree_deregister::run(&args),
         Command::VerifySeed(args) => verify_seed::run(&args),
         Command::VerifyAutomation(args) => verify_seed::command(&args),
+        Command::VerifyItems(args) => verify_seed::items(&args),
         Command::VerifyLink(args) => verify_seed::link(&args),
         Command::Browser { action } => browser::run(action),
         Command::Automation { action } => automation::run(action),

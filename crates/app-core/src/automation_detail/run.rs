@@ -11,8 +11,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::time::Duration;
 
 use ot_client::domain::{
-    AutomationId, AutomationRun, AutomationRunId, AutomationRunStatus, AutomationRunTrigger,
-    ChatListItem, UnixMillis,
+    AutomationId, AutomationRun, AutomationRunId, AutomationRunStatus, ChatListItem, UnixMillis,
 };
 use ot_client::{
     AutomationListItem, CommandLogEvent, CommandLogPage, CommandRunDetail, CommandRunEvent,
@@ -44,7 +43,7 @@ const TICK: Duration = Duration::from_secs(1);
 const STEP_OUTPUT_SHOWN: usize = 64 * 1024;
 
 const DELETED_AUTOMATION: &str = "Its automation was deleted";
-const EVENT_GONE: &str = "The webhook delivery that started it was deleted after 7 days";
+const EVENT_GONE: &str = "The event that started it was deleted after 7 days";
 const STEPS_GONE: &str = "Its finished steps were deleted 30 days after it ended";
 
 /// What the run's view asks for, sent with `Intent::CommandRun`.
@@ -529,7 +528,7 @@ impl CommandRunScreen {
         let pending = cx.automation.is_some_and(|item| {
             item.automation.approval_state == ot_client::domain::ApprovalState::Pending
         });
-        let event_gone = run.trigger == AutomationRunTrigger::Webhook
+        let event_gone = run.trigger.is_outside()
             && matches!(&self.event, Some(Ok(event)) if event.text.is_none());
         let again = block.or_else(|| {
             if cx.automation.is_none() && cx.automations_loaded {

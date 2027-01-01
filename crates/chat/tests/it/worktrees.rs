@@ -28,6 +28,7 @@ use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
 mod prepared;
+mod pull_request;
 
 /// Tuesday 2026-12-01 12:00 UTC.
 const NOW: i64 = 1_796_126_400_000;
@@ -157,6 +158,7 @@ impl World {
                         allowed_commands: Vec::new(),
                         keep_worktrees: 5,
                         keep_days: None,
+                        tags: Vec::new(),
                     },
                     enabled: true,
                     imported_cron: None,

@@ -97,6 +97,7 @@ mod tests {
             run_scheduler: false,
             // Only the startup pass: it must be enough.
             pr_watch_every: None,
+            item_watch_every: None,
             worker: ot_jobs::WorkerConfig {
                 idle_poll: Duration::from_millis(20),
                 ..ot_jobs::WorkerConfig::default()

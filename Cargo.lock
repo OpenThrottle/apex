@@ -5552,6 +5552,7 @@ name = "ot-issues"
 version = "0.0.0"
 dependencies = [
  "anyhow",
+ "jiff",
  "ot-agents",
  "ot-loop",
  "ot-platform",
@@ -5998,6 +5999,7 @@ name = "ot-webhook"
 version = "0.0.0"
 dependencies = [
  "ot-domain",
+ "serde",
  "serde_json",
  "sha2 0.10.9",
  "subtle",

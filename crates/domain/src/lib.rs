@@ -29,6 +29,7 @@ mod goal;
 mod id_query;
 mod ids;
 mod issue;
+mod item_prompt;
 mod jsonc;
 mod ledger;
 mod loop_commands;
@@ -117,10 +118,10 @@ pub use automation::{
 pub use automation::{
     ApprovalState, Automation, AutomationCreatedVia, AutomationDraft, AutomationParseError,
     AutomationRun, AutomationRunStatus, AutomationRunTrigger, AutomationSpec,
-    DEFAULT_KEEP_WORKTREES, Destination, IntervalUnit, MAX_KEEP_DAYS, MAX_KEEP_WORKTREES,
-    MAX_REFUSED_COMMANDS, MisfirePolicy, NewAutomation, QUIET_PREAMBLE, QUIET_TOKEN, Weekday,
-    WhenBusy, Workspace, WorktreeRepository, WorktreeRequest, describe, describe_in_zone,
-    reply_is_quiet,
+    DEFAULT_KEEP_WORKTREES, Destination, IntervalUnit, ItemAuthors, MAX_KEEP_DAYS,
+    MAX_KEEP_WORKTREES, MAX_REFUSED_COMMANDS, MAX_RUN_TAGS, MisfirePolicy, NewAutomation,
+    QUIET_PREAMBLE, QUIET_TOKEN, RunSubject, Weekday, WhenBusy, Workspace, WorktreeRepository,
+    WorktreeRequest, describe, describe_in_zone, reply_is_quiet,
 };
 pub use automation::{
     DeliveryOutcome, NewWebhookDelivery, WEBHOOK_BODY_RETENTION_MILLIS, WEBHOOK_DEFAULT_PER_HOUR,
@@ -190,8 +191,12 @@ pub use issue::{
     IssueStateFilter, IssueStateReason, IssueSummary, IssueTrackerKind, IssueTrackerKindParseError,
     IssueTransition, IssueType, IssueUser, JiraProject, LINKED_WORK_KEYS_MAX, LinearTeam,
     LinkedPullRequest, LinkedPullRequestState, LinkedThreadPullRequest,
-    LinkedThreadPullRequestState, LinkedWork, LinkedWorkEntry, NewIssue, PlanIssueLink,
+    LinkedThreadPullRequestState, LinkedWork, LinkedWorkEntry, NewIssue, PlanIssueLink, issue_key,
     issue_key_from_url, jira_site_host,
+};
+pub use item_prompt::{
+    ITEM_FIELDS, NEW_ISSUE_PROMPT, NEW_PULL_REQUEST_PROMPT, PULL_REQUEST_FIELDS, TemplatePart,
+    template_parts,
 };
 pub use jsonc::strip_jsonc;
 pub use ledger::{

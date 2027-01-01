@@ -7,6 +7,7 @@
 use std::collections::HashSet;
 use std::time::Duration;
 
+use ot_client::RunSubjectName;
 use ot_client::domain::DevicePreset;
 use ot_client::domain::GoalAction;
 use ot_client::domain::{
@@ -32,6 +33,13 @@ use crate::attachments::FileInput;
 use crate::automation_detail::{self, AutomationDetailScreen, AutomationDetailView};
 use crate::automation_editor::{
     self, AutomationEditorScreen, AutomationEditorView, AutomationTriggerKind,
+};
+use crate::automation_item_picker::{
+    AutomationItemInput, AutomationItemsFound, AutomationItemsQuery, ItemPicker,
+};
+use crate::automation_runs::{
+    self, AutomationRunsFilter, AutomationRunsInput, AutomationRunsScreen, AutomationRunsView,
+    RunsAbout,
 };
 use crate::automation_worktrees;
 use crate::automations::{
@@ -2152,6 +2160,19 @@ pub enum Intent {
     ApproveAutomation,
     /// On an automation's detail: fire it now (trigger `runNow`).
     RunAutomationNow,
+    /// The dialog Run now opens for an automation that issues or pull requests start.
+    AutomationItem {
+        input: AutomationItemInput,
+    },
+    /// The runs of every automation, those `filter` names: an automation list's Runs, or a run's
+    /// subject or tag.
+    OpenAutomationRuns {
+        filter: AutomationRunsFilter,
+    },
+    /// Something on that list: a filter, or Load more.
+    AutomationRuns {
+        input: AutomationRunsInput,
+    },
     /// On an automation's detail: make a disabled copy, named `<name> (copy)`, and open it.
     DuplicateAutomation,
     /// On an automation's detail: ask to delete it (the view shows `confirming_delete`).
@@ -2226,6 +2247,11 @@ pub enum Intent {
     /// already running" (plan 735b50a9).
     AutomationCommand {
         input: crate::automation_editor::AutomationCommandInput,
+    },
+    /// Whose issues or pull requests start it, the labels, the checkout, and the tags of any
+    /// automation (plan a499dbeb).
+    AutomationItems {
+        input: crate::automation_editor::AutomationItemsInput,
     },
     /// At a time: `HH:MM`.
     SetAutomationTime {
@@ -2435,6 +2461,14 @@ pub enum Event {
     Automations(automations::Event),
     AutomationDetail(automation_detail::Event),
     AutomationEditor(automation_editor::Event),
+    /// Runs by subject or tag arrived, or the tags to filter by.
+    AutomationRuns(automation_runs::Event),
+    /// The issues or pull requests to run an automation on arrived.
+    AutomationItemsFound {
+        automation_id: AutomationId,
+        query: AutomationItemsQuery,
+        outcome: Result<AutomationItemsFound, ClientFailure>,
+    },
     /// Something arrived for the command run `run_id`; dropped unless it is the open one.
     CommandRun {
         run_id: AutomationRunId,
@@ -2779,6 +2813,8 @@ enum Route {
         run_id: AutomationRunId,
     },
     AutomationEditor,
+    /// The runs of every automation by subject and tag (plan a499dbeb).
+    AutomationRuns(AutomationRunsFilter),
     /// A standalone Browser page (plan 01a27bad): a window tab's browser outside any thread, by
     /// its page id (minted by otd as a thread's is, see `browser.pages.create`).
     Browser(ChatId),
@@ -2809,6 +2845,7 @@ impl Route {
             Self::Automations
             | Self::Automation(_)
             | Self::AutomationRun { .. }
+            | Self::AutomationRuns(_)
             | Self::AutomationEditor => Tab::Automations,
             // The in-app browser sits with the threads: a page gone falls back to their list.
             Self::Browser(_) => Tab::Chats,
@@ -2898,6 +2935,10 @@ pub enum ScreenView {
     AutomationDetail {
         view: AutomationDetailView,
         list: AutomationsView,
+    },
+    /// The runs of every automation, by subject and tag.
+    AutomationRuns {
+        view: AutomationRunsView,
     },
     /// The editor, opened over the list and (when it came from one) an automation's detail, which a
     /// wide layout keeps drawn beneath it.
@@ -3215,6 +3256,12 @@ pub struct App {
     /// The command run on screen (plan 735b50a9); dropped once no page of the tab shows it.
     automation_run: Option<automation_detail::CommandRunScreen>,
     automation_editor: Option<AutomationEditorScreen>,
+    /// The Runs view (plan a499dbeb).
+    automation_runs: Option<AutomationRunsScreen>,
+    /// The runs about the issue or pull request last opened.
+    runs_about: RunsAbout,
+    /// Run now asks which issue or pull request.
+    item_picker: Option<ItemPicker>,
     automation_setup: Option<AutomationSetup>,
     /// The agents switched off, for a screen that opens later.
     agents_off: AgentsOff,
@@ -3471,6 +3518,9 @@ impl App {
             automation: None,
             automation_run: None,
             automation_editor: None,
+            automation_runs: None,
+            runs_about: RunsAbout::default(),
+            item_picker: None,
             automation_setup: None,
             agents_off: AgentsOff::default(),
             timezone: config.timezone.clone(),
@@ -3659,6 +3709,10 @@ impl App {
         if let Some(automation) = &mut self.automation {
             automation.set_online(online);
         }
+        if let Some(runs) = &mut self.automation_runs {
+            runs.set_online(online);
+        }
+        self.runs_about.set_online(online);
         if let Some(editor) = &mut self.automation_editor {
             editor.set_online(online);
         }
@@ -4304,11 +4358,26 @@ impl App {
                 self.catalog_changed()
             }
             Event::Automations(event) => self.automations.update(event),
+            Event::AutomationDetail(automation_detail::Event::Ticked {
+                automation_id,
+                token,
+            }) => self.automation_ticked(automation_id, token),
             Event::AutomationDetail(event) => self
                 .automation
                 .as_mut()
                 .map_or_else(Vec::new, |d| d.update(event)),
             Event::AutomationEditor(event) => self.automation_editor_event(event),
+            Event::AutomationRuns(event) => self.automation_runs_event(event),
+            Event::AutomationItemsFound {
+                automation_id,
+                query,
+                outcome,
+            } => {
+                if let Some(picker) = self.item_picker.as_mut() {
+                    picker.found(automation_id, &query, outcome);
+                }
+                Vec::new()
+            }
             Event::CommandRun { run_id, update } => self.command_run_updated(run_id, update),
             Event::RunQuestionAnswered {
                 run_id,
@@ -4895,6 +4964,7 @@ impl App {
         if self.automation_run_in_stack() {
             effects.extend(self.refresh_automation_run());
         }
+        effects.extend(self.refresh_run_lists());
         if self.tab.stack.last() == Some(&Route::AutomationEditor)
             && let Some(editor) = self.automation_editor.as_mut()
         {
@@ -5647,6 +5717,7 @@ impl App {
                 {
                     effects.extend(self.refresh_automation_run());
                 }
+                effects.extend(self.refresh_run_lists());
                 (None, None)
             }
         };
@@ -8873,6 +8944,7 @@ impl App {
 
     /// The screen on top of the stack came into view: build it if needed and let it refresh.
     fn enter(&mut self) -> Vec<Effect> {
+        self.item_picker = None;
         let within_plan = std::mem::take(&mut self.detail_entered);
         match self.tab.stack.last().cloned() {
             Some(Route::Plans) => {
@@ -9035,6 +9107,10 @@ impl App {
             Some(Route::Issue { repository_id, key }) => {
                 let mut effects = self.load_catalog();
                 effects.extend(self.issues.show_issue(repository_id, &key));
+                effects.extend(
+                    self.runs_about
+                        .show(RunSubjectName::Issue { repository_id, key }),
+                );
                 // The "Link to chat" menu offers the chats, by their checkouts' repository.
                 effects.extend(self.chat_list.follow());
                 effects.extend(self.composer.update(composer::Event::LoadSetup));
@@ -9061,6 +9137,10 @@ impl App {
             }) => {
                 let mut effects = self.load_catalog();
                 effects.extend(self.pull_request_event(pull_request_detail::Event::Opened {
+                    repository_id,
+                    number,
+                }));
+                effects.extend(self.runs_about.show(RunSubjectName::PullRequest {
                     repository_id,
                     number,
                 }));
@@ -9158,6 +9238,7 @@ impl App {
                 automation_id,
                 run_id,
             }) => self.enter_automation_run(automation_id, run_id),
+            Some(Route::AutomationRuns(filter)) => self.enter_automation_runs(filter),
             Some(Route::AutomationEditor) => {
                 let mut effects = self.load_catalog();
                 if self.online() {
@@ -9880,6 +9961,7 @@ impl App {
                 .as_mut()
                 .map_or_else(Vec::new, |s| s.update(automation_detail::Event::Refresh)),
             Some(Route::AutomationRun { .. }) => self.refresh_automation_run(),
+            Some(Route::AutomationRuns(_)) => self.refresh_run_lists(),
             Some(Route::AutomationEditor) => {
                 let mut effects = self.load_catalog();
                 if self.online() {
@@ -10123,6 +10205,7 @@ impl App {
                 automation_id,
                 run_id,
             }) => Some(self.automation_run_view(*automation_id, *run_id).toolbar),
+            Some(Route::AutomationRuns(filter)) => Some(self.automation_runs_view(filter).toolbar),
             _ => None,
         }
     }
@@ -10383,6 +10466,12 @@ impl App {
                 let list = self.automations_view();
                 (ScreenView::AutomationDetail { view, list }, title)
             }
+            Route::AutomationRuns(filter) => (
+                ScreenView::AutomationRuns {
+                    view: self.automation_runs_view(filter),
+                },
+                filter.title(),
+            ),
             Route::AutomationEditor => {
                 let (view, title) = match &self.automation_editor {
                     Some(editor) => (editor.view(), editor.title()),
@@ -10661,6 +10750,7 @@ mod tests {
             ScreenView::Automations { .. } => "automations",
             ScreenView::AutomationDetail { .. } => "automation",
             ScreenView::AutomationEditor { .. } => "automation-editor",
+            ScreenView::AutomationRuns { .. } => "automation-runs",
             ScreenView::Browser { .. } => "browser",
         }
     }
@@ -11853,6 +11943,8 @@ mod tests {
             labels: Vec::new(),
             url: "https://github.com/o/site/issues/7".to_owned(),
             updated_at: None,
+            created_at: None,
+            opened_by: None,
             priority: None,
             project: None,
             cycle: None,

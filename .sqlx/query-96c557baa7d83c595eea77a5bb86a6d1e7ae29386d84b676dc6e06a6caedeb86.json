@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO automations (id, name, prompt, driver, model, effort, access, destination,\n                                    repository_id, checkout_id, new_worktree, base_branch, spec,\n                                    timezone, anchor_at, misfire, timeout_minutes, enabled,\n                                    imported_cron, notify_on_success, allowed_commands,\n                                    keep_worktrees, keep_days, additional_repositories,\n                                    when_busy, compact_between_runs, action, command, overlap,\n                                    overlap_limit, if_interrupted, agent_access, tags,\n                                    created_at, updated_at)\n             SELECT ?2, name || ' (copy)', prompt, driver, model, effort, access, destination,\n                    repository_id, checkout_id, new_worktree, base_branch, spec, timezone, ?3,\n                    misfire, timeout_minutes, 0, imported_cron, notify_on_success, allowed_commands,\n                    keep_worktrees, keep_days, additional_repositories, when_busy, compact_between_runs,\n                    action, command, overlap, overlap_limit, if_interrupted, agent_access, tags,\n                    ?3, ?3\n             FROM automations WHERE id = ?1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "96c557baa7d83c595eea77a5bb86a6d1e7ae29386d84b676dc6e06a6caedeb86"
+}

@@ -537,7 +537,7 @@ fn forge_pull(number: u64, branch: &str, from_fork: bool) -> RepositoryPullReque
         branch: branch.to_owned(),
         url: format!("https://github.com/OpenThrottle/apex/pull/{number}"),
         created_at: Some("2026-12-15T09:00:00Z".to_owned()),
-        from_fork,
+        from_fork: Some(from_fork),
         ..RepositoryPullRequest::default()
     }
 }

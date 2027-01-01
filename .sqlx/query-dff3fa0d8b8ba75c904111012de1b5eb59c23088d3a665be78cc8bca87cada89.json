@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT s.output AS \"output!\"\n               FROM automation_runs r JOIN automation_run_steps s ON s.run_id = r.id\n               WHERE r.automation_id = ?1 AND r.item_ref IS NOT ?2\n                 AND (?3 >= r.started_at OR ?4 > r.started_at)\n                 AND (r.finished_at IS NULL OR r.finished_at >= ?5)\n                 AND instr(s.output, ?6) > 0",
+  "describe": {
+    "columns": [
+      {
+        "name": "output!",
+        "ordinal": 0,
+        "type_info": "Blob",
+        "origin": {
+          "Table": {
+            "table": "automation_run_steps",
+            "name": "output"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 6
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "dff3fa0d8b8ba75c904111012de1b5eb59c23088d3a665be78cc8bca87cada89"
+}
