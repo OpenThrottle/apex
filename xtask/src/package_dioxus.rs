@@ -2,7 +2,7 @@
 //! only UI being built (plan 9be2c046, 2026-12-07), with `dx bundle`, then finish what `dx` leaves
 //! out.
 //!
-//! - Desktop, for the host platform: the `.app` and DMG on macOS, the installers on Windows,
+//! - Desktop, for the host platform: the `.app` on macOS, the installers on Windows,
 //!   `.deb` and AppImage on Linux. On macOS the bundle is `OpenThrottle.app` and carries `otd`,
 //!   `ot` and `ot-mcp` with `otd`'s login-item plist (ADR-12), signed like `package-macos` (with
 //!   `APPLE_SIGNING_IDENTITY`, else an Apple Development identity, else this Mac's
@@ -78,6 +78,7 @@ pub(crate) fn run(
         dx.env("OT_APP_SOURCE", "daemon");
         // The helper build after it resolves features the same way, to reuse its units.
         package::unify_features(&mut dx);
+        package::print_free_disk("before dx bundle", &out);
     } else {
         // Linux and Windows reach a Mac's daemon: the app asks for a pairing code at first launch.
         dx.env("OT_APP_SOURCE", "remote");
@@ -85,6 +86,7 @@ pub(crate) fn run(
     workspace::run(&mut dx)?;
 
     if cfg!(target_os = "macos") {
+        package::print_free_disk("after dx bundle", &out);
         return finish_macos(root, &out, version, target.as_deref(), require_notarized);
     }
     for bundle in listing(&out)? {
@@ -125,6 +127,7 @@ fn finish_macos(
     add_url_types(&plist, &[apple::WEB_URL_TYPE, apple::THREAD_URL_TYPE])?;
     let bundle_id = plist_get(&plist, "CFBundleIdentifier")?;
     package::add_daemon(root, &signer, &app, &bundle_id)?;
+    package::print_free_disk("after the helper build", out);
     let dmg = out.join(format!(
         "{NAME}-{}-macos-{}.dmg",
         release.version,
@@ -293,10 +296,15 @@ pub(crate) fn mobile(
     }
 }
 
-/// `dx bundle --release` of the app into `out`.
+/// `dx bundle --release` of the app into `out`. On macOS only the `.app`: by default `dx` also wraps
+/// it in a DMG, which would lack the daemon (`package::seal_macos` makes the real one), and whose
+/// `hdiutil create` failed every Intel release with "No space left on device" (plan 01a2cf2d).
 fn dx_bundle(root: &Path, out: &Path) -> anyhow::Result<Command> {
     let mut dx = dx(root, "bundle")?;
     dx.arg("--out-dir").arg(out);
+    if cfg!(target_os = "macos") {
+        dx.args(["--package-types", "macos"]);
+    }
     Ok(dx)
 }
 
@@ -317,8 +325,7 @@ fn dx(root: &Path, subcommand: &str) -> anyhow::Result<Command> {
     Ok(dx)
 }
 
-/// The one `.app` `dx` wrote to `out`, moved to `OpenThrottle.app`; anything else `dx` left there
-/// (its own DMG, which lacks the daemon) is removed.
+/// The one `.app` `dx` wrote to `out`, moved to `OpenThrottle.app`; anything else there is removed.
 fn take_bundle(out: &Path) -> anyhow::Result<PathBuf> {
     let entries = listing(out)?;
     let apps: Vec<PathBuf> = entries
@@ -462,6 +469,18 @@ mod tests {
         for subcommand in ["bundle", "build"] {
             workspace::tests::assert_strips_xtask_identity(&dx(&root, subcommand).unwrap());
         }
+    }
+
+    #[test]
+    fn dx_makes_only_the_app_on_macos_and_its_default_installers_elsewhere() {
+        let root = workspace::root().unwrap();
+        let dx = dx_bundle(&root, Path::new("out")).unwrap();
+        let args: Vec<_> = dx.get_args().filter_map(|arg| arg.to_str()).collect();
+        let types = args
+            .iter()
+            .position(|arg| *arg == "--package-types")
+            .map(|at| args[at + 1]);
+        assert_eq!(types, cfg!(target_os = "macos").then_some("macos"));
     }
 
     #[test]
