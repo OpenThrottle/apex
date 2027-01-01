@@ -14,6 +14,13 @@
 //! ([`Store::answer_permission_request`] with a deny), and appends `questionAnswered` with no
 //! answers.
 //!
+//! # Secrets
+//!
+//! A secret the agent asks for with `request_secret` (plan 01a2c5bb) is a request too, recorded by
+//! [`Store::record_secret_request`] and answered by [`Store::answer_secret_request`]. Its events are
+//! `secretRequested` / `secretResolved`. No rule ever answers one, and the value never comes here:
+//! the caller saves it first and says which file it went to.
+//!
 //! # Settled turns
 //!
 //! A user can answer only while the turn is `RUNNING` ([`Refusal::PermissionTurnSettled`]
@@ -22,9 +29,10 @@
 //! still fail with [`Refusal::PermissionAlreadyAnswered`] when the request is already answered.
 
 use ot_api::domain::{
-    CHILD_REQUEST_EVENT, ChatAgentEvent, ChatEvent, ChatId, ChatTurnId, CheckoutId, ChildRequest,
-    MAX_TURN_ATTACHMENTS, PermissionAnswer, PermissionRequest, PermissionResolvedBy, QUESTION_TOOL,
-    Question, QuestionAnswers, QuestionAttachments, QuestionFiles, TurnStatus, UnixMillis,
+    CHILD_REQUEST_EVENT, ChatAgentEvent, ChatEvent, ChatId, ChatSecretId, ChatTurnId, CheckoutId,
+    ChildRequest, MAX_TURN_ATTACHMENTS, PermissionAnswer, PermissionRequest, PermissionResolvedBy,
+    QUESTION_TOOL, Question, QuestionAnswers, QuestionAttachments, QuestionFiles, SECRET_TOOL,
+    SecretAsk, SecretOutcome, TurnStatus, UnixMillis,
 };
 
 use crate::automation_runs::turn_allowed_commands_in;
@@ -48,6 +56,8 @@ struct RequestRow {
     questions_json: Option<String>,
     answers_json: Option<String>,
     answer_files_json: Option<String>,
+    secret_json: Option<String>,
+    secret_file_id: Option<String>,
 }
 
 impl TryFrom<RequestRow> for PermissionRequest {
@@ -94,6 +104,18 @@ impl TryFrom<RequestRow> for PermissionRequest {
                 .answer_files_json
                 .as_deref()
                 .map(serde_json::from_str)
+                .transpose()
+                .map_err(StoreError::corrupt)?,
+            secret: row
+                .secret_json
+                .as_deref()
+                .map(serde_json::from_str)
+                .transpose()
+                .map_err(StoreError::corrupt)?,
+            secret_file_id: row
+                .secret_file_id
+                .as_deref()
+                .map(str::parse)
                 .transpose()
                 .map_err(StoreError::corrupt)?,
         })
@@ -161,6 +183,7 @@ struct NewRequest<'a> {
     description: Option<&'a str>,
     blocked_path: Option<&'a str>,
     questions: Option<&'a [Question]>,
+    secret: Option<&'a SecretAsk>,
 }
 
 /// Which kind of request an answer is for.
@@ -168,7 +191,8 @@ struct NewRequest<'a> {
 enum Expect {
     ToolPrompt,
     Question,
-    Either,
+    Secret,
+    Any,
 }
 
 async fn get_request_in(
@@ -181,7 +205,8 @@ async fn get_request_in(
         r#"SELECT turn_id AS "turn_id!", request_id AS "request_id!", tool AS "tool!",
                   input_json AS "input_json!", description, blocked_path,
                   requested_at AS "requested_at!", decision, deny_message, decided_by, decided_at,
-                  questions_json, answers_json, answer_files_json
+                  questions_json, answers_json, answer_files_json, secret_json,
+                  secret_file_id
            FROM chat_permission_requests WHERE turn_id = ?1 AND request_id = ?2"#,
         turn_id,
         request_id,
@@ -203,7 +228,8 @@ pub(crate) async fn unanswered_requests_in(
         r#"SELECT turn_id AS "turn_id!", request_id AS "request_id!", tool AS "tool!",
                   input_json AS "input_json!", description, blocked_path,
                   requested_at AS "requested_at!", decision, deny_message, decided_by, decided_at,
-                  questions_json, answers_json, answer_files_json
+                  questions_json, answers_json, answer_files_json, secret_json,
+                  secret_file_id
            FROM chat_permission_requests
            WHERE turn_id = ?1 AND decided_by = 'unanswered'
            ORDER BY requested_at, rowid
@@ -237,7 +263,8 @@ pub(crate) async fn blocking_request_in(
            SELECT r.turn_id AS "turn_id!", r.request_id AS "request_id!", r.tool AS "tool!",
                   r.input_json AS "input_json!", r.description, r.blocked_path,
                   r.requested_at AS "requested_at!", r.decision, r.deny_message, r.decided_by,
-                  r.decided_at, r.questions_json, r.answers_json, r.answer_files_json
+                  r.decided_at, r.questions_json, r.answers_json, r.answer_files_json, r.secret_json,
+                  r.secret_file_id
            FROM chat_permission_requests r JOIN chat_turns t ON t.id = r.turn_id
            WHERE r.decision IS NULL
              AND (r.turn_id = ?2
@@ -259,10 +286,24 @@ pub(crate) async fn blocking_request_in(
 /// down: deeper chains are cut, never looped.
 const MAX_DEPTH: usize = 32;
 
+/// `event` without the values `scrubber` knows.
+fn clean_event(
+    scrubber: Option<&crate::Scrubber>,
+    event: &ChatAgentEvent,
+) -> Result<ChatAgentEvent, StoreError> {
+    let Some(scrubber) = scrubber else {
+        return Ok(event.clone());
+    };
+    let mut payload = serde_json::to_value(event).map_err(StoreError::corrupt)?;
+    scrubber.payload(&mut payload);
+    serde_json::from_value(payload).map_err(StoreError::corrupt)
+}
+
 /// Mirror a child's request or answer onto every chat above it as a `childRequest` event, under
 /// each one's running turn when it has one (plan 01a2344c). Returns the events to publish and the
 /// chats whose attention moved.
 async fn mirror_to_ancestors_in(
+    secrets: &crate::LiveSecrets,
     conn: &mut sqlx::SqliteConnection,
     chat_id: ChatId,
     turn_id: ChatTurnId,
@@ -298,6 +339,7 @@ async fn mirror_to_ancestors_in(
         .await?;
         events.push(
             insert_chat_event_in(
+                secrets,
                 conn,
                 &key,
                 running.as_deref(),
@@ -340,6 +382,7 @@ impl Store {
                 description,
                 blocked_path,
                 questions: None,
+                secret: None,
             },
             &event,
         )
@@ -374,8 +417,96 @@ impl Store {
                 description: None,
                 blocked_path: None,
                 questions: Some(questions),
+                secret: None,
             },
             &event,
+        )
+        .await
+    }
+
+    /// Record that the agent of the running turn `turn_id` asks the user for a secret, and append a
+    /// `secretRequested` event. The turn must be `RUNNING`, and `request_id` new to it. `Invalid`
+    /// when the name itself has a live secret's value in it.
+    pub async fn record_secret_request(
+        &self,
+        turn_id: ChatTurnId,
+        request_id: &str,
+        ask: &SecretAsk,
+    ) -> Result<PermissionRequest, StoreError> {
+        let event = ChatAgentEvent::SecretRequested {
+            request_id: request_id.to_owned(),
+            ask: ask.clone(),
+        };
+        self.insert_request(
+            turn_id,
+            NewRequest {
+                request_id,
+                tool: SECRET_TOOL,
+                input: &serde_json::json!({}),
+                description: None,
+                blocked_path: None,
+                questions: None,
+                secret: Some(ask),
+            },
+            &event,
+        )
+        .await
+    }
+
+    /// The open request of a turn for the same secret at the same place, if the agent asked already.
+    pub async fn open_secret_request(
+        &self,
+        turn_id: ChatTurnId,
+        ask: &SecretAsk,
+    ) -> Result<Option<PermissionRequest>, StoreError> {
+        let turn_key = turn_id.to_string();
+        let ids = sqlx::query_scalar!(
+            r#"SELECT request_id AS "request_id!" FROM chat_permission_requests
+               WHERE turn_id = ?1 AND decision IS NULL AND secret_json IS NOT NULL
+               ORDER BY requested_at, rowid"#,
+            turn_key,
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        for id in ids {
+            let request = self.get_permission_request(turn_id, &id).await?;
+            if let Some(request) = request
+                && let Some(open) = &request.secret
+                && (&open.name, &open.destination) == (&ask.name, &ask.destination)
+            {
+                return Ok(Some(request));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Record the user's answer to a secret request of a running turn, once, and append a
+    /// `secretResolved` event. The caller has saved the value already. Refused as
+    /// [`Store::answer_permission_request`] refuses, and `Invalid` when the request is not for a
+    /// secret. [`SecretOutcome::Canceled`] is the runner's to give, not the user's.
+    pub async fn answer_secret_request(
+        &self,
+        turn_id: ChatTurnId,
+        request_id: &str,
+        outcome: SecretOutcome,
+    ) -> Result<PermissionRequest, StoreError> {
+        let (answer, file) = match outcome {
+            SecretOutcome::Saved { file_id } => (PermissionAnswer::Allow, file_id),
+            SecretOutcome::Declined { note } => (PermissionAnswer::Deny { message: note }, None),
+            SecretOutcome::Canceled => {
+                return Err(StoreError::Invalid(
+                    "a user saves or declines a secret request".to_owned(),
+                ));
+            }
+        };
+        self.resolve(
+            turn_id,
+            request_id,
+            answer,
+            None,
+            file,
+            PermissionResolvedBy::User,
+            Expect::Secret,
         )
         .await
     }
@@ -393,9 +524,12 @@ impl Store {
             description,
             blocked_path,
             questions,
+            secret,
         } = new;
         let turn_key = turn_id.to_string();
-        let input_kind = if questions.is_some() {
+        let input_kind = if secret.is_some() {
+            ot_api::InputKind::Secret
+        } else if questions.is_some() {
             ot_api::InputKind::Question
         } else {
             ot_api::InputKind::Approval
@@ -427,7 +561,8 @@ impl Store {
         // A tool prompt a rule of the chat covers is answered here, in the same transaction that
         // records it: nobody is asked, the feed never sees a request, and a rule revoked a moment
         // ago is already gone from the table this reads.
-        let by_rule = questions.is_none()
+        let is_tool_prompt = questions.is_none() && secret.is_none();
+        let by_rule = is_tool_prompt
             && rules_in(&mut tx, &turn.chat_id.to_string())
                 .await?
                 .iter()
@@ -435,7 +570,7 @@ impl Store {
         // So is one a rule of the request's repository covers (plan 01a29438): the checkouts the
         // turn works in say which repository that is, and where a file rule's path starts.
         let by_repository_rule = !by_rule
-            && questions.is_none()
+            && is_tool_prompt
             && repository_allows(&mut tx, &turn.targets, tool, input, blocked_path).await?;
         // A shell command the automation that started the turn allows is answered the same way
         // (plan 01a2804e, Q9). Only an automation turn carries the automation's commands, so a
@@ -444,7 +579,7 @@ impl Store {
             Some(PermissionResolvedBy::Rule)
         } else if by_repository_rule {
             Some(PermissionResolvedBy::RepositoryRule)
-        } else if questions.is_none()
+        } else if is_tool_prompt
             && automation_allows(
                 &turn_allowed_commands_in(&mut tx, &turn_key).await?,
                 tool,
@@ -456,11 +591,46 @@ impl Store {
         } else {
             None
         };
+        // The rules above read the request as the agent made it. What is stored and shown has no live
+        // secret in it; the runner keeps the input to answer the agent with.
+        let scrubber = self.secrets.scrubber(turn.chat_id);
+        let clean = |text: &str| match &scrubber {
+            Some(scrubber) => scrubber.text(text).into_owned(),
+            None => text.to_owned(),
+        };
+        let input_json = match &scrubber {
+            Some(scrubber) => {
+                let mut input = input.clone();
+                scrubber.json(&mut input);
+                input.to_string()
+            }
+            None => input_json,
+        };
+        let questions_json = questions_json.map(|json| clean(&json));
+        let secret_json = match secret {
+            Some(ask) => {
+                // The name becomes a file's name, so it cannot be masked like the reason.
+                if clean(&ask.name) != ask.name {
+                    return Err(StoreError::Invalid(
+                        "a secret's name cannot be the value of a secret".to_owned(),
+                    ));
+                }
+                let ask = SecretAsk {
+                    reason: clean(&ask.reason),
+                    ..ask.clone()
+                };
+                Some(serde_json::to_string(&ask).map_err(StoreError::corrupt)?)
+            }
+            None => None,
+        };
+        let description = description.map(clean);
+        let blocked_path = blocked_path.map(clean);
+        let event = &clean_event(scrubber.as_deref(), event)?;
         sqlx::query!(
             "INSERT INTO chat_permission_requests
                  (turn_id, request_id, tool, input_json, description, blocked_path, requested_at,
-                  questions_json)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                  questions_json, secret_json)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
             turn_key,
             request_id,
             tool,
@@ -469,6 +639,7 @@ impl Store {
             blocked_path,
             now,
             questions_json,
+            secret_json,
         )
         .execute(&mut *tx)
         .await?;
@@ -488,6 +659,7 @@ impl Store {
             .execute(&mut *tx)
             .await?;
             let asked = insert_chat_event_in(
+                &self.secrets,
                 &mut tx,
                 &chat_key,
                 Some(&turn_key),
@@ -501,6 +673,7 @@ impl Store {
                 by,
             };
             let allowed = insert_chat_event_in(
+                &self.secrets,
                 &mut tx,
                 &chat_key,
                 Some(&turn_key),
@@ -528,6 +701,7 @@ impl Store {
         )
         .await?;
         let stored = insert_chat_event_in(
+            &self.secrets,
             &mut tx,
             &chat_key,
             Some(&turn_key),
@@ -536,7 +710,7 @@ impl Store {
         )
         .await?;
         let (mirrored, ancestors) =
-            mirror_to_ancestors_in(&mut tx, turn.chat_id, turn_id, event).await?;
+            mirror_to_ancestors_in(&self.secrets, &mut tx, turn.chat_id, turn_id, event).await?;
         let request = get_request_in(&mut tx, &turn_key, request_id)
             .await?
             .ok_or(StoreError::NotFound("permission request"))?;
@@ -609,6 +783,7 @@ impl Store {
             request_id,
             answer,
             answers.map(|answers| (answers, attachments)),
+            None,
             PermissionResolvedBy::User,
             Expect::Question,
         )
@@ -629,16 +804,18 @@ impl Store {
         answer: PermissionAnswer,
         by: PermissionResolvedBy,
     ) -> Result<PermissionRequest, StoreError> {
-        // A user answers a question with its answers; the runner's resolutions take either kind.
+        // A user answers a question with its answers and a secret request with the secret; the
+        // runner's resolutions take any kind.
         let expect = if by == PermissionResolvedBy::User {
             Expect::ToolPrompt
         } else {
-            Expect::Either
+            Expect::Any
         };
-        self.resolve(turn_id, request_id, answer, None, by, expect)
+        self.resolve(turn_id, request_id, answer, None, None, by, expect)
             .await
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn resolve(
         &self,
         turn_id: ChatTurnId,
@@ -646,6 +823,8 @@ impl Store {
         answer: PermissionAnswer,
         // A question's answers, with the files to attach to them.
         answered: Option<(QuestionAnswers, QuestionAttachments)>,
+        // The file a given secret went to.
+        secret_file: Option<ChatSecretId>,
         by: PermissionResolvedBy,
         expect: Expect,
     ) -> Result<PermissionRequest, StoreError> {
@@ -662,13 +841,23 @@ impl Store {
         let existing = get_request_in(&mut tx, &turn_key, request_id)
             .await?
             .ok_or(StoreError::NotFound("permission request"))?;
-        match (expect, &existing.questions) {
-            (Expect::ToolPrompt, Some(_)) => {
+        match expect {
+            Expect::ToolPrompt | Expect::Question if existing.is_secret() => {
+                return Err(StoreError::Invalid(format!(
+                    "request {request_id} is for a secret: answer it with chat.secrets.answer"
+                )));
+            }
+            Expect::Secret if !existing.is_secret() => {
+                return Err(StoreError::Invalid(format!(
+                    "request {request_id} is not for a secret"
+                )));
+            }
+            Expect::ToolPrompt if existing.is_question() => {
                 return Err(StoreError::Invalid(format!(
                     "request {request_id} is a question: answer it with chat.question.answer"
                 )));
             }
-            (Expect::Question, None) => {
+            Expect::Question if !existing.is_question() => {
                 return Err(StoreError::Invalid(format!(
                     "request {request_id} is not a question"
                 )));
@@ -713,6 +902,24 @@ impl Store {
             files.insert(question.clone(), sent);
         }
         let files = (!files.is_empty()).then_some(files);
+        let scrubber = self.secrets.scrubber(turn.chat_id);
+        let clean = |text: String| match &scrubber {
+            Some(scrubber) => scrubber.text(&text).into_owned(),
+            None => text,
+        };
+        // The questions are stored clean, so the answers to them are kept by that text.
+        let answers = answers.map(|answers| {
+            answers
+                .into_iter()
+                .map(|(question, answer)| (clean(question), clean(answer)))
+                .collect::<QuestionAnswers>()
+        });
+        let answer = match answer {
+            PermissionAnswer::Deny { message } => PermissionAnswer::Deny {
+                message: message.map(clean),
+            },
+            PermissionAnswer::Allow => PermissionAnswer::Allow,
+        };
         let files_json = files
             .as_ref()
             .map(serde_json::to_string)
@@ -724,6 +931,7 @@ impl Store {
             PermissionAnswer::Allow => None,
         };
         let decided_by = by.as_str();
+        let secret_file_id = secret_file.map(|id| id.to_string());
         let answers_json = answers
             .as_ref()
             .map(serde_json::to_string)
@@ -732,7 +940,7 @@ impl Store {
         let updated = sqlx::query!(
             "UPDATE chat_permission_requests
              SET decision = ?3, deny_message = ?4, decided_by = ?5, decided_at = ?6,
-                 answers_json = ?7, answer_files_json = ?8
+                 answers_json = ?7, answer_files_json = ?8, secret_file_id = ?9
              WHERE turn_id = ?1 AND request_id = ?2 AND decision IS NULL",
             turn_key,
             request_id,
@@ -742,6 +950,7 @@ impl Store {
             now,
             answers_json,
             files_json,
+            secret_file_id,
         )
         .execute(&mut *tx)
         .await?
@@ -753,7 +962,13 @@ impl Store {
             }
             .into());
         }
-        let event = if existing.is_question() {
+        let event = if existing.is_secret() {
+            ChatAgentEvent::SecretResolved {
+                request_id: request_id.to_owned(),
+                outcome: SecretOutcome::of(&answer, by, secret_file),
+                by,
+            }
+        } else if existing.is_question() {
             ChatAgentEvent::QuestionAnswered {
                 request_id: request_id.to_owned(),
                 answers,
@@ -768,6 +983,7 @@ impl Store {
             }
         };
         let stored = insert_chat_event_in(
+            &self.secrets,
             &mut tx,
             &turn.chat_id.to_string(),
             Some(&turn_key),
@@ -776,7 +992,7 @@ impl Store {
         )
         .await?;
         let (mirrored, ancestors) =
-            mirror_to_ancestors_in(&mut tx, turn.chat_id, turn_id, &event).await?;
+            mirror_to_ancestors_in(&self.secrets, &mut tx, turn.chat_id, turn_id, &event).await?;
         let request = get_request_in(&mut tx, &turn_key, request_id)
             .await?
             .ok_or(StoreError::NotFound("permission request"))?;
@@ -810,7 +1026,8 @@ impl Store {
             r#"SELECT turn_id AS "turn_id!", request_id AS "request_id!", tool AS "tool!",
                       input_json AS "input_json!", description, blocked_path,
                       requested_at AS "requested_at!", decision, deny_message, decided_by,
-                      decided_at, questions_json, answers_json, answer_files_json
+                      decided_at, questions_json, answers_json, answer_files_json, secret_json,
+                  secret_file_id
                FROM chat_permission_requests
                WHERE turn_id = ?1 AND decision IS NULL
                ORDER BY requested_at, request_id

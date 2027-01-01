@@ -1056,6 +1056,8 @@ pub enum McpResolvedTransport {
 pub enum McpSkipReason {
     /// A secret field has no value saved.
     MissingSecret { field: McpField },
+    /// A secret field's saved value could not be read: 1Password is locked, or has no such item.
+    SecretUnavailable { field: McpField, why: String },
     /// An OAuth server needs the user to sign in (again).
     NeedsSignIn,
     /// The command it runs, or a runtime it needs, is not on `PATH`.
@@ -1073,6 +1075,9 @@ impl fmt::Display for McpSkipReason {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::MissingSecret { field } => write!(f, "no value is saved for {field}"),
+            Self::SecretUnavailable { field, why } => {
+                write!(f, "the value of {field} could not be read: {why}")
+            }
             Self::NeedsSignIn => f.write_str("it needs you to sign in"),
             Self::MissingRuntime { program } => write!(f, "`{program}` is not installed"),
             Self::MissingEnv { var } => write!(f, "`{var}` is not set in the daemon's environment"),

@@ -44,6 +44,9 @@ pub struct DaemonInfo {
     /// How this copy was installed, which decides how it updates.
     #[serde(default = "default_install_method")]
     pub install_method: crate::version::InstallMethod,
+    /// It has `chat.secrets.add` and `chat.startWithSecrets`; an older daemon does not say.
+    #[serde(default)]
+    pub takes_secrets: bool,
 }
 
 fn default_track() -> crate::version::Track {

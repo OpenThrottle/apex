@@ -174,6 +174,19 @@ impl SlashEntry {
         }
     }
 
+    /// `/secret` (plan 01a2c5bb): picking it opens the sheet that adds one, and writes nothing.
+    #[must_use]
+    pub fn secret() -> Self {
+        Self {
+            slug: "secret".to_owned(),
+            description: "Give the agent a key or password in a private file".to_owned(),
+            command: None,
+            action: None,
+            section: SlashSection::Commands,
+            highlights: Vec::new(),
+        }
+    }
+
     /// `/side` or `/btw` (plan 01a29ab9): they take words after them, so picking one writes
     /// `/side `, as `/goal` does.
     #[must_use]

@@ -11,7 +11,10 @@ use ot_app_core::{
     SourceControlToggleView, SourceControlView, Tone, VcsRowView,
 };
 
+use ot_app_core::secrets_settings::{is_reference, save_label};
+
 use crate::common::{Banner, Dot, Pill, send};
+use crate::credential::{CredentialField, field_state, use_cleared_when_saved};
 use crate::scope_bar::{ScopeBar, mixed};
 use crate::setting_layers::LayersButton;
 use crate::settings_rows::{Chevron, RowButton, SettingsSection, click_mixed};
@@ -449,9 +452,11 @@ fn CredentialEditor(forge: String, view: ForgeCredentialView, locked: bool) -> E
     let mut username = use_signal(String::new);
     let mut token = use_signal(String::new);
     let off = locked || !view.can_edit;
-    let can_save = !off && !username().is_empty() && !token().is_empty();
+    let field = field_state(&token());
+    let can_save = !off && !username().is_empty() && !token().is_empty() && !field.blocks_save;
+    use_cleared_when_saved(token, view.hint.clone());
     let save_forge = forge.clone();
-    let clear_forge = forge;
+    let clear_forge = forge.clone();
     rsx! {
         div { class: "sc-credential",
             div { class: "ws-row-title", "{view.title}" }
@@ -470,21 +475,20 @@ fn CredentialEditor(forge: String, view: ForgeCredentialView, locked: bool) -> E
                 disabled: off,
                 oninput: move |event| username.set(event.value()),
             }
-            input {
-                r#type: "password",
-                class: "field ws-input",
-                value: "{token}",
-                placeholder: "{view.token_label}",
-                aria_label: "{view.token_label}",
-                autocomplete: "off",
+            CredentialField {
+                id: "{forge}-token",
+                value: token(),
+                placeholder: view.token_label.clone(),
+                label: view.token_label.clone(),
                 disabled: off,
-                oninput: move |event| token.set(event.value()),
+                oninput: move |text| token.set(text),
             }
             div { class: "ws-inline",
                 button {
                     r#type: "button",
                     class: "btn",
                     "data-slot": "button",
+                    "data-saves": "{forge}-token",
                     disabled: !can_save,
                     onclick: move |_| {
                         input(SourceControlInput::CredentialSubmitted {
@@ -494,9 +498,11 @@ fn CredentialEditor(forge: String, view: ForgeCredentialView, locked: bool) -> E
                                 token: token.peek().clone(),
                             },
                         });
-                        token.set(String::new());
+                        if !is_reference(&token.peek()) {
+                            token.set(String::new());
+                        }
                     },
-                    "{view.save_label}"
+                    {save_label(&view.save_label, std::slice::from_ref(&field))}
                 }
                 button {
                     r#type: "button",

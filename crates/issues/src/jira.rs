@@ -816,13 +816,12 @@ impl JiraTracker {
         self
     }
 
-    fn credential(&self) -> Result<TrackerCredential, IssueError> {
-        credentials::read(
-            self.secrets.as_ref(),
-            IssueTrackerKind::Jira,
-            &self.site,
-            self.repository,
-        )
+    async fn credential(&self) -> Result<TrackerCredential, IssueError> {
+        let (site, repository) = (self.site.clone(), self.repository);
+        ot_agents::secrets::blocking(&self.secrets, move |store| {
+            credentials::read(store, IssueTrackerKind::Jira, &site, repository)
+        })
+        .await
         .map_err(|err| IssueError::Unavailable(format!("could not read the Jira login: {err}")))?
         .ok_or_else(|| {
             IssueError::Unavailable(
@@ -850,7 +849,7 @@ impl JiraTracker {
         issue: Option<&str>,
         cancel: &CancellationToken,
     ) -> Result<Value, IssueError> {
-        let credential = self.credential()?;
+        let credential = self.credential().await?;
         let mut request = http::client()?
             .request(method, format!("{}{path}", self.base_url))
             .basic_auth(&credential.username, Some(&credential.token))

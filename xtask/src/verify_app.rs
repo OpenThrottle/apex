@@ -590,6 +590,114 @@ const SCENARIOS: &[Scenario] = &[
                  selectpage,sleep:600,shot:selected",
     },
     Scenario {
+        name: "secret-request",
+        about: "a thread whose agent asks for four secrets with the real request_secret: the card, a value typed, shown and saved, \
+                one given as a 1Password reference (a fake `op`), one declined and one left when the turn is stopped, then the \
+                lines they leave, the files in the thread's details, and Remove",
+        open_task: false,
+        open_plan: false,
+        window: Some("1400x1000"),
+        remote: false,
+        bundled: false,
+        script: "tab:chats,sleep:1500,chat:{secretaskchat},sleep:5000,shot:card,\
+                 secretcard:type=made-up-stripe-value,sleep:500,shot:masked,secretcard:reveal,sleep:500,shot:shown,\
+                 secretcard:save,sleep:3500,secretcard:type=op://Work/Missing/key,sleep:500,secretcard:save,sleep:2000,shot:not-found,\
+                 secretcard:type=op://Work/Sentry/key,sleep:500,secretcard:save,sleep:4000,shot:next,\
+                 secretcard:decline,sleep:3500,stopturn,sleep:3000,shot:lines,\
+                 secretcard:remove,sleep:2000,shot:removed,secretcard:removefile,sleep:2000,shot:none-left",
+    },
+    Scenario {
+        name: "pasted-keys",
+        about: "made-up API keys pasted into the fixture thread's composer: chips and the other lines in the draft, one shown, renamed, two \
+                of one name, Secure all with the reference it leaves, the same name again with Replace existing, Paste as is and its \
+                question, ⇧⌘V; then a new thread whose first message names the key's file",
+        open_task: false,
+        open_plan: false,
+        window: Some("1200x900"),
+        remote: false,
+        bundled: false,
+        script: "tab:chats,sleep:1500,chat:{visualchat},sleep:6000,pastekeys:mix,sleep:1500,shot:chips,\
+                 pastedkey:1,sleep:500,pastedkey:reveal,sleep:500,shot:shown,pastedkey:name=MY_KEY,sleep:800,\
+                 pastekeys:again,sleep:1000,shot:same-name,pastedkey:3,sleep:500,pastedkey:replace,sleep:800,shot:replaced,\
+                 pastedkey:secureall,sleep:2500,shot:secured,pastekeys:again,sleep:1000,shot:taken,\
+                 pastedkey:asis,sleep:800,shot:as-is,pastedkey:confirm,sleep:1000,shot:as-text,\
+                 tab:repositories,sleep:1000,openrepo:fixture,sleep:1000,newthreadin,sleep:2500,agent:scripted,sleep:1000,type:Say hello,sleep:800,pastekeys:one,sleep:1000,shot:new-thread,\
+                 pastedkey:secureall,sleep:800,shot:marked,sendtap,sleep:6000,shot:sent,pastekeys:plain,sleep:1000,shot:plain",
+    },
+    Scenario {
+        name: "add-secret",
+        about: "a secret added by hand, with a fake `op`: /secret in the `/` menu, a whole `/secret NAME value` cleared into the sheet, a name \
+                corrected, the value added in the fixture thread, then a 1Password reference from the + menu; then a new thread with one of \
+                each from ⌘K, whose first message names the files",
+        open_task: false,
+        open_plan: false,
+        window: Some("1200x900"),
+        remote: false,
+        bundled: false,
+        script: "tab:chats,sleep:1500,chat:{visualchat},sleep:5000,type:Charge a card /sec,sleep:800,shot:slash-menu,\
+                 secretsheet:slash,sleep:800,shot:sheet,secretsheet:cancel,sleep:500,\
+                 secretsheet:command=/secret stripe-key made-up-stripe-value,sleep:1000,shot:value-cleared,\
+                 secretsheet:value=made-up-stripe-value,sleep:500,shot:typed,secretsheet:add,sleep:2500,shot:added,\
+                 plusmenu,sleep:500,shot:plus-menu,secretsheet:plus,sleep:800,secretsheet:name=SENTRY_TOKEN,\
+                 secretsheet:value=op://Work/Missing/key,sleep:500,secretsheet:check,sleep:2000,shot:not-found,\
+                 secretsheet:value=op://Work/Sentry/key,sleep:500,shot:reference,secretsheet:add,sleep:3000,shot:both-added,\
+                 tab:repositories,sleep:1000,openrepo:fixture,sleep:1000,newthreadin,sleep:2500,agent:scripted,sleep:1000,type:Say hello,sleep:800,\
+                 palettetype:add a secret,sleep:800,shot:palette,palettekey:enter,sleep:1000,secretsheet:name=STRIPE_KEY,\
+                 secretsheet:value=made-up-stripe-value,sleep:500,secretsheet:add,sleep:800,\
+                 plusmenu,sleep:500,secretsheet:plus,sleep:800,secretsheet:name=SENTRY_TOKEN,\
+                 secretsheet:value=op://Work/Sentry/key,sleep:500,secretsheet:add,sleep:800,shot:new-thread,sendtap,sleep:6000,shot:sent",
+    },
+    Scenario {
+        name: "add-secret-phone",
+        about: "the same sheet in a paired client at phone width, as in the iOS app: from the + menu, a value typed and added, and \
+                /secret with a value cleared",
+        open_task: false,
+        open_plan: false,
+        window: Some("390x844"),
+        remote: true,
+        bundled: false,
+        script: "sleep:2500,tab:plans,sleep:1500,tab:chats,sleep:1500,chat:{visualchat},sleep:5000,plusmenu,sleep:500,shot:plus-menu,\
+                 secretsheet:plus,sleep:1000,shot:sheet,fitstouch:.secret-sheet,secretsheet:name=STRIPE_KEY,secretsheet:value=made-up-stripe-value,\
+                 sleep:500,shot:typed,secretsheet:add,sleep:3000,shot:added,\
+                 secretsheet:command=/secret MAIL_PASSWORD made-up-mail-value,sleep:1000,shot:value-cleared",
+    },
+    Scenario {
+        name: "pasted-key-card",
+        about: "a key pasted into the composer while the agent waits for a secret: it goes in the card's empty field, unsent; a second one, \
+                with the field taken, becomes a chip",
+        open_task: false,
+        open_plan: false,
+        window: Some("1200x900"),
+        remote: false,
+        bundled: false,
+        script: "tab:chats,sleep:1500,chat:{secretaskchat},sleep:5000,pastekeys:one,sleep:1000,shot:in-the-card,\
+                 pastekeys:again,sleep:1000,shot:second-is-a-chip",
+    },
+    Scenario {
+        name: "secret-request-offline",
+        about: "the same card when the daemon goes away with a value typed: it says nothing is sent, and the value is not queued",
+        open_task: false,
+        open_plan: false,
+        window: Some("1200x900"),
+        remote: false,
+        bundled: false,
+        script: "tab:chats,sleep:1500,chat:{secretaskchat},sleep:5000,secretcard:type=made-up-stripe-value,sleep:500,\
+                 daemon:stop,connwait:offline,sleep:1000,shot:offline,daemon:start,connwait:online,sleep:4000,shot:back",
+    },
+    Scenario {
+        name: "secret-request-phone",
+        about: "the same card in a paired client of the daemon at phone width, as in the iOS app: Needs you with Open thread, the card, \
+                a value saved, and one declined",
+        open_task: false,
+        open_plan: false,
+        window: Some("390x844"),
+        remote: true,
+        bundled: false,
+        script: "sleep:2500,tab:plans,sleep:1500,tab:chats,sleep:1500,cmdrun:sheet,sleep:1500,shot:needs-you,\
+                 chat:{secretaskchat},sleep:4000,shot:card,fitstouch:.secret-form,secretcard:type=made-up-stripe-value,sleep:500,shot:typed,\
+                 secretcard:save,sleep:4000,shot:saved,secretcard:decline,sleep:4000,shot:declined",
+    },
+    Scenario {
         name: "broadcast-mode",
         about: "a thread titled, run and answered with made-up emails, addresses, keys and prices: as it is, then with \
                 Settings › Appearance's Broadcast mode on: the reply, the commands' output, the diff beside it, all of \
@@ -1905,6 +2013,25 @@ const SCENARIOS: &[Scenario] = &[
         script: "tab:chats,sleep:1500,chat:{mcpskipchat},sleep:5000,shot:collapsed,mcpskipped,sleep:800,shot:expanded",
     },
     Scenario {
+        name: "secrets",
+        about: "1Password references with a fake `op`: an MCP server left out of a thread with 1Password's reason, a malformed reference refused, one 1Password does not have refused, Save anyway while it is locked, the saved references after a restart, and Settings › Secrets",
+        open_task: false,
+        open_plan: false,
+        window: Some("1300x900"),
+        remote: false,
+        bundled: false,
+        script: "tab:chats,sleep:1500,chat:{lockedmcpchat},sleep:5000,shot:mcp-skipped,\
+                 tab:settings,sleep:1500,settingspage:issues,sleep:1500,issuetracker:linear,sleep:1500,\
+                 credentialtype:linear-secret=op://Work/R&D/key,sleep:800,reveal:[data-credential=linear-secret],sleep:500,shot:malformed,\
+                 credentialtype:linear-secret=op://Work/Missing/key,sleep:500,credentialcheck:linear-secret,sleep:1500,shot:not-found,\
+                 credentialtype:linear-secret=op://Work/Linear/key,sleep:500,credentialcheck:linear-secret,sleep:1500,shot:found,\
+                 credentialtype:linear-secret=op://Locked/Linear/key,sleep:500,credentialsave:linear-secret,sleep:1500,shot:save-anyway,\
+                 credentialsave:linear-secret,sleep:2000,shot:saved,\
+                 daemon:stop,connwait:offline,sleep:500,daemon:start,connwait:online,sleep:3500,shot:after-restart,\
+                 settingspage:secrets,sleep:2500,shot:page,secretsmode:2,sleep:1500,shot:service-account,\
+                 secretsmode:1,sleep:1500,secretsrefresh,sleep:1500,shot:refreshed",
+    },
+    Scenario {
         name: "skills-list",
         about: "the Skills list at four widths: every column, where-it-lives narrowed, then dropped, then the calls under the name",
         open_task: false,
@@ -2051,6 +2178,24 @@ const SCENARIOS: &[Scenario] = &[
                  palettetype:Request a feature,sleep:800,palettekey:enter,sleep:800,\
                  feedbacktitle:Export a plan,feedbackbody:Share it as Markdown.,sleep:500,feedbackbrowser,sleep:2500,shot:feature-after-open-on,\
                  feedbackdiagnostics,sleep:500,feedbackbrowser,sleep:2500,shot:feature-after-open-off",
+    },
+    Scenario {
+        name: "triage",
+        about: "⌘K Triage an issue: a thread in its own folder, with the report, the playbook and a draft, that has run nothing; the \
+                repositories as they were; the thread sent to the scripted agent; then Have an agent investigate on a bug report, and \
+                that sheet at phone width",
+        open_task: false,
+        open_plan: false,
+        window: Some("1200x900"),
+        remote: false,
+        bundled: false,
+        script: "tab:repositories,sleep:1500,shot:repositories-before,\
+                 palettetype:triage,sleep:800,shot:palette,palettekey:enter,sleep:7000,shot:thread,\
+                 tab:repositories,sleep:1500,shot:repositories-after,tab:chats,sleep:1500,chat:Triage an issue,sleep:2000,\
+                 agent:scripted,sleep:1000,shot:another-agent,sendtap,sleep:7000,shot:sent,\
+                 palettetype:Report a bug,sleep:800,palettekey:enter,sleep:800,feedbacktitle:The sidebar flickers on resize,\
+                 feedbackbody:Resize the window quickly.,sleep:500,shot:bug-sheet,window:390x844,sleep:1200,shot:bug-sheet-phone,\
+                 window:1200x900,sleep:1200,feedbackinvestigate,sleep:7000,shot:from-the-sheet",
     },
     Scenario {
         name: "feedback-feature",
@@ -4762,6 +4907,58 @@ fn mcp_duplicate_servers(root: &Path, sandbox: &Sandbox) -> anyhow::Result<Strin
     Ok(id)
 }
 
+/// A fake `op`, first on the sandbox daemon's PATH: 1Password is locked for the vault `Locked`,
+/// has no item `Missing`, and gives a made-up value for everything else.
+fn fake_op(sandbox: &mut Sandbox) -> anyhow::Result<()> {
+    use std::os::unix::fs::PermissionsExt as _;
+    let bin = sandbox.dir.join(verify_sandbox::FAKE_OP);
+    fs::create_dir_all(&bin)?;
+    let op = bin.join("op");
+    fs::write(
+        &op,
+        "#!/bin/sh\n\
+         [ \"$1\" = --version ] && { echo 2.30.3; exit; }\n\
+         case \"$*\" in\n\
+         *op://Locked/*) echo '[ERROR] You are not currently signed in.' >&2; exit 1;;\n\
+         */Missing/*) echo '[ERROR] \"Missing\" is not an item: no item found' >&2; exit 1;;\n\
+         esac\n\
+         printf made-up-value\n",
+    )?;
+    fs::set_permissions(&op, fs::Permissions::from_mode(0o755))?;
+    sandbox.stop_daemon();
+    sandbox.start_daemon()
+}
+
+/// A thread started with a server on whose token is a reference in a vault that is locked.
+fn locked_mcp_chat(root: &Path, sandbox: &Sandbox) -> anyhow::Result<String> {
+    let binaries = verify_sandbox::binaries(root, false)?;
+    let ot = |args: &[&str]| {
+        let mut command = Command::new(&binaries.ot);
+        command.args(args).arg("--socket").arg(&sandbox.socket);
+        command
+    };
+    workspace::run(&mut ot(&[
+        "mcp",
+        "add",
+        "--custom",
+        "--name",
+        "tickets",
+        "--url",
+        "http://127.0.0.1:9/mcp",
+        "--secret-header",
+        "Authorization",
+    ]))?;
+    // The reference is read from stdin, as a secret is.
+    let reference = sandbox.dir.join("reference.txt");
+    fs::write(&reference, "op://Locked/Tickets/token")?;
+    workspace::run(
+        ot(&["mcp", "set-secret", "tickets", "header:Authorization"])
+            .stdin(fs::File::open(&reference)?),
+    )?;
+    workspace::run(&mut ot(&["mcp", "enable", "tickets"]))?;
+    scripted_chat(root, sandbox, false, "scripted-steps")
+}
+
 /// A thread started with five servers on that cannot run: `github`, `github-2` and `github-3`
 /// need a program that is not installed, `maestro` and `maestro-2` another.
 fn mcp_skipped_chat(root: &Path, sandbox: &Sandbox) -> anyhow::Result<String> {
@@ -4984,6 +5181,12 @@ fn drive(
         let chat = mcp_skipped_chat(root, sandbox)?;
         script = script.replace("{mcpskipchat}", &chat);
     }
+    if script.contains("{lockedmcpchat}") {
+        // Before any reference is saved: the daemon must never read one with a real `op`.
+        fake_op(sandbox)?;
+        let chat = locked_mcp_chat(root, sandbox)?;
+        script = script.replace("{lockedmcpchat}", &chat);
+    }
     if script.contains("{mcpimport}") {
         let id = mcp_import_repository(root, sandbox)?;
         script = script.replace("{mcpimport}", &format!("mcpimport:{id}"));
@@ -4991,6 +5194,20 @@ fn drive(
     if script.contains("{askchat}") {
         let chat = scripted_chat(root, sandbox, false, "scripted-ask")?;
         script = script.replace("{askchat}", &chat);
+    }
+    if script.contains("{secretaskchat}") {
+        // The daemon must never read a reference with a real `op`. It restarts for the fake one, which
+        // would end a paired client's address, so only a script that types a reference gets it.
+        if script.contains("op://") {
+            fake_op(sandbox)?;
+        }
+        let chat = scripted_chat(
+            root,
+            sandbox,
+            false,
+            "scripted-ask-secret STRIPE_KEY SENTRY_TOKEN MAIL_PASSWORD DEPLOY_KEY",
+        )?;
+        script = script.replace("{secretaskchat}", &chat);
     }
     if script.contains("{unansweredchat}") {
         let chat = scripted_chat(root, sandbox, false, "scripted-ask")?;
@@ -5116,6 +5333,10 @@ fn drive(
             "scripted-links https://example.com/docs/setup",
         )?;
         script = script.replace("{linkchat}", &chat);
+    }
+    if script.contains("secretsheet:") && script.contains("op://") {
+        // Before any reference is typed: the daemon must never read one with a real `op`.
+        fake_op(sandbox)?;
     }
     if script.contains("{visualchat}") {
         let chat = visual_chat(root, sandbox)?;

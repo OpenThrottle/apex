@@ -104,16 +104,17 @@ impl Service {
                 .await;
         }
 
-        let secret = match self.mcp.secrets.get(&endpoint.secret_ref) {
-            Ok(Some(secret)) => secret,
-            // No secret to check against: nothing can pass, so nothing runs.
-            Ok(None) | Err(_) => {
-                let reason = "the webhook's secret is missing from the Keychain".to_owned();
-                return self
-                    .refuse_delivery(&automation, record, DeliveryOutcome::BadSignature, reason)
-                    .await;
-            }
-        };
+        let secret =
+            match ot_agents::secrets::get(&self.mcp.secrets, endpoint.secret_ref.as_str()).await {
+                Ok(Some(secret)) => secret,
+                // No secret to check against: nothing can pass, so nothing runs.
+                Ok(None) | Err(_) => {
+                    let reason = "the webhook's secret is missing from the Keychain".to_owned();
+                    return self
+                        .refuse_delivery(&automation, record, DeliveryOutcome::BadSignature, reason)
+                        .await;
+                }
+            };
         let screened = match screen(
             &endpoint.config,
             secret.expose().as_bytes(),
@@ -158,10 +159,9 @@ impl Service {
         }
 
         let fired = if automation.draft.command().is_some() {
-            let token = self
-                .mcp
-                .secrets
-                .get(&self.webhook_token_ref(automation.id))
+            let token_ref = self.webhook_token_ref(automation.id);
+            let token = ot_agents::secrets::get(&self.mcp.secrets, token_ref)
+                .await
                 .ok()
                 .flatten();
             let call = WebhookCall::new(

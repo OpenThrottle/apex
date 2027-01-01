@@ -10,9 +10,10 @@ use ot_client::domain::{
     LoginStatus, UnattributedReason,
 };
 use ot_client::{
-    AutomationWorktreeSummary, DaemonInfo, ForgeAuth, ForgeRow, OtApiClient, PathInfo, PathSource,
-    Permission, PermissionState, PermissionStatus, ShellFailure, WebhookRelayGap,
-    WebhookRelayStatus, summarize_automation_worktrees,
+    AutomationWorktreeSummary, DaemonInfo, ForgeAuth, ForgeRow, OnePasswordStatus,
+    OnePasswordTokenSource, OtApiClient, PathInfo, PathSource, Permission, PermissionState,
+    PermissionStatus, ShellFailure, WebhookRelayGap, WebhookRelayStatus,
+    summarize_automation_worktrees,
 };
 use serde::Serialize;
 use serde_json::json;
@@ -33,7 +34,8 @@ pub(crate) struct Args {
     /// status`), `automationWorktrees` (the worktrees automation runs left: counts and size, or
     /// null when the daemon cannot say) and `webhookRelay` (the relay, whether otd is connected,
     /// lost deliveries and the automations whose senders need a new URL, never the URL or secret
-    /// itself; null when the daemon cannot say); `git` and `gh` are inside `daemon`. `cli` and
+    /// itself; null when the daemon cannot say) and `onePassword` (`secrets.status`: how `op`
+    /// signs in and what is wrong, never a token; null when the daemon cannot say); `git` and `gh` are inside `daemon`. `cli` and
     /// `mcp` are null when they could not be gathered.
     #[arg(long)]
     json: bool,
@@ -639,6 +641,53 @@ async fn storage_usage(socket: &Path) -> Option<ot_client::StorageUsage> {
     tokio::time::timeout(AGENTS_WAIT, call).await.ok().flatten()
 }
 
+/// How otd reads 1Password references (`secrets.status`); `None` when the daemon cannot say.
+async fn one_password(socket: &Path) -> Option<OnePasswordStatus> {
+    let call = async {
+        let client = ot_client::connect_unix(socket).await.ok()?;
+        client.secrets_status().await.ok()
+    };
+    tokio::time::timeout(AGENTS_WAIT, call).await.ok().flatten()
+}
+
+/// `service account, token saved in the Keychain, op 2.30.3, 2 references`.
+fn one_password_line(status: &OnePasswordStatus) -> String {
+    let op = match (&status.op_version, status.op_installed) {
+        (Some(version), _) => format!("op {version}"),
+        (None, true) => "op found".to_owned(),
+        (None, false) => "op not installed".to_owned(),
+    };
+    if !status.set_up {
+        return format!("not set up ({op})");
+    }
+    let mode = status.mode.map_or("unclear", |mode| mode.name());
+    let token = match status.token_source {
+        Some(OnePasswordTokenSource::Saved) => ", token saved",
+        Some(OnePasswordTokenSource::Environment) => ", token from otd's environment",
+        None => "",
+    };
+    let references = match status.references {
+        1 => "1 reference".to_owned(),
+        n => format!("{n} references"),
+    };
+    format!("{mode}{token}, {op}, {references}")
+}
+
+/// What is wrong with 1Password: a setting that cannot work fails the check, a read that failed
+/// (one reference may be wrong, or the app was locked) only warns.
+fn one_password_findings(found: &mut Findings, status: &OnePasswordStatus) {
+    if let Some(problem) = &status.problem {
+        found
+            .problems
+            .push(format!("1Password references cannot be read: {problem}"));
+    } else if let Some(failure) = &status.last_failure {
+        found.warnings.push(format!(
+            "the last 1Password read failed: {}",
+            failure.message
+        ));
+    }
+}
+
 fn webhook_automations_note(count: usize) -> String {
     match count {
         0 => "no webhook automations".to_owned(),
@@ -812,6 +861,10 @@ pub(crate) fn run(args: &Args) -> anyhow::Result<()> {
         Some(_) => runtime.block_on(webhook_relay(&socket)),
         None => None,
     };
+    let one_password = match info {
+        Some(_) => runtime.block_on(one_password(&socket)),
+        None => None,
+    };
     let mut gathered = gather(info.as_ref(), agents);
     gathered.service = crate::home()
         .ok()
@@ -828,6 +881,9 @@ pub(crate) fn run(args: &Args) -> anyhow::Result<()> {
     found
         .warnings
         .extend(storage.as_ref().and_then(storage_warning));
+    if let Some(status) = &one_password {
+        one_password_findings(&mut found, status);
+    }
     let ok = found.problems.is_empty();
 
     if args.json {
@@ -851,6 +907,7 @@ pub(crate) fn run(args: &Args) -> anyhow::Result<()> {
             "automationWorktrees": worktrees.map(worktrees_json),
             "webhookRelay": relay,
             "storage": storage,
+            "onePassword": one_password,
         });
         println!("{}", serde_json::to_string_pretty(&report)?);
     } else {
@@ -863,6 +920,7 @@ pub(crate) fn run(args: &Args) -> anyhow::Result<()> {
                 worktrees: worktrees.as_ref(),
                 relay: relay.as_ref(),
                 storage: storage.as_ref(),
+                one_password: one_password.as_ref(),
             },
             &found,
         );
@@ -927,6 +985,7 @@ struct DaemonReports<'a> {
     worktrees: Option<&'a AutomationWorktreeSummary>,
     relay: Option<&'a RelayReport>,
     storage: Option<&'a ot_client::StorageUsage>,
+    one_password: Option<&'a OnePasswordStatus>,
 }
 
 fn print_report(
@@ -941,6 +1000,7 @@ fn print_report(
         worktrees,
         relay,
         storage,
+        one_password,
     } = *reports;
     println!("ot doctor");
     match info {
@@ -1027,6 +1087,9 @@ fn print_report(
             }
             if let Some(relay) = relay {
                 println!("  webhook relay:  {}", relay_line(relay));
+            }
+            if let Some(status) = one_password {
+                println!("  1Password CLI:  {}", one_password_line(status));
             }
         }
         None => {
@@ -1136,6 +1199,7 @@ mod tests {
                 reason: None,
                 needs_credential: kind == ForgeKind::Bitbucket,
                 credential_set: false,
+                credential_reference: None,
                 enabled: Resolved {
                     value: true,
                     source: SettingSource::Default,
@@ -1264,6 +1328,7 @@ mod tests {
     fn info(source: PathSource, git: bool, gh: bool) -> DaemonInfo {
         let dir = std::env::temp_dir().display().to_string();
         DaemonInfo {
+            takes_secrets: true,
             version: ot_client::version::version(),
             pid: 1,
             started_at: ot_client::domain::UnixMillis::now(),
@@ -1745,6 +1810,43 @@ mod tests {
             Some("next: no agent can reach OpenThrottle yet: run `ot mcp install`"),
             "{lines:?}"
         );
+    }
+
+    #[test]
+    fn one_password_is_quiet_until_it_is_set_up_and_unusable() {
+        let told = |status: &OnePasswordStatus| {
+            let mut found = Findings::default();
+            one_password_findings(&mut found, status);
+            (found.problems.len(), found.warnings.len())
+        };
+        let mut status = OnePasswordStatus::default();
+        assert_eq!(one_password_line(&status), "not set up (op not installed)");
+        assert_eq!(told(&status), (0, 0));
+
+        status.set_up = true;
+        status.mode = Some(ot_client::OnePasswordMode::ServiceAccount);
+        status.problem = Some("no service account token is saved".to_owned());
+        assert_eq!(
+            one_password_line(&status),
+            "service account, op not installed, 0 references"
+        );
+        assert_eq!(told(&status), (1, 0));
+
+        status.problem = None;
+        status.op_installed = true;
+        status.op_version = Some("2.30.3".to_owned());
+        status.references = 1;
+        status.token_source = Some(OnePasswordTokenSource::Saved);
+        assert_eq!(
+            one_password_line(&status),
+            "service account, token saved, op 2.30.3, 1 reference"
+        );
+        assert_eq!(told(&status), (0, 0));
+        status.last_failure = Some(ot_client::OnePasswordFailure {
+            at: ot_client::domain::UnixMillis(1),
+            message: "1Password did not answer".to_owned(),
+        });
+        assert_eq!(told(&status), (0, 1));
     }
 
     #[test]

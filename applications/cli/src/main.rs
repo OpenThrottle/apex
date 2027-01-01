@@ -38,6 +38,7 @@ mod theme;
 mod thread;
 mod thread_changes;
 mod triage;
+mod triage_agent;
 mod uninstall;
 mod update;
 mod verify_seed;
@@ -84,7 +85,8 @@ enum Command {
     Doctor(doctor::Args),
     /// Gather `ot doctor` and the end of otd's log (home paths and secrets masked), and have the
     /// background text generator draft a GitHub issue for you to review. Files nothing: it prints
-    /// the `gh issue create` command for the draft.
+    /// the `gh issue create` command for the draft. With `--agent`, start an agent here to investigate
+    /// instead, which works when the app will not start.
     Triage(triage::Args),
     /// Start, stop or inspect the `otd` daemon (headless and CI use; the macOS app runs it as a
     /// login item instead).

@@ -47,12 +47,18 @@ screenshot one element. A blocked host means the site is missing from the allowe
 
 How it works: [docs/browser.md](docs/browser.md).
 
+## Secrets and triage
+
+How a key reaches OpenThrottle or an agent, and what stays visible to the agent: [docs/secrets.md](docs/secrets.md). Need one
+in a thread? Call `request_secret`; never ask for it in the chat, and never print it. An agent that investigates
+OpenThrottle itself: [docs/triage.md](docs/triage.md).
+
 ## Layout
 
 | Folder | Holds |
 | --- | --- |
 | `applications/` | Binaries: `daemon` (`otd`), `app` (`ot-app`), `mcp` (`ot-mcp`), `cli` (`ot`); `relay` (`ot-relay`, the Cloudflare Worker: its own wasm32 workspace, outside the native gate) |
-| `crates/` | Libraries: `domain`, `markdown`, `commander`, `charts`, `toast`, `file-drop`, `preview`, `automation`, `guard`, `api`, `store`, `jobs`, `search`, `file-index`, `git`, `import`, `session-import`, `agents`, `textgen`, `loop`, `issues`, `chat`, `usage`, `oauth`, `power`, `terminal`, `ssh`, `relay-wire`, `webhook-wire`, `webhook`, `browser`, `cookie-import`, `devices`, `update`, `service`, `client`, `app-core`, `snap-shot`, `ui`, `design-tokens`, `themes`, `ffi`, `ffi-bindgen` |
+| `crates/` | Libraries: `domain`, `markdown`, `commander`, `charts`, `toast`, `file-drop`, `preview`, `automation`, `guard`, `triage`, `api`, `store`, `jobs`, `search`, `file-index`, `git`, `import`, `session-import`, `agents`, `textgen`, `loop`, `issues`, `chat`, `usage`, `oauth`, `power`, `terminal`, `ssh`, `relay-wire`, `webhook-wire`, `webhook`, `browser`, `cookie-import`, `devices`, `update`, `service`, `client`, `app-core`, `snap-shot`, `ui`, `design-tokens`, `themes`, `ffi`, `ffi-bindgen` |
 | `databases/openthrottle/migrations/` | `sqlx` migrations |
 | `.openthrottle/` | What OpenThrottle reads from this repository: `ot-loop.json` (a loop's commands) and `browser.json` (the sites a loop run's browser may open); each counts only once the user approves it. Also `worktree.json` (a worktree's commands) and `project.json` (shared actions, each approved before it runs, and defaults). All four: [docs/project-config.md](docs/project-config.md) |
 | `schemas/` | The JSON schemas of those four files, written by hand; a test in `ot-git` fails when a key is in a parser and not its schema, or the reverse. Also `theme.schema.json`, the theme file ([docs/themes.md](docs/themes.md)), kept in step by a test in `ot-themes` |
@@ -78,6 +84,7 @@ domain ← api ← {store, jobs, search, agents} ← {loop, chat, usage} ← ser
 domain ← git ← {loop, chat, import}      (running git and creating worktrees, plan 9be2c046)
           automation ← git          (a verify command is checked as an allowed command, plan 01a26879)
 markdown ← {app-core, search}      (a leaf with no internal dependencies, ADR-23)
+{domain, git} ← triage ← {service, cli}  (a masked report, a playbook and the source for an agent that triages apex itself, plan 01a2c5bb)
 client ← service                   (linking another machine: its pairing and route connector, plan 01a2a1cb)
 oauth ← service                    (the OAuth client otd signs in to MCP servers with, plan c95247a4)
 session-import ← service          (past agent sessions as chats: a reader per agent, one writer; needs store and git to place a session at its checkout, plan 01a29eb2)

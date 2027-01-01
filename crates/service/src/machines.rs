@@ -122,6 +122,10 @@ impl Service {
     }
 
     fn save_token(&self, id: &str, token: &str) -> RpcResult<()> {
+        // The other machine chose it: saved as a reference, it would be sent the user's own secret.
+        if ot_agents::secrets::is_reference(token) {
+            return Err(invalid("the machine gave a token that is not one"));
+        }
         match self
             .mcp
             .secrets
@@ -139,8 +143,8 @@ impl Service {
         }
     }
 
-    pub(crate) fn read_token(&self, id: &str) -> RpcResult<Option<String>> {
-        match self.mcp.secrets.get(&secret_ref(id)) {
+    pub(crate) async fn read_token(&self, id: &str) -> RpcResult<Option<String>> {
+        match ot_agents::secrets::get(&self.mcp.secrets, secret_ref(id)).await {
             Ok(Some(value)) => return Ok(Some(value.expose().to_owned())),
             Ok(None) | Err(SecretError::Unsupported) => {}
             Err(err) => return Err(crate::mcp::secret_error(err)),
@@ -437,7 +441,7 @@ impl Service {
         let Some(found) = self.store.get_machine(&name).await.map_err(store_error)? else {
             return Err(ApiError::NotFound("machine".to_owned()).into());
         };
-        let token = self.read_token(&found.id)?;
+        let token = self.read_token(&found.id).await?;
         let revoked = match (token, found.device_id.parse::<DeviceId>()) {
             (Some(token), Ok(device)) => {
                 revoke_there(&found.addresses, &found.fingerprint, &token, device).await
@@ -469,7 +473,7 @@ impl Service {
             ))
             .into());
         };
-        let Some(token) = self.read_token(&found.id)? else {
+        let Some(token) = self.read_token(&found.id).await? else {
             return Err(invalid(format!(
                 "the token for {} is gone from the secret store: unlink it and link it again",
                 found.name
@@ -617,6 +621,7 @@ impl Service {
     ) -> Result<MachineGrant, String> {
         let token = self
             .read_token(&machine.id)
+            .await
             .map_err(|err| err.message().to_owned())?
             .ok_or_else(|| {
                 "this machine's token is gone; unlink it and link it again".to_owned()

@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use ot_agents::SecretValue;
+use ot_agents::{SecretStatus, SecretValue};
 use ot_api::domain::{Chat, ChatId, MAX_COMMIT_INSTRUCTIONS, MAX_TITLE_STYLE};
 use ot_api::{
     ApiError, TextGenConfig, TextGenMode, TextGenProvider, TextGenState, TextGenTest,
@@ -145,12 +145,12 @@ impl Service {
                 )
                 .map_err(|err| err.to_string())?;
                 if provider.needs_key()
-                    && self
+                    && !self
                         .mcp
                         .secrets
-                        .get(&key_ref(provider))
+                        .status(&key_ref(provider))
                         .map_err(|err| err.to_string())?
-                        .is_none()
+                        .is_saved()
                 {
                     return Err(format!("no {provider} API key is saved"));
                 }
@@ -198,13 +198,21 @@ impl Service {
         };
         let providers = Provider::ALL
             .into_iter()
-            .map(|provider| TextGenProvider {
-                id: provider.as_str().to_owned(),
-                name: provider.name().to_owned(),
-                has_key: matches!(self.mcp.secrets.get(&key_ref(provider)), Ok(Some(_))),
-                needs_key: provider.needs_key(),
-                default_base_url: provider.default_base_url().map(str::to_owned),
-                default_model: provider.default_model().map(str::to_owned),
+            .map(|provider| {
+                let key = self
+                    .mcp
+                    .secrets
+                    .status(&key_ref(provider))
+                    .unwrap_or(SecretStatus::Missing);
+                TextGenProvider {
+                    id: provider.as_str().to_owned(),
+                    name: provider.name().to_owned(),
+                    has_key: key.is_saved(),
+                    key_reference: key.reference().map(str::to_owned),
+                    needs_key: provider.needs_key(),
+                    default_base_url: provider.default_base_url().map(str::to_owned),
+                    default_model: provider.default_model().map(str::to_owned),
+                }
             })
             .collect();
         TextGenState {

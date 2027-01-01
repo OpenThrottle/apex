@@ -45,6 +45,7 @@ pub mod secrets;
 mod sqlite;
 pub mod subagents;
 pub mod testing;
+pub mod turn_grant;
 
 pub use account::AccountSource;
 pub use allowed_command::{AllowedCommandForm, express_allowed_command};
@@ -62,7 +63,7 @@ pub use guard::{
 pub use open::Open;
 pub use ot_api::domain::{ChatAccess, DriverCapabilities, ModelOption, TokenUsage};
 pub use resolver::AccountResolver;
-pub use secrets::{SecretError, SecretStore, SecretValue};
+pub use secrets::{SecretError, SecretStatus, SecretStore, SecretValue};
 
 // Placeholder edge: the api crate's run types arrive with the real loop.
 use ot_api as _;

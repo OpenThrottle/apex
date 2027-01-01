@@ -66,6 +66,7 @@ const CORE: &[&str] = &[
     "health",
     "check_visual",
     "show_visual",
+    "request_secret",
 ];
 
 /// Each optional set's tools, by its `--toolsets` name.

@@ -110,6 +110,8 @@ pub(crate) const AGENT_READ: &[&str] = &[
     // Every call shows the turn's grant, which a thread has only with devices on (plan 01a2a1bd).
     "devices.agent.act",
     "devices.agent.list",
+    // Shows the turn's grant too: an agent asks its own user for a secret (plan 01a2c5bb).
+    "chat.secrets.request",
     "browser.checkGrant",
     // ...and report the tabs it opens under the chat or run its grant names (plan 01a27bad). Only
     // a holder of a live grant gets past either.
@@ -490,6 +492,11 @@ pub(crate) const AGENT_DENIED: &[&str] = &[
     "chat.rules.revoke",
     "repository.rules.list",
     "repository.rules.revoke",
+    // A secret the user gave a thread is theirs to give and to take back (plan 01a2c5bb).
+    "chat.secrets.add",
+    "chat.secrets.answer",
+    "chat.startWithSecrets",
+    "chat.secrets.remove",
     "chat.session",
     "chat.setAutoSettle",
     // The user's switch for waking a thread on its pull request's activity.
@@ -525,6 +532,7 @@ pub(crate) const AGENT_DENIED: &[&str] = &[
     "entity.unsubscribeChanges",
     "files.search",
     "feedback.file",
+    "triage.prepare",
     "forge.clearCredential",
     "forge.setCredential",
     "id.resolve",
@@ -708,6 +716,11 @@ pub(crate) const AGENT_DENIED: &[&str] = &[
     "automation.unsubscribeList",
     "automation.worktreeSizes",
     "automation.worktrees",
+    // How otd signs in to 1Password (plan 01a2c5bb): the user's alone.
+    "secrets.check",
+    "secrets.refresh",
+    "secrets.set",
+    "secrets.status",
     "settings.clear",
     "settings.clearOverrides",
     "settings.get",
@@ -1184,6 +1197,10 @@ pub(crate) const DEVICE_OPERATE: &[&str] = &[
     "chat.restore",
     "chat.resumeAtReset",
     "chat.rewind",
+    "chat.secrets.add",
+    "chat.secrets.answer",
+    "chat.startWithSecrets",
+    "chat.secrets.remove",
     "chat.send",
     "chat.setAutoSettle",
     "chat.setBrowser",
@@ -1310,6 +1327,7 @@ pub(crate) const DEVICE_ADMIN: &[&str] = &[
     "themes.remove",
     "themes.setDefault",
     // An agent's, or the user's own shell: refused to a phone in any case.
+    "chat.secrets.request",
     "devices.agent.act",
     "devices.agent.list",
     "devices.sources.add",
@@ -1354,6 +1372,7 @@ pub(crate) const DEVICE_ADMIN: &[&str] = &[
     "device.mint",
     "device.setScopes",
     "feedback.file",
+    "triage.prepare",
     "forge.clearCredential",
     "forge.setCredential",
     "fs.listDirectories",
@@ -1480,6 +1499,10 @@ pub(crate) const DEVICE_ADMIN: &[&str] = &[
     "sessionImport.progress",
     "sessionImport.scan",
     "sessionImport.start",
+    "secrets.check",
+    "secrets.refresh",
+    "secrets.set",
+    "secrets.status",
     "settings.clear",
     "settings.clearOverrides",
     "settings.set",
@@ -1863,6 +1886,10 @@ mod tests {
         let agent = service.methods_for(Caller::LEGACY_AGENT)?;
         let got: Vec<&str> = agent.method_names().collect();
         for denied in [
+            "chat.secrets.add",
+            "chat.secrets.answer",
+            "chat.startWithSecrets",
+            "chat.secrets.remove",
             "chat.snooze",
             "chat.wake",
             "pairing.begin",
@@ -1875,6 +1902,10 @@ mod tests {
             "webhookRelay.dismiss",
             "webhookRelay.get",
             "webhookRelay.set",
+            "secrets.check",
+            "secrets.refresh",
+            "secrets.set",
+            "secrets.status",
             "wake.set",
             "keepAwake.get",
             "keepAwake.set",
@@ -1923,6 +1954,55 @@ mod tests {
         ] {
             anyhow::ensure!(!got.contains(&denied), "{denied} reachable by an agent");
         }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn only_a_local_client_reaches_the_one_password_settings() -> anyhow::Result<()> {
+        use ot_api::domain::{DeviceId, DevicePreset};
+        let (_dir, service) = service().await?;
+        let mut refused = vec![(
+            "full device",
+            service.methods_for_device(DeviceId::new_v7(), DevicePreset::Full.scopes()),
+        )];
+        for tier in [AgentTier::ReadOnly, AgentTier::Launch, AgentTier::Full] {
+            let caller = Caller::Agent { client: None, tier };
+            refused.push(("agent", service.methods_for(caller)?));
+        }
+        // The second lock: the handler itself, had a list let an agent through.
+        let agent = Service {
+            caller: Caller::LEGACY_AGENT,
+            ..service.clone()
+        };
+        refused.push((
+            "agent past the list",
+            ot_api::OtApiServer::into_rpc(agent).into(),
+        ));
+        for (method, params) in [
+            ("secrets.status", serde_json::json!({})),
+            (
+                "secrets.set",
+                serde_json::json!({"update": {"config": {"mode": "service_account"}}}),
+            ),
+            (
+                "secrets.check",
+                serde_json::json!({"reference": "op://a/b/c"}),
+            ),
+            ("secrets.refresh", serde_json::json!({})),
+        ] {
+            let request = serde_json::json!({
+                "jsonrpc": "2.0", "id": 1, "method": method, "params": params,
+            })
+            .to_string();
+            for (who, methods) in &refused {
+                let (reply, _) = methods.raw_json_request(&request, 1).await?;
+                anyhow::ensure!(reply.get().contains("\"error\""), "{who}: {reply}");
+                if *who != "agent" {
+                    anyhow::ensure!(reply.get().contains("only a local client"), "{reply}");
+                }
+            }
+        }
+        anyhow::ensure!(!service.one_password.status().await?.set_up);
         Ok(())
     }
 

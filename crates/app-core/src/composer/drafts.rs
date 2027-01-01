@@ -59,10 +59,10 @@ pub(super) struct DraftContent {
 
 impl DraftContent {
     /// The saved form of a draft. A picked file still uploading (or that failed to) is left out;
-    /// a page chip keeps its text meanwhile.
+    /// a page chip keeps its text meanwhile. So is a `/secret` line.
     pub(super) fn of(text: &str, attachments: &[DraftAttachment]) -> Self {
         Self {
-            text: text.to_owned(),
+            text: super::secret_sheet::without_commands(text).into_owned(),
             items: attachments
                 .iter()
                 // A marked-up copy still uploading is saved as what it replaces.

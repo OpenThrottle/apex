@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT t.chat_id AS \"chat_id!\", r.tool AS \"tool!\", r.input_json AS \"input_json!\",\n                      r.description, r.blocked_path, r.questions_json\n               FROM chat_permission_requests r\n               JOIN chat_turns t ON t.id = r.turn_id\n               WHERE t.chat_id IN (SELECT value FROM json_each(?1))\n                 AND t.status = 'RUNNING' AND r.decision IS NULL\n               ORDER BY r.requested_at, r.request_id",
+  "query": "SELECT t.chat_id AS \"chat_id!\", r.tool AS \"tool!\", r.input_json AS \"input_json!\",\n                      r.description, r.blocked_path, r.questions_json, r.secret_json\n               FROM chat_permission_requests r\n               JOIN chat_turns t ON t.id = r.turn_id\n               WHERE t.chat_id IN (SELECT value FROM json_each(?1))\n                 AND t.status = 'RUNNING' AND r.decision IS NULL\n               ORDER BY r.requested_at, r.request_id",
   "describe": {
     "columns": [
       {
@@ -68,6 +68,17 @@
             "name": "questions_json"
           }
         }
+      },
+      {
+        "name": "secret_json",
+        "ordinal": 6,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chat_permission_requests",
+            "name": "secret_json"
+          }
+        }
       }
     ],
     "parameters": {
@@ -79,8 +90,9 @@
       false,
       true,
       true,
+      true,
       true
     ]
   },
-  "hash": "9b338f3ab7421d7cb7195b695b1290ab465271b752e6249dfbf57ab86b36e7aa"
+  "hash": "57dea3e06ce80240a3f05ad3aadd72f2e994cf2b358fba887d5c515eefe9860b"
 }

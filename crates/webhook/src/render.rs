@@ -1,7 +1,7 @@
 //! Rendering a delivery into the prompt an agent sees (W8).
 //!
 //! Every `{{payload.<path>}}` and `{{headers.<name>}}` value goes through the same steps, in order:
-//! stringify, redact token-shaped words, truncate (per value, then against a total budget), defang
+//! stringify, redact secrets ([`redact_tokens`]), truncate (per value, then against a total budget), defang
 //! agent syntax with U+2060, and wrap in a tag carrying the delivery's random nonce. The fixed
 //! [`PREAMBLE`] is put in front of the result afterwards, so no template can remove it. A sender
 //! cannot close the tag: it does not know the nonce, and `<` is defanged anyway.
@@ -10,6 +10,7 @@
 
 use std::fmt::Write as _;
 
+use ot_domain::secret_shape::{MASK as REDACTED, redact_tokens};
 use ot_domain::{TemplatePart, template_parts};
 use serde_json::Value;
 
@@ -19,7 +20,6 @@ pub const MAX_VALUE_CHARS: usize = 2_000;
 pub const MAX_TOTAL_CHARS: usize = 16_000;
 
 const WORD_JOINER: char = '\u{2060}';
-const REDACTED: &str = "[redacted]";
 const TRUNCATED: &str = "… [truncated]";
 
 /// What a delivery supplies to a template.
@@ -250,84 +250,6 @@ pub fn defang(text: &str) -> String {
         }
     }
     out
-}
-
-/// Replaces each word that looks like a credential with `[redacted]`: GitHub, GitLab, Slack,
-/// Stripe-style, OpenAI-style, AWS and Google keys, JWTs, `Bearer` values, and any long mixed
-/// letters-and-digits word. A plain hex word (a commit id) stays.
-#[must_use]
-pub fn redact_tokens(text: &str) -> String {
-    let is_word = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.');
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    let mut after_bearer = false;
-    while !rest.is_empty() {
-        let split = rest.find(is_word);
-        let Some(start) = split else {
-            out.push_str(rest);
-            break;
-        };
-        out.push_str(&rest[..start]);
-        rest = &rest[start..];
-        let end = rest.find(|c| !is_word(c)).unwrap_or(rest.len());
-        let word = rest[..end].trim_end_matches('.');
-        let tail = &rest[word.len()..end];
-        if after_bearer && word.len() >= 8 || looks_like_token(word) {
-            out.push_str(REDACTED);
-        } else {
-            out.push_str(word);
-        }
-        out.push_str(tail);
-        after_bearer = word.eq_ignore_ascii_case("bearer");
-        rest = &rest[end..];
-        // Only whitespace between "Bearer" and its value keeps the flag.
-        if after_bearer && !rest.starts_with(' ') {
-            after_bearer = false;
-        }
-    }
-    out
-}
-
-const PREFIXES: [(&str, usize); 17] = [
-    ("ghp_", 20),
-    ("gho_", 20),
-    ("ghu_", 20),
-    ("ghs_", 20),
-    ("ghr_", 20),
-    ("github_pat_", 22),
-    ("glpat-", 20),
-    ("xoxb-", 20),
-    ("xoxp-", 20),
-    ("xoxa-", 20),
-    ("xoxs-", 20),
-    ("sk-", 20),
-    ("pk_live_", 20),
-    ("sk_live_", 20),
-    ("rk_live_", 20),
-    ("AIza", 35),
-    ("eyJ", 20),
-];
-
-fn looks_like_token(word: &str) -> bool {
-    if PREFIXES
-        .iter()
-        .any(|(prefix, min)| word.starts_with(prefix) && word.len() >= *min)
-    {
-        return true;
-    }
-    if (word.starts_with("AKIA") || word.starts_with("ASIA"))
-        && word.len() == 20
-        && word
-            .chars()
-            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
-    {
-        return true;
-    }
-    word.len() >= 32
-        && !word.contains('.')
-        && word.chars().any(|c| c.is_ascii_uppercase())
-        && word.chars().any(|c| c.is_ascii_lowercase())
-        && word.chars().any(|c| c.is_ascii_digit())
 }
 
 #[cfg(test)]

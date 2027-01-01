@@ -1209,6 +1209,23 @@ pub trait AppClient: Send + Sync + 'static {
         &self,
         call: BrowserTabCall,
     ) -> impl Future<Output = Fallible<BrowserTabAnswer>> + Send;
+    /// `secrets.status`: how `otd` signs in to 1Password (plan 01a2c5bb).
+    fn secrets_status(&self)
+    -> impl Future<Output = Fallible<ot_client::OnePasswordStatus>> + Send;
+    /// `secrets.set`.
+    fn set_secrets(
+        &self,
+        update: ot_client::OnePasswordUpdate,
+    ) -> impl Future<Output = Fallible<ot_client::OnePasswordStatus>> + Send;
+    /// `secrets.refresh`: forget what was read from 1Password.
+    fn refresh_secrets(
+        &self,
+    ) -> impl Future<Output = Fallible<ot_client::OnePasswordStatus>> + Send;
+    /// `secrets.check`: whether a reference can be read. 1Password may ask the user meanwhile.
+    fn check_secret_reference(
+        &self,
+        reference: String,
+    ) -> impl Future<Output = Fallible<ot_client::SecretCheck>> + Send;
     /// `devices.status`: whether each kind of device can be used (plan 01a2a1bd).
     fn devices_status(&self)
     -> impl Future<Output = Fallible<ot_client::HostDevicesStatus>> + Send;
@@ -1681,6 +1698,13 @@ pub trait AppClient: Send + Sync + 'static {
         &self,
         feedback: ot_client::domain::NewFeedback,
     ) -> impl Future<Output = Fallible<ot_client::domain::FiledFeedback>> + Send;
+    /// Make a thread for an agent to investigate a problem with apex (`triage.prepare`).
+    fn triage_prepare(
+        &self,
+        title: String,
+        body: String,
+        driver: Option<String>,
+    ) -> impl Future<Output = Fallible<ot_client::TriagePrepared>> + Send;
     /// File an issue (`issues.create`); the issue as filed.
     fn issues_create(
         &self,
@@ -2523,6 +2547,36 @@ pub trait AppClient: Send + Sync + 'static {
         rule_id: ChatRuleId,
     ) -> impl Future<Output = Fallible<()>> + Send;
     /// Answer a clarifying question (`chat.question.answer`); `None` declines it.
+    /// Give or refuse a secret the agent asked for (`chat.secrets.answer`, plan 01a2c5bb).
+    fn chat_secrets_answer(
+        &self,
+        chat_id: ChatId,
+        turn_id: ChatTurnId,
+        request_id: String,
+        answer: ot_client::SecretAnswer,
+    ) -> impl Future<Output = Fallible<()>> + Send;
+    /// Put secrets in private files of a thread (`chat.secrets.add`).
+    fn chat_secrets_add(
+        &self,
+        chat_id: ChatId,
+        secrets: Vec<ot_client::NewChatSecret>,
+    ) -> impl Future<Output = Fallible<Vec<ot_client::domain::ChatSecretFile>>> + Send;
+    /// Start a thread whose first message comes with secrets (`chat.startWithSecrets`).
+    fn chat_start_with_secrets(
+        &self,
+        prompt: String,
+        driver: Option<String>,
+        settings: TurnSettings,
+        attachments: Vec<AttachmentId>,
+        secrets: Vec<ot_client::NewChatSecret>,
+    ) -> impl Future<Output = Fallible<ChatSent>> + Send;
+    /// Whether the daemon has the two above, from `system.info`.
+    fn takes_secrets(&self) -> impl Future<Output = Fallible<bool>> + Send;
+    /// Delete a secret's private file (`chat.secrets.remove`).
+    fn chat_secrets_remove(
+        &self,
+        id: ot_client::domain::ChatSecretId,
+    ) -> impl Future<Output = Fallible<()>> + Send;
     fn chat_question_answer(
         &self,
         chat_id: ChatId,
@@ -4376,6 +4430,29 @@ impl AppClient for ot_client::Client {
         Ok(rx)
     }
 
+    async fn secrets_status(&self) -> Fallible<ot_client::OnePasswordStatus> {
+        OtApiClient::secrets_status(self).await.map_err(failure)
+    }
+
+    async fn set_secrets(
+        &self,
+        update: ot_client::OnePasswordUpdate,
+    ) -> Fallible<ot_client::OnePasswordStatus> {
+        OtApiClient::secrets_set(self, update)
+            .await
+            .map_err(failure)
+    }
+
+    async fn refresh_secrets(&self) -> Fallible<ot_client::OnePasswordStatus> {
+        OtApiClient::secrets_refresh(self).await.map_err(failure)
+    }
+
+    async fn check_secret_reference(&self, reference: String) -> Fallible<ot_client::SecretCheck> {
+        OtApiClient::secrets_check(self, reference)
+            .await
+            .map_err(failure)
+    }
+
     async fn devices_status(&self) -> Fallible<ot_client::HostDevicesStatus> {
         OtApiClient::devices_status(self).await.map_err(failure)
     }
@@ -5448,6 +5525,17 @@ impl AppClient for ot_client::Client {
         feedback: ot_client::domain::NewFeedback,
     ) -> Fallible<ot_client::domain::FiledFeedback> {
         OtApiClient::feedback_file(self, feedback)
+            .await
+            .map_err(failure)
+    }
+
+    async fn triage_prepare(
+        &self,
+        title: String,
+        body: String,
+        driver: Option<String>,
+    ) -> Fallible<ot_client::TriagePrepared> {
+        OtApiClient::triage_prepare(self, Some(title), Some(body), driver)
             .await
             .map_err(failure)
     }
@@ -6669,6 +6757,61 @@ impl AppClient for ot_client::Client {
             .map_err(failure)
     }
 
+    async fn chat_secrets_answer(
+        &self,
+        chat_id: ChatId,
+        turn_id: ChatTurnId,
+        request_id: String,
+        answer: ot_client::SecretAnswer,
+    ) -> Fallible<()> {
+        OtApiClient::chat_secrets_answer(self, chat_id, turn_id, request_id, answer)
+            .await
+            .map_err(failure)
+    }
+    async fn chat_secrets_add(
+        &self,
+        chat_id: ChatId,
+        secrets: Vec<ot_client::NewChatSecret>,
+    ) -> Fallible<Vec<ot_client::domain::ChatSecretFile>> {
+        OtApiClient::chat_secrets_add(self, chat_id, secrets)
+            .await
+            .map_err(failure)
+    }
+
+    async fn chat_start_with_secrets(
+        &self,
+        prompt: String,
+        driver: Option<String>,
+        settings: TurnSettings,
+        attachments: Vec<AttachmentId>,
+        secrets: Vec<ot_client::NewChatSecret>,
+    ) -> Fallible<ChatSent> {
+        let attachments = (!attachments.is_empty()).then_some(attachments);
+        OtApiClient::chat_start_with_secrets(
+            self,
+            prompt,
+            driver,
+            Some(settings),
+            attachments,
+            secrets,
+        )
+        .await
+        .map_err(failure)
+    }
+
+    async fn takes_secrets(&self) -> Fallible<bool> {
+        OtApiClient::system_info(self)
+            .await
+            .map(|info| info.takes_secrets)
+            .map_err(failure)
+    }
+
+    async fn chat_secrets_remove(&self, id: ot_client::domain::ChatSecretId) -> Fallible<()> {
+        OtApiClient::chat_secrets_remove(self, id)
+            .await
+            .map(drop)
+            .map_err(failure)
+    }
     async fn chat_question_answer(
         &self,
         chat_id: ChatId,

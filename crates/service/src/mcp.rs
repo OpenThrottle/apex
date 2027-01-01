@@ -3,10 +3,10 @@
 
 use ot_agents::mcp::{missing_runtimes, runtimes_of};
 use ot_agents::{SecretError, SecretValue};
+use ot_api::domain::secret_reference::credential_hint;
 use ot_api::domain::{
     McpAuth, McpField, McpInstance, McpOAuthSecret, McpOAuthStatus, McpOwnClient, McpScope,
-    McpTransport, McpValue, RepositoryId, mask_secret, mcp_preset, mcp_presets, oauth_secret_ref,
-    secret_ref,
+    McpTransport, McpValue, RepositoryId, mcp_preset, mcp_presets, oauth_secret_ref, secret_ref,
 };
 use ot_api::{
     ApiError, McpCatalogEntry, McpInstancePatch, McpInstanceRef, McpInstanceState, McpOAuthStarted,
@@ -24,11 +24,11 @@ pub(crate) fn invalid(why: impl Into<String>) -> jsonrpsee::types::ErrorObjectOw
 
 pub(crate) fn secret_error(err: SecretError) -> jsonrpsee::types::ErrorObjectOwned {
     match err {
-        SecretError::Unsupported | SecretError::Empty => invalid(err.to_string()),
         SecretError::Store(_) => {
             tracing::error!(%err, "secret store call failed");
             ApiError::Internal(err.to_string()).into()
         }
+        _ => invalid(err.to_string()),
     }
 }
 
@@ -49,7 +49,7 @@ fn without_hints(mut transport: McpTransport) -> McpTransport {
 }
 
 /// The secret fields of `transport`.
-fn secret_fields(transport: &McpTransport) -> Vec<McpField> {
+pub(crate) fn secret_fields(transport: &McpTransport) -> Vec<McpField> {
     transport
         .fields()
         .into_iter()
@@ -218,7 +218,16 @@ impl Service {
         value: String,
     ) -> RpcResult<McpSecretSaved> {
         self.local_only("save an MCP server's secret")?;
-        let lookup = McpLookup::from(instance);
+        self.save_mcp_secret(instance.into(), field, &value).await
+    }
+
+    /// Save `value`, or a reference to it, in a secret field. The caller has checked who asks.
+    pub(crate) async fn save_mcp_secret(
+        &self,
+        lookup: McpLookup,
+        field: McpField,
+        value: &str,
+    ) -> RpcResult<McpSecretSaved> {
         let found = self
             .store
             .get_mcp_instance(&lookup)
@@ -236,7 +245,7 @@ impl Service {
             .secrets
             .put(&secret_ref(found.id, &field), &value)
             .map_err(secret_error)?;
-        let hint = mask_secret(value.expose());
+        let hint = credential_hint(value.expose());
         self.store
             .set_mcp_secret_hint(&McpLookup::Id(found.id), &field, Some(hint.clone()))
             .await
@@ -314,7 +323,7 @@ impl Service {
                     .secrets
                     .put(&secret_ref, &SecretValue::new(secret.as_str()))
                     .map_err(secret_error)?;
-                Some(mask_secret(secret))
+                Some(credential_hint(secret))
             }
             None => {
                 self.oauth.forget(found.id, &[McpOAuthSecret::ClientSecret]);
@@ -435,10 +444,9 @@ impl Service {
             .resolve_effective_mcp(repository_id)
             .await
             .map_err(store_error)?;
-        let prepared = self.mcp.prepare(&instances).await;
         Ok(McpResolved {
             repository_id,
-            resolution: prepared.resolution,
+            resolution: self.mcp.resolve(&instances).await,
         })
     }
 

@@ -80,36 +80,48 @@ async fn load_in(conn: &mut SqliteConnection, chat: &str) -> Result<Option<GoalR
 
 /// The `goalChanged` event for the goal as it now is, on the same transaction.
 async fn changed_in(
+    secrets: &crate::LiveSecrets,
     conn: &mut SqliteConnection,
     chat: &str,
     goal: Option<&ChatGoal>,
 ) -> Result<ChatEvent, StoreError> {
     let payload = serde_json::json!({ "goal": goal });
-    insert_chat_event_in(conn, chat, None, KIND_GOAL_CHANGED, &payload).await
+    insert_chat_event_in(secrets, conn, chat, None, KIND_GOAL_CHANGED, &payload).await
 }
 
 async fn save_in(
+    secrets: &crate::LiveSecrets,
     conn: &mut SqliteConnection,
     chat: &str,
     goal: &GoalRow,
 ) -> Result<ChatEvent, StoreError> {
     let state = goal.state.as_str();
+    let scrubber = crate::chats::scrubber_of(secrets, chat);
+    let clean = |text: &Option<String>| match &scrubber {
+        Some(scrubber) => text.as_deref().map(|text| scrubber.text(text).into_owned()),
+        None => text.clone(),
+    };
+    let (reason, remaining, last_report) = (
+        clean(&goal.reason),
+        clean(&goal.remaining),
+        clean(&goal.last_report),
+    );
     sqlx::query!(
         "UPDATE chat_goals SET state = ?2, reason = ?3, turns_used = ?4, turn_id = ?5,
                                remaining = ?6, last_report = ?7, stalls = ?8
          WHERE chat_id = ?1",
         chat,
         state,
-        goal.reason,
+        reason,
         goal.turns_used,
         goal.turn_id,
-        goal.remaining,
-        goal.last_report,
+        remaining,
+        last_report,
         goal.stalls,
     )
     .execute(&mut *conn)
     .await?;
-    changed_in(conn, chat, Some(&goal.goal())).await
+    changed_in(secrets, conn, chat, Some(&goal.goal())).await
 }
 
 /// Record that `turn` is goal turn `step`: its prompt is not one the user typed.
@@ -133,12 +145,13 @@ async fn mark_goal_turn_in(
 
 /// Make `turn`, just appended, the first turn of a new goal of its chat, replacing any it has.
 pub(crate) async fn set_goal_in(
+    secrets: &crate::LiveSecrets,
     conn: &mut SqliteConnection,
     turn: &mut ChatTurn,
     limit: u32,
 ) -> Result<Vec<ChatEvent>, StoreError> {
     let chat = turn.chat_id.to_string();
-    let mut events = remove_waiting_goal_turns_in(conn, &chat, Some(turn.id)).await?;
+    let mut events = remove_waiting_goal_turns_in(secrets, conn, &chat, Some(turn.id)).await?;
     mark_goal_turn_in(conn, turn, 1).await?;
     let id = turn.id.to_string();
     sqlx::query!(
@@ -153,12 +166,13 @@ pub(crate) async fn set_goal_in(
     .execute(&mut *conn)
     .await?;
     let goal = load_in(conn, &chat).await?.map(|row| row.goal());
-    events.push(changed_in(conn, &chat, goal.as_ref()).await?);
+    events.push(changed_in(secrets, conn, &chat, goal.as_ref()).await?);
     Ok(events)
 }
 
 /// Take the goal turns still waiting in `chat`'s queue off it, `keep` aside.
 async fn remove_waiting_goal_turns_in(
+    secrets: &crate::LiveSecrets,
     conn: &mut SqliteConnection,
     chat: &str,
     keep: Option<ChatTurnId>,
@@ -179,7 +193,7 @@ async fn remove_waiting_goal_turns_in(
             sqlx::query!("DELETE FROM chat_turns WHERE id = ?1", id)
                 .execute(&mut *conn)
                 .await?;
-            events.push(turn_event_in(conn, KIND_TURN_REMOVED, &turn).await?);
+            events.push(turn_event_in(secrets, conn, KIND_TURN_REMOVED, &turn).await?);
         }
     }
     Ok(events)
@@ -200,6 +214,7 @@ async fn has_open_turn_in(conn: &mut SqliteConnection, chat: &str) -> Result<boo
 /// Append the goal's next turn with its job, on the thread's current model, access and targets.
 /// A thread that is archived or deleted stops the goal instead. `goal` is updated, not saved.
 async fn next_turn_in(
+    secrets: &crate::LiveSecrets,
     conn: &mut SqliteConnection,
     chat: &str,
     goal: &mut GoalRow,
@@ -230,16 +245,19 @@ async fn next_turn_in(
         subject,
         attachments: Vec::new(),
     };
-    let mut turn = append_turn_in(conn, &new, true, None).await?;
+    let mut turn = append_turn_in(secrets, conn, &new, true, None).await?;
     mark_goal_turn_in(conn, &mut turn, step).await?;
     goal.turns_used = step;
     goal.turn_id = turn.id.to_string();
-    Ok(Some(turn_event_in(conn, KIND_TURN_ADDED, &turn).await?))
+    Ok(Some(
+        turn_event_in(secrets, conn, KIND_TURN_ADDED, &turn).await?,
+    ))
 }
 
 /// What a settled turn does to its chat's goal, on the transaction that settles it. Returns the
 /// events to publish once it commits, and whether a job was written.
 pub(crate) async fn goal_after_settle_in(
+    secrets: &crate::LiveSecrets,
     conn: &mut SqliteConnection,
     turn: &ChatTurn,
     status: TurnStatus,
@@ -277,7 +295,7 @@ pub(crate) async fn goal_after_settle_in(
                 outcome.unwrap_or("it ended without a result")
             ),
         });
-        return Ok((vec![save_in(conn, &chat, &goal).await?], false));
+        return Ok((vec![save_in(secrets, conn, &chat, &goal).await?], false));
     }
     let mut events = Vec::new();
     let mut touched = false;
@@ -320,19 +338,20 @@ pub(crate) async fn goal_after_settle_in(
         && !has_open_turn_in(conn, &chat).await?
     {
         touched = true;
-        if let Some(event) = next_turn_in(conn, &chat, &mut goal, turn.subject).await? {
+        if let Some(event) = next_turn_in(secrets, conn, &chat, &mut goal, turn.subject).await? {
             events.push(event);
             appended = true;
         }
     }
     if touched {
-        events.push(save_in(conn, &chat, &goal).await?);
+        events.push(save_in(secrets, conn, &chat, &goal).await?);
     }
     Ok((events, appended))
 }
 
 /// The goal turn `turn` was taken off the queue before it ran: the goal pauses.
 pub(crate) async fn goal_after_removal_in(
+    secrets: &crate::LiveSecrets,
     conn: &mut SqliteConnection,
     turn: &ChatTurn,
 ) -> Result<Option<ChatEvent>, StoreError> {
@@ -345,7 +364,7 @@ pub(crate) async fn goal_after_removal_in(
     }
     goal.state = GoalState::Paused;
     goal.turns_used = goal.turns_used.saturating_sub(1);
-    Ok(Some(save_in(conn, &chat, &goal).await?))
+    Ok(Some(save_in(secrets, conn, &chat, &goal).await?))
 }
 
 impl Store {
@@ -376,7 +395,7 @@ impl Store {
             return Ok(());
         }
         goal.stop(why);
-        let event = save_in(&mut tx, &chat, &goal).await?;
+        let event = save_in(&self.secrets, &mut tx, &chat, &goal).await?;
         tx.commit().await?;
         self.chat_hub.publish_event(event);
         Ok(())
@@ -397,17 +416,17 @@ impl Store {
         let mut appended = false;
         let now = match action {
             GoalAction::Clear => {
-                events = remove_waiting_goal_turns_in(&mut tx, &chat, None).await?;
+                events = remove_waiting_goal_turns_in(&self.secrets, &mut tx, &chat, None).await?;
                 sqlx::query!("DELETE FROM chat_goals WHERE chat_id = ?1", chat)
                     .execute(&mut *tx)
                     .await?;
-                events.push(changed_in(&mut tx, &chat, None).await?);
+                events.push(changed_in(&self.secrets, &mut tx, &chat, None).await?);
                 None
             }
             GoalAction::Pause => {
                 if goal.state == GoalState::Active {
                     goal.state = GoalState::Paused;
-                    events.push(save_in(&mut tx, &chat, &goal).await?);
+                    events.push(save_in(&self.secrets, &mut tx, &chat, &goal).await?);
                 }
                 Some(goal.goal())
             }
@@ -440,12 +459,14 @@ impl Store {
                     .await?;
                     match waiting {
                         Some(id) => {
-                            events.push(crate::chats::enqueue_turn_in(&mut tx, &id).await?);
+                            events.push(
+                                crate::chats::enqueue_turn_in(&self.secrets, &mut tx, &id).await?,
+                            );
                             appended = true;
                         }
                         None => {
                             if let Some(event) =
-                                next_turn_in(&mut tx, &chat, &mut goal, None).await?
+                                next_turn_in(&self.secrets, &mut tx, &chat, &mut goal, None).await?
                             {
                                 events.push(event);
                                 appended = true;
@@ -453,7 +474,7 @@ impl Store {
                         }
                     }
                 }
-                events.push(save_in(&mut tx, &chat, &goal).await?);
+                events.push(save_in(&self.secrets, &mut tx, &chat, &goal).await?);
                 Some(goal.goal())
             }
         };

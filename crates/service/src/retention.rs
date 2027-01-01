@@ -334,6 +334,9 @@ impl Service {
                 _ = tick.tick() => {
                     self.apply_retention(SettingKey::LogsRetentionDays).await;
                     self.apply_retention(SettingKey::CapturesRetentionDays).await;
+                    if let Err(err) = self.sweep_triages(SystemTime::now()).await {
+                        tracing::warn!(%err, "could not delete old triages");
+                    }
                 }
                 _ = shutdown.changed() => {}
             }

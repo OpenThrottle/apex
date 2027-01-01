@@ -1,0 +1,98 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT id AS \"id!\", chat_id AS \"chat_id!\", name AS \"name!\", path AS \"path!\",\n                      created_at AS \"created_at!\", expires_at AS \"expires_at!\", removed_at\n               FROM chat_secret_files WHERE id = ?1",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chat_secret_files",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "chat_id!",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chat_secret_files",
+            "name": "chat_id"
+          }
+        }
+      },
+      {
+        "name": "name!",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chat_secret_files",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "name": "path!",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chat_secret_files",
+            "name": "path"
+          }
+        }
+      },
+      {
+        "name": "created_at!",
+        "ordinal": 4,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "chat_secret_files",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "name": "expires_at!",
+        "ordinal": 5,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "chat_secret_files",
+            "name": "expires_at"
+          }
+        }
+      },
+      {
+        "name": "removed_at",
+        "ordinal": 6,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "chat_secret_files",
+            "name": "removed_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "77cc999b05c830ec1d7ebd83f60a2f6f306b1487aad2894ed1d5f44db6cd5e21"
+}

@@ -254,6 +254,10 @@ impl App {
             .dock_on_screen()
             .and_then(|on_screen| self.dock.as_ref().and_then(|dock| dock.subject(on_screen)));
         self.composer.set_subject(subject);
+        // Before any other command: a `/secret` in its text goes nowhere.
+        if self.online() && self.composer.run_secret_command() {
+            return Vec::new();
+        }
         let draft = self.composer.draft().to_owned();
         match goal::parse(&draft) {
             Some(command) if !matches!(command, GoalCommand::Set { .. }) => {

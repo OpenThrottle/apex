@@ -56,6 +56,10 @@ macro_rules! id_type {
 }
 
 id_type!(
+    /// A secret kept in a private file for a thread.
+    ChatSecretId
+);
+id_type!(
     /// A saved pull request view's id.
     PullRequestViewId
 );

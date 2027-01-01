@@ -364,7 +364,7 @@ impl Store {
         let turn = get_turn_in(&mut tx, &id)
             .await?
             .ok_or(StoreError::NotFound("turn"))?;
-        let event = turn_event_in(&mut tx, KIND_TURN_ADDED, &turn).await?;
+        let event = turn_event_in(&self.secrets, &mut tx, KIND_TURN_ADDED, &turn).await?;
         tx.commit().await?;
         self.chat_hub.publish_event(event);
         self.publish_chat_changed(chat).await;

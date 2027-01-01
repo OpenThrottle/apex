@@ -145,7 +145,7 @@ impl RelayState {
         let mut inner = self.inner.lock().await;
         inner.daemon_stop = Some(daemon_stop);
         if inner.saved.enabled
-            && let Err(err) = self.bring_up(service, &mut inner)
+            && let Err(err) = self.bring_up(service, &mut inner).await
         {
             tracing::warn!(%err, "the relay is on but could not start");
             self.live.set_error(Some(err.to_string()));
@@ -195,6 +195,7 @@ impl RelayState {
         inner.saved = next;
         if inner.saved.enabled {
             self.bring_up(service, &mut inner)
+                .await
                 .map_err(|err| ApiError::Internal(err.to_string()))?;
         }
         let saved = inner.saved.clone();
@@ -213,12 +214,12 @@ impl RelayState {
     }
 
     /// Open the key, record the account and start the connection task. `inner.saved` is on.
-    fn bring_up(&self, service: &Service, inner: &mut Inner) -> Result<(), String> {
+    async fn bring_up(&self, service: &Service, inner: &mut Inner) -> Result<(), String> {
         let daemon_stop = inner
             .daemon_stop
             .clone()
             .ok_or("the daemon is not serving yet")?;
-        let key = service.relay_key()?;
+        let key = service.relay_key().await?;
         let account = account_id(key.public_key().as_ref());
         inner.saved.account = Some(account.clone());
         let url = inner.saved.url.clone();
@@ -270,11 +271,11 @@ fn status_of(inner: &Inner, live: &Live, endpoint: Option<Endpoint>) -> RelayAcc
 impl Service {
     /// This daemon's relay key, made the first time it is asked for. In the secret store when it
     /// has one, else a 0600 file beside the database.
-    pub(crate) fn relay_key(&self) -> Result<Ed25519KeyPair, String> {
+    pub(crate) async fn relay_key(&self) -> Result<Ed25519KeyPair, String> {
         let file = self.db_path.parent().map(|dir| dir.join(KEY_FILE));
         let engine = base64::engine::general_purpose::STANDARD;
         let name = self.folder_secrets.name(KEY_SECRET);
-        let stored = match self.mcp.secrets.get(&name) {
+        let stored = match ot_agents::secrets::get(&self.mcp.secrets, name.as_str()).await {
             Ok(Some(value)) => Some(value.expose().to_owned()),
             Ok(None) | Err(SecretError::Unsupported) => file
                 .as_ref()
@@ -516,8 +517,8 @@ mod tests {
         Ok(Service::open(&dir.join("otd.db"), config).await?)
     }
 
-    fn account(service: &Service) -> anyhow::Result<String> {
-        let key = service.relay_key().map_err(anyhow::Error::msg)?;
+    async fn account(service: &Service) -> anyhow::Result<String> {
+        let key = service.relay_key().await.map_err(anyhow::Error::msg)?;
         Ok(account_id(key.public_key().as_ref()))
     }
 
@@ -539,11 +540,11 @@ mod tests {
 
         let first = open(default.path(), default.path(), &secrets).await?;
         let second = open(other.path(), default.path(), &secrets).await?;
-        assert_eq!(account(&first)?, old);
-        let own = account(&second)?;
+        assert_eq!(account(&first).await?, old);
+        let own = account(&second).await?;
         assert_ne!(own, old);
-        assert_eq!(account(&second)?, own, "kept once made");
-        assert_eq!(account(&first)?, old);
+        assert_eq!(account(&second).await?, own, "kept once made");
+        assert_eq!(account(&first).await?, old);
         Ok(())
     }
 }

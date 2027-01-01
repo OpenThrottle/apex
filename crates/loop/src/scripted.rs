@@ -28,6 +28,10 @@
 //! answer and a second request for a saved rule to cover. Nothing runs either command.
 //! `scripted-push` asks once to run [`PUSH_COMMAND`], for the card that names a push's hooks.
 //!
+//! **A turn that asks for secrets** (plan 01a2c5bb). The prompt `scripted-ask-secret <NAME> [<NAME>…]`
+//! calls the real `request_secret` of the turn's own `ot-mcp` for each name in turn, as an agent would:
+//! it asks again while the answer is pending, then says how it went, and never prints a value.
+//!
 //! **A links turn.** The prompt `scripted-links <url>` replies with Markdown that links to the
 //! address, so a thread has a link to right-click.
 //!
@@ -94,6 +98,9 @@ pub(crate) const ASK_PROMPT: &str = "scripted-ask";
 
 /// The command an asking turn asks to run, twice.
 pub(crate) const ASK_COMMAND: &str = "cargo test --workspace";
+
+/// What the prompt of a turn that asks for secrets starts with, before their names.
+pub(crate) const ASK_SECRET_PREFIX: &str = "scripted-ask-secret ";
 
 /// What a pushing turn's prompt is.
 pub(crate) const PUSH_PROMPT: &str = "scripted-push";
@@ -264,6 +271,12 @@ fn quoted(text: &str) -> String {
 /// The shell words that start the `ot-mcp` server of `request` with `flag`, with its environment: `None` when
 /// the turn was not given one.
 fn ot_server(request: &RunRequest, flag: &str) -> Option<String> {
+    server_where(request, |_, args| args.contains(&flag))
+}
+
+/// The shell words that start the first stdio server of `request` whose name and arguments `wanted`
+/// takes.
+fn server_where(request: &RunRequest, wanted: impl Fn(&str, &[&str]) -> bool) -> Option<String> {
     let mcp = request.mcp.as_ref()?;
     mcp.included.iter().find_map(|spec| {
         let spec = serde_json::to_value(spec).ok()?;
@@ -277,7 +290,8 @@ fn ot_server(request: &RunRequest, flag: &str) -> Option<String> {
             .iter()
             .filter_map(serde_json::Value::as_str)
             .collect();
-        if !args.contains(&flag) {
+        let name = spec.get("name").and_then(serde_json::Value::as_str);
+        if !wanted(name.unwrap_or_default(), &args) {
             return None;
         }
         let mut words = vec!["env".to_owned()];
@@ -334,6 +348,62 @@ fn open_each(server: &str, tool: &str, argument: &str, values: &[&str]) -> Strin
         "printf 'session {SESSION}\\n'; \
          {{ printf '%s\\n' {initialize}; sleep 1; printf '%s\\n' {initialized} {open}; \
          sleep {BROWSE_HOLD_SECS}; }} | {server} >/dev/null 2>&1; printf 'done\\n'"
+    )
+}
+
+/// The shell of a turn that asks for each of `names` with `server`'s `request_secret` (see the module
+/// docs). The server answers a call at a time, over two pipes.
+fn ask_secrets(server: &str, names: &[&str]) -> String {
+    let message = |value: serde_json::Value| quoted(&value.to_string());
+    let initialize = message(serde_json::json!({
+        "jsonrpc": "2.0", "id": 1, "method": "initialize",
+        "params": {
+            "protocolVersion": "2025-06-18",
+            "capabilities": {},
+            "clientInfo": { "name": "scripted", "version": "1" }
+        }
+    }));
+    let initialized = message(serde_json::json!({
+        "jsonrpc": "2.0", "method": "notifications/initialized"
+    }));
+    let asks: Vec<String> = names
+        .iter()
+        .map(|name| {
+            let call = message(serde_json::json!({
+                "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                "params": { "name": "request_secret", "arguments": {
+                    "name": name,
+                    "reason": "I need it to run the payment tests against the **sandbox** account. \
+                               I only read it inside the test command.",
+                } }
+            }));
+            format!("ask {name} {call}")
+        })
+        .collect();
+    let asks = asks.join("; ");
+    format!(
+        r#"pipes=$(mktemp -d); mkfifo "$pipes/in" "$pipes/out"
+{server} <"$pipes/in" >"$pipes/out" 2>/dev/null &
+exec 3>"$pipes/in" 4<"$pipes/out"; rm -r "$pipes"
+answer() {{ while read -r line <&4; do case "$line" in *'"result"'*|*'"error"'*) return 0;; esac; done; return 1; }}
+ask() {{
+  while printf '%s\n' "$2" >&3 && answer; do
+    case "$line" in
+    *'"status":"pending"'*) continue;;
+    *'"status":"file"'*)
+      file=$(printf '%s' "$line" | sed 's/.*"path":"\([^"]*\)".*/\1/')
+      printf 'say I have %s: its private file holds %s characters.\n' "$1" "$(wc -c <"$file" | tr -d ' ')";;
+    *'"status":"declined"'*) printf 'say I go on without %s.\n' "$1";;
+    *) printf 'say I could not ask for %s.\n' "$1";;
+    esac
+    return
+  done
+}}
+printf 'session {SESSION}\n'
+printf '%s\n' {initialize} >&3; answer; printf '%s\n' {initialized} >&3
+{asks}
+exec 3>&-
+printf 'done\n'"#
     )
 }
 
@@ -467,6 +537,18 @@ impl AgentDriver for ScriptedDriver {
                     "-c".into(),
                     open_each(&server, "device_open", "device", &ids).into(),
                 ],
+                cwd: request.cwd.clone(),
+                env: Vec::new(),
+            });
+        }
+        if let Some(names) = request.prompt.trim().strip_prefix(ASK_SECRET_PREFIX) {
+            let server = server_where(request, |name, _| name == "openthrottle").ok_or(
+                "a scripted turn that asks for secrets needs OpenThrottle's own MCP server",
+            )?;
+            let names: Vec<&str> = names.split_whitespace().collect();
+            return Ok(CommandSpec {
+                program: "/bin/sh".into(),
+                args: vec!["-c".into(), ask_secrets(&server, &names).into()],
                 cwd: request.cwd.clone(),
                 env: Vec::new(),
             });

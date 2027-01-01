@@ -57,6 +57,9 @@ pub struct TextGenProvider {
     pub name: String,
     /// Whether an API key is saved for it.
     pub has_key: bool,
+    /// The 1Password reference the key is saved as; `None` for a key itself, or none.
+    #[serde(default)]
+    pub key_reference: Option<String>,
     /// Whether a request needs a key (`compatible` does not).
     pub needs_key: bool,
     /// The base URL used when none is set; `None` when one must be set.

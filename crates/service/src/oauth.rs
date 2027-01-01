@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use ot_agents::mcp::{BoxFuture, McpAuthRefresher};
-use ot_agents::{SecretStore, SecretValue};
+use ot_agents::{SecretError, SecretStore, SecretValue};
 use ot_api::McpOAuthStarted;
 use ot_api::domain::{
     McpAuth, McpInstance, McpInstanceId, McpOAuth, McpOAuthSecret, McpOAuthSession, McpOAuthStatus,
@@ -79,22 +79,28 @@ impl McpOAuthFlows {
             .map_err(|err| OAuthError::Setup(err.clone()))
     }
 
-    fn secret(&self, id: McpInstanceId, which: McpOAuthSecret) -> Option<Secret> {
-        match self.secrets.get(&oauth_secret_ref(id, which)) {
-            Ok(value) => value.map(|value| Secret::new(value.expose())),
-            Err(err) => {
-                tracing::warn!(%err, instance = %id, "could not read an OAuth secret");
-                None
-            }
-        }
+    async fn secret(
+        &self,
+        id: McpInstanceId,
+        which: McpOAuthSecret,
+    ) -> Result<Option<Secret>, SecretError> {
+        let value = ot_agents::secrets::get(&self.secrets, oauth_secret_ref(id, which)).await?;
+        Ok(value.map(|value| Secret::new(value.expose())))
     }
 
+    /// Save a secret the server gave.
     fn put(
         &self,
         id: McpInstanceId,
         which: McpOAuthSecret,
         value: &Secret,
     ) -> Result<(), StartError> {
+        // Saved as a reference, it would send the server the user's own secret.
+        if ot_agents::secrets::is_reference(value.expose()) {
+            return Err(StartError::Invalid(
+                "the server gave a token that is not one".to_owned(),
+            ));
+        }
         self.secrets
             .put(
                 &oauth_secret_ref(id, which),
@@ -155,7 +161,10 @@ impl McpOAuthFlows {
         let redirect_uri = loopback.redirect_uri().to_owned();
         let (client_id, client_secret, token_auth) = match &oauth.own_client {
             Some(own) => {
-                let secret = self.secret(instance.id, McpOAuthSecret::ClientSecret);
+                let secret = self
+                    .secret(instance.id, McpOAuthSecret::ClientSecret)
+                    .await
+                    .map_err(secrets_error)?;
                 let token_auth = match (&secret, secret_auth_method(&discovery.metadata)) {
                     (None, _) => McpTokenAuth::None,
                     (Some(_), "client_secret_post") => McpTokenAuth::Post,
@@ -394,10 +403,24 @@ impl McpOAuthFlows {
             oauth.status,
             McpOAuthStatus::Connected { expires_at: Some(at) } if at.0 <= now.0
         );
-        let (Some(session), Some(refresh_token)) = (
-            oauth.session.clone(),
-            self.secret(instance.id, McpOAuthSecret::RefreshToken),
-        ) else {
+        let read = async {
+            let refresh = self
+                .secret(instance.id, McpOAuthSecret::RefreshToken)
+                .await?;
+            let client = self
+                .secret(instance.id, McpOAuthSecret::ClientSecret)
+                .await?;
+            Ok::<_, SecretError>((refresh, client))
+        };
+        let (refresh_token, client_secret) = match read.await {
+            Ok(read) => read,
+            // 1Password or the Keychain is locked: the sign-in is still good, so keep it.
+            Err(err) => {
+                tracing::warn!(server = %instance.name, %err, "could not read an MCP server's OAuth secrets");
+                return instance;
+            }
+        };
+        let (Some(session), Some(refresh_token)) = (oauth.session.clone(), refresh_token) else {
             if expired {
                 return self
                     .needs_sign_in(
@@ -408,7 +431,6 @@ impl McpOAuthFlows {
             }
             return instance;
         };
-        let client_secret = self.secret(instance.id, McpOAuthSecret::ClientSecret);
         let refreshed = match self.http() {
             Ok(http) => {
                 http.refresh(

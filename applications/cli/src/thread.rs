@@ -585,6 +585,7 @@ fn report(waited: ChatWait, head: Option<Value>, json: bool) -> anyhow::Result<u
                     match input.kind {
                         InputKind::Approval => "a tool approval",
                         InputKind::Question => "an answer to a question",
+                        InputKind::Secret => "a secret it asked for",
                     },
                     input.request_id,
                     serde_json::to_string_pretty(&request)?,

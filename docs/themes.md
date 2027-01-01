@@ -137,6 +137,7 @@ are not**: they change without notice.
 | `message` | One message. `data-from` is `user` or `agent`; an agent's reply can be several |
 | `composer` | The message box with its controls |
 | `permission-card` | An agent's request to do something |
+| `secret-card` | The card of a secret the agent waits for |
 | `details` | The details column, or its sheet in a narrow window |
 | `terminal-panel` | The terminal panel |
 | `settings` | A page of Settings |

@@ -9,19 +9,20 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use ot_agents::SecretError;
+use ot_api::domain::secret_reference::credential_hint;
 use ot_api::domain::{
     ChatId, ChatIssueLink, HideReason, Issue, IssueComment, IssueCounts, IssueFilter, IssueLabel,
     IssueMilestone, IssuePriority, IssueStateReason, IssueSummary, IssueTrackerKind,
     IssueTransition, IssueType, IssueUser, JiraProject, LINKED_WORK_KEYS_MAX, LinearTeam,
     LinkedWork, NewIssue, PlanId, PlanIssueLink, RepositoryId, SettingKey, SettingsScope,
-    UnixMillis, issue_key_from_url, jira_site_host, mask_secret,
+    UnixMillis, issue_key_from_url, jira_site_host,
 };
 use ot_api::{
     ApiError, IssueCredentialStatus, IssueCredentialUpdate, IssueList, IssuesStatus, Resolved,
     RpcResult,
 };
 use ot_issues::{
-    IssueError, IssueTracker, TrackerCredential, credential_ref, read_exact_credential,
+    IssueError, IssueTracker, TrackerCredential, credential_ref, saved_exact_credential,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -210,7 +211,7 @@ impl Service {
         site: &str,
         repository_id: Option<RepositoryId>,
     ) -> RpcResult<IssueCredentialStatus> {
-        let saved = read_exact_credential(self.tracker_secrets(), kind, site, repository_id)
+        let saved = saved_exact_credential(self.tracker_secrets(), kind, site, repository_id)
             .map_err(secret_error)?;
         Ok(IssueCredentialStatus {
             kind,
@@ -221,7 +222,7 @@ impl Service {
                 .as_ref()
                 .map(|login| login.username.clone())
                 .filter(|name| !name.is_empty()),
-            hint: saved.map(|login| mask_secret(&login.token)),
+            hint: saved.map(|login| credential_hint(&login.token)),
         })
     }
 
@@ -257,7 +258,7 @@ impl Service {
                         _ => None,
                     };
                     if let Some(login_site) = login_site
-                        && ot_issues::read_credential(
+                        && ot_issues::saved_credential(
                             self.tracker_secrets(),
                             kind,
                             login_site,

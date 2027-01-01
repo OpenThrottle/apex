@@ -364,6 +364,18 @@ pub(super) async fn perform<C: AppClient>(client: &C, effect: Effect, out: &Out)
                 result,
             }));
         }
+        Effect::PrepareTriage {
+            token,
+            title,
+            body,
+            driver,
+        } => {
+            let result = settle(out, client.triage_prepare(title, body, driver).await);
+            out.send(Event::Feedback(crate::feedback::FeedbackEvent::Triaged {
+                token,
+                result: result.map(Box::new),
+            }));
+        }
         Effect::CreateIssue {
             token,
             repository_id,

@@ -286,6 +286,15 @@ impl Service {
             .name(&format!("webhook/{automation_id}/secret"))
     }
 
+    /// A webhook's saved token or signing secret; one that cannot be read is none.
+    async fn webhook_secret(&self, secret_ref: String) -> Option<String> {
+        ot_agents::secrets::get(&self.mcp.secrets, secret_ref)
+            .await
+            .ok()
+            .flatten()
+            .map(|value| value.expose().to_owned())
+    }
+
     /// The relay setting and connection, for Settings and `ot doctor`.
     pub(crate) async fn webhook_relay_status(&self) -> RpcResult<WebhookRelayStatus> {
         let (url, default_url) = self.webhook_relay.url();
@@ -317,20 +326,16 @@ impl Service {
             .await
             .map_err(store_error)?
         {
-            let read = |key: String| {
-                self.mcp
-                    .secrets
-                    .get(&key)
-                    .ok()
-                    .flatten()
-                    .map(|value| value.expose().to_owned())
-            };
             sender_updates.push(WebhookSenderUpdate {
                 automation_id,
                 name,
-                url: read(self.webhook_token_ref(automation_id))
+                url: self
+                    .webhook_secret(self.webhook_token_ref(automation_id))
+                    .await
                     .map(|token| format!("{url}/h/{token}")),
-                secret: read(self.webhook_secret_ref(automation_id)),
+                secret: self
+                    .webhook_secret(self.webhook_secret_ref(automation_id))
+                    .await,
             });
         }
         Ok(WebhookRelayStatus {
@@ -573,21 +578,22 @@ impl Service {
 
     /// otd's keys, made the first time and kept in the secret store. `None` when either is
     /// missing: the account is then lost.
-    fn webhook_relay_keys(&self) -> Result<Option<Keys>, String> {
-        let read = |name: &str| -> Result<Option<[u8; 32]>, String> {
-            match self.mcp.secrets.get(&self.folder_secrets.name(name)) {
+    async fn webhook_relay_keys(&self) -> Result<Option<Keys>, String> {
+        let read = async |name: &str| -> Result<Option<[u8; 32]>, String> {
+            let name = self.folder_secrets.name(name);
+            match ot_agents::secrets::get(&self.mcp.secrets, name).await {
                 Ok(Some(value)) => Ok(from_hex(value.expose()).and_then(|b| b.try_into().ok())),
                 Ok(None) => Ok(None),
                 Err(SecretError::Unsupported) => Err(unsupported()),
                 Err(err) => Err(format!("reading the webhook relay keys: {err}")),
             }
         };
-        Ok(read(SIGN_SEED_REF)?.zip(read(SEAL_SECRET_REF)?))
+        Ok(read(SIGN_SEED_REF).await?.zip(read(SEAL_SECRET_REF).await?))
     }
 
     /// otd's keys: the ones in the secret store, or new ones saved there.
-    fn webhook_relay_ensure_keys(&self) -> Result<Keys, RelayError> {
-        if let Some(keys) = self.webhook_relay_keys().map_err(RelayError::Other)? {
+    async fn webhook_relay_ensure_keys(&self) -> Result<Keys, RelayError> {
+        if let Some(keys) = self.webhook_relay_keys().await.map_err(RelayError::Other)? {
             return Ok(keys);
         }
         let keys = (
@@ -624,6 +630,7 @@ impl Service {
     ) -> Result<(Option<String>, Option<String>), String> {
         let (sign_seed, _) = self
             .webhook_relay_ensure_keys()
+            .await
             .map_err(RelayError::message)?;
         let account = account_id(&sign::public_key(&sign_seed));
         let existing = self
@@ -631,23 +638,21 @@ impl Service {
             .get_automation_webhook(automation_id)
             .await
             .map_err(|err| err.to_string())?;
-        let read = |name: String| {
-            self.mcp
-                .secrets
-                .get(&name)
-                .ok()
-                .flatten()
-                .map(|value| value.expose().to_owned())
-        };
         let same_account = existing
             .as_ref()
             .is_some_and(|endpoint| endpoint.relay_endpoint_id == account);
-        let kept_token = (!new_token_wanted && same_account)
-            .then(|| read(self.webhook_token_ref(automation_id)))
-            .flatten();
-        let kept_secret = (!new_secret_wanted && same_account)
-            .then(|| read(self.webhook_secret_ref(automation_id)))
-            .flatten();
+        let kept_token = if !new_token_wanted && same_account {
+            self.webhook_secret(self.webhook_token_ref(automation_id))
+                .await
+        } else {
+            None
+        };
+        let kept_secret = if !new_secret_wanted && same_account {
+            self.webhook_secret(self.webhook_secret_ref(automation_id))
+                .await
+        } else {
+            None
+        };
         let token_is_new = kept_token.is_none();
         let secret_is_new = kept_secret.is_none();
         let token = match kept_token {
@@ -713,7 +718,7 @@ impl Service {
         url: &str,
         forced: bool,
     ) -> Result<Credentials, RelayError> {
-        let (sign_seed, seal_secret) = self.webhook_relay_ensure_keys()?;
+        let (sign_seed, seal_secret) = self.webhook_relay_ensure_keys().await?;
         let credentials = Credentials {
             account: account_id(&sign::public_key(&sign_seed)),
             sign_seed,

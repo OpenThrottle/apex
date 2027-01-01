@@ -21,7 +21,7 @@ use crate::rpc::store_error;
 struct Settled {
     /// Env vars or headers, a secret reduced to its prefix.
     fields: Vec<(McpField, Option<String>, Option<String>)>,
-    /// The saved value of each secret field.
+    /// The saved value of each secret field, a 1Password reference as the reference.
     secrets: Vec<(McpField, Option<String>)>,
     allowed_tools: Vec<String>,
     /// Repository transports, as saved, by repository.
@@ -93,10 +93,8 @@ impl Service {
         let mut secrets = Vec::new();
         for (field, value) in instance.transport.fields() {
             if value.is_secret() {
-                let saved = self
-                    .mcp
-                    .secrets
-                    .get(&secret_ref(instance.id, &field))
+                let secret_ref = secret_ref(instance.id, &field);
+                let saved = ot_agents::secrets::saved(self.mcp.secrets.as_ref(), &secret_ref)
                     .map_err(secret_error)?
                     .map(|value| value.expose().to_owned());
                 secrets.push((field, saved));

@@ -35,6 +35,7 @@ use ot_textgen::{TextContext, TextGen, TextKind};
 use crate::added_repositories::apply_pending_repositories;
 use crate::linked_issues::{IssueReader, linked_issue_block, with_linked_issues};
 use crate::prepared::PreparedWorktrees;
+use crate::scrub_event::scrub_event;
 use crate::text_attachments::{text_attachment_block, with_text_attachments};
 use crate::turn_files;
 use crate::worktrees::{
@@ -187,6 +188,9 @@ struct Waiting {
     since: Instant,
     /// Recorded after an earlier request had expired: refused without a wait of its own.
     at_once: bool,
+    /// The tool's input as the agent sent it, when the stored one had a secret taken out of it: an
+    /// allow hands it back unchanged.
+    input: Option<serde_json::Value>,
 }
 
 /// Whether anyone answers a turn's requests, and so how long one waits. Kept over a turn's retry.
@@ -206,6 +210,7 @@ impl Attendance {
             request_id,
             since: Instant::now(),
             at_once: self.absent,
+            input: None,
         }
     }
 
@@ -580,6 +585,11 @@ impl ChatRunner {
                 .await;
             return Ok(());
         }
+        if let Err(message) = driver.before_run().await {
+            self.settle(&started, TurnStatus::Failed, Some(&message), None)
+                .await;
+            return Ok(());
+        }
         // Every access mode prompts on a driver that can be asked: full access approves tools
         // unasked, but a clarifying question still reaches the user, and only the user answers it.
         // The exception is a full-access turn an automation started: nobody is there to answer, so it
@@ -650,6 +660,8 @@ impl ChatRunner {
         // The thread's browser grant, kept until the turn ends: it names the chat the browser
         // server's tabs are reported under (plan 01a27bad), and dropping it ends that.
         let mut browser_grant = None;
+        // Names this turn to `otd` when its agent asks for a secret (plan 01a2c5bb), until it ends.
+        let mut turn_grant = None;
         // What the agent reaches the machine's devices with, when the thread may and the setting
         // allows it (plan 01a2a1bd). Dropping the grant at the turn's end ends that too.
         let devices = self.devices(&started, &chat).await;
@@ -657,9 +669,18 @@ impl ChatRunner {
             let extra = devices
                 .as_ref()
                 .map(|(devices, grant)| devices.instance_for(grant));
-            let mcp = self
+            let mut mcp = self
                 .mcp(&started, &chat, repository_id, &mut browser_grant, extra)
                 .await;
+            match self.config.mcp.turn_grants.issue(chat.id, started.id) {
+                Ok(grant) => {
+                    mcp.with_turn_grant(&grant);
+                    turn_grant = Some(grant);
+                }
+                Err(err) => {
+                    tracing::warn!(%err, turn = %started.id, "no turn grant: the system gave no randomness");
+                }
+            }
             request.mcp = Some(mcp.resolution.clone());
             mcp
         } else {
@@ -974,6 +995,9 @@ impl ChatRunner {
         drop(answer_files);
         // The agent is gone, and so are its browser server's tabs.
         drop(browser_grant);
+        // Nor can it ask for a secret any more. One it asked for while its run ended is closed when
+        // the turn settles.
+        drop(turn_grant);
 
         let cost = total_cost;
         match ended {
@@ -1773,6 +1797,11 @@ impl ChatRunner {
 
     /// Deltas go live only; each complete event is stored, then published by the store.
     async fn record(&self, turn: &ChatTurn, event: AgentEvent, seen: &mut Seen) {
+        let scrubber = self.store.chat_scrubber(turn.chat_id);
+        let event = match &scrubber {
+            Some(scrubber) => scrub_event(event, scrubber),
+            None => event,
+        };
         let stored = match event {
             AgentEvent::SubagentStarted {
                 id,
@@ -1871,7 +1900,10 @@ impl ChatRunner {
                             self.goal_waits(turn, "the agent is waiting for a permission")
                                 .await;
                         }
-                        seen.waiting.push(seen.attendance.waiting(request_id));
+                        seen.waiting.push(Waiting {
+                            input: scrubber.is_some().then_some(input),
+                            ..seen.attendance.waiting(request_id)
+                        });
                     }
                     Err(err) => {
                         tracing::warn!(%err, turn = %turn.id, request_id, "could not record a permission request");
@@ -2374,7 +2406,7 @@ impl ChatRunner {
                     Some(PermissionAnswer::Allow) => send(
                         &request_id,
                         &PermissionDecision::Allow {
-                            input: request.input,
+                            input: waiting.input.unwrap_or(request.input),
                         },
                     ),
                     Some(PermissionAnswer::Deny { message }) => {
@@ -2667,6 +2699,14 @@ impl ChatRunner {
             .await
         {
             Ok(_) => {
+                // A secret asked for as the run ended, after its requests were resolved: nothing can
+                // be recorded for a settled turn, so this is the last of them.
+                let by = if status == TurnStatus::Cancelled {
+                    PermissionResolvedBy::Cancel
+                } else {
+                    PermissionResolvedBy::Interrupted
+                };
+                self.resolve_pending(turn.id, by).await;
                 if status == TurnStatus::Completed {
                     // A chat delegated for an OT task settles it from the final reply on a clean
                     // finish: `BLOCKED:` blocks it, anything else completes it (plan 01a25266,
@@ -2855,8 +2895,8 @@ pub fn working_directories(
     thread_folder: Option<&str>,
     targets: Vec<PathBuf>,
 ) -> (Option<PathBuf>, Vec<PathBuf>) {
+    // With no target the folder is the chat's own (`Chat::own_folder`), and `all` holds.
     if let Some(folder) = thread_folder.map(PathBuf::from)
-        && !targets.is_empty()
         && targets.iter().all(|path| path.starts_with(&folder))
     {
         return (Some(folder), targets);

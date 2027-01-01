@@ -6,6 +6,7 @@ use ot_api::domain::{
 };
 use ot_api::{ChatContinuation, ChatHistory, ContinuationDirection, PackEvent, PackTurn};
 
+use crate::chat_secrets::SecretPaths;
 use crate::chats::get_chat_in;
 use crate::{Store, StoreError};
 
@@ -142,7 +143,7 @@ impl Store {
     }
 
     /// The thread's settled turns (not queued, not running, not hidden by Edit from here) and
-    /// their events, as a pack carries them.
+    /// their events, as a pack carries them: without the places of its secret files.
     pub async fn export_chat_history(&self, chat_id: ChatId) -> Result<ChatHistory, StoreError> {
         let id = chat_id.to_string();
         let turns = sqlx::query!(
@@ -166,6 +167,7 @@ impl Store {
         )
         .fetch_all(&self.pool)
         .await?;
+        let secret_paths = SecretPaths::of(&mut *self.pool.acquire().await?, &id).await?;
         let mut history = ChatHistory::default();
         for event in events {
             let Some(turn) = turns
@@ -174,14 +176,20 @@ impl Store {
             else {
                 continue;
             };
+            let mut payload = serde_json::from_str(&event.payload).map_err(StoreError::corrupt)?;
+            secret_paths.hide_in(&mut payload);
             history.events.push(PackEvent {
                 turn_seq: turn.seq,
                 kind: event.kind,
-                payload: serde_json::from_str(&event.payload).map_err(StoreError::corrupt)?,
+                payload,
                 at: event.at,
             });
         }
-        for turn in turns {
+        for mut turn in turns {
+            secret_paths.hide(&mut turn.prompt);
+            if let Some(outcome) = &mut turn.outcome {
+                secret_paths.hide(outcome);
+            }
             history.turns.push(PackTurn {
                 seq: turn.seq,
                 prompt: turn.prompt,

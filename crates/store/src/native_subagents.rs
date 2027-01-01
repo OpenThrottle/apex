@@ -27,7 +27,7 @@ impl Store {
         }
         let new = NewChat {
             id: None,
-            title: title.to_owned(),
+            title: crate::chats::without_secrets(&self.secrets, parent, title).into_owned(),
             title_set_by_user: true,
             driver: parent_chat.driver.clone(),
             model: parent_chat.model.clone(),
@@ -38,6 +38,8 @@ impl Store {
             targets: Vec::new(),
         };
         let chat = insert_chat_in(&mut tx, &new, None, Some(&parent_key), None).await?;
+        // It sees what its parent's agent does.
+        self.secrets.inherit(chat.id, parent);
         let key = chat.id.to_string();
         sqlx::query!("UPDATE chats SET native_subagent = 1 WHERE id = ?1", key)
             .execute(&mut *tx)
@@ -52,6 +54,7 @@ impl Store {
         .execute(&mut *tx)
         .await?;
         let mut turn = append_turn_in(
+            &self.secrets,
             &mut tx,
             &NewChatTurn {
                 chat_id: chat.id,

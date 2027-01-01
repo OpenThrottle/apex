@@ -63,6 +63,9 @@ pub struct ForgeRow {
     pub needs_credential: bool,
     /// A credential is saved (for the shown repository, or the host's).
     pub credential_set: bool,
+    /// The 1Password reference its token is saved as; `None` for a token itself, or none.
+    #[serde(default)]
+    pub credential_reference: Option<String>,
     /// `forge.<kind>.enabled`, resolved for the scope.
     pub enabled: Resolved<bool>,
 }

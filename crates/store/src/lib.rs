@@ -32,6 +32,7 @@ mod chat_permissions;
 mod chat_pull_requests;
 mod chat_resume;
 mod chat_rules;
+mod chat_secrets;
 mod chat_snapshots;
 mod chat_steer;
 mod chat_tasks;
@@ -57,6 +58,7 @@ mod error;
 mod events;
 mod ids;
 mod ledger;
+mod live_secrets;
 mod loop_commands;
 mod machines;
 pub use device_sources::DeviceSourceRow;
@@ -88,6 +90,7 @@ mod repositories;
 mod repository_pulls;
 mod run_target;
 mod runs;
+mod scrub;
 mod search;
 mod sessions;
 mod setting_inspection;
@@ -144,6 +147,7 @@ pub use command_runs::{CommandEnd, FiredCommand};
 pub use db::open_pool;
 pub use error::{AutomationGuard, ProjectActionRefusal, Refusal, StoreError};
 pub use events::{EVENT_RETENTION_DAYS, FeedFilter, FeedRead};
+pub use live_secrets::LiveSecrets;
 pub use loops::{INTERRUPTED_REASON, LoopChildren, NewLoop};
 pub use mcp::{
     McpEnablements, McpImportRecord, McpImportRow, McpLookup, McpMerge, McpRowPatch, NewMcpRow,
@@ -161,6 +165,7 @@ pub use projects::ProjectAvatar;
 pub use repositories::RemoteSet;
 pub use repository_pulls::RepositoryPull;
 pub use runs::{NewRun, RunSettle, StackedRunPullRequest, UnmergedRunPullRequest};
+pub use scrub::Scrubber;
 pub use search::{DirtyEntity, SearchText};
 pub use shared_actions::SharedActionState;
 pub use skill_usage::{SkillCallPageKey, SkillCallsPage, SkillEventsAdded, SkillUsageOf};
@@ -187,6 +192,10 @@ pub struct Store {
     search_wake: Arc<Notify>,
     /// Woken after every chat write; see [`Store::settle_wake`].
     settle_wake: Arc<Notify>,
+    /// Woken after a chat write while there are live secrets; see [`Store::secrets_wake`].
+    secrets_wake: Arc<Notify>,
+    /// The values kept out of everything written and published here (plan 01a2c5bb).
+    secrets: LiveSecrets,
     /// Bumped after a commit that queued a job; see [`Store::job_wake`].
     job_wake: Arc<watch::Sender<u64>>,
 }
@@ -209,6 +218,8 @@ impl Store {
             changes,
             search_wake: Arc::new(Notify::new()),
             settle_wake: Arc::new(Notify::new()),
+            secrets_wake: Arc::new(Notify::new()),
+            secrets: LiveSecrets::default(),
             job_wake: Arc::new(watch::channel(0).0),
         }
     }

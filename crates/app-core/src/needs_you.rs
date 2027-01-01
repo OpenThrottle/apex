@@ -120,6 +120,8 @@ enum Request {
         request_id: String,
         questions: Vec<Question>,
     },
+    /// A secret the agent asked for: given in the thread, never here.
+    Secret { request_id: String, name: String },
     /// Nothing of its own is unanswered: the thread waits on a delegated thread, or the request
     /// was answered a moment ago.
     Elsewhere,
@@ -544,7 +546,7 @@ impl NeedsYou {
                                 attachments: QuestionAttachments::new(),
                             })
                         }
-                        Request::Elsewhere => None,
+                        Request::Secret { .. } | Request::Elsewhere => None,
                     },
                 )
             }
@@ -758,9 +760,9 @@ fn row_line(item: &ChatListItem) -> String {
 
 fn request_id_of(request: &Request) -> Option<&str> {
     match request {
-        Request::Permission { request_id, .. } | Request::Question { request_id, .. } => {
-            Some(request_id)
-        }
+        Request::Permission { request_id, .. }
+        | Request::Question { request_id, .. }
+        | Request::Secret { request_id, .. } => Some(request_id),
         Request::Elsewhere => None,
     }
 }
@@ -904,6 +906,13 @@ fn request_view(
                 )
             }
         },
+        Request::Secret { name, .. } => (
+            NeedsYouRequestView::OpenToAnswer {
+                text: format!("Wants a secret: {name}"),
+                reason: "Give it in the thread, where it stays out of the chat.".to_owned(),
+            },
+            None,
+        ),
         Request::Elsewhere => (
             NeedsYouRequestView::OpenToAnswer {
                 text: String::new(),
@@ -943,6 +952,7 @@ fn pending_of(page: &ChatTurnsPage) -> Pending {
         .iter()
         .filter_map(|(_, event)| match event {
             ChatAgentEvent::PermissionResolved { request_id, .. }
+            | ChatAgentEvent::SecretResolved { request_id, .. }
             | ChatAgentEvent::QuestionAnswered { request_id, .. } => Some(request_id.as_str()),
             _ => None,
         })
@@ -981,6 +991,19 @@ fn pending_of(page: &ChatTurnsPage) -> Pending {
                         Request::Question {
                             request_id: request_id.clone(),
                             questions: questions.clone(),
+                        },
+                        *at,
+                        tally.line(),
+                    ));
+                    break;
+                }
+                ChatAgentEvent::SecretRequested { request_id, ask }
+                    if !resolved.contains(request_id.as_str()) =>
+                {
+                    found = Some((
+                        Request::Secret {
+                            request_id: request_id.clone(),
+                            name: ask.name.clone(),
                         },
                         *at,
                         tally.line(),

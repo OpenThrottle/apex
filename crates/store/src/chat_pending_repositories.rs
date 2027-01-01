@@ -208,7 +208,7 @@ impl Store {
             .execute(&mut *tx)
             .await?;
         }
-        let event = turn_event_in(&mut tx, KIND_TURN_UPDATED, &turn).await?;
+        let event = turn_event_in(&self.secrets, &mut tx, KIND_TURN_UPDATED, &turn).await?;
         tx.commit().await?;
         self.chat_hub.publish_event(event);
         self.publish_chat_changed(turn.chat_id).await;

@@ -915,7 +915,7 @@ impl Service {
             ));
         }
         let context = TextContext::new(chat.title.clone())
-            .with_details(details)
+            .with_details(self.without_chat_secrets(chat, details))
             .with_free_form(conventions.style == CommitStyle::FreeForm)
             .with_instructions(self.project_commit_instructions(chat).await);
         let text = textgen.generate(TextKind::CommitMessage, &context).await?;
@@ -923,6 +923,15 @@ impl Service {
             .next()
             .is_some_and(|header| !header.trim().is_empty())
             .then_some(text)
+    }
+
+    /// A thread's diff for the text model, without the thread's live secrets: its agent may have
+    /// written one to a file.
+    fn without_chat_secrets(&self, chat: &Chat, mut text: String) -> String {
+        if let Some(scrubber) = self.store.chat_scrubber(chat.id) {
+            scrubber.string(&mut text);
+        }
+        text
     }
 
     /// The commit and pull request instructions of the chat's project, if it has its own; the
@@ -958,7 +967,7 @@ impl Service {
         .await
         .ok()?;
         let context = TextContext::new(chat.title.clone())
-            .with_details(summary_of(&diff))
+            .with_details(self.without_chat_secrets(chat, summary_of(&diff)))
             .with_instructions(self.project_commit_instructions(chat).await);
         let text = textgen.generate(TextKind::PullRequest, &context).await?;
         let pr = PullRequestText::split(&text);

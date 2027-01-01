@@ -22,8 +22,7 @@ pub use intake::{
 pub use item::{ItemData, PullRequestData, render_item_prompt};
 pub use render::{
     MAX_TOTAL_CHARS, MAX_VALUE_CHARS, RenderInput, defang, event_headers, header_value,
-    nonce_from_bytes, payload_value, preamble, redact_headers, redact_tokens, render_prompt,
-    truncate,
+    nonce_from_bytes, payload_value, preamble, redact_headers, render_prompt, truncate,
 };
 pub use verify::{
     GENERIC_SIGNATURE_HEADER, GENERIC_TIMESTAMP_HEADER, GITHUB_SIGNATURE_HEADER, VerifyError,

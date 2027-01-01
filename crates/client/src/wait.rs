@@ -169,7 +169,13 @@ pub fn pending_input(turn: &ChatTurnEvents) -> Option<PendingInput> {
                 request_id: request_id.clone(),
                 event: parsed.clone(),
             }),
+            ChatAgentEvent::SecretRequested { request_id, .. } => open.push(PendingInput {
+                kind: InputKind::Secret,
+                request_id: request_id.clone(),
+                event: parsed.clone(),
+            }),
             ChatAgentEvent::PermissionResolved { request_id, .. }
+            | ChatAgentEvent::SecretResolved { request_id, .. }
             | ChatAgentEvent::QuestionAnswered { request_id, .. } => {
                 open.retain(|input| &input.request_id != request_id);
             }
@@ -250,6 +256,18 @@ mod tests {
         assert_eq!(pending.as_ref().map(|p| p.kind), Some(InputKind::Question));
         assert_eq!(pending.map(|p| p.request_id), Some("q".to_owned()));
         assert_eq!(reply_text(&waiting), "hi");
+
+        let wants = json!({
+            "kind": "secretRequested", "requestId": "s", "name": "KEY", "reason": "to test",
+            "destination": {"kind": "file"},
+        });
+        let pending = pending_input(&turn(vec![wants.clone()]));
+        assert_eq!(pending.map(|p| p.kind), Some(InputKind::Secret));
+        let given = json!({
+            "kind": "secretResolved", "requestId": "s", "outcome": {"status": "canceled"},
+            "by": "cancel",
+        });
+        assert_eq!(pending_input(&turn(vec![wants, given])), None);
     }
 
     #[test]

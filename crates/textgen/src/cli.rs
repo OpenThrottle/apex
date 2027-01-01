@@ -127,6 +127,7 @@ impl CliGenerator {
         let traits = driver.traits();
         let effort = driver.capabilities().efforts.first().cloned();
         let request = self.request(prompt, effort).adapted(&traits);
+        driver.before_run().await.map_err(GenError::Unavailable)?;
         let mut spec = driver.command(&request).map_err(GenError::Failed)?;
         if let Some(path) = self.drivers.resolve_binary(&self.driver) {
             spec.program = path.into_os_string();

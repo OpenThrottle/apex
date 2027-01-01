@@ -63,10 +63,12 @@ pub(crate) mod goal;
 mod long_prompt;
 pub(crate) mod markup;
 mod mentions;
+mod pasted_keys;
 mod prepare;
 mod prompt_link;
 mod pull_requests;
 mod recall;
+mod secret_sheet;
 mod side_chat;
 mod skill_text;
 mod stash;
@@ -78,9 +80,11 @@ pub use mentions::{LinkedThreads, MentionSection, MentionThread};
 use mentions::{Mention, MentionEntry, MentionSources};
 
 pub use markup::{MarkColorView, MarkPointer, MarkTextView, MarkTool, MarkupInput, MarkupView};
+pub use pasted_keys::{PastedKeyView, PastedKeysInput, PastedKeysView};
 use recall::Recall;
 pub(crate) use recall::without_repeats;
 pub use recall::{RecallSource, RecalledPromptView};
+pub use secret_sheet::{SecretSheetFieldsView, SecretSheetView, secret_sheet_fields};
 pub use stash::StashRowView;
 
 pub use drafts::SAVE_DEBOUNCE as DRAFT_SAVE_DEBOUNCE;
@@ -146,6 +150,15 @@ pub enum Event {
     },
     /// Undo on the last such file: its text goes in the draft instead.
     PasteUndone,
+    /// Pasted API keys (see [`PastedKeysInput`]).
+    PastedKeys(PastedKeysInput),
+    /// `chat.secrets.add` answered for the keys `locals`.
+    KeysSecured {
+        locals: Vec<u64>,
+        result: Result<Vec<ot_client::domain::ChatSecretFile>, ClientFailure>,
+    },
+    /// Whether this app's own daemon can take secrets.
+    TakesSecrets(bool),
     /// A key the open `/` or `@` menu takes (see [`ComposerView::slash_commands`] and
     /// [`ComposerView::file_mentions`]). Accept on a session command of the `/` menu is the app's
     /// to run ([`ComposerScreen::slash_session_command`]); here it does nothing.
@@ -750,6 +763,8 @@ pub struct ComposerView {
     pub target_summary: String,
     pub max_targets: u32,
     pub target_required: bool,
+    /// The thread works in a folder of its own, so the targets cannot be changed.
+    pub target_fixed: bool,
     pub remember_access: bool,
     /// The "remember" box matters: the chosen access is elevated and no default overrides it.
     pub can_remember_access: bool,
@@ -866,6 +881,12 @@ pub struct ComposerView {
     /// The file the last long paste became, while Undo can still put its text in the draft
     /// (`Intent::UndoPastedText`).
     pub pasted_file: Option<String>,
+    /// The API keys pasted here, which are not in the draft (`Intent::ComposerKeys`).
+    pub pasted_keys: PastedKeysView,
+    /// The sheet that adds a secret, while it is open.
+    pub secret_sheet: Option<SecretSheetView>,
+    /// A pasted key becomes a chip: `composer_editor::PasteAllows::secure_keys`.
+    pub can_secure_keys: bool,
     /// The driver can take images: draw the attach button and accept pasted or dropped images.
     /// Hide them when false.
     pub attach_visible: bool,
@@ -1322,6 +1343,8 @@ pub struct ComposerScreen {
     stashes: Stashes,
     recall: Recall,
     pasted: Option<long_prompt::PastedText>,
+    /// The API keys pasted into every draft.
+    keys: pasted_keys::PastedKeys,
     /// The quote chip whose comment field has yet to take the keyboard.
     quote_focus: Option<u64>,
 }
@@ -1530,6 +1553,7 @@ impl ComposerScreen {
             stashes: Stashes::default(),
             recall: Recall::default(),
             pasted: None,
+            keys: pasted_keys::PastedKeys::default(),
             quote_focus: None,
             draft_sync: DraftSync::default(),
             preparing: prepare::Preparing::default(),
@@ -1837,7 +1861,7 @@ impl ComposerScreen {
     }
 
     /// The driver a new chat starts on: the one picked last, else Claude.
-    fn default_driver(&self) -> String {
+    pub(crate) fn default_driver(&self) -> String {
         self.prefs
             .new_thread_default
             .as_ref()
@@ -2400,6 +2424,15 @@ impl ComposerScreen {
         effects
     }
 
+    /// The thread works in a folder of its own, a triage's, so it takes no targets.
+    fn own_folder(&self) -> bool {
+        self.chat_id.is_some()
+            && self
+                .origin
+                .as_ref()
+                .is_some_and(|chat| chat.own_folder().is_some())
+    }
+
     /// The targets a send uses.
     fn send_targets(&self) -> Vec<CheckoutId> {
         self.targets.clone()
@@ -2465,6 +2498,7 @@ impl ComposerScreen {
         if slash_commands::whole_draft_word(&self.draft).is_some() {
             candidates.push(SlashEntry::goal());
         }
+        candidates.push(SlashEntry::secret());
         if let Some(SkillsState::Loaded(skills)) = self.skills.get(&self.skills_key()) {
             candidates.extend(skills.iter().map(SlashEntry::skill));
         }
@@ -2487,9 +2521,9 @@ impl ComposerScreen {
         let mut taken: HashSet<String> = SessionCommand::ALL
             .iter()
             .map(|command| command.slash_name().to_owned())
-            // The app's `/goal`, `/side` and `/btw` work on every agent, so they take the name
-            // over.
-            .chain(["goal".to_owned()])
+            // The app's `/goal`, `/side`, `/btw` and `/secret` work on every agent, so they take the
+            // name over.
+            .chain(["goal".to_owned(), secret_sheet::NAME.to_owned()])
             .chain(crate::side_chat::NAMES.map(str::to_owned))
             .collect();
         if let Some(SkillsState::Loaded(skills)) = self.skills.get(&key) {
@@ -2635,6 +2669,14 @@ impl ComposerScreen {
         if entry.command.is_some() || entry.action.is_some() {
             return;
         }
+        if entry.section == SlashSection::Commands && entry.slug == secret_sheet::NAME {
+            let (draft, caret) = slash_commands::remove(&self.draft, &token);
+            self.slash.take();
+            self.error = None;
+            self.set_draft_from_app(draft, caret);
+            self.open_secret_sheet(String::new(), false);
+            return;
+        }
         let (draft, caret) = slash_commands::insert(&self.draft, &token, &entry.slug);
         self.draft = draft;
         self.caret = Some(caret);
@@ -2654,6 +2696,15 @@ impl ComposerScreen {
                 selection_end,
             } => self.attach_pasted_text(text, (selection_start, selection_end)),
             Event::PasteUndone => self.undo_pasted_text(),
+            Event::PastedKeys(input) => self.keys_input(input),
+            Event::KeysSecured { locals, result } => {
+                self.keys_secured(&locals, result);
+                Vec::new()
+            }
+            Event::TakesSecrets(takes) => {
+                self.keys.set_daemon(takes);
+                Vec::new()
+            }
             Event::NewWorktreeChanged(repository) => {
                 if self.chat_id.is_none() && self.online {
                     self.set_worktree_pick(Some(repository.into_iter().collect()));
@@ -2892,11 +2943,13 @@ impl ComposerScreen {
                 if self.chat_id != chat_id {
                     self.worktree_repositories.clear();
                 }
+                self.keys.left();
                 self.chat_id = chat_id;
                 self.plan_id = plan_id;
                 // A link draft is a new thread of the Chats tab's; anything else drops the slot.
                 let next_link = self.next_link.take();
                 self.link = next_link.filter(|_| chat_id.is_none() && plan_id.is_none());
+                self.keep_secret_sheet();
                 let slot = self.new_slot();
                 self.model_picker = ModelPickerState::default();
                 self.stashes.close();
@@ -2963,6 +3016,10 @@ impl ComposerScreen {
                 self.attach_pending_drop()
             }
             Event::DraftChanged(text) => {
+                if let Some(taken) = secret_sheet::take_typed(&text, &self.draft) {
+                    self.secret_taken(taken);
+                    return Vec::new();
+                }
                 // The caret stays where the edit left it until `CaretMoved` says: a reset to the
                 // end would make the `@` word under it look gone for a moment (Esc would forget).
                 self.caret = self.caret.map(|c| edited_caret(&self.draft, &text, c));
@@ -3182,7 +3239,7 @@ impl ComposerScreen {
                 Vec::new()
             }
             Event::TargetToggled(id) => {
-                if !self.online || !self.checkouts.iter().any(|c| c.id == id) {
+                if !self.online || self.own_folder() || !self.checkouts.iter().any(|c| c.id == id) {
                     return Vec::new();
                 }
                 let max = self.max_targets();
@@ -3257,7 +3314,7 @@ impl ComposerScreen {
                 Vec::new()
             }
             Event::SendTapped => {
-                if self.blocker().is_some() {
+                if self.blocker().is_some() || self.run_secret_command() {
                     return Vec::new();
                 }
                 self.token += 1;
@@ -3313,6 +3370,7 @@ impl ComposerScreen {
                         goal,
                     },
                     attachments: self.send_attachments(),
+                    secrets: self.keys_to_send(),
                     environment: None,
                 });
                 self.attachment_error = None;
@@ -3328,6 +3386,7 @@ impl ComposerScreen {
                     self.edited = None;
                     self.sending = None;
                     self.draft_sync.sent(self.draft_target());
+                    drop(self.keys.take(self.draft_target()));
                     self.draft.clear();
                     self.caret = None;
                     let slot = self.new_slot();
@@ -3362,7 +3421,7 @@ impl ComposerScreen {
                         failure.conflict.as_deref(),
                         Some(ot_client::Conflict::ChatArchived { .. })
                     );
-                    self.error = (!archived).then_some(failure.message);
+                    self.error = (!archived).then(|| self.send_failure(&failure));
                 }
                 Vec::new()
             }
@@ -3754,6 +3813,9 @@ impl ComposerScreen {
 
     /// "apex · main" for one target, "apex" when it has no branch, plus " +N" for the others.
     fn target_summary(&self) -> String {
+        if self.own_folder() {
+            return "Triage folder".to_owned();
+        }
         let mut selected = self
             .targets
             .iter()
@@ -3788,6 +3850,10 @@ impl ComposerScreen {
         if self.read_only() {
             return Some(Blocker::Reason(self.read_only_reason()));
         }
+        // It runs in the app, whatever else the message waits for.
+        if self.has_secret_command() {
+            return None;
+        }
         if !self.setup_loaded {
             return Some(match &self.setup_error {
                 Some(error) => Blocker::Reason(error.clone()),
@@ -3803,7 +3869,15 @@ impl ComposerScreen {
         if let Some(reason) = &self.access_pick {
             return Some(Blocker::Reason(reason.clone()));
         }
+        if let Some(reason) = self.keys_block() {
+            return Some(Blocker::Reason(reason));
+        }
         if self.draft.trim().is_empty() && !self.attachments.iter().any(|a| a.context.is_some()) {
+            if self.has_keys() {
+                return Some(Blocker::Reason(
+                    "Add a message to send the key with".to_owned(),
+                ));
+            }
             return Some(Blocker::Empty);
         }
         if let Some(reason) = self.length_refusal() {
@@ -3828,7 +3902,11 @@ impl ComposerScreen {
                 "Waiting for the attachments to upload…".to_owned(),
             ));
         }
-        if caps.target_required && self.send_targets().is_empty() && self.new_worktree().is_none() {
+        if caps.target_required
+            && self.send_targets().is_empty()
+            && self.new_worktree().is_none()
+            && !self.own_folder()
+        {
             return Some(Blocker::Reason(
                 "Choose a folder for the agent to work in".to_owned(),
             ));
@@ -4265,6 +4343,7 @@ impl ComposerScreen {
             target_summary: self.target_summary(),
             max_targets: u32::try_from(max).unwrap_or(u32::MAX),
             target_required: caps.is_some_and(|c| c.target_required),
+            target_fixed: self.own_folder(),
             remember_access: self.remember,
             can_remember_access: is_elevated(self.access)
                 && self.access_from.is_none()
@@ -4283,7 +4362,7 @@ impl ComposerScreen {
             can_send: blocker.is_none(),
             can_discard_draft: self.online
                 && self.sending.is_none()
-                && (!self.draft.is_empty() || !self.attachments.is_empty()),
+                && (!self.draft.is_empty() || !self.attachments.is_empty() || self.has_keys()),
             send_disabled_reason: match blocker {
                 Some(Blocker::Reason(reason)) => Some(reason),
                 _ => None,
@@ -4417,6 +4496,9 @@ impl ComposerScreen {
             suggestion: self.suggestion_view(busy),
             prompt_length: self.length_view(),
             pasted_file: self.pasted_file(),
+            pasted_keys: self.pasted_keys_view(),
+            secret_sheet: self.secret_sheet_view(),
+            can_secure_keys: self.can_secure_keys(),
         }
     }
 
@@ -4717,7 +4799,9 @@ impl ComposerScreen {
     /// can put it back. `None` when there was nothing to discard (or a send is under way).
     /// Attachments still uploading are dropped without a trace: their chip could never finish.
     pub(crate) fn discard_draft(&mut self) -> Option<DiscardedDraft> {
-        if self.sending.is_some() || (self.draft.is_empty() && self.attachments.is_empty()) {
+        if self.sending.is_some()
+            || (self.draft.is_empty() && self.attachments.is_empty() && !self.has_keys())
+        {
             return None;
         }
         let attachments: Vec<DraftAttachment> = std::mem::take(&mut self.attachments)
@@ -4733,6 +4817,7 @@ impl ComposerScreen {
             slot: self.new_slot(),
             text: std::mem::take(&mut self.draft),
             attachments,
+            keys: self.keys.take(self.draft_target()),
             worktree: self.worktree_pick().cloned(),
         };
         self.set_worktree_pick(None);
@@ -4754,10 +4839,11 @@ impl ComposerScreen {
             slot,
             text,
             attachments,
+            keys,
             worktree,
         } = discarded;
         let open = self.chat_id == chat_id && (chat_id.is_some() || self.new_slot() == slot);
-        let mut restored = false;
+        let mut restored = self.keys.restore(keys);
         if chat_id.is_none()
             && let Some(pick) = worktree
         {
@@ -4821,6 +4907,7 @@ pub(crate) struct DiscardedDraft {
     slot: NewSlot,
     text: String,
     attachments: Vec<DraftAttachment>,
+    keys: Vec<pasted_keys::KeyChip>,
     /// The new thread's worktree choice.
     worktree: Option<Vec<RepositoryId>>,
 }
@@ -5523,6 +5610,7 @@ pub(crate) mod tests {
                 },
                 attachments: Vec::new(),
                 environment: None,
+                secrets: Vec::new(),
             }]
         );
         assert!(screen.view(false).sending && !screen.view(false).can_send);
@@ -7309,19 +7397,19 @@ pub(crate) mod tests {
         assert_eq!(
             slash_names(&screen),
             [
-                "/clear", "/compact", "/restart", "/fork", "/side", "/btw", "/goal", "/review",
-                "/probe"
+                "/clear", "/compact", "/restart", "/fork", "/side", "/btw", "/goal", "/secret",
+                "/review", "/probe"
             ]
         );
         let view = screen.view(false);
         assert_eq!(
-            view.slash_commands[8].heading.as_deref(),
+            view.slash_commands[9].heading.as_deref(),
             Some("Claude Code")
         );
-        assert_eq!(view.slash_commands[8].description, "The probe command");
+        assert_eq!(view.slash_commands[9].description, "The probe command");
 
         // Picked, it is written to be sent.
-        screen.update(Event::SlashPicked(8));
+        screen.update(Event::SlashPicked(9));
         assert_eq!(screen.view(false).draft, "/probe ");
 
         // Mid-message a CLI would not run it, so it is not offered; a new opening reads again.
@@ -7359,7 +7447,7 @@ pub(crate) mod tests {
         assert_eq!(
             slash_names(&screen),
             [
-                "/clear", "/compact", "/restart", "/fork", "/side", "/btw", "/goal"
+                "/clear", "/compact", "/restart", "/fork", "/side", "/btw", "/goal", "/secret"
             ]
         );
         assert!(screen.view(false).slash_commands[0].selected);
@@ -7375,14 +7463,14 @@ pub(crate) mod tests {
         assert_eq!(
             slash_names(&screen),
             [
-                "/clear", "/compact", "/restart", "/fork", "/side", "/btw", "/goal", "/review",
-                "/ship"
+                "/clear", "/compact", "/restart", "/fork", "/side", "/btw", "/goal", "/secret",
+                "/review", "/ship"
             ]
         );
         let view = screen.view(false);
-        assert_eq!(view.slash_commands[7].description, "Review the diff");
+        assert_eq!(view.slash_commands[8].description, "Review the diff");
         assert_eq!(view.slash_commands[0].command, Some(SessionCommand::Clear));
-        assert_eq!(view.slash_commands[7].command, None);
+        assert_eq!(view.slash_commands[8].command, None);
 
         // Typing on ranks again; the skills are not asked for again.
         assert_eq!(screen.update(Event::DraftChanged("/rev".to_owned())), []);
@@ -7439,18 +7527,19 @@ pub(crate) mod tests {
                 }
             ]
         );
-        assert!(
-            slash_names(&screen).is_empty(),
+        assert_eq!(
+            slash_names(&screen),
+            ["/secret"],
             "no session commands before a chat starts"
         );
         screen.update(loaded(Ok(vec![
             skill_entry("recap", "Summarise the thread"),
             skill_entry("review", "Review the diff"),
         ])));
-        assert_eq!(slash_names(&screen), ["/recap", "/review"]);
+        assert_eq!(slash_names(&screen), ["/recap", "/review", "/secret"]);
         assert_eq!(screen.view(false).popover_anchor, Some(3));
         screen.update(Event::MentionKey(MentionKey::Up));
-        assert!(screen.view(false).slash_commands[1].selected, "Up wraps");
+        assert!(screen.view(false).slash_commands[2].selected, "Up wraps");
         screen.update(Event::SlashPicked(0));
         assert_eq!(screen.draft(), "hi\n/recap ");
 
@@ -7463,7 +7552,10 @@ pub(crate) mod tests {
         screen.update(Event::DraftChanged(String::new()));
         screen.update(Event::DraftChanged("/re".to_owned()));
         // `/goal` matches by its description, as a new thread can start with one.
-        assert_eq!(slash_names(&screen), ["/recap", "/review", "/goal"]);
+        assert_eq!(
+            slash_names(&screen),
+            ["/recap", "/review", "/secret", "/goal"]
+        );
 
         // Mid-sentence, a skill goes in at the caret and the text around it stays.
         screen.update(Event::DraftChanged("Now /rec and then push".to_owned()));
@@ -7545,8 +7637,8 @@ pub(crate) mod tests {
             driver: "claude".to_owned(),
             result: Err(ClientFailure::unreachable("gone")),
         });
-        // `/goal` is the app's own, so it is there without the skills.
-        assert_eq!(slash_names(&screen), ["/goal"]);
+        // The app's own are there without the skills.
+        assert_eq!(slash_names(&screen), ["/goal", "/secret"]);
         assert_eq!(screen.update(Event::DraftChanged("/x".to_owned())), []);
         screen.update(Event::DraftChanged(String::new()));
         assert_eq!(

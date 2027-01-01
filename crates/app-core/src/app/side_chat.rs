@@ -54,6 +54,7 @@ impl App {
                 driver: None,
                 settings: message.settings,
                 attachments: message.attachments,
+                secrets: Vec::new(),
                 environment: None,
             });
         }

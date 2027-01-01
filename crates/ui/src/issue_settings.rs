@@ -10,7 +10,10 @@ use ot_app_core::{
     IssueSettingsView, IssueTrackerPickerView, JiraSettingsView, LinearSettingsView, Tone,
 };
 
+use ot_app_core::secrets_settings::{is_reference, save_label};
+
 use crate::common::{Banner, send, tone};
+use crate::credential::{CredentialField, field_state, use_cleared_when_saved};
 use crate::scope_bar::{ScopeBar, mixed};
 use crate::settings_rows::{Chevron, MIXED_OPTION, RowButton, SettingsSection, hold_mixed};
 use crate::source_control::{Row, TextRow};
@@ -149,8 +152,12 @@ fn CredentialCard(view: IssueCredentialView, locked: bool) -> Element {
     let mut secret = use_signal(String::new);
     let off = locked || !view.can_edit;
     let has_username_field = view.username_label.is_some();
-    let can_save =
-        !off && !secret().is_empty() && (!has_username_field || !username().trim().is_empty());
+    let field = field_state(&secret());
+    let can_save = !off
+        && !secret().is_empty()
+        && !field.blocks_save
+        && (!has_username_field || !username().trim().is_empty());
+    use_cleared_when_saved(secret, view.hint.clone());
     let save_tracker = view.tracker.clone();
     let clear_tracker = view.tracker.clone();
     rsx! {
@@ -192,21 +199,20 @@ fn CredentialCard(view: IssueCredentialView, locked: bool) -> Element {
                         oninput: move |event| username.set(event.value()),
                     }
                 }
-                input {
-                    r#type: "password",
-                    class: "field ws-input",
-                    value: "{secret}",
-                    placeholder: "{view.secret_placeholder}",
-                    aria_label: "{view.secret_label}",
-                    autocomplete: "off",
+                CredentialField {
+                    id: "{view.tracker}-secret",
+                    value: secret(),
+                    placeholder: view.secret_placeholder.clone(),
+                    label: view.secret_label.clone(),
                     disabled: off,
-                    oninput: move |event| secret.set(event.value()),
+                    oninput: move |text| secret.set(text),
                 }
                 div { class: "ws-inline",
                     button {
                         r#type: "button",
                         class: "btn",
                         "data-slot": "button",
+                        "data-saves": "{view.tracker}-secret",
                         disabled: !can_save,
                         onclick: move |_| {
                             input(IssueSettingsInput::CredentialSubmitted {
@@ -216,9 +222,11 @@ fn CredentialCard(view: IssueCredentialView, locked: bool) -> Element {
                                     secret: secret.peek().clone(),
                                 },
                             });
-                            secret.set(String::new());
+                            if !is_reference(&secret.peek()) {
+                                secret.set(String::new());
+                            }
                         },
-                        "{view.save_label}"
+                        {save_label(&view.save_label, std::slice::from_ref(&field))}
                     }
                     if view.busy {
                         span { class: "subtitle", "…" }

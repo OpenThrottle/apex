@@ -14,14 +14,16 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use ot_api::domain::{
-    McpField, McpInstance, McpOAuthSecret, McpResolution, McpRuntime, McpSkipReason, McpSkipped,
-    McpToolsets, McpTransport, McpValue, TransportText, map_transport_texts, mcp_preset,
-    oauth_secret_ref, resolve_instance, rewrite_env_refs, secret_var,
+    BUILTIN_MCP_NAME, McpField, McpInstance, McpOAuthSecret, McpResolution, McpResolvedTransport,
+    McpResolvedValue, McpRuntime, McpSkipReason, McpSkipped, McpToolsets, McpTransport, McpValue,
+    TransportText, map_transport_texts, mcp_preset, oauth_secret_ref, resolve_instance,
+    rewrite_env_refs, secret_var,
 };
 
 use crate::browser_grant::{BrowserGrant, BrowserGrants, GrantSecrets};
 use crate::device_grant::{DeviceGrant, DeviceGrants};
-use crate::secrets::{SecretStore, SecretValue};
+use crate::secrets::{SecretError, SecretStatus, SecretStore, SecretValue};
+use crate::turn_grant::{TurnGrant, TurnGrants};
 
 /// What a run passes its agent: the servers, and the env vars their secrets travel in.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -32,6 +34,29 @@ pub struct PreparedMcp {
 }
 
 impl PreparedMcp {
+    /// Give the built-in server `grant`, which names the turn its agent runs in. Nothing when the
+    /// built-in is not among the servers.
+    pub fn with_turn_grant(&mut self, grant: &TurnGrant) {
+        for server in &mut self.resolution.included {
+            if server.name.as_str() != BUILTIN_MCP_NAME {
+                continue;
+            }
+            if let McpResolvedTransport::Stdio { env, .. } = &mut server.transport {
+                let var = ot_api::TURN_GRANT_ENV.to_owned();
+                env.insert(
+                    var.clone(),
+                    McpResolvedValue::Secret {
+                        // The same name on both sides, which Codex needs to forward it.
+                        var: var.clone(),
+                        prefix: None,
+                        secret_ref: "turn-grant".to_owned(),
+                    },
+                );
+                self.env.push((var, grant.token().clone()));
+            }
+        }
+    }
+
     /// [`Self::env`] as the extras a [`crate::CommandSpec`] takes.
     #[must_use]
     pub fn env_extras(&self) -> Vec<(OsString, OsString)> {
@@ -86,7 +111,7 @@ pub fn has_program(program: &str) -> bool {
     })
 }
 
-fn is_executable(path: &Path) -> bool {
+pub(crate) fn is_executable(path: &Path) -> bool {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;
@@ -193,14 +218,16 @@ pub fn prepare_with_env(
         for (var, secret_ref) in spec.secrets() {
             match secrets.get(secret_ref) {
                 Ok(Some(value)) => env.push((var.to_owned(), value)),
-                Ok(None) | Err(_) => {
-                    // An OAuth token that is gone means signing in again, not saving a value.
-                    missing = Some(if secret_ref == access_token {
-                        McpSkipReason::NeedsSignIn
-                    } else {
-                        McpSkipReason::MissingSecret {
-                            field: field_of(&instance, var),
-                        }
+                found => {
+                    let field = || field_of(&instance, var);
+                    missing = Some(match found {
+                        // An OAuth token that is gone means signing in again, not saving a value.
+                        _ if secret_ref == access_token => McpSkipReason::NeedsSignIn,
+                        Err(err) => McpSkipReason::SecretUnavailable {
+                            field: field(),
+                            why: err.to_string(),
+                        },
+                        Ok(_) => McpSkipReason::MissingSecret { field: field() },
                     });
                     break;
                 }
@@ -595,6 +622,29 @@ pub trait McpAuthRefresher: Send + Sync + fmt::Debug {
     fn refresh(&self, instances: Vec<McpInstance>) -> BoxFuture<'_, Vec<McpInstance>>;
 }
 
+/// A store that answers whether a secret is saved, with an empty value, and reads none.
+#[derive(Debug)]
+struct SavedOnly<'a>(&'a dyn SecretStore);
+
+impl SecretStore for SavedOnly<'_> {
+    fn put(&self, _secret_ref: &str, _value: &SecretValue) -> Result<(), SecretError> {
+        Err(SecretError::Unsupported)
+    }
+
+    fn get(&self, secret_ref: &str) -> Result<Option<SecretValue>, SecretError> {
+        let saved = self.status(secret_ref)?.is_saved();
+        Ok(saved.then(|| SecretValue::new("")))
+    }
+
+    fn status(&self, secret_ref: &str) -> Result<SecretStatus, SecretError> {
+        self.0.status(secret_ref)
+    }
+
+    fn delete(&self, _secret_ref: &str) -> Result<(), SecretError> {
+        Err(SecretError::Unsupported)
+    }
+}
+
 /// What a runner needs to give its agents their MCP servers: where secrets are read from, how
 /// the built-in instance runs and who refreshes OAuth tokens. The default finds no secret, has
 /// no built-in and refreshes nothing, so a server that needs a secret or a sign-in is skipped.
@@ -617,6 +667,9 @@ pub struct McpContext {
     /// The turns whose agent may use devices. The daemon answers `devices.agent.*` from this table,
     /// so its clones must be the ones runners use.
     pub device_grants: DeviceGrants,
+    /// The turns whose agent may ask its user for a secret (`request_secret`). The daemon answers
+    /// `chat.secrets.request` from this table, so its clones must be the ones runners use.
+    pub turn_grants: TurnGrants,
 }
 
 impl Default for McpContext {
@@ -629,6 +682,7 @@ impl Default for McpContext {
             browser_grants: BrowserGrants::default(),
             devices: None,
             device_grants: DeviceGrants::default(),
+            turn_grants: TurnGrants::default(),
         }
     }
 }
@@ -652,12 +706,43 @@ impl McpContext {
             None => instances.to_vec(),
         };
         let instances = self.with_builtin_toolsets(&instances, toolsets);
-        let secrets = GrantSecrets {
-            grants: &self.browser_grants,
-            devices: &self.device_grants,
-            inner: self.secrets.as_ref(),
-        };
-        prepare(&instances, &secrets, &has_program)
+        let (grants, devices) = (self.browser_grants.clone(), self.device_grants.clone());
+        // Reading a 1Password reference can take seconds.
+        let prepared = crate::secrets::blocking(&self.secrets, move |inner| {
+            let secrets = GrantSecrets {
+                grants: &grants,
+                devices: &devices,
+                inner,
+            };
+            Ok(prepare(&instances, &secrets, &has_program))
+        });
+        prepared.await.unwrap_or_else(|err| {
+            tracing::error!(%err, "the MCP servers of a run could not be prepared");
+            PreparedMcp::default()
+        })
+    }
+
+    /// What [`Self::prepare`] would give a run, for showing it: a saved secret counts as readable,
+    /// so 1Password is never asked.
+    pub async fn resolve(&self, instances: &[McpInstance]) -> McpResolution {
+        let mut shown = Vec::with_capacity(instances.len());
+        for instance in instances {
+            // Refreshing a token sends the client's secret, so one in 1Password waits for a run.
+            let client_secret = oauth_secret_ref(instance.id, McpOAuthSecret::ClientSecret);
+            let asks = matches!(
+                self.secrets.status(&client_secret),
+                Ok(SecretStatus::Reference(_))
+            );
+            match &self.oauth {
+                Some(refresher) if !asks => {
+                    shown.extend(refresher.refresh(vec![instance.clone()]).await);
+                }
+                _ => shown.push(instance.clone()),
+            }
+        }
+        let shown = self.with_builtin_toolsets(&shown, McpToolsets::all());
+        let secrets = SavedOnly(self.secrets.as_ref());
+        prepare(&shown, &secrets, &has_program).resolution
     }
 
     /// The browser server's instance (`ot-mcp --browser`), or `None` when this context has no
@@ -779,7 +864,7 @@ mod tests {
 
     fn save(
         instance: &mut McpInstance,
-        store: &MemorySecretStore,
+        store: &dyn SecretStore,
         field: &McpField,
         value: &str,
     ) -> anyhow::Result<()> {
@@ -787,6 +872,83 @@ mod tests {
             *hint = Some(mask_secret(value));
         }
         store.put(&secret_ref(instance.id, field), &SecretValue::new(value))?;
+        Ok(())
+    }
+
+    /// Notes the servers it was asked to refresh.
+    #[derive(Debug, Default)]
+    struct Refreshed(std::sync::Mutex<Vec<McpInstanceId>>);
+
+    impl McpAuthRefresher for Refreshed {
+        fn refresh(&self, instances: Vec<McpInstance>) -> BoxFuture<'_, Vec<McpInstance>> {
+            if let Ok(mut seen) = self.0.lock() {
+                seen.extend(instances.iter().map(|instance| instance.id));
+            }
+            Box::pin(async move { instances })
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn showing_the_set_refreshes_no_client_whose_secret_is_a_reference() -> anyhow::Result<()>
+    {
+        let op = crate::testing::FakeOp::printing("client-secret")?;
+        let store = op.store();
+        let (plain, referenced) = (instance("linear", "linear")?, instance("sentry", "sentry")?);
+        store.put(
+            &oauth_secret_ref(referenced.id, McpOAuthSecret::ClientSecret),
+            &SecretValue::new("op://Work/Sentry/client secret"),
+        )?;
+        let refreshed = Arc::new(Refreshed::default());
+        let context = McpContext {
+            secrets: store,
+            oauth: Some(Arc::clone(&refreshed) as Arc<dyn McpAuthRefresher>),
+            ..McpContext::default()
+        };
+        context.resolve(&[plain.clone(), referenced]).await;
+        assert_eq!(
+            refreshed.0.lock().map(|seen| seen.clone()).ok(),
+            Some(vec![plain.id])
+        );
+        assert!(op.calls().is_empty());
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_reference_reaches_the_run_resolved_and_a_listing_never_asks() -> anyhow::Result<()> {
+        const VALUE: &str = "ghp_from_1password";
+        let auth = McpField::Header("Authorization".to_owned());
+        let mut github = instance("github", "github")?;
+        for (body, works) in [
+            (format!("printf %s {VALUE}"), true),
+            (
+                format!("printf %s {VALUE}; echo 'not signed in' >&2; exit 1"),
+                false,
+            ),
+        ] {
+            let op = crate::testing::FakeOp::new(&body)?;
+            let store = op.store();
+            save(&mut github, store.as_ref(), &auth, "op://Work/GitHub/token")?;
+            let context = McpContext {
+                secrets: store,
+                ..McpContext::default()
+            };
+            let shown = context.resolve(std::slice::from_ref(&github)).await;
+            assert_eq!(shown.included.len(), 1);
+            assert!(op.calls().is_empty(), "showing the set asks nothing");
+
+            let prepared = context.prepare(std::slice::from_ref(&github)).await;
+            assert_eq!(op.calls().len(), 1);
+            if works {
+                assert_eq!(prepared.resolution, shown);
+                assert_eq!(prepared.env[0].1.expose(), VALUE);
+            } else {
+                let warning = prepared.warnings().join("\n");
+                assert!(warning.contains("1Password is locked"), "{warning}");
+                assert!(!warning.contains(VALUE));
+            }
+        }
         Ok(())
     }
 
