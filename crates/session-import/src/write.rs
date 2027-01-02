@@ -4,7 +4,7 @@
 use anyhow::Context;
 use ot_store::Store;
 use ot_store::domain::{
-    ChatAccess, ChatId, ChatTurn, ChatTurnId, TurnStatus, UnixMillis, derive_title,
+    ChatAccess, ChatId, ChatTurn, ChatTurnId, RepositoryId, TurnStatus, UnixMillis, derive_title,
 };
 use serde_json::Value;
 use sqlx::SqliteConnection;
@@ -12,7 +12,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::Report;
 use crate::place::{Placement, Placer};
-use crate::source::{Session, SessionMeta, SessionSource};
+use crate::source::{Session, SessionMeta, SessionSource, is_plan_run};
 
 /// Import every session `source` finds into `store`, one transaction each. `placer` decides where
 /// each chat runs (see [`Placement`]).
@@ -30,6 +30,10 @@ pub async fn import_source(
 /// A recorded model id to the one its driver lists; see [`Control::listed_model`].
 pub type ListedModel<'a> = dyn Fn(&str) -> Option<String> + Send + Sync + 'a;
 
+/// The permission mode the source's driver runs a thread of a repository in; see
+/// [`Control::default_access`].
+pub type DefaultAccess<'a> = dyn Fn(RepositoryId) -> Option<ChatAccess> + Send + Sync + 'a;
+
 /// How a running import is watched and stopped, and what the caller knows that the writer does not.
 #[derive(Default)]
 pub struct Control<'a> {
@@ -44,6 +48,10 @@ pub struct Control<'a> {
     /// The id the source's driver lists for a model id its sessions record. `None` (also from the
     /// function) keeps the recorded id. Given by the caller: this crate knows no driver.
     pub listed_model: Option<&'a ListedModel<'a>>,
+    /// The default permission mode for a new chat in a repository, lowered to what the source's
+    /// driver offers. `None` (also from the function) is Supervised, as is every history-only
+    /// chat. Given by the caller: this crate knows no driver.
+    pub default_access: Option<&'a DefaultAccess<'a>>,
 }
 
 impl std::fmt::Debug for Control<'_> {
@@ -53,6 +61,7 @@ impl std::fmt::Debug for Control<'_> {
             .field("on_session", &self.on_session.is_some())
             .field("pause", &self.pause)
             .field("listed_model", &self.listed_model.is_some())
+            .field("default_access", &self.default_access.is_some())
             .finish()
     }
 }
@@ -132,6 +141,11 @@ async fn import_one(
             report.skip("no prompt in it");
             return Ok(());
         }
+        // Before the chat is looked up: one imported earlier is left as it is.
+        if is_plan_run(&session.turns[0].prompt) {
+            report.skip("a plan run's own session");
+            return Ok(());
+        }
         if let (Some(listed_model), Some(recorded)) = (control.listed_model, &session.model)
             && let Some(listed) = listed_model(recorded)
         {
@@ -154,6 +168,15 @@ async fn import_one(
             .place(store, meta.folder.as_deref())
             .await
             .with_context(|| format!("{}", meta.path.display()))?;
+        // Read before the transaction, which holds the write lock.
+        let access = match (placement, control.default_access) {
+            (Placement::Checkout(id), Some(default_access)) => store
+                .get_checkout(id)
+                .await?
+                .and_then(|checkout| default_access(checkout.repository_id)),
+            _ => None,
+        }
+        .unwrap_or(ChatAccess::Supervised);
         let mut tx = store.pool().begin_with("BEGIN IMMEDIATE").await?;
         // Looked up again under the write lock.
         let known = match known {
@@ -186,7 +209,7 @@ async fn import_one(
             None => {
                 report.imported += 1;
                 report.history_only += usize::from(matches!(placement, Placement::HistoryOnly(_)));
-                insert_new(&mut tx, driver, &native, placement, &session)
+                insert_new(&mut tx, driver, &native, placement, access, &session)
                     .await
                     .with_context(|| format!("{}", meta.path.display()))?
             }
@@ -309,12 +332,14 @@ async fn insert_resume(
     Ok(())
 }
 
-/// A new chat: Settled, Supervised, with the session's own times.
+/// A new chat: Settled, in `access`, with the session's own times. Its turns are a record and are
+/// written as Supervised whatever `access` is.
 async fn insert_new(
     conn: &mut SqliteConnection,
     driver: &str,
     native: &str,
     placement: Placement,
+    access: ChatAccess,
     session: &Session,
 ) -> anyhow::Result<(usize, usize)> {
     let chat_id = ChatId::new_v7();
@@ -339,7 +364,7 @@ async fn insert_new(
         "INSERT INTO chats (id, title, title_set_by_user, pinned, driver, model, effort,
              access, targets, created_at, updated_at, settled_at, settled_by,
              imported_driver, imported_session_id, import_turn_count, import_history_reason)
-         VALUES (?1, ?2, 1, 0, ?6, ?3, NULL, 'supervised', ?7, ?4, ?5, ?5, 'idle',
+         VALUES (?1, ?2, 1, 0, ?6, ?3, NULL, ?11, ?7, ?4, ?5, ?5, 'idle',
              ?6, ?8, ?9, ?10)",
     )
     .bind(&id)
@@ -352,6 +377,7 @@ async fn insert_new(
     .bind(native)
     .bind(i64::try_from(session.turns.len())?)
     .bind(reason)
+    .bind(access.as_str())
     .execute(&mut *conn)
     .await
     .context("chat")?;
@@ -609,6 +635,7 @@ mod tests {
                 folder: self.folder.clone(),
                 last_active: None,
                 title: None,
+                plan_run: false,
                 path: PathBuf::from("/nowhere/session.jsonl"),
             }])
         }

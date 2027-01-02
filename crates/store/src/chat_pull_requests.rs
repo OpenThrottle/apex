@@ -389,9 +389,9 @@ impl Store {
         Ok(removed > 0)
     }
 
-    /// Chats' pull requests with no recorded merge, last updated at or after `since`, oldest
-    /// first: what the `pr_watch` job (OT plan 700f39eb) asks the forge about. Deleted chats are
-    /// left out.
+    /// Chats' pull requests with no recorded merge, oldest first: what the `pr_watch` job (OT plan
+    /// 700f39eb) asks the forge about. An address is listed, with every chat linked to it, while
+    /// any link to it was updated at or after `since`. Deleted chats are left out.
     pub async fn unmerged_chat_pull_requests(
         &self,
         since: UnixMillis,
@@ -399,11 +399,18 @@ impl Store {
         let rows = sqlx::query!(
             r#"SELECT chat_pull_requests.chat_id AS "chat_id!",
                       chat_pull_requests.repository_id AS "repository_id!",
-                      chat_pull_requests.url AS "url!", chat_pull_requests.number
+                      chat_pull_requests.url AS "url!", chat_pull_requests.number,
+                      chat_pull_requests.branch AS "branch!",
+                      chat_pull_requests.updated_at AS "linked_at!",
+                      chats.imported_session_id IS NOT NULL AS "imported!: bool",
+                      chats.updated_at AS "active_at!"
                FROM chat_pull_requests
                JOIN chats ON chats.id = chat_pull_requests.chat_id
                WHERE chat_pull_requests.merged_at IS NULL
-                 AND chat_pull_requests.updated_at >= ?1
+                 AND EXISTS (SELECT 1 FROM chat_pull_requests AS recent
+                             WHERE recent.repository_id = chat_pull_requests.repository_id
+                               AND recent.url = chat_pull_requests.url
+                               AND recent.updated_at >= ?1)
                  AND chats.deleted_at IS NULL
                ORDER BY chat_pull_requests.updated_at, chat_pull_requests.chat_id,
                         chat_pull_requests.repository_id"#,
@@ -418,6 +425,10 @@ impl Store {
                     repository_id: row.repository_id.parse().map_err(StoreError::corrupt)?,
                     url: row.url,
                     number: row.number,
+                    branch: row.branch,
+                    linked_at: UnixMillis(row.linked_at),
+                    imported: row.imported,
+                    active_at: UnixMillis(row.active_at),
                 })
             })
             .collect()
@@ -468,6 +479,15 @@ pub struct UnmergedChatPullRequest {
     pub repository_id: RepositoryId,
     pub url: String,
     pub number: Option<i64>,
+    /// The head branch an automatic link was found by; `''` for a link made by hand or by the
+    /// agent.
+    pub branch: String,
+    /// When the chat was linked to this address.
+    pub linked_at: UnixMillis,
+    /// Whether the chat is an imported agent session.
+    pub imported: bool,
+    /// The chat's last activity.
+    pub active_at: UnixMillis,
 }
 
 /// Copy `source`'s pull requests onto `target` (a fork keeps the links of the chat it came from).

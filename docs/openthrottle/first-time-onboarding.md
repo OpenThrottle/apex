@@ -38,10 +38,13 @@ ot import sessions --all                      # every row except folders no long
 ```
 
 - The session files are only read, never written.
-- Each session becomes one Settled, Supervised chat, titled by the session's name or its first prompt.
-  When its folder is a Git checkout it resumes there; otherwise it is history only, with the reason.
+- Each session becomes one Settled chat, titled by the session's name or its first prompt. When its
+  folder is a Git checkout it resumes there, in the repository's default permission mode (its own,
+  else its project's, else the global one, lowered to what the agent offers; Supervised when none is
+  set). Otherwise it is history only, Supervised, with the reason.
 - Tool calls and their results are kept (results cut at 8000 characters). Thinking, hooks and
   sub-agent transcripts are not.
+- The sessions OpenThrottle's own plan runs made are skipped, and the picker does not count them.
 - Safe to re-run: new turns are appended to a session not continued in apex, and the rest is skipped.
 
 The v1 and Vibe Kanban commands take `--db PATH` to write a different apex SQLite file; `--help` prints the rules.

@@ -26,7 +26,9 @@ use ot_store::domain::ChatAgentEvent;
 use serde_json::Value;
 
 use crate::claude::parse_time;
-use crate::source::{Item, Session, SessionMeta, SessionSource, Turn, cut};
+use crate::source::{
+    Item, META_SCAN_LINES, Session, SessionMeta, SessionSource, Turn, cut, is_plan_run,
+};
 
 /// The source id: the driver id of Pi.
 pub const SOURCE_ID: &str = "pi";
@@ -253,23 +255,39 @@ fn parse_session(text: &str) -> anyhow::Result<Session> {
     Ok(session)
 }
 
-/// The header of a session file: `(id, cwd, title)`, from its first lines.
-fn header_of(file: &Path) -> (Option<String>, Option<String>) {
+/// What a session file's first lines say: its header's `id` and `cwd`, and whether its first
+/// prompt is a plan run's.
+fn first_meta(file: &Path) -> (Option<String>, Option<String>, bool) {
     let Ok(f) = std::fs::File::open(file) else {
-        return (None, None);
+        return (None, None, false);
     };
-    BufReader::new(f)
+    let (mut header, mut plan_run) = (None, None);
+    for entry in BufReader::new(f)
         .lines()
-        .take(5)
+        .take(META_SCAN_LINES)
         .map_while(Result::ok)
         .filter_map(|l| serde_json::from_str::<Value>(&l).ok())
-        .find(|e| e["type"] == "session")
-        .map_or((None, None), |e| {
-            (
-                e["id"].as_str().map(str::to_owned),
-                e["cwd"].as_str().map(str::to_owned),
-            )
-        })
+    {
+        if header.is_none() && entry["type"] == "session" {
+            header = Some((
+                entry["id"].as_str().map(str::to_owned),
+                entry["cwd"].as_str().map(str::to_owned),
+            ));
+        } else if plan_run.is_none()
+            && entry["type"] == "message"
+            && entry["message"]["role"] == "user"
+        {
+            let prompt = text_of(&entry["message"]["content"]);
+            if !prompt.trim().is_empty() {
+                plan_run = Some(is_plan_run(&prompt));
+            }
+        }
+        if header.is_some() && plan_run.is_some() {
+            break;
+        }
+    }
+    let (id, cwd) = header.unwrap_or_default();
+    (id, cwd, plan_run.unwrap_or(false))
 }
 
 /// Pi's sessions under its sessions root.
@@ -321,7 +339,7 @@ impl SessionSource for PiSource {
         files.sort();
         let mut found = Vec::new();
         for file in files {
-            let (id, folder) = header_of(&file);
+            let (id, folder, plan_run) = first_meta(&file);
             let stem = file
                 .file_stem()
                 .and_then(|s| s.to_str())
@@ -341,6 +359,7 @@ impl SessionSource for PiSource {
                 folder: folder.map(PathBuf::from),
                 last_active,
                 title: None,
+                plan_run,
                 path: file,
             });
         }
@@ -502,6 +521,34 @@ mod tests {
             json!({"type":"session_info","id":"i1","parentId":"a2","timestamp":"2026-12-01T10:00:05.000Z","name":"Listing"})
         );
         assert_eq!(parse_session(&text)?.title.as_deref(), Some("Listing"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_plan_runs_session_is_skipped() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let project = dir.path().join("sessions/--work-demo--");
+        std::fs::create_dir_all(&project)?;
+        let prompt = format!("{}\n\n# Plan\nP", ot_store::domain::LOOP_PROMPT_OPENING);
+        let text = [
+            header(SUPPORTED_VERSION),
+            msg(
+                "u1",
+                None,
+                "2026-12-01T10:00:01.000Z",
+                json!({"role":"user","content":[{"type":"text","text":prompt}]}),
+            ),
+        ]
+        .join("\n");
+        std::fs::write(project.join(format!("2026-12-01_{ID}.jsonl")), text)?;
+        let source = PiSource::new(dir.path().join("sessions"));
+        assert!(source.find()?[0].plan_run);
+
+        let store = ot_store::Store::open(&dir.path().join("otd.db")).await?;
+        let placer = crate::Placer::new(ot_git::Git::new("git"));
+        let report = crate::import_source(&store, &source, &placer).await?;
+        assert_eq!(report.imported, 0);
+        assert_eq!(report.skipped, [("a plan run's own session".to_owned(), 1)]);
         Ok(())
     }
 }

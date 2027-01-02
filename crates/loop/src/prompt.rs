@@ -5,9 +5,9 @@
 use std::fmt::Write as _;
 
 use ot_store::domain::{
-    BLOCKED_RULE, CAVEATS_RULE, CONTEXT_NAME_MAX, ContextFit, MessageKind, Plan, PlanMessage,
-    Reported, Task, context_cut_marker, context_fence, context_heading, context_name, fit_context,
-    requirement_text,
+    BLOCKED_RULE, CAVEATS_RULE, CONTEXT_NAME_MAX, ContextFit, LOOP_PROMPT_OPENING, MessageKind,
+    Plan, PlanMessage, Reported, Task, context_cut_marker, context_fence, context_heading,
+    context_name, fit_context, requirement_text,
 };
 
 use crate::context::PromptContext;
@@ -99,9 +99,7 @@ pub fn build_prompt(input: PromptInput<'_>) -> String {
         answers_review,
         verify,
     } = input;
-    let mut prompt = String::from(
-        "You are working one task from a plan, inside a git worktree at the repository root.\n",
-    );
+    let mut prompt = format!("{LOOP_PROMPT_OPENING}\n");
     let _ = write!(prompt, "\n# Plan\n{}\n", plan.title.trim());
     if let Some(description) = nonblank(plan.description.as_deref()) {
         let _ = writeln!(prompt, "\n{description}");

@@ -237,6 +237,12 @@ top-level `tests/*.rs` file: each of those is its own test binary (`cargo xtask 
   can stop it, with one `[guard] refused …` plan-output line, and the run's start line names, rule by rule,
   what its driver enforces, widens and does not enforce. It is a guardrail, not a sandbox. The rules, their
   limits and the driver-by-rule coverage are in *Guard by agent*.
+  The pull request watch (`pr_watch.rs`) asks the forge once per pull request, however many threads link it,
+  and records a merge on every linked thread and run. A failed check, review or conflict is recorded once per
+  pull request (`pr_watch_events` subject `pr:<url>`) and wakes at most one thread: among those not deleted
+  or archived with the switch on, the one linked explicitly (branch `''`, newest link first), else the most
+  recently active one linked by its branch. An imported thread is never woken through a branch link. A plan
+  run is only told about.
 - `issues`: issue trackers (plan 01a2344c): one `IssueTracker` trait with an adapter per tracker, the
   forges' CLIs (gh, glab, az, tea) and Linear and Jira Cloud over HTTP, picked per repository by the
   `TrackerRegistry`. Logins live in the secret store, never SQLite. Used only by `service`.

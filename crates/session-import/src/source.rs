@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use ot_store::domain::ChatAgentEvent;
+use ot_store::domain::{ChatAgentEvent, LOOP_PROMPT_OPENING};
 
 /// A tool result is kept up to this many characters.
 pub const OUTPUT_MAX: usize = 8_000;
@@ -17,6 +17,16 @@ pub(crate) fn cut(text: &str) -> String {
     }
 }
 
+/// Lines of a session file read when finding it, looking for its folder and first prompt.
+pub(crate) const META_SCAN_LINES: usize = 50;
+
+/// Whether a session whose first prompt is `prompt` is one a plan run made: the run already holds
+/// that work, so it is not imported.
+#[must_use]
+pub(crate) fn is_plan_run(prompt: &str) -> bool {
+    prompt.trim_start().starts_with(LOOP_PROMPT_OPENING)
+}
+
 /// What finding a session costs: no transcript is parsed for it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SessionMeta {
@@ -28,6 +38,8 @@ pub struct SessionMeta {
     pub last_active: Option<i64>,
     /// The title the agent recorded, if cheap to know.
     pub title: Option<String>,
+    /// A plan run's own session, as far as the file's first lines say.
+    pub plan_run: bool,
     /// The session's file. Only ever opened for reading.
     pub path: PathBuf,
 }

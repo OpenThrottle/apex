@@ -34,6 +34,7 @@ mod item_prompt;
 mod jsonc;
 mod ledger;
 mod loop_commands;
+mod loop_prompt;
 mod loops;
 mod mcp;
 mod mcp_import;
@@ -215,6 +216,7 @@ pub use loop_commands::{
     LoopCommandsError, LoopCommandsSetting, LoopFileList, LoopListKind, LoopListSource,
     LoopVerifyFile, MAX_TURN_TIMEOUT_MINUTES, ResolvedLoopCommands, ResolvedLoopList,
 };
+pub use loop_prompt::LOOP_PROMPT_OPENING;
 pub use loops::{
     DEFAULT_MAX_CONCURRENT_LOOPS, Loop, LoopOrigin, LoopOverrides, LoopRefusal, LoopSettings,
     LoopState, MAX_CHILDREN_PER_LOOP, MAX_LOOP_DEPTH, MAX_LOOP_SLOTS, PlanHolder, check_delegation,

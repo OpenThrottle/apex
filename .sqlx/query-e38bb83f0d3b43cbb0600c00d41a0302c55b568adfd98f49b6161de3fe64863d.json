@@ -1,0 +1,105 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT chat_pull_requests.chat_id AS \"chat_id!\",\n                      chat_pull_requests.repository_id AS \"repository_id!\",\n                      chat_pull_requests.url AS \"url!\", chat_pull_requests.number,\n                      chat_pull_requests.branch AS \"branch!\",\n                      chat_pull_requests.updated_at AS \"linked_at!\",\n                      chats.imported_session_id IS NOT NULL AS \"imported!: bool\",\n                      chats.updated_at AS \"active_at!\"\n               FROM chat_pull_requests\n               JOIN chats ON chats.id = chat_pull_requests.chat_id\n               WHERE chat_pull_requests.merged_at IS NULL\n                 AND EXISTS (SELECT 1 FROM chat_pull_requests AS recent\n                             WHERE recent.repository_id = chat_pull_requests.repository_id\n                               AND recent.url = chat_pull_requests.url\n                               AND recent.updated_at >= ?1)\n                 AND chats.deleted_at IS NULL\n               ORDER BY chat_pull_requests.updated_at, chat_pull_requests.chat_id,\n                        chat_pull_requests.repository_id",
+  "describe": {
+    "columns": [
+      {
+        "name": "chat_id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chat_pull_requests",
+            "name": "chat_id"
+          }
+        }
+      },
+      {
+        "name": "repository_id!",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chat_pull_requests",
+            "name": "repository_id"
+          }
+        }
+      },
+      {
+        "name": "url!",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chat_pull_requests",
+            "name": "url"
+          }
+        }
+      },
+      {
+        "name": "number",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "chat_pull_requests",
+            "name": "number"
+          }
+        }
+      },
+      {
+        "name": "branch!",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chat_pull_requests",
+            "name": "branch"
+          }
+        }
+      },
+      {
+        "name": "linked_at!",
+        "ordinal": 5,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "chat_pull_requests",
+            "name": "updated_at"
+          }
+        }
+      },
+      {
+        "name": "imported!: bool",
+        "ordinal": 6,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "active_at!",
+        "ordinal": 7,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "chats",
+            "name": "updated_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      true,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "e38bb83f0d3b43cbb0600c00d41a0302c55b568adfd98f49b6161de3fe64863d"
+}

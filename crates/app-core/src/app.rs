@@ -1425,6 +1425,10 @@ pub enum Intent {
         request_id: String,
         answer: ot_client::SecretAnswer,
     },
+    /// The "Wake on PR activity" switch of the open thread.
+    SetWakeOnPr {
+        on: bool,
+    },
     /// Delete the private file of a secret the open thread was given.
     RemoveSecret {
         secret_id: String,
@@ -7628,6 +7632,9 @@ impl App {
                 }),
                 Err(_) => Vec::new(),
             },
+            Intent::SetWakeOnPr { on } => {
+                self.conversation_intent(conversation::Event::WakeOnPrToggled { on })
+            }
             Intent::RemoveSecret { secret_id } => match secret_id.parse() {
                 Ok(secret_id) => {
                     self.conversation_intent(conversation::Event::SecretRemoveTapped { secret_id })
@@ -9672,6 +9679,7 @@ impl App {
                 .map_or(&[][..], |session| session.secrets.as_slice()),
             now_ms: self.config.clock.now_ms(),
             dev_servers: self.thread_dev_servers(),
+            wake_on_pr: conversation.and_then(ConversationScreen::wake_on_pr),
             shown: self.composer.thread_details(),
         }));
         // An imported chat says where it came from, and why it cannot be resumed when it cannot.

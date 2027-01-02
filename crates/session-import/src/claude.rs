@@ -24,14 +24,13 @@ use ot_store::Store;
 use ot_store::domain::ChatAgentEvent;
 use serde_json::Value;
 
-use crate::source::{Item, Session, SessionMeta, SessionSource, Turn, cut};
+use crate::source::{
+    Item, META_SCAN_LINES, Session, SessionMeta, SessionSource, Turn, cut, is_plan_run,
+};
 use crate::{Placer, Report, import_source};
 
 /// The source id: the driver id of Claude Code.
 pub const SOURCE_ID: &str = "claude";
-
-/// Lines of a session file read looking for its working folder.
-const CWD_SCAN_LINES: usize = 50;
 
 /// Milliseconds since the epoch of an RFC 3339 UTC time like `2026-08-24T05:53:40.096Z`.
 pub(crate) fn parse_time(text: &str) -> Option<i64> {
@@ -206,15 +205,34 @@ impl ClaudeSource {
     }
 }
 
-/// The first `cwd` among a file's first lines, read without loading the file.
-fn first_cwd(file: &Path) -> Option<String> {
-    let reader = BufReader::new(std::fs::File::open(file).ok()?);
-    reader
+/// The first `cwd` among a file's first lines, and whether its first prompt there is a plan
+/// run's, read without loading the file.
+fn first_meta(file: &Path) -> (Option<String>, bool) {
+    let Ok(f) = std::fs::File::open(file) else {
+        return (None, false);
+    };
+    let (mut cwd, mut plan_run) = (None, None);
+    for entry in BufReader::new(f)
         .lines()
-        .take(CWD_SCAN_LINES)
+        .take(META_SCAN_LINES)
         .map_while(Result::ok)
         .filter_map(|line| serde_json::from_str::<Value>(&line).ok())
-        .find_map(|entry| entry["cwd"].as_str().map(str::to_owned))
+    {
+        if cwd.is_none() {
+            cwd = entry["cwd"].as_str().map(str::to_owned);
+        }
+        if plan_run.is_none()
+            && entry["type"] == "user"
+            && entry["isSidechain"] != true
+            && entry["isMeta"] != true
+        {
+            plan_run = prompt_text(&entry["message"]["content"]).map(|p| is_plan_run(&p));
+        }
+        if cwd.is_some() && plan_run.is_some() {
+            break;
+        }
+    }
+    (cwd, plan_run.unwrap_or(false))
 }
 
 impl SessionSource for ClaudeSource {
@@ -249,15 +267,17 @@ impl SessionSource for ClaudeSource {
                     .ok()
                     .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
                     .and_then(|d| i64::try_from(d.as_millis()).ok());
+                let (cwd, plan_run) = first_meta(&file);
                 found.push(SessionMeta {
                     native_id: file
                         .file_stem()
                         .and_then(|s| s.to_str())
                         .unwrap_or_default()
                         .to_owned(),
-                    folder: first_cwd(&file).map(PathBuf::from),
+                    folder: cwd.map(PathBuf::from),
                     last_active,
                     title: None,
+                    plan_run,
                     path: file,
                 });
             }
@@ -377,6 +397,39 @@ mod tests {
         );
         let filtered = import(&store, &root, Some("nothing-matches")).await?;
         assert_eq!(filtered.files, 0);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_plan_runs_session_is_skipped_and_its_neighbour_is_not() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path().join("projects");
+        let project = root.join("-Users-me-code");
+        std::fs::create_dir_all(&project)?;
+        let prompt = format!("{}\n\n# Plan\nP", ot_store::domain::LOOP_PROMPT_OPENING);
+        let run = [
+            serde_json::json!({"type":"queue-operation","operation":"enqueue"}),
+            serde_json::json!({"type":"user","timestamp":"2026-08-24T05:53:40.096Z",
+                "cwd":"/work/demo","message":{"role":"user","content":prompt}}),
+        ];
+        std::fs::write(
+            project.join("run.jsonl"),
+            run.map(|l| l.to_string()).join("\n"),
+        )?;
+        std::fs::write(project.join(format!("{ID}.jsonl")), sample())?;
+
+        let found = ClaudeSource::new(&root).find()?;
+        let flags: Vec<(&str, bool)> = found
+            .iter()
+            .map(|m| (m.native_id.as_str(), m.plan_run))
+            .collect();
+        assert_eq!(flags, [(ID, false), ("run", true)]);
+
+        let store = Store::open(&dir.path().join("otd.db")).await?;
+        let report = import(&store, &root, None).await?;
+        assert_eq!((report.files, report.imported), (2, 1));
+        assert_eq!(report.skipped, [("a plan run's own session".to_owned(), 1)]);
+        assert!(report.to_string().contains("a plan run's own session"));
         Ok(())
     }
 }

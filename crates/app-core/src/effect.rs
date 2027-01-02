@@ -1749,6 +1749,15 @@ pub enum Effect {
         repository_id: RepositoryId,
         rule_id: RepositoryRuleId,
     },
+    /// Read whether pull request activity wakes a thread (`chat.wakeOnPr`).
+    LoadWakeOnPr {
+        chat_id: ChatId,
+    },
+    /// Switch that on or off (`chat.setWakeOnPr`).
+    SetWakeOnPr {
+        chat_id: ChatId,
+        on: bool,
+    },
     /// Revoke one of a thread's "always allow" rules (`chat.rules.revoke`). The thread's session
     /// arrives again without it.
     RevokeChatRule {
@@ -2893,6 +2902,8 @@ impl Effect {
             Self::LoadAutomationOffer { chat_id, .. } => Some(*chat_id),
             Self::LoadRepositoryOffer { chat_id, .. } => Some(*chat_id),
             Self::RevokeChatRule { chat_id, .. } => Some(*chat_id),
+            Self::LoadWakeOnPr { chat_id } => Some(*chat_id),
+            Self::SetWakeOnPr { chat_id, .. } => Some(*chat_id),
             Self::AnswerQuestion { chat_id, .. } => Some(*chat_id),
             Self::AnswerSecret { chat_id, .. } => Some(*chat_id),
             Self::SecureKeys { chat_id, .. } => Some(*chat_id),

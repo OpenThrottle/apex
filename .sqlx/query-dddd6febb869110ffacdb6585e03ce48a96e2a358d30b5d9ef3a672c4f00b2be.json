@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT OR IGNORE INTO one_time_updates (name, at) VALUES (?1, ?2)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "dddd6febb869110ffacdb6585e03ce48a96e2a358d30b5d9ef3a672c4f00b2be"
+}

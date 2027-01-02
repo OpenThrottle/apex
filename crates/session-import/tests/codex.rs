@@ -215,3 +215,19 @@ async fn titles_and_archived_come_from_the_state_database_read_only() -> anyhow:
     assert_eq!(std::fs::metadata(&db)?.modified()?, before);
     Ok(())
 }
+
+#[tokio::test]
+async fn a_plan_runs_rollout_is_skipped() -> anyhow::Result<()> {
+    let prompt = format!("{}\n\n# Plan\nP", ot_store::domain::LOOP_PROMPT_OPENING);
+    let text = rollout("a").replace("list the files", &prompt.replace('\n', "\\n"));
+    let dir = home(&[(&format!("rollout-2026-12-01T10-00-00-{ID}.jsonl"), text)])?;
+    let source = CodexSource::new(dir.path());
+    assert!(source.find()?[0].plan_run);
+
+    let store = ot_store::Store::open(&dir.path().join("otd.db")).await?;
+    let placer = ot_session_import::Placer::new(ot_git::Git::new("git"));
+    let report = ot_session_import::import_source(&store, &source, &placer).await?;
+    assert_eq!(report.imported, 0);
+    assert_eq!(report.skipped, [("a plan run's own session".to_owned(), 1)]);
+    Ok(())
+}
