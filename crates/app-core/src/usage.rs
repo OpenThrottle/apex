@@ -4,6 +4,9 @@
 //! The screen keeps the daemon's last `usage.summary` and builds everything it shows from it, so
 //! switching the metric (cost or tokens) or the breakdown (model or day) redraws without asking the
 //! daemon again; only a new range or provider fetches. Unpriced cost reads as "Unpriced", never $0.
+//!
+//! With linked machines the page adds them up (plan 01a2d21c): [`machines`] asks each on its own and
+//! [`merge`] makes one summary of those that answered, which everything else here is drawn from.
 
 use ot_charts::{
     HoverPoint, ProportionBar, Segment, Series, TimeSeriesChart, TooltipSide, ValueFormat,
@@ -11,12 +14,23 @@ use ot_charts::{
 };
 use ot_client::UsageSummary;
 use ot_client::domain::{
-    DAY_MILLIS, UsageBucket, UsageBucketUnit, UsageGroup, UsageRange, UsageTotals,
+    DAY_MILLIS, UsageBucket, UsageBucketUnit, UsageModel, UsageRange, UsageTotals,
 };
 
-use crate::client::ClientFailure;
+use crate::client::{ClientFailure, FailureKind};
 use crate::common::{OFFLINE_REASON, Tone, count_of};
 use crate::effect::Effect;
+use crate::environment_set::State;
+use crate::subscription_limits::LimitsNoteView;
+use crate::usage_consent::{HistorySwitches, UsageConsentCardView};
+use crate::usage_prices::{UsageModelRef, UsagePricesView, and_list};
+
+mod machines;
+mod merge;
+
+pub(crate) use machines::ChosenMachine;
+use machines::{ALL, Choice, HELP, Machine, THIS};
+pub use machines::{UsageMachineChoiceView, UsageMachinesView};
 
 /// What the headline, the providers and the chart measure.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -56,6 +70,8 @@ pub enum Event {
     SetProvider(Option<String>),
     SetMetric(UsageMetric),
     SetBreakdown(UsageBreakdown),
+    /// The machine picker's choice: a [`UsageMachineChoiceView::key`].
+    SetMachine(String),
     /// Scan the transcripts now, then load.
     Rescan,
     /// The pointer is over the chart's bucket `index` (from `TimeSeriesChart::nearest_index`),
@@ -162,6 +178,21 @@ pub struct UsageBreakdownRowView {
     pub cost: String,
     /// "3 sessions".
     pub sessions: String,
+    /// Some of the cost is at the user's own price.
+    pub custom_price: bool,
+    /// "Includes claude-opus-5-4 and claude-opus-5-3": the models mapped to this one.
+    pub merged_note: Option<String>,
+}
+
+/// A model some calls of which have no price.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UsageUnpricedModelView {
+    /// What Set price opens the prices on.
+    pub model: UsageModelRef,
+    /// "Set a price for gpt-6-luna": what the Set price button is called.
+    pub action_label: String,
+    /// The daemon says whose model it is, so it can be priced.
+    pub can_price: bool,
 }
 
 /// One provider's line in the chart tooltip.
@@ -226,14 +257,22 @@ pub struct UsageScreenView {
     pub ranges: Vec<UsageRangeChoiceView>,
     /// The provider filter; `None` for all.
     pub provider: Option<String>,
+    /// The machine picker; `None` with no linked machine.
+    pub machines: Option<UsageMachinesView>,
+    /// The machines whose usage is missing, old or still being read, each with why.
+    pub machine_notes: Vec<LimitsNoteView>,
     pub metric: UsageMetric,
     pub metrics: Vec<UsageMetricChoiceView>,
     pub breakdown: UsageBreakdown,
     pub breakdowns: Vec<UsageBreakdownChoiceView>,
     /// The total for the metric: "$123.45", "Unpriced" or "12.3M tokens".
     pub headline: String,
-    /// "Excludes 3 unpriced calls: gpt-6-luna", when part of the cost has no price. A warning.
+    /// "Excludes 3 unpriced calls", when part of the cost has no price. A warning.
     pub headline_note: Option<String>,
+    /// The models of `headline_note`, most unpriced calls first. At most three.
+    pub unpriced: Vec<UsageUnpricedModelView>,
+    /// "2 more models", for those `unpriced` leaves out.
+    pub unpriced_more: Option<String>,
     /// "Includes 489 calls with an approximate cost", when part of the cost is approximate. Not a
     /// warning, and it can show together with `headline_note`.
     pub approximate_note: Option<String>,
@@ -265,6 +304,12 @@ pub struct UsageScreenView {
     /// "By model", "By day" or "By hour".
     pub breakdown_title: String,
     pub breakdown_rows: Vec<UsageBreakdownRowView>,
+    /// The agents to ask about before their history is read, above everything else.
+    pub consent: Vec<UsageConsentCardView>,
+    /// The Model prices sheet, while it is open.
+    pub prices: Option<UsagePricesView>,
+    /// What is left of the subscriptions, in place of everything else, while that is picked.
+    pub limits: Option<crate::subscription_limits::SubscriptionLimitsView>,
     /// What to show instead of the numbers: loading, offline, or no usage.
     pub empty_message: Option<String>,
     pub banner: Option<String>,
@@ -285,16 +330,21 @@ pub struct UsageScreen {
     provider: Option<String>,
     metric: UsageMetric,
     breakdown: UsageBreakdown,
+    /// This app's own otd first.
+    machines: Vec<Machine>,
+    choice: Choice,
+    /// The page was shown, so a machine that comes back is read.
+    opened: bool,
+    /// What the chosen machines answered, added up.
     summary: Option<UsageSummary>,
     /// The hovered chart bucket; cleared whenever what the chart shows changes.
     chart_hover: Option<usize>,
     /// The hovered cost-bar segment; cleared like `chart_hover`.
     cost_hover: Option<usize>,
-    /// Bumped on every request, so only the newest answer is kept.
+    /// Bumped on every request, so only each machine's newest answer is kept.
     generation: u64,
-    loading: bool,
-    online: bool,
-    error: Option<String>,
+    /// Which agents' history is read.
+    history: HistorySwitches,
 }
 
 impl Default for UsageScreen {
@@ -311,32 +361,162 @@ impl UsageScreen {
             provider: None,
             metric: UsageMetric::default(),
             breakdown: UsageBreakdown::default(),
+            machines: vec![Machine::new(
+                None,
+                "this computer".to_owned(),
+                State::Offline(String::new()),
+            )],
+            choice: Choice::default(),
+            opened: false,
             summary: None,
             chart_hover: None,
             cost_hover: None,
             generation: 0,
-            loading: false,
-            online: false,
-            error: None,
+            history: HistorySwitches::default(),
         }
     }
 
     pub(crate) fn set_online(&mut self, online: bool) {
-        self.online = online;
-        if !online {
-            self.loading = false;
+        let own = &mut self.machines[0];
+        if online {
+            own.state = State::Online;
+        } else {
+            own.state = State::Offline(String::new());
+            own.reading = false;
         }
     }
 
-    /// Ask for the summary of the current range and provider.
-    fn load(&mut self, scan: bool) -> Vec<Effect> {
-        if !self.online {
+    pub(crate) fn set_history(&mut self, history: HistorySwitches) {
+        self.machines[0].history_off = history.off(None).is_some_and(|off| off.all);
+        self.history = history;
+    }
+
+    /// Whether any agent's history may be read on the linked machine `id`.
+    pub(crate) fn set_linked_history(&mut self, id: &str, off: bool) {
+        let linked = self.machines.iter_mut();
+        for machine in linked.filter(|machine| machine.id.as_deref() == Some(id)) {
+            machine.history_off = off;
+        }
+    }
+
+    /// The linked machines, as `(id, name, state)`, and what this app's own otd is called when it is
+    /// not on this computer. One already known keeps what was read of it.
+    pub(crate) fn set_linked(
+        &mut self,
+        own_name: Option<&str>,
+        linked: Vec<(String, String, State)>,
+    ) {
+        self.machines[0].name = own_name.unwrap_or("this computer").to_owned();
+        let mut old = self.machines.split_off(1);
+        for (id, name, state) in linked {
+            let known = old.iter().position(|m| m.id.as_ref() == Some(&id));
+            self.machines.push(match known {
+                Some(at) => Machine {
+                    name,
+                    ..old.swap_remove(at)
+                },
+                None => Machine::new(Some(id), name, state),
+            });
+        }
+        if old.is_empty() {
+            return;
+        }
+        // One was unlinked: its usage leaves the total.
+        if !self.machines.iter().any(|m| m.is_chosen(&self.choice)) {
+            self.choice = Choice::All;
+        }
+        self.add_up(false);
+    }
+
+    /// A linked machine was reached, or not. Said again for one that still answers, when it was asked.
+    pub(crate) fn heard(&mut self, id: &str, state: &State) -> Vec<Effect> {
+        let at = self
+            .machines
+            .iter()
+            .position(|m| m.id.as_deref() == Some(id));
+        let Some((at, machine)) = at.and_then(|at| Some((at, self.machines.get_mut(at)?))) else {
+            return Vec::new();
+        };
+        let back = !machine.is_online();
+        machine.state = state.clone();
+        if !machine.is_online() {
+            machine.reading = false;
             return Vec::new();
         }
+        let wanted = back || !machine.fresh || machine.failure.is_some();
+        if self.opened && wanted && !machine.reading && machine.is_chosen(&self.choice) {
+            let scan = machine.owes_scan;
+            return self.ask(at, scan);
+        }
+        Vec::new()
+    }
+
+    /// The chosen machines, this app's own otd first.
+    pub(crate) fn chosen_machines(&self) -> Vec<ChosenMachine> {
+        self.chosen()
+            .map(|machine| ChosenMachine {
+                id: machine.id.clone(),
+                name: machine.name.clone(),
+                online: machine.is_online(),
+            })
+            .collect()
+    }
+
+    /// Some linked machine the page shows does not answer: worth connecting to again.
+    pub(crate) fn misses_a_machine(&self) -> bool {
+        self.chosen().any(|m| m.id.is_some() && !m.is_online())
+    }
+
+    /// This app's own otd is among the machines shown.
+    pub(crate) fn shows_own(&self) -> bool {
+        self.chosen().any(|machine| machine.id.is_none())
+    }
+
+    fn chosen(&self) -> impl Iterator<Item = &Machine> {
+        self.machines
+            .iter()
+            .filter(|machine| machine.is_chosen(&self.choice))
+    }
+
+    /// Whether any machine is linked; without one the page is this app's own otd's alone.
+    const fn has_linked(&self) -> bool {
+        self.machines.len() > 1
+    }
+
+    fn is_online(&self) -> bool {
+        self.chosen().any(Machine::is_online)
+    }
+
+    fn is_loading(&self) -> bool {
+        self.chosen().any(|machine| machine.reading)
+    }
+
+    /// Why Rescan cannot be pressed: offline, or no agent's history may be read.
+    fn refresh_disabled_reason(&self) -> Option<String> {
+        if !self.is_online() {
+            return Some(OFFLINE_REASON.to_owned());
+        }
+        self.chosen()
+            .filter(|machine| machine.is_online())
+            .all(|machine| machine.history_off)
+            .then(|| "Usage history is off".to_owned())
+    }
+
+    /// Ask one machine for the summary of the current range and provider.
+    fn ask(&mut self, at: usize, scan: bool) -> Vec<Effect> {
+        let Some(machine) = self.machines.get_mut(at) else {
+            return Vec::new();
+        };
         self.generation += 1;
-        self.loading = true;
+        machine.generation = self.generation;
+        machine.reading = true;
+        machine.scanning = scan;
+        machine.owes_scan = false;
+        if scan {
+            machine.looks_only = false;
+        }
         let (range, provider, generation) = (self.range, self.provider.clone(), self.generation);
-        vec![if scan {
+        let effect = if scan {
             Effect::RefreshUsage {
                 range,
                 provider,
@@ -348,17 +528,93 @@ impl UsageScreen {
                 provider,
                 generation,
             }
-        }]
+        };
+        let Some(id) = &machine.id else {
+            return vec![effect];
+        };
+        // A machine that reads no history answers with no usage: the page then says why.
+        [effect, Effect::LoadUsageConsent]
+            .map(|effect| Effect::OnEnvironment {
+                id: id.clone(),
+                effect: Box::new(effect),
+            })
+            .into()
+    }
+
+    /// Ask each chosen machine that answers and that `wanted` picks.
+    fn ask_chosen(&mut self, scan: bool, wanted: impl Fn(&Machine) -> bool) -> Vec<Effect> {
+        let mut effects = Vec::new();
+        for at in 0..self.machines.len() {
+            let Some(machine) = self.machines.get_mut(at) else {
+                continue;
+            };
+            if !machine.is_chosen(&self.choice) || !wanted(machine) {
+                continue;
+            }
+            if machine.is_online() {
+                effects.extend(self.ask(at, scan));
+            } else {
+                machine.owes_scan |= scan;
+            }
+        }
+        effects
+    }
+
+    /// Ask for the summary of the current range and provider.
+    fn load(&mut self, scan: bool) -> Vec<Effect> {
+        self.opened = true;
+        self.ask_chosen(scan, |_| true)
+    }
+
+    /// Read one machine again, and scan there first with `scan`: something changed on it alone.
+    pub(crate) fn reread(&mut self, machine: Option<&str>, scan: bool) -> Vec<Effect> {
+        let at = self
+            .machines
+            .iter()
+            .position(|m| m.id.as_deref() == machine);
+        match at {
+            Some(at) if self.machines[at].is_online() => self.ask(at, scan),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Add up what the chosen machines answered. While none did, `keep` leaves the last total on the
+    /// page.
+    fn add_up(&mut self, keep: bool) {
+        let answers: Vec<&UsageSummary> = self.chosen().filter_map(Machine::answer).collect();
+        let sum = merge::merged(&answers);
+        if sum.is_some() || !keep {
+            self.summary = sum;
+        }
+        self.clear_hover();
+    }
+
+    /// The range or the provider changed: no answer is about it yet.
+    fn reload(&mut self) -> Vec<Effect> {
+        self.clear_hover();
+        self.machines.iter_mut().for_each(Machine::forget);
+        self.load(false)
+    }
+
+    fn choose(&mut self, key: &str) -> Vec<Effect> {
+        let choice = match key {
+            ALL => Choice::All,
+            THIS => Choice::This,
+            id => Choice::Linked(id.to_owned()),
+        };
+        if choice == self.choice || !self.machines.iter().any(|m| m.is_chosen(&choice)) {
+            return Vec::new();
+        }
+        self.choice = choice;
+        self.add_up(false);
+        self.ask_chosen(false, |machine| !machine.fresh && !machine.reading)
     }
 
     pub fn update(&mut self, event: Event) -> Vec<Effect> {
         match event {
             Event::Opened => {
-                if self.summary.is_some() {
-                    Vec::new()
-                } else {
-                    self.load(false)
-                }
+                self.opened = true;
+                self.ask_chosen(false, |machine| !machine.fresh)
             }
             Event::Refresh => self.load(false),
             Event::Rescan => self.load(true),
@@ -367,17 +623,16 @@ impl UsageScreen {
                     return Vec::new();
                 }
                 self.range = range;
-                self.clear_hover();
-                self.load(false)
+                self.reload()
             }
             Event::SetProvider(provider) => {
                 if provider == self.provider {
                     return Vec::new();
                 }
                 self.provider = provider;
-                self.clear_hover();
-                self.load(false)
+                self.reload()
             }
+            Event::SetMachine(key) => self.choose(&key),
             Event::SetMetric(metric) => {
                 if metric != self.metric {
                     self.metric = metric;
@@ -412,11 +667,16 @@ impl UsageScreen {
                 generation,
                 summary,
             } => {
-                if generation == self.generation {
-                    self.summary = Some(*summary);
-                    self.clear_hover();
-                    self.loading = false;
-                    self.error = None;
+                let Some(at) = self.position(generation) else {
+                    return Vec::new();
+                };
+                let machine = &mut self.machines[at];
+                machine.reading = false;
+                machine.summary = Some(*summary);
+                machine.fresh = true;
+                machine.failure = None;
+                if machine.is_chosen(&self.choice) {
+                    self.add_up(true);
                 }
                 Vec::new()
             }
@@ -424,13 +684,33 @@ impl UsageScreen {
                 generation,
                 failure,
             } => {
-                if generation == self.generation {
-                    self.loading = false;
-                    self.error = Some(failure.message);
+                let Some(at) = self.position(generation) else {
+                    return Vec::new();
+                };
+                let machine = &mut self.machines[at];
+                machine.reading = false;
+                // A device that may only look there has no rescan: what was scanned is all it gets.
+                if machine.scanning
+                    && machine.id.is_some()
+                    && matches!(
+                        failure.kind,
+                        FailureKind::MethodNotFound | FailureKind::Forbidden
+                    )
+                {
+                    machine.looks_only = true;
+                    return self.ask(at, false);
                 }
+                machine.failure = Some(failure);
                 Vec::new()
             }
         }
+    }
+
+    /// The machine whose newest request is `generation`.
+    fn position(&self, generation: u64) -> Option<usize> {
+        self.machines
+            .iter()
+            .position(|machine| machine.generation == generation)
     }
 
     fn clear_hover(&mut self) {
@@ -471,6 +751,9 @@ impl UsageScreen {
         let cost_legend = cost_bar.as_ref().map_or_else(Vec::new, cost_legend);
         let chart_tooltip = summary.and_then(|s| self.chart_tooltip(s, &chart));
         let cost_tooltip = summary.and_then(|s| self.cost_tooltip(s, cost_bar.as_ref()?));
+        let (unpriced, unpriced_more) = summary
+            .filter(|_| self.metric == UsageMetric::Cost)
+            .map_or_else(Default::default, |s| unpriced_models(&s.models));
         UsageScreenView {
             range: self.range,
             ranges: UsageRange::ALL
@@ -482,6 +765,8 @@ impl UsageScreen {
                 })
                 .collect(),
             provider: self.provider.clone(),
+            machines: self.has_linked().then(|| self.machines_view()),
+            machine_notes: self.machine_notes(),
             metric: self.metric,
             metrics: [(UsageMetric::Cost, "Cost"), (UsageMetric::Tokens, "Tokens")]
                 .into_iter()
@@ -505,7 +790,9 @@ impl UsageScreen {
             })
             .collect(),
             headline: totals.map_or_else(|| "—".to_owned(), |t| self.value_text(t)),
-            headline_note: summary.and_then(|s| self.headline_note(s)),
+            headline_note: totals.and_then(|t| self.headline_note(t)),
+            unpriced,
+            unpriced_more,
             approximate_note: totals.and_then(|t| self.approximate_note(t)),
             sessions_label: count_of(
                 totals.map_or(0, |t| clamp_u32(t.sessions)),
@@ -513,7 +800,7 @@ impl UsageScreen {
                 "sessions",
             ),
             estimated: totals.is_some_and(|t| t.has_estimated_cost),
-            estimate_note: totals.and_then(estimate_note),
+            estimate_note: summary.and_then(estimate_note),
             providers: summary.map_or_else(Vec::new, |s| self.provider_rows(s)),
             chart_title: format!(
                 "{} per {unit_word}",
@@ -536,19 +823,64 @@ impl UsageScreen {
                 UsageBreakdown::Day => format!("By {unit_word}"),
             },
             breakdown_rows: summary.map_or_else(Vec::new, |s| self.breakdown_rows(s)),
+            // The questions are the settings' model's and the prices their own: the app puts them in.
+            consent: Vec::new(),
+            prices: None,
+            limits: None,
             empty_message: self.empty_message(),
-            banner: self.error.clone(),
+            // With linked machines a note names the one that failed.
+            banner: self.machines[0]
+                .failure
+                .as_ref()
+                .filter(|_| !self.has_linked())
+                .map(|failure| failure.message.clone()),
             banner_tone: Tone::Danger,
-            loading: self.loading,
-            can_refresh: self.online,
-            refresh_disabled_reason: (!self.online).then(|| OFFLINE_REASON.to_owned()),
+            loading: self.is_loading(),
+            can_refresh: self.refresh_disabled_reason().is_none(),
+            refresh_disabled_reason: self.refresh_disabled_reason(),
             last_scanned_at_ms: summary.and_then(|s| s.last_scanned_at).map(|at| at.0),
-            stale: !self.online,
+            stale: !self.is_online(),
         }
     }
 
-    fn headline_note(&self, summary: &UsageSummary) -> Option<String> {
-        let totals = &summary.totals;
+    fn machines_view(&self) -> UsageMachinesView {
+        let mut choices = vec![UsageMachineChoiceView {
+            key: ALL.to_owned(),
+            label: "All machines".to_owned(),
+            selected: self.choice == Choice::All,
+        }];
+        choices.extend(self.machines.iter().map(|machine| {
+            let name = match machine.id {
+                None => capitalised(&machine.name),
+                Some(_) => machine.name.clone(),
+            };
+            UsageMachineChoiceView {
+                key: machine.id.clone().unwrap_or_else(|| THIS.to_owned()),
+                label: match machine.state {
+                    State::Offline(_) => format!("{name} (offline)"),
+                    State::Connecting | State::Online => name,
+                },
+                selected: self.choice != Choice::All && machine.is_chosen(&self.choice),
+            }
+        }));
+        UsageMachinesView {
+            choices,
+            help: HELP.to_owned(),
+        }
+    }
+
+    fn machine_notes(&self) -> Vec<LimitsNoteView> {
+        if !self.has_linked() {
+            return Vec::new();
+        }
+        let partial =
+            self.chosen().count() > 1 && self.chosen().any(|machine| machine.answer().is_some());
+        self.chosen()
+            .filter_map(|machine| machine.note(partial))
+            .collect()
+    }
+
+    fn headline_note(&self, totals: &UsageTotals) -> Option<String> {
         if self.metric != UsageMetric::Cost || totals.unpriced_calls == 0 {
             return None;
         }
@@ -557,10 +889,6 @@ impl UsageScreen {
             "unpriced call",
             "unpriced calls",
         );
-        let calls = match unpriced_models(&summary.models) {
-            Some(models) => format!("{calls}: {models}"),
-            None => calls,
-        };
         Some(if totals.cost_usd.is_some() {
             format!("Excludes {calls}")
         } else {
@@ -773,7 +1101,17 @@ impl UsageScreen {
             UsageBreakdown::Model => summary
                 .models
                 .iter()
-                .map(|group| row(&group.key, &group.key, &group.totals))
+                .map(|model| {
+                    // Two providers can have a model of one name.
+                    let key = format!("{}/{}", model.provider, model.key);
+                    let merged: Vec<&str> = model.merged.iter().map(String::as_str).collect();
+                    UsageBreakdownRowView {
+                        custom_price: model.custom_price,
+                        merged_note: (!merged.is_empty())
+                            .then(|| format!("Includes {}", and_list(&merged))),
+                        ..row(&key, &model.key, &model.totals)
+                    }
+                })
                 .collect(),
             // Newest first, and only the buckets that have usage.
             UsageBreakdown::Day => summary
@@ -796,9 +1134,9 @@ impl UsageScreen {
 
     fn empty_message(&self) -> Option<String> {
         let Some(summary) = &self.summary else {
-            return Some(if self.loading {
+            return Some(if self.is_loading() {
                 "Loading usage…".to_owned()
-            } else if !self.online {
+            } else if !self.is_online() {
                 "Offline: usage has not loaded yet".to_owned()
             } else {
                 "Usage has not loaded".to_owned()
@@ -807,21 +1145,47 @@ impl UsageScreen {
         if summary.totals.calls > 0 {
             return None;
         }
+        // The first machine had none: the others may.
+        if self
+            .chosen()
+            .any(|machine| machine.reading && !machine.fresh)
+            && self.has_linked()
+        {
+            return Some("Loading usage…".to_owned());
+        }
         let span = match summary.range {
             UsageRange::Day => "day".to_owned(),
             range => range.label().to_owned(),
         };
-        Some(match &summary.provider {
+        let nothing = match &summary.provider {
             Some(provider) => format!("No {} usage in the last {span}", provider_label(provider)),
             None => format!("No usage in the last {span}"),
+        };
+        let off = self.history.off(summary.provider.as_deref());
+        Some(match off.filter(|_| self.shows_own()) {
+            Some(off) if off.all && self.chosen().count() == 1 => off.note,
+            Some(off) => format!("{nothing}. {}", off.note),
+            None => nothing,
         })
     }
 }
 
-/// What a tooltip shows for a provider or bucket with nothing in it, rather than $0.00.
-/// How many models without a price the headline note names before "and N more".
-const NAMED_UNPRICED_MODELS: usize = 2;
+/// What a machine that has no connection answers `effect` with: nobody waits for good.
+pub(crate) fn unreachable(effect: &Effect) -> Option<Event> {
+    let (Effect::LoadUsage { generation, .. } | Effect::RefreshUsage { generation, .. }) = effect
+    else {
+        return None;
+    };
+    Some(Event::Failed {
+        generation: *generation,
+        failure: ClientFailure::unreachable("it does not answer"),
+    })
+}
 
+/// How many models without a price are named before "N more models".
+const NAMED_UNPRICED_MODELS: usize = 3;
+
+/// What a tooltip shows for a provider or bucket with nothing in it, rather than $0.00.
 const EMPTY: &str = "—";
 
 /// "Sat" for a daily bucket. Read at the bucket's middle, which is the same calendar day in UTC
@@ -842,12 +1206,19 @@ fn row(id: &str, label: &str, totals: &UsageTotals) -> UsageBreakdownRowView {
         cache: compact_tokens(totals.cache_read.saturating_add(totals.cache_write)),
         cost: cost_text(totals),
         sessions: count_of(clamp_u32(totals.sessions), "session", "sessions"),
+        custom_price: false,
+        merged_note: None,
     }
 }
 
 /// What the "est." marker means.
-fn estimate_note(totals: &UsageTotals) -> Option<String> {
-    let note = "Estimated at list price";
+fn estimate_note(summary: &UsageSummary) -> Option<String> {
+    let totals = &summary.totals;
+    let note = if summary.models.iter().any(|model| model.custom_price) {
+        "Estimated at list price, or at your own price for a model you priced"
+    } else {
+        "Estimated at list price"
+    };
     if !totals.has_estimated_cost {
         None
     } else if totals.approximate_calls == 0 {
@@ -860,8 +1231,8 @@ fn estimate_note(totals: &UsageTotals) -> Option<String> {
     }
 }
 
-/// The models with unpriced calls, most such calls first: "a, b", then "and 2 more".
-fn unpriced_models(models: &[UsageGroup]) -> Option<String> {
+/// The models with unpriced calls, most such calls first, and "2 more models" for the rest.
+fn unpriced_models(models: &[UsageModel]) -> (Vec<UsageUnpricedModelView>, Option<String>) {
     let mut unpriced: Vec<_> = models
         .iter()
         .filter(|model| model.totals.unpriced_calls > 0)
@@ -872,18 +1243,27 @@ fn unpriced_models(models: &[UsageGroup]) -> Option<String> {
             .cmp(&a.totals.unpriced_calls)
             .then_with(|| a.key.cmp(&b.key))
     });
-    let named = unpriced.len().min(NAMED_UNPRICED_MODELS);
-    let names = unpriced
-        .iter()
-        .take(named)
-        .map(|model| model.key.as_str())
-        .collect::<Vec<_>>()
-        .join(", ");
-    match unpriced.len() - named {
-        _ if names.is_empty() => None,
-        0 => Some(names),
-        more => Some(format!("{names} and {more} more")),
-    }
+    let more = unpriced.len().saturating_sub(NAMED_UNPRICED_MODELS);
+    let named = unpriced
+        .into_iter()
+        .take(NAMED_UNPRICED_MODELS)
+        .map(|model| UsageUnpricedModelView {
+            model: UsageModelRef {
+                provider: model.provider.clone(),
+                model: model.key.clone(),
+            },
+            action_label: format!("Set a price for {}", model.key),
+            can_price: !model.provider.is_empty(),
+        })
+        .collect();
+    let more = (more > 0).then(|| {
+        count_of(
+            u32::try_from(more).unwrap_or(u32::MAX),
+            "more model",
+            "more models",
+        )
+    });
+    (named, more)
 }
 
 /// Cost to the cent, or "Unpriced" when calls were made and none has a price. Never "$0.00" for
@@ -1022,7 +1402,7 @@ const fn tokens_f64(tokens: u64) -> f64 {
 #[cfg(test)]
 mod tests {
     use ot_client::UsageCostByType;
-    use ot_client::domain::{HOUR_MILLIS, UnixMillis};
+    use ot_client::domain::{HOUR_MILLIS, UnixMillis, UsageGroup};
 
     use super::*;
 
@@ -1112,7 +1492,12 @@ mod tests {
                 Some(_) => vec![group("claude", claude(3))],
                 None => vec![group("claude", claude(3)), group("codex", codex(3))],
             },
-            models: vec![group("claude-opus-5-5", claude(3))],
+            models: vec![UsageModel {
+                key: "claude-opus-5-5".to_owned(),
+                provider: "claude".to_owned(),
+                totals: claude(3),
+                ..UsageModel::default()
+            }],
             buckets: vec![bucket(0, 1, 1), bucket(1, 0, 0), bucket(2, 2, 2)],
             bucket_labels: vec!["Jan 1".into(), "Jan 2".into(), "Jan 3".into()],
             last_scanned_at: Some(UnixMillis(42)),
@@ -1250,24 +1635,25 @@ mod tests {
 
     #[test]
     fn a_partly_priced_cost_names_the_models_left_out_and_says_it_is_incomplete() {
-        let unpriced = |key: &str, calls: u64| UsageGroup {
+        let unpriced = |key: &str, calls: u64| UsageModel {
             key: key.to_owned(),
+            provider: "codex".to_owned(),
             totals: UsageTotals {
                 calls,
                 unpriced_calls: calls,
                 ..UsageTotals::default()
             },
+            ..UsageModel::default()
         };
         let mut screen = online();
         screen.update(Event::Opened);
-        for (extra, note) in [
-            (
-                vec![unpriced("new-a", 3)],
-                "Excludes 3 unpriced calls: new-a",
-            ),
+        for (extra, calls, names, more) in [
+            (vec![unpriced("new-a", 3)], "3", &["new-a"][..], None),
             (
                 vec![unpriced("new-a", 1), unpriced("new-b", 2)],
-                "Excludes 3 unpriced calls: new-b, new-a",
+                "3",
+                &["new-b", "new-a"],
+                None,
             ),
             (
                 vec![
@@ -1276,7 +1662,9 @@ mod tests {
                     unpriced("new-a", 1),
                     unpriced("new-d", 5),
                 ],
-                "Excludes 8 unpriced calls: new-d, new-a and 2 more",
+                "8",
+                &["new-d", "new-a", "new-b"],
+                Some("1 more model"),
             ),
         ] {
             let mut partly = summary(None);
@@ -1284,7 +1672,18 @@ mod tests {
             partly.models.extend(extra);
             loaded(&mut screen, partly);
             let view = screen.view();
-            assert_eq!(view.headline_note.as_deref(), Some(note));
+            assert_eq!(
+                view.headline_note,
+                Some(format!("Excludes {calls} unpriced calls"))
+            );
+            let named: Vec<_> = view
+                .unpriced
+                .iter()
+                .map(|m| m.model.model.as_str())
+                .collect();
+            assert_eq!(named, names);
+            assert!(view.unpriced.iter().all(|m| m.can_price));
+            assert_eq!(view.unpriced_more.as_deref(), more);
             assert!(
                 view.chart_note
                     .is_some_and(|note| note.starts_with("Incomplete"))
@@ -1293,6 +1692,7 @@ mod tests {
             screen.update(Event::SetMetric(UsageMetric::Tokens));
             let view = screen.view();
             assert_eq!((view.headline_note, view.chart_note), (None, None));
+            assert!(view.unpriced.is_empty() && view.unpriced_more.is_none());
             screen.update(Event::SetMetric(UsageMetric::Cost));
         }
 
@@ -1301,6 +1701,26 @@ mod tests {
         loaded(&mut screen, summary(Some("claude")));
         let view = screen.view();
         assert_eq!((view.headline_note, view.chart_note), (None, None));
+    }
+
+    #[test]
+    fn a_row_says_when_its_price_is_the_users_and_what_was_merged_into_it() {
+        let mut screen = online();
+        screen.update(Event::Opened);
+        let mut priced = summary(None);
+        priced.models[0].custom_price = true;
+        priced.models[0].merged = vec!["a".to_owned(), "b".to_owned(), "c".to_owned()];
+        loaded(&mut screen, priced);
+        let view = screen.view();
+        assert!(view.breakdown_rows[0].custom_price);
+        assert_eq!(
+            view.breakdown_rows[0].merged_note.as_deref(),
+            Some("Includes a, b and c")
+        );
+        assert!(
+            view.estimate_note
+                .is_some_and(|n| n.contains("your own price"))
+        );
     }
 
     #[test]
@@ -1732,5 +2152,214 @@ mod tests {
         loaded(&mut screen, unpriced);
         screen.update(Event::HoverCostSegment(Some(0)));
         assert_eq!(screen.view().cost_tooltip, None);
+    }
+
+    #[test]
+    fn a_page_with_no_usage_says_whose_history_is_off() {
+        let mut screen = UsageScreen::new();
+        screen.set_online(true);
+        screen.update(Event::Opened);
+        let mut none = summary(None);
+        none.totals = UsageTotals::default();
+        loaded(&mut screen, none);
+        let nothing = "No usage in the last 7 days";
+        assert_eq!(screen.view().empty_message.as_deref(), Some(nothing));
+
+        let codex = "Usage history is off for Codex. Turn it on in Settings › Agent CLIs.";
+        screen.set_history(HistorySwitches::of(&[("claude", true), ("codex", false)]));
+        let view = screen.view();
+        assert_eq!(view.empty_message, Some(format!("{nothing}. {codex}")));
+        assert!(view.can_refresh);
+
+        screen.set_history(HistorySwitches::of(&[("codex", false)]));
+        let view = screen.view();
+        assert_eq!(view.empty_message.as_deref(), Some(codex));
+        assert!(!view.can_refresh);
+
+        // What was read before stays on the page.
+        loaded(&mut screen, summary(None));
+        assert_eq!(screen.view().empty_message, None);
+    }
+
+    const STUDIO: &str = "machine:studio";
+    const ATTIC: &str = "machine:attic";
+
+    /// This computer, studio and attic, with only the first two answering.
+    fn linked() -> UsageScreen {
+        let mut screen = online();
+        let machine = |id: &str, name: &str, state| (id.to_owned(), name.to_owned(), state);
+        let gone = State::Offline("Nothing answered at the address.".to_owned());
+        screen.set_linked(
+            None,
+            vec![
+                machine(STUDIO, "studio", State::Online),
+                machine(ATTIC, "attic", gone),
+            ],
+        );
+        screen
+    }
+
+    /// The requests in `effects`, as the machine, whether it scans, and its number.
+    fn asks(effects: &[Effect]) -> Vec<(Option<&str>, bool, u64)> {
+        let of = |effect: &Effect| match effect {
+            Effect::LoadUsage { generation, .. } => Some((false, *generation)),
+            Effect::RefreshUsage { generation, .. } => Some((true, *generation)),
+            _ => None,
+        };
+        effects
+            .iter()
+            .filter_map(|effect| {
+                let (id, (scan, generation)) = match effect {
+                    Effect::OnEnvironment { id, effect } => (Some(id.as_str()), of(effect)?),
+                    effect => (None, of(effect)?),
+                };
+                Some((id, scan, generation))
+            })
+            .collect()
+    }
+
+    fn answer(screen: &mut UsageScreen, generation: u64, summary: UsageSummary) {
+        screen.update(Event::Loaded {
+            generation,
+            summary: Box::new(summary),
+        });
+    }
+
+    fn fail(screen: &mut UsageScreen, generation: u64, kind: FailureKind) -> Vec<Effect> {
+        screen.update(Event::Failed {
+            generation,
+            failure: ClientFailure::new(kind, "no"),
+        })
+    }
+
+    fn notes(screen: &UsageScreen) -> Vec<String> {
+        let notes = screen.view().machine_notes;
+        notes.into_iter().map(|note| note.text).collect()
+    }
+
+    const ATTIC_GONE: &str = "Attic is offline: Nothing answered at the address. Its usage is not in \
+                              this total.";
+
+    #[test]
+    fn machines_show_as_they_answer_and_the_missing_one_is_named() {
+        let mut screen = linked();
+        let effects = screen.update(Event::Opened);
+        assert_eq!(asks(&effects), [(None, false, 1), (Some(STUDIO), false, 2)]);
+        answer(&mut screen, 1, summary(None));
+        assert_eq!(screen.view().headline, "$6.00", "before studio answers");
+        assert_eq!(notes(&screen), ["Reading studio…", ATTIC_GONE]);
+        answer(&mut screen, 2, summary(None));
+        let view = screen.view();
+        assert_eq!(view.headline, "$12.00");
+        assert_eq!(view.sessions_label, "8 sessions");
+        assert!(!view.loading && view.banner.is_none());
+        assert_eq!(notes(&screen), [ATTIC_GONE]);
+
+        // It comes back, and is asked at once.
+        let asked = screen.heard(ATTIC, &State::Online);
+        assert_eq!(asks(&asked), [(Some(ATTIC), false, 3)]);
+        answer(&mut screen, 3, summary(None));
+        assert_eq!(screen.view().headline, "$18.00");
+        assert!(notes(&screen).is_empty());
+        assert!(screen.heard(ATTIC, &State::Online).is_empty(), "known");
+
+        // Gone again: what it said still counts, and the note says so.
+        screen.heard(ATTIC, &State::Offline(String::new()));
+        assert_eq!(screen.view().headline, "$18.00");
+        assert_eq!(
+            notes(&screen),
+            ["Attic is offline. Its last reading is counted."]
+        );
+        // Not for another range, which it was never asked for.
+        let asked = screen.update(Event::SetRange(UsageRange::Week));
+        assert_eq!(asks(&asked), [(None, false, 4), (Some(STUDIO), false, 5)]);
+        answer(&mut screen, 2, summary(None));
+        assert_eq!(screen.view().headline, "$18.00", "a late answer is dropped");
+        answer(&mut screen, 5, summary(None));
+        assert_eq!(screen.view().headline, "$6.00");
+    }
+
+    #[test]
+    fn an_older_otd_is_named_as_too_old_and_does_not_fail_the_page() {
+        let mut screen = linked();
+        screen.update(Event::Opened);
+        answer(&mut screen, 1, summary(None));
+        fail(&mut screen, 2, FailureKind::MethodNotFound);
+        let view = screen.view();
+        assert_eq!((view.headline.as_str(), view.banner), ("$6.00", None));
+        assert_eq!(
+            notes(&screen)[0],
+            "Studio: its OpenThrottle is too old to show usage here. Update it there. Its usage is \
+             not in this total."
+        );
+    }
+
+    #[test]
+    fn the_picker_shows_one_machine_and_only_that_one_is_rescanned() {
+        let mut screen = linked();
+        screen.update(Event::Opened);
+        answer(&mut screen, 1, summary(None));
+        answer(&mut screen, 2, summary(None));
+        let picker = screen.view().machines.expect("a picker");
+        let labels: Vec<_> = picker.choices.iter().map(|c| c.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            ["All machines", "This computer", "studio", "attic (offline)"]
+        );
+        assert!(picker.choices[0].selected && picker.help.contains("counted twice"));
+
+        let chosen = screen.update(Event::SetMachine(STUDIO.to_owned()));
+        assert!(chosen.is_empty(), "already read");
+        assert_eq!(screen.view().headline, "$6.00");
+        assert!(notes(&screen).is_empty());
+        let scan = screen.update(Event::Rescan);
+        assert_eq!(asks(&scan), [(Some(STUDIO), true, 3)]);
+
+        // It may be read and not rescanned: read then.
+        let read = fail(&mut screen, 3, FailureKind::MethodNotFound);
+        assert_eq!(asks(&read), [(Some(STUDIO), false, 4)]);
+        answer(&mut screen, 4, summary(None));
+        assert_eq!(
+            notes(&screen),
+            ["Studio was not rescanned: this device may only look there."]
+        );
+
+        // Another machine's total never stands in for one with none.
+        screen.update(Event::SetMachine(ATTIC.to_owned()));
+        let view = screen.view();
+        assert_eq!(view.headline, "—");
+        assert!(view.stale && !view.can_refresh);
+        // A Rescan it missed is done once it answers.
+        screen.update(Event::Rescan);
+        let back = screen.heard(ATTIC, &State::Online);
+        assert_eq!(asks(&back), [(Some(ATTIC), true, 5)]);
+
+        // Unlinked: back to every machine.
+        screen.set_linked(None, Vec::new());
+        let view = screen.view();
+        assert_eq!((view.headline.as_str(), view.machines), ("$6.00", None));
+    }
+
+    #[test]
+    fn a_machine_that_reads_no_history_says_so() {
+        let mut screen = linked();
+        screen.update(Event::Opened);
+        answer(&mut screen, 1, summary(None));
+        let mut none = summary(None);
+        none.totals = UsageTotals::default();
+        answer(&mut screen, 2, none);
+        screen.set_linked_history(STUDIO, true);
+        assert!(notes(&screen)[0].starts_with("Usage history is off on studio"));
+    }
+
+    #[test]
+    fn without_a_linked_machine_there_is_no_picker_and_no_note() {
+        let mut screen = online();
+        screen.set_linked(None, Vec::new());
+        assert_eq!(asks(&screen.update(Event::Opened)), [(None, false, 1)]);
+        fail(&mut screen, 1, FailureKind::Other);
+        let view = screen.view();
+        assert_eq!((view.machines, view.machine_notes.len()), (None, 0));
+        assert_eq!(view.banner.as_deref(), Some("no"));
     }
 }

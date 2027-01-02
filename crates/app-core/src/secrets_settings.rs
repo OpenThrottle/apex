@@ -328,6 +328,9 @@ fn references_in(intent: &Intent, typed_key: &str) -> Vec<String> {
         | Intent::LocalModels {
             input: crate::local_models_settings::LocalModelsInput::SaveKey,
         } => texts.push(typed_key),
+        Intent::UsageSources {
+            input: crate::usage_sources::UsageSourcesInput::Save { token },
+        } => texts.push(token),
         Intent::Mcp { input } => match input {
             McpInput::SaveSecret { secret, .. } => texts.push(&secret.value),
             McpInput::SaveOAuthClient { client, .. } => texts.push(&client.client_secret),

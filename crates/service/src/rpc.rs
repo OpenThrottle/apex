@@ -43,9 +43,11 @@ use ot_api::domain::{
     SearchSource, SessionId, SettingInspection, SettingKey, SettingsScope, SkillCallEntry,
     SkillCallPath, SkillName, SkillScope, SkillUsageFilter, SkillUsageWindow, SkillVisibility,
     StackActionResult, Task, TaskDraft, TaskId, TaskOutcomeSummary, TaskPatch, ThreadModeDefaults,
-    TurnEdit, TurnStatus, UnixMillis, UsageRange, ViewedFile, WhenBusy, WorkArtifact, WorkSession,
-    WorkStatus, WorkspaceImport, WorktreeCommandKind, WorktreeCommands, WorktreeRequest,
-    WorktreeSettingsPatch, activity_window, derive_title, describe_in_zone, prompt_length_refusal,
+    TurnEdit, TurnStatus, UnixMillis, UsageConsent, UsageConsentKind, UsageModelPricing,
+    UsagePrice, UsageRange, UsageSource, UsageSourceId, ViewedFile, WhenBusy, WorkArtifact,
+    WorkSession, WorkStatus, WorkspaceImport, WorktreeCommandKind, WorktreeCommands,
+    WorktreeRequest, WorktreeSettingsPatch, activity_window, derive_title, describe_in_zone,
+    prompt_length_refusal,
 };
 use ot_api::domain::{
     AnsweredBy, CommandQuestion, ResolvedWorktreeSettings, WebhookConfig, WebhookDelivery,
@@ -83,11 +85,12 @@ use ot_api::{
     SkillFolder, SkillUsageDetail, SkillUsageSummary, SourceControlStatus, StorageReclaimed,
     StorageUsage, TerminalForeground, TerminalId, TerminalScreenText, TerminalSearchResult,
     TerminalSummary, TerminalUrlTarget, TextGenConfig, TextGenState, TextGenTest, TextGenUpdate,
-    TurnSettings, UpdateStatus, UsageSummary, Uuid, WakeSetting, WakeSettingUpdate,
-    WebhookRelayStatus, WebhookRelayUpdate, WorktreeCleanupEntry, WorktreeCleanupEvent,
-    WorktreePrepared, WorktreeRemoval, WorktreeSettingsState, automation_runs_limit,
-    chat_page_limit, chat_turns_limit, cleanup_log_limit, feed_page_limit, id_resolve_limit,
-    item_resolve_ids, plan_page_limit, skill_calls_limit,
+    TurnSettings, UpdateStatus, UsageDays, UsageLimits, UsageSourceDraft, UsageSourceTest,
+    UsageSummary, Uuid, WakeSetting, WakeSettingUpdate, WebhookRelayStatus, WebhookRelayUpdate,
+    WorktreeCleanupEntry, WorktreeCleanupEvent, WorktreePrepared, WorktreeRemoval,
+    WorktreeSettingsState, automation_runs_limit, chat_page_limit, chat_turns_limit,
+    cleanup_log_limit, feed_page_limit, id_resolve_limit, item_resolve_ids, plan_page_limit,
+    skill_calls_limit,
 };
 use ot_api::{
     AutomationField, FieldError, ItemSourceInfo, ItemTestResult, RunSubjectName, WebhookCreated,
@@ -199,6 +202,13 @@ fn check_wave(wave: Option<i64>) -> RpcResult<()> {
         _ => Ok(()),
     }
 }
+
+/// What [`Service::approver`] guards for the methods that change a model's price or mapping.
+const CHANGE_PRICES: &str = "change what a model costs";
+/// The same for `usage.limits.*`.
+const READ_LIMITS: &str = "read what is left of a subscription";
+/// The same for `usage.sources.*`.
+const USE_SOURCES: &str = "see or change the HTTP quota sources";
 
 pub(crate) fn store_error(err: StoreError) -> jsonrpsee::types::ErrorObjectOwned {
     match err {
@@ -1550,6 +1560,14 @@ impl Service {
 
     /// Who may see and settle access requests: a local client, or a device whose registered
     /// methods include these (it holds `admin`; the second lock against any other caller).
+    /// Refuse an agent whose usage `otd` cannot read.
+    fn usage_provider(&self, agent: &str) -> RpcResult<()> {
+        if self.usage.agents().any(|known| known == agent) {
+            return Ok(());
+        }
+        invalid(&format!("no usage can be read for an agent called {agent}"))
+    }
+
     fn approver(&self, what: &str) -> RpcResult<()> {
         match self.caller {
             Caller::Local | Caller::Device(_) => Ok(()),
@@ -5016,6 +5034,17 @@ impl OtApiServer for Service {
             .map_err(store_error)
     }
 
+    async fn usage_days(
+        &self,
+        since: Option<String>,
+        until: Option<String>,
+    ) -> RpcResult<UsageDays> {
+        match ot_usage::dated_window_here(since.as_deref(), until.as_deref()) {
+            Ok(dated) => self.usage_by_day(dated).await.map_err(store_error),
+            Err(reason) => invalid(&reason),
+        }
+    }
+
     async fn usage_skills(
         &self,
         start: Option<UnixMillis>,
@@ -5111,6 +5140,131 @@ impl OtApiServer for Service {
         self.usage_task_outcomes(&window, repository)
             .await
             .map_err(store_error)
+    }
+
+    async fn usage_consent_get(&self) -> RpcResult<Vec<UsageConsent>> {
+        if matches!(self.caller, Caller::Anonymous) {
+            return Err(ApiError::Forbidden("not authenticated".to_owned()).into());
+        }
+        self.usage_consents().await.map_err(store_error)
+    }
+
+    async fn usage_consent_set(
+        &self,
+        agent: String,
+        kind: UsageConsentKind,
+        allowed: bool,
+    ) -> RpcResult<Vec<UsageConsent>> {
+        self.approver("choose which usage is read")?;
+        self.usage_provider(&agent)?;
+        self.set_usage_consent(&agent, kind, allowed)
+            .await
+            .map_err(store_error)
+    }
+
+    async fn usage_prices_list(&self) -> RpcResult<Vec<UsageModelPricing>> {
+        self.usage_model_pricing().await.map_err(store_error)
+    }
+
+    async fn usage_prices_set(
+        &self,
+        provider: String,
+        model: String,
+        price: UsagePrice,
+    ) -> RpcResult<Vec<UsageModelPricing>> {
+        self.approver(CHANGE_PRICES)?;
+        self.usage_provider(&provider)?;
+        self.store
+            .set_usage_model_price(&provider, &model, price, UnixMillis::now())
+            .await
+            .map_err(store_error)?;
+        self.usage_model_pricing().await.map_err(store_error)
+    }
+
+    async fn usage_prices_remove(
+        &self,
+        provider: String,
+        model: String,
+    ) -> RpcResult<Vec<UsageModelPricing>> {
+        self.approver(CHANGE_PRICES)?;
+        self.store
+            .remove_usage_model_price(&provider, &model)
+            .await
+            .map_err(store_error)?;
+        self.usage_model_pricing().await.map_err(store_error)
+    }
+
+    async fn usage_mappings_set(
+        &self,
+        provider: String,
+        model: String,
+        target: String,
+    ) -> RpcResult<Vec<UsageModelPricing>> {
+        self.approver(CHANGE_PRICES)?;
+        self.usage_provider(&provider)?;
+        self.store
+            .set_usage_model_mapping(&provider, &model, target.trim(), UnixMillis::now())
+            .await
+            .map_err(store_error)?;
+        self.usage_model_pricing().await.map_err(store_error)
+    }
+
+    async fn usage_mappings_remove(
+        &self,
+        provider: String,
+        model: String,
+    ) -> RpcResult<Vec<UsageModelPricing>> {
+        self.approver(CHANGE_PRICES)?;
+        self.store
+            .remove_usage_model_mapping(&provider, &model)
+            .await
+            .map_err(store_error)?;
+        self.usage_model_pricing().await.map_err(store_error)
+    }
+
+    async fn usage_limits_get(&self) -> RpcResult<UsageLimits> {
+        self.approver(READ_LIMITS)?;
+        self.stored_usage_limits().await.map_err(store_error)
+    }
+
+    async fn usage_limits_refresh(&self, agent: Option<String>) -> RpcResult<UsageLimits> {
+        self.approver(READ_LIMITS)?;
+        if let Some(agent) = &agent {
+            self.usage_provider(agent)?;
+        }
+        self.refresh_usage_limits(agent.as_deref())
+            .await
+            .map_err(store_error)
+    }
+
+    async fn usage_sources_list(&self) -> RpcResult<Vec<UsageSource>> {
+        self.approver(USE_SOURCES)?;
+        Ok(self.usage_source_list().await?)
+    }
+
+    async fn usage_sources_set(
+        &self,
+        id: Option<UsageSourceId>,
+        draft: UsageSourceDraft,
+    ) -> RpcResult<Vec<UsageSource>> {
+        self.approver(USE_SOURCES)?;
+        self.set_usage_source(id, draft).await?;
+        Ok(self.usage_source_list().await?)
+    }
+
+    async fn usage_sources_remove(&self, id: UsageSourceId) -> RpcResult<Vec<UsageSource>> {
+        self.approver(USE_SOURCES)?;
+        self.remove_usage_source(id).await?;
+        Ok(self.usage_source_list().await?)
+    }
+
+    async fn usage_sources_test(
+        &self,
+        id: Option<UsageSourceId>,
+        draft: UsageSourceDraft,
+    ) -> RpcResult<UsageSourceTest> {
+        self.approver(USE_SOURCES)?;
+        Ok(self.test_usage_source(id, draft).await?)
     }
 
     async fn usage_refresh(&self) -> RpcResult<bool> {

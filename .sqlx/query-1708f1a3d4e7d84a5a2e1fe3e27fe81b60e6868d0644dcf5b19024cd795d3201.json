@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE usage_sources SET label = ?2, url = ?3, token_ref = ?4, token_hint = ?5,\n                 revision = revision + 1,\n                 asked_at = CASE WHEN url = ?3 AND token_ref IS ?4 THEN asked_at END,\n                 failure = CASE WHEN url = ?3 AND token_ref IS ?4 THEN failure END,\n                 read_at = CASE WHEN url = ?3 THEN read_at END,\n                 accounts = CASE WHEN url = ?3 THEN accounts END\n             WHERE id = ?1 AND revision = ?6",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 6
+    },
+    "nullable": []
+  },
+  "hash": "1708f1a3d4e7d84a5a2e1fe3e27fe81b60e6868d0644dcf5b19024cd795d3201"
+}

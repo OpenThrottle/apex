@@ -2033,6 +2033,65 @@ pub trait AppClient: Send + Sync + 'static {
         days: u32,
         after: Option<Cursor>,
     ) -> impl Future<Output = Fallible<ot_client::Page<ot_client::domain::SkillCallEntry>>> + Send;
+    /// What the user said about reading each agent's usage (`usage.consent.get`).
+    fn usage_consents(
+        &self,
+    ) -> impl Future<Output = Fallible<Vec<ot_client::domain::UsageConsent>>> + Send;
+    /// Allow or refuse one of them; answers with every agent's (`usage.consent.set`).
+    fn set_usage_consent(
+        &self,
+        agent: String,
+        kind: ot_client::domain::UsageConsentKind,
+        allowed: bool,
+    ) -> impl Future<Output = Fallible<Vec<ot_client::domain::UsageConsent>>> + Send;
+    /// How each model is priced and mapped (`usage.prices.list`).
+    fn usage_prices(
+        &self,
+    ) -> impl Future<Output = Fallible<Vec<ot_client::domain::UsageModelPricing>>> + Send;
+    /// Price a model, or forget its price; answers with every model's (`usage.prices.set`,
+    /// `usage.prices.remove`).
+    fn set_usage_price(
+        &self,
+        provider: String,
+        model: String,
+        price: Option<ot_client::domain::UsagePrice>,
+    ) -> impl Future<Output = Fallible<Vec<ot_client::domain::UsageModelPricing>>> + Send;
+    /// Count a model's calls as another's, or as its own again (`usage.mappings.set`,
+    /// `usage.mappings.remove`).
+    fn set_usage_mapping(
+        &self,
+        provider: String,
+        model: String,
+        target: Option<String>,
+    ) -> impl Future<Output = Fallible<Vec<ot_client::domain::UsageModelPricing>>> + Send;
+    /// What is left of each subscription, as last read (`usage.limits.get`).
+    fn usage_limits(&self) -> impl Future<Output = Fallible<ot_client::UsageLimits>> + Send;
+    /// The same after asking `agent`, or every agent and HTTP source (`usage.limits.refresh`).
+    fn refresh_usage_limits(
+        &self,
+        agent: Option<String>,
+    ) -> impl Future<Output = Fallible<ot_client::UsageLimits>> + Send;
+    /// The HTTP quota sources (`usage.sources.list`).
+    fn usage_sources(
+        &self,
+    ) -> impl Future<Output = Fallible<Vec<ot_client::domain::UsageSource>>> + Send;
+    /// Add one, or change the one `id` names; answers with every one (`usage.sources.set`).
+    fn set_usage_source(
+        &self,
+        id: Option<ot_client::domain::UsageSourceId>,
+        draft: ot_client::UsageSourceDraft,
+    ) -> impl Future<Output = Fallible<Vec<ot_client::domain::UsageSource>>> + Send;
+    /// Forget one and its token; answers with the others (`usage.sources.remove`).
+    fn remove_usage_source(
+        &self,
+        id: ot_client::domain::UsageSourceId,
+    ) -> impl Future<Output = Fallible<Vec<ot_client::domain::UsageSource>>> + Send;
+    /// Ask one now and keep nothing (`usage.sources.test`).
+    fn test_usage_source(
+        &self,
+        id: Option<ot_client::domain::UsageSourceId>,
+        draft: ot_client::UsageSourceDraft,
+    ) -> impl Future<Output = Fallible<ot_client::UsageSourceTest>> + Send;
     /// Scan transcripts now; `true` once the scan finished (`usage.refresh`).
     fn usage_refresh(&self) -> impl Future<Output = Fallible<bool>> + Send;
 
@@ -6012,6 +6071,97 @@ impl AppClient for ot_client::Client {
         after: Option<Cursor>,
     ) -> Fallible<ot_client::Page<ot_client::domain::SkillCallEntry>> {
         OtApiClient::usage_skill_calls(self, skill, None, None, None, after, None, Some(days))
+            .await
+            .map_err(failure)
+    }
+
+    async fn usage_consents(&self) -> Fallible<Vec<ot_client::domain::UsageConsent>> {
+        OtApiClient::usage_consent_get(self).await.map_err(failure)
+    }
+
+    async fn set_usage_consent(
+        &self,
+        agent: String,
+        kind: ot_client::domain::UsageConsentKind,
+        allowed: bool,
+    ) -> Fallible<Vec<ot_client::domain::UsageConsent>> {
+        OtApiClient::usage_consent_set(self, agent, kind, allowed)
+            .await
+            .map_err(failure)
+    }
+
+    async fn usage_prices(&self) -> Fallible<Vec<ot_client::domain::UsageModelPricing>> {
+        OtApiClient::usage_prices_list(self).await.map_err(failure)
+    }
+
+    async fn set_usage_price(
+        &self,
+        provider: String,
+        model: String,
+        price: Option<ot_client::domain::UsagePrice>,
+    ) -> Fallible<Vec<ot_client::domain::UsageModelPricing>> {
+        match price {
+            Some(price) => OtApiClient::usage_prices_set(self, provider, model, price).await,
+            None => OtApiClient::usage_prices_remove(self, provider, model).await,
+        }
+        .map_err(failure)
+    }
+
+    async fn set_usage_mapping(
+        &self,
+        provider: String,
+        model: String,
+        target: Option<String>,
+    ) -> Fallible<Vec<ot_client::domain::UsageModelPricing>> {
+        match target {
+            Some(target) => OtApiClient::usage_mappings_set(self, provider, model, target).await,
+            None => OtApiClient::usage_mappings_remove(self, provider, model).await,
+        }
+        .map_err(failure)
+    }
+
+    async fn usage_limits(&self) -> Fallible<ot_client::UsageLimits> {
+        OtApiClient::usage_limits_get(self).await.map_err(failure)
+    }
+
+    async fn refresh_usage_limits(
+        &self,
+        agent: Option<String>,
+    ) -> Fallible<ot_client::UsageLimits> {
+        OtApiClient::usage_limits_refresh(self, agent)
+            .await
+            .map_err(failure)
+    }
+
+    async fn usage_sources(&self) -> Fallible<Vec<ot_client::domain::UsageSource>> {
+        OtApiClient::usage_sources_list(self).await.map_err(failure)
+    }
+
+    async fn set_usage_source(
+        &self,
+        id: Option<ot_client::domain::UsageSourceId>,
+        draft: ot_client::UsageSourceDraft,
+    ) -> Fallible<Vec<ot_client::domain::UsageSource>> {
+        OtApiClient::usage_sources_set(self, id, draft)
+            .await
+            .map_err(failure)
+    }
+
+    async fn remove_usage_source(
+        &self,
+        id: ot_client::domain::UsageSourceId,
+    ) -> Fallible<Vec<ot_client::domain::UsageSource>> {
+        OtApiClient::usage_sources_remove(self, id)
+            .await
+            .map_err(failure)
+    }
+
+    async fn test_usage_source(
+        &self,
+        id: Option<ot_client::domain::UsageSourceId>,
+        draft: ot_client::UsageSourceDraft,
+    ) -> Fallible<ot_client::UsageSourceTest> {
+        OtApiClient::usage_sources_test(self, id, draft)
             .await
             .map_err(failure)
     }

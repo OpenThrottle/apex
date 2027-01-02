@@ -1,0 +1,134 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT id, label, url, token_ref, token_hint, revision, asked_at, failure, read_at,\n                 accounts\n             FROM usage_sources ORDER BY created_at, id",
+  "describe": {
+    "columns": [
+      {
+        "name": "id",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "usage_sources",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "label",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "usage_sources",
+            "name": "label"
+          }
+        }
+      },
+      {
+        "name": "url",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "usage_sources",
+            "name": "url"
+          }
+        }
+      },
+      {
+        "name": "token_ref",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "usage_sources",
+            "name": "token_ref"
+          }
+        }
+      },
+      {
+        "name": "token_hint",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "usage_sources",
+            "name": "token_hint"
+          }
+        }
+      },
+      {
+        "name": "revision",
+        "ordinal": 5,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "usage_sources",
+            "name": "revision"
+          }
+        }
+      },
+      {
+        "name": "asked_at",
+        "ordinal": 6,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "usage_sources",
+            "name": "asked_at"
+          }
+        }
+      },
+      {
+        "name": "failure",
+        "ordinal": 7,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "usage_sources",
+            "name": "failure"
+          }
+        }
+      },
+      {
+        "name": "read_at",
+        "ordinal": 8,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "usage_sources",
+            "name": "read_at"
+          }
+        }
+      },
+      {
+        "name": "accounts",
+        "ordinal": 9,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "usage_sources",
+            "name": "accounts"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      true,
+      true,
+      false,
+      true,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "7f6e9794d15f0c0d134a2eff30d271b2eccee1f071a67cd4982214f1a73750d5"
+}

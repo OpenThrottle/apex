@@ -139,6 +139,10 @@ pub mod forge_picker;
 pub mod host_choice;
 mod host_notices;
 pub mod host_stats;
+pub mod subscription_limits;
+pub mod usage_consent;
+pub mod usage_prices;
+pub mod usage_sources;
 pub use host_notices::HostStopConfirmView;
 pub mod automation_detail;
 pub mod automation_editor;
@@ -393,11 +397,11 @@ pub use common::{Clock, OFFLINE_REASON, Tone, conflict_message};
 pub use composer::{
     AccessChoiceView, AccessShieldView, BrowserProfileChoiceView, BrowserProfilePickerView,
     BrowserToggleView, ChoiceView, ComposerStyle, ComposerView, DevicesToggleView, FileMentionKind,
-    FileMentionView, LinkPullTone, LinkPullView, LinkedThreads, MarkColorView, MarkPointer,
-    MarkTextView, MarkTool, MarkupInput, MarkupView, MentionKey, MentionSection, MentionThread,
-    ModelChipView, PastedKeyView, PastedKeysInput, PastedKeysView, PromptLengthView, RecallSource,
-    RecalledPromptView, SecretSheetFieldsView, SecretSheetView, SkillInsertView, StashRowView,
-    TargetChoiceView, TargetGroupView, WorktreePickerView, WorktreeRepositoryView,
+    FileMentionView, LimitsCardView, LinkPullTone, LinkPullView, LinkedThreads, MarkColorView,
+    MarkPointer, MarkTextView, MarkTool, MarkupInput, MarkupView, MentionKey, MentionSection,
+    MentionThread, ModelChipView, PastedKeyView, PastedKeysInput, PastedKeysView, PromptLengthView,
+    RecallSource, RecalledPromptView, SecretSheetFieldsView, SecretSheetView, SkillInsertView,
+    StashRowView, TargetChoiceView, TargetGroupView, WorktreePickerView, WorktreeRepositoryView,
     secret_sheet_fields,
 };
 pub use composer_editor::{
@@ -729,9 +733,10 @@ pub use tooltip::{Tip, TipClock};
 pub use updates::{TrackView, UpdateCardView, UpdateRowView, UpdatesPrefs, UpdatesView};
 pub use usage::{
     UsageBreakdown, UsageBreakdownChoiceView, UsageBreakdownRowView, UsageChartTooltipView,
-    UsageCostLegendView, UsageCostTooltipView, UsageHoverStep, UsageMetric, UsageMetricChoiceView,
-    UsageProviderRowView, UsageRangeChoiceView, UsageScreenView, UsageTileView,
-    UsageTooltipRowView,
+    UsageCostLegendView, UsageCostTooltipView, UsageHoverStep, UsageMachineChoiceView,
+    UsageMachinesView, UsageMetric, UsageMetricChoiceView, UsageProviderRowView,
+    UsageRangeChoiceView, UsageScreenView, UsageTileView, UsageTooltipRowView,
+    UsageUnpricedModelView,
 };
 pub use usage_limit::{UsageLimitAction, UsageLimitView};
 pub use welcome::{

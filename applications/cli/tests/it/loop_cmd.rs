@@ -49,6 +49,11 @@ impl Daemon {
         if agent.exists() {
             command.env("OT_CLAUDE_BIN", &agent);
         }
+        // And one about usage, the transcripts to read in place of this machine's.
+        let claude = dir.join("claude-config");
+        if claude.exists() {
+            command.env("CLAUDE_CONFIG_DIR", &claude);
+        }
         let mut child = command
             // Never the real 7421: a test daemon serves no OAuth sign-in.
             .env("OTD_SIGN_IN", "off")

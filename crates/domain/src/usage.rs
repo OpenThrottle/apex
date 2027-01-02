@@ -10,6 +10,9 @@ pub const HOUR_MILLIS: i64 = 60 * 60 * 1000;
 /// One day, in milliseconds (a calendar day may be an hour longer or shorter across a DST change).
 pub const DAY_MILLIS: i64 = 24 * HOUR_MILLIS;
 
+/// The most calendar days `usage.days` covers.
+pub const USAGE_DAYS_MAX: u32 = 366;
+
 /// The window the Usage screen summarises, ending now.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -143,7 +146,8 @@ pub struct UsageTotals {
     /// ([`UsageEntry::cost_approximate`]). Zero from a daemon that does not count them.
     #[serde(default)]
     pub approximate_calls: u64,
-    /// Whether any cost in the sum was estimated.
+    /// Whether any cost in the sum was estimated, from a shipped price or the user's own, rather
+    /// than reported by the CLI.
     pub has_estimated_cost: bool,
 }
 
@@ -165,12 +169,147 @@ impl UsageTotals {
     }
 }
 
-/// Totals for one key: a provider, or a model.
+/// Totals for one key, such as a provider.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UsageGroup {
     pub key: String,
     pub totals: UsageTotals,
+}
+
+/// Totals for one model of one provider, with the models the user mapped to it counted in.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageModel {
+    /// The model id, as the CLI writes it.
+    pub key: String,
+    /// The agent whose model it is ([`UsageEntry::provider`]). Empty from a daemon older than
+    /// custom prices.
+    #[serde(default)]
+    pub provider: String,
+    pub totals: UsageTotals,
+    /// Whether any of the cost is at a price the user set.
+    #[serde(default)]
+    pub custom_price: bool,
+    /// The other model ids whose calls are counted here because the user mapped them, by id. Only
+    /// those with calls in the window.
+    #[serde(default)]
+    pub merged: Vec<String>,
+}
+
+/// A price the user set for one model, in USD per million tokens. It replaces the shipped price
+/// and a cost the CLI reported, with no long-prompt tier, speed or geography multiplier.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsagePrice {
+    pub input: f64,
+    pub output: f64,
+    pub cache_read: f64,
+    /// For the 5-minute and the 1-hour writes alike.
+    pub cache_write: f64,
+}
+
+impl UsagePrice {
+    /// Refuse a rate that is not a finite number of zero or more, naming it.
+    pub fn check(&self) -> Result<(), String> {
+        for (name, rate) in [
+            ("input", self.input),
+            ("output", self.output),
+            ("cache read", self.cache_read),
+            ("cache write", self.cache_write),
+        ] {
+            if !rate.is_finite() {
+                return Err(format!("the {name} price must be a finite number"));
+            }
+            if rate < 0.0 {
+                return Err(format!("the {name} price must be zero or more"));
+            }
+        }
+        Ok(())
+    }
+
+    /// What `tokens` cost at this price, in USD.
+    #[must_use]
+    pub fn cost(&self, tokens: UsageTokens) -> f64 {
+        usd_at(tokens.input, self.input)
+            + usd_at(tokens.output, self.output)
+            + usd_at(tokens.cache_read, self.cache_read)
+            + usd_at(tokens.cache_write, self.cache_write)
+    }
+}
+
+/// What `tokens` cost at `rate` USD per million.
+#[must_use]
+#[allow(clippy::cast_precision_loss)] // Token counts are far below 2^52.
+pub fn usd_at(tokens: u64, rate: f64) -> f64 {
+    tokens as f64 * rate / 1_000_000.0
+}
+
+/// Tokens by the kinds a price tells apart.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageTokens {
+    /// Uncached input.
+    pub input: u64,
+    pub output: u64,
+    pub cache_read: u64,
+    pub cache_write: u64,
+}
+
+/// The tokens in a window that are priced as `model`: its own calls', and those of a mapped model
+/// that had no cost of their own.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageRatedTokens {
+    pub provider: String,
+    pub model: String,
+    /// The user's price for `model`, or `None` for its shipped one, if it has any.
+    pub custom: Option<UsagePrice>,
+    pub tokens: UsageTokens,
+}
+
+/// A shipped price, in USD per million tokens.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageListRates {
+    pub input: f64,
+    pub output: f64,
+    pub cache_read: f64,
+    pub cache_write_5m: f64,
+    pub cache_write_1h: f64,
+}
+
+/// One model's shipped price.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageListPrice {
+    pub rates: UsageListRates,
+    /// What a call with a longer prompt pays instead, for a model that has such a tier.
+    pub long_prompt: Option<UsageLongPrompt>,
+}
+
+/// The rates of every token of a call whose prompt is over `over_tokens`.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageLongPrompt {
+    pub over_tokens: u64,
+    pub rates: UsageListRates,
+}
+
+/// How one model is priced, and which model its calls count as (`usage.prices.list`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageModelPricing {
+    pub provider: String,
+    pub model: String,
+    /// How many stored calls it made, over all time. Zero for one that is only priced or mapped.
+    pub calls: u64,
+    /// The price shipped with `otd`, if it has one.
+    pub shipped: Option<UsageListPrice>,
+    /// The user's price, if they set one.
+    pub custom: Option<UsagePrice>,
+    /// The model of the same provider its calls count as, if the user mapped it.
+    pub mapped_to: Option<String>,
 }
 
 /// One chart bucket, `[start, end)`. A bucket with no calls is present with zero totals.
@@ -203,9 +342,13 @@ pub struct UsageAggregate {
     /// By cost, highest first, then by key.
     pub providers: Vec<UsageGroup>,
     /// By cost, highest first, then by key.
-    pub models: Vec<UsageGroup>,
+    pub models: Vec<UsageModel>,
     /// One per bucket, oldest first, covering the whole window.
     pub buckets: Vec<UsageBucket>,
+    /// Each bucket's models, in the order of `buckets`; within one as `models` is.
+    pub bucket_models: Vec<Vec<UsageModel>>,
+    /// The window's tokens by the price they are under, by provider and model.
+    pub rated: Vec<UsageRatedTokens>,
 }
 
 /// How far a transcript file has been read.
@@ -225,6 +368,65 @@ pub struct UsageCursor {
     pub scanned_at: UnixMillis,
 }
 
+/// What the user is asked about for each agent before `otd` reads it (plan 01a2d21c).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum UsageConsentKind {
+    /// Its transcripts: token counts, costs and skill calls.
+    History,
+    /// How much of its subscription is left.
+    Limits,
+}
+
+impl UsageConsentKind {
+    /// The stored name.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::History => "history",
+            Self::Limits => "limits",
+        }
+    }
+}
+
+/// What the user said. Only [`Self::Allowed`] lets anything be read.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum UsageConsentAnswer {
+    /// Not asked yet, or not answered.
+    #[default]
+    Unanswered,
+    Allowed,
+    Refused,
+}
+
+impl UsageConsentAnswer {
+    #[must_use]
+    pub const fn is_allowed(self) -> bool {
+        matches!(self, Self::Allowed)
+    }
+}
+
+impl From<bool> for UsageConsentAnswer {
+    fn from(allowed: bool) -> Self {
+        if allowed {
+            Self::Allowed
+        } else {
+            Self::Refused
+        }
+    }
+}
+
+/// What the user said about one agent's usage.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageConsent {
+    /// The agent, such as `claude`: [`UsageEntry::provider`].
+    pub agent: String,
+    pub history: UsageConsentAnswer,
+    pub limits: UsageConsentAnswer,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -236,6 +438,40 @@ mod tests {
             assert_eq!(range.bucket_unit(), UsageBucketUnit::Day);
         }
         assert_eq!(UsageRange::default(), UsageRange::Month);
+    }
+
+    #[test]
+    fn a_price_is_finite_and_zero_or_more() {
+        let price = UsagePrice {
+            input: 1.0,
+            ..UsagePrice::default()
+        };
+        assert_eq!(price.check(), Ok(()));
+        for (bad, why) in [
+            (-0.5, "the output price must be zero or more"),
+            (f64::INFINITY, "the output price must be a finite number"),
+            (f64::NAN, "the output price must be a finite number"),
+        ] {
+            let price = UsagePrice {
+                output: bad,
+                ..price
+            };
+            assert_eq!(price.check(), Err(why.to_owned()));
+        }
+    }
+
+    #[test]
+    fn a_model_from_an_older_daemon_is_not_custom_priced() -> Result<(), serde_json::Error> {
+        let older = serde_json::json!({ "key": "m", "totals": UsageTotals::default() });
+        let model: UsageModel = serde_json::from_value(older)?;
+        assert_eq!(
+            model,
+            UsageModel {
+                key: "m".to_owned(),
+                ..UsageModel::default()
+            }
+        );
+        Ok(())
     }
 
     #[test]

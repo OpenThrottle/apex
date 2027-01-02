@@ -1,0 +1,122 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT a.external_account_id, a.email, a.plan, l.asked_at, l.failure, l.read_at,\n                 l.windows, l.reset_credits, l.reset_credits_expire_at\n             FROM usage_limits l JOIN agent_accounts a ON a.id = l.account_id\n             WHERE a.provider = ?1\n             ORDER BY l.asked_at DESC, a.external_account_id",
+  "describe": {
+    "columns": [
+      {
+        "name": "external_account_id",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "agent_accounts",
+            "name": "external_account_id"
+          }
+        }
+      },
+      {
+        "name": "email",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "agent_accounts",
+            "name": "email"
+          }
+        }
+      },
+      {
+        "name": "plan",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "agent_accounts",
+            "name": "plan"
+          }
+        }
+      },
+      {
+        "name": "asked_at",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "usage_limits",
+            "name": "asked_at"
+          }
+        }
+      },
+      {
+        "name": "failure",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "usage_limits",
+            "name": "failure"
+          }
+        }
+      },
+      {
+        "name": "read_at",
+        "ordinal": 5,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "usage_limits",
+            "name": "read_at"
+          }
+        }
+      },
+      {
+        "name": "windows",
+        "ordinal": 6,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "usage_limits",
+            "name": "windows"
+          }
+        }
+      },
+      {
+        "name": "reset_credits",
+        "ordinal": 7,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "usage_limits",
+            "name": "reset_credits"
+          }
+        }
+      },
+      {
+        "name": "reset_credits_expire_at",
+        "ordinal": 8,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "usage_limits",
+            "name": "reset_credits_expire_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      true,
+      true,
+      false,
+      true,
+      true,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "0e3b79da763474164d1baac53086b220bd27a43dbb858b34ab3e40f44ea8a5cd"
+}

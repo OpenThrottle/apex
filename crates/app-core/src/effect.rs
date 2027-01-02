@@ -1422,6 +1422,49 @@ pub enum Effect {
         provider: Option<String>,
         generation: u64,
     },
+    /// `usage.consent.get`: answered as `usage_consent::Event::Loaded` or `LoadFailed`.
+    LoadUsageConsent,
+    /// `usage.consent.set`: answered as `usage_consent::Event::Written` or `WriteFailed`.
+    SetUsageConsent {
+        agent: String,
+        kind: ot_client::domain::UsageConsentKind,
+        allowed: bool,
+    },
+    /// One call about what is left of the subscriptions (`usage.limits.*`): answered as
+    /// `subscription_limits::Event::Answered` with the same `ask`.
+    AskLimits {
+        ask: crate::subscription_limits::Ask,
+    },
+    /// `usage.sources.list`: answered as `usage_sources::Event::Loaded` or `LoadFailed`.
+    LoadUsageSources,
+    /// `usage.sources.set`: answered as `usage_sources::Event::Written` or `WriteFailed`.
+    SaveUsageSource {
+        id: Option<ot_client::domain::UsageSourceId>,
+        draft: ot_client::UsageSourceDraft,
+    },
+    /// `usage.sources.remove`: answered like [`Effect::SaveUsageSource`].
+    RemoveUsageSource {
+        id: ot_client::domain::UsageSourceId,
+    },
+    /// `usage.sources.test`: answered as `usage_sources::Event::Tested` with the same `test`.
+    TestUsageSource {
+        test: u64,
+        id: Option<ot_client::domain::UsageSourceId>,
+        draft: ot_client::UsageSourceDraft,
+    },
+    /// `usage.prices.list`: answered as `usage_prices::Event::Loaded` or `LoadFailed`.
+    LoadUsagePrices,
+    /// `usage.prices.set`, or `remove` for no price: answered as `usage_prices::Event::Written` or
+    /// `WriteFailed`.
+    SetUsagePrice {
+        model: crate::usage_prices::UsageModelRef,
+        price: Option<crate::usage_prices::CheckedPrice>,
+    },
+    /// `usage.mappings.set`, or `remove` for no target: answered like [`Effect::SetUsagePrice`].
+    SetUsageMapping {
+        model: crate::usage_prices::UsageModelRef,
+        target: Option<String>,
+    },
     /// `usage.refresh` (scan the transcripts), then the same as [`Effect::LoadUsage`].
     RefreshUsage {
         range: UsageRange,
@@ -2885,6 +2928,10 @@ impl Effect {
     pub(crate) fn chat_id(&self) -> Option<ChatId> {
         match self {
             Self::LoadChatIssueLinks { chat_id, .. } => Some(*chat_id),
+            Self::AskLimits { ask } => match &ask.asker {
+                crate::subscription_limits::Asker::Thread { chat_id } => *chat_id,
+                crate::subscription_limits::Asker::Page { .. } => None,
+            },
             Self::LoadRemovedCaptures { chat_id, .. } => Some(*chat_id),
             Self::LinkChatIssue { chat_id, .. } => Some(*chat_id),
             Self::UnlinkChatIssue { chat_id, .. } => Some(*chat_id),

@@ -294,6 +294,18 @@ impl Drivers {
         }
     }
 
+    /// Ask the CLI of the driver named `id` how much of its subscription is left
+    /// ([`crate::account::limits::read`]); `None` when there is no such driver. Starts the CLI every
+    /// time, so whoever calls it decides how often, and whether the user allowed it.
+    pub async fn limits(&self, id: &str) -> Option<crate::LimitsAnswer> {
+        crate::search_path::settled().await;
+        let entry = self.drivers.get(id)?;
+        let path = self.resolve_binary(id);
+        Some(
+            crate::account::limits::read(&SystemHost, entry.driver.as_ref(), path.as_deref()).await,
+        )
+    }
+
     /// The driver named `id`.
     #[must_use]
     pub fn get(&self, id: &str) -> Option<Arc<dyn AgentDriver>> {

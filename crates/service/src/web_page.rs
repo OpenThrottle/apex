@@ -73,10 +73,18 @@ fn non_public(address: IpAddr) -> Option<&'static str> {
     }
 }
 
+/// Whether `address` is this computer or on a private network: where plain `http` may go.
+pub(crate) fn is_near(address: IpAddr) -> bool {
+    matches!(non_public(address), Some(LOOPBACK | PRIVATE))
+}
+
+const LOOPBACK: &str = "a loopback address";
+const PRIVATE: &str = "a private address";
+
 fn non_public_v4(address: Ipv4Addr) -> Option<&'static str> {
     let [first, second, ..] = address.octets();
     if address.is_loopback() {
-        Some("a loopback address")
+        Some(LOOPBACK)
     } else if address.is_unspecified() || first == 0 {
         // A connection to 0.0.0.0 reaches this machine.
         Some("an unspecified address")
@@ -86,7 +94,7 @@ fn non_public_v4(address: Ipv4Addr) -> Option<&'static str> {
         // Shared address space (RFC 6598), a carrier's or a VPN's private network.
         || (first == 100 && (second & 0b1100_0000) == 64)
     {
-        Some("a private address")
+        Some(PRIVATE)
     } else if address.is_broadcast() {
         Some("a broadcast address")
     } else {
@@ -108,7 +116,7 @@ fn non_public_v6(address: Ipv6Addr) -> Option<&'static str> {
         return non_public_v4(Ipv4Addr::new(a, b, c, d));
     }
     if address.is_loopback() {
-        Some("a loopback address")
+        Some(LOOPBACK)
     } else if address.is_unspecified() {
         Some("an unspecified address")
     } else if address.is_unicast_link_local() {
@@ -117,7 +125,7 @@ fn non_public_v6(address: Ipv6Addr) -> Option<&'static str> {
         // The retired site-local range, fec0::/10, which some networks still route.
         || (segments[0] & 0xffc0) == 0xfec0
     {
-        Some("a private address")
+        Some(PRIVATE)
     } else {
         None
     }

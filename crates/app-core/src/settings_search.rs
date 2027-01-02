@@ -400,6 +400,40 @@ const INDEX: &[Indexed] = &[
     ),
     card(
         P::AgentClis,
+        "Usage",
+        "What OpenThrottle may read about each agent: transcripts, tokens, cost and limits.",
+    ),
+    row(
+        P::AgentClis,
+        "Usage",
+        "Claude Code usage history",
+        "Read its transcripts for the Usage page and skill calls. Consent, privacy.",
+    ),
+    row(
+        P::AgentClis,
+        "Usage",
+        "Claude Code subscription limits",
+        "Ask how much of the subscription is left. Consent, privacy, quota.",
+    ),
+    row(
+        P::AgentClis,
+        "Usage",
+        "Codex usage history",
+        "Read its transcripts for the Usage page and skill calls. Consent, privacy.",
+    ),
+    row(
+        P::AgentClis,
+        "Usage",
+        "Codex subscription limits",
+        "Ask how much of the subscription is left. Consent, privacy, quota.",
+    ),
+    card(
+        P::AgentClis,
+        "Usage sources",
+        "HTTP endpoints that report quotas and limits. Add source, test, token, T3 Code, subscription.",
+    ),
+    card(
+        P::AgentClis,
         "Extra PATH folders",
         "More folders agents are looked for in, and run with on their PATH.",
     ),

@@ -458,6 +458,10 @@ impl AgentDriver for CodexDriver {
         crate::AccountSource::CodexAuthFile
     }
 
+    fn limits_source(&self) -> crate::LimitsSource {
+        crate::LimitsSource::CodexRateLimits
+    }
+
     /// An API-key login and an operator-chosen config home; a ChatGPT login is found through
     /// `HOME` (`~/.codex/auth.json`).
     fn host_env(&self) -> HostEnv {

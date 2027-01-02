@@ -777,11 +777,29 @@ pub(crate) const AGENT_DENIED: &[&str] = &[
     "textgen.get",
     "textgen.set",
     "textgen.test",
+    // Whether an agent's usage is read at all is the user's answer (plan 01a2d21c).
+    "usage.consent.get",
+    "usage.consent.set",
+    // What is left of the user's subscriptions, with their accounts' emails (plan 01a2d21c).
+    "usage.limits.get",
+    "usage.limits.refresh",
+    "usage.sources.list",
+    "usage.sources.remove",
+    "usage.sources.set",
+    "usage.sources.test",
+    // What a model costs, and which model it counts as, is the user's to say (plan 01a2d21c).
+    "usage.mappings.remove",
+    "usage.mappings.set",
+    "usage.prices.list",
+    "usage.prices.remove",
+    "usage.prices.set",
     "usage.refresh",
     // One skill's calls for the app's skill page (plan 01a256a6): sessions, repositories and
     // the chats and runs behind them, which is more than the names `usage.skills` gives an agent.
     "usage.skill",
     "usage.skillCalls",
+    // The same figures by day.
+    "usage.days",
     "usage.summary",
     "wake.get",
     "wake.set",
@@ -1072,6 +1090,11 @@ pub(crate) const DEVICE_READ: &[&str] = &[
     "updates.status",
     "updates.subscribe",
     "updates.unsubscribe",
+    "usage.consent.get",
+    "usage.days",
+    "usage.limits.get",
+    "usage.prices.list",
+    "usage.sources.list",
     "usage.skill",
     "usage.skillCalls",
     "usage.skills",
@@ -1299,6 +1322,7 @@ pub(crate) const DEVICE_OPERATE: &[&str] = &[
     "taskReview.deleteComment",
     "taskReview.send",
     "taskReview.updateComment",
+    "usage.limits.refresh",
     "usage.refresh",
     "visual.record",
 ];
@@ -1387,6 +1411,15 @@ pub(crate) const DEVICE_ADMIN: &[&str] = &[
     "issues.clearCredential",
     "issues.setCredential",
     "keepAwake.set",
+    // Reading an agent's usage is allowed from a linked machine too (plan 01a2d21c).
+    "usage.consent.set",
+    "usage.mappings.remove",
+    "usage.mappings.set",
+    "usage.prices.remove",
+    "usage.prices.set",
+    "usage.sources.remove",
+    "usage.sources.set",
+    "usage.sources.test",
     "ledger.harvest",
     "ledger.recordArtifact",
     "localModels.set",
@@ -1933,6 +1966,19 @@ mod tests {
             "wake.set",
             "keepAwake.get",
             "keepAwake.set",
+            "usage.consent.get",
+            "usage.consent.set",
+            "usage.limits.get",
+            "usage.limits.refresh",
+            "usage.mappings.remove",
+            "usage.mappings.set",
+            "usage.prices.list",
+            "usage.prices.remove",
+            "usage.prices.set",
+            "usage.sources.list",
+            "usage.sources.remove",
+            "usage.sources.set",
+            "usage.sources.test",
             "automation.approve",
             "automation.addAllowedCommand",
             "automation.removeWorktrees",
@@ -2060,6 +2106,47 @@ mod tests {
             }
         }
         anyhow::ensure!(!service.keep_awake_setting().enabled);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn no_agent_allows_its_own_usage_to_be_read() -> anyhow::Result<()> {
+        use ot_api::domain::{DeviceId, DevicePreset};
+        let (_dir, service) = service().await?;
+        let device =
+            |preset: DevicePreset| service.methods_for_device(DeviceId::new_v7(), preset.scopes());
+        let mut refused = vec![
+            ("read-only device", device(DevicePreset::ReadOnly)),
+            ("standard device", device(DevicePreset::Standard)),
+            ("anonymous", service.methods_for(Caller::Anonymous)?),
+        ];
+        for tier in [AgentTier::ReadOnly, AgentTier::Launch, AgentTier::Full] {
+            let caller = Caller::Agent { client: None, tier };
+            refused.push(("agent", service.methods_for(caller)?));
+        }
+        // The second lock: the handler itself, had a list let an agent through.
+        let agent = Service {
+            caller: Caller::LEGACY_AGENT,
+            ..service.clone()
+        };
+        refused.push((
+            "agent past the list",
+            ot_api::OtApiServer::into_rpc(agent).into(),
+        ));
+        for kind in ["history", "limits"] {
+            let request = serde_json::json!({
+                "jsonrpc": "2.0", "id": 1, "method": "usage.consent.set",
+                "params": {"agent": "claude", "kind": kind, "allowed": true},
+            })
+            .to_string();
+            for (who, methods) in &refused {
+                let (reply, _) = methods.raw_json_request(&request, 1).await?;
+                anyhow::ensure!(reply.get().contains("\"error\""), "{who}: {reply}");
+            }
+        }
+        for consent in service.usage_consents().await? {
+            anyhow::ensure!(!consent.history.is_allowed() && !consent.limits.is_allowed());
+        }
         Ok(())
     }
 

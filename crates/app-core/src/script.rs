@@ -232,6 +232,11 @@
 //! button of the usage-limit card on screen, and `autoresume` the Settings › Threads switch.
 //! `agentsusedevices` presses Settings › Devices' Agents can use devices switch and `checkdevices` its Check again; `devicesource:<host>` writes in its Machine over SSH field, `devicesourcetest` and `devicesourceadd` press the buttons under it, and `devicesourceremove:<n>` the nth machine's Remove; `checkdeviceversions` presses its Check versions and `updatedevicehelper:<n>` the nth Update now or Install now.
 //! `automationlimit:<on|off>` presses Settings › Automations' Run at most N automations at once switch, and `automationlimit:<text>` types a count in its field and presses Return.
+//! `usageconsent:<agent>=<allow|deny>` answers the Usage page's question about an agent, and `usageswitch:<history|limits>-<agent>` presses its switch in Settings › Agent CLIs.
+//! `limits:<show|history|refresh|allow=<question>|deny=<question>|type=<text>|pick|close>` works the subscription limits: the Usage page's Limits view and back, its Refresh, a question's buttons (`codex`, or `codex@machine:studio` for a linked machine's), and the composer's `/usage-limits`: a text typed in the message, the `/` menu's first entry, and the card's Close.
+//! `usagemachine:<all|this|<name>>` picks in the Usage page's machine picker, a linked machine by its name, and `usagerescan` presses Rescan.
+//! `modelprice:<open|set=<n>|row=<model>|input=<text>|output=<text>|cacheread=<text>|cachewrite=<text>|map=<model>|save|return|reset|escape|close>` works the Usage page's Model prices sheet: its button, the nth Set price, a model's row, the open model's fields and buttons, Return in the rate that has the keyboard, and Escape on whatever holds the keyboard.
+//! `usagesource:<add|name=<text>|url=<text>|token=<text>|test|save|cancel|drop|rowtest=<n>|edit=<n>|remove=<n>|confirm>` works Settings › Agent CLIs' Usage sources: Add source, the sheet's fields and buttons (`drop` is Remove token), and the nth source's Test, Edit and Remove, which `confirm` answers.
 //! `keepawake` presses Settings › General's Keep this Mac awake switch.
 //! `threaddevices` presses the message box's Devices switch.
 //! In a thread's Devices pane, `devicepick:<n>` presses the nth row of its list, `devicenew` the strip's +, `devicetab:<n>` and `deviceclose:<n>` its nth tab and that tab's cross, and `deviceconnect` the button beside its message;
@@ -3789,6 +3794,143 @@ fn expand(raw: &str, shot_dir: &std::path::Path) -> Result<Vec<(String, Step)>, 
                 Gesture::Click,
             ))
         }
+        "usageconsent" => {
+            let (agent, nth) = match arg.split_once('=') {
+                Some((agent, "allow")) => (agent, 1),
+                Some((agent, "deny")) => (agent, 2),
+                _ => return Err(format!("`{raw}`: say `<agent>=<allow|deny>`")),
+            };
+            one(Step::Gesture(
+                format!(".usage-consent[data-agent={agent}] button"),
+                nth,
+                Gesture::Click,
+            ))
+        }
+        "limits" => {
+            let press = |selector: &str, nth: usize| {
+                one(Step::Gesture(selector.to_owned(), nth, Gesture::Click))
+            };
+            let answer =
+                |question: &str, nth| press(&format!("[data-limits='{question}'] button"), nth);
+            match arg.split_once('=') {
+                Some(("allow", question)) => answer(question, 1),
+                Some(("deny", question)) => answer(question, 2),
+                Some(("type", text)) => one(Step::Gesture(
+                    "#composer-input".to_owned(),
+                    1,
+                    Gesture::InsertText {
+                        text: text.to_owned(),
+                    },
+                )),
+                None if arg == "history" => press(".usage-view .seg", 1),
+                None if arg == "show" => press(".usage-view .seg", 2),
+                None if arg == "refresh" => press(".limits-refresh", 1),
+                None if arg == "pick" => press("#composer-popover [role=option]", 1),
+                None if arg == "close" => press(".limits-card-close", 1),
+                _ => Err(format!(
+                    "`{raw}`: use `limits:<show|history|refresh|allow=<question>|deny=<question>|type=<text>|pick|close>`"
+                )),
+            }
+        }
+        "usagemachine" => one(Step::Gesture(
+            ".usage-machine".to_owned(),
+            1,
+            Gesture::Change {
+                value: match arg {
+                    "all" | "this" => arg.to_owned(),
+                    name => format!("machine:{name}"),
+                },
+            },
+        )),
+        "usagerescan" => one(Step::Gesture(
+            ".usage-rescan".to_owned(),
+            1,
+            Gesture::Click,
+        )),
+        "modelprice" => {
+            let act = |selector: &str, gesture: Gesture| {
+                one(Step::Gesture(selector.to_owned(), 1, gesture))
+            };
+            let write = |index: usize, text: &str| {
+                let text = text.to_owned();
+                act(&format!("#up-rate-{index}"), Gesture::Write { text })
+            };
+            match arg.split_once('=') {
+                Some(("set", n)) => match n.parse::<usize>() {
+                    Ok(n) if n > 0 => one(Step::Gesture(
+                        ".usage-set-price".to_owned(),
+                        n,
+                        Gesture::Click,
+                    )),
+                    _ => Err(format!("`{raw}`: say which Set price button, from 1")),
+                },
+                Some(("row", model)) => act(
+                    &format!(".up-list [data-model='{model}'] .up-row"),
+                    Gesture::Click,
+                ),
+                Some(("input", text)) => write(0, text),
+                Some(("output", text)) => write(1, text),
+                Some(("cacheread", text)) => write(2, text),
+                Some(("cachewrite", text)) => write(3, text),
+                Some(("map", model)) => act(
+                    "#up-target",
+                    Gesture::Change {
+                        value: model.to_owned(),
+                    },
+                ),
+                None if arg == "open" => act(".usage-prices-open", Gesture::Click),
+                None if arg == "save" => act(".up-save", Gesture::Click),
+                // In the rate that has the keyboard: it fails when none does.
+                None if arg == "return" => {
+                    act(".up-rates .field:focus", Gesture::Enter { new_tab: false })
+                }
+                None if arg == "reset" => act(".up-reset", Gesture::Click),
+                None if arg == "escape" => act(".modal-overlay", Gesture::Escape),
+                None if arg == "close" => act(".up-close", Gesture::Click),
+                _ => Err(format!(
+                    "`{raw}`: use `modelprice:<open|set=<n>|row=<model>|input=<text>|output=<text>|cacheread=<text>|cachewrite=<text>|map=<model>|save|return|reset|escape|close>`"
+                )),
+            }
+        }
+        "usagesource" => {
+            let press = |selector: &str, n: usize| {
+                one(Step::Gesture(selector.to_owned(), n, Gesture::Click))
+            };
+            let write = |selector: &str, text: &str| {
+                let text = text.to_owned();
+                one(Step::Gesture(selector.to_owned(), 1, Gesture::Write { text }))
+            };
+            // A button of the nth source's row: Test, Edit, Remove, or Keep it and Remove source.
+            let row = |button: usize, n: &str| match n.parse::<usize>() {
+                Ok(n) if n > 0 => press(
+                    &format!(".usage-source .ws-row-control button:nth-child({button})"),
+                    n,
+                ),
+                _ => Err(format!("`{raw}`: say which source, from 1")),
+            };
+            match arg.split_once('=') {
+                Some(("name", text)) => write("#usage-source-name", text),
+                Some(("url", text)) => write("#usage-source-url", text),
+                Some(("token", text)) => write("#usage-source-token", text),
+                Some(("rowtest", n)) => row(1, n),
+                Some(("edit", n)) => row(2, n),
+                Some(("remove", n)) => row(3, n),
+                None if arg == "add" => press("[data-setting=setting-usage-sources] .ws-section-head button", 1),
+                None if arg == "test" => press(".usage-source-try", 1),
+                None if arg == "save" => press(".usage-source-save", 1),
+                None if arg == "cancel" => press(".usage-source-cancel", 1),
+                None if arg == "drop" => press(".usage-source-drop", 1),
+                None if arg == "confirm" => press(".usage-source .btn.danger", 1),
+                _ => Err(format!(
+                    "`{raw}`: use `usagesource:<add|name=<text>|url=<text>|token=<text>|test|save|cancel|drop|rowtest=<n>|edit=<n>|remove=<n>|confirm>`"
+                )),
+            }
+        }
+        "usageswitch" => one(Step::Gesture(
+            format!("[data-row=usage-{arg}] .ws-switch"),
+            1,
+            Gesture::Click,
+        )),
         "agentsusedevices" => one(Step::Gesture(
             "[data-row=devices-agents] .ws-switch".to_owned(),
             1,
@@ -7181,6 +7323,36 @@ mod tests {
         assert_eq!(archive.steps[2].1, Step::ThreadSearch("quasar".to_owned()));
         assert!(Script::parse("chattab:idle").is_err());
         assert!(Script::parse("searchunarchive:0").is_err());
+    }
+
+    #[test]
+    fn modelprice_works_the_sheet() {
+        let script = Script::parse("modelprice:set=2,modelprice:input=1.5,modelprice:map=a-b")
+            .unwrap_or_else(|err| panic!("{err}"));
+        let steps: Vec<&Step> = script.steps.iter().map(|(_, step)| step).collect();
+        let on = |selector: &str, nth, gesture| Step::Gesture(selector.to_owned(), nth, gesture);
+        assert_eq!(
+            steps,
+            [
+                &on(".usage-set-price", 2, Gesture::Click),
+                &on(
+                    "#up-rate-0",
+                    1,
+                    Gesture::Write {
+                        text: "1.5".to_owned()
+                    }
+                ),
+                &on(
+                    "#up-target",
+                    1,
+                    Gesture::Change {
+                        value: "a-b".to_owned()
+                    }
+                ),
+            ]
+        );
+        assert!(Script::parse("modelprice:set=0").is_err());
+        assert!(Script::parse("modelprice:buy").is_err());
     }
 
     #[test]

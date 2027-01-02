@@ -1,7 +1,7 @@
 //! The `usage_scan` job: read each transcript's new bytes, store their usage, advance the cursor.
 //!
 //! ```text
-//! per reader, per *.jsonl under its roots:
+//! per reader whose history the user allowed (Store::usage_consent), per *.jsonl under its roots:
 //!   stat it during the walk (one blocking task per reader, not one per file)
 //!   unchanged (same size and mtime as the cursor) ──▶ skip, with no blocking hop
 //!   shrank below the cursor's size (rewritten) ──▶ read from 0 with a fresh context
@@ -35,6 +35,11 @@
 //! speed, the tier, the geography), so the pass does not need the transcript, which its CLI may
 //! have deleted. Only a row from before those were stored is looked for in one, and gets them then,
 //! or an approximate cost when its transcript is gone.
+//!
+//! An agent whose history is not allowed has none of its files opened, by either pass, and nothing
+//! of it deleted; its cursors stay, so a later scan catches up. Asked again before each file, so
+//! refusing stops a long scan too. The fingerprint names the agents left out, so allowing one runs the
+//! second pass again for its calls.
 //!
 //! Safe to re-run at any point: the cursor moves with its entries, and the store ignores a call it
 //! already has.
@@ -304,6 +309,8 @@ enum Reprice {
     Done,
     /// A transcript exists but could not be read, so the calls not found may be in it.
     Unreadable,
+    /// The user refused the agent's history meanwhile.
+    Refused,
     /// The scan was stopped first.
     Stopped,
 }
@@ -341,6 +348,18 @@ fn price_stored(mut entry: UsageEntry) -> Option<UsageEntry> {
     entry.cost_usd = Some(cost);
     entry.cost_estimated = true;
     Some(entry)
+}
+
+/// A stored call priced from the shipped table: exactly when its billing details were recorded,
+/// else approximately. `None` when the table cannot price it. What a call of a mapped model costs at
+/// its target's price, with the target as its model.
+#[must_use]
+pub fn price_at_list(entry: UsageEntry) -> Option<UsageEntry> {
+    if entry.billing.is_some() {
+        price_stored(entry)
+    } else {
+        approximate_stored(entry)
+    }
 }
 
 /// Whether two readings of one call counted the same tokens. A streamed call can be written more
@@ -442,11 +461,24 @@ impl UsageScanner {
         )
     }
 
-    /// Read every transcript's new bytes. Stops early, keeping what it stored, once `cancel` or
+    /// The agents whose usage it can read, as [`TranscriptReader::provider`] names them.
+    pub fn agents(&self) -> impl Iterator<Item = &str> {
+        self.readers.iter().map(|reader| reader.provider())
+    }
+
+    /// Whether the user allowed reading `agent`'s transcripts.
+    async fn history_allowed(&self, agent: &str) -> Result<bool, StoreError> {
+        Ok(self.store.usage_consent(agent).await?.history.is_allowed())
+    }
+
+    /// Read the new bytes of every transcript the user allowed. Stops early, keeping what it stored, once `cancel` or
     /// the scanner's stop token fires; the next scan carries on from the cursors.
     pub async fn scan(&self, cancel: &CancellationToken) -> Result<ScanReport, UsageError> {
         let mut report = ScanReport::default();
         for reader in self.readers.iter() {
+            if !self.history_allowed(reader.provider()).await? {
+                continue;
+            }
             let cursors: BTreeMap<String, UsageCursor> =
                 self.store.usage_cursors(reader.provider()).await?;
             let roots = reader.roots().to_vec();
@@ -459,6 +491,9 @@ impl UsageScanner {
                 // Most files are unchanged: decide that from the walk's stat, with no hop.
                 if found.unchanged(cursor.as_ref()) {
                     continue;
+                }
+                if !self.history_allowed(reader.provider()).await? {
+                    break;
                 }
                 let path = found.path;
                 let reader = Arc::clone(reader);
@@ -496,7 +531,15 @@ impl UsageScanner {
         cancel: &CancellationToken,
         report: &mut ScanReport,
     ) -> Result<(), UsageError> {
-        let fingerprint = Pricing::standard_fingerprint();
+        let mut fingerprint = Pricing::standard_fingerprint();
+        let mut left_out = Vec::new();
+        for reader in self.readers.iter() {
+            if !self.history_allowed(reader.provider()).await? {
+                fingerprint.push_str(" without ");
+                fingerprint.push_str(reader.provider());
+                left_out.push(reader.provider());
+            }
+        }
         if self.store.usage_pricing_fingerprint().await?.as_deref() == Some(&fingerprint) {
             return Ok(());
         }
@@ -530,9 +573,12 @@ impl UsageScanner {
             let Some(search) = searches.remove(reader.provider()) else {
                 continue;
             };
+            if left_out.contains(&reader.provider()) {
+                continue;
+            }
             match self.reread(reader, search, cancel, report).await? {
                 Reprice::Done => {}
-                Reprice::Unreadable => all_read = false,
+                Reprice::Unreadable | Reprice::Refused => all_read = false,
                 Reprice::Stopped => return Ok(()),
             }
         }
@@ -574,6 +620,9 @@ impl UsageScanner {
             }
             if self.stopped(cancel) {
                 return Ok(Reprice::Stopped);
+            }
+            if !self.history_allowed(reader.provider()).await? {
+                return Ok(Reprice::Refused);
             }
             let reader = Arc::clone(reader);
             let path = found.path.clone();

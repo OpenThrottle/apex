@@ -635,3 +635,50 @@ async fn a_range_of_days_and_the_skill_filters() -> anyhow::Result<()> {
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn allowing_history_queues_a_scan_and_nothing_else_does() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let config = Config {
+        model_dir: dir.path().join("no-model"),
+        ..Config::default()
+    };
+    let service = Service::open(&dir.path().join("otd.db"), config).await?;
+    let pool = service.store().pool().clone();
+    let scans = async || {
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM jobs WHERE kind = 'usage_scan'")
+            .fetch_one(&pool)
+            .await
+    };
+    let module = service.into_rpc();
+    let set = async |agent: &str, kind: &str, allowed: bool| -> anyhow::Result<Value> {
+        let mut params = ObjectParams::new();
+        params.insert("agent", agent)?;
+        params.insert("kind", kind)?;
+        params.insert("allowed", allowed)?;
+        Ok(module.call("usage.consent.set", params).await?)
+    };
+    let asked: Value = module
+        .call("usage.consent.get", ObjectParams::new())
+        .await?;
+    assert_eq!(
+        asked,
+        json!([
+            {"agent": "claude", "history": "unanswered", "limits": "unanswered"},
+            {"agent": "codex", "history": "unanswered", "limits": "unanswered"},
+        ])
+    );
+    set("claude", "limits", true).await?;
+    set("codex", "history", false).await?;
+    assert_eq!(scans().await?, 0);
+    assert_eq!(
+        set("claude", "history", true).await?,
+        json!([
+            {"agent": "claude", "history": "allowed", "limits": "allowed"},
+            {"agent": "codex", "history": "refused", "limits": "unanswered"},
+        ])
+    );
+    assert_eq!(scans().await?, 1);
+    assert!(set("goose", "history", true).await.is_err());
+    Ok(())
+}

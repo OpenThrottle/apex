@@ -15,13 +15,16 @@ use dioxus::prelude::*;
 use ot_app_core::charts::{PathCommand, ProportionBar, TimeSeriesChart, TooltipSide};
 use ot_app_core::{
     Intent, UnderlineTabView, UsageChartTooltipView, UsageCostLegendView, UsageCostTooltipView,
-    UsageHoverStep, UsageProviderRowView, UsageScreenView,
+    UsageHoverStep, UsageMachinesView, UsageProviderRowView, UsageScreenView,
 };
 
 use crate::common::{Empty, ICON_REFRESH, Icon, Wide, now_ms, relative_time, send};
 use crate::inspector::DetailLayout;
 use crate::popover_list::UnderlineTabs;
 use crate::shell::ScreenBanner;
+use crate::subscription_limits::{LimitsMain, LimitsRefresh, Note, UsageViewSwitch};
+use crate::usage_consent::UsageConsentCard;
+use crate::usage_prices::{ModelPrices, open_prices};
 
 /// SVG path data for plain chart commands in the unit viewport.
 fn path_data(commands: &[PathCommand]) -> String {
@@ -74,6 +77,17 @@ pub fn UsageScreen(view: UsageScreenView) -> Element {
     let wide = wide.0();
     // The narrow window's inspector sheet: Providers and Cost by type.
     let mut sheet_open = use_signal(|| false);
+    if let Some(limits) = &view.limits {
+        return rsx! {
+            div { class: "usage",
+                div { class: "issues-head usage-head",
+                    UsageViewSwitch { limits: true }
+                    LimitsRefresh { view: limits.clone() }
+                }
+                LimitsMain { view: limits.clone() }
+            }
+        };
+    }
     let has_data = view.empty_message.is_none();
     let inspector_open = has_data && (wide || sheet_open());
     rsx! {
@@ -88,6 +102,9 @@ pub fn UsageScreen(view: UsageScreenView) -> Element {
                     UsageInspector { view: view.clone() }
                 },
                 UsageMain { view: view.clone() }
+            }
+            if let Some(prices) = &view.prices {
+                ModelPrices { view: prices.clone() }
             }
         }
     }
@@ -105,6 +122,10 @@ fn UsageHead(view: UsageScreenView, wide: bool, onsheet: EventHandler<()>) -> El
     let has_data = view.empty_message.is_none();
     rsx! {
         div { class: "issues-head usage-head",
+            UsageViewSwitch { limits: false }
+            if let Some(machines) = &view.machines {
+                MachinePicker { view: machines.clone() }
+            }
             div { class: "segmented", role: "radiogroup", aria_label: "Range",
                 for choice in view.ranges.iter() {
                     {
@@ -176,6 +197,14 @@ fn UsageHead(view: UsageScreenView, wide: bool, onsheet: EventHandler<()>) -> El
                 }
                 button {
                     r#type: "button",
+                    class: "btn toolbar-btn usage-prices-open",
+                    "data-slot": "button",
+                    aria_haspopup: "dialog",
+                    onclick: move |_| open_prices(None),
+                    "Model prices"
+                }
+                button {
+                    r#type: "button",
                     class: "btn toolbar-btn usage-rescan",
                     "data-slot": "button",
                     disabled: !view.can_refresh || view.loading,
@@ -187,6 +216,29 @@ fn UsageHead(view: UsageScreenView, wide: bool, onsheet: EventHandler<()>) -> El
                 }
             }
         }
+    }
+}
+
+/// Whose usage the page shows, when a machine is linked.
+#[component]
+fn MachinePicker(view: UsageMachinesView) -> Element {
+    rsx! {
+        select {
+            class: "field usage-provider usage-machine",
+            aria_label: "Machine",
+            aria_describedby: "usage-machine-help",
+            "data-tip": "{view.help}",
+            onchange: move |event| send(Intent::SetUsageMachine { key: event.value() }),
+            for choice in view.choices.iter() {
+                option {
+                    key: "{choice.key}",
+                    value: "{choice.key}",
+                    selected: choice.selected,
+                    "{choice.label}"
+                }
+            }
+        }
+        span { id: "usage-machine-help", class: "visually-hidden", "{view.help}" }
     }
 }
 
@@ -218,6 +270,16 @@ fn UsageMain(view: UsageScreenView) -> Element {
         .map_or_else(String::new, |c| c.label.clone());
     rsx! {
         div { class: "screen usage-main",
+            for card in view.consent.iter() {
+                UsageConsentCard { key: "{card.agent}", view: card.clone() }
+            }
+            if !view.machine_notes.is_empty() {
+                div { class: "limits-machines", role: "status",
+                    for note in view.machine_notes.iter() {
+                        Note { key: "{note.text}", note: note.clone() }
+                    }
+                }
+            }
             if view.stale && view.empty_message.is_none() {
                 div {
                     class: "caption usage-stale",
@@ -237,7 +299,7 @@ fn UsageMain(view: UsageScreenView) -> Element {
                                 button {
                                     class: "usage-estimate",
                                     "data-tip": view.estimate_note.clone().unwrap_or_default(),
-                                    aria_label: "Estimated from list prices",
+                                    aria_label: "Estimated cost",
                                     aria_expanded: "{show_estimate()}",
                                     onclick: move |_| show_estimate.toggle(),
                                     "est."
@@ -247,6 +309,39 @@ fn UsageMain(view: UsageScreenView) -> Element {
                         div { class: "caption", "{view.sessions_label}" }
                         if let Some(note) = &view.headline_note {
                             div { class: "caption warn", "{note}" }
+                        }
+                        if !view.unpriced.is_empty() {
+                            ul { class: "usage-unpriced", aria_label: "Models without a price",
+                                for unpriced in view.unpriced.iter() {
+                                    li { key: "{unpriced.model.provider}/{unpriced.model.model}",
+                                        span { class: "usage-label", "{unpriced.model.model}" }
+                                        if unpriced.can_price {
+                                            button {
+                                                r#type: "button",
+                                                class: "field-link usage-set-price",
+                                                aria_haspopup: "dialog",
+                                                aria_label: "{unpriced.action_label}",
+                                                onclick: {
+                                                    let model = unpriced.model.clone();
+                                                    move |_| open_prices(Some(model.clone()))
+                                                },
+                                                "Set price"
+                                            }
+                                        }
+                                    }
+                                }
+                                if let Some(more) = &view.unpriced_more {
+                                    li {
+                                        button {
+                                            r#type: "button",
+                                            class: "field-link",
+                                            aria_haspopup: "dialog",
+                                            onclick: move |_| open_prices(None),
+                                            "{more}"
+                                        }
+                                    }
+                                }
+                            }
                         }
                         if let Some(note) = &view.approximate_note {
                             div { class: "caption", "{note}" }
@@ -306,7 +401,15 @@ fn UsageMain(view: UsageScreenView) -> Element {
                             tbody {
                                 for row in view.breakdown_rows.iter() {
                                     tr { key: "{row.id}",
-                                        td { class: "usage-label", "{row.label}" }
+                                        td { class: "usage-label",
+                                            "{row.label}"
+                                            if row.custom_price {
+                                                span { class: "tag", "Custom price" }
+                                            }
+                                            if let Some(note) = &row.merged_note {
+                                                div { class: "caption", "{note}" }
+                                            }
+                                        }
                                         td { class: "num", "{row.input}" }
                                         td { class: "num", "{row.output}" }
                                         td { class: "num", "{row.cache}" }

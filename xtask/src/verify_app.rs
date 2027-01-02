@@ -2167,6 +2167,20 @@ const SCENARIOS: &[Scenario] = &[
                  shot:unpin-menu,menuescape,window:520x700,sleep:1500,tabsbutton,sleep:700,shot:narrow-list",
     },
     Scenario {
+        name: "usage-consent",
+        about: "Which usage may be read: the Usage page asking about Claude Code and Codex before anything is read, Skills saying history is off, Claude Code allowed with its usage showing at once and Codex put off, then Settings > Agent CLIs' two switches per agent with Claude Code's history turned off and the usage kept",
+        open_task: false,
+        open_plan: false,
+        window: None,
+        remote: false,
+        bundled: false,
+        script: "sleep:1500,newtab,tab:usage,sleep:4000,shot:usage-asked,tab:skills,sleep:3000,shot:skills-history-off,\
+                 tab:usage,sleep:1500,usageconsent:codex=deny,sleep:1500,usageconsent:claude=allow,sleep:5000,\
+                 shot:usage-allowed,tab:settings,sleep:1000,settingspage:agent-clis,sleep:3000,\
+                 usageswitch:history-claude,sleep:1500,\
+                 shot:settings-switches,tab:usage,sleep:2500,shot:usage-kept",
+    },
+    Scenario {
         name: "usage-unpriced",
         about: "Usage over made-up calls, the last days' mostly on models with no price: the headline note naming them and the chart's note that the cost is incomplete",
         open_task: false,
@@ -2175,6 +2189,72 @@ const SCENARIOS: &[Scenario] = &[
         remote: false,
         bundled: false,
         script: "sleep:1500,newtab,tab:usage,sleep:4000,shot:usage-unpriced",
+    },
+    Scenario {
+        name: "usage-prices",
+        about: "Model prices: Set price on a model with no price opening the sheet on it, a rate refused with its reason, the price saved with Return and the total following, a second model mapped to the first and marked in the table, then the price reset to Unpriced and the sheet closed with Escape",
+        open_task: false,
+        open_plan: false,
+        window: None,
+        remote: false,
+        bundled: false,
+        script: "sleep:1500,newtab,tab:usage,sleep:4000,shot:usage-set-price,\
+                 modelprice:set=1,sleep:1500,modelprice:return,modelprice:input=1.5,modelprice:output=abc,sleep:800,shot:sheet-invalid-rate,\
+                 modelprice:output=6,modelprice:cacheread=0.15,modelprice:cachewrite=2,sleep:500,modelprice:return,sleep:2000,shot:sheet-saved,\
+                 modelprice:row=claude-unpriced-small,sleep:800,modelprice:map=claude-unpriced-large,sleep:500,modelprice:save,sleep:2000,\
+                 shot:sheet-mapped,modelprice:escape,sleep:1500,reveal:.usage-breakdown,sleep:500,shot:usage-custom-and-merged,\
+                 modelprice:open,sleep:1000,modelprice:row=claude-unpriced-large,sleep:800,modelprice:reset,sleep:2000,shot:sheet-reset,\
+                 modelprice:close,sleep:1500,shot:usage-unpriced-again",
+    },
+    Scenario {
+        name: "usage-sources",
+        about: "Settings › Agent CLIs' Usage sources: none yet, a public address refused over plain http, a test without and with the token (a 1Password reference), one account it skips, the source saved, tested from its row, edited, and removed after asking",
+        open_task: false,
+        open_plan: false,
+        window: None,
+        remote: false,
+        bundled: false,
+        script: "sleep:1500,tab:settings,sleep:1000,settingspage:agent-clis,sleep:3000,\
+                 reveal:[data-setting=setting-usage-sources],sleep:500,shot:none-yet,\
+                 usagesource:add,sleep:1000,usagesource:name=My plans,usagesource:url=http://8.8.8.8/limits,sleep:500,usagesource:save,sleep:1500,shot:public-http-refused,\
+                 usagesource:url={quota},sleep:500,usagesource:test,sleep:2000,shot:test-refused,\
+                 usagesource:token=op://Work/Quota/token,sleep:500,usagesource:test,sleep:2500,shot:test-found,\
+                 usagesource:save,sleep:4000,reveal:[data-setting=setting-usage-sources],sleep:500,shot:saved,\
+                 usagesource:rowtest=1,sleep:2500,reveal:[data-setting=setting-usage-sources],sleep:500,shot:row-tested,\
+                 usagesource:edit=1,sleep:1000,shot:edit,usagesource:drop,sleep:500,shot:edit-token-dropped,usagesource:cancel,sleep:800,\
+                 usagesource:remove=1,sleep:800,shot:remove-asked,usagesource:confirm,sleep:2000,shot:removed",
+    },
+    Scenario {
+        name: "usage-limits",
+        about: "What is left of the subscriptions, with a linked machine (`studio`) and one nothing answers on (`attic`): the Usage page's Limits view asking about Codex here and on studio; a Claude login that is on both machines once, with studio's newer reading, and the same email's team plan with an older reading and why there is no newer one; Codex allowed, with its single 30-day window and banked resets; studio's refused; then `/usage-limits` picked inside a message, which stays, its card, the card of an agent that reports no limits",
+        open_task: false,
+        open_plan: false,
+        window: None,
+        remote: false,
+        bundled: false,
+        script: "sleep:1500,newtab,tab:usage,sleep:3000,limits:show,sleep:5000,shot:asked,\
+                 limits:allow=codex,sleep:4000,shot:codex-allowed,limits:deny=codex@machine:studio,sleep:2000,\
+                 shot:studio-refused,\
+                 newthread,sleep:3000,limits:type=Look at this first /usage-lim,sleep:1500,shot:slash-menu,\
+                 limits:pick,sleep:3000,shot:card,limits:close,sleep:1000,shot:card-closed,\
+                 newthread,sleep:1500,agent:scripted-b,sleep:1000,limits:type=/usage-limits,sleep:1000,limits:pick,\
+                 sleep:2000,shot:card-no-limits",
+    },
+    Scenario {
+        name: "usage-machines",
+        about: "Usage added up over this machine, a linked one (`studio`) and one nothing answers on (`attic`): the total with attic named as missing, studio alone, this machine alone, then Model prices on every machine, where the one that did not take the change is named, and the total after a rescan",
+        open_task: false,
+        open_plan: false,
+        window: None,
+        remote: false,
+        bundled: false,
+        script: "sleep:1500,newtab,tab:usage,sleep:6000,shot:all-machines,reveal:.usage-breakdown,sleep:500,shot:all-by-model,\
+                 hover:.usage-machine,sleep:1200,shot:picker-help,\
+                 usagemachine:studio,sleep:1500,shot:studio,usagemachine:this,sleep:1500,shot:this-computer,\
+                 usagemachine:all,sleep:1500,modelprice:open,sleep:2500,shot:prices-everywhere,\
+                 modelprice:row=claude-unpriced-large,sleep:800,modelprice:input=3,modelprice:output=15,\
+                 modelprice:cacheread=0.3,modelprice:cachewrite=3.75,modelprice:save,sleep:2500,shot:price-not-on-attic,\
+                 modelprice:close,sleep:1500,usagerescan,sleep:4000,shot:all-rescanned",
     },
     Scenario {
         name: "usage-approximate",
@@ -3975,7 +4055,10 @@ fn unreachable_machine(dir: &Path) -> anyhow::Result<()> {
     let path = dir.join("attic.json");
     fs::write(
         &path,
-        r#"{"token":"t","fingerprint":"ab","addresses":["127.0.0.1:1"]}"#,
+        format!(
+            r#"{{"token":"t","fingerprint":"{}","addresses":["127.0.0.1:1"]}}"#,
+            "ab".repeat(32)
+        ),
     )?;
     #[cfg(unix)]
     {
@@ -3983,6 +4066,123 @@ fn unreachable_machine(dir: &Path) -> anyhow::Result<()> {
         fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
     }
     Ok(())
+}
+
+/// Made-up subscriptions on this daemon and on `studio`, with stand-in CLIs. Claude Code's readings are
+/// stored, new enough that it is not asked; Codex answers when it is allowed.
+fn usage_limits_sandbox(root: &Path, sandbox: &mut Sandbox) -> anyhow::Result<()> {
+    const ACCOUNTS: &str = "INSERT INTO agent_accounts (id, provider, external_account_id,
+            credential_kind, email, plan, first_seen_at, last_seen_at) VALUES
+        ('00000000-0000-7000-8000-000000000001', 'claude', 'org-own:dev@example.com',
+            'subscription', 'dev@example.com', 'max', 0, 0),
+        ('00000000-0000-7000-8000-000000000002', 'claude', 'org-team:dev@example.com',
+            'subscription', 'dev@example.com', 'team', 0, 0);
+        INSERT INTO usage_consent VALUES ('claude', 'limits', 1, 0);";
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .context("the clock")?
+        .as_secs();
+    let window = |id: &str, label: &str, kind: &str, minutes: u32, used: u32, hours: u64| {
+        serde_json::json!({
+            "id": id, "label": label, "kind": kind, "durationMinutes": minutes,
+            "usedPercent": used, "resetsAt": (now + hours * 3600 + 1500) * 1000,
+        })
+    };
+    let windows = |session: u32, weekly: u32| {
+        serde_json::json!([
+            window("five_hour", "5-hour", "session", 300, session, 2),
+            window("seven_day", "Weekly", "weekly", 10_080, weekly, 76),
+        ])
+    };
+    let reading =
+        |account: u32, asked: u64, failure: &str, read: u64, windows: serde_json::Value| {
+            format!(
+                "INSERT INTO usage_limits (account_id, asked_at, failure, read_at, windows) VALUES
+                 ('00000000-0000-7000-8000-00000000000{account}', {}, {failure}, {}, '{windows}');",
+                asked * 1000,
+                read * 1000
+            )
+        };
+    let store = |dir: &Path, rows: String| {
+        workspace::run(
+            Command::new("sqlite3")
+                .args(["-cmd", ".timeout 5000"])
+                .arg(dir.join("data/otd.db"))
+                .arg(format!("{ACCOUNTS}{rows}")),
+        )
+    };
+    let limits = serde_json::json!({"id": "ot-limits", "result": {
+        "rateLimits": {"limitId": "codex", "planType": "plus", "secondary": null, "primary":
+            {"usedPercent": 6, "windowDurationMins": 43_200, "resetsAt": now + 20 * 86_400}},
+        "rateLimitResetCredits": {"availableCount": 2, "credits": [
+            {"status": "available", "expiresAt": now + 9 * 86_400},
+            {"status": "available", "expiresAt": now + 30 * 86_400}]},
+    }});
+    let codex = format!(
+        "#!/bin/sh\n[ \"$1\" = app-server ] || {{ echo 0.177.3; exit; }}\nwhile read -r line; do case \"$line\" in\n\
+         *rateLimits*) echo '{limits}' ;;\n\
+         *account/read*) echo '{{\"id\":1,\"result\":{{\"account\":{{\"type\":\"chatgpt\",\"email\":\"dev@example.com\",\"planType\":\"plus\"}}}}}}' ;;\n\
+         esac; done\n"
+    );
+    let bin = sandbox.dir.join("agent-bin");
+    for name in ["claude", "cline"] {
+        stub_cli(&bin, name)?;
+    }
+    verify_sandbox::stub_script(&bin, "codex", &codex)?;
+    let login = sandbox.dir.join("import-home/.codex");
+    fs::create_dir_all(&login)?;
+    fs::write(
+        login.join("auth.json"),
+        r#"{"auth_mode":"chatgpt","tokens":{"account_id":"made-up"}}"#,
+    )?;
+    sandbox.restart_on_made_up_usage(0, true)?;
+    store(
+        &sandbox.dir,
+        reading(1, now - 60, "NULL", now - 60, windows(30, 41))
+            + &reading(
+                2,
+                now - 30,
+                "'Claude Code did not answer in time.'",
+                now - 11_000,
+                windows(100, 86),
+            ),
+    )?;
+    let agents = [("claude", VERSION_ONLY), ("codex", codex.as_str())];
+    sandbox.link_studio(&verify_sandbox::binaries(root, false)?, &agents)?;
+    store(
+        Path::new(verify_sandbox::STUDIO),
+        reading(1, now, "NULL", now, windows(84, 55)),
+    )?;
+    unreachable_machine(&sandbox.dir.join("machines"))
+}
+
+/// Made-up usage on this daemon and on `studio`, which has a price for a model this one has none for.
+fn usage_machines_sandbox(root: &Path, sandbox: &mut Sandbox) -> anyhow::Result<()> {
+    stub_agent(&sandbox.dir.join("agent-bin"))?;
+    sandbox.restart_on_made_up_usage(0, true)?;
+    sandbox.link_studio(
+        &verify_sandbox::binaries(root, false)?,
+        &[("cline", VERSION_ONLY)],
+    )?;
+    workspace::run(
+        Command::new("sqlite3")
+            .args(["-cmd", ".timeout 5000"])
+            .arg(Path::new(verify_sandbox::STUDIO).join("data/otd.db"))
+            .arg(
+                "INSERT INTO usage_consent VALUES ('claude', 'history', 1, 0);
+                 WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n)
+                 INSERT INTO usage_entries (provider, session_id, message_id, model, at, input,
+                     output, cache_read, cache_write, cost_usd, cost_estimated)
+                 SELECT CASE i % 3 WHEN 0 THEN 'codex' ELSE 'claude' END, 'studio-' || (i % 12),
+                     'studio_' || i,
+                     CASE i % 3 WHEN 0 THEN 'gpt-6-luna' WHEN 1 THEN 'claude-opus-5-5'
+                         ELSE 'claude-unpriced-small' END,
+                     (unixepoch() - (i % 20) * 86400 - 60) * 1000, 2000, 30000, 3000000, 0,
+                     1.5, 1
+                 FROM n LIMIT 120;",
+            ),
+    )?;
+    unreachable_machine(&sandbox.dir.join("machines"))
 }
 
 /// Serve [`PAGE`] on a loopback port, on a thread of its own; its address.
@@ -4005,6 +4205,39 @@ fn serve_page() -> anyhow::Result<String> {
                 stream,
                 "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{page}",
                 page.len()
+            );
+        }
+    });
+    Ok(address)
+}
+
+/// Serve an HTTP quota source on a loopback port, on a thread of its own; its address. It wants the
+/// token the fake `op` gives, and one of its accounts cannot be read.
+fn serve_quota() -> anyhow::Result<String> {
+    use std::io::{Read, Write};
+    const ACCOUNTS: &str = r#"{"version":1,"accounts":[
+        {"id":"primary","label":"My coding plan","windows":[
+            {"id":"monthly","kind":"monthly","label":"Monthly budget","usedPercent":35,"resetsAt":"2030-01-01T00:00:00Z"}]},
+        {"id":"team","label":"Team plan","providerInstanceId":"codex","windows":[
+            {"id":"week","kind":"weekly","label":"Weekly","usedPercent":72.4}]},
+        {"id":"old","label":"Old plan","windows":[{"id":"week","kind":"weekly","label":"Weekly"}]}]}"#;
+    let listener =
+        std::net::TcpListener::bind("127.0.0.1:0").context("serving the quota source")?;
+    let address = format!("http://{}/limits", listener.local_addr()?);
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let mut request = [0_u8; 4096];
+            let read = stream.read(&mut request).unwrap_or_default();
+            let request = String::from_utf8_lossy(&request[..read]).to_lowercase();
+            let (status, body) = if request.contains("authorization: bearer made-up-value") {
+                ("200 OK", ACCOUNTS)
+            } else {
+                ("401 Unauthorized", "")
+            };
+            let _ = write!(
+                stream,
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
             );
         }
     });
@@ -5491,6 +5724,14 @@ fn drive(
         // Before any reference is typed: the daemon must never read one with a real `op`.
         fake_op(sandbox)?;
     }
+    if script.contains("{quota}") {
+        // The page lists the agents with their logins: a stub, never the user's own.
+        stub_agent(&sandbox.dir.join("agent-bin"))?;
+        sandbox.stub_agents_on_restart = true;
+        // Its token is a reference: never the user's own Keychain, nor a real `op`.
+        fake_op(sandbox)?;
+        script = script.replace("{quota}", &serve_quota()?);
+    }
     if script.contains("{visualchat}") {
         let chat = visual_chat(root, sandbox)?;
         script = script.replace("{visualchat}", &chat);
@@ -5601,7 +5842,7 @@ fn drive(
     }
     if scenario.name == "pull-request-shared" {
         // This Mac loses its forge sign-in on the daemon's restart; `studio` keeps its own.
-        sandbox.link_studio(&verify_sandbox::binaries(root, false)?)?;
+        sandbox.link_studio(&verify_sandbox::binaries(root, false)?, &[])?;
         sandbox.signed_out_on_restart = true;
     }
     if matches!(
@@ -5611,7 +5852,7 @@ fn drive(
         sandbox.signed_out_on_restart = true;
     }
     if scenario.name == "settings-environments" {
-        sandbox.link_studio(&verify_sandbox::binaries(root, false)?)?;
+        sandbox.link_studio(&verify_sandbox::binaries(root, false)?, &[])?;
         let studio = Path::new(verify_sandbox::STUDIO);
         // One the app's own daemon does not have.
         add_repository_at(root, studio, &studio.join("data/otd.sock"), "studio-notes")?;
@@ -5623,7 +5864,7 @@ fn drive(
         sandbox.stub_agents_on_restart = true;
         sandbox.stop_daemon();
         sandbox.start_daemon()?;
-        sandbox.link_studio(&verify_sandbox::binaries(root, false)?)?;
+        sandbox.link_studio(&verify_sandbox::binaries(root, false)?, &[])?;
         unreachable_machine(&sandbox.dir.join("machines"))?;
     }
     if scenario.name == "composer-mentions" {
@@ -5641,13 +5882,26 @@ fn drive(
         sandbox.stop_daemon();
         sandbox.start_daemon()?;
     }
-    if scenario.name == "usage-unpriced" {
+    if scenario.name == "usage-consent" {
+        let bin = sandbox.dir.join("agent-bin");
+        for agent in ["claude", "codex"] {
+            stub_cli(&bin, agent)?;
+        }
+        sandbox.restart_on_made_up_usage(0, false)?;
+    }
+    if matches!(scenario.name, "usage-unpriced" | "usage-prices") {
         stub_agent(&sandbox.dir.join("agent-bin"))?;
-        sandbox.restart_on_made_up_usage(0)?;
+        sandbox.restart_on_made_up_usage(0, true)?;
+    }
+    if scenario.name == "usage-limits" {
+        usage_limits_sandbox(root, sandbox)?;
+    }
+    if scenario.name == "usage-machines" {
+        usage_machines_sandbox(root, sandbox)?;
     }
     if scenario.name == "usage-approximate" {
         stub_agent(&sandbox.dir.join("agent-bin"))?;
-        sandbox.restart_on_made_up_usage(48)?;
+        sandbox.restart_on_made_up_usage(48, true)?;
     }
     if scenario.name == "host-notice" {
         // No disk has this share free, so the notice is up as soon as the app asks.
@@ -5948,12 +6202,15 @@ fn capture(pid: u32, helper: &Path, file: &Path) -> anyhow::Result<()> {
 
 /// A `cline` that only says its version, for the `welcome` scenario's one installed agent.
 fn stub_agent(bin: &Path) -> anyhow::Result<()> {
-    use std::os::unix::fs::PermissionsExt as _;
-    fs::create_dir_all(bin)?;
-    let stub = bin.join("cline");
-    fs::write(&stub, "#!/bin/sh\necho 3.0.0\n")?;
-    fs::set_permissions(&stub, fs::Permissions::from_mode(0o755))?;
-    Ok(())
+    stub_cli(bin, "cline")
+}
+
+/// A CLI that only answers with a version.
+const VERSION_ONLY: &str = "#!/bin/sh\necho 3.0.0\n";
+
+/// A CLI called `name` that only answers with a version.
+fn stub_cli(bin: &Path, name: &str) -> anyhow::Result<()> {
+    verify_sandbox::stub_script(bin, name, VERSION_ONLY)
 }
 
 #[cfg(test)]

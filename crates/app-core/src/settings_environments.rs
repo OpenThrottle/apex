@@ -417,8 +417,30 @@ impl SettingsScreen {
         }
     }
 
+    /// Every linked machine as `(id, name, state)`.
+    pub(crate) fn linked_machines(&self) -> Vec<(String, String, State)> {
+        let machines = self.environments.machines.iter();
+        machines
+            .map(|machine| {
+                (
+                    machine.id.clone(),
+                    machine.name.clone(),
+                    machine.state.clone(),
+                )
+            })
+            .collect()
+    }
+
+    /// Whether no agent's usage history may be read on the linked machine `id`, as far as it said.
+    pub(crate) fn linked_history_off(&self, id: &str) -> bool {
+        let machine = self.environments.machines.iter().find(|m| m.id == id);
+        machine
+            .and_then(|m| m.screen.usage_consent().history_switches().off(None))
+            .is_some_and(|off| off.all)
+    }
+
     /// Whether this app asks its own daemon which machines it is linked to.
-    fn lists_machines(&self) -> bool {
+    pub(crate) fn lists_machines(&self) -> bool {
         self.is_online() && !self.is_remote()
     }
 

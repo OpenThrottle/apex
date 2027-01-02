@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM usage_model_prices WHERE provider = ?1 AND model = ?2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "e6cb81a541b429e10c5cf3e2ce35a2ee0fd41ec7a6f81275cffc0490a672d7ac"
+}

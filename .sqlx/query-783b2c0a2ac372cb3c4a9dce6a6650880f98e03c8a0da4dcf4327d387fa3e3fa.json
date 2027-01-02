@@ -1,0 +1,50 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT provider, model, target FROM usage_model_mappings",
+  "describe": {
+    "columns": [
+      {
+        "name": "provider",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "usage_model_mappings",
+            "name": "provider"
+          }
+        }
+      },
+      {
+        "name": "model",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "usage_model_mappings",
+            "name": "model"
+          }
+        }
+      },
+      {
+        "name": "target",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "usage_model_mappings",
+            "name": "target"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "783b2c0a2ac372cb3c4a9dce6a6650880f98e03c8a0da4dcf4327d387fa3e3fa"
+}

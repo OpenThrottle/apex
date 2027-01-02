@@ -21,6 +21,7 @@ use crate::repositories::RepositoryKeyHintView;
 use crate::usage::provider_color_token;
 
 const USAGE_FAILED: &str = "Usage could not be read";
+const HISTORY_OFF: &str = "History off";
 
 /// One of the list's five tabs.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -513,6 +514,9 @@ impl Entry<'_> {
             (UsageState::Failed, _) => SkillCallsView::Unavailable {
                 message: USAGE_FAILED.to_owned(),
             },
+            (UsageState::Off, _) => SkillCallsView::Unavailable {
+                message: HISTORY_OFF.to_owned(),
+            },
             (UsageState::Known(_), None) => SkillCallsView::Never {
                 label: "Never called".to_owned(),
             },
@@ -648,6 +652,8 @@ pub(super) fn path_rows(paths: &SkillPathCounts, command: &str) -> Vec<SkillCoun
 enum UsageState<'a> {
     Loading,
     Failed,
+    /// There are no calls, and no agent in question has its history read.
+    Off,
     Known(BTreeMap<&'a str, &'a SkillUsageStats>),
 }
 
@@ -670,6 +676,11 @@ fn known_usage(usage: &SkillUsageSummary) -> UsageState<'_> {
 
 fn usage_state(screen: &SkillLibraryScreen) -> UsageState<'_> {
     match screen.usage.good() {
+        Some(usage)
+            if usage.calls == 0 && screen.history_off(screen.choices.narrowed.agent.as_deref()) =>
+        {
+            UsageState::Off
+        }
         Some(usage) => known_usage(usage),
         None if screen.usage.error.is_some() => UsageState::Failed,
         None => UsageState::Loading,
@@ -717,7 +728,7 @@ fn all_entries<'a>(
             skill,
             stats: match usage {
                 UsageState::Known(stats) => stats.get(skill.name.as_str()).copied(),
-                UsageState::Loading | UsageState::Failed => None,
+                UsageState::Loading | UsageState::Failed | UsageState::Off => None,
             },
             repositories: repository_names(skill, catalog),
         })
@@ -879,8 +890,9 @@ fn inspector(
         message: match usage {
             UsageState::Loading => Some("Reading usage\u{2026}".to_owned()),
             UsageState::Failed => Some(USAGE_FAILED.to_owned()),
+            UsageState::Off => Some(screen.no_calls(screen.choices.narrowed.agent.as_deref())),
             UsageState::Known(_) if known && calls == 0 => {
-                Some(format!("No calls in the last {days} days"))
+                Some(screen.no_calls(screen.choices.narrowed.agent.as_deref()))
             }
             UsageState::Known(_) => None,
         },
@@ -1000,6 +1012,8 @@ impl SkillLibraryScreen {
             "No skills found".to_owned()
         } else if choices.tab.needs_usage() && matches!(usage, UsageState::Failed) {
             USAGE_FAILED.to_owned()
+        } else if choices.tab.needs_usage() && matches!(usage, UsageState::Off) {
+            self.no_calls(choices.narrowed.agent.as_deref())
         } else if choices.tab.needs_usage() && !usage.known() {
             "Reading usage\u{2026}".to_owned()
         } else if !choices.filter.trim().is_empty() {
@@ -1014,7 +1028,7 @@ impl SkillLibraryScreen {
         } else {
             match choices.tab {
                 SkillLibraryTab::All | SkillLibraryTab::Called => {
-                    format!("No calls in the last {} days", choices.range.days())
+                    self.no_calls(choices.narrowed.agent.as_deref())
                 }
                 SkillLibraryTab::NeverCalled => "Every skill was called.".to_owned(),
                 SkillLibraryTab::WorthALook => "Nothing is worth a look.".to_owned(),

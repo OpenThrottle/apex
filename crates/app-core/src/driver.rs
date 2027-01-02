@@ -1916,6 +1916,9 @@ impl<K: Connector> Shared<K> {
             }
             other => {
                 let Some(client) = self.client_for(other.chat_id()) else {
+                    if let Some(event) = crate::subscription_limits::unreachable(&other) {
+                        self.out.send(Event::SubscriptionLimits(event));
+                    }
                     return;
                 };
                 let out = self.out.clone();
@@ -2768,6 +2771,15 @@ async fn perform_on_environment<K: Connector>(shared: Arc<Shared<K>>, id: String
     };
     let Some(client) = client else {
         send(offline("it does not answer".to_owned()));
+        if let Some(event) = crate::subscription_limits::unreachable(&effect) {
+            shared.out.send(Event::SubscriptionLimits(event));
+        }
+        if let Some(event) = crate::usage::unreachable(&effect) {
+            shared.out.send(Event::Usage(event));
+        }
+        if let Some(event) = crate::usage_prices::unreachable(&effect) {
+            shared.out.send(Event::UsagePrices(event.of(id)));
+        }
         return;
     };
     let (tx, mut answers) = mpsc::unbounded_channel();
@@ -2784,6 +2796,11 @@ async fn perform_on_environment<K: Connector>(shared: Arc<Shared<K>>, id: String
                 id: id.clone(),
                 event: Box::new(event),
             }),
+            // It names the machine itself.
+            event @ Event::SubscriptionLimits(_) => shared.out.send(event),
+            // Each request has a number of its own, whatever machine it went to.
+            event @ Event::Usage(_) => shared.out.send(event),
+            Event::UsagePrices(event) => shared.out.send(Event::UsagePrices(event.of(id.clone()))),
             // A followed environment's own connection says when it is lost and back.
             Event::Connection(ConnectionEvent::Lost { reason }) if followed.is_none() => {
                 let mut held = lock(&shared.settings_machines);

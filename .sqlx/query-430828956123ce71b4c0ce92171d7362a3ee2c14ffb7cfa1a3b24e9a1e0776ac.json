@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO usage_sources (id, label, url, token_ref, token_hint, created_at)\n             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 6
+    },
+    "nullable": []
+  },
+  "hash": "430828956123ce71b4c0ce92171d7362a3ee2c14ffb7cfa1a3b24e9a1e0776ac"
+}

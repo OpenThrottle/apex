@@ -1422,6 +1422,92 @@ pub(crate) async fn perform<C: AppClient>(
             provider,
             generation,
         } => load_usage(client, range, provider, generation, out).await,
+        Effect::LoadUsageConsent => {
+            let event = match client.usage_consents().await {
+                Ok(consents) => crate::usage_consent::Event::Loaded(consents),
+                Err(failure) => {
+                    out.failed(&failure);
+                    crate::usage_consent::Event::LoadFailed(failure)
+                }
+            };
+            out.send(Event::Settings(settings::Event::UsageConsent(event)));
+        }
+        Effect::SetUsageConsent {
+            agent,
+            kind,
+            allowed,
+        } => {
+            let event = match client.set_usage_consent(agent, kind, allowed).await {
+                Ok(consents) => crate::usage_consent::Event::Written {
+                    kind,
+                    allowed,
+                    consents,
+                },
+                Err(failure) => {
+                    out.failed(&failure);
+                    crate::usage_consent::Event::WriteFailed(failure)
+                }
+            };
+            out.send(Event::Settings(settings::Event::UsageConsent(event)));
+        }
+        Effect::AskLimits { ask } => {
+            let (event, failure) =
+                Box::pin(crate::subscription_limits::perform(client, ask)).await;
+            if let Some(failure) = failure {
+                out.failed(&failure);
+            }
+            out.send(Event::SubscriptionLimits(event));
+        }
+        Effect::LoadUsageSources => {
+            let event = match client.usage_sources().await {
+                Ok(sources) => crate::usage_sources::Event::Loaded(sources),
+                Err(failure) => {
+                    out.failed(&failure);
+                    crate::usage_sources::Event::LoadFailed(failure)
+                }
+            };
+            out.send(Event::Settings(settings::Event::UsageSources(event)));
+        }
+        Effect::SaveUsageSource { id, draft } => {
+            usage_source_written(client.set_usage_source(id, draft).await, out);
+        }
+        Effect::RemoveUsageSource { id } => {
+            usage_source_written(client.remove_usage_source(id).await, out);
+        }
+        Effect::TestUsageSource { test, id, draft } => {
+            let result = client.test_usage_source(id, draft).await;
+            if let Err(failure) = &result {
+                out.failed(failure);
+            }
+            out.send(Event::Settings(settings::Event::UsageSources(
+                crate::usage_sources::Event::Tested {
+                    test,
+                    shown: crate::usage_sources::test_view(result),
+                },
+            )));
+        }
+        Effect::LoadUsagePrices => {
+            let event = match client.usage_prices().await {
+                Ok(models) => crate::usage_prices::Event::Loaded(models),
+                Err(failure) => {
+                    out.failed(&failure);
+                    crate::usage_prices::Event::LoadFailed(failure)
+                }
+            };
+            out.send(Event::UsagePrices(event));
+        }
+        Effect::SetUsagePrice { model, price } => {
+            let (provider, id) = (model.provider.clone(), model.model.clone());
+            let answer = client
+                .set_usage_price(provider, id, price.map(|price| price.0))
+                .await;
+            usage_price_written(model, crate::usage_prices::Part::Price, answer, out);
+        }
+        Effect::SetUsageMapping { model, target } => {
+            let (provider, id) = (model.provider.clone(), model.model.clone());
+            let answer = client.set_usage_mapping(provider, id, target).await;
+            usage_price_written(model, crate::usage_prices::Part::Mapping, answer, out);
+        }
         Effect::RefreshUsage {
             range,
             provider,
@@ -6677,6 +6763,43 @@ async fn search_then_refine<F: Future<Output = Fallible<SearchResults>>>(
         Ok(results) => out.send(event(Ok(results))),
         Err(failure) => out.failed(&failure),
     }
+}
+
+fn usage_source_written(
+    answer: crate::client::Fallible<Vec<ot_client::domain::UsageSource>>,
+    out: &Out,
+) {
+    let event = match answer {
+        Ok(sources) => crate::usage_sources::Event::Written(sources),
+        Err(failure) => {
+            out.failed(&failure);
+            crate::usage_sources::Event::WriteFailed(failure)
+        }
+    };
+    out.send(Event::Settings(settings::Event::UsageSources(event)));
+}
+
+fn usage_price_written(
+    model: crate::usage_prices::UsageModelRef,
+    part: crate::usage_prices::Part,
+    answer: crate::client::Fallible<Vec<ot_client::domain::UsageModelPricing>>,
+    out: &Out,
+) {
+    out.send(Event::UsagePrices(match answer {
+        Ok(models) => crate::usage_prices::Event::Written {
+            model,
+            part,
+            models,
+        },
+        Err(failure) => {
+            out.failed(&failure);
+            crate::usage_prices::Event::WriteFailed {
+                model,
+                part,
+                failure,
+            }
+        }
+    }));
 }
 
 async fn load_usage<C: AppClient>(

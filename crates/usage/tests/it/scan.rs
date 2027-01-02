@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use ot_store::Store;
-use ot_store::domain::{SkillEvent, UnixMillis, UsageEntry, UsageWindow};
+use ot_store::domain::{SkillEvent, UnixMillis, UsageConsentKind, UsageEntry, UsageWindow};
 use ot_usage::{
     ClaudeReader, CodexReader, FileContext, Pricing, ScanReport, TranscriptReader, UsageScanner,
 };
@@ -40,6 +40,9 @@ impl Rig {
         let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/usage");
         copy_tree(&fixtures, &dir.path().join("t"))?;
         let store = Store::open(&dir.path().join("otd.db")).await?;
+        for agent in ["claude", "codex"] {
+            allow_history(&store, agent, true).await?;
+        }
         let scanner = UsageScanner::new(
             store.clone(),
             vec![
@@ -164,6 +167,15 @@ impl Rig {
         };
         Ok(self.store.usage_aggregate(&window).await?.totals.calls)
     }
+}
+
+/// Answer whether `agent`'s history may be read.
+async fn allow_history(store: &Store, agent: &str, allowed: bool) -> anyhow::Result<()> {
+    let kind = UsageConsentKind::History;
+    store
+        .set_usage_consent(agent, kind, allowed, UnixMillis(1))
+        .await?;
+    Ok(())
 }
 
 /// The marker, the 5m and 1h cache writes, the speed, the service tier and the geography.
@@ -798,5 +810,92 @@ async fn a_call_at_another_speed_or_with_other_tokens_stays_unpriced() -> anyhow
     assert!(costs.contains(&("fast:r".to_owned(), None, false)));
     assert!(costs.contains(&("grew:r".to_owned(), None, false)));
     assert!(costs.contains(&("plain:r".to_owned(), Some(4.0), true)));
+    Ok(())
+}
+
+/// Claude's provider, failing the test if its transcripts are so much as looked for.
+#[derive(Debug)]
+struct MustNotRead;
+
+impl TranscriptReader for MustNotRead {
+    fn provider(&self) -> &'static str {
+        "claude"
+    }
+    fn roots(&self) -> &[PathBuf] {
+        unreachable!("looked for the transcripts of an agent nobody allowed")
+    }
+    fn start(&self, path: &Path) -> FileContext {
+        unreachable!("opened {}", path.display())
+    }
+    fn read_line(&self, _: &mut FileContext, _: &Value) -> Vec<UsageEntry> {
+        unreachable!("read a line")
+    }
+    fn read_skills(&self, _: &mut FileContext, _: &Value) -> Vec<SkillEvent> {
+        unreachable!("read a line")
+    }
+}
+
+#[tokio::test]
+async fn nothing_is_opened_before_history_is_allowed() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(&dir.path().join("otd.db")).await?;
+    let scanner = UsageScanner::new(store.clone(), vec![Arc::new(MustNotRead)]);
+    let scan = async || scanner.scan(&CancellationToken::new()).await;
+    assert_eq!(scan().await?, ScanReport::default());
+
+    // Limits are another question, and a refusal is no answer to build on either.
+    store
+        .set_usage_consent("claude", UsageConsentKind::Limits, true, UnixMillis(1))
+        .await?;
+    assert_eq!(scan().await?, ScanReport::default());
+    allow_history(&store, "claude", false).await?;
+    assert_eq!(scan().await?, ScanReport::default());
+    Ok(())
+}
+
+#[tokio::test]
+async fn refused_history_is_kept_and_allowing_it_again_catches_up() -> anyhow::Result<()> {
+    let rig = Rig::new().await?;
+    rig.scan().await?;
+    let before = rig.costs().await?;
+
+    allow_history(&rig.store, "codex", false).await?;
+    append(&rig.codex_file(), &format!("{CODEX_RECORD}\n"))?;
+    rig.write_claude(
+        "more.jsonl",
+        &[claude_line("more", r#""speed":"standard""#)],
+    )?;
+    let report = rig.scan().await?;
+    assert_eq!((report.files_read, report.entries_added), (1, 1));
+    assert!(rig.costs().await?.starts_with(&before));
+
+    allow_history(&rig.store, "codex", true).await?;
+    let report = rig.scan().await?;
+    assert_eq!((report.files_read, report.entries_added), (1, 1));
+    assert_eq!(rig.calls().await?, 7);
+    assert_eq!(rig.scan().await?, ScanReport::default());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_refused_agents_calls_are_priced_from_transcripts_once_allowed_again()
+-> anyhow::Result<()> {
+    let rig = Rig::new().await?;
+    rig.write_claude(
+        "more.jsonl",
+        &[claude_line("more", r#""speed":"standard""#)],
+    )?;
+    rig.scan().await?;
+    rig.forget_prices("message_id = 'more:r'").await?;
+    allow_history(&rig.store, "claude", false).await?;
+
+    // Neither read again nor taken for a call whose transcript is gone.
+    assert_eq!(rig.scan().await?, ScanReport::default());
+    assert_eq!(rig.cost("more:r").await?, None);
+
+    allow_history(&rig.store, "claude", true).await?;
+    assert_eq!(rig.scan().await?.entries_priced, 1);
+    assert!(close(rig.cost("more:r").await?, CLAUDE_LINE_USD));
+    assert!(rig.approximate().await?.is_empty());
     Ok(())
 }

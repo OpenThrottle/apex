@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO usage_limits (account_id, asked_at, failure, read_at, windows,\n                 reset_credits, reset_credits_expire_at)\n             VALUES (?1, ?2, NULL, ?2, ?3, ?4, ?5)\n             ON CONFLICT (account_id) DO UPDATE SET asked_at = excluded.asked_at, failure = NULL,\n                 read_at = excluded.read_at, windows = excluded.windows,\n                 reset_credits = excluded.reset_credits,\n                 reset_credits_expire_at = excluded.reset_credits_expire_at",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": []
+  },
+  "hash": "7c824cc335be7e706de52ea5618931b17c95559ac47482ab24da8eb833d597df"
+}

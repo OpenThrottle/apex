@@ -42,6 +42,7 @@ mod triage;
 mod triage_agent;
 mod uninstall;
 mod update;
+mod usage;
 mod verify_seed;
 mod worktree_deregister;
 mod worktree_settings;
@@ -209,6 +210,13 @@ enum Command {
     Storage {
         #[command(subcommand)]
         action: storage::Action,
+    },
+    /// What is left of your subscriptions, and the tokens and estimated cost of your agents' calls by
+    /// day and model, each as one JSON object (OT plan 01a2d21c).
+    #[command(after_long_help = usage::HELP)]
+    Usage {
+        #[command(subcommand)]
+        action: usage::Action,
     },
     /// Check for an update and install it (`ot update`, `ot update apply`), for machines with no
     /// app. `otd` does the download and starts a helper to swap the files.
@@ -429,6 +437,7 @@ fn main() -> anyhow::Result<()> {
         Command::Settings { action } => settings::run(action),
         Command::Agents { action } => agents::run(action),
         Command::Storage { action } => storage::run(action),
+        Command::Usage { action } => usage::run(action),
         Command::Update(args) => update::run(args),
         Command::Model { action } => model::run(action),
         Command::WorktreeDeregister(args) => worktree_deregister::run(&args),

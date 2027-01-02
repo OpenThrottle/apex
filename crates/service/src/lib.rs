@@ -127,6 +127,9 @@ pub use terminal_pages::LAUNCHER_NAME;
 mod textgen;
 mod tls;
 mod usage;
+mod usage_limits;
+mod usage_source_fetch;
+mod usage_sources;
 mod visuals;
 mod web_page;
 mod webhook_automations;
@@ -603,6 +606,8 @@ pub struct Service {
     /// Reads agent usage from local transcripts, as the `usage_scan` job.
     usage: UsageScanner,
     usage_queue: UsageQueue,
+    /// The reads of subscription limits, one at a time per agent.
+    limit_reads: usage_limits::LimitReads,
     /// The agent drivers; `chat.capabilities` reads what they declare.
     drivers: Drivers,
     /// Where finished runs' branches go, and what the cleanup's merged check asks.
@@ -899,6 +904,7 @@ impl Service {
             secret_requests: Arc::default(),
             usage,
             usage_queue,
+            limit_reads: usage_limits::LimitReads::default(),
             config,
             db_path: path.to_owned(),
             started_at: UnixMillis::now(),

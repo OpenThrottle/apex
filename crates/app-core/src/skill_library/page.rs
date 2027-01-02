@@ -940,7 +940,7 @@ impl SkillLibraryScreen {
         } else if self.detail.value.is_none() {
             Some("Reading usage\u{2026}".to_owned())
         } else if most == 0 {
-            Some(format!("No calls in the last {range_days} days"))
+            Some(self.no_calls(None))
         } else {
             None
         };
@@ -976,7 +976,7 @@ impl SkillLibraryScreen {
 
     fn activity(&self, name: &str, now: i64) -> SkillActivityView {
         let stats = self.page_stats(name);
-        let known = self.detail.good().is_some() || self.list_usage().is_some();
+        let known = self.calls_known(stats);
         let calls: Vec<SkillCallRowView> = self
             .calls
             .good()
@@ -990,10 +990,7 @@ impl SkillLibraryScreen {
         } else if self.calls.value.is_none() {
             Some("Reading calls\u{2026}".to_owned())
         } else if calls.is_empty() {
-            Some(format!(
-                "No calls in the last {} days",
-                self.choices.range.days()
-            ))
+            Some(self.no_calls(None))
         } else {
             None
         };
@@ -1011,10 +1008,18 @@ impl SkillLibraryScreen {
         }
     }
 
+    /// Whether the range's calls of the page's skill, `stats`, are known: read, and not missing
+    /// because no history is.
+    fn calls_known(&self, stats: Option<&SkillUsageStats>) -> bool {
+        (self.detail.good().is_some() || self.list_usage().is_some())
+            && (stats.is_some() || !self.history_off(None))
+    }
+
     /// How many calls the range has of the page's skill, once that is known.
     fn page_calls(&self, name: &str) -> Option<u64> {
-        let known = self.detail.good().is_some() || self.list_usage().is_some();
-        known.then(|| self.page_stats(name).map_or(0, |stats| stats.calls))
+        let stats = self.page_stats(name);
+        self.calls_known(stats)
+            .then(|| stats.map_or(0, |stats| stats.calls))
     }
 
     fn calls_tab(&self, name: &str, now: i64) -> SkillCallsTabView {
@@ -1030,8 +1035,7 @@ impl SkillLibraryScreen {
         } else if failed {
             Some("The calls could not be read".to_owned())
         } else if page.is_some() {
-            let days = self.choices.range.days();
-            Some(format!("No calls in the last {days} days"))
+            Some(self.no_calls(None))
         } else if self.online {
             Some("Reading calls\u{2026}".to_owned())
         } else {

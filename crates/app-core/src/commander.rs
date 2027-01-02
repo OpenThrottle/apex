@@ -793,6 +793,8 @@ pub(crate) enum Action {
     ChangeAppearance,
     /// Turn broadcast mode on or off.
     BroadcastMode,
+    /// Open the Usage page's Model prices sheet (plan 01a2d21c).
+    ModelPrices,
     /// Capture the window behind this app into the draft (plan 01a2bf4e).
     TakeSnapShot,
 }
@@ -917,6 +919,7 @@ impl Action {
             Self::ChangeTheme,
             Self::ChangeAppearance,
             Self::BroadcastMode,
+            Self::ModelPrices,
             Self::TakeSnapShot,
         ]);
         all.extend(ActivityVisibility::ALL.into_iter().map(Self::Activity));
@@ -953,6 +956,7 @@ impl Action {
             Self::ChangeTheme => "change-theme".to_owned(),
             Self::ChangeAppearance => "change-appearance".to_owned(),
             Self::BroadcastMode => "broadcast-mode".to_owned(),
+            Self::ModelPrices => "model-prices".to_owned(),
             Self::TakeSnapShot => "take-snapshot".to_owned(),
         }
     }
@@ -1238,6 +1242,25 @@ pub(crate) fn catalogue(ctx: &Context<'_>) -> Vec<Command> {
             "open link",
         ],
         Section::View,
+        if ctx.online {
+            Ok(())
+        } else {
+            Err(OFFLINE_REASON.to_owned())
+        },
+    );
+    add(
+        Action::ModelPrices,
+        "Model prices".to_owned(),
+        &[
+            "usage",
+            "cost",
+            "custom price",
+            "set price",
+            "rates",
+            "unpriced",
+            "map model",
+        ],
+        Section::Settings,
         if ctx.online {
             Ok(())
         } else {
@@ -1596,6 +1619,12 @@ pub(crate) fn intents(action: Action, screen: &ScreenView, on_plans_list: bool) 
         Action::ChangeTheme => vec![Intent::ToggleThemePicker],
         Action::ChangeAppearance => vec![Intent::CycleAppearance],
         Action::BroadcastMode => vec![Intent::ToggleBroadcastMode],
+        Action::ModelPrices => vec![
+            Intent::OpenTab { tab: Tab::Usage },
+            Intent::UsagePrices {
+                input: crate::usage_prices::UsagePricesInput::Open { model: None },
+            },
+        ],
         Action::TakeSnapShot => vec![Intent::TakeSnapShot],
         Action::ToggleSidebar => vec![Intent::ToggleSidebar],
         Action::Activity(visibility) => vec![Intent::SetActivityVisibility { visibility }],
@@ -1811,6 +1840,25 @@ mod tests {
             }
             assert_eq!(Action::parse(id), Some(action));
         }
+    }
+
+    #[test]
+    fn model_prices_opens_the_sheet_over_usage_and_needs_the_daemon() {
+        let listed = |online: bool| {
+            let rows = commands(online);
+            rows.into_iter().find(|c| c.id.0 == "model-prices")
+        };
+        assert!(listed(true).is_some_and(|c| c.title == "Model prices" && c.enabled.is_ok()));
+        assert!(listed(false).is_some_and(|c| c.enabled.is_err()));
+        assert_eq!(
+            intents(Action::ModelPrices, &plans_screen(), true),
+            [
+                Intent::OpenTab { tab: Tab::Usage },
+                Intent::UsagePrices {
+                    input: crate::usage_prices::UsagePricesInput::Open { model: None }
+                },
+            ]
+        );
     }
 
     #[test]

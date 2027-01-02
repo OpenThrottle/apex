@@ -1,8 +1,11 @@
 //! The window a range covers and its bucket edges, in the daemon's local time zone.
 
+use jiff::civil::Date;
 use jiff::tz::TimeZone;
 use jiff::{Timestamp, ToSpan, ZonedDateTime as Zoned};
-use ot_store::domain::{DAY_MILLIS, UnixMillis, UsageBucketUnit, UsageRange, UsageWindow};
+use ot_store::domain::{
+    DAY_MILLIS, USAGE_DAYS_MAX, UnixMillis, UsageBucketUnit, UsageRange, UsageWindow,
+};
 
 /// A range's window, ending with the current bucket, and a label per bucket.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -80,6 +83,91 @@ pub fn local_window(
 #[must_use]
 pub fn local_window_now(range: UsageRange, provider: Option<String>) -> LocalWindow {
     local_window(range, provider, Timestamp::now(), &TimeZone::system())
+}
+
+/// Whole calendar days asked for by date, one bucket each.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DatedWindow {
+    pub window: UsageWindow,
+    /// One `YYYY-MM-DD` per bucket.
+    pub dates: Vec<String>,
+    /// The zone's IANA name, or its offset now (`-08:00`) when it has none.
+    pub time_zone: String,
+}
+
+/// `text` as a date: `YYYY-MM-DD` and nothing else jiff would take.
+fn civil_date(name: &str, text: &str) -> Result<Date, String> {
+    let shaped = text.len() == 10
+        && text.bytes().enumerate().all(|(at, byte)| match at {
+            4 | 7 => byte == b'-',
+            _ => byte.is_ascii_digit(),
+        });
+    shaped
+        .then(|| text.parse().ok())
+        .flatten()
+        .ok_or_else(|| format!("{name} must be a date as YYYY-MM-DD, got {text:?}"))
+}
+
+/// The days from `since` to `until` in `tz`, both included. `until` is today when not given, and
+/// `since` the day that makes it as many days as the Usage page shows at first. Says why a range
+/// cannot be read.
+pub fn dated_window(
+    since: Option<&str>,
+    until: Option<&str>,
+    now: Timestamp,
+    tz: &TimeZone,
+) -> Result<DatedWindow, String> {
+    let now = now.to_zoned_datetime(tz.clone());
+    let out_of_range = |_| "the dates are outside what a calendar can hold".to_owned();
+    let until = match until {
+        Some(text) => civil_date("until", text)?,
+        None => now.date(),
+    };
+    let since = match since {
+        Some(text) => civil_date("since", text)?,
+        None => until
+            .checked_sub((i64::from(UsageRange::default().days()) - 1).days())
+            .map_err(out_of_range)?,
+    };
+    if since > until {
+        return Err(format!("since ({since}) is after until ({until})"));
+    }
+    let days = since.until(until).map_err(out_of_range)?.get_days() + 1;
+    if i64::from(days) > i64::from(USAGE_DAYS_MAX) {
+        return Err(format!(
+            "{since} to {until} is {days} days, and the most is {USAGE_DAYS_MAX}"
+        ));
+    }
+    let mut bucket_edges = Vec::new();
+    let mut dates = Vec::new();
+    for day in 0..=days {
+        let date = since.checked_add(day.days()).map_err(out_of_range)?;
+        let midnight = date.to_zoned_datetime(tz.clone()).map_err(out_of_range)?;
+        bucket_edges.push(millis(&midnight));
+        if day < days {
+            dates.push(date.to_string());
+        }
+    }
+    let (Some(&start), Some(&end)) = (bucket_edges.first(), bucket_edges.last()) else {
+        return Err("the range has no days".to_owned());
+    };
+    Ok(DatedWindow {
+        window: UsageWindow {
+            start,
+            end,
+            provider: None,
+            bucket_edges,
+        },
+        dates,
+        time_zone: tz
+            .iana_name()
+            .map_or_else(|| now.strftime("%:z").to_string(), str::to_owned),
+    })
+}
+
+/// [`dated_window`] now, in the system's time zone.
+pub fn dated_window_here(since: Option<&str>, until: Option<&str>) -> Result<DatedWindow, String> {
+    dated_window(since, until, Timestamp::now(), &TimeZone::system())
 }
 
 /// The calendar days covering `[start, end)` in `tz`: their edges, cut to the window, and a label
@@ -212,6 +300,72 @@ mod tests {
                     .all(|pair| pair[0] < pair[1])
             );
         }
+    }
+
+    #[test]
+    fn dated_days_are_inclusive_and_default_to_the_pages_thirty() -> Result<(), String> {
+        let now = at("2026-12-01T02:00:00Z");
+        let mut zones = vec![TimeZone::UTC, TimeZone::fixed(Offset::constant(-8))];
+        zones.extend(TimeZone::get("America/New_York"));
+        for tz in &zones {
+            let dated = dated_window(None, None, now, tz)?;
+            let page = local_window(UsageRange::Month, None, now, tz);
+            assert_eq!(dated.window, page.window, "{tz:?}");
+            assert_eq!(dated.dates.len(), 30);
+        }
+        let west = &zones[1];
+        let dated = dated_window(Some("2026-11-29"), Some("2026-11-30"), now, west)?;
+        assert_eq!(dated.dates, ["2026-11-29", "2026-11-30"]);
+        assert_eq!(dated.time_zone, "-08:00");
+        assert_eq!(
+            (dated.window.start.0, dated.window.end.0),
+            (
+                at("2026-11-29T08:00:00Z").as_millisecond(),
+                at("2026-12-01T08:00:00Z").as_millisecond()
+            )
+        );
+        // Today there, and thirty days ending at `until`.
+        let only_since = dated_window(Some("2026-11-30"), None, now, west)?;
+        assert_eq!(only_since.dates, ["2026-11-30"]);
+        let only_until = dated_window(None, Some("2026-03-01"), now, west)?;
+        assert_eq!(only_until.dates.len(), 30);
+        assert_eq!(
+            only_until.dates.first().map(String::as_str),
+            Some("2026-01-31")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_range_that_cannot_be_read_says_why() {
+        let refused = |since: &str, until: &str| {
+            let now = at("2026-12-01T12:00:00Z");
+            dated_window(Some(since), Some(until), now, &TimeZone::UTC)
+                .err()
+                .unwrap_or_default()
+        };
+        assert_eq!(
+            refused("2026-11-30", "2026-11-29"),
+            "since (2026-11-30) is after until (2026-11-29)"
+        );
+        assert_eq!(refused("2026-01-01", "2027-01-01"), "");
+        assert_eq!(
+            refused("2026-01-01", "2027-01-02"),
+            "2026-01-01 to 2027-01-02 is 367 days, and the most is 366"
+        );
+        for bad in [
+            "",
+            "yesterday",
+            "2026-2-3",
+            "20260203",
+            "2026-02-30",
+            "2026-02-03T00:00",
+            "２026-02-0",
+        ] {
+            assert!(refused(bad, "2026-11-29").starts_with("since must be a date"));
+            assert!(refused("2026-11-29", bad).starts_with("until must be a date"));
+        }
+        assert!(!refused("9999-12-31", "9999-12-31").is_empty());
     }
 
     #[test]

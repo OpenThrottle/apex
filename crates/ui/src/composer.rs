@@ -30,6 +30,7 @@ use crate::drop_zone::{read_files, use_drop_zone};
 use crate::file_icon::FileIcon;
 use crate::pasted_keys::{ICON_KEY, PastedKeys, SecretSheet, keys_pasted};
 use crate::popover_list::SearchPopover;
+use crate::subscription_limits::LimitsCard;
 use crate::target_picker::Targets;
 use crate::worktree_picker::WorktreePicker;
 
@@ -1069,6 +1070,9 @@ pub fn Composer(
     let in_strip = !setup.is_empty();
     rsx! {
         div { class: if compact { "composer compact" } else { "composer" }, "data-slot": "composer",
+            if let Some(card) = composer.limits_card.clone() {
+                LimitsCard { card }
+            }
             LinkNotice { lines: composer.link_notice.clone() }
             if let Some(pull) = composer.link_pull.clone() {
                 LinkPullChip { pull }
@@ -1663,7 +1667,7 @@ fn ModelChip(composer: ComposerView, disabled: bool) -> Element {
 }
 
 /// Give the composer's field the keyboard back.
-fn focus_field() {
+pub(crate) fn focus_field() {
     document::eval("document.getElementById('composer-input')?.focus();");
 }
 

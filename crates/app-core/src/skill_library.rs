@@ -21,6 +21,7 @@ use crate::common::Tone;
 use crate::effect::Effect;
 use crate::repository_skills::{self, RepositorySkillsScreen, SKILL_FILE};
 use crate::stepper::StepDirection;
+use crate::usage_consent::HistorySwitches;
 
 mod attention;
 pub mod copy;
@@ -363,6 +364,8 @@ pub struct SkillLibraryScreen {
     more_calls: MoreCalls,
     comparison: Load<SkillFileComparison>,
     online: bool,
+    /// Which agents' history is read: where skill calls come from.
+    history: HistorySwitches,
 }
 
 impl SkillLibraryScreen {
@@ -381,6 +384,26 @@ impl SkillLibraryScreen {
             self.more_calls.loading = false;
             self.comparison.loading = false;
         }
+    }
+
+    pub(crate) fn set_history(&mut self, history: HistorySwitches) {
+        self.history = history;
+    }
+
+    /// What a place with no calls says, of `agent` or of all of them: that there are none in the
+    /// range, and whose history is off when that may be why.
+    fn no_calls(&self, agent: Option<&str>) -> String {
+        let nothing = format!("No calls in the last {} days", self.choices.range.days());
+        match self.history.off(agent) {
+            Some(off) if off.all => off.note,
+            Some(off) => format!("{nothing}. {}", off.note),
+            None => nothing,
+        }
+    }
+
+    /// Whether no history at all is read, so having no calls says nothing about a skill.
+    fn history_off(&self, agent: Option<&str>) -> bool {
+        self.history.off(agent).is_some_and(|off| off.all)
     }
 
     fn load_catalog(&mut self) -> Option<Effect> {
