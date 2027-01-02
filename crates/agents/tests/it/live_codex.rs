@@ -5,7 +5,10 @@
 //! (versions and setup: `crates/AGENTS.md`, *Live driver tests*).
 
 use ot_agents::codex::CodexDriver;
-use ot_agents::{AgentDriver, AgentEvent, Outcome, PermissionMode, RunRequest, Session};
+use ot_agents::{
+    AgentDriver, AgentEvent, LimitsAnswer, Outcome, PermissionMode, RunRequest, Session,
+};
+use ot_api::domain::LimitsGap;
 use uuid::Uuid;
 
 /// Run `request` through the real process path and return every event.
@@ -158,5 +161,22 @@ async fn a_full_access_resume_after_a_cancel_can_write() -> anyhow::Result<()> {
         "hello",
         "the resumed turn could write: {third:?}"
     );
+    Ok(())
+}
+
+/// What is left of the plan, read with no model turn. Nothing of the account is printed.
+#[tokio::test]
+#[ignore = "asks the real codex CLI for its login's limits"]
+async fn the_limits_are_read_with_the_local_login() -> anyhow::Result<()> {
+    let answer = ot_agents::Drivers::standard().limits("codex").await;
+    match answer {
+        Some(LimitsAnswer::Read { reading, .. }) => {
+            anyhow::ensure!(!reading.windows.is_empty(), "no window: {reading:?}");
+            println!("{reading:?}");
+        }
+        Some(LimitsAnswer::NotAsked(LimitsGap::ApiKey)) => {}
+        Some(LimitsAnswer::Failed { message, .. }) => anyhow::bail!(message),
+        other => anyhow::bail!("codex was not asked: {other:?}"),
+    }
     Ok(())
 }

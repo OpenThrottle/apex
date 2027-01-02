@@ -120,8 +120,9 @@ use ot_domain::{
     SettingInspection, SettingKey, SettingsScope, SkillCallEntry, SkillCallPath, SkillName,
     SkillScope, SkillVisibility, StackActionResult, Task, TaskDraft, TaskId, TaskOutcomeSummary,
     TaskPatch, TaskReviewComment, TaskReviewCommentId, TaskReviewRound, ThreadModeDefaults,
-    TurnEdit, UnixMillis, UsageRange, ViewedFile, WebhookConfig, WebhookDelivery, WorkArtifact,
-    WorkSession, WorkStatus, WorkspaceImport, WorktreeCommandKind, WorktreeCommands,
+    TurnEdit, UnixMillis, UsageConsent, UsageConsentKind, UsageModelPricing, UsagePrice,
+    UsageRange, UsageSource, UsageSourceId, ViewedFile, WebhookConfig, WebhookDelivery,
+    WorkArtifact, WorkSession, WorkStatus, WorkspaceImport, WorktreeCommandKind, WorktreeCommands,
     WorktreeSettingsPatch,
 };
 use ot_domain::{AnsweredBy, CommandQuestion};
@@ -316,7 +317,8 @@ pub use triage::TriagePrepared;
 pub use updates::{UPDATE_TRACKS, UpdateState, UpdateStatus};
 pub use usage::{
     SKILL_CALLS_DEFAULT, SKILL_CALLS_MAX, SKILL_USAGE_DEFAULT_DAYS, SKILL_USAGE_MAX_DAYS,
-    SkillUsageDetail, SkillUsageSummary, UsageCostByType, UsageSummary, skill_calls_limit,
+    SkillUsageDetail, SkillUsageSummary, UsageCostByType, UsageDay, UsageDays, UsageLimits,
+    UsageSourceDraft, UsageSourceTest, UsageSourceToken, UsageSummary, skill_calls_limit,
 };
 pub use uuid::Uuid;
 pub use wake::{WakeSetting, WakeSettingUpdate};
@@ -4003,13 +4005,27 @@ pub trait OtApi {
     /// (hourly for one day, daily otherwise, in the daemon's time zone), aggregated from the
     /// Claude Code and Codex transcripts on the daemon's machine. With `provider`, everything but
     /// `providers` is that provider's alone. Costs are list-price estimates where the CLI reported
-    /// none; an unpriced model's calls are counted apart, never as $0.
+    /// none; an unpriced model's calls are counted apart, never as $0. The user's prices and model
+    /// mappings (`usage.prices.list`) apply to every stored call; each model says whether its price
+    /// is the user's and which ids were merged into it.
     #[method(name = "usage.summary", param_kind = map)]
     async fn usage_summary(
         &self,
         range: UsageRange,
         provider: Option<String>,
     ) -> RpcResult<UsageSummary>;
+
+    /// Agent usage by calendar day and model (plan 01a2d21c), from `since` to `until`, both
+    /// `YYYY-MM-DD` in the daemon's time zone and both included. Without `until` it ends today, and
+    /// without `since` it is 30 days long. Totals, prices and mappings are as in `usage.summary`. A
+    /// date in another form, a `since` after `until` and a range of more than
+    /// [`USAGE_DAYS_MAX`](domain::USAGE_DAYS_MAX) days are `INVALID`.
+    #[method(name = "usage.days", param_kind = map)]
+    async fn usage_days(
+        &self,
+        since: Option<String>,
+        until: Option<String>,
+    ) -> RpcResult<UsageDays>;
 
     /// Skill calls per skill (plan 01a25698), read from the Claude Code and Codex transcripts:
     /// how many, how they ended (`none` for a call that reported no outcome) and how they were
@@ -4079,7 +4095,122 @@ pub trait OtApi {
         repository: Option<RepositoryId>,
     ) -> RpcResult<TaskOutcomeSummary>;
 
-    /// Scan the transcripts for new usage now. Returns `true` once the scan finished, or `false`
+    /// What the user said about reading each agent's usage (plan 01a2d21c): its transcripts
+    /// (`history`) and how much of its subscription is left (`limits`). One entry per agent whose
+    /// usage `otd` can read, installed or not.
+    #[method(name = "usage.consent.get")]
+    async fn usage_consent_get(&self) -> RpcResult<Vec<UsageConsent>>;
+
+    /// Allow or refuse one of them, and return every agent's. Allowing history starts a scan at
+    /// once, which catches up from where the last one stopped; refusing stops reading and deletes
+    /// nothing. An agent not in `usage.consent.get` is `INVALID`. For a local client or a paired
+    /// device with full access, never an agent.
+    #[method(name = "usage.consent.set", param_kind = map)]
+    async fn usage_consent_set(
+        &self,
+        agent: String,
+        kind: UsageConsentKind,
+        allowed: bool,
+    ) -> RpcResult<Vec<UsageConsent>>;
+
+    /// How each model is priced and mapped (plan 01a2d21c): every model with stored calls, a price
+    /// of the user's or a part in a mapping, and every model with a shipped price, so each can be
+    /// priced or mapped to. By provider, then most calls first, then by model.
+    #[method(name = "usage.prices.list")]
+    async fn usage_prices_list(&self) -> RpcResult<Vec<UsageModelPricing>>;
+
+    /// Price one model's calls, in USD per million tokens, and return the new list. It applies when
+    /// usage is read, to calls already stored too, over the shipped price and a cost the CLI
+    /// reported; no stored call changes. `model` is the exact id, so a dated id has a price of its
+    /// own. A rate that is negative or not finite, and a provider not in `usage.consent.get`, are
+    /// `INVALID`. For a local client or a paired device with full access, never an agent: so are the
+    /// three methods below.
+    #[method(name = "usage.prices.set", param_kind = map)]
+    async fn usage_prices_set(
+        &self,
+        provider: String,
+        model: String,
+        price: UsagePrice,
+    ) -> RpcResult<Vec<UsageModelPricing>>;
+
+    /// Forget the user's price for a model, if there is one, and return the new list.
+    #[method(name = "usage.prices.remove", param_kind = map)]
+    async fn usage_prices_remove(
+        &self,
+        provider: String,
+        model: String,
+    ) -> RpcResult<Vec<UsageModelPricing>>;
+
+    /// Count `model`'s calls as `target`'s, a model of the same provider, and return the new list. A
+    /// call keeps its own cost; one with none takes the target's price. `INVALID` when `target` is
+    /// `model` or is itself mapped, and when another model is mapped to `model`.
+    #[method(name = "usage.mappings.set", param_kind = map)]
+    async fn usage_mappings_set(
+        &self,
+        provider: String,
+        model: String,
+        target: String,
+    ) -> RpcResult<Vec<UsageModelPricing>>;
+
+    /// Count a model's calls as its own again, if it was mapped, and return the new list.
+    #[method(name = "usage.mappings.remove", param_kind = map)]
+    async fn usage_mappings_remove(
+        &self,
+        provider: String,
+        model: String,
+    ) -> RpcResult<Vec<UsageModelPricing>>;
+
+    /// What is left of each subscription, as last read (plan 01a2d21c). Starts no CLI. Every agent that
+    /// can report limits has an entry per account read, the one asked about last first, or one with no
+    /// account; its `gap` says why there is no reading or no newer one (`notAllowed` until the user
+    /// allows `limits` in `usage.consent.set`), and is null with no `readAt` when nothing was read yet.
+    /// An installed agent that cannot report them has one entry with the gap `notReported`. After the
+    /// agents come the accounts of each HTTP quota source (`usage.sources.list`), marked with their
+    /// `source`; one with none yet has an entry with no account. Never for an agent: it holds the emails of the user's accounts.
+    #[method(name = "usage.limits.get")]
+    async fn usage_limits_get(&self) -> RpcResult<UsageLimits>;
+
+    /// Read them again through each agent's own CLI, which spends no model turn, and return the same as
+    /// `usage.limits.get`. Only an allowed agent is asked, at most every 5 minutes whether or not it
+    /// answered, and callers at the same time share one read. `agent` asks that one only; one not in
+    /// `usage.consent.get` is `INVALID`. An agent still answering after 45 seconds is named in `reading`:
+    /// it carries on, and `usage.limits.get` has the answer later. Without `agent` every HTTP quota source is
+    /// asked too, under the same 5 minutes. No method spends a banked reset.
+    #[method(name = "usage.limits.refresh", param_kind = map)]
+    async fn usage_limits_refresh(&self, agent: Option<String>) -> RpcResult<UsageLimits>;
+
+    /// The user's HTTP quota sources (plan 01a2d21c), the one added first first. A token is never
+    /// returned, only its masked hint. Never for an agent: so are the other `usage.sources` methods.
+    #[method(name = "usage.sources.list")]
+    async fn usage_sources_list(&self) -> RpcResult<Vec<UsageSource>>;
+
+    /// Add a source, or change the one `id` names, and return the new list. `otd` asks it with GET for
+    /// T3 Code's JSON format when limits are refreshed. `INVALID` for a URL that is not `https`, or
+    /// `http` to this computer or a private address, and when the URL moves to another host while the
+    /// saved token stays: a token is only ever sent to the host it was entered for. Nothing is asked
+    /// yet. For a local client or a paired device with full access.
+    #[method(name = "usage.sources.set", param_kind = map)]
+    async fn usage_sources_set(
+        &self,
+        id: Option<UsageSourceId>,
+        draft: UsageSourceDraft,
+    ) -> RpcResult<Vec<UsageSource>>;
+
+    /// Forget a source, its token and what it answered, and return the new list. For the same callers.
+    #[method(name = "usage.sources.remove", param_kind = map)]
+    async fn usage_sources_remove(&self, id: UsageSourceId) -> RpcResult<Vec<UsageSource>>;
+
+    /// Ask a source now and say what it answered, keeping nothing. With `id`, a draft with no `token`
+    /// uses the saved one, unless the URL is on another host. For the same callers as
+    /// `usage.sources.set`.
+    #[method(name = "usage.sources.test", param_kind = map)]
+    async fn usage_sources_test(
+        &self,
+        id: Option<UsageSourceId>,
+        draft: UsageSourceDraft,
+    ) -> RpcResult<UsageSourceTest>;
+
+    /// Scan the transcripts for new usage now. Only those of agents whose history is allowed. Returns `true` once the scan finished, or `false`
     /// if it is still running after a few seconds (it carries on; `usage.summary` shows it later).
     #[method(name = "usage.refresh")]
     async fn usage_refresh(&self) -> RpcResult<bool>;

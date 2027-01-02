@@ -258,6 +258,11 @@ impl App {
         if self.online() && self.composer.run_secret_command() {
             return Vec::new();
         }
+        if self.online()
+            && let Some(effects) = self.composer.run_limits_command()
+        {
+            return effects;
+        }
         let draft = self.composer.draft().to_owned();
         match goal::parse(&draft) {
             Some(command) if !matches!(command, GoalCommand::Set { .. }) => {

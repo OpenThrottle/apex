@@ -2,7 +2,7 @@
 
 use std::sync::OnceLock;
 
-use ot_store::domain::UsageBilling;
+use ot_store::domain::{UsageBilling, UsageListPrice, UsageListRates, UsageLongPrompt};
 use serde::Deserialize;
 
 use crate::claude::CLAUDE;
@@ -35,6 +35,18 @@ pub struct Rates {
     pub cache_write_1h: f64,
 }
 
+impl From<Rates> for UsageListRates {
+    fn from(rates: Rates) -> Self {
+        Self {
+            input: rates.input,
+            output: rates.output,
+            cache_read: rates.cache_read,
+            cache_write_5m: rates.cache_write_5m,
+            cache_write_1h: rates.cache_write_1h,
+        }
+    }
+}
+
 /// One model's prices.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct ModelPrice {
@@ -48,6 +60,21 @@ pub struct ModelPrice {
     pub threshold_tokens: Option<u64>,
     #[serde(default)]
     pub above: Option<Rates>,
+}
+
+impl From<&ModelPrice> for UsageListPrice {
+    fn from(price: &ModelPrice) -> Self {
+        Self {
+            rates: price.rates.into(),
+            long_prompt: price
+                .threshold_tokens
+                .zip(price.above)
+                .map(|(over_tokens, rates)| UsageLongPrompt {
+                    over_tokens,
+                    rates: rates.into(),
+                }),
+        }
+    }
 }
 
 /// One call's tokens, split the way they are billed.
@@ -205,14 +232,9 @@ impl Pricing {
         })
     }
 
-    /// The prices for `model` from whichever provider lists it, for a model seen without its
-    /// provider (an aggregate per model).
-    #[must_use]
-    pub fn lookup_model(&self, model: &str) -> Option<&ModelPrice> {
-        self.models
-            .iter()
-            .map(|m| m.provider.as_str())
-            .find_map(|provider| self.lookup(provider, model))
+    /// Every model the table prices, in its order.
+    pub fn models(&self) -> impl Iterator<Item = &ModelPrice> {
+        self.models.iter()
     }
 
     /// The estimated list price of one call, or `None` when the model has no price.
@@ -265,17 +287,7 @@ impl Pricing {
     /// base rates: `cache_read × (input rate − cache-read rate)`. `None` for an unpriced model.
     #[must_use]
     pub fn cache_savings(&self, provider: &str, model: &str, cache_read: u64) -> Option<f64> {
-        Self::savings(self.lookup(provider, model)?, cache_read)
-    }
-
-    /// [`Self::cache_savings`] for a model seen without its provider.
-    #[must_use]
-    pub fn model_cache_savings(&self, model: &str, cache_read: u64) -> Option<f64> {
-        Self::savings(self.lookup_model(model)?, cache_read)
-    }
-
-    fn savings(price: &ModelPrice, cache_read: u64) -> Option<f64> {
-        let rates = price.rates;
+        let rates = self.lookup(provider, model)?.rates;
         let usd = per_million(cache_read, rates.input - rates.cache_read) / TOKENS_PER_MILLION;
         Some((usd * COST_DECIMALS).round() / COST_DECIMALS)
     }

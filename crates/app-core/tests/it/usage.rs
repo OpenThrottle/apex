@@ -303,3 +303,93 @@ async fn a_new_app_with_the_daemon_down_says_usage_has_not_loaded() -> anyhow::R
     assert!(usage.providers.is_empty());
     Ok(())
 }
+
+#[tokio::test]
+async fn the_page_asks_about_each_agent_and_scans_once_one_is_allowed() -> anyhow::Result<()> {
+    use ot_app_core::domain::UsageConsentKind;
+    use ot_app_core::usage_consent::UsageConsentInput;
+    let daemon = MemoryDaemon::new(demo());
+    daemon.forget_usage_consents();
+    let (controller, frames) = opened(&daemon).await?;
+    let asked = |v: &ot_app_core::AppView| -> Vec<String> {
+        usage(v).map_or_else(Vec::new, |u| {
+            u.consent.iter().map(|card| card.agent.clone()).collect()
+        })
+    };
+    frames
+        .until("both questions", |v| asked(v) == ["claude", "codex"])
+        .await?;
+    let answer = |agent: &str, allowed: bool| {
+        controller.intent(Intent::UsageConsent {
+            input: UsageConsentInput::Answered {
+                agent: agent.to_owned(),
+                kind: UsageConsentKind::History,
+                allowed,
+            },
+        });
+    };
+    answer("codex", false);
+    frames
+        .until("codex put off", |v| asked(v) == ["claude"])
+        .await?;
+    assert_eq!(daemon.usage_refreshes(), 0);
+    answer("claude", true);
+    frames
+        .until("the scan", |v| {
+            asked(v).is_empty() && daemon.usage_refreshes() == 1
+        })
+        .await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_price_and_a_mapping_change_the_total_without_a_scan() -> anyhow::Result<()> {
+    use ot_app_core::usage_prices::{UsagePricesInput, UsageRate};
+    let daemon = MemoryDaemon::new(demo());
+    let (controller, frames) = opened(&daemon).await?;
+    let input = |input: UsagePricesInput| controller.intent(Intent::UsagePrices { input });
+    let first = |v: &ot_app_core::AppView| usage(v).and_then(|u| u.unpriced.first().cloned());
+    let before = frames.last().ok_or_else(|| anyhow::anyhow!("a frame"))?;
+    let unpriced = first(&before).ok_or_else(|| anyhow::anyhow!("an unpriced model"))?;
+    let headline = usage(&before).map(|u| u.headline.clone());
+    input(UsagePricesInput::Open {
+        model: Some(unpriced.model.clone()),
+    });
+    let has_editor = |v: &ot_app_core::AppView| {
+        usage(v).and_then(|u| u.prices.clone()).is_some_and(|p| {
+            p.groups
+                .iter()
+                .flat_map(|g| &g.rows)
+                .any(|r| r.model == unpriced.model && r.editor.is_some())
+        })
+    };
+    frames.until("the sheet on the model", has_editor).await?;
+    for rate in UsageRate::ALL {
+        let text = "2".to_owned();
+        input(UsagePricesInput::SetRate { rate, text });
+    }
+    input(UsagePricesInput::Save);
+    let row = |v: &ot_app_core::AppView| {
+        usage(v).and_then(|u| {
+            let mut rows = u.breakdown_rows.iter();
+            rows.find(|r| r.label == unpriced.model.model).cloned()
+        })
+    };
+    frames
+        .until("the priced total", |v| {
+            usage(v).map(|u| u.headline.clone()) != headline
+                && row(v).is_some_and(|r| r.custom_price && r.cost.starts_with('$'))
+                && first(v).is_some_and(|next| next.model != unpriced.model)
+        })
+        .await?;
+
+    input(UsagePricesInput::Reset);
+    frames
+        .until("unpriced again", |v| {
+            usage(v).map(|u| u.headline.clone()) == headline
+                && row(v).is_some_and(|r| !r.custom_price && r.cost == "Unpriced")
+        })
+        .await?;
+    assert_eq!(daemon.usage_refreshes(), 0);
+    Ok(())
+}

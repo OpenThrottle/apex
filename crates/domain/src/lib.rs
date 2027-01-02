@@ -84,6 +84,8 @@ mod task_usage;
 mod thread_find;
 mod time;
 mod usage;
+mod usage_limits;
+mod usage_source;
 mod visual;
 mod worktree_command;
 mod worktree_settings;
@@ -191,7 +193,8 @@ pub use ids::{
     ChatTurnId, CheckoutId, ComposerStashId, ContextItemId, DeviceId, DraftReviewCommentId,
     IdParseError, JobId, LoopId, McpInstanceId, MessageId, NoteId, PlanId, PreparedWorktreeId,
     ProjectActionId, ProjectFolderId, ProjectId, PullRequestViewId, RepositoryId, RepositoryRuleId,
-    RunId, SessionId, TaskCommitId, TaskId, TaskReviewCommentId, TaskReviewId, WebhookDeliveryId,
+    RunId, SessionId, TaskCommitId, TaskId, TaskReviewCommentId, TaskReviewId, UsageSourceId,
+    WebhookDeliveryId,
 };
 pub use issue::{
     ChatIssueLink, HideReason, ISSUE_LIST_LIMIT_DEFAULT, ISSUE_LIST_LIMIT_MAX, Issue,
@@ -379,9 +382,16 @@ pub use thread_find::{
 };
 pub use time::UnixMillis;
 pub use usage::{
-    DAY_MILLIS, HOUR_MILLIS, UsageAggregate, UsageBilling, UsageBucket, UsageBucketUnit,
-    UsageCursor, UsageEntry, UsageGroup, UsageRange, UsageTotals, UsageWindow,
+    DAY_MILLIS, HOUR_MILLIS, USAGE_DAYS_MAX, UsageAggregate, UsageBilling, UsageBucket,
+    UsageBucketUnit, UsageConsent, UsageConsentAnswer, UsageConsentKind, UsageCursor, UsageEntry,
+    UsageGroup, UsageListPrice, UsageListRates, UsageLongPrompt, UsageModel, UsageModelPricing,
+    UsagePrice, UsageRange, UsageRatedTokens, UsageTokens, UsageTotals, UsageWindow, usd_at,
 };
+pub use usage_limits::{
+    AccountLimits, LimitWindow, LimitWindowKind, LimitsGap, LimitsReading, ResetCredits,
+    clamp_percent,
+};
+pub use usage_source::{SourceAccount, UsageSource, UsageSourceRef};
 pub use visual::{
     VISUAL_HTML_MAX_BYTES, VISUAL_RECORD_PREFIX, VISUAL_TITLE_MAX, VISUAL_TOOL, Visual,
     VisualError, VisualWarning, VisualWarningKind, is_visual_record_id, is_visual_tool,

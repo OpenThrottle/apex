@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO usage_limits (account_id, asked_at, failure) VALUES (?1, ?2, ?3)\n             ON CONFLICT (account_id) DO UPDATE SET asked_at = excluded.asked_at,\n                 failure = excluded.failure",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "eb7cfe8d8dd7bb96ca1f1603e07dfeac4fec111a7b07b5356be9fb4b3ec26e5e"
+}

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE usage_sources SET asked_at = ?3, failure = ?4 WHERE id = ?1 AND revision = ?2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "fb3a792fdf5eac3ce91ed0eb402db632bbd41c995e29efc298eebf298058b9e6"
+}

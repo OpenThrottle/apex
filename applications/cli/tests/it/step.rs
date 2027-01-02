@@ -82,6 +82,15 @@ impl Rig {
         Self::start_in(tempfile::tempdir()?, &["--tcp", "127.0.0.1:0"]).await
     }
 
+    /// With `transcript` as the only Claude Code session on the machine.
+    pub(crate) async fn start_with_transcript(transcript: &str) -> anyhow::Result<Self> {
+        let dir = tempfile::tempdir()?;
+        let project = dir.path().join("claude-config/projects/p");
+        std::fs::create_dir_all(&project)?;
+        std::fs::write(project.join("s.jsonl"), transcript)?;
+        Self::start_in(dir, &[]).await
+    }
+
     /// With `agent`, a shell script, in place of the `claude` CLI.
     pub(crate) async fn start_with_agent(agent: &str) -> anyhow::Result<Self> {
         Self::start_with_agent_and(agent, &[]).await

@@ -478,6 +478,10 @@ impl AgentDriver for ClaudeDriver {
         crate::AccountSource::ClaudeAuthStatus
     }
 
+    fn limits_source(&self) -> crate::LimitsSource {
+        crate::LimitsSource::ClaudeUsage
+    }
+
     /// An API-key login and an operator-isolated config dir; a subscription login is found
     /// through `HOME` + `USER` (the Keychain). Never `CLAUDE_CODE_*` from a parent session.
     fn host_env(&self) -> HostEnv {

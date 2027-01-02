@@ -277,7 +277,34 @@ top-level `tests/*.rs` file: each of those is its own test binary (`cargo xtask 
   typed `/command`, Codex reading a `SKILL.md` or a `$skill` it injects, and either inside a subagent,
   counted for the parent session) and the outcomes skills report with `ot skill-usage outcome` or v1's
   `skill-usage-outcome.cjs`; the store ties each outcome to the latest call of the skill in the session.
-  Names only, never arguments or folders. A sibling of `loop` and `chat`; never depends on either.
+  Names only, never arguments or folders. Nothing is read of an agent until the user allows it (plan 01a2d21c):
+  `usage_consent` has a row per agent and kind (`history`, `limits`), none meaning unanswered, and the scanner
+  skips an agent whose history is not allowed in both passes. Refusing deletes nothing and keeps the cursors, so
+  allowing again catches up. `usage.consent.set` is in no agent tier. A test or sandbox that seeds transcripts
+  must allow history first (`Store::set_usage_consent`). The user's prices and model mappings
+  (`usage_model_prices`, `usage_model_mappings`, `crates/store/src/usage_prices.rs`) apply only when usage is read,
+  in `usage_aggregate_with_providers`: a call costs its model's custom price, else its stored cost, else the mapped
+  target's custom or shipped price. Never write them to `usage_entries`: removing one must bring back the old
+  figures. A sibling of `loop` and `chat`; never depends on either.
+  Subscription limits are not read here: a driver names how its CLI is asked in `AgentDriver::limits_source`
+  (`crates/agents/src/account/limits.rs`; Claude Code's `get_usage`, Codex's `account/rateLimits/read`, any other
+  agent "does not report limits"), and `crates/service/src/usage_limits.rs` decides when: only with `limits` allowed,
+  only when a client calls `usage.limits.refresh`, and at most every 5 minutes, failures included.
+  `usage_limits` keeps one row per `agent_accounts` row. Claude's answer also has session ids and activity, so name
+  only the fields you keep, and never log an answer or a CLI's error text. Nothing may spend a banked Codex reset.
+  The apps show them through `app-core`'s `subscription_limits` (the Usage page's Limits view, and `/usage-limits` in
+  `composer/limits_card.rs`), which asks every machine on its own and merges one account by agent, source endpoint and
+  account id, never by email.
+  The Usage page adds up this otd and the linked machines in `app-core`: `usage/machines.rs` keeps each one's own
+  answer and `usage/merge.rs` adds them, a day by its date and an hour by its start. Model prices stay each otd's own:
+  `usage_prices/machines.rs` stores a change on every machine shown and names those that did not take it.
+  `ot usage` (`applications/cli/src/usage.rs`, [docs/usage.md](../docs/usage.md)) prints one otd's figures as JSON:
+  `usage.days` gives tokens and cost by calendar day and model from the same aggregate as `usage.summary`, and
+  `usage.limits.get` what is stored. It must never call `usage.limits.refresh`.
+  The user's HTTP quota sources (`usage.sources.*`, `usage_sources.rs` in `service` and `store`) are read by the same
+  refresh, under the same 5 minutes, in T3 Code's format. `usage_source_fetch.rs` in `service` does the asking: plain
+  `http` only to loopback or private addresses, redirects only within the source's host, 10 s and 1 MiB. The token is in
+  the secret store under a ref `usage_sources` names, and no draft may keep it while the URL moves to another host.
 - `service`: implements the `api` traits for `otd`. Its wake timer (`snooze_wake.rs`, plan 01a29436) ends
   snoozes whose time has come: it runs `Store::wake_due_chats` at startup, so a wake time that passed while
   `otd` was stopped is honoured, then sleeps until `Store::next_wake`, at most a minute so a Mac that slept
@@ -724,7 +751,8 @@ another version is the check that the CLI has not drifted from them:
 
 | Driver | Test | Recorded on | Gate |
 | --- | --- | --- | --- |
-| `codex` | `live_codex` | codex-cli 0.172.0 | |
+| `codex` | `live_codex` | codex-cli 0.172.0 (limits: 0.177.3) | |
+| `claude` | `live_claude` (limits only, no turn) | Claude Code 2.1.358 | |
 | `antigravity` | `live_antigravity` | agy 1.5.21 | |
 | `cursor` | `live_cursor` | cursor-agent 2026.12.01 | |
 | `grok` | `live_grok` | grok 1.0.92 | |
@@ -741,7 +769,7 @@ but still ships, with every skill folder read-only; there is no sandbox for it o
 
 A loop run end to end is the daemon's `loop_runs::a_real_<driver>_runs_a_two_task_plan_end_to_end`
 (claude, cursor, opencode, copilot, grok, pi, goose, cline and hermes; the same `OT_*_TEST_MODEL`
-variables apply). Claude Code has no `live_claude`, so this is its only live check:
+variables apply). `live_claude` only reads the limits and is not in `cargo xtask nightly`, so this is Claude Code's only live turn:
 
 ```bash
 cargo nextest run --workspace --run-ignored only --no-capture -E 'package(otd) & test(/^loop_runs::a_real_claude_/)'

@@ -52,8 +52,8 @@ use ot_app_core::domain::{
     ChatAccess, ChatSort, Destination, DevicePreset, FeedbackKind, FindPieceKind, HideReason,
     IfInterrupted, IntervalUnit, IssuePriorityRank, IssueSort, IssueStateFilter, MisfirePolicy,
     PermissionChoice, PlanSort, PullRequestChecksState, PullRequestSort, PullRequestSortOrder,
-    PullRequestStateFilter, UsageRange, WebhookOperator, WebhookPreset, WebhookSource, Weekday,
-    WhenBusy,
+    PullRequestStateFilter, UsageConsentKind, UsageRange, WebhookOperator, WebhookPreset,
+    WebhookSource, Weekday, WhenBusy,
 };
 use ot_app_core::driver::{self, Controller, Demo, Options, Source, ViewSink};
 use ot_app_core::feedback::{FeedbackInput, FeedbackSheetView};
@@ -78,7 +78,22 @@ use ot_app_core::snap_shot::{
     Capture, SnapShotInput, SnapShotPermission, SnapShotPermissionAction, SnapShotPermissionStatus,
     SnapShotStatusView, SnapShotSupport, SnapShotTestView, SnapShotsView,
 };
+use ot_app_core::subscription_limits::{
+    LimitWindowView, LimitsAccountView, LimitsGroupView, LimitsNoteView, LimitsQuestionView,
+    SubscriptionLimitsInput, SubscriptionLimitsView,
+};
 use ot_app_core::thread_settings::{ThreadOptionView, ThreadSettingsInput, ThreadSettingsView};
+use ot_app_core::usage_consent::{
+    UsageConsentCardView, UsageConsentInput, UsageConsentRowView, UsageConsentSettingsView,
+};
+use ot_app_core::usage_prices::{
+    UsageModelRef, UsagePriceEditorView, UsagePriceGroupView, UsagePriceRowView, UsagePricesInput,
+    UsagePricesView, UsageRate, UsageRateFieldView,
+};
+use ot_app_core::usage_sources::{
+    UsageSourceRowView, UsageSourceSheetView, UsageSourceTestView, UsageSourcesInput,
+    UsageSourcesView,
+};
 use ot_app_core::{
     AccessChoiceView, AccessRequestView, AccessShieldView, ActionFormView, ActionRunNoteView,
     ActionRunRowView, ActionRunState, ActionSettingsRowView, ActionSuggestionRowView,
@@ -212,12 +227,13 @@ use ot_app_core::{
     ToolbarStepperView, TrackView, TurnAttachmentView, TurnChangesLinkView, TurnItemView, TurnView,
     UnderlineTabView, UndoView, UpdateCardView, UpdateRowView, UpdatesView, UsageBreakdown,
     UsageBreakdownChoiceView, UsageBreakdownRowView, UsageChartTooltipView, UsageCostLegendView,
-    UsageCostTooltipView, UsageHoverStep, UsageMetric, UsageMetricChoiceView, UsageProviderRowView,
-    UsageRangeChoiceView, UsageScreenView, UsageTileView, UsageTooltipRowView, UsageView,
-    WaitingView, WakeView, WebhookConditionView, WebhookEditorView, WebhookInput, WebhookRelayView,
-    WebhookRevealView, WebhookRotateConfirmView, WebhookRotation, WebhookSenderNoticeView,
-    WebhookTestView, WeekdayChipView, WelcomeInput, WelcomeStep, WelcomeStepView, WelcomeToolsView,
-    WelcomeView, WidthClass, WindowTabInput, WorktreeAdvancedView, WorktreeBranchExampleView,
+    UsageCostTooltipView, UsageHoverStep, UsageMachineChoiceView, UsageMachinesView, UsageMetric,
+    UsageMetricChoiceView, UsageProviderRowView, UsageRangeChoiceView, UsageScreenView,
+    UsageTileView, UsageTooltipRowView, UsageUnpricedModelView, UsageView, WaitingView, WakeView,
+    WebhookConditionView, WebhookEditorView, WebhookInput, WebhookRelayView, WebhookRevealView,
+    WebhookRotateConfirmView, WebhookRotation, WebhookSenderNoticeView, WebhookTestView,
+    WeekdayChipView, WelcomeInput, WelcomeStep, WelcomeStepView, WelcomeToolsView, WelcomeView,
+    WidthClass, WindowTabInput, WorktreeAdvancedView, WorktreeBranchExampleView,
     WorktreeChoiceOptionView, WorktreeChoiceView, WorktreeCleanNowView, WorktreeCleanupLogRowView,
     WorktreeCleanupLogView, WorktreeField, WorktreeFieldInfo, WorktreeGroup, WorktreeInactiveView,
     WorktreeInput, WorktreePreviewRowView, WorktreePreviewView, WorktreeScopeGroupView,
@@ -318,6 +334,10 @@ use ot_app_core::{
     IssueDockMode, IssueDockModeView, IssueDockView, IssuePlanView, IssuePullRequestView,
     IssueStatusMenuView, IssueStatusRowView, IssueThreadView, IssueWorkView, PropertyPickerView,
 };
+use ot_app_core::{
+    LimitsCardView, PastedKey, PastedKeyView, PastedKeysInput, PastedKeysView, SecretSheetView,
+    SecretText,
+};
 use ot_app_core::{MarkColorView, MarkPointer, MarkTextView, MarkTool, MarkupInput, MarkupView};
 use ot_app_core::{
     McpBadgeView, McpChoiceView, McpConnectForm, McpConnectView, McpEntryForm, McpInput,
@@ -342,9 +362,6 @@ use ot_app_core::{
     PullRequestReviewBarView, PullRequestReviewChoiceView, PullRequestReviewKind,
     PullRequestReviewerView, PullRequestStackLayerView, PullRequestStackView, PullRequestTab,
     PullRequestThreadItemView,
-};
-use ot_app_core::{
-    PastedKey, PastedKeyView, PastedKeysInput, PastedKeysView, SecretSheetView, SecretText,
 };
 use ot_app_core::{PickerRowView, PickerView, RepositoryRuleView};
 use ot_app_core::{PlanContextInput, PlanContextRowView, PlanContextView};
@@ -1962,6 +1979,18 @@ pub enum Intent {
     DevicesSettings {
         input: DevicesSettingsInput,
     },
+    UsageConsent {
+        input: UsageConsentInput,
+    },
+    UsageSources {
+        input: UsageSourcesInput,
+    },
+    SubscriptionLimits {
+        input: SubscriptionLimitsInput,
+    },
+    UsagePrices {
+        input: UsagePricesInput,
+    },
     Secrets {
         input: SecretsInput,
     },
@@ -2102,6 +2131,9 @@ pub enum Intent {
     },
     SetUsageBreakdown {
         breakdown: UsageBreakdown,
+    },
+    SetUsageMachine {
+        key: String,
     },
     RefreshUsage,
     HoverUsageChart {
@@ -5916,6 +5948,7 @@ pub struct ComposerView {
     pub pasted_file: Option<String>,
     pub pasted_keys: PastedKeysView,
     pub secret_sheet: Option<SecretSheetView>,
+    pub limits_card: Option<LimitsCardView>,
     pub can_secure_keys: bool,
     pub attach_visible: bool,
     pub can_attach: bool,
@@ -11198,6 +11231,29 @@ pub struct UsageBreakdownRowView {
     pub cache: String,
     pub cost: String,
     pub sessions: String,
+    pub custom_price: bool,
+    pub merged_note: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct UsageUnpricedModelView {
+    pub model: UsageModelRef,
+    pub action_label: String,
+    pub can_price: bool,
+}
+
+/// The Usage page's machine picker: see `ot_app_core::UsageMachinesView`.
+#[uniffi::remote(Record)]
+pub struct UsageMachinesView {
+    pub choices: Vec<UsageMachineChoiceView>,
+    pub help: String,
+}
+
+#[uniffi::remote(Record)]
+pub struct UsageMachineChoiceView {
+    pub key: String,
+    pub label: String,
+    pub selected: bool,
 }
 
 #[uniffi::remote(Record)]
@@ -11205,12 +11261,16 @@ pub struct UsageScreenView {
     pub range: UsageRange,
     pub ranges: Vec<UsageRangeChoiceView>,
     pub provider: Option<String>,
+    pub machines: Option<UsageMachinesView>,
+    pub machine_notes: Vec<LimitsNoteView>,
     pub metric: UsageMetric,
     pub metrics: Vec<UsageMetricChoiceView>,
     pub breakdown: UsageBreakdown,
     pub breakdowns: Vec<UsageBreakdownChoiceView>,
     pub headline: String,
     pub headline_note: Option<String>,
+    pub unpriced: Vec<UsageUnpricedModelView>,
+    pub unpriced_more: Option<String>,
     pub approximate_note: Option<String>,
     pub sessions_label: String,
     pub estimated: bool,
@@ -11226,6 +11286,9 @@ pub struct UsageScreenView {
     pub tiles: Vec<UsageTileView>,
     pub breakdown_title: String,
     pub breakdown_rows: Vec<UsageBreakdownRowView>,
+    pub consent: Vec<UsageConsentCardView>,
+    pub prices: Option<UsagePricesView>,
+    pub limits: Option<SubscriptionLimitsView>,
     pub empty_message: Option<String>,
     pub banner: Option<String>,
     pub banner_tone: Tone,
@@ -11901,6 +11964,8 @@ pub struct SettingsView {
     pub agent_models: AgentModelsSettingsView,
     pub browser: BrowserSettingsView,
     pub host_devices: DevicesSettingsView,
+    pub usage_consent: UsageConsentSettingsView,
+    pub usage_sources: UsageSourcesView,
     pub secrets: SecretsSettingsView,
     pub credential_checks: Vec<CredentialCheckView>,
     pub agent_clients: AgentClientsSettingsView,
@@ -13254,6 +13319,305 @@ pub struct DeviceKindRowView {
     pub description: String,
     pub status_label: String,
     pub status_tone: Tone,
+}
+
+/// See `ot_app_core::domain::UsageConsentKind`.
+#[uniffi::remote(Enum)]
+pub enum UsageConsentKind {
+    History,
+    Limits,
+}
+
+/// See `ot_app_core::usage_consent::UsageConsentInput`.
+#[uniffi::remote(Enum)]
+pub enum UsageConsentInput {
+    Answered {
+        agent: String,
+        kind: UsageConsentKind,
+        allowed: bool,
+    },
+}
+
+/// A question on the Usage page: see `ot_app_core::usage_consent::UsageConsentCardView`.
+#[uniffi::remote(Record)]
+pub struct UsageConsentCardView {
+    pub agent: String,
+    pub title: String,
+    pub message: String,
+    pub allow_label: String,
+    pub deny_label: String,
+    pub enabled: bool,
+    pub disabled_reason: Option<String>,
+    pub error: Option<String>,
+}
+
+/// Settings › Agent CLIs' Usage card: see `ot_app_core::usage_consent::UsageConsentSettingsView`.
+#[uniffi::remote(Record)]
+pub struct UsageConsentSettingsView {
+    pub heading: String,
+    pub description: String,
+    pub rows: Vec<UsageConsentRowView>,
+    pub empty_label: Option<String>,
+    pub enabled: bool,
+    pub disabled_reason: Option<String>,
+    pub error: Option<String>,
+}
+
+/// One of its switches: see `ot_app_core::usage_consent::UsageConsentRowView`.
+#[uniffi::remote(Record)]
+pub struct UsageConsentRowView {
+    pub id: String,
+    pub agent: String,
+    pub kind: UsageConsentKind,
+    pub label: String,
+    pub description: String,
+    pub on: bool,
+}
+
+/// See `ot_app_core::subscription_limits::SubscriptionLimitsInput`.
+#[uniffi::remote(Enum)]
+pub enum SubscriptionLimitsInput {
+    Show {
+        limits: bool,
+    },
+    Refresh,
+    Answered {
+        machine: Option<String>,
+        agent: String,
+        allowed: bool,
+    },
+    RefreshCard,
+    CloseCard,
+}
+
+/// The Usage page's Limits view: see `ot_app_core::subscription_limits::SubscriptionLimitsView`.
+#[uniffi::remote(Record)]
+pub struct SubscriptionLimitsView {
+    pub machines: Vec<LimitsNoteView>,
+    pub questions: Vec<LimitsQuestionView>,
+    pub groups: Vec<LimitsGroupView>,
+    pub silent_note: Option<String>,
+    pub empty_message: Option<String>,
+    pub reading_label: Option<String>,
+    pub can_refresh: bool,
+    pub refresh_disabled_reason: Option<String>,
+}
+
+/// See `ot_app_core::subscription_limits::LimitsNoteView`.
+#[uniffi::remote(Record)]
+pub struct LimitsNoteView {
+    pub text: String,
+    pub tone: Tone,
+}
+
+/// See `ot_app_core::subscription_limits::LimitsQuestionView`.
+#[uniffi::remote(Record)]
+pub struct LimitsQuestionView {
+    pub id: String,
+    pub machine: Option<String>,
+    pub agent: String,
+    pub title: String,
+    pub message: String,
+    pub allow_label: String,
+    pub deny_label: String,
+    pub enabled: bool,
+    pub disabled_reason: Option<String>,
+    pub error: Option<String>,
+}
+
+/// See `ot_app_core::subscription_limits::LimitsGroupView`.
+#[uniffi::remote(Record)]
+pub struct LimitsGroupView {
+    pub id: String,
+    pub label: String,
+    pub accounts: Vec<LimitsAccountView>,
+    pub notes: Vec<LimitsNoteView>,
+}
+
+/// See `ot_app_core::subscription_limits::LimitsAccountView`.
+#[uniffi::remote(Record)]
+pub struct LimitsAccountView {
+    pub id: String,
+    pub title: String,
+    pub plan: Option<String>,
+    pub machines: String,
+    pub source: Option<String>,
+    pub windows: Vec<LimitWindowView>,
+    pub read_label: Option<String>,
+    pub problem: Option<String>,
+    pub credits: Option<String>,
+    pub credits_note: Option<String>,
+}
+
+/// See `ot_app_core::subscription_limits::LimitWindowView`.
+#[uniffi::remote(Record)]
+pub struct LimitWindowView {
+    pub id: String,
+    pub label: String,
+    pub percent_left: Option<f64>,
+    pub left_label: String,
+    pub reset_label: Option<String>,
+    pub reset_at_label: Option<String>,
+    pub state_label: Option<String>,
+    pub tone: Tone,
+    pub spoken: String,
+}
+
+/// The card `/usage-limits` opens: see `ot_app_core::LimitsCardView`.
+#[uniffi::remote(Record)]
+pub struct LimitsCardView {
+    pub title: String,
+    pub accounts: Vec<LimitsAccountView>,
+    pub note: Option<LimitsNoteView>,
+    pub reading_label: Option<String>,
+    pub can_refresh: bool,
+}
+
+/// See `ot_app_core::usage_sources::UsageSourcesInput`.
+#[uniffi::remote(Enum)]
+pub enum UsageSourcesInput {
+    Add,
+    Edit { id: String },
+    Close,
+    SetLabel { text: String },
+    SetUrl { text: String },
+    DropToken { drop: bool },
+    Save { token: String },
+    Test { token: String },
+    TestSaved { id: String },
+    Remove { id: String },
+    KeepIt,
+    ConfirmRemove,
+}
+
+/// Settings › Agent CLIs' Usage sources: see `ot_app_core::usage_sources::UsageSourcesView`.
+#[uniffi::remote(Record)]
+pub struct UsageSourcesView {
+    pub heading: String,
+    pub description: String,
+    pub rows: Vec<UsageSourceRowView>,
+    pub empty_label: Option<String>,
+    pub enabled: bool,
+    pub disabled_reason: Option<String>,
+    pub error: Option<String>,
+    pub sheet: Option<UsageSourceSheetView>,
+}
+
+#[uniffi::remote(Record)]
+pub struct UsageSourceRowView {
+    pub id: String,
+    pub label: String,
+    pub description: String,
+    pub test: Option<UsageSourceTestView>,
+    pub confirming: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct UsageSourceTestView {
+    pub text: String,
+    pub tone: Tone,
+    pub accounts: Vec<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct UsageSourceSheetView {
+    pub heading: String,
+    pub label: String,
+    pub url: String,
+    pub token_note: String,
+    pub drop_label: Option<String>,
+    pub dropping: bool,
+    pub can_save: bool,
+    pub can_test: bool,
+    pub enabled: bool,
+    pub save_label: String,
+    pub test: Option<UsageSourceTestView>,
+    pub error: Option<String>,
+}
+
+/// See `ot_app_core::usage_prices::UsageRate`.
+#[uniffi::remote(Enum)]
+pub enum UsageRate {
+    Input,
+    Output,
+    CacheRead,
+    CacheWrite,
+}
+
+/// See `ot_app_core::usage_prices::UsageModelRef`.
+#[uniffi::remote(Record)]
+pub struct UsageModelRef {
+    pub provider: String,
+    pub model: String,
+}
+
+/// See `ot_app_core::usage_prices::UsagePricesInput`.
+#[uniffi::remote(Enum)]
+pub enum UsagePricesInput {
+    Open { model: Option<UsageModelRef> },
+    Close,
+    Toggle { model: UsageModelRef },
+    SetRate { rate: UsageRate, text: String },
+    SetTarget { target: Option<String> },
+    Save,
+    Reset,
+}
+
+/// The Model prices sheet: see `ot_app_core::usage_prices::UsagePricesView`.
+#[uniffi::remote(Record)]
+pub struct UsagePricesView {
+    pub heading: String,
+    pub description: String,
+    pub machines_note: Option<String>,
+    pub groups: Vec<UsagePriceGroupView>,
+    pub empty_label: Option<String>,
+    pub error: Option<String>,
+    pub focus_rates: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct UsagePriceGroupView {
+    pub label: String,
+    pub rows: Vec<UsagePriceRowView>,
+}
+
+#[uniffi::remote(Record)]
+pub struct UsagePriceRowView {
+    pub model: UsageModelRef,
+    pub calls: String,
+    pub price: String,
+    pub unpriced: bool,
+    pub custom: bool,
+    pub mapped: Option<String>,
+    pub differs_note: Option<String>,
+    pub unsaved: bool,
+    pub editor: Option<UsagePriceEditorView>,
+}
+
+#[uniffi::remote(Record)]
+pub struct UsagePriceEditorView {
+    pub shipped: String,
+    pub rates: Vec<UsageRateFieldView>,
+    pub target: String,
+    pub targets: Vec<String>,
+    pub can_map: bool,
+    pub target_note: String,
+    pub target_error: Option<String>,
+    pub can_save: bool,
+    pub save_note: Option<String>,
+    pub reset_label: String,
+    pub can_reset: bool,
+    pub error: Option<String>,
+    pub status: Option<String>,
+    pub saving: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct UsageRateFieldView {
+    pub rate: UsageRate,
+    pub label: String,
+    pub text: String,
+    pub error: Option<String>,
 }
 
 /// The first-time question: see `ot_app_core::devices_settings::DevicesSetupView`.

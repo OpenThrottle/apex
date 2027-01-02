@@ -949,6 +949,8 @@ fn AgentsPage(view: SettingsView) -> Element {
     rsx! {
         crate::agent_switches::AgentSwitchesSection { view: view.agent_switches.clone() }
         if view.agent_switches.show_machine_cards {
+            crate::usage_consent::UsageConsentSection { view: view.usage_consent.clone() }
+            crate::usage_sources::UsageSourcesSection { view: view.usage_sources.clone() }
             InstalledAgents { view }
         }
     }

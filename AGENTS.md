@@ -53,6 +53,11 @@ How a key reaches OpenThrottle or an agent, and what stays visible to the agent:
 in a thread? Call `request_secret`; never ask for it in the chat, and never print it. An agent that investigates
 OpenThrottle itself: [docs/triage.md](docs/triage.md).
 
+## Usage, cost and limits
+
+What is read of an agent's usage and when, model prices, subscription limits, HTTP quota sources, and
+`ot usage limits|tokens|cost`: [docs/usage.md](docs/usage.md).
+
 ## Layout
 
 | Folder | Holds |

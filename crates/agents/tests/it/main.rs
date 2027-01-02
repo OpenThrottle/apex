@@ -5,6 +5,7 @@ mod allowlist_probe;
 mod fixtures_clean;
 mod live_acp;
 mod live_antigravity;
+mod live_claude;
 mod live_cline;
 mod live_codex;
 mod live_copilot;

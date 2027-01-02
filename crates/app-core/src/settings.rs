@@ -778,6 +778,10 @@ pub enum Event {
     Browser(browser_settings::Event),
     /// Settings › Devices, and a Devices pane's first-time setup.
     HostDevices(devices_settings::Event),
+    /// The switches for reading each agent's usage.
+    UsageConsent(crate::usage_consent::Event),
+    /// The HTTP quota sources.
+    UsageSources(crate::usage_sources::Event),
     /// Settings › Secrets, and a check in any credential field (plan 01a2c5bb).
     Secrets(secrets_settings::Event),
     /// Something in the Agents page's local models section (plan 22da6d99).
@@ -1462,6 +1466,10 @@ pub struct SettingsView {
     pub browser: BrowserSettingsView,
     /// Settings › Devices.
     pub host_devices: DevicesSettingsView,
+    /// On the Agent CLIs page: which usage may be read.
+    pub usage_consent: crate::usage_consent::UsageConsentSettingsView,
+    /// On the same page: the HTTP quota sources.
+    pub usage_sources: crate::usage_sources::UsageSourcesView,
     pub secrets: SecretsSettingsView,
     /// How the references typed in credential fields were checked, for
     /// [`secrets_settings::credential_field`].
@@ -1669,6 +1677,8 @@ pub struct SettingsScreen {
     agent_models: AgentModelsSettings,
     browser: BrowserSettings,
     host_devices: DevicesSettings,
+    usage_consent: crate::usage_consent::UsageConsents,
+    usage_sources: crate::usage_sources::UsageSources,
     secrets: SecretsSettings,
     agent_clients: AgentClientsSettings,
     /// The devices there were when the code was made: a new one means the code was used.
@@ -1782,6 +1792,8 @@ impl SettingsScreen {
             agent_models: AgentModelsSettings::default(),
             browser: BrowserSettings::new(),
             host_devices: DevicesSettings::new(),
+            usage_consent: crate::usage_consent::UsageConsents::default(),
+            usage_sources: crate::usage_sources::UsageSources::default(),
             secrets: SecretsSettings::new(),
             agent_clients: AgentClientsSettings::new(),
             baseline: BTreeSet::new(),
@@ -1876,6 +1888,10 @@ impl SettingsScreen {
     }
 
     /// What a Devices pane shares with Settings › Devices.
+    pub(crate) const fn usage_consent(&self) -> &crate::usage_consent::UsageConsents {
+        &self.usage_consent
+    }
+
     pub(crate) const fn host_devices(&self) -> &DevicesSettings {
         &self.host_devices
     }
@@ -2197,6 +2213,8 @@ impl SettingsScreen {
         self.agent_models.set_online(online);
         self.browser.set_online(online);
         self.host_devices.set_online(online);
+        self.usage_consent.set_online(online);
+        self.usage_sources.set_online(online);
         self.secrets.set_online(online);
         self.agent_clients.set_online(online);
         self.mcp.set_online(online);
@@ -3257,6 +3275,8 @@ impl SettingsScreen {
             }
             Event::Inspector(event) => self.inspector_event(event),
             Event::HostDevices(event) => self.host_devices.update(event),
+            Event::UsageConsent(event) => self.usage_consent.update(event),
+            Event::UsageSources(event) => self.usage_sources.update(event),
             Event::Secrets(event) => self.secrets.update(event),
             Event::OverridesLoaded(overrides) => {
                 self.thread_permissions.set_overrides(&overrides);
@@ -3289,6 +3309,7 @@ impl SettingsScreen {
             Event::AgentsLoaded(agents) => {
                 self.threads.set_agents(&agents);
                 self.agent_switches.set_agents(&agents);
+                self.usage_consent.set_agents(&agents);
                 self.agents = Some(agents);
                 self.agents_refreshing = false;
                 self.agents_error = None;
@@ -3520,6 +3541,8 @@ impl SettingsScreen {
             SettingsPage::SnapShots => Vec::new(),
             SettingsPage::AgentClis => {
                 let mut effects = vec![Effect::LoadAgents];
+                effects.extend(self.usage_consent.load());
+                effects.extend(self.usage_sources.load());
                 effects.extend(with_overrides(
                     self.agent_switches
                         .update(agent_switch_settings::Event::Input(AgentSwitchInput::Open)),
@@ -4179,6 +4202,8 @@ impl SettingsScreen {
             thread_permissions: self.thread_permissions.view(),
             threads: self.threads.view(),
             agent_switches: self.agent_switches.view(),
+            usage_consent: self.usage_consent.settings_view(),
+            usage_sources: self.usage_sources.view(),
             inspector: self.inspector.view(
                 &self.catalog,
                 self.capabilities_known(),
@@ -4445,6 +4470,8 @@ mod tests {
             open(&mut screen, SettingsPage::AgentClis),
             [
                 Effect::LoadAgents,
+                Effect::LoadUsageConsent,
+                Effect::LoadUsageSources,
                 Effect::LoadAgentSwitches {
                     scope: SettingsScope::Global
                 },

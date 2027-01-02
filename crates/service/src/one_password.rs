@@ -175,6 +175,17 @@ impl Service {
                 servers.insert(instance.id.to_string(), instance.name.to_string());
             }
         }
+        let mut sources = HashMap::new();
+        if saved
+            .iter()
+            .any(|(at, _)| at.starts_with(crate::usage_sources::REF_PREFIX))
+        {
+            for row in self.store.usage_sources().await.map_err(failed)? {
+                if let Some(token_ref) = row.token_ref {
+                    sources.insert(token_ref, row.source.label);
+                }
+            }
+        }
         let mut uses = Vec::with_capacity(saved.len());
         for (secret_ref, reference) in saved {
             let (base, repository) = split_repository(&secret_ref);
@@ -220,6 +231,10 @@ impl Service {
                 ),
                 _ if base == crate::local_models::KEY_REF => {
                     (SecretField::LocalModels, String::new(), None)
+                }
+                // Not a field of its own: an older app could not read the list with a new one in it.
+                _ if let Some(label) = sources.get(base) => {
+                    (SecretField::Other, format!("Usage source {label}"), None)
                 }
                 _ => (SecretField::Other, base.to_owned(), None),
             };

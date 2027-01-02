@@ -1,0 +1,45 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT provider AS \"provider!: String\", model AS \"model!: String\",\n                   SUM(calls) AS \"calls!: i64\"\n               FROM (\n                   SELECT provider, model, COUNT(*) AS calls FROM usage_entries\n                   GROUP BY provider, model\n                   UNION ALL SELECT provider, model, 0 FROM usage_model_prices\n                   UNION ALL SELECT provider, model, 0 FROM usage_model_mappings\n                   UNION ALL SELECT provider, target, 0 FROM usage_model_mappings\n               )\n               GROUP BY provider, model\n               ORDER BY provider, SUM(calls) DESC, model",
+  "describe": {
+    "columns": [
+      {
+        "name": "provider!: String",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "usage_model_mappings",
+            "name": "provider"
+          }
+        }
+      },
+      {
+        "name": "model!: String",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "usage_model_mappings",
+            "name": "target"
+          }
+        }
+      },
+      {
+        "name": "calls!: i64",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "6b09c274ab2153fccc5f2b6676ef526f55d5d3e6b032edc1ebf3a56f97013707"
+}

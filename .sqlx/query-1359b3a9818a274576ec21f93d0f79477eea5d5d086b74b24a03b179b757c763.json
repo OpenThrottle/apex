@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT kind, allowed AS \"allowed: bool\" FROM usage_consent WHERE agent = ?1",
+  "describe": {
+    "columns": [
+      {
+        "name": "kind",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "usage_consent",
+            "name": "kind"
+          }
+        }
+      },
+      {
+        "name": "allowed: bool",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "usage_consent",
+            "name": "allowed"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "1359b3a9818a274576ec21f93d0f79477eea5d5d086b74b24a03b179b757c763"
+}

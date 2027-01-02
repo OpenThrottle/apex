@@ -12,6 +12,7 @@
 //! IO goes through [`Host`], so tests use a stub. A probe that fails is an
 //! `unattributed` account, never an error, and a status is cached for [`TTL`].
 
+pub mod limits;
 pub mod parse;
 
 use std::collections::HashMap;
@@ -441,12 +442,22 @@ async fn account<H: Host>(
     }
 }
 
-/// `codex app-server`'s JSON-RPC handshake and `account/read`, one message a line.
+/// `codex app-server`'s JSON-RPC handshake, one message a line.
+macro_rules! codex_handshake {
+    () => {
+        concat!(
+            r#"{"method":"initialize","id":0,"params":{"clientInfo":{"name":"openthrottle","title":"OpenThrottle","version":"0"}}}"#,
+            "\n",
+            r#"{"method":"initialized"}"#,
+            "\n",
+        )
+    };
+}
+use codex_handshake;
+
+/// The handshake and `account/read`.
 const CODEX_ACCOUNT_READ: &str = concat!(
-    r#"{"method":"initialize","id":0,"params":{"clientInfo":{"name":"openthrottle","title":"OpenThrottle","version":"0"}}}"#,
-    "\n",
-    r#"{"method":"initialized"}"#,
-    "\n",
+    codex_handshake!(),
     r#"{"method":"account/read","id":1,"params":{"refreshToken":false}}"#,
     "\n",
 );

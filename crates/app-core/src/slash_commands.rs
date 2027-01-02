@@ -187,6 +187,19 @@ impl SlashEntry {
         }
     }
 
+    /// `/usage-limits` (plan 01a2d21c): picking it opens a card above the composer, and sends nothing.
+    #[must_use]
+    pub fn usage_limits() -> Self {
+        Self {
+            slug: "usage-limits".to_owned(),
+            description: "Show what is left of this agent\u{2019}s subscription limits".to_owned(),
+            command: None,
+            action: None,
+            section: SlashSection::Commands,
+            highlights: Vec::new(),
+        }
+    }
+
     /// `/side` or `/btw` (plan 01a29ab9): they take words after them, so picking one writes
     /// `/side `, as `/goal` does.
     #[must_use]

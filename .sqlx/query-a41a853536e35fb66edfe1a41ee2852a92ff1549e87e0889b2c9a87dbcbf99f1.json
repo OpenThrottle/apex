@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT target FROM usage_model_mappings WHERE provider = ?1 AND model = ?2",
+  "describe": {
+    "columns": [
+      {
+        "name": "target",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "usage_model_mappings",
+            "name": "target"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "a41a853536e35fb66edfe1a41ee2852a92ff1549e87e0889b2c9a87dbcbf99f1"
+}

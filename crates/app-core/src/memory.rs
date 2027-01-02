@@ -77,6 +77,7 @@ mod source_control;
 mod task_review;
 mod themes;
 mod usage;
+mod usage_prices;
 
 /// The simulated run of the demo's benchmark plan.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -240,6 +241,10 @@ struct State {
     /// Skill calls (plan 01a256a6).
     skill_calls: Vec<usage::DemoSkillCall>,
     usage_scanned_at: Option<UnixMillis>,
+    usage_consents: Vec<ot_client::domain::UsageConsent>,
+    usage_sources: Vec<ot_client::domain::UsageSource>,
+    usage_prices: usage_prices::ModelPrices,
+    usage_limits: ot_client::UsageLimits,
     usage_refreshes: usize,
     usage_summaries: usize,
 }
@@ -597,6 +602,10 @@ impl MemoryDaemon {
                     usage: Vec::new(),
                     skill_calls: Vec::new(),
                     usage_scanned_at: None,
+                    usage_consents: usage::consents(true),
+                    usage_sources: Vec::new(),
+                    usage_prices: usage_prices::ModelPrices::default(),
+                    usage_limits: usage::demo_limits(UnixMillis::now()),
                     usage_refreshes: 0,
                     usage_summaries: 0,
                 }),
@@ -956,6 +965,11 @@ impl MemoryDaemon {
         let mut state = self.state();
         state.usage = entries;
         state.usage_scanned_at = Some(UnixMillis::now());
+    }
+
+    /// Nobody was asked yet about reading any agent's usage. By default its history is allowed.
+    pub fn forget_usage_consents(&self) {
+        self.state().usage_consents = usage::consents(false);
     }
 
     /// How many `usage.summary` calls were answered.
@@ -5466,6 +5480,7 @@ impl AppClient for MemoryDaemon {
             provider,
             UnixMillis::now(),
             state.usage_scanned_at,
+            &state.usage_prices,
         ))
     }
 
@@ -5519,6 +5534,132 @@ impl AppClient for MemoryDaemon {
             end,
             after.as_ref(),
         ))
+    }
+
+    async fn usage_consents(&self) -> Fallible<Vec<ot_client::domain::UsageConsent>> {
+        self.reach()?;
+        Ok(self.state().usage_consents.clone())
+    }
+
+    async fn set_usage_consent(
+        &self,
+        agent: String,
+        kind: ot_client::domain::UsageConsentKind,
+        allowed: bool,
+    ) -> Fallible<Vec<ot_client::domain::UsageConsent>> {
+        use ot_client::domain::UsageConsentKind;
+        self.reach()?;
+        let mut state = self.state();
+        for consent in &mut state.usage_consents {
+            if consent.agent == agent {
+                match kind {
+                    UsageConsentKind::History => consent.history = allowed.into(),
+                    UsageConsentKind::Limits => consent.limits = allowed.into(),
+                }
+            }
+        }
+        Ok(state.usage_consents.clone())
+    }
+
+    async fn usage_prices(&self) -> Fallible<Vec<ot_client::domain::UsageModelPricing>> {
+        self.reach()?;
+        let state = self.state();
+        Ok(state.usage_prices.list(&state.usage))
+    }
+
+    async fn set_usage_price(
+        &self,
+        provider: String,
+        model: String,
+        price: Option<ot_client::domain::UsagePrice>,
+    ) -> Fallible<Vec<ot_client::domain::UsageModelPricing>> {
+        self.reach()?;
+        let mut state = self.state();
+        state.usage_prices.set_price((provider, model), price)?;
+        Ok(state.usage_prices.list(&state.usage))
+    }
+
+    async fn set_usage_mapping(
+        &self,
+        provider: String,
+        model: String,
+        target: Option<String>,
+    ) -> Fallible<Vec<ot_client::domain::UsageModelPricing>> {
+        self.reach()?;
+        let mut state = self.state();
+        state.usage_prices.set_target((provider, model), target)?;
+        Ok(state.usage_prices.list(&state.usage))
+    }
+
+    async fn usage_limits(&self) -> Fallible<ot_client::UsageLimits> {
+        self.reach()?;
+        let state = self.state();
+        Ok(usage::allowed_limits(
+            &state.usage_limits,
+            &state.usage_consents,
+        ))
+    }
+
+    async fn refresh_usage_limits(
+        &self,
+        _agent: Option<String>,
+    ) -> Fallible<ot_client::UsageLimits> {
+        self.usage_limits().await
+    }
+
+    async fn usage_sources(&self) -> Fallible<Vec<ot_client::domain::UsageSource>> {
+        self.reach()?;
+        Ok(self.state().usage_sources.clone())
+    }
+
+    async fn set_usage_source(
+        &self,
+        id: Option<ot_client::domain::UsageSourceId>,
+        draft: ot_client::UsageSourceDraft,
+    ) -> Fallible<Vec<ot_client::domain::UsageSource>> {
+        self.reach()?;
+        let mut state = self.state();
+        let saved = state
+            .usage_sources
+            .iter()
+            .position(|source| Some(source.id) == id);
+        let kept = saved.and_then(|at| state.usage_sources[at].token_hint.clone());
+        let source = ot_client::domain::UsageSource {
+            id: id.unwrap_or_else(ot_client::domain::UsageSourceId::new_v7),
+            label: draft.label,
+            url: draft.url,
+            token_hint: match draft.token {
+                None => kept,
+                Some(token) => token
+                    .token
+                    .as_deref()
+                    .map(ot_client::domain::secret_reference::credential_hint),
+            },
+        };
+        match saved {
+            Some(at) => state.usage_sources[at] = source,
+            None => state.usage_sources.push(source),
+        }
+        Ok(state.usage_sources.clone())
+    }
+
+    async fn remove_usage_source(
+        &self,
+        id: ot_client::domain::UsageSourceId,
+    ) -> Fallible<Vec<ot_client::domain::UsageSource>> {
+        self.reach()?;
+        let mut state = self.state();
+        state.usage_sources.retain(|source| source.id != id);
+        Ok(state.usage_sources.clone())
+    }
+
+    async fn test_usage_source(
+        &self,
+        _: Option<ot_client::domain::UsageSourceId>,
+        _: ot_client::UsageSourceDraft,
+    ) -> Fallible<ot_client::UsageSourceTest> {
+        self.reach()?;
+        Ok(ot_client::UsageSourceTest::default())
     }
 
     async fn usage_refresh(&self) -> Fallible<bool> {

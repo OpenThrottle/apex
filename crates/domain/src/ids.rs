@@ -152,6 +152,10 @@ id_type!(
     RepositoryRuleId
 );
 id_type!(
+    /// An HTTP quota source's id: a row of `usage_sources` (plan 01a2d21c).
+    UsageSourceId
+);
+id_type!(
     /// A paired phone's id (ADR-10).
     DeviceId
 );

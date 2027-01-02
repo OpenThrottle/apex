@@ -8,7 +8,7 @@ use std::sync::Arc;
 use ot_store::Store;
 use ot_store::domain::{
     SkillOutcomeCounts, SkillPathCounts, SkillUsageFilter, SkillUsageStats, SkillUsageWindow,
-    UnixMillis,
+    UnixMillis, UsageConsentKind,
 };
 use ot_usage::{ClaudeReader, CodexReader, ScanReport, UsageScanner};
 use tokio_util::sync::CancellationToken;
@@ -49,6 +49,11 @@ impl Rig {
         let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/skill-usage");
         copy_tree(&fixtures, &dir.path().join("t"))?;
         let store = Store::open(&dir.path().join("otd.db")).await?;
+        for agent in ["claude", "codex"] {
+            store
+                .set_usage_consent(agent, UsageConsentKind::History, true, UnixMillis(1))
+                .await?;
+        }
         let scanner = UsageScanner::new(
             store.clone(),
             vec![

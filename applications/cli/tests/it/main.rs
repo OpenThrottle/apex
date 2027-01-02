@@ -15,3 +15,4 @@ mod state;
 mod step;
 mod terminal_pages;
 mod triage;
+mod usage;

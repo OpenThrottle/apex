@@ -154,6 +154,7 @@ mod snap_shot_wiring;
 mod tab_targets;
 mod thread_links;
 pub(crate) mod toasts;
+mod usage_wiring;
 mod watch;
 mod window_tabs;
 pub use command_pages::CommandPage;
@@ -246,6 +247,16 @@ pub enum Intent {
     OpenIssues {
         repository_id: Option<String>,
     },
+    /// Something on the Usage page's Limits view, or the card `/usage-limits` opens (see
+    /// [`crate::subscription_limits::SubscriptionLimitsInput`]).
+    SubscriptionLimits {
+        input: crate::subscription_limits::SubscriptionLimitsInput,
+    },
+    /// Something on the Usage page's Model prices sheet (see
+    /// [`crate::usage_prices::UsagePricesInput`]).
+    UsagePrices {
+        input: crate::usage_prices::UsagePricesInput,
+    },
     /// Something on the Welcome page (see [`crate::welcome::WelcomeInput`]).
     Welcome {
         input: crate::welcome::WelcomeInput,
@@ -275,6 +286,16 @@ pub enum Intent {
     /// [`crate::devices_settings::DevicesSettingsInput`]).
     DevicesSettings {
         input: crate::devices_settings::DevicesSettingsInput,
+    },
+    /// Allow or refuse reading an agent's usage, on the Usage page or in Settings › Agent CLIs (see
+    /// [`crate::usage_consent::UsageConsentInput`]).
+    UsageConsent {
+        input: crate::usage_consent::UsageConsentInput,
+    },
+    /// Add, change, try or remove an HTTP quota source, in Settings › Agent CLIs (see
+    /// [`crate::usage_sources::UsageSourcesInput`]).
+    UsageSources {
+        input: crate::usage_sources::UsageSourcesInput,
     },
     /// Something in Settings › Secrets, or Check in a credential field (see
     /// [`crate::secrets_settings::SecretsInput`]).
@@ -512,6 +533,11 @@ pub enum Intent {
     /// On the usage screen: the table by model or by day. Redraws from what is loaded.
     SetUsageBreakdown {
         breakdown: UsageBreakdown,
+    },
+    /// On the usage screen: whose usage to show, a [`crate::UsageMachineChoiceView::key`]. Fetches
+    /// what is not loaded yet.
+    SetUsageMachine {
+        key: String,
     },
     /// On the usage screen: scan the agents' transcripts now, then reload.
     RefreshUsage,
@@ -2434,6 +2460,10 @@ pub enum Event {
     TaskChanges(task_changes::Event),
     Search(search::Event),
     Usage(usage::Event),
+    /// What is left of the subscriptions (see [`crate::subscription_limits`]).
+    SubscriptionLimits(crate::subscription_limits::Event),
+    /// The model prices' answers (see [`crate::usage_prices`]).
+    UsagePrices(crate::usage_prices::Event),
     /// The Pull requests page's answers (see [`crate::pull_requests_page`]).
     PullRequests(pull_requests_page::Event),
     /// A pull request page's answers (see [`crate::pull_request_detail`]).
@@ -3213,6 +3243,8 @@ pub struct App {
     preview: AttachmentPreview,
     search: SearchScreen,
     usage: UsageScreen,
+    usage_prices: crate::usage_prices::UsagePrices,
+    subscription_limits: crate::subscription_limits::SubscriptionLimits,
     pull_requests: PullRequestsPage,
     pull_request: PullRequestPage,
     settings: SettingsScreen,
@@ -3493,6 +3525,8 @@ impl App {
         let mut app = Self {
             search: SearchScreen::new(config.debounce),
             usage: UsageScreen::new(),
+            usage_prices: crate::usage_prices::UsagePrices::default(),
+            subscription_limits: crate::subscription_limits::SubscriptionLimits::default(),
             pull_requests: {
                 let mut page = PullRequestsPage::new();
                 page.restore(cache.pull_requests.list.clone());
@@ -3710,6 +3744,8 @@ impl App {
         }
         self.search.set_online(online);
         self.usage.set_online(online);
+        self.usage_prices.set_online(online);
+        self.subscription_limits.set_online(online);
         self.skill_library.set_online(online);
         self.issues.set_online(online);
         self.commander.set_online(online);
@@ -3797,6 +3833,7 @@ impl App {
         self.tab.history.restored_scroll = None;
         let mut effects = self.apply(event);
         self.route_new_thread_sends(&mut effects);
+        self.place_limits_card(&mut effects);
         effects.extend(self.prompt_links_due());
         effects.extend(self.snap_shots_due());
         let (gone, left) = self.leave_gone_stacks();
@@ -3938,9 +3975,7 @@ impl App {
                     _ => None,
                 };
                 self.environments.update(event);
-                state.map_or_else(Vec::new, |event| {
-                    self.settings.update(settings::Event::Environments(event))
-                })
+                state.map_or_else(Vec::new, |event| self.settings_environments_event(event))
             }
             Event::Loops(event) => self.loops.update(event),
             Event::Detail(event) => {
@@ -4009,6 +4044,11 @@ impl App {
                 }
                 effects
             }
+            Event::UsagePrices(event) => self.usage_prices_event(event),
+            Event::SubscriptionLimits(event) => self.subscription_limits_event(event),
+            Event::Settings(settings::Event::Environments(event)) => {
+                self.settings_environments_event(event)
+            }
             // The lists every picker draws from changed: read them again.
             Event::Settings(
                 event @ settings::Event::AgentModels(crate::agent_models_settings::Event::Saved(_)),
@@ -4021,6 +4061,9 @@ impl App {
                     effects.extend(conversation.update(conversation::Event::Refresh));
                 }
                 effects
+            }
+            Event::Settings(settings::Event::UsageConsent(event)) => {
+                self.usage_consent_event(event)
             }
             Event::Settings(event) => {
                 // Approving a repository's create command and setup list (whichever it has)
@@ -5035,7 +5078,7 @@ impl App {
             );
         }
         if in_stack(&self.tab.stack, |route| *route == Route::Usage) {
-            effects.extend(self.usage.update(usage::Event::Refresh));
+            effects.extend(self.read_usage(usage::Event::Refresh));
         }
         // Wherever the user is: the sidebar counts the skills worth a look.
         effects.extend(self.skill_library_event(skill_library::Event::Refresh));
@@ -5510,6 +5553,7 @@ impl App {
                     self.settings
                         .update(settings::Event::AgentsLoaded(agents.clone())),
                 );
+                self.share_usage_consent();
                 effects.extend(
                     self.settings
                         .update(settings::Event::CapabilitiesLoaded(capabilities.clone())),
@@ -6442,6 +6486,12 @@ impl App {
             Intent::DevicesSettings { input } => self.settings.update(
                 settings::Event::HostDevices(crate::devices_settings::Event::Input(input)),
             ),
+            Intent::UsageConsent { input } => self.settings.update(settings::Event::UsageConsent(
+                crate::usage_consent::Event::Input(input),
+            )),
+            Intent::UsageSources { input } => self.settings.update(settings::Event::UsageSources(
+                crate::usage_sources::Event::Input(input),
+            )),
             Intent::Secrets { input } => self.settings.update(settings::Event::Secrets(
                 crate::secrets_settings::Event::Input(input),
             )),
@@ -6696,7 +6746,16 @@ impl App {
             Intent::SetUsageBreakdown { breakdown } => {
                 self.usage.update(usage::Event::SetBreakdown(breakdown))
             }
-            Intent::RefreshUsage => self.usage.update(usage::Event::Rescan),
+            Intent::UsagePrices { input } => {
+                self.usage_prices_event(crate::usage_prices::Event::Input(input))
+            }
+            Intent::SubscriptionLimits { input } => {
+                self.subscription_limits_event(crate::subscription_limits::Event::Input(input))
+            }
+            Intent::SetUsageMachine { key } => {
+                self.usage_machines_event(usage::Event::SetMachine(key))
+            }
+            Intent::RefreshUsage => self.usage_machines_event(usage::Event::Rescan),
             Intent::HoverUsageChart { index } => self
                 .usage
                 .update(usage::Event::HoverChart(index.map(index_of))),
@@ -7143,6 +7202,8 @@ impl App {
             }
             Intent::PickHost { id } => {
                 self.new_thread.hosts.pick(id);
+                // It was about the other machine.
+                self.composer.close_limits_card();
                 Vec::new()
             }
             Intent::SetHostWeight {
@@ -7571,6 +7632,7 @@ impl App {
             Intent::SetUtcOffset { seconds } => {
                 self.utc_offset_secs = seconds;
                 self.settings.set_utc_offset(seconds);
+                self.composer.set_utc_offset(seconds);
                 if let Some(conversation) = self.conversation.as_mut() {
                     conversation.set_utc_offset(seconds);
                 }
@@ -9210,17 +9272,20 @@ impl App {
             Some(Route::Search | Route::Browser(_)) => Vec::new(),
             Some(Route::Skills) => {
                 self.skill_library.close_page();
-                self.skill_library_event(skill_library::Event::Opened)
+                let mut effects = self.skill_library_event(skill_library::Event::Opened);
+                effects.extend(self.load_usage_consent());
+                effects
             }
             Some(Route::SkillPage(name)) => {
                 let mut effects = self.skill_library.open_page(&name, &self.catalog);
+                effects.extend(self.load_usage_consent());
                 // "Start a thread with it" needs the checkouts.
                 if !self.composer.setup_loaded() {
                     effects.extend(self.composer.update(composer::Event::LoadSetup));
                 }
                 effects
             }
-            Some(Route::Usage) => self.usage.update(usage::Event::Opened),
+            Some(Route::Usage) => self.read_usage(usage::Event::Opened),
             Some(Route::PullRequest {
                 repository_id,
                 number,
@@ -10082,9 +10147,11 @@ impl App {
                 .update(issues::Event::Input(IssuesInput::Refresh)),
             Some(Route::Search) => self.search.update(search::Event::Refresh),
             Some(Route::Skills | Route::SkillPage(_)) => {
-                self.skill_library_event(skill_library::Event::Refresh)
+                let mut effects = self.skill_library_event(skill_library::Event::Refresh);
+                effects.extend(self.load_usage_consent());
+                effects
             }
-            Some(Route::Usage) => self.usage.update(usage::Event::Refresh),
+            Some(Route::Usage) => self.read_usage(usage::Event::Refresh),
             Some(Route::PullRequests) => self
                 .pull_requests
                 .update(pull_requests_page::Event::Input(PullRequestsInput::Refresh)),
@@ -10554,7 +10621,7 @@ impl App {
             ),
             Route::Usage => (
                 ScreenView::Usage {
-                    view: self.usage.view(),
+                    view: self.usage_view(),
                 },
                 "Usage".to_owned(),
             ),

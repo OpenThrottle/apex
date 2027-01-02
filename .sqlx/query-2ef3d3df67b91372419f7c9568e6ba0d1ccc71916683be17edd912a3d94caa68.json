@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO usage_model_mappings (provider, model, target, updated_at)\n             VALUES (?1, ?2, ?3, ?4)\n             ON CONFLICT (provider, model) DO UPDATE SET target = excluded.target,\n                 updated_at = excluded.updated_at",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "2ef3d3df67b91372419f7c9568e6ba0d1ccc71916683be17edd912a3d94caa68"
+}

@@ -212,8 +212,12 @@ impl Sandbox {
 
     /// Start a second daemon in a sandbox of its own, seeded with the same fixture repository
     /// (so the same remote), and link it to the app as the machine `studio`: its credentials go in
-    /// `machines/studio.json`.
-    pub(crate) fn link_studio(&mut self, binaries: &Binaries) -> anyhow::Result<()> {
+    /// `machines/studio.json`. `studio_agents` are the stand-in CLIs it finds, by name and script.
+    pub(crate) fn link_studio(
+        &mut self,
+        binaries: &Binaries,
+        studio_agents: &[(&str, &str)],
+    ) -> anyhow::Result<()> {
         let dir = PathBuf::from(STUDIO);
         if dir.exists() {
             fs::remove_dir_all(&dir).context("clearing the studio sandbox")?;
@@ -221,6 +225,9 @@ impl Sandbox {
         fs::create_dir_all(dir.join("data")).context("creating the studio sandbox")?;
         let socket = dir.join("data/otd.sock");
         // Its own stub folder: `launch` looks for `agent-bin` in the daemon's folder.
+        for (name, script) in studio_agents {
+            stub_script(&dir.join("agent-bin"), name, script)?;
+        }
         let mut daemon = launch(
             &binaries.otd,
             &dir,
@@ -261,17 +268,27 @@ impl Sandbox {
 
     /// Bring it back reading usage from made-up transcripts, without what its first start may have
     /// read of the user's own. `gone` more calls are stored unpriced, without billing details and in
-    /// no transcript, so the daemon's first scan gives them an approximate cost.
-    pub(crate) fn restart_on_made_up_usage(&mut self, gone: u32) -> anyhow::Result<()> {
+    /// no transcript, so the daemon's first scan gives them an approximate cost. `allowed` answers
+    /// yes to reading Claude Code's history; without it nobody was asked yet.
+    pub(crate) fn restart_on_made_up_usage(
+        &mut self,
+        gone: u32,
+        allowed: bool,
+    ) -> anyhow::Result<()> {
         self.stub_agents_on_restart = true;
         self.stop_daemon();
         usage_source(&self.dir.join("import-home"))?;
+        let consent = if allowed {
+            "INSERT INTO usage_consent VALUES ('claude', 'history', 1, 0);"
+        } else {
+            ""
+        };
         crate::workspace::run(
             Command::new("sqlite3")
                 .arg(self.dir.join("data/otd.db"))
                 .arg(format!(
                     "DELETE FROM usage_entries; DELETE FROM usage_scan_cursors;
-                     DELETE FROM usage_pricing;
+                     DELETE FROM usage_pricing; DELETE FROM usage_consent; {consent}
                      WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n)
                      INSERT INTO usage_entries (provider, session_id, message_id, model, at, input,
                          output, cache_read, cache_write)
@@ -297,6 +314,16 @@ impl Sandbox {
         }
         Ok(())
     }
+}
+
+/// Write the stand-in CLI `name` into `bin`.
+pub(crate) fn stub_script(bin: &Path, name: &str, script: &str) -> anyhow::Result<()> {
+    use std::os::unix::fs::PermissionsExt as _;
+    fs::create_dir_all(bin)?;
+    let stub = bin.join(name);
+    fs::write(&stub, script)?;
+    fs::set_permissions(&stub, fs::Permissions::from_mode(0o755))?;
+    Ok(())
 }
 
 /// The daemon and the CLI built from this worktree.
@@ -404,9 +431,13 @@ fn launch(
     let devices_log = dir.join("devices.log");
     let devices_log = devices_log.to_string_lossy();
     let triage_source = format!("file://{}", dir.join("fixture/repo").display());
-    let path = format!("{}:/usr/bin:/bin", dir.join("agent-bin").display());
     // A scenario's fake `op` comes before any real one, which would ask for the user's own vault.
     let fake_op = dir.join(FAKE_OP);
+    let path = format!(
+        "{}:{}:/usr/bin:/bin",
+        fake_op.display(),
+        dir.join("agent-bin").display()
+    );
     let op_path = format!(
         "{}:{}",
         fake_op.display(),
@@ -421,6 +452,15 @@ fn launch(
     }
     let no_agent = dir.join("no-agent");
     let no_agent = no_agent.to_string_lossy();
+    let stub_or_none = |name: &str| {
+        let stub = dir.join("agent-bin").join(name);
+        if stub.is_file() {
+            stub.to_string_lossy().into_owned()
+        } else {
+            no_agent.to_string()
+        }
+    };
+    let (claude, codex) = (stub_or_none("claude"), stub_or_none("codex"));
     if fake_op.is_dir() {
         env.push(("PATH", &op_path));
     }
@@ -428,11 +468,12 @@ fn launch(
         env.push(("PATH", &path));
         env.push(("HOME", &import_home));
         // A CLI in a Homebrew folder is found past PATH and HOME: name a file that is not there,
-        // so no scenario can update one of the user's own.
+        // so no scenario can update one of the user's own. The two whose usage is read are a
+        // scenario's own stubs when it wrote them.
+        env.push(("OT_CLAUDE_BIN", &claude));
+        env.push(("OT_CODEX_BIN", &codex));
         for var in [
             "OT_AGY_BIN",
-            "OT_CLAUDE_BIN",
-            "OT_CODEX_BIN",
             "OT_COPILOT_BIN",
             "OT_CURSOR_BIN",
             "OT_GOOSE_BIN",

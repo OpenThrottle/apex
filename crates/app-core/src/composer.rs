@@ -60,6 +60,7 @@ mod drafts;
 mod edit;
 mod follow_ups;
 pub(crate) mod goal;
+mod limits_card;
 mod long_prompt;
 pub(crate) mod markup;
 mod mentions;
@@ -79,6 +80,7 @@ mod window_chip;
 pub use mentions::{LinkedThreads, MentionSection, MentionThread};
 use mentions::{Mention, MentionEntry, MentionSources};
 
+pub use limits_card::LimitsCardView;
 pub use markup::{MarkColorView, MarkPointer, MarkTextView, MarkTool, MarkupInput, MarkupView};
 pub use pasted_keys::{PastedKeyView, PastedKeysInput, PastedKeysView};
 use recall::Recall;
@@ -885,6 +887,8 @@ pub struct ComposerView {
     pub pasted_keys: PastedKeysView,
     /// The sheet that adds a secret, while it is open.
     pub secret_sheet: Option<SecretSheetView>,
+    /// What `/usage-limits` shows above the composer.
+    pub limits_card: Option<LimitsCardView>,
     /// A pasted key becomes a chip: `composer_editor::PasteAllows::secure_keys`.
     pub can_secure_keys: bool,
     /// The driver can take images: draw the attach button and accept pasted or dropped images.
@@ -1279,6 +1283,9 @@ pub struct ComposerScreen {
     /// Dictation lives here because its transcript lands in the draft.
     dictation: DictationScreen,
     clock: Clock,
+    utc_offset_secs: i32,
+    /// `/usage-limits` was asked for.
+    limits_card: Option<limits_card::LimitsCard>,
     /// When the live dictation session started, in Unix milliseconds.
     dictation_started_ms: Option<i64>,
     pending_insert: Option<PendingInsert>,
@@ -1521,6 +1528,8 @@ impl ComposerScreen {
             online: false,
             dictation: DictationScreen::new(),
             clock: Clock::system(),
+            utc_offset_secs: 0,
+            limits_card: None,
             dictation_started_ms: None,
             pending_insert: None,
             draft_revision: 0,
@@ -1787,6 +1796,10 @@ impl ComposerScreen {
     /// Where dictation sessions read the time from.
     pub(crate) fn set_clock(&mut self, clock: Clock) {
         self.clock = clock;
+    }
+
+    pub(crate) const fn set_utc_offset(&mut self, seconds: i32) {
+        self.utc_offset_secs = seconds;
     }
 
     /// Remember when a session started, if `effects` started one.
@@ -2448,6 +2461,7 @@ impl ComposerScreen {
         effects.extend(self.sync_mention());
         effects.extend(self.sync_pulls());
         self.sync_suggestion();
+        self.sync_limits_card();
         effects
     }
 
@@ -2499,6 +2513,7 @@ impl ComposerScreen {
             candidates.push(SlashEntry::goal());
         }
         candidates.push(SlashEntry::secret());
+        candidates.push(SlashEntry::usage_limits());
         if let Some(SkillsState::Loaded(skills)) = self.skills.get(&self.skills_key()) {
             candidates.extend(skills.iter().map(SlashEntry::skill));
         }
@@ -2521,9 +2536,9 @@ impl ComposerScreen {
         let mut taken: HashSet<String> = SessionCommand::ALL
             .iter()
             .map(|command| command.slash_name().to_owned())
-            // The app's `/goal`, `/side`, `/btw` and `/secret` work on every agent, so they take the
-            // name over.
-            .chain(["goal".to_owned(), secret_sheet::NAME.to_owned()])
+            // The app's `/goal`, `/side`, `/btw`, `/secret` and `/usage-limits` work on every agent, so
+            // they take the name over.
+            .chain(["goal", secret_sheet::NAME, limits_card::NAME].map(str::to_owned))
             .chain(crate::side_chat::NAMES.map(str::to_owned))
             .collect();
         if let Some(SkillsState::Loaded(skills)) = self.skills.get(&key) {
@@ -2659,15 +2674,15 @@ impl ComposerScreen {
     }
 
     /// Write the `/` menu's entry at `index` (a skill) in place of the `/word`, and close the menu.
-    fn pick_slash(&mut self, index: usize) {
+    fn pick_slash(&mut self, index: usize) -> Vec<Effect> {
         let Some(token) = self.wanted_slash() else {
-            return;
+            return Vec::new();
         };
         let Some(entry) = self.slash.get().and_then(|open| open.entries().get(index)) else {
-            return;
+            return Vec::new();
         };
         if entry.command.is_some() || entry.action.is_some() {
-            return;
+            return Vec::new();
         }
         if entry.section == SlashSection::Commands && entry.slug == secret_sheet::NAME {
             let (draft, caret) = slash_commands::remove(&self.draft, &token);
@@ -2675,13 +2690,21 @@ impl ComposerScreen {
             self.error = None;
             self.set_draft_from_app(draft, caret);
             self.open_secret_sheet(String::new(), false);
-            return;
+            return Vec::new();
+        }
+        if entry.section == SlashSection::Commands && entry.slug == limits_card::NAME {
+            let (draft, caret) = slash_commands::remove(&self.draft, &token);
+            self.slash.take();
+            self.error = None;
+            self.set_draft_from_app(draft, caret);
+            return self.open_limits_card();
         }
         let (draft, caret) = slash_commands::insert(&self.draft, &token, &entry.slug);
         self.draft = draft;
         self.caret = Some(caret);
         self.error = None;
         self.slash.take();
+        Vec::new()
     }
 
     fn apply(&mut self, event: Event) -> Vec<Effect> {
@@ -2775,16 +2798,13 @@ impl ComposerScreen {
                 Vec::new()
             }
             Event::MentionKey(key) if self.slash.get().is_some_and(|o| !o.entries().is_empty()) => {
-                if let PopoverAction::Accept(index) = self.slash.key(key) {
-                    self.pick_slash(index);
+                match self.slash.key(key) {
+                    PopoverAction::Accept(index) => self.pick_slash(index),
+                    _ => Vec::new(),
                 }
-                Vec::new()
             }
             Event::SlashPicked(index) if self.skill_text_open() => self.pick_skill_text(index),
-            Event::SlashPicked(index) => {
-                self.pick_slash(index);
-                Vec::new()
-            }
+            Event::SlashPicked(index) => self.pick_slash(index),
             Event::SkillTextLoaded { request, result } => {
                 self.skill_text_loaded(request, result);
                 Vec::new()
@@ -3316,6 +3336,9 @@ impl ComposerScreen {
             Event::SendTapped => {
                 if self.blocker().is_some() || self.run_secret_command() {
                     return Vec::new();
+                }
+                if let Some(effects) = self.run_limits_command() {
+                    return effects;
                 }
                 self.token += 1;
                 self.sending = Some(self.token);
@@ -4498,6 +4521,7 @@ impl ComposerScreen {
             pasted_file: self.pasted_file(),
             pasted_keys: self.pasted_keys_view(),
             secret_sheet: self.secret_sheet_view(),
+            limits_card: self.limits_card_view(),
             can_secure_keys: self.can_secure_keys(),
         }
     }
@@ -7397,19 +7421,28 @@ pub(crate) mod tests {
         assert_eq!(
             slash_names(&screen),
             [
-                "/clear", "/compact", "/restart", "/fork", "/side", "/btw", "/goal", "/secret",
-                "/review", "/probe"
+                "/clear",
+                "/compact",
+                "/restart",
+                "/fork",
+                "/side",
+                "/btw",
+                "/goal",
+                "/secret",
+                "/usage-limits",
+                "/review",
+                "/probe"
             ]
         );
         let view = screen.view(false);
         assert_eq!(
-            view.slash_commands[9].heading.as_deref(),
+            view.slash_commands[10].heading.as_deref(),
             Some("Claude Code")
         );
-        assert_eq!(view.slash_commands[9].description, "The probe command");
+        assert_eq!(view.slash_commands[10].description, "The probe command");
 
         // Picked, it is written to be sent.
-        screen.update(Event::SlashPicked(9));
+        screen.update(Event::SlashPicked(10));
         assert_eq!(screen.view(false).draft, "/probe ");
 
         // Mid-message a CLI would not run it, so it is not offered; a new opening reads again.
@@ -7447,7 +7480,15 @@ pub(crate) mod tests {
         assert_eq!(
             slash_names(&screen),
             [
-                "/clear", "/compact", "/restart", "/fork", "/side", "/btw", "/goal", "/secret"
+                "/clear",
+                "/compact",
+                "/restart",
+                "/fork",
+                "/side",
+                "/btw",
+                "/goal",
+                "/secret",
+                "/usage-limits"
             ]
         );
         assert!(screen.view(false).slash_commands[0].selected);
@@ -7463,14 +7504,23 @@ pub(crate) mod tests {
         assert_eq!(
             slash_names(&screen),
             [
-                "/clear", "/compact", "/restart", "/fork", "/side", "/btw", "/goal", "/secret",
-                "/review", "/ship"
+                "/clear",
+                "/compact",
+                "/restart",
+                "/fork",
+                "/side",
+                "/btw",
+                "/goal",
+                "/secret",
+                "/usage-limits",
+                "/review",
+                "/ship"
             ]
         );
         let view = screen.view(false);
-        assert_eq!(view.slash_commands[8].description, "Review the diff");
+        assert_eq!(view.slash_commands[9].description, "Review the diff");
         assert_eq!(view.slash_commands[0].command, Some(SessionCommand::Clear));
-        assert_eq!(view.slash_commands[8].command, None);
+        assert_eq!(view.slash_commands[9].command, None);
 
         // Typing on ranks again; the skills are not asked for again.
         assert_eq!(screen.update(Event::DraftChanged("/rev".to_owned())), []);
@@ -7529,17 +7579,20 @@ pub(crate) mod tests {
         );
         assert_eq!(
             slash_names(&screen),
-            ["/secret"],
+            ["/secret", "/usage-limits"],
             "no session commands before a chat starts"
         );
         screen.update(loaded(Ok(vec![
             skill_entry("recap", "Summarise the thread"),
             skill_entry("review", "Review the diff"),
         ])));
-        assert_eq!(slash_names(&screen), ["/recap", "/review", "/secret"]);
+        assert_eq!(
+            slash_names(&screen),
+            ["/recap", "/review", "/secret", "/usage-limits"]
+        );
         assert_eq!(screen.view(false).popover_anchor, Some(3));
         screen.update(Event::MentionKey(MentionKey::Up));
-        assert!(screen.view(false).slash_commands[2].selected, "Up wraps");
+        assert!(screen.view(false).slash_commands[3].selected, "Up wraps");
         screen.update(Event::SlashPicked(0));
         assert_eq!(screen.draft(), "hi\n/recap ");
 
@@ -7600,16 +7653,19 @@ pub(crate) mod tests {
             .iter()
             .map(|c| c.name.as_str())
             .collect();
-        assert_eq!(names, ["/github-squash", "/git-status"]);
-        assert_eq!(view.slash_commands[0].heading.as_deref(), Some("Skills"));
-        let heading = view.slash_commands[1].heading.clone().unwrap_or_default();
+        assert_eq!(names, ["/github-squash", "/usage-limits", "/git-status"]);
+        assert_eq!(
+            view.slash_commands[0].heading.as_deref(),
+            Some("Commands and skills")
+        );
+        let heading = view.slash_commands[2].heading.clone().unwrap_or_default();
         assert!(heading.starts_with("Actions"), "{heading}");
-        assert_eq!(view.slash_commands[1].action_id, Some(action.to_string()));
+        assert_eq!(view.slash_commands[2].action_id, Some(action.to_string()));
         assert!(view.slash_commands.iter().all(|c| c.command.is_none()));
 
         // An action is the app's to run: picking it here writes nothing.
-        assert_eq!(screen.slash_action(Some(1)), Some(action));
-        screen.update(Event::SlashPicked(1));
+        assert_eq!(screen.slash_action(Some(2)), Some(action));
+        screen.update(Event::SlashPicked(2));
         assert_eq!(screen.draft(), "The gate is green. Now /git");
         screen.take_slash_word();
         assert_eq!(screen.draft(), "The gate is green. Now");
@@ -7638,7 +7694,7 @@ pub(crate) mod tests {
             result: Err(ClientFailure::unreachable("gone")),
         });
         // The app's own are there without the skills.
-        assert_eq!(slash_names(&screen), ["/goal", "/secret"]);
+        assert_eq!(slash_names(&screen), ["/goal", "/secret", "/usage-limits"]);
         assert_eq!(screen.update(Event::DraftChanged("/x".to_owned())), []);
         screen.update(Event::DraftChanged(String::new()));
         assert_eq!(

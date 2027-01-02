@@ -674,6 +674,12 @@ pub trait AgentDriver: Send + Sync {
         crate::AccountSource::Unsupported
     }
 
+    /// How the CLI is asked how much of a subscription is left, for `usage.limits.*`; unsupported by
+    /// default, which the user is told as "does not report limits".
+    fn limits_source(&self) -> crate::LimitsSource {
+        crate::LimitsSource::Unsupported
+    }
+
     /// Why a run cannot start now although the CLI is installed, for people; `None` (the
     /// default) when nothing is known to be in the way. Read fresh for every status: it is never
     /// cached with the rest of one.

@@ -98,7 +98,7 @@ async fn the_window_is_half_open_and_the_provider_filter_applies() -> anyhow::Re
 
     // The same read also lists every provider, for the filter to move to.
     let (filtered, every) = store
-        .usage_aggregate_with_providers(&window(0, 2, Some("codex")))
+        .usage_aggregate_with_providers(&window(0, 2, Some("codex")), |_| None)
         .await?;
     assert_eq!(filtered, codex);
     assert_eq!(

@@ -1,0 +1,86 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT provider, model, input, output, cache_read, cache_write FROM usage_model_prices",
+  "describe": {
+    "columns": [
+      {
+        "name": "provider",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "usage_model_prices",
+            "name": "provider"
+          }
+        }
+      },
+      {
+        "name": "model",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "usage_model_prices",
+            "name": "model"
+          }
+        }
+      },
+      {
+        "name": "input",
+        "ordinal": 2,
+        "type_info": "Float",
+        "origin": {
+          "Table": {
+            "table": "usage_model_prices",
+            "name": "input"
+          }
+        }
+      },
+      {
+        "name": "output",
+        "ordinal": 3,
+        "type_info": "Float",
+        "origin": {
+          "Table": {
+            "table": "usage_model_prices",
+            "name": "output"
+          }
+        }
+      },
+      {
+        "name": "cache_read",
+        "ordinal": 4,
+        "type_info": "Float",
+        "origin": {
+          "Table": {
+            "table": "usage_model_prices",
+            "name": "cache_read"
+          }
+        }
+      },
+      {
+        "name": "cache_write",
+        "ordinal": 5,
+        "type_info": "Float",
+        "origin": {
+          "Table": {
+            "table": "usage_model_prices",
+            "name": "cache_write"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "fc88ba43b139f90716c4f0cf8df2f001ff61e86c4ee4e3f245ff6b2f4b7e74d0"
+}

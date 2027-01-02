@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT model FROM usage_model_mappings WHERE provider = ?1 AND target = ?2\n             ORDER BY model LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "name": "model",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "usage_model_mappings",
+            "name": "model"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "08b5025ed79784faacbe4c64c9d2bdcd0986db729db7a905a94b162ae0f888c5"
+}

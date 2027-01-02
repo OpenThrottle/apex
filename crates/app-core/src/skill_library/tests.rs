@@ -1975,3 +1975,42 @@ fn the_badge_follows_the_range() {
     assert_eq!(worth_tab(&screen), Some(0));
     assert_eq!(screen.badge(), None);
 }
+
+#[test]
+fn skills_without_calls_say_when_history_is_off_and_never_that_none_was_called() {
+    use crate::usage_consent::HistorySwitches;
+    let none = SkillUsageSummary {
+        calls: 0,
+        sessions: 0,
+        skills: Vec::new(),
+        last_scanned_at: None,
+        ..usage()
+    };
+    let note = "Usage history is off for Claude Code. Turn it on in Settings › Agent CLIs.";
+    let mut screen = opened();
+    screen.set_history(HistorySwitches::of(&[("claude", false)]));
+    answer(&mut screen, Ok(none.clone()));
+    assert_eq!(view(&screen).inspector.message.as_deref(), Some(note));
+    assert_eq!(
+        row(&screen, "flaky").calls,
+        SkillCallsView::Unavailable {
+            message: "History off".to_owned()
+        }
+    );
+    let tab = SkillLibraryTab::NeverCalled;
+    send(&mut screen, SkillLibraryInput::SetTab { tab });
+    assert_eq!(view(&screen).empty_message.as_deref(), Some(note));
+
+    // One agent is read: the skills were not called by it.
+    screen.set_history(HistorySwitches::of(&[("claude", false), ("codex", true)]));
+    let message = view(&screen).inspector.message;
+    assert_eq!(
+        message,
+        Some(format!("No calls in the last 30 days. {note}"))
+    );
+
+    // Calls read before history was turned off still count.
+    let mut screen = loaded();
+    screen.set_history(HistorySwitches::of(&[("claude", false)]));
+    assert_eq!(view(&screen).inspector.message, None);
+}

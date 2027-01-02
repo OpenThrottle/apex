@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO usage_consent (agent, kind, allowed, decided_at) VALUES (?1, ?2, ?3, ?4)\n             ON CONFLICT (agent, kind) DO UPDATE SET allowed = excluded.allowed,\n                 decided_at = excluded.decided_at",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "36e130e375fb51c6e495674c976a78b8305e6dddb9f215151700ec5474961ea9"
+}

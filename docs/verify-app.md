@@ -266,8 +266,27 @@ Some of the scenarios (`cargo xtask verify-app list` prints all of them):
   (`threadsearch:<text>`), the Search tab leaving it out, then with Include archived on
   (`searcharchived`) marking it Archived with Unarchive, ⌘K leaving it out
   (`palettekey:escape` closes it), and Unarchive (`searchunarchive:<n>`) dropping the mark.
+- `usage-consent`: the Usage page before anyone said what may be read, asking about the two (stub) agents; Skills saying
+  that history is off; Codex put off and Claude Code allowed (`usageconsent:<agent>=<allow|deny>`), its usage showing at
+  once; then Settings › Agent CLIs' two switches per agent, with Claude Code's history turned off
+  (`usageswitch:<history|limits>-<agent>`) and the Usage page keeping what was read.
 - `usage-unpriced`: the Usage page over made-up calls, the last days' mostly on models with no price:
   the note naming the models left out, and the chart's note that the cost is incomplete.
+- `usage-prices`: the same calls with Model prices (`modelprice:<open|set=<n>|row=<model>|input=<text>|output=<text>|cacheread=<text>|cachewrite=<text>|map=<model>|save|return|reset|escape|close>`):
+  Set price opening the sheet on a model with no price, a rate refused, the price saved with Return, a second model
+  mapped to it, the table marking both, then the price reset to Unpriced.
+- `usage-sources`: Settings › Agent CLIs' Usage sources over a made-up quota endpoint (`{quota}`, which wants the fake `op`'s
+  value as its token): a public address refused over plain http, a test without and with the token, one account skipped,
+  the source saved, tested from its row, edited and removed
+  (`usagesource:<add|name=<text>|url=<text>|token=<text>|test|save|cancel|drop|rowtest=<n>|edit=<n>|remove=<n>|confirm>`).
+- `usage-limits`: the Usage page's Limits view over made-up subscriptions, with a linked machine (`studio`) and one nothing
+  answers on (`attic`) (`limits:<show|history|refresh|allow=<question>|deny=<question>|type=<text>|pick|close>`): the questions
+  for Codex here and on `studio`, one Claude login that is on both machines, the same email's team plan with an older
+  reading, Codex's 30-day window and banked resets, then `/usage-limits` picked inside a message and its card, and the card of
+  an agent that reports no limits.
+- `usage-machines`: the Usage page over made-up calls here, on a linked machine (`studio`) and with one nothing answers on
+  (`attic`): the total with `attic` named as missing, then `studio` alone and this computer alone
+  (`usagemachine:<all|this|<name>>`), a price set on every machine with `attic` named as not changed, and a Rescan (`usagerescan`).
 - `usage-approximate`: the same calls plus 48 stored without a cost whose transcript is gone, which the
   daemon's first scan estimates: the note counting them under the headline, with the unpriced warning.
 - `usage-limit`: a thread whose scripted turn stopped on a usage limit resetting in 90 minutes

@@ -6,11 +6,12 @@
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 
+use super::usage_prices::ModelPrices;
 use ot_client::domain::{
     DAY_MILLIS, HOUR_MILLIS, RepositoryId, SkillAgentUsage, SkillCallEntry, SkillCallPath,
     SkillCallRepository, SkillOutcome, SkillOutcomeCounts, SkillPathCounts, SkillRepositoryUsage,
     SkillUsageDay, SkillUsageRepository, SkillUsageStats, UnixMillis, UsageBucket, UsageBucketUnit,
-    UsageEntry, UsageGroup, UsageRange, UsageTotals,
+    UsageConsent, UsageConsentAnswer, UsageEntry, UsageGroup, UsageModel, UsageRange, UsageTotals,
 };
 use ot_client::{
     Cursor, Page, SKILL_CALLS_DEFAULT, SKILL_USAGE_DEFAULT_DAYS, SkillUsageDetail,
@@ -22,14 +23,14 @@ const HISTORY_DAYS: i64 = 90;
 
 /// A demo model: provider, id, list prices per million tokens (input, output, cache read, cache
 /// write), or none for an unpriced one, and its share of the provider's calls in percent.
-struct DemoModel {
-    provider: &'static str,
-    id: &'static str,
-    rates: Option<[f64; 4]>,
+pub(super) struct DemoModel {
+    pub(super) provider: &'static str,
+    pub(super) id: &'static str,
+    pub(super) rates: Option<[f64; 4]>,
     share: u64,
 }
 
-const MODELS: [DemoModel; 5] = [
+pub(super) const MODELS: [DemoModel; 5] = [
     DemoModel {
         provider: "claude",
         id: "claude-opus-5-5",
@@ -61,6 +62,105 @@ const MODELS: [DemoModel; 5] = [
         share: 20,
     },
 ];
+
+/// Both agents' switches: history allowed, or nobody asked yet.
+pub(super) fn consents(allowed: bool) -> Vec<UsageConsent> {
+    let history = if allowed {
+        UsageConsentAnswer::Allowed
+    } else {
+        UsageConsentAnswer::Unanswered
+    };
+    ["claude", "codex"]
+        .map(|agent| UsageConsent {
+            agent: agent.to_owned(),
+            history,
+            ..UsageConsent::default()
+        })
+        .to_vec()
+}
+
+/// What is left of a made-up Claude Code and Codex subscription.
+pub(super) fn demo_limits(now: UnixMillis) -> ot_client::UsageLimits {
+    use ot_client::domain::{AccountLimits, LimitWindow, LimitWindowKind, ResetCredits};
+    const HOUR: i64 = 3_600_000;
+    let window = |id: &str, label: &str, kind, minutes: u32, used, resets_in: i64| LimitWindow {
+        id: id.to_owned(),
+        label: label.to_owned(),
+        kind,
+        duration_minutes: Some(minutes),
+        used_percent: used,
+        resets_at: Some(UnixMillis(now.0 + resets_in * HOUR)),
+    };
+    let account = |provider: &str, plan: &str| AccountLimits {
+        provider: Some(provider.to_owned()),
+        account: Some(format!("demo-{provider}")),
+        email: Some("demo@example.com".to_owned()),
+        plan: Some(plan.to_owned()),
+        read_at: Some(now),
+        ..AccountLimits::default()
+    };
+    ot_client::UsageLimits {
+        accounts: vec![
+            AccountLimits {
+                windows: vec![
+                    window(
+                        "five_hour",
+                        "5-hour",
+                        LimitWindowKind::Session,
+                        300,
+                        86.0,
+                        2,
+                    ),
+                    window(
+                        "seven_day",
+                        "Weekly",
+                        LimitWindowKind::Weekly,
+                        10_080,
+                        41.0,
+                        76,
+                    ),
+                ],
+                ..account("claude", "max")
+            },
+            AccountLimits {
+                windows: vec![window(
+                    "codex:43200",
+                    "30-day",
+                    LimitWindowKind::Monthly,
+                    43_200,
+                    6.0,
+                    500,
+                )],
+                reset_credits: Some(ResetCredits {
+                    available: 2,
+                    next_expires_at: Some(UnixMillis(now.0 + 240 * HOUR)),
+                }),
+                ..account("codex", "plus")
+            },
+        ],
+        reading: Vec::new(),
+    }
+}
+
+/// `limits` as `otd` gives them: nothing of an agent nobody allowed.
+pub(super) fn allowed_limits(
+    limits: &ot_client::UsageLimits,
+    consents: &[UsageConsent],
+) -> ot_client::UsageLimits {
+    use ot_client::domain::{AccountLimits, LimitsGap};
+    let accounts = consents.iter().flat_map(|consent| {
+        if !consent.limits.is_allowed() {
+            let gap = Some(LimitsGap::NotAllowed);
+            return vec![AccountLimits::of_agent(&consent.agent, gap)];
+        }
+        let of_agent = |one: &&AccountLimits| one.provider.as_ref() == Some(&consent.agent);
+        limits.accounts.iter().filter(of_agent).cloned().collect()
+    });
+    ot_client::UsageLimits {
+        accounts: accounts.collect(),
+        reading: Vec::new(),
+    }
+}
 
 /// A small deterministic generator, so the demo looks the same on every launch.
 struct Lcg(u64);
@@ -255,7 +355,9 @@ pub(super) fn summarize(
     provider: Option<String>,
     now: UnixMillis,
     last_scanned_at: Option<UnixMillis>,
+    user: &ModelPrices,
 ) -> UsageSummary {
+    let entries = user.apply(entries);
     let unit = range.bucket_unit();
     let (end, step, count) = match unit {
         UsageBucketUnit::Hour => (
@@ -302,7 +404,18 @@ pub(super) fn summarize(
             UsageBucketUnit::Day => day_label(bucket_start),
         });
     }
-    let rates = |model: &str| MODELS.iter().find(|m| m.id == model).and_then(|m| m.rates);
+    let rates = |model: &str| {
+        user.custom(model)
+            .map(|price| {
+                [
+                    price.input,
+                    price.output,
+                    price.cache_read,
+                    price.cache_write,
+                ]
+            })
+            .or_else(|| MODELS.iter().find(|m| m.id == model).and_then(|m| m.rates))
+    };
     #[allow(clippy::cast_precision_loss)] // Demo token counts are small.
     let at = |tokens: u64, rate: f64| tokens as f64 * rate / 1_000_000.0;
     let priced: Vec<(&UsageGroup, [f64; 4])> = models
@@ -325,6 +438,21 @@ pub(super) fn summarize(
         }
         cost
     });
+    // Each demo model is one provider's.
+    let models = models
+        .into_iter()
+        .map(|group| UsageModel {
+            provider: MODELS
+                .iter()
+                .find(|model| model.id == group.key)
+                .map(|model| model.provider.to_owned())
+                .unwrap_or_default(),
+            custom_price: user.custom(&group.key).is_some(),
+            merged: user.merged(&group.key),
+            key: group.key,
+            totals: group.totals,
+        })
+        .collect();
     UsageSummary {
         range,
         provider,
@@ -694,7 +822,14 @@ mod tests {
     fn the_demo_covers_every_range_with_two_providers() {
         let entries = demo_entries(NOW);
         for range in UsageRange::ALL {
-            let summary = summarize(&entries, range, None, NOW, Some(NOW));
+            let summary = summarize(
+                &entries,
+                range,
+                None,
+                NOW,
+                Some(NOW),
+                &ModelPrices::default(),
+            );
             assert_eq!(summary.providers.len(), 2, "{range:?}");
             assert!(summary.totals.calls > 0, "{range:?}");
             assert!(summary.totals.unpriced_calls > 0, "codex is unpriced");
@@ -717,9 +852,16 @@ mod tests {
     #[test]
     fn approximate_calls_are_counted_in_the_range_and_for_the_provider() {
         let count = |entries: &[UsageEntry], range, provider: Option<&str>| {
-            summarize(entries, range, provider.map(str::to_owned), NOW, None)
-                .totals
-                .approximate_calls
+            summarize(
+                entries,
+                range,
+                provider.map(str::to_owned),
+                NOW,
+                None,
+                &ModelPrices::default(),
+            )
+            .totals
+            .approximate_calls
         };
         let mut entries = demo_entries(NOW);
         assert_eq!(count(&entries, UsageRange::NinetyDays, None), 0);
@@ -746,13 +888,21 @@ mod tests {
     #[test]
     fn a_provider_filter_narrows_all_but_the_provider_list() {
         let entries = demo_entries(NOW);
-        let all = summarize(&entries, UsageRange::Month, None, NOW, None);
+        let all = summarize(
+            &entries,
+            UsageRange::Month,
+            None,
+            NOW,
+            None,
+            &ModelPrices::default(),
+        );
         let codex = summarize(
             &entries,
             UsageRange::Month,
             Some("codex".to_owned()),
             NOW,
             None,
+            &ModelPrices::default(),
         );
         assert_eq!(codex.providers, all.providers);
         assert!(codex.models.iter().all(|m| m.key.starts_with("gpt-")));

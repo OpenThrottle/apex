@@ -20,8 +20,8 @@ pub use claude::{CLAUDE, ClaudeReader};
 pub use codex::{CODEX, CodexReader};
 pub use pricing::{CallCounts, CallTokens, ModelPrice, Pricing, Rates};
 pub use reader::{FileContext, TranscriptReader};
-pub use scan::{ScanReport, USAGE_SCAN, UsageError, UsageQueue, UsageScanner};
+pub use scan::{ScanReport, USAGE_SCAN, UsageError, UsageQueue, UsageScanner, price_at_list};
 pub use window::{
-    LocalWindow, last_local_days, last_local_days_here, local_days, local_days_here, local_window,
-    local_window_now,
+    DatedWindow, LocalWindow, dated_window, dated_window_here, last_local_days,
+    last_local_days_here, local_days, local_days_here, local_window, local_window_now,
 };
