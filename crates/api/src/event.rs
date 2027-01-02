@@ -76,6 +76,9 @@ pub enum Change {
     TaskReviewChanged(TaskId),
     /// The daemon was renamed (plan 01a2a1cb, R10); refetch `environment.get`.
     EnvironmentChanged,
+    /// An agent's report about OpenThrottle was added, approved, declined or settled; refetch
+    /// `agentFeedback.list`.
+    AgentFeedbackChanged,
 }
 
 /// A [`Change`] as recorded in the durable `events` table, in the same transaction as the write.

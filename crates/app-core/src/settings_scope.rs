@@ -81,6 +81,9 @@ impl ScopedPage {
             | SettingKey::AgentsNiceness
             | SettingKey::LogsRetentionDays
             | SettingKey::CapturesRetentionDays
+            | SettingKey::DiagnosticsOtlpTracesUrl
+            | SettingKey::PowerProfile
+            | SettingKey::FeedbackAgents
             | SettingKey::EnvironmentName => None,
             SettingKey::ChatDefaultThreadMode => Some(Self::Worktrees),
             // Edited in the repository's own Hosts card.

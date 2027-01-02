@@ -59,13 +59,13 @@ use ot_client::{
     McpImportPick, McpImportScan, McpImported, McpInstancePatch, McpInstanceRef, McpInstanceState,
     McpOAuthStarted, McpSecretSaved, ModelFetchEvent, ModelFetchStart, ModelStatus, NewMcpInstance,
     NewWorktree, OtApiClient, Page, PairingInvite, PathInfo, PathUpdate, Permission,
-    PermissionStatus, PhoneAccess, PhoneAccessUpdate, PlanContext, PlanPage, ProjectAvatar,
-    ProjectSummary, RepoActionResult, ResolvedItem, RewindConfirm, RewindPreview, RewindResult,
-    RunSettled, RunSubjectName, ScreenshotData, SettingEntry, SettingsOverrides, ShipMessages,
-    SkillEntry, SkillUsageSummary, SourceControlStatus, TaskStatusChanged, TerminalEvent,
-    TerminalForeground, TerminalId, TerminalOutput, TerminalSearchResult, TerminalSummary,
-    TurnSettings, UsageSummary, WakeSetting, WakeSettingUpdate, WorktreeCleanupEntry,
-    WorktreeCleanupEvent, WorktreeRemoval, WorktreeSettingsState, codes,
+    PermissionStatus, PhoneAccess, PhoneAccessUpdate, PlanContext, PlanPage, PowerStatus,
+    ProjectAvatar, ProjectSummary, RepoActionResult, ResolvedItem, RewindConfirm, RewindPreview,
+    RewindResult, RunSettled, RunSubjectName, ScreenshotData, SettingEntry, SettingsOverrides,
+    ShipMessages, SkillEntry, SkillUsageSummary, SourceControlStatus, TaskStatusChanged,
+    TerminalEvent, TerminalForeground, TerminalId, TerminalOutput, TerminalSearchResult,
+    TerminalSummary, TurnSettings, UsageSummary, WakeSetting, WakeSettingUpdate,
+    WorktreeCleanupEntry, WorktreeCleanupEvent, WorktreeRemoval, WorktreeSettingsState, codes,
 };
 use ot_client::{AutomationStateEntry, AutomationStateOf, SavedValue};
 use ot_client::{TaskChanges, TaskReview};
@@ -230,6 +230,8 @@ pub type ThemesStream = mpsc::UnboundedReceiver<ot_client::PublishedThemes>;
 pub type HostStream = mpsc::UnboundedReceiver<ot_client::HostStats>;
 /// The host health notices that hold (`host.subscribeNotices`).
 pub type HostNoticesStream = mpsc::UnboundedReceiver<Vec<ot_client::HostNotice>>;
+/// New lines of `otd`'s log (`diagnostics.subscribeLogs`).
+pub type LogStream = mpsc::UnboundedReceiver<Vec<ot_client::LogLine>>;
 pub type ModelFetchStream = mpsc::UnboundedReceiver<ModelFetchEvent>;
 
 /// The sidebar's live changes. The channel closing means the stream ended.
@@ -1323,6 +1325,8 @@ pub trait AppClient: Send + Sync + 'static {
     /// The "keep this Mac awake" setting and whether the Mac is being kept awake for it.
     fn keep_awake_setting(&self) -> impl Future<Output = Fallible<KeepAwakeSetting>> + Send;
     /// Turn it on or off. Only a local client may.
+    /// How `otd` paces its background work now (`power.get`).
+    fn power_status(&self) -> impl Future<Output = Fallible<PowerStatus>> + Send;
     fn set_keep_awake_setting(
         &self,
         update: KeepAwakeSettingUpdate,
@@ -1710,6 +1714,20 @@ pub trait AppClient: Send + Sync + 'static {
         key: String,
         milestone_id: Option<String>,
     ) -> impl Future<Output = Fallible<Issue>> + Send;
+    /// Agents' reports about OpenThrottle, newest first (`agentFeedback.list`).
+    fn agent_feedback(
+        &self,
+    ) -> impl Future<Output = Fallible<Vec<ot_client::domain::AgentFeedback>>> + Send;
+    /// File a report as it reads (`agentFeedback.approve`). Only a local client may.
+    fn agent_feedback_approve(
+        &self,
+        id: ot_client::domain::AgentFeedbackId,
+    ) -> impl Future<Output = Fallible<ot_client::domain::AgentFeedback>> + Send;
+    /// Send nothing (`agentFeedback.decline`). Only a local client may.
+    fn agent_feedback_decline(
+        &self,
+        id: ot_client::domain::AgentFeedbackId,
+    ) -> impl Future<Output = Fallible<ot_client::domain::AgentFeedback>> + Send;
     /// File feedback on apex itself (`feedback.file`).
     fn feedback_file(
         &self,
@@ -1887,6 +1905,44 @@ pub trait AppClient: Send + Sync + 'static {
     fn subscribe_host_notices(&self) -> impl Future<Output = Fallible<HostNoticesStream>> + Send;
     /// Stop an agent run a memory notice names (`host.stopRun`).
     fn stop_host_run(&self, pid: u32) -> impl Future<Output = Fallible<()>> + Send;
+    /// Where `otd` writes its logs (`system.info`).
+    fn log_dir(&self) -> impl Future<Output = Fallible<Option<String>>> + Send;
+    /// A page of `otd`'s log (`diagnostics.logs`).
+    fn diagnostics_logs(
+        &self,
+        query: ot_client::LogQuery,
+    ) -> impl Future<Output = Fallible<ot_client::LogPage>> + Send;
+    /// Follow new log lines (`diagnostics.subscribeLogs`).
+    fn subscribe_diagnostics_logs(
+        &self,
+        follow: ot_client::LogFollow,
+    ) -> impl Future<Output = Fallible<LogStream>> + Send;
+    fn diagnostics_failures(
+        &self,
+        range: ot_client::TimeRange,
+    ) -> impl Future<Output = Fallible<ot_client::Failures>> + Send;
+    fn diagnostics_traces(
+        &self,
+        range: ot_client::TimeRange,
+    ) -> impl Future<Output = Fallible<ot_client::TraceReport>> + Send;
+    fn diagnostics_history(
+        &self,
+        range: ot_client::TimeRange,
+    ) -> impl Future<Output = Fallible<ot_client::ResourceHistory>> + Send;
+    fn diagnostics_processes(
+        &self,
+    ) -> impl Future<Output = Fallible<ot_client::ProcessList>> + Send;
+    fn diagnostics_stop_process(
+        &self,
+        pid: u32,
+        started_at_ms: u64,
+    ) -> impl Future<Output = Fallible<()>> + Send;
+    fn diagnostics_export_state(
+        &self,
+    ) -> impl Future<Output = Fallible<ot_client::TraceExportState>> + Send;
+    fn diagnostics_export_test(
+        &self,
+    ) -> impl Future<Output = Fallible<ot_client::TraceExportTest>> + Send;
     /// What a retention setting's value would delete now (`storage.retentionPreview`).
     fn storage_retention_preview(
         &self,
@@ -4966,6 +5022,10 @@ impl AppClient for ot_client::Client {
         OtApiClient::keep_awake_get(self).await.map_err(failure)
     }
 
+    async fn power_status(&self) -> Fallible<PowerStatus> {
+        OtApiClient::power_get(self).await.map_err(failure)
+    }
+
     async fn set_keep_awake_setting(
         &self,
         update: KeepAwakeSettingUpdate,
@@ -5665,6 +5725,30 @@ impl AppClient for ot_client::Client {
             .map_err(failure)
     }
 
+    async fn agent_feedback(&self) -> Fallible<Vec<ot_client::domain::AgentFeedback>> {
+        OtApiClient::agent_feedback_list(self)
+            .await
+            .map_err(failure)
+    }
+
+    async fn agent_feedback_approve(
+        &self,
+        id: ot_client::domain::AgentFeedbackId,
+    ) -> Fallible<ot_client::domain::AgentFeedback> {
+        OtApiClient::agent_feedback_approve(self, id)
+            .await
+            .map_err(failure)
+    }
+
+    async fn agent_feedback_decline(
+        &self,
+        id: ot_client::domain::AgentFeedbackId,
+    ) -> Fallible<ot_client::domain::AgentFeedback> {
+        OtApiClient::agent_feedback_decline(self, id)
+            .await
+            .map_err(failure)
+    }
+
     async fn feedback_file(
         &self,
         feedback: ot_client::domain::NewFeedback,
@@ -5773,6 +5857,95 @@ impl AppClient for ot_client::Client {
 
     async fn storage_usage(&self) -> Fallible<ot_client::StorageUsage> {
         OtApiClient::storage_usage(self).await.map_err(failure)
+    }
+
+    async fn log_dir(&self) -> Fallible<Option<String>> {
+        OtApiClient::system_info(self)
+            .await
+            .map(|info| info.log_dir)
+            .map_err(failure)
+    }
+
+    async fn diagnostics_logs(&self, query: ot_client::LogQuery) -> Fallible<ot_client::LogPage> {
+        OtApiClient::diagnostics_logs(self, query)
+            .await
+            .map_err(failure)
+    }
+
+    async fn subscribe_diagnostics_logs(
+        &self,
+        follow: ot_client::LogFollow,
+    ) -> Fallible<LogStream> {
+        let mut items = OtApiClient::diagnostics_subscribe_logs(self, follow)
+            .await
+            .map_err(failure)?;
+        let (tx, rx) = mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    item = items.next() => {
+                        let Some(Ok(lines)) = item else { break };
+                        if tx.send(lines).is_err() {
+                            break;
+                        }
+                    }
+                    // Dropping the receiver unsubscribes at once, not at the next line.
+                    () = tx.closed() => break,
+                }
+            }
+        });
+        Ok(rx)
+    }
+
+    async fn diagnostics_failures(
+        &self,
+        range: ot_client::TimeRange,
+    ) -> Fallible<ot_client::Failures> {
+        OtApiClient::diagnostics_failures(self, range)
+            .await
+            .map_err(failure)
+    }
+
+    async fn diagnostics_traces(
+        &self,
+        range: ot_client::TimeRange,
+    ) -> Fallible<ot_client::TraceReport> {
+        OtApiClient::diagnostics_traces(self, range)
+            .await
+            .map_err(failure)
+    }
+
+    async fn diagnostics_history(
+        &self,
+        range: ot_client::TimeRange,
+    ) -> Fallible<ot_client::ResourceHistory> {
+        OtApiClient::diagnostics_history(self, range)
+            .await
+            .map_err(failure)
+    }
+
+    async fn diagnostics_processes(&self) -> Fallible<ot_client::ProcessList> {
+        OtApiClient::diagnostics_processes(self)
+            .await
+            .map_err(failure)
+    }
+
+    async fn diagnostics_stop_process(&self, pid: u32, started_at_ms: u64) -> Fallible<()> {
+        OtApiClient::diagnostics_stop_process(self, pid, started_at_ms)
+            .await
+            .map_err(failure)
+    }
+
+    async fn diagnostics_export_state(&self) -> Fallible<ot_client::TraceExportState> {
+        OtApiClient::diagnostics_export_state(self)
+            .await
+            .map_err(failure)
+    }
+
+    async fn diagnostics_export_test(&self) -> Fallible<ot_client::TraceExportTest> {
+        OtApiClient::diagnostics_export_test(self)
+            .await
+            .map_err(failure)
     }
 
     async fn storage_retention_preview(

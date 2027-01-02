@@ -18,7 +18,8 @@ use anyhow::Context;
 
 use crate::ci::{self, Step};
 use crate::{
-    Mode, affected, agent_config, boundaries, codegen, spacing, sqlx_prepare, test_layout, tokens,
+    Mode, affected, agent_config, boundaries, codegen, licenses, spacing, sqlx_prepare,
+    test_layout, tokens,
 };
 
 /// The release watcher's script test: bash, jq and coreutils against a fake `gh`.
@@ -49,6 +50,7 @@ enum Check {
     BumpCask,
     ReleaseWrite,
     Deny,
+    Licenses,
     Codegen,
     SqlxPrepare,
 }
@@ -74,6 +76,7 @@ impl Check {
             Self::BumpCask => "bump-cask test",
             Self::ReleaseWrite => "release-write test",
             Self::Deny => "cargo-deny",
+            Self::Licenses => "licenses --check",
         }
     }
 
@@ -94,6 +97,7 @@ impl Check {
             Self::BumpCask => Step::Command(BUMP_CASK_TEST),
             Self::ReleaseWrite => Step::Command(RELEASE_WRITE_TEST),
             Self::Deny => Step::Command(&["cargo", "deny", "--locked", "check"]),
+            Self::Licenses => Step::Xtask(|root| licenses::run(root, Mode::Check)),
         }
     }
 }
@@ -127,6 +131,17 @@ fn checks_for(files: &[String], uses_sqlx_query: impl Fn(&str) -> bool) -> BTree
         }
         if name == "Cargo.toml" || name == "Cargo.lock" || file == "deny.toml" {
             checks.insert(Check::Deny);
+        }
+        if name == "Cargo.toml"
+            || name == "Cargo.lock"
+            || file.starts_with("vendor/")
+            || file.starts_with("crates/ui/assets/vendor/")
+            || matches!(
+                file,
+                "licenses.toml" | "crates/app-core/assets/licenses.json.gz"
+            )
+        {
+            checks.insert(Check::Licenses);
         }
         if file.starts_with("tests/") || file.contains("/tests/") {
             checks.insert(Check::TestLayout);
@@ -334,9 +349,33 @@ mod tests {
     fn a_manifest_calls_for_boundaries_and_deny() {
         assert_eq!(
             checks(&["crates/new/Cargo.toml"]),
-            [Check::Boundaries, Check::SkillLayout, Check::Deny]
+            [
+                Check::Boundaries,
+                Check::SkillLayout,
+                Check::Deny,
+                Check::Licenses
+            ]
         );
-        assert_eq!(checks(&["Cargo.lock"]), [Check::SkillLayout, Check::Deny]);
+        assert_eq!(
+            checks(&["Cargo.lock"]),
+            [Check::SkillLayout, Check::Deny, Check::Licenses]
+        );
+    }
+
+    #[test]
+    fn what_ships_beside_the_lockfile_calls_for_licenses() {
+        for file in [
+            "vendor/tao/LICENSE",
+            "licenses.toml",
+            "crates/ui/assets/vendor/xterm/LICENSE",
+            "crates/app-core/assets/licenses.json.gz",
+        ] {
+            assert_eq!(
+                checks(&[file]),
+                [Check::SkillLayout, Check::Licenses],
+                "{file}"
+            );
+        }
     }
 
     #[test]
@@ -375,6 +414,7 @@ mod tests {
                 Check::Boundaries,
                 Check::SkillLayout,
                 Check::Deny,
+                Check::Licenses,
                 Check::Codegen
             ]
         );

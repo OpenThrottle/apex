@@ -9,6 +9,7 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+use tracing::Instrument as _;
 
 use ot_git::Git;
 use ot_store::domain::{
@@ -130,13 +131,17 @@ pub async fn snapshot_turn(
             ref_name.clone(),
             cancel.clone(),
         );
-        tasks.push(tokio::spawn(async move {
-            tokio::time::timeout(
-                SNAPSHOT_TIMEOUT,
-                ot_git::snapshot(&git, &path, &ref_name, &cancel),
-            )
-            .await
-        }));
+        // In the caller's span, so the turn's trace holds these git calls.
+        tasks.push(tokio::spawn(
+            async move {
+                tokio::time::timeout(
+                    SNAPSHOT_TIMEOUT,
+                    ot_git::snapshot(&git, &path, &ref_name, &cancel),
+                )
+                .await
+            }
+            .in_current_span(),
+        ));
     }
     let mut rows = Vec::new();
     for (repo, task) in repos.iter().zip(tasks) {
@@ -209,13 +214,17 @@ pub async fn snapshot_turn_end(
             ref_name.clone(),
             cancel.clone(),
         );
-        tasks.push(tokio::spawn(async move {
-            tokio::time::timeout(
-                SNAPSHOT_TIMEOUT,
-                ot_git::snapshot(&git, &path, &ref_name, &cancel),
-            )
-            .await
-        }));
+        // In the caller's span, so the turn's trace holds these git calls.
+        tasks.push(tokio::spawn(
+            async move {
+                tokio::time::timeout(
+                    SNAPSHOT_TIMEOUT,
+                    ot_git::snapshot(&git, &path, &ref_name, &cancel),
+                )
+                .await
+            }
+            .in_current_span(),
+        ));
     }
     let mut ends = Vec::new();
     for (row, task) in starts.iter().zip(tasks) {

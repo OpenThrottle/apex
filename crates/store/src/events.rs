@@ -43,6 +43,9 @@ const SKILLS_ENTITY: &str = "skills";
 const ENVIRONMENT_CHANGED: &str = "settings.environmentChanged";
 /// The `entity_id` of a change to the environment's name.
 const ENVIRONMENT_ENTITY: &str = "environment";
+/// Under `settings.` too, for the same reason.
+const AGENT_FEEDBACK_CHANGED: &str = "settings.agentFeedbackChanged";
+const AGENT_FEEDBACK_ENTITY: &str = "agentFeedback";
 
 fn change_parts(change: Change) -> (&'static str, String) {
     match change {
@@ -66,6 +69,7 @@ fn change_parts(change: Change) -> (&'static str, String) {
         Change::ChainChanged(id) => (CHAIN_CHANGED, id.to_string()),
         Change::TaskReviewChanged(id) => (TASK_REVIEW_CHANGED, id.to_string()),
         Change::EnvironmentChanged => (ENVIRONMENT_CHANGED, ENVIRONMENT_ENTITY.to_owned()),
+        Change::AgentFeedbackChanged => (AGENT_FEEDBACK_CHANGED, AGENT_FEEDBACK_ENTITY.to_owned()),
     }
 }
 
@@ -102,6 +106,7 @@ fn parse_change(kind: &str, id: &str) -> Result<Change, StoreError> {
             Change::TaskReviewChanged(id.parse::<TaskId>().map_err(StoreError::corrupt)?)
         }
         ENVIRONMENT_CHANGED => Change::EnvironmentChanged,
+        AGENT_FEEDBACK_CHANGED => Change::AgentFeedbackChanged,
         other => return Err(StoreError::corrupt(format!("unknown event kind {other}"))),
     })
 }

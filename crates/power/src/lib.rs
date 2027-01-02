@@ -1,6 +1,7 @@
 //! Power management for scheduled runs (plan 9be2c046): wake the Mac shortly before a schedule
 //! fires, and keep it awake while a run is going. It can also keep the Mac awake with its display
-//! on for as long as the caller wants. macOS only; every other platform gets
+//! on for as long as the caller wants, and read whether the Mac is on battery, in Low Power Mode
+//! or locked ([`HostState`]). macOS only; every other platform gets
 //! [`NoPower`], which does nothing and says it is unsupported.
 //!
 //! [`Power`] is the whole surface. `ot-service` decides *when* (the earliest enabled, approved
@@ -126,10 +127,27 @@ impl fmt::Debug for DisplayAwake {
     }
 }
 
+/// What the host is doing about power, as far as it can be told. `None` is unknown, which every
+/// platform but macOS answers for all three.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HostState {
+    /// Running on a battery (or a UPS) rather than mains power.
+    pub on_battery: Option<bool>,
+    /// Low Power Mode is on.
+    pub low_power: Option<bool>,
+    /// The screen is locked.
+    pub locked: Option<bool>,
+}
+
 /// Power management.
 pub trait Power: Send + Sync + fmt::Debug {
     /// Whether this platform can wake and hold the Mac at all (false off macOS).
     fn supported(&self) -> bool;
+
+    /// The host's power state, read now. Cheap enough to ask every few seconds.
+    fn host_state(&self) -> HostState {
+        HostState::default()
+    }
 
     /// Make `at` (milliseconds since the Unix epoch) the one pending wake this crate owns,
     /// replacing any it made before; `None` cancels it. Never touches another app's wake.

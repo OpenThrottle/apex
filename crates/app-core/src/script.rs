@@ -84,6 +84,12 @@
 //! `keeplogs:<days>` and `keeprecordings:<days|off>` set how long Settings › Storage keeps each, and
 //! `keepconfirm` presses its dialog's delete button; `refreshstorage` presses that page's Refresh and
 //! `retrystorage` the Try again of sizes that could not be read.
+//! On Settings › Diagnostics `diagnostics:<stop=<n>|cancelstop|confirmstop>` presses the nth
+//! process's Stop and answers its question, `diagnostics:pause` presses Pause or Resume,
+//! `diagnostics:logfailure` opens the log lines of the first failure found in the log,
+//! `diagnostics:url=<text>` saves the export address and `diagnostics:test` presses Test.
+//! `agentfeedback:<file=<n>|decline=<n>>` presses File issue (or Retry) or Don't send on the nth
+//! waiting agent report card on screen, and `agentfeedback:mode=<n>` the nth choice of the setting.
 //! `autopull:<on|off>` sets Settings › Source control's Automatically pull the default branch, and
 //! `pullnow` clicks Pull now on the open repository's page.
 //! `permissionrow:<n>` clicks the nth answer row of the open thread's permission card (a row with
@@ -133,6 +139,9 @@
 //! `pinkey` presses ⇧⌘P (the highlighted project of an open picker or the palette) and `pinkey:<n>`
 //! on the Projects list's nth row; `projectfilter` opens the Plans or Threads toolbar's project filter,
 //! `poparrow:<n>` moves an open popover list's highlight down n rows, `poppick:<n>` picks its nth row,
+//! `license:page` opens Settings › Open source licences from the row on Updates; there
+//! `license:filter=<text>` types in its filter, `license:open=<name>` opens a component's licence
+//! text and `license:close` closes it.
 //! `openpalette` opens ⌘K with nothing typed,
 //! `moreitem:<n>` picks the open More actions menu's nth item, `archiveproject` confirms the Archive
 //! dialog and `unarchiveproject` presses the page's Unarchive (plan 01a2bf4f).
@@ -253,7 +262,9 @@
 //! `usagemachine:<all|this|<name>>` picks in the Usage page's machine picker, a linked machine by its name, and `usagerescan` presses Rescan.
 //! `modelprice:<open|set=<n>|row=<model>|input=<text>|output=<text>|cacheread=<text>|cachewrite=<text>|map=<model>|save|return|reset|escape|close>` works the Usage page's Model prices sheet: its button, the nth Set price, a model's row, the open model's fields and buttons, Return in the rate that has the keyboard, and Escape on whatever holds the keyboard.
 //! `usagesource:<add|name=<text>|url=<text>|token=<text>|test|save|cancel|drop|rowtest=<n>|edit=<n>|remove=<n>|confirm>` works Settings › Agent CLIs' Usage sources: Add source, the sheet's fields and buttons (`drop` is Remove token), and the nth source's Test, Edit and Remove, which `confirm` answers.
-//! `keepawake` presses Settings › General's Keep this Mac awake switch.
+//! `keepawake` presses Settings › General's Keep this Mac awake switch, `turnsawake` its Keep awake
+//! while agents work one, and `powerprofile:<performance|balanced|batterySaver>` picks a profile;
+//! `settingssearch:<text>` types into Settings' search field.
 //! `threaddevices` presses the message box's Devices switch.
 //! In a thread's Devices pane, `devicepick:<n>` presses the nth row of its list, `devicenew` the strip's +, `devicetab:<n>` and `deviceclose:<n>` its nth tab and that tab's cross, and `deviceconnect` the button beside its message;
 //! `devicedrag:<x>x<y>-<x>x<y>` drags across the area the screen is in, in percent of it, and `devicetype:<characters>` types that many characters on the device. `devicetool:<name>` presses a button of the device toolbar (`home`, `back`, `recents`, `rotateLeft`, `rotateRight`, `fold`, `unfold`, `threeD`, `tools`, `float`, `powerOff`) and `devicepoweroff:<yes|no>` answers the question Power off asks.
@@ -2834,6 +2845,53 @@ fn expand(raw: &str, shot_dir: &std::path::Path) -> Result<Vec<(String, Step)>, 
                 _ => Err(format!("`{raw}`: pick a table by its position, from 1")),
             }
         }
+        "diagnostics" => {
+            let (verb, rest) = arg.split_once('=').unwrap_or((arg, ""));
+            let nth = rest.parse::<usize>().ok().filter(|n| *n > 0);
+            let (selector, nth, gesture) = match (verb, nth) {
+                ("stop", Some(n)) => ("[data-action=stop-process]", n, Gesture::Click),
+                ("cancelstop", _) => (".modal.small .btn:not(.danger)", 1, Gesture::Toggle),
+                ("confirmstop", _) => ("[data-action=confirm-stop-process]", 1, Gesture::Toggle),
+                ("pause", _) => ("[data-action=pause-log]", 1, Gesture::Click),
+                ("logfailure", _) => (
+                    "[data-source=log] [data-action=show-failure]",
+                    1,
+                    Gesture::Click,
+                ),
+                ("test", _) => (".diag-export .btn.primary", 1, Gesture::Click),
+                ("url", _) if !rest.is_empty() => (
+                    "#diag-export-url",
+                    1,
+                    Gesture::Change {
+                        value: rest.to_owned(),
+                    },
+                ),
+                _ => {
+                    return Err(format!(
+                        "`{raw}`: use `stop=<n>`, `cancelstop`, `confirmstop`, `pause`, \
+                         `logfailure`, `url=<text>` or `test`"
+                    ));
+                }
+            };
+            one(Step::Gesture(selector.to_owned(), nth, gesture))
+        }
+        "agentfeedback" => {
+            let (verb, rest) = arg.split_once('=').unwrap_or((arg, ""));
+            let selector = match verb {
+                "file" => ".feedback-card[data-open=true] .btn.primary",
+                "decline" => ".feedback-card[data-open=true] .btn:not(.primary)",
+                "mode" => ".feedback-modes .seg",
+                _ => "",
+            };
+            match rest.parse::<usize>() {
+                Ok(n) if n > 0 && !selector.is_empty() => {
+                    one(Step::Gesture(selector.to_owned(), n, Gesture::Click))
+                }
+                _ => Err(format!(
+                    "`{raw}`: use `file=<n>`, `decline=<n>` or `mode=<n>`, from 1"
+                )),
+            }
+        }
         "menuescape" => one(Step::Gesture(MENU_ITEM.to_owned(), 1, Gesture::Escape)),
         "reveal" if !arg.is_empty() => one(Step::Gesture(arg.to_owned(), 1, Gesture::Reveal)),
         // Settings › Appearance's theme cards: `theme:<id>` presses a card, `themeside:<light|dark>:<id>`
@@ -4088,6 +4146,27 @@ fn expand(raw: &str, shot_dir: &std::path::Path) -> Result<Vec<(String, Step)>, 
             1,
             Gesture::Click,
         )),
+        "license" => {
+            let (verb, rest) = arg.split_once('=').unwrap_or((arg, ""));
+            let click = |selector: String| Step::Gesture(selector, 1, Gesture::Click);
+            match verb {
+                "page" => one(click("[data-row=updates-licenses] .btn".to_owned())),
+                "filter" => one(Step::Gesture(
+                    ".license-filter".to_owned(),
+                    1,
+                    Gesture::Write {
+                        text: rest.to_owned(),
+                    },
+                )),
+                "open" if !rest.is_empty() => {
+                    one(click(format!("[data-license=\"{rest}\"]")))
+                }
+                "close" => one(click("[data-action=license-close]".to_owned())),
+                _ => Err(format!(
+                    "`{raw}`: use `page`, `filter=<text>`, `open=<name>` or `close`"
+                )),
+            }
+        }
         "checkupdates" => one(Step::Gesture(
             "[data-row=update-check] button".to_owned(),
             1,
@@ -4270,6 +4349,23 @@ fn expand(raw: &str, shot_dir: &std::path::Path) -> Result<Vec<(String, Step)>, 
         },
         "keepawake" => one(Step::Gesture(
             "[data-row=general-keep-awake] .switch".to_owned(),
+            1,
+            Gesture::Click,
+        )),
+        "settingssearch" => one(Step::Gesture(
+            ".settings-search".to_owned(),
+            1,
+            Gesture::Write {
+                text: arg.to_owned(),
+            },
+        )),
+        "turnsawake" => one(Step::Gesture(
+            "[data-row=general-turns-awake] .switch".to_owned(),
+            1,
+            Gesture::Click,
+        )),
+        "powerprofile" => one(Step::Gesture(
+            format!("[data-power-profile={arg}]"),
             1,
             Gesture::Click,
         )),

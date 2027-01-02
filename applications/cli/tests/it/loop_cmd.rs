@@ -57,6 +57,9 @@ impl Daemon {
         let mut child = command
             // Never the real 7421: a test daemon serves no OAuth sign-in.
             .env("OTD_SIGN_IN", "off")
+            // Listing linked machines imports this folder's files and deletes them: never the
+            // real one.
+            .env("OT_MACHINES_DIR", dir.join("machines"))
             .arg("--db")
             .arg(dir.join("otd.db"))
             .arg("--socket")

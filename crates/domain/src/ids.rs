@@ -156,6 +156,10 @@ id_type!(
     UsageSourceId
 );
 id_type!(
+    /// An agent's report about OpenThrottle: a row of `agent_feedback` (plan 01a2d21b).
+    AgentFeedbackId
+);
+id_type!(
     /// A paired phone's id (ADR-10).
     DeviceId
 );

@@ -62,6 +62,7 @@ mod shared_actions;
 mod task_status_stream;
 mod terminals_stop;
 mod themes;
+mod trace;
 mod triage;
 mod updates;
 mod usage_limits;

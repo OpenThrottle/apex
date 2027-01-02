@@ -270,6 +270,8 @@ async fn old_log_files_are_pruned_to_the_newest_seven() -> anyhow::Result<()> {
     let mut names: Vec<String> = std::fs::read_dir(&logs)?
         .filter_map(Result::ok)
         .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        // The trace files beside them are counted apart.
+        .filter(|name| name.starts_with("otd."))
         .collect();
     names.sort();
     assert!(names.len() <= 7, "{names:?}");
@@ -306,7 +308,12 @@ async fn an_explicit_log_file_count_wins_over_the_retention_setting() -> anyhow:
         std::fs::write(logs.join(format!("otd.2026-01-{day:02}.log")), "old\n")?;
     }
     let daemon = Daemon::start_with(dir.path(), TIMING, &["--log-files", "9"]).await?;
-    assert_eq!(std::fs::read_dir(&logs)?.count(), 9);
+    // The trace files beside them are counted apart, and one may be there already.
+    let mut kept = 0;
+    for entry in std::fs::read_dir(&logs)? {
+        kept += usize::from(entry?.file_name().to_string_lossy().starts_with("otd."));
+    }
+    assert_eq!(kept, 9);
     let usage = daemon.unix().await?.storage_usage().await?;
     assert_eq!(usage.retention.and_then(|kept| kept.log_files), Some(9));
     daemon.kill9().await

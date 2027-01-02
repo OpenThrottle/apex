@@ -13,8 +13,10 @@ use ot_api::{HostCpu, HostDisk, HostMemory, HostRun, HostStats, MemoryPressure};
 use sysinfo::{Disks, Pid, ProcessRefreshKind, ProcessesToUpdate, System};
 
 mod pressure;
+mod processes;
 
 pub use pressure::{pressure_from_available, pressure_from_level, pressure_from_psi};
+pub use processes::{Child, ProcessEntry, ProcessTable, children_of, is_descendant};
 
 /// An agent run to measure: the CLI's pid (its process group's leader) and what to call it.
 #[derive(Clone, Debug, PartialEq, Eq)]

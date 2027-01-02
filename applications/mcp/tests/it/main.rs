@@ -5,6 +5,7 @@ mod automations;
 mod bins;
 mod browser;
 mod devices;
+mod feedback;
 mod http;
 mod machine;
 mod plan_arguments;

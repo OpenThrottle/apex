@@ -169,24 +169,25 @@ use ot_app_core::{
     PermissionOutcome, PermissionRowView, PermissionsView, PhoneAccessView, PickMode,
     PlanDetailView, PlanFilter, PlanGroup, PlanGroupView, PlanIssueView, PlanProjectEditView,
     PlanRowActionKind, PlanRowActionView, PlanRowView, PlanSelectionView, PlanState, PlanStateKind,
-    PlanTab, PlanTaskRowView, PlansView, PreviewFireView, PrimaryActionView,
-    ProjectArchiveConfirmView, ProjectBadge, ProjectChoice, ProjectChoiceView, ProjectColumnsView,
-    ProjectCompactRowView, ProjectConfigInput, ProjectConfigSettingView, ProjectConfigView,
-    ProjectDeleteConfirmView, ProjectDetailInput, ProjectDetailView, ProjectEditorView,
-    ProjectGroupView, ProjectKeyHintView, ProjectMissingFolderView, ProjectOpenWorkView,
-    ProjectPlanGroupView, ProjectPlanProgressView, ProjectPlanRowView, ProjectRefView,
-    ProjectRepositoryRowView, ProjectRowView, ProjectSettingView, ProjectSettingsView,
-    ProjectSetupStepKind, ProjectSetupStepView, ProjectSetupView, ProjectTab, ProjectsGroupBy,
-    ProjectsGroupChoiceView, ProjectsInput, ProjectsSort, ProjectsSortChoiceView, ProjectsTab,
-    ProjectsTabView, ProjectsView, PromptLengthView, PropertyRowView, PublishIncompleteView,
-    PublishInput, PublishView, PullRequestView, QuestionCardView, QuestionOptionView,
-    QuestionOutcome, QuestionReply, QuestionView, QueueChipView, QueueHeaderView, QueuedTurnView,
-    RecalledPromptView, RecentThreadView, RecentThreadsView, RecoverView, ReferenceKind,
-    ReferenceView, RelayView, RemoteRepositoryRowView, RepositoriesGroupBy,
-    RepositoriesGroupChoiceView, RepositoriesInput, RepositoriesSort, RepositoriesSortChoiceView,
-    RepositoriesTab, RepositoriesTabView, RepositoriesView, RepositoryAddToProjectView,
-    RepositoryBrowserInput, RepositoryBrowserListView, RepositoryBrowserSiteView,
-    RepositoryBrowserView, RepositoryChoiceView, RepositoryColumnsView, RepositoryCompactRowView,
+    PlanTab, PlanTaskRowView, PlansView, PowerInput, PowerProfileView, PowerSettingsView,
+    PreviewFireView, PrimaryActionView, ProjectArchiveConfirmView, ProjectBadge, ProjectChoice,
+    ProjectChoiceView, ProjectColumnsView, ProjectCompactRowView, ProjectConfigInput,
+    ProjectConfigSettingView, ProjectConfigView, ProjectDeleteConfirmView, ProjectDetailInput,
+    ProjectDetailView, ProjectEditorView, ProjectGroupView, ProjectKeyHintView,
+    ProjectMissingFolderView, ProjectOpenWorkView, ProjectPlanGroupView, ProjectPlanProgressView,
+    ProjectPlanRowView, ProjectRefView, ProjectRepositoryRowView, ProjectRowView,
+    ProjectSettingView, ProjectSettingsView, ProjectSetupStepKind, ProjectSetupStepView,
+    ProjectSetupView, ProjectTab, ProjectsGroupBy, ProjectsGroupChoiceView, ProjectsInput,
+    ProjectsSort, ProjectsSortChoiceView, ProjectsTab, ProjectsTabView, ProjectsView,
+    PromptLengthView, PropertyRowView, PublishIncompleteView, PublishInput, PublishView,
+    PullRequestView, QuestionCardView, QuestionOptionView, QuestionOutcome, QuestionReply,
+    QuestionView, QueueChipView, QueueHeaderView, QueuedTurnView, RecalledPromptView,
+    RecentThreadView, RecentThreadsView, RecoverView, ReferenceKind, ReferenceView, RelayView,
+    RemoteRepositoryRowView, RepositoriesGroupBy, RepositoriesGroupChoiceView, RepositoriesInput,
+    RepositoriesSort, RepositoriesSortChoiceView, RepositoriesTab, RepositoriesTabView,
+    RepositoriesView, RepositoryAddToProjectView, RepositoryBrowserInput,
+    RepositoryBrowserListView, RepositoryBrowserSiteView, RepositoryBrowserView,
+    RepositoryChoiceView, RepositoryColumnsView, RepositoryCompactRowView,
     RepositoryDeleteConfirmView, RepositoryDetailInput, RepositoryDetailLabelsView,
     RepositoryDetailView, RepositoryGroupView, RepositoryHostsView, RepositoryKeyHintView,
     RepositoryMetaItemView, RepositoryOpenWorkView, RepositoryProjectChoiceView,
@@ -225,20 +226,24 @@ use ot_app_core::{
     TextGenSettingsView, TextGenTestView, TextScale, ThreadFindView, ToastActionView, ToastTone,
     ToastView, TokenRow, Tone, ToolCallView, ToolCategory, ToolbarActionView, ToolbarMenuView,
     ToolbarStepperView, TrackView, TurnAttachmentView, TurnChangesLinkView, TurnItemView, TurnView,
-    UnderlineTabView, UndoView, UpdateCardView, UpdateRowView, UpdatesView, UsageBreakdown,
-    UsageBreakdownChoiceView, UsageBreakdownRowView, UsageChartTooltipView, UsageCostLegendView,
-    UsageCostTooltipView, UsageHoverStep, UsageMachineChoiceView, UsageMachinesView, UsageMetric,
-    UsageMetricChoiceView, UsageProviderRowView, UsageRangeChoiceView, UsageScreenView,
-    UsageTileView, UsageTooltipRowView, UsageUnpricedModelView, UsageView, WaitingView, WakeView,
-    WebhookConditionView, WebhookEditorView, WebhookInput, WebhookRelayView, WebhookRevealView,
-    WebhookRotateConfirmView, WebhookRotation, WebhookSenderNoticeView, WebhookTestView,
-    WeekdayChipView, WelcomeInput, WelcomeStep, WelcomeStepView, WelcomeToolsView, WelcomeView,
-    WidthClass, WindowTabInput, WorktreeAdvancedView, WorktreeBranchExampleView,
-    WorktreeChoiceOptionView, WorktreeChoiceView, WorktreeCleanNowView, WorktreeCleanupLogRowView,
-    WorktreeCleanupLogView, WorktreeField, WorktreeFieldInfo, WorktreeGroup, WorktreeInactiveView,
-    WorktreeInput, WorktreePreviewRowView, WorktreePreviewView, WorktreeScopeGroupView,
-    WorktreeScopeOptionView, WorktreeSettingsView, WorktreeSourceKind, WorktreeTextView,
-    WorktreeToggleView,
+    TurnsAwakeView, UnderlineTabView, UndoView, UpdateCardView, UpdateRowView, UpdatesView,
+    UsageBreakdown, UsageBreakdownChoiceView, UsageBreakdownRowView, UsageChartTooltipView,
+    UsageCostLegendView, UsageCostTooltipView, UsageHoverStep, UsageMachineChoiceView,
+    UsageMachinesView, UsageMetric, UsageMetricChoiceView, UsageProviderRowView,
+    UsageRangeChoiceView, UsageScreenView, UsageTileView, UsageTooltipRowView,
+    UsageUnpricedModelView, UsageView, WaitingView, WakeView, WebhookConditionView,
+    WebhookEditorView, WebhookInput, WebhookRelayView, WebhookRevealView, WebhookRotateConfirmView,
+    WebhookRotation, WebhookSenderNoticeView, WebhookTestView, WeekdayChipView, WelcomeInput,
+    WelcomeStep, WelcomeStepView, WelcomeToolsView, WelcomeView, WidthClass, WindowTabInput,
+    WorktreeAdvancedView, WorktreeBranchExampleView, WorktreeChoiceOptionView, WorktreeChoiceView,
+    WorktreeCleanNowView, WorktreeCleanupLogRowView, WorktreeCleanupLogView, WorktreeField,
+    WorktreeFieldInfo, WorktreeGroup, WorktreeInactiveView, WorktreeInput, WorktreePreviewRowView,
+    WorktreePreviewView, WorktreeScopeGroupView, WorktreeScopeOptionView, WorktreeSettingsView,
+    WorktreeSourceKind, WorktreeTextView, WorktreeToggleView,
+};
+use ot_app_core::{
+    AgentFeedbackCardView, AgentFeedbackInput, AgentFeedbackModeView, AgentFeedbackPanelView,
+    AgentFeedbackThreadCard,
 };
 use ot_app_core::{
     AllowedRuleView, BranchRowView, ChangedFileRowView, SecretFileRowView, ThreadPropertiesView,
@@ -309,6 +314,12 @@ use ot_app_core::{
 };
 use ot_app_core::{ContinueOnInput, ContinueOnView, ContinueTargetView, ContinuedBarView};
 use ot_app_core::{CutPartView, CutTextView, PickerRowView, PickerView, RepositoryRuleView};
+use ot_app_core::{
+    DiagnosticsExportView, DiagnosticsFailureRow, DiagnosticsInput, DiagnosticsLevel,
+    DiagnosticsLogRow, DiagnosticsProcessRow, DiagnosticsRange, DiagnosticsSpanRow,
+    DiagnosticsStopConfirm, DiagnosticsTraceRow, DiagnosticsView, LicenseDetailView,
+    LicenseFileView, LicenseRow, LicensesInput, LicensesView,
+};
 use ot_app_core::{
     DictationEngine as CoreDictationEngine, DictationSink as CoreDictationSink,
     ModelAvailability as CoreModelAvailability, ModelSink as CoreModelSink,
@@ -1847,6 +1858,15 @@ pub struct WorktreeCommandRowView {
 
 #[uniffi::remote(Enum)]
 pub enum Intent {
+    AgentFeedback {
+        input: AgentFeedbackInput,
+    },
+    Licenses {
+        input: LicensesInput,
+    },
+    Diagnostics {
+        input: DiagnosticsInput,
+    },
     Automations {
         input: AutomationsInput,
     },
@@ -2353,6 +2373,9 @@ pub enum Intent {
     },
     SetKeepAwake {
         enabled: bool,
+    },
+    PowerSettings {
+        input: PowerInput,
     },
     AskForScreenRecording,
     CheckPermissions,
@@ -5987,6 +6010,7 @@ pub struct ComposerView {
 
 #[uniffi::remote(Record)]
 pub struct ChatView {
+    pub agent_feedback: Vec<AgentFeedbackThreadCard>,
     pub edit_undo: Option<EditUndoView>,
     pub archived: Option<ArchivedBarView>,
     pub native_subagent: Option<NativeSubagentBarView>,
@@ -11797,6 +11821,40 @@ pub enum AutomationLimitInput {
     Committed { text: String },
 }
 
+#[uniffi::remote(Enum)]
+pub enum PowerInput {
+    SetProfile { key: String },
+    SetDuringTurns { on: bool },
+}
+
+#[uniffi::remote(Record)]
+pub struct PowerProfileView {
+    pub key: String,
+    pub label: String,
+    pub description: String,
+    pub selected: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct TurnsAwakeView {
+    pub title: String,
+    pub explanation: String,
+    pub on: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct PowerSettingsView {
+    pub title: String,
+    pub state: String,
+    pub profiles: Vec<PowerProfileView>,
+    pub note: String,
+    pub turns: Option<TurnsAwakeView>,
+    pub can_change: bool,
+    pub change_disabled_reason: Option<String>,
+    pub busy: bool,
+    pub error: Option<String>,
+}
+
 #[uniffi::remote(Record)]
 pub struct KeepAwakeView {
     pub title: String,
@@ -11987,6 +12045,8 @@ pub enum SettingsPage {
     Secrets,
     Storage,
     Updates,
+    Licenses,
+    Diagnostics,
 }
 
 /// A heading of the Settings sidebar: see `ot_app_core::SettingsGroup`.
@@ -12049,6 +12109,7 @@ pub struct SettingsView {
     pub wake: Option<WakeView>,
     pub automation_limit: Option<AutomationLimitView>,
     pub keep_awake: Option<KeepAwakeView>,
+    pub power: Option<PowerSettingsView>,
     pub notifications: Option<NotificationsView>,
     pub open_links_in: OpenLinksIn,
     pub agents: Vec<AgentRowView>,
@@ -12077,6 +12138,9 @@ pub struct SettingsView {
     pub devices_notice: Option<String>,
     pub machines: MachinesView,
     pub storage: StorageView,
+    pub diagnostics: DiagnosticsView,
+    pub licenses: LicensesView,
+    pub agent_feedback: Option<AgentFeedbackPanelView>,
     pub updates: UpdatesView,
     pub worktrees: WorktreeSettingsView,
     pub source_control: SourceControlView,
@@ -17600,6 +17664,252 @@ pub fn terminal_chord(key: ChordKey, meta: bool, alt: bool) -> Option<ChordActio
 #[uniffi::export]
 pub fn mark_first_frame() {
     ot_app_core::mark_first_frame();
+}
+
+/// See `ot_app_core::LicensesInput`.
+#[uniffi::remote(Enum)]
+pub enum LicensesInput {
+    SetQuery { text: String },
+    Open { index: u32 },
+    Close,
+    Copy,
+}
+
+/// See `ot_app_core::LicenseRow`.
+#[uniffi::remote(Record)]
+pub struct LicenseRow {
+    pub index: u32,
+    pub name: String,
+    pub version: String,
+    pub license: String,
+}
+
+/// See `ot_app_core::LicenseFileView`.
+#[uniffi::remote(Record)]
+pub struct LicenseFileView {
+    pub name: String,
+    pub text: String,
+}
+
+/// See `ot_app_core::LicenseDetailView`.
+#[uniffi::remote(Record)]
+pub struct LicenseDetailView {
+    pub title: String,
+    pub license: String,
+    pub authors: String,
+    pub note: String,
+    pub source_url: Option<String>,
+    pub files: Vec<LicenseFileView>,
+}
+
+/// See `ot_app_core::LicensesView`.
+#[uniffi::remote(Record)]
+pub struct LicensesView {
+    pub query: String,
+    pub status: Option<String>,
+    pub count: String,
+    pub rows: Vec<LicenseRow>,
+    pub detail: Option<LicenseDetailView>,
+}
+
+/// See `ot_app_core::DiagnosticsRange`.
+#[uniffi::remote(Enum)]
+pub enum DiagnosticsRange {
+    Hour,
+    SixHours,
+    Day,
+}
+
+/// See `ot_app_core::DiagnosticsLevel`.
+#[uniffi::remote(Enum)]
+pub enum DiagnosticsLevel {
+    All,
+    Info,
+    Warn,
+    Error,
+}
+
+/// See `ot_app_core::AgentFeedbackInput`.
+#[uniffi::remote(Enum)]
+pub enum AgentFeedbackInput {
+    File { id: String },
+    Decline { id: String },
+    SetMode { key: String },
+}
+
+/// See `ot_app_core::AgentFeedbackCardView`.
+#[uniffi::remote(Record)]
+pub struct AgentFeedbackCardView {
+    pub id: String,
+    pub heading: String,
+    pub origin: String,
+    pub title: String,
+    pub body: String,
+    pub open: bool,
+    pub note: Option<String>,
+    pub status: Option<String>,
+    pub tone: Tone,
+    pub url: Option<String>,
+    pub file_label: String,
+    pub can_answer: bool,
+    pub disabled_reason: Option<String>,
+}
+
+/// See `ot_app_core::AgentFeedbackThreadCard`.
+#[uniffi::remote(Record)]
+pub struct AgentFeedbackThreadCard {
+    pub after_turn: Option<String>,
+    pub card: AgentFeedbackCardView,
+}
+
+/// See `ot_app_core::AgentFeedbackModeView`.
+#[uniffi::remote(Record)]
+pub struct AgentFeedbackModeView {
+    pub key: String,
+    pub label: String,
+    pub selected: bool,
+}
+
+/// See `ot_app_core::AgentFeedbackPanelView`.
+#[uniffi::remote(Record)]
+pub struct AgentFeedbackPanelView {
+    pub modes: Vec<AgentFeedbackModeView>,
+    pub explanation: String,
+    pub can_change: bool,
+    pub change_disabled_reason: Option<String>,
+    pub reports: Vec<AgentFeedbackCardView>,
+    pub empty: Option<String>,
+    pub error: Option<String>,
+}
+
+/// See `ot_app_core::DiagnosticsInput`.
+#[uniffi::remote(Enum)]
+pub enum DiagnosticsInput {
+    Refresh,
+    SetRange { range: DiagnosticsRange },
+    AskStop { pid: u32, started_at_ms: u64 },
+    ConfirmStop,
+    CancelStop,
+    ShowFailure { index: u32 },
+    SetLevel { level: DiagnosticsLevel },
+    SetText { text: String },
+    TogglePause,
+    Older,
+    Copy,
+    Reveal,
+    SetExportUrl { url: String },
+    TestExport,
+}
+
+/// See `ot_app_core::DiagnosticsProcessRow`.
+#[uniffi::remote(Record)]
+pub struct DiagnosticsProcessRow {
+    pub pid: u32,
+    pub started_at_ms: u64,
+    pub program: String,
+    pub purpose: String,
+    pub cpu: String,
+    pub memory: String,
+    pub stop_label: String,
+}
+
+/// See `ot_app_core::DiagnosticsStopConfirm`.
+#[uniffi::remote(Record)]
+pub struct DiagnosticsStopConfirm {
+    pub title: String,
+    pub message: String,
+}
+
+/// See `ot_app_core::DiagnosticsFailureRow`.
+#[uniffi::remote(Record)]
+pub struct DiagnosticsFailureRow {
+    pub name: String,
+    pub from_log: bool,
+    pub kind: String,
+    pub tone: Tone,
+    pub count: String,
+    pub last_seen: String,
+    pub action_label: String,
+}
+
+/// See `ot_app_core::DiagnosticsLogRow`.
+#[uniffi::remote(Record)]
+pub struct DiagnosticsLogRow {
+    pub time: String,
+    pub level: String,
+    pub tone: Tone,
+    pub target: String,
+    pub message: String,
+}
+
+/// See `ot_app_core::DiagnosticsTraceRow`.
+#[uniffi::remote(Record)]
+pub struct DiagnosticsTraceRow {
+    pub name: String,
+    pub count: String,
+    pub failed: String,
+    pub p50: String,
+    pub p95: String,
+    pub max: String,
+}
+
+/// See `ot_app_core::DiagnosticsSpanRow`.
+#[uniffi::remote(Record)]
+pub struct DiagnosticsSpanRow {
+    pub name: String,
+    pub detail: String,
+    pub duration: String,
+    pub time: String,
+    pub outcome: String,
+    pub tone: Tone,
+}
+
+/// See `ot_app_core::DiagnosticsExportView`.
+#[uniffi::remote(Record)]
+pub struct DiagnosticsExportView {
+    pub url: String,
+    pub locked_by: Option<String>,
+    pub can_edit: bool,
+    pub status: String,
+    pub status_tone: Tone,
+    pub can_test: bool,
+    pub testing: bool,
+    pub result: Option<String>,
+    pub result_tone: Tone,
+    pub error: Option<String>,
+}
+
+/// See `ot_app_core::DiagnosticsView`.
+#[uniffi::remote(Record)]
+pub struct DiagnosticsView {
+    pub unavailable: Option<String>,
+    pub notice: Option<String>,
+    pub loading: bool,
+    pub ranges: Vec<String>,
+    pub range: DiagnosticsRange,
+    pub cpu_chart: TimeSeriesChart,
+    pub cpu_summary: String,
+    pub memory_chart: TimeSeriesChart,
+    pub memory_summary: String,
+    pub processes: Vec<DiagnosticsProcessRow>,
+    pub processes_note: Option<String>,
+    pub can_stop: bool,
+    pub stop_disabled_reason: Option<String>,
+    pub confirm_stop: Option<DiagnosticsStopConfirm>,
+    pub failures: Vec<DiagnosticsFailureRow>,
+    pub failures_note: Option<String>,
+    pub level: DiagnosticsLevel,
+    pub levels: Vec<String>,
+    pub text: String,
+    pub paused: bool,
+    pub logs: Vec<DiagnosticsLogRow>,
+    pub logs_status: String,
+    pub can_older: bool,
+    pub can_reveal: bool,
+    pub traces: Vec<DiagnosticsTraceRow>,
+    pub slowest: Vec<DiagnosticsSpanRow>,
+    pub traces_note: Option<String>,
+    pub export: DiagnosticsExportView,
 }
 
 #[cfg(test)]

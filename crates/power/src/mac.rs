@@ -1,5 +1,5 @@
 //! IOKit's power management calls. The only `unsafe` in the workspace outside tests, kept to the
-//! five calls below. IOKit's C headers have no Rust crate in the dependency graph worth pulling in
+//! calls below. IOKit's C headers have no Rust crate in the dependency graph worth pulling in
 //! for them, so the declarations are written out here.
 
 #![allow(unsafe_code)]
@@ -11,9 +11,10 @@ use core_foundation::base::{CFType, TCFType};
 use core_foundation::date::CFDate;
 use core_foundation::dictionary::{CFDictionary, CFDictionaryRef};
 use core_foundation::string::{CFString, CFStringRef};
+use objc2_foundation::NSProcessInfo;
 
 use crate::caffeinate::{CAFFEINATE, Caffeinate};
-use crate::{Awake, DisplayAwake, Power, PowerError, SCHEDULER_ID};
+use crate::{Awake, DisplayAwake, HostState, Power, PowerError, SCHEDULER_ID};
 
 type IoReturn = i32;
 type AssertionId = u32;
@@ -48,9 +49,50 @@ unsafe extern "C" {
         kind: CFStringRef,
     ) -> IoReturn;
     fn IOPMCopyScheduledPowerEvents() -> CfArrayRef;
+    fn IOPSCopyPowerSourcesInfo() -> *const c_void;
+    fn IOPSGetProvidingPowerSourceType(snapshot: *const c_void) -> CFStringRef;
 }
 
-/// IOKit on macOS, and `caffeinate` for the display.
+#[link(name = "CoreGraphics", kind = "framework")]
+unsafe extern "C" {
+    fn CGSessionCopyCurrentDictionary() -> CFDictionaryRef;
+}
+
+/// Whether the Mac runs on a battery or a UPS.
+fn on_battery() -> Option<bool> {
+    // SAFETY: a "Copy" function: the caller owns the returned object (or gets null).
+    let raw = unsafe { IOPSCopyPowerSourcesInfo() };
+    if raw.is_null() {
+        return None;
+    }
+    // SAFETY: `raw` is a non-null, owned CF object, released when `snapshot` drops.
+    let snapshot = unsafe { CFType::wrap_under_create_rule(raw.cast()) };
+    // SAFETY: `snapshot` is a live snapshot; the answer is not owned by the caller.
+    let kind = unsafe { IOPSGetProvidingPowerSourceType(snapshot.as_CFTypeRef().cast()) };
+    if kind.is_null() {
+        return None;
+    }
+    // SAFETY: a non-null CFString, retained here while it is read.
+    let kind = unsafe { CFString::wrap_under_get_rule(kind) }.to_string();
+    Some(kind != "AC Power")
+}
+
+/// Whether the login session's screen is locked; `None` outside a session with a screen.
+fn screen_locked() -> Option<bool> {
+    // SAFETY: a "Copy" function: the caller owns the returned dictionary (or gets null).
+    let raw = unsafe { CGSessionCopyCurrentDictionary() };
+    if raw.is_null() {
+        return None;
+    }
+    // SAFETY: `raw` is a non-null, owned `CFDictionaryRef`.
+    let session: CFDictionary<CFType, CFType> =
+        unsafe { CFDictionary::wrap_under_create_rule(raw) };
+    // The key is there only while the screen is locked.
+    let key = CFString::from_static_string("CGSSessionScreenIsLocked");
+    Some(session.find(key.as_CFType()).is_some())
+}
+
+/// IOKit on macOS, `caffeinate` for the display, and what else reads the host's state.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct MacPower;
 
@@ -122,6 +164,14 @@ fn own_wakes() -> Vec<CFDate> {
 impl Power for MacPower {
     fn supported(&self) -> bool {
         true
+    }
+
+    fn host_state(&self) -> HostState {
+        HostState {
+            on_battery: on_battery(),
+            low_power: Some(NSProcessInfo::processInfo().isLowPowerModeEnabled()),
+            locked: screen_locked(),
+        }
     }
 
     fn set_wake(&self, at: Option<i64>) -> Result<(), PowerError> {
@@ -206,6 +256,13 @@ mod tests {
             .keep_awake("ot-power test")
             .expect("assertions need no privileges");
         drop(hold);
+    }
+
+    #[test]
+    fn the_host_state_is_read_without_root() {
+        let state = MacPower.host_state();
+        assert!(state.low_power.is_some(), "{state:?}");
+        assert!(state.on_battery.is_some(), "{state:?}");
     }
 
     #[test]

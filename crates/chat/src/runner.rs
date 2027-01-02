@@ -1,5 +1,6 @@
 //! The `chat_turn` job handler.
 
+use ot_trace::Ending;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -44,6 +45,8 @@ use crate::worktrees::{
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
+use tracing::Instrument as _;
+use tracing::field::Empty;
 
 /// How long a request in a turn an automation started waits for an answer before it is refused.
 const UNATTENDED_WAIT: Duration = Duration::from_secs(10 * 60);
@@ -380,6 +383,43 @@ impl ChatRunner {
             self.attach_account(started.id, chat.driver);
         }
 
+        let ending = Ending::new(tracing::info_span!(
+            "turn",
+            driver = Empty,
+            model = started.model.as_deref(),
+            thread_id = %started.chat_id,
+            first_event_ms = Empty,
+            outcome = Empty,
+            error_code = Empty,
+        ));
+        let id = started.id;
+        let ran = self
+            .run_started(started, cancel)
+            .instrument(ending.span().clone())
+            .await;
+        // The turn's own status says how it went, whichever way it was settled.
+        match self.store.get_chat_turn(id).await {
+            _ if ran.is_err() => ending.error("failed"),
+            Ok(Some(turn)) => match turn.status {
+                TurnStatus::Completed => ending.ok(),
+                TurnStatus::Cancelled => ending.cancelled(),
+                TurnStatus::Failed => ending.error("failed"),
+                TurnStatus::Interrupted => ending.error("interrupted"),
+                _ => ending.error("unsettled"),
+            },
+            _ => ending.error("unknown"),
+        }
+        ran
+    }
+
+    /// [`Self::run_job`] from the point the turn has started, inside its trace span.
+    async fn run_started(
+        &self,
+        started: ChatTurn,
+        cancel: &CancellationToken,
+    ) -> Result<(), HandlerError> {
+        let began = Instant::now();
+        let mut first_event = true;
         let Some(chat) = self
             .store
             .get_chat(started.chat_id)
@@ -390,6 +430,7 @@ impl ChatRunner {
                 .await;
             return Ok(());
         };
+        tracing::Span::current().record("driver", chat.driver.as_str());
         // Switched off here (`agents.enabled`), perhaps while the turn waited: before a worktree is
         // made for it. A turn that is already running is never asked again.
         let refused = match self.store.turn_agent_off(&started, &chat.driver).await {
@@ -922,7 +963,10 @@ impl ChatRunner {
                 loop {
                     tokio::select! {
                         res = &mut run => break Ended::Exited(res),
-                        Some(event) = rx.recv() => self.record(&started, event, &mut seen).await,
+                        Some(event) = rx.recv() => {
+                            record_first_event(&mut first_event, began);
+                            self.record(&started, event, &mut seen).await;
+                        }
                         _ = tick.tick() => {
                             if self.cancel_requested(started.id).await {
                                 break Ended::Cancelled;
@@ -939,6 +983,7 @@ impl ChatRunner {
             };
             // Whatever the agent said before it stopped is kept.
             while let Ok(event) = rx.try_recv() {
+                record_first_event(&mut first_event, began);
                 self.record(&started, event, &mut seen).await;
             }
 
@@ -2775,6 +2820,14 @@ impl ChatRunner {
                 false
             }
         }
+    }
+}
+
+/// How long the current turn's span waited for its agent's first event, recorded once.
+fn record_first_event(first: &mut bool, began: Instant) {
+    if std::mem::take(first) {
+        let waited = u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX);
+        tracing::Span::current().record("first_event_ms", waited);
     }
 }
 

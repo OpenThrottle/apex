@@ -233,7 +233,10 @@ impl Retention {
                         Some(files) => format!(
                             "otd was started with --log-files, which keeps the newest {files} whatever is set here."
                         ),
-                        None => "One file a day. Today's is always kept.".to_owned(),
+                        None => {
+                            "Log and trace files, a new one of each a day. Today's are always kept."
+                                .to_owned()
+                        }
                     },
                     RetentionKind::Captures => "Browser pane recordings older than this are \
                          deleted. Attachments and loop run screenshots are never touched."

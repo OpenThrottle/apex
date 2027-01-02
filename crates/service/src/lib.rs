@@ -9,11 +9,13 @@ mod actions;
 mod agent;
 mod agent_clients;
 mod agent_devices;
+mod agent_feedback;
 mod agent_models;
 mod agent_switches;
 mod agent_tabs;
 mod attachments;
 mod auto_settle;
+mod background;
 mod browser;
 mod browser_capture;
 mod browser_pick;
@@ -47,6 +49,7 @@ mod device_sources;
 mod device_tabs;
 mod device_versions;
 mod devices;
+mod diagnostics;
 mod discovery;
 mod dispatch;
 mod endpoints;
@@ -68,6 +71,7 @@ mod machines;
 mod run_subjects;
 mod ssh_hosts;
 pub use machines::default_machines_dir;
+pub use trace_export::{NoTraceExport, TraceExport};
 mod agent_updates;
 mod automation_queue;
 mod automation_state;
@@ -91,6 +95,7 @@ mod power;
 mod pr_watch;
 mod preview_probe;
 mod preview_tunnel;
+mod processes;
 mod project_context;
 mod project_icons;
 mod publish;
@@ -104,6 +109,7 @@ mod retention;
 mod review_guide;
 mod review_watch;
 mod rpc;
+mod rpc_trace;
 mod scheduler;
 mod screenshots;
 mod secret_files;
@@ -120,6 +126,7 @@ mod skills;
 mod snooze_wake;
 mod storage;
 mod themes;
+mod trace_export;
 mod triage;
 mod updates;
 pub use updates::UpdatesConfig;
@@ -141,6 +148,7 @@ mod webhook_relay;
 mod workspace_file;
 mod worktree_commands;
 
+use background::Background;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -396,9 +404,18 @@ pub struct Config {
     /// Waking the Mac for an automation and holding it awake mid-run; a no-op off macOS. Tests inject
     /// an [`ot_power::FakePower`].
     pub power: Arc<dyn ot_power::Power>,
+    /// How often [`Self::power`] is asked for the host's state, which paces and pauses the
+    /// background loops (`power.profile`).
+    pub power_look_every: Duration,
+    /// How far apart the overdue background loops start once a pause ends.
+    pub resume_stagger: Duration,
+    /// How long a turn waiting on the user still keeps the Mac awake (`duringTurns`).
+    pub turn_wait_hold: Duration,
     /// otd's macOS privacy permissions (Screen Recording); tests inject an
     /// [`ot_permissions::FakePermissions`].
     pub permissions: Arc<dyn ot_permissions::Permissions>,
+    /// What sends spans to the user's own receiver; `otd` supplies it (plan 01a2d21b).
+    pub trace_export: Arc<dyn TraceExport>,
     /// Finds and starts the browser on the dedicated profile (plan 01a25310). Tests inject fakes, so
     /// none opens a browser.
     pub browser: ot_browser::BrowserHost,
@@ -534,7 +551,11 @@ impl Default for Config {
             mcp_apps: default_mcp_apps(),
             path: None,
             power: ot_power::system(),
+            power_look_every: Duration::from_secs(15),
+            resume_stagger: Duration::from_secs(5),
+            turn_wait_hold: Duration::from_secs(30 * 60),
             permissions: ot_permissions::system(),
+            trace_export: Arc::new(NoTraceExport),
             browser: ot_browser::BrowserHost::system(),
             devices: ot_devices::DeviceHosts::system(ot_api::version::version_str(), None),
             cookie_sources: ot_cookie_import::Environment::current(),
@@ -613,6 +634,8 @@ pub struct Service {
     /// Reads agent usage from local transcripts, as the `usage_scan` job.
     usage: UsageScanner,
     usage_queue: UsageQueue,
+    /// The power profile and the host's state, which the background loops are paced by.
+    background: Arc<watch::Sender<background::Conditions>>,
     /// The reads of subscription limits, one at a time per agent.
     limit_reads: usage_limits::LimitReads,
     /// The agent drivers; `chat.capabilities` reads what they declare.
@@ -635,6 +658,8 @@ pub struct Service {
     secret_files: ot_chat::secret_files::SecretFiles,
     /// Held while a secret request is made or answered, so it is asked and answered once.
     secret_requests: Arc<tokio::sync::Mutex<()>>,
+    /// Held while an agent's report is counted and written (plan 01a2d21b).
+    agent_feedback_adding: Arc<tokio::sync::Mutex<()>>,
     reaper: Reaper,
     config: Config,
     db_path: PathBuf,
@@ -769,6 +794,7 @@ impl Service {
         let store = Store::open(path)
             .await?
             .with_live_secrets(config.live_secrets.clone());
+        store.fail_interrupted_agent_feedback().await?;
         let pruned = store.prune_events(EVENT_RETENTION_DAYS).await?;
         if pruned > 0 {
             tracing::info!(pruned, "pruned events past retention");
@@ -913,8 +939,10 @@ impl Service {
             prepared,
             secret_files,
             secret_requests: Arc::default(),
+            agent_feedback_adding: Arc::default(),
             usage,
             usage_queue,
+            background: Arc::default(),
             limit_reads: usage_limits::LimitReads::default(),
             config,
             db_path: path.to_owned(),
@@ -1224,7 +1252,7 @@ impl Service {
         });
     }
 
-    /// Queue what a start owes: the ledger, the search index and the usage scan each catch up
+    /// Queue what a start owes: the ledger, the search index and the pull request watch each catch up
     /// with whatever happened while the daemon was down. In the background, after the workers
     /// exist.
     async fn catch_up(&self) {
@@ -1242,10 +1270,6 @@ impl Service {
         }
         if let Err(err) = self.search_queue.enqueue_if_dirty().await {
             tracing::warn!(%err, "could not queue the startup search indexing");
-        }
-        // Read whatever the agents did while the daemon was down.
-        if let Err(err) = self.usage_queue.enqueue_if_idle().await {
-            tracing::warn!(%err, "could not queue the startup usage scan");
         }
         // Record the pull requests that merged while the daemon was down. That pass only writes
         // state; clients decide what is news.
@@ -1290,11 +1314,20 @@ impl Service {
         let service = self.clone();
         tokio::spawn(async move { service.apply_textgen().await });
         // The local endpoint may be slow or down: its models come on in the background too.
+        // The profile and the host's state, before any background work asks about them.
+        self.refresh_background().await;
         let service = self.clone();
+        let mut models_shutdown = shutdown.clone();
+        let mut models_pace = self.pace(Background::LocalModels, Duration::ZERO, Duration::ZERO);
         tokio::spawn(async move {
-            service
-                .refresh_local_models(false, local_models::KeyUse::NoPrompt)
-                .await
+            tokio::select! {
+                () = models_pace.due() => {
+                    service
+                        .refresh_local_models(false, local_models::KeyUse::NoPrompt)
+                        .await;
+                }
+                () = async { _ = models_shutdown.wait_for(|stop| *stop).await; } => {}
+            }
         });
         // Visuals shown before every one was kept get their row (plan 01a27cfe): idempotent.
         let service = self.clone();
@@ -1436,6 +1469,7 @@ impl Service {
         // the claim order (the job's priority) puts a user's loop before an agent's.
         self.refresh_loop_slots().await;
         self.refresh_agent_niceness().await;
+        self.refresh_trace_export().await;
         let loop_workers: Vec<_> = (0..loop_slots::pool_size())
             .map(|slot| {
                 Worker::new(self.jobs.clone(), Arc::clone(&handler), self.config.worker)
@@ -1528,6 +1562,10 @@ impl Service {
         let reap_service = self.clone();
         let exhausted_shutdown = shutdown.clone();
         let exhausted_service = self.clone();
+        let power_shutdown = shutdown.clone();
+        let power_service = self.clone();
+        let turn_awake_shutdown = shutdown.clone();
+        let turn_awake_service = self.clone();
         let scheduler_shutdown = shutdown.clone();
         let webhook_relay_shutdown = shutdown.clone();
         let webhook_relay_service = self.clone();
@@ -1597,6 +1635,8 @@ impl Service {
                 reap_worker.run(reap_shutdown),
                 reap_service.reap_loop(reap_automation_shutdown),
                 exhausted_service.exhausted_lease_loop(exhausted_shutdown),
+                power_service.power_look_loop(power_shutdown),
+                turn_awake_service.turn_awake_loop(turn_awake_shutdown),
                 service.sweep_loop(sweep_shutdown),
                 settle_service.auto_settle_loop(settle_shutdown),
                 settle_script_worker.run(settle_script_shutdown),
@@ -1648,10 +1688,14 @@ impl Service {
     /// Queue a worktree cleanup pass `reap_first` after startup and every `reap_every` after that
     /// (OT plan 4ae66d2c), unless the last one is still queued or running.
     async fn reap_loop(&self, mut shutdown: watch::Receiver<bool>) {
-        let mut wait = self.config.reap_first;
+        let mut pace = self.pace(
+            Background::WorktreeReap,
+            self.config.reap_every,
+            self.config.reap_first,
+        );
         while !*shutdown.borrow() {
             tokio::select! {
-                () = tokio::time::sleep(wait) => {
+                () = pace.due() => {
                     match self.jobs.has_open(WORKTREE_REAP).await {
                         Ok(true) => {}
                         Ok(false) => {
@@ -1663,7 +1707,6 @@ impl Service {
                         }
                         Err(err) => tracing::warn!(%err, "could not check for a cleanup pass"),
                     }
-                    wait = self.config.reap_every.max(Duration::from_millis(1));
                 }
                 _ = shutdown.changed() => {}
             }
@@ -1685,15 +1728,17 @@ impl Service {
         }
     }
 
-    /// Queue a usage scan every `usage_scan_every`; startup already queued one.
+    /// Queue a usage scan at start and every `usage_scan_every` after it, as `power.profile`
+    /// paces it.
     async fn usage_scan_loop(&self, mut shutdown: watch::Receiver<bool>) {
-        let every = self.config.usage_scan_every.max(Duration::from_millis(1));
-        let mut tick = tokio::time::interval(every);
-        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        tick.tick().await; // the first tick is immediate; startup already queued a scan
+        let mut pace = self.pace(
+            Background::UsageScan,
+            self.config.usage_scan_every,
+            Duration::ZERO,
+        );
         while !*shutdown.borrow() {
             tokio::select! {
-                _ = tick.tick() => {
+                () = pace.due() => {
                     if let Err(err) = self.usage_queue.enqueue_if_idle().await {
                         tracing::warn!(%err, "could not queue a usage scan");
                     }

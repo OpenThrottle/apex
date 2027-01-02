@@ -65,9 +65,19 @@ impl ServerHandler for Server {
         _request: Option<PaginatedRequestParams>,
         _context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
-        Ok(ListToolsResult::with_all_items(
-            self.tools.values().map(ToolDef::to_tool).collect(),
-        ))
+        let mut tools = Vec::with_capacity(self.tools.len());
+        for (name, def) in self.tools.iter() {
+            let mut tool = def.to_tool();
+            // Listed, and described, by a setting of `otd`'s.
+            if *name == tools::FEEDBACK_TOOL {
+                let Some(description) = tools::feedback_listed(&self.shared).await else {
+                    continue;
+                };
+                tool.description = Some(description.into());
+            }
+            tools.push(tool);
+        }
+        Ok(ListToolsResult::with_all_items(tools))
     }
 
     async fn list_resources(

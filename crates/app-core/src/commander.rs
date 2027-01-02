@@ -795,6 +795,10 @@ pub(crate) enum Action {
     BroadcastMode,
     /// Open the Usage page's Model prices sheet (plan 01a2d21c).
     ModelPrices,
+    /// Open Settings › Diagnostics (plan 01a2d21b).
+    Diagnostics,
+    /// Open Settings › Open source licences (plan 01a2d21b).
+    Licenses,
     /// Capture the window behind this app into the draft (plan 01a2bf4e).
     TakeSnapShot,
 }
@@ -920,6 +924,8 @@ impl Action {
             Self::ChangeAppearance,
             Self::BroadcastMode,
             Self::ModelPrices,
+            Self::Diagnostics,
+            Self::Licenses,
             Self::TakeSnapShot,
         ]);
         all.extend(ActivityVisibility::ALL.into_iter().map(Self::Activity));
@@ -957,6 +963,8 @@ impl Action {
             Self::ChangeAppearance => "change-appearance".to_owned(),
             Self::BroadcastMode => "broadcast-mode".to_owned(),
             Self::ModelPrices => "model-prices".to_owned(),
+            Self::Diagnostics => "diagnostics".to_owned(),
+            Self::Licenses => "licenses".to_owned(),
             Self::TakeSnapShot => "take-snapshot".to_owned(),
         }
     }
@@ -1266,6 +1274,31 @@ pub(crate) fn catalogue(ctx: &Context<'_>) -> Vec<Command> {
         } else {
             Err(OFFLINE_REASON.to_owned())
         },
+    );
+    add(
+        Action::Licenses,
+        "Open source licences".to_owned(),
+        &["licenses", "licences", "legal", "credits", "attribution"],
+        Section::Settings,
+        Ok(()),
+    );
+    add(
+        Action::Diagnostics,
+        "Open Diagnostics".to_owned(),
+        &[
+            "diagnostics",
+            "logs",
+            "processes",
+            "cpu",
+            "memory",
+            "errors",
+            "failures",
+            "traces",
+            "opentelemetry",
+            "otlp",
+        ],
+        Section::Settings,
+        Ok(()),
     );
     add(
         Action::PairPhone,
@@ -1645,6 +1678,12 @@ pub(crate) fn intents(action: Action, screen: &ScreenView, on_plans_list: bool) 
         }],
         Action::Welcome => vec![Intent::Welcome {
             input: crate::welcome::WelcomeInput::Open,
+        }],
+        Action::Licenses => vec![Intent::OpenSettingsPage {
+            page: SettingsPage::Licenses,
+        }],
+        Action::Diagnostics => vec![Intent::OpenSettingsPage {
+            page: SettingsPage::Diagnostics,
         }],
         Action::PairPhone => vec![
             Intent::OpenSettingsPage {

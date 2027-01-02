@@ -15,6 +15,9 @@ use ot_service::{
     MemorySecretStore, ModelSource, ScriptedDriver, SecretStore, Service, TcpListen,
 };
 use tokio::sync::watch;
+use tracing_subscriber::fmt::writer::MakeWriterExt as _;
+
+mod otlp;
 
 /// The OpenThrottle daemon.
 #[derive(Debug, Parser)]
@@ -333,16 +336,22 @@ impl<W: std::io::Write> std::io::Write for Scrubbed<W> {
     }
 }
 
+/// What flushes the log and trace files when dropped: held until exit.
+struct LogGuards {
+    /// Sends the spans the trace files get to the user's own receiver, when one is set.
+    exporter: Arc<otlp::Exporter>,
+    /// `None` when no log file could be opened.
+    _log: Option<tracing_appender::non_blocking::WorkerGuard>,
+    _trace: tracing_appender::non_blocking::WorkerGuard,
+}
+
 /// Log to stderr (for development and `launchd`'s capture) and to a daily-rotating file in
-/// `dir` that keeps `keep` files, or [`MOST_LOG_FILES`] when the setting decides. No telemetry is sent anywhere: the OpenTelemetry exporter is off
-/// by default and this build has none (ADR-21). If the file cannot be opened, stderr still works.
-///
-/// Hold the returned guard until exit: dropping it flushes the file.
-fn init_logging(
-    dir: &Path,
-    keep: Option<usize>,
-    secrets: &ot_service::LiveSecrets,
-) -> Option<tracing_appender::non_blocking::WorkerGuard> {
+/// `dir` that keeps `keep` files, or [`MOST_LOG_FILES`] when the setting decides, and write finished
+/// spans to the trace files beside it (`ot-trace`). No telemetry is sent to us. The OpenTelemetry
+/// exporter ([`otlp`], ADR-21) is off by default, sends only to an address the user gives and gets
+/// the very lines the trace files get (`docs/diagnostics.md`). If the file cannot be opened, stderr
+/// still works.
+fn init_logging(dir: &Path, keep: Option<usize>, secrets: &ot_service::LiveSecrets) -> LogGuards {
     use tracing_subscriber::Layer as _;
     use tracing_subscriber::layer::SubscriberExt as _;
     use tracing_subscriber::util::SubscriberInitExt as _;
@@ -361,7 +370,13 @@ fn init_logging(
         .filename_suffix("log")
         .max_log_files(keep.unwrap_or(MOST_LOG_FILES).max(1))
         .build(dir);
-    match appender {
+    let (spans, trace_guard) = ot_trace::non_blocking(dir);
+    let exporter = otlp::Exporter::new(otlp::Environment::read(), ot_api::version::version_str());
+    let traces = Scrubbed {
+        to: spans.and(otlp::Lines(Arc::clone(&exporter))),
+        secrets: secrets.clone(),
+    };
+    let log = match appender {
         Ok(appender) => {
             let (writer, guard) = tracing_appender::non_blocking(appender);
             tracing_subscriber::registry()
@@ -375,14 +390,23 @@ fn init_logging(
                         .with_ansi(false)
                         .with_filter(filter()),
                 )
+                .with(ot_trace::layer(traces))
                 .init();
             Some(guard)
         }
         Err(err) => {
-            tracing_subscriber::registry().with(stderr).init();
+            tracing_subscriber::registry()
+                .with(stderr)
+                .with(ot_trace::layer(traces))
+                .init();
             tracing::warn!(%err, dir = %dir.display(), "cannot write log files; logging to stderr only");
             None
         }
+    };
+    LogGuards {
+        exporter,
+        _log: log,
+        _trace: trace_guard,
     }
 }
 
@@ -493,7 +517,7 @@ fn main() -> anyhow::Result<()> {
         .unwrap_or_else(|| db.with_file_name("logs"));
     // Shared by the log and the store: what a thread's secret is must be in neither.
     let secrets = ot_service::LiveSecrets::default();
-    let _log_guard = init_logging(&log_dir, args.log_files, &secrets);
+    let log_guards = init_logging(&log_dir, args.log_files, &secrets);
     log_panics();
 
     forget_outer_terminal();
@@ -535,10 +559,12 @@ fn main() -> anyhow::Result<()> {
         .enable_all()
         .build()
         .context("building the tokio runtime")?;
-    let result = runtime.block_on(run(args, db, log_dir, secrets, path, started));
+    let exporter = Arc::clone(&log_guards.exporter);
+    let result = runtime.block_on(run(args, db, log_dir, secrets, path, started, exporter));
     // Dropping the runtime waits for every blocking task, and a PTY reader blocks for as long as
     // anything holds its terminal open (a job that left the shell's process group, say).
     runtime.shutdown_timeout(RUNTIME_SHUTDOWN);
+    log_guards.exporter.flush();
     result
 }
 
@@ -557,6 +583,7 @@ async fn run(
     live_secrets: ot_service::LiveSecrets,
     path: Option<path_env::Resolution>,
     started: Instant,
+    trace_export: Arc<otlp::Exporter>,
 ) -> anyhow::Result<()> {
     let path_ms = millis(started);
     let socket = args.socket.unwrap_or_else(|| db.with_file_name("otd.sock"));
@@ -617,6 +644,7 @@ async fn run(
             }
         },
         machines_dir: ot_service::default_machines_dir(),
+        trace_export,
         textgen_default: if args.textgen == "off" {
             TextGenMode::Off
         } else {
@@ -773,7 +801,8 @@ mod tests {
     fn a_panic_is_written_to_the_log_file_with_where_it_happened() -> anyhow::Result<()> {
         let dir = tempfile::tempdir()?;
         let secrets = ot_service::LiveSecrets::default();
-        let guard = init_logging(dir.path(), Some(1), &secrets).context("the log file opens")?;
+        let guards = init_logging(dir.path(), Some(1), &secrets);
+        assert!(guards._log.is_some(), "the log file opens");
         log_panics();
         secrets.add(
             ot_domain::ChatSecretId::new_v7(),
@@ -788,7 +817,7 @@ mod tests {
             .spawn(|| panic!("no provider for {}", "tls"))?;
         assert!(task.join().is_err());
         // Dropping it flushes the file.
-        drop(guard);
+        drop(guards);
         let mut log = String::new();
         for file in std::fs::read_dir(dir.path())? {
             log.push_str(&std::fs::read_to_string(file?.path())?);

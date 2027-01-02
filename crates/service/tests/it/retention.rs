@@ -228,15 +228,27 @@ async fn logs_past_their_days_go_but_never_todays_nor_a_file_of_another_name() -
         // Their age is the date in the name: a copied folder has new times.
         aged(name(back)?, 0)?;
     }
+    let trace = |back: i64| -> anyhow::Result<PathBuf> {
+        let day = today.checked_sub(jiff::Span::new().days(back))?;
+        Ok(logs.join(format!("trace.{day}.jsonl")))
+    };
+    for back in [0, 8, 9] {
+        aged(trace(back)?, 0)?;
+    }
     let other = aged(logs.join("otd.2020-01-01.log.gz"), 900)?;
     let link = logs.join("otd.2020-01-01.log");
     std::os::unix::fs::symlink(&other, &link)?;
 
-    assert_eq!(f.service.sweep_logs().await?, 3);
+    // Three logs and two traces.
+    assert_eq!(f.service.sweep_logs().await?, 5);
     assert!(name(6)?.exists() && !name(7)?.exists());
-    assert_eq!(f.preview("logs.retentionDays", json!(1)).await?.files, 6);
+    assert!(trace(0)?.exists() && !trace(8)?.exists() && !trace(9)?.exists());
+    aged(trace(3)?, 0)?;
+    // Six logs and a trace.
+    assert_eq!(f.preview("logs.retentionDays", json!(1)).await?.files, 7);
     f.keep(SettingKey::LogsRetentionDays, json!(1)).await?;
     assert!(name(0)?.exists() && !name(1)?.exists());
+    assert!(trace(0)?.exists() && !trace(3)?.exists());
     assert!(other.exists() && link.symlink_metadata().is_ok());
 
     // `--log-files` wins: the appender alone deletes.
@@ -246,6 +258,17 @@ async fn logs_past_their_days_go_but_never_todays_nor_a_file_of_another_name() -
     f.keep(SettingKey::LogsRetentionDays, json!(1)).await?;
     assert!(old.exists());
     assert_eq!(f.preview("logs.retentionDays", json!(1)).await?.files, 0);
+    // The appender knows nothing of trace files: they are kept to the same count here.
+    let traces: Vec<PathBuf> = (1..=5)
+        .map(|n| f.dir.path().join(format!("logs/trace.2020-01-0{n}.jsonl")))
+        .collect();
+    for path in &traces {
+        aged(path.clone(), 0)?;
+    }
+    assert_eq!(f.service.sweep_logs().await?, 2);
+    let kept: Vec<bool> = traces.iter().map(|path| path.exists()).collect();
+    assert_eq!(kept, [false, false, true, true, true]);
+    assert!(old.exists());
     Ok(())
 }
 

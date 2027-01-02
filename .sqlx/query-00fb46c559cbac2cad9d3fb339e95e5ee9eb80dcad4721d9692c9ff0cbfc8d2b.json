@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO agent_feedback (id, kind, subject, expected, actual, workaround,\n                 user_asked, chat_id, turn_id, run_id, driver, version, title, body, created_at)\n             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 15
+    },
+    "nullable": []
+  },
+  "hash": "00fb46c559cbac2cad9d3fb339e95e5ee9eb80dcad4721d9692c9ff0cbfc8d2b"
+}

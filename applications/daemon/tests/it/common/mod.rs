@@ -85,7 +85,14 @@ impl Daemon {
         } else {
             &[OsStr::new("--model-dir"), no_model.as_os_str()]
         };
-        let mut child = Command::new(env!("CARGO_BIN_EXE_otd"))
+        let mut command = Command::new(env!("CARGO_BIN_EXE_otd"));
+        // The developer's own would send a test's traces to their receiver.
+        for (name, _) in std::env::vars_os() {
+            if name.to_string_lossy().starts_with("OTEL_") {
+                command.env_remove(name);
+            }
+        }
+        let mut child = command
             // An ephemeral port, never the real 7421; a test's own `--sign-in` wins.
             .env("OTD_SIGN_IN", "127.0.0.1:0")
             // The developer's own would be kept in the terminals a test opens.

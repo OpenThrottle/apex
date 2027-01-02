@@ -14,11 +14,12 @@ use crate::common::{Daemon, Timing};
 use anyhow::{Context, ensure};
 use ot_agents::replay::Recording;
 use ot_client::domain::{
-    ArtifactKind, CheckoutId, CheckoutKind, CommandOutcome, ContextItem, ContextItemId,
-    ContextKind, ContextOverrideMode, ContextSource, Decision, GateRecord, GateScope, NewCheckout,
-    NewContextItem, NewContextSource, NewPlan, NewProject, NewRepository, NewTask, OutputChunk,
-    Plan, PlanRun, Reported, Repository, RunId, RunStatus, SettingKey, SettingsScope, SkillScope,
-    Task, TaskCheckOutcome, TaskPatch, TurnStatus, WorkStatus, parse_commit_footers,
+    AgentFeedbackState, ArtifactKind, CheckoutId, CheckoutKind, CommandOutcome, ContextItem,
+    ContextItemId, ContextKind, ContextOverrideMode, ContextSource, Decision, GateRecord,
+    GateScope, NewCheckout, NewContextItem, NewContextSource, NewPlan, NewProject, NewRepository,
+    NewTask, OutputChunk, Plan, PlanRun, Reported, Repository, RunId, RunStatus, SettingKey,
+    SettingsScope, SkillScope, Task, TaskCheckOutcome, TaskPatch, TurnStatus, WorkStatus,
+    parse_commit_footers,
 };
 use ot_client::{
     Client, ClientError, Conflict, OtApiClient, TextGenConfig, TextGenMode, TextGenUpdate,
@@ -4205,5 +4206,33 @@ async fn a_plan_run_again_after_its_worktree_moved_on_gets_one_on_its_own_branch
     assert_eq!(on_branch(&moved)?, second_branch);
     assert!(moved.join("review.txt").is_file());
     assert_eq!(uncommitted(&fresh)?, "");
+    Ok(())
+}
+
+/// Plan 01a2d21b: nobody is there to approve, so an unattended run's report stays pending and the
+/// run carries on and settles as it would without it.
+#[tokio::test]
+async fn a_run_that_sends_feedback_settles_and_leaves_the_report_pending() -> anyhow::Result<()> {
+    let scratch = Scratch::new()?;
+    let ot = common::bins::ot()?;
+    let claude = scratch.fake_claude(&format!(
+        r#"'{}' feedback send --kind confusing --subject get_plan --expected tasks --actual none > "$FAKE/sent"
+printf 'x\n' > x.txt; cat "$FAKE/success.out""#,
+        ot.display()
+    ))?;
+    let otd = scratch.daemon(&claude).await?;
+    let client = otd.unix().await?;
+    let repository = register(&client, &scratch.repo).await?;
+    let (plan, _) = loop_plan(&client, &repository, &["Create x.txt"], None).await?;
+
+    let run = start(&client, &plan).await?;
+    let run = wait_until_settled(&client, run.id).await?;
+    assert_eq!(run.status, RunStatus::Completed, "{run:?}");
+    let sent = std::fs::read_to_string(scratch.fake.join("sent"))?;
+    assert!(sent.contains("waiting for your approval"), "{sent}");
+    let kept = client.agent_feedback_list().await?;
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert_eq!(kept[0].state, AgentFeedbackState::Pending);
+    assert_eq!(kept[0].run_id, Some(run.id));
     Ok(())
 }

@@ -262,7 +262,7 @@ impl Storage {
                 },
                 StorageRowView {
                     label: "Logs".to_owned(),
-                    detail: "The daemon's own log files.".to_owned(),
+                    detail: "The daemon's own log and trace files.".to_owned(),
                     size: folder(usage.log_bytes, false),
                 },
                 StorageRowView {

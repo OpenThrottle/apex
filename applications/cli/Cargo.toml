@@ -17,12 +17,14 @@ workspace = true
 [dependencies]
 anyhow.workspace = true
 clap.workspace = true
+form_urlencoded.workspace = true
 ot-client.workspace = true
 ot-git.workspace = true
 ot-guard.workspace = true
 ot-import.workspace = true
 ot-permissions.workspace = true
 ot-themes.workspace = true
+ot-trace.workspace = true
 ot-triage.workspace = true
 qrcode.workspace = true
 serde.workspace = true

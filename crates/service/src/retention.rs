@@ -6,6 +6,9 @@
 //! never deleted. `otd --log-files` wins: the appender then keeps that many files and nothing here
 //! deletes one.
 //!
+//! **Traces** are the daily `trace.<date>.jsonl` files beside them (`ot-trace`), kept as long as the
+//! logs. With `--log-files` they are deleted here, keeping that many.
+//!
 //! **Captures** are the only files the browser and devices features leave on disk without being
 //! asked to attach them: the Browser pane's recordings,
 //! `<data dir>/chats/<chat id>/recordings/recording-*.gif`, and the `.tmp-` ones a crash left. They
@@ -31,7 +34,7 @@ use crate::rpc::store_error;
 
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
-/// One of `otd`'s daily log files.
+/// One of `otd`'s daily log or trace files.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct LogFile {
     path: PathBuf,
@@ -71,10 +74,19 @@ fn log_day(name: &str) -> Option<jiff::civil::Date> {
 }
 
 fn log_files(dir: &Path) -> Vec<LogFile> {
+    dated_files(dir, log_day)
+}
+
+fn trace_files(dir: &Path) -> Vec<LogFile> {
+    dated_files(dir, ot_trace::file_day)
+}
+
+/// The files of `dir` that `day_of` reads a day from the name of.
+fn dated_files(dir: &Path, day_of: fn(&str) -> Option<jiff::civil::Date>) -> Vec<LogFile> {
     entries(dir)
         .into_iter()
         .filter_map(|entry| {
-            let day = log_day(entry.file_name().to_str()?)?;
+            let day = day_of(entry.file_name().to_str()?)?;
             // A directory entry's own metadata: a link is not followed.
             let meta = entry.metadata().ok().filter(std::fs::Metadata::is_file)?;
             Some(LogFile {
@@ -95,6 +107,19 @@ fn expired_logs(logs: Vec<LogFile>, days: u32, today: jiff::civil::Date) -> Vec<
     logs.into_iter()
         .filter(|log| log.day < oldest_kept)
         .collect()
+}
+
+/// The log and trace files of `dir` past `days` days.
+fn expired(dir: &Path, days: u32, today: jiff::civil::Date) -> Vec<LogFile> {
+    let mut old = expired_logs(log_files(dir), days, today);
+    old.extend(expired_logs(trace_files(dir), days, today));
+    old
+}
+
+/// All but the newest `keep` of `files`, as the log appender counts them.
+fn beyond(mut files: Vec<LogFile>, keep: usize) -> Vec<LogFile> {
+    files.sort_unstable_by_key(|file| std::cmp::Reverse(file.day));
+    files.split_off(files.len().min(keep.max(1)))
 }
 
 fn today() -> jiff::civil::Date {
@@ -211,11 +236,15 @@ impl Service {
         })
     }
 
-    /// The bytes `otd`'s log files take, then its captures' and whether `until` cut those short.
+    /// The bytes `otd`'s log and trace files take, then its captures' and whether `until` cut those
+    /// short.
     pub(crate) async fn retained_bytes(&self, until: Instant) -> RpcResult<(u64, (u64, bool))> {
         let (logs, chats) = (self.config.log_dir.clone(), self.chats_folder());
         blocking(move || {
-            let logs = logs.map_or(0, |dir| log_files(&dir).iter().map(|f| f.bytes).sum());
+            let logs = logs.map_or(0, |dir| {
+                let files = log_files(&dir).into_iter().chain(trace_files(&dir));
+                files.map(|f| f.bytes).sum()
+            });
             let (captures, cut) = captures_until(&chats, Some(until));
             (logs, (captures.iter().map(|f| f.bytes).sum(), cut))
         })
@@ -237,7 +266,7 @@ impl Service {
                 match self.aged_log_dir() {
                     Some(dir) => {
                         blocking(move || {
-                            let old = expired_logs(log_files(&dir), days, today());
+                            let old = expired(&dir, days, today());
                             old.iter().map(|f| f.bytes).collect()
                         })
                         .await?
@@ -275,21 +304,25 @@ impl Service {
             .filter(|_| self.config.log_files.is_none())
     }
 
-    /// Delete the log files older than `logs.retentionDays`. Returns how many it deleted.
+    /// Delete the log and trace files older than `logs.retentionDays`, or with `--log-files` the
+    /// trace files past that many. Returns how many it deleted.
     pub async fn sweep_logs(&self) -> RpcResult<usize> {
-        let Some(dir) = self.aged_log_dir() else {
+        let Some(dir) = self.config.log_dir.clone() else {
             return Ok(0);
         };
+        let keep = self.config.log_files;
         let days = self.storage_retention().await?.log_days;
         let deleted = blocking(move || {
-            expired_logs(log_files(&dir), days, today())
-                .iter()
-                .filter(|log| delete(&log.path))
-                .count()
+            let old = match keep {
+                // The appender deletes the logs itself.
+                Some(keep) => beyond(trace_files(&dir), keep),
+                None => expired(&dir, days, today()),
+            };
+            old.iter().filter(|file| delete(&file.path)).count()
         })
         .await?;
         if deleted > 0 {
-            tracing::info!(deleted, days, "deleted old log files");
+            tracing::info!(deleted, days, "deleted old log and trace files");
         }
         Ok(deleted)
     }

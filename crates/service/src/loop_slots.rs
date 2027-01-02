@@ -64,6 +64,12 @@ impl Service {
         if key == SettingKey::SourceControlAutoPull {
             self.auto_pull_changed().await;
         }
+        if key == SettingKey::DiagnosticsOtlpTracesUrl {
+            self.refresh_trace_export().await;
+        }
+        if key == SettingKey::PowerProfile {
+            self.refresh_background().await;
+        }
         // Nothing for any other key.
         self.apply_retention(key).await;
     }

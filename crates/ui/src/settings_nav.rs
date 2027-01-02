@@ -78,6 +78,10 @@ const fn page_icon(page: SettingsPage) -> &'static str {
         }
         // An arrow rising out of a tray: a download.
         SettingsPage::Updates => "M12 3v12M7 10l5 5 5-5M4 20h16",
+        // Reached from Updates, so it is not listed and wears no icon of its own.
+        SettingsPage::Licenses => page_icon(SettingsPage::Updates),
+        // A pulse.
+        SettingsPage::Diagnostics => "M3 12h4l3-8 4 16 3-8h4",
     }
 }
 
@@ -94,7 +98,7 @@ pub(crate) fn SettingsSidebar(
     // A page that is not listed here (SnapShots with nothing to capture with) is not found either.
     hits.retain(|hit| {
         let mut listed = groups.iter().flat_map(|group| &group.pages);
-        listed.any(|entry| entry.page == hit.page)
+        listed.any(|entry| entry.page == hit.page.listed_as())
     });
     let first = hits.first().cloned();
     rsx! {

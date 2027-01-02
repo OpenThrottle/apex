@@ -867,6 +867,10 @@ pub enum Intent {
     SetKeepAwake {
         enabled: bool,
     },
+    /// Settings › General's background activity profile and hold during turns.
+    PowerSettings {
+        input: crate::power_settings::PowerInput,
+    },
     /// On settings › General: **Reset and ask** for otd's Screen Recording permission.
     AskForScreenRecording,
     /// The window came to the front: read otd's permissions again if Settings › General shows them.
@@ -905,6 +909,18 @@ pub enum Intent {
     /// On settings → Worktrees: something in the automation-run worktrees list (plan 9be2c046):
     /// remove one (the second tap, with its confirmation, for work that is not pushed), remove
     /// the clean ones, prune branches.
+    /// On an agent's report about OpenThrottle, in its thread or in Settings › Diagnostics.
+    AgentFeedback {
+        input: crate::agent_feedback::AgentFeedbackInput,
+    },
+    /// On Settings › Open source licences (OT plan 01a2d21b).
+    Licenses {
+        input: crate::licenses::LicensesInput,
+    },
+    /// On Settings › Diagnostics (OT plan 01a2d21b).
+    Diagnostics {
+        input: crate::diagnostics::DiagnosticsInput,
+    },
     /// Settings › Storage: read the sizes again.
     RefreshStorage,
     /// Settings › Storage: Reclaim.
@@ -3853,6 +3869,12 @@ impl App {
         effects.extend(self.new_thread_sync());
         effects.extend(self.repository_hosts_sync());
         effects.extend(self.host_sync());
+        effects.extend(self.settings.diagnostics_shown(
+            self.tab.stack.last() == Some(&Route::Settings(SettingsPage::Diagnostics)),
+        ));
+        effects.extend(self.settings.licenses_shown(
+            self.tab.stack.last() == Some(&Route::Settings(SettingsPage::Licenses)),
+        ));
         // Another tab was selected: its stack is no step in this one's history, and its page goes
         // back to where it was left.
         let switched = self.tab.id != tab_before;
@@ -4662,6 +4684,7 @@ impl App {
                 effects.push(Effect::Subscribe { since: self.cursor });
                 effects.push(Effect::SubscribeHostNotices);
                 effects.push(Effect::SubscribeThemes);
+                effects.extend(self.settings.reload_agent_feedback());
                 effects.extend(self.devices_pane_online());
                 effects.extend(self.settings.import_card_check());
                 effects.extend(
@@ -5681,6 +5704,12 @@ impl App {
             effects.push(Effect::Persist);
             return effects;
         }
+        // Nor are agents' reports: the threads and Settings read them with `agentFeedback.list`.
+        if event.change == Change::AgentFeedbackChanged {
+            let mut effects = self.settings.reload_agent_feedback();
+            effects.push(Effect::Persist);
+            return effects;
+        }
         // Nor is skill visibility: Settings reads it with `skills.list`.
         if event.change == Change::SkillsChanged {
             let mut effects = self
@@ -5804,7 +5833,8 @@ impl App {
             | Change::PlanStatusChanged(_)
             | Change::LoopChanged(_)
             | Change::ChainChanged(_)
-            | Change::TaskReviewChanged(_) => (None, None),
+            | Change::TaskReviewChanged(_)
+            | Change::AgentFeedbackChanged => (None, None),
             // The catalog load above re-reads the name.
             Change::EnvironmentChanged => (None, None),
             Change::AutomationChanged(id)
@@ -7081,6 +7111,12 @@ impl App {
             Intent::AutomationLimit { input } => self.settings.update(
                 settings::Event::AutomationLimit(crate::automation_limit::Event::Input(input)),
             ),
+            Intent::PowerSettings { input } => {
+                self.settings
+                    .update(settings::Event::Power(crate::power_settings::Event::Input(
+                        input,
+                    )))
+            }
             Intent::SetKeepAwake { enabled } => self
                 .settings
                 .update(settings::Event::KeepAwakeTapped { enabled }),
@@ -7119,6 +7155,18 @@ impl App {
             Intent::SourceControl { input } => self.settings.update(
                 settings::Event::SourceControl(source_control::Event::Input(input)),
             ),
+            Intent::AgentFeedback { input } => self.settings.update(
+                settings::Event::AgentFeedback(crate::agent_feedback::Event::Input(input)),
+            ),
+            Intent::Licenses { input } => {
+                self.settings
+                    .update(settings::Event::Licenses(crate::licenses::Event::Input(
+                        input,
+                    )))
+            }
+            Intent::Diagnostics { input } => self.settings.update(settings::Event::Diagnostics(
+                crate::diagnostics::Event::Input(input),
+            )),
             Intent::RefreshStorage => self
                 .settings
                 .update(settings::Event::Storage(crate::storage::Event::Refresh)),
@@ -9585,6 +9633,10 @@ impl App {
             );
         }
         view.missing = self.missing_thread();
+        if let Some(chat) = view.chat_id.as_deref().and_then(|id| id.parse().ok()) {
+            let turns = view.turns.iter().map(|turn| turn.id.clone()).collect();
+            view.agent_feedback = self.settings.agent_feedback_cards(chat, &turns);
+        }
         if let Some(missing) = &view.missing {
             // Not "New thread": the crumb says what the screen does.
             view.title.clone_from(&missing.title);
@@ -12882,6 +12934,7 @@ mod tests {
                 Effect::Subscribe { since: None },
                 Effect::SubscribeHostNotices,
                 Effect::SubscribeThemes,
+                Effect::LoadAgentFeedback { generation: 1 },
                 Effect::LoadSessionImportScan,
                 Effect::LoadAgents,
                 Effect::SubscribeUpdates
@@ -13071,7 +13124,15 @@ mod tests {
         assert_eq!(screen_name(&app), "search");
         assert_eq!(
             intent(&mut app, Intent::OpenTab { tab: Tab::Settings }),
-            [Effect::Ping, Effect::LoadPermissions, Effect::LoadKeepAwake],
+            [
+                Effect::Ping,
+                Effect::LoadPermissions,
+                Effect::LoadKeepAwake,
+                Effect::LoadPower {
+                    delay: Duration::ZERO,
+                    generation: 1
+                },
+            ],
             "Settings opens on General: the round trip, the permissions and keep awake"
         );
         assert!(
@@ -13566,6 +13627,7 @@ mod tests {
                 Effect::Subscribe { since: Some(4) },
                 Effect::SubscribeHostNotices,
                 Effect::SubscribeThemes,
+                Effect::LoadAgentFeedback { generation: 1 },
                 Effect::LoadSessionImportScan,
                 Effect::LoadAgents,
                 Effect::SubscribeUpdates
@@ -13582,6 +13644,7 @@ mod tests {
                 Effect::Subscribe { since: None },
                 Effect::SubscribeHostNotices,
                 Effect::SubscribeThemes,
+                Effect::LoadAgentFeedback { generation: 1 },
                 Effect::LoadSessionImportScan,
                 Effect::LoadAgents,
                 Effect::SubscribeUpdates

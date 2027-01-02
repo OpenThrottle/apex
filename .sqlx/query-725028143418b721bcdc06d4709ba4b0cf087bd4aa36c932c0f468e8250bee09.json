@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE agent_feedback SET state = 'declined', failure = NULL\n             WHERE id = ?1 AND state IN ('pending', 'failed')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "725028143418b721bcdc06d4709ba4b0cf087bd4aa36c932c0f468e8250bee09"
+}

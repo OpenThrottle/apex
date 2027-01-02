@@ -9,6 +9,8 @@ use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 use tokio_util::sync::CancellationToken;
 
+use crate::GitSpan;
+
 /// Why a git command did not give an answer.
 #[derive(Debug, thiserror::Error)]
 pub enum GitError {
@@ -236,13 +238,16 @@ impl Git {
             let ((), output) = tokio::join!(write, child.wait_with_output());
             output
         };
+        let span = GitSpan::new(args);
         let output = tokio::select! {
-            output = finished => output.map_err(|source| GitError::Spawn {
-                program: self.program.to_string_lossy().into_owned(),
-                source,
-            })?,
+            output = finished => output,
             () = cancel.cancelled() => return Err(GitError::Cancelled),
         };
+        span.output(&output);
+        let output = output.map_err(|source| GitError::Spawn {
+            program: self.program.to_string_lossy().into_owned(),
+            source,
+        })?;
         let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
         let stderr = String::from_utf8_lossy(&output.stderr);
         let combined = match (stdout.trim().is_empty(), stderr.trim().is_empty()) {

@@ -51,6 +51,7 @@
 //! Safe to re-run after a crash or a lost lease: completed tasks are skipped, a task whose commit
 //! landed is completed without redoing it, and an interrupted task restarts from a clean tree.
 
+use ot_trace::Ending;
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -58,6 +59,8 @@ use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
+use tracing::Instrument as _;
+use tracing::field::Empty;
 
 use ot_agents::browser_grant::BrowserGrant;
 use ot_agents::mcp::{BROWSER_MCP_NAME, McpContext, PreparedMcp, run_browser_system_prompt};
@@ -4571,7 +4574,21 @@ impl Inner {
         }
         let started_at = UnixMillis::now();
         let started = Instant::now();
-        let turn = self.run_turn(ctx, task_id, session, prompt, ask).await;
+        let ending = Ending::new(tracing::info_span!(
+            "loop_turn",
+            driver = ctx.driver.id(),
+            model = ask.model,
+            plan_id = %ctx.plan.id,
+            run_id = %ctx.run.id,
+            first_event_ms = Empty,
+            outcome = Empty,
+            error_code = Empty,
+        ));
+        let turn = self
+            .run_turn(ctx, task_id, session, prompt, ask)
+            .instrument(ending.span().clone())
+            .await;
+        end_turn_span(ending, &turn);
         let took = started.elapsed();
         ctx.timings.add_agent(took);
         let mut turn = turn?;
@@ -4799,6 +4816,7 @@ impl Inner {
         prompt: String,
         ask: Ask<'_>,
     ) -> Result<Turn, Stop> {
+        let began = Instant::now();
         ctx.session_folders.note(&session);
         let screenshot_folder = ctx
             .verify
@@ -4911,7 +4929,12 @@ impl Inner {
             let mut session_id = None;
             let mut reported_model = None;
             let mut refusals = RefusalWatch::default();
+            let mut first_event = true;
             while let Some(event) = rx.recv().await {
+                if std::mem::take(&mut first_event) {
+                    let waited = u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX);
+                    tracing::Span::current().record("first_event_ms", waited);
+                }
                 ctx.out.lines(Some(task_id), lines.push(&event)).await;
                 if in_agent && let Some(line) = refusals.observe(&event) {
                     ctx.out.line(Some(task_id), &line).await;
@@ -7260,6 +7283,24 @@ impl Handler for PlanRunner {
         } else {
             HandlerError::fatal(reason)
         })
+    }
+}
+
+/// Say on a turn's span how it ended. A user's Stop is cancelled, never an error.
+fn end_turn_span(ending: Ending, turn: &Result<Turn, Stop>) {
+    match turn {
+        Ok(turn) if turn.cancelled => ending.cancelled(),
+        Ok(turn) if turn.timed_out => ending.error("timed_out"),
+        Ok(turn) if turn.limit.is_some() => ending.error("run_limit"),
+        Ok(turn) => match turn.outcome {
+            Outcome::Success => ending.ok(),
+            Outcome::Error { .. } => ending.error("failed"),
+            Outcome::UsageLimited(_) => ending.error("usage_limit"),
+            Outcome::ContextOverflow { .. } => ending.error("context_overflow"),
+        },
+        Err(Stop::LeaseLost) => ending.error("interrupted"),
+        Err(Stop::Store(_)) => ending.error("store"),
+        Err(Stop::Fail(_)) => ending.error("failed"),
     }
 }
 

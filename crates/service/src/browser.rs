@@ -51,6 +51,19 @@ pub(crate) struct Browsers {
 }
 
 impl Service {
+    /// The process ids of the browsers otd started.
+    pub(crate) fn browser_pids(&self) -> Vec<u32> {
+        let hosts: Vec<BrowserHost> = self
+            .browsers
+            .hosts
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .values()
+            .cloned()
+            .collect();
+        hosts.iter().filter_map(BrowserHost::pid).collect()
+    }
+
     /// A profile's folder, `~` expanded: `profile`'s, or the default profile's for `None`.
     /// `NOT_FOUND` for a profile that does not exist.
     async fn browser_location(

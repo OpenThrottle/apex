@@ -609,10 +609,12 @@ async fn commands_files_and_processes_there_survive_any_character() {
     assert_eq!(runner.read(&file).await.expect("comes back"), bytes);
     drop(file);
     let begun = Instant::now();
-    while path.exists() && begun.elapsed() < limit {
+    // The folder goes after the file in it, so wait for the folder.
+    let folder = path.parent().expect("a folder");
+    while folder.exists() && begun.elapsed() < limit {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    assert!(!path.parent().expect("a folder").exists(), "is cleaned up");
+    assert!(!folder.exists(), "is cleaned up");
 
     // A process says why it quit, and can be stopped.
     print.args = ["-c", "echo 'ERROR | no space'; exit 1"]

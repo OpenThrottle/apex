@@ -47,7 +47,7 @@ pub(crate) const LAYERS: &[(&str, &[&str])] = &[
     // Running git, creating worktrees and reading `.openthrottle/` files, shared by ot-loop and
     // ot-chat. `ot-domain` for how a site entry is normalized (plan 01a2631d), `ot-automation` for
     // the allowed-command rules a verify command is checked by (plan 01a26879).
-    ("ot-git", &["ot-domain", "ot-automation"]),
+    ("ot-git", &["ot-domain", "ot-automation", "ot-trace"]),
     // What an agent needs to triage a problem with OpenThrottle (plan 01a2c5bb): the masked report, the
     // playbook and the source. otd and `ot triage` share it, so it needs no daemon.
     ("ot-triage", &["ot-domain", "ot-git"]),
@@ -89,9 +89,12 @@ pub(crate) const LAYERS: &[(&str, &[&str])] = &[
     // The updater (plan 01a2a1c2): reads a track's release feed, verifies and downloads an update. No
     // install logic; the caller passes the HTTP client.
     ("ot-update", &["ot-api"]),
+    // otd's local trace files (plan 01a2d21b): the layer that writes finished spans, the reader, and
+    // the guard that says how a span ended. A leaf, so every crate that traces its work can use it.
+    ("ot-trace", &[]),
     ("ot-store", &["ot-api", "ot-automation"]),
-    ("ot-jobs", &["ot-api"]),
-    ("ot-search", &["ot-api", "ot-markdown"]),
+    ("ot-jobs", &["ot-api", "ot-trace"]),
+    ("ot-search", &["ot-api", "ot-markdown", "ot-trace"]),
     // The v1 importer (ADR-18) writes the SQLite file and its search index directly; retired at
     // cutover. Only `ot` may use it. It asks git whether each primary checkout is one.
     (
@@ -104,7 +107,10 @@ pub(crate) const LAYERS: &[(&str, &[&str])] = &[
     // `ot-automation` for the allowed-command rules a driver's widened native form must pass too
     // (plan 01a2804e).
     // `ot-guard` for each driver's form of the guard's rules (plan 01a28f12).
-    ("ot-agents", &["ot-api", "ot-automation", "ot-guard"]),
+    (
+        "ot-agents",
+        &["ot-api", "ot-automation", "ot-guard", "ot-trace"],
+    ),
     // A folder's paths for `@` mentions: walked with .gitignore, fuzzy-matched, kept live by a watcher.
     ("ot-file-index", &["ot-api"]),
     // Background text generation (plan 01a23a7f): titles, branch names, commit and PR text.
@@ -171,11 +177,12 @@ pub(crate) const LAYERS: &[(&str, &[&str])] = &[
             "ot-issues",
             "ot-session-import",
             "ot-triage",
+            "ot-trace",
             // Linking another machine: the pairing exchange and the route connector (plan 01a2a1cb, R11).
             "ot-client",
         ],
     ),
-    ("otd", &["ot-service"]),
+    ("otd", &["ot-service", "ot-trace"]),
     // `ot-ssh` for the `ssh` route kind: the connector opens the host's forward (plan 01a2a1cb, R9).
     ("ot-client", &["ot-api", "ot-ssh"]),
     (
@@ -229,6 +236,7 @@ pub(crate) const LAYERS: &[(&str, &[&str])] = &[
             // `ot theme` reads a theme file and lists the built-in ones (plan 01a2c5ba).
             "ot-themes",
             "ot-triage",
+            "ot-trace",
         ],
     ),
     ("xtask", &["ot-design-tokens", "xtask-commit-lint"]),

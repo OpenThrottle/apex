@@ -1024,6 +1024,43 @@ async fn keep_awake_is_set_on_the_daemon_and_a_refusal_is_shown() -> anyhow::Res
 }
 
 #[tokio::test]
+async fn the_power_section_follows_the_daemons_state_and_saves_to_it() -> anyhow::Result<()> {
+    let daemon = MemoryDaemon::empty();
+    let (controller, frames) = start(&daemon, options(None));
+    controller.intent(Intent::OpenSettingsPage {
+        page: SettingsPage::General,
+    });
+    let power = |v: &ot_app_core::AppView| settings(v).and_then(|s| s.power.clone());
+    frames
+        .until("the state read", |v| {
+            power(v).is_some_and(|p| p.state == "On mains power: background work is running")
+        })
+        .await?;
+
+    let mut status = daemon.power_now();
+    status.on_battery = Some(true);
+    status.profile = "batterySaver".to_owned();
+    status.paused = true;
+    daemon.set_power_status(status);
+    frames
+        .until("the state read again", |v| {
+            power(v).is_some_and(|p| p.state == "On battery: background work is paused")
+        })
+        .await?;
+
+    controller.intent(Intent::PowerSettings {
+        input: ot_app_core::PowerInput::SetDuringTurns { on: false },
+    });
+    frames
+        .until("the switch off", |v| {
+            power(v).is_some_and(|p| !p.busy && p.turns.is_some_and(|t| !t.on))
+        })
+        .await?;
+    assert!(!daemon.keep_awake_now().during_turns);
+    Ok(())
+}
+
+#[tokio::test]
 async fn worktree_settings_save_refresh_on_another_clients_change_and_go_read_only_offline()
 -> anyhow::Result<()> {
     use ot_app_core::domain::{Patch, SettingsScope, WorktreeSettingsPatch};

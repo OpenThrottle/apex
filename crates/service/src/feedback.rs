@@ -52,11 +52,20 @@ impl Service {
             labels: vec![feedback.kind.label().to_owned()],
             assignees: Vec::new(),
         };
+        self.file_on_feedback_repo(&issue)
+            .await
+            .map_err(issue_error)
+    }
+
+    /// File `issue` on [`FEEDBACK_REPO`] through the signed-in `gh`.
+    pub(crate) async fn file_on_feedback_repo(
+        &self,
+        issue: &NewIssue,
+    ) -> Result<FiledFeedback, ot_issues::IssueError> {
         let (owner, name) = FEEDBACK_REPO;
         let tracker = self.issues.github_tracker_for(&format!("{owner}/{name}"));
-        let filed = ot_issues::file_feedback(tracker.as_ref(), &issue, &CancellationToken::new())
-            .await
-            .map_err(issue_error)?;
+        let filed =
+            ot_issues::file_feedback(tracker.as_ref(), issue, &CancellationToken::new()).await?;
         let number = filed
             .key
             .trim_start_matches('#')

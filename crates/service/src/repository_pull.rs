@@ -25,6 +25,7 @@ use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
 use crate::Service;
+use crate::background::Background;
 use crate::rpc::store_error;
 
 /// The job kind of a pass over every repository.
@@ -235,19 +236,22 @@ impl RepositoryPulls {
 }
 
 impl Service {
-    /// Queue a pass at start and every [`crate::Config::pull_every`] after it, unless the last one
-    /// is still queued or running.
+    /// Queue a pass at start and every [`crate::Config::pull_every`] after it (as `power.profile`
+    /// paces it), unless the last one is still queued or running.
     pub(crate) async fn repository_pull_loop(&self, mut shutdown: watch::Receiver<bool>) {
-        let mut wait = self.config.pull_first;
+        let mut pace = self.pace(
+            Background::RepositoryPull,
+            self.config.pull_every,
+            self.config.pull_first,
+        );
         while !*shutdown.borrow() {
             tokio::select! {
-                () = tokio::time::sleep(wait) => {
+                () = pace.due() => {
                     match self.jobs.has_open(REPOSITORY_PULL).await {
                         Ok(true) => {}
                         Ok(false) => self.enqueue_pull_pass().await,
                         Err(err) => tracing::warn!(%err, "could not check for a pull pass"),
                     }
-                    wait = self.config.pull_every.max(Duration::from_millis(1));
                 }
                 _ = shutdown.changed() => {}
             }

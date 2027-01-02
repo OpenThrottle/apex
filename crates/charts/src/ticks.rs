@@ -12,6 +12,10 @@ pub enum ValueFormat {
     Usd,
     /// Token counts: `0`, `623K`, `14.4M`.
     Tokens,
+    /// A share of a whole in percent: `0%`, `25%`.
+    Percent,
+    /// Gibibytes: `0 GB`, `2.5 GB`.
+    Gigabytes,
 }
 
 impl ValueFormat {
@@ -21,6 +25,8 @@ impl ValueFormat {
         match self {
             Self::Usd => compact_usd(value),
             Self::Tokens => compact(value),
+            Self::Percent => format!("{value}%"),
+            Self::Gigabytes => format!("{value} GB"),
         }
     }
 }

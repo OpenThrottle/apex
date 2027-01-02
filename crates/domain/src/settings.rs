@@ -17,10 +17,10 @@ use crate::browser_pages::{
     check_search_template,
 };
 use crate::{
-    AgentSwitches, ChatAccess, DEFAULT_ATTACHMENTS_ROOT, DEFAULT_BROWSER_ROOT,
+    AgentFeedbackMode, AgentSwitches, ChatAccess, DEFAULT_ATTACHMENTS_ROOT, DEFAULT_BROWSER_ROOT,
     DEFAULT_MAX_CONCURRENT_LOOPS, DEFAULT_REPOSITORIES_ROOT, DefaultAgent, ForgeKind,
-    IssueTrackerKind, MAX_LOOP_SLOTS, ProjectId, SettingSource, SettingsScope, ThreadMode,
-    check_location,
+    IssueTrackerKind, MAX_LOOP_SLOTS, PowerProfile, ProjectId, SettingSource, SettingsScope,
+    ThreadMode, check_location,
 };
 
 /// The string forms of the forge kinds a host mapping or `forge.kind` may name: the strings of
@@ -94,6 +94,12 @@ pub enum SettingType {
     LogDays,
     /// `null` for "forever", or a whole number of days, 1 to [`MAX_CAPTURE_RETENTION_DAYS`].
     OptionalCaptureDays,
+    /// `null` for "none", or an `http` or `https` address that holds no credential.
+    OptionalHttpUrl,
+    /// One of [`PowerProfile`]'s string forms.
+    PowerProfile,
+    /// One of [`AgentFeedbackMode`]'s string forms.
+    AgentFeedbackMode,
 }
 
 /// When `otd` warns that its machine is in trouble (`host.noticeThresholds`, plan 01a2a1c2).
@@ -148,6 +154,28 @@ pub const MAX_HOST_WEIGHT: u8 = 100;
 pub const DEFAULT_HOST_WEIGHT: u8 = 50;
 /// The key in a repository's host weights for the daemon that keeps them.
 pub const HOST_WEIGHT_SELF: &str = "self";
+
+/// An address is kept in the clear and shown again, so one that carries a credential is refused.
+fn check_receiver_url(url: &str) -> Result<(), &'static str> {
+    let rest = url.split_once("://").and_then(|(scheme, rest)| {
+        (scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
+            .then_some(rest)
+    });
+    let Some(rest) = rest else {
+        return Err("must be an http or https address");
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    if url.chars().any(|c| c.is_whitespace() || c.is_control()) || authority.is_empty() {
+        return Err("must be an http or https address");
+    }
+    if authority.contains('@') || url.contains(['?', '#']) {
+        return Err(
+            "must not hold a user name, a query or a fragment: put a token in \
+                    OTEL_EXPORTER_OTLP_HEADERS",
+        );
+    }
+    Ok(())
+}
 
 /// A key a setting can be stored under. Unknown keys are errors.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -265,6 +293,16 @@ pub enum SettingKey {
     /// How many days a capture `otd` saved by itself (a Browser pane recording) is kept; `null`,
     /// the default, keeps them forever (global only, plan 01a2bf4f, decision 16).
     CapturesRetentionDays,
+    /// Where `otd` sends its traces over OTLP/HTTP: the user's own receiver; `null`, the default,
+    /// sends them nowhere. The `OTEL_EXPORTER_OTLP_*` endpoint variables win over it (global only,
+    /// plan 01a2d21b). Agents cannot write it.
+    DiagnosticsOtlpTracesUrl,
+    /// How `otd` paces its background work on this machine ([`PowerProfile`], global only,
+    /// `balanced` by default, plan 01a2d21b).
+    PowerProfile,
+    /// Whether agents may write reports about OpenThrottle ([`AgentFeedbackMode`], global only,
+    /// `whenAsked` by default, plan 01a2d21b). Agents cannot write it.
+    FeedbackAgents,
 }
 
 /// The arguments an interactive terminal shell starts with when `terminal.shellArgs` is unset:
@@ -288,7 +326,7 @@ pub enum SettingError {
 
 impl SettingKey {
     /// Every key, in a stable order.
-    pub const ALL: [Self; 48] = [
+    pub const ALL: [Self; 51] = [
         Self::ForgeGithubEnabled,
         Self::ForgeGitlabEnabled,
         Self::ForgeBitbucketEnabled,
@@ -337,6 +375,9 @@ impl SettingKey {
         Self::AgentsEnabled,
         Self::LogsRetentionDays,
         Self::CapturesRetentionDays,
+        Self::DiagnosticsOtlpTracesUrl,
+        Self::PowerProfile,
+        Self::FeedbackAgents,
     ];
 
     /// The stored and wire name.
@@ -391,6 +432,9 @@ impl SettingKey {
             Self::AgentsEnabled => "agents.enabled",
             Self::LogsRetentionDays => "logs.retentionDays",
             Self::CapturesRetentionDays => "captures.retentionDays",
+            Self::DiagnosticsOtlpTracesUrl => "diagnostics.otlpTracesUrl",
+            Self::PowerProfile => "power.profile",
+            Self::FeedbackAgents => "feedback.agents",
         }
     }
 
@@ -454,6 +498,9 @@ impl SettingKey {
             Self::AgentsEnabled => SettingType::AgentSwitches,
             Self::LogsRetentionDays => SettingType::LogDays,
             Self::CapturesRetentionDays => SettingType::OptionalCaptureDays,
+            Self::DiagnosticsOtlpTracesUrl => SettingType::OptionalHttpUrl,
+            Self::PowerProfile => SettingType::PowerProfile,
+            Self::FeedbackAgents => SettingType::AgentFeedbackMode,
         }
     }
 
@@ -500,6 +547,9 @@ impl SettingKey {
                 | Self::AgentsNiceness
                 | Self::LogsRetentionDays
                 | Self::CapturesRetentionDays
+                | Self::DiagnosticsOtlpTracesUrl
+                | Self::PowerProfile
+                | Self::FeedbackAgents
         )
     }
 
@@ -512,6 +562,7 @@ impl SettingKey {
             self,
             Self::ProjectHostWeights
                 | Self::UpdatesTrack
+                | Self::PowerProfile
                 | Self::RepositoriesLocation
                 | Self::ForgeGithubEnabled
                 | Self::ForgeGitlabEnabled
@@ -565,7 +616,8 @@ impl SettingKey {
             | SettingType::OptionalAgent
             | SettingType::OptionalArguments
             | SettingType::OptionalAutomationSlots
-            | SettingType::OptionalCaptureDays => Value::Null,
+            | SettingType::OptionalCaptureDays
+            | SettingType::OptionalHttpUrl => Value::Null,
             SettingType::HostMappings
             | SettingType::HostWeights
             | SettingType::HostThresholds
@@ -598,6 +650,10 @@ impl SettingKey {
             SettingType::UpdateTrack => Value::String("stable".to_owned()),
             SettingType::Niceness => Value::from(DEFAULT_AGENT_NICENESS),
             SettingType::LogDays => Value::from(DEFAULT_LOG_RETENTION_DAYS),
+            SettingType::PowerProfile => Value::String(PowerProfile::default().as_str().to_owned()),
+            SettingType::AgentFeedbackMode => {
+                Value::String(AgentFeedbackMode::default().as_str().to_owned())
+            }
         }
     }
 
@@ -640,6 +696,15 @@ impl SettingKey {
                          or null to keep them forever"
                     ))
                 }),
+            },
+            SettingType::OptionalHttpUrl => match value {
+                Value::Null => Ok(Value::Null),
+                Value::String(s) if s.trim().is_empty() => Ok(Value::Null),
+                other => {
+                    let url = text(other)?;
+                    check_receiver_url(&url).map_err(bad)?;
+                    Ok(Value::String(url))
+                }
             },
             SettingType::OptionalAutomationSlots => match value {
                 Value::Null => Ok(Value::Null),
@@ -845,6 +910,18 @@ impl SettingKey {
                     out.insert(host, Value::String(kind.as_str().to_owned()));
                 }
                 Ok(Value::Object(out.into_iter().collect()))
+            }
+            SettingType::PowerProfile => {
+                let profile = PowerProfile::parse(&text(value)?).ok_or_else(|| {
+                    let names: Vec<_> = PowerProfile::ALL.iter().map(|p| p.as_str()).collect();
+                    bad(&format!("must be one of {}", names.join(", ")))
+                })?;
+                Ok(Value::String(profile.as_str().to_owned()))
+            }
+            SettingType::AgentFeedbackMode => {
+                let mode = AgentFeedbackMode::parse(&text(value)?)
+                    .ok_or_else(|| bad("must be one of off, whenAsked, onProblems"))?;
+                Ok(Value::String(mode.as_str().to_owned()))
             }
             SettingType::UpdateTrack => {
                 let text = text(value)?.to_ascii_lowercase();
@@ -1489,6 +1566,29 @@ mod tests {
             assert!(key.validate(&bad).is_err(), "{bad}");
         }
         Ok(())
+    }
+
+    #[test]
+    fn the_trace_receiver_is_an_http_address_that_holds_no_credential() {
+        let key = SettingKey::DiagnosticsOtlpTracesUrl;
+        assert!(key.global_only() && !key.admin_device_may_write());
+        assert_eq!(key.default_value(), Value::Null);
+        assert_eq!(key.validate(&json!("  ")), Ok(Value::Null));
+        for good in [
+            "http://localhost:4318",
+            "https://otel.example.test/v1/traces",
+        ] {
+            assert_eq!(key.validate(&json!(good)), Ok(json!(good)));
+        }
+        for bad in [
+            "localhost:4318",
+            "grpc://localhost:4317",
+            "http://",
+            "http://user:secret@example.test",
+            "https://example.test/v1/traces?key=secret",
+        ] {
+            assert!(key.validate(&json!(bad)).is_err(), "{bad} was accepted");
+        }
     }
 
     #[test]

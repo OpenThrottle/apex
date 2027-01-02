@@ -100,12 +100,15 @@ async fn git_call(
     if let Some(path) = path {
         command.env("PATH", path);
     }
+    let span = ot_git::GitSpan::new(args);
     let output = tokio::select! {
-        output = command.output() => output.map_err(|err| ForgeError::Failed(format!(
-            "could not run {}: {err}", git.to_string_lossy()
-        )))?,
+        output = command.output() => output,
         () = cancel.cancelled() => return Err(ForgeError::Cancelled),
     };
+    span.output(&output);
+    let output = output.map_err(|err| {
+        ForgeError::Failed(format!("could not run {}: {err}", git.to_string_lossy()))
+    })?;
     Ok(GitOut {
         ok: output.status.success(),
         code: output.status.code(),

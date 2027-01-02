@@ -20,6 +20,7 @@ use ot_update::{AssetKind, Feed, Fetched, Platform, Release, Selection, Track, V
 use tokio::sync::{broadcast, watch};
 
 use crate::Service;
+use crate::background::Background;
 
 /// How often otd looks for an update by itself.
 pub(crate) const CHECK_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
@@ -455,19 +456,22 @@ impl Service {
         }
     }
 
-    /// Check at start and every `check_every`, while `updates.checkAutomatically` is on.
+    /// Check at start and every `check_every` (as `power.profile` paces it), while `updates.checkAutomatically` is on.
     pub(crate) async fn update_loop(&self, mut shutdown: watch::Receiver<bool>) {
         if !self.config.updates.enabled {
             return;
         }
         // Not in the first seconds of a start: the daemon has other work to do then.
-        let mut wait = Duration::from_secs(20);
+        let mut pace = self.pace(
+            Background::UpdateCheck,
+            self.config.updates.check_every,
+            Duration::from_secs(20),
+        );
         while !*shutdown.borrow() {
             tokio::select! {
-                () = tokio::time::sleep(wait) => {}
+                () = pace.due() => {}
                 _ = shutdown.changed() => continue,
             }
-            wait = self.config.updates.check_every;
             if self.update_auto().await {
                 self.check_for_update(None).await;
             }

@@ -12,6 +12,9 @@ use ot_api::domain::{AgentTier, DeviceScope, DeviceScopes};
 /// these.
 pub(crate) const AGENT_READ: &[&str] = &[
     "system.ping",
+    // A report about OpenThrottle, at any tier: it only adds a pending row, which the user files or
+    // declines (plan 01a2d21b).
+    "agentFeedback.submit",
     // Which machines are linked (no secret): plan 01a2a1cb, R11.
     "machines.list",
     "agentClient.current",
@@ -233,6 +236,21 @@ pub(crate) fn allows(tier: AgentTier, method: &str) -> bool {
 /// list or the other).
 #[cfg(test)]
 pub(crate) const AGENT_DENIED: &[&str] = &[
+    // Agents' reports are the user's to read and answer (plan 01a2d21b).
+    "agentFeedback.approve",
+    "agentFeedback.decline",
+    "agentFeedback.list",
+    // otd's log, failures, traces and history, and where traces go (plan 01a2d21b): the user's.
+    "diagnostics.exportState",
+    "diagnostics.exportTest",
+    "diagnostics.failures",
+    "diagnostics.history",
+    "diagnostics.logs",
+    "diagnostics.processes",
+    "diagnostics.stopProcess",
+    "diagnostics.subscribeLogs",
+    "diagnostics.traces",
+    "diagnostics.unsubscribeLogs",
     // Simulators, emulators and phones (plan 01a2a1bd): the user's. An agent has `devices.agent.list`
     // and `act`, which check its turn's grant; whether it may, and who has control, is the user's.
     "chat.setDevices",
@@ -561,6 +579,7 @@ pub(crate) const AGENT_DENIED: &[&str] = &[
     "item.resolve",
     "keepAwake.get",
     "keepAwake.set",
+    "power.get",
     "ledger.harvest",
     "ledger.list",
     "ledger.listForTask",
@@ -1000,6 +1019,7 @@ pub(crate) const DEVICE_READ: &[&str] = &[
     "issues.types",
     "item.resolve",
     "keepAwake.get",
+    "power.get",
     "ledger.list",
     "ledger.listForTask",
     "ledger.screenshot",
@@ -1358,6 +1378,20 @@ pub(crate) const DEVICE_TERMINAL: &[&str] = &[
 
 /// `admin`: settings, automations and their approvals, pairing, devices, machines, folders, secrets.
 pub(crate) const DEVICE_ADMIN: &[&str] = &[
+    "agentFeedback.approve",
+    "agentFeedback.decline",
+    "agentFeedback.list",
+    "agentFeedback.submit",
+    "diagnostics.exportState",
+    "diagnostics.exportTest",
+    "diagnostics.failures",
+    "diagnostics.history",
+    "diagnostics.logs",
+    "diagnostics.processes",
+    "diagnostics.stopProcess",
+    "diagnostics.subscribeLogs",
+    "diagnostics.traces",
+    "diagnostics.unsubscribeLogs",
     "themes.clearDefault",
     "themes.publish",
     "themes.remove",
@@ -1970,6 +2004,7 @@ mod tests {
             "wake.set",
             "keepAwake.get",
             "keepAwake.set",
+            "power.get",
             "usage.consent.get",
             "usage.consent.set",
             "usage.limits.get",
@@ -2110,6 +2145,24 @@ mod tests {
             }
         }
         anyhow::ensure!(!service.keep_awake_setting().enabled);
+
+        // The hold during turns alone is a daemon setting an `admin` device may change.
+        let turns = serde_json::json!({
+            "jsonrpc": "2.0", "id": 1, "method": "keepAwake.set",
+            "params": {"update": {"duringTurns": false}},
+        })
+        .to_string();
+        let (reply, _) = device(DevicePreset::Standard)
+            .raw_json_request(&turns, 1)
+            .await?;
+        anyhow::ensure!(!reply.get().contains("\"result\""), "{reply}");
+        anyhow::ensure!(service.keep_awake_setting().during_turns);
+        let (reply, _) = device(DevicePreset::Full)
+            .raw_json_request(&turns, 1)
+            .await?;
+        // The setting has an `error` field of its own, so look for the result.
+        anyhow::ensure!(reply.get().contains("\"result\""), "{reply}");
+        anyhow::ensure!(!service.keep_awake_setting().during_turns);
         Ok(())
     }
 

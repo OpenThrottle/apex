@@ -41,11 +41,11 @@ use ot_client::{
     McpCatalogEntry, McpDuplicates, McpImportPick, McpImportScan, McpImported, McpInstancePatch,
     McpInstanceRef, McpInstanceState, McpOAuthStarted, McpSecretSaved, ModelFetchStart,
     ModelStatus, NewMcpInstance, Page, Permission, PermissionState, PermissionStatus, PhoneAccess,
-    PhoneAccessUpdate, PlanPage, ProjectAvatar, ProjectSummary, RepoActionResult, ResolvedItem,
-    ResolvedKind, RewindConfirm, RewindPreview, RewindResult, RunSettled, ShipMessages, SkillEntry,
-    SkillUsageSummary, TaskStatusChanged, TurnSettings, UsageSummary, WakeSetting,
-    WakeSettingUpdate, WorktreeCleanupEntry, WorktreeCleanupEvent, WorktreeSettingsState,
-    cleanup_log_limit, id_resolve_limit, plan_page_limit,
+    PhoneAccessUpdate, PlanPage, PowerStatus, ProjectAvatar, ProjectSummary, RepoActionResult,
+    ResolvedItem, ResolvedKind, RewindConfirm, RewindPreview, RewindResult, RunSettled,
+    ShipMessages, SkillEntry, SkillUsageSummary, TaskStatusChanged, TurnSettings, UsageSummary,
+    WakeSetting, WakeSettingUpdate, WorktreeCleanupEntry, WorktreeCleanupEvent,
+    WorktreeSettingsState, cleanup_log_limit, id_resolve_limit, plan_page_limit,
 };
 use ot_client::{ScreenshotData, TaskChanges, TaskReview};
 use tokio::sync::mpsc;
@@ -116,6 +116,10 @@ struct State {
         Result<Vec<ot_client::domain::RepositoryPullRequest>, String>,
     >,
     plans: Vec<Plan>,
+    /// Agents' reports, newest first.
+    agent_feedback: Vec<ot_client::domain::AgentFeedback>,
+    /// Why filing fails, until cleared.
+    agent_feedback_failure: Option<String>,
     tasks: Vec<Task>,
     runs: Vec<PlanRun>,
     output: Vec<OutputChunk>,
@@ -168,6 +172,7 @@ struct State {
     /// The keep-awake setting, as the daemon would report it, and why the next change is refused.
     keep_awake: KeepAwakeSetting,
     keep_awake_refusal: Option<String>,
+    power: PowerStatus,
     /// The chats with "Wake on PR activity" switched off.
     wake_off: std::collections::HashSet<ChatId>,
     /// Screen Recording as otd reports it, and what it becomes once asked.
@@ -505,6 +510,8 @@ impl MemoryDaemon {
                 state: Mutex::new(State {
                     pull_requests: std::collections::HashMap::new(),
                     plans: Vec::new(),
+                    agent_feedback: Vec::new(),
+                    agent_feedback_failure: None,
                     tasks: Vec::new(),
                     runs: Vec::new(),
                     output: Vec::new(),
@@ -553,10 +560,19 @@ impl MemoryDaemon {
                     },
                     wake_refusal: None,
                     keep_awake: KeepAwakeSetting {
+                        during_turns: true,
                         supported: true,
                         ..KeepAwakeSetting::default()
                     },
                     keep_awake_refusal: None,
+                    power: PowerStatus {
+                        profile: "balanced".to_owned(),
+                        supported: true,
+                        on_battery: Some(false),
+                        low_power: Some(false),
+                        locked: Some(false),
+                        ..PowerStatus::default()
+                    },
                     wake_off: Default::default(),
                     screen_recording: PermissionState::NotGranted,
                     screen_recording_after_ask: PermissionState::Granted,
@@ -1230,6 +1246,65 @@ impl MemoryDaemon {
     /// Refuse the changes to the keep-awake setting that follow, with this reason.
     pub fn refuse_keep_awake(&self, reason: Option<String>) {
         self.state().keep_awake_refusal = reason;
+    }
+
+    /// An agent wrote this report.
+    pub fn add_agent_feedback(&self, report: ot_client::domain::AgentFeedback) {
+        let mut state = self.state();
+        state.agent_feedback.insert(0, report);
+        Self::publish(&mut state, Change::AgentFeedbackChanged);
+    }
+
+    /// Fail the filings that follow, with this reason.
+    pub fn fail_agent_feedback(&self, reason: Option<String>) {
+        self.state().agent_feedback_failure = reason;
+    }
+
+    /// What `agentFeedback.approve` (`file`) or `.decline` does to a report that waits.
+    fn answer_agent_feedback(
+        &self,
+        id: ot_client::domain::AgentFeedbackId,
+        file: bool,
+    ) -> Fallible<ot_client::domain::AgentFeedback> {
+        use ot_client::domain::AgentFeedbackState as State;
+        self.reach()?;
+        let mut state = self.state();
+        let failure = state.agent_feedback_failure.clone();
+        let report = state
+            .agent_feedback
+            .iter_mut()
+            .find(|report| {
+                report.id == id && matches!(report.state, State::Pending | State::Failed { .. })
+            })
+            .ok_or_else(|| {
+                ClientFailure::new(FailureKind::Invalid, "that report was answered already")
+            })?;
+        report.state = match (file, failure) {
+            (false, _) => State::Declined,
+            (true, Some(reason)) => State::Failed { reason },
+            (true, None) => State::Filed {
+                number: 1,
+                url: "https://github.com/OpenThrottle/apex/issues/1".to_owned(),
+            },
+        };
+        let answered = report.clone();
+        Self::publish(&mut state, Change::AgentFeedbackChanged);
+        Ok(answered)
+    }
+
+    /// What the daemon's machine reports about its power from now on.
+    pub fn set_power_status(&self, status: PowerStatus) {
+        self.state().power = status;
+    }
+
+    /// The power state as `power.get` answers it.
+    #[must_use]
+    pub fn power_now(&self) -> PowerStatus {
+        let state = self.state();
+        PowerStatus {
+            during_turns: state.keep_awake.during_turns,
+            ..state.power.clone()
+        }
     }
 
     /// The keep-awake setting as the daemon holds it now.
@@ -3378,6 +3453,71 @@ impl AppClient for MemoryDaemon {
         self.theme_image_now(&id, offset)
     }
 
+    async fn log_dir(&self) -> Fallible<Option<String>> {
+        self.reach()?;
+        Ok(None)
+    }
+
+    // The demo daemon keeps no log, traces or processes of its own.
+    async fn diagnostics_logs(&self, _query: ot_client::LogQuery) -> Fallible<ot_client::LogPage> {
+        self.reach()?;
+        Ok(ot_client::LogPage::default())
+    }
+
+    async fn subscribe_diagnostics_logs(
+        &self,
+        _follow: ot_client::LogFollow,
+    ) -> Fallible<crate::client::LogStream> {
+        self.reach()?;
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        // Held open, as the daemon's stream is.
+        std::mem::forget(tx);
+        Ok(rx)
+    }
+
+    async fn diagnostics_failures(
+        &self,
+        _range: ot_client::TimeRange,
+    ) -> Fallible<ot_client::Failures> {
+        self.reach()?;
+        Ok(ot_client::Failures::default())
+    }
+
+    async fn diagnostics_traces(
+        &self,
+        _range: ot_client::TimeRange,
+    ) -> Fallible<ot_client::TraceReport> {
+        self.reach()?;
+        Ok(ot_client::TraceReport::default())
+    }
+
+    async fn diagnostics_history(
+        &self,
+        _range: ot_client::TimeRange,
+    ) -> Fallible<ot_client::ResourceHistory> {
+        self.reach()?;
+        Ok(ot_client::ResourceHistory::default())
+    }
+
+    async fn diagnostics_processes(&self) -> Fallible<ot_client::ProcessList> {
+        self.reach()?;
+        Ok(ot_client::ProcessList::default())
+    }
+
+    async fn diagnostics_stop_process(&self, _pid: u32, _started_at_ms: u64) -> Fallible<()> {
+        self.reach()
+    }
+
+    async fn diagnostics_export_state(&self) -> Fallible<ot_client::TraceExportState> {
+        self.reach()?;
+        Ok(ot_client::TraceExportState::default())
+    }
+
+    async fn diagnostics_export_test(&self) -> Fallible<ot_client::TraceExportTest> {
+        self.reach()?;
+        Ok(ot_client::TraceExportTest::default())
+    }
+
     async fn storage_retention_preview(
         &self,
         _key: ot_client::domain::SettingKey,
@@ -4496,6 +4636,30 @@ impl AppClient for MemoryDaemon {
         Ok(self.state().keep_awake.clone())
     }
 
+    async fn agent_feedback(&self) -> Fallible<Vec<ot_client::domain::AgentFeedback>> {
+        self.reach()?;
+        Ok(self.state().agent_feedback.clone())
+    }
+
+    async fn agent_feedback_approve(
+        &self,
+        id: ot_client::domain::AgentFeedbackId,
+    ) -> Fallible<ot_client::domain::AgentFeedback> {
+        self.answer_agent_feedback(id, true)
+    }
+
+    async fn agent_feedback_decline(
+        &self,
+        id: ot_client::domain::AgentFeedbackId,
+    ) -> Fallible<ot_client::domain::AgentFeedback> {
+        self.answer_agent_feedback(id, false)
+    }
+
+    async fn power_status(&self) -> Fallible<PowerStatus> {
+        self.reach()?;
+        Ok(self.power_now())
+    }
+
     async fn set_keep_awake_setting(
         &self,
         update: KeepAwakeSettingUpdate,
@@ -4508,6 +4672,9 @@ impl AppClient for MemoryDaemon {
         if let Some(enabled) = update.enabled {
             state.keep_awake.enabled = enabled;
             state.keep_awake.active = enabled;
+        }
+        if let Some(during_turns) = update.during_turns {
+            state.keep_awake.during_turns = during_turns;
         }
         Ok(state.keep_awake.clone())
     }

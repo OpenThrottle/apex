@@ -1,9 +1,11 @@
 //! Performing the effects that need a daemon client, and reporting back as events.
 
 mod actions;
+mod agent_feedback;
 mod agent_switches;
 mod attachment_preview;
 mod automation_limit;
+mod diagnostics;
 mod global_settings;
 mod hosts;
 pub(crate) use hosts::{find_on, read_weights};
@@ -2622,6 +2624,15 @@ pub(crate) async fn perform<C: AppClient>(
             out.send(Event::Settings(settings::Event::LocalModels(event)));
         })
         .await,
+        Effect::LoadLicenses => Box::pin(async {
+            let loaded = tokio::task::spawn_blocking(crate::licenses::load)
+                .await
+                .unwrap_or_else(|error| Err(error.to_string()));
+            let event = crate::licenses::Event::Loaded(loaded);
+            out.send(Event::Settings(settings::Event::Licenses(event)));
+        })
+        .await,
+        Effect::Diagnostics(effect) => Box::pin(diagnostics::perform(client, effect, out)).await,
         Effect::LoadStorage => Box::pin(storage::load(client, out)).await,
         Effect::StopHostRun { pid, name } => Box::pin(async move {
             let result = client.stop_host_run(pid).await;
@@ -2797,8 +2808,57 @@ pub(crate) async fn perform<C: AppClient>(
             out.send(Event::Settings(event));
         })
         .await,
+        effect @ (Effect::LoadAgentFeedback { .. }
+        | Effect::LoadAgentFeedbackMode
+        | Effect::ApproveAgentFeedback { .. }
+        | Effect::DeclineAgentFeedback { .. }
+        | Effect::SetAgentFeedbackMode { .. }) => agent_feedback::perform(client, effect, out).await,
         Effect::LoadAutomationLimit => automation_limit::load(client, out).await,
         Effect::SaveAutomationLimit { most } => automation_limit::save(client, most, out).await,
+        Effect::LoadPower { delay, generation } => Box::pin(async {
+            if !delay.is_zero() {
+                tokio::time::sleep(delay).await;
+            }
+            let event = match client.power_status().await {
+                Ok(status) => crate::power_settings::Event::Loaded { generation, status },
+                Err(failure) => {
+                    out.failed(&failure);
+                    crate::power_settings::Event::LoadFailed {
+                        generation,
+                        failure,
+                    }
+                }
+            };
+            out.send(Event::Settings(settings::Event::Power(event)));
+        })
+        .await,
+        Effect::SetPowerProfile { profile } => Box::pin(async {
+            let value = serde_json::Value::String(profile.as_str().to_owned());
+            let saved = client
+                .set_setting(SettingsScope::Global, SettingKey::PowerProfile, value)
+                .await
+                .map(drop)
+                .inspect_err(|failure| out.failed(failure));
+            out.send(Event::Settings(settings::Event::Power(
+                crate::power_settings::Event::Saved(saved),
+            )));
+        })
+        .await,
+        Effect::SetAwakeDuringTurns { on } => Box::pin(async {
+            let update = KeepAwakeSettingUpdate {
+                during_turns: Some(on),
+                ..KeepAwakeSettingUpdate::default()
+            };
+            let saved = client
+                .set_keep_awake_setting(update)
+                .await
+                .map(drop)
+                .inspect_err(|failure| out.failed(failure));
+            out.send(Event::Settings(settings::Event::Power(
+                crate::power_settings::Event::Saved(saved),
+            )));
+        })
+        .await,
         Effect::LoadKeepAwake => Box::pin(async {
             let event = match client.keep_awake_setting().await {
                 Ok(state) => settings::Event::KeepAwakeLoaded(state),
@@ -2815,6 +2875,7 @@ pub(crate) async fn perform<C: AppClient>(
         Effect::SetKeepAwake { enabled } => Box::pin(async {
             let update = KeepAwakeSettingUpdate {
                 enabled: Some(enabled),
+                ..KeepAwakeSettingUpdate::default()
             };
             let event = match client.set_keep_awake_setting(update).await {
                 Ok(state) => settings::Event::KeepAwakeChanged(state),

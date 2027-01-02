@@ -14,6 +14,7 @@ workspace = true
 anyhow.workspace = true
 cargo_metadata.workspace = true
 clap.workspace = true
+flate2.workspace = true
 rustc-demangle.workspace = true
 ot-design-tokens.workspace = true
 xtask-commit-lint.workspace = true

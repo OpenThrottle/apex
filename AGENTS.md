@@ -53,6 +53,12 @@ How a key reaches OpenThrottle or an agent, and what stays visible to the agent:
 in a thread? Call `request_secret`; never ask for it in the chat, and never print it. An agent that investigates
 OpenThrottle itself: [docs/triage.md](docs/triage.md).
 
+## Diagnostics, privacy, power and feedback
+
+The trace files and the attributes a span may carry, `ot trace summary`, the OTLP export, every host `otd`
+contacts by itself, power profiles, keep awake and agent feedback: [docs/diagnostics.md](docs/diagnostics.md).
+Read it before adding a span attribute, a background loop or a new outbound connection, and update it.
+
 ## Usage, cost and limits
 
 What is read of an agent's usage and when, model prices, subscription limits, HTTP quota sources, and
@@ -63,7 +69,7 @@ What is read of an agent's usage and when, model prices, subscription limits, HT
 | Folder | Holds |
 | --- | --- |
 | `applications/` | Binaries: `daemon` (`otd`), `app` (`ot-app`), `mcp` (`ot-mcp`), `cli` (`ot`); `relay` (`ot-relay`, the Cloudflare Worker: its own wasm32 workspace, outside the native gate) |
-| `crates/` | Libraries: `domain`, `markdown`, `commander`, `charts`, `toast`, `file-drop`, `preview`, `automation`, `guard`, `triage`, `api`, `store`, `jobs`, `search`, `file-index`, `git`, `import`, `session-import`, `agents`, `textgen`, `loop`, `issues`, `chat`, `usage`, `oauth`, `power`, `terminal`, `ssh`, `relay-wire`, `webhook-wire`, `webhook`, `browser`, `cookie-import`, `devices`, `update`, `service`, `client`, `app-core`, `snap-shot`, `ui`, `design-tokens`, `themes`, `ffi`, `ffi-bindgen` |
+| `crates/` | Libraries: `domain`, `markdown`, `commander`, `charts`, `toast`, `file-drop`, `preview`, `automation`, `guard`, `triage`, `api`, `trace`, `store`, `jobs`, `search`, `file-index`, `git`, `import`, `session-import`, `agents`, `textgen`, `loop`, `issues`, `chat`, `usage`, `oauth`, `power`, `terminal`, `ssh`, `relay-wire`, `webhook-wire`, `webhook`, `browser`, `cookie-import`, `devices`, `update`, `service`, `client`, `app-core`, `snap-shot`, `ui`, `design-tokens`, `themes`, `ffi`, `ffi-bindgen` |
 | `databases/openthrottle/migrations/` | `sqlx` migrations |
 | `.openthrottle/` | What OpenThrottle reads from this repository: `ot-loop.json` (a loop's commands) and `browser.json` (the sites a loop run's browser may open); each counts only once the user approves it. Also `worktree.json` (a worktree's commands) and `project.json` (shared actions, each approved before it runs, and defaults). All four: [docs/project-config.md](docs/project-config.md) |
 | `schemas/` | The JSON schemas of those four files, written by hand; a test in `ot-git` fails when a key is in a parser and not its schema, or the reverse. Also `theme.schema.json`, the theme file ([docs/themes.md](docs/themes.md)), kept in step by a test in `ot-themes` |
@@ -96,8 +102,9 @@ session-import ← service          (past agent sessions as chats: a reader per 
 loop ← issues ← service            (issue trackers: the forges' issues, Linear and Jira Cloud, plan 01a2344c)
 api ← file-index ← service       (a folder's paths for `@` mentions: gitignore-aware walk, fuzzy search)
 api ← host ← service              (memory, CPU, load and disks of the daemon's machine, on sysinfo: `host.stats`, plan 01a2a1c2)
+trace ← {git, agents, jobs, search, textgen, loop, chat, service, daemon, cli}  (a leaf: `trace.<date>.jsonl` beside the logs, the layer that writes finished spans, never content, the reader, and how a span ended, plan 01a2d21b)
 api ← update ← service            (the updater: a track's release feed, a verified download; no install logic, plan 01a2a1c2)
-power ← service                    (wake the Mac for a scheduled run, keep it awake mid-run, or awake and unlocked while otd runs, a setting; macOS IOKit and `caffeinate`, plans 9be2c046, 01a2cdeb)
+power ← service                    (wake the Mac for a scheduled run, keep it awake mid-run, or awake and unlocked while otd runs, a setting; awake, idle sleep only, while a chat turn runs; whether it is on battery, in Low Power Mode or locked, which pauses background work (`power.profile`); macOS IOKit and `caffeinate`, plans 9be2c046, 01a2cdeb, 01a2d21b)
 app-core ← snap-shot ← app         (SnapShots: capture the front window with ScreenCaptureKit; macOS only, docs/snapshots.md, plan 01a2bf4e)
 permissions ← {service, loop, cli, daemon} (Screen Recording status in otd, read by running otd again; its fix text shared by the loop and `ot doctor`, plans 01a272da, 01a26879, 01a2b345)
 permissions ← {snap-shot, app}     (the app's own Screen Recording and Accessibility, read by running the app again, plan 01a2bf4e)
@@ -148,6 +155,7 @@ cargo deny check                         # cargo install cargo-deny
 cargo xtask check-boundaries
 cargo xtask check-spacing                # every padding, gap and line height is a token (ADR-26)
 cargo xtask check-tests                  # no crate has more than one top-level tests/*.rs
+cargo xtask licenses [--check]           # the licence of everything shipped, into crates/app-core/assets/licenses.json.gz; rerun after a dependency change
 cargo xtask affected --base origin/main  # changed files → crates to check
 cargo xtask validate-task --base <sha>   # one change's check: fmt, clippy + nextest on affected crates, matching drift checks
 cargo xtask app-icon [--check]           # compile AppIcon.icon into the committed AppIcon.compiled/ (macOS 26+ Mac); rerun after editing the .icon
@@ -182,7 +190,7 @@ swift-smoke, `verify-app` and `dev-app` do (`SHARED_UNITS` in `xtask/src/workspa
 
 `cargo xtask ci` runs, cheapest first so a red gate is red early: fmt; the checks that only read files
 (check-boundaries, agent-config `--check`, tokens `--check`, app-icon `--check`, check-spacing, check-tests, the skill
-layout check, the release script tests, cargo-deny); clippy; codegen `--check` and sqlx-prepare `--check`, which compile; nextest;
+layout check, the release script tests, cargo-deny, licenses `--check`); clippy; codegen `--check` and sqlx-prepare `--check`, which compile; nextest;
 and on macOS swift-smoke. The scoped gate keeps that order. Once all of them pass, it sweeps this worktree's `target.noindex/` (see below); a
 failed sweep prints `sweep failed: …` and the gate still passes. With `--base <rev>` it is scoped to
 what changed since the merge-base with `<rev>`: fmt, clippy and nextest over the affected crates and
@@ -198,6 +206,13 @@ reach. swift-smoke checks the generated bindings only: no gate builds `native/ap
 while it is frozen (plan 01a2678b). Change anything in `crates/ffi`
 and regenerate the bindings with `cargo xtask codegen`, committing the result. Add or change a
 `sqlx::query!` or a migration and run `cargo xtask sqlx-prepare`, committing `.sqlx/`.
+
+`cargo xtask licenses` reads the crates of `ot-app`, `otd`, `ot` and `ot-mcp` for the released targets (`SHIPPED` in
+`xtask/src/licenses.rs`) and their licence files, and what is not a crate (xterm.js, fonts, the embedding model, a
+note per `vendor/` folder) from `licenses.toml`. A crate with no licence file gets the standard text in
+`xtask/licenses/`, and the command lists those. After changing a dependency, `vendor/`, vendored assets or
+`licenses.toml`, run it and commit the file; the scoped gate checks it when a manifest, `Cargo.lock`, `vendor/`,
+`crates/ui/assets/vendor/`, `licenses.toml` or the file itself changed.
 
 Cargo never deletes old build units, so `target.noindex/` only grows. `cargo xtask sweep` removes the
 `build/<pkg>/<hash>/` units (also in `test-bins/`, `sqlx-prepare/` and `swift-smoke/`) that cargo

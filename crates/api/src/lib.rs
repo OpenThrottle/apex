@@ -27,6 +27,7 @@ mod command_runs;
 mod command_steps;
 mod composer_draft;
 mod devices;
+mod diagnostics;
 mod endpoints;
 mod environment;
 mod error;
@@ -48,6 +49,7 @@ mod pairing;
 mod path;
 mod permissions;
 mod phone;
+mod power;
 mod preview_tunnel;
 mod project;
 mod project_context;
@@ -91,39 +93,40 @@ use jsonrpsee::types::ErrorObjectOwned;
 pub use ot_domain as domain;
 use ot_domain::{
     AccessDefaults, ActionShortcut, ActionSuggestion, Activity, AddedFolder, AgentClient,
-    AgentClientId, AgentDefaults, AgentModels, AgentStatus, AgentTier, AgentUpdateResult,
-    AgentsOff, ArtifactId, ArtifactKind, Attachment, AttachmentId, AutomationDraft, AutomationId,
-    AutomationRun, AutomationRunId, AutomationSpec, BrowserProfileId, BrowserSites, BrowserTabId,
-    ChainId, ChainSettings, Chat, ChatAccess, ChatBulkAction, ChatBulkResult, ChatChild,
-    ChatCounts, ChatGoal, ChatGroup, ChatGroupId, ChatId, ChatIssueLink, ChatListItem,
-    ChatListView, ChatRule, ChatRuleId, ChatSecretFile, ChatSecretId, ChatSort, ChatState,
-    ChatTurn, ChatTurnId, Checkout, CheckoutId, CloneEvent, CloneStart, CloneStatus, ContextItem,
-    ContextItemId, ContextItemPatch, ContextOverrideMode, CreatedRepository, Device, DeviceId,
-    DeviceScopes, DiscoveryReport, DraftReviewComment, DraftReviewCommentId, DriverCapabilities,
-    FiledFeedback, ForgeAccess, ForgeKind, GoalAction, HideReason, Issue, IssueComment,
-    IssueCounts, IssueFilter, IssueLabel, IssueMilestone, IssuePriority, IssueStateReason,
-    IssueSummary, IssueTrackerKind, IssueTransition, IssueType, IssueUser, JiraProject, JobId,
-    LastActivity, LinearTeam, LinkedWork, Loop, LoopCommands, LoopCommandsSetting, LoopId,
-    LoopListKind, McpField, McpScope, McpTransport, MergeMethod, MessageKind, MessageStatus,
-    NewAutomation, NewCheckout, NewContextItem, NewDraftReviewComment, NewFeedback, NewIssue,
-    NewNote, NewPlan, NewProject, NewProjectAction, NewProjectRemote, NewRepository, NewTask,
-    NewTaskReviewComment, Note, NoteId, NotePatch, OutputChunk, PermissionChoice, Plan, PlanDraft,
-    PlanId, PlanIssueLink, PlanMessage, PlanPatch, PlanRun, PlanSort, PlanTag, ProjectAction,
-    ProjectActionId, ProjectActionPatch, ProjectConfig, ProjectFolder, ProjectFolderId, ProjectId,
-    ProjectPatch, PublishedRepository, PullRequestCapabilities, PullRequestDetail,
-    PullRequestFilesPage, PullRequestFilter, PullRequestSearch, PullRequestSort,
-    PullRequestSortOrder, PullRequestStack, PullRequestViewId, PullRequestWrite, QuestionAnswers,
-    QuestionAttachments, RemoteOwner, RemoteRepository, Repository, RepositoryId, RepositoryPatch,
-    RepositoryPullRequest, RepositoryRule, RepositoryRuleId, ResolvedCheckout,
-    ResolvedLoopCommands, ResolvedSetting, RevertedPullRequest, ReviewGuide, ReviewVerdict,
-    RuleSpec, RunId, RunMcpServer, RunSkill, RunStatus, SavedPullRequestView, ScopedSetting,
-    SearchResults, SearchSource, SessionId, SettingInspection, SettingKey, SettingsScope,
-    SkillCallEntry, SkillCallPath, SkillName, SkillScope, SkillVisibility, StackActionResult, Task,
-    TaskDraft, TaskId, TaskOutcomeSummary, TaskPatch, TaskReviewComment, TaskReviewCommentId,
-    TaskReviewRound, ThreadModeDefaults, TurnEdit, UnixMillis, UsageConsent, UsageConsentKind,
-    UsageModelPricing, UsagePrice, UsageRange, UsageSource, UsageSourceId, ViewedFile,
-    WebhookConfig, WebhookDelivery, WorkArtifact, WorkSession, WorkStatus, WorkspaceImport,
-    WorktreeCommandKind, WorktreeCommands, WorktreeSettingsPatch,
+    AgentClientId, AgentDefaults, AgentFeedback, AgentFeedbackId, AgentModels, AgentStatus,
+    AgentTier, AgentUpdateResult, AgentsOff, ArtifactId, ArtifactKind, Attachment, AttachmentId,
+    AutomationDraft, AutomationId, AutomationRun, AutomationRunId, AutomationSpec,
+    BrowserProfileId, BrowserSites, BrowserTabId, ChainId, ChainSettings, Chat, ChatAccess,
+    ChatBulkAction, ChatBulkResult, ChatChild, ChatCounts, ChatGoal, ChatGroup, ChatGroupId,
+    ChatId, ChatIssueLink, ChatListItem, ChatListView, ChatRule, ChatRuleId, ChatSecretFile,
+    ChatSecretId, ChatSort, ChatState, ChatTurn, ChatTurnId, Checkout, CheckoutId, CloneEvent,
+    CloneStart, CloneStatus, ContextItem, ContextItemId, ContextItemPatch, ContextOverrideMode,
+    CreatedRepository, Device, DeviceId, DeviceScopes, DiscoveryReport, DraftReviewComment,
+    DraftReviewCommentId, DriverCapabilities, FiledFeedback, ForgeAccess, ForgeKind, GoalAction,
+    HideReason, Issue, IssueComment, IssueCounts, IssueFilter, IssueLabel, IssueMilestone,
+    IssuePriority, IssueStateReason, IssueSummary, IssueTrackerKind, IssueTransition, IssueType,
+    IssueUser, JiraProject, JobId, LastActivity, LinearTeam, LinkedWork, Loop, LoopCommands,
+    LoopCommandsSetting, LoopId, LoopListKind, McpField, McpScope, McpTransport, MergeMethod,
+    MessageKind, MessageStatus, NewAgentFeedback, NewAutomation, NewCheckout, NewContextItem,
+    NewDraftReviewComment, NewFeedback, NewIssue, NewNote, NewPlan, NewProject, NewProjectAction,
+    NewProjectRemote, NewRepository, NewTask, NewTaskReviewComment, Note, NoteId, NotePatch,
+    OutputChunk, PermissionChoice, Plan, PlanDraft, PlanId, PlanIssueLink, PlanMessage, PlanPatch,
+    PlanRun, PlanSort, PlanTag, ProjectAction, ProjectActionId, ProjectActionPatch, ProjectConfig,
+    ProjectFolder, ProjectFolderId, ProjectId, ProjectPatch, PublishedRepository,
+    PullRequestCapabilities, PullRequestDetail, PullRequestFilesPage, PullRequestFilter,
+    PullRequestSearch, PullRequestSort, PullRequestSortOrder, PullRequestStack, PullRequestViewId,
+    PullRequestWrite, QuestionAnswers, QuestionAttachments, RemoteOwner, RemoteRepository,
+    Repository, RepositoryId, RepositoryPatch, RepositoryPullRequest, RepositoryRule,
+    RepositoryRuleId, ResolvedCheckout, ResolvedLoopCommands, ResolvedSetting, RevertedPullRequest,
+    ReviewGuide, ReviewVerdict, RuleSpec, RunId, RunMcpServer, RunSkill, RunStatus,
+    SavedPullRequestView, ScopedSetting, SearchResults, SearchSource, SessionId, SettingInspection,
+    SettingKey, SettingsScope, SkillCallEntry, SkillCallPath, SkillName, SkillScope,
+    SkillVisibility, StackActionResult, Task, TaskDraft, TaskId, TaskOutcomeSummary, TaskPatch,
+    TaskReviewComment, TaskReviewCommentId, TaskReviewRound, ThreadModeDefaults, TurnEdit,
+    UnixMillis, UsageConsent, UsageConsentKind, UsageModelPricing, UsagePrice, UsageRange,
+    UsageSource, UsageSourceId, ViewedFile, WebhookConfig, WebhookDelivery, WorkArtifact,
+    WorkSession, WorkStatus, WorkspaceImport, WorktreeCommandKind, WorktreeCommands,
+    WorktreeSettingsPatch,
 };
 use ot_domain::{AnsweredBy, CommandQuestion};
 pub use visual::RecordedVisual;
@@ -205,6 +208,12 @@ pub use devices::{
     HostDeviceTool, HostDeviceToolState, HostDeviceToolVersion, HostDeviceTouch,
     HostDeviceVersions, HostDevicesStatus, host_of_device,
 };
+pub use diagnostics::{
+    ChildProcess, Failure, FailureSource, Failures, LogCursor, LogFollow, LogLevel, LogLine,
+    LogPage, LogQuery, ProcessList, ProcessOwner, ResourceHistory, ResourceSample, SlowSpan,
+    SpanOutcome, TimeRange, TraceExportError, TraceExportSource, TraceExportState, TraceExportTest,
+    TraceReport, TraceSummaryRow,
+};
 pub use endpoints::{
     Endpoint, EndpointKind, Endpoints, TailscaleState, TailscaleStatus,
     ordered as ordered_endpoints,
@@ -268,6 +277,7 @@ pub use path::{
 };
 pub use permissions::{Permission, PermissionState, PermissionStatus};
 pub use phone::{DEFAULT_PHONE_BIND, PhoneAccess, PhoneAccessUpdate, check_advertise, parse_bind};
+pub use power::PowerStatus;
 pub use preview_tunnel::{
     TUNNEL_FORWARD_HEADER, TUNNEL_PATH, TUNNEL_PORT_HEADER, TUNNEL_PROTOCOL, TUNNEL_TAB_HEADER,
     http_host_port,
@@ -625,6 +635,55 @@ pub trait OtApi {
     #[method(name = "host.stopRun", param_kind = map)]
     async fn host_stop_run(&self, pid: u32) -> RpcResult<()>;
 
+    /// A page of `otd`'s log, newest last, read back from the end of its daily files. Lines are
+    /// masked. A local client, or a device with `admin`, as for every `diagnostics.*` method.
+    #[method(name = "diagnostics.logs", param_kind = map)]
+    async fn diagnostics_logs(&self, query: LogQuery) -> RpcResult<LogPage>;
+
+    /// Follow new log lines, across the change of day. Each item holds at least one line.
+    #[subscription(
+        name = "diagnostics.subscribeLogs" => "diagnostics.logEvent",
+        unsubscribe = "diagnostics.unsubscribeLogs",
+        item = Vec<LogLine>,
+        param_kind = map
+    )]
+    async fn diagnostics_subscribe_logs(&self, query: LogFollow) -> SubscriptionResult;
+
+    /// The errors and warnings of the log and the failed spans, grouped. The last 24 hours unless
+    /// `range` says otherwise.
+    #[method(name = "diagnostics.failures", param_kind = map)]
+    async fn diagnostics_failures(&self, range: TimeRange) -> RpcResult<Failures>;
+
+    /// Latency and failure rates per span name, and the slowest spans. The last hour unless
+    /// `range` says otherwise.
+    #[method(name = "diagnostics.traces", param_kind = map)]
+    async fn diagnostics_traces(&self, range: TimeRange) -> RpcResult<TraceReport>;
+
+    /// CPU, load, memory and its pressure over `range`, at most the last 24 hours.
+    #[method(name = "diagnostics.history", param_kind = map)]
+    async fn diagnostics_history(&self, range: TimeRange) -> RpcResult<ResourceHistory>;
+
+    /// The processes `otd` started, with what each is for and what it uses, by program name and
+    /// never with arguments. A local client, or a device with `admin`.
+    #[method(name = "diagnostics.processes")]
+    async fn diagnostics_processes(&self) -> RpcResult<ProcessList>;
+
+    /// Stop a process under `otd`, named by its pid and start time as `diagnostics.processes`
+    /// gave them. An agent run is cancelled as by `host.stopRun`, a terminal or action is stopped
+    /// as its tab does it, and anything else gets SIGTERM, then SIGKILL. A local client only.
+    #[method(name = "diagnostics.stopProcess", param_kind = map)]
+    async fn diagnostics_stop_process(&self, pid: u32, started_at_ms: u64) -> RpcResult<()>;
+
+    /// Where `otd` sends its traces: the address in force, where it came from, and how the last
+    /// send went. Never a header. A local client, or a device with `admin`.
+    #[method(name = "diagnostics.exportState")]
+    async fn diagnostics_export_state(&self) -> RpcResult<TraceExportState>;
+
+    /// Send one span to the address in force now and report the receiver's answer. A local
+    /// client, or a device with `admin`.
+    #[method(name = "diagnostics.exportTest")]
+    async fn diagnostics_export_test(&self) -> RpcResult<TraceExportTest>;
+
     /// Where the updater stands: up to date, an update available, downloading, ready, installing
     /// or failed, for this daemon's track.
     #[method(name = "updates.status")]
@@ -747,9 +806,15 @@ pub trait OtApi {
 
     /// Turn it on or off, at once. On, `otd` keeps the Mac awake and its display on for as long as
     /// it runs (macOS only: `INVALID` elsewhere); a failure to start is in
-    /// [`KeepAwakeSetting::error`]. Local clients only.
+    /// [`KeepAwakeSetting::error`]. Local clients only, except that a device with `admin` may
+    /// change [`KeepAwakeSettingUpdate::during_turns`] alone.
     #[method(name = "keepAwake.set", param_kind = map)]
     async fn keep_awake_set(&self, update: KeepAwakeSettingUpdate) -> RpcResult<KeepAwakeSetting>;
+
+    /// The power profile, what the host says about its power now, and whether optional background
+    /// work is paused for it.
+    #[method(name = "power.get")]
+    async fn power_get(&self) -> RpcResult<PowerStatus>;
 
     /// How each macOS privacy permission `otd` needs stands, read in `otd`'s own process (plan
     /// 01a272da). Never prompts.
@@ -5043,6 +5108,29 @@ pub trait OtApi {
     /// message to show. Local clients only.
     #[method(name = "feedback.file", param_kind = map)]
     async fn feedback_file(&self, feedback: NewFeedback) -> RpcResult<FiledFeedback>;
+
+    /// Keep an agent's report about OpenThrottle (plan 01a2d21b), pending until the user answers.
+    /// Nothing is filed by this. The text is scrubbed before it is stored. `FORBIDDEN` for a
+    /// paired device; `INVALID` when `feedback.agents` is `off`, when it is `whenAsked` and an
+    /// agent's tool server says `userAsked` is false, for a text over its limit, for a fourth report
+    /// in a turn and for a subject reported in the last 24 hours.
+    #[method(name = "agentFeedback.submit", param_kind = map)]
+    async fn agent_feedback_submit(&self, report: NewAgentFeedback) -> RpcResult<AgentFeedback>;
+
+    /// Every report, newest first, with the exact `title` and `body` approving files. A local client
+    /// or a device with `admin`; never an agent.
+    #[method(name = "agentFeedback.list", param_kind = map)]
+    async fn agent_feedback_list(&self) -> RpcResult<Vec<AgentFeedback>>;
+
+    /// File a pending or failed report as an issue on `FEEDBACK_REPO` through the user's `gh`, and
+    /// answer with how it ended: `filed`, or `failed` with the reason, which may be approved again.
+    /// `INVALID` for one already filing, filed or declined. Local clients only.
+    #[method(name = "agentFeedback.approve", param_kind = map)]
+    async fn agent_feedback_approve(&self, id: AgentFeedbackId) -> RpcResult<AgentFeedback>;
+
+    /// Never file a pending or failed report. Local clients only.
+    #[method(name = "agentFeedback.decline", param_kind = map)]
+    async fn agent_feedback_decline(&self, id: AgentFeedbackId) -> RpcResult<AgentFeedback>;
 
     /// Make a thread for an agent to investigate a problem with apex itself (plan 01a2c5bb): in a
     /// folder of its own under the data folder, with a masked report, a playbook and the source of

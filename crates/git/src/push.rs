@@ -6,6 +6,7 @@ use std::process::Stdio;
 use tokio::process::Command;
 use tokio_util::sync::CancellationToken;
 
+use crate::GitSpan;
 use crate::clone::batch_mode_ssh;
 use crate::{Git, GitError};
 
@@ -45,13 +46,16 @@ async fn run_push(
         .stdin(Stdio::null())
         .kill_on_drop(true);
     batch_mode_ssh(&mut command);
-    tokio::select! {
-        output = command.output() => output.map_err(|source| GitError::Spawn {
-            program: git.program().to_string_lossy().into_owned(),
-            source,
-        }),
-        () = cancel.cancelled() => Err(GitError::Cancelled),
-    }
+    let span = GitSpan::new(&["push"]);
+    let output = tokio::select! {
+        output = command.output() => output,
+        () = cancel.cancelled() => return Err(GitError::Cancelled),
+    };
+    span.output(&output);
+    output.map_err(|source| GitError::Spawn {
+        program: git.program().to_string_lossy().into_owned(),
+        source,
+    })
 }
 
 /// Run `git -C dir [-c k=v ...] push -u <remote> <branch>`. Unlike [`push_upstream_detecting_rejection`]
