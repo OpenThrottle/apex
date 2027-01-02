@@ -11,15 +11,26 @@
 //! ([`Service::start_waiting_runs`]); a run that settles wakes the scheduler. "Run now" and a local
 //! fire ignore Skip, as they always have, but wait their turn on an automation that queues.
 //!
+//! On top of that, `automations.maxConcurrent` bounds the runs of all automations together (plan
+//! 01a2cfe3, B1 to B3). It counts the runs that are queued to start or running, not those waiting for
+//! a person, so an answered run may take it over the limit. A run it holds back waits whatever its
+//! automation's overlap, and "Run now" ignores it. A place that came free belongs to the runs already
+//! waiting for one, so a new fire never passes them. The continuation of a usage-limited run is
+//! started by its chat's job rather than here, so that job asks first ([`Service::admit_resume`]).
+//!
 //! Whoever decides holds [`Service::start_lock`] until the run is written.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use jsonrpsee::core::RpcResult;
 use ot_api::ApiError;
 use ot_api::domain::{
-    Automation, AutomationId, AutomationRun, AutomationRunStatus, Overlap, UnixMillis, Workspace,
+    Automation, AutomationId, AutomationRun, AutomationRunId, AutomationRunStatus,
+    AutomationRunTrigger, ChatAttention, Overlap, SettingKey, UnixMillis, Workspace,
+    automation_slots,
 };
+use ot_chat::ChatTurnPayload;
+use ot_jobs::Job;
 use ot_store::{StoreError, WaitingFire};
 use tokio::sync::MutexGuard;
 
@@ -40,6 +51,26 @@ pub(crate) enum Admission {
     Skip(String),
 }
 
+/// What a claimed `chat_turn` job is to the overall limit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Resume {
+    /// Not the start of a usage-limited run's continuation.
+    NotOne,
+    /// One that has its place. Tell [`Service::forget_admitted`] once the job is handled.
+    Goes(AutomationRunId),
+    /// One that waits its turn: the job is done with, and it gets another.
+    Held,
+}
+
+/// Why a run waits for the overall limit.
+fn limit_reason(limit: u32) -> String {
+    if limit == 1 {
+        "waiting for the automation run before it: only one goes at once on this Mac".to_owned()
+    } else {
+        format!("waiting for one of {limit} automation runs to end, the most at once on this Mac")
+    }
+}
+
 /// How many runs of the automation may go at once.
 fn limit(overlap: Overlap) -> u32 {
     overlap.limit().unwrap_or(1)
@@ -52,6 +83,17 @@ impl Service {
 
     /// What a fire of `automation` does now. Call it, and act on it, under [`Service::start_lock`].
     pub(crate) async fn admission(&self, automation: &Automation) -> Result<Admission, StoreError> {
+        Ok(match self.own_admission(automation).await? {
+            Admission::Start => match self.wait_for_limit().await? {
+                Some(why) => Admission::Wait(why),
+                None => Admission::Start,
+            },
+            other => other,
+        })
+    }
+
+    /// [`Service::admission`] without the overall limit.
+    async fn own_admission(&self, automation: &Automation) -> Result<Admission, StoreError> {
         if automation.draft.overlap == Overlap::Skip {
             if self
                 .store
@@ -59,7 +101,12 @@ impl Service {
                 .await?
                 .is_some()
             {
-                let reason = "the previous run was still running";
+                let load = self.store.automation_load(automation.id).await?;
+                let reason = if load.going == 0 && load.waiting > 0 {
+                    "the previous run was still waiting its turn"
+                } else {
+                    "the previous run was still running"
+                };
                 return Ok(Admission::Skip(reason.to_owned()));
             }
             return Ok(match self.checkout_in_use(automation).await? {
@@ -89,12 +136,12 @@ impl Service {
     }
 
     /// For a fire a person asked for: why it waits its turn, or none when it starts now. Only an
-    /// automation that queues holds it back, and only a full queue refuses it.
+    /// automation that queues holds it back, never the overall limit, and only a full queue refuses it.
     pub(crate) async fn wait_by_hand(&self, automation: &Automation) -> RpcResult<Option<String>> {
         if automation.draft.overlap == Overlap::Skip {
             return Ok(self.held_for_update(automation));
         }
-        match self.admission(automation).await.map_err(store_error)? {
+        match self.own_admission(automation).await.map_err(store_error)? {
             Admission::Start => Ok(None),
             Admission::Wait(why) => Ok(Some(why)),
             Admission::Skip(why) => Err(ApiError::Invalid(why).into()),
@@ -135,6 +182,142 @@ impl Service {
         }))
     }
 
+    /// The most automation runs at once on this machine, if the user set one.
+    pub(crate) async fn automation_limit(&self) -> Result<Option<u32>, StoreError> {
+        let resolved = self
+            .store
+            .resolve_setting(SettingKey::AutomationsMaxConcurrent, None)
+            .await?;
+        Ok(automation_slots(&resolved.value))
+    }
+
+    /// How many runs count against the overall limit: queued to start or running, and not waiting
+    /// for a person.
+    async fn runs_going(&self) -> Result<u32, StoreError> {
+        let mut runs = self.store.going_automation_runs().await?;
+        {
+            let mut state = self.scheduler_state();
+            state
+                .admitted_resumes
+                .retain(|id| runs.iter().any(|run| run.run_id == *id));
+            runs.retain(|run| !run.resumes_later || state.admitted_resumes.contains(&run.run_id));
+        }
+        let chats: Vec<_> = runs.iter().filter_map(|run| run.chat_id).collect();
+        let attentions = self.store.chat_attentions(&chats).await?;
+        let going = runs.iter().filter(|run| {
+            !run.chat_id
+                .and_then(|chat| attentions.get(&chat))
+                .is_some_and(|attention: &ChatAttention| attention.is_waiting())
+        });
+        Ok(u32::try_from(going.count()).unwrap_or(u32::MAX))
+    }
+
+    /// Why a new start waits for the overall limit, if it does: every place is taken, or is for a
+    /// run that was there first.
+    async fn wait_for_limit(&self) -> Result<Option<String>, StoreError> {
+        let Some(limit) = self.automation_limit().await? else {
+            return Ok(None);
+        };
+        let free = limit.saturating_sub(self.runs_going().await?);
+        let full = free == 0 || self.waiting_for_a_place(free).await? >= free;
+        Ok(full.then(|| limit_reason(limit)))
+    }
+
+    /// How many of the waiting runs only the overall limit still holds back, counted up to `enough`.
+    async fn waiting_for_a_place(&self, enough: u32) -> Result<u32, StoreError> {
+        let mut found = 0;
+        // How many more runs each automation has room for itself.
+        let mut room = HashMap::<AutomationId, u32>::new();
+        for run in self.store.waiting_automation_runs().await? {
+            let left = match room.get(&run.automation_id) {
+                Some(left) => *left,
+                None => match self.store.get_automation(run.automation_id).await? {
+                    Some(automation) if self.must_wait(&automation).await?.is_none() => {
+                        let load = self.store.automation_load(automation.id).await?;
+                        limit(automation.draft.overlap).saturating_sub(load.going)
+                    }
+                    _ => 0,
+                },
+            };
+            let starts = left > 0 && self.folder_in_use(&run).await?.is_none();
+            // One that cannot start holds back the later ones of its automation.
+            room.insert(run.automation_id, if starts { left - 1 } else { 0 });
+            if starts && run.trigger != AutomationRunTrigger::RunNow {
+                found += 1;
+                if found >= enough {
+                    break;
+                }
+            }
+        }
+        Ok(found)
+    }
+
+    /// Why a waiting run that goes back to a folder cannot yet.
+    async fn folder_in_use(&self, run: &AutomationRun) -> Result<Option<String>, StoreError> {
+        Ok(match run.checkout_id {
+            Some(folder) if self.store.checkout_worked_in(folder, None).await? => {
+                Some("waiting for the run that works in its folder".to_owned())
+            }
+            _ => None,
+        })
+    }
+
+    /// The overall limit was changed: start what has room now.
+    pub(crate) async fn automation_limit_changed(&self) {
+        let mut report = TickReport::default();
+        if let Err(err) = self.start_waiting_runs(self.now(), &mut report).await {
+            tracing::warn!(%err, "could not start the runs that wait their turn");
+        }
+        // The scheduler keeps the Mac awake while they run, and tries again what failed.
+        self.automation_changed().notify_one();
+    }
+
+    /// Whether the turn a claimed `chat_turn` job starts may start now. Only the continuation of a
+    /// usage-limited run may not: it waits for the overall limit like any other start.
+    pub(crate) async fn admit_resume(&self, job: &Job) -> Result<Resume, StoreError> {
+        // A payload that cannot be read is the runner's to refuse.
+        let Ok(payload) = serde_json::from_value::<ChatTurnPayload>(job.payload.clone()) else {
+            return Ok(Resume::NotOne);
+        };
+        if self.store.queued_resume(payload.turn_id).await?.is_none() {
+            return Ok(Resume::NotOne);
+        }
+        let _starting = self.start_lock().await;
+        // As it is now: it may have been held or cancelled since.
+        let Some(resume) = self.store.queued_resume(payload.turn_id).await? else {
+            return Ok(Resume::NotOne);
+        };
+        if resume.held {
+            return Ok(Resume::Held);
+        }
+        let admitted = self
+            .scheduler_state()
+            .admitted_resumes
+            .contains(&resume.run_id);
+        if !admitted && let Some(why) = self.wait_for_limit().await? {
+            self.store
+                .hold_resume_run(resume.run_id, &why, self.now())
+                .await?;
+            tracing::info!(run = %resume.run_id, "a usage-limited run waits its turn to resume");
+            return Ok(Resume::Held);
+        }
+        self.scheduler_state()
+            .admitted_resumes
+            .insert(resume.run_id);
+        Ok(Resume::Goes(resume.run_id))
+    }
+
+    /// The job of a run that [`Service::admit_resume`] let go was handled.
+    pub(crate) fn forget_admitted(&self, run: AutomationRunId) {
+        self.scheduler_state().admitted_resumes.remove(&run);
+    }
+
+    fn scheduler_state(&self) -> std::sync::MutexGuard<'_, crate::scheduler::SchedulerState> {
+        self.scheduler
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     /// The name of the automation's checkout when another automation's open run works in it: two
     /// unattended runs never share a working tree (D9).
     async fn checkout_in_use(&self, automation: &Automation) -> Result<Option<String>, StoreError> {
@@ -156,7 +339,8 @@ impl Service {
     }
 
     /// Start every waiting run whose turn has come, oldest first; one that cannot start yet holds
-    /// back the later ones of its automation. A run that is refused settles `FAILED` with the reason.
+    /// back the later ones of its automation only, and one that the overall limit holds back every
+    /// later one but a "Run now". A run that is refused settles `FAILED` with the reason.
     pub(crate) async fn start_waiting_runs(
         &self,
         now: UnixMillis,
@@ -176,6 +360,11 @@ impl Service {
                 self.store.requeue_command_run(run.id, now).await?;
             }
         }
+        let overall = self.automation_limit().await?;
+        let mut going = match overall {
+            Some(_) => self.runs_going().await?,
+            None => 0,
+        };
         let mut held = HashSet::<AutomationId>::new();
         for run in self.store.waiting_automation_runs().await? {
             if held.contains(&run.automation_id) {
@@ -185,11 +374,11 @@ impl Service {
                 continue;
             };
             let mut why = self.must_wait(&automation).await?;
-            if why.is_none()
-                && let Some(folder) = run.checkout_id
-                && self.store.checkout_worked_in(folder, None).await?
-            {
-                why = Some("waiting for the run that works in its folder".to_owned());
+            if why.is_none() {
+                why = self.folder_in_use(&run).await?;
+            }
+            if why.is_none() && run.trigger != AutomationRunTrigger::RunNow {
+                why = overall.filter(|limit| going >= *limit).map(limit_reason);
             }
             if let Some(why) = why {
                 held.insert(automation.id);
@@ -201,6 +390,7 @@ impl Service {
             match self.start_waiting(&automation, &run, now).await {
                 Ok(Some(started)) => {
                     tracing::info!(run = %run.id, automation = %automation.id, "a run that waited its turn started");
+                    going += 1;
                     report.fired.push(started);
                 }
                 // Cancelled in the meantime.
@@ -230,6 +420,14 @@ impl Service {
         run: &AutomationRun,
         now: UnixMillis,
     ) -> Result<Option<AutomationRun>, StoreError> {
+        if run.turn_id.is_some() {
+            // The continuation of a usage-limited run: its turn is there, and its job starts it.
+            let released = self.store.release_resume_run(run.id, now).await?;
+            if released.is_some() {
+                self.scheduler_state().admitted_resumes.insert(run.id);
+            }
+            return Ok(released);
+        }
         if run.command.is_some() {
             // Resumed or started over: back to its folder.
             let fired = if run.checkout_path.is_some() {

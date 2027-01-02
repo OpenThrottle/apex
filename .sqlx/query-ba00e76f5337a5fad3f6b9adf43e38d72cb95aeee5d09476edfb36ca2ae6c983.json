@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE automation_runs\n           SET status = ?2, outcome = ?3, usage_limit_window = ?4, usage_limit_resets_at = ?5,\n               finished_at = ?6, permission_denials = ?7, quiet = ?8, waits_turn = 0\n           WHERE turn_id = ?1 AND status IN ('QUEUED', 'RUNNING')\n           RETURNING automation_id AS \"automation_id!\"",
+  "describe": {
+    "columns": [
+      {
+        "name": "automation_id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "automation_runs",
+            "name": "automation_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 8
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "ba00e76f5337a5fad3f6b9adf43e38d72cb95aeee5d09476edfb36ca2ae6c983"
+}

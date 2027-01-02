@@ -182,6 +182,8 @@ pub struct AutomationRowView {
     pub agent_label: String,
     /// Under the name: its check for new issues or pull requests fails, since when and why.
     pub check_note: Option<AutomationNoteView>,
+    /// Under the name: what its newest run waits for, while it waits its turn.
+    pub wait_note: Option<String>,
     /// "Failed 2 h ago: exit code 2", "2 tool calls blocked 1 d ago", "Never run".
     pub last_run_note: AutomationNoteView,
     /// Always [`HISTORY_CELLS`] cells, oldest first; cells with no run pad the left.
@@ -974,6 +976,17 @@ fn run_cause(run: &AutomationRun) -> Option<String> {
         AutomationRunStatus::Queued | AutomationRunStatus::Running => run.queued_reason.clone(),
         _ => None,
     }
+}
+
+/// What a run that waits its turn waits for, as a sentence of its own.
+pub(crate) fn wait_note(run: &AutomationRun) -> Option<String> {
+    let reason = run
+        .queued_reason
+        .as_ref()
+        .filter(|_| run.status == AutomationRunStatus::Queued)?;
+    let mut rest = reason.chars();
+    let first = rest.next()?;
+    Some(first.to_uppercase().chain(rest).collect())
 }
 
 /// What a `COMPLETED` run that was refused tool calls says: the agent reports success whatever it
@@ -2594,6 +2607,28 @@ pub(crate) mod tests {
         let fresh = row(&view, "Fresh");
         assert_eq!(fresh.last_run_note.text, "Never run");
         assert!(fresh.history.iter().all(|c| c.tone.is_none()));
+    }
+
+    #[test]
+    fn a_run_that_waits_its_turn_says_for_what_and_does_not_look_running() {
+        let mut held = last(item("Held", NOW, true), AutomationRunStatus::Queued);
+        if let Some(run) = held.last_run.as_mut() {
+            run.queued_reason = Some("waiting for the run before it".to_owned());
+        }
+        let going = last(item("Going", NOW, true), AutomationRunStatus::Running);
+        let view = view(&loaded(vec![held, going]));
+        let held = row(&view, "Held");
+        assert_eq!(
+            held.wait_note.as_deref(),
+            Some("Waiting for the run before it")
+        );
+        assert_eq!(held.last_run_note.text, "Queued");
+        assert_eq!(held.dot_tone, Tone::Neutral);
+        let going = row(&view, "Going");
+        assert_eq!(
+            (going.wait_note.as_ref(), going.dot_tone),
+            (None, Tone::Active)
+        );
     }
 
     #[test]

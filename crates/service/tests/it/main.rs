@@ -3,6 +3,7 @@
 mod agent_commands;
 mod agent_models;
 mod attachment_read;
+mod automation_limit;
 mod automation_queue;
 mod automations;
 mod browser;

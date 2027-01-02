@@ -1946,6 +1946,15 @@ input[type="checkbox"]:not(.ws-switch):focus-visible { outline: 2px solid var(--
 .sched-wt-removal { font-size: var(--ot-font-size-caption); color: var(--ot-color-text-muted); }
 .sched-wt-removal:not(.t-neutral) { color: var(--tone); }
 .sched-wt-changes.t-neutral { color: var(--ot-color-text-muted); }
+/* Saved state: a row opens its value; Delete sits beside it. */
+.sched-state { margin: 0; padding: 0; list-style: none; }
+.sched-state-row { display: flex; align-items: center; gap: var(--ot-space-sm); }
+.sched-state-open { flex: 1; min-width: 0; }
+.sched-state-key { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sched-state-open .caption { margin: 0; }
+.sched-state-open .num { flex: none; font-variant-numeric: tabular-nums; }
+.sched-state-when { flex: none; width: calc(90px * var(--ot-text-scale)); text-align: right; }
+.sched-state-delete { flex: none; margin-right: var(--ot-space-sm); }
 @container scheddetail (max-width: 640px) {
   .sched-wt { grid-template-columns: minmax(0, 1fr) calc(150px * var(--ot-text-scale)) calc(28px * var(--ot-text-scale)); }
   .sched-wt > :nth-child(2), .sched-wt > :nth-child(4), .sched-wt > :nth-child(5) { display: none; }

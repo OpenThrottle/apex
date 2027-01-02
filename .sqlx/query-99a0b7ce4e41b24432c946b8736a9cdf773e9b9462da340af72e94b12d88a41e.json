@@ -1,0 +1,45 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT id AS \"id!\", chat_id,\n                      (status = 'QUEUED' AND trigger = 'resume') AS \"resumes_later!: bool\"\n               FROM automation_runs\n               WHERE status IN ('QUEUED', 'RUNNING') AND waits_turn = 0",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "automation_runs",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "chat_id",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "automation_runs",
+            "name": "chat_id"
+          }
+        }
+      },
+      {
+        "name": "resumes_later!: bool",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false,
+      true,
+      false
+    ]
+  },
+  "hash": "99a0b7ce4e41b24432c946b8736a9cdf773e9b9462da340af72e94b12d88a41e"
+}

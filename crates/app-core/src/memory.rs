@@ -6672,6 +6672,36 @@ impl AppClient for MemoryDaemon {
         })
     }
 
+    // Its automations send prompts, and so have no script that saves anything.
+    async fn automation_saved_state(
+        &self,
+        _automation_id: AutomationId,
+    ) -> Fallible<Vec<ot_client::AutomationStateEntry>> {
+        self.reach()?;
+        Ok(Vec::new())
+    }
+
+    async fn automation_saved_value(
+        &self,
+        _automation_id: AutomationId,
+        _key: String,
+    ) -> Fallible<Option<ot_client::SavedValue>> {
+        self.reach()?;
+        Ok(None)
+    }
+
+    async fn delete_automation_saved_value(
+        &self,
+        _automation_id: AutomationId,
+        _key: String,
+    ) -> Fallible<()> {
+        self.reach()
+    }
+
+    async fn clear_automation_saved_state(&self, _automation_id: AutomationId) -> Fallible<()> {
+        self.reach()
+    }
+
     async fn automation_item_source(
         &self,
         repository_id: RepositoryId,

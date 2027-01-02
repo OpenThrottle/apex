@@ -798,7 +798,7 @@ impl Store {
     }
 
     /// Copy an automation as a new, **disabled** one named `<name> (copy)`. It has no chat of its own
-    /// yet and no history.
+    /// yet, no history and none of the source's saved state.
     pub async fn duplicate_automation(
         &self,
         id: AutomationId,
@@ -883,6 +883,7 @@ impl Store {
         let cancelled = cancel_waiting_in(&mut tx, &id, "the automation was deleted", now).await?;
         // Its endpoint and deliveries go with it, and its relay token is queued for revoking.
         crate::webhooks::remove_webhook_in(&mut tx, &id, now).await?;
+        crate::automation_state::delete_state_in(&mut tx, &id).await?;
         let automation = get_automation_in(&mut tx, &id)
             .await?
             .ok_or(StoreError::NotFound("automation"))?;
@@ -979,7 +980,7 @@ impl Store {
                    SELECT j.run_after AS at FROM automation_runs r
                    JOIN jobs j ON j.kind = 'chat_turn' AND j.status = 'QUEUED'
                               AND json_extract(j.payload, '$.turnId') = r.turn_id
-                   WHERE r.status = 'QUEUED' AND r.trigger = 'resume'
+                   WHERE r.status = 'QUEUED' AND r.trigger = 'resume' AND r.waits_turn = 0
                ) WHERE at > ?1"#,
             after,
         )

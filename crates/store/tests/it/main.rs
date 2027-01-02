@@ -6,6 +6,7 @@ mod agent_clients;
 mod agent_sessions;
 mod attachments;
 mod automation_items;
+mod automation_state;
 mod automations;
 mod browser_profiles;
 mod chat_device_tabs;

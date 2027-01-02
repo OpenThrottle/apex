@@ -1,0 +1,45 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT key, length(CAST(value AS BLOB)) AS \"bytes!: i64\", updated_at\n               FROM automation_state WHERE automation_id = ?1 ORDER BY key",
+  "describe": {
+    "columns": [
+      {
+        "name": "key",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "automation_state",
+            "name": "key"
+          }
+        }
+      },
+      {
+        "name": "bytes!: i64",
+        "ordinal": 1,
+        "type_info": "Null",
+        "origin": "Expression"
+      },
+      {
+        "name": "updated_at",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "automation_state",
+            "name": "updated_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      null,
+      false
+    ]
+  },
+  "hash": "9912dfce14e686e7718d7d990097738bf769186c12a4d3d988c9dedd1780f95e"
+}

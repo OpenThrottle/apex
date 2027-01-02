@@ -1492,6 +1492,54 @@ const SCENARIOS: &[Scenario] = &[
                  reveal:.sched-about,sleep:500,shot:issue-with-runs",
     },
     Scenario {
+        name: "automation-limit",
+        about: "Two automations due at the same minute with Run at most N automations at once set to 1 by `ot settings`: the second says what it waits for in the list and on its page; Settings › Automations showing the limit, a count over 20 refused beside the field, the limit raised to 2, which starts the run that waited, and turned off",
+        open_task: false,
+        open_plan: false,
+        window: Some("1200x900"),
+        remote: false,
+        bundled: false,
+        script: "{limitruns}sleep:2000,tab:automations,sleep:2000,shot:list,autoruns:row=Nightly slow tool call audit,sleep:2500,shot:waiting,\
+                 tab:settings,sleep:1500,settingspage:automations,sleep:2000,shot:settings-on,\
+                 automationlimit:21,sleep:1000,shot:settings-refused,automationlimit:2,sleep:1500,shot:settings-changed,\
+                 tab:automations,sleep:3000,shot:list-both-running,\
+                 tab:settings,sleep:1500,settingspage:automations,sleep:2000,automationlimit:off,sleep:1500,shot:settings-off",
+    },
+    Scenario {
+        name: "automation-limit-phone",
+        about: "The same two automations in a paired client at phone width: why the second waits, in the list and on its page",
+        open_task: false,
+        open_plan: false,
+        window: Some("390x844"),
+        remote: true,
+        bundled: false,
+        script: "{limitruns}sleep:2500,tab:automations,sleep:2000,shot:list,autoruns:row=Nightly slow tool call audit,sleep:2500,shot:waiting",
+    },
+    Scenario {
+        name: "automation-saved-state",
+        about: "What a script kept with `ot state` on its automation's page: the keys with their size and when they were set, a value with HTML in it as plain text, a value and the list changing while a run writes, one key deleted, Clear all asking and then the tab gone",
+        open_task: false,
+        open_plan: false,
+        window: Some("1200x900"),
+        remote: false,
+        bundled: false,
+        script: "{savedstate}sleep:2000,tab:automations,sleep:1500,autoruns:row=Triage new issues,sleep:2500,schedtab:state,sleep:1000,shot:keys,\
+                 schedstate:open=2,sleep:1500,shot:html-as-text,schedstate:open=1,sleep:1000,shot:cursor-before-run,\
+                 cmdrun:now,sleep:6000,shot:cursor-while-run-writes,schedstate:delete=2,sleep:1500,shot:key-deleted,\
+                 schedstate:clear,sleep:1000,shot:clear-asks,schedstate:confirm,sleep:1500,shot:cleared",
+    },
+    Scenario {
+        name: "automation-saved-state-phone",
+        about: "The same saved state in a paired client at phone width: the keys and a value, with nothing to change them",
+        open_task: false,
+        open_plan: false,
+        window: Some("390x844"),
+        remote: true,
+        bundled: false,
+        script: "{savedstate}sleep:2500,tab:automations,sleep:2000,autoruns:row=Triage new issues,sleep:2500,schedtab:state,sleep:1000,shot:phone-keys,\
+                 schedstate:open=2,sleep:1500,shot:phone-value",
+    },
+    Scenario {
         name: "automation-command-approval",
         about: "A command automation an agent made through ot-mcp, waiting for approval: its page with the whole command, the folder, the trigger and what approving does not cover, its Command tab, then approved",
         open_task: false,
@@ -4694,6 +4742,92 @@ fn item_run_automations(root: &Path, sandbox: &Sandbox) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// `{limitruns}`: the overall limit set to 1 with `ot settings`, then two automations due now: the
+/// first runs for ten minutes, and the second waits for it.
+fn limited_automations(root: &Path, sandbox: &Sandbox) -> anyhow::Result<()> {
+    let binaries = verify_sandbox::binaries(root, false)?;
+    let ot = |args: &[&str]| {
+        let output = Command::new(&binaries.ot)
+            .args(args)
+            .arg("--socket")
+            .arg(&sandbox.socket)
+            .output()
+            .with_context(|| format!("running ot {}", args.join(" ")))?;
+        if !output.status.success() {
+            bail!(
+                "ot {} failed: {}",
+                args.join(" "),
+                String::from_utf8_lossy(&output.stderr).trim()
+            );
+        }
+        Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+    };
+    let limit = "automations.maxConcurrent";
+    ot(&["settings", "set", limit, "1"])?;
+    let shown = ot(&["settings", "get", limit])?;
+    if !shown.starts_with(&format!("{limit} = 1 ")) {
+        bail!("ot settings get {limit} printed {shown:?}");
+    }
+    let names = ["Nightly compute audit", "Nightly slow tool call audit"];
+    for name in names {
+        ot(&["verify-command", "--new-worktree", name, "sleep 600"])?;
+    }
+    for (name, ago) in names.into_iter().zip([2_000, 1_000]) {
+        sandbox_sql(
+            &sandbox.dir,
+            &format!(
+                "UPDATE automations SET next_fire_at = CAST(unixepoch('subsec') * 1000 AS INTEGER) - {ago} \
+                   WHERE name = '{name}'"
+            ),
+        )?;
+    }
+    // A change of the limit has the scheduler look again at once.
+    ot(&["settings", "set", limit, "1"])?;
+    Ok(())
+}
+
+/// `{savedstate}`: an automation named Triage new issues with three saved keys. Its script sets
+/// `cursor` and a new key with `ot state`, and then goes on for a minute. The first keys are written
+/// into the sandbox's database, as `ot state` refuses in the shell of an agent that runs this.
+fn saved_state_automation(root: &Path, sandbox: &Sandbox) -> anyhow::Result<()> {
+    let binaries = verify_sandbox::binaries(root, false)?;
+    let line = format!(
+        "ot='{}'; \"$ot\" state set cursor 1207; \"$ot\" state set started \"$(date)\"; sleep 60",
+        binaries.ot.display()
+    );
+    let output = Command::new(&binaries.ot)
+        .args(["verify-command", "--socket"])
+        .arg(&sandbox.socket)
+        .args(["Triage new issues", &line])
+        .output()
+        .context("running ot verify-command")?;
+    if !output.status.success() {
+        bail!(
+            "ot verify-command failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+    }
+    let rows = [
+        ("cursor", "1042", 26 * 60),
+        (
+            "last-report",
+            "<h1 style=\"color: red\">3 new issues</h1>\n<img src=x onerror=\"alert(1)\">\n**#1041** and <b>#1042</b>",
+            26 * 60,
+        ),
+        ("seen/labels", "bug\ndocs\nneeds-triage", 50),
+    ]
+    .map(|(key, value, minutes)| {
+        format!(
+            "INSERT INTO automation_state (automation_id, key, value, updated_at) \
+               SELECT id, '{key}', '{value}', \
+                      CAST(unixepoch('subsec') * 1000 AS INTEGER) - {minutes} * 60000 \
+               FROM automations WHERE name = 'Triage new issues'; "
+        )
+    });
+    sandbox_sql(&sandbox.dir, &rows.concat())?;
+    Ok(())
+}
+
 /// `{commandrun}`: an automation named Nightly build that runs `nightly.sh` in the fixture's checkout
 /// (plan 735b50a9). The script asks one question, fails its `test` step, and the next time around
 /// has another command for its `build` step, so a resume is stopped by it.
@@ -5268,6 +5402,14 @@ fn drive(
     if script.contains("{itemruns}") {
         item_run_automations(root, sandbox)?;
         script = script.replace("{itemruns}", "");
+    }
+    if script.contains("{limitruns}") {
+        limited_automations(root, sandbox)?;
+        script = script.replace("{limitruns}", "");
+    }
+    if script.contains("{savedstate}") {
+        saved_state_automation(root, sandbox)?;
+        script = script.replace("{savedstate}", "");
     }
     if script.contains("{commandrun}") {
         command_run_automation(root, sandbox)?;

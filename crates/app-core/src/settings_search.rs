@@ -818,6 +818,17 @@ const INDEX: &[Indexed] = &[
     ),
     card(
         P::Automations,
+        "Overall limit",
+        "How many automations run at the same time.",
+    ),
+    row(
+        P::Automations,
+        "Overall limit",
+        "Run at most N automations at once",
+        "Extra runs wait their turn. Run now ignores the limit.",
+    ),
+    card(
+        P::Automations,
         "Notifications",
         "Notify about automation runs: failures only, or every run.",
     ),

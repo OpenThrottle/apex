@@ -441,7 +441,7 @@ fn AutomationRow(row: AutomationRowView) -> Element {
     };
     rsx! {
         li {
-            class: if row.check_note.is_some() { "pg-row sched-row tall" } else { "pg-row sched-row" },
+            class: if row.check_note.is_some() || row.wait_note.is_some() { "pg-row sched-row tall" } else { "pg-row sched-row" },
             tabindex: "0",
             "data-tab": tab_attr(&Intent::OpenAutomation { automation_id: id.clone() }),
             "data-id": "{row.id}",
@@ -461,11 +461,14 @@ fn AutomationRow(row: AutomationRowView) -> Element {
                     }
                 }
             },
-            Dot { tone: row.dot_tone, active: row.group == AutomationsGroup::Running }
+            Dot { tone: row.dot_tone, active: row.group == AutomationsGroup::Running && row.wait_note.is_none() }
             span { class: "sched-row-main",
                 span { class: "pg-row-name", "{row.name}" }
                 span { class: if row.imported_cron.is_some() { "sched-row-meta t-warning" } else { "sched-row-meta" }, title: "{meta_tip}",
                     "{row.meta_label}"
+                }
+                if let Some(note) = &row.wait_note {
+                    span { class: "sched-row-check t-neutral", title: "{note}", "{note}" }
                 }
                 if let Some(note) = &row.check_note {
                     span { class: "sched-row-check {tone(note.tone)}", title: "{note.text}", "{note.text}" }

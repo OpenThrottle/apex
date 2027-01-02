@@ -1,7 +1,7 @@
 //! `ot`: the command-line tool.
 //!
 //! Agent hooks are subcommands of this one binary (ADR-05), so no hook needs Node or a script.
-//! `ot thread` drives chats from a shell (plan 01a23a7f); `ot chat create|send|show|cancel` creates a chat, streams a turn's reply, prints a transcript and stops a turn (follow-up of plan 01a23011); `ot loop start` starts a plan's loop (plan 01a25c4d); `ot run start|list|show|cancel` starts, lists, follows and cancels plan runs (follow-up of plan 01a23011). `ot model` fetches the embedding model. `ot settings` reads and changes the daemon's settings (plan 01a239ed). `ot doctor` reports health (ADR-21); `ot pair`, `ot devices` and `ot phone-access` pair and manage phones (ADR-10); `ot daemon start|stop|status` runs `otd` headless (ADR-12), and `ot service install|uninstall|status` under a service manager (OT plan 01a2a1c2). `ot import v1` copies v1's data in (ADR-18). `ot step` runs a step of an automation script once, and `ot ask` asks a person a question from one (plan 735b50a9). `ot triage` drafts a bug report for review (plan 01a23a7f).
+//! `ot thread` drives chats from a shell (plan 01a23a7f); `ot chat create|send|show|cancel` creates a chat, streams a turn's reply, prints a transcript and stops a turn (follow-up of plan 01a23011); `ot loop start` starts a plan's loop (plan 01a25c4d); `ot run start|list|show|cancel` starts, lists, follows and cancels plan runs (follow-up of plan 01a23011). `ot model` fetches the embedding model. `ot settings` reads and changes the daemon's settings (plan 01a239ed). `ot doctor` reports health (ADR-21); `ot pair`, `ot devices` and `ot phone-access` pair and manage phones (ADR-10); `ot daemon start|stop|status` runs `otd` headless (ADR-12), and `ot service install|uninstall|status` under a service manager (OT plan 01a2a1c2). `ot import v1` copies v1's data in (ADR-18). `ot step` runs a step of an automation script once, and `ot ask` asks a person a question from one (plan 735b50a9); `ot state` keeps a value for its next run (plan 01a2cfe3). `ot triage` drafts a bug report for review (plan 01a23a7f).
 
 mod agents;
 mod ask;
@@ -30,6 +30,7 @@ mod run_labels;
 mod service;
 mod settings;
 mod skill_usage;
+mod state;
 mod step;
 mod storage;
 mod terminal;
@@ -256,6 +257,10 @@ enum Command {
     /// question and its answer survive a restart (OT plan 735b50a9).
     #[command(after_long_help = ask::HELP)]
     Ask(ask::Args),
+    /// Keep a value from one run of an automation's script to the next, and read it back (OT plan
+    /// 01a2cfe3).
+    #[command(after_long_help = state::HELP)]
+    State(state::Args),
     /// Manage the MCP servers agents get in a run: the catalog, your servers, their secrets,
     /// allowed tools and where each is on (OT plan c95247a4).
     Mcp(mcp::Args),
@@ -434,6 +439,7 @@ fn main() -> anyhow::Result<()> {
         Command::Browser { action } => browser::run(action),
         Command::Automation { action } => automation::run(action),
         Command::Ask(args) => std::process::exit(ask::run(&args)),
+        Command::State(args) => std::process::exit(state::run(args)),
         Command::Step(args) => std::process::exit(step::run(&args)),
         Command::Mcp(args) => mcp::run(args),
         Command::Uninstall(args) => uninstall::run(&args),

@@ -102,38 +102,40 @@ use ot_app_core::{
     AutomationExampleView, AutomationGrantedView, AutomationGroupView, AutomationHistoryCellView,
     AutomationInspectorSectionView, AutomationInterruptedChoiceView, AutomationItemInput,
     AutomationItemPickerView, AutomationItemRowView, AutomationItemsInput, AutomationItemsView,
-    AutomationMentionedFileView, AutomationNameList, AutomationNamesView, AutomationNoteView,
-    AutomationOverlapChoiceView, AutomationOverlapKind, AutomationPromptView, AutomationRowView,
-    AutomationRunLinkView, AutomationRunRowView, AutomationRunsAboutView, AutomationRunsEmptyView,
-    AutomationRunsFilter, AutomationRunsInput, AutomationRunsSubject, AutomationRunsTagView,
-    AutomationRunsView, AutomationRunsWarningView, AutomationScopeView, AutomationTimeoutUnit,
-    AutomationTimeoutUnitChoiceView, AutomationTriggerKind, AutomationTriggerKindChoiceView,
-    AutomationWhenBusyChoiceView, AutomationWorkspaceChoiceView, AutomationWorktreeConfirmView,
-    AutomationWorktreeGroupView, AutomationWorktreeInput, AutomationWorktreeRowView,
-    AutomationWorktreesTabView, AutomationWorktreesView, AutomationsEmptyKind,
-    AutomationsEmptyView, AutomationsFilterChoiceView, AutomationsFilterKind,
-    AutomationsFilterView, AutomationsGroup, AutomationsGroupBy, AutomationsGroupChoiceView,
-    AutomationsInput, AutomationsSort, AutomationsSortChoiceView, AutomationsTab, AutomationsView,
-    AvatarImage, AvatarRef, AvatarState, BannerAction, BreadcrumbView, BrowserAccessView,
-    BrowserChoiceRowView, BrowserChoiceView, BrowserConfirmView, BrowserCustomSearchView,
-    BrowserImportSiteView, BrowserImportSourceView, BrowserImportView, BrowserInput,
-    BrowserPageRow, BrowserPagesView, BrowserProfileChoiceView, BrowserProfilePickerView,
-    BrowserProfileRowView, BrowserProfilesView, BrowserSettingsView, BrowserSitesView,
-    BrowserToggleView, BulkAction, CardDiffLine, ChainCardState, ChainCardView, ChainInput,
-    ChainPanelView, ChainPhase, ChainRowView, ChainSegmentView, ChainSettingsView,
-    ChatBulkConfirmView, ChatBulkView, ChatDropTarget, ChatGrouping, ChatGroupingOptionView,
-    ChatInlineAction, ChatInlineActionView, ChatListView, ChatPhase, ChatRowState, ChatRowView,
-    ChatSectionKind, ChatSectionView, ChatSortOptionView, ChatTab, ChatView, CheckoutRowView,
-    ChildAgentRowView, ChoiceView, CloneProgressView, CloneView, CloseOutView, CommanderGroupView,
-    CommanderHintView, CommanderOpenTabView, CommanderRowKind, CommanderRowView, CommanderView,
-    ComposerAttachmentView, ComposerView, ConnectionAction, ConnectionBanner, ConnectionStatus,
-    ConnectionTestView, ConnectionView, ContextChipKind, ContextChipView, ContextView, CostView,
-    Credentials, CrumbView, DaemonLifecycle, DeviceRowView, DevicesToggleView,
-    DictationModelStatus, DictationModelView, DictationPhase, DictationSettingsView, DictationView,
-    DrawerView, DriverChoiceView, EffortSliderView, EffortStopView, EnvironmentChoiceView,
-    EnvironmentRow, EnvironmentSwitcherView, EnvironmentView, ExtraPathView, FileInput,
-    FileMentionKind, FileMentionView, FilterChipView, FolderBrowserView, FolderEntryView,
-    ForgeTabView, ForwardRowView, ForwardsView, GroupActionsView, GroupBulkAction, GroupTargetKind,
+    AutomationLimitInput, AutomationLimitView, AutomationMentionedFileView, AutomationNameList,
+    AutomationNamesView, AutomationNoteView, AutomationOverlapChoiceView, AutomationOverlapKind,
+    AutomationPromptView, AutomationRowView, AutomationRunLinkView, AutomationRunRowView,
+    AutomationRunsAboutView, AutomationRunsEmptyView, AutomationRunsFilter, AutomationRunsInput,
+    AutomationRunsSubject, AutomationRunsTagView, AutomationRunsView, AutomationRunsWarningView,
+    AutomationSavedKeyView, AutomationSavedStateConfirmView, AutomationSavedStateView,
+    AutomationScopeView, AutomationTimeoutUnit, AutomationTimeoutUnitChoiceView,
+    AutomationTriggerKind, AutomationTriggerKindChoiceView, AutomationWhenBusyChoiceView,
+    AutomationWorkspaceChoiceView, AutomationWorktreeConfirmView, AutomationWorktreeGroupView,
+    AutomationWorktreeInput, AutomationWorktreeRowView, AutomationWorktreesTabView,
+    AutomationWorktreesView, AutomationsEmptyKind, AutomationsEmptyView,
+    AutomationsFilterChoiceView, AutomationsFilterKind, AutomationsFilterView, AutomationsGroup,
+    AutomationsGroupBy, AutomationsGroupChoiceView, AutomationsInput, AutomationsSort,
+    AutomationsSortChoiceView, AutomationsTab, AutomationsView, AvatarImage, AvatarRef,
+    AvatarState, BannerAction, BreadcrumbView, BrowserAccessView, BrowserChoiceRowView,
+    BrowserChoiceView, BrowserConfirmView, BrowserCustomSearchView, BrowserImportSiteView,
+    BrowserImportSourceView, BrowserImportView, BrowserInput, BrowserPageRow, BrowserPagesView,
+    BrowserProfileChoiceView, BrowserProfilePickerView, BrowserProfileRowView, BrowserProfilesView,
+    BrowserSettingsView, BrowserSitesView, BrowserToggleView, BulkAction, CardDiffLine,
+    ChainCardState, ChainCardView, ChainInput, ChainPanelView, ChainPhase, ChainRowView,
+    ChainSegmentView, ChainSettingsView, ChatBulkConfirmView, ChatBulkView, ChatDropTarget,
+    ChatGrouping, ChatGroupingOptionView, ChatInlineAction, ChatInlineActionView, ChatListView,
+    ChatPhase, ChatRowState, ChatRowView, ChatSectionKind, ChatSectionView, ChatSortOptionView,
+    ChatTab, ChatView, CheckoutRowView, ChildAgentRowView, ChoiceView, CloneProgressView,
+    CloneView, CloseOutView, CommanderGroupView, CommanderHintView, CommanderOpenTabView,
+    CommanderRowKind, CommanderRowView, CommanderView, ComposerAttachmentView, ComposerView,
+    ConnectionAction, ConnectionBanner, ConnectionStatus, ConnectionTestView, ConnectionView,
+    ContextChipKind, ContextChipView, ContextView, CostView, Credentials, CrumbView,
+    DaemonLifecycle, DeviceRowView, DevicesToggleView, DictationModelStatus, DictationModelView,
+    DictationPhase, DictationSettingsView, DictationView, DrawerView, DriverChoiceView,
+    EffortSliderView, EffortStopView, EnvironmentChoiceView, EnvironmentRow,
+    EnvironmentSwitcherView, EnvironmentView, ExtraPathView, FileInput, FileMentionKind,
+    FileMentionView, FilterChipView, FolderBrowserView, FolderEntryView, ForgeTabView,
+    ForwardRowView, ForwardsView, GroupActionsView, GroupBulkAction, GroupTargetKind,
     GroupTargetView, HiddenView, HighlightRange, HostChoiceView, HostPickerView, HostWeightRowView,
     InFlightView, InitialiseView, Intent, IntervalUnitChoiceView, IssuedTokenView, KeepAwakeView,
     LastRunView, LinkPullTone, LinkPullView, LinkStatus, LivePlanView, LiveThreadView,
@@ -177,11 +179,11 @@ use ot_app_core::{
     RepositorySkillsInput, RepositorySkillsView, RepositoryTab, RepositoryTabView,
     RetentionConfirmView, RetentionKind, RetentionRowView, RouteToolbarView, RowAction,
     RowActionView, RowDetail, RowDetailOptionView, RowDetailsView, RuleScopeView, RunBannerView,
-    RunConfigView, RunRowView, RunView, ScopedChatsView, ScreenProblem, ScreenView,
-    SearchGroupView, SearchHitView, SearchView, SegmentView, SessionActionView, SessionCommand,
-    SessionDividerKind, SessionDividerView, SessionView, SettingsGroup, SettingsGroupEntry,
-    SettingsPage, SettingsPageEntry, SettingsReveal, SettingsView, SetupCell, SetupCellView,
-    SharedActionDialogView, SharedActionRowView, SideChatOfView, SkillActivityView,
+    RunConfigView, RunRowView, RunView, SavedStateInput, ScopedChatsView, ScreenProblem,
+    ScreenView, SearchGroupView, SearchHitView, SearchView, SegmentView, SessionActionView,
+    SessionCommand, SessionDividerKind, SessionDividerView, SessionView, SettingsGroup,
+    SettingsGroupEntry, SettingsPage, SettingsPageEntry, SettingsReveal, SettingsView, SetupCell,
+    SetupCellView, SharedActionDialogView, SharedActionRowView, SideChatOfView, SkillActivityView,
     SkillAgentBadgeView, SkillAgentCountView, SkillAgentUsageView, SkillAttentionView,
     SkillCallRowView, SkillCallsTabView, SkillCallsView, SkillChartView, SkillChip,
     SkillChipChoiceView, SkillChipView, SkillChoiceBlockView, SkillCompareView,
@@ -2312,6 +2314,9 @@ pub enum Intent {
     SetWakeForAutomations {
         enabled: bool,
     },
+    AutomationLimit {
+        input: AutomationLimitInput,
+    },
     SetKeepAwake {
         enabled: bool,
     },
@@ -3385,6 +3390,7 @@ pub struct AutomationRowView {
     pub meta_label: String,
     pub repository_label: String,
     pub agent_label: String,
+    pub wait_note: Option<String>,
     pub last_run_note: AutomationNoteView,
     pub history: Vec<AutomationHistoryCellView>,
     pub menu: Vec<ToolbarActionView>,
@@ -3572,6 +3578,7 @@ pub enum AutomationDetailTab {
     Prompt,
     Worktrees,
     Deliveries,
+    SavedState,
 }
 
 #[uniffi::remote(Enum)]
@@ -3581,6 +3588,44 @@ pub enum AutomationDetailInput {
     OpenWorktreeTerminal { checkout_id: String },
     RevealWorktree { checkout_id: String },
     SelectDelivery { id: String },
+    SavedState { input: SavedStateInput },
+}
+
+#[uniffi::remote(Enum)]
+pub enum SavedStateInput {
+    Toggle { key: String },
+    Delete { key: String },
+    Clear,
+    ConfirmClear,
+    CancelClear,
+}
+
+#[uniffi::remote(Record)]
+pub struct AutomationSavedStateView {
+    pub summary: String,
+    pub note: String,
+    pub rows: Vec<AutomationSavedKeyView>,
+    pub clear: Option<ToolbarActionView>,
+    pub confirm: Option<AutomationSavedStateConfirmView>,
+}
+
+#[uniffi::remote(Record)]
+pub struct AutomationSavedKeyView {
+    pub key: String,
+    pub size_label: String,
+    pub changed_label: String,
+    pub open: bool,
+    pub value: Option<String>,
+    pub value_note: Option<String>,
+    pub delete: Option<ToolbarActionView>,
+}
+
+#[uniffi::remote(Record)]
+pub struct AutomationSavedStateConfirmView {
+    pub title: String,
+    pub message: String,
+    pub confirm: ToolbarActionView,
+    pub cancel: ToolbarActionView,
 }
 
 #[uniffi::remote(Record)]
@@ -3889,6 +3934,7 @@ pub struct AutomationDetailView {
     pub prompt_tab: AutomationPromptView,
     pub worktrees_tab: AutomationWorktreesTabView,
     pub deliveries_tab: Option<AutomationDeliveriesTabView>,
+    pub saved_state_tab: Option<AutomationSavedStateView>,
     pub inspector: Vec<AutomationInspectorSectionView>,
     pub inspector_open: bool,
     pub enabled: bool,
@@ -11574,6 +11620,25 @@ pub struct WakeView {
     pub explanation: String,
 }
 
+/// Settings › Automations' overall limit: see `ot_app_core::AutomationLimitView`.
+#[uniffi::remote(Record)]
+pub struct AutomationLimitView {
+    pub title: String,
+    pub explanation: String,
+    pub on: bool,
+    pub value: String,
+    pub error: Option<String>,
+    pub can_change: bool,
+    pub change_disabled_reason: Option<String>,
+    pub busy: bool,
+}
+
+#[uniffi::remote(Enum)]
+pub enum AutomationLimitInput {
+    Toggled { on: bool },
+    Committed { text: String },
+}
+
 #[uniffi::remote(Record)]
 pub struct KeepAwakeView {
     pub title: String,
@@ -11819,6 +11884,7 @@ pub struct SettingsView {
     pub webhook_relay: Option<WebhookRelayView>,
     pub permissions: Option<PermissionsView>,
     pub wake: Option<WakeView>,
+    pub automation_limit: Option<AutomationLimitView>,
     pub keep_awake: Option<KeepAwakeView>,
     pub notifications: Option<NotificationsView>,
     pub open_links_in: OpenLinksIn,

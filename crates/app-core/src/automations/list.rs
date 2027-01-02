@@ -16,7 +16,7 @@ use ot_client::{AutomationListItem, WakeSetting};
 use super::{
     APPROVE_FIRST, AWAITING_APPROVAL, AutomationRowView, AutomationSetup, LastRunView,
     last_run_view, next_run_label, relative_time, run_status_label, run_status_tone, run_tone,
-    run_warning, timing_in,
+    run_warning, timing_in, wait_note,
 };
 use crate::app::Intent;
 use crate::automation_editor::{AutomationExample, computer_only};
@@ -600,6 +600,7 @@ impl<'a> Entry<'a> {
             repository_label: self.repository.clone(),
             agent_label: self.agent.clone(),
             check_note: self.check_note(now),
+            wait_note: self.item.last_run.as_ref().and_then(wait_note),
             last_run_note: self.note(now),
             history: self.history(),
             toggle_key: can_toggle.then(|| Intent::SetAutomationEnabled {
@@ -628,7 +629,10 @@ impl<'a> Entry<'a> {
                 }
                 _ => Tone::Warning,
             },
-            AutomationsGroup::Running => Tone::Active,
+            AutomationsGroup::Running => match &self.item.last_run {
+                Some(run) if wait_note(run).is_some() => Tone::Neutral,
+                _ => Tone::Active,
+            },
             AutomationsGroup::UpNext => Tone::Success,
             AutomationsGroup::Paused => Tone::Neutral,
         }

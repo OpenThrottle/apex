@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE automation_runs\n         SET waits_turn = 0, waiting_prompt = NULL, queued_reason = NULL, status = 'CANCELLED',\n             outcome = ?2, finished_at = ?3\n         WHERE automation_id = ?1 AND waits_turn = 1 AND status = 'QUEUED' AND turn_id IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "467dd6ec0912900a0e1b8dd59d5792f2c81dc50ba9de3aaa3c80898ffa626e1f"
+}

@@ -787,6 +787,7 @@ impl SourceControl {
             | SettingKey::TerminalShellArgs
             | SettingKey::TerminalOpenPagesIn
             | SettingKey::LoopsMaxConcurrent
+            | SettingKey::AutomationsMaxConcurrent
             | SettingKey::ChatDefaultAccess
             | SettingKey::ChatDefaultAgent
             | SettingKey::ChatDefaultThreadMode

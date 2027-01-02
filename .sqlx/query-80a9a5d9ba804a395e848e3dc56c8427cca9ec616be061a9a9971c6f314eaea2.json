@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO automation_state (automation_id, key, value, updated_at)\n             VALUES (?1, ?2, ?3, ?4)\n             ON CONFLICT (automation_id, key)\n             DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "80a9a5d9ba804a395e848e3dc56c8427cca9ec616be061a9a9971c6f314eaea2"
+}

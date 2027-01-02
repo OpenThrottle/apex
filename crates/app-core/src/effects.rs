@@ -3,6 +3,7 @@
 mod actions;
 mod agent_switches;
 mod attachment_preview;
+mod automation_limit;
 mod global_settings;
 mod hosts;
 pub(crate) use hosts::{find_on, read_weights};
@@ -39,7 +40,9 @@ use crate::agents;
 use crate::app::{ConnectionEvent, Event};
 use crate::attach_visual;
 use crate::attachments::{self, AttachmentImage, AttachmentImages};
-use crate::automation_detail::{self, CommandRunUpdate, CommandRunWrite};
+use crate::automation_detail::{
+    self, CommandRunUpdate, CommandRunWrite, SavedStateUpdate, SavedStateWrite,
+};
 use crate::automation_editor::{self, AutomationSave};
 use crate::automation_item_picker::{AutomationItemKind, AutomationItemsFound};
 use crate::automation_runs;
@@ -2690,6 +2693,8 @@ pub(crate) async fn perform<C: AppClient>(
             out.send(Event::Settings(event));
         })
         .await,
+        Effect::LoadAutomationLimit => automation_limit::load(client, out).await,
+        Effect::SaveAutomationLimit { most } => automation_limit::save(client, most, out).await,
         Effect::LoadKeepAwake => Box::pin(async {
             let event = match client.keep_awake_setting().await {
                 Ok(state) => settings::Event::KeepAwakeLoaded(state),
@@ -5854,6 +5859,62 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(Event::AutomationDetail(event));
+        })
+        .await,
+        Effect::LoadSavedState {
+            automation_id,
+            token,
+        } => Box::pin(async {
+            let outcome = client.automation_saved_state(automation_id).await;
+            if let Err(failure) = &outcome {
+                out.failed(failure);
+            }
+            out.send(Event::AutomationDetail(automation_detail::Event::SavedState {
+                automation_id,
+                update: SavedStateUpdate::Listed { token, outcome },
+            }));
+        })
+        .await,
+        Effect::LoadSavedValue {
+            automation_id,
+            key,
+            token,
+        } => Box::pin(async {
+            let outcome = client
+                .automation_saved_value(automation_id, key.clone())
+                .await;
+            if let Err(failure) = &outcome {
+                out.failed(failure);
+            }
+            out.send(Event::AutomationDetail(automation_detail::Event::SavedState {
+                automation_id,
+                update: SavedStateUpdate::Value {
+                    key,
+                    token,
+                    outcome,
+                },
+            }));
+        })
+        .await,
+        Effect::WriteSavedState {
+            automation_id,
+            write,
+        } => Box::pin(async {
+            let outcome = match &write {
+                SavedStateWrite::Delete { key } => {
+                    client
+                        .delete_automation_saved_value(automation_id, key.clone())
+                        .await
+                }
+                SavedStateWrite::Clear => client.clear_automation_saved_state(automation_id).await,
+            };
+            if let Err(failure) = &outcome {
+                out.failed(failure);
+            }
+            out.send(Event::AutomationDetail(automation_detail::Event::SavedState {
+                automation_id,
+                update: SavedStateUpdate::Wrote { write, outcome },
+            }));
         })
         .await,
         Effect::SaveAutomation { save } => {

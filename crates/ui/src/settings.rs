@@ -9,15 +9,15 @@ use ot_app_core::chat_files::{FileSpanView, highlighted};
 use ot_app_core::theme_editor::ThemeDraft;
 use ot_app_core::{
     AgentModelsInput, AgentModelsSettingsView, AgentRowView, AnnouncementLevel,
-    AppearancePreviewView, AppearanceScheme, AutomationWorktreeInput, AutomationWorktreesView,
-    BrowserChoiceRowView, BrowserInput, BrowserPagesView, BrowserProfileRowView,
-    BrowserProfilesView, BrowserSettingsView, BrowserSitesView, DictationModelStatus,
-    DictationSettingsView, ExtraPathView, FontChoice, FontRowView, Intent, KeepAwakeView,
-    LocalModelsInput, LocalModelsSettingsView, LoopsInput, LoopsView, NotificationsView,
-    PermissionsView, PreviewLanguage, SettingsPage, SettingsView, TerminalFont,
-    TerminalPagesRowView, TerminalSettingsInput, TerminalSettingsView, TerminalShellRowView,
-    TextGenChoiceView, TextGenInput, TextGenSettingsView, Tone, WakeView, WorktreeCommandsView,
-    WorktreeField, WorktreeGroup, WorktreeInput, WorktreeSettingsView,
+    AppearancePreviewView, AppearanceScheme, AutomationLimitInput, AutomationLimitView,
+    AutomationWorktreeInput, AutomationWorktreesView, BrowserChoiceRowView, BrowserInput,
+    BrowserPagesView, BrowserProfileRowView, BrowserProfilesView, BrowserSettingsView,
+    BrowserSitesView, DictationModelStatus, DictationSettingsView, ExtraPathView, FontChoice,
+    FontRowView, Intent, KeepAwakeView, LocalModelsInput, LocalModelsSettingsView, LoopsInput,
+    LoopsView, NotificationsView, PermissionsView, PreviewLanguage, SettingsPage, SettingsView,
+    TerminalFont, TerminalPagesRowView, TerminalSettingsInput, TerminalSettingsView,
+    TerminalShellRowView, TextGenChoiceView, TextGenInput, TextGenSettingsView, Tone, WakeView,
+    WorktreeCommandsView, WorktreeField, WorktreeGroup, WorktreeInput, WorktreeSettingsView,
 };
 
 use ot_app_core::secrets_settings::save_label;
@@ -158,6 +158,9 @@ fn SettingsPageBody(view: SettingsView, loops: LoopsView) -> Element {
                 SettingsPage::Automations => rsx! {
                     if let Some(wake) = view.wake.clone() {
                         WakeSection { view: wake }
+                    }
+                    if let Some(limit) = view.automation_limit.clone() {
+                        AutomationLimitSection { view: limit }
                     }
                     if let Some(webhook_relay) = view.webhook_relay.clone() {
                         WebhookRelaySection { view: webhook_relay }
@@ -414,6 +417,71 @@ fn WakeSection(view: WakeView) -> Element {
             }
             if let Some(error) = &view.error {
                 Banner { text: error.clone(), tone: Tone::Danger }
+            }
+        }
+    }
+}
+
+/// "Run at most N automations at once": the count, its switch, and why a count was refused.
+/// app-core's view decides every word.
+#[component]
+fn AutomationLimitSection(view: AutomationLimitView) -> Element {
+    let mut draft = use_signal(|| view.value.clone());
+    let value = view.value.clone();
+    use_effect(use_reactive!(|value| draft.set(value)));
+    let held = view.value.clone();
+    let commit = use_callback(move |()| {
+        let text = draft.peek().clone();
+        if text != held {
+            send(Intent::AutomationLimit {
+                input: AutomationLimitInput::Committed { text },
+            });
+        }
+    });
+    let id = "automation-limit";
+    let described = if view.error.is_some() {
+        format!("{id}-desc {id}-error")
+    } else {
+        format!("{id}-desc")
+    };
+    rsx! {
+        SettingsSection { title: "Overall limit".to_owned(),
+            PlainRow {
+                id: id.to_owned(),
+                label: view.title.clone(),
+                description: view.explanation.clone(),
+                error: view.error.clone(),
+                div { class: "ws-inline", aria_busy: if view.busy { "true" } else { "false" },
+                    if view.on {
+                        input {
+                            r#type: "text",
+                            inputmode: "numeric",
+                            class: "field ws-input ws-number",
+                            value: "{draft}",
+                            aria_labelledby: "{id}-title",
+                            aria_describedby: "{described}",
+                            aria_invalid: view.error.is_some(),
+                            disabled: !view.can_change,
+                            "data-tip": view.change_disabled_reason.clone().unwrap_or_default(),
+                            oninput: move |event| draft.set(event.value()),
+                            onblur: move |_| commit(()),
+                            onkeydown: move |event| {
+                                if event.key() == Key::Enter {
+                                    commit(());
+                                }
+                            },
+                        }
+                    }
+                    crate::common::Switch {
+                        label: view.title.clone(),
+                        on: view.on,
+                        enabled: view.can_change,
+                        reason: view.change_disabled_reason.clone(),
+                        onchange: move |on: bool| send(Intent::AutomationLimit {
+                            input: AutomationLimitInput::Toggled { on },
+                        }),
+                    }
+                }
             }
         }
     }

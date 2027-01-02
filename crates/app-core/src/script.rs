@@ -18,7 +18,8 @@
 //! `schedoverlap:<skip|queue|parallel>` set what it does, the command, its workspace and "When
 //! already running"; `schedkind:<webhook|issue|pullrequest|time>` picks what starts it, `scheditems:` sets whose
 //! issues or pull requests count (see `automation_items_input`), `schedinsert:<n>` presses the nth
-//! placeholder and `schedduplicate` duplicates the open automation; `schedapprove:now` approves the open automation and `schedtab:<runs|deliveries|prompt>` shows a tab of the detail.
+//! placeholder and `schedduplicate` duplicates the open automation; `schedapprove:now` approves the open automation and `schedtab:<runs|deliveries|prompt|state>` shows a tab of the detail;
+//! `schedstate:<open|delete>=<n>` clicks the nth saved key or its Delete, and `schedstate:<clear|confirm|cancel>` Clear all and its dialog.
 //!
 //! `cmdrun:<now|open>` runs the open command automation and opens its newest run (plan 735b50a9);
 //! there `cmdrun:<asks|ended>` waits until it asks something or has ended, `cmdrun:step=<name>`
@@ -230,6 +231,7 @@
 //! `issuetracker:<forge|linear|jira>` picks the tracker on Settings › Issues; `secretsmode:<n>` picks a way to sign in on Settings › Secrets and `secretsrefresh` presses its Refresh. `usagelimit:<resumenow|resumeat|snooze|cancel>` presses that
 //! button of the usage-limit card on screen, and `autoresume` the Settings › Threads switch.
 //! `agentsusedevices` presses Settings › Devices' Agents can use devices switch and `checkdevices` its Check again; `devicesource:<host>` writes in its Machine over SSH field, `devicesourcetest` and `devicesourceadd` press the buttons under it, and `devicesourceremove:<n>` the nth machine's Remove; `checkdeviceversions` presses its Check versions and `updatedevicehelper:<n>` the nth Update now or Install now.
+//! `automationlimit:<on|off>` presses Settings › Automations' Run at most N automations at once switch, and `automationlimit:<text>` types a count in its field and presses Return.
 //! `keepawake` presses Settings › General's Keep this Mac awake switch.
 //! `threaddevices` presses the message box's Devices switch.
 //! In a thread's Devices pane, `devicepick:<n>` presses the nth row of its list, `devicenew` the strip's +, `devicetab:<n>` and `deviceclose:<n>` its nth tab and that tab's cross, and `deviceconnect` the button beside its message;
@@ -2930,6 +2932,20 @@ fn expand(raw: &str, shot_dir: &std::path::Path) -> Result<Vec<(String, Step)>, 
                 )),
             }
         }
+        "schedstate" => {
+            let (selector, n) = match arg.split_once('=').unwrap_or((arg, "1")) {
+                ("open", n) => (".sched-state-open", n),
+                ("delete", n) => (".sched-state-delete", n),
+                ("clear", n) => (".sched-state-clear", n),
+                ("confirm", n) => (".sched-state-confirm", n),
+                ("cancel", n) => (".sched-state-cancel", n),
+                _ => return Err(format!("`{raw}`: not something to do with saved state")),
+            };
+            match n.parse::<usize>() {
+                Ok(n) if n > 0 => one(Step::Gesture(selector.to_owned(), n, Gesture::Click)),
+                _ => Err(format!("`{raw}`: give a number from 1")),
+            }
+        }
         "cmdrun" => {
             let write = |input| {
                 one(Step::Model(vec![crate::app::Intent::CommandRun { input }]))
@@ -3778,6 +3794,27 @@ fn expand(raw: &str, shot_dir: &std::path::Path) -> Result<Vec<(String, Step)>, 
             1,
             Gesture::Click,
         )),
+        "automationlimit" => match arg {
+            "on" | "off" => one(Step::Gesture(
+                "[data-row=automation-limit] [role=switch]".to_owned(),
+                1,
+                Gesture::Click,
+            )),
+            text => {
+                let field = "[data-row=automation-limit] input[inputmode=numeric]";
+                let write = Gesture::Write {
+                    text: text.to_owned(),
+                };
+                let enter = Gesture::Enter { new_tab: false };
+                Ok([
+                    Step::Gesture(field.to_owned(), 1, write),
+                    Step::Sleep(KEYSTROKE),
+                    Step::Gesture(field.to_owned(), 1, enter),
+                ]
+                .map(|step| (raw.to_owned(), step))
+                .to_vec())
+            }
+        },
         "keepawake" => one(Step::Gesture(
             "[data-row=general-keep-awake] .switch".to_owned(),
             1,
@@ -4426,6 +4463,7 @@ fn model_intents(step: &str, arg: &str) -> Vec<crate::app::Intent> {
                 tab: match id.as_str() {
                     "deliveries" => crate::automation_detail::AutomationDetailTab::Deliveries,
                     "prompt" => crate::automation_detail::AutomationDetailTab::Prompt,
+                    "state" => crate::automation_detail::AutomationDetailTab::SavedState,
                     _ => crate::automation_detail::AutomationDetailTab::Runs,
                 },
             },

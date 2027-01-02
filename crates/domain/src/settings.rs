@@ -62,6 +62,8 @@ pub enum SettingType {
     SiteList,
     /// A whole number of loop slots, 1 to [`MAX_LOOP_SLOTS`].
     LoopSlots,
+    /// `null` for "no limit", or a whole number of automation runs, 1 to [`MAX_AUTOMATION_SLOTS`].
+    OptionalAutomationSlots,
     /// A zoom in percent, one of [`PAGE_ZOOM_LEVELS`].
     PageZoom,
     /// One of [`PageColorScheme`]'s string forms.
@@ -131,6 +133,9 @@ pub const DEFAULT_LOG_RETENTION_DAYS: u32 = 7;
 pub const MAX_LOG_RETENTION_DAYS: u32 = 365;
 /// The longest `captures.retentionDays`; `null` keeps them forever.
 pub const MAX_CAPTURE_RETENTION_DAYS: u32 = 3_650;
+
+/// The largest `automations.maxConcurrent`.
+pub const MAX_AUTOMATION_SLOTS: u32 = 20;
 
 /// How much nicer than `otd` agent processes run when `agents.niceness` is unset.
 pub const DEFAULT_AGENT_NICENESS: u8 = 5;
@@ -209,6 +214,9 @@ pub enum SettingKey {
     TerminalOpenPagesIn,
     /// How many loops run at once (global only); a loop beyond it waits for a slot.
     LoopsMaxConcurrent,
+    /// How many automation runs go at once on this machine, prompts and commands alike (global only,
+    /// plan 01a2cfe3); not set, as by default, nothing limits them together. Agents cannot write it.
+    AutomationsMaxConcurrent,
     /// The permission mode a new thread starts in; `null` sets none, so the app's remembered one
     /// stands (plan 01a29438). Agents cannot write it.
     ChatDefaultAccess,
@@ -280,7 +288,7 @@ pub enum SettingError {
 
 impl SettingKey {
     /// Every key, in a stable order.
-    pub const ALL: [Self; 47] = [
+    pub const ALL: [Self; 48] = [
         Self::ForgeGithubEnabled,
         Self::ForgeGitlabEnabled,
         Self::ForgeBitbucketEnabled,
@@ -313,6 +321,7 @@ impl SettingKey {
         Self::TerminalShellArgs,
         Self::TerminalOpenPagesIn,
         Self::LoopsMaxConcurrent,
+        Self::AutomationsMaxConcurrent,
         Self::ChatDefaultAccess,
         Self::ChatDefaultAgent,
         Self::ChatDefaultThreadMode,
@@ -366,6 +375,7 @@ impl SettingKey {
             Self::TerminalShellArgs => "terminal.shellArgs",
             Self::TerminalOpenPagesIn => "terminal.openPagesIn",
             Self::LoopsMaxConcurrent => "loops.maxConcurrent",
+            Self::AutomationsMaxConcurrent => "automations.maxConcurrent",
             Self::ChatDefaultAccess => "chat.defaultAccess",
             Self::ChatDefaultAgent => "chat.defaultAgent",
             Self::ChatDefaultThreadMode => "chat.defaultThreadMode",
@@ -433,6 +443,7 @@ impl SettingKey {
             Self::TerminalShellArgs => SettingType::OptionalArguments,
             Self::TerminalOpenPagesIn => SettingType::CommandPageTarget,
             Self::LoopsMaxConcurrent => SettingType::LoopSlots,
+            Self::AutomationsMaxConcurrent => SettingType::OptionalAutomationSlots,
             Self::ChatDefaultAccess => SettingType::OptionalChatAccess,
             Self::ChatDefaultAgent => SettingType::OptionalAgent,
             Self::ChatDefaultThreadMode => SettingType::OptionalThreadMode,
@@ -480,6 +491,7 @@ impl SettingKey {
                 | Self::TerminalShellArgs
                 | Self::TerminalOpenPagesIn
                 | Self::LoopsMaxConcurrent
+                | Self::AutomationsMaxConcurrent
                 | Self::EnvironmentName
                 | Self::UpdatesTrack
                 | Self::UpdatesCheckAutomatically
@@ -552,6 +564,7 @@ impl SettingKey {
             | SettingType::OptionalExecutable
             | SettingType::OptionalAgent
             | SettingType::OptionalArguments
+            | SettingType::OptionalAutomationSlots
             | SettingType::OptionalCaptureDays => Value::Null,
             SettingType::HostMappings
             | SettingType::HostWeights
@@ -607,24 +620,32 @@ impl SettingKey {
             s.parse::<ForgeKind>()
                 .map_err(|_| bad(&format!("must be one of {}", FORGE_KINDS.join(", "))))
         };
-        let days = |max: u32| {
+        let up_to = |max: u32| {
             value
                 .as_u64()
                 .filter(|n| (1..=u64::from(max)).contains(n))
                 .map(Value::from)
         };
         match self.value_type() {
-            SettingType::LogDays => days(MAX_LOG_RETENTION_DAYS).ok_or_else(|| {
+            SettingType::LogDays => up_to(MAX_LOG_RETENTION_DAYS).ok_or_else(|| {
                 bad(&format!(
                     "must be a whole number of days from 1 to {MAX_LOG_RETENTION_DAYS}"
                 ))
             }),
             SettingType::OptionalCaptureDays => match value {
                 Value::Null => Ok(Value::Null),
-                _ => days(MAX_CAPTURE_RETENTION_DAYS).ok_or_else(|| {
+                _ => up_to(MAX_CAPTURE_RETENTION_DAYS).ok_or_else(|| {
                     bad(&format!(
                         "must be a whole number of days from 1 to {MAX_CAPTURE_RETENTION_DAYS}, \
                          or null to keep them forever"
+                    ))
+                }),
+            },
+            SettingType::OptionalAutomationSlots => match value {
+                Value::Null => Ok(Value::Null),
+                _ => up_to(MAX_AUTOMATION_SLOTS).ok_or_else(|| {
+                    bad(&format!(
+                        "must be a whole number from 1 to {MAX_AUTOMATION_SLOTS}, or null for no limit"
                     ))
                 }),
             },
@@ -1011,6 +1032,14 @@ pub fn loop_slots(value: &Value) -> usize {
     usize::try_from(slots).unwrap_or(1)
 }
 
+/// The typed form of an `automations.maxConcurrent` value: how many automation runs go at once, or
+/// none when nothing limits them.
+#[must_use]
+pub fn automation_slots(value: &Value) -> Option<u32> {
+    let slots = u32::try_from(value.as_u64()?).unwrap_or(MAX_AUTOMATION_SLOTS);
+    Some(slots.clamp(1, MAX_AUTOMATION_SLOTS))
+}
+
 /// The typed form of a `forge.hostMappings` value (host to kind). Entries that do not parse are
 /// skipped, which a validated value never has.
 #[must_use]
@@ -1094,6 +1123,25 @@ mod tests {
         ] {
             assert!(key.validate_for(&bad, repository()).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn the_automation_limit_is_global_off_by_default_and_from_one_to_twenty() {
+        let key = SettingKey::AutomationsMaxConcurrent;
+        assert_eq!(key.default_value(), Value::Null);
+        for good in [json!(1), json!(20), Value::Null] {
+            assert_eq!(key.validate_for(&good, SettingsScope::Global), Ok(good));
+        }
+        for bad in [json!(0), json!(21), json!(-1), json!(1.5), json!("3")] {
+            assert!(key.validate(&bad).is_err(), "{bad} is refused");
+        }
+        assert_eq!(
+            key.validate_for(&json!(2), repository()),
+            Err(SettingError::GlobalOnly("automations.maxConcurrent"))
+        );
+        assert!(!key.admin_device_may_write());
+        assert_eq!(automation_slots(&json!(4)), Some(4));
+        assert_eq!(automation_slots(&Value::Null), None);
     }
 
     #[test]

@@ -69,6 +69,7 @@ mod ssh_hosts;
 pub use machines::default_machines_dir;
 mod agent_updates;
 mod automation_queue;
+mod automation_state;
 mod automations;
 mod host;
 mod host_notices;
@@ -1309,6 +1310,7 @@ impl Service {
             ..runner_config
         };
         let handler = Arc::new(Dispatch {
+            service: self.clone(),
             plan_runs: PlanRunner::new(
                 self.store.clone(),
                 runner_config,

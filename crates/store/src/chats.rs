@@ -539,7 +539,7 @@ async fn turns_in(
 }
 
 /// Insert a `chat_turn` job on `conn`; claimable once the surrounding transaction commits.
-async fn insert_turn_job(
+pub(crate) async fn insert_turn_job(
     conn: &mut SqliteConnection,
     chat_id: &str,
     turn_id: &str,

@@ -708,6 +708,13 @@ impl AutomationRunTrigger {
 /// The most tags a run has, its automation's fixed ones included (plan a499dbeb, A15).
 pub const MAX_RUN_TAGS: usize = 10;
 
+/// The most keys an automation's saved state has (`ot state`, plan 01a2cfe3, B4).
+pub const MAX_STATE_KEYS: usize = 100;
+/// The longest key of an automation's saved state, in characters.
+pub const MAX_STATE_KEY_CHARS: usize = 100;
+/// The largest value of an automation's saved state, in bytes.
+pub const MAX_STATE_VALUE_BYTES: usize = 64 * 1024;
+
 /// What an automation run is about (plan a499dbeb, A15): one per run. Stored as JSON in
 /// `automation_runs.subject`, and found by its [`RunSubject::reference`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
