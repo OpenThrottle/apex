@@ -415,8 +415,10 @@ pub(crate) mod tests {
 
     pub(crate) fn session() -> ChatSession {
         ChatSession {
+            takes_secrets: true,
             chat_id: ChatId::new_v7(),
             allowed: Vec::new(),
+            secrets: Vec::new(),
             targets: vec![
                 SessionTarget {
                     checkout_id: CheckoutId::new_v7(),

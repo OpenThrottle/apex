@@ -41,6 +41,7 @@ mod local_models;
 mod machines;
 mod mcp;
 mod model;
+mod one_password;
 mod page;
 mod pairing;
 mod path;
@@ -53,6 +54,7 @@ mod pull_request_agent;
 mod relay;
 mod repository_pull;
 mod run;
+mod secret_requests;
 mod session_import;
 mod settings;
 mod skills;
@@ -62,6 +64,7 @@ mod system;
 mod task_review;
 mod textgen;
 mod themes;
+mod triage;
 mod updates;
 mod usage;
 pub mod version;
@@ -92,32 +95,33 @@ use ot_domain::{
     AutomationRun, AutomationRunId, AutomationSpec, BrowserProfileId, BrowserSites, BrowserTabId,
     ChainId, ChainSettings, Chat, ChatAccess, ChatBulkAction, ChatBulkResult, ChatChild,
     ChatCounts, ChatGoal, ChatGroup, ChatGroupId, ChatId, ChatIssueLink, ChatListItem,
-    ChatListView, ChatRule, ChatRuleId, ChatSort, ChatState, ChatTurn, ChatTurnId, Checkout,
-    CheckoutId, CloneEvent, CloneStart, CloneStatus, ContextItem, ContextItemId, ContextItemPatch,
-    ContextOverrideMode, CreatedRepository, Device, DeviceId, DeviceScopes, DiscoveryReport,
-    DraftReviewComment, DraftReviewCommentId, DriverCapabilities, FiledFeedback, ForgeAccess,
-    ForgeKind, GoalAction, HideReason, Issue, IssueComment, IssueCounts, IssueFilter, IssueLabel,
-    IssueMilestone, IssuePriority, IssueStateReason, IssueSummary, IssueTrackerKind,
-    IssueTransition, IssueType, IssueUser, JiraProject, JobId, LastActivity, LinearTeam,
-    LinkedWork, Loop, LoopCommands, LoopCommandsSetting, LoopId, LoopListKind, McpField, McpScope,
-    McpTransport, MergeMethod, MessageKind, MessageStatus, NewAutomation, NewCheckout,
-    NewContextItem, NewDraftReviewComment, NewFeedback, NewIssue, NewNote, NewPlan, NewProject,
-    NewProjectAction, NewProjectRemote, NewRepository, NewTask, NewTaskReviewComment, Note, NoteId,
-    NotePatch, OutputChunk, PermissionChoice, Plan, PlanDraft, PlanId, PlanIssueLink, PlanMessage,
-    PlanPatch, PlanRun, PlanSort, PlanTag, ProjectAction, ProjectActionId, ProjectActionPatch,
-    ProjectConfig, ProjectFolder, ProjectFolderId, ProjectId, ProjectPatch, PublishedRepository,
-    PullRequestCapabilities, PullRequestDetail, PullRequestFilter, PullRequestSearch,
-    PullRequestSort, PullRequestSortOrder, PullRequestStack, PullRequestViewId, PullRequestWrite,
-    QuestionAnswers, QuestionAttachments, RemoteOwner, RemoteRepository, Repository, RepositoryId,
-    RepositoryPatch, RepositoryPullRequest, RepositoryRule, RepositoryRuleId, ResolvedCheckout,
-    ResolvedLoopCommands, ResolvedSetting, RevertedPullRequest, ReviewGuide, ReviewVerdict,
-    RuleSpec, RunId, RunMcpServer, RunSkill, RunStatus, SavedPullRequestView, ScopedSetting,
-    SearchResults, SearchSource, SessionId, SettingInspection, SettingKey, SettingsScope,
-    SkillCallEntry, SkillCallPath, SkillName, SkillScope, SkillVisibility, StackActionResult, Task,
-    TaskDraft, TaskId, TaskOutcomeSummary, TaskPatch, TaskReviewComment, TaskReviewCommentId,
-    TaskReviewRound, ThreadModeDefaults, TurnEdit, UnixMillis, UsageRange, ViewedFile,
-    WebhookConfig, WebhookDelivery, WorkArtifact, WorkSession, WorkStatus, WorkspaceImport,
-    WorktreeCommandKind, WorktreeCommands, WorktreeSettingsPatch,
+    ChatListView, ChatRule, ChatRuleId, ChatSecretFile, ChatSecretId, ChatSort, ChatState,
+    ChatTurn, ChatTurnId, Checkout, CheckoutId, CloneEvent, CloneStart, CloneStatus, ContextItem,
+    ContextItemId, ContextItemPatch, ContextOverrideMode, CreatedRepository, Device, DeviceId,
+    DeviceScopes, DiscoveryReport, DraftReviewComment, DraftReviewCommentId, DriverCapabilities,
+    FiledFeedback, ForgeAccess, ForgeKind, GoalAction, HideReason, Issue, IssueComment,
+    IssueCounts, IssueFilter, IssueLabel, IssueMilestone, IssuePriority, IssueStateReason,
+    IssueSummary, IssueTrackerKind, IssueTransition, IssueType, IssueUser, JiraProject, JobId,
+    LastActivity, LinearTeam, LinkedWork, Loop, LoopCommands, LoopCommandsSetting, LoopId,
+    LoopListKind, McpField, McpScope, McpTransport, MergeMethod, MessageKind, MessageStatus,
+    NewAutomation, NewCheckout, NewContextItem, NewDraftReviewComment, NewFeedback, NewIssue,
+    NewNote, NewPlan, NewProject, NewProjectAction, NewProjectRemote, NewRepository, NewTask,
+    NewTaskReviewComment, Note, NoteId, NotePatch, OutputChunk, PermissionChoice, Plan, PlanDraft,
+    PlanId, PlanIssueLink, PlanMessage, PlanPatch, PlanRun, PlanSort, PlanTag, ProjectAction,
+    ProjectActionId, ProjectActionPatch, ProjectConfig, ProjectFolder, ProjectFolderId, ProjectId,
+    ProjectPatch, PublishedRepository, PullRequestCapabilities, PullRequestDetail,
+    PullRequestFilter, PullRequestSearch, PullRequestSort, PullRequestSortOrder, PullRequestStack,
+    PullRequestViewId, PullRequestWrite, QuestionAnswers, QuestionAttachments, RemoteOwner,
+    RemoteRepository, Repository, RepositoryId, RepositoryPatch, RepositoryPullRequest,
+    RepositoryRule, RepositoryRuleId, ResolvedCheckout, ResolvedLoopCommands, ResolvedSetting,
+    RevertedPullRequest, ReviewGuide, ReviewVerdict, RuleSpec, RunId, RunMcpServer, RunSkill,
+    RunStatus, SavedPullRequestView, ScopedSetting, SearchResults, SearchSource, SessionId,
+    SettingInspection, SettingKey, SettingsScope, SkillCallEntry, SkillCallPath, SkillName,
+    SkillScope, SkillVisibility, StackActionResult, Task, TaskDraft, TaskId, TaskOutcomeSummary,
+    TaskPatch, TaskReviewComment, TaskReviewCommentId, TaskReviewRound, ThreadModeDefaults,
+    TurnEdit, UnixMillis, UsageRange, ViewedFile, WebhookConfig, WebhookDelivery, WorkArtifact,
+    WorkSession, WorkStatus, WorkspaceImport, WorktreeCommandKind, WorktreeCommands,
+    WorktreeSettingsPatch,
 };
 use ot_domain::{AnsweredBy, CommandQuestion};
 pub use visual::RecordedVisual;
@@ -242,6 +246,11 @@ pub use model::{
     ModelFetchEvent, ModelFetchOutcome, ModelFetchProgress, ModelFetchStart, ModelFetchState,
     ModelStatus,
 };
+pub use one_password::{
+    OnePasswordConfig, OnePasswordFailure, OnePasswordMode, OnePasswordStatus, OnePasswordToken,
+    OnePasswordTokenSource, OnePasswordUpdate, SecretCheck, SecretCheckProblem, SecretField,
+    SecretReferenceUse,
+};
 pub use page::{
     CLEANUP_LOG_DEFAULT, CLEANUP_LOG_MAX, Cursor, PLAN_PAGE_DEFAULT, PLAN_PAGE_MAX, Page, PlanPage,
     cleanup_log_limit, plan_page_limit,
@@ -271,6 +280,10 @@ pub use pull_request_agent::AgentPullRequestWrite;
 pub use relay::{RelayAccess, RelayUpdate};
 pub use repository_pull::{PullOutcome, PullResult, RepositoryPullStatus};
 pub use run::{NextTask, RunSettled};
+pub use secret_requests::{
+    NewChatSecret, SecretAnswer, SecretRequest, SecretRequestState, SecretTarget, SecretText,
+    TURN_GRANT_ENV,
+};
 pub use session_import::{
     SessionImportProgress, SessionImportRequest, SessionImportRow, SessionImportRowKind,
     SessionImportScan, SessionImportSkip, SessionImportSourceCount, SessionImportState,
@@ -297,6 +310,7 @@ pub use themes::{
     PublishedTheme, PublishedThemeFile, PublishedThemeImage, PublishedThemes, ThemeDefault,
     ThemeImageChunk, ThemeProblem,
 };
+pub use triage::TriagePrepared;
 pub use updates::{UPDATE_TRACKS, UpdateState, UpdateStatus};
 pub use usage::{
     SKILL_CALLS_DEFAULT, SKILL_CALLS_MAX, SKILL_USAGE_DEFAULT_DAYS, SKILL_USAGE_MAX_DAYS,
@@ -748,6 +762,27 @@ pub trait OtApi {
     /// and say how it went. Recorded in the recent generations. Local clients only.
     #[method(name = "textgen.test", param_kind = map)]
     async fn textgen_test(&self, config: Option<TextGenConfig>) -> RpcResult<TextGenTest>;
+
+    /// How `otd` signs in to 1Password to read `op://` references (plan 01a2c5bb): the setting,
+    /// where its token comes from, whether `op` is installed, what is wrong and the last failure.
+    /// Reads no secret and holds no token. Local clients only.
+    #[method(name = "secrets.status")]
+    async fn secrets_status(&self) -> RpcResult<OnePasswordStatus>;
+
+    /// Change how `otd` signs in to 1Password and/or save or delete a token (in the Keychain).
+    /// Applies at once, and every value read before is read again. Local clients only.
+    #[method(name = "secrets.set", param_kind = map)]
+    async fn secrets_set(&self, update: OnePasswordUpdate) -> RpcResult<OnePasswordStatus>;
+
+    /// Forget every value read from 1Password, so the next use of each reference reads it again.
+    /// Local clients only.
+    #[method(name = "secrets.refresh")]
+    async fn secrets_refresh(&self) -> RpcResult<OnePasswordStatus>;
+
+    /// Read one `op://` reference now and say whether that worked, never its value. 1Password may
+    /// ask the user first, so this can take up to 45 seconds. Local clients only.
+    #[method(name = "secrets.check", param_kind = map)]
+    async fn secrets_check(&self, reference: String) -> RpcResult<SecretCheck>;
 
     /// Draft a GitHub issue about a problem with OpenThrottle (`ot triage`) with the saved
     /// generator: `summary` is the user's account of it, `report` the redacted `ot doctor` output
@@ -3653,6 +3688,60 @@ pub trait OtApi {
     #[method(name = "chat.removedCaptures", param_kind = map)]
     async fn chat_removed_captures(&self, chat_id: ChatId) -> RpcResult<Vec<String>>;
 
+    /// Put secrets the user gives a thread unasked in private files its agent can read (plan
+    /// 01a2c5bb): all of them or none. The answer is their records, in the order given, never a
+    /// value. `INVALID` for a name that cannot be a file's or is given twice, an empty or too long
+    /// value, a live secret of that name without `replace`, and an archived or deleted chat. Never
+    /// for an agent.
+    #[method(name = "chat.secrets.add", param_kind = map)]
+    async fn chat_secrets_add(
+        &self,
+        chat_id: ChatId,
+        secrets: Vec<NewChatSecret>,
+    ) -> RpcResult<Vec<ChatSecretFile>>;
+
+    /// `chat.send` for a new chat whose first message comes with secrets: their files are made once
+    /// the chat exists and before its turn starts, and a line for each, with its name and path, goes at
+    /// the end of the prompt. When one cannot be made, nothing is sent and there is no chat. Never for
+    /// an agent.
+    #[method(name = "chat.startWithSecrets", param_kind = map)]
+    async fn chat_start_with_secrets(
+        &self,
+        prompt: String,
+        driver: Option<String>,
+        settings: Option<TurnSettings>,
+        attachments: Option<Vec<AttachmentId>>,
+        secrets: Vec<NewChatSecret>,
+    ) -> RpcResult<ChatSent>;
+
+    /// Delete the private file of a secret the user gave a thread (plan 01a2c5bb), before its 24 hours
+    /// are up. The answer is its record, never its value; removing it again changes nothing. Not
+    /// found for an unknown id. Never for an agent.
+    #[method(name = "chat.secrets.remove", param_kind = map)]
+    async fn chat_secrets_remove(&self, id: ChatSecretId) -> RpcResult<ChatSecretFile>;
+
+    /// An agent asks its user for a secret (`request_secret`, plan 01a2c5bb), or goes on waiting for
+    /// one it asked for. Answers within about 20 seconds, `pending` when nobody has answered yet; the
+    /// request stays open until its turn ends. The grant names the thread and turn. Refused with
+    /// `FORBIDDEN` and the secret's name where nobody can answer: in a loop run and in an unattended
+    /// turn. `INVALID` for a name that cannot be a file's, no reason, and an MCP server or secret
+    /// field that does not exist. Never for a paired device.
+    #[method(name = "chat.secrets.request", param_kind = map)]
+    async fn chat_secrets_request(&self, request: SecretRequest) -> RpcResult<SecretRequestState>;
+
+    /// The user's answer to a `secretRequested` event, once, while its turn runs: a value, an `op://`
+    /// reference to one, or a refusal with an optional note. The value is saved where the request
+    /// says and is in no answer, event or error. Refused when it is answered already or its turn
+    /// ended; any other error leaves it open. Never for an agent.
+    #[method(name = "chat.secrets.answer", param_kind = map)]
+    async fn chat_secrets_answer(
+        &self,
+        chat_id: ChatId,
+        turn_id: ChatTurnId,
+        request_id: String,
+        answer: SecretAnswer,
+    ) -> RpcResult<()>;
+
     /// What a chat changed (OT plan a2a61f62): one group per target checkout, in target order, each
     /// followed by a group per checked-out submodule inside it (submodules are repositories of
     /// their own; the parent's diff shows only the pointer move). `base` is `head` (everything
@@ -4790,6 +4879,19 @@ pub trait OtApi {
     /// message to show. Local clients only.
     #[method(name = "feedback.file", param_kind = map)]
     async fn feedback_file(&self, feedback: NewFeedback) -> RpcResult<FiledFeedback>;
+
+    /// Make a thread for an agent to investigate a problem with apex itself (plan 01a2c5bb): in a
+    /// folder of its own under the data folder, with a masked report, a playbook and the source of
+    /// the installed version, and a draft with both files attached. `title` and `body` are what the
+    /// user wrote so far. Nothing runs until the user sends, which may be on another agent than
+    /// `driver`. Without a network there is no source, and the report says so. Local clients only.
+    #[method(name = "triage.prepare", param_kind = map)]
+    async fn triage_prepare(
+        &self,
+        title: Option<String>,
+        body: Option<String>,
+        driver: Option<String>,
+    ) -> RpcResult<TriagePrepared>;
 
     /// The issue settings resolved for a scope (`issues.tracker`, `issues.linear.team`), whether
     /// the scope's tracker logins are saved (masked), and at a repository's scope the tracker its

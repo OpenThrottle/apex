@@ -1,0 +1,21 @@
+[package]
+name = "ot-triage"
+description = "What an agent needs to triage a problem with OpenThrottle: a masked report, a playbook and the source."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+ot-domain.workspace = true
+ot-git.workspace = true
+ot-platform.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

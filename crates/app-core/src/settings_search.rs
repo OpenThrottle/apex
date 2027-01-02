@@ -943,6 +943,22 @@ const INDEX: &[Indexed] = &[
         "With a short code",
         "Ask another computer to let this one in, and check the code on its screen.",
     ),
+    // Secrets
+    card(
+        P::Secrets,
+        "Status",
+        "Whether 1Password references can be read, and what to do when not. op, CLI.",
+    ),
+    card(
+        P::Secrets,
+        "1Password sign-in",
+        "Desktop app, service account or Connect server. Headless, token, account.",
+    ),
+    card(
+        P::Secrets,
+        "Credentials that use a reference",
+        "Each API key, login and MCP secret saved as an op:// reference.",
+    ),
     // Storage
     card(
         P::Storage,

@@ -4,8 +4,9 @@
 //! declares it needs to log in ([`HostEnv`]), the names an operator lists in
 //! [`PASSTHROUGH_ENV`], and the run's explicit extras (`OT_RUN_ID` and friends). Everything else
 //! the daemon holds (OT credentials, cloud keys) is left behind, and only its NAME is reported.
-//! Whatever the source, `CLAUDE_CODE_*` (a parent Claude session's state) and `OPENTHROTTLE_*`
-//! (the platform's own secrets) never reach a child; only the run's explicit extras may carry them.
+//! Whatever the source, `CLAUDE_CODE_*` (a parent Claude session's state), `OPENTHROTTLE_*`
+//! (the platform's own secrets) and `OP_*` (1Password's tokens, which are `op`'s alone: plan
+//! 01a2c5bb) never reach a child; only the run's explicit extras may carry them.
 //!
 //! An MCP server's secret (OT plan c95247a4) reaches a child only as one of the run's extras,
 //! named `OT_MCP_<SERVER>_<FIELD>` and referenced as `${VAR}` in the MCP config the driver passes,
@@ -66,7 +67,7 @@ pub const BASE_PREFIXES: &[&str] = &["LC_"];
 pub const PASSTHROUGH_ENV: &str = "OPENTHROTTLE_AGENT_ENV_PASSTHROUGH";
 
 /// Prefixes that never come from the host, whichever list asks for them.
-const DENIED_PREFIXES: &[&str] = &["CLAUDE_CODE_", "OPENTHROTTLE_"];
+const DENIED_PREFIXES: &[&str] = &["CLAUDE_CODE_", "OPENTHROTTLE_", "OP_"];
 
 /// The host variables one CLI needs to authenticate: exact `keys`, plus `prefixes` passed through
 /// wholesale for a CLI whose own namespace is configuration by construction.
@@ -313,6 +314,39 @@ mod tests {
         assert!(names.contains(&"CLAUDE_CONFIG_DIR"), "driver prefix");
         assert!(!names.contains(&"CLAUDE_CODE_SSE_PORT"));
         assert!(!names.contains(&"OPENTHROTTLE_MCP_AUTH_TOKEN"));
+    }
+
+    #[test]
+    fn no_one_password_variable_reaches_an_agent() {
+        const GREEDY: HostEnv = HostEnv {
+            keys: &["OP_CONNECT_TOKEN"],
+            prefixes: &["OP_"],
+        };
+        let tokens = [
+            "OP_CONNECT_HOST",
+            "OP_CONNECT_TOKEN",
+            "OP_SERVICE_ACCOUNT_TOKEN",
+        ];
+        let mut host = host();
+        host.extend(tokens.map(|name| (name.into(), "secret".into())));
+        host.extend(pairs(&[(PASSTHROUGH_ENV, "OP_SERVICE_ACCOUNT_TOKEN")]));
+        let drivers = crate::Drivers::standard();
+        for driver in drivers
+            .capabilities()
+            .iter()
+            .filter_map(|c| drivers.get(&c.id))
+        {
+            let env = build(&host, driver.host_env(), &[]);
+            let got = names(&env);
+            assert!(!got.iter().any(|name| name.starts_with("OP_")), "{got:?}");
+            assert!(
+                tokens
+                    .iter()
+                    .all(|name| env.dropped.iter().any(|d| d == name))
+            );
+        }
+        let env = build(&host, GREEDY, &[]);
+        assert!(!names(&env).iter().any(|name| name.starts_with("OP_")));
     }
 
     #[test]

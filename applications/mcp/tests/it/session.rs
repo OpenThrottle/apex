@@ -127,6 +127,7 @@ pub(crate) const EXPECTED_TOOLS: &[&str] = &[
     "remove_plan_from_project",
     "reopen_issue",
     "reorder_plan_tasks",
+    "request_secret",
     "rescan_project_folders",
     "review_pull_request",
     "rewind_chat",
@@ -161,8 +162,17 @@ use crate::bins;
 
 impl Daemon {
     pub(crate) async fn start(dir: &Path) -> anyhow::Result<Self> {
+        Self::start_with(dir, |_| ()).await
+    }
+
+    /// [`Self::start`] with `change` made to the command first.
+    pub(crate) async fn start_with(
+        dir: &Path,
+        change: impl FnOnce(&mut Command),
+    ) -> anyhow::Result<Self> {
         let socket = dir.join("otd.sock");
-        let mut child = Command::new(bins::otd()?)
+        let mut command = Command::new(bins::otd()?);
+        command
             // Never the real 7421: a test daemon serves no OAuth sign-in.
             .env("OTD_SIGN_IN", "off")
             .arg("--db")
@@ -182,9 +192,9 @@ impl Daemon {
             .env("GIT_COMMITTER_EMAIL", "t@example.com")
             .env("RUST_LOG", "warn")
             .stdout(Stdio::piped())
-            .kill_on_drop(true)
-            .spawn()
-            .context("spawning otd")?;
+            .kill_on_drop(true);
+        change(&mut command);
+        let mut child = command.spawn().context("spawning otd")?;
         let stdout = child.stdout.take().context("no stdout")?;
         let ready = tokio::time::timeout(
             Duration::from_secs(30),
@@ -239,6 +249,8 @@ pub(crate) fn command(socket: &Path, cwd: &Path) -> Command {
         .env_remove("CLAUDE_CODE_ENTRYPOINT")
         // The test names its parents; an agent's own chat or loop must not leak in.
         .env_remove("OT_CHAT_ID")
+        .env_remove("OT_CHAT_TURN_ID")
+        .env_remove("OT_TURN_GRANT")
         .env_remove("OT_LOOP_ID")
         .env("RUST_LOG", "warn")
         .current_dir(cwd);
@@ -2907,6 +2919,15 @@ async fn every_tool() -> anyhow::Result<()> {
     assert!(missing.contains("terminal"), "{missing}");
     s.err("read_terminal", json!({ "terminalId": " " })).await?;
     direct.terminals_dismiss(shell.id).await?;
+
+    // --- secrets: this session is in no thread -----------------------------------------------
+    let why = s
+        .err(
+            "request_secret",
+            json!({"name": "API_KEY", "reason": "to call the API"}),
+        )
+        .await?;
+    ensure!(why.contains("API_KEY"), "{why}");
 
     // --- coverage: every tool on the list was called -----------------------------------------
     let called: BTreeSet<&str> = s.called.iter().map(String::as_str).collect();

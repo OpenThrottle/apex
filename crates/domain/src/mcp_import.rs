@@ -19,7 +19,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::jsonc::strip_jsonc;
-use crate::mcp::{MCP_NAME_MAX, McpField, McpName, McpTransport, McpValue, mask_secret};
+use crate::mcp::{MCP_NAME_MAX, McpField, McpName, McpTransport, McpValue};
+use crate::secret_reference::{check_reference, credential_hint};
 
 /// A file a repository may configure MCP servers in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -383,9 +384,12 @@ pub fn classify_value(
         None => (None, value.clone()),
     };
     let secretish = !secret.trim().is_empty()
-        && (secret_name(name) || looks_like_token(&secret) || has_url_password(&secret));
+        && (secret_name(name)
+            || looks_like_token(&secret)
+            || has_url_password(&secret)
+            || check_reference(&secret).is_ok());
     if secretish {
-        let hint = mask_secret(&secret);
+        let hint = credential_hint(&secret);
         (
             McpImportValueKind::Secret,
             McpValue::Secret {
@@ -930,7 +934,7 @@ mod tests {
             headers.get("Authorization"),
             Some(&McpValue::Secret {
                 prefix: Some("Bearer ".to_owned()),
-                hint: Some(mask_secret(TOKEN)),
+                hint: Some(credential_hint(TOKEN)),
             })
         );
         assert_eq!(

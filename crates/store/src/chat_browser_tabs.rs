@@ -8,6 +8,8 @@
 //! A tab's owner is a thread or a standalone Browser page (migration 0102): a window tab's page
 //! outside any thread, whose id is minted as a thread's is. Removing the page removes its tabs.
 
+use std::borrow::Cow;
+
 use ot_api::BrowserTab;
 use ot_api::domain::{BrowserTabId, ChatId, UnixMillis};
 
@@ -134,6 +136,7 @@ impl Store {
         chat_id: ChatId,
         url: &str,
     ) -> Result<BrowserTab, StoreError> {
+        let url = crate::chats::without_secrets(&self.secrets, chat_id, url);
         let chat = chat_id.to_string();
         let id = BrowserTabId::new_v7().to_string();
         let now = UnixMillis::now().0;
@@ -238,6 +241,17 @@ impl Store {
     ) -> Result<bool, StoreError> {
         let tab = id.to_string();
         let now = UnixMillis::now().0;
+        let (mut url, mut title) = (Cow::Borrowed(url), Cow::Borrowed(title));
+        if self.secrets.any() {
+            let mut conn = self.pool.acquire().await?;
+            let Ok(chat) = chat_of(&mut conn, &tab).await else {
+                return Ok(false);
+            };
+            if let Some(scrubber) = crate::chats::scrubber_of(&self.secrets, &chat) {
+                url = scrubber.text(&url).into_owned().into();
+                title = scrubber.text(&title).into_owned().into();
+            }
+        }
         let changed = sqlx::query!(
             "UPDATE chat_browser_tabs SET url = ?2, title = ?3, updated_at = ?4
              WHERE id = ?1 AND (url <> ?2 OR title <> ?3)",

@@ -32,7 +32,8 @@ use tokio_util::sync::CancellationToken;
 pub use azure::{AzureForge, AzureRepo};
 pub use bitbucket::{BitbucketForge, DEFAULT_BASE_URL as BITBUCKET_API_URL};
 pub use credentials::{
-    ForgeCredential, credential_ref, read as read_credential, read_exact as read_exact_credential,
+    ForgeCredential, credential_ref, read as read_credential, saved as saved_credential,
+    saved_exact as saved_exact_credential,
 };
 pub use fake::{FakeForge, FakeForgeCall, FakePullRequest};
 pub use forgejo::ForgejoForge;

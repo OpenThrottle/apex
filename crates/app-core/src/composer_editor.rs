@@ -33,7 +33,9 @@
 //! Picking a path replaces the whole word with `@path `, quoting a path with whitespace as
 //! `@"a b/c.md" ` (the form Claude Code's own picker inserts and reads back).
 
-use ot_client::domain::{CONTEXT_TEXT_MAX_BYTES, paste_is_long};
+use ot_client::SecretText;
+use ot_client::domain::secret_shape::{key_prefixes, known_key};
+use ot_client::domain::{CONTEXT_TEXT_MAX_BYTES, is_secret_name, paste_is_long};
 
 use std::ops::Range;
 
@@ -194,9 +196,86 @@ pub(crate) fn splice(
     (head + &text[a.max(b)..], caret)
 }
 
+/// A key found in a paste ([`PasteAction::Keys`]). Printing it shows neither the value nor its line.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PastedKey {
+    /// `STRIPE_SECRET_KEY`: as pasted, else the variable such a key is usually kept in.
+    pub name: String,
+    /// "Stripe secret key".
+    pub label: String,
+    pub value: SecretText,
+    /// The line it was on, for "Paste as is".
+    pub line: SecretText,
+}
+
+/// Prefixes of names whose value is built into a web page or an app, so is no secret.
+const PUBLIC_NAMES: [&str; 4] = ["VITE_", "NEXT_PUBLIC_", "EXPO_PUBLIC_", "REACT_APP_"];
+
+/// The key `line` is: alone or as `NAME=value`, maybe after `export` and in quotes. `None` for
+/// anything else, a key inside a sentence among it.
+fn key_on_line(line: &str) -> Option<PastedKey> {
+    let text = line.trim();
+    let text = text
+        .strip_prefix("export")
+        .filter(|rest| rest.starts_with(char::is_whitespace))
+        .map_or(text, str::trim_start);
+    let (name, value) = match text.split_once('=') {
+        Some((name, value)) => {
+            let name = name.trim_end();
+            if !is_secret_name(name) || PUBLIC_NAMES.iter().any(|public| name.starts_with(public)) {
+                return None;
+            }
+            (Some(name), value.trim_start())
+        }
+        None => (None, text),
+    };
+    let value = ['"', '\'', '`']
+        .into_iter()
+        .find_map(|quote| value.strip_prefix(quote)?.strip_suffix(quote))
+        .unwrap_or(value);
+    let kind = known_key(value)?;
+    Some(PastedKey {
+        name: name.unwrap_or(kind.variable()).to_owned(),
+        label: kind.label().to_owned(),
+        value: SecretText::new(value.to_owned()),
+        line: SecretText::new(line.to_owned()),
+    })
+}
+
+/// The keys `pasted` has on lines of their own, and its other lines.
+fn split_keys(pasted: &str) -> (Vec<PastedKey>, String) {
+    let text = pasted.replace("\r\n", "\n").replace('\r', "\n");
+    let mut keys: Vec<PastedKey> = Vec::new();
+    let mut rest = Vec::new();
+    for line in text.split('\n') {
+        match key_on_line(line) {
+            Some(key) => keys.push(key),
+            None => rest.push(line),
+        }
+    }
+    let rest = rest.join("\n");
+    let blank = rest.trim().is_empty();
+    (keys, if blank { String::new() } else { rest })
+}
+
+/// What a text pasted into the composer must contain for [`paste_action`] to find a key in it, for
+/// a page that only hands over the pastes it has to: the marks, separated by spaces.
+#[must_use]
+pub fn key_marks() -> String {
+    key_prefixes().collect::<Vec<_>>().join(" ")
+}
+
 /// What a paste into the composer does ([`paste_action`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PasteAction {
+    /// Insert none of these keys: send `ComposerKeys` with them, or give a lone one to an open
+    /// secret card. `rest` is the other lines: the draft gets them, or with `attach_rest` they go
+    /// with `AttachPastedText`.
+    Keys {
+        keys: Vec<PastedKey>,
+        rest: String,
+        attach_rest: bool,
+    },
     /// Replace the draft and the selection with these (a chat link became a chip).
     Edit(EditorEdit),
     /// Insert nothing: link the issue at `url` to the chat (send `Intent::LinkPastedIssue`).
@@ -228,6 +307,8 @@ pub struct PasteAllows {
     pub chip_pull_requests: bool,
     /// A long text becomes an attachment (`can_attach`).
     pub attach: bool,
+    /// A key becomes a chip (`can_secure_keys`).
+    pub secure_keys: bool,
 }
 
 /// The pull request URL `pasted` is, alone (trimmed).
@@ -240,7 +321,8 @@ pub fn pasted_pull_request_url(pasted: &str) -> Option<String> {
 /// What pasting `pasted` over the selection does. A pull request URL becomes a chip when
 /// `allows.chip_pull_requests`. An issue URL links the issue when `allows.link_issues` (the chat
 /// has started and has a working repository); otherwise it pastes as text. A chat link becomes a titled chip, as
-/// [`paste`]. A text over the paste threshold ([`paste_is_long`]) becomes a text attachment when
+/// [`paste`]. With `allows.secure_keys`, lines that are an API key are kept out of the draft. A text
+/// over the paste threshold ([`paste_is_long`]) becomes a text attachment when
 /// `allows.attach` and it is small enough to be one. Anything else pastes
 /// as usual.
 #[must_use]
@@ -265,14 +347,32 @@ pub fn paste_action(
     if let Some(edit) = paste(text, selection_start, selection_end, pasted, chats) {
         return PasteAction::Edit(edit);
     }
-    if allows.attach && paste_is_long(pasted) && !pasted.contains('\0') {
-        // What the text field would have held.
-        let text = pasted.replace("\r\n", "\n").replace('\r', "\n");
-        if text.len() <= CONTEXT_TEXT_MAX_BYTES {
-            return PasteAction::AttachText(text);
+    if allows.secure_keys {
+        let (keys, rest) = split_keys(pasted);
+        if !keys.is_empty() {
+            let attach_rest = allows.attach && attachable_text(&rest).is_some();
+            return PasteAction::Keys {
+                keys,
+                rest,
+                attach_rest,
+            };
         }
     }
+    if allows.attach
+        && let Some(text) = attachable_text(pasted)
+    {
+        return PasteAction::AttachText(text);
+    }
     PasteAction::Insert
+}
+
+/// What the text field would have held, when that is long enough to be a file and small enough.
+fn attachable_text(pasted: &str) -> Option<String> {
+    if !paste_is_long(pasted) || pasted.contains('\0') {
+        return None;
+    }
+    let text = pasted.replace("\r\n", "\n").replace('\r', "\n");
+    (text.len() <= CONTEXT_TEXT_MAX_BYTES).then_some(text)
 }
 
 /// A key the editor may take over.
@@ -974,11 +1074,108 @@ pub(crate) fn byte_offset(text: &str, utf16: u32) -> usize {
 
 #[cfg(test)]
 mod tests {
+    /// A made-up key, put together here so that no scanner takes the source for a leak.
+    fn made_up(prefix: &str) -> String {
+        format!("{prefix}madeUp1x5y6Z7w8V9u0T1s2R3q4")
+    }
+
+    /// The names of the keys a paste has, and what goes in the draft.
+    fn keys_of(pasted: &str) -> Option<(Vec<String>, String)> {
+        let secure = PasteAllows {
+            secure_keys: true,
+            ..allows(false, false, false)
+        };
+        match paste_action("ab", 1, 1, pasted, &[], secure) {
+            PasteAction::Keys { keys, rest, .. } => {
+                assert!(keys.iter().all(|key| !rest.contains(key.value.expose())));
+                Some((keys.into_iter().map(|key| key.name).collect(), rest))
+            }
+            PasteAction::Insert => None,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_pasted_key_is_kept_out_of_the_draft() {
+        let key = made_up("sk-ant-");
+        let one = |name: &str| Some((vec![name.to_owned()], String::new()));
+        assert_eq!(keys_of(&key), one("ANTHROPIC_API_KEY"));
+        assert_eq!(keys_of(&format!("  {key}\n")), one("ANTHROPIC_API_KEY"));
+        assert_eq!(keys_of(&format!("MINE={key}")), one("MINE"));
+        assert_eq!(keys_of(&format!("export MINE=\"{key}\"")), one("MINE"));
+        assert_eq!(keys_of(&format!("MINE = '{key}'\r\n")), one("MINE"));
+
+        let mix = format!("# local\r\nA={key}\r\nRUST_LOG=debug\r\n{key}\r\nUse both");
+        assert_eq!(
+            keys_of(&mix),
+            Some((
+                vec!["A".to_owned(), "ANTHROPIC_API_KEY".to_owned()],
+                "# local\nRUST_LOG=debug\nUse both".to_owned()
+            ))
+        );
+    }
+
+    #[test]
+    fn what_is_no_key_on_its_own_line_pastes_as_before() {
+        let key = made_up("sk-ant-");
+        for text in [
+            format!("Use {key} for it"),
+            format!("VITE_KEY={key}"),
+            format!("export NEXT_PUBLIC_KEY={key}"),
+            format!("EXPO_PUBLIC_KEY='{key}'"),
+            format!("REACT_APP_KEY={key}"),
+            format!("let key = \"{key}\";"),
+            format!("https://example.com/?key={key}"),
+            "221ead20c0ffee221ead20c0ffee221ead20c0ff".to_owned(),
+            "01a2c5bb-37f5-72e6-bb08-7070757a7910".to_owned(),
+            "https://example.com/a?b=c".to_owned(),
+            "fn main() {\n    let a = 1;\n}\n".to_owned(),
+            "RUST_LOG=debug\nPORT=3000".to_owned(),
+        ] {
+            assert_eq!(keys_of(&text), None, "{text}");
+        }
+        assert_eq!(
+            paste_action("", 0, 0, &key, &[], allows(false, false, true)),
+            PasteAction::Insert,
+            "not offered there"
+        );
+    }
+
+    #[test]
+    fn a_long_rest_beside_a_key_is_attached_without_it() {
+        let key = made_up("sk-ant-");
+        let pasted = format!("{}A={key}\n", "a line of a log\n".repeat(2000));
+        let secure = PasteAllows {
+            secure_keys: true,
+            ..allows(false, false, true)
+        };
+        let PasteAction::Keys {
+            keys,
+            rest,
+            attach_rest,
+        } = paste_action("", 0, 0, &pasted, &[], secure)
+        else {
+            panic!("no key");
+        };
+        assert!(attach_rest && keys.len() == 1 && !rest.contains(&key));
+        assert!(!format!("{keys:?}").contains(&key));
+    }
+
+    #[test]
+    fn every_key_has_a_mark_the_page_looks_for() {
+        let marks = key_marks();
+        for prefix in ["sk-ant-", "sk-or-", "AKIA"] {
+            let key = made_up(prefix);
+            assert!(marks.split(' ').any(|mark| key.contains(mark)), "{prefix}");
+        }
+    }
+
     fn allows(link_issues: bool, chip_pull_requests: bool, attach: bool) -> PasteAllows {
         PasteAllows {
             link_issues,
             chip_pull_requests,
             attach,
+            secure_keys: false,
         }
     }
 

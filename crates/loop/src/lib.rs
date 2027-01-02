@@ -66,7 +66,8 @@ pub use forge::{
     ForgeCredential, ForgeError, ForgeProbe, ForgeRegistry, ForgeUnavailable, ForgejoForge,
     GhForge, GlabForge, Probe, PullRequest, PullRequestActivity, PullRequestRequest,
     PullRequestReviewNote, PullRequestState, PullRequestStatus, REMOTE_REPOSITORY_LIMIT_MAX,
-    ResolvedForge, SystemProbe, credential_ref, probe, read_credential, read_exact_credential,
+    ResolvedForge, SystemProbe, credential_ref, probe, read_credential, saved_credential,
+    saved_exact_credential,
 };
 pub use harvest::{HarvestError, HarvestReport, HarvestRunner, LEDGER_HARVEST, LedgerHarvests};
 pub use hooks::{HOOK_EVENTS, HookConfig, LOOP_ID_ENV, RUN_ID_ENV, SOCKET_ENV, hook_event};

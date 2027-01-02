@@ -18,7 +18,7 @@ use ot_api::domain::{ChatId, McpField, McpInstanceId, RunId, secret_ref};
 use ot_api::{BROWSER_GRANT_ENV, BrowserAgentOwner};
 
 use crate::device_grant::DeviceGrants;
-use crate::secrets::{SecretError, SecretStore, SecretValue};
+use crate::secrets::{SecretError, SecretStatus, SecretStore, SecretValue};
 
 struct Entry {
     token: SecretValue,
@@ -197,6 +197,14 @@ impl SecretStore for GrantSecrets<'_> {
         match token.or_else(|| self.devices.token_for(secret_ref)) {
             Some(token) => Ok(Some(token)),
             None => self.inner.get(secret_ref),
+        }
+    }
+
+    fn status(&self, secret_ref: &str) -> Result<SecretStatus, SecretError> {
+        let token = self.grants.token_for(secret_ref);
+        match token.or_else(|| self.devices.token_for(secret_ref)) {
+            Some(_) => Ok(SecretStatus::Value),
+            None => self.inner.status(secret_ref),
         }
     }
 

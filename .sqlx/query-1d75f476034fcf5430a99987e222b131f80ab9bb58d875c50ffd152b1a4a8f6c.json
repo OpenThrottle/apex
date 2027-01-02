@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT request_id AS \"request_id!\" FROM chat_permission_requests\n               WHERE turn_id = ?1 AND decision IS NULL AND secret_json IS NOT NULL\n               ORDER BY requested_at, rowid",
+  "describe": {
+    "columns": [
+      {
+        "name": "request_id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chat_permission_requests",
+            "name": "request_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "1d75f476034fcf5430a99987e222b131f80ab9bb58d875c50ffd152b1a4a8f6c"
+}

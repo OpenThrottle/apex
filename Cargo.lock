@@ -5185,12 +5185,15 @@ dependencies = [
  "anyhow",
  "clap",
  "nix 0.31.4",
+ "ot-agents",
  "ot-client",
+ "ot-git",
  "ot-guard",
  "ot-import",
  "ot-permissions",
  "ot-platform",
  "ot-themes",
+ "ot-triage",
  "qrcode",
  "serde",
  "serde_json",
@@ -5221,6 +5224,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tracing",
+ "url",
  "uuid",
 ]
 
@@ -5797,6 +5801,7 @@ dependencies = [
  "ot-terminal",
  "ot-textgen",
  "ot-themes",
+ "ot-triage",
  "ot-update",
  "ot-usage",
  "ot-webhook",
@@ -5934,6 +5939,18 @@ dependencies = [
 [[package]]
 name = "ot-toast"
 version = "0.0.0"
+
+[[package]]
+name = "ot-triage"
+version = "0.0.0"
+dependencies = [
+ "ot-domain",
+ "ot-git",
+ "ot-platform",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+]
 
 [[package]]
 name = "ot-ui"

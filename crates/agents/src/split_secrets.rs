@@ -14,7 +14,7 @@ use std::fmt;
 use std::io;
 use std::sync::{Mutex, PoisonError};
 
-use crate::secrets::{SERVICE, SecretError, SecretStore, SecretValue};
+use crate::secrets::{SERVICE, SecretError, SecretStatus, SecretStore, SecretValue, value_status};
 
 const WHOLE: u8 = b'v';
 const PARTS: u8 = b'p';
@@ -214,6 +214,10 @@ impl<E: Entries> SecretStore for SplitSecretStore<E> {
                 .map_err(|_| unreadable());
         }
         Err(unreadable())
+    }
+
+    fn status(&self, secret_ref: &str) -> Result<SecretStatus, SecretError> {
+        self.get(secret_ref).map(value_status)
     }
 
     fn delete(&self, secret_ref: &str) -> Result<(), SecretError> {

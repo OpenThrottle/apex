@@ -212,7 +212,7 @@ impl Service {
             let driver = chat.driver.clone();
             let remote = remote.clone();
             async move {
-                let Ok(Some(token)) = self.read_token(&record.id) else {
+                let Ok(Some(token)) = self.read_token(&record.id).await else {
                     return ContinueTarget {
                         machine: record.name,
                         environment: None,
@@ -347,7 +347,7 @@ impl Service {
                     "linked machine {machine:?}: link it in Settings › Machines"
                 ))
             })?;
-        let token = self.read_token(&record.id)?.ok_or_else(|| {
+        let token = self.read_token(&record.id).await?.ok_or_else(|| {
             ApiError::Invalid(format!(
                 "the token for {} is gone from the secret store: unlink it and link it again",
                 record.name
@@ -457,6 +457,11 @@ impl Service {
 
     /// What carries the thread's files, or why it cannot be moved.
     async fn pack_plan(&self, chat: &Chat) -> RpcResult<Plan> {
+        if chat.own_folder().is_some() {
+            return invalid(
+                "this thread's report and source are in a folder on this machine, so it cannot continue on another",
+            );
+        }
         if chat.thread_folder.is_some() || chat.targets.len() > 1 {
             return invalid(
                 "this thread works in several repositories; only a thread in one repository or one folder can continue on another machine",

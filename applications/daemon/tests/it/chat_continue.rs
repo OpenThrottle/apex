@@ -48,7 +48,7 @@ async fn start(dir: &Path) -> anyhow::Result<Daemon> {
 }
 
 /// Link `from` to `to` as `name`, with Standard access: it may send and read, not administer.
-async fn link(from: &Daemon, to: &Daemon, name: &str) -> anyhow::Result<()> {
+pub(crate) async fn link(from: &Daemon, to: &Daemon, name: &str) -> anyhow::Result<()> {
     let here = from.unix().await?;
     let pending = here
         .machines_request_link(to.tcp.to_string(), Some(name.to_owned()))
@@ -68,7 +68,7 @@ async fn link(from: &Daemon, to: &Daemon, name: &str) -> anyhow::Result<()> {
     anyhow::bail!("the link was not made in time")
 }
 
-async fn register(
+pub(crate) async fn register(
     client: &Client,
     name: &str,
     remote: Option<&str>,
@@ -96,7 +96,7 @@ async fn register(
         .id)
 }
 
-fn on(target: CheckoutId) -> Option<TurnSettings> {
+pub(crate) fn on(target: CheckoutId) -> Option<TurnSettings> {
     Some(TurnSettings {
         targets: Some(vec![target]),
         ..TurnSettings::default()
@@ -104,7 +104,7 @@ fn on(target: CheckoutId) -> Option<TurnSettings> {
 }
 
 /// Wait until none of the chat's turns is queued or running.
-async fn wait_idle(client: &Client, chat: ChatId) -> anyhow::Result<()> {
+pub(crate) async fn wait_idle(client: &Client, chat: ChatId) -> anyhow::Result<()> {
     let deadline = tokio::time::Instant::now() + common::PATIENCE;
     loop {
         let turns = client.chat_turns(chat, None, None).await?.turns;

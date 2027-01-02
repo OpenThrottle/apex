@@ -2,7 +2,8 @@
 
 use ot_api::domain::{
     ChatAccess, ChatAgentEvent, ChatAttention, ChatId, ChatTurnId, NewChat, NewChatTurn,
-    PermissionAnswer, PermissionResolvedBy, Question, QuestionAnswers, TurnStatus,
+    PermissionAnswer, PermissionResolvedBy, Question, QuestionAnswers, SecretAsk,
+    SecretDestination, SecretOutcome, TurnStatus,
 };
 use ot_store::{Refusal, Store, StoreError};
 use serde_json::json;
@@ -383,5 +384,126 @@ async fn a_childs_prompt_bubbles_up_to_every_chat_above_it() -> anyhow::Result<(
     assert_eq!(mirrored(parent).await?.len(), 2);
     assert_eq!(item(parent).await?, Some(ChatAttention::Working));
     assert_eq!(item(child.id).await?, Some(ChatAttention::Idle));
+    Ok(())
+}
+
+fn stripe_key() -> SecretAsk {
+    SecretAsk {
+        name: "STRIPE_KEY".to_owned(),
+        reason: "to test a charge".to_owned(),
+        destination: SecretDestination::File,
+    }
+}
+
+/// A secret request waits like a question: the chat needs the user, and only `chat.secrets.answer`'s
+/// own path answers it, once.
+#[tokio::test]
+async fn a_secret_request_needs_the_user_and_is_answered_once() -> anyhow::Result<()> {
+    let (_dir, store) = store().await?;
+    let (chat, turn) = running_turn(&store).await?;
+    let asked = store
+        .record_secret_request(turn, "s1", &stripe_key())
+        .await?;
+    assert!(asked.is_secret() && !asked.is_question() && !asked.is_tool_prompt());
+    let attention = store.chat_attentions(&[chat]).await?;
+    assert_eq!(attention.get(&chat), Some(&ChatAttention::NeedsInput));
+    let item = store.get_chat_item(chat).await?;
+    let item = item.ok_or_else(|| anyhow::anyhow!("no chat"))?;
+    assert_eq!(item.attention, ChatAttention::NeedsInput);
+    let line = item.detail.activity.map(|activity| activity.text);
+    assert_eq!(line.as_deref(), Some("Wants a secret: STRIPE_KEY"));
+    let open = store.open_secret_request(turn, &stripe_key()).await?;
+    assert_eq!(open.map(|open| open.request_id).as_deref(), Some("s1"));
+    let other = SecretAsk {
+        name: "OTHER".to_owned(),
+        ..stripe_key()
+    };
+    assert_eq!(store.open_secret_request(turn, &other).await?, None);
+
+    // Neither an allow nor an answer to a question settles it.
+    let allowed = store
+        .answer_permission_request(
+            turn,
+            "s1",
+            PermissionAnswer::Allow,
+            PermissionResolvedBy::User,
+        )
+        .await;
+    assert!(matches!(allowed, Err(StoreError::Invalid(_))));
+    let answered = store.answer_question(turn, "s1", None).await;
+    assert!(matches!(answered, Err(StoreError::Invalid(_))));
+    // Nor does a secret answer a tool prompt.
+    ask(&store, turn, "r1").await?;
+    let saved = SecretOutcome::Saved { file_id: None };
+    let wrong = store.answer_secret_request(turn, "r1", saved.clone()).await;
+    assert!(matches!(wrong, Err(StoreError::Invalid(_))));
+
+    store
+        .answer_secret_request(turn, "s1", saved.clone())
+        .await?;
+    let again = store.answer_secret_request(turn, "s1", saved).await;
+    assert!(matches!(
+        again.err().and_then(refusal),
+        Some(Refusal::PermissionAlreadyAnswered { .. })
+    ));
+    let events = store.chat_events_after(chat, 0, 100).await?;
+    let secret: Vec<_> = events
+        .into_iter()
+        .filter(|event| event.kind.starts_with("secret"))
+        .map(|event| (event.kind, event.payload))
+        .collect();
+    assert_eq!(
+        secret,
+        [
+            (
+                "secretRequested".to_owned(),
+                json!({
+                    "kind": "secretRequested", "requestId": "s1", "name": "STRIPE_KEY",
+                    "reason": "to test a charge", "destination": {"kind": "file"},
+                })
+            ),
+            (
+                "secretResolved".to_owned(),
+                json!({
+                    "kind": "secretResolved", "requestId": "s1", "by": "user",
+                    "outcome": {"status": "saved"},
+                })
+            ),
+        ]
+    );
+    Ok(())
+}
+
+/// What the runner does when a turn ends: the request is canceled, not declined.
+#[tokio::test]
+async fn a_secret_request_ends_with_its_turn() -> anyhow::Result<()> {
+    let (_dir, store) = store().await?;
+    let (chat, turn) = running_turn(&store).await?;
+    store
+        .record_secret_request(turn, "s1", &stripe_key())
+        .await?;
+    store
+        .finish_chat_turn(turn, TurnStatus::Cancelled, None, None)
+        .await?;
+    let late = SecretOutcome::Declined { note: None };
+    let late = store.answer_secret_request(turn, "s1", late).await;
+    assert!(matches!(
+        late.err().and_then(refusal),
+        Some(Refusal::PermissionTurnSettled { .. })
+    ));
+    store
+        .answer_permission_request(
+            turn,
+            "s1",
+            PermissionAnswer::Deny { message: None },
+            PermissionResolvedBy::Cancel,
+        )
+        .await?;
+    let events = store.chat_events_after(chat, 0, 100).await?;
+    let last = events.iter().rev().find(|e| e.kind == "secretResolved");
+    let last = last.ok_or_else(|| anyhow::anyhow!("no event"))?;
+    assert_eq!(last.payload["outcome"], json!({"status": "canceled"}));
+    let after = store.record_secret_request(turn, "s2", &stripe_key()).await;
+    assert!(matches!(after, Err(StoreError::Invalid(_))));
     Ok(())
 }

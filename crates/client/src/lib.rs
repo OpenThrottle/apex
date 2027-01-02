@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 
 use jsonrpsee::async_client::ClientBuilder;
 use jsonrpsee::client_transport::ws::{Url, WsHandshakeError, WsTransportClientBuilder};
+use jsonrpsee::core::middleware::RpcServiceBuilder;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::{CryptoProvider, WebPkiSupportedAlgorithms};
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
@@ -44,7 +45,9 @@ pub use endpoints::{fresh_addresses, store_addresses};
 pub use jsonrpsee::async_client::Client;
 pub use jsonrpsee::core::ClientError;
 pub use jsonrpsee::core::client::Subscription;
+pub use ot_api::TriagePrepared;
 pub use ot_api::version;
+pub use ot_api::well_known_dirs;
 pub use ot_api::{
     AGENT_PATH, AGENT_TOKEN_ENV, AUTOMATION_OVERTAKEN_RUNS, AUTOMATION_RECENT_RUNS, AccessOutcome,
     AccessRequest, AccessTicket, AgentPullRequestWrite, AgentSessionChange, AgentWork,
@@ -87,11 +90,13 @@ pub use ot_api::{
     McpImported, McpInstancePatch, McpInstanceRef, McpInstanceState, McpOAuthStarted,
     McpRepositoryOverride, McpRepositoryTransport, McpResolved, McpSecretSaved, MemoryPressure,
     ModelCacheInfo, ModelFetchEvent, ModelFetchOutcome, ModelFetchProgress, ModelFetchStart,
-    ModelFetchState, ModelStatus, NewAgentClient, NewBrowserProfile, NewMcpInstance, NewWorktree,
-    OtApiClient, PAIR_PATH, PLAN_PAGE_DEFAULT, PLAN_PAGE_MAX, Page, PairedDevice, PairedDevices,
-    PairingInvite, PairingPayload, PathInfo, PathSource, PathUpdate, PayloadError, Permission,
-    PermissionState, PermissionStatus, PhoneAccess, PhoneAccessUpdate, PlanActivity, PlanContext,
-    PlanPage, ProjectAvatar, ProjectOverrides, ProjectSummary, PrunedBranch, PublishedTheme,
+    ModelFetchState, ModelStatus, NewAgentClient, NewBrowserProfile, NewChatSecret, NewMcpInstance,
+    NewWorktree, OnePasswordConfig, OnePasswordFailure, OnePasswordMode, OnePasswordStatus,
+    OnePasswordToken, OnePasswordTokenSource, OnePasswordUpdate, OtApiClient, PAIR_PATH,
+    PLAN_PAGE_DEFAULT, PLAN_PAGE_MAX, Page, PairedDevice, PairedDevices, PairingInvite,
+    PairingPayload, PathInfo, PathSource, PathUpdate, PayloadError, Permission, PermissionState,
+    PermissionStatus, PhoneAccess, PhoneAccessUpdate, PlanActivity, PlanContext, PlanPage,
+    ProjectAvatar, ProjectOverrides, ProjectSummary, PrunedBranch, PublishedTheme,
     PublishedThemeFile, PublishedThemeImage, PublishedThemes, PullOutcome, PullResult,
     PushConfirmation, RECENT_LOOPS_DEFAULT, RECENT_LOOPS_MAX, RECENT_PROMPTS, RelayAccess,
     RelayUpdate, RemovedAutomationWorktree, RepoActionResult, RepoChanges, RepoDiff,
@@ -100,22 +105,24 @@ pub use ot_api::{
     RewindPreview, RewindRepo, RewindResult, RewoundRepo, RunSettled, RunSubjectName, RunTarget,
     RunTargetSource, SKILL_CALLS_DEFAULT, SKILL_CALLS_MAX, SKILL_DEPTH_MAX, SKILL_FILE_MAX_BYTES,
     SKILL_FILES_MAX, SKILL_USAGE_DEFAULT_DAYS, SKILL_USAGE_MAX_DAYS, STATIC_PATH, ScreenshotData,
-    SecretStoreInfo, SessionActivity, SessionContext, SessionCost, SessionSettings, SessionTarget,
-    SessionToolCall, SettingEntry, SettingsOverrides, ShadowKind, ShellFailure, ShellShadow,
-    ShipMessages, SkillCatalog, SkillCopy, SkillCopyDifference, SkillDifferences, SkillEntry,
-    SkillFileBody, SkillFileComparison, SkillFileContent, SkillFileDifference, SkillFileEntry,
-    SkillFolder, SkillFrontmatterField, SkillLineDifference, SkillSource, SkillUsageDetail,
-    SkillUsageSummary, SourceControlStatus, StorageReclaimed, StorageRetention, StorageUsage,
-    TASK_BY_CATEGORY_DEFAULT, TASK_BY_CATEGORY_MAX, TERMINAL_FOREGROUND_IGNORED, TERMINAL_ID_ENV,
-    TERMINAL_READ_MAX_SCROLLBACK, TERMINAL_SEARCH_MAX_MATCHES, TUNNEL_PATH, TailscaleState,
-    TailscaleStatus, TaskChanges, TaskCommit, TaskReview, TaskStatusChanged, TerminalEvent,
-    TerminalExit, TerminalForeground, TerminalId, TerminalKind, TerminalOutput, TerminalScreenText,
-    TerminalSearchMatch, TerminalSearchResult, TerminalStatus, TerminalSummary, TerminalUrlTarget,
-    TextGenConfig, TextGenKey, TextGenMode, TextGenProvider, TextGenState, TextGenTest,
-    TextGenUpdate, TextGeneration, ThemeDefault, ThemeImageChunk, ThemeProblem, TurnSettings,
-    UpdateState, UpdateStatus, UsageCostByType, UsageSummary, VcsRow, VcsState, WakeSetting,
-    WakeSettingUpdate, WebhookCreated, WebhookInfo, WebhookRelayGap, WebhookRelayStatus,
-    WebhookRelayUpdate, WebhookRotated, WebhookSenderUpdate, WebhookTestResult,
+    SecretAnswer, SecretCheck, SecretCheckProblem, SecretField, SecretReferenceUse, SecretRequest,
+    SecretRequestState, SecretStoreInfo, SecretTarget, SecretText, SessionActivity, SessionContext,
+    SessionCost, SessionSettings, SessionTarget, SessionToolCall, SettingEntry, SettingsOverrides,
+    ShadowKind, ShellFailure, ShellShadow, ShipMessages, SkillCatalog, SkillCopy,
+    SkillCopyDifference, SkillDifferences, SkillEntry, SkillFileBody, SkillFileComparison,
+    SkillFileContent, SkillFileDifference, SkillFileEntry, SkillFolder, SkillFrontmatterField,
+    SkillLineDifference, SkillSource, SkillUsageDetail, SkillUsageSummary, SourceControlStatus,
+    StorageReclaimed, StorageRetention, StorageUsage, TASK_BY_CATEGORY_DEFAULT,
+    TASK_BY_CATEGORY_MAX, TERMINAL_FOREGROUND_IGNORED, TERMINAL_ID_ENV,
+    TERMINAL_READ_MAX_SCROLLBACK, TERMINAL_SEARCH_MAX_MATCHES, TUNNEL_PATH, TURN_GRANT_ENV,
+    TailscaleState, TailscaleStatus, TaskChanges, TaskCommit, TaskReview, TaskStatusChanged,
+    TerminalEvent, TerminalExit, TerminalForeground, TerminalId, TerminalKind, TerminalOutput,
+    TerminalScreenText, TerminalSearchMatch, TerminalSearchResult, TerminalStatus, TerminalSummary,
+    TerminalUrlTarget, TextGenConfig, TextGenKey, TextGenMode, TextGenProvider, TextGenState,
+    TextGenTest, TextGenUpdate, TextGeneration, ThemeDefault, ThemeImageChunk, ThemeProblem,
+    TurnSettings, UpdateState, UpdateStatus, UsageCostByType, UsageSummary, VcsRow, VcsState,
+    WakeSetting, WakeSettingUpdate, WebhookCreated, WebhookInfo, WebhookRelayGap,
+    WebhookRelayStatus, WebhookRelayUpdate, WebhookRotated, WebhookSenderUpdate, WebhookTestResult,
     WorktreeCleanupEntry, WorktreeCleanupEvent, WorktreePrepared, WorktreeRemoval,
     WorktreeSettingsState, automation_runs_limit, browser_modifiers, chat_page_limit,
     chat_turns_limit, check_advertise, cleanup_log_limit, codes, domain, feed_page_limit,
@@ -741,7 +748,12 @@ where
         builder = builder.set_headers(headers);
     }
     let (sender, receiver) = builder.build_with_stream(url, stream).await?;
-    Ok(ClientBuilder::default().build_with_tokio(sender, receiver))
+    // jsonrpsee logs the start of every request at trace level, and one may carry a secret
+    // (`chat.secrets.answer`, `mcp.setSecret`): none of its text is logged.
+    let quiet = RpcServiceBuilder::new().rpc_logger(0);
+    Ok(ClientBuilder::default()
+        .set_rpc_middleware(quiet)
+        .build_with_tokio(sender, receiver))
 }
 
 fn provider() -> Arc<CryptoProvider> {

@@ -31,6 +31,12 @@ impl Service {
             .await
             .map_err(store_error)?
             .ok_or_else(|| ApiError::NotFound(format!("chat {chat_id}")))?;
+        if chat.own_folder().is_some() {
+            return Err(ApiError::Invalid(
+                "this thread works in its own folder and takes no repositories".to_owned(),
+            )
+            .into());
+        }
         let base = base
             .map(|base| base.trim().to_owned())
             .filter(|base| !base.is_empty());

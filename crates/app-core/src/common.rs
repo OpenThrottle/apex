@@ -31,8 +31,9 @@ pub const fn checkout_kind_rank(kind: CheckoutKind) -> u8 {
 }
 
 /// The colour role a UI gives something. Each maps to a design token (`tone.<name>`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Tone {
+    #[default]
     Neutral,
     Active,
     Success,

@@ -19,10 +19,12 @@ ot-platform.workspace = true
 anyhow.workspace = true
 clap.workspace = true
 ot-client.workspace = true
+ot-git.workspace = true
 ot-guard.workspace = true
 ot-import.workspace = true
 ot-permissions.workspace = true
 ot-themes.workspace = true
+ot-triage.workspace = true
 qrcode.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -33,4 +35,5 @@ tokio = { workspace = true, features = ["io-std"] }
 nix.workspace = true
 
 [dev-dependencies]
+ot-agents.workspace = true
 tempfile.workspace = true

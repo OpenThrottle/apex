@@ -67,6 +67,10 @@ const fn page_icon(page: SettingsPage) -> &'static str {
         // A phone.
         SettingsPage::PairedDevices => "M7 2h10v20H7zM11 18h2",
         // A laptop beside a screen: another computer.
+        // A key.
+        SettingsPage::Secrets => {
+            "M8 11a4 4 0 1 0 0 8a4 4 0 0 0 0-8zM11 12l9-9M16 7l3 3M13.500 9.500l2 2"
+        }
         SettingsPage::Machines => "M3 5h12v9H3zM1 18h16M17 9h4v10h-4z",
         // A disk: a stack of three plates.
         SettingsPage::Storage => {

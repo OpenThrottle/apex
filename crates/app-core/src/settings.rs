@@ -57,6 +57,7 @@ use crate::notifications::{NotifyPrefs, NotifyScope};
 use crate::permission_settings::{
     self, PermissionSettings, PermissionSettingsInput, PermissionSettingsView,
 };
+use crate::secrets_settings::{self, SecretsInput, SecretsSettings, SecretsSettingsView};
 use crate::session_import::{self, SessionImport, SessionImportInput, SessionImportView};
 use crate::setting_inspector::{self, SettingInspector, SettingInspectorView};
 use crate::settings_environments::{self, SettingsEnvironments, SettingsEnvironmentsView};
@@ -117,6 +118,9 @@ pub enum SettingsPage {
     PairedDevices,
     /// The other machines this one is linked to (plan 01a2a1cb, R11).
     Machines,
+    /// How `op://` references are read from 1Password, and the credentials that are one (plan
+    /// 01a2c5bb).
+    Secrets,
     /// What the database, snapshots, attachments and worktrees take, and Reclaim (plan
     /// 01a2a1c2).
     Storage,
@@ -138,7 +142,7 @@ pub enum SettingsGroup {
     Repositories,
     /// Runs that start on their own: automation runs, and threads that resume by themselves.
     Automation,
-    /// Who else reaches this daemon: phones.
+    /// Who else reaches this daemon, and the secrets it reads: phones, machines and 1Password.
     Access,
     /// What the daemon keeps on disk, and how to shrink it.
     Data,
@@ -180,7 +184,7 @@ impl SettingsGroup {
 
 impl SettingsPage {
     /// Every page, in the order they are listed: by group, in each group's order.
-    pub const ALL: [Self; 22] = [
+    pub const ALL: [Self; 23] = [
         Self::General,
         Self::Appearance,
         Self::Terminal,
@@ -201,6 +205,7 @@ impl SettingsPage {
         Self::Threads,
         Self::PairedDevices,
         Self::Machines,
+        Self::Secrets,
         Self::Storage,
         Self::Updates,
     ];
@@ -225,7 +230,7 @@ impl SettingsPage {
                 SettingsGroup::Repositories
             }
             Self::Automations | Self::Threads => SettingsGroup::Automation,
-            Self::PairedDevices | Self::Machines => SettingsGroup::Access,
+            Self::PairedDevices | Self::Machines | Self::Secrets => SettingsGroup::Access,
             Self::Storage | Self::Updates => SettingsGroup::Data,
         }
     }
@@ -254,6 +259,7 @@ impl SettingsPage {
             Self::Automations => "Automations",
             Self::PairedDevices => "Paired devices",
             Self::Machines => "Machines",
+            Self::Secrets => "Secrets",
             Self::Storage => "Storage",
             Self::Updates => "Updates",
         }
@@ -296,6 +302,7 @@ impl SettingsPage {
                 "Waking this Mac, notifications, and the worktrees automation runs leave behind."
             }
             Self::PairedDevices => "Phone access, pairing and the devices you have paired.",
+            Self::Secrets => "Credentials kept in 1Password, and how OpenThrottle reads them.",
             Self::Storage => "What the database and its files take on disk, and how to shrink it.",
             Self::Updates => "The version you run, the release track, and installing an update.",
             Self::Machines => {
@@ -337,6 +344,7 @@ impl SettingsPage {
             Self::Automations => "automations",
             Self::PairedDevices => "paired-devices",
             Self::Machines => "machines",
+            Self::Secrets => "secrets",
             Self::Storage => "storage",
             Self::Updates => "updates",
         }
@@ -355,6 +363,7 @@ impl SettingsPage {
             "local-models" | "textgen" | "background-text" => Self::Models,
             "mcp-servers" | "skills" => Self::Mcp,
             "shell" => Self::Terminal,
+            "1password" => Self::Secrets,
             "scheduled-runs" | "scheduled-worktrees" | "wake" | "notifications" => {
                 Self::Automations
             }
@@ -768,6 +777,8 @@ pub enum Event {
     Browser(browser_settings::Event),
     /// Settings › Devices, and a Devices pane's first-time setup.
     HostDevices(devices_settings::Event),
+    /// Settings › Secrets, and a check in any credential field (plan 01a2c5bb).
+    Secrets(secrets_settings::Event),
     /// Something in the Agents page's local models section (plan 22da6d99).
     LocalModels(local_models_settings::Event),
     AgentModels(agent_models_settings::Event),
@@ -1448,6 +1459,10 @@ pub struct SettingsView {
     pub browser: BrowserSettingsView,
     /// Settings › Devices.
     pub host_devices: DevicesSettingsView,
+    pub secrets: SecretsSettingsView,
+    /// How the references typed in credential fields were checked, for
+    /// [`secrets_settings::credential_field`].
+    pub credential_checks: Vec<secrets_settings::CredentialCheckView>,
     /// The outside agents connected through `ot-mcp` (Connected agents page).
     pub agent_clients: AgentClientsSettingsView,
     /// Whether "Pair a phone" works now.
@@ -1650,6 +1665,7 @@ pub struct SettingsScreen {
     agent_models: AgentModelsSettings,
     browser: BrowserSettings,
     host_devices: DevicesSettings,
+    secrets: SecretsSettings,
     agent_clients: AgentClientsSettings,
     /// The devices there were when the code was made: a new one means the code was used.
     baseline: BTreeSet<DeviceId>,
@@ -1761,6 +1777,7 @@ impl SettingsScreen {
             agent_models: AgentModelsSettings::default(),
             browser: BrowserSettings::new(),
             host_devices: DevicesSettings::new(),
+            secrets: SecretsSettings::new(),
             agent_clients: AgentClientsSettings::new(),
             baseline: BTreeSet::new(),
             busy: false,
@@ -1867,9 +1884,51 @@ impl SettingsScreen {
         self.threads.set_read_only(reason.is_some());
         self.agent_switches.set_read_only(reason.is_some());
         self.host_devices.set_read_only(reason.is_some());
+        self.secrets.set_read_only(reason.is_some());
         self.agent_clients.set_read_only(reason.clone());
         self.terminal.set_read_only(reason.clone());
         self.pairing_unavailable = reason;
+    }
+
+    /// The key typed in the section whose "Save key" `intent` is.
+    fn typed_key(&self, intent: &crate::Intent) -> &str {
+        match intent {
+            crate::Intent::TextGen { .. } => self.textgen.typed_key(),
+            crate::Intent::LocalModels { .. } => self.local_models.typed_key(),
+            _ => "",
+        }
+    }
+
+    /// Let `intent` through, or keep a save whose 1Password reference has to be checked first (see
+    /// [`SecretsSettings::hold`]).
+    pub(crate) fn hold_for_check(
+        &mut self,
+        intent: crate::Intent,
+    ) -> Result<crate::Intent, Vec<Effect>> {
+        let typed = self.typed_key(&intent).to_owned();
+        self.secrets.hold(intent, &typed)
+    }
+
+    /// How the references typed in credential fields were checked.
+    pub(crate) fn credential_checks(&self) -> Vec<secrets_settings::CredentialCheckView> {
+        self.secrets.checks()
+    }
+
+    /// Whether this device may ask the daemon to check a reference.
+    pub(crate) fn can_check_references(&self) -> bool {
+        self.secrets.can_check()
+    }
+
+    /// The saves kept back whose references can be read, to go on with now.
+    pub(crate) fn checked_saves(&mut self) -> Vec<crate::Intent> {
+        let ready = self.secrets.release();
+        ready
+            .into_iter()
+            .filter(|(references, intent)| {
+                SecretsSettings::still_saves(references, intent, self.typed_key(intent))
+            })
+            .map(|(_, intent)| intent)
+            .collect()
     }
 
     /// How often the device list reloads while a code is on show.
@@ -2132,6 +2191,7 @@ impl SettingsScreen {
         self.agent_models.set_online(online);
         self.browser.set_online(online);
         self.host_devices.set_online(online);
+        self.secrets.set_online(online);
         self.agent_clients.set_online(online);
         self.mcp.set_online(online);
         self.online = online;
@@ -3191,6 +3251,7 @@ impl SettingsScreen {
             }
             Event::Inspector(event) => self.inspector_event(event),
             Event::HostDevices(event) => self.host_devices.update(event),
+            Event::Secrets(event) => self.secrets.update(event),
             Event::OverridesLoaded(overrides) => {
                 self.thread_permissions.set_overrides(&overrides);
                 self.threads.set_overrides(&overrides);
@@ -3415,6 +3476,7 @@ impl SettingsScreen {
 
     /// What the page on show needs from the daemon, and nothing it does not show.
     fn load_page(&mut self) -> Vec<Effect> {
+        self.secrets.forget_checks();
         if !self.online {
             return Vec::new();
         }
@@ -3474,6 +3536,9 @@ impl SettingsScreen {
             SettingsPage::Devices => self
                 .host_devices
                 .update(devices_settings::Event::Input(DevicesSettingsInput::Open)),
+            SettingsPage::Secrets => self
+                .secrets
+                .update(secrets_settings::Event::Input(SecretsInput::Open)),
             SettingsPage::Worktrees => with_overrides(
                 self.worktrees.update(worktree_settings::Event::Opened),
                 self.online,
@@ -4115,6 +4180,8 @@ impl SettingsScreen {
                 view.sources.aliases.clone_from(&self.ssh_aliases);
                 view
             },
+            secrets: self.secrets.view(),
+            credential_checks: self.secrets.checks(),
             import: self.import.view(&self.capabilities),
             terminal: self.terminal.view(),
             automation_worktrees: self.automation_worktrees.view(),
@@ -4891,7 +4958,7 @@ mod tests {
                     vec!["Worktrees", "Source control", "Issues", "Permissions"]
                 ),
                 ("Automation", vec!["Automations", "Threads"]),
-                ("Access", vec!["Paired devices", "Machines"]),
+                ("Access", vec!["Paired devices", "Machines", "Secrets"]),
                 ("Data", vec!["Storage", "Updates"]),
             ]
         );
@@ -5043,6 +5110,7 @@ mod tests {
             ("connected-agents", SettingsPage::ConnectedAgents),
             ("devices", SettingsPage::Devices),
             ("paired-devices", SettingsPage::PairedDevices),
+            ("1password", SettingsPage::Secrets),
         ] {
             assert_eq!(SettingsPage::from_id(old), Some(page), "{old}");
         }

@@ -16,6 +16,8 @@ use std::time::{Duration, Instant};
 use ot_api::domain::{ChatEvent, ChatId, ChatListItem, ChatTurnId};
 use tokio::sync::broadcast;
 
+use crate::scrub::Scrubber;
+
 /// How many unread items one subscriber may fall behind by. Deltas are frequent, so this is far
 /// above the task-status channel's.
 const CHAT_BUFFER: usize = 8192;
@@ -118,6 +120,9 @@ impl TailedCall {
 #[derive(Debug, Default)]
 struct HubState {
     buffers: HashMap<ChatId, BufferedText>,
+    /// The end of a turn's deltas that may be the start of a secret's value, kept back until the next
+    /// one tells. The complete text supersedes it.
+    held: HashMap<ChatId, BufferedText>,
     outputs: HashMap<ChatId, Vec<TailedCall>>,
     published_up_to: i64,
     /// Whether `published_up_to` has been taken from the table (events from before this run were
@@ -147,6 +152,9 @@ impl ChatHub {
 
     pub(crate) fn publish_event(&self, event: ChatEvent) {
         let mut state = self.lock();
+        if event.kind == KIND_TEXT && !state.held.is_empty() {
+            state.held.remove(&event.chat_id);
+        }
         if event.kind == KIND_TEXT
             && state
                 .buffers
@@ -168,8 +176,43 @@ impl ChatHub {
         let _ = self.tx.send(ChatStreamItem::Event(event));
     }
 
-    pub(crate) fn publish_delta(&self, chat_id: ChatId, turn_id: ChatTurnId, text: &str) {
+    /// Publish the next piece of a turn's text, without the values `scrubber` knows.
+    pub(crate) fn publish_delta(
+        &self,
+        chat_id: ChatId,
+        turn_id: ChatTurnId,
+        text: &str,
+        scrubber: Option<&Scrubber>,
+    ) {
         let mut state = self.lock();
+        let held = if state.held.is_empty() {
+            None
+        } else {
+            state.held.remove(&chat_id)
+        };
+        let joined = held
+            .filter(|held| held.turn_id == turn_id)
+            .map(|held| held.text + text);
+        let text = joined.as_deref().unwrap_or(text);
+        let shown;
+        let text = match scrubber {
+            Some(scrubber) => {
+                let (show, rest) = scrubber.stream(text);
+                if !rest.is_empty() {
+                    let held = BufferedText {
+                        turn_id,
+                        text: rest,
+                    };
+                    state.held.insert(chat_id, held);
+                }
+                if show.is_empty() {
+                    return;
+                }
+                shown = show;
+                shown.as_str()
+            }
+            None => text,
+        };
         let buffer = state
             .buffers
             .entry(chat_id)
@@ -233,6 +276,13 @@ impl ChatHub {
     /// Drop the buffered deltas and output tails of a turn that ended.
     pub(crate) fn clear_turn(&self, chat_id: ChatId, turn_id: ChatTurnId) {
         let mut state = self.lock();
+        if state
+            .held
+            .get(&chat_id)
+            .is_some_and(|held| held.turn_id == turn_id)
+        {
+            state.held.remove(&chat_id);
+        }
         if state
             .buffers
             .get(&chat_id)

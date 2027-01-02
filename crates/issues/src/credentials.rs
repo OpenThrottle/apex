@@ -5,7 +5,7 @@
 //! per site, under `issues/jira/<site>`. A repository may override either with its own, filed
 //! under the same ref plus `/repo/<repositoryId>`. [`read`] looks at the repository's first.
 
-use ot_agents::secrets::{SecretError, SecretStore, SecretValue};
+use ot_agents::secrets::{self, SecretError, SecretStore, SecretValue};
 use ot_store::domain::{IssueTrackerKind, RepositoryId};
 use serde::{Deserialize, Serialize};
 
@@ -64,7 +64,7 @@ pub fn credential_ref(
 ///
 /// # Errors
 /// The store's own failure (a locked Keychain).
-pub fn read_exact(
+fn read_exact(
     store: &dyn SecretStore,
     kind: IssueTrackerKind,
     site: &str,
@@ -78,10 +78,46 @@ pub fn read_exact(
         .and_then(|value| TrackerCredential::from_secret(&value)))
 }
 
-/// The credential a repository uses: its own override, else the account's (or site's).
+/// The credential saved under exactly this ref, for showing it or asking whether there is one: a
+/// token that is a 1Password reference is given as the reference, and 1Password is not asked.
 ///
 /// # Errors
 /// The store's own failure (a locked Keychain).
+pub fn saved_exact(
+    store: &dyn SecretStore,
+    kind: IssueTrackerKind,
+    site: &str,
+    repository: Option<RepositoryId>,
+) -> Result<Option<TrackerCredential>, SecretError> {
+    let Some(reference) = credential_ref(kind, site, repository) else {
+        return Ok(None);
+    };
+    Ok(secrets::saved(store, &reference)?.and_then(|value| TrackerCredential::from_secret(&value)))
+}
+
+/// [`saved_exact`] for the credential a repository uses: its own override, else the account's (or site's).
+///
+/// # Errors
+/// The store's own failure (a locked Keychain).
+pub fn saved(
+    store: &dyn SecretStore,
+    kind: IssueTrackerKind,
+    site: &str,
+    repository: Option<RepositoryId>,
+) -> Result<Option<TrackerCredential>, SecretError> {
+    if repository.is_some()
+        && let Some(own) = saved_exact(store, kind, site, repository)?
+    {
+        return Ok(Some(own));
+    }
+    saved_exact(store, kind, site, None)
+}
+
+/// The credential a repository uses: its own override, else the account's (or site's).
+///
+/// # Errors
+/// The store's own failure (a locked Keychain), or why a 1Password reference could not be read.
+/// Blocks meanwhile: call it through [`secrets::blocking`].
 pub fn read(
     store: &dyn SecretStore,
     kind: IssueTrackerKind,

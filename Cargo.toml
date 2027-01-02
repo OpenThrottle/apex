@@ -60,6 +60,7 @@ ot-webhook = { path = "crates/webhook" }
 ot-webhook-wire = { path = "crates/webhook-wire" }
 ot-issues = { path = "crates/issues" }
 ot-textgen = { path = "crates/textgen" }
+ot-triage = { path = "crates/triage" }
 
 # Third-party crates. Members take them with `<name>.workspace = true`; never pin a version in a member.
 anyhow = "1.0.105"

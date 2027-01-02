@@ -5,17 +5,17 @@
 use ot_agents::SecretError;
 use std::collections::BTreeMap;
 
+use ot_api::domain::secret_reference::{credential_hint, is_reference};
 use ot_api::domain::{
     ForgeKind, NewRemoteRepository, RemoteOwner, RemoteRepository, RepositoryId, ResolvedSetting,
-    SettingKey, SettingsScope, host_mappings, mask_secret,
+    SettingKey, SettingsScope, host_mappings,
 };
 use ot_api::{
     ApiError, ForgeAuth, ForgeCredentialStatus, ForgeCredentialUpdate, ForgeRow, Resolved,
     RpcResult, SourceControlStatus, VcsRow, VcsState,
 };
 use ot_loop::{
-    Auth, Forge, ForgeAvailability, ForgeCredential, ForgeError, credential_ref,
-    read_exact_credential,
+    Auth, Forge, ForgeAvailability, ForgeCredential, ForgeError, credential_ref, saved_credential,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -35,13 +35,7 @@ fn forge_error(err: ForgeError) -> jsonrpsee::types::ErrorObjectOwned {
 }
 
 fn secret_error(err: SecretError) -> jsonrpsee::types::ErrorObjectOwned {
-    match err {
-        SecretError::Unsupported | SecretError::Empty => ApiError::Invalid(err.to_string()).into(),
-        SecretError::Store(_) => {
-            tracing::error!(%err, "secret store call failed");
-            ApiError::Internal(err.to_string()).into()
-        }
-    }
+    crate::mcp::secret_error(err)
 }
 
 /// The `forge.<kind>.enabled` key.
@@ -55,7 +49,11 @@ const fn enabled_key(kind: ForgeKind) -> SettingKey {
     }
 }
 
-fn forge_row(found: ForgeAvailability, enabled: ResolvedSetting, credential_set: bool) -> ForgeRow {
+fn forge_row(
+    found: ForgeAvailability,
+    enabled: ResolvedSetting,
+    login: Option<ForgeCredential>,
+) -> ForgeRow {
     let (authenticated, account) = match found.authenticated {
         Auth::Yes { account } => (ForgeAuth::Yes, account),
         Auth::No => (ForgeAuth::No, None),
@@ -70,7 +68,10 @@ fn forge_row(found: ForgeAvailability, enabled: ResolvedSetting, credential_set:
         account,
         reason: found.reason,
         needs_credential: found.kind == ForgeKind::Bitbucket,
-        credential_set,
+        credential_set: login.is_some(),
+        credential_reference: login
+            .map(|login| login.token)
+            .filter(|token| is_reference(token)),
         enabled: Resolved {
             value: enabled.value.as_bool().unwrap_or(true),
             source: enabled.source,
@@ -172,19 +173,20 @@ impl Service {
         let mut forges = Vec::with_capacity(probes.len());
         for found in probes {
             let enabled = resolve(enabled_key(found.kind)).await?;
-            let credential_set = found.kind == ForgeKind::Bitbucket
-                && [None, repository_id].into_iter().any(|repository| {
-                    matches!(
-                        read_exact_credential(
-                            self.mcp.secrets.as_ref(),
-                            found.kind,
-                            "bitbucket.org",
-                            repository,
-                        ),
-                        Ok(Some(_))
+            // The repository's own, as it is the one used, else the host's.
+            let login = (found.kind == ForgeKind::Bitbucket)
+                .then(|| {
+                    saved_credential(
+                        self.mcp.secrets.as_ref(),
+                        found.kind,
+                        "bitbucket.org",
+                        repository_id,
                     )
-                });
-            forges.push(forge_row(found, enabled, credential_set));
+                    .ok()
+                    .flatten()
+                })
+                .flatten();
+            forges.push(forge_row(found, enabled, login));
         }
         let detected_kind = match repository_id {
             Some(id) => match self.store.get_repository(id).await.map_err(store_error)? {
@@ -316,7 +318,7 @@ impl Service {
             repository_id,
             is_set: true,
             username: Some(username),
-            hint: Some(mask_secret(&login.token)),
+            hint: Some(credential_hint(&login.token)),
         })
     }
 

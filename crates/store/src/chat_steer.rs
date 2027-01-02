@@ -47,7 +47,7 @@ impl Store {
         let turn = get_turn_in(&mut tx, &id)
             .await?
             .ok_or(StoreError::NotFound("turn"))?;
-        let event = turn_event_in(&mut tx, KIND_TURN_UPDATED, &turn).await?;
+        let event = turn_event_in(&self.secrets, &mut tx, KIND_TURN_UPDATED, &turn).await?;
         tx.commit().await?;
         self.chat_hub.publish_event(event);
         Ok(turn)
@@ -87,7 +87,7 @@ impl Store {
         let turn = get_turn_in(&mut tx, &id)
             .await?
             .ok_or(StoreError::NotFound("turn"))?;
-        let event = turn_event_in(&mut tx, KIND_TURN_UPDATED, &turn).await?;
+        let event = turn_event_in(&self.secrets, &mut tx, KIND_TURN_UPDATED, &turn).await?;
         tx.commit().await?;
         self.chat_hub.publish_event(event);
         Ok(())
@@ -134,8 +134,15 @@ impl Store {
         .execute(&mut *tx)
         .await?;
         let chat_id = turn.chat_id.to_string();
-        let added =
-            insert_chat_event_in(&mut tx, &chat_id, Some(&into), steered.kind(), &payload).await?;
+        let added = insert_chat_event_in(
+            &self.secrets,
+            &mut tx,
+            &chat_id,
+            Some(&into),
+            steered.kind(),
+            &payload,
+        )
+        .await?;
         // An automation run whose prompt this was now follows the turn it joined, and settles with it.
         let at = UnixMillis::now();
         let joined = sqlx::query_scalar!(
@@ -159,7 +166,7 @@ impl Store {
         sqlx::query!("DELETE FROM chat_turns WHERE id = ?1", id)
             .execute(&mut *tx)
             .await?;
-        let removed = turn_event_in(&mut tx, KIND_TURN_REMOVED, &turn).await?;
+        let removed = turn_event_in(&self.secrets, &mut tx, KIND_TURN_REMOVED, &turn).await?;
         tx.commit().await?;
         self.chat_hub.publish_event(added);
         self.chat_hub.publish_event(removed);
@@ -171,6 +178,7 @@ impl Store {
 /// Put the messages marked for the settled turn `running` back in the queue, on the transaction
 /// that settles it; returns the events to publish once it commits.
 pub(crate) async fn release_steers_in(
+    secrets: &crate::LiveSecrets,
     conn: &mut SqliteConnection,
     running: &str,
 ) -> Result<Vec<ot_api::domain::ChatEvent>, StoreError> {
@@ -185,7 +193,7 @@ pub(crate) async fn release_steers_in(
         if let Some(turn) = get_turn_in(conn, &id).await?
             && turn.status == TurnStatus::Queued
         {
-            events.push(turn_event_in(conn, KIND_TURN_UPDATED, &turn).await?);
+            events.push(turn_event_in(secrets, conn, KIND_TURN_UPDATED, &turn).await?);
         }
     }
     Ok(events)

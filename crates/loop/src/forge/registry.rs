@@ -299,7 +299,7 @@ impl ForgeRegistry {
     ) -> Result<(), ForgeUnavailable> {
         if kind == ForgeKind::Bitbucket {
             // No CLI to probe: signed in means a credential is saved, with no network call.
-            return match credentials::read(self.secrets.as_ref(), kind, host, repository) {
+            return match credentials::saved(self.secrets.as_ref(), kind, host, repository) {
                 Ok(Some(_)) => Ok(()),
                 Ok(None) => Err(ForgeUnavailable(
                     "Bitbucket is not authenticated: add an API token in Source control settings"

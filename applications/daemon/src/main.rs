@@ -157,6 +157,10 @@ struct Args {
     /// For `cargo xtask verify-app`'s sandbox.
     #[arg(long, hide = true, default_value_t = 0)]
     session_import_pause_ms: u64,
+    /// Fetch a triage's source from this repository rather than apex's own on GitHub. For tests and
+    /// `cargo xtask verify-app`'s sandbox.
+    #[arg(long, hide = true)]
+    triage_source: Option<String>,
     /// Start plan runs without looking at the disks' free space. For tests and `cargo xtask
     /// verify-app`'s sandbox, which must run on a full machine too. No environment variable, so
     /// nobody turns the check off by accident.
@@ -224,6 +228,38 @@ fn lock_data_dir(db: &Path) -> anyhow::Result<File> {
 /// delete a file the setting keeps; `Service::sweep_logs` deletes by the setting.
 const MOST_LOG_FILES: usize = ot_api::domain::MAX_LOG_RETENTION_DAYS as usize;
 
+/// Writes each log line without the values of threads' secrets (plan 01a2c5bb): an error can quote
+/// what an agent printed. `tracing_subscriber` hands over one whole line at a time.
+#[derive(Clone)]
+struct Scrubbed<M> {
+    to: M,
+    secrets: ot_service::LiveSecrets,
+}
+
+impl<'a, M: tracing_subscriber::fmt::MakeWriter<'a>> tracing_subscriber::fmt::MakeWriter<'a>
+    for Scrubbed<M>
+{
+    type Writer = Scrubbed<M::Writer>;
+
+    fn make_writer(&'a self) -> Self::Writer {
+        Scrubbed {
+            to: self.to.make_writer(),
+            secrets: self.secrets.clone(),
+        }
+    }
+}
+
+impl<W: std::io::Write> std::io::Write for Scrubbed<W> {
+    fn write(&mut self, line: &[u8]) -> std::io::Result<usize> {
+        self.to.write_all(&self.secrets.log_line(line))?;
+        Ok(line.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.to.flush()
+    }
+}
+
 /// Log to stderr (for development and `launchd`'s capture) and to a daily-rotating file in
 /// `dir` that keeps `keep` files, or [`MOST_LOG_FILES`] when the setting decides. No telemetry is sent anywhere: the OpenTelemetry exporter is off
 /// by default and this build has none (ADR-21). If the file cannot be opened, stderr still works.
@@ -232,6 +268,7 @@ const MOST_LOG_FILES: usize = ot_api::domain::MAX_LOG_RETENTION_DAYS as usize;
 fn init_logging(
     dir: &Path,
     keep: Option<usize>,
+    secrets: &ot_service::LiveSecrets,
 ) -> Option<tracing_appender::non_blocking::WorkerGuard> {
     use tracing_subscriber::Layer as _;
     use tracing_subscriber::layer::SubscriberExt as _;
@@ -240,7 +277,10 @@ fn init_logging(
     let filter =
         || tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into());
     let stderr = tracing_subscriber::fmt::layer()
-        .with_writer(std::io::stderr)
+        .with_writer(Scrubbed {
+            to: std::io::stderr,
+            secrets: secrets.clone(),
+        })
         .with_filter(filter());
     let appender = tracing_appender::rolling::RollingFileAppender::builder()
         .rotation(tracing_appender::rolling::Rotation::DAILY)
@@ -255,7 +295,10 @@ fn init_logging(
                 .with(stderr)
                 .with(
                     tracing_subscriber::fmt::layer()
-                        .with_writer(writer)
+                        .with_writer(Scrubbed {
+                            to: writer,
+                            secrets: secrets.clone(),
+                        })
                         .with_ansi(false)
                         .with_filter(filter()),
                 )
@@ -372,7 +415,9 @@ fn main() -> anyhow::Result<()> {
         .log_dir
         .take()
         .unwrap_or_else(|| db.with_file_name("logs"));
-    let _log_guard = init_logging(&log_dir, args.log_files);
+    // Shared by the log and the store: what a thread's secret is must be in neither.
+    let secrets = ot_service::LiveSecrets::default();
+    let _log_guard = init_logging(&log_dir, args.log_files, &secrets);
     log_panics();
 
     forget_outer_terminal();
@@ -423,7 +468,7 @@ fn main() -> anyhow::Result<()> {
         .enable_all()
         .build()
         .context("building the tokio runtime")?;
-    let result = runtime.block_on(run(args, db, log_dir, path, started));
+    let result = runtime.block_on(run(args, db, log_dir, secrets, path, started));
     // Dropping the runtime waits for every blocking task, and a PTY reader blocks for as long as
     // anything holds its terminal open (a job that left the shell's process group, say).
     runtime.shutdown_timeout(RUNTIME_SHUTDOWN);
@@ -442,6 +487,7 @@ async fn run(
     args: Args,
     db: PathBuf,
     log_dir: PathBuf,
+    live_secrets: ot_service::LiveSecrets,
     path: Option<path_env::Resolution>,
     started: Instant,
 ) -> anyhow::Result<()> {
@@ -489,6 +535,7 @@ async fn run(
             command: args.mcp_bin.unwrap_or_else(|| sibling_bin("ot-mcp")),
             socket: socket.clone(),
         }),
+        live_secrets,
         secrets: (args.secrets == "memory")
             .then(|| Arc::new(MemorySecretStore::new()) as Arc<dyn SecretStore>),
         path,
@@ -518,6 +565,13 @@ async fn run(
     };
     let config = match args.cookie_import_home {
         Some(home) => config.with_cookie_import_home(home),
+        None => config,
+    };
+    let config = match args.triage_source {
+        Some(triage_source) => Config {
+            triage_source,
+            ..config
+        },
         None => config,
     };
     let config = Config {
@@ -651,8 +705,17 @@ mod tests {
     #[test]
     fn a_panic_is_written_to_the_log_file_with_where_it_happened() -> anyhow::Result<()> {
         let dir = tempfile::tempdir()?;
-        let guard = init_logging(dir.path(), Some(1)).context("the log file opens")?;
+        let secrets = ot_service::LiveSecrets::default();
+        let guard = init_logging(dir.path(), Some(1), &secrets).context("the log file opens")?;
         log_panics();
+        secrets.add(
+            ot_domain::ChatSecretId::new_v7(),
+            ot_domain::ChatId::new_v7(),
+            "API_KEY",
+            "hunter2-hunter2",
+            [],
+        );
+        tracing::warn!(error = "unexpected \"hunter2-hunter2\"", "an agent's line");
         let task = std::thread::Builder::new()
             .name("a-request".to_owned())
             .spawn(|| panic!("no provider for {}", "tls"))?;
@@ -669,9 +732,11 @@ mod tests {
             "no provider for tls",
             "main.rs:",
             "a-request",
+            "[secret API_KEY]",
         ] {
             assert!(log.contains(part), "{part:?} is missing from {log:?}");
         }
+        assert!(!log.contains("hunter2"), "a secret is in {log:?}");
         Ok(())
     }
 }

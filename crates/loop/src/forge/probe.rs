@@ -186,25 +186,27 @@ impl Probe {
                 Auth::Unknown,
                 Some("Bitbucket has no CLI: connect it with an API token instead".to_owned()),
             ),
-            Some(store) => match super::credentials::read_exact(store, kind, "bitbucket.org", None)
-            {
-                Ok(Some(login)) => (
-                    Auth::Yes {
-                        account: Some(login.username),
-                    },
-                    None,
-                ),
-                Ok(None) => (
-                    Auth::No,
-                    Some(
-                        "Not authenticated: add an API token in Source control settings".to_owned(),
+            Some(store) => {
+                match super::credentials::saved_exact(store, kind, "bitbucket.org", None) {
+                    Ok(Some(login)) => (
+                        Auth::Yes {
+                            account: Some(login.username),
+                        },
+                        None,
                     ),
-                ),
-                Err(_) => (
-                    Auth::Unknown,
-                    Some("The secret store could not be read to check Bitbucket".to_owned()),
-                ),
-            },
+                    Ok(None) => (
+                        Auth::No,
+                        Some(
+                            "Not authenticated: add an API token in Source control settings"
+                                .to_owned(),
+                        ),
+                    ),
+                    Err(_) => (
+                        Auth::Unknown,
+                        Some("The secret store could not be read to check Bitbucket".to_owned()),
+                    ),
+                }
+            }
         };
         ForgeAvailability {
             kind,

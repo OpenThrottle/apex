@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "WITH RECURSIVE heirs (id, source) AS (\n                   SELECT id, ?1 FROM chats WHERE parent_chat_id = ?1 OR forked_from_chat_id = ?1\n                   UNION\n                   SELECT c.id, heirs.id FROM chats c\n                   JOIN heirs ON c.parent_chat_id = heirs.id OR c.forked_from_chat_id = heirs.id\n               )\n               SELECT id AS \"id!: String\", source AS \"source!: String\" FROM heirs",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!: String",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chats",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "source!: String",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "heirs",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      true
+    ]
+  },
+  "hash": "b8b6dbfa7f7f5312f09a9c6119f4478483c174ee4eda7d77aa72c8f5c0c67f04"
+}

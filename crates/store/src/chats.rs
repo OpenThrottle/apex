@@ -17,6 +17,7 @@ use sqlx::SqliteConnection;
 
 use crate::agent_accounts::{AccountCache, upsert_agent_account_in};
 use crate::chat_hub::{ChatJoin, KIND_TURN_ADDED, KIND_TURN_REMOVED, KIND_TURN_UPDATED};
+use crate::chat_secrets::SecretPaths;
 use crate::{ChatStreamItem, EntityChanged, LiveOutput, Store, StoreError};
 
 /// The `jobs.kind` of the job that runs one chat turn. Its payload is
@@ -339,15 +340,55 @@ impl TryFrom<EventRow> for ChatEvent {
     }
 }
 
-/// Insert one `chat_events` row on `conn`; the caller publishes it once its transaction commits.
+/// An event's payload as it is stored: without the live secrets of the chat.
+pub(crate) fn event_payload(
+    secrets: &crate::LiveSecrets,
+    chat_id: &str,
+    payload: &serde_json::Value,
+) -> String {
+    match scrubber_of(secrets, chat_id) {
+        Some(scrubber) => {
+            let mut payload = payload.clone();
+            scrubber.payload(&mut payload);
+            payload.to_string()
+        }
+        None => payload.to_string(),
+    }
+}
+
+/// What removes the live secrets of the chat with the id `chat_id`, when it has any.
+pub(crate) fn scrubber_of(
+    secrets: &crate::LiveSecrets,
+    chat_id: &str,
+) -> Option<std::sync::Arc<crate::Scrubber>> {
+    if !secrets.any() {
+        return None;
+    }
+    secrets.scrubber(chat_id.parse().ok()?)
+}
+
+/// `text` without the live secrets of `chat`.
+pub(crate) fn without_secrets<'t>(
+    secrets: &crate::LiveSecrets,
+    chat: ChatId,
+    text: &'t str,
+) -> std::borrow::Cow<'t, str> {
+    match secrets.scrubber(chat) {
+        Some(scrubber) => std::borrow::Cow::Owned(scrubber.text(text).into_owned()),
+        None => text.into(),
+    }
+}
+
+/// Insert one `chat_events` row on `conn`, without the chat's live secrets; the caller publishes it once its transaction commits.
 pub(crate) async fn insert_chat_event_in(
+    secrets: &crate::LiveSecrets,
     conn: &mut SqliteConnection,
     chat_id: &str,
     turn_id: Option<&str>,
     kind: &str,
     payload: &serde_json::Value,
 ) -> Result<ChatEvent, StoreError> {
-    let payload = payload.to_string();
+    let payload = event_payload(secrets, chat_id, payload);
     let now = UnixMillis::now().0;
     let row = sqlx::query_as!(
         EventRow,
@@ -368,6 +409,7 @@ pub(crate) async fn insert_chat_event_in(
 
 /// Write the turn-change event for `turn` as it stands, in the caller's transaction.
 pub(crate) async fn turn_event_in(
+    secrets: &crate::LiveSecrets,
     conn: &mut SqliteConnection,
     kind: &str,
     turn: &ChatTurn,
@@ -378,6 +420,7 @@ pub(crate) async fn turn_event_in(
         serde_json::json!({ "turn": turn })
     };
     insert_chat_event_in(
+        secrets,
         conn,
         &turn.chat_id.to_string(),
         Some(&turn.id.to_string()),
@@ -523,6 +566,7 @@ async fn insert_turn_job(
 
 /// [`Store::enqueue_turn_job`] on `conn`: the event to publish once it commits.
 pub(crate) async fn enqueue_turn_in(
+    secrets: &crate::LiveSecrets,
     conn: &mut SqliteConnection,
     id: &str,
 ) -> Result<ChatEvent, StoreError> {
@@ -548,19 +592,20 @@ pub(crate) async fn enqueue_turn_in(
     let turn = get_turn_in(conn, id)
         .await?
         .ok_or(StoreError::NotFound("turn"))?;
-    turn_event_in(conn, KIND_TURN_UPDATED, &turn).await
+    turn_event_in(secrets, conn, KIND_TURN_UPDATED, &turn).await
 }
 
 /// Insert a turn at the end of its chat, with a `chat_turn` job when `enqueue`. `worktree` is an
 /// automation turn's new-worktree request, as JSON.
 pub(crate) async fn append_turn_in(
+    secrets: &crate::LiveSecrets,
     conn: &mut SqliteConnection,
     new: &NewChatTurn,
     enqueue: bool,
     worktree: Option<&str>,
 ) -> Result<ChatTurn, StoreError> {
     let job = enqueue.then_some(JobWhen::Now);
-    append_turn_with_job_in(conn, new, job, worktree).await
+    append_turn_with_job_in(secrets, conn, new, job, worktree).await
 }
 
 /// When a turn's `chat_turn` job may be claimed.
@@ -573,6 +618,7 @@ pub(crate) enum JobWhen {
 
 /// [`append_turn_in`] with a job that may be delayed.
 pub(crate) async fn append_turn_with_job_in(
+    secrets: &crate::LiveSecrets,
     conn: &mut SqliteConnection,
     new: &NewChatTurn,
     job: Option<JobWhen>,
@@ -582,6 +628,9 @@ pub(crate) async fn append_turn_with_job_in(
     let chat_id = new.chat_id.to_string();
     let access = new.access.as_str();
     let targets = targets_json(&new.targets)?;
+    // A message that repeats a secret names it instead: the agent has it in its file.
+    let prompt = without_secrets(secrets, new.chat_id, &new.prompt);
+    let prompt = prompt.as_ref();
     let now = UnixMillis::now().0;
     let subject_plan = new.subject.map(|subject| subject.plan_id.to_string());
     let subject_task = new
@@ -612,7 +661,7 @@ pub(crate) async fn append_turn_with_job_in(
                  ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
         id,
         chat_id,
-        new.prompt,
+        prompt,
         new.model,
         new.effort,
         access,
@@ -690,8 +739,8 @@ async fn waiting_below_in(
                WHERE below.depth < 32
            )
            SELECT below.root AS "root!: String",
-                  MAX(r.questions_json IS NULL) AS "prompt!: bool",
-                  MAX(r.questions_json IS NOT NULL) AS "question!: bool"
+                  MAX(r.questions_json IS NULL AND r.secret_json IS NULL) AS "prompt!: bool",
+                  MAX(r.questions_json IS NOT NULL OR r.secret_json IS NOT NULL) AS "question!: bool"
            FROM below
            JOIN chat_turns t ON t.chat_id = below.id AND t.status = 'RUNNING'
            JOIN chat_permission_requests r ON r.turn_id = t.id AND r.decision IS NULL
@@ -758,11 +807,12 @@ pub(crate) async fn chat_attention_in(
                EXISTS (SELECT 1 FROM chat_permission_requests r
                        JOIN chat_turns t ON t.id = r.turn_id
                        WHERE t.chat_id = ?1 AND t.status = 'RUNNING' AND r.decision IS NULL
-                         AND r.questions_json IS NULL) AS "prompt!: bool",
+                         AND r.questions_json IS NULL AND r.secret_json IS NULL) AS "prompt!: bool",
                EXISTS (SELECT 1 FROM chat_permission_requests r
                        JOIN chat_turns t ON t.id = r.turn_id
                        WHERE t.chat_id = ?1 AND t.status = 'RUNNING' AND r.decision IS NULL
-                         AND r.questions_json IS NOT NULL) AS "question!: bool""#,
+                         AND (r.questions_json IS NOT NULL
+                              OR r.secret_json IS NOT NULL)) AS "question!: bool""#,
         chat_id,
     )
     .fetch_one(&mut *conn)
@@ -796,6 +846,7 @@ pub(crate) async fn chat_is_native_in(
 /// turn, it settles in the same transaction, and its change is returned for the caller to publish
 /// once the transaction commits.
 async fn settle_turn_in(
+    secrets: &crate::LiveSecrets,
     conn: &mut SqliteConnection,
     turn: &ChatTurn,
     status: TurnStatus,
@@ -804,6 +855,8 @@ async fn settle_turn_in(
 ) -> Result<(ChatTurn, Option<EntityChanged>), StoreError> {
     let id = turn.id.to_string();
     let chat_id = turn.chat_id.to_string();
+    let outcome = outcome.map(|outcome| without_secrets(secrets, turn.chat_id, outcome));
+    let outcome = outcome.as_deref();
     let status_text = status.as_str();
     let now = UnixMillis::now().0;
     sqlx::query!(
@@ -891,6 +944,45 @@ impl Store {
         Ok(chat)
     }
 
+    /// Create a chat that works in `folder`, which is no repository's ([`Chat::own_folder`]).
+    pub async fn create_chat_in_folder(
+        &self,
+        new: NewChat,
+        folder: &str,
+    ) -> Result<Chat, StoreError> {
+        if !new.targets.is_empty() {
+            return Err(StoreError::Invalid(
+                "a chat in a folder of its own takes no targets".to_owned(),
+            ));
+        }
+        let mut tx = self.begin().await?;
+        let id = insert_chat_in(&mut tx, &new, None, None, None).await?.id;
+        let key = id.to_string();
+        sqlx::query!(
+            "UPDATE chats SET thread_folder = ?2 WHERE id = ?1",
+            key,
+            folder
+        )
+        .execute(&mut *tx)
+        .await?;
+        let chat = get_chat_in(&mut tx, &key)
+            .await?
+            .ok_or(StoreError::NotFound("chat"))?;
+        tx.commit().await?;
+        self.publish_chat_changed(id).await;
+        Ok(chat)
+    }
+
+    /// The thread folders of every chat that is not deleted, archived ones included.
+    pub async fn thread_folders_in_use(&self) -> Result<Vec<String>, StoreError> {
+        Ok(sqlx::query_scalar!(
+            r#"SELECT DISTINCT thread_folder AS "folder!" FROM chats
+               WHERE thread_folder IS NOT NULL AND deleted_at IS NULL"#,
+        )
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
     /// Create a chat that `parent`'s agent delegated (plan 01a2344c). Refused when the parent is
     /// unknown or deleted.
     pub async fn create_child_chat(
@@ -906,7 +998,12 @@ impl Store {
         if parent_chat.deleted_at.is_some() {
             return Err(StoreError::Invalid("the parent chat is deleted".to_owned()));
         }
+        let new = NewChat {
+            title: without_secrets(&self.secrets, parent, &new.title).into_owned(),
+            ..new
+        };
         let chat = insert_chat_in(&mut tx, &new, None, Some(&parent_key), None).await?;
+        self.secrets.inherit(chat.id, parent);
         // What a script's agent delegates belongs to the script's run too.
         let chat = match parent_chat.command_run_id {
             Some(run) => {
@@ -1538,7 +1635,7 @@ impl Store {
                 branch: row.branch,
             });
         }
-        // The oldest open request of each chat that waits: a question for NeedsInput, else a tool
+        // The oldest open request of each chat that waits: a question or a secret for NeedsInput, else a tool
         // prompt. A chat that only waits on a delegated child has none of its own.
         type Ask = (
             String,
@@ -1546,11 +1643,12 @@ impl Store {
             Option<String>,
             Option<String>,
             Option<String>,
+            Option<String>,
         );
         let mut asks: HashMap<ChatId, Ask> = HashMap::new();
         for row in sqlx::query!(
             r#"SELECT t.chat_id AS "chat_id!", r.tool AS "tool!", r.input_json AS "input_json!",
-                      r.description, r.blocked_path, r.questions_json
+                      r.description, r.blocked_path, r.questions_json, r.secret_json
                FROM chat_permission_requests r
                JOIN chat_turns t ON t.id = r.turn_id
                WHERE t.chat_id IN (SELECT value FROM json_each(?1))
@@ -1563,7 +1661,7 @@ impl Store {
         {
             let id: ChatId = row.chat_id.parse().map_err(StoreError::corrupt)?;
             let wants_question = attentions.get(&id) == Some(&ChatAttention::NeedsInput);
-            if wants_question != row.questions_json.is_some() {
+            if wants_question != (row.questions_json.is_some() || row.secret_json.is_some()) {
                 continue;
             }
             asks.entry(id).or_insert((
@@ -1572,6 +1670,7 @@ impl Store {
                 row.description,
                 row.blocked_path,
                 row.questions_json,
+                row.secret_json,
             ));
         }
         let running_below = running_below_in(&mut conn, &ids).await?;
@@ -1588,8 +1687,19 @@ impl Store {
                 ChatAttention::NeedsInput | ChatAttention::NeedsApproval => Some(
                     asks.remove(&chat.id)
                         .map_or_else(ChatActivity::waiting_on_a_child, |ask| {
-                            let (tool, input_json, description, blocked_path, questions_json) = ask;
-                            if let Some(questions) = questions_json {
+                            let (
+                                tool,
+                                input_json,
+                                description,
+                                blocked_path,
+                                questions_json,
+                                secret_json,
+                            ) = ask;
+                            if let Some(secret) = secret_json {
+                                let ask =
+                                    serde_json::from_str::<crate::domain::SecretAsk>(&secret).ok();
+                                ChatActivity::secret(ask.as_ref().map_or("", |ask| &ask.name))
+                            } else if let Some(questions) = questions_json {
                                 let first = serde_json::from_str::<Vec<crate::domain::Question>>(
                                     &questions,
                                 )
@@ -1667,6 +1777,7 @@ impl Store {
 
     /// Rename a chat; the title is the user's from now on. Leaves `updated_at` alone.
     pub async fn rename_chat(&self, id: ChatId, title: &str) -> Result<Chat, StoreError> {
+        let title = without_secrets(&self.secrets, id, title);
         let id = id.to_string();
         let mut conn = self.pool.acquire().await?;
         let renamed = sqlx::query!(
@@ -1686,6 +1797,7 @@ impl Store {
     /// Set the title derived from the first prompt, unless the user has named the chat; returns
     /// the chat either way. Leaves `updated_at` alone.
     pub async fn set_derived_title(&self, id: ChatId, title: &str) -> Result<Chat, StoreError> {
+        let title = without_secrets(&self.secrets, id, title);
         let id = id.to_string();
         let mut conn = self.pool.acquire().await?;
         sqlx::query!(
@@ -1713,6 +1825,7 @@ impl Store {
         was_by_user: bool,
         title: &str,
     ) -> Result<Chat, StoreError> {
+        let title = without_secrets(&self.secrets, id, title);
         let id = id.to_string();
         let mut conn = self.pool.acquire().await?;
         sqlx::query!(
@@ -2298,6 +2411,8 @@ impl Store {
         };
         let new_id = ChatId::new_v7();
         let new_key = new_id.to_string();
+        // The fork's agent knows what this one's was told.
+        self.secrets.inherit(new_id, source);
         let title = format!("Fork of {}", src.title);
         let access = src.access.as_str();
         let targets = targets_json(&src.targets)?;
@@ -2348,7 +2463,12 @@ impl Store {
             ));
         }
         let last_seq = old_turns.iter().map(|turn| turn.seq).max().unwrap_or(0);
-        for turn in old_turns {
+        let secret_paths = SecretPaths::of(&mut tx, &source_id).await?;
+        for mut turn in old_turns {
+            secret_paths.hide(&mut turn.prompt);
+            if let Some(outcome) = &mut turn.outcome {
+                secret_paths.hide(outcome);
+            }
             let new_turn = ChatTurnId::new_v7().to_string();
             sqlx::query!(
                 "INSERT INTO chat_turns (id, chat_id, seq, prompt, model, effort, access, targets,
@@ -2417,7 +2537,8 @@ impl Store {
             if let Some(slot) = payload.get_mut("turnId") {
                 *slot = new_turn.clone().into();
             }
-            let payload = payload.to_string();
+            secret_paths.hide_in(&mut payload);
+            let payload = event_payload(&self.secrets, &new_key, &payload);
             sqlx::query!(
                 "INSERT INTO chat_events (chat_id, turn_id, kind, payload, at)
                  VALUES (?1, ?2, ?3, ?4, ?5)",
@@ -2475,8 +2596,8 @@ impl Store {
     /// starts.
     pub async fn append_turn(&self, new: NewChatTurn) -> Result<ChatTurn, StoreError> {
         let mut tx = self.begin().await?;
-        let turn = append_turn_in(&mut tx, &new, new.enqueue, None).await?;
-        let event = turn_event_in(&mut tx, KIND_TURN_ADDED, &turn).await?;
+        let turn = append_turn_in(&self.secrets, &mut tx, &new, new.enqueue, None).await?;
+        let event = turn_event_in(&self.secrets, &mut tx, KIND_TURN_ADDED, &turn).await?;
         tx.commit().await?;
         self.wake_jobs();
         self.chat_hub.publish_event(event);
@@ -2596,19 +2717,39 @@ impl Store {
                         "a turn is in flight; wait for it or cancel it first".to_owned(),
                     ));
                 }
-                // A session begun since an edit is one an undo could not put back.
-                crate::chat_edit::end_edit_undo_in(&mut tx, &chat_id).await?;
-                let (_, _, event) = crate::agent_sessions::next_agent_session_in(
-                    &mut tx,
-                    &chat_id,
-                    AgentSessionEnd::Switched,
-                    false,
-                    None,
-                    Some(driver),
-                    None,
+                let begun = sqlx::query_scalar!(
+                    r#"SELECT EXISTS (SELECT 1 FROM chat_turns WHERE chat_id = ?1)
+                              OR EXISTS (SELECT 1 FROM chats WHERE id = ?1
+                                         AND fork_session_id IS NOT NULL) AS "begun!: bool""#,
+                    chat_id,
                 )
+                .fetch_one(&mut *tx)
                 .await?;
-                session_event = Some(event);
+                if begun {
+                    // A session begun since an edit is one an undo could not put back.
+                    crate::chat_edit::end_edit_undo_in(&mut tx, &chat_id).await?;
+                    let (_, _, event) = crate::agent_sessions::next_agent_session_in(
+                        &self.secrets,
+                        &mut tx,
+                        &chat_id,
+                        AgentSessionEnd::Switched,
+                        false,
+                        None,
+                        Some(driver),
+                        None,
+                    )
+                    .await?;
+                    session_event = Some(event);
+                } else {
+                    // Nothing was said yet, so there is no session to end or history to carry.
+                    sqlx::query!(
+                        "UPDATE chats SET driver = ?2 WHERE id = ?1",
+                        chat_id,
+                        driver
+                    )
+                    .execute(&mut *tx)
+                    .await?;
+                }
             }
             if update.browser_off {
                 let browser = false;
@@ -2637,12 +2778,14 @@ impl Store {
                 return Err(StoreError::NotFound("chat"));
             }
         }
-        let mut turn = append_turn_in(&mut tx, &new, !busy, worktree).await?;
+        let mut turn = append_turn_in(&self.secrets, &mut tx, &new, !busy, worktree).await?;
         if app_sent {
             mark_app_sent_in(&mut tx, &mut turn).await?;
         }
         let goal_events = match goal {
-            Some(limit) => crate::chat_goals::set_goal_in(&mut tx, &mut turn, limit).await?,
+            Some(limit) => {
+                crate::chat_goals::set_goal_in(&self.secrets, &mut tx, &mut turn, limit).await?
+            }
             None => Vec::new(),
         };
         // A new user turn reactivates a settled or snoozed chat and counts as looking at it. It leaves an
@@ -2660,7 +2803,7 @@ impl Store {
         )
         .execute(&mut *tx)
         .await?;
-        let event = turn_event_in(&mut tx, KIND_TURN_ADDED, &turn).await?;
+        let event = turn_event_in(&self.secrets, &mut tx, KIND_TURN_ADDED, &turn).await?;
         tx.commit().await?;
         self.wake_jobs();
         // In the order of their ids: a subscriber drops an event older than one it has had.
@@ -2676,7 +2819,7 @@ impl Store {
     pub async fn enqueue_turn_job(&self, id: ChatTurnId) -> Result<ChatTurn, StoreError> {
         let id = id.to_string();
         let mut tx = self.begin().await?;
-        let event = enqueue_turn_in(&mut tx, &id).await?;
+        let event = enqueue_turn_in(&self.secrets, &mut tx, &id).await?;
         let turn = get_turn_in(&mut tx, &id)
             .await?
             .ok_or(StoreError::NotFound("turn"))?;
@@ -2819,7 +2962,7 @@ impl Store {
         let turn = get_turn_in(&mut tx, &id)
             .await?
             .ok_or(StoreError::NotFound("turn"))?;
-        let event = turn_event_in(&mut tx, KIND_TURN_UPDATED, &turn).await?;
+        let event = turn_event_in(&self.secrets, &mut tx, KIND_TURN_UPDATED, &turn).await?;
         let run_change = crate::automation_runs::start_run_in(&mut tx, &id).await?;
         tx.commit().await?;
         self.publish_changes(run_change);
@@ -2860,7 +3003,7 @@ impl Store {
         let turn = get_turn_in(&mut tx, &id)
             .await?
             .ok_or(StoreError::NotFound("turn"))?;
-        let event = turn_event_in(&mut tx, KIND_TURN_UPDATED, &turn).await?;
+        let event = turn_event_in(&self.secrets, &mut tx, KIND_TURN_UPDATED, &turn).await?;
         tx.commit().await?;
         self.chat_hub.publish_event(event);
         Ok(turn)
@@ -2906,16 +3049,23 @@ impl Store {
                 turn.status
             )));
         }
-        let (turn, run_change) = settle_turn_in(&mut tx, &turn, status, outcome, cost_usd).await?;
+        let (turn, run_change) =
+            settle_turn_in(&self.secrets, &mut tx, &turn, status, outcome, cost_usd).await?;
         // An automation run's limit follows the scheduler's policy instead.
         if status == TurnStatus::Failed && run_change.is_none() {
             crate::chat_resume::auto_resume_in(&mut tx, &turn, UnixMillis::now()).await?;
         }
         // A message the agent had not taken waits in the queue again.
-        let released = crate::chat_steer::release_steers_in(&mut tx, &id).await?;
-        let (goal_events, goal_job) =
-            crate::chat_goals::goal_after_settle_in(&mut tx, &turn, status, outcome, report)
-                .await?;
+        let released = crate::chat_steer::release_steers_in(&self.secrets, &mut tx, &id).await?;
+        let (goal_events, goal_job) = crate::chat_goals::goal_after_settle_in(
+            &self.secrets,
+            &mut tx,
+            &turn,
+            status,
+            outcome,
+            report,
+        )
+        .await?;
         let chat_key = turn.chat_id.to_string();
         // A native subagent's thread is read-only and never asks for a look (OT plan 95d8cd91).
         let native = chat_is_native_in(&mut tx, &chat_key).await?;
@@ -2932,7 +3082,7 @@ impl Store {
             reactivate_in(&mut tx, turn.chat_id).await?;
             wake_ancestors_in(&mut tx, turn.chat_id).await?;
         }
-        let event = turn_event_in(&mut tx, KIND_TURN_UPDATED, &turn).await?;
+        let event = turn_event_in(&self.secrets, &mut tx, KIND_TURN_UPDATED, &turn).await?;
         tx.commit().await?;
         self.publish_changes(run_change);
         self.chat_hub.clear_turn(turn.chat_id, turn.id);
@@ -2965,6 +3115,7 @@ impl Store {
         }
         refuse_steering(&turn)?;
         let prompt = edit.prompt.unwrap_or(turn.prompt);
+        let prompt = without_secrets(&self.secrets, turn.chat_id, &prompt).into_owned();
         let model = edit.model.unwrap_or(turn.model);
         let effort = edit.effort.unwrap_or(turn.effort);
         let access = edit.access.unwrap_or(turn.access).as_str();
@@ -2986,7 +3137,7 @@ impl Store {
         let turn = get_turn_in(&mut tx, &id)
             .await?
             .ok_or(StoreError::NotFound("turn"))?;
-        let event = turn_event_in(&mut tx, KIND_TURN_UPDATED, &turn).await?;
+        let event = turn_event_in(&self.secrets, &mut tx, KIND_TURN_UPDATED, &turn).await?;
         tx.commit().await?;
         self.chat_hub.publish_event(event);
         Ok(turn)
@@ -3017,8 +3168,9 @@ impl Store {
         sqlx::query!("DELETE FROM chat_turns WHERE id = ?1", id)
             .execute(&mut *tx)
             .await?;
-        let event = turn_event_in(&mut tx, KIND_TURN_REMOVED, &turn).await?;
-        let goal_event = crate::chat_goals::goal_after_removal_in(&mut tx, &turn).await?;
+        let event = turn_event_in(&self.secrets, &mut tx, KIND_TURN_REMOVED, &turn).await?;
+        let goal_event =
+            crate::chat_goals::goal_after_removal_in(&self.secrets, &mut tx, &turn).await?;
         tx.commit().await?;
         self.publish_changes(run_change);
         self.chat_hub.publish_event(event);
@@ -3042,8 +3194,15 @@ impl Store {
         let chat_id = chat_id.to_string();
         let turn_id = turn_id.map(|id| id.to_string());
         let mut conn = self.pool.acquire().await?;
-        let event =
-            insert_chat_event_in(&mut conn, &chat_id, turn_id.as_deref(), kind, payload).await?;
+        let event = insert_chat_event_in(
+            &self.secrets,
+            &mut conn,
+            &chat_id,
+            turn_id.as_deref(),
+            kind,
+            payload,
+        )
+        .await?;
         self.chat_hub.publish_event(event.clone());
         Ok(event)
     }
@@ -3158,6 +3317,7 @@ impl Store {
                 .ok_or(StoreError::NotFound("turn"))?
         } else {
             let (turn, change) = settle_turn_in(
+                &self.secrets,
                 &mut tx,
                 &turn,
                 TurnStatus::Cancelled,
@@ -3167,6 +3327,7 @@ impl Store {
             .await?;
             run_change = change;
             goal_events = crate::chat_goals::goal_after_settle_in(
+                &self.secrets,
                 &mut tx,
                 &turn,
                 TurnStatus::Cancelled,
@@ -3184,7 +3345,7 @@ impl Store {
             }
             turn
         };
-        let event = turn_event_in(&mut tx, KIND_TURN_UPDATED, &turn).await?;
+        let event = turn_event_in(&self.secrets, &mut tx, KIND_TURN_UPDATED, &turn).await?;
         tx.commit().await?;
         self.publish_changes(run_change);
         if turn.status.is_settled() {
@@ -3271,7 +3432,7 @@ impl Store {
         )
         .execute(&mut *tx)
         .await?;
-        let event = turn_event_in(&mut tx, KIND_TURN_UPDATED, &turn).await?;
+        let event = turn_event_in(&self.secrets, &mut tx, KIND_TURN_UPDATED, &turn).await?;
         tx.commit().await?;
         self.chat_hub.publish_event(event);
         self.publish_chat_changed(turn.chat_id).await;
@@ -3350,8 +3511,10 @@ impl Store {
         let json = serde_json::to_string(ids).map_err(StoreError::corrupt)?;
         let rows = sqlx::query!(
             r#"SELECT t.chat_id AS "chat_id!",
-                      MAX(r.turn_id IS NOT NULL AND r.questions_json IS NULL) AS "prompt!: bool",
-                      MAX(r.turn_id IS NOT NULL AND r.questions_json IS NOT NULL) AS "question!: bool"
+                      MAX(r.turn_id IS NOT NULL AND r.questions_json IS NULL
+                          AND r.secret_json IS NULL) AS "prompt!: bool",
+                      MAX(r.turn_id IS NOT NULL AND (r.questions_json IS NOT NULL
+                          OR r.secret_json IS NOT NULL)) AS "question!: bool"
                FROM chat_turns t
                LEFT JOIN chat_permission_requests r
                  ON r.turn_id = t.id AND r.decision IS NULL AND t.status = 'RUNNING'
@@ -3477,13 +3640,18 @@ impl Store {
     /// Publish a piece of the running turn's text to live subscribers and keep it for those who
     /// join later. Never stored: the turn's complete `text` event supersedes it.
     pub fn publish_delta(&self, chat_id: ChatId, turn_id: ChatTurnId, text: &str) {
-        self.chat_hub.publish_delta(chat_id, turn_id, text);
+        let scrubber = self.secrets.scrubber(chat_id);
+        self.chat_hub
+            .publish_delta(chat_id, turn_id, text, scrubber.as_deref());
     }
 
     /// Publish the latest lines of a running call to live subscribers, at most once per
     /// [`crate::TOOL_OUTPUT_EVERY`] and call, and keep them for those who join later. Never
     /// stored: the call's `toolResult` event supersedes them.
-    pub fn publish_tool_output(&self, live: LiveOutput) {
+    pub fn publish_tool_output(&self, mut live: LiveOutput) {
+        if let Some(scrubber) = self.secrets.scrubber(live.chat_id) {
+            live.output = scrubber.tail(&live.output);
+        }
         self.chat_hub.publish_tool_output(live);
     }
 
@@ -3559,6 +3727,9 @@ impl Store {
         // is marked.
         self.wake_search();
         self.settle_wake.notify_one();
+        if self.secrets.any() {
+            self.secrets_wake.notify_one();
+        }
         match self.get_chat_item(id).await {
             // A native subagent's thread is in no list (OT plan 95d8cd91).
             Ok(Some(item)) if !item.chat.native_subagent => self.chat_hub.publish_list(item),

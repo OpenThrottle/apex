@@ -21,6 +21,7 @@ mod pull_requests;
 mod repositories;
 mod runs;
 mod search;
+mod secrets;
 mod sessions;
 mod skill_usage;
 mod system;
@@ -52,6 +53,7 @@ const MODULES: &[(Option<Toolset>, Module)] = &[
     (None, search::tools),
     (None, system::tools),
     (None, load::tools),
+    (None, secrets::tools),
     (None, visuals::tools),
     (Some(Toolset::Issues), issues::tools),
     (Some(Toolset::Projects), projects::tools),

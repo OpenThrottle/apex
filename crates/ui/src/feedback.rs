@@ -28,8 +28,8 @@ pub fn FeedbackSheet(sheet: FeedbackSheetView) -> Element {
                     onclick: |_| input(FeedbackInput::OpenInBrowser),
                     "Open in browser"
                 }
-                if sheet.submitting {
-                    span { class: "spinner", "…" }
+                if let Some(status) = &sheet.status {
+                    span { class: "muted", role: "status", "{status}" }
                 }
                 span { class: "spacer" }
                 button {
@@ -105,6 +105,21 @@ pub fn FeedbackSheet(sheet: FeedbackSheetView) -> Element {
                             } else {
                                 "Nothing is added."
                             }
+                        }
+                    }
+                }
+                if sheet.can_investigate {
+                    div { class: "feedback-investigate",
+                        button {
+                            r#type: "button",
+                            class: "btn",
+                            "data-slot": "button",
+                            disabled: sheet.submitting,
+                            onclick: |_| input(FeedbackInput::Investigate),
+                            "Have an agent investigate"
+                        }
+                        span { class: "muted",
+                            "Opens a thread with this text and a report. Nothing runs until you send it."
                         }
                     }
                 }

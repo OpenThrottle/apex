@@ -34,7 +34,8 @@ impl TryFrom<ChunkRow> for OutputChunk {
 }
 
 impl Store {
-    /// Append a chunk to a plan's output. A task, when given, must belong to the plan.
+    /// Append a chunk to a plan's output, without the secrets that threads have now. A task, when
+    /// given, must belong to the plan.
     pub async fn append_output(
         &self,
         plan_id: PlanId,
@@ -45,6 +46,7 @@ impl Store {
         let plan_id = plan_id.to_string();
         let task_id = task_id.map(|id| id.to_string());
         let now = UnixMillis::now().0;
+        let content = self.secrets.text_of_any(content);
         let mut conn = self.pool.acquire().await?;
         if let Some(task_id) = &task_id {
             ensure_task_in_plan(&mut conn, &plan_id, task_id).await?;

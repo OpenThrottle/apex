@@ -64,3 +64,92 @@ fn finished_outcome(decoder: &mut dyn Decoder, lines: &[&str]) -> Outcome {
 pub fn work_dir() -> PathBuf {
     PathBuf::from(if cfg!(windows) { "C:/work" } else { "/work" })
 }
+
+/// A stand-in for 1Password's `op`, for tests of anything that reads a secret: a shell script in a
+/// folder of its own, so the real one is never run.
+#[cfg(unix)]
+#[derive(Debug)]
+pub struct FakeOp {
+    dir: tempfile::TempDir,
+}
+
+#[cfg(unix)]
+impl FakeOp {
+    /// What it answers to `--version`.
+    pub const VERSION: &str = "2.30.3";
+
+    /// An `op` that runs the shell lines `body`, after noting its arguments and environment.
+    ///
+    /// # Errors
+    /// When the script cannot be written.
+    pub fn new(body: &str) -> std::io::Result<Self> {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir()?;
+        let op = dir.path().join("op");
+        let calls = dir.path().join("calls");
+        let env = dir.path().join("env");
+        std::fs::write(
+            &op,
+            format!(
+                "#!/bin/sh\n(IFS='|'; echo \"$#|$*\") >> '{}'\n\
+                 [ \"$1\" = --version ] && {{ echo {}; exit; }}\n\
+                 /usr/bin/env > '{}'\n{body}\n",
+                calls.display(),
+                Self::VERSION,
+                env.display()
+            ),
+        )?;
+        std::fs::set_permissions(&op, std::fs::Permissions::from_mode(0o755))?;
+        Ok(Self { dir })
+    }
+
+    /// An `op` that prints `value` (which holds no single quote) for every reference.
+    ///
+    /// # Errors
+    /// As [`Self::new`].
+    pub fn printing(value: &str) -> std::io::Result<Self> {
+        Self::new(&format!("printf %s '{value}'"))
+    }
+
+    /// How it is run, in an environment that holds nothing of this process's.
+    #[must_use]
+    pub fn cli(&self) -> crate::secrets::OpCli {
+        crate::secrets::OpCli::on_path(self.dir.path())
+            .with_env(&[("HOME", "/home/me"), ("PATH", "/usr/bin:/bin")])
+    }
+
+    /// A memory store that reads references with this `op`.
+    #[must_use]
+    pub fn store(&self) -> std::sync::Arc<dyn crate::SecretStore> {
+        let inner = std::sync::Arc::new(crate::secrets::MemorySecretStore::new());
+        crate::secrets::open_store(Some(inner), self.dir.path(), self.cli())
+    }
+
+    /// Its folder, where [`Self::store`] keeps its references.
+    #[must_use]
+    pub fn dir(&self) -> &std::path::Path {
+        self.dir.path()
+    }
+
+    /// The environment of the last run that was not for its version, sorted `NAME=value` lines.
+    #[must_use]
+    pub fn env(&self) -> Vec<String> {
+        let mut lines: Vec<String> = std::fs::read_to_string(self.dir.path().join("env"))
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_owned)
+            .collect();
+        lines.sort();
+        lines
+    }
+
+    /// Each run's argument count and arguments, joined with `|`.
+    #[must_use]
+    pub fn calls(&self) -> Vec<String> {
+        std::fs::read_to_string(self.dir.path().join("calls"))
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    }
+}

@@ -16,3 +16,5 @@ mod run_labels;
 mod skill_usage;
 mod step;
 mod terminal_pages;
+#[cfg(unix)]
+mod triage;

@@ -28,6 +28,12 @@ impl ComposerScreen {
         text: String,
         selection: (u32, u32),
     ) -> Vec<Effect> {
+        // A `/secret` with its value is no file to upload.
+        let (draft, _) =
+            crate::composer_editor::splice(&self.draft, selection.0, selection.1, &text);
+        if super::secret_sheet::take_typed(&draft, &self.draft).is_some() {
+            return self.update(Event::DraftChanged(draft));
+        }
         let next = self
             .attachments
             .iter()

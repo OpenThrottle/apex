@@ -616,6 +616,14 @@ fn page_code(step: &PageStep) -> String {
                      data.setData('text/plain', Array.from({{ length: {lines} }}, (_, n) => 'log line ' + (n + 1)).join('\\n')); \
                      el.dispatchEvent(new ClipboardEvent('paste', {{ bubbles: true, cancelable: true, clipboardData: data }}));"
                 ),
+                Gesture::PasteText { text, plain } => &format!(
+                    "el.focus(); const data = new DataTransfer(); data.setData('text/plain', {text}); \
+                     if ({plain}) el.dispatchEvent(new KeyboardEvent('keydown', {{ bubbles: true, cancelable: true, key: 'v', code: 'KeyV', shiftKey: true, metaKey: true }})); \
+                     const event = new ClipboardEvent('paste', {{ bubbles: true, cancelable: true, clipboardData: data }}); \
+                     /* A made event pastes nothing by itself. */ \
+                     if (el.dispatchEvent(event)) document.execCommand('insertText', false, {text});",
+                    text = serde_json::to_string(text).unwrap_or_else(|_| "''".to_owned())
+                ),
                 Gesture::PastePull { number } => &format!(
                     "el.focus(); const data = new DataTransfer(); \
                      data.setData('text/plain', 'https://github.com/acme/fixture/pull/{number}'); \

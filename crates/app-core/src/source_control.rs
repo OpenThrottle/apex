@@ -249,7 +249,8 @@ pub struct ForgeCredentialView {
     pub clear_label: String,
     /// A token is saved (for the shown repository, or for the host).
     pub is_set: bool,
-    /// The masked token just saved, until the section is left or reloaded.
+    /// The masked token just saved, until the section is left or reloaded; or the 1Password
+    /// reference it is saved as.
     pub hint: Option<String>,
     /// Whether the fields and buttons work now.
     pub can_edit: bool,
@@ -1154,7 +1155,11 @@ impl SourceControl {
                     .to_owned(),
                 clear_label: "Remove token".to_owned(),
                 is_set: row.credential_set,
-                hint: self.credential_hints.get(&row.kind).cloned(),
+                hint: self
+                    .credential_hints
+                    .get(&row.kind)
+                    .or(row.credential_reference.as_ref())
+                    .cloned(),
                 can_edit: can_change && !busy && !self.is_project(),
                 can_clear: can_change && !busy && row.credential_set && !self.is_project(),
                 busy,
@@ -1252,6 +1257,7 @@ fn placeholder_status(scope: SettingsScope) -> SourceControlStatus {
                 reason: None,
                 needs_credential: kind == ForgeKind::Bitbucket,
                 credential_set: false,
+                credential_reference: None,
                 enabled: default(enabled_key(kind)),
             })
             .collect(),

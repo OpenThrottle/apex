@@ -944,6 +944,27 @@ details > summary::-webkit-details-marker { display: none; }
 .question-files { display: flex; flex-wrap: wrap; align-items: center; gap: var(--ot-space-xs); }
 .question-card.dropping { border-color: var(--ot-color-input-border-focus); background: color-mix(in srgb, var(--ot-color-tone-active) calc(var(--ot-opacity-hover) * 100%), var(--ot-color-surface)); }
 .question-card { border-color: var(--ot-color-border); background: var(--ot-color-surface); }
+/* A secret the agent waits for (plan 01a2c5bb). */
+.secret-reason, .secret-where, .secret-form { display: flex; flex-direction: column; gap: var(--ot-space-xs); align-self: stretch; min-width: 0; }
+.secret-form { gap: var(--ot-space-sm); }
+.secret-words { margin: 0; padding-left: var(--ot-space-sm); border-left: 2px solid var(--ot-color-border); max-height: calc(160px * var(--ot-text-scale)); overflow-y: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+.secret-limit, .secret-file-note { margin: 0; color: var(--ot-color-text-muted); }
+.secret-form .credential, .secret-form .credential-line { align-self: stretch; max-width: none; }
+.secret-form .credential-line { flex-wrap: nowrap; }
+.secret-sheet .key-name { flex: none; width: 100%; max-width: none; }
+.secret-sheet label, .secret-sheet-notice { margin: 0; }
+.secret-form .credential .ws-input { flex: 1; width: auto; min-width: 0; max-width: none; }
+.credential-reveal { flex: none; }
+.secret-problem { margin: 0; }
+.secret-file-left { margin: 0; flex: none; }
+.secret-done .link { flex: none; }
+/* By touch: 44px targets, no key hint, and a field iOS does not zoom in on. */
+@media (max-width: 700px), (pointer: coarse) {
+  .secret-form :is(.btn, .ws-input), .secret-done .link, .secret-file .link { min-height: max(44px, calc(44px * var(--ot-text-scale))); }
+  .secret-form .perm-keys { display: none; }
+  .secret-form .perm-actions .btn { flex: 1; }
+}
+@media (pointer: coarse) { .secret-form .ws-input { font-size: max(16px, var(--ot-font-size-body)); } }
 .question-header { margin: 0; color: var(--ot-color-text-muted); }
 /* Approval and question cards as a choice list (board 7): a row per answer, its explanation under it. */
 .perm-heading { color: var(--ot-color-text); }
@@ -1217,6 +1238,15 @@ details > summary::-webkit-details-marker { display: none; }
 .attachment-text { display: flex; flex-direction: column; min-width: 0; }
 .attachment-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--ot-font-size-caption); }
 .attachment-status { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ot-color-text-muted); font-size: var(--ot-font-size-caption); }
+/* API keys pasted into the composer, and the details of the one picked. */
+.pasted-keys, .key-details { display: flex; flex-direction: column; gap: var(--ot-space-xs); min-width: 0; }
+.key-details { padding: var(--ot-space-sm); border: 1px solid var(--ot-color-border); border-radius: var(--ot-radius-sm); background: var(--ot-color-surface); }
+.key-chip { max-width: min(100%, calc(340px * var(--ot-text-scale))); }
+.key-line, .pasted-keys-foot { display: flex; flex-wrap: wrap; align-items: center; gap: var(--ot-space-sm); }
+.key-name { flex: 1 1 24ch; min-width: 0; max-width: calc(320px * var(--ot-text-scale)); font-family: var(--ot-font-mono); }
+.key-value { overflow-wrap: anywhere; font-size: var(--ot-font-size-caption); }
+.pasted-keys-foot .caption { flex: 1 1 24ch; margin: 0; color: var(--ot-color-text-muted); }
+.pasted-keys-secure { flex: none; }
 .attachment-progress { position: absolute; left: 0; right: 0; bottom: 0; height: 2px; background: linear-gradient(90deg, transparent, var(--ot-color-tone-active), transparent); background-size: 50% 100%; background-repeat: no-repeat; animation: attachment-progress 1.2s linear infinite; }
 @keyframes attachment-progress { from { background-position: -100% 0; } to { background-position: 200% 0; } }
 @media (prefers-reduced-motion: reduce) { .attachment-progress { animation-duration: 4s; } }
@@ -1677,6 +1707,8 @@ input[type="checkbox"]:not(.ws-switch):focus-visible { outline: 2px solid var(--
 .dev-server-stop, .dev-server-forward { color: var(--ot-color-text-muted); }
 .ws-error { font-size: var(--ot-font-size-caption); color: var(--ot-color-tone-danger); }
 .ws-row-control { flex: none; display: flex; align-items: center; justify-content: flex-end; }
+/* A reason in place of a control wraps instead of squeezing the label. */
+.ws-row-control > .ws-row-desc { max-width: calc(320px * var(--ot-text-scale)); overflow-wrap: anywhere; }
 /* Selects and text boxes are one fixed width, right-aligned, so they line up down the page. */
 .ws-row-control > .ws-select { width: calc(240px * var(--ot-text-scale)); max-width: 100%; }
 .ws-row-control > .ws-select select { width: 100%; min-width: 0; text-overflow: ellipsis; }
@@ -1737,6 +1769,14 @@ input[type="checkbox"]:not(.ws-switch):focus-visible { outline: 2px solid var(--
 .ws-input { box-sizing: border-box; flex: none; width: calc(240px * var(--ot-text-scale)); max-width: 100%; color: var(--ot-color-text); }
 .ws-row-control:has(> .ws-area) { flex: none; width: 100%; max-width: none; }
 .ws-input.ws-area { flex: 1; width: 100%; }
+/* A credential: a value, or a 1Password reference with its Check button and what came of it. */
+.credential { display: flex; flex-direction: column; align-items: flex-start; gap: var(--ot-space-xs); min-width: 0; max-width: 100%; }
+.credential-line { display: flex; flex-wrap: wrap; align-items: center; gap: var(--ot-space-sm); max-width: 100%; }
+.credential.reference .ws-input { width: calc(320px * var(--ot-text-scale)); font-family: var(--ot-font-mono); }
+.credential-saved { overflow-wrap: anywhere; }
+.credential-check { flex: none; }
+.credential-message { max-width: calc(420px * var(--ot-text-scale)); font-size: var(--ot-font-size-caption); color: var(--tone, var(--ot-color-text-muted)); overflow-wrap: anywhere; }
+.ws-row-actions:has(> .credential) { align-items: flex-start; flex-wrap: wrap; }
 .ws-input.ws-number { width: calc(64px * var(--ot-text-scale)); text-align: right; }
 .ws-input[aria-invalid="true"] { border-color: var(--ot-color-tone-danger); }
 .ws-input:disabled { opacity: var(--ot-opacity-disabled); cursor: not-allowed; }
@@ -4278,6 +4318,8 @@ button.skl-call:hover { background: var(--ot-color-surface-raised); }
 .view-back { font-weight: 600; }
 .view-reset { margin-top: var(--ot-space-xs); border-top: 1px solid var(--ot-color-border); border-radius: 0 0 var(--ot-radius-md) var(--ot-radius-md); color: var(--ot-color-tone-active); }
 .feedback-disclosure { display: inline-flex; align-items: center; gap: var(--ot-space-xs); align-self: flex-start; padding: var(--ot-space-xs) var(--ot-space-sm); border: none; background: none; color: var(--ot-color-text-muted); font-size: var(--ot-font-size-caption); }
+.feedback-investigate { display: flex; flex-wrap: wrap; align-items: center; gap: var(--ot-space-sm) var(--ot-space-md); }
+.feedback-investigate .muted { flex: 1 1 200px; font-size: var(--ot-font-size-caption); }
 .feedback-details { margin: 0; padding: var(--ot-space-sm) var(--ot-space-md); border-radius: var(--ot-radius-sm); background: var(--ot-color-surface-raised); color: var(--ot-color-text-muted); font-family: var(--ot-font-mono, monospace); font-size: var(--ot-font-size-caption); white-space: pre-wrap; overflow-wrap: anywhere; }
 
 /* Split view (plan 01a2785b): two tabs side by side below the one strip, a thin divider between. */

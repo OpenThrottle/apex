@@ -244,6 +244,11 @@ impl TextGenSettings {
         Self::default()
     }
 
+    /// The key typed and not saved yet.
+    pub(crate) fn typed_key(&self) -> &str {
+        &self.key
+    }
+
     pub(crate) fn set_online(&mut self, online: bool) {
         self.online = online;
         if !online {
@@ -470,11 +475,14 @@ impl TextGenSettings {
             _ => ("The agent's fast model".to_owned(), String::new()),
         };
         let key_status = match provider {
-            Some(p) if p.has_key => "A key is saved in the Keychain",
-            Some(p) if !p.needs_key => "No key needed; one is sent if saved",
-            _ => "No key saved",
-        }
-        .to_owned();
+            Some(p) => match &p.key_reference {
+                Some(reference) => format!("Read from 1Password: {reference}"),
+                None if p.has_key => "A key is saved in the Keychain".to_owned(),
+                None if !p.needs_key => "No key needed; one is sent if saved".to_owned(),
+                None => "No key saved".to_owned(),
+            },
+            None => "No key saved".to_owned(),
+        };
         let dirty = !same(draft, &state.config);
         let (status, tone) = if self.state.is_none() {
             (
@@ -582,6 +590,7 @@ mod tests {
                     id: "open_ai".to_owned(),
                     name: "OpenAI".to_owned(),
                     has_key: false,
+                    key_reference: None,
                     needs_key: true,
                     default_base_url: Some("https://api.openai.com/v1".to_owned()),
                     default_model: None,
@@ -590,6 +599,7 @@ mod tests {
                     id: "compatible".to_owned(),
                     name: "OpenAI-compatible".to_owned(),
                     has_key: true,
+                    key_reference: None,
                     needs_key: false,
                     default_base_url: None,
                     default_model: None,

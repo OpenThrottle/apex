@@ -61,7 +61,7 @@
 //! opens the first automation and `schedit` its editor; `startrun` starts a run of the open plan
 //! and waits for its run screen (`profile-app` sets that plan's driver to `stub` first);
 //! `feedbacktitle:<text>`, `feedbackbody:<text>`, `feedbacksubmit` (waits for the answer) and
-//! `feedbackbrowser` and `feedbackdiagnostics` (the app-details checkbox) drive the open "Report a bug" sheet (open it with `palettetype:`);
+//! `feedbackbrowser`, `feedbackdiagnostics` (the app-details checkbox) and `feedbackinvestigate` drive the open "Report a bug" sheet (open it with `palettetype:`);
 //! `provider:<id>` filters Usage to one provider; `modelpicker` opens the composer's model picker;
 //! `permissions` opens Settings › Permissions, `permissionscope:<n>` picks the n-th repository of
 //! its scope bar, `defaultaccess:<mode>` the shown scope's default permission mode, and
@@ -159,6 +159,10 @@
 //! `pastepull:<n>` pastes the fake forge's URL of pull request n into the composer,
 //! `pastetext:<lines>` pastes that many sample lines into the composer, `undopaste` presses the
 //! Undo of a paste that became a file, and `filldraft:<characters>` makes the draft that long.
+//! `pastekeys:<one|mix|again|plain>` pastes made-up API keys into the composer (`plain` as ⇧⌘V does), and
+//! `pastedkey:<n|name=<text>|reveal|replace|secure|secureall|asis|confirm|remove>` works their chips.
+//! `plusmenu` opens the composer's + menu, and `secretsheet:<plus|slash|command=<text>|name=<text>|value=<text>|reveal|check|add|cancel>`
+//! opens the sheet that adds a secret (from the + menu, from the open `/` menu, or with a whole `/secret …` put in the field) and works it.
 //! `browserpick` turns the pane's element picker on or off (as ⇧⌘C does) once its page can be
 //! picked from; `pickhover:<x>x<y>` moves the pointer over the streamed page there and
 //! `pickclick:<x>x<y>` clicks there, in the page area's points, while the picker is on.
@@ -220,7 +224,10 @@
 //! width and every control in it is a 44 px target.
 //! `remoteblocked` puts remote images, a stylesheet and a font in the page and fails unless its policy blocks them. `issuefilter:<n>` presses the nth filter of the Issues page. `themeimport:<open|read|back|one|two|keep|replace|save|cancel>` presses a button of Import theme,
 //! `themefiles:<path>+<path>` chooses files in it and `themepaste:<text>` types in its text field. `settingspage:<id>` opens a page of Settings
-//! (`mcp`, `threads`, `snap-shots`). `usagelimit:<resumenow|resumeat|snooze|cancel>` presses that
+//! (`mcp`, `threads`, `snap-shots`). `credentialtype:<field id>=<text>` types in a credential field,
+//! `credentialcheck:<field id>` presses its Check and `credentialsave:<field id>` the button that saves it;
+//! `secretcard:<type=<text>|reveal|check|save|decline|remove|removefile>` works the card of a secret the agent waits for, then its line and its row in the details;
+//! `issuetracker:<forge|linear|jira>` picks the tracker on Settings › Issues; `secretsmode:<n>` picks a way to sign in on Settings › Secrets and `secretsrefresh` presses its Refresh. `usagelimit:<resumenow|resumeat|snooze|cancel>` presses that
 //! button of the usage-limit card on screen, and `autoresume` the Settings › Threads switch.
 //! `agentsusedevices` presses Settings › Devices' Agents can use devices switch and `checkdevices` its Check again; `devicesource:<host>` writes in its Machine over SSH field, `devicesourcetest` and `devicesourceadd` press the buttons under it, and `devicesourceremove:<n>` the nth machine's Remove; `checkdeviceversions` presses its Check versions and `updatedevicehelper:<n>` the nth Update now or Install now.
 //! `keepawake` presses Settings › General's Keep this Mac awake switch.
@@ -477,6 +484,8 @@ pub enum Gesture {
     Select { across: bool },
     /// A paste of `lines` sample lines into the element.
     Paste { lines: u32 },
+    /// A paste of this text into the element; `plain` as ⇧⌘V does it.
+    PasteText { text: String, plain: bool },
     /// A paste of the fake forge's URL of this pull request into the element.
     PastePull { number: u32 },
     /// A pointer drag across the element, between two points in percent of it.
@@ -1763,6 +1772,71 @@ fn expand(raw: &str, shot_dir: &std::path::Path) -> Result<Vec<(String, Step)>, 
             1,
             Gesture::Click,
         )),
+        // A shared credential field (plan 01a2c5bb), named by its id: text typed in it, its Check
+        // button, and the button that saves it.
+        "credentialtype" => match arg.split_once('=') {
+            Some((field, text)) if !field.is_empty() => one(Step::Gesture(
+                format!("[data-credential=\"{field}\"] input"),
+                1,
+                Gesture::Write {
+                    text: text.to_owned(),
+                },
+            )),
+            _ => Err(format!("`{raw}`: use `credentialtype:<field id>=<text>`")),
+        },
+        "credentialcheck" if !arg.is_empty() => one(Step::Gesture(
+            format!("[data-credential=\"{arg}\"] .credential-check"),
+            1,
+            Gesture::Click,
+        )),
+        "credentialsave" if !arg.is_empty() => one(Step::Gesture(
+            format!("[data-saves=\"{arg}\"]"),
+            1,
+            Gesture::Click,
+        )),
+        // The card of a secret the agent waits for, the line it leaves and its row in the details.
+        "secretcard" => {
+            let press = |selector: &str| {
+                one(Step::Gesture(selector.to_owned(), 1, Gesture::Click))
+            };
+            match arg.split_once('=') {
+                Some(("type", text)) => one(Step::Gesture(
+                    ".secret-card .credential input".to_owned(),
+                    1,
+                    Gesture::Write {
+                        text: text.to_owned(),
+                    },
+                )),
+                None if arg == "reveal" => press(".secret-card .credential-reveal"),
+                None if arg == "check" => press(".secret-card .credential-check"),
+                None if arg == "save" => press(".secret-card .secret-save"),
+                None if arg == "decline" => press(".secret-card .secret-decline"),
+                None if arg == "remove" => press(".secret-done .link"),
+                None if arg == "removefile" => press(".secret-file .link"),
+                _ => Err(format!(
+                    "`{raw}`: use `secretcard:<type=<text>|reveal|check|save|decline|remove|removefile>`"
+                )),
+            }
+        }
+        "issuetracker" if !arg.is_empty() => one(Step::Model(vec![
+            crate::app::Intent::IssueSettings {
+                input: crate::IssueSettingsInput::TrackerChosen {
+                    tracker: arg.to_owned(),
+                },
+            },
+        ])),
+        // Settings › Secrets: the nth way to sign in to 1Password, and Refresh.
+        "secretsmode" => match arg.parse::<usize>() {
+            Ok(n) if n > 0 => one(Step::Gesture(
+                "[data-row=secrets-mode] .seg".to_owned(),
+                n,
+                Gesture::Click,
+            )),
+            _ => Err(format!("`{raw}`: give a number from 1")),
+        },
+        "secretsrefresh" => one(Step::Model(vec![crate::app::Intent::Secrets {
+            input: crate::secrets_settings::SecretsInput::Refresh,
+        }])),
         // The skipped-servers notice, opened.
         "mcpskipped" => one(Step::Gesture(
             ".mcp-skipped > summary".to_owned(),
@@ -2071,6 +2145,95 @@ fn expand(raw: &str, shot_dir: &std::path::Path) -> Result<Vec<(String, Step)>, 
             )),
             _ => Err(format!("`{raw}`: give a pull request's number")),
         },
+        // Made-up keys, put together here so that no scanner takes the source for a leak.
+        "pastekeys" => {
+            let key = |prefix: &str, n: u32| format!("{prefix}madeUp{n}x5y6Z7w8V9u0T1s2R3q4");
+            let (anthropic, router) = (key("sk-ant-", 1), key("sk-or-", 2));
+            let text = match arg {
+                "one" | "plain" => anthropic,
+                "mix" => format!(
+                    "ANTHROPIC_API_KEY={anthropic}\nRUST_LOG=debug\nexport ROUTER_KEY=\"{router}\"\nUse both, please"
+                ),
+                "again" => format!("ROUTER_KEY={}", key("sk-or-", 3)),
+                _ => return Err(format!("`{raw}`: one, mix, again or plain")),
+            };
+            let plain = arg == "plain";
+            one(Step::Gesture(
+                "#composer-input".to_owned(),
+                1,
+                Gesture::PasteText { text, plain },
+            ))
+        }
+        "plusmenu" => one(Step::Gesture(
+            ".composer .bar-icon[aria-label=Add]".to_owned(),
+            1,
+            Gesture::Click,
+        )),
+        "secretsheet" => {
+            let press = |selector: &str| {
+                one(Step::Gesture(selector.to_owned(), 1, Gesture::Click))
+            };
+            let write = |selector: &str, text: &str| {
+                let text = text.to_owned();
+                one(Step::Gesture(selector.to_owned(), 1, Gesture::Write { text }))
+            };
+            match arg.split_once('=') {
+                Some(("name", text)) => write("#secret-sheet-name", text),
+                Some(("value", text)) => write("#secret-sheet-value", text),
+                // The whole command at once, as a paste puts it there.
+                Some(("command", text)) => one(Step::Gesture(
+                    "#composer-input".to_owned(),
+                    1,
+                    Gesture::InsertText {
+                        text: text.to_owned(),
+                    },
+                )),
+                None if arg == "plus" => press(".plus-menu [role=menuitem]:last-of-type"),
+                None if arg == "slash" => press("#composer-popover [role=option]"),
+                None if arg == "reveal" => press(".secret-sheet .credential-reveal"),
+                None if arg == "check" => press(".secret-sheet .credential-check"),
+                None if arg == "add" => press(".secret-sheet-add"),
+                None if arg == "cancel" => press(".secret-sheet-cancel"),
+                _ => Err(format!(
+                    "`{raw}`: use `secretsheet:<plus|slash|command=<text>|name=<text>|value=<text>|reveal|check|add|cancel>`"
+                )),
+            }
+        }
+        "pastedkey" => {
+            let press = |selector: &str| {
+                one(Step::Gesture(selector.to_owned(), 1, Gesture::Click))
+            };
+            if let Some(name) = arg.strip_prefix("name=") {
+                return one(Step::Gesture(
+                    ".key-details .key-name".to_owned(),
+                    1,
+                    Gesture::Write {
+                        text: name.to_owned(),
+                    },
+                ));
+            }
+            if let Ok(n) = arg.parse::<usize>()
+                && n > 0
+            {
+                return one(Step::Gesture(
+                    ".key-chip .attachment-open".to_owned(),
+                    n,
+                    Gesture::Click,
+                ));
+            }
+            match arg {
+                "reveal" => press(".key-details .key-reveal"),
+                "replace" => press(".key-details .key-replace"),
+                "secure" => press(".key-details .key-secure"),
+                "secureall" => press(".pasted-keys-secure"),
+                "asis" => press(".key-details .key-as-is"),
+                "confirm" => press(".key-as-is-confirm"),
+                "remove" => press(".key-chip .attachment-remove"),
+                _ => Err(format!(
+                    "`{raw}`: use `pastedkey:<n|name=<text>|reveal|replace|secure|secureall|asis|confirm|remove>`"
+                )),
+            }
+        }
         "pastetext" | "filldraft" => match arg.parse::<u32>() {
             Ok(n) if n > 0 => {
                 let gesture = if verb == "pastetext" {
@@ -3673,7 +3836,8 @@ fn expand(raw: &str, shot_dir: &std::path::Path) -> Result<Vec<(String, Step)>, 
         | "feedbackbody"
         | "feedbacksubmit"
         | "feedbackbrowser"
-        | "feedbackdiagnostics" => {
+        | "feedbackdiagnostics"
+        | "feedbackinvestigate" => {
             use crate::feedback::FeedbackInput as F;
             let text = arg.to_owned();
             let (input, waits) = match verb {
@@ -3681,6 +3845,7 @@ fn expand(raw: &str, shot_dir: &std::path::Path) -> Result<Vec<(String, Step)>, 
                 "feedbackbody" => (F::SetBody { text }, false),
                 "feedbacksubmit" => (F::Submit, true),
                 "feedbackdiagnostics" => (F::ToggleDiagnostics, false),
+                "feedbackinvestigate" => (F::Investigate, false),
                 _ => (F::OpenInBrowser, false),
             };
             one(Step::Feedback { input, waits })
@@ -6861,6 +7026,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_secret_card_step_types_in_its_field_and_presses_its_buttons() {
+        let only = |text: &str| {
+            Script::parse(text).map(|s| s.steps.into_iter().map(|(_, step)| step).next())
+        };
+        assert_eq!(
+            only("secretcard:type=op://a/b/c"),
+            Ok(Some(Step::Gesture(
+                ".secret-card .credential input".to_owned(),
+                1,
+                Gesture::Write {
+                    text: "op://a/b/c".to_owned()
+                }
+            )))
+        );
+        for press in ["reveal", "check", "save", "decline", "remove", "removefile"] {
+            assert!(only(&format!("secretcard:{press}")).is_ok(), "{press}");
+        }
+        assert!(only("secretcard:open").is_err());
+    }
+
+    #[test]
     fn a_table_copy_step_presses_the_nth_tables_button() {
         let step = |selector: &str| vec![Step::Gesture(selector.to_owned(), 2, Gesture::Click)];
         assert_eq!(
@@ -7311,6 +7497,37 @@ mod tests {
                 ),
             ]
         );
+        assert_eq!(
+            Script::parse(
+                "credentialtype:mcp-header:Authorization=op://Work/a=b/key,credentialsave:linear-secret"
+            )
+            .unwrap_or_else(|err| panic!("{err}"))
+            .steps
+            .iter()
+            .map(|(_, step)| step)
+            .collect::<Vec<_>>(),
+            [
+                &Step::Gesture(
+                    "[data-credential=\"mcp-header:Authorization\"] input".to_owned(),
+                    1,
+                    Gesture::Write {
+                        text: "op://Work/a=b/key".to_owned()
+                    }
+                ),
+                &Step::Gesture(
+                    "[data-saves=\"linear-secret\"]".to_owned(),
+                    1,
+                    Gesture::Click
+                ),
+            ]
+        );
+        for wrong in [
+            "credentialtype:linear-secret",
+            "credentialcheck",
+            "secretsmode:0",
+        ] {
+            assert!(Script::parse(wrong).is_err(), "{wrong}");
+        }
         for wrong in ["settingspage:6", "snapshot:nothing", "snapshotkeys"] {
             assert!(Script::parse(wrong).is_err(), "{wrong}");
         }

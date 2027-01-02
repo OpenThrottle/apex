@@ -76,7 +76,7 @@ pub fn Dock(dock: DockView, online: bool) -> Element {
                     if let Some(turn) = thread.turns.last().filter(|t| t.is_running) {
                         if dock.expanded {
                             DockedAsks { turn_id: turn.id.clone(), items: turn.items.clone() }
-                        } else if turn.items.iter().any(|i| matches!(i, TurnItemView::PermissionPrompt { .. } | TurnItemView::QuestionPrompt { .. })) {
+                        } else if turn.items.iter().any(|i| matches!(i, TurnItemView::PermissionPrompt { .. } | TurnItemView::QuestionPrompt { .. } | TurnItemView::SecretPrompt { .. })) {
                             // Collapsed, the card is off screen: the strip says so and opens it.
                             button {
                                 class: "asks-strip asks-strip-button",

@@ -1,4 +1,4 @@
-//! Migration 0181 lets a folder, a checkout and a screenshot have a Windows path (plan 01a291c5)
+//! Migration 0183 lets a folder, a checkout and a screenshot have a Windows path (plan 01a291c5)
 //! by editing the stored CHECKs. What was saved before it stays, the schema stays whole, and a path
 //! that is neither is still refused.
 
@@ -54,7 +54,7 @@ async fn windows_paths_are_taken_and_nothing_saved_is_lost() -> anyhow::Result<(
         "/../../databases/openthrottle/migrations"
     )))
     .await?;
-    migrator.run_to(180, &pool).await?;
+    migrator.run_to(182, &pool).await?;
     sqlx::query(
         "INSERT INTO repositories (id, name, created_at, updated_at) VALUES (?1, 'r', 1, 1)",
     )

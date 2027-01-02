@@ -139,6 +139,7 @@ The tests need the full Git for Windows (not MinGit); a few also use `python3` a
 | Test | Where | Why |
 | --- | --- | --- |
 | `daemon::tests`, `cli_tools::tests`, `uninstall::tests` | `applications/cli` | Links to `ot` and `ot-mcp`. **Open:** the `.cmd` files that stand for them on Windows are written and removed by code no test covers |
+| `triage` | `applications/cli` | `ot` becomes the agent's process, stood in for by shell scripts on a Unix PATH. **Open:** `ot triage --agent` has not been tried on Windows |
 | `words_that_are_not_text_are_told_apart_too` | `applications/cli` | Arguments that are any bytes, which Windows does not have |
 | `a_signal_reaches_the_steps_command` | `applications/cli` | Signals |
 | `the_webhook_example_runs_as_the_docs_have_it` | `applications/cli` | Runs `python3`, which a Windows installation of Python calls `python` |
@@ -148,6 +149,7 @@ The tests need the full Git for Windows (not MinGit); a few also use `python3` a
 | `resolve_path_takes_the_login_shells_path_and_reports_it`, `resolve_path_falls_back_to_the_static_path_without_a_usable_shell`, `the_socket_answers_while_a_slow_login_shell_is_still_running` | `applications/daemon` | A login shell's PATH |
 | `the_socket_is_owner_only_and_the_tls_key_is_private`, `a_data_folder_the_daemon_creates_is_private`, `the_default_data_folder_is_private_under_a_loose_umask`, `a_shared_custom_data_folder_is_left_alone_with_the_command_to_fix_it` | `applications/daemon` | File modes; the access lists are tested in `windows::` |
 | `terminal_pages` | `applications/daemon` | As `terminal_pages::tests` |
+| `secrets_end_to_end` | `applications/daemon` | The fake `op` is a shell script, and only `op.exe` is started on Windows. **Open:** reading a 1Password reference has not been tried there |
 | `children_are_sorted_flagged_and_directories_only` | `applications/daemon` | Makes symbolic links |
 | `a_killed_child_is_reported_by_its_signal` | `applications/daemon` | Signals |
 | `an_agent_cli_runs_nicer_than_its_runner`, `priority::tests` | `crates/agents` | `nice` and Linux's out-of-memory score. Agents run at normal priority on Windows |
@@ -157,7 +159,9 @@ The tests need the full Git for Windows (not MinGit); a few also use `python3` a
 | `a_run_is_never_started_without_the_sandbox`, `a_thread_has_the_users_login_and_not_the_rest`, `the_copy_of_the_keys_ends_with_the_run`, `a_forgotten_session_takes_its_home_and_leaves_the_users`, `the_skills_of_the_run_are_guarded_wherever_they_are`, `the_sandbox_keeps_the_skills_as_they_are`, `a_turn_stops_the_gateway_it_started` | `crates/agents` | Hermes does not run on Windows |
 | `the_store_is_found_under_a_path_root_or_the_data_home` | `crates/agents` | Goose's Unix folders; Windows' has a test of its own |
 | `the_shell_line_means_each_word_literally_but_for_its_references` | `crates/agents` | The `sh` line that gives Goose's MCP servers their secrets |
+| `one_password::tests`, `op_is_looked_up_on_the_path_agents_get`, `a_reference_reaches_the_run_resolved_and_a_listing_never_asks`, `showing_the_set_refreshes_no_client_whose_secret_is_a_reference` | `crates/agents` | The fake `op`, as `secrets_end_to_end` |
 | `well_known_dirs_expand_home_and_skip_it_when_missing` | `crates/api` | Folders such as `/opt/homebrew/bin` |
+| `the_file_is_private_from_the_moment_it_exists` | `crates/chat` | File modes. A secret's file takes the access list of its folder |
 | `a_credentials_file_other_users_can_read_is_refused` | `crates/app-core` | File modes |
 | `a_browser_from_before_the_daemon_holds_the_profile_through_its_lock` | `crates/browser` | Chromium's `SingletonLock` link, which it does not make on Windows |
 | `remote::tests` | `crates/devices` | The machine at the other end, which is a Unix one, is played by this one |
@@ -170,12 +174,14 @@ The tests need the full Git for Windows (not MinGit); a few also use `python3` a
 | `a_timeout_kills_the_whole_process_group` | `crates/git`, `crates/service` | Process groups; ending a tree is tested in `crates/platform` |
 | `dot_dot_is_taken_away`, `symbolic_links_are_followed_before_dot_dot`, `symbolic_links_are_resolved_before_a_path_is_judged` | `crates/guard` | Windows takes `..` away before it follows a link, and has a test of its own |
 | `a_symlinked_target_is_neither_followed_nor_removed`, `a_symlink_is_followed_only_inside_the_worktree` | `crates/loop` | Makes symbolic links |
+| `a_token_kept_in_1password_signs_in`, `a_key_kept_in_1password_is_sent` | `crates/loop`, `crates/issues`, `crates/textgen` | The fake `op`, as `secrets_end_to_end` |
 | `a_gate_command_runs_nicer_than_its_runner` | `crates/loop` | `nice` |
 | `files::tests` | `crates/platform` | Windows has no file modes. Its access lists have tests of their own (`windows::tests`) |
 | `process::tests` | `crates/platform` | Signals and process groups. Ending a tree has tests for both systems (`tree_tests`) |
 | `a_program_is_started_as_it_is_named` | `crates/platform` | On Windows a name is looked up with its endings, which has tests of its own |
 | `path_env::tests` | `crates/service` | Asking a login shell for the PATH, which Windows has in its registry |
 | `terminal_pages::tests` | `crates/service` | No `BROWSER` launcher in a terminal on Windows, so a page a command opens goes to the user's own browser |
+| `one_password`, `secret_requests::tests`, `a_reference_given_to_a_thread_is_resolved_by_otd` | `crates/service` | The fake `op`, as `secrets_end_to_end` |
 | `terminals_stop` | `crates/service` | No `SIGTERM`, so there is no time of grace to test |
 | `refuses_parent_paths_and_symlinks_out_of_the_folder`, `a_symlink_in_one_copy_is_not_called_missing`, `refuses_a_file_outside_the_copies`, `file_paths_that_leave_the_checkout_are_refused` | `crates/service` | Makes symbolic links |
 | `a_key_others_can_read_is_tightened` | `crates/service` | File modes |

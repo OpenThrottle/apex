@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT EXISTS (SELECT 1 FROM chat_turns WHERE chat_id = ?1)\n                              OR EXISTS (SELECT 1 FROM chats WHERE id = ?1\n                                         AND fork_session_id IS NOT NULL) AS \"begun!: bool\"",
+  "describe": {
+    "columns": [
+      {
+        "name": "begun!: bool",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "53685fb7043d9af91ceed32ef4ba4bb5238bdde19b7f7c3e2d80ad6b903f99f2"
+}

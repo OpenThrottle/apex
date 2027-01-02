@@ -3,6 +3,7 @@
 //! seeded board of issues per repository and tracker, workflow transitions, comments, filing, and
 //! the Linear and Jira logins, kept as a masked hint only.
 
+use ot_client::domain::secret_reference::credential_hint;
 use ot_client::domain::{
     ChatId, ChatIssueLink, ForgeKind, HideReason, Issue, IssueActivity, IssueCapabilities,
     IssueChange, IssueComment, IssueCount, IssueCounts, IssueCycle, IssueEstimate, IssueFilter,
@@ -12,7 +13,7 @@ use ot_client::domain::{
     LinearTeam, LinkedThreadPullRequest, LinkedThreadPullRequestState, LinkedWork, LinkedWorkEntry,
     NewIssue, PlanId, PlanIssueLink, Repository, RepositoryId, SettingKey, SettingsScope,
     UnixMillis, clone_url_host, forge_kind_for_host, host_mappings, issue_key_from_url,
-    jira_site_host, mask_secret,
+    jira_site_host,
 };
 use ot_client::{IssueCredentialStatus, IssueCredentialUpdate, IssueList, IssuesStatus, Resolved};
 
@@ -1903,7 +1904,7 @@ impl MemoryDaemon {
             site: site.clone(),
             repository: repository_id,
             username,
-            hint: mask_secret(secret),
+            hint: credential_hint(secret),
         });
         Ok(state.issues.exact_status(kind, &site, repository_id))
     }

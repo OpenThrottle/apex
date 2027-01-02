@@ -100,13 +100,12 @@ impl BitbucketForge {
         number.parse::<i64>().ok().filter(|number| *number >= 1)
     }
 
-    fn credential(&self) -> Result<ForgeCredential, ForgeError> {
-        credentials::read(
-            self.secrets.as_ref(),
-            ForgeKind::Bitbucket,
-            &self.host,
-            self.repository,
-        )
+    async fn credential(&self) -> Result<ForgeCredential, ForgeError> {
+        let (host, repository) = (self.host.clone(), self.repository);
+        ot_agents::secrets::blocking(&self.secrets, move |store| {
+            credentials::read(store, ForgeKind::Bitbucket, &host, repository)
+        })
+        .await
         .map_err(|err| failed(format!("could not read the Bitbucket credential: {err}")))?
         .ok_or_else(|| failed(NOT_AUTHENTICATED))
     }
@@ -181,7 +180,7 @@ impl BitbucketForge {
         body: Option<&Value>,
         cancel: &CancellationToken,
     ) -> Result<Value, ForgeError> {
-        let credential = self.credential()?;
+        let credential = self.credential().await?;
         let mut request = Self::client()?
             .request(method, url)
             .basic_auth(&credential.username, Some(&credential.token))
@@ -809,7 +808,7 @@ mod tests {
         Ok(secrets)
     }
 
-    fn forge(secrets: Arc<MemorySecretStore>, mock: &Mock) -> BitbucketForge {
+    fn forge(secrets: Arc<dyn SecretStore>, mock: &Mock) -> BitbucketForge {
         BitbucketForge::new(
             secrets,
             "bitbucket.org",
@@ -851,6 +850,49 @@ mod tests {
     }
 
     const PRS: &str = "/2.0/repositories/acme/app/pullrequests";
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_token_kept_in_1password_signs_in() -> anyhow::Result<()> {
+        let op = ot_agents::testing::FakeOp::printing(TOKEN)?;
+        let secrets = op.store();
+        let saved = ForgeCredential {
+            username: "me@example.com".to_owned(),
+            token: "op://Work/Bitbucket/token".to_owned(),
+        };
+        secrets.put(
+            &credential_ref(ForgeKind::Bitbucket, "bitbucket.org", None),
+            &saved.to_secret()?,
+        )?;
+        let shown = credentials::saved(
+            secrets.as_ref(),
+            ForgeKind::Bitbucket,
+            "bitbucket.org",
+            None,
+        )?;
+        assert_eq!(shown.map(|login| login.token), Some(saved.token));
+        assert!(op.calls().is_empty(), "showing it asks nothing");
+
+        let mock = Mock::start(|_| {
+            (
+                200,
+                r#"{"values":[{"id":7,"source":{"branch":{"name":"ot/run"}}}]}"#.to_owned(),
+            )
+        })
+        .await?;
+        forge(secrets, &mock)
+            .open_pull_request(&request(true), &CancellationToken::new())
+            .await?;
+        assert_eq!(
+            mock.seen()[0].authorization.as_deref(),
+            Some(basic("me@example.com").as_str())
+        );
+        assert_eq!(
+            op.calls(),
+            ["3|read|--no-newline|op://Work/Bitbucket/token"]
+        );
+        Ok(())
+    }
 
     #[tokio::test]
     async fn an_open_pull_request_for_the_branch_is_found_not_created() -> anyhow::Result<()> {

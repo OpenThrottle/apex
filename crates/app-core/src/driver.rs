@@ -1871,6 +1871,7 @@ impl<K: Connector> Shared<K> {
                 driver,
                 settings,
                 attachments,
+                secrets,
                 environment: Some(environment),
             } => {
                 // A new thread on a linked environment (plan 01a2a1cb, R12): its connection runs
@@ -1885,9 +1886,8 @@ impl<K: Connector> Shared<K> {
                 tokio::spawn(async move {
                     let result = match client {
                         Some(client) => {
-                            client
-                                .chat_send(chat_id, prompt, driver, Some(settings), attachments)
-                                .await
+                            let message = (chat_id, prompt, driver, settings, attachments);
+                            effects::send_chat(&*client, message, secrets).await
                         }
                         None => Err(crate::client::ClientFailure::unreachable(
                             "That environment does not answer.",

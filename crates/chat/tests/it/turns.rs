@@ -283,7 +283,11 @@ impl AgentDriver for StubDriver {
             .unwrap_or_else(|| "session {session}\ntext stub reply\ndone".to_owned())
             .replace("{session}", &session);
         let (output, script) = match output.strip_suffix("\nhang") {
-            Some(output) => (output.to_owned(), "printf '%s\\n' \"$0\"; exec sleep 60"),
+            // `{turn}` is the grant the turn's `ot-mcp` finds in its environment.
+            Some(output) => (
+                output.to_owned(),
+                "printf '%s\\n' \"$0\" | sed \"s/{turn}/<$OT_TURN_GRANT>/\"; exec sleep 60",
+            ),
             // `{grant}` is what `ot device` would find in the agent's environment.
             None if output.contains("{grant}") => (
                 output,
@@ -315,6 +319,24 @@ impl Decoder for StubDecoder {
                 model: None,
             },
             "text" => AgentEvent::Text(rest.to_owned()),
+            "delta" => AgentEvent::TextDelta(rest.to_owned()),
+            "result" => AgentEvent::ToolResult {
+                id: "t1".to_owned(),
+                output: rest.to_owned(),
+                is_error: false,
+            },
+            "running" => AgentEvent::ToolOutput {
+                id: "t1".to_owned(),
+                output: rest.to_owned(),
+            },
+            // `say <id> <text>`: a step of a subagent.
+            "say" => {
+                let (id, text) = rest.split_once(' ').unwrap_or((rest, ""));
+                AgentEvent::Subagent {
+                    id: id.to_owned(),
+                    event: Box::new(AgentEvent::Text(text.to_owned())),
+                }
+            }
             "tool" => AgentEvent::ToolCall {
                 id: "t1".to_owned(),
                 name: rest.to_owned(),
@@ -378,6 +400,8 @@ struct PromptDriver {
     /// a clarifying question there instead.
     commands: Vec<&'static str>,
     requests: Mutex<Vec<RunRequest>>,
+    /// Every permission answer, as the CLI is given it.
+    answers: Arc<Mutex<Vec<String>>>,
 }
 
 impl PromptDriver {
@@ -387,6 +411,7 @@ impl PromptDriver {
             exits_on_ask: false,
             commands: Vec::new(),
             requests: Mutex::new(Vec::new()),
+            answers: Arc::default(),
         })
     }
 
@@ -397,6 +422,7 @@ impl PromptDriver {
             exits_on_ask: false,
             commands,
             requests: Mutex::new(Vec::new()),
+            answers: Arc::default(),
         })
     }
 
@@ -407,6 +433,7 @@ impl PromptDriver {
             exits_on_ask: true,
             commands: Vec::new(),
             requests: Mutex::new(Vec::new()),
+            answers: Arc::default(),
         })
     }
 
@@ -491,12 +518,14 @@ impl AgentDriver for PromptDriver {
         request_id: &str,
         decision: &PermissionDecision,
     ) -> Option<String> {
-        Some(match decision {
+        let answer = match decision {
             PermissionDecision::Allow { input } => format!("allow {request_id} {input}"),
             PermissionDecision::Deny { message } => {
                 format!("deny {request_id} {}", message.as_deref().unwrap_or("-"))
             }
-        })
+        };
+        self.answers.lock().expect("answers").push(answer.clone());
+        Some(answer)
     }
 
     fn question_response(
@@ -610,6 +639,8 @@ struct Harness {
     devices: Option<ot_agents::mcp::DevicesMcp>,
     /// How the built-in ot-mcp runs; `ot-mcp` off `PATH` by default.
     builtin: Option<ot_agents::mcp::BuiltinMcp>,
+    /// The grants the turns get, as the daemon looks them up.
+    turn_grants: ot_agents::turn_grant::TurnGrants,
 }
 
 impl Harness {
@@ -638,6 +669,7 @@ impl Harness {
             browser: None,
             devices: None,
             builtin: None,
+            turn_grants: Default::default(),
         })
     }
 
@@ -659,6 +691,7 @@ impl Harness {
                     browser: self.browser.clone(),
                     devices: self.devices.clone(),
                     builtin: self.builtin.clone(),
+                    turn_grants: self.turn_grants.clone(),
                     ..ot_agents::mcp::McpContext::default()
                 },
                 ..ChatConfig::default()
@@ -3124,6 +3157,57 @@ async fn a_delegated_chat_gets_the_core_ot_tools_and_a_thread_gets_every_one() -
     h.stop(worker).await
 }
 
+/// A turn's `ot-mcp` holds a grant that names the turn, in its environment only, and it and a secret
+/// the agent still waits for end with the turn.
+#[tokio::test]
+async fn a_turns_grant_and_its_secret_request_end_with_it() -> anyhow::Result<()> {
+    let mut h = Harness::new(Vec::new(), Duration::from_secs(30)).await?;
+    h.builtin = Some(ot_agents::mcp::BuiltinMcp {
+        command: "/bin/sh".into(),
+        socket: h.dir.path().join("otd.sock"),
+    });
+    h.stub.then_print("session {session}\ntext {turn}\nhang");
+    let worker = h.start_worker();
+    let chat = h.stub_chat().await?;
+    let turn = h.send(&chat, "go").await?;
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let said = loop {
+        if let Some(said) = h.texts(chat.id).await?.pop() {
+            break said;
+        }
+        ensure!(Instant::now() < deadline, "the agent said nothing");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    };
+    let token = said.trim_matches(['<', '>']).to_owned();
+    let named = h.turn_grants.lookup(&token).context("a live grant")?;
+    assert_eq!((named.chat, named.turn), (chat.id, turn.id));
+    let requests = h.stub.requests.lock().expect("requests").clone();
+    let mcp = format!("{:?}", requests[0].mcp);
+    assert!(
+        mcp.contains("OT_TURN_GRANT") && !mcp.contains(&token),
+        "{mcp}"
+    );
+
+    let ask = ot_store::domain::SecretAsk {
+        name: "KEY".to_owned(),
+        reason: "to call the API".to_owned(),
+        destination: Default::default(),
+    };
+    h.store.record_secret_request(turn.id, "s1", &ask).await?;
+    h.store.request_chat_cancel(chat.id).await?;
+    h.wait_status(turn.id, TurnStatus::Cancelled).await?;
+    let request = h.store.get_permission_request(turn.id, "s1").await?;
+    let request = request.context("the request")?;
+    assert_eq!(request.decided_by, Some(PermissionResolvedBy::Cancel));
+    assert_eq!(h.turn_grants.lookup(&token), None);
+    let kinds = h.kinds(chat.id).await?;
+    assert!(
+        kinds.iter().any(|kind| kind == "secretResolved"),
+        "{kinds:?}"
+    );
+    h.stop(worker).await
+}
+
 /// A fresh session's history points at `get_chat` only in a chat whose ot-mcp serves the chats
 /// toolset, and never on a driver that takes no MCP servers.
 #[tokio::test]
@@ -4402,5 +4486,103 @@ async fn switching_an_agent_off_lets_the_running_turn_finish_and_fails_the_queue
     assert!(why.contains("is turned off for the project Apex"), "{why}");
     assert_eq!(h.driver.requests().len(), 1);
 
+    h.stop(worker).await
+}
+
+/// A secret's value (plan 01a2c5bb), and `printf %s` of it in base64.
+const SECRET: &str = "hunter2-hunter2";
+const SECRET_BASE64: &str = "aHVudGVyMi1odW50ZXIy";
+
+/// Whether the database, or its write-ahead log, holds the secret in some form.
+fn secret_on_disk(h: &Harness) -> anyhow::Result<bool> {
+    for name in ["otd.db", "otd.db-wal"] {
+        let bytes = std::fs::read(h.dir.path().join(name))?;
+        for form in [SECRET, SECRET_BASE64] {
+            if bytes.windows(form.len()).any(|at| at == form.as_bytes()) {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+#[tokio::test]
+async fn what_an_agent_repeats_of_a_secret_is_stored_and_shown_nowhere() -> anyhow::Result<()> {
+    let mut h = Harness::new(Vec::new(), Duration::from_secs(30)).await?;
+    let fake = Arc::new(FakeGenerator::new([Ok("A title".to_owned())]));
+    h.textgen = TextGen::new(fake.clone());
+    let chat = unnamed_stub_chat(&h).await?;
+    let files = ot_chat::secret_files::SecretFiles::new(h.store.clone(), h.dir.path().join("s"));
+    files
+        .create(chat.id, "KEY", SECRET, UnixMillis::now())
+        .await?;
+    h.stub.then_print(&format!(
+        "session {{session}}\nchild sub\nsay sub it is {SECRET}\nchildend sub\ntool Bash\n\
+         running hunter2-hun\nresult {SECRET} {SECRET_BASE64}\ndelta I saw hunter2\n\
+         delta -hunter2 there\ntext I saw {SECRET} there\ndone"
+    ));
+    let mut live = h.store.subscribe_chat_list();
+    let worker = h.start_worker();
+    let turn = h.send(&chat, "go").await?;
+    h.wait_status(turn.id, TurnStatus::Completed).await?;
+    wait_title(&h, chat.id, "A title").await?;
+
+    let mut shown = String::new();
+    while let Ok(item) = live.try_recv() {
+        if let ot_store::ChatStreamItem::TextDelta { text, .. } = &item {
+            shown.push_str(text);
+        }
+        let item = format!("{item:?}");
+        ensure!(!item.contains(SECRET), "published: {item}");
+        ensure!(!item.contains("hunter2-hun"), "published: {item}");
+    }
+    assert_eq!(shown, "I saw [secret KEY] there");
+    assert_eq!(h.texts(chat.id).await?, ["I saw [secret KEY] there"]);
+    let result = h
+        .store
+        .chat_events_after(chat.id, 0, 100)
+        .await?
+        .into_iter()
+        .find(|event| event.kind == "toolResult")
+        .context("the tool's result")?;
+    assert_eq!(result.payload["output"], "[secret KEY] [secret KEY]");
+    // What a title is made from.
+    let prompts = fake.prompts();
+    ensure!(prompts[0].user.contains("I saw [secret KEY] there"));
+    ensure!(!prompts[0].user.contains(SECRET));
+    ensure!(!secret_on_disk(&h)?, "the secret is in the database");
+    h.stop(worker).await
+}
+
+#[tokio::test]
+async fn an_allowed_command_with_a_secret_in_it_runs_as_it_was_asked() -> anyhow::Result<()> {
+    let mut h = Harness::new(Vec::new(), Duration::from_secs(30)).await?;
+    h.prompt = PromptDriver::asking(vec!["login hunter2-hunter2"]);
+    let chat = h.prompt_chat(ChatAccess::Supervised).await?;
+    let files = ot_chat::secret_files::SecretFiles::new(h.store.clone(), h.dir.path().join("s"));
+    files
+        .create(chat.id, "KEY", SECRET, UnixMillis::now())
+        .await?;
+    let worker = h.start_worker();
+    let turn = h.send(&chat, "go").await?;
+    let request = h.wait_pending(turn.id).await?;
+    assert_eq!(request.input["command"], "login [secret KEY]");
+    // The stored request cannot tell what the agent got; its echo of the answer can, unscrubbed.
+    let stdin = h.prompt.answers.clone();
+    h.store
+        .answer_permission_request(
+            turn.id,
+            &request.request_id,
+            PermissionAnswer::Allow,
+            PermissionResolvedBy::User,
+        )
+        .await?;
+    h.wait_status(turn.id, TurnStatus::Completed).await?;
+    let answered = stdin.lock().expect("answers").clone();
+    assert_eq!(
+        answered,
+        ["allow req-1 {\"command\":\"login hunter2-hunter2\"}"]
+    );
+    ensure!(!secret_on_disk(&h)?, "the secret is in the database");
     h.stop(worker).await
 }

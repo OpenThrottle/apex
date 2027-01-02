@@ -19,6 +19,7 @@ mod chat_prompt_length;
 mod chat_regenerate_title;
 mod chat_rewind;
 mod chat_rules;
+mod chat_secrets;
 mod chat_session;
 mod chat_settle;
 mod chat_snooze;
@@ -46,6 +47,8 @@ mod loops_rpc;
 mod mcp_secrets;
 mod model_fetch;
 mod native_subagents;
+#[cfg(unix)]
+mod one_password;
 mod permissions;
 mod project_icons;
 mod repository_pull;
@@ -60,6 +63,7 @@ mod task_status_stream;
 #[cfg(unix)]
 mod terminals_stop;
 mod themes;
+mod triage;
 mod updates;
 mod usage_summary;
 mod visuals_backfill;

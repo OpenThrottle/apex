@@ -54,6 +54,8 @@ mod relay;
 mod repository_skills;
 mod runs;
 mod search;
+#[cfg(unix)]
+mod secrets_end_to_end;
 mod settings;
 mod shells;
 mod sign_in;

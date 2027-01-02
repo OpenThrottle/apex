@@ -31,6 +31,7 @@ pub fn Targets(
     summary: Option<String>,
 ) -> Element {
     let shown = summary.unwrap_or_else(|| composer.target_summary.clone());
+    let disabled = disabled || composer.target_fixed;
     let mut open = use_signal(|| false);
     let asked = composer.targets_open;
     use_effect(use_reactive!(|asked| {
@@ -57,7 +58,11 @@ pub fn Targets(
             button {
                 class: "{class}",
                 disabled,
-                "data-tip": "Where the agent works",
+                "data-tip": if composer.target_fixed {
+                    "The agent works in a folder of this thread's own"
+                } else {
+                    "Where the agent works"
+                },
                 aria_expanded: "{open()}",
                 onclick: move |_| {
                     highlight.set(None);

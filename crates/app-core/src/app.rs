@@ -276,6 +276,11 @@ pub enum Intent {
     DevicesSettings {
         input: crate::devices_settings::DevicesSettingsInput,
     },
+    /// Something in Settings › Secrets, or Check in a credential field (see
+    /// [`crate::secrets_settings::SecretsInput`]).
+    Secrets {
+        input: crate::secrets_settings::SecretsInput,
+    },
     /// Something with the switches of Settings > Agents (see
     /// [`crate::agent_switch_settings::AgentSwitchInput`]).
     AgentSwitches {
@@ -1413,6 +1418,17 @@ pub enum Intent {
         request_id: String,
         choice: PermissionChoice,
     },
+    /// Give the secret a running turn waits for, or refuse it (plan 01a2c5bb). The value is in the
+    /// intent and its effect only, and neither prints it.
+    AnswerSecret {
+        turn_id: String,
+        request_id: String,
+        answer: ot_client::SecretAnswer,
+    },
+    /// Delete the private file of a secret the open thread was given.
+    RemoveSecret {
+        secret_id: String,
+    },
     /// Answer a clarifying question on a running turn: one reply per question, or `None` to
     /// decline. A blank answer keeps the card open.
     /// Files picked, pasted or dropped onto a question of an open question card: they upload as
@@ -1498,6 +1514,12 @@ pub enum Intent {
     },
     /// Undo on the last long paste: its text goes in the draft instead of the file.
     UndoPastedText,
+    /// API keys pasted into the composer. A value is in the intent only, and is never printed.
+    ComposerKeys {
+        input: composer::PastedKeysInput,
+    },
+    /// Add a secret by hand from anywhere: opens a new thread when no composer is on screen.
+    AddSecret,
     /// Files picked, pasted or dropped onto the composer (plans b8f7f54e, 01a27582): images, and
     /// any UTF-8 text file. Each becomes a chip that uploads; a refused one is named in the
     /// composer's attachment error. Set `paste_has_text` when they came with a paste that also
@@ -3776,6 +3798,7 @@ impl App {
         effects.extend(self.start_resumed());
         self.resolve_toasts(&mut effects);
         self.dock_after_event();
+        self.composer_secrets_sync();
         effects.extend(self.snap_shot_page_sync());
         effects.extend(self.previews_sync());
         effects.extend(self.actions_sync());
@@ -4063,7 +4086,16 @@ impl App {
                     self.settings
                         .set_known_version(self.composer.last_version().map(str::to_owned));
                 }
+                let checked = matches!(
+                    &event,
+                    settings::Event::Secrets(crate::secrets_settings::Event::Checked { .. })
+                );
                 effects.extend(self.settings.update(event));
+                if checked {
+                    for save in self.settings.checked_saves() {
+                        effects.extend(self.intent(save));
+                    }
+                }
                 if let Some(version) = self.settings.take_version_to_save() {
                     effects.extend(self.composer.remember_last_version(&version));
                 }
@@ -4103,7 +4135,15 @@ impl App {
                 }
                 effects
             }
-            Event::Feedback(event) => self.feedback.event(event),
+            Event::Feedback(event) => {
+                let (triage, mut effects) = self.feedback.event(event);
+                if let Some(chat) = triage {
+                    effects.extend(self.open_chat_focused(Some(chat.to_string()), true));
+                    self.composer_focus += 1;
+                    self.composer_focus_epoch = self.conversation_epoch;
+                }
+                effects
+            }
             Event::Welcome(event) => {
                 let was_open = self.welcome.is_open();
                 self.welcome.event(event);
@@ -6276,6 +6316,11 @@ impl App {
     }
 
     fn intent(&mut self, intent: Intent) -> Vec<Effect> {
+        // A credential that is a 1Password reference is checked before it is saved.
+        let intent = match self.settings.hold_for_check(intent) {
+            Ok(intent) => intent,
+            Err(effects) => return effects,
+        };
         match intent {
             Intent::OpenTab { tab } => {
                 self.tab.stack = vec![tab.root()];
@@ -6328,6 +6373,12 @@ impl App {
                 crate::Toast::error("Link not opened", reason).with_key("link-not-opened"),
             )],
             Intent::OpenIssues { repository_id } => self.open_issues(repository_id.as_deref()),
+            Intent::Feedback {
+                input: crate::feedback::FeedbackInput::Investigate,
+            } => {
+                let driver = self.composer.default_driver();
+                self.feedback.investigate(Some(driver))
+            }
             Intent::Feedback { input } => self.feedback.input(input),
             Intent::Welcome { input } => self.welcome_input(input),
             Intent::Issues { input } => self.issues_intent(input),
@@ -6383,6 +6434,9 @@ impl App {
             Intent::DevicesSettings { input } => self.settings.update(
                 settings::Event::HostDevices(crate::devices_settings::Event::Input(input)),
             ),
+            Intent::Secrets { input } => self.settings.update(settings::Event::Secrets(
+                crate::secrets_settings::Event::Input(input),
+            )),
             Intent::AgentSwitches { input } => self.settings.update(
                 settings::Event::AgentSwitches(crate::agent_switch_settings::Event::Input(input)),
             ),
@@ -7562,6 +7616,24 @@ impl App {
                 }
                 Err(_) => Vec::new(),
             },
+            Intent::AnswerSecret {
+                turn_id,
+                request_id,
+                answer,
+            } => match turn_id.parse::<ChatTurnId>() {
+                Ok(turn_id) => self.conversation_intent(conversation::Event::SecretAnswerTapped {
+                    turn_id,
+                    request_id,
+                    answer,
+                }),
+                Err(_) => Vec::new(),
+            },
+            Intent::RemoveSecret { secret_id } => match secret_id.parse() {
+                Ok(secret_id) => {
+                    self.conversation_intent(conversation::Event::SecretRemoveTapped { secret_id })
+                }
+                Err(_) => Vec::new(),
+            },
             Intent::AnswerChildPermission {
                 child_chat_id,
                 child_turn_id,
@@ -7692,6 +7764,10 @@ impl App {
                 selection_end,
             }),
             Intent::UndoPastedText => self.composer.update(composer::Event::PasteUndone),
+            Intent::ComposerKeys { input } => {
+                self.composer.update(composer::Event::PastedKeys(input))
+            }
+            Intent::AddSecret => self.add_secret(),
             Intent::AttachChatFiles {
                 files,
                 paste_has_text,
@@ -9332,6 +9408,10 @@ impl App {
             .and_then(|id| self.chat_list.chat(id));
         let title = listed.map(|item| item.chat.title.as_str());
         let mut view = conversation.view(title, self.composer_view(conversation.has_open_turn()));
+        if conversation.nothing_said() {
+            // There is no history for another agent to start from.
+            view.composer.switch_notice = None;
+        }
         view.side_chat_of = self.side_chat_of(conversation);
         view.add_to_chat = self.add_to_chat_view(conversation);
         // The sidebar's row is the freshest copy of the chat: a pull request a turn opened since
@@ -9417,6 +9497,7 @@ impl App {
         self.thread_chrome(&mut view);
         self.add_to_chat_menu(&mut view);
         self.question_files(&mut view);
+        self.secret_checks(&mut view);
         if view.missing.is_some() {
             // Nothing of a thread to act on: only the crumb, and no drawer.
             view.toolbar = crate::route_toolbar::RouteToolbarView {
@@ -9437,6 +9518,17 @@ impl App {
             view.new_thread = Some(page);
         }
         view
+    }
+
+    /// How the 1Password references typed on secret cards were checked, by the checks every
+    /// credential field shares.
+    fn secret_checks(&self, view: &mut ChatView) {
+        for item in view.turns.iter_mut().flat_map(|turn| &mut turn.items) {
+            if let TurnItemView::SecretPrompt { card, .. } = item {
+                card.checks = self.settings.credential_checks();
+                card.can_check = self.settings.can_check_references();
+            }
+        }
     }
 
     /// Draw the files picked for each open question card's answers on its questions.
@@ -9575,6 +9667,10 @@ impl App {
             allowed: conversation
                 .and_then(ConversationScreen::session)
                 .map_or(&[][..], |session| session.allowed.as_slice()),
+            secrets: conversation
+                .and_then(ConversationScreen::session)
+                .map_or(&[][..], |session| session.secrets.as_slice()),
+            now_ms: self.config.clock.now_ms(),
             dev_servers: self.thread_dev_servers(),
             shown: self.composer.thread_details(),
         }));
@@ -9736,6 +9832,38 @@ impl App {
 
     fn host_picker_view(&self) -> Option<crate::host_choice::HostPickerView> {
         self.with_hosts(|picker, env| picker.view(env))
+    }
+
+    /// The composer learns which secrets the thread it writes to has.
+    fn composer_secrets_sync(&mut self) {
+        let chat = self.composer.chat_id();
+        let conversation = self.conversation.as_ref();
+        let session = conversation
+            .filter(|c| chat.is_some() && c.chat_id() == chat)
+            .and_then(ConversationScreen::thread_secrets);
+        self.composer.set_thread_secrets(session);
+        self.composer.set_credential_checks(
+            self.settings.credential_checks(),
+            self.settings.can_check_references(),
+        );
+    }
+
+    /// `Intent::AddSecret`: the sheet over the composer on screen, or over a new thread's.
+    fn add_secret(&mut self) -> Vec<Effect> {
+        let composing = self.dock_on_screen().is_some()
+            || match self.tab.stack.last() {
+                Some(Route::Chat) => true,
+                Some(Route::Chats) => self.width == WidthClass::Wide,
+                _ => false,
+            } && self.conversation.is_some();
+        let mut effects = if composing {
+            Vec::new()
+        } else {
+            self.open_chat_focused(None, self.width == WidthClass::Narrow)
+        };
+        let open = composer::PastedKeysInput::OpenSheet;
+        effects.extend(self.composer.update(composer::Event::PastedKeys(open)));
+        effects
     }
 
     /// A send that creates a thread on the new thread page runs where the host picker says: on a
@@ -14032,6 +14160,95 @@ mod tests {
             chat: archived,
         }));
         assert!(open(&app).archived.is_some());
+    }
+
+    #[test]
+    fn a_secret_typed_on_a_card_is_in_no_state_cache_or_queue() -> anyhow::Result<()> {
+        const TYPED: &str = "sk_live_hunter2hunter2";
+        let (mut app, chat, _) = chats_with_open_thread();
+        intent(&mut app, Intent::SelectChat { chat_id: None });
+        let effects = intent(
+            &mut app,
+            Intent::SelectChat {
+                chat_id: Some(chat.id.to_string()),
+            },
+        );
+        let Some(generation) = effects.iter().find_map(|e| match e {
+            Effect::LoadConversation { generation, .. } => Some(*generation),
+            _ => None,
+        }) else {
+            panic!("expected a load, got {effects:?}");
+        };
+        let turn =
+            conversation::tests::turn(chat.id, 1, ot_client::domain::TurnStatus::Running, "go");
+        let asked = ot_client::domain::ChatEvent {
+            id: 1,
+            chat_id: chat.id,
+            turn_id: Some(turn.id),
+            at: ot_client::domain::UnixMillis(1),
+            kind: "secretRequested".to_owned(),
+            payload: serde_json::json!({"kind": "secretRequested", "requestId": "s1",
+                "name": "STRIPE_KEY", "reason": "To test", "destination": {"kind": "file"}}),
+        };
+        app.update(Event::Conversation(conversation::Event::Loaded {
+            generation,
+            before: None,
+            chat: None,
+            page: ot_client::ChatTurnsPage {
+                undo_edit: None,
+                turns: vec![ot_client::ChatTurnEvents {
+                    turn: turn.clone(),
+                    events: vec![asked],
+                }],
+                earlier: None,
+                last_event_id: 1,
+                agent_sessions: Vec::new(),
+                goal: None,
+            },
+        }));
+        let answer = Intent::AnswerSecret {
+            turn_id: turn.id.to_string(),
+            request_id: "s1".to_owned(),
+            answer: ot_client::SecretAnswer::Save {
+                value: TYPED.to_owned(),
+            },
+        };
+        assert!(!format!("{answer:?}").contains(TYPED));
+        let clean = |app: &mut App, effects: &[Effect]| -> anyhow::Result<()> {
+            assert!(!format!("{app:?}{:?}{effects:?}", app.view()).contains(TYPED));
+            let cache = serde_json::to_string(&app.snapshot(1_000))?;
+            assert!(cache.contains("STRIPE_KEY"), "the thread is in the cache");
+            assert!(!cache.contains(TYPED));
+            let queued = effects
+                .iter()
+                .any(|e| matches!(e, Effect::ChangeOfflineQueue(_)));
+            assert!(!queued, "{effects:?}");
+            Ok(())
+        };
+        let sent = intent(&mut app, answer.clone());
+        assert!(
+            matches!(sent.as_slice(), [Effect::AnswerSecret { .. }]),
+            "{sent:?}"
+        );
+        clean(&mut app, &sent)?;
+
+        app.update(Event::Conversation(
+            conversation::Event::SecretAnswerFailed {
+                turn_id: turn.id,
+                request_id: "s1".to_owned(),
+                problem: "Not sent".to_owned(),
+            },
+        ));
+        app.update(Event::Connection(ConnectionEvent::Lost {
+            reason: "gone".to_owned(),
+        }));
+        let offline = intent(&mut app, answer);
+        assert!(
+            !offline
+                .iter()
+                .any(|e| matches!(e, Effect::AnswerSecret { .. }))
+        );
+        clean(&mut app, &offline)
     }
 
     #[test]

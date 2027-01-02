@@ -741,6 +741,12 @@ pub trait AgentDriver: Send + Sync {
         crate::AllowedCommandForm::Unsupported
     }
 
+    /// What must be read before [`Self::command`] and may take seconds: a key kept in 1Password.
+    /// Awaited before every run; an error, for people, ends it. Nothing by default.
+    fn before_run(&self) -> crate::mcp::BoxFuture<'_, Result<(), String>> {
+        Box::pin(async { Ok(()) })
+    }
+
     /// The process to start for `request`. Errors when the CLI cannot honour a request field.
     fn command(&self, request: &RunRequest) -> Result<CommandSpec, String>;
 

@@ -154,11 +154,22 @@ fn agent_pieces(event: &ChatAgentEvent, out: &mut Vec<FindPiece>) {
                 add(piece(K::Card, Some(request_id), answer.as_str()));
             }
         }
+        ChatAgentEvent::SecretRequested { request_id, ask } => {
+            let id = Some(request_id.as_str());
+            add(piece(K::Card, id, ask.name.as_str()));
+            add(piece(K::Card, id, ask.reason.as_str()));
+        }
+        ChatAgentEvent::SecretResolved {
+            request_id,
+            outcome: crate::SecretOutcome::Declined { note: Some(note) },
+            ..
+        } => add(piece(K::Card, Some(request_id), note.as_str())),
         ChatAgentEvent::Finished {
             outcome: ChatRunOutcome::Error { message } | ChatRunOutcome::ContextOverflow { message },
             ..
         } => add(piece(K::Card, None, message.as_str())),
         ChatAgentEvent::PermissionResolved { .. }
+        | ChatAgentEvent::SecretResolved { .. }
         | ChatAgentEvent::SessionStarted { .. }
         | ChatAgentEvent::Compacted { .. }
         | ChatAgentEvent::Finished { .. } => {}

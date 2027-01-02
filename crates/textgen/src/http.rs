@@ -167,10 +167,9 @@ impl HttpGenerator {
         })
     }
 
-    fn key(&self) -> Result<Option<String>, GenError> {
-        let key = self
-            .secrets
-            .get(&key_ref(self.provider))
+    async fn key(&self) -> Result<Option<String>, GenError> {
+        let key = ot_agents::secrets::get(&self.secrets, key_ref(self.provider))
+            .await
             .map_err(|err| GenError::Unavailable(err.to_string()))?
             .map(|value| value.expose().to_owned());
         if key.is_none() && self.provider.needs_key() {
@@ -208,7 +207,7 @@ impl HttpGenerator {
     }
 
     async fn run(&self, prompt: &Prompt) -> Result<String, GenError> {
-        let key = self.key()?;
+        let key = self.key().await?;
         let (url, body) = self.body(prompt);
         let mut request = self.http.post(&url).json(&body);
         if let Some(key) = &key {
@@ -413,6 +412,28 @@ mod tests {
             captured.body["messages"][1]["content"],
             "why won't otd start"
         );
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_key_kept_in_1password_is_sent() -> anyhow::Result<()> {
+        let op = ot_agents::testing::FakeOp::printing("sk-from-op")?;
+        let store = op.store();
+        store.put(
+            &key_ref(Provider::OpenAi),
+            &SecretValue::new("op://Work/OpenAI/key"),
+        )?;
+        let (base, request) = serve_once(
+            200,
+            json!({ "choices": [{ "message": { "role": "assistant", "content": "ok" } }] }),
+        )
+        .await?;
+        let generator = HttpGenerator::new(Provider::OpenAi, Some(&base), Some("m"), store)?;
+        assert!(op.calls().is_empty());
+        generator.complete(&prompt()).await?;
+        let head = request.await??.head;
+        assert!(head.contains("authorization: bearer sk-from-op"), "{head}");
         Ok(())
     }
 

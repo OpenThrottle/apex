@@ -21,13 +21,14 @@ pub enum ThreadDetail {
     ChangedFiles,
     DevServers,
     Allowed,
+    Secrets,
     Keys,
     Machine,
 }
 
 impl ThreadDetail {
     /// The menu's order, which is the column's.
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 15] = [
         Self::Status,
         Self::Project,
         Self::Agent,
@@ -40,6 +41,7 @@ impl ThreadDetail {
         Self::ChangedFiles,
         Self::DevServers,
         Self::Allowed,
+        Self::Secrets,
         Self::Keys,
         Self::Machine,
     ];
@@ -59,6 +61,7 @@ impl ThreadDetail {
             Self::ChangedFiles => "Changed files",
             Self::DevServers => crate::dev_servers::DEV_SERVERS_TITLE,
             Self::Allowed => "Allowed in this thread",
+            Self::Secrets => "Secrets in this thread",
             Self::Keys => "Keys",
             Self::Machine => "Machine",
         }
@@ -82,6 +85,7 @@ pub struct ThreadDetails {
     pub changed_files: bool,
     pub dev_servers: bool,
     pub allowed: bool,
+    pub secrets: bool,
     pub keys: bool,
     pub machine: bool,
 }
@@ -101,6 +105,7 @@ impl Default for ThreadDetails {
             changed_files: true,
             dev_servers: true,
             allowed: true,
+            secrets: true,
             keys: true,
             machine: true,
         }
@@ -123,6 +128,7 @@ impl ThreadDetails {
             ThreadDetail::ChangedFiles => self.changed_files,
             ThreadDetail::DevServers => self.dev_servers,
             ThreadDetail::Allowed => self.allowed,
+            ThreadDetail::Secrets => self.secrets,
             ThreadDetail::Keys => self.keys,
             ThreadDetail::Machine => self.machine,
         }
@@ -142,6 +148,7 @@ impl ThreadDetails {
             ThreadDetail::ChangedFiles => self.changed_files = on,
             ThreadDetail::DevServers => self.dev_servers = on,
             ThreadDetail::Allowed => self.allowed = on,
+            ThreadDetail::Secrets => self.secrets = on,
             ThreadDetail::Keys => self.keys = on,
             ThreadDetail::Machine => self.machine = on,
         }

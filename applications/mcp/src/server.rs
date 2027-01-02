@@ -239,7 +239,8 @@ never per work commit (those carry Plan-Id: / Task-Id: footers).
 delete_plan_output removes a single chunk (chunkId) or clears a plan's output (optionally scoped \
 to taskId).
 - Use semantic_search to read the knowledge base before searching ad hoc.
-- Before starting a heavy build or test run, call get_machine_load and follow its guidance.";
+- Before starting a heavy build or test run, call get_machine_load and follow its guidance.
+- Need an API key, token or password? Call request_secret. Never ask for one in the chat.";
 
 /// Added when the `automations` toolset is on.
 const AUTOMATION_INSTRUCTIONS: &str = "\

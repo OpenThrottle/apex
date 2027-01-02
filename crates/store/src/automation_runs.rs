@@ -996,11 +996,18 @@ impl Store {
             subject: None,
             attachments: Vec::new(),
         };
-        let mut turn = append_turn_in(&mut tx, &new_turn, !busy, worktree.as_deref()).await?;
+        let mut turn = append_turn_in(
+            &self.secrets,
+            &mut tx,
+            &new_turn,
+            !busy,
+            worktree.as_deref(),
+        )
+        .await?;
         mark_app_sent_in(&mut tx, &mut turn).await?;
         set_turn_allowed_commands_in(&mut tx, &turn.id.to_string(), &draft.allowed_commands)
             .await?;
-        let turn_event = turn_event_in(&mut tx, KIND_TURN_ADDED, &turn).await?;
+        let turn_event = turn_event_in(&self.secrets, &mut tx, KIND_TURN_ADDED, &turn).await?;
 
         let chat_id = chat.id.to_string();
         let turn_id = turn.id.to_string();
@@ -1198,11 +1205,17 @@ impl Store {
                 attachments: Vec::new(),
             },
         };
-        let mut turn =
-            append_turn_with_job_in(&mut tx, &new_turn, Some(JobWhen::After(at)), None).await?;
+        let mut turn = append_turn_with_job_in(
+            &self.secrets,
+            &mut tx,
+            &new_turn,
+            Some(JobWhen::After(at)),
+            None,
+        )
+        .await?;
         mark_app_sent_in(&mut tx, &mut turn).await?;
         set_turn_allowed_commands_in(&mut tx, &turn.id.to_string(), &allowed_commands).await?;
-        let turn_event = turn_event_in(&mut tx, KIND_TURN_ADDED, &turn).await?;
+        let turn_event = turn_event_in(&self.secrets, &mut tx, KIND_TURN_ADDED, &turn).await?;
         let automation_id = run.automation_id.to_string();
         let chat_id = chat.id.to_string();
         let turn_id = turn.id.to_string();

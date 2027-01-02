@@ -767,6 +767,8 @@ pub(crate) enum Action {
     ToggleSessionDetails,
     /// Open the find bar over the thread (plan 01a29e9f).
     FindInThread,
+    /// Open the sheet that adds a secret to the message (plan 01a2c5bb).
+    AddSecret,
     /// Move the idle thread on screen to a linked machine (plan 01a2a1cb, R13).
     ContinueOn,
     ToggleSidebar,
@@ -779,6 +781,8 @@ pub(crate) enum Action {
     NewBrowserTab,
     /// Open the feedback sheet for a bug report.
     ReportBug,
+    /// Open a thread for an agent to investigate a problem with the app (plan 01a2c5bb).
+    TriageIssue,
     /// Open the feedback sheet for a feature request.
     RequestFeature,
     /// Show the Welcome page again (plan 01a2a1c2).
@@ -900,12 +904,14 @@ impl Action {
             Self::NewChat,
             Self::ToggleSessionDetails,
             Self::FindInThread,
+            Self::AddSecret,
             Self::ContinueOn,
             Self::ToggleSidebar,
             Self::PairPhone,
             Self::NewTerminal,
             Self::NewBrowserTab,
             Self::ReportBug,
+            Self::TriageIssue,
             Self::RequestFeature,
             Self::Welcome,
             Self::ChangeTheme,
@@ -933,6 +939,7 @@ impl Action {
             Self::NewChat => "new-chat".to_owned(),
             Self::ToggleSessionDetails => "toggle-session-details".to_owned(),
             Self::FindInThread => "find-in-thread".to_owned(),
+            Self::AddSecret => "add-secret".to_owned(),
             Self::ContinueOn => "continue-on".to_owned(),
             Self::ToggleSidebar => "toggle-sidebar".to_owned(),
             Self::Activity(visibility) => format!("activity-{}", visibility.slug()),
@@ -940,6 +947,7 @@ impl Action {
             Self::NewTerminal => "new-terminal".to_owned(),
             Self::NewBrowserTab => "new-browser-tab".to_owned(),
             Self::ReportBug => "report-bug".to_owned(),
+            Self::TriageIssue => "triage-issue".to_owned(),
             Self::RequestFeature => "request-feature".to_owned(),
             Self::Welcome => "welcome".to_owned(),
             Self::ChangeTheme => "change-theme".to_owned(),
@@ -1283,6 +1291,26 @@ pub(crate) fn catalogue(ctx: &Context<'_>) -> Vec<Command> {
             Ok(()),
         );
     }
+    add(
+        Action::AddSecret,
+        "Add a secret".to_owned(),
+        &[
+            "api key",
+            "password",
+            "token",
+            "credential",
+            "1password",
+            "private file",
+        ],
+        Section::Chat,
+        if !ctx.online {
+            Err(OFFLINE_REASON.to_owned())
+        } else if thread.is_some_and(|thread| thread.archived.is_some()) {
+            Err("This thread is archived".to_owned())
+        } else {
+            Ok(())
+        },
+    );
     // Only for an idle thread while a linked machine exists.
     if thread.is_some_and(|thread| thread.can_continue_on) {
         add(
@@ -1402,6 +1430,26 @@ pub(crate) fn catalogue(ctx: &Context<'_>) -> Vec<Command> {
         &["bug", "issue", "report", "problem", "feedback", "github"],
         Section::Help,
         Ok(()),
+    );
+    add(
+        Action::TriageIssue,
+        "Triage an issue".to_owned(),
+        &[
+            "bug",
+            "problem",
+            "investigate",
+            "diagnose",
+            "debug",
+            "broken",
+            "support",
+            "agent",
+        ],
+        Section::Help,
+        if ctx.online {
+            Ok(())
+        } else {
+            Err(OFFLINE_REASON.to_owned())
+        },
     );
     add(
         Action::RequestFeature,
@@ -1541,6 +1589,7 @@ pub(crate) fn intents(action: Action, screen: &ScreenView, on_plans_list: bool) 
         Action::NewChat => vec![Intent::OpenChat { chat_id: None }],
         Action::ToggleSessionDetails => vec![Intent::ToggleChatDrawer],
         Action::FindInThread => vec![Intent::OpenThreadFind],
+        Action::AddSecret => vec![Intent::AddSecret],
         Action::ContinueOn => vec![Intent::ContinueOn {
             input: crate::continue_on::ContinueOnInput::Open,
         }],
@@ -1556,6 +1605,9 @@ pub(crate) fn intents(action: Action, screen: &ScreenView, on_plans_list: bool) 
             input: FeedbackInput::Open {
                 kind: FeedbackKind::Bug,
             },
+        }],
+        Action::TriageIssue => vec![Intent::Feedback {
+            input: FeedbackInput::Investigate,
         }],
         Action::RequestFeature => vec![Intent::Feedback {
             input: FeedbackInput::Open {
@@ -1759,6 +1811,26 @@ mod tests {
             }
             assert_eq!(Action::parse(id), Some(action));
         }
+    }
+
+    #[test]
+    fn triage_an_issue_is_listed_by_the_bug_report_and_needs_the_daemon() {
+        let rows = commands(true);
+        let at = |id: &str| rows.iter().position(|c| c.id.0 == id).expect("listed");
+        assert_eq!(at("triage-issue"), at("report-bug") + 1);
+        assert_eq!(rows[at("triage-issue")].title, "Triage an issue");
+        assert!(rows[at("triage-issue")].enabled.is_ok());
+        assert!(
+            commands(false)
+                .iter()
+                .any(|c| c.id.0 == "triage-issue" && c.enabled.is_err())
+        );
+        assert_eq!(
+            intents(Action::TriageIssue, &plans_screen(), true),
+            [Intent::Feedback {
+                input: FeedbackInput::Investigate
+            }]
+        );
     }
 
     #[test]

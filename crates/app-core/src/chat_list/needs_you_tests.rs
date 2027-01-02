@@ -584,6 +584,28 @@ fn allow_deny_and_a_reply_to_a_permission_are_the_threads_allow_and_deny() {
 }
 
 #[test]
+fn a_secret_is_given_in_the_thread_and_never_here() {
+    let row = waiting("Asks", 100, ChatAttention::NeedsInput);
+    let id = row.chat.id;
+    let mut screen = list(vec![row]);
+    let token = read_token(&screen.sync_needs_you(), id);
+    let t = turn(id, 1, TurnStatus::Running, "go");
+    let mut wants = asked(1, &t, "s", json!([]));
+    wants.kind = "secretRequested".to_owned();
+    wants.payload = json!({
+        "kind": "secretRequested", "requestId": "s", "name": "STRIPE_KEY",
+        "reason": "to test a charge", "destination": {"kind": "file"},
+    });
+    load(&mut screen, id, token, &t, vec![wants]);
+    let view = panel(&screen).unwrap();
+    let NeedsYouRequestView::OpenToAnswer { text, .. } = view.request else {
+        panic!("{:?}", view.request);
+    };
+    assert_eq!(text, "Wants a secret: STRIPE_KEY");
+    assert_eq!(view.reply, None);
+}
+
+#[test]
 fn several_questions_or_several_choices_are_left_to_the_thread() {
     let two = json!([
         {"question": "A?", "options": [{"label": "x"}], "multiSelect": false},

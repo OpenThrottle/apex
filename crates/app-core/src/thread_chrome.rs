@@ -10,7 +10,7 @@
 //!
 //! Everything arrives decided: the UIs draw labels, tones and the intents each control sends.
 
-use ot_client::domain::{ChatPullRequest, ChatRule};
+use ot_client::domain::{ChatPullRequest, ChatRule, ChatSecretFile};
 
 use crate::PropertyRowView;
 use crate::chat_changes::{ChangesInput, ChangesView};
@@ -419,6 +419,16 @@ pub struct AllowedRuleView {
     pub revoke: ToolbarActionView,
 }
 
+/// One secret file of the thread in the properties column.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SecretFileRowView {
+    pub secret_id: String,
+    pub name: String,
+    /// "23h 59m left".
+    pub left: String,
+    pub remove: ToolbarActionView,
+}
+
 /// The properties column's top, the sections the session drawer did not have.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ThreadPropertiesView {
@@ -435,6 +445,9 @@ pub struct ThreadPropertiesView {
     pub review: Option<ToolbarActionView>,
     /// "Allowed in this thread": the rules the user made, oldest first; none draws no section.
     pub allowed: Vec<AllowedRuleView>,
+    /// "Secrets in this thread" (plan 01a2c5bb): its private files that are there now, oldest
+    /// first; none draws no section.
+    pub secrets: Vec<SecretFileRowView>,
     /// "Running dev servers" (plan 01a27bad): the local URLs the thread's running terminals
     /// printed, each with Open; none draws no section.
     pub dev_servers: Vec<DevServerRowView>,
@@ -460,6 +473,9 @@ pub struct PropertiesInput<'a> {
     pub can_stop: bool,
     /// The thread's "always allow" rules.
     pub allowed: &'a [ChatRule],
+    /// The thread's live secret files.
+    pub secrets: &'a [ChatSecretFile],
+    pub now_ms: i64,
     /// The thread's running dev servers ([`crate::dev_servers::rows`]).
     pub dev_servers: Vec<DevServerRowView>,
     /// The rows and sections this device shows ("Show in details").
@@ -601,6 +617,22 @@ pub fn properties(input: &PropertiesInput<'_>) -> ThreadPropertiesView {
             ),
         })
         .collect();
+    let secrets = input
+        .secrets
+        .iter()
+        .filter(|_| shown.secrets)
+        .map(|file| SecretFileRowView {
+            secret_id: file.id.to_string(),
+            name: file.name.clone(),
+            left: crate::conversation::secret_file_left(file, input.now_ms),
+            remove: ToolbarActionView::new(
+                "Remove",
+                Intent::RemoveSecret {
+                    secret_id: file.id.to_string(),
+                },
+            ),
+        })
+        .collect();
     let mut keys = Vec::new();
     if input.can_stop && shown.keys {
         keys.push(PropertyRowView::shortcut("Stop the running turn", "Esc"));
@@ -613,6 +645,7 @@ pub fn properties(input: &PropertiesInput<'_>) -> ThreadPropertiesView {
         files,
         review,
         allowed,
+        secrets,
         dev_servers: if shown.dev_servers {
             input.dev_servers.clone()
         } else {
@@ -988,6 +1021,8 @@ mod tests {
             changes: &changes,
             can_stop: true,
             allowed: &[],
+            secrets: &[],
+            now_ms: 0,
             dev_servers: Vec::new(),
             shown: ThreadDetails::default(),
         });
@@ -1022,6 +1057,54 @@ mod tests {
     }
 
     #[test]
+    fn a_secret_file_is_listed_with_its_time_left_and_remove() {
+        use ot_client::domain::{ChatId, ChatSecretId};
+        let file = ChatSecretFile {
+            id: ChatSecretId::new_v7(),
+            chat_id: ChatId::new_v7(),
+            name: "STRIPE_KEY".to_owned(),
+            path: "/s/STRIPE_KEY".to_owned(),
+            created_at: UnixMillis(0),
+            expires_at: UnixMillis(86_400_000),
+            removed_at: None,
+        };
+        let changes = changes(&[], false);
+        let mut input = PropertiesInput {
+            status: None,
+            project: None,
+            session: None,
+            context: None,
+            started_at_ms: None,
+            branch: None,
+            plan: None,
+            pull_requests: &[],
+            changes: &changes,
+            can_stop: false,
+            allowed: &[],
+            secrets: std::slice::from_ref(&file),
+            now_ms: 60_000,
+            dev_servers: Vec::new(),
+            shown: ThreadDetails::default(),
+        };
+        let row = properties(&input).secrets.remove(0);
+        assert_eq!(
+            (row.name.as_str(), row.left.as_str()),
+            ("STRIPE_KEY", "23h 59m left")
+        );
+        assert_eq!(
+            row.remove.intent,
+            Intent::RemoveSecret {
+                secret_id: file.id.to_string()
+            }
+        );
+        input.now_ms = 86_399_000;
+        let last = &properties(&input).secrets[0];
+        assert_eq!(last.left, "Less than a minute left");
+        input.shown.secrets = false;
+        assert!(properties(&input).secrets.is_empty());
+    }
+
+    #[test]
     fn allowed_rules_list_oldest_first_each_with_a_revoke_intent() {
         use ot_client::domain::{ChatId, ChatRuleId, RuleSpec};
         let rule = |command: &str| ChatRule {
@@ -1045,6 +1128,8 @@ mod tests {
             changes: &changes,
             can_stop: false,
             allowed,
+            secrets: &[],
+            now_ms: 0,
             dev_servers: Vec::new(),
             shown: ThreadDetails::default(),
         };
@@ -1090,6 +1175,8 @@ mod tests {
             changes: &changes,
             can_stop: false,
             allowed: &[],
+            secrets: &[],
+            now_ms: 0,
             dev_servers: Vec::new(),
             shown: ThreadDetails::default(),
         });
@@ -1123,6 +1210,8 @@ mod tests {
             changes: &changes,
             can_stop: false,
             allowed: &[],
+            secrets: &[],
+            now_ms: 0,
             dev_servers: Vec::new(),
             shown: ThreadDetails::default(),
         });
@@ -1158,6 +1247,8 @@ mod tests {
             changes: &changes,
             can_stop: false,
             allowed: &[],
+            secrets: &[],
+            now_ms: 0,
             dev_servers: Vec::new(),
             shown: ThreadDetails::default(),
         });
@@ -1190,6 +1281,8 @@ mod tests {
             changes: &changes,
             can_stop: true,
             allowed: &[],
+            secrets: &[],
+            now_ms: 0,
             dev_servers: Vec::new(),
             shown,
         };
@@ -1240,6 +1333,8 @@ mod tests {
             changes: &many,
             can_stop: false,
             allowed: &[],
+            secrets: &[],
+            now_ms: 0,
             dev_servers: Vec::new(),
             shown: ThreadDetails::default(),
         });

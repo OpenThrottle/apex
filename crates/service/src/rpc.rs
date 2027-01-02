@@ -5,6 +5,8 @@ use std::path::Path;
 use jsonrpsee::PendingSubscriptionSink;
 use jsonrpsee::core::{SubscriptionResult, async_trait};
 use ot_api::OpenCommandQuestion;
+use ot_api::TriagePrepared;
+use ot_api::domain::secret_file_reference;
 use ot_api::domain::{
     AccessDefaults, ActionShortcut, Activity, AddedFolder, AgentClient, AgentClientId,
     AgentDefaults, AgentModels, AgentSessionEnd, AgentStatus, AgentTier, AgentUpdateResult,
@@ -13,36 +15,36 @@ use ot_api::domain::{
     AutomationSpec, BrowserProfileId, BrowserSites, BrowserTabId, ChainId, ChainSettings, Chat,
     ChatAccess, ChatAgentEvent, ChatBulkAction, ChatBulkFailure, ChatBulkResult, ChatChild,
     ChatCounts, ChatGoal, ChatGroup, ChatGroupId, ChatId, ChatIssueLink, ChatListItem,
-    ChatListView, ChatRule, ChatRuleId, ChatSettledBy, ChatSort, ChatState, ChatSubject, ChatTurn,
-    ChatTurnId, Checkout, CheckoutId, CheckoutKind, CloneEvent, CloneStart, CloneStatus,
-    ContextCreator, ContextItem, ContextItemId, ContextItemPatch, ContextOverrideMode,
-    CreatedRepository, DEFAULT_GOAL_TURNS, Destination, Device, DeviceId, DeviceScope,
-    DeviceScopes, DiscoveryReport, DraftReviewComment, DraftReviewCommentId, DriverCapabilities,
-    FiledFeedback, ForgeKind, GoalAction, HideReason, IdQuery, Issue, IssueComment, IssueCounts,
-    IssueFilter, IssueLabel, IssueMilestone, IssuePriority, IssueStateReason, IssueSummary,
-    IssueTrackerKind, IssueTransition, IssueType, IssueUser, JiraProject, JobId, LastActivity,
-    LinearTeam, LinkedWork, Loop, LoopCommands, LoopCommandsSetting, LoopId, LoopListKind,
-    LoopOverrides, MAX_GOAL_TURNS, MAX_TURN_ATTACHMENTS, McpField, McpScope, McpToolsets,
-    McpTransport, MergeMethod, MessageKind, MessageStatus, NewArtifact, NewAutomation, NewChat,
-    NewChatTurn, NewCheckout, NewContextItem, NewDraftReviewComment, NewFeedback, NewIssue,
-    NewNote, NewPlan, NewProject, NewProjectAction, NewProjectRemote, NewRepository, NewTask, Note,
-    NoteId, NotePatch, OutputChunk, PermissionAnswer, PermissionChoice, PermissionRequest,
-    PermissionResolvedBy, Plan, PlanDraft, PlanId, PlanIssueLink, PlanMessage, PlanPatch, PlanRun,
-    PlanSort, PlanTag, ProjectAction, ProjectActionId, ProjectActionPatch, ProjectConfig,
-    ProjectFolder, ProjectFolderId, ProjectFolderKind, ProjectId, ProjectPatch,
-    ProjectWorktreeDefaults, PublishedRepository, PullRequestCapabilities, PullRequestDetail,
-    PullRequestFilter, PullRequestSearch, PullRequestSort, PullRequestSortOrder, PullRequestStack,
-    PullRequestViewId, PullRequestWrite, QuestionAnswers, QuestionAttachments, RemoteOwner,
-    RemoteRepository, Repository, RepositoryId, RepositoryPatch, RepositoryPullRequest,
-    RepositoryRule, RepositoryRuleId, RepositoryScopes, ResolvedCheckout, ResolvedLoopCommands,
-    ResolvedSetting, ReviewGuide, ReviewVerdict, RuleSpec, RunId, RunMcpServer, RunSkill,
-    RunStatus, SavedPullRequestView, ScopedSetting, SearchResults, SearchSource, SessionId,
-    SettingInspection, SettingKey, SettingsScope, SkillCallEntry, SkillCallPath, SkillName,
-    SkillScope, SkillUsageFilter, SkillUsageWindow, SkillVisibility, StackActionResult, Task,
-    TaskDraft, TaskId, TaskOutcomeSummary, TaskPatch, ThreadModeDefaults, TurnEdit, TurnStatus,
-    UnixMillis, UsageRange, ViewedFile, WhenBusy, WorkArtifact, WorkSession, WorkStatus,
-    WorkspaceImport, WorktreeCommandKind, WorktreeCommands, WorktreeRequest, WorktreeSettingsPatch,
-    activity_window, derive_title, describe_in_zone, prompt_length_refusal,
+    ChatListView, ChatRule, ChatRuleId, ChatSecretFile, ChatSecretId, ChatSettledBy, ChatSort,
+    ChatState, ChatSubject, ChatTurn, ChatTurnId, Checkout, CheckoutId, CheckoutKind, CloneEvent,
+    CloneStart, CloneStatus, ContextCreator, ContextItem, ContextItemId, ContextItemPatch,
+    ContextOverrideMode, CreatedRepository, DEFAULT_GOAL_TURNS, Destination, Device, DeviceId,
+    DeviceScope, DeviceScopes, DiscoveryReport, DraftReviewComment, DraftReviewCommentId,
+    DriverCapabilities, FiledFeedback, ForgeKind, GoalAction, HideReason, IdQuery, Issue,
+    IssueComment, IssueCounts, IssueFilter, IssueLabel, IssueMilestone, IssuePriority,
+    IssueStateReason, IssueSummary, IssueTrackerKind, IssueTransition, IssueType, IssueUser,
+    JiraProject, JobId, LastActivity, LinearTeam, LinkedWork, Loop, LoopCommands,
+    LoopCommandsSetting, LoopId, LoopListKind, LoopOverrides, MAX_GOAL_TURNS, MAX_TURN_ATTACHMENTS,
+    McpField, McpScope, McpToolsets, McpTransport, MergeMethod, MessageKind, MessageStatus,
+    NewArtifact, NewAutomation, NewChat, NewChatTurn, NewCheckout, NewContextItem,
+    NewDraftReviewComment, NewFeedback, NewIssue, NewNote, NewPlan, NewProject, NewProjectAction,
+    NewProjectRemote, NewRepository, NewTask, Note, NoteId, NotePatch, OutputChunk,
+    PermissionAnswer, PermissionChoice, PermissionRequest, PermissionResolvedBy, Plan, PlanDraft,
+    PlanId, PlanIssueLink, PlanMessage, PlanPatch, PlanRun, PlanSort, PlanTag, ProjectAction,
+    ProjectActionId, ProjectActionPatch, ProjectConfig, ProjectFolder, ProjectFolderId,
+    ProjectFolderKind, ProjectId, ProjectPatch, ProjectWorktreeDefaults, PublishedRepository,
+    PullRequestCapabilities, PullRequestDetail, PullRequestFilter, PullRequestSearch,
+    PullRequestSort, PullRequestSortOrder, PullRequestStack, PullRequestViewId, PullRequestWrite,
+    QuestionAnswers, QuestionAttachments, RemoteOwner, RemoteRepository, Repository, RepositoryId,
+    RepositoryPatch, RepositoryPullRequest, RepositoryRule, RepositoryRuleId, RepositoryScopes,
+    ResolvedCheckout, ResolvedLoopCommands, ResolvedSetting, ReviewGuide, ReviewVerdict, RuleSpec,
+    RunId, RunMcpServer, RunSkill, RunStatus, SavedPullRequestView, ScopedSetting, SearchResults,
+    SearchSource, SessionId, SettingInspection, SettingKey, SettingsScope, SkillCallEntry,
+    SkillCallPath, SkillName, SkillScope, SkillUsageFilter, SkillUsageWindow, SkillVisibility,
+    StackActionResult, Task, TaskDraft, TaskId, TaskOutcomeSummary, TaskPatch, ThreadModeDefaults,
+    TurnEdit, TurnStatus, UnixMillis, UsageRange, ViewedFile, WhenBusy, WorkArtifact, WorkSession,
+    WorkStatus, WorkspaceImport, WorktreeCommandKind, WorktreeCommands, WorktreeRequest,
+    WorktreeSettingsPatch, activity_window, derive_title, describe_in_zone, prompt_length_refusal,
 };
 use ot_api::domain::{
     AnsweredBy, CommandQuestion, ResolvedWorktreeSettings, WebhookConfig, WebhookDelivery,
@@ -67,23 +69,24 @@ use ot_api::{
     LoopStartOutcome, LoopStarted, LoopsOverview, McpCatalogEntry, McpDuplicates, McpImportPick,
     McpImportScan, McpImported, McpInstancePatch, McpInstanceRef, McpInstanceState,
     McpOAuthStarted, McpResolved, McpSecretSaved, ModelCacheInfo, ModelFetchEvent, ModelFetchStart,
-    ModelStatus, NewAgentClient, NewBrowserProfile, NewMcpInstance, NewWorktree, NextTask,
-    OtApiServer, Page, PairedDevice, PairedDevices, PairingInvite, PathInfo, PathUpdate,
-    Permission, PermissionStatus, PhoneAccess, PhoneAccessUpdate, PlanContext, PlanPage,
-    ProjectAvatar, ProjectSummary, PrunedBranch, PushConfirmation, RecordedVisual, RelayAccess,
-    RelayUpdate, RepositoryActivity, RepositoryGrantOffer, RepositoryPullStatus, RepositorySkills,
-    ResolvedItem, RetentionPreview, RpcResult, RunSettled, RunTarget, SKILL_USAGE_MAX_DAYS,
-    ScreenshotData, SessionActivity, SessionContext, SessionCost, SessionImportProgress,
-    SessionImportRequest, SessionImportScan, SessionSettings, SessionTarget, SessionToolCall,
-    SettingEntry, SettingsOverrides, SkillCatalog, SkillFileComparison, SkillFolder,
-    SkillUsageDetail, SkillUsageSummary, SourceControlStatus, StorageReclaimed, StorageUsage,
-    TerminalForeground, TerminalId, TerminalScreenText, TerminalSearchResult, TerminalSummary,
-    TerminalUrlTarget, TextGenConfig, TextGenState, TextGenTest, TextGenUpdate, TurnSettings,
-    UpdateStatus, UsageSummary, Uuid, WakeSetting, WakeSettingUpdate, WebhookRelayStatus,
-    WebhookRelayUpdate, WorktreeCleanupEntry, WorktreeCleanupEvent, WorktreePrepared,
-    WorktreeRemoval, WorktreeSettingsState, automation_runs_limit, chat_page_limit,
-    chat_turns_limit, cleanup_log_limit, feed_page_limit, id_resolve_limit, item_resolve_ids,
-    plan_page_limit, skill_calls_limit,
+    ModelStatus, NewAgentClient, NewBrowserProfile, NewChatSecret, NewMcpInstance, NewWorktree,
+    NextTask, OnePasswordStatus, OnePasswordUpdate, OtApiServer, Page, PairedDevice, PairedDevices,
+    PairingInvite, PathInfo, PathUpdate, Permission, PermissionStatus, PhoneAccess,
+    PhoneAccessUpdate, PlanContext, PlanPage, ProjectAvatar, ProjectSummary, PrunedBranch,
+    PushConfirmation, RecordedVisual, RelayAccess, RelayUpdate, RepositoryActivity,
+    RepositoryGrantOffer, RepositoryPullStatus, RepositorySkills, ResolvedItem, RetentionPreview,
+    RpcResult, RunSettled, RunTarget, SKILL_USAGE_MAX_DAYS, ScreenshotData, SecretCheck,
+    SessionActivity, SessionContext, SessionCost, SessionImportProgress, SessionImportRequest,
+    SessionImportScan, SessionSettings, SessionTarget, SessionToolCall, SettingEntry,
+    SettingsOverrides, SkillCatalog, SkillFileComparison, SkillFolder, SkillUsageDetail,
+    SkillUsageSummary, SourceControlStatus, StorageReclaimed, StorageUsage, TerminalForeground,
+    TerminalId, TerminalScreenText, TerminalSearchResult, TerminalSummary, TerminalUrlTarget,
+    TextGenConfig, TextGenState, TextGenTest, TextGenUpdate, TurnSettings, UpdateStatus,
+    UsageSummary, Uuid, WakeSetting, WakeSettingUpdate, WebhookRelayStatus, WebhookRelayUpdate,
+    WorktreeCleanupEntry, WorktreeCleanupEvent, WorktreePrepared, WorktreeRemoval,
+    WorktreeSettingsState, automation_runs_limit, chat_page_limit, chat_turns_limit,
+    cleanup_log_limit, feed_page_limit, id_resolve_limit, item_resolve_ids, plan_page_limit,
+    skill_calls_limit,
 };
 use ot_api::{
     AutomationField, FieldError, ItemSourceInfo, ItemTestResult, RunSubjectName, WebhookCreated,
@@ -105,9 +108,11 @@ use tokio::sync::broadcast::error::RecvError;
 
 use crate::agent_switches::automation_repositories;
 use crate::command_runs::{Fired, Stop};
+use crate::local_models::KeyUse;
 use crate::loops::{LoopRequest, check_request};
 use crate::pairing::{Refusal, new_token};
 use crate::project_context::summaries;
+use crate::secret_files::ReadSecret;
 use crate::{Caller, Service};
 
 /// The reason `loop.stop` records.
@@ -480,7 +485,7 @@ impl Service {
 }
 
 /// The driver a new chat uses when none is named.
-const DEFAULT_CHAT_DRIVER: &str = "claude";
+pub(crate) const DEFAULT_CHAT_DRIVER: &str = "claude";
 
 /// The longest chat title a user may set, in characters.
 const CHAT_TITLE_MAX: usize = 200;
@@ -502,6 +507,8 @@ struct ChatSettings {
     targets: Vec<CheckoutId>,
     /// The turn runs in a new worktree, so it has no target until it starts.
     new_worktree: bool,
+    /// The chat works in a folder of its own ([`Chat::own_folder`]), so it takes no target.
+    own_folder: bool,
 }
 
 /// A checked new-worktree request whose branch may still be the chat's default.
@@ -545,8 +552,10 @@ impl Service {
     /// `agents.list`: every driver's status, probed while the local endpoint is asked for its
     /// models (now when `refresh`), so a slow endpoint holds no other driver up.
     async fn agent_statuses(&self, refresh: bool) -> Vec<AgentStatus> {
-        let (mut statuses, ()) =
-            tokio::join!(self.drivers.statuses(), self.refresh_local_models(refresh));
+        let (mut statuses, ()) = tokio::join!(
+            self.drivers.statuses(),
+            self.refresh_local_models(refresh, KeyUse::NoPrompt)
+        );
         // The probe may have read the reason before the endpoint answered.
         for status in &mut statuses {
             if status.id == ot_agents::local::ID {
@@ -619,7 +628,14 @@ impl Service {
                 caps.name, caps.max_targets
             ));
         }
-        if caps.target_required && settings.targets.is_empty() && !settings.new_worktree {
+        if settings.own_folder && !settings.targets.is_empty() {
+            return invalid("this thread works in its own folder and takes no targets");
+        }
+        if caps.target_required
+            && settings.targets.is_empty()
+            && !settings.new_worktree
+            && !settings.own_folder
+        {
             return invalid(&format!("{} needs at least one target", caps.name));
         }
         for (index, target) in settings.targets.iter().enumerate() {
@@ -950,6 +966,7 @@ impl Service {
                 .or_else(|| fallback.map(|chat| chat.targets.clone()))
                 .unwrap_or_default(),
             new_worktree: given.worktree.is_some(),
+            own_folder: fallback.is_some_and(|chat| chat.own_folder().is_some()),
         };
         self.check_chat_settings(caps, &settings).await?;
         Ok(settings)
@@ -1012,6 +1029,11 @@ impl Service {
             .list_chat_rules(chat.id)
             .await
             .map_err(store_error)?;
+        let secrets = self
+            .store
+            .chat_secret_files(chat.id)
+            .await
+            .map_err(store_error)?;
         let window = rows
             .usage
             .and_then(|row| row.context_window)
@@ -1023,7 +1045,9 @@ impl Service {
         });
         Ok(ChatSession {
             chat_id: chat.id,
+            takes_secrets: true,
             allowed,
+            secrets,
             targets,
             settings,
             context,
@@ -1308,7 +1332,7 @@ impl Service {
             .await
             .map_err(store_error)?
             .ok_or_else(|| ApiError::NotFound("permission request".to_owned()))?;
-        if request.is_question() {
+        if !request.is_tool_prompt() {
             return Ok(None);
         }
         let checkouts = self
@@ -1535,6 +1559,361 @@ impl Service {
     }
 }
 
+impl Service {
+    /// `chat.send`, and `chat.startWithSecrets`, whose `secrets` are put in files of the new chat
+    /// before its first turn starts.
+    async fn send_chat(
+        &self,
+        chat_id: Option<ChatId>,
+        mut prompt: String,
+        driver: Option<String>,
+        settings: Option<TurnSettings>,
+        attachments: Option<Vec<AttachmentId>>,
+        secrets: Vec<ReadSecret>,
+    ) -> RpcResult<ChatSent> {
+        self.refuse_while_updating()?;
+        let title = derive_title(&prompt);
+        if title.is_empty() {
+            return invalid("a prompt needs words");
+        }
+        if let Some(reason) = prompt_length_refusal(prompt.chars().count()) {
+            return invalid(&reason);
+        }
+        let attachments = attachments.unwrap_or_default();
+        check_turn_attachments(&attachments)?;
+        if self.caller.is_agent() {
+            agent_send_allowed(chat_id, driver.as_deref(), settings.as_ref())?;
+        }
+        let given = settings.unwrap_or_default();
+        let run = given.command_run_id;
+        let run_ceiling = self.script_ceiling(run).await?;
+        let goal = given
+            .goal
+            .map(|goal| goal.turn_limit.unwrap_or(DEFAULT_GOAL_TURNS));
+        if goal.is_some_and(|limit| !(1..=MAX_GOAL_TURNS).contains(&limit)) {
+            return invalid(&format!("a goal takes 1 to {MAX_GOAL_TURNS} turns"));
+        }
+        let subject = given.subject;
+        let new_chat_plan = given.plan_id.filter(|_| chat_id.is_none());
+        if let Some(plan_id) = new_chat_plan {
+            if run.is_some() {
+                return invalid("a thread a command run starts cannot be a plan's thread");
+            }
+            self.ensure_plan(plan_id).await?;
+        }
+        if let Some(subject) = subject {
+            self.ensure_plan(subject.plan_id).await?;
+        }
+        if given.worktree.is_some() {
+            if chat_id.is_some() {
+                return invalid("only a new chat can start in a new worktree");
+            }
+            if given
+                .targets
+                .as_ref()
+                .is_some_and(|targets| !targets.is_empty())
+            {
+                return invalid("a chat in a new worktree takes no targets");
+            }
+        }
+        let worktree = match &given.worktree {
+            Some(wanted) => Some(self.check_new_worktree(wanted).await?),
+            None => None,
+        };
+        let existing = match chat_id {
+            Some(id) => {
+                let chat = self.require_chat(id).await?;
+                refuse_native(&chat)?;
+                if chat.deleted_at.is_some() {
+                    return invalid("the chat is deleted; restore it first");
+                }
+                if chat.archived_at.is_some() {
+                    return Err(
+                        ApiError::Conflict(Conflict::ChatArchived { chat_id: chat.id }).into(),
+                    );
+                }
+                self.refuse_continued(&chat).await?;
+                if let Some(gone) = Self::own_folder_gone(&chat) {
+                    return invalid(&gone);
+                }
+                Some(chat)
+            }
+            None => None,
+        };
+        // Naming another driver on an existing chat switches its agent (below).
+        let switching = existing
+            .as_ref()
+            .zip(driver.as_deref())
+            .is_some_and(|(chat, named)| named != chat.driver);
+        let driver = match (&existing, driver) {
+            (Some(_), Some(named)) if switching => named,
+            (Some(chat), _) => chat.driver.clone(),
+            (None, named) => named.unwrap_or_else(|| DEFAULT_CHAT_DRIVER.to_owned()),
+        };
+        if driver == ot_agents::local::ID {
+            // The models are the endpoint's: check the turn against what it serves now.
+            self.refresh_local_models(false, KeyUse::Read).await;
+        }
+        let caps = match &existing {
+            Some(chat) if !switching => self.chat_driver_caps(chat).await?,
+            _ => self.driver_caps(&driver).await?,
+        };
+        let explicit_access = given.access.is_some();
+        let given_browser = given.browser;
+        let given_devices = given.devices;
+        // A new chat's browser profile: checked here, before anything is written.
+        let given_profile = given.browser_profile_id.filter(|_| existing.is_none());
+        if let Some(profile) = given_profile {
+            self.store
+                .browser_profile(profile)
+                .await
+                .map_err(store_error)?;
+        }
+        let ceiling = match &existing {
+            Some(chat) => AccessCeiling::lower(self.access_ceiling(chat.id).await?, run_ceiling),
+            None => run_ceiling,
+        };
+        let mut lost = Vec::new();
+        let mut settings = match existing.as_ref().filter(|_| switching) {
+            Some(chat) => {
+                let (base, notes) =
+                    switch_base(chat, &caps, &given, ceiling.as_ref().map(|c| c.access))?;
+                lost = notes;
+                self.resolve_chat_settings(&caps, given, Some(&base))
+                    .await?
+            }
+            None => {
+                self.resolve_chat_settings(&caps, given, existing.as_ref())
+                    .await?
+            }
+        };
+        Self::hold_to_ceiling(&mut settings, &caps, explicit_access, ceiling.as_ref())?;
+        if existing
+            .as_ref()
+            .is_some_and(|chat| switching && chat.browser)
+            && !caps.mcp
+        {
+            lost.push(format!(
+                "{} cannot take MCP servers, so the browser is off for this thread.",
+                caps.name
+            ));
+        }
+
+        let mut repositories = self.repositories_of(&settings.targets).await?;
+        repositories.extend(worktree.iter().flat_map(PendingWorktree::repositories));
+        if let Some(chat) = &existing {
+            let joining = self.store.chat_pending_repositories(chat.id).await;
+            let joining = joining.map_err(store_error)?;
+            repositories.extend(joining.iter().map(|more| more.repository_id));
+        }
+        self.refuse_agent_off(&driver, &repositories).await?;
+
+        // Validated: now write. A chat made for this send is dropped again if the send fails. An
+        // existing chat's settings, and a switch of its agent, are written with the send in one
+        // transaction (below): the store refuses a switch while a turn is in flight before it
+        // writes anything, and a send that fails leaves the chat as it was.
+        let created = existing.is_none();
+        // A chat that a run started follows the run that uses it now. The user's own stays theirs:
+        // a message from a script must not take it out of their list.
+        let of_a_run = existing
+            .as_ref()
+            .map_or(run, |chat| chat.command_run_id.and(run));
+        if let (Some(chat), Some(run)) = (&existing, of_a_run)
+            && chat.command_run_id != Some(run)
+        {
+            self.store
+                .set_chat_command_run(chat.id, run)
+                .await
+                .map_err(store_error)?;
+        }
+        let previous_driver = existing.as_ref().map(|chat| chat.driver.clone());
+        let browser_off = existing
+            .as_ref()
+            .is_some_and(|chat| switching && chat.browser && !caps.mcp);
+        let chat_key = match &existing {
+            Some(chat) => chat.id,
+            None => {
+                let new = NewChat {
+                    id: None,
+                    title: title.clone(),
+                    title_set_by_user: false,
+                    driver: driver.clone(),
+                    model: settings.model.clone(),
+                    effort: settings.effort.clone(),
+                    access: settings.access,
+                    targets: settings.targets.clone(),
+                };
+                let chat = match (new_chat_plan, run) {
+                    (Some(plan), _) => self.store.create_plan_chat(new, plan).await,
+                    (None, Some(run)) => self.store.create_command_run_chat(new, run).await,
+                    (None, None) => self.store.create_chat(new).await,
+                }
+                .map_err(store_error)?;
+                if given_browser == Some(true) {
+                    self.store
+                        .set_chat_browser(chat.id, true)
+                        .await
+                        .map_err(store_error)?;
+                }
+                if given_devices == Some(true) {
+                    self.store
+                        .set_chat_devices(chat.id, true)
+                        .await
+                        .map_err(store_error)?;
+                }
+                if given_profile.is_some() {
+                    self.store
+                        .set_chat_browser_profile(chat.id, given_profile)
+                        .await
+                        .map_err(store_error)?;
+                }
+                chat.id
+            }
+        };
+        if !secrets.is_empty() {
+            match self.add_secret_files(chat_key, &secrets).await {
+                Ok(files) => {
+                    prompt.push('\n');
+                    for file in files {
+                        prompt.push('\n');
+                        prompt.push_str(&secret_file_reference(&file.name, &file.path));
+                    }
+                }
+                Err(err) => {
+                    // Only a new chat comes with secrets.
+                    self.drop_unsent_chat(chat_key).await;
+                    return Err(err);
+                }
+            }
+        }
+        let replaced = settings
+            .replaced_model
+            .take()
+            .zip(settings.model.clone())
+            .map(|(gone, instead)| {
+                format!(
+                    "{} no longer lists the model {gone}, so this turn runs on {instead}.",
+                    caps.name
+                )
+            });
+        let new_turn = NewChatTurn {
+            chat_id: chat_key,
+            prompt,
+            model: settings.model.clone(),
+            effort: settings.effort.clone(),
+            access: settings.access,
+            targets: settings.targets.clone(),
+            enqueue: false,
+            subject,
+            attachments,
+        };
+        let update = ChatSettingsUpdate {
+            model: settings.model.as_deref(),
+            effort: settings.effort.as_deref(),
+            access: settings.access,
+            targets: &settings.targets,
+            switch_to: switching.then_some(driver.as_str()),
+            browser_off,
+        };
+        // A worktree started on a pull request's head links that pull request to the thread.
+        let pull_link = worktree.as_ref().and_then(|request| {
+            let number = ot_chat::worktrees::pull_request_ref_number(request.base.as_deref()?)?;
+            Some((request.repository_id, number))
+        });
+        let sent = match worktree {
+            // Only a new chat starts in a new worktree (checked above).
+            None if !created => {
+                self.store
+                    .send_chat_turn_with_settings(new_turn, &update, self.caller.is_agent(), goal)
+                    .await
+            }
+            worktree if goal.is_some() => {
+                let request = worktree.map(|request| request.for_chat(chat_key));
+                let limit = goal.unwrap_or(DEFAULT_GOAL_TURNS);
+                self.store
+                    .send_goal_turn(new_turn, request.as_ref(), limit)
+                    .await
+            }
+            Some(request) => {
+                let request = request.for_chat(chat_key);
+                if self.caller.is_agent() {
+                    self.store
+                        .send_app_chat_turn_in_worktree(new_turn, &request)
+                        .await
+                } else {
+                    self.store
+                        .send_chat_turn_in_worktree(new_turn, &request)
+                        .await
+                }
+            }
+            None if self.caller.is_agent() => self.store.send_app_chat_turn(new_turn).await,
+            None => self.store.send_chat_turn(new_turn).await,
+        };
+        let turn = match sent {
+            Ok(turn) => turn,
+            Err(err) => {
+                if created {
+                    self.drop_unsent_chat(chat_key).await;
+                }
+                return Err(store_error(err));
+            }
+        };
+        // Stopping the run stops the chats it has; it may have looked before this one was sent.
+        if let Some(run) = of_a_run
+            && let Err(why) = self.commands.running(run)
+        {
+            self.stop_chat_turns(chat_key).await.map_err(store_error)?;
+            return invalid(&why);
+        }
+        if let Some((repository_id, number)) = pull_link {
+            self.link_worktree_pull_request(chat_key, repository_id, number)
+                .await;
+        }
+        if let Some(message) = replaced {
+            self.chat_warning(&turn, message).await;
+        }
+        if previous_driver.is_some() {
+            for message in lost {
+                self.chat_warning(&turn, message).await;
+            }
+        }
+        // The first prompt names a chat that is still called by its default title.
+        let chat = if turn.seq == 1 {
+            self.store
+                .set_derived_title(chat_key, &title)
+                .await
+                .map_err(store_error)?
+        } else {
+            // The send also unarchived the chat and marked it read: return it as it stands now.
+            self.require_chat(chat_key).await?
+        };
+        Ok(ChatSent {
+            queued: turn.job_id.is_none(),
+            chat,
+            turn,
+        })
+    }
+
+    /// Delete the chat made for a send that failed, and the files of the secrets it came with.
+    async fn drop_unsent_chat(&self, chat: ChatId) {
+        match self.store.chat_secret_files(chat).await {
+            Ok(files) => {
+                for file in files {
+                    if let Err(err) = self.secret_files.remove(file.id, self.now()).await {
+                        tracing::warn!(%err, secret = %file.id, "could not delete the file of a secret that was not sent");
+                    }
+                }
+            }
+            // The sweep deletes them, as their chat is gone.
+            Err(err) => tracing::warn!(%err, "could not list the secrets of a failed send"),
+        }
+        match self.store.delete_chat(chat).await {
+            Ok(_) => self.discard_chat_snapshots(chat).await,
+            Err(err) => tracing::warn!(%err, "could not drop the chat of a failed send"),
+        }
+    }
+}
+
 #[async_trait]
 impl OtApiServer for Service {
     async fn ping(&self) -> RpcResult<String> {
@@ -1554,6 +1933,7 @@ impl OtApiServer for Service {
             version: ot_api::version::version(),
             track: ot_api::version::track(),
             install_method: ot_api::version::install_method(),
+            takes_secrets: true,
             pid: std::process::id(),
             started_at: self.started_at,
             uptime_ms: u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX),
@@ -1948,6 +2328,26 @@ impl OtApiServer for Service {
     async fn textgen_test(&self, config: Option<TextGenConfig>) -> RpcResult<TextGenTest> {
         self.local_only("test text generation")?;
         Ok(self.textgen_try(config).await)
+    }
+
+    async fn secrets_status(&self) -> RpcResult<OnePasswordStatus> {
+        self.local_only("read the 1Password settings")?;
+        Ok(self.secrets_state().await?)
+    }
+
+    async fn secrets_set(&self, update: OnePasswordUpdate) -> RpcResult<OnePasswordStatus> {
+        self.local_only("change the 1Password settings")?;
+        Ok(self.secrets_update(update).await?)
+    }
+
+    async fn secrets_refresh(&self) -> RpcResult<OnePasswordStatus> {
+        self.local_only("refresh the 1Password references")?;
+        Ok(Self::secrets_reread(self).await?)
+    }
+
+    async fn secrets_check(&self, reference: String) -> RpcResult<SecretCheck> {
+        self.local_only("check a 1Password reference")?;
+        Ok(self.one_password.check(reference).await?)
     }
 
     async fn textgen_draft_issue(&self, summary: String, report: String) -> RpcResult<TextGenTest> {
@@ -5454,313 +5854,30 @@ impl OtApiServer for Service {
         settings: Option<TurnSettings>,
         attachments: Option<Vec<AttachmentId>>,
     ) -> RpcResult<ChatSent> {
-        self.refuse_while_updating()?;
-        let title = derive_title(&prompt);
-        if title.is_empty() {
-            return invalid("a prompt needs words");
-        }
-        if let Some(reason) = prompt_length_refusal(prompt.chars().count()) {
-            return invalid(&reason);
-        }
-        let attachments = attachments.unwrap_or_default();
-        check_turn_attachments(&attachments)?;
-        if self.caller.is_agent() {
-            agent_send_allowed(chat_id, driver.as_deref(), settings.as_ref())?;
-        }
-        let given = settings.unwrap_or_default();
-        let run = given.command_run_id;
-        let run_ceiling = self.script_ceiling(run).await?;
-        let goal = given
-            .goal
-            .map(|goal| goal.turn_limit.unwrap_or(DEFAULT_GOAL_TURNS));
-        if goal.is_some_and(|limit| !(1..=MAX_GOAL_TURNS).contains(&limit)) {
-            return invalid(&format!("a goal takes 1 to {MAX_GOAL_TURNS} turns"));
-        }
-        let subject = given.subject;
-        let new_chat_plan = given.plan_id.filter(|_| chat_id.is_none());
-        if let Some(plan_id) = new_chat_plan {
-            if run.is_some() {
-                return invalid("a thread a command run starts cannot be a plan's thread");
-            }
-            self.ensure_plan(plan_id).await?;
-        }
-        if let Some(subject) = subject {
-            self.ensure_plan(subject.plan_id).await?;
-        }
-        if given.worktree.is_some() {
-            if chat_id.is_some() {
-                return invalid("only a new chat can start in a new worktree");
-            }
-            if given
-                .targets
-                .as_ref()
-                .is_some_and(|targets| !targets.is_empty())
-            {
-                return invalid("a chat in a new worktree takes no targets");
-            }
-        }
-        let worktree = match &given.worktree {
-            Some(wanted) => Some(self.check_new_worktree(wanted).await?),
-            None => None,
-        };
-        let existing = match chat_id {
-            Some(id) => {
-                let chat = self.require_chat(id).await?;
-                refuse_native(&chat)?;
-                if chat.deleted_at.is_some() {
-                    return invalid("the chat is deleted; restore it first");
-                }
-                if chat.archived_at.is_some() {
-                    return Err(
-                        ApiError::Conflict(Conflict::ChatArchived { chat_id: chat.id }).into(),
-                    );
-                }
-                self.refuse_continued(&chat).await?;
-                Some(chat)
-            }
-            None => None,
-        };
-        // Naming another driver on an existing chat switches its agent (below).
-        let switching = existing
-            .as_ref()
-            .zip(driver.as_deref())
-            .is_some_and(|(chat, named)| named != chat.driver);
-        let driver = match (&existing, driver) {
-            (Some(_), Some(named)) if switching => named,
-            (Some(chat), _) => chat.driver.clone(),
-            (None, named) => named.unwrap_or_else(|| DEFAULT_CHAT_DRIVER.to_owned()),
-        };
-        if driver == ot_agents::local::ID {
-            // The models are the endpoint's: check the turn against what it serves now.
-            self.refresh_local_models(false).await;
-        }
-        let caps = match &existing {
-            Some(chat) if !switching => self.chat_driver_caps(chat).await?,
-            _ => self.driver_caps(&driver).await?,
-        };
-        let explicit_access = given.access.is_some();
-        let given_browser = given.browser;
-        let given_devices = given.devices;
-        // A new chat's browser profile: checked here, before anything is written.
-        let given_profile = given.browser_profile_id.filter(|_| existing.is_none());
-        if let Some(profile) = given_profile {
-            self.store
-                .browser_profile(profile)
-                .await
-                .map_err(store_error)?;
-        }
-        let ceiling = match &existing {
-            Some(chat) => AccessCeiling::lower(self.access_ceiling(chat.id).await?, run_ceiling),
-            None => run_ceiling,
-        };
-        let mut lost = Vec::new();
-        let mut settings = match existing.as_ref().filter(|_| switching) {
-            Some(chat) => {
-                let (base, notes) =
-                    switch_base(chat, &caps, &given, ceiling.as_ref().map(|c| c.access))?;
-                lost = notes;
-                self.resolve_chat_settings(&caps, given, Some(&base))
-                    .await?
-            }
-            None => {
-                self.resolve_chat_settings(&caps, given, existing.as_ref())
-                    .await?
-            }
-        };
-        Self::hold_to_ceiling(&mut settings, &caps, explicit_access, ceiling.as_ref())?;
-        if existing
-            .as_ref()
-            .is_some_and(|chat| switching && chat.browser)
-            && !caps.mcp
-        {
-            lost.push(format!(
-                "{} cannot take MCP servers, so the browser is off for this thread.",
-                caps.name
-            ));
-        }
+        self.send_chat(chat_id, prompt, driver, settings, attachments, Vec::new())
+            .await
+    }
 
-        let mut repositories = self.repositories_of(&settings.targets).await?;
-        repositories.extend(worktree.iter().flat_map(PendingWorktree::repositories));
-        if let Some(chat) = &existing {
-            let joining = self.store.chat_pending_repositories(chat.id).await;
-            let joining = joining.map_err(store_error)?;
-            repositories.extend(joining.iter().map(|more| more.repository_id));
-        }
-        self.refuse_agent_off(&driver, &repositories).await?;
+    async fn chat_start_with_secrets(
+        &self,
+        prompt: String,
+        driver: Option<String>,
+        settings: Option<TurnSettings>,
+        attachments: Option<Vec<AttachmentId>>,
+        secrets: Vec<NewChatSecret>,
+    ) -> RpcResult<ChatSent> {
+        let secrets = self.read_given(secrets).await?;
+        self.send_chat(None, prompt, driver, settings, attachments, secrets)
+            .await
+    }
 
-        // Validated: now write. A chat made for this send is dropped again if the send fails. An
-        // existing chat's settings, and a switch of its agent, are written with the send in one
-        // transaction (below): the store refuses a switch while a turn is in flight before it
-        // writes anything, and a send that fails leaves the chat as it was.
-        let created = existing.is_none();
-        // A chat that a run started follows the run that uses it now. The user's own stays theirs:
-        // a message from a script must not take it out of their list.
-        let of_a_run = existing
-            .as_ref()
-            .map_or(run, |chat| chat.command_run_id.and(run));
-        if let (Some(chat), Some(run)) = (&existing, of_a_run)
-            && chat.command_run_id != Some(run)
-        {
-            self.store
-                .set_chat_command_run(chat.id, run)
-                .await
-                .map_err(store_error)?;
-        }
-        let previous_driver = existing.as_ref().map(|chat| chat.driver.clone());
-        let browser_off = existing
-            .as_ref()
-            .is_some_and(|chat| switching && chat.browser && !caps.mcp);
-        let chat_key = match &existing {
-            Some(chat) => chat.id,
-            None => {
-                let new = NewChat {
-                    id: None,
-                    title: title.clone(),
-                    title_set_by_user: false,
-                    driver: driver.clone(),
-                    model: settings.model.clone(),
-                    effort: settings.effort.clone(),
-                    access: settings.access,
-                    targets: settings.targets.clone(),
-                };
-                let chat = match (new_chat_plan, run) {
-                    (Some(plan), _) => self.store.create_plan_chat(new, plan).await,
-                    (None, Some(run)) => self.store.create_command_run_chat(new, run).await,
-                    (None, None) => self.store.create_chat(new).await,
-                }
-                .map_err(store_error)?;
-                if given_browser == Some(true) {
-                    self.store
-                        .set_chat_browser(chat.id, true)
-                        .await
-                        .map_err(store_error)?;
-                }
-                if given_devices == Some(true) {
-                    self.store
-                        .set_chat_devices(chat.id, true)
-                        .await
-                        .map_err(store_error)?;
-                }
-                if given_profile.is_some() {
-                    self.store
-                        .set_chat_browser_profile(chat.id, given_profile)
-                        .await
-                        .map_err(store_error)?;
-                }
-                chat.id
-            }
-        };
-        let replaced = settings
-            .replaced_model
-            .take()
-            .zip(settings.model.clone())
-            .map(|(gone, instead)| {
-                format!(
-                    "{} no longer lists the model {gone}, so this turn runs on {instead}.",
-                    caps.name
-                )
-            });
-        let new_turn = NewChatTurn {
-            chat_id: chat_key,
-            prompt,
-            model: settings.model.clone(),
-            effort: settings.effort.clone(),
-            access: settings.access,
-            targets: settings.targets.clone(),
-            enqueue: false,
-            subject,
-            attachments,
-        };
-        let update = ChatSettingsUpdate {
-            model: settings.model.as_deref(),
-            effort: settings.effort.as_deref(),
-            access: settings.access,
-            targets: &settings.targets,
-            switch_to: switching.then_some(driver.as_str()),
-            browser_off,
-        };
-        // A worktree started on a pull request's head links that pull request to the thread.
-        let pull_link = worktree.as_ref().and_then(|request| {
-            let number = ot_chat::worktrees::pull_request_ref_number(request.base.as_deref()?)?;
-            Some((request.repository_id, number))
-        });
-        let sent = match worktree {
-            // Only a new chat starts in a new worktree (checked above).
-            None if !created => {
-                self.store
-                    .send_chat_turn_with_settings(new_turn, &update, self.caller.is_agent(), goal)
-                    .await
-            }
-            worktree if goal.is_some() => {
-                let request = worktree.map(|request| request.for_chat(chat_key));
-                let limit = goal.unwrap_or(DEFAULT_GOAL_TURNS);
-                self.store
-                    .send_goal_turn(new_turn, request.as_ref(), limit)
-                    .await
-            }
-            Some(request) => {
-                let request = request.for_chat(chat_key);
-                if self.caller.is_agent() {
-                    self.store
-                        .send_app_chat_turn_in_worktree(new_turn, &request)
-                        .await
-                } else {
-                    self.store
-                        .send_chat_turn_in_worktree(new_turn, &request)
-                        .await
-                }
-            }
-            None if self.caller.is_agent() => self.store.send_app_chat_turn(new_turn).await,
-            None => self.store.send_chat_turn(new_turn).await,
-        };
-        let turn = match sent {
-            Ok(turn) => turn,
-            Err(err) => {
-                if created {
-                    match self.store.delete_chat(chat_key).await {
-                        Ok(_) => self.discard_chat_snapshots(chat_key).await,
-                        Err(err) => {
-                            tracing::warn!(%err, "could not drop the chat of a failed send");
-                        }
-                    }
-                }
-                return Err(store_error(err));
-            }
-        };
-        // Stopping the run stops the chats it has; it may have looked before this one was sent.
-        if let Some(run) = of_a_run
-            && let Err(why) = self.commands.running(run)
-        {
-            self.stop_chat_turns(chat_key).await.map_err(store_error)?;
-            return invalid(&why);
-        }
-        if let Some((repository_id, number)) = pull_link {
-            self.link_worktree_pull_request(chat_key, repository_id, number)
-                .await;
-        }
-        if let Some(message) = replaced {
-            self.chat_warning(&turn, message).await;
-        }
-        if previous_driver.is_some() {
-            for message in lost {
-                self.chat_warning(&turn, message).await;
-            }
-        }
-        // The first prompt names a chat that is still called by its default title.
-        let chat = if turn.seq == 1 {
-            self.store
-                .set_derived_title(chat_key, &title)
-                .await
-                .map_err(store_error)?
-        } else {
-            // The send also unarchived the chat and marked it read: return it as it stands now.
-            self.require_chat(chat_key).await?
-        };
-        Ok(ChatSent {
-            queued: turn.job_id.is_none(),
-            chat,
-            turn,
-        })
+    async fn chat_secrets_add(
+        &self,
+        chat_id: ChatId,
+        secrets: Vec<NewChatSecret>,
+    ) -> RpcResult<Vec<ChatSecretFile>> {
+        let secrets = self.read_given(secrets).await?;
+        self.add_secret_files(chat_id, &secrets).await
     }
 
     async fn chat_delegate(
@@ -6152,7 +6269,7 @@ impl OtApiServer for Service {
                 .map_err(store_error)?
                 .ok_or_else(|| ApiError::NotFound("permission request".to_owned()))?;
             // The picked scope counts only when it is one this request offers.
-            let scopes = if request.is_question() {
+            let scopes = if !request.is_tool_prompt() {
                 Vec::new()
             } else {
                 RuleSpec::scopes_for_request(
@@ -6290,7 +6407,7 @@ impl OtApiServer for Service {
             .await
             .map_err(store_error)?
             .ok_or_else(|| ApiError::NotFound("permission request".to_owned()))?;
-        if request.is_question() || request.tool != "Bash" {
+        if !request.is_tool_prompt() || request.tool != "Bash" {
             return Ok(None);
         }
         let Some(automation) = self
@@ -6484,6 +6601,7 @@ impl OtApiServer for Service {
             access: edit.access.unwrap_or(turn.access),
             targets: edit.targets.clone().unwrap_or_else(|| turn.targets.clone()),
             new_worktree: false,
+            own_folder: chat.own_folder().is_some(),
         };
         self.check_chat_settings(&caps, &merged).await?;
         if let Some(access) = edit.access {
@@ -6529,6 +6647,28 @@ impl OtApiServer for Service {
             .removed_captures(chat_id)
             .await
             .map_err(store_error)
+    }
+
+    async fn chat_secrets_remove(&self, id: ChatSecretId) -> RpcResult<ChatSecretFile> {
+        self.remove_secret_file(id).await
+    }
+
+    async fn chat_secrets_request(
+        &self,
+        request: ot_api::SecretRequest,
+    ) -> RpcResult<ot_api::SecretRequestState> {
+        self.request_secret(request).await
+    }
+
+    async fn chat_secrets_answer(
+        &self,
+        chat_id: ChatId,
+        turn_id: ChatTurnId,
+        request_id: String,
+        answer: ot_api::SecretAnswer,
+    ) -> RpcResult<()> {
+        self.answer_secret(chat_id, turn_id, &request_id, answer)
+            .await
     }
 
     async fn chat_issue_links(&self, chat_id: ChatId) -> RpcResult<Vec<ChatIssueLink>> {
@@ -7481,6 +7621,15 @@ impl OtApiServer for Service {
 
     async fn feedback_file(&self, feedback: NewFeedback) -> RpcResult<FiledFeedback> {
         Self::feedback_file(self, feedback).await
+    }
+
+    async fn triage_prepare(
+        &self,
+        title: Option<String>,
+        body: Option<String>,
+        driver: Option<String>,
+    ) -> RpcResult<TriagePrepared> {
+        self.triage_prepare_now(title, body, driver).await
     }
 
     async fn issues_status(

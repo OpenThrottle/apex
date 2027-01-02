@@ -38,6 +38,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::str::FromStr;
 
+use ot_client::domain::secret_reference::is_reference;
 use ot_client::domain::{
     MCP_NAME_MAX, McpAuthMethod, McpField, McpInstanceId, McpName, McpOAuth, McpOAuthStatus,
     McpRuntime, McpScope, McpTransport, McpValue, Repository, RepositoryId, SkillVisibility,
@@ -2091,7 +2092,7 @@ impl McpSettings {
             toggle_disabled_reason: block,
             oauth,
             secrets_note: (!secrets.is_empty()).then(|| {
-                "Secrets are saved in the Keychain. They are never shown again, only a masked hint."
+                "Secrets are saved in the Keychain and only a masked hint is shown again. A 1Password reference is shown as it is."
                     .to_owned()
             }),
             secrets,
@@ -2375,7 +2376,8 @@ fn custom_transport(
             return Err(format!("{key} is listed twice."));
         }
         let value = entry.value.trim();
-        if entry.secret {
+        // A reference is read only where a secret is, so in a plain value it would be sent as it is.
+        if entry.secret || is_reference(value) {
             values.insert(key.to_owned(), McpValue::secret(None));
             if !value.is_empty() {
                 let field = match form.kind {

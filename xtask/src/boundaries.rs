@@ -51,6 +51,9 @@ pub(crate) const LAYERS: &[(&str, &[&str])] = &[
     // ot-chat. `ot-domain` for how a site entry is normalized (plan 01a2631d), `ot-automation` for
     // the allowed-command rules a verify command is checked by (plan 01a26879).
     ("ot-git", &["ot-platform", "ot-domain", "ot-automation"]),
+    // What an agent needs to triage a problem with OpenThrottle (plan 01a2c5bb): the masked report, the
+    // playbook and the source. otd and `ot triage` share it, so it needs no daemon.
+    ("ot-triage", &["ot-platform", "ot-domain", "ot-git"]),
     // The OAuth client otd signs in to MCP servers with (plan c95247a4): HTTP, no internal deps.
     ("ot-oauth", &[]),
     // Waking the Mac for an automation run and keeping it awake mid-run (plan 9be2c046): a leaf; the
@@ -179,6 +182,7 @@ pub(crate) const LAYERS: &[(&str, &[&str])] = &[
             "ot-devices",
             "ot-issues",
             "ot-session-import",
+            "ot-triage",
             // Linking another machine: the pairing exchange and the route connector (plan 01a2a1cb, R11).
             "ot-client",
         ],
@@ -244,6 +248,7 @@ pub(crate) const LAYERS: &[(&str, &[&str])] = &[
             "ot-guard",
             // `ot theme` reads a theme file and lists the built-in ones (plan 01a2c5ba).
             "ot-themes",
+            "ot-triage",
         ],
     ),
     (

@@ -237,6 +237,28 @@ fn ThreadProperties(properties: ThreadPropertiesView) -> Element {
                 }
             }
         }
+        if !properties.secrets.is_empty() {
+            Section { title: "Secrets in this thread",
+                for file in properties.secrets.iter().cloned() {
+                    {
+                        let intent = file.remove.intent.clone();
+                        rsx! {
+                            div { key: "{file.secret_id}", class: "allowed-rule secret-file",
+                                span { class: "allowed-rule-label mono", title: "{file.name}", "{file.name}" }
+                                span { class: "caption secret-file-left", "{file.left}" }
+                                button {
+                                    class: "link",
+                                    aria_label: "Remove {file.name}",
+                                    "data-tip": "Delete its file now",
+                                    onclick: move |_| send(intent.clone()),
+                                    "{file.remove.label}"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 

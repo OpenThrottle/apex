@@ -47,6 +47,9 @@ pub struct DaemonInfo {
     /// Where secrets are kept; `None` from a daemon that does not say.
     #[serde(default)]
     pub secret_store: Option<SecretStoreInfo>,
+    /// It has `chat.secrets.add` and `chat.startWithSecrets`; an older daemon does not say.
+    #[serde(default)]
+    pub takes_secrets: bool,
 }
 
 /// The daemon's secret store: the macOS Keychain or Windows Credential Manager.

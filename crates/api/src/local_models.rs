@@ -125,6 +125,9 @@ pub struct LocalEndpointState {
     pub base_url: Option<String>,
     /// Whether an API key is saved for the endpoint.
     pub has_key: bool,
+    /// The 1Password reference the key is saved as; `None` for a key itself, or none.
+    #[serde(default)]
+    pub key_reference: Option<String>,
     /// Why the saved endpoint cannot be used.
     pub error: Option<String>,
     pub presets: Vec<LocalEndpointPreset>,

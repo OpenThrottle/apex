@@ -7,7 +7,7 @@
 //! whether a credential exists is asked of the store, and a masked hint is returned only when it
 //! is saved.
 
-use ot_agents::secrets::{SecretError, SecretStore, SecretValue};
+use ot_agents::secrets::{self, SecretError, SecretStore, SecretValue};
 use ot_store::domain::{ForgeKind, RepositoryId};
 use serde::{Deserialize, Serialize};
 
@@ -55,7 +55,7 @@ pub fn credential_ref(kind: ForgeKind, host: &str, repository: Option<Repository
 ///
 /// # Errors
 /// The store's own failure (a locked Keychain).
-pub fn read_exact(
+fn read_exact(
     store: &dyn SecretStore,
     kind: ForgeKind,
     host: &str,
@@ -66,10 +66,46 @@ pub fn read_exact(
         .and_then(|value| ForgeCredential::from_secret(&value)))
 }
 
-/// The credential a repository uses: its own override, else the host's.
+/// The credential saved under exactly this ref, for showing it or asking whether there is one: a
+/// token that is a 1Password reference is given as the reference, and 1Password is not asked.
 ///
 /// # Errors
 /// The store's own failure (a locked Keychain).
+pub fn saved_exact(
+    store: &dyn SecretStore,
+    kind: ForgeKind,
+    host: &str,
+    repository: Option<RepositoryId>,
+) -> Result<Option<ForgeCredential>, SecretError> {
+    Ok(
+        secrets::saved(store, &credential_ref(kind, host, repository))?
+            .and_then(|value| ForgeCredential::from_secret(&value)),
+    )
+}
+
+/// [`saved_exact`] for the credential a repository uses: its own override, else the host's.
+///
+/// # Errors
+/// The store's own failure (a locked Keychain).
+pub fn saved(
+    store: &dyn SecretStore,
+    kind: ForgeKind,
+    host: &str,
+    repository: Option<RepositoryId>,
+) -> Result<Option<ForgeCredential>, SecretError> {
+    if repository.is_some()
+        && let Some(own) = saved_exact(store, kind, host, repository)?
+    {
+        return Ok(Some(own));
+    }
+    saved_exact(store, kind, host, None)
+}
+
+/// The credential a repository uses: its own override, else the host's.
+///
+/// # Errors
+/// The store's own failure (a locked Keychain), or why a 1Password reference could not be read.
+/// Blocks meanwhile: call it through [`secrets::blocking`].
 pub fn read(
     store: &dyn SecretStore,
     kind: ForgeKind,
